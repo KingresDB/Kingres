@@ -85,3 +85,14 @@ func partitionMetrics(o *ops.Ops) func(w io.Writer) {
 		fmt.Fprintf(w, "# HELP kingres_partition_actions_failed_total Actions of runs that failed (a lock timeout, a refusal).\n# TYPE kingres_partition_actions_failed_total counter\nkingres_partition_actions_failed_total %d\n", failed)
 	}
 }
+
+// addExtensionAlertJob adds the job that raises and clears the alerts extensionDiffers, extensionUnmanaged and preloadDiffers (phase 15) to the scheduler of the
+// manager leader.
+func addExtensionAlertJob(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Context, f func(c *pgx.Conn) error) error, every time.Duration) error {
+	if o == nil {
+		return nil
+	}
+	return sched.Add(scheduler.Job{Name: "extension-alerts", Every: every, Jitter: 0.1, Run: func(ctx context.Context, _ scheduler.Term) error {
+		return o.CheckExtensionAlerts(ctx, sysAlerts{sys: sys})
+	}})
+}

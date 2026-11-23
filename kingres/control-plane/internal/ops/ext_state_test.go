@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extregistry"
 )
 
@@ -105,3 +106,19 @@ func TestCheckResultsCollectEveryServer(t *testing.T) {
 type errPlain string
 
 func (e errPlain) Error() string { return string(e) }
+
+func TestInstanceByPort(t *testing.T) {
+	list := []cluster.LocalInstance{{ID: 1, Port: 5432}, {ID: 102, Port: 5700}}
+	if id, err := instanceByPort(list, 5700); err != nil || id != 102 {
+		t.Fatalf("%d %v", id, err)
+	}
+	if id, err := instanceByPort(list, 5432); err != nil || id != 1 {
+		t.Fatalf("%d %v", id, err)
+	}
+	if _, err := instanceByPort(list, 6000); err == nil || !strings.Contains(err.Error(), "6000") {
+		t.Fatalf("%v", err)
+	}
+	if _, err := instanceByPort(nil, 5432); err == nil {
+		t.Fatal("no instance, no answer")
+	}
+}

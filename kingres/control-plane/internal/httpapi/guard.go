@@ -384,6 +384,10 @@ func (s *Server) recordAudit(c *call, r *http.Request, status int) {
 	for k, v := range c.details {
 		ev.Details[k] = v
 	}
+	// The task that the action started is a field of the event (contract 0.30.0), as well as a detail.
+	if id, ok := ev.Details["taskId"].(int64); ok {
+		ev.TaskID = &id
+	}
 	// The facts of a forwarded request are added here, after whatever the
 	// handler put into c.details, so that no handler can drop them.
 	if f := forwardedOf(r); f != nil {

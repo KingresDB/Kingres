@@ -320,13 +320,21 @@ func (o *Ops) GetExtensionPackages(ctx context.Context) api.ExtensionPackages {
 			}
 			f := api.ExtensionPackageFiles{Name: e.Name}
 			if v, ok := st.Available[e.Name]; ok {
-				f.LibraryPresent, f.Version = true, strp(v)
+				f.Version = strp(v)
+			}
+			f.DigestState = digestStateOf(e, st)
+			// libraryPresent: the registry knows the library file of an entry that lists a .so; for an entry without one the answer is null (no library, or not known).
+			for _, fl := range e.FilesFor(st.Major) {
+				if strings.HasSuffix(fl.Path, ".so") {
+					present := st.Digests[fl.Path] != ""
+					f.LibraryPresent = &present
+					if present {
+						f.LibraryDigest = strp(st.Digests[fl.Path])
+					}
+				}
 			}
 			if files := e.FilesFor(st.Major); len(files) > 0 {
-				if d := st.Digests[files[0].Path]; d != "" {
-					f.LibraryDigest = strp(d)
-				}
-				state := digestStateOf(e, st)
+				state := f.DigestState
 				if state == "match" || state == "mismatch" || state == "missing" {
 					m := state == "match"
 					f.Matches = &m
@@ -702,8 +710,17 @@ func (o *Ops) GetDatabaseExtensionCatalogue(ctx context.Context, db string) (api
 	features, _ := rd.FeatureUse(ctx, db)
 	for _, e := range r.Entries() {
 		item := api.DatabaseExtensionCatalogueEntry{
-			Name: e.Name, Summary: e.Summary, Status: apiStatus(e.Status), Bundled: e.Bundled, Servers: []api.ExtensionServerState{},
+			Name: e.Name, Summary: e.Summary, Status: apiStatus(e.Status), Bundled: e.Bundled, Servers: []api.ExtensionServerState{}, PreloadLibraries: nzs(e.Preload),
 			Compatibility: compat(e), Scope: "database",
+		}
+		if e.Reason != "" {
+			item.Reason = strp(e.Reason)
+		}
+		if e.SQLState != "" {
+			item.SQLState = strp(e.SQLState)
+		}
+		if e.Overlaps != "" {
+			item.Overlaps = strp(e.Overlaps)
 		}
 		if e.Installable() {
 			if v, ok := e.VersionsFor(major); ok {

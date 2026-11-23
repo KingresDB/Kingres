@@ -84,7 +84,8 @@ func (p pgClusterExt) Available(ctx context.Context, db string) (bool, error) {
 	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
 	var ok bool
 	err = c.QueryRow(ctx, `SELECT to_regprocedure('kingres.switch_extension_on(text,text,text)') IS NOT NULL
-		AND to_regprocedure('kingres.switch_extension_off(text)') IS NOT NULL`).Scan(&ok)
+		AND to_regprocedure('kingres.switch_extension_off(text)') IS NOT NULL
+		AND to_regprocedure('kingres.update_extension(text,text)') IS NOT NULL`).Scan(&ok)
 	return ok, err
 }
 
@@ -471,7 +472,22 @@ func unsupportedExt() error {
 // ---------------------------------------------------------------- the requests
 
 // blockerProblem turns the first blocker of a plan into the problem of the contract.
-func blockerProblem(bl []api.SwitchBlocker) error {
+// reasonsOf turns blockers into the entries of Problem.reasons (the shape of Problem.blockers: code, object, message): one entry for each object of a blocker, and
+// one with the name of the extension for a blocker that has none.
+func reasonsOf(name string, bl []api.SwitchBlocker) []api.TableBlocker {
+	out := []api.TableBlocker{}
+	for _, b := range bl {
+		if len(b.Objects) == 0 {
+			out = append(out, api.TableBlocker{Code: b.Code, Object: name, Message: b.Reason})
+		}
+		for _, o := range b.Objects {
+			out = append(out, api.TableBlocker{Code: b.Code, Object: o, Message: b.Reason})
+		}
+	}
+	return out
+}
+
+func blockerProblem(name string, bl []api.SwitchBlocker) error {
 	if len(bl) == 0 {
 		return nil
 	}
@@ -499,9 +515,7 @@ func blockerProblem(bl []api.SwitchBlocker) error {
 	default:
 		p = problem.New(problem.ServerRequirementMissing, detail)
 	}
-	if len(b.Objects) > 0 {
-		p.Reasons = bl
-	}
+	p.Reasons = reasonsOf(name, bl)
 	return p
 }
 
@@ -554,7 +568,7 @@ func (o *Ops) PrepareInstallExtension(ctx context.Context, actor, db string, req
 	if err != nil {
 		return nil, err
 	}
-	if err := blockerProblem(bl); err != nil {
+	if err := blockerProblem(name, bl); err != nil {
 		return nil, err
 	}
 	if err := o.extBusy(ctx, db, name); err != nil {
@@ -587,7 +601,7 @@ func (o *Ops) PrepareUpdateExtension(ctx context.Context, actor, db, name string
 			on = append(on, b)
 		}
 	}
-	if err := blockerProblem(append(on, bl...)); err != nil {
+	if err := blockerProblem(name, append(on, bl...)); err != nil {
 		return nil, err
 	}
 	if err := o.versionPath(p); err != nil {
@@ -612,7 +626,7 @@ func (o *Ops) PrepareRemoveExtension(ctx context.Context, actor, db, name string
 	if err != nil {
 		return nil, err
 	}
-	if err := blockerProblem(bl); err != nil {
+	if err := blockerProblem(name, bl); err != nil {
 		return nil, err
 	}
 	if err := o.extBusy(ctx, db, name); err != nil {

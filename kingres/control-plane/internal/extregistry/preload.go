@@ -102,6 +102,9 @@ func PreloadDirection(oldExtra, newExtra []string) (direction string, added, rem
 type Instance struct {
 	Server string
 	ID     int
+	// Port is the port of the instance; the server that restarts it finds its own directory of the instance by it (the id of the catalog is not the
+	// name of the directory of a standby).
+	Port int
 	// Role is "primary" or "standby".
 	Role string
 	// Group is the shard group; 0 is the map group.

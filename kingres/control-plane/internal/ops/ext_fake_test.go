@@ -182,6 +182,7 @@ type fakePreloadBackend struct {
 	extra      []string
 	prev       []string
 	restarts   []int
+	failOld    map[int]bool   // instance -> it does not come back with a list that lacks fxlib2 (the old list)
 	failWith   map[int]string // instance -> a library that keeps it from coming back; "*" for always
 	log        *[]string
 }
@@ -222,6 +223,9 @@ func (b *fakePreloadBackend) Refresh(context.Context) error {
 func (b *fakePreloadBackend) Restart(_ context.Context, id int) error {
 	*b.log = append(*b.log, fmt.Sprintf("restart %s %d", b.server, id))
 	b.restarts = append(b.restarts, id)
+	if b.failOld[id] && !containsLib(b.extra, "fxlib2") {
+		return errors.New("the instance did not come back with the old list")
+	}
 	if lib := b.failWith[id]; lib == "*" || (lib != "" && containsLib(b.extra, lib)) {
 		return errors.New("the instance did not come back")
 	}
@@ -308,7 +312,7 @@ func newExtCluster(t *testing.T, ids ...string) *extCluster {
 			extregistry.Instance{Server: id, ID: 10 + i, Role: "standby", Group: (i + 1) % len(ids)})
 	}
 	for _, id := range ids {
-		be := &fakePreloadBackend{f: c.cp, server: id, libs: map[string]bool{"fxlib": true, "fxlib2": true}, failWith: map[int]string{}, log: &c.log}
+		be := &fakePreloadBackend{f: c.cp, server: id, libs: map[string]bool{"fxlib": true, "fxlib2": true}, failWith: map[int]string{}, failOld: map[int]bool{}, log: &c.log}
 		c.backends[id] = be
 		o := &Ops{ServerHost: id, Log: slog.New(slog.DiscardHandler), ExtRegistry: reg, extReaderOverride: c.cp, clusterExtOverride: c.ext,
 			extDatabaseExistsOverride: func(_ context.Context, db string) error {

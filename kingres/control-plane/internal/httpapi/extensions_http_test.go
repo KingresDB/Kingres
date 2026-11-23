@@ -4,10 +4,12 @@
 package httpapi
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"testing"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/auth"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/contract"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ops"
@@ -17,7 +19,7 @@ import (
 var extensionOperationIDs = []string{
 	"listExtensionCatalog", "getExtensionCatalogEntry", "getExtensionPackages", "listDatabaseExtensions", "installDatabaseExtension",
 	"updateDatabaseExtension", "removeDatabaseExtension", "getDatabaseExtensionCatalogue", "planDatabaseExtensionSwitch",
-	"getDatabaseFeatureSet", "getPreloadLibraries", "setPreloadLibraries", "checkPreloadLibraries",
+	"getDatabaseFeatureSet", "getPreloadLibraries", "setPreloadLibraries", "checkPreloadLibraries", "planPreloadLibraries",
 }
 
 // Every operation of contract 0.30.0 is routed, needs its role and, on a server that manages no instance, answers 422 unsupported_operation to a caller that
@@ -107,5 +109,44 @@ func TestClusterStatusShowsTheEscapeHatch(t *testing.T) {
 	}
 	if r, _ := m["unsupportedReasons"].([]any); len(r) != 1 {
 		t.Errorf("reasons %v", m["unsupportedReasons"])
+	}
+}
+
+// An operation that starts a task records the task in the audit event as a field (contract 0.30.0), not only as a detail.
+func TestAuditEventCarriesTheTaskItStarted(t *testing.T) {
+	e := newEnvWith(t, func(s *Server) map[string]handlerFunc {
+		m := s.handlers()
+		m["installDatabaseExtension"] = func(c *call, w http.ResponseWriter, r *http.Request) error {
+			c.addDetails(map[string]any{"taskId": int64(77)})
+			w.WriteHeader(http.StatusAccepted)
+			return nil
+		}
+		m["checkPreloadLibraries"] = func(c *call, w http.ResponseWriter, r *http.Request) error {
+			w.WriteHeader(http.StatusAccepted)
+			return nil
+		}
+		return m
+	})
+	e.initialize()
+	admin := e.token(auth.RoleAdmin)
+	if w := e.do(req{method: "POST", path: "/api/v1/databases/shop/extensions", bearer: admin, body: map[string]any{"name": "x"}}); w.Code != 202 {
+		t.Fatalf("%d %s", w.Code, w.Body.String())
+	}
+	if w := e.do(req{method: "POST", path: "/api/v1/cluster/preload/check", bearer: admin, body: map[string]any{"libraries": []string{}}}); w.Code != 202 {
+		t.Fatalf("%d %s", w.Code, w.Body.String())
+	}
+	evs, err := e.audit.Query(context.Background(), audit.Filter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got = map[string]*int64{}
+	for _, ev := range evs {
+		got[ev.Action] = ev.TaskID
+	}
+	if got["installDatabaseExtension"] == nil || *got["installDatabaseExtension"] != 77 {
+		t.Errorf("install: %v", got["installDatabaseExtension"])
+	}
+	if v, ok := got["checkPreloadLibraries"]; !ok || v != nil {
+		t.Errorf("an event of an action that started no task has no task id: %v %v", v, ok)
 	}
 }

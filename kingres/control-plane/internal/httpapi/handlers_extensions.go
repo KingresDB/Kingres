@@ -27,6 +27,7 @@ func (s *Server) extensionHandlers() map[string]handlerFunc {
 		"removeDatabaseExtension":       s.removeDatabaseExtension,
 		"setPreloadLibraries":           s.setPreloadLibraries,
 		"checkPreloadLibraries":         s.checkPreloadLibraries,
+		"planPreloadLibraries":          s.planPreloadLibraries,
 	}
 }
 
@@ -157,6 +158,7 @@ func (s *Server) installDatabaseExtension(c *call, w http.ResponseWriter, r *htt
 	if err != nil {
 		return s.taskProblem(r, err)
 	}
+	c.addDetails(map[string]any{"taskId": t.ID})
 	s.accepted(w, r, t)
 	return nil
 }
@@ -183,6 +185,7 @@ func (s *Server) updateDatabaseExtension(c *call, w http.ResponseWriter, r *http
 	if err != nil {
 		return s.taskProblem(r, err)
 	}
+	c.addDetails(map[string]any{"taskId": t.ID})
 	s.accepted(w, r, t)
 	return nil
 }
@@ -214,6 +217,7 @@ func (s *Server) removeDatabaseExtension(c *call, w http.ResponseWriter, r *http
 	if err != nil {
 		return s.taskProblem(r, err)
 	}
+	c.addDetails(map[string]any{"taskId": t.ID})
 	s.accepted(w, r, t)
 	return nil
 }
@@ -235,6 +239,7 @@ func (s *Server) setPreloadLibraries(c *call, w http.ResponseWriter, r *http.Req
 	if err != nil {
 		return s.taskProblem(r, err)
 	}
+	c.addDetails(map[string]any{"taskId": t.ID})
 	s.accepted(w, r, t)
 	return nil
 }
@@ -256,6 +261,24 @@ func (s *Server) checkPreloadLibraries(c *call, w http.ResponseWriter, r *http.R
 	if err != nil {
 		return s.taskProblem(r, err)
 	}
+	c.addDetails(map[string]any{"taskId": t.ID})
 	s.accepted(w, r, t)
+	return nil
+}
+
+func (s *Server) planPreloadLibraries(_ *call, w http.ResponseWriter, r *http.Request) error {
+	o, err := s.needOps()
+	if err != nil {
+		return err
+	}
+	var req api.PreloadCheckRequest
+	if err := s.body(w, r, &req); err != nil {
+		return err
+	}
+	out, err := o.PlanPreload(r.Context(), req)
+	if err != nil {
+		return err
+	}
+	s.writeJSON(w, r, http.StatusOK, out)
 	return nil
 }

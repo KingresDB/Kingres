@@ -136,8 +136,8 @@ func TestInstallRefusalCarriesTheBlockers(t *testing.T) {
 	c.cp.features["sharding"] = featureUse{Known: true, Count: 3, Objects: []string{"public.t1", "public.t2", "public.t3"}}
 	_, err := c.install1(t, "fx_free", "")
 	p := wantCode(t, err, problem.FeatureLocked)
-	bl, ok := p.Reasons.([]api.SwitchBlocker)
-	if !ok || len(bl) != 1 || bl[0].Code != blkFeatureInUse || len(bl[0].Objects) != 3 || !strings.Contains(p.Detail, "KE006") {
+	bl, ok := p.Reasons.([]api.TableBlocker)
+	if !ok || bl[0].Code != blkFeatureInUse || len(bl) != 3 || bl[2].Object != "public.t3" || !strings.Contains(p.Detail, "KE006") {
 		t.Fatalf("problem %+v", p)
 	}
 }

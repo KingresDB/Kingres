@@ -32,6 +32,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extregistry"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fault"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlx"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/store"
@@ -114,6 +115,8 @@ type Ops struct {
 	Remote RemoteQuerier
 	// ExtRegistry is the extension registry (nil: the one compiled into kingresd). ExtAllowUnlisted is the escape hatch of the configuration file
 	// (extensions.allowUnlisted): an extension that the registry does not list is accepted as unsupported. It never overrides a refused entry or a lock.
+	// Fault is the fault-injection hook of the tests (nil: off).
+	Fault            *fault.Hook
 	ExtRegistry      *extregistry.Registry
 	ExtAllowUnlisted bool
 	// The seams of extension management (tests supply their own).

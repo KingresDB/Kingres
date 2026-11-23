@@ -153,8 +153,8 @@ func TestPreloadRemovalIsBlockedByAnInstalledExtension(t *testing.T) {
 	c.cp.states["a"].Installed["fx_preload"] = extInstalled{Version: "1.0", Schema: "public"}
 	_, err := c.preloadIn(t, []string{"fxlib2"}, false)
 	p := wantCode(t, err, problem.ExtensionHasDependents)
-	bl, ok := p.Reasons.([]api.SwitchBlocker)
-	if !ok || len(bl) != 1 || !strings.Contains(bl[0].Objects[0], "fx_preload") || !strings.Contains(bl[0].Objects[0], "shop") || !strings.Contains(p.Detail, "KE008") {
+	bl, ok := p.Reasons.([]api.TableBlocker)
+	if !ok || len(bl) != 1 || !strings.Contains(bl[0].Object, "fx_preload") || !strings.Contains(bl[0].Object, "shop") || bl[0].Code != blkDependents || !strings.Contains(p.Detail, "KE008") {
 		t.Fatalf("problem %+v", p)
 	}
 	// The same removal is allowed when the extension is gone; fx_second needs no library to be created.
@@ -230,7 +230,7 @@ func TestPreloadRollbackWhenAnInstanceDoesNotComeBack(t *testing.T) {
 	if got.State != task.Failed || got.Error == nil || got.Error.Code != string(problem.PreloadRolledBack) {
 		t.Fatalf("%s %+v", got.State, got.Error)
 	}
-	if !strings.Contains(got.Error.Message, "instance 11") || !strings.Contains(got.Error.Message, "server b") || strings.Contains(got.Error.Message, "start it by hand") {
+	if !strings.Contains(got.Error.Message, "instance 11") || !strings.Contains(got.Error.Message, "server b") || strings.Contains(got.Error.Message, "start them by hand") {
 		t.Errorf("message %q", got.Error.Message)
 	}
 	// The previous list is back on every server and in the record, and the instance was restarted again with it.
@@ -251,6 +251,20 @@ func TestPreloadRollbackWhenAnInstanceDoesNotComeBack(t *testing.T) {
 	if n != 2 {
 		t.Errorf("instance 11 was restarted %d times, want 2: %v", n, c.log)
 	}
+	// The instance that had been restarted with the new list before it (10 of server a) is restarted again with the old one, before the failed one: the
+	// order of a removal, the map group last.
+	var tail []string
+	for _, l := range c.log {
+		if strings.HasPrefix(l, "restart") {
+			tail = append(tail, l)
+		}
+	}
+	if got := strings.Join(tail, "|"); got != "restart a 10|restart b 11|restart a 10|restart b 11" {
+		t.Errorf("restarts %s", got)
+	}
+	if !strings.Contains(got.Error.Message, "2 instances") {
+		t.Errorf("message %q", got.Error.Message)
+	}
 	// No further instance was restarted after the failure.
 	last := c.log[len(c.log)-1]
 	if last != "restart b 11" {
@@ -261,7 +275,7 @@ func TestPreloadRollbackWhenAnInstanceDoesNotComeBack(t *testing.T) {
 	in, _ = c.preloadIn(t, []string{"fxlib", "fxlib2"}, true)
 	c.backends["b"].failWith[11] = "*"
 	got = c.run(t, KindPreloadUpdate, "cluster", "preload", in)
-	if got.Error == nil || got.Error.Code != string(problem.PreloadRolledBack) || !strings.Contains(got.Error.Message, "start it by hand") {
+	if got.Error == nil || got.Error.Code != string(problem.PreloadRolledBack) || !strings.Contains(got.Error.Message, "start them by hand") {
 		t.Fatalf("%s %+v", got.State, got.Error)
 	}
 }
@@ -392,5 +406,103 @@ func TestPreloadApplyKindsOnTheLocalServer(t *testing.T) {
 	var ce *internalapi.CallError
 	if !asCallError(err, &ce) || ce.Code != string(problem.ServerRequirementMissing) || !strings.Contains(ce.Message, "KE004") {
 		t.Fatalf("check: %v", err)
+	}
+}
+
+// The plan of a preload change needs no database: the direction, what is added and removed, the blockers and the restart plan.
+func TestPlanPreloadLibraries(t *testing.T) {
+	c := preloadCluster(t, "a", "b")
+	ctx := context.Background()
+	// Adding.
+	p, err := c.leader().PlanPreload(ctx, api.PreloadCheckRequest{Libraries: []string{"fxlib", "fxlib2"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Direction != "add" || strings.Join(p.Added, ",") != "fxlib2" || len(p.Removed) != 0 || !p.Allowed || len(p.Blockers) != 0 || p.RestartPlan == nil ||
+		p.RestartPlan.Direction != "add" || len(p.RestartPlan.Steps) != 4 || p.RestartPlan.Steps[0].Role != "standby" ||
+		strings.Join(p.Effective, ",") != "kingres_shard,kingres_ledger,kingres_columnar,fxlib,fxlib2" {
+		t.Fatalf("add %+v", p)
+	}
+	// Removing: primaries first.
+	c.store.libs = []string{"fxlib", "fxlib2"}
+	p, err = c.leader().PlanPreload(ctx, api.PreloadCheckRequest{Libraries: []string{"fxlib"}})
+	if err != nil || p.Direction != "remove" || strings.Join(p.Removed, ",") != "fxlib2" || !p.Allowed || p.RestartPlan.Steps[0].Role != "primary" {
+		t.Fatalf("remove %+v %v", p, err)
+	}
+	// Removing a library that an installed extension needs is a blocker with the extension and the database.
+	c.cp.states["a"].Installed["fx_second"] = extInstalled{Version: "1.0", Schema: "public"}
+	p, _ = c.leader().PlanPreload(ctx, api.PreloadCheckRequest{Libraries: []string{"fxlib"}})
+	if !p.Allowed {
+		t.Fatalf("an extension that needs no library loaded does not block: %+v", p.Blockers)
+	}
+	c.store.libs = []string{"fxlib"}
+	c.cp.states["a"].Installed["fx_preload"] = extInstalled{Version: "1.0", Schema: "public"}
+	p, _ = c.leader().PlanPreload(ctx, api.PreloadCheckRequest{Libraries: nil})
+	if p.Allowed || len(p.Blockers) != 1 || p.Blockers[0].Code != blkDependents || !strings.Contains(p.Blockers[0].Objects[0], "fx_preload") || p.Direction != "remove" {
+		t.Fatalf("blocked removal %+v", p)
+	}
+	// Adding and removing at once.
+	delete(c.cp.states["a"].Installed, "fx_preload")
+	p, _ = c.leader().PlanPreload(ctx, api.PreloadCheckRequest{Libraries: []string{"fxlib2"}})
+	if p.Allowed || len(p.Blockers) != 1 || p.Blockers[0].Code != "mixedDirection" || p.RestartPlan != nil || p.Direction != "none" {
+		t.Fatalf("mixed %+v", p)
+	}
+	// No change: nothing to restart.
+	p, _ = c.leader().PlanPreload(ctx, api.PreloadCheckRequest{Libraries: []string{"fxlib"}})
+	if !p.Allowed || p.Direction != "none" || p.RestartPlan != nil || p.Added == nil || p.Removed == nil {
+		t.Fatalf("no change %+v", p)
+	}
+	// An invalid list is a validation error, as for the change itself; a plan writes nothing and starts no task.
+	_, err = c.leader().PlanPreload(ctx, api.PreloadCheckRequest{Libraries: []string{"kingres_shard"}})
+	wantCode(t, err, problem.ValidationFailed)
+	if len(c.log) != 0 {
+		t.Fatalf("a plan wrote something: %v", c.log)
+	}
+}
+
+// Problem.reasons has the shape of Problem.blockers: one entry for each object.
+func TestReasonsOfBlockers(t *testing.T) {
+	r := reasonsOf("fx_free", []api.SwitchBlocker{
+		{Code: blkFeatureInUse, Reason: "uses sharding", Objects: []string{"public.a", "public.b"}},
+		{Code: blkRefused, Reason: "refused", Objects: []string{}},
+	})
+	if len(r) != 3 || r[0] != (api.TableBlocker{Code: blkFeatureInUse, Object: "public.a", Message: "uses sharding"}) || r[1].Object != "public.b" || r[2] != (api.TableBlocker{Code: blkRefused, Object: "fx_free", Message: "refused"}) {
+		t.Fatalf("%+v", r)
+	}
+	if got := reasonsOf("x", nil); got == nil || len(got) != 0 {
+		t.Fatalf("%v", got)
+	}
+}
+
+// A rollback after a failure of a primary: the instances that run the new list are restarted again in the order of the opposite direction (adding is undone
+// like a removal), so the primary first, and the instances that do not come back with the old list are all named.
+func TestPreloadRollbackOrderAndEveryInstanceThatDoesNotComeBack(t *testing.T) {
+	c := preloadCluster(t, "a", "b")
+	in, _ := c.preloadIn(t, []string{"fxlib", "fxlib2"}, true)
+	c.backends["b"].failWith[2] = "fxlib2" // the primary of group 1 on b
+	got := c.run(t, KindPreloadUpdate, "cluster", "preload", in)
+	if got.State != task.Failed || got.Error == nil || got.Error.Code != string(problem.PreloadRolledBack) || !strings.Contains(got.Error.Message, "3 instances") {
+		t.Fatalf("%s %+v", got.State, got.Error)
+	}
+	var restarts []string
+	for _, l := range c.log {
+		if strings.HasPrefix(l, "restart") {
+			restarts = append(restarts, l)
+		}
+	}
+	// The standbys a 10 and b 11 and the primary b 2 ran the new list; the primary comes back first, then the standbys (the map group last).
+	if want := "restart a 10|restart b 11|restart b 2|restart b 2|restart a 10|restart b 11"; strings.Join(restarts, "|") != want {
+		t.Fatalf("restarts %s, want %s", strings.Join(restarts, "|"), want)
+	}
+	// Two instances that do not come back with the old list are both named.
+	c = preloadCluster(t, "a", "b")
+	in, _ = c.preloadIn(t, []string{"fxlib", "fxlib2"}, true)
+	c.backends["b"].failWith[2] = "fxlib2"
+	c.backends["a"].failOld[10] = true
+	c.backends["b"].failOld[11] = true
+	got = c.run(t, KindPreloadUpdate, "cluster", "preload", in)
+	m := got.Error.Message
+	if !strings.Contains(m, "instance 10 on server a") || !strings.Contains(m, "instance 11 on server b") || !strings.Contains(m, "start them by hand") {
+		t.Fatalf("message %q", m)
 	}
 }

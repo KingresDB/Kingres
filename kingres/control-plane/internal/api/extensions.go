@@ -61,7 +61,8 @@ type ExtensionCatalog struct {
 // ExtensionPackageFiles is the files of one extension on one server.
 type ExtensionPackageFiles struct {
 	Name           string  `json:"name"`
-	LibraryPresent bool    `json:"libraryPresent"`
+	LibraryPresent *bool   `json:"libraryPresent"`
+	DigestState    string  `json:"digestState"`
 	Version        *string `json:"version"`
 	LibraryDigest  *string `json:"libraryDigest"`
 	Matches        *bool   `json:"matches"`
@@ -134,18 +135,22 @@ type ExtensionServerState struct {
 
 // DatabaseExtensionCatalogueEntry is one switch of the catalogue of a database.
 type DatabaseExtensionCatalogueEntry struct {
-	Name          string                 `json:"name"`
-	Summary       string                 `json:"summary"`
-	Status        string                 `json:"status"`
-	Installed     bool                   `json:"installed"`
-	Bundled       bool                   `json:"bundled"`
-	DigestState   string                 `json:"digestState"`
-	Version       *string                `json:"version"`
-	TargetVersion *string                `json:"targetVersion"`
-	Servers       []ExtensionServerState `json:"servers"`
-	Compatibility ExtensionCompatibility `json:"compatibility"`
-	Scope         string                 `json:"scope"`
-	Switch        ExtensionSwitch        `json:"switch"`
+	Name             string                 `json:"name"`
+	Summary          string                 `json:"summary"`
+	Status           string                 `json:"status"`
+	Reason           *string                `json:"reason"`
+	SQLState         *string                `json:"sqlState"`
+	Overlaps         *string                `json:"overlaps"`
+	PreloadLibraries []string               `json:"preloadLibraries"`
+	Installed        bool                   `json:"installed"`
+	Bundled          bool                   `json:"bundled"`
+	DigestState      string                 `json:"digestState"`
+	Version          *string                `json:"version"`
+	TargetVersion    *string                `json:"targetVersion"`
+	Servers          []ExtensionServerState `json:"servers"`
+	Compatibility    ExtensionCompatibility `json:"compatibility"`
+	Scope            string                 `json:"scope"`
+	Switch           ExtensionSwitch        `json:"switch"`
 }
 
 // DatabaseExtensionCatalogue is the catalogue of switches of a database.
@@ -263,6 +268,17 @@ type PreloadLibraries struct {
 	Servers        []PreloadServerState `json:"servers"`
 	Partial        bool                 `json:"partial,omitempty"`
 	MissingServers []MissingServer      `json:"missingServers,omitempty"`
+}
+
+// PreloadPlan is the answer of planPreloadLibraries.
+type PreloadPlan struct {
+	Direction   string              `json:"direction"`
+	Added       []string            `json:"added"`
+	Removed     []string            `json:"removed"`
+	Effective   []string            `json:"effective"`
+	Allowed     bool                `json:"allowed"`
+	Blockers    []SwitchBlocker     `json:"blockers"`
+	RestartPlan *PreloadRestartPlan `json:"restartPlan"`
 }
 
 // PreloadUpdateRequest is the body of setPreloadLibraries.

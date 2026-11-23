@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extregistry"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
@@ -102,7 +103,7 @@ func (t catalogTopology) Instances(ctx context.Context) ([]extregistry.Instance,
 		if err := tx.QueryRow(ctx, `SELECT to_regclass('kingres.node') IS NOT NULL`).Scan(&have); err != nil || !have {
 			return err
 		}
-		rows, err := tx.Query(ctx, `SELECT node_id, group_id, host, role FROM kingres.node WHERE is_active ORDER BY group_id, node_id`)
+		rows, err := tx.Query(ctx, `SELECT node_id, group_id, host, port, role FROM kingres.node WHERE is_active ORDER BY group_id, node_id`)
 		if err != nil {
 			return err
 		}
@@ -110,7 +111,7 @@ func (t catalogTopology) Instances(ctx context.Context) ([]extregistry.Instance,
 		for rows.Next() {
 			var in extregistry.Instance
 			var role string
-			if err := rows.Scan(&in.ID, &in.Group, &in.Server, &role); err != nil {
+			if err := rows.Scan(&in.ID, &in.Group, &in.Server, &in.Port, &role); err != nil {
 				return err
 			}
 			in.Role = "standby"
@@ -211,6 +212,8 @@ type preloadOp struct {
 	Extra []string `json:"extra,omitempty"`
 	// Instance is the instance to restart.
 	Instance int `json:"instance,omitempty"`
+	// Port is the port of the instance: the server finds the directory of the instance by it.
+	Port int `json:"port,omitempty"`
 	// MaxWorkers is max_worker_processes of the live instance, for the scratch instance (0: the default).
 	MaxWorkers int `json:"maxWorkers,omitempty"`
 }
@@ -256,6 +259,11 @@ func (b managerBackend) Refresh(ctx context.Context) error {
 	return nil
 }
 func (b managerBackend) Restart(ctx context.Context, id int) (err error) {
+	if extra, _ := b.m.ExtraPreload(); len(extra) > 0 && b.o.Fault.PreloadRestartKilled(id) {
+		// Tests only (fault-dir): the instance goes down in the middle of a restart that has the new list and does not come back.
+		_ = b.m.Stop(ctx, id)
+		return errors.New("the instance was stopped in the middle of its restart (fault injection)")
+	}
 	end, err := b.o.BeginConfigRestart(ctx, id)
 	if err != nil {
 		return err
@@ -330,7 +338,7 @@ func (o *Ops) applyPreloadKind(ctx context.Context, kind string, raw []byte) (bo
 	case ApplyPreloadRollback:
 		err = o.preloadRollbackLocal(ctx)
 	default:
-		err = o.restartLocal(ctx, p.Instance)
+		err = o.restartLocal(ctx, p.Instance, p.Port)
 	}
 	var ee *extError
 	if errors.As(err, &ee) {
@@ -341,13 +349,20 @@ func (o *Ops) applyPreloadKind(ctx context.Context, kind string, raw []byte) (bo
 
 // restartLocal restarts one instance of this server. A failure is a final answer (a coded 409), not one that the step tries again for minutes: an instance that
 // did not come back with the list is what the rollback is for.
-func (o *Ops) restartLocal(ctx context.Context, id int) error {
+func (o *Ops) restartLocal(ctx context.Context, node, port int) error {
+	id := node
+	if o.Local != nil && port != 0 {
+		var err error
+		if id, err = instanceByPort(o.Local.LocalInstances(), port); err != nil {
+			return extErr(problem.ServerRequirementMissing, "server %s: %v (SQLSTATE KE004)", o.ServerHost, err)
+		}
+	}
 	b, err := o.preloadLocal()
 	if err != nil {
 		return err
 	}
 	if err := b.Restart(ctx, id); err != nil {
-		return extErr(problem.ServerRequirementMissing, "instance %d on server %s did not come back: %s (SQLSTATE KE004)", id, o.ServerHost, clipText(err.Error()))
+		return extErr(problem.ServerRequirementMissing, "instance %d on server %s did not come back: %s (SQLSTATE KE004)", node, o.ServerHost, clipText(err.Error()))
 	}
 	return nil
 }
@@ -399,6 +414,8 @@ type preloadStep struct {
 	Server   string `json:"server"`
 	Instance int    `json:"instance"`
 	Role     string `json:"role"`
+	Group    int    `json:"group"`
+	Port     int    `json:"port"`
 }
 
 func (s preloadStep) name() string {
@@ -443,9 +460,9 @@ func (o *Ops) preloadDefinitions() []task.Definition {
 			}
 			steps = append(steps, task.Step{Name: stepPreloadRecord, Run: o.stepPreloadRecord})
 			if p.Restart {
-				for _, st := range p.Order {
+				for i, st := range p.Order {
 					steps = append(steps, task.Step{Name: st.name(), Run: func(ctx context.Context, env *task.Env) error {
-						return o.stepPreloadRestart(ctx, env, st)
+						return o.stepPreloadRestart(ctx, env, i, st)
 					}})
 				}
 			}
@@ -537,20 +554,21 @@ func (o *Ops) stepPreloadRecord(ctx context.Context, env *task.Env) error {
 	return o.preloadStore().Set(ctx, p.Extra)
 }
 
-// stepPreloadRestart restarts one instance; when it does not come back the previous list is written on every server, the instance is restarted again with
-// it, the record is put back and the task ends with preload_rolled_back naming the instance.
-func (o *Ops) stepPreloadRestart(ctx context.Context, env *task.Env, st preloadStep) error {
+// stepPreloadRestart restarts one instance. When it does not come back the previous list is written on every server and put back into the record, and
+// every instance that has been restarted with the new list (the earlier steps and this one) is restarted again with the old one, in the order of the opposite
+// direction (adding is undone like a removal); the task then ends with preload_rolled_back naming the instance.
+func (o *Ops) stepPreloadRestart(ctx context.Context, env *task.Env, idx int, st preloadStep) error {
 	p, err := inputOf[preloadParams](env.Task)
 	if err != nil {
 		return err
 	}
-	op := preloadOp{Instance: st.Instance}
-	restart := func() error {
-		return o.onEveryServer(ctx, env, []string{st.Server}, "restart an instance",
-			func() error { return o.restartLocal(ctx, st.Instance) },
+	restart := func(x preloadStep) error {
+		op := preloadOp{Instance: x.Instance, Port: x.Port}
+		return o.onEveryServer(ctx, env, []string{x.Server}, "restart an instance",
+			func() error { return o.restartLocal(ctx, x.Instance, x.Port) },
 			func(s string) error { return o.Fanout.Apply(ctx, s, ApplyPreloadRestart, op) })
 	}
-	err = restart()
+	err = restart(st)
 	if err == nil {
 		return nil
 	}
@@ -567,10 +585,25 @@ func (o *Ops) stepPreloadRestart(ctx context.Context, env *task.Env, st preloadS
 	if e := o.preloadStore().Set(rctx, p.Previous); e != nil {
 		rbErr = append(rbErr, "record: "+e.Error())
 	}
-	again := restart()
-	msg := fmt.Sprintf("instance %d on server %s did not come back with the new preload list (%v); the previous list was written on every server", st.Instance, st.Server, err)
-	if again != nil {
-		msg += fmt.Sprintf(", and the instance did not come back with it either (%v): start it by hand", again)
+	// The instances that run the new list: the earlier steps and this one.
+	opposite := extregistry.DirectionRemove
+	if p.Direction == extregistry.DirectionRemove {
+		opposite = extregistry.DirectionAdd
+	}
+	var set []extregistry.Instance
+	for _, x := range append(append([]preloadStep(nil), p.Order[:idx]...), st) {
+		set = append(set, extregistry.Instance{Server: x.Server, ID: x.Instance, Role: x.Role, Group: x.Group, Port: x.Port})
+	}
+	var notBack []string
+	for _, in := range extregistry.RestartOrder(opposite, set) {
+		if e := restart(preloadStep{Server: in.Server, Instance: in.ID, Role: in.Role, Group: in.Group, Port: in.Port}); e != nil {
+			_ = e
+			notBack = append(notBack, fmt.Sprintf("instance %d on server %s", in.ID, in.Server))
+		}
+	}
+	msg := fmt.Sprintf("instance %d on server %s did not come back with the new preload list (%s); the previous list was written on every server and %d instances were restarted with it", st.Instance, st.Server, clipText(err.Error()), len(set))
+	if len(notBack) > 0 {
+		msg += ", but they did not all come back with it: " + strings.Join(notBack, ", ") + ": start them by hand"
 	}
 	if len(rbErr) > 0 {
 		msg += "; the rollback itself failed on: " + strings.Join(rbErr, ", ")
@@ -675,7 +708,7 @@ func (o *Ops) PreparePreloadUpdate(ctx context.Context, actor string, req api.Pr
 				reasons = append(reasons, mkBlocker(blkDependents, "The library "+l+" is needed by an installed extension.", "Remove the extension first.", ke008, "catalogues", blocked[l]...))
 			}
 			pr := problem.New(problem.ExtensionHasDependents, "A library cannot be removed while an extension that needs it is installed (SQLSTATE KE008).")
-			pr.Reasons = reasons
+			pr.Reasons = reasonsOf("preload", reasons)
 			return nil, pr
 		}
 	}
@@ -689,7 +722,7 @@ func (o *Ops) PreparePreloadUpdate(ctx context.Context, actor string, req api.Pr
 			ins = o.localInstancesAsOrder(ctx)
 		}
 		for _, in := range extregistry.RestartOrder(dir, ins) {
-			p.Order = append(p.Order, preloadStep{Server: in.Server, Instance: in.ID, Role: in.Role})
+			p.Order = append(p.Order, preloadStep{Server: in.Server, Instance: in.ID, Role: in.Role, Group: in.Group, Port: in.Port})
 		}
 	}
 	if eng := o.Engine(); eng != nil {
@@ -779,8 +812,57 @@ func (o *Ops) databaseNames(ctx context.Context) ([]string, error) {
 }
 
 func clipText(s string) string {
-	if len(s) > 300 {
-		return s[:300] + "..."
+	if len(s) > 160 {
+		return s[:160] + "..."
 	}
 	return s
+}
+
+// instanceByPort finds the directory id of the local instance that listens on the port of the catalog.
+func instanceByPort(list []cluster.LocalInstance, port int) (int, error) {
+	for _, li := range list {
+		if li.Port == port {
+			return li.ID, nil
+		}
+	}
+	return 0, fmt.Errorf("no instance of this server listens on port %d", port)
+}
+
+// PlanPreload is planPreloadLibraries: what setPreloadLibraries would do with the list, without a database and without a server being touched. An invalid list
+// (a fixed library, a duplicate, a name that is not a library of the registry) is a validation error, as for the change itself; a change that adds and removes at
+// once and the removal of a library that an installed extension needs are blockers.
+func (o *Ops) PlanPreload(ctx context.Context, req api.PreloadCheckRequest) (api.PreloadPlan, error) {
+	out := api.PreloadPlan{Direction: extregistry.DirectionNone, Added: []string{}, Removed: []string{}, Blockers: []api.SwitchBlocker{}}
+	p, err := o.preloadPrepare(ctx, "", req.Libraries)
+	if err != nil {
+		return out, err
+	}
+	out.Effective = p.Effective
+	dir, added, removed, derr := extregistry.PreloadDirection(p.Previous, p.Extra)
+	out.Added, out.Removed = nzs(added), nzs(removed)
+	if derr != nil {
+		out.Blockers = append(out.Blockers, mkBlocker("mixedDirection", derr.Error(), "Make two changes: add first, then remove.", "", "registry"))
+	} else {
+		out.Direction = dir
+	}
+	if len(removed) > 0 {
+		installed, ierr := o.installedAcrossDatabases(ctx)
+		if ierr != nil {
+			return out, ierr
+		}
+		blocked := o.registry().RemovalBlockers(removed, installed)
+		libs := make([]string, 0, len(blocked))
+		for l := range blocked {
+			libs = append(libs, l)
+		}
+		sort.Strings(libs)
+		for _, l := range libs {
+			out.Blockers = append(out.Blockers, mkBlocker(blkDependents, "The library "+l+" is needed by an installed extension.", "Remove the extension first.", ke008, "catalogues", blocked[l]...))
+		}
+	}
+	if derr == nil && dir != extregistry.DirectionNone {
+		out.RestartPlan = o.restartPlan(ctx, dir)
+	}
+	out.Allowed = len(out.Blockers) == 0
+	return out, nil
 }

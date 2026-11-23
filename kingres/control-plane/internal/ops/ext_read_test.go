@@ -262,7 +262,7 @@ func TestCatalogueSwitchesAndDigestStates(t *testing.T) {
 			}
 		}
 	}
-	if e := by["fx_refused"]; e.Switch.CanTurnOn || e.Switch.CanTurnOff || e.Compatibility.Colour != "red" || e.DigestState != "notApplicable" {
+	if e := by["fx_refused"]; e.Switch.CanTurnOn || e.Switch.CanTurnOff || e.Compatibility.Colour != "red" || e.DigestState != "notApplicable" || e.Reason == nil || *e.Reason != "Duplicates KingresDB sharding." || e.SQLState == nil || *e.SQLState != "KE002" || e.Overlaps == nil || *e.Overlaps != "sharding" || len(e.PreloadLibraries) != 0 || e.Switch.Blockers[0].Code != blkRefused {
 		t.Errorf("a refused entry is visible and never switchable: %+v", e)
 	}
 	if e := by["fx_unbundled"]; e.Bundled || e.Switch.CanTurnOn || blockerCodes(e.Switch.Blockers) != blkNotBundled {
@@ -270,6 +270,9 @@ func TestCatalogueSwitchesAndDigestStates(t *testing.T) {
 	}
 	if e := by["fx_pure"]; !e.Installed || e.Version == nil || *e.Version != "1.0" || e.Switch.CanTurnOn || e.Switch.CanTurnOff || blockerCodes(e.Switch.Blockers) != blkDependents {
 		t.Errorf("fx_pure with a dependent %+v", e)
+	}
+	if e := by["fx_preload"]; len(e.PreloadLibraries) != 1 || e.PreloadLibraries[0] != "fxlib" || e.Reason != nil {
+		t.Errorf("fx_preload names its library and has no reason: %+v", e)
 	}
 	if e := by["fx_second"]; !e.Switch.CanTurnOn || e.Scope != "database" || e.TargetVersion == nil {
 		t.Errorf("fx_second %+v", e)
@@ -417,13 +420,13 @@ func TestExtensionPackages(t *testing.T) {
 		t.Fatalf("no %s on %s", ext, server)
 		return api.ExtensionPackageFiles{}
 	}
-	if f := find("a", "fx_files"); f.Matches == nil || !*f.Matches || f.LibraryDigest == nil || *f.LibraryDigest != dGood || !f.LibraryPresent {
+	if f := find("a", "fx_files"); f.Matches == nil || !*f.Matches || f.LibraryDigest == nil || *f.LibraryDigest != dGood || f.LibraryPresent == nil || !*f.LibraryPresent || f.DigestState != "match" {
 		t.Errorf("a: %+v", f)
 	}
-	if f := find("b", "fx_files"); f.Matches == nil || *f.Matches {
+	if f := find("b", "fx_files"); f.Matches == nil || *f.Matches || f.LibraryPresent == nil || *f.LibraryPresent || f.DigestState != "missing" || f.LibraryDigest != nil {
 		t.Errorf("b lacks a file: %+v", f)
 	}
-	if f := find("a", "fx_pure"); f.Matches != nil || f.Version == nil {
+	if f := find("a", "fx_pure"); f.Matches != nil || f.Version == nil || f.LibraryPresent != nil || f.DigestState != "notApplicable" {
 		t.Errorf("a contrib entry has no digest to match: %+v", f)
 	}
 	for _, s := range out.Items {
