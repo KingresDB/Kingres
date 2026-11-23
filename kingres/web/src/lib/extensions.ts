@@ -77,13 +77,46 @@ export function lockText(lock: FeatureLock | null): string {
   return `Locked by ${lock.extension} in this database.${why} Switch ${lock.extension} off in the Extensions tab to use it again.`
 }
 
-/** The lock text of the feature an action needs (empty text: the action is not locked). */
+/** True when the use of a feature could not be read on every server (`state: unknown`): it is not known to be free. */
+export function featureUnknown(
+  set: DatabaseFeatureSet | undefined | null,
+  feature: FeatureName,
+): boolean {
+  return set?.features.find((x) => x.feature === feature)?.state === 'unknown'
+}
+
+/** The features whose use could not be checked on every server, in the order of the answer. */
+export function unknownFeatures(set: DatabaseFeatureSet | undefined | null): FeatureName[] {
+  return (set?.features ?? []).filter((f) => f.state === 'unknown').map((f) => f.feature)
+}
+
+/** The words for a feature whose use is not known: nothing that depends on it is offered until every server answers. */
+export function unknownText(feature: FeatureName): string {
+  return `Could not be checked on every server: whether ${FEATURE_LABEL[feature].toLowerCase()} are in use is not known. Try again when every server answers.`
+}
+
+/** The text next to an action whose feature could not be checked (empty text: the use is known). */
+export function actionUnknownText(
+  set: DatabaseFeatureSet | undefined | null,
+  action: LockedAction,
+): string {
+  const feature = FEATURE_OF_ACTION[action]
+  return featureUnknown(set, feature) ? unknownText(feature) : ''
+}
+
+/**
+ * The reason shown next to a disabled action: the lock (the extension is named), or "could not be checked" when the use of the
+ * feature is unknown. An action is never offered for a feature that is unknown. Empty text: free to use.
+ */
 export function actionLockText(
   set: DatabaseFeatureSet | undefined | null,
   action: LockedAction,
 ): string {
-  return lockText(featureLock(set, FEATURE_OF_ACTION[action]))
+  return lockText(featureLock(set, FEATURE_OF_ACTION[action])) || actionUnknownText(set, action)
 }
+
+/** A blocker that says a check could not be made (contract `notChecked`): it blocks, nothing is allowed that was not checked. */
+export const isNotChecked = (b: { code: string }): boolean => b.code === 'notChecked'
 
 /** The KingresDB component that a refused extension overlaps (the contract's `overlaps`), in words. */
 export const OVERLAP_LABEL: Record<string, string> = {

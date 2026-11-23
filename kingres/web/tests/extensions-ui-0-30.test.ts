@@ -593,3 +593,76 @@ describe('the final contract in the pages', () => {
     expect((await screen.findAllByText(/Extension fixture_index/)).length).toBeGreaterThan(0)
   })
 })
+
+describe('unknown features and checks that were not made', () => {
+  beforeEach(() => {
+    sw('extensions=unknown:sharding')
+    getState().databases.find((d) => d.info.name === 'reports')!.info.sharding.enabled = true
+  })
+
+  it('Distribute table stays off, with "could not be checked on every server"', async () => {
+    await renderApp('/databases/reports')
+    const dist = await screen.findByTestId('distribute-monthly_totals', {}, { timeout: 30_000 })
+    await waitFor(() => expect(dist.textContent).toContain('Could not be checked on every server'))
+    expect(dist).toHaveAttribute('aria-disabled', 'true')
+    await userEvent.setup().click(dist)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    // The features that are known stay as they were.
+    expect(screen.getByTestId('ledger-monthly_totals')).not.toHaveAttribute('aria-disabled')
+  })
+
+  it('the tab says which features could not be checked, and does not say that nothing is locked', async () => {
+    await renderApp(dbTab('reports'))
+    const list = await screen.findByTestId('unknown-list', {}, { timeout: 30_000 })
+    expect(list).toHaveTextContent('Distributed tables')
+    expect(list).toHaveTextContent('Could not be checked on every server')
+    expect(screen.queryByTestId('no-locks')).toBeNull()
+  })
+
+  it('a switch that needs that feature is disabled with the notChecked reason', async () => {
+    await renderApp(dbTab('reports'))
+    const r = await row('fixture_lock')
+    await waitFor(() => expect(aria(r.getByRole('switch'))).toBe('true'))
+    expect(r.getByTestId('not-checked')).toHaveTextContent('Could not be checked')
+    expect(r.getByTestId('switch-reason')).toHaveTextContent(
+      /could not be checked on every server/i,
+    )
+  })
+
+  it('the unknown feature set has no accessibility violations', async () => {
+    const { container } = await renderApp(dbTab('reports'))
+    await screen.findByTestId('unknown-list', {}, { timeout: 30_000 })
+    expect(await axe(container)).toHaveNoViolations()
+  })
+
+  it('notchecked: a plain extension is disabled with the blocker, and nothing starts', async () => {
+    sw('extensions=notchecked')
+    await renderApp(dbTab('shop'))
+    const r = await row('fixture_types')
+    await waitFor(() => expect(aria(r.getByRole('switch'))).toBe('true'))
+    expect(r.getByTestId('not-checked')).toBeInTheDocument()
+    expect(getState().tasks).toHaveLength(0)
+  })
+
+  it('a plan that comes back with a check not made shows it in the dialog', async () => {
+    await renderApp(dbTab('shop'))
+    const s = await toggle('fixture_types')
+    expect(aria(s)).toBeNull()
+    sw('extensions=notchecked')
+    await userEvent.setup().click(s)
+    const d = await dialog(/Turn on fixture_types in shop/)
+    expect(d.getByTestId('plan-blocked')).toBeInTheDocument()
+    expect(d.getByTestId('not-checked')).toBeInTheDocument()
+  })
+  it('converting a columnar table back is not offered either while the use of columnar storage is unknown', async () => {
+    sw('extensions=unknown:columnar')
+    const notes = getState()
+      .databases.find((d) => d.info.name === 'shop')!
+      .tables.find((x) => x.name === 'notes')!
+    notes.storage = { accessMethod: 'columnar' } as typeof notes.storage
+    await renderApp('/databases/shop')
+    const conv = await screen.findByTestId('convert-notes', {}, { timeout: 30_000 })
+    await waitFor(() => expect(conv.textContent).toContain('Could not be checked on every server'))
+    expect(conv).toHaveAttribute('aria-disabled', 'true')
+  })
+})

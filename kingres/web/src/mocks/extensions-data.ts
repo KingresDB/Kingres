@@ -200,6 +200,10 @@ export interface ExtensionsState {
     changed: Set<string>
     /** Extensions whose versions differ between servers (KE003). */
     mismatch: Set<string>
+    /** Features whose use cannot be read on every server (FeatureState unknown). */
+    unknownFeatures: Set<string>
+    /** Every check of a switch-on could not be made (the blocker notChecked). */
+    notChecked: boolean
     /** The next extension or preload task ends failed with this code. */
     failWith: string | null
   }
@@ -244,6 +248,8 @@ export function createExtensionsState(serverIds: string[]): ExtensionsState {
       changed: new Set(),
       mismatch: new Set(),
       failWith: null,
+      unknownFeatures: new Set(),
+      notChecked: false,
     },
   }
 }

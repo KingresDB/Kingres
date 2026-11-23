@@ -23,7 +23,9 @@ const open = ref(false)
 const featureLocks = useFeatureLocks(() => props.databaseName)
 // A database that has the aggregates on can still change or turn them off; only turning them on is locked.
 const lockedReason = () =>
-  aggregates.data.value?.enabled ? '' : featureLocks.reason('configureApproximateAggregates')
+  aggregates.data.value?.enabled
+    ? featureLocks.unknownReason('configureApproximateAggregates')
+    : featureLocks.reason('configureApproximateAggregates')
 </script>
 
 <template>

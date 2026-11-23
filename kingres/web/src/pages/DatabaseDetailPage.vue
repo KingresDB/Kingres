@@ -341,7 +341,7 @@ function storageBlocked(t: Table): string {
                           :blocked-reason="
                             storageBlocked(t) ||
                             (storageKind(t) === 'columnar'
-                              ? ''
+                              ? featureLocks.unknownReason('setTableStorage')
                               : featureLocks.reason('setTableStorage'))
                           "
                           @click="converting = t"

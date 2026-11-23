@@ -138,7 +138,7 @@ const storageReason = computed(() => {
   if (partitioned.value) return 'Convert one partition at a time, in the partitions list below.'
   // Only a conversion to columnar is locked; a columnar table can always be converted back.
   return storageKind({ storage: t.value?.storage }) === 'columnar'
-    ? ''
+    ? featureLocks.unknownReason('setTableStorage')
     : featureLocks.reason('setTableStorage')
 })
 const convertPartitionReason = computed(() => {

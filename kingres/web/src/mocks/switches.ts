@@ -73,6 +73,8 @@
 //   ?extensions=<a>,<b>,...       0.30.0 (extension management; combinable with a comma):
 //                                 locked           fixture_lock is on in "reports": distributed tables, moves, time partitions and columnar storage are locked there
 //                                 pending          the library of fixture_preload is configured, but the instances of one server have not restarted yet
+//                                 unknown:<feature> the use of that feature (sharding, timepart, columnar, ...) cannot be read on every server: state unknown, the actions stay off
+//                                 notchecked       every switch-on is blocked by notChecked (a check could not be made)
 //                                 alerts           the three alerts of extension management are open (extensionDiffers, extensionUnmanaged, preloadDiffers)
 //                                 outage           group 2 has no standby: the restart of its primary is an outage
 //                                 dependents       fixture_types in "reports" has a dependent column (it cannot be turned off)

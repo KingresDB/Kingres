@@ -197,6 +197,22 @@ const MUTANTS = [
     '(EXTENSION_ALERT_KINDS as readonly string[]).includes(a.kind)',
     'true',
   ],
+  [
+    'lib',
+    'an unknown feature is offered',
+    LIB,
+    'return lockText(featureLock(set, FEATURE_OF_ACTION[action])) || actionUnknownText(set, action)',
+    'return lockText(featureLock(set, FEATURE_OF_ACTION[action]))',
+  ],
+  [
+    'lib',
+    'a free feature counts as unknown',
+    LIB,
+    "return featureUnknown(set, feature) ? unknownText(feature) : ''",
+    'return unknownText(feature)',
+  ],
+  ['lib', 'an unknown state is not recognised', LIB, "?.state === 'unknown'", "?.state === 'free'"],
+  ['lib', 'notChecked is not recognised', LIB, "b.code === 'notChecked'", "b.code === 'noCheck'"],
 
   [
     'mock',
@@ -289,6 +305,27 @@ const MUTANTS = [
     MOCK,
     "state === 'on' && blockers.some((b) => b.code === 'libraryNotPreloaded')",
     "state === 'on' && true",
+  ],
+  [
+    'mock',
+    'an unknown feature is reported as free',
+    MOCK,
+    "state: 'unknown',\n          known: false,",
+    "state: 'free',\n          known: false,",
+  ],
+  [
+    'mock',
+    'a feature operation is allowed while the use is unknown',
+    MOCK,
+    'if (!lock && extensionsOf(s).knobs.unknownFeatures.has(f))\n    throw',
+    'if (false)\n    throw',
+  ],
+  [
+    'mock',
+    'an unknown feature does not block a switch',
+    MOCK,
+    'if (x.knobs.unknownFeatures.has(f)) {',
+    'if (false) {',
   ],
 
   [
@@ -395,6 +432,13 @@ const MUTANTS = [
     'src/components/extensions/ExtensionsSummaryCard.vue',
     'const total = computed(() => EXTENSION_ALERT_KINDS.reduce((n, k) => n + counts.value[k], 0))',
     'const total = computed(() => 0)',
+  ],
+  [
+    'page',
+    'an unknown use leaves Convert storage open on a columnar table',
+    'src/pages/DatabaseDetailPage.vue',
+    "? featureLocks.unknownReason('setTableStorage')",
+    "? ''",
   ],
 ]
 

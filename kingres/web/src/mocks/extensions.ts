@@ -117,6 +117,17 @@ export function featureSet(s: MockState, db: string): S['DatabaseFeatureSet'] {
     features: FEATURES.map((f) => {
       const used = inUse(s, rec, f)
       const lock = lockOf(s, db, f)
+      if (!lock && extensionsOf(s).knobs.unknownFeatures.has(f))
+        return {
+          feature: f,
+          state: 'unknown',
+          known: false,
+          inUseCount: null,
+          inUseObjects: [],
+          lockedBy: null,
+          lockReason: null,
+          basis: 'catalogues',
+        } satisfies S['FeatureState']
       return {
         feature: f,
         state: lock ? 'locked' : used.length > 0 ? 'inUse' : 'free',
@@ -134,6 +145,13 @@ export function featureSet(s: MockState, db: string): S['DatabaseFeatureSet'] {
 /** 409 `feature_locked` (KE007) when the feature is locked by an extension: the check every feature operation makes first. */
 export function assertFeatureFree(s: MockState, db: string, f: Feature): void {
   const lock = lockOf(s, db, f)
+  // Fail closed: a feature whose use could not be read on every server is not free.
+  if (!lock && extensionsOf(s).knobs.unknownFeatures.has(f))
+    throw problem(
+      'feature_locked',
+      `The use of ${f} could not be checked on every server, so the action is refused.`,
+      { sqlState: 'KE006' },
+    )
   if (!lock) return
   throw problem(
     'feature_locked',
@@ -285,6 +303,15 @@ function blockersFor(
         basis: 'servers',
       }),
     )
+  if (x.knobs.notChecked)
+    out.push(
+      blocker({
+        code: 'notChecked',
+        reason: 'A check of the switch could not be made on every server.',
+        remedy: 'Bring every server back and try again. Nothing is allowed that was not checked.',
+        basis: 'servers',
+      }),
+    )
   if (x.knobs.old)
     out.push(
       blocker({
@@ -348,6 +375,17 @@ function blockersFor(
       )
   }
   for (const f of e.needsFree) {
+    if (x.knobs.unknownFeatures.has(f)) {
+      out.push(
+        blocker({
+          code: 'notChecked',
+          reason: `The use of ${f} could not be checked on every server.`,
+          remedy: 'Bring every server back and try again. Nothing is allowed that was not checked.',
+          basis: 'servers',
+        }),
+      )
+      continue
+    }
     const lock = lockOf(s, db, f)
     if (lock) {
       out.push(
@@ -394,6 +432,12 @@ function planOf(
   if (e && state === 'on') {
     const fails = (code: string) => blockers.some((b) => b.code === code)
     checks.push(ok_('Registry', `${name} is in the registry (status ${e.status}).`))
+    if (fails('notChecked'))
+      checks.push({
+        name: 'Features in use',
+        state: 'notChecked',
+        detail: 'Could not be checked on every server.',
+      })
     checks.push(
       fails('packageMissing') || fails('versionDiffers')
         ? { name: 'Packages on every server', state: 'failed', detail: 'See the blockers.' }
@@ -1059,6 +1103,10 @@ export function applyExtensionsSwitch(entry: string, s: MockState): void {
       '10.0.0.12',
     )
   }
+  // The use of a feature cannot be read on every server (FeatureState unknown; a switch that needs it free is notChecked).
+  const unk = /^unknown:([a-z]+)$/.exec(entry)
+  if (unk) x.knobs.unknownFeatures.add(unk[1] as string)
+  if (entry === 'notchecked') x.knobs.notChecked = true
   // A group with no standby: its primary restarts as an outage.
   if (entry === 'outage') {
     const g = s.groups.find((y) => y.id === 2)

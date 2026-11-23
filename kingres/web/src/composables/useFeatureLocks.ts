@@ -6,11 +6,20 @@
 // (an older server, a failed read) locks nothing: the SQL level is the guard, so the button is a courtesy, never the rule.
 import { computed, type MaybeRefOrGetter } from 'vue'
 import { useFeatureSet } from '@/api/queries'
-import { actionLockText, featureLocks, type LockedAction } from '@/lib/extensions'
+import {
+  actionLockText,
+  actionUnknownText,
+  featureLocks,
+  unknownFeatures,
+  type LockedAction,
+} from '@/lib/extensions'
 
 export function useFeatureLocks(database: MaybeRefOrGetter<string>) {
   const set = useFeatureSet(database)
   const locks = computed(() => featureLocks(set.data.value))
+  const unknown = computed(() => unknownFeatures(set.data.value))
   const reason = (action: LockedAction): string => actionLockText(set.data.value, action)
-  return { set, locks, reason }
+  /** Only the "could not be checked" part: for an action that a lock does not stop but an unknown use still does. */
+  const unknownReason = (action: LockedAction): string => actionUnknownText(set.data.value, action)
+  return { set, locks, unknown, reason, unknownReason }
 }

@@ -33,6 +33,8 @@ import {
   DIGEST_TONE,
   entryDigest,
   featureLocks,
+  unknownFeatures,
+  unknownText,
   hasNewerTested,
   lackingServers,
   needsConfirmation,
@@ -57,6 +59,7 @@ const items = computed(() => catalogue.data.value?.items ?? [])
 const completeness = computed(() => completenessOf(catalogue.data.value))
 useCompletenessAnnouncement(completeness, 'list of extensions')
 const locks = computed(() => featureLocks(features.data.value))
+const unknown = computed(() => unknownFeatures(features.data.value))
 
 // --- planning ----------------------------------------------------------------------------------------
 const plan = ref<ExtensionSwitchPlan | null>(null)
@@ -129,10 +132,18 @@ function reasonId(e: DatabaseExtensionCatalogueEntry): string {
   <div class="stack-lg" data-testid="extensions-tab">
     <section aria-labelledby="ext-features-h" class="stack">
       <h2 id="ext-features-h">Features of this database</h2>
-      <p v-if="locks.length === 0" class="muted" data-testid="no-locks">
+      <p v-if="locks.length === 0 && unknown.length === 0" class="muted" data-testid="no-locks">
         No extension locks a feature in this database.
       </p>
-      <ul v-else class="stack" data-testid="lock-list">
+      <ul v-if="unknown.length > 0" class="stack" data-testid="unknown-list">
+        <li v-for="f in unknown" :key="f" class="notice tone-warn">
+          <span aria-hidden="true">&#9650;</span>
+          <span
+            ><strong>{{ FEATURE_LABEL[f] }}:</strong> {{ unknownText(f) }}</span
+          >
+        </li>
+      </ul>
+      <ul v-if="locks.length > 0" class="stack" data-testid="lock-list">
         <li v-for="l in locks" :key="l.feature" class="notice tone-warn">
           <span aria-hidden="true">&#9650;</span>
           <span>

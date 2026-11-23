@@ -6,7 +6,7 @@
 // are listed as they are. There is never an option to cascade.
 import { RouterLink } from 'vue-router'
 import SafeName from '../SafeName.vue'
-import { blockerLines, blockerTarget } from '@/lib/extensions'
+import { blockerLines, blockerTarget, isNotChecked } from '@/lib/extensions'
 import type { SwitchBlocker } from '@/api/types'
 
 defineProps<{ blockers: SwitchBlocker[]; database: string }>()
@@ -20,6 +20,9 @@ function tableLink(database: string, object: string) {
 <template>
   <ul class="blockers" data-testid="blockers">
     <li v-for="b in blockers" :key="b.code + b.reason" :data-code="b.code">
+      <span v-if="isNotChecked(b)" class="badge tone-warn" data-testid="not-checked">
+        <span aria-hidden="true">?</span> Could not be checked
+      </span>
       <strong><SafeName :value="b.reason" kind="text" :max="400" multiline /></strong>
       <span> <SafeName :value="b.remedy" kind="text" :max="400" multiline /></span>
       <span v-if="b.sqlState" class="muted mono"> SQLSTATE {{ b.sqlState }}</span>

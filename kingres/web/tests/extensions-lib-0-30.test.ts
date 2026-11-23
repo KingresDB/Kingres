@@ -7,7 +7,12 @@
 import { describe, expect, it } from 'vitest'
 import {
   actionLockText,
+  actionUnknownText,
   countByKind,
+  featureUnknown,
+  isNotChecked,
+  unknownFeatures,
+  unknownText,
   entryDigest,
   worstDigest,
   featureLock,
@@ -33,7 +38,7 @@ import type {
 
 const feature = (
   f: DatabaseFeatureSet['features'][number]['feature'],
-  state: 'free' | 'inUse' | 'locked',
+  state: 'free' | 'inUse' | 'locked' | 'unknown',
   lockedBy: string | null = null,
   lockReason: string | null = null,
 ): DatabaseFeatureSet['features'][number] => ({
@@ -427,5 +432,52 @@ describe('the alerts of extension management', () => {
       extensionUnmanaged: 0,
       preloadDiffers: 1,
     })
+  })
+})
+
+describe('a feature whose use could not be checked (state unknown)', () => {
+  const unknownSet = set(
+    feature('sharding', 'unknown'),
+    feature('columnar', 'free'),
+    feature('timepart', 'locked', 'x', 'r'),
+  )
+
+  it('is named, and the others are not', () => {
+    expect(featureUnknown(unknownSet, 'sharding')).toBe(true)
+    expect(featureUnknown(unknownSet, 'columnar')).toBe(false)
+    expect(featureUnknown(unknownSet, 'timepart')).toBe(false)
+    expect(featureUnknown(undefined, 'sharding')).toBe(false)
+    expect(unknownFeatures(unknownSet)).toEqual(['sharding'])
+  })
+
+  it('is not a lock: no extension is named for it', () => {
+    expect(featureLock(unknownSet, 'sharding')).toBeNull()
+    expect(featureLocks(unknownSet).map((l) => l.feature)).toEqual(['timepart'])
+  })
+
+  it('every action that needs it gets the "could not be checked" text, so it is never enabled', () => {
+    for (const action of ['distributeTable', 'distributeSchema'] as const) {
+      const text = actionLockText(unknownSet, action)
+      expect(text, action).toContain('Could not be checked on every server')
+      expect(text).toBe(actionUnknownText(unknownSet, action))
+    }
+    expect(actionLockText(unknownSet, 'distributeTable')).toBe(unknownText('sharding'))
+  })
+
+  it('an action of a known feature is free, and a lock still names its extension', () => {
+    expect(actionLockText(unknownSet, 'setTableStorage')).toBe('')
+    expect(actionLockText(unknownSet, 'putPartitionPolicy')).toContain('Locked by x')
+    expect(actionUnknownText(unknownSet, 'putPartitionPolicy')).toBe('')
+  })
+
+  it('the notChecked blocker is recognised', () => {
+    expect(isNotChecked({ code: 'notChecked' })).toBe(true)
+    expect(isNotChecked({ code: 'featureInUse' })).toBe(false)
+  })
+
+  it('switchView: a notChecked blocker disables the switch and is given as the reason', () => {
+    const v = switchView(entry({ sw: { canTurnOn: false, blockers: [blocker('notChecked')] } }))
+    expect(v).toMatchObject({ disabled: true, libraryStep: false })
+    expect(v.blockers.map((b) => b.code)).toEqual(['notChecked'])
   })
 })

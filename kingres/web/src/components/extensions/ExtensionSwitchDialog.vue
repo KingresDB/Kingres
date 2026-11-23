@@ -100,7 +100,8 @@ const invalidate = computed(() => [
       <li v-for="c in plan.checks" :key="c.name">
         <span v-if="c.state === 'ok'" aria-hidden="true">&#10003;</span>
         <span v-else-if="c.state === 'failed'" aria-hidden="true">&#10006;</span>
-        <span v-else aria-hidden="true">-</span>
+        <span v-else aria-hidden="true">?</span>
+        <span v-if="c.state === 'notChecked'" class="badge tone-warn">Could not be checked</span>
         <strong>{{ c.name }}:</strong>
         <SafeName :value="c.detail" kind="text" :max="300" multiline />
       </li>

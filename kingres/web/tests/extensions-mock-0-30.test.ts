@@ -791,3 +791,51 @@ describe('the answers of the final contract', () => {
     ).toEqual(['extensionDiffers', 'extensionUnmanaged', 'preloadDiffers'])
   })
 })
+
+describe('a feature whose use cannot be read (unknown) and a check that was not made (notChecked)', () => {
+  it('the feature set says unknown, known false, no count, no objects', async () => {
+    sw('extensions=unknown:sharding')
+    const f = await feature('shop', 'sharding')
+    expect(f).toMatchObject({
+      state: 'unknown',
+      known: false,
+      inUseCount: null,
+      inUseObjects: [],
+      lockedBy: null,
+    })
+    ok(await endpoints.getDatabaseFeatureSet('shop'), 'DatabaseFeatureSet')
+    expect((await feature('shop', 'columnar')).state).toBe('free')
+  })
+
+  it('a switch that needs the feature free is blocked by notChecked, never allowed', async () => {
+    sw('extensions=unknown:sharding')
+    const p = await endpoints.planDatabaseExtensionSwitch('reports', 'fixture_lock', {
+      state: 'on',
+    })
+    expect(p.allowed).toBe(false)
+    expect(p.blockers.map((b) => b.code)).toContain('notChecked')
+    expect(p.checks.some((c) => c.state === 'notChecked')).toBe(true)
+    expect((await row('reports', 'fixture_lock')).switch.canTurnOn).toBe(false)
+  })
+
+  it('a feature operation is refused while its use is unknown (fail closed)', async () => {
+    sw('extensions=unknown:sharding')
+    const r = await refused(
+      endpoints.distributeTable('reports', 'public', 'monthly_totals', {
+        method: 'hash',
+        distributionColumn: 'id',
+      }),
+    )
+    expect(r).toMatchObject({ status: 409, code: 'feature_locked', sqlState: 'KE006' })
+  })
+
+  it('notchecked: every switch-on is blocked by notChecked, and the install is refused', async () => {
+    sw('extensions=notchecked')
+    const p = await endpoints.planDatabaseExtensionSwitch('shop', 'fixture_types', { state: 'on' })
+    expect(p.allowed).toBe(false)
+    expect(p.blockers[0]!.code).toBe('notChecked')
+    expect(
+      (await refused(endpoints.installDatabaseExtension('shop', { name: 'fixture_types' }))).status,
+    ).toBe(409)
+  })
+})

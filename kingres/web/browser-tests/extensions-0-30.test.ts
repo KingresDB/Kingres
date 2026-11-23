@@ -239,6 +239,31 @@ const STATES: State[] = [
     close: closeDialog,
   },
   {
+    name: 'database tab: a feature that could not be checked, and a switch that needs it',
+    route: '/databases/reports?tab=extensions',
+    open: async () => {
+      await fresh(['unknown:sharding'])
+      await waitFor('[data-testid="unknown-list"]')
+      await waitFor('[data-testid="ext-fixture_lock"] [data-testid="not-checked"]')
+    },
+  },
+  {
+    name: 'database page: Distribute table is off because the use could not be checked',
+    route: '/databases/reports',
+    open: async () => {
+      await fresh(['unknown:sharding'], true)
+      await page.waitForFunction(
+        () =>
+          document
+            .querySelector('[data-testid="distribute-monthly_totals"]')
+            ?.textContent?.includes('Could not be checked on every server'),
+        { timeout: 30_000 },
+      )
+      await sleep(300)
+    },
+    close: () => fresh(),
+  },
+  {
     name: 'database page: the actions that an extension locks, with the reason',
     route: '/databases/reports',
     open: async () => {
