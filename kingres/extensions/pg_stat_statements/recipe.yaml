@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026 RooyeKhat Media Co
+#
+# Recipe of the extension pg_stat_statements: part of the PostgreSQL contrib tree of this repository, built with the server by "make world" and packaged with it.
+# There is no external source to pin and no binary in git. The digests of the files that a build produces go into extensions.yaml only for extensions
+# that are not contrib.
+name: pg_stat_statements
+source: contrib
+license: PostgreSQL
+build: [make-world]

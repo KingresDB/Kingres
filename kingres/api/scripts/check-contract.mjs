@@ -650,7 +650,7 @@ for (const [n, prop] of [['SetupTaskSummary', 'detail'], ['NodeStateInfo', 'inte
     listExtensionCatalog: ['get', 'kingres_readonly'], getExtensionCatalogEntry: ['get', 'kingres_readonly'], getExtensionPackages: ['get', 'kingres_readonly'],
     listDatabaseExtensions: ['get', 'kingres_readonly'], installDatabaseExtension: ['post', 'kingres_admin'], updateDatabaseExtension: ['put', 'kingres_admin'],
     removeDatabaseExtension: ['delete', 'kingres_admin'], getDatabaseExtensionCatalogue: ['get', 'kingres_readonly'], planDatabaseExtensionSwitch: ['post', 'kingres_readonly'],
-    getDatabaseFeatureSet: ['get', 'kingres_readonly'], getPreloadLibraries: ['get', 'kingres_readonly'], setPreloadLibraries: ['put', 'kingres_admin'], checkPreloadLibraries: ['post', 'kingres_admin'],
+    getDatabaseFeatureSet: ['get', 'kingres_readonly'], getPreloadLibraries: ['get', 'kingres_readonly'], setPreloadLibraries: ['put', 'kingres_admin'], checkPreloadLibraries: ['post', 'kingres_admin'], planPreloadLibraries: ['post', 'kingres_readonly'],
   };
   for (const [id, [method, role]] of Object.entries(ADDED)) {
     const o = opById.get(id);
@@ -661,15 +661,27 @@ for (const [n, prop] of [['SetupTaskSummary', 'detail'], ['NodeStateInfo', 'inte
   }
   // The operations that start a task answer 202; the read-only ones never do.
   for (const id of ['installDatabaseExtension', 'updateDatabaseExtension', 'removeDatabaseExtension', 'setPreloadLibraries', 'checkPreloadLibraries']) if (!respCodes(id).includes('202')) fail(id, 'must list 202');
-  for (const id of ['listExtensionCatalog', 'getDatabaseExtensionCatalogue', 'planDatabaseExtensionSwitch', 'getDatabaseFeatureSet', 'getPreloadLibraries']) if (respCodes(id).includes('202')) fail(id, 'is read-only and must not start a task');
+  for (const id of ['listExtensionCatalog', 'getDatabaseExtensionCatalogue', 'planDatabaseExtensionSwitch', 'getDatabaseFeatureSet', 'getPreloadLibraries', 'planPreloadLibraries']) if (respCodes(id).includes('202')) fail(id, 'is read-only and must not start a task');
   for (const id of ['installDatabaseExtension', 'updateDatabaseExtension', 'removeDatabaseExtension']) if (!opDesc(id).includes('unsupported_operation')) fail(id, 'must say that it answers unsupported_operation until the extension side exists');
   for (const n of ['InstallExtensionRequest', 'UpdateExtensionRequest', 'ExtensionSwitchPlanRequest', 'PreloadUpdateRequest', 'PreloadCheckRequest']) if (schemas[n]?.additionalProperties !== false) fail(n, 'must be closed (additionalProperties: false)');
   for (const c of ['extension_not_listed', 'extension_refused', 'server_requirement_missing', 'extension_has_dependents', 'feature_locked', 'preload_rolled_back']) if (!problemCodes.has(c)) fail('ProblemCode', 'missing ' + c);
   for (const k of ['extension.install', 'extension.update', 'extension.remove', 'preload.update', 'preload.check']) if (!(schemas.TaskKind?.enum ?? []).includes(k)) fail('TaskKind', 'missing ' + k);
   if (!(schemas.TaskSubject?.properties?.type?.enum ?? []).includes('extension')) fail('TaskSubject', 'type must include extension');
-  for (const a of ['installDatabaseExtension', 'updateDatabaseExtension', 'removeDatabaseExtension', 'planDatabaseExtensionSwitch', 'setPreloadLibraries', 'checkPreloadLibraries']) if (!(schemas.AuditAction?.enum ?? []).includes(a)) fail('AuditAction', 'missing ' + a);
+  for (const a of ['installDatabaseExtension', 'updateDatabaseExtension', 'removeDatabaseExtension', 'planDatabaseExtensionSwitch', 'setPreloadLibraries', 'checkPreloadLibraries', 'planPreloadLibraries']) if (!(schemas.AuditAction?.enum ?? []).includes(a)) fail('AuditAction', 'missing ' + a);
   for (const k of ['extensionDiffers', 'extensionUnmanaged', 'preloadDiffers']) if (!(schemas.AlertKind?.enum ?? []).includes(k)) fail('AlertKind', 'missing ' + k);
   if (JSON.stringify(schemas.FeatureName?.enum) !== '["sharding","moves","timepart","columnar","ledger","sketch","pushdown"]') fail('FeatureName', 'enum must be the seven features of the design');
+  // Bundled delivery: only tested versions ship in the package, nothing is downloaded, and the digests of the files are checked before a switch is turned on.
+  for (const [n, p] of [['ExtensionCatalogEntry', 'bundled'], ['ExtensionCatalogEntry', 'testedVersion'], ['ExtensionCatalogEntry', 'overlaps'], ['DatabaseExtensionCatalogueEntry', 'bundled'], ['DatabaseExtensionCatalogueEntry', 'digestState'], ['ExtensionServerState', 'digestState'], ['ExtensionPackageFiles', 'digestState'], ['DatabaseExtensionCatalogueEntry', 'reason'], ['DatabaseExtensionCatalogueEntry', 'sqlState'], ['DatabaseExtensionCatalogueEntry', 'preloadLibraries']]) {
+    if (!schemas[n]?.properties?.[p]) fail(n, p + ' is missing');
+    if (!(schemas[n]?.required ?? []).includes(p)) fail(n, p + ' must be required');
+  }
+  if (!(schemas.ExtensionClass?.enum ?? []).includes('refused')) fail('ExtensionClass', 'must have the class refused');
+  for (const n of ['unsupported', 'unsupportedReasons']) {
+    if (!schemas.ClusterOverview?.properties?.[n]) fail('ClusterOverview', n + ' is missing');
+    if ((schemas.ClusterOverview?.required ?? []).includes(n)) fail('ClusterOverview', n + ' must stay optional (additive change)');
+  }
+  for (const needle of ['nothing is downloaded', 'extensions-allow-unlisted', 'never overrides']) if (!opDesc('installDatabaseExtension').includes(needle)) fail('installDatabaseExtension', 'description must mention ' + needle);
+  if (JSON.stringify(Object.keys(schemas.ExtensionCatalogEntry?.properties ?? {}).filter((k) => /url|download/i.test(k))) !== '[]') fail('ExtensionCatalogEntry', 'has no download or URL member');
   if (!(schemas.DatabaseFeatureSet?.required ?? []).includes('source')) fail('DatabaseFeatureSet', 'source must be required (it says whether the answer waits for the extension view)');
 }
 // ------------------------------------------------------------------ report

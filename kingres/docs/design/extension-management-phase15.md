@@ -366,6 +366,20 @@ An operation on an extension is a **cluster operation of one database** and is d
 
 The SQL form is the primary mechanism, so a person using `psql` gets the same safety as the console.
 
+### The seams: what the control plane calls in `kingres_shard`
+
+The control plane (`kingres/control-plane/internal/ops/ext_tasks.go`, the interface `clusterExt`, and `ext_state.go`) is built against these objects of the sharding extension; the `kingres_shard` increments (2 and 3b) must provide them with these names and shapes. Each is called through the map group primary, as the service role, and answers in one distributed transaction.
+
+| Object | Shape | Used by | Source |
+|---|---|---|---|
+| `kingres.switch_extension_on(name text, version text, schema text)` | `version` and `schema` may be NULL (the registry's default and schema); runs the registry check, the version agreement, `CREATE EXTENSION` on every node of the placement and the `extension_registry` row; refuses with `KE001` to `KE007` | task `extension.install` | named in "Switching on" |
+| `kingres.switch_extension_off(name text)` | no cascade; `KE008` while objects depend on it | task `extension.remove` | named in "Switching on" |
+| `kingres.update_extension(name text, version text)` | **seam, new in this design (not named before):** `ALTER EXTENSION ... UPDATE TO version` on every node in one transaction, with the same registry, version and file checks as the install; refuses with `KE001` (a version the registry does not list), `KE003` (the nodes disagree on the files) or `KE004`; the extension must be installed and managed | task `extension.update` | this section |
+| `kingres.create_restore_point(name text)` | a coordinated restore point of every group (phase 5) | task `extension.update`, before the update | phase 5 |
+| `kingres.feature_set` (view), `kingres.feature_in_use(feature)`, `kingres.feature_locked(feature)`, `kingres.extension_registry` (table) | as in "The feature set" | `getDatabaseFeatureSet` (until then derived from the catalogues, `source: catalogues`) | "Feature sets and mutual locks" |
+
+`kingresd` detects the three functions with `to_regprocedure` (`switch_extension_on(text,text,text)`, `switch_extension_off(text)`, `update_extension(text,text)`); while any is missing, the three extension tasks answer 422 `unsupported_operation`, so the extension side provides them together.
+
 ### Version agreement
 
 - The registry names exact versions. `CREATE EXTENSION x VERSION v` with a `v` that the registry does not list is `KE001`; without `VERSION` the registry's default for the major is used (not the control file's default, which may be newer than what was tested).

@@ -1,0 +1,791 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 RooyeKhat Media Co
+
+package ops
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extregistry"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/peerclient"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
+)
+
+// The read side of extension management (phase 15, contract 0.30.0): the registry, the extensions of a database, the catalogue of switches, the plan of a
+// switch and the feature set. All of it is read-only. The registry is embedded; the state is read live from every server through extReader.
+
+// ownExtensions are the extensions of KingresDB itself: listed in a database, never switched by the registry.
+var ownExtensions = map[string]bool{"kingres_shard": true, "kingres_ledger": true, "kingres_columnar": true, "kingres_timepart": true, "kingres_sketch": true}
+
+// Codes of SwitchBlocker.
+const (
+	blkNotListed     = "extensionNotListed"
+	blkRefused       = "extensionRefused"
+	blkFeatureInUse  = "featureInUse"
+	blkFeatureLocked = "featureLocked"
+	blkLibrary       = "libraryNotPreloaded"
+	blkPackage       = "packageMissing"
+	blkNotBundled    = "notBundled"
+	blkFilesMissing  = "filesMissing"
+	blkFilesDiffer   = "filesDiffer"
+	blkVersionDiffer = "versionDiffers"
+	blkRequirement   = "requirementMissing"
+	blkDependents    = "hasDependents"
+	blkInstalled     = "alreadyInstalled"
+	blkNotInstalled  = "notInstalled"
+	blkUnreachable   = "serverUnreachable"
+)
+
+// SQLSTATEs of the sharding extension that a blocker corresponds to.
+const (
+	ke001 = "KE001"
+	ke002 = "KE002"
+	ke003 = "KE003"
+	ke004 = "KE004"
+	ke006 = "KE006"
+	ke007 = "KE007"
+	ke008 = "KE008"
+)
+
+func (o *Ops) registry() *extregistry.Registry {
+	if o.ExtRegistry != nil {
+		return o.ExtRegistry
+	}
+	return extregistry.Default()
+}
+
+func strp(s string) *string { return &s }
+
+func nzs(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
+}
+
+func toAPIEntry(e extregistry.Entry) api.ExtensionCatalogEntry {
+	out := api.ExtensionCatalogEntry{
+		Name: e.Name, Summary: e.Summary, Status: apiStatus(e.Status), Classes: nzs(e.Classes), Placement: e.Placement,
+		Versions: []api.ExtensionVersions{}, PreloadLibraries: nzs(e.Preload), NeedsPreload: e.NeedsPreload, Requires: nzs(e.Requires),
+		Locks: nzs(e.Locks), NeedsFree: nzs(e.NeedsFree), Limits: nzs(e.Limits), TrustedOK: e.TrustedOK, Network: e.Network, Bundled: e.Bundled,
+		Compatibility: compat(e),
+	}
+	if e.Reason != "" {
+		out.Reason = strp(e.Reason)
+	}
+	if e.SQLState != "" {
+		out.SQLState = strp(e.SQLState)
+	}
+	if e.Overlaps != "" {
+		out.Overlaps = strp(e.Overlaps)
+	}
+	if e.Schema != "" {
+		out.Schema = strp(e.Schema)
+	}
+	if e.TestedVersion != "" {
+		out.TestedVersion = strp(e.TestedVersion)
+	}
+	if len(e.Preload) > 0 {
+		r := e.PreloadRank
+		out.PreloadRank = &r
+	}
+	for _, v := range e.Versions {
+		out.Versions = append(out.Versions, api.ExtensionVersions{Major: v.Major, Versions: nzs(v.Versions), DefaultVersion: v.Default})
+	}
+	return out
+}
+
+// apiStatus maps the status of the file (local-only) to the enum of the contract (localOnly).
+func apiStatus(s string) string {
+	if s == extregistry.StatusLocalOnly {
+		return "localOnly"
+	}
+	return s
+}
+
+func compat(e extregistry.Entry) api.ExtensionCompatibility {
+	c := api.ExtensionCompatibility{Colour: e.Colour(), Limits: nzs(e.Limits), Conflicts: []api.ExtensionConflict{}}
+	for _, x := range e.Conflicts {
+		c.Conflicts = append(c.Conflicts, api.ExtensionConflict{Feature: x.Feature, Text: x.Text})
+	}
+	return c
+}
+
+// ExtensionCatalog is listExtensionCatalog.
+func (o *Ops) ExtensionCatalog() api.ExtensionCatalog {
+	r := o.registry()
+	out := api.ExtensionCatalog{Revision: r.Revision(), Items: []api.ExtensionCatalogEntry{}}
+	for _, e := range r.Entries() {
+		out.Items = append(out.Items, toAPIEntry(e))
+	}
+	return out
+}
+
+// ExtensionCatalogEntry is getExtensionCatalogEntry.
+func (o *Ops) ExtensionCatalogEntry(name string) (api.ExtensionCatalogEntry, error) {
+	e, ok := o.registry().Lookup(name)
+	if !ok {
+		return api.ExtensionCatalogEntry{}, problem.New(problem.NotFound, fmt.Sprintf("The registry has no extension %q.", name))
+	}
+	return toAPIEntry(e), nil
+}
+
+// ---------------------------------------------------------------- reading the servers
+
+// gathered is the state of every server for one database.
+type gathered struct {
+	states  []extServerState // this server first, then the others by id
+	missing []api.MissingServer
+}
+
+func (g gathered) reachable() []extServerState {
+	var out []extServerState
+	for _, s := range g.states {
+		if s.Reachable {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func missingReason(err error) string {
+	var ae *peerclient.APIError
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.As(err, &ae):
+		return "refused"
+	case errors.Is(err, peerclient.ErrUnreachable):
+		return "unreachable"
+	}
+	return "unreachable"
+}
+
+// gather reads this server and every other server. A server that cannot be read is listed as missing, never skipped silently.
+func (o *Ops) gather(ctx context.Context, db string, paths []string) gathered {
+	servers := []string{o.ServerHost}
+	for _, s := range o.others(ctx) {
+		servers = append(servers, s.ID)
+	}
+	sort.Strings(servers[1:])
+	var g gathered
+	rd := o.extReaderOrDefault()
+	for _, s := range servers {
+		st, err := rd.ServerState(ctx, s, db, paths)
+		if err != nil {
+			g.states = append(g.states, extServerState{Server: s})
+			g.missing = append(g.missing, api.MissingServer{ServerID: s, Reason: missingReason(err)})
+			continue
+		}
+		st.Server, st.Reachable = s, true
+		g.states = append(g.states, st)
+	}
+	return g
+}
+
+// allPaths are the files of every bundled entry of the registry (for every major: the server's own major decides which are checked).
+func (o *Ops) allPaths() []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, e := range o.registry().Entries() {
+		for _, f := range e.Files {
+			if !seen[f.Path] {
+				seen[f.Path] = true
+				out = append(out, f.Path)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// checkDatabase answers 404 for a database that does not exist or that kingresd does not manage the way the operations need.
+func (o *Ops) checkDatabase(ctx context.Context, db string) error {
+	if !dbNameRE.MatchString(db) || protectedDB[db] {
+		return problem.New(problem.NotFound, "No such database.")
+	}
+	if o.extDatabaseExistsOverride != nil {
+		return o.extDatabaseExistsOverride(ctx, db)
+	}
+	err := o.asService(ctx, sysdb.Database, func(tx pgx.Tx) error {
+		ok, err := dbExists(ctx, tx, db)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return problem.New(problem.NotFound, fmt.Sprintf("Database %q does not exist.", db))
+		}
+		return nil
+	})
+	return wrap(err)
+}
+
+// ---------------------------------------------------------------- the extensions of a database
+
+// digestStateOf is the state of the files of an entry on one server.
+func digestStateOf(e extregistry.Entry, st extServerState) string {
+	switch {
+	case !st.Reachable || (len(e.FilesFor(st.Major)) > 0 && st.DigestsErr != ""):
+		return "unknown"
+	}
+	s, _ := e.CheckFiles(st.Major, st.Digests)
+	return s
+}
+
+// ListDatabaseExtensions is listDatabaseExtensions.
+func (o *Ops) ListDatabaseExtensions(ctx context.Context, db string) (api.DatabaseExtensionList, error) {
+	out := api.DatabaseExtensionList{Items: []api.DatabaseExtension{}}
+	if err := o.checkDatabase(ctx, db); err != nil {
+		return out, err
+	}
+	g := o.gather(ctx, db, nil)
+	out.Partial, out.MissingServers = len(g.missing) > 0, g.missing
+	major := majorOf(g.states)
+	names := map[string]bool{}
+	for _, s := range g.reachable() {
+		for n := range s.Installed {
+			names[n] = true
+		}
+	}
+	sorted := make([]string, 0, len(names))
+	for n := range names {
+		sorted = append(sorted, n)
+	}
+	sort.Strings(sorted)
+	reg := o.registry()
+	for _, n := range sorted {
+		d := api.DatabaseExtension{Name: n, Nodes: []api.DatabaseExtensionNode{}}
+		versions, schemas := map[string]bool{}, map[string]bool{}
+		missingSomewhere := false
+		for _, s := range g.states {
+			node := api.DatabaseExtensionNode{ServerID: s.Server}
+			if in, ok := s.Installed[n]; s.Reachable && ok {
+				node.Version, node.Schema = strp(in.Version), strp(in.Schema)
+				versions[in.Version], schemas[in.Schema] = true, true
+			} else if s.Reachable {
+				missingSomewhere = true
+			}
+			d.Nodes = append(d.Nodes, node)
+		}
+		if len(versions) == 1 {
+			for v := range versions {
+				d.Version = strp(v)
+			}
+		}
+		if len(schemas) == 1 {
+			for v := range schemas {
+				d.Schema = strp(v)
+			}
+		}
+		e, listed := reg.Lookup(n)
+		switch {
+		case len(versions) > 1 || len(schemas) > 1 || missingSomewhere:
+			d.State = "partial"
+		case listed || ownExtensions[n]:
+			d.State = "managed"
+		default:
+			d.State = "unmanaged"
+		}
+		if listed && e.Installable() {
+			if v, ok := e.VersionsFor(major); ok {
+				d.TargetVersion = strp(v.Default)
+				d.UpdateAvailable = d.Version != nil && compareVersions(v.Default, *d.Version) > 0
+			}
+		}
+		out.Items = append(out.Items, d)
+	}
+	return out, nil
+}
+
+// ---------------------------------------------------------------- the files of every server
+
+// GetExtensionPackages is getExtensionPackages.
+func (o *Ops) GetExtensionPackages(ctx context.Context) api.ExtensionPackages {
+	out := api.ExtensionPackages{Items: []api.ExtensionPackageServer{}}
+	g := o.gather(ctx, "postgres", o.allPaths())
+	out.Partial, out.MissingServers = len(g.missing) > 0, g.missing
+	for _, st := range g.reachable() {
+		ps := api.ExtensionPackageServer{ServerID: st.Server, Extensions: []api.ExtensionPackageFiles{}}
+		for _, e := range o.registry().Entries() {
+			if !e.Installable() {
+				continue
+			}
+			f := api.ExtensionPackageFiles{Name: e.Name}
+			if v, ok := st.Available[e.Name]; ok {
+				f.Version = strp(v)
+			}
+			f.DigestState = digestStateOf(e, st)
+			// libraryPresent: the registry knows the library file of an entry that lists a .so; for an entry without one the answer is null (no library, or not known).
+			for _, fl := range e.FilesFor(st.Major) {
+				if strings.HasSuffix(fl.Path, ".so") {
+					present := st.Digests[fl.Path] != ""
+					f.LibraryPresent = &present
+					if present {
+						f.LibraryDigest = strp(st.Digests[fl.Path])
+					}
+				}
+			}
+			if files := e.FilesFor(st.Major); len(files) > 0 {
+				state := f.DigestState
+				if state == "match" || state == "mismatch" || state == "missing" {
+					m := state == "match"
+					f.Matches = &m
+				}
+			}
+			ps.Extensions = append(ps.Extensions, f)
+		}
+		out.Items = append(out.Items, ps)
+	}
+	return out
+}
+
+// ---------------------------------------------------------------- the switches
+
+func mkBlocker(code, reason, remedy, sqlstate, basis string, objects ...string) api.SwitchBlocker {
+	b := api.SwitchBlocker{Code: code, Reason: reason, Remedy: remedy, Count: len(objects), Objects: objects, Basis: basis}
+	if b.Objects == nil {
+		b.Objects = []string{}
+	}
+	if sqlstate != "" {
+		b.SQLState = strp(sqlstate)
+	}
+	return b
+}
+
+func firstN(s []string, n int) []string {
+	if len(s) > n {
+		return s[:n]
+	}
+	return s
+}
+
+// switchFacts is everything the decision about one switch needs; the decision itself (onBlockers, offBlockers) is a function of it.
+type switchFacts struct {
+	g            gathered
+	major        int
+	features     map[string]featureUse
+	featuresKnow bool
+	// dependents of the extension in the database (for turning off).
+	dependents      int
+	dependentObject []string
+	version         string // the requested version, "" for the default
+}
+
+// installedAnywhere: the extension is installed in the database on at least one reachable server.
+func installedAnywhere(g gathered, name string) bool {
+	for _, s := range g.reachable() {
+		if _, ok := s.Installed[name]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// onBlockers lists what keeps an extension from being switched on now. The order is the order of the design: the registry first, then the packages, the
+// server requirements and the features. A refused extension has no other blocker: nothing else matters. The escape hatch lets an unlisted extension
+// through the registry check and nothing else; it never lets a refused one through.
+func (o *Ops) onBlockers(name string, e extregistry.Entry, listed bool, f switchFacts) []api.SwitchBlocker {
+	var out []api.SwitchBlocker
+	switch {
+	case !listed && o.ExtAllowUnlisted:
+		// accepted as unsupported: no registry facts exist, so only the generic server checks below do not apply either
+	case !listed:
+		return []api.SwitchBlocker{mkBlocker(blkNotListed, fmt.Sprintf("The extension %s is not in the registry of supported extensions.", name),
+			"Ask an administrator to have it reviewed and added to the registry.", ke001, "registry")}
+	case e.Status == extregistry.StatusRefused:
+		return []api.SwitchBlocker{mkBlocker(blkRefused, e.Reason, "It cannot be switched on: it duplicates a function of KingresDB.", ke002, "registry")}
+	}
+	if len(f.g.missing) > 0 {
+		ids := make([]string, 0, len(f.g.missing))
+		for _, m := range f.g.missing {
+			ids = append(ids, m.ServerID)
+		}
+		out = append(out, mkBlocker(blkUnreachable, "A server could not be read, so nothing is known about its files.", "Bring the server back, then try again.", ke004, "servers", ids...))
+	}
+	if installedAnywhere(f.g, name) {
+		out = append(out, mkBlocker(blkInstalled, "The extension is installed in this database.", "Nothing to do.", "", "servers"))
+	}
+	if !listed {
+		return out
+	}
+	if !e.Bundled {
+		out = append(out, mkBlocker(blkNotBundled, fmt.Sprintf("The extension %s is not built into this package of KingresDB.", name),
+			"Only tested versions ship inside the package; use a package that contains it.", ke001, "registry"))
+	}
+	if f.version != "" && !e.HasVersion(f.major, f.version) {
+		out = append(out, mkBlocker(blkNotListed, fmt.Sprintf("Version %s of %s is not tested for PostgreSQL %d.", f.version, name, f.major), "Choose a version the registry lists.", ke001, "registry"))
+	}
+	if !e.Bundled {
+		return out // the packages cannot be checked for what does not ship
+	}
+	var missingPkg, filesMissing, filesDiffer, noLib []string
+	versions := map[string]bool{}
+	for _, s := range f.g.reachable() {
+		switch v, ok := s.Available[name]; {
+		case !ok:
+			missingPkg = append(missingPkg, s.Server)
+		default:
+			versions[v] = true
+		}
+		switch digestStateOf(e, s) {
+		case extregistry.DigestMissing:
+			filesMissing = append(filesMissing, s.Server)
+		case extregistry.DigestMismatch:
+			filesDiffer = append(filesDiffer, s.Server)
+		}
+		if e.NeedsPreload {
+			for _, l := range e.Preload {
+				if !hasLib(s.Preload, l) {
+					noLib = append(noLib, s.Server+" ("+l+")")
+				}
+			}
+		}
+	}
+	if len(missingPkg) > 0 {
+		out = append(out, mkBlocker(blkPackage, name+" is not in the package of a server.", "Install the KingresDB package that contains the extension on that server.", ke004, "servers", missingPkg...))
+	}
+	if len(filesMissing) > 0 {
+		out = append(out, mkBlocker(blkFilesMissing, "A bundled file of the extension is missing on a server.", "Reinstall the KingresDB package on that server.", ke004, "servers", filesMissing...))
+	}
+	if len(filesDiffer) > 0 {
+		out = append(out, mkBlocker(blkFilesDiffer, "A bundled file of the extension does not have the digest of the registry on a server.", "Reinstall the KingresDB package on that server; do not edit the files.", ke003, "servers", filesDiffer...))
+	}
+	if len(versions) > 1 {
+		vs := make([]string, 0, len(versions))
+		for v := range versions {
+			vs = append(vs, v)
+		}
+		sort.Strings(vs)
+		out = append(out, mkBlocker(blkVersionDiffer, "The servers have different versions of the extension: "+strings.Join(vs, ", ")+".", "Finish the package upgrade on every server.", ke003, "servers", vs...))
+	}
+	if len(noLib) > 0 {
+		out = append(out, mkBlocker(blkLibrary, "A library the extension needs is not loaded on a server.", "Add it on the Preload page and restart the servers.", ke004, "servers", noLib...))
+	}
+	for _, r := range e.Requires {
+		if !installedAnywhere(f.g, r) {
+			out = append(out, mkBlocker(blkRequirement, "The extension needs "+r+" first.", "Switch "+r+" on first.", ke004, "registry", r))
+		}
+	}
+	for _, ft := range e.NeedsFree {
+		if u, ok := f.features[ft]; ok && u.Known && u.Count > 0 {
+			out = append(out, mkBlocker(blkFeatureInUse, fmt.Sprintf("This database uses the feature %s (%d objects).", ft, u.Count), featureRemedy(ft), ke006, "catalogues", firstN(u.Objects, 20)...))
+		}
+	}
+	// A feature that another installed extension locks cannot be needed free of use: switching on is refused when the extension itself needs it unlocked.
+	for _, locker := range lockedBy(o.registry(), f.g) {
+		for _, ft := range e.NeedsFree {
+			if locker.features[ft] {
+				out = append(out, mkBlocker(blkFeatureLocked, fmt.Sprintf("The feature %s is locked in this database by %s.", ft, locker.name), "Switch "+locker.name+" off first.", ke007, "registry", locker.name))
+			}
+		}
+	}
+	return out
+}
+
+func hasLib(list []string, l string) bool {
+	for _, x := range list {
+		if x == l {
+			return true
+		}
+	}
+	return false
+}
+
+func featureRemedy(ft string) string {
+	switch ft {
+	case extregistry.FeatureSharding:
+		return "Undistribute the tables and distributed schemas first."
+	case extregistry.FeatureMoves:
+		return "Wait for the bucket moves to finish."
+	case extregistry.FeatureTimepart:
+		return "Turn the time partition policies off."
+	case extregistry.FeatureColumnar:
+		return "Convert the columnar tables back to heap tables."
+	case extregistry.FeatureLedger:
+		return "Remove the ledger from the tables."
+	}
+	return "Turn the setting off."
+}
+
+type locker struct {
+	name     string
+	features map[string]bool
+}
+
+// lockedBy returns the installed extensions of the registry that lock features, derived from the registry's locks (the sharding extension's table
+// kingres.extension_registry says the same once it exists).
+func lockedBy(r *extregistry.Registry, g gathered) []locker {
+	var out []locker
+	for _, e := range r.Entries() {
+		if len(e.Locks) == 0 || !installedAnywhere(g, e.Name) {
+			continue
+		}
+		l := locker{name: e.Name, features: map[string]bool{}}
+		for _, f := range e.Locks {
+			l.features[f] = true
+		}
+		out = append(out, l)
+	}
+	return out
+}
+
+// offBlockers lists what keeps an extension from being switched off now.
+func (o *Ops) offBlockers(name string, f switchFacts) []api.SwitchBlocker {
+	if !installedAnywhere(f.g, name) {
+		return []api.SwitchBlocker{mkBlocker(blkNotInstalled, "The extension is not installed in this database.", "Nothing to do.", "", "servers")}
+	}
+	if ownExtensions[name] {
+		return []api.SwitchBlocker{mkBlocker(blkRefused, name+" is a part of KingresDB and is not switched here.", "Use the operation of its feature.", ke002, "registry")}
+	}
+	var out []api.SwitchBlocker
+	if len(f.g.missing) > 0 {
+		ids := make([]string, 0, len(f.g.missing))
+		for _, m := range f.g.missing {
+			ids = append(ids, m.ServerID)
+		}
+		out = append(out, mkBlocker(blkUnreachable, "A server could not be read, so its dependents are not known.", "Bring the server back, then try again.", ke004, "servers", ids...))
+	}
+	if f.dependents > 0 {
+		b := mkBlocker(blkDependents, fmt.Sprintf("The extension is used by %d objects.", f.dependents), "Drop or change the objects that use it; there is no cascade.", ke008, "catalogues", firstN(f.dependentObject, 50)...)
+		b.Count = f.dependents
+		out = append(out, b)
+	}
+	return out
+}
+
+// restartPlanFor is the restart plan of a preload library the extension needs and no server loads; nil when the libraries are loaded everywhere.
+func (o *Ops) restartPlanFor(ctx context.Context, e extregistry.Entry, g gathered) *api.PreloadRestartPlan {
+	if !e.NeedsPreload {
+		return nil
+	}
+	need := false
+	for _, s := range g.reachable() {
+		for _, l := range e.Preload {
+			need = need || !hasLib(s.Preload, l)
+		}
+	}
+	if !need {
+		return nil
+	}
+	return o.restartPlan(ctx, extregistry.DirectionAdd)
+}
+
+// facts reads what the decision needs.
+func (o *Ops) facts(ctx context.Context, db, name string, e extregistry.Entry, listed bool, wantOn bool, version string) (switchFacts, error) {
+	f := switchFacts{version: version}
+	f.g = o.gather(ctx, db, e.FilePaths())
+	f.major = majorOf(f.g.states)
+	rd := o.extReaderOrDefault()
+	if fu, err := rd.FeatureUse(ctx, db); err == nil {
+		f.features, f.featuresKnow = fu, true
+	}
+	if !wantOn && installedAnywhere(f.g, name) {
+		n, items, err := rd.Dependents(ctx, db, name)
+		if err != nil {
+			return f, fmt.Errorf("reading the dependents of %s: %w", name, err)
+		}
+		f.dependents = n
+		for _, d := range items {
+			f.dependentObject = append(f.dependentObject, d.Name)
+		}
+	}
+	return f, nil
+}
+
+// PlanSwitch is planDatabaseExtensionSwitch.
+func (o *Ops) PlanSwitch(ctx context.Context, db, name string, req api.ExtensionSwitchPlanRequest) (api.ExtensionSwitchPlan, error) {
+	out := api.ExtensionSwitchPlan{ExtensionName: name, State: req.State, Checks: []api.PlanCheck{}, LocksApplied: []string{}, Blockers: []api.SwitchBlocker{}}
+	if err := o.checkDatabase(ctx, db); err != nil {
+		return out, err
+	}
+	if req.State != "on" && req.State != "off" {
+		return out, problem.Validation("The request is invalid.", field("/state", "must be on or off", "enum"))
+	}
+	if !extNameRE.MatchString(name) {
+		return out, problem.New(problem.NotFound, "No such extension name.")
+	}
+	e, listed := o.registry().Lookup(name)
+	on := req.State == "on"
+	f, err := o.facts(ctx, db, name, e, listed, on, req.Version)
+	if err != nil {
+		return out, err
+	}
+	if on {
+		out.Blockers = o.onBlockers(name, e, listed, f)
+		if listed && e.Installable() {
+			if v, ok := e.VersionsFor(f.major); ok {
+				out.Version = strp(v.Default)
+				if req.Version != "" {
+					out.Version = strp(req.Version)
+				}
+			}
+			out.LocksApplied = nzs(e.Locks)
+			out.RestartPlan = o.restartPlanFor(ctx, e, f.g)
+		}
+	} else {
+		out.Blockers = o.offBlockers(name, f)
+		if v := installedVersion(f.g, name); v != "" {
+			out.Version = strp(v)
+		}
+	}
+	out.Checks = planChecks(o, name, e, listed, on, f, out.Blockers)
+	out.Allowed = len(out.Blockers) == 0
+	return out, nil
+}
+
+func installedVersion(g gathered, name string) string {
+	for _, s := range g.reachable() {
+		if in, ok := s.Installed[name]; ok {
+			return in.Version
+		}
+	}
+	return ""
+}
+
+// planChecks turns the facts and the blockers into the checks of the plan: a check fails when a blocker of its group exists.
+func planChecks(o *Ops, name string, e extregistry.Entry, listed, on bool, f switchFacts, blockers []api.SwitchBlocker) []api.PlanCheck {
+	has := func(codes ...string) string {
+		var msgs []string
+		for _, b := range blockers {
+			for _, c := range codes {
+				if b.Code == c {
+					msgs = append(msgs, b.Reason)
+				}
+			}
+		}
+		return strings.Join(msgs, " ")
+	}
+	chk := func(n string, groupFailed string, okText string) api.PlanCheck {
+		if groupFailed != "" {
+			return api.PlanCheck{Name: n, State: "failed", Detail: groupFailed}
+		}
+		return api.PlanCheck{Name: n, State: "ok", Detail: okText}
+	}
+	if !on {
+		return []api.PlanCheck{chk("dependents", has(blkDependents, blkNotInstalled, blkUnreachable, blkRefused), "nothing depends on the extension")}
+	}
+	reg := chk("registry", has(blkNotListed, blkRefused, blkNotBundled), "listed and bundled")
+	if !listed && o.ExtAllowUnlisted && reg.State == "ok" {
+		reg.Detail = "not listed: accepted as unsupported by the escape hatch of the configuration file"
+	}
+	checks := []api.PlanCheck{reg}
+	if !listed || !e.Installable() {
+		return checks
+	}
+	checks = append(checks,
+		chk("packages", has(blkPackage, blkFilesMissing, blkFilesDiffer, blkUnreachable), "the bundled files match the registry on every server"),
+		chk("version", has(blkVersionDiffer), "every server has one version"),
+		chk("preload", has(blkLibrary), "the libraries are loaded"),
+		chk("requirements", has(blkRequirement, blkInstalled), "the requirements are met"),
+	)
+	if f.featuresKnow {
+		checks = append(checks, chk("features", has(blkFeatureInUse, blkFeatureLocked), "no feature the extension needs is in use or locked"))
+	} else {
+		checks = append(checks, api.PlanCheck{Name: "features", State: "notChecked", Detail: "the use of the features could not be read"})
+	}
+	return checks
+}
+
+// ---------------------------------------------------------------- the catalogue
+
+// GetDatabaseExtensionCatalogue is getDatabaseExtensionCatalogue.
+func (o *Ops) GetDatabaseExtensionCatalogue(ctx context.Context, db string) (api.DatabaseExtensionCatalogue, error) {
+	r := o.registry()
+	out := api.DatabaseExtensionCatalogue{DatabaseName: db, Revision: r.Revision(), Items: []api.DatabaseExtensionCatalogueEntry{}}
+	if err := o.checkDatabase(ctx, db); err != nil {
+		return out, err
+	}
+	g := o.gather(ctx, db, o.allPaths())
+	out.Partial, out.MissingServers = len(g.missing) > 0, g.missing
+	major := majorOf(g.states)
+	rd := o.extReaderOrDefault()
+	features, _ := rd.FeatureUse(ctx, db)
+	for _, e := range r.Entries() {
+		item := api.DatabaseExtensionCatalogueEntry{
+			Name: e.Name, Summary: e.Summary, Status: apiStatus(e.Status), Bundled: e.Bundled, Servers: []api.ExtensionServerState{}, PreloadLibraries: nzs(e.Preload),
+			Compatibility: compat(e), Scope: "database",
+		}
+		if e.Reason != "" {
+			item.Reason = strp(e.Reason)
+		}
+		if e.SQLState != "" {
+			item.SQLState = strp(e.SQLState)
+		}
+		if e.Overlaps != "" {
+			item.Overlaps = strp(e.Overlaps)
+		}
+		if e.Installable() {
+			if v, ok := e.VersionsFor(major); ok {
+				item.TargetVersion = strp(v.Default)
+			}
+		}
+		worst := "notApplicable"
+		versions := map[string]bool{}
+		for _, s := range g.states {
+			ss := api.ExtensionServerState{ServerID: s.Server, DigestState: digestStateOf(e, s)}
+			if s.Reachable {
+				_, ss.Available = s.Available[e.Name]
+				if in, ok := s.Installed[e.Name]; ok {
+					ss.InstalledVersion = strp(in.Version)
+					item.Installed = true
+					versions[in.Version] = true
+				}
+				switch ss.DigestState {
+				case "match":
+					m := true
+					ss.PackageMatches = &m
+				case "mismatch", "missing":
+					m := false
+					ss.PackageMatches = &m
+				}
+			}
+			worst = worseDigest(worst, ss.DigestState)
+			item.Servers = append(item.Servers, ss)
+		}
+		item.DigestState = worst
+		if len(versions) == 1 {
+			for v := range versions {
+				item.Version = strp(v)
+			}
+		}
+		f := switchFacts{g: g, major: major, features: features, featuresKnow: features != nil}
+		if item.Installed {
+			if e.Installable() {
+				n, items, err := rd.Dependents(ctx, db, e.Name)
+				if err == nil {
+					f.dependents = n
+					for _, d := range items {
+						f.dependentObject = append(f.dependentObject, d.Name)
+					}
+				}
+			}
+			bl := o.offBlockers(e.Name, f)
+			item.Switch = api.ExtensionSwitch{CanTurnOff: len(bl) == 0, Blockers: bl}
+		} else {
+			bl := o.onBlockers(e.Name, e, true, f)
+			item.Switch = api.ExtensionSwitch{CanTurnOn: len(bl) == 0, Blockers: bl}
+		}
+		if item.Switch.Blockers == nil {
+			item.Switch.Blockers = []api.SwitchBlocker{}
+		}
+		out.Items = append(out.Items, item)
+	}
+	return out, nil
+}
+
+// worseDigest keeps the worst of two digest states: missing, then mismatch, then unknown, then match, then notApplicable.
+func worseDigest(a, b string) string {
+	rank := map[string]int{"missing": 5, "mismatch": 4, "unknown": 3, "match": 2, "notApplicable": 1}
+	if rank[b] > rank[a] {
+		return b
+	}
+	return a
+}

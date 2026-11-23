@@ -72,6 +72,9 @@ type Spec struct {
 	// collector use it to cut a round at each of its writes.
 	LedgerExitKind string `json:"ledgerExitKind,omitempty"`
 	LedgerExitSkip int    `json:"ledgerExitSkip,omitempty"`
+	// PreloadRestartKill lists instance ids of this server whose restart is cut short while the server has extra preload libraries: the instance is
+	// stopped and the restart fails (the test of the rollback of a preload change).
+	PreloadRestartKill []int `json:"preloadRestartKill,omitempty"`
 }
 
 // Hook reads the fault file. A nil *Hook means "no faults" and is valid.
@@ -158,6 +161,19 @@ func (h *Hook) ForceEnforce() bool {
 // RewindFails says that pg_rewind of an old primary must be treated as failed (FailRewind).
 func (h *Hook) RewindFails() bool {
 	return h != nil && h.load().FailRewind
+}
+
+// PreloadRestartKilled says that the restart of the instance must be cut short (PreloadRestartKill).
+func (h *Hook) PreloadRestartKilled(id int) bool {
+	if h == nil {
+		return false
+	}
+	for _, x := range h.load().PreloadRestartKill {
+		if x == id {
+			return true
+		}
+	}
+	return false
 }
 
 // DirectoryDelay is the pause of DirectoryDelayMs.
