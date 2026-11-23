@@ -199,6 +199,9 @@ type extCheckOp struct {
 func (o *Ops) packagesLocal(ctx context.Context, p extCheckOp) error {
 	e, listed := o.registry().Lookup(p.Name)
 	if !listed {
+		if r, ok := o.registry().RefusedBy(p.Name); ok {
+			return extErr(problem.ExtensionRefused, "the extension %s belongs to the refused extension %s (SQLSTATE KE002)", p.Name, r.Name)
+		}
 		if p.Unsupported && o.ExtAllowUnlisted {
 			return nil // the escape hatch: nothing is known about its files
 		}
@@ -311,6 +314,9 @@ func (o *Ops) stepExtRegistry(ctx context.Context, env *task.Env) error {
 		return err
 	}
 	e, listed := o.registry().Lookup(p.Name)
+	if r, ok := o.registry().RefusedBy(p.Name); !listed && ok {
+		return extErr(problem.ExtensionRefused, "the extension %s belongs to the refused extension %s (SQLSTATE KE002)", p.Name, r.Name)
+	}
 	switch {
 	case !listed && p.Unsupported && o.ExtAllowUnlisted:
 		_ = env.SetDetail(ctx, "not in the registry: accepted as unsupported by the escape hatch of the configuration file")
@@ -451,9 +457,10 @@ func (o *Ops) stepExtDependents(ctx context.Context, env *task.Env) error {
 	if err != nil {
 		return err
 	}
-	total, items, err := o.extReaderOrDefault().Dependents(ctx, p.Database, p.Name)
+	g := o.gather(ctx, p.Database, nil)
+	total, items, err := o.dependentsAll(ctx, p.Database, p.Name, g)
 	if err != nil {
-		return err
+		return extErr(problem.ServerRequirementMissing, "the dependents of %s cannot be read on every server: %s (SQLSTATE KE004)", p.Name, clipText(err.Error()))
 	}
 	if total > 0 {
 		names := make([]string, 0, len(items))
@@ -588,20 +595,22 @@ func (o *Ops) PrepareUpdateExtension(ctx context.Context, actor, db, name string
 	if req.Version == "" {
 		return nil, problem.Validation("The request is invalid.", field("/version", "is required", "required"))
 	}
-	p, bl, err := o.extTaskPrepare(ctx, actor, db, name, req.Version, "", false)
+	// An update is checked like an install (the registry, the packages, the servers, the version), and the extension must be installed. What depends on it
+	// is no obstacle: an update keeps the objects, it is the removal that is refused while there are dependents.
+	p, bl, err := o.extTaskPrepare(ctx, actor, db, name, req.Version, "", true)
 	if err != nil {
 		return nil, err
 	}
-	// An update is checked like an install for the packages, the registry and the servers, but the extension is installed already.
-	e, listed := o.registry().Lookup(name)
-	f, _ := o.facts(ctx, db, name, e, listed, true, req.Version)
+	if p.Current == "" {
+		return nil, problem.New(problem.NotFound, fmt.Sprintf("The extension %s is not installed in database %s.", name, db))
+	}
 	var on []api.SwitchBlocker
-	for _, b := range o.onBlockers(name, e, listed, f) {
+	for _, b := range bl {
 		if b.Code != blkInstalled {
 			on = append(on, b)
 		}
 	}
-	if err := blockerProblem(name, append(on, bl...)); err != nil {
+	if err := blockerProblem(name, on); err != nil {
 		return nil, err
 	}
 	if err := o.versionPath(p); err != nil {
@@ -654,9 +663,9 @@ func (o *Ops) PlanRemoveExtension(ctx context.Context, db, name string) (api.Ext
 	if ownExtensions[name] {
 		return out, problem.New(problem.ExtensionRefused, name+" is a part of KingresDB and is not removed here (SQLSTATE KE002).")
 	}
-	n, items, err := o.extReaderOrDefault().Dependents(ctx, db, name)
+	n, items, err := o.dependentsAll(ctx, db, name, g)
 	if err != nil {
-		return out, err
+		return out, problem.New(problem.ServerRequirementMissing, fmt.Sprintf("The dependents of %s cannot be read on every server: %s (SQLSTATE KE004)", name, clipText(err.Error())))
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].Name < items[j].Name })
 	out.Count, out.Dependents, out.CanRemove = n, items, n == 0
@@ -674,4 +683,13 @@ func ExtensionSubject(db, name string) string { return db + "/" + name }
 func UnsupportedExtensionTask(in any) bool {
 	p, ok := in.(extTaskParams)
 	return ok && p.Unsupported
+}
+
+// asProblem turns the error of a step (an extError) into the problem of a request that meets it before a task exists; any other error is left as it is.
+func asProblem(err error) error {
+	var ee *extError
+	if errors.As(err, &ee) {
+		return problem.New(ee.code, ee.msg)
+	}
+	return err
 }

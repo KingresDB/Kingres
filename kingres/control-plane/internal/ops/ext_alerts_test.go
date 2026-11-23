@@ -146,7 +146,7 @@ func TestPreloadDiffersAlert(t *testing.T) {
 	if al.keys() != "preloadDiffers server:c" {
 		t.Fatalf("alerts %q", al.keys())
 	}
-	if msg := al.open[partsched.OpenAlert{Kind: AlertPreloadDiffers, Subject: "server:c"}]; !strings.Contains(msg, "fxlib2") || !strings.Contains(msg, "server a") {
+	if msg := al.open[partsched.OpenAlert{Kind: AlertPreloadDiffers, Subject: "server:c"}]; !strings.Contains(msg, "fxlib2") || !strings.Contains(msg, "record") {
 		t.Errorf("message %q", msg)
 	}
 	// The lists agree again: cleared. Raising twice does not repeat the alert.
@@ -159,8 +159,8 @@ func TestPreloadDiffersAlert(t *testing.T) {
 	}
 }
 
-// A server that cannot be read does not clear what it cannot show: its databases and the preload alerts stay as they are, and a server without a list is not
-// a server with another list.
+// A server that cannot be read does not clear what it cannot show: its databases and the preload alerts stay as they are, and a server without a list is
+// reported once it is read.
 func TestAlertsStayWhileAServerCannotBeRead(t *testing.T) {
 	c := newExtCluster(t, "a", "b", "c")
 	c.cp.states["c"].PreloadConfigured = []string{"kingres_shard"}
@@ -190,9 +190,9 @@ func TestAlertsStayWhileAServerCannotBeRead(t *testing.T) {
 	if err := c.leader().CheckExtensionAlerts(context.Background(), al); err != nil || len(al.open) != 0 {
 		t.Fatalf("%v %q", err, al.keys())
 	}
-	// A server with no configured list is not different.
+	// A server with no configured list at all is reported: its files could not be read or hold none (C9).
 	c.cp.states["b"].PreloadConfigured = nil
-	if err := c.leader().CheckExtensionAlerts(context.Background(), al); err != nil || len(al.open) != 0 {
+	if err := c.leader().CheckExtensionAlerts(context.Background(), al); err != nil || al.keys() != "preloadDiffers server:b" {
 		t.Fatalf("%v %q", err, al.keys())
 	}
 }

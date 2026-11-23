@@ -20,6 +20,8 @@
 #   status       supported | local-only | refused
 #   classes      pureTypes indexMethods preload hooks logicalDecoding conflicting workers refused (design, "Compatibility classes"); a refused entry
 #                has the class refused and only that class
+#   alsoRefuses  for a refused entry: further names that it refuses, an exact name or a prefix with a trailing * (a part of the extension, such as
+#                pg_partman_bgw); the escape hatch for unlisted extensions never lets such a name through
 #   overlaps     for a refused entry: the component of KingresDB it duplicates (sharding timePartitioning ledger columnar sketches failover); the
 #                reason must name it
 #   placement    everywhere | mapGroup | perNode
@@ -81,6 +83,7 @@ entries:
     status: refused
     classes: [refused]
     overlaps: sharding
+    alsoRefuses: ["citus_*"]
     placement: everywhere
     reason: "Duplicates KingresDB sharding: same hooks, same catalog idea and same job as kingres_shard."
     sqlState: KE002
@@ -101,6 +104,7 @@ entries:
     status: refused
     classes: [refused]
     overlaps: timePartitioning
+    alsoRefuses: ["timescaledb_*"]
     placement: everywhere
     reason: "Duplicates KingresDB time partitioning (kingres_timepart) and replaces planner and utility paths with its own chunk catalog."
     sqlState: KE002
@@ -112,6 +116,7 @@ entries:
     status: refused
     classes: [refused]
     overlaps: timePartitioning
+    alsoRefuses: ["pg_partman_*"]
     placement: everywhere
     reason: "Duplicates KingresDB time partitioning (kingres_timepart): two creators of partitions would race."
     sqlState: KE002
@@ -122,6 +127,7 @@ entries:
     status: refused
     classes: [refused]
     overlaps: columnar
+    alsoRefuses: ["pg_mooncake_*"]
     placement: everywhere
     reason: "Duplicates KingresDB columnar storage (kingres_columnar): one access method per table."
     sqlState: KE002
@@ -132,6 +138,7 @@ entries:
     status: refused
     classes: [refused]
     overlaps: failover
+    alsoRefuses: ["pglogical_*"]
     placement: everywhere
     reason: "Duplicates KingresDB failover and replication: it takes the replication slots and origins that bucket moves and failover use."
     sqlState: KE002

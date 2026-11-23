@@ -6,7 +6,7 @@
 package extregistry
 
 // GeneratedRevision is the revision of the file the registry was generated from.
-const GeneratedRevision = "fee367e732e470e4"
+const GeneratedRevision = "877cb3eddb53e322"
 
 // generated is the content of extensions.yaml.
 var generated = File{Revision: 1, Entries: []Entry{
@@ -44,9 +44,10 @@ var generated = File{Revision: 1, Entries: []Entry{
 		Conflicts: []Conflict{
 			{Feature: "sharding", Text: "Takes over the planner, executor and utility hooks of every backend."},
 		},
-		Reason:   "Duplicates KingresDB sharding: same hooks, same catalog idea and same job as kingres_shard.",
-		SQLState: "KE002",
-		Overlaps: "sharding",
+		Reason:      "Duplicates KingresDB sharding: same hooks, same catalog idea and same job as kingres_shard.",
+		SQLState:    "KE002",
+		Overlaps:    "sharding",
+		AlsoRefuses: []string{"citus_*"},
 	},
 	{
 		Name: "citus_columnar", Summary: "The columnar storage of Citus.", Status: "refused", Placement: "everywhere",
@@ -65,9 +66,10 @@ var generated = File{Revision: 1, Entries: []Entry{
 			{Feature: "timepart", Text: "A second creator of partitions."},
 			{Feature: "sharding", Text: "A hypertable cannot be distributed, referenced or moved."},
 		},
-		Reason:   "Duplicates KingresDB time partitioning (kingres_timepart) and replaces planner and utility paths with its own chunk catalog.",
-		SQLState: "KE002",
-		Overlaps: "timePartitioning",
+		Reason:      "Duplicates KingresDB time partitioning (kingres_timepart) and replaces planner and utility paths with its own chunk catalog.",
+		SQLState:    "KE002",
+		Overlaps:    "timePartitioning",
+		AlsoRefuses: []string{"timescaledb_*"},
 	},
 	{
 		Name: "pg_partman", Summary: "Partition creation and retention by function and background worker.", Status: "refused", Placement: "everywhere",
@@ -75,9 +77,10 @@ var generated = File{Revision: 1, Entries: []Entry{
 		Conflicts: []Conflict{
 			{Feature: "timepart", Text: "A second creator of partitions."},
 		},
-		Reason:   "Duplicates KingresDB time partitioning (kingres_timepart): two creators of partitions would race.",
-		SQLState: "KE002",
-		Overlaps: "timePartitioning",
+		Reason:      "Duplicates KingresDB time partitioning (kingres_timepart): two creators of partitions would race.",
+		SQLState:    "KE002",
+		Overlaps:    "timePartitioning",
+		AlsoRefuses: []string{"pg_partman_*"},
 	},
 	{
 		Name: "pg_mooncake", Summary: "A second columnar storage engine.", Status: "refused", Placement: "everywhere",
@@ -85,16 +88,18 @@ var generated = File{Revision: 1, Entries: []Entry{
 		Conflicts: []Conflict{
 			{Feature: "columnar", Text: "kingres_columnar cannot own the same table."},
 		},
-		Reason:   "Duplicates KingresDB columnar storage (kingres_columnar): one access method per table.",
-		SQLState: "KE002",
-		Overlaps: "columnar",
+		Reason:      "Duplicates KingresDB columnar storage (kingres_columnar): one access method per table.",
+		SQLState:    "KE002",
+		Overlaps:    "columnar",
+		AlsoRefuses: []string{"pg_mooncake_*"},
 	},
 	{
 		Name: "pglogical", Summary: "Logical replication between PostgreSQL servers.", Status: "refused", Placement: "everywhere",
-		Classes:  []string{"refused"},
-		Reason:   "Duplicates KingresDB failover and replication: it takes the replication slots and origins that bucket moves and failover use.",
-		SQLState: "KE002",
-		Overlaps: "failover",
+		Classes:     []string{"refused"},
+		Reason:      "Duplicates KingresDB failover and replication: it takes the replication slots and origins that bucket moves and failover use.",
+		SQLState:    "KE002",
+		Overlaps:    "failover",
+		AlsoRefuses: []string{"pglogical_*"},
 	},
 }}
 

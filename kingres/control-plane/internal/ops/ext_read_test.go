@@ -474,7 +474,7 @@ func TestFeatureSetFromTheCatalogues(t *testing.T) {
 		}
 	}
 	c.cp.features["moves"] = featureUse{Known: true}
-	if f := by["ledger"]; f.Known || f.Basis != "notAvailable" || f.InUseCount != nil || f.State != "free" {
+	if f := by["ledger"]; f.Known || f.Basis != "notAvailable" || f.InUseCount != nil || f.State != "unknown" {
 		t.Errorf("ledger cannot be read yet: %+v", f)
 	}
 	if f := by["columnar"]; f.State != "locked" || f.LockedBy == nil || *f.LockedBy != "fx_locker" || f.LockReason == nil || *f.LockReason != "owns the columnar tables" {

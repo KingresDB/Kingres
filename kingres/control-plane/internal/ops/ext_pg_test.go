@@ -102,14 +102,44 @@ func TestIntegrationServerState(t *testing.T) {
 	}
 }
 
-// The use of the features, read from the catalogues of a real database. The relations of the sharding extension are made by hand with the columns that
-// the queries read.
+// featExt makes the extension p15feat in the extension directory of the private installation: its script makes, in the schema kingres, the relations that the
+// feature queries read (the real ones belong to the sharding extension, which cannot be created without its library). The queries read a relation only when the
+// extension owns it, so the test names this extension as the owner.
+func featExt(t *testing.T) {
+	t.Helper()
+	dir := filepath.Join(filepath.Dir(pgtest.BinDir()), "share", "postgresql", "extension")
+	if _, err := os.Stat(dir); err != nil {
+		t.Skipf("no extension directory: %v", err)
+	}
+	files := map[string]string{
+		"p15feat.control": "comment = 'phase 15 test'\ndefault_version = '1.0'\nrelocatable = false\nschema = kingres\n",
+		"p15feat--1.0.sql": `CREATE TABLE kingres.dist_table (relid regclass);
+CREATE TABLE kingres.dist_schema (nsp regnamespace);
+CREATE TABLE kingres.bucket_move (colocation_id int, bucket int);
+CREATE TABLE kingres.timepart_policy (schema_name text, table_name text);
+CREATE TABLE kingres.ledger_table (relid regclass);`,
+	}
+	for n, c := range files {
+		p := filepath.Join(dir, n)
+		if err := os.WriteFile(p, []byte(c), 0o644); err != nil { //nolint:gosec // a test file below the private installation
+			t.Skipf("the installation is read-only: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Remove(p) })
+	}
+	for _, r := range []string{"kingres_shard", "kingres_timepart", "kingres_ledger"} {
+		featureOwnerOverride[r] = "p15feat"
+	}
+	t.Cleanup(func() { featureOwnerOverride = map[string]string{} })
+}
+
+// The use of the features, read from the catalogues of a real database, and the check that the relations belong to the extension that makes them.
 func TestIntegrationFeatureUse(t *testing.T) {
 	o, in := pgOps(t)
+	featExt(t)
 	ctx := context.Background()
 	c := in.Connect(t, "postgres")
 	rd := pgExtReader{o: o}
-	use, err := rd.FeatureUse(ctx, "postgres")
+	use, err := rd.FeatureUse(ctx, "a", "postgres")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,11 +149,8 @@ func TestIntegrationFeatureUse(t *testing.T) {
 		}
 	}
 	for _, q := range []string{
-		`CREATE SCHEMA kingres`, `CREATE SCHEMA tenant`,
-		`CREATE TABLE public.orders (id int)`, `CREATE TABLE public.items (id int)`,
-		`CREATE TABLE kingres.dist_table (relid regclass)`, `CREATE TABLE kingres.dist_schema (nsp regnamespace)`,
-		`CREATE TABLE kingres.bucket_move (colocation_id int, bucket int)`, `CREATE TABLE kingres.timepart_policy (schema_name text, table_name text)`,
-		`CREATE TABLE kingres.ledger_table (relid regclass)`,
+		`CREATE SCHEMA tenant`, `CREATE TABLE public.orders (id int)`, `CREATE TABLE public.items (id int)`,
+		`CREATE EXTENSION p15feat`,
 		`INSERT INTO kingres.dist_table VALUES ('public.orders'), ('public.items')`, `INSERT INTO kingres.dist_schema VALUES ('tenant')`,
 		`INSERT INTO kingres.bucket_move VALUES (1, 7)`, `INSERT INTO kingres.timepart_policy VALUES ('public', 'orders')`,
 		`INSERT INTO kingres.ledger_table VALUES ('public.items')`,
@@ -132,11 +159,11 @@ func TestIntegrationFeatureUse(t *testing.T) {
 			t.Fatalf("%s: %v", q, err)
 		}
 	}
-	use, err = rd.FeatureUse(ctx, "postgres")
+	use, err = rd.FeatureUse(ctx, "a", "postgres")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if u := use["sharding"]; u.Count != 3 || len(u.Objects) != 3 || u.Objects[0] != "public.items" || u.Objects[2] != "schema tenant" {
+	if u := use["sharding"]; !u.Known || u.Count != 3 || len(u.Objects) != 3 || u.Objects[0] != "public.items" || u.Objects[2] != "schema tenant" {
 		t.Errorf("sharding %+v", u)
 	}
 	if u := use["moves"]; u.Count != 1 || u.Objects[0] != "colocation 1 bucket 7" {
@@ -155,9 +182,44 @@ func TestIntegrationFeatureUse(t *testing.T) {
 	if _, err := c.Exec(ctx, `INSERT INTO kingres.timepart_policy SELECT 'public', 'p' || lpad(g::text, 3, '0') FROM generate_series(1, 24) g`); err != nil {
 		t.Fatal(err)
 	}
-	use, _ = rd.FeatureUse(ctx, "postgres")
+	use, _ = rd.FeatureUse(ctx, "a", "postgres")
 	if u := use["timepart"]; u.Count != 25 || len(u.Objects) != 20 {
 		t.Errorf("timepart %d %d", u.Count, len(u.Objects))
+	}
+	// The same names in a database where a user made them, with no extension: never read, the answer is "not known".
+	if _, err := c.Exec(ctx, `CREATE DATABASE spoof`); err != nil {
+		t.Fatal(err)
+	}
+	sc := in.Connect(t, "spoof")
+	for _, q := range []string{`CREATE SCHEMA kingres`, `CREATE TABLE kingres.dist_table (relid regclass)`, `CREATE TABLE kingres.timepart_policy (schema_name text, table_name text)`,
+		`INSERT INTO kingres.timepart_policy VALUES ('public', 'secret')`} {
+		if _, err := sc.Exec(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	use, err = rd.FeatureUse(ctx, "a", "spoof")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"sharding", "timepart"} {
+		if u := use[f]; u.Known || u.Count != 0 || len(u.Objects) != 0 {
+			t.Errorf("%s in a database with a table of the same name made by a user: %+v", f, u)
+		}
+	}
+	if u := use["moves"]; !u.Known || u.Count != 0 {
+		t.Errorf("a relation that is not there is not in use: %+v", u)
+	}
+	// A schema of another owner than the owner of the extension is not the extension's either (the user took the schema over).
+	if _, err := c.Exec(ctx, `CREATE ROLE p15other`); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = c.Exec(context.Background(), `ALTER SCHEMA kingres OWNER TO CURRENT_USER`) })
+	if _, err := c.Exec(ctx, `ALTER SCHEMA kingres OWNER TO p15other`); err != nil {
+		t.Fatal(err)
+	}
+	use, _ = rd.FeatureUse(ctx, "a", "postgres")
+	if u := use["timepart"]; u.Known {
+		t.Errorf("a schema that another role owns: %+v", u)
 	}
 }
 
@@ -172,13 +234,13 @@ func TestIntegrationDependents(t *testing.T) {
 		}
 	}
 	rd := pgExtReader{o: o}
-	if n, items, err := rd.Dependents(ctx, "postgres", "pg_trgm"); err != nil || n != 0 || len(items) != 0 {
+	if n, items, err := rd.Dependents(ctx, "a", "postgres", "pg_trgm"); err != nil || n != 0 || len(items) != 0 {
 		t.Fatalf("nothing uses it yet: %d %v %v", n, items, err)
 	}
 	if _, err := c.Exec(ctx, `CREATE INDEX docs_trgm ON docs USING gin (body gin_trgm_ops)`); err != nil {
 		t.Fatal(err)
 	}
-	n, items, err := rd.Dependents(ctx, "postgres", "pg_trgm")
+	n, items, err := rd.Dependents(ctx, "a", "postgres", "pg_trgm")
 	if err != nil || n < 1 {
 		t.Fatalf("the index uses it: %d %v %v", n, items, err)
 	}
@@ -195,7 +257,7 @@ func TestIntegrationDependents(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	n, items, err = rd.Dependents(ctx, "postgres", "hstore")
+	n, items, err = rd.Dependents(ctx, "a", "postgres", "hstore")
 	if err != nil || n < 1 {
 		t.Fatalf("the column uses it: %d %v %v", n, items, err)
 	}
@@ -224,11 +286,11 @@ func TestIntegrationPreloadOnARealInstance(t *testing.T) {
 	if lf, err := be.Library(ctx, "pg_stat_statements"); err != nil || !lf.Exists {
 		t.Fatalf("library %+v %v", lf, err)
 	}
-	res, err := be.ScratchStart(ctx, []string{"pg_stat_statements"}, 16)
+	res, err := be.ScratchStart(ctx, []string{"pg_stat_statements"})
 	if err != nil || !res.OK {
 		t.Fatalf("scratch %+v %v", res, err)
 	}
-	bad, _ := be.ScratchStart(ctx, []string{"pg_stat_statements", "no_such_library"}, 0)
+	bad, _ := be.ScratchStart(ctx, []string{"pg_stat_statements", "no_such_library"})
 	if bad.OK || !strings.Contains(bad.Log, "no_such_library") {
 		t.Fatalf("scratch with a missing library %+v", bad)
 	}
@@ -262,7 +324,7 @@ func TestIntegrationPreloadOnARealInstance(t *testing.T) {
 		t.Fatalf("after the restart: running %v pending %v", st.Preload, st.PreloadPending)
 	}
 	// The rollback puts the previous list back (the empty one).
-	if err := be.RestoreExtraPreload(); err != nil {
+	if err := be.SetExtraPreload(nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := be.Refresh(ctx); err != nil {

@@ -71,20 +71,7 @@ func (o *Ops) extFindings(ctx context.Context) (out []extFinding, unreadDB map[s
 	}
 	g := o.gather(ctx, "postgres", nil)
 	preloadUnread = len(g.missing) > 0 || len(g.reachable()) == 0
-	var ref *extServerState
-	for _, s := range g.reachable() {
-		s := s
-		if len(s.PreloadConfigured) == 0 {
-			continue
-		}
-		if ref == nil {
-			ref = &s
-			continue
-		}
-		if !equalLists(s.PreloadConfigured, ref.PreloadConfigured) {
-			out = append(out, extFinding{AlertPreloadDiffers, "server:" + api.SubjectEscape(s.Server), fmt.Sprintf("The preload list of server %s (%s) differs from that of server %s (%s).", s.Server, strings.Join(s.PreloadConfigured, ","), ref.Server, strings.Join(ref.PreloadConfigured, ","))})
-		}
-	}
+	out = append(out, o.preloadFindings(ctx, g)...)
 	return out, unreadDB, preloadUnread, nil
 }
 
@@ -166,4 +153,52 @@ func (o *Ops) CheckExtensionAlerts(ctx context.Context, sink partsched.Alerts) e
 		}
 	}
 	return first
+}
+
+// preloadFindings compares the configured preload list of every reachable server with the cluster's record (the extra libraries in the order of the registry's
+// rank): a server whose list has no libraries at all, or whose extras are not the record's, is reported, also when every server has the same list. A record
+// that cannot be read falls back to the first server with a list. A preload-extra file of this server that is not valid is reported too.
+func (o *Ops) preloadFindings(ctx context.Context, g gathered) []extFinding {
+	var out []extFinding
+	fixed := map[string]bool{}
+	for _, f := range o.fixedPreload() {
+		fixed[f] = true
+	}
+	extrasOf := func(list []string) []string {
+		var x []string
+		for _, l := range list {
+			if !fixed[l] {
+				x = append(x, l)
+			}
+		}
+		return x
+	}
+	record, rerr := o.preloadStore().Get(ctx)
+	want := o.registry().SortedExtra(record)
+	var ref *extServerState
+	for _, st := range g.reachable() {
+		st := st
+		subject := "server:" + api.SubjectEscape(st.Server)
+		if len(st.PreloadConfigured) == 0 {
+			out = append(out, extFinding{AlertPreloadDiffers, subject, fmt.Sprintf("Server %s has no configured preload list: its files could not be read or hold none.", st.Server)})
+			continue
+		}
+		if rerr == nil {
+			if got := extrasOf(st.PreloadConfigured); !equalLists(got, want) {
+				out = append(out, extFinding{AlertPreloadDiffers, subject, fmt.Sprintf("The preload list of server %s has the extra libraries [%s], the cluster's record has [%s].", st.Server, strings.Join(got, ","), strings.Join(want, ","))})
+			}
+			continue
+		}
+		if ref == nil {
+			ref = &st
+		} else if !equalLists(st.PreloadConfigured, ref.PreloadConfigured) {
+			out = append(out, extFinding{AlertPreloadDiffers, subject, fmt.Sprintf("The preload list of server %s (%s) differs from that of server %s (%s).", st.Server, strings.Join(st.PreloadConfigured, ","), ref.Server, strings.Join(ref.PreloadConfigured, ","))})
+		}
+	}
+	if b, err := o.preloadLocal(); err == nil {
+		if _, err := b.ExtraPreload(); err != nil {
+			out = append(out, extFinding{AlertPreloadDiffers, "server:" + api.SubjectEscape(o.ServerHost), fmt.Sprintf("The file of the extra preload libraries of server %s is not valid (%s): its instances start with the fixed libraries only.", o.ServerHost, clipText(err.Error()))})
+		}
+	}
+	return out
 }

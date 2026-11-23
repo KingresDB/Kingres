@@ -25,7 +25,7 @@ func (o *Ops) GetDatabaseFeatureSet(ctx context.Context, db string) (api.Databas
 	}
 	g := o.gather(ctx, db, nil)
 	out.Partial, out.MissingServers = len(g.missing) > 0, g.missing
-	use, err := o.extReaderOrDefault().FeatureUse(ctx, db)
+	use, err := o.featureUseAll(ctx, db, g)
 	if err != nil {
 		use = nil
 		o.Log.Warn("reading the use of the features failed", "database", db, "error", err)
@@ -47,9 +47,9 @@ func (o *Ops) GetDatabaseFeatureSet(ctx context.Context, db string) (api.Databas
 		}
 	}
 	for _, ft := range extregistry.Features {
-		fs := api.FeatureState{Feature: ft, State: "free", InUseObjects: []string{}, Basis: "notAvailable"}
+		fs := api.FeatureState{Feature: ft, State: "unknown", InUseObjects: []string{}, Basis: "notAvailable"}
 		if u, ok := use[ft]; ok && u.Known {
-			fs.Known, fs.Basis = true, "catalogues"
+			fs.Known, fs.Basis, fs.State = true, "catalogues", "free"
 			n := u.Count
 			fs.InUseCount = &n
 			fs.InUseObjects = firstN(nzs(u.Objects), 20)

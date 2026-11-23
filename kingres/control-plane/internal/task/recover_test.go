@@ -249,3 +249,54 @@ func TestRecoverCutOffByAShutdownDoesNotFailTheTask(t *testing.T) {
 		t.Errorf("the step ran %d times", n)
 	}
 }
+
+// The tasks of the preload list and the tasks that change the servers or the configuration exclude each other, both ways, in the memory store as the trigger
+// of migration 0051 does in the system database.
+func TestPreloadTasksExcludeServerAndConfigTasks(t *testing.T) {
+	ctx := context.Background()
+	mk := func(kinds ...string) *task.Engine {
+		var defs []task.Definition
+		for _, k := range kinds {
+			defs = append(defs, task.Definition{Kind: k, Steps: []task.Step{{Name: "x", Run: func(context.Context, *task.Env) error { return nil }}}})
+		}
+		e, err := task.NewEngine(task.NewMemStore(), defs, task.Options{Holder: "A", Lease: time.Minute})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	both := func(first, second string, excluded bool) {
+		t.Helper()
+		e := mk(first, second)
+		if _, err := e.Submit(ctx, first, task.Subject{Type: "x", ID: first}, nil, "u"); err != nil {
+			t.Fatal(err)
+		}
+		var x *task.ExcludedError
+		_, err := e.Submit(ctx, second, task.Subject{Type: "x", ID: second}, nil, "u")
+		if excluded != errors.As(err, &x) {
+			t.Errorf("%s while %s is unfinished: %v, excluded want %v", second, first, err, excluded)
+		}
+		if excluded && x != nil && x.Other != first {
+			t.Errorf("the refusal names %q, want %q", x.Other, first)
+		}
+	}
+	others := []string{"server.add", "server.remove", "server.leave", "server.failover", "replication.restorePreferredPrimaries", "config.restart", "config.apply"}
+	for _, p := range []string{"preload.update", "preload.check"} {
+		for _, o := range others {
+			both(p, o, true)
+			both(o, p, true)
+		}
+		// what has nothing to do with the servers or the configuration lives beside it
+		both(p, "database.create", false)
+		both("database.create", p, false)
+		both(p, "rebalance", false)
+	}
+	e := mk("preload.update", "server.failover")
+	if _, err := e.Submit(ctx, "preload.update", task.Subject{Type: "cluster", ID: "preload"}, nil, "u"); err != nil {
+		t.Fatal(err)
+	}
+	var x *task.ExcludedError
+	if _, err := e.Submit(ctx, "server.failover", task.Subject{Type: "server", ID: "s"}, nil, "u"); !errors.As(err, &x) || x.Problem().Code != "operation_in_progress" {
+		t.Errorf("a failover while a preload change runs: %v", err)
+	}
+}

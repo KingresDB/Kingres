@@ -120,7 +120,12 @@ type Ops struct {
 	ExtRegistry      *extregistry.Registry
 	ExtAllowUnlisted bool
 	// The seams of extension management (tests supply their own).
-	extReaderOverride         extReader
+	extReaderOverride extReader
+	// extQueryOverride replaces the one statement that the reader sends to a server (tests); digestCache keeps the digests of the files of the servers for a short time.
+	extQueryOverride          func(ctx context.Context, server, db, sql string) (string, error)
+	digestCache               sync.Map
+	extSemOnce                sync.Once
+	extSem                    chan struct{}
 	extDatabaseExistsOverride func(context.Context, string) error
 	preloadStoreOverride      preloadStore
 	preloadTopologyOverride   preloadTopology

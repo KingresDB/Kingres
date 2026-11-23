@@ -108,6 +108,9 @@ type Entry struct {
 	SQLState      string          `yaml:"sqlState" json:"sqlState"`
 	Verified      *bool           `yaml:"verified" json:"verified"`
 	Network       bool            `yaml:"network" json:"network"`
+	// AlsoRefuses are further names that a refused entry refuses: an exact name, or a prefix with a trailing * (citus_*). The escape hatch for unlisted
+	// extensions never lets such a name through, so a part of a refused extension (pg_partman_bgw) is refused with it.
+	AlsoRefuses []string `yaml:"alsoRefuses" json:"alsoRefuses"`
 	// Overlaps is the component of KingresDB that a refused entry duplicates; its reason names it.
 	Overlaps string `yaml:"overlaps" json:"overlaps"`
 	// Bundled: the extension ships inside the KingresDB package or image. Contrib: it belongs to the PostgreSQL contrib tree, ships with the server
@@ -257,6 +260,8 @@ func Validate(f File) []string {
 			}
 		}
 		validBundle(e, w, add)
+		validText(e, w, add)
+		validAlsoRefuses(e, f.Entries, w, add)
 		validRefusedClass(e, w, add)
 		if e.NeedsPreload && len(e.Preload) == 0 {
 			add("%s: needsPreload without a library", w)
@@ -422,4 +427,31 @@ func (r *Registry) sortByRank(libs []string) []string {
 		return out[i] < out[j]
 	})
 	return out
+}
+
+// RefusedBy returns the refused entry that refuses the name: the entry of that name, or one whose alsoRefuses lists it (an exact name or a prefix with a
+// trailing *).
+func (r *Registry) RefusedBy(name string) (Entry, bool) {
+	for _, e := range r.file.Entries {
+		if e.Status != StatusRefused {
+			continue
+		}
+		if e.Name == name || matchesAny(e.AlsoRefuses, name) {
+			return e, true
+		}
+	}
+	return Entry{}, false
+}
+
+func matchesAny(patterns []string, name string) bool {
+	for _, p := range patterns {
+		if strings.HasSuffix(p, "*") {
+			if strings.HasPrefix(name, strings.TrimSuffix(p, "*")) {
+				return true
+			}
+		} else if p == name {
+			return true
+		}
+	}
+	return false
 }

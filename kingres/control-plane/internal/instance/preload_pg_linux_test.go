@@ -78,3 +78,25 @@ func TestScratchStartOnARealInstallation(t *testing.T) {
 		t.Fatal("an invalid library name was accepted")
 	}
 }
+
+// A server that joins gets the cluster's extra libraries before its instance exists: the managed file that Init writes has them, in the order given.
+func TestInitAfterSeedingRendersTheExtraLibraries(t *testing.T) {
+	m, _ := realManager(t)
+	if err := m.SetExtraPreload([]string{"pg_stat_statements"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Init(context.Background(), instance.Spec{ID: 1, SuperuserPassword: "x", Settings: instance.ManagedSettings{Port: pgtest.FreePort(t)}}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := m.DataDir(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conf, err := os.ReadFile(data + "/kingres-managed.conf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(conf), "shared_preload_libraries") || !strings.Contains(string(conf), "pg_stat_statements") {
+		t.Fatalf("the managed file has no extra library:\n%s", conf)
+	}
+}

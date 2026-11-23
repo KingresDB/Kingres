@@ -11,12 +11,12 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-
-	"github.com/jackc/pgx/v5"
+	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extregistry"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/peerclient"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlx"
 )
 
 // Phase 15, extension management: what kingresd reads of the servers and of a database. The read side is one interface (extReader) so that the catalogue,
@@ -63,10 +63,10 @@ type featureUse struct {
 type extReader interface {
 	// ServerState reads one server (this one directly, the others through the leader's exec call); paths are the registry paths whose digests are wanted.
 	ServerState(ctx context.Context, server, db string, paths []string) (extServerState, error)
-	// FeatureUse reads the use of every feature in the database from the catalogues of this server.
-	FeatureUse(ctx context.Context, db string) (map[string]featureUse, error)
-	// Dependents lists, on this server, the objects of the database that depend on the extension; total can be above the length of the list.
-	Dependents(ctx context.Context, db, ext string) (total int, items []api.ExtensionDependent, err error)
+	// FeatureUse reads the use of every feature in the database from the catalogues of one server (this one directly, the others through the leader's exec call).
+	FeatureUse(ctx context.Context, server, db string) (map[string]featureUse, error)
+	// Dependents lists, on one server, the objects of the database that depend on the extension; total can be above the length of the list.
+	Dependents(ctx context.Context, server, db, ext string) (total int, items []api.ExtensionDependent, err error)
 }
 
 func (o *Ops) extReaderOrDefault() extReader {
@@ -109,6 +109,9 @@ func digestSQL(paths []string) (string, error) {
 }
 
 func (p pgExtReader) one(ctx context.Context, server, db, sql string) (string, error) {
+	if p.o.extQueryOverride != nil {
+		return p.o.extQueryOverride(ctx, server, db, sql)
+	}
 	if server == p.o.ServerHost || server == "" {
 		if p.o.Service == nil {
 			return "", errors.New("this server has no managed instance")
@@ -159,132 +162,193 @@ func (p pgExtReader) ServerState(ctx context.Context, server, db string, paths [
 		st.PreloadConfigured = splitLibraries(*v.Configured)
 	}
 	st.Digests = map[string]string{}
-	if q, err := digestSQL(paths); err != nil {
-		st.DigestsErr = err.Error()
-	} else if q != "" {
-		raw, err := p.one(ctx, server, db, q)
-		if err != nil {
-			st.DigestsErr = "the files could not be read"
-			return st, nil
-		}
-		var d map[string]*string
-		if err := json.Unmarshal([]byte(raw), &d); err != nil {
-			st.DigestsErr = "the files could not be read"
-			return st, nil
-		}
-		for k, s := range d {
-			if s != nil {
-				st.Digests[k] = *s
-			} else {
-				st.Digests[k] = ""
-			}
-		}
+	if len(paths) > 0 {
+		st.Digests, st.DigestsErr = p.digests(ctx, server, db, paths)
 	}
 	return st, nil
 }
 
-// featureQuery is how the use of one feature is read: the relations that must exist for the feature to have anything in them (when one does not exist the
-// feature is not in use: its extension is not installed), and a query that returns the count and at most 20 names.
+// extDigestTTL is how long the digests of the files of a server are kept: reading and hashing the files is the costly part of every read of the catalogue, and
+// the files change when a package is installed, not between two clicks of a console.
+var extDigestTTL = 60 * time.Second
+
+type digestEntry struct {
+	at      time.Time
+	digests map[string]string
+	err     string
+}
+
+// digests reads the digests of the paths on a server, from the cache when the last read is younger than extDigestTTL (an error is not kept).
+func (p pgExtReader) digests(ctx context.Context, server, db string, paths []string) (map[string]string, string) {
+	key := server + "|" + strings.Join(paths, "\x00")
+	if v, ok := p.o.digestCache.Load(key); ok {
+		if e := v.(digestEntry); time.Since(e.at) < extDigestTTL {
+			return cloneDigests(e.digests), e.err
+		}
+	}
+	out := map[string]string{}
+	q, err := digestSQL(paths)
+	if err != nil {
+		return out, err.Error()
+	}
+	raw, err := p.one(ctx, server, db, q)
+	if err != nil {
+		return out, "the files could not be read"
+	}
+	var d map[string]*string
+	if err := json.Unmarshal([]byte(raw), &d); err != nil {
+		return out, "the files could not be read"
+	}
+	for k, s := range d {
+		if s != nil {
+			out[k] = *s
+		} else {
+			out[k] = ""
+		}
+	}
+	p.o.digestCache.Store(key, digestEntry{at: time.Now(), digests: cloneDigests(out)})
+	return out, ""
+}
+
+func cloneDigests(m map[string]string) map[string]string {
+	out := make(map[string]string, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}
+
+// featureRelation is a relation of the sharding extensions that a feature is read from, and the extension that owns it. A database is the user's: a table that
+// has the name of one of these but is not a member of the extension (a user made it, in a schema of his own) is never read: the answer is then "not known".
+type featureRelation struct{ name, ext string }
+
+// featureOwner is the extension that owns a relation; the tests of the check of ownership give it another name for the extension they make.
+func featureOwner(ext string) string {
+	if v, ok := featureOwnerOverride[ext]; ok {
+		return v
+	}
+	return ext
+}
+
+var featureOwnerOverride = map[string]string{}
+
 type featureQuery struct {
-	relations []string
+	relations []featureRelation
 	sql       string
 }
 
 var featureQueries = map[string]featureQuery{
-	extregistry.FeatureSharding: {[]string{"kingres.dist_table", "kingres.dist_schema"}, `SELECT count(*), coalesce((array_agg(n ORDER BY n))[1:20], '{}'::text[])
-  FROM (SELECT (SELECT n.nspname || '.' || c.relname FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE c.oid = relid) n FROM kingres.dist_table UNION ALL SELECT 'schema ' || nsp::text FROM kingres.dist_schema) x`},
-	extregistry.FeatureMoves: {[]string{"kingres.bucket_move"}, `SELECT count(*), coalesce((array_agg(n ORDER BY n))[1:20], '{}'::text[])
+	extregistry.FeatureSharding: {[]featureRelation{{"kingres.dist_table", "kingres_shard"}, {"kingres.dist_schema", "kingres_shard"}}, `SELECT jsonb_build_object('n', count(*), 'objs', coalesce((array_agg(n ORDER BY n))[1:20], '{}'::text[]))::text
+  FROM (SELECT (SELECT cn.nspname || '.' || c.relname FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace cn ON cn.oid = c.relnamespace WHERE c.oid = relid) n FROM kingres.dist_table
+        UNION ALL SELECT 'schema ' || nsp::text FROM kingres.dist_schema) x`},
+	extregistry.FeatureMoves: {[]featureRelation{{"kingres.bucket_move", "kingres_shard"}}, `SELECT jsonb_build_object('n', count(*), 'objs', coalesce((array_agg(n ORDER BY n))[1:20], '{}'::text[]))::text
   FROM (SELECT 'colocation ' || colocation_id || ' bucket ' || bucket n FROM kingres.bucket_move) x`},
-	extregistry.FeatureTimepart: {[]string{"kingres.timepart_policy"}, `SELECT count(*), coalesce((array_agg(n ORDER BY n))[1:20], '{}'::text[])
+	extregistry.FeatureTimepart: {[]featureRelation{{"kingres.timepart_policy", "kingres_timepart"}}, `SELECT jsonb_build_object('n', count(*), 'objs', coalesce((array_agg(n ORDER BY n))[1:20], '{}'::text[]))::text
   FROM (SELECT schema_name || '.' || table_name n FROM kingres.timepart_policy) x`},
-	extregistry.FeatureColumnar: {nil, `SELECT count(*), coalesce((array_agg(n ORDER BY n))[1:20], '{}'::text[])
+	extregistry.FeatureColumnar: {nil, `SELECT jsonb_build_object('n', count(*), 'objs', coalesce((array_agg(n ORDER BY n))[1:20], '{}'::text[]))::text
   FROM (SELECT cn.nspname || '.' || c.relname n FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace cn ON cn.oid = c.relnamespace JOIN pg_catalog.pg_am a ON a.oid = c.relam
         WHERE a.amname = 'kingres_columnar' AND c.relkind IN ('r', 'm', 'p')) x`},
-	extregistry.FeatureLedger: {[]string{"kingres.ledger_table"}, `SELECT count(*), coalesce((array_agg(n ORDER BY n))[1:20], '{}'::text[])
-  FROM (SELECT (SELECT n.nspname || '.' || c.relname FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE c.oid = relid) n FROM kingres.ledger_table) x`},
-	extregistry.FeatureSketch: {nil, `SELECT count(*), coalesce(array_agg('kingres_shard.enable_sketch_pushdown = on'::text), '{}'::text[]) FROM pg_catalog.pg_extension
+	extregistry.FeatureLedger: {[]featureRelation{{"kingres.ledger_table", "kingres_ledger"}}, `SELECT jsonb_build_object('n', count(*), 'objs', coalesce((array_agg(n ORDER BY n))[1:20], '{}'::text[]))::text
+  FROM (SELECT (SELECT cn.nspname || '.' || c.relname FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace cn ON cn.oid = c.relnamespace WHERE c.oid = relid) n FROM kingres.ledger_table) x`},
+	extregistry.FeatureSketch: {nil, `SELECT jsonb_build_object('n', count(*), 'objs', coalesce(array_agg('kingres_shard.enable_sketch_pushdown = on'::text), '{}'::text[]))::text FROM pg_catalog.pg_extension
   WHERE extname = 'kingres_sketch' AND coalesce(current_setting('kingres_shard.enable_sketch_pushdown', true), 'off') = 'on'`},
-	extregistry.FeaturePushdown: {nil, `SELECT count(*), coalesce(array_agg('kingres_sketch'::text), '{}'::text[]) FROM pg_catalog.pg_extension
+	extregistry.FeaturePushdown: {nil, `SELECT jsonb_build_object('n', count(*), 'objs', coalesce(array_agg('kingres_sketch'::text), '{}'::text[]))::text FROM pg_catalog.pg_extension
   WHERE extname = 'kingres_sketch' AND coalesce(current_setting('kingres_shard.shippable_extensions', true), 'all') <> 'none'`},
 }
 
-func (p pgExtReader) FeatureUse(ctx context.Context, db string) (map[string]featureUse, error) {
-	if p.o.Service == nil {
-		return nil, errors.New("this server has no managed instance")
-	}
-	c, err := p.o.Service.ServiceConn(ctx, db)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+// ownerSQL answers 'absent' (no such relation), 'ok' (it is a member of the extension, in the schema that the extension made, owned by the owner of the
+// extension) or 'foreign' (a relation of that name that something else made).
+func ownerSQL(rel, ext string) string {
+	schema, _, _ := strings.Cut(rel, ".")
+	return `SELECT CASE WHEN to_regclass('` + rel + `') IS NULL THEN 'absent' WHEN EXISTS (
+  SELECT 1 FROM pg_catalog.pg_depend d
+    JOIN pg_catalog.pg_extension e ON d.refclassid = 'pg_catalog.pg_extension'::regclass AND d.refobjid = e.oid
+    JOIN pg_catalog.pg_class c ON d.classid = 'pg_catalog.pg_class'::regclass AND d.objid = c.oid
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+   WHERE c.oid = to_regclass('` + rel + `') AND d.deptype = 'e' AND e.extname = '` + ext + `' AND n.nspname = '` + schema + `' AND n.nspowner = e.extowner
+) THEN 'ok' ELSE 'foreign' END`
+}
+
+func (p pgExtReader) FeatureUse(ctx context.Context, server, db string) (map[string]featureUse, error) {
 	out := map[string]featureUse{}
 	for _, f := range extregistry.Features {
 		q := featureQueries[f]
-		absent := false
+		state := "ok"
 		for _, rel := range q.relations {
-			var there bool
-			if err := c.QueryRow(ctx, `SELECT to_regclass($1) IS NOT NULL`, rel).Scan(&there); err != nil {
-				return nil, fmt.Errorf("reading the use of the feature %s: %w", f, err)
+			raw, err := p.one(ctx, server, db, ownerSQL(rel.name, featureOwner(rel.ext)))
+			if err != nil {
+				return nil, fmt.Errorf("reading the use of the feature %s on server %s: %w", f, server, err)
 			}
-			absent = absent || !there
+			switch {
+			case raw == "foreign" || state == "foreign":
+				state = "foreign"
+			case raw == "absent":
+				state = "absent"
+			}
 		}
-		if absent {
+		switch state {
+		case "foreign":
+			out[f] = featureUse{} // a relation of that name that the extension did not make: its content is not read
+		case "absent":
 			out[f] = featureUse{Known: true}
-			continue
+		default:
+			raw, err := p.one(ctx, server, db, q.sql)
+			if err != nil {
+				return nil, fmt.Errorf("reading the use of the feature %s on server %s: %w", f, server, err)
+			}
+			var v struct {
+				N    int      `json:"n"`
+				Objs []string `json:"objs"`
+			}
+			if err := json.Unmarshal([]byte(raw), &v); err != nil {
+				return nil, fmt.Errorf("the use of the feature %s on server %s is not valid: %w", f, server, err)
+			}
+			out[f] = featureUse{Known: true, Count: v.N, Objects: v.Objs}
 		}
-		var n int64
-		var objs []string
-		if err := c.QueryRow(ctx, q.sql).Scan(&n, &objs); err != nil {
-			return nil, fmt.Errorf("reading the use of the feature %s: %w", f, err)
-		}
-		out[f] = featureUse{Known: true, Count: int(n), Objects: objs}
 	}
 	return out, nil
 }
 
-// dependentsSQL lists the objects of the database that depend on the extension: a column, index, default, view, function, trigger, constraint or type that
+// dependentsQuery lists the objects of the database that depend on the extension: a column, index, default, view, function, trigger, constraint or type that
 // uses a member of the extension (a type, an operator class, a function) and is not itself a member. The entries of the operator classes (pg_amop, pg_amproc)
-// are not listed: they belong to the extension.
-const dependentsSQL = `SELECT DISTINCT pg_catalog.pg_describe_object(d.classid, d.objid, d.objsubid)
-FROM pg_catalog.pg_depend d JOIN pg_catalog.pg_extension e ON e.extname = $1
+// are not listed: they belong to the extension. The answer is one JSON text with the count and at most 50 names.
+func dependentsQuery(ext string) (string, error) {
+	lit, err := sqlx.QuoteLiteral(ext)
+	if err != nil {
+		return "", err
+	}
+	return `SELECT jsonb_build_object('n', count(*), 'objs', coalesce((array_agg(n ORDER BY n))[1:50], '{}'::text[]))::text FROM (
+SELECT DISTINCT pg_catalog.pg_describe_object(d.classid, d.objid, d.objsubid) AS n
+FROM pg_catalog.pg_depend d JOIN pg_catalog.pg_extension e ON e.extname = ` + lit + `
 WHERE d.deptype = 'n'
   AND d.classid IN ('pg_class'::regclass, 'pg_attrdef'::regclass, 'pg_proc'::regclass, 'pg_trigger'::regclass, 'pg_type'::regclass, 'pg_constraint'::regclass, 'pg_rewrite'::regclass)
   AND EXISTS (SELECT 1 FROM pg_catalog.pg_depend m WHERE m.refclassid = 'pg_extension'::regclass AND m.refobjid = e.oid AND m.deptype = 'e'
               AND m.classid = d.refclassid AND m.objid = d.refobjid)
   AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend x WHERE x.classid = d.classid AND x.objid = d.objid AND x.refclassid = 'pg_extension'::regclass
-                  AND x.refobjid = e.oid AND x.deptype = 'e')
-ORDER BY 1`
+                  AND x.refobjid = e.oid AND x.deptype = 'e')) y`, nil
+}
 
-func (p pgExtReader) Dependents(ctx context.Context, db, ext string) (int, []api.ExtensionDependent, error) {
-	if p.o.Service == nil {
-		return 0, nil, errors.New("this server has no managed instance")
-	}
-	c, err := p.o.Service.ServiceConn(ctx, db)
+func (p pgExtReader) Dependents(ctx context.Context, server, db, ext string) (int, []api.ExtensionDependent, error) {
+	q, err := dependentsQuery(ext)
 	if err != nil {
 		return 0, nil, err
 	}
-	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
-	rows, err := c.Query(ctx, dependentsSQL, ext)
+	raw, err := p.one(ctx, server, db, q)
 	if err != nil {
 		return 0, nil, err
 	}
-	defer rows.Close()
+	var v struct {
+		N    int      `json:"n"`
+		Objs []string `json:"objs"`
+	}
+	if err := json.Unmarshal([]byte(raw), &v); err != nil {
+		return 0, nil, fmt.Errorf("the dependents of %s on server %s are not valid: %w", ext, server, err)
+	}
 	var out []api.ExtensionDependent
-	total := 0
-	for rows.Next() {
-		var s string
-		if err := rows.Scan(&s); err != nil {
-			return 0, nil, err
-		}
-		total++
-		if len(out) < 50 {
-			out = append(out, api.ExtensionDependent{Kind: dependentKind(s), Name: s})
-		}
+	for _, s := range v.Objs {
+		out = append(out, api.ExtensionDependent{Kind: dependentKind(s), Name: s})
 	}
-	if err := rows.Err(); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return 0, nil, err
-	}
-	return total, out, nil
+	return v.N, out, nil
 }
 
 // splitLibraries reads a shared_preload_libraries value: names separated by commas, with optional blanks, double quotes and a .so suffix.

@@ -68,8 +68,10 @@ func readExtra(path string) ([]string, error) {
 	return out, nil
 }
 
-// SetExtraPreload replaces the extra preload libraries and keeps the previous list for RestoreExtraPreload. It writes no instance file: EnsureConfig
-// (and the reload that follows) brings the managed file of each instance up to date, and the new list takes effect at the next restart.
+// SetExtraPreload replaces the extra preload libraries. It is idempotent: when the file already holds the list nothing is written and the kept copy of the
+// previous list is left alone (a step that runs again after a lost answer must not turn the previous list into the new one). It writes no instance file:
+// EnsureConfig (and the reload that follows) brings the managed file of each instance up to date, and the new list takes effect at the next restart.
+// The rollback of a task does not read the kept copy: it writes the previous list that the task recorded.
 func (m *Manager) SetExtraPreload(libs []string) error {
 	if len(libs) > maxExtraPreload {
 		return invalid("more than %d libraries", maxExtraPreload)
@@ -81,30 +83,29 @@ func (m *Manager) SetExtraPreload(libs []string) error {
 		}
 		seen[l] = true
 	}
-	if old, err := os.ReadFile(m.extraPath()); err == nil { //nolint:gosec // path below the manager root
+	want := ""
+	if len(libs) > 0 {
+		want = strings.Join(libs, "\n") + "\n"
+	}
+	old, err := os.ReadFile(m.extraPath()) //nolint:gosec // path below the manager root
+	switch {
+	case err == nil && string(old) == want:
+		return nil
+	case err == nil:
 		if err := writeAtomic(m.extraPath()+".prev", old); err != nil {
 			return err
 		}
-	} else if errors.Is(err, fs.ErrNotExist) {
+	case errors.Is(err, fs.ErrNotExist):
+		if want == "" {
+			return nil
+		}
 		if err := writeAtomic(m.extraPath()+".prev", nil); err != nil {
 			return err
 		}
-	} else {
+	default:
 		return err
 	}
-	return writeAtomic(m.extraPath(), []byte(strings.Join(libs, "\n")+"\n"))
-}
-
-// RestoreExtraPreload puts back the list that SetExtraPreload replaced (the empty list when there was none).
-func (m *Manager) RestoreExtraPreload() error {
-	b, err := os.ReadFile(m.extraPath() + ".prev") //nolint:gosec // path below the manager root
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil // nothing was replaced
-	}
-	if err != nil {
-		return err
-	}
-	return writeAtomic(m.extraPath(), b)
+	return writeAtomic(m.extraPath(), []byte(want))
 }
 
 // withExtras appends the extra libraries to a list of the fixed head. A library that the head has already is not added twice.
@@ -191,6 +192,7 @@ func (m *Manager) ScratchStart(ctx context.Context, libs []string, maxWorkers in
 			return ScratchResult{}, invalid("library %q", trunc(l))
 		}
 	}
+	m.sweepScratch(ctx)
 	dir, err := os.MkdirTemp(m.root, "scratch-preload-")
 	if err != nil {
 		return ScratchResult{}, err
@@ -199,7 +201,7 @@ func (m *Manager) ScratchStart(ctx context.Context, libs []string, maxWorkers in
 	data := filepath.Join(dir, "data")
 	ictx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	if out, err := m.run(ictx, "initdb", "-D", data, "-U", ServiceRole, "-E", "UTF8", "--auth=trust", "--no-sync", "--no-instructions"); err != nil {
+	if out, err := m.run(ictx, "initdb", "-D", data, "-U", ServiceRole, "-E", "UTF8", "--auth=reject", "--no-sync", "--no-instructions"); err != nil {
 		return ScratchResult{}, fmt.Errorf("instance: initdb of the scratch instance: %w: %s", err, firstLines(out, 5))
 	}
 	port, err := freeLocalPort()
@@ -256,11 +258,14 @@ func freeLocalPort() (int, error) {
 	return l.Addr().(*net.TCPAddr).Port, nil
 }
 
+// secretLineRE matches a line that may hold a secret: it is never passed on.
+var secretLineRE = regexp.MustCompile(`(?i)password|passwd|secret|pwfile|token|scram|md5`)
+
 // firstLines returns the first n lines of s, without a line that holds a password-like word, joined by " | ".
 func firstLines(s string, n int) string {
 	var out []string
 	for _, l := range strings.Split(s, "\n") {
-		if l = strings.TrimSpace(l); l != "" {
+		if l = strings.TrimSpace(l); l != "" && !secretLineRE.MatchString(l) {
 			out = append(out, l)
 		}
 		if len(out) == n {
@@ -287,3 +292,58 @@ func readFirstLines(path string, n int) string {
 	}
 	return firstLines(strings.Join(lines, "\n"), n)
 }
+
+// scratchMaxAge is how old a scratch directory must be before it is taken for an orphan: a scratch start takes seconds, so a directory of several minutes was
+// left by a kingresd that was killed in the middle of one.
+const scratchMaxAge = 10 * time.Minute
+
+// sweepScratch removes the scratch directories that an earlier kingresd left behind: a postmaster that is still running from one of them is stopped through
+// its pid file first (pg_ctl refuses a directory that is not a postmaster's).
+func (m *Manager) sweepScratch(ctx context.Context) {
+	entries, err := os.ReadDir(m.root)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if !e.IsDir() || !strings.HasPrefix(e.Name(), "scratch-preload-") {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil || time.Since(info.ModTime()) < scratchMaxAge {
+			continue
+		}
+		dir := filepath.Join(m.root, e.Name())
+		data := filepath.Join(dir, "data")
+		if _, err := os.Stat(filepath.Join(data, "postmaster.pid")); err == nil {
+			sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), m.stopTO)
+			_, _ = m.run(sctx, "pg_ctl", "stop", "-D", data, "-m", "immediate", "-w", "-t", secs(m.stopTO))
+			cancel()
+		}
+		if err := os.RemoveAll(dir); err != nil {
+			m.log.Warn("removing an orphaned scratch directory failed", "dir", dir, "error", err)
+		}
+	}
+}
+
+// ExtensionFile reads a file of the extensions directory of the installation (<prefix>/extensions, next to the binary directory) and gives its SHA-256. rel is
+// a relative path of letters, digits, dot, underscore, plus and hyphen with slashes; exists is false for a file that is not there.
+func (m *Manager) ExtensionFile(rel string) (sha string, exists bool, err error) {
+	if rel == "" || strings.Contains(rel, "..") || strings.HasPrefix(rel, "/") || !extFileRE.MatchString(rel) {
+		return "", false, invalid("extension file %q", trunc(rel))
+	}
+	f, err := os.Open(filepath.Join(filepath.Dir(m.bin), "extensions", filepath.FromSlash(rel))) //nolint:gosec // rel is checked above
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	defer func() { _ = f.Close() }()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", false, err
+	}
+	return hex.EncodeToString(h.Sum(nil)), true, nil
+}
+
+var extFileRE = regexp.MustCompile(`^[A-Za-z0-9._+/-]+$`)
