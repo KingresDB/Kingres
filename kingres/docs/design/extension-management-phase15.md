@@ -175,6 +175,8 @@ Extensions that take over the same ground as KingresDB's own parts. They are lis
 
 Before the check is built, the safe default for **every extension that is not in the registry** is the same as for these: refused (see "Allowlist and registry").
 
+**Refused outright is one of two options.** For Citus and TimescaleDB the design also describes admitting the extension **under a lock** in a database that does not use the conflicting features, with a per-database feature set that `kingres_shard` and `kingresd` both read (see "Feature sets and mutual locks"). The table above is the default (Option A); the same table is the list of locks if Option B is chosen.
+
 ### Class G: extensions with background workers
 
 pg_cron, pg_partman (`pg_partman_bgw`), pg_squeeze, pg_repack (client side, no worker), pgsodium, pg_stat_monitor, TimescaleDB, pg_prometheus and others. A worker needs a free `max_worker_processes` slot, starts only when the instance is a primary (most workers check `RecoveryInProgress()` **[Needs verification per extension]**), and connects to one database.
@@ -220,6 +222,9 @@ A `CREATE EXTENSION` in a database where `kingres_shard` is installed runs the c
 | `KE002` | The extension is refused, with the reason | `extension "X" is not supported: <reason>`; detail names the class |
 | `KE003` | The nodes do not agree on its version or files | `node host:port has X 1.2 and this node has X 1.3` ; hint: finish the package upgrade on every server |
 | `KE004` | A prerequisite of the server is missing: library not preloaded, library file missing or of another build, not enough worker slots, replication slots or `wal_level`, node in recovery | names the server and the setting |
+| `KE006` | Switching on is refused: the database uses a feature the extension conflicts with | `extension X cannot be switched on: this database uses feature F (12 distributed tables)`; hint: the remedy |
+| `KE007` | A KingresDB action is refused: the feature is locked in this database by an extension | `feature F is locked in this database by extension X`; hint: switch X off first |
+| `KE008` | Switching off is refused: objects depend on the extension (never cascaded) | `extension X is used by N objects`; the list |
 | `KE005` | The use is refused: an object of the extension in a place its class does not allow (distribution column type, access method, table access method, partman parent) | names the object |
 
 The class `KE` is new (like `KS`); the codes are defined in `kingres_shard.h` next to `KS001`. None of them is retryable by the client: the same statement gives the same answer until the cluster or the registry changes, so, unlike `KS001`, the hint never says "repeat".
@@ -255,6 +260,100 @@ A cell is **supported** when its row passes on a clean machine of the CI (the pr
 ### Refused list (first revision)
 
 `citus`, `citus_columnar`, `timescaledb`, `pglogical`, `bdr`, `spock`, `pgactive`, the untrusted procedural languages (`plpython3u`, `plperlu`, `pltclu`, `plsh`), `adminpack` (it reads and writes server files outside the transfer layer), `file_fdw` and `pg_read_*`-style file extensions (the data-transfer layer of phase 14a owns file access), and every table-access-method engine for distributed use (class F). Each has a reason in the registry and the message says it. A change of the list is a change of a reviewed file, not a setting.
+
+## Feature sets and mutual locks
+
+Some extensions cannot live next to a KingresDB feature in the same database. Refusing them everywhere (class F) is the safe default; this section is the
+**second option**, an extension that is allowed **under a lock**: it is switched on only in a database that does not use the features it conflicts with, and while it is on, those features are
+locked out in that database. The lock is enforced in `kingres_shard` (SQL level), in `kingresd` (task level) and shown in the console; the console is never the only guard.
+
+### The feature set
+
+A **feature** is a named capability of KingresDB that a database may use. The list is fixed by the code (the registry's `features`):
+
+| Feature | What it covers | "In use" in a database means |
+|---|---|---|
+| `sharding` | Distributed tables, reference tables, distributed schemas, the router, DDL propagation | A row in `kingres.dist_table` or `kingres.dist_schema` |
+| `moves` | Bucket moves, rebalance, split, drain (logical decoding of the leaves) | A running or recorded move of a table of the database |
+| `timepart` | Time partition policies (`kingres_timepart`) | A row in its policy table |
+| `columnar` | `kingres_columnar` tables | A table with `relam = kingres_columnar` |
+| `ledger` | `kingres_ledger` tables | A row in the ledger catalogue |
+| `sketch` | Approximate aggregates and their pushdown (`kingres_sketch`) | `kingres_sketch` installed and the setting on |
+| `pushdown` | Shipped statements with objects of extensions | `shippable_extensions` not `none` and a shippable extension installed |
+
+The **feature set of a database** is a view, `kingres.feature_set`, with one row per feature: `state` (`free`, `in_use`, `locked`), `in_use_count`, `in_use_objects` (names, at most 20) and `locked_by` (the extension).
+*In use* is computed from the live catalogues each time (nothing is stored that could go stale). *Locked* is read from `kingres.extension_registry`, whose row for a managed extension carries `locks text[]` (the features it locks in this database, copied from the registry entry when it is switched on) and `lock_reason`.
+Both sides, the extensions and the KingresDB features, read the same view through two functions that take the feature name: `kingres.feature_in_use(feature)` and `kingres.feature_locked(feature)` (the extension name or null). Both are node-local reads of the replicated catalogue,
+with `SET search_path = pg_catalog, kingres, pg_temp`, and neither is `SECURITY DEFINER`.
+
+### The conflict matrix
+
+Each registry entry has `locks` (features the extension locks out while it is on) and `needsFree` (features that must not be in use when it is switched on; usually the same list). A feature action that needs a feature locked by an extension is refused; an extension whose `needsFree` feature is in use cannot be switched on.
+
+| Extension (under the lock) | Locks out while on | Needs free before it is switched on | What stays allowed |
+|---|---|---|---|
+| Citus | `sharding`, `moves`, `timepart`, `columnar`, `ledger`, `sketch`, `pushdown`; and `kingres_shard` itself cannot be created in the database | the same, and `kingres_shard` not created | Local tables with Citus's single-node use; nothing of KingresDB's sharding |
+| TimescaleDB | `sharding` for tables and schemas that hold a hypertable or a continuous aggregate (a hypertable cannot be distributed, referenced or moved), `timepart` (a second creator of partitions), `columnar` on a hypertable or its chunks, `moves` of a hypertable | `timepart` and `columnar` not in use for the tables it would manage, and no distributed or reference table among them | Distributed tables, reference tables and colocated joins on **other** tables of the database; the ledger on tables that are not hypertables; `kingres_sketch` |
+| Another columnar or table-storage engine (class F) | Its tables cannot be distributed, referenced or moved; `kingres_columnar` cannot own the same table (one access method per table) | nothing at switch-on (the engine and `kingres_columnar` own different tables); per table when a table is attached | `kingres_columnar` on other tables |
+| Extensions with DML hooks or row triggers that rewrite or add writes (`dml-modifier`: pg_ivm, temporal_tables, audit-trigger style extensions) | `ledger` **per table**: `ledger_enable(table)` is refused on a table where the extension has a trigger, rule or maintained view; the extension's trigger or maintained view is refused on a ledger table | checked per table when the extension is attached to a table, not at switch-on | Everything else |
+| pg_partman | `timepart` on tables that partman manages, and `sharding` of a partman parent (class F) | no `timepart` policy and no distributed table among the tables it manages | partman on local tables |
+| Hook rewriters (pg_hint_plan) | nothing locked | nothing | amber only: it can turn off pushdown (a limit, not a lock) |
+| Multi-master replicators (pglogical, BDR, spock) | not allowed under a lock: **refused outright** (they take the replication slots and origins that moves and failover use) | - | - |
+
+The matrix is data in the registry, not code, and each row is a test of the matrix of "Allowlist and registry", in both directions (switch-on blocked by a feature in use; feature action blocked by the lock).
+
+### The colour of the console
+
+The registry gives each extension a **static** compatibility, and the database adds a **dynamic** blocker:
+
+| Colour | Meaning | Source |
+|---|---|---|
+| **green** | Fully compatible: every KingresDB feature keeps working, with pushdown where a shippable list exists | static |
+| **amber** | Works with limits; each limit is a line of text from the registry's `limits`: "works on distributed tables, but its functions run by the complete scan (no pushdown)", "plan hints may turn off pushdown", "a decoder slot sees the traffic of bucket moves", "installed on the map group only", "index build is slow on a bucket move" | static, plus limits that depend on the installed version |
+| **red** | Conflicts with a KingresDB feature (a row of the matrix above). Red does not always mean refused: it means that switching it on has a price, the locked features, stated in the row. A red entry whose status is `refused` has no switch | static from the matrix |
+
+Whether a red extension can be switched on **now** depends on the database: only if every feature in its `needsFree` list is `free` there.
+
+### Switching on
+
+`kingres.switch_extension_on(name, version, schema)` (the function that the SQL hook and the REST task both call; it replaces the bare install call of the earlier sections) does, in the same
+distributed transaction and under an exclusive lock on the catalogue row `kingres.feature_lock` (feature actions take a **share** lock on it, so a `create_distributed_table` that runs at the same time waits or fails, and never slips between the check and the lock):
+
+1. the registry check (`KE001`, `KE002`);
+2. for every feature in `needsFree`, `feature_in_use`: any in use gives **`KE006`**, "extension X cannot be switched on: this database uses feature F (12 distributed tables)", with the hint that names the remedy ("undistribute them first", the phase 9 operation; "turn the policy off"; "convert the table back to a heap table") and the objects (up to 20 names);
+3. the install as before (packages, preload, version agreement);
+4. the registry row with `locks`, so the features are locked from the commit on.
+
+### Refusal while locked
+
+Every KingresDB action that uses a feature asks `kingres.feature_locked(feature)` first and refuses with **`KE007`**, "feature F is locked in this database by extension X: <reason>", hint "switch X off first (the dependents list is in the console)". The entry points:
+
+| Feature | Refused entry points |
+|---|---|
+| `sharding` | `create_distributed_table`, `create_reference_table`, `create_distributed_schema`, `set_sharding_mode` to a mode that uses it, `CREATE TABLE` in a distributed schema, `CREATE EXTENSION kingres_shard` when Citus is on |
+| `moves` | `move_bucket`, `rebalance`, `split_bucket`, `drain_node` and the matching tasks of `kingresd` |
+| `timepart` | the policy functions of `kingres_timepart` and the REST operations of time partitioning |
+| `columnar` | `ALTER TABLE ... SET ACCESS METHOD kingres_columnar`, `CREATE TABLE ... USING kingres_columnar`, the storage operation of phase 12 |
+| `ledger` | `ledger_enable` on a table that the extension touches; the creation of the extension's trigger on a ledger table |
+| `sketch`, `pushdown` | The settings that turn them on (`count_distinct_mode`, `enable_sketch_pushdown`) and the phase 12 operation `configureApproximateAggregates` |
+
+`kingresd` repeats the check **before** it starts a task (409, problem code `featureLocked`, naming the extension and carrying the SQLSTATE), so the user gets the reason at once and not after the first step fails.
+The SQL check stays the authority, since a person with `psql` never goes through `kingresd`.
+
+### Switching off
+
+`kingres.switch_extension_off(name)` succeeds only when **nothing depends on the extension**: no column, index, default, view, function, trigger or maintained object of the extension is used on any node (the dependency check of "Rollback", on the leaves). Otherwise **`KE008`**, "extension X is used by N objects", with the list (up to 50). **There is no CASCADE**, in SQL or in REST: `DROP EXTENSION ... CASCADE` of a managed extension is refused by the hook with `KE008`. After the commit the locks go with the registry row.
+
+`KE006` (switch-on refused: a conflicting feature is in use), `KE007` (a KingresDB action refused: locked by an extension) and `KE008` (switch-off refused: dependents) are not retryable until the cluster changes, like the other `KE` codes.
+
+### Two options for Citus and TimescaleDB
+
+| | Option A: refused outright (the default of this design so far) | Option B: allowed under the lock, only in a database that does not use the conflicting features |
+|---|---|---|
+| Citus | `KE002`, no switch | A database with Citus has no KingresDB sharding; `kingres_shard` is not created there. But **preload is cluster-wide**: Citus's library must be first in `shared_preload_libraries` and its planner, executor and utility hooks run in every backend of the instance, including databases that use `kingres_shard`. The hook order of class D is then not ours to guarantee, and failover, moves and 2PC have not been tested with it |
+| TimescaleDB | `KE002`, no switch | Allowed on local tables in a database with no distributed table or schema that would hold a hypertable, no `timepart` and no columnar table among them. Its library is also preloaded cluster-wide and takes hooks and background workers; the matrix must prove that databases that do not use it are unaffected and that the hook chain with `kingres_shard` is stable. Only the **Apache-licensed build** can be packaged (the compression, continuous-aggregate and policy parts have a licence the project cannot redistribute under AGPL), so compression is not offered |
+
+**Recommendation:** refuse **Citus** outright (Option A): the same ground as `kingres_shard`, a cluster-wide hook takeover, and a locked database would have nothing of KingresDB's sharding left to protect. Allow **TimescaleDB** under the lock (Option B) in the last increment of the phase, **only if** its matrix passes (hook chain, unaffected databases, moves and failover of other tables, both majors). Until it passes, its entry stays `refused` and the console shows it red with "not yet verified". The mechanism (`locks`, `needsFree`, `KE006` to `KE008`) is built in increment 3b for both options, so the choice changes a registry entry and a test matrix, not the code.
 
 ## Cluster-wide install, upgrade and removal
 
@@ -478,6 +577,28 @@ Two supported ways, one recipe:
 
 The console never offers to bypass a refusal. The escape hatch exists in SQL only.
 
+### The catalogue with switches
+
+The first tab of the Extensions page (cluster) and the Extensions tab of a database show **the catalogue as a list of switches**: one row per registry entry for the selected database. The cluster page shows the cluster-wide ones (the preload libraries) with the same rows.
+
+| Column | Content |
+|---|---|
+| Switch | On or off. Off when not installed in this database. Disabled, with the reason shown inline and in a tooltip, when the operation is refused now |
+| Name and version | Name, installed version, and the registry's target (a mark "newer version tested") |
+| Servers | "on every server" (all servers of the placement have the same version and digest), or the servers that lack it with the package name to install; standbys are counted |
+| Compatibility | A colour chip, **green**, **amber** or **red**; for amber and red, one line per limit or conflict ("works on distributed tables, but runs by the complete scan, no pushdown"; "locks out distributed tables, bucket moves and time partitions in this database") |
+| Scope | `database`, or `cluster` for a preload library (one list for the cluster) |
+
+Behaviour of a switch:
+
+- **Turning on.** The switch opens a plan (the read-only `planDatabaseExtensionSwitch`): the checks (packages on every server, preload library, worker and slot budget, version), the **locks that will apply** ("while on, these actions are disabled in this database: Distribute, Move bucket, Time partitions"), and the **blockers**. With a blocker the switch is disabled and the dialog gives its reason and remedy, for example "This database has 12 distributed tables. Undistribute them first", with a link to the Tables page filtered to them. Nothing is written until the user confirms.
+- **A preload extension** shows the **restart plan** in the same dialog before it is switched on: the preload list before and after, the check per server (library found, digest, scratch start), the order of restarts (standbys first, then primaries, one server at a time per group, the map group last), which restarts are an outage (a group with no standby), and the expected duration of the checks. The switch has two steps: "Add the library (restart needed)", which needs the confirmation of the plan, then "Install in the database", disabled with "library not loaded on server X" until every server runs it.
+- **Turning off.** Enabled only when nothing depends on the extension; otherwise disabled with the list of dependents (tables, indexes, views, up to 50, with links) and no cascade option. A preload library that no database needs shows "Remove library" with the reverse restart plan (primaries first).
+- **After it is on.** The actions that it locks are disabled in the console with the reason, naming the extension: the Distribute button of a table says "Locked by TimescaleDB in this database", the same for Move, Split, Rebalance, the storage format, time partitions and the approximate-aggregates switch. The console reads `getDatabaseFeatureSet` for this. The SQL level refuses the same actions with `KE007`, so a disabled button is a courtesy and never the guard.
+- A refusal that comes back from the server (`KE006`, `KE007`, `KE008`) is shown with its message, detail and hint, never as a generic error.
+
+Colours: green when the entry's static compatibility is green; amber when it has limits; red when it has a row in the conflict matrix (see "Feature sets and mutual locks"); a red entry with status `refused` has no switch.
+
 ## REST contract revision 0.20.0 (additive)
 
 No operation, field or enum value of 0.19.0 changes meaning. New:
@@ -494,6 +615,9 @@ No operation, field or enum value of 0.19.0 changes meaning. New:
 | `getPreloadLibraries` | `GET /cluster/preload` | `kingres_readonly` | - |
 | `setPreloadLibraries` | `PUT /cluster/preload` (`libraries`, `restart`) | `kingres_admin` | `preload.update` (`cluster` / `preload`) |
 | `checkPreloadLibraries` | `POST /cluster/preload/check` (`libraries`) | `kingres_admin` | `preload.check` (a read-only task, because the scratch start takes seconds) |
+| `getDatabaseExtensionCatalogue` | `GET /databases/{databaseName}/extensions/catalogue` | `kingres_readonly` | - (every registry entry with `installed`, `version`, `servers[]`, `compatibility {colour, limits[], conflicts[]}`, `scope` and `switch {canTurnOn, canTurnOff, blockers[]}`) |
+| `planDatabaseExtensionSwitch` | `POST /databases/{databaseName}/extensions/{extensionName}/switch-plan` (`state`: `on` or `off`) | `kingres_readonly` | - (read-only: the checks, the locks that would apply, the blockers `{code, reason, remedy, count, objects[]}`, and for a preload extension the restart plan per server) |
+| `getDatabaseFeatureSet` | `GET /databases/{databaseName}/features` | `kingres_readonly` | - (the rows of `kingres.feature_set`: state, in-use count and objects, `lockedBy`) |
 
 Schemas: `ExtensionCatalogEntry` (name, status, classes, placement, reason, versions per major, preload libraries, notes), `DatabaseExtension` (name, version, schema, state, nodes), `ExtensionPackages` (per server: library digest, versions, matches), `PreloadLibraries` (fixed, extra, effective, pending restart per server). Problem codes: `extensionNotListed` (409 for the KE001 case, 422 on a body that names an unlisted extension), `extensionRefused`, `extensionVersionDiffers`, `serverRequirementMissing`, `extensionHasDependents`, each carrying the SQLSTATE in `detail`. New alert kinds `extensionDiffers`, `extensionUnmanaged`, `preloadDiffers`. New audit actions as above. The settings `preload.extra` is a cluster setting, readable and written only through these operations.
 
@@ -512,6 +636,7 @@ Each increment builds on both majors, passes its own tests, and keeps the contra
 | 1 | **Registry and refusal.** `extensions.yaml`, the generator, `ext_registry.h`, `KE001` to `KE005`, the hook check at `CREATE EXTENSION` (still on this node), `allow_unlisted_extensions`, `kingres.supported_extensions`, `kingres.extension_registry`, the grandfathering update, `check_cluster` kinds `extension_unmanaged` and `registry_differs`; tests of the refusals and of the generator-versus-Go equality | M | - |
 | 2 | **Cluster-wide `CREATE`, `ALTER ... UPDATE` and `DROP EXTENSION`** in the hook: the probe and fingerprint, one 2PC across the placement, dependency order, `map-group` and `per-node` placements, the dependents check on the leaves, `add_node` (primary and standby) integration, `extension_*` findings of `check_cluster`, `KE003` | L | 1 |
 | 3 | **Table-level rules of the classes.** `create_distributed_table` and `create_reference_table` checks: distribution column type, access method, table access method, partman parent, unique and exclusion through an AM; `forwardedSettings` carried to the remote session; the `search_path` rules (schema privilege check, fully qualified marker names) and the new `t/252` variant | M | 1 |
+| 3b | **Feature sets and locks.** `kingres.feature_set`, `feature_in_use`, `feature_locked`, `feature_lock`, the registry's `locks`, `needsFree` and `limits`, `switch_extension_on` and `switch_extension_off`, `KE006` to `KE008`, the check at every entry point of the lock table (sharding, moves, timepart, columnar, ledger, sketch, pushdown), the race test (a `create_distributed_table` at the same time as a switch-on), a test of each row of the matrix in both directions | L | 2, 3 |
 | 4 | **Control plane.** Package check, `preload.check`, the five tasks, internal operations, the extension catalog and database endpoints, contract 0.20.0, alerts, audit, the problem codes, the generated operation table, contract tests; integration tests on a cluster of three servers with a standby | L | 2 |
 | 5 | **Preload allowlist.** `preload.extra`, `render.go` and `configfile.go` (an ordered list with the fixed head, the missing-file rule only for `kingres_columnar`), the scratch instance, standby-first and primary-first restart orders in the restart task, rollback, `preload_differs`, tests of both orders and of a failed start | M | 4 |
 | 6 | **Console.** The Extensions page (three tabs), the database tab, the dashboard card, table checks, the workbench marker, the types, the mock, component tests and browser tests | M | 4, 5 |
@@ -519,8 +644,9 @@ Each increment builds on both majors, passes its own tests, and keeps the contra
 | 8 | **Pushdown for pgvector.** The curated `shippable` format in `ext_object_ok` and in the generator, marker v2 (`name:version:schema:behaviourId`), the probe, the forwarded settings, the ordering key for the top-k merge in the sort and limit pushdown, the equivalence, probe, top-k and CPU tests | L | 3, 7 |
 | 9 | **PostGIS.** Packaging with GEOS and PROJ pinned, the matrix, the curated list and `ST_Extent` partial aggregation, the reference-table join pattern, the equivalence tests; `ST_Transform` only if the checksum probe is ready | L | 8 |
 | 10 | **Documentation and closing.** Operator guide ("Extensions"), the READMEs of the control plane, the sharding extension, the contract and the console, the work-log entry, the report of what ran, and the review fixes | S | all |
+| 11 | **TimescaleDB under the lock** (Option B, only if the owner chooses it and its matrix passes): the Apache build recipe, the hook-chain and unaffected-database tests, the registry entry changed from `refused` to `local-only` with locks | M | 3b, 7 |
 
-Increments 1 and 3 touch `contrib/kingres_shard`; as the roadmap says, **only one line of work changes that extension at a time**, so 1, 2, 3, 8 and 9 are sequential; 4 and 5 (control plane), 6 (console) and 7 (packaging) can run beside them once their dependencies are merged.
+Increments 1, 3 and 3b touch `contrib/kingres_shard`; as the roadmap says, **only one line of work changes that extension at a time**, so 1, 2, 3, 3b, 8 and 9 are sequential; 4 and 5 (control plane), 6 (console) and 7 (packaging) can run beside them once their dependencies are merged.
 
 ### Risks
 
@@ -535,7 +661,7 @@ Increments 1 and 3 touch `contrib/kingres_shard`; as the roadmap says, **only on
 These are decisions for the project owner, with the recommended default (also in the final report of this design work):
 
 1. **Who puts the files on the servers?** Recommended: the operating system's package manager does, `kingresd` only verifies digests (the packages are signed by the project). The alternative, `kingresd` writing extension files into `pkglibdir` from a signed bundle, needs root or a privileged helper and widens the attack surface.
-2. **TimescaleDB:** refuse (recommended), or allow on local tables of one node (its time-series features are what some users would want, but it takes over the planner and utility paths and has a non-open licence for the compression and continuous-aggregate parts).
+2. **Citus and TimescaleDB: refused outright, or allowed under the lock?** Recommended: Citus refused outright; TimescaleDB allowed under the lock (Apache build only, local tables, a database that does not use the conflicting features) in the last increment, and only after its matrix passes; until then it stays refused. See "Two options for Citus and TimescaleDB". If the owner prefers the simplest rule, refuse both and skip increment 11; the mechanism of increment 3b is built either way.
 3. **The escape hatch** `allow_unlisted_extensions` for a superuser: keep it (recommended, audited, shown in red, never set by `kingresd`, and it never bypasses a refusal), or remove it and make an overlay entry the only way.
 
 ## Tests (summary)

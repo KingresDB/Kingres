@@ -29,6 +29,7 @@ a distributed table cannot be made on a new node, a library that is not preloade
 5. **Binaries are rebuilt against KingresDB's `pg_config`**; a PGDG or Pigsty binary is never loaded. The registry holds the digests of the project's builds, and an ABI guard in the build
    pins the layout of the structs that extensions use.
 6. Conflicting extensions (Citus, TimescaleDB, other table-storage engines for distributed use, multi-master replicators, pg_partman on distributed tables) are refused with a reason.
+7. A per-database **feature set** (`kingres.feature_set`: sharding, moves, timepart, columnar, ledger, sketch, pushdown) is read by both sides. An extension that conflicts with features is admitted only in a database where they are not in use (`KE006`), and while it is on the features are locked out in SQL and in `kingresd` (`KE007`); it is switched off only when nothing depends on it, never with CASCADE (`KE008`). The console shows a catalogue of switches with a green, amber or red compatibility colour and the restart plan of a preload extension before it is switched on. For Citus the design recommends refusing outright; for TimescaleDB, admitting it under the lock only after its matrix passes.
 
 ## Consequences
 
@@ -36,7 +37,7 @@ a distributed table cannot be made on a new node, a library that is not preloade
 - Every new extension costs a recipe, a registry entry and a passing matrix on both majors: slower than "install what you like", by design.
 - The registry has two generated copies; a drift is a test failure.
 - An upgrade that turns out wrong has the restore point as the only way back for an extension without a downgrade script.
-- The first revision refuses TimescaleDB; users who need it wait for a later decision (open question 2 of the design).
+- The first revision refuses TimescaleDB and Citus by default; TimescaleDB may be admitted later under a lock (open question 2 of the design).
 - `kingresd` does not install operating-system packages; operators install the signed packages, and `kingresd` verifies them (open question 1).
 
 Depends on **[Needs verification]** items of the design: the hook chain order with other extensions, WAL behaviour of third-party access methods, machine-dependence of floating point in pgvector and GEOS.
