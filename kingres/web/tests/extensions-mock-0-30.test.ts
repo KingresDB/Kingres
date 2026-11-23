@@ -77,13 +77,17 @@ describe('the registry', () => {
     expect([...colours].sort()).toEqual(['amber', 'green', 'red'])
   })
 
-  it('the files of the servers are verified (the digest matches) unless a switch says otherwise', async () => {
+  it('the files of the servers are verified (digestState match) unless a switch says otherwise', async () => {
     const p = await endpoints.getExtensionPackages()
     ok(p, 'ExtensionPackages')
     expect(p.items.length).toBe(getState().servers.length)
-    expect(
-      p.items.every((s) => s.extensions.every((x) => x.libraryPresent && x.matches === true)),
-    ).toBe(true)
+    const files = p.items.flatMap((s) => s.extensions)
+    expect(files.filter((x) => x.name !== 'plpgsql').every((x) => x.digestState === 'match')).toBe(
+      true,
+    )
+    // plpgsql is built in: no library file, so libraryPresent is null and there is nothing to check.
+    const builtIn = files.find((x) => x.name === 'plpgsql')!
+    expect(builtIn).toMatchObject({ libraryPresent: null, digestState: 'notApplicable' })
     expect(p.items[0]!.extensions.map((x) => x.name)).not.toContain('citus')
   })
 })
@@ -517,10 +521,11 @@ describe('the preload list and a library that is not loaded', () => {
     expect(r).toMatchObject({ status: 409, code: 'extension_has_dependents', sqlState: 'KE008' })
   })
 
-  it('removing a library that nothing needs plans primaries first', async () => {
-    const p = await endpoints.planDatabaseExtensionSwitch('shop', 'pg_stat_statements', {
-      state: 'off',
-    })
+  it('removing a library that nothing needs: the preload plan says primaries first', async () => {
+    const p = await endpoints.planPreloadLibraries({ libraries: [] })
+    ok(p, 'PreloadPlan')
+    expect(p).toMatchObject({ direction: 'remove', removed: ['pg_stat_statements'], added: [] })
+    expect(p.allowed).toBe(true)
     expect(p.restartPlan?.direction).toBe('remove')
   })
 
@@ -626,5 +631,163 @@ describe('the URL switches', () => {
     expect((await row('shop', 'fixture_index')).switch.blockers.map((b) => b.code)).toContain(
       'hasDependents',
     )
+  })
+})
+
+describe('the plan of a preload change (planPreloadLibraries)', () => {
+  it('adding: the direction, the new list in the registry order, and the restart plan', async () => {
+    const p = await endpoints.planPreloadLibraries({
+      libraries: ['fixture_preload', 'pg_stat_statements'],
+    })
+    ok(p, 'PreloadPlan')
+    expect(p).toMatchObject({
+      direction: 'add',
+      added: ['fixture_preload'],
+      removed: [],
+      allowed: true,
+    })
+    expect(p.effective).toEqual([
+      'kingres_shard',
+      'kingres_ledger',
+      'kingres_columnar',
+      'pg_stat_statements',
+      'fixture_preload',
+    ])
+    expect(p.restartPlan?.direction).toBe('add')
+    expect(p.restartPlan!.steps.length).toBeGreaterThan(0)
+  })
+
+  it('works with no database at all', async () => {
+    getState().databases.length = 0
+    const p = await endpoints.planPreloadLibraries({
+      libraries: ['pg_stat_statements', 'fixture_preload'],
+    })
+    expect(p.direction).toBe('add')
+  })
+
+  it('no change: direction none, no restart', async () => {
+    const p = await endpoints.planPreloadLibraries({ libraries: ['pg_stat_statements'] })
+    expect(p).toMatchObject({ direction: 'none', allowed: true, restartPlan: null })
+  })
+
+  it('adding and removing at once is blocked: mixedDirection', async () => {
+    const p = await endpoints.planPreloadLibraries({ libraries: ['fixture_preload'] })
+    expect(p.allowed).toBe(false)
+    expect(p.blockers.map((b) => b.code)).toEqual(['mixedDirection'])
+    expect(p.direction).toBe('none')
+  })
+
+  it('removing a library that an installed extension needs is blocked: hasDependents (KE008) naming it', async () => {
+    const t = await endpoints.setPreloadLibraries({
+      libraries: ['pg_stat_statements', 'fixture_preload'],
+      restart: true,
+      acknowledgeDowntime: true,
+    })
+    await settled(t.id)
+    const i = await endpoints.installDatabaseExtension('shop', { name: 'fixture_preload' })
+    await settled(i.id)
+    const p = await endpoints.planPreloadLibraries({ libraries: ['pg_stat_statements'] })
+    expect(p.allowed).toBe(false)
+    expect(p.blockers[0]).toMatchObject({
+      code: 'hasDependents',
+      sqlState: 'KE008',
+      objects: ['shop/fixture_preload'],
+    })
+  })
+
+  it('a library that is not in the registry, or a fixed one, is 400 validation_failed', async () => {
+    for (const bad of [['nonesuch'], ['kingres_shard']])
+      expect((await refused(endpoints.planPreloadLibraries({ libraries: bad }))).code).toBe(
+        'validation_failed',
+      )
+  })
+
+  it('is a read: nothing changes, and a read-only role may ask', async () => {
+    await signInAs(createPinia(), 'viewer')
+    await endpoints.planPreloadLibraries({ libraries: ['pg_stat_statements', 'fixture_preload'] })
+    expect(getState().extensions?.preload.extra).toEqual(['pg_stat_statements'])
+    expect(getState().tasks).toHaveLength(0)
+  })
+})
+
+describe('the answers of the final contract', () => {
+  it('a catalogue entry has the reason, the SQLSTATE, what it overlaps and its preload libraries', async () => {
+    const citus = await row('shop', 'citus')
+    expect(citus).toMatchObject({
+      reason: expect.stringMatching(/^Overlaps sharding/),
+      sqlState: 'KE002',
+      overlaps: 'sharding',
+      bundled: false,
+    })
+    expect(await row('shop', 'fixture_preload')).toMatchObject({
+      reason: null,
+      overlaps: null,
+      preloadLibraries: ['fixture_preload'],
+    })
+    expect((await row('shop', 'timescaledb')).overlaps).toBe('timePartitioning')
+    expect((await row('shop', 'pg_mooncake')).overlaps).toBe('columnar')
+  })
+
+  it('the registry marks refused entries with the class refused and no tested version', async () => {
+    const c = await endpoints.listExtensionCatalog()
+    const e = c.items.find((x) => x.name === 'citus')!
+    expect(e.classes).toContain('refused')
+    expect(e).toMatchObject({ bundled: false, testedVersion: null, overlaps: 'sharding' })
+    expect(c.items.find((x) => x.name === 'plpgsql')).toMatchObject({
+      bundled: true,
+      testedVersion: '1.0',
+    })
+  })
+
+  it('every server and the entry carry the digest state, the worst of the servers on the entry', async () => {
+    sw('extensions=changed:fixture_types@10.0.0.12,nopkg:fixture_index@10.0.0.13')
+    const t = await row('shop', 'fixture_types')
+    expect(t.digestState).toBe('mismatch')
+    expect(t.servers.map((s) => s.digestState)).toEqual(['match', 'mismatch', 'match'])
+    expect((await row('shop', 'fixture_index')).digestState).toBe('missing')
+    expect((await row('shop', 'citus')).digestState).toBe('notApplicable')
+  })
+
+  it('the restart plan of a switch is set only for state on, with the blocker libraryNotPreloaded; always null for off', async () => {
+    const on = await endpoints.planDatabaseExtensionSwitch('shop', 'fixture_preload', {
+      state: 'on',
+    })
+    expect(on.allowed).toBe(false)
+    expect(on.restartPlan?.direction).toBe('add')
+    const off = await endpoints.planDatabaseExtensionSwitch('shop', 'pg_stat_statements', {
+      state: 'off',
+    })
+    expect(off.restartPlan).toBeNull()
+  })
+
+  it('Problem.reasons has the shape of the blockers: code, object, message', async () => {
+    const r = await refused(endpoints.removeDatabaseExtension('shop', 'fixture_index'))
+    const reasons = r.e.problem.reasons!
+    expect(reasons).toHaveLength(3)
+    expect(reasons[0]).toEqual({
+      code: 'extension_has_dependents',
+      object: 'index public.customers_name_idx',
+      message: expect.any(String),
+    })
+  })
+
+  it('an audit event of a task-starting operation carries the task id; a refused one does not', async () => {
+    const t = await endpoints.installDatabaseExtension('shop', { name: 'fixture_types' })
+    await settled(t.id)
+    await refused(endpoints.removeDatabaseExtension('shop', 'fixture_index'))
+    const a = (await endpoints.listAuditEvents({ limit: 20 })).items
+    expect(a.find((e) => e.action === 'installDatabaseExtension')?.taskId).toBe(t.id)
+    expect(a.find((e) => e.action === 'removeDatabaseExtension')?.taskId ?? null).toBeNull()
+  })
+
+  it('the three alerts of extension management exist with the switch alerts', async () => {
+    sw('extensions=alerts')
+    const a = await endpoints.listAlerts({ limit: 100, state: 'open' })
+    expect(
+      a.items
+        .map((x) => x.kind)
+        .filter((k) => /^(extension|preload)/.test(k))
+        .sort(),
+    ).toEqual(['extensionDiffers', 'extensionUnmanaged', 'preloadDiffers'])
   })
 })

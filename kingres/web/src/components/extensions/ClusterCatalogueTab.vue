@@ -12,7 +12,13 @@ import PartialNotice from '../PartialNotice.vue'
 import SafeName from '../SafeName.vue'
 import ExtensionChip from './ExtensionChip.vue'
 import { useExtensionCatalog, useExtensionPackages } from '@/api/queries'
-import { DIGEST_LABEL, digestState, type DigestState } from '@/lib/extensions'
+import {
+  OVERLAP_LABEL,
+  DIGEST_LABEL,
+  DIGEST_TONE,
+  worstDigest,
+  type DigestState,
+} from '@/lib/extensions'
 import { completenessOf } from '@/lib/partial'
 import { useCompletenessAnnouncement } from '@/composables/useCompletenessAnnouncement'
 import type { ExtensionCatalogEntry } from '@/api/types'
@@ -52,12 +58,6 @@ const PLACEMENT_LABEL = {
   mapGroup: 'Map group only',
   perNode: 'Per node',
 } as const
-const DIGEST_TONE: Record<DigestState, string> = {
-  verified: 'ok',
-  changed: 'warn',
-  missing: 'danger',
-  unchecked: 'neutral',
-}
 
 /** The state of an extension's files over the servers that answered. */
 function filesOf(name: string): DigestState {
@@ -65,7 +65,7 @@ function filesOf(name: string): DigestState {
     s.extensions.find((x) => x.name === name),
   )
   const found = rows.filter((x) => x !== undefined)
-  return digestState(found.map((x) => ({ available: x.libraryPresent, packageMatches: x.matches })))
+  return worstDigest(found.map((x) => x.digestState))
 }
 </script>
 
@@ -129,6 +129,9 @@ function filesOf(name: string): DigestState {
                   <span aria-hidden="true">{{ STATUS[e.status].icon }}</span>
                   {{ STATUS[e.status].label }}
                 </span>
+                <p v-if="e.overlaps" class="muted summary" data-testid="overlaps">
+                  Overlaps {{ OVERLAP_LABEL[e.overlaps] ?? e.overlaps }}
+                </p>
                 <p v-if="e.reason" class="reason" data-testid="refusal-reason">
                   <SafeName :value="e.reason" kind="text" :max="300" multiline />
                   <span v-if="e.sqlState" class="muted mono"> {{ e.sqlState }}</span>

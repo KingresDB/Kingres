@@ -7,7 +7,6 @@
 // missing on a server is listed, disabled, with the server. The plan operation is about a database, so the plan of a library is
 // asked for through the first database that exists.
 import { computed, ref } from 'vue'
-import { useMutation } from '@tanstack/vue-query'
 import TableWrap from '../TableWrap.vue'
 import QueryBoundary from '../QueryBoundary.vue'
 import PartialNotice from '../PartialNotice.vue'
@@ -17,21 +16,14 @@ import SafeName from '../SafeName.vue'
 import TaskActionDialog from '../TaskActionDialog.vue'
 import PreloadChangeDialog from './PreloadChangeDialog.vue'
 import { endpoints } from '@/api/endpoints'
-import {
-  keys,
-  useDatabases,
-  useExtensionCatalog,
-  useExtensionPackages,
-  usePreloadLibraries,
-} from '@/api/queries'
+import { keys, useExtensionCatalog, useExtensionPackages, usePreloadLibraries } from '@/api/queries'
 import { completenessOf } from '@/lib/partial'
 import { useCompletenessAnnouncement } from '@/composables/useCompletenessAnnouncement'
-import type { ExtensionCatalogEntry, PreloadRestartPlan } from '@/api/types'
+import type { ExtensionCatalogEntry, PreloadPlan } from '@/api/types'
 
 const preload = usePreloadLibraries()
 const catalog = useExtensionCatalog()
 const packages = useExtensionPackages()
-const databases = useDatabases()
 const completeness = computed(() => completenessOf(preload.data.value))
 useCompletenessAnnouncement(completeness, 'preload list')
 
@@ -58,44 +50,34 @@ const entryOf = (library: string): ExtensionCatalogEntry | undefined =>
 const change = ref<{
   library: string
   direction: 'add' | 'remove'
-  plan: PreloadRestartPlan | null
+  libraries: string[]
+  plan: PreloadPlan
 } | null>(null)
 const planError = ref<unknown>(null)
 const planning = ref<string | null>(null)
 const checking = ref(false)
 
-const planMutation = useMutation({
-  mutationFn: async (v: { library: string; direction: 'add' | 'remove' }) => {
-    const entry = entryOf(v.library)
-    const db = databases.data.value?.items[0]?.name
-    if (!entry || !db) return null
-    const plan = await endpoints.planDatabaseExtensionSwitch(db, entry.name, {
-      state: v.direction === 'add' ? 'on' : 'off',
-    })
-    return plan.restartPlan
-  },
-})
+/** The whole list after the change: the registry's rank orders the extra libraries. */
+function listAfter(library: string, direction: 'add' | 'remove'): string[] {
+  return direction === 'add'
+    ? [...extra.value, library].sort(rank)
+    : extra.value.filter((l) => l !== library)
+}
 
+/** Asks what the change would do (read-only, no database needed), then opens the dialog with the plan. */
 async function open(library: string, direction: 'add' | 'remove'): Promise<void> {
   planError.value = null
   planning.value = library
   try {
-    const plan = await planMutation.mutateAsync({ library, direction })
-    change.value = { library, direction, plan }
+    const libraries = listAfter(library, direction)
+    const plan = await endpoints.planPreloadLibraries({ libraries })
+    change.value = { library, direction, libraries, plan }
   } catch (error) {
     planError.value = error
   } finally {
     planning.value = null
   }
 }
-
-const newList = computed(() => {
-  const c = change.value
-  if (!c) return []
-  return c.direction === 'add'
-    ? [...extra.value, c.library].sort(rank)
-    : extra.value.filter((l) => l !== c.library)
-})
 function rank(a: string, b: string): number {
   const r = (l: string) => entryOf(l)?.preloadRank ?? 1000
   return r(a) - r(b)
@@ -225,7 +207,7 @@ function rank(a: string, b: string): number {
 
   <PreloadChangeDialog
     v-if="change"
-    :libraries="newList"
+    :libraries="change.libraries"
     :library="change.library"
     :direction="change.direction"
     :plan="change.plan"

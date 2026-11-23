@@ -85,6 +85,16 @@ export function actionLockText(
   return lockText(featureLock(set, FEATURE_OF_ACTION[action]))
 }
 
+/** The KingresDB component that a refused extension overlaps (the contract's `overlaps`), in words. */
+export const OVERLAP_LABEL: Record<string, string> = {
+  sharding: 'sharding (kingres_shard)',
+  timePartitioning: 'time partitions (kingres_timepart)',
+  ledger: 'the ledger (kingres_ledger)',
+  columnar: 'columnar storage (kingres_columnar)',
+  sketches: 'approximate aggregates (kingres_sketch)',
+  failover: 'failover',
+}
+
 /** What a switch of the catalogue shows and does. */
 export interface SwitchView {
   on: boolean
@@ -123,7 +133,8 @@ export function switchView(entry: DatabaseExtensionCatalogueEntry): SwitchView {
       {
         code: 'unknown',
         reason: refused
-          ? 'The registry refuses this extension: KingresDB already provides what it does.'
+          ? (entry.reason ??
+            'The registry refuses this extension: KingresDB already provides what it does.')
           : on
             ? 'The server does not allow this extension to be turned off now.'
             : 'The server does not allow this extension to be turned on now.',
@@ -204,7 +215,7 @@ export function countWords(count: number, singular: string, plural: string): str
 /** The servers of an entry that do not have the package (or have another version). */
 export function lackingServers(entry: DatabaseExtensionCatalogueEntry): string[] {
   return entry.servers
-    .filter((s) => !s.available || s.packageMatches === false)
+    .filter((s) => !s.available || s.digestState === 'mismatch')
     .map((s) => s.serverId)
 }
 
@@ -218,27 +229,67 @@ export function hasNewerTested(entry: DatabaseExtensionCatalogueEntry): boolean 
   return entry.installed && entry.targetVersion !== null && entry.targetVersion !== entry.version
 }
 
-/** What the digest check says about the files of an extension on the servers. */
-export type DigestState = 'verified' | 'changed' | 'missing' | 'unchecked'
+/** What the digest check says about the files of an extension (the contract's `digestState`). */
+export type DigestState = 'match' | 'mismatch' | 'missing' | 'notApplicable' | 'unknown'
+
+export const DIGEST_TONE: Record<DigestState, string> = {
+  match: 'ok',
+  mismatch: 'warn',
+  missing: 'danger',
+  notApplicable: 'neutral',
+  unknown: 'neutral',
+}
+export const DIGEST_ICON: Record<DigestState, string> = {
+  match: '✓',
+  mismatch: '▲',
+  missing: '✖',
+  notApplicable: '-',
+  unknown: '-',
+}
 
 export const DIGEST_LABEL: Record<DigestState, string> = {
-  verified: 'Verified',
-  changed: 'Files changed',
+  match: 'Verified',
+  mismatch: 'Files changed',
   missing: 'Files missing',
-  unchecked: 'Not checked',
+  notApplicable: 'No files to check',
+  unknown: 'Not checked',
 }
 
 /**
- * The state of the bundled files of an extension on every server: `missing` when a server lacks them, `changed` when a server
- * has files whose digest is not the tested build's, `verified` when every server matches, `unchecked` when the registry has no
- * digest to compare with (or no server answered).
+ * The worst state of a list: `missing`, then `mismatch`, then `unknown` win over `match`; `notApplicable` only when every one is.
+ * An empty list is `unknown`: nothing was checked.
  */
-export function digestState(
-  servers: readonly { available: boolean; packageMatches: boolean | null }[],
-): DigestState {
-  if (servers.length === 0) return 'unchecked'
-  if (servers.some((s) => !s.available)) return 'missing'
-  if (servers.some((s) => s.packageMatches === false)) return 'changed'
-  if (servers.every((s) => s.packageMatches === true)) return 'verified'
-  return 'unchecked'
+export function worstDigest(states: readonly DigestState[]): DigestState {
+  if (states.length === 0) return 'unknown'
+  for (const bad of ['missing', 'mismatch', 'unknown'] as const)
+    if (states.includes(bad)) return bad
+  return states.every((s) => s === 'notApplicable') ? 'notApplicable' : 'match'
+}
+
+/** The state of an entry of the catalogue: the server's own worst-of answer over its servers. */
+export function entryDigest(entry: DatabaseExtensionCatalogueEntry): DigestState {
+  return entry.digestState
+}
+
+/** The alert kinds of extension management (contract 0.30.0): raised and cleared by the manager leader. */
+export const EXTENSION_ALERT_KINDS = [
+  'extensionDiffers',
+  'extensionUnmanaged',
+  'preloadDiffers',
+] as const
+export type ExtensionAlertKind = (typeof EXTENSION_ALERT_KINDS)[number]
+
+/** How many of the given alerts are of each extension kind. */
+export function countByKind(
+  alerts: readonly { kind: string }[],
+): Record<ExtensionAlertKind, number> {
+  const out: Record<ExtensionAlertKind, number> = {
+    extensionDiffers: 0,
+    extensionUnmanaged: 0,
+    preloadDiffers: 0,
+  }
+  for (const a of alerts)
+    if ((EXTENSION_ALERT_KINDS as readonly string[]).includes(a.kind))
+      out[a.kind as ExtensionAlertKind] += 1
+  return out
 }

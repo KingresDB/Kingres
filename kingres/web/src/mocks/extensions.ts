@@ -421,14 +421,10 @@ function planOf(
         : ok_('Dependents', 'Nothing depends on the extension on any server.'),
     )
   }
+  // Set only for state on, when the library is not loaded everywhere; always null for off (planPreloadLibraries answers that).
   let restart: S['PreloadRestartPlan'] | null = null
-  if (e?.needsPreload) {
-    const lib = e.preloadLibraries[0] ?? name
-    if (state === 'on' && !effective(x).includes(lib)) restart = restartPlan(s, 'add', lib)
-    else if (state === 'on' && blockers.some((b) => b.code === 'libraryNotPreloaded'))
-      restart = restartPlan(s, 'add', lib)
-    else if (state === 'off' && effective(x).includes(lib)) restart = restartPlan(s, 'remove', lib)
-  }
+  if (e?.needsPreload && state === 'on' && blockers.some((b) => b.code === 'libraryNotPreloaded'))
+    restart = restartPlan(s, 'add', e.preloadLibraries[0] ?? name)
   return {
     extensionName: name,
     state,
@@ -445,6 +441,19 @@ function planOf(
 }
 
 // --- the catalogue --------------------------------------------------------------------------------------
+
+type Digest = S['ExtensionServerState']['digestState']
+/** The state of the bundled files of an extension on a server (the digest check). plpgsql is built in: there are no files. */
+function digestOf(x: ExtensionsState, e: RegistryEntry, id: string): Digest {
+  if (e.status === 'refused' || e.name === 'plpgsql') return 'notApplicable'
+  if (x.knobs.noPackage.has(`${e.name}@${id}`)) return 'missing'
+  if (x.knobs.changed.has(`${e.name}@${id}`)) return 'mismatch'
+  return 'match'
+}
+function worst(list: Digest[]): Digest {
+  for (const bad of ['missing', 'mismatch', 'unknown'] as const) if (list.includes(bad)) return bad
+  return list.every((d) => d === 'notApplicable') ? 'notApplicable' : 'match'
+}
 
 function catalogue(s: MockState, db: string): S['DatabaseExtensionCatalogue'] {
   const rec = dbOf(s, db)
@@ -464,8 +473,15 @@ function catalogue(s: MockState, db: string): S['DatabaseExtensionCatalogue'] {
         installed: Boolean(inst),
         version: inst?.version ?? null,
         targetVersion: e.versions[0]?.defaultVersion ?? null,
+        reason: e.reason,
+        sqlState: e.sqlState,
+        overlaps: e.overlaps,
+        preloadLibraries: e.preloadLibraries,
+        bundled: e.bundled,
+        digestState: worst(serverIds(s).map((id) => digestOf(x, e, id))),
         servers: serverIds(s).map((id) => ({
           serverId: id,
+          digestState: digestOf(x, e, id),
           available: !x.knobs.noPackage.has(`${e.name}@${id}`) && !missing.includes(id),
           installedVersion: inst?.version ?? null,
           packageMatches: x.knobs.noPackage.has(`${e.name}@${id}`)
@@ -746,6 +762,71 @@ function setPreload(c: Ctx): ReturnType<Handler> {
   )
 }
 
+/** What a new preload list would do: the direction, the blockers, and the restart order (read-only). */
+function preloadPlan(s: MockState, b: S['PreloadCheckRequest']): S['PreloadPlan'] {
+  const x = extensionsOf(s)
+  const known = new Set(registry.flatMap((e) => e.preloadLibraries))
+  const errors: { field: string; message: string }[] = []
+  b.libraries.forEach((lib, i) => {
+    if (FIXED_PRELOAD.includes(lib))
+      errors.push({ field: `/libraries/${i}`, message: 'A fixed library is never sent.' })
+    else if (!known.has(lib))
+      errors.push({ field: `/libraries/${i}`, message: 'Not a registry library.' })
+    else if (b.libraries.indexOf(lib) !== i)
+      errors.push({ field: `/libraries/${i}`, message: 'Listed twice.' })
+  })
+  if (errors.length > 0) throw validationFailed(errors)
+  const added = b.libraries.filter((l) => !x.preload.extra.includes(l))
+  const removed = x.preload.extra.filter((l) => !b.libraries.includes(l))
+  const blockers: S['SwitchBlocker'][] = []
+  const mixed = added.length > 0 && removed.length > 0
+  if (mixed)
+    blockers.push(
+      blocker({
+        code: 'mixedDirection',
+        reason: 'The change adds and removes libraries at once.',
+        remedy: 'Make two changes: remove first, then add (or the other way round).',
+        basis: 'servers',
+      }),
+    )
+  for (const lib of removed) {
+    const users = Object.entries(x.installed).flatMap(([db, list]) =>
+      Object.keys(list)
+        .filter((n) => regEntry(n)?.preloadLibraries.includes(lib))
+        .map((n) => `${db}/${n}`),
+    )
+    if (users.length > 0)
+      blockers.push(
+        blocker({
+          code: 'hasDependents',
+          reason: `Library ${lib} is needed by ${users.length} installed extension${users.length === 1 ? '' : 's'}.`,
+          remedy: 'Remove the extension first.',
+          count: users.length,
+          objects: users,
+          sqlState: 'KE008',
+          basis: 'servers',
+        }),
+      )
+  }
+  const none = mixed || (added.length === 0 && removed.length === 0)
+  const direction = none ? 'none' : added.length > 0 ? 'add' : 'remove'
+  return {
+    direction,
+    added,
+    removed,
+    effective: [...FIXED_PRELOAD, ...[...b.libraries].sort((p, q) => rankOf(p) - rankOf(q))],
+    allowed: blockers.length === 0,
+    blockers,
+    restartPlan: none
+      ? null
+      : restartPlan(
+          s,
+          added.length > 0 ? 'add' : 'remove',
+          added.length > 0 ? (added[0] as string) : (removed[0] as string),
+        ),
+  }
+}
+
 function checkPreload(c: Ctx): ReturnType<Handler> {
   const x = extensionsOf(c.s)
   const b = (c.body ?? {}) as S['PreloadCheckRequest']
@@ -780,7 +861,8 @@ function packages(s: MockState): S['ExtensionPackages'] {
           .filter((e) => e.status !== 'refused')
           .map((e) => ({
             name: e.name,
-            libraryPresent: !x.knobs.noPackage.has(`${e.name}@${id}`),
+            libraryPresent: e.name === 'plpgsql' ? null : !x.knobs.noPackage.has(`${e.name}@${id}`),
+            digestState: digestOf(x, e, id),
             version: x.knobs.noPackage.has(`${e.name}@${id}`)
               ? null
               : (e.versions[0]?.defaultVersion ?? null),
@@ -852,6 +934,7 @@ export function extensionHandlers(): Partial<Record<OperationId, Handler>> {
     getPreloadLibraries: (c) => ok(preloadView(c.s)),
     setPreloadLibraries: setPreload,
     checkPreloadLibraries: checkPreload,
+    planPreloadLibraries: (c) => ok(preloadPlan(c.s, (c.body ?? {}) as S['PreloadCheckRequest'])),
   }
 }
 
@@ -916,6 +999,65 @@ export function applyExtensionsSwitch(entry: string, s: MockState): void {
     for (const id of serverIds(s)) x.preload.configured[id] = [...FIXED_PRELOAD, ...x.preload.extra]
     for (const id of serverIds(s).slice(0, 2))
       x.preload.running[id] = [...FIXED_PRELOAD, ...x.preload.extra]
+  }
+  // The three alerts of extension management (raised by the manager leader): a differing extension, an unmanaged one, a preload list.
+  if (entry === 'alerts') {
+    const base = Math.max(0, ...s.alerts.map((a) => a.id))
+    const raised = new Date().toISOString()
+    const mk = (
+      n: number,
+      kind: 'extensionDiffers' | 'extensionUnmanaged' | 'preloadDiffers',
+      title: string,
+      message: string,
+      db: string | null,
+      aspect: string | null,
+      server: string | null,
+    ) =>
+      s.alerts.unshift({
+        id: base + n,
+        kind,
+        severity: 'warning',
+        state: 'open',
+        title,
+        message,
+        serverId: server,
+        databaseName: db,
+        raisedAt: raised,
+        subject: {
+          serverId: server,
+          behindServerId: null,
+          shardGroupId: null,
+          databaseName: db,
+          aspect,
+        },
+      })
+    mk(
+      1,
+      'extensionDiffers',
+      'An extension differs between servers',
+      'fixture_index has another version on server 10.0.0.13.',
+      'shop',
+      'fixture_index',
+      null,
+    )
+    mk(
+      2,
+      'extensionUnmanaged',
+      'An extension was installed outside KingresDB',
+      'unknown_ext is installed in reports and is not in the registry.',
+      'reports',
+      'unknown_ext',
+      null,
+    )
+    mk(
+      3,
+      'preloadDiffers',
+      'The preload list differs between servers',
+      'The configured list of server 10.0.0.12 differs from the first server.',
+      null,
+      null,
+      '10.0.0.12',
+    )
   }
   // A group with no standby: its primary restarts as an outage.
   if (entry === 'outage') {

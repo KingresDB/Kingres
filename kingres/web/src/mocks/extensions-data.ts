@@ -30,6 +30,7 @@ interface Spec {
   colour?: 'green' | 'amber' | 'red'
   conflicts?: { feature: S['FeatureName']; text: string }[]
   trustedOk?: boolean
+  overlaps?: S['ExtensionCatalogEntry']['overlaps']
 }
 
 function entry(x: Spec): RegistryEntry {
@@ -39,10 +40,14 @@ function entry(x: Spec): RegistryEntry {
     name: x.name,
     summary: x.summary,
     status: x.status ?? 'supported',
-    classes: x.classes ?? ['pureTypes'],
+    classes:
+      x.status === 'refused' ? [...(x.classes ?? []), 'refused'] : (x.classes ?? ['pureTypes']),
     placement: x.placement ?? 'everywhere',
     reason: x.reason ?? null,
     sqlState: x.sqlState ?? null,
+    overlaps: x.overlaps ?? null,
+    bundled: x.status !== 'refused',
+    testedVersion: x.status === 'refused' ? null : version,
     versions: [
       { major: 18, versions: [version], defaultVersion: version },
       { major: 19, versions: [version], defaultVersion: version },
@@ -137,6 +142,7 @@ export function buildRegistry(): RegistryEntry[] {
       classes: ['conflicting', 'hooks'],
       reason: 'Overlaps sharding (kingres_shard): KingresDB already provides this',
       sqlState: 'KE002',
+      overlaps: 'sharding',
       colour: 'red',
       conflicts: [{ feature: 'sharding', text: 'Overlaps sharding (kingres_shard).' }],
     }),
@@ -147,6 +153,7 @@ export function buildRegistry(): RegistryEntry[] {
       classes: ['conflicting', 'hooks', 'workers'],
       reason: 'Overlaps time partitions (kingres_timepart): KingresDB already provides this',
       sqlState: 'KE002',
+      overlaps: 'timePartitioning',
       colour: 'red',
       conflicts: [{ feature: 'timepart', text: 'Overlaps time partitions (kingres_timepart).' }],
     }),
@@ -157,6 +164,7 @@ export function buildRegistry(): RegistryEntry[] {
       classes: ['conflicting'],
       reason: 'Overlaps columnar storage (kingres_columnar): KingresDB already provides this',
       sqlState: 'KE002',
+      overlaps: 'columnar',
       colour: 'red',
       conflicts: [{ feature: 'columnar', text: 'Overlaps columnar storage (kingres_columnar).' }],
     }),

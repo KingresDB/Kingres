@@ -533,11 +533,11 @@ The Ledger page has a sixth tab, **Client keys** (`?tab=clients`, after Anchorin
 
 ## What the panel does for contract 0.30.0 (extension management, phase 15)
 
-Contract 0.30.0 (a placeholder number: the integrator renumbers it) adds 13 operations under the tag `Extensions`: the registry
+Contract 0.30.0 (a placeholder number: the integrator renumbers it) adds 14 operations under the tag `Extensions`: the registry
 (`listExtensionCatalog`, `getExtensionCatalogEntry`, `getExtensionPackages`), the extensions of a database
 (`listDatabaseExtensions`, `getDatabaseExtensionCatalogue`, `getDatabaseFeatureSet`), the read-only plan of a switch
 (`planDatabaseExtensionSwitch`), the tasks (`installDatabaseExtension`, `updateDatabaseExtension`, `removeDatabaseExtension`) and the
-preload list (`getPreloadLibraries`, `setPreloadLibraries`, `checkPreloadLibraries`). The design is
+preload list (`getPreloadLibraries`, `planPreloadLibraries`, `setPreloadLibraries`, `checkPreloadLibraries`). The design is
 `docs/design/extension-management-phase15.md`. Every problem code is snake_case (`feature_locked`, `extension_has_dependents`, ...).
 
 - **Extensions page of the cluster** (`/settings/extensions`, under Settings; `kingres_readonly` reads, `kingres_admin` changes). Three tabs.
@@ -560,6 +560,12 @@ preload list (`getPreloadLibraries`, `setPreloadLibraries`, `checkPreloadLibrari
   storage to columnar (columnar; a columnar table can still be converted back), Time partitioning (timepart) and turning on the
   approximate aggregates (sketch) are disabled and say "Locked by <extension> in this database". A server that cannot give the feature
   set (422 `unsupported_operation`) locks nothing; the SQL level (`KE007`) is the guard, the button is a courtesy.
+- **Final contract answers (061787d344).** The Preload tab asks `planPreloadLibraries` (read-only, no database needed): direction, blockers
+  (`mixedDirection`, `hasDependents`) and the restart order; a blocked change cannot be confirmed. The catalogue uses the entry's `reason`,
+  `sqlState`, `overlaps` and `preloadLibraries`. `restartPlan` of a switch plan is set only for state on (the library step); the files
+  state is the contract's `digestState` (match, mismatch, missing, notApplicable, unknown; `libraryPresent` is null for a built-in).
+  `Problem.reasons` ({code, object, message}) is listed in every error notice. The History tab links an event to its task (`taskId`).
+  The dashboard card "Extensions" counts the three alerts and the alert rows name the extension.
 - **Mock.** The registry holds `plpgsql`, `pg_stat_statements`, the refused `citus`, `timescaledb` and `pg_mooncake`, and fixtures
   named `fixture_*` (types, index with dependents, preload library, and `fixture_lock`, which locks sharding, moves, time
   partitions and columnar storage). It is not a curated list. The feature operations refuse with 409 `feature_locked` (KE007) while
@@ -567,19 +573,20 @@ preload list (`getPreloadLibraries`, `setPreloadLibraries`, `checkPreloadLibrari
   `extensions-ui-0-30.test.ts` (the pages); browser tests: `browser-tests/extensions-0-30.test.ts`; mutants of the lock and plan rules:
   `node scripts/mutants-extensions.mjs [lib|mock|page]`.
 
-| Switch (`?extensions=a,b,...`) | State                                                                                                      |
-| ------------------------------ | ---------------------------------------------------------------------------------------------------------- |
-| `locked`                       | `fixture_lock` is on in `reports`: sharding, moves, time partitions and columnar are locked there          |
-| `pending`                      | the library of `fixture_preload` is configured and one server has not restarted yet (Pending restart)      |
-| `outage`                       | group 2 has no standby: the restart of its primary is an outage                                            |
-| `dependents`                   | `fixture_types` in `reports` has a dependent column (it cannot be turned off)                              |
-| `nopkg:<ext>@<server>`         | the files are missing on that server (`packageMissing`, KE004; Files missing)                              |
-| `changed:<ext>@<server>`       | the files differ from the tested build (`versionDiffers`, KE003; Files changed)                            |
-| `mismatch:<ext>`               | the servers disagree on the version (KE003)                                                                |
-| `unreachable:<server>`         | that server cannot be read: partial answers, no switch can be turned on                                    |
-| `old`                          | the sharding extension has no cluster-wide install: 422 `unsupported_operation`, blocker `unsupportedHere` |
-| `nofeatures`                   | the feature set answers 422 `unsupported_operation`: no lock is known                                      |
-| `fail:<code>`                  | the next extension or preload task ends failed with that code (`preload_rolled_back`, ...)                 |
+| Switch (`?extensions=a,b,...`) | State                                                                                                                                          |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `alerts`                       | the three alerts of extension management are open: `extensionDiffers`, `extensionUnmanaged`, `preloadDiffers` (the dashboard card counts them) |
+| `locked`                       | `fixture_lock` is on in `reports`: sharding, moves, time partitions and columnar are locked there                                              |
+| `pending`                      | the library of `fixture_preload` is configured and one server has not restarted yet (Pending restart)                                          |
+| `outage`                       | group 2 has no standby: the restart of its primary is an outage                                                                                |
+| `dependents`                   | `fixture_types` in `reports` has a dependent column (it cannot be turned off)                                                                  |
+| `nopkg:<ext>@<server>`         | the files are missing on that server (`packageMissing`, KE004; Files missing)                                                                  |
+| `changed:<ext>@<server>`       | the files differ from the tested build (`versionDiffers`, KE003; Files changed)                                                                |
+| `mismatch:<ext>`               | the servers disagree on the version (KE003)                                                                                                    |
+| `unreachable:<server>`         | that server cannot be read: partial answers, no switch can be turned on                                                                        |
+| `old`                          | the sharding extension has no cluster-wide install: 422 `unsupported_operation`, blocker `unsupportedHere`                                     |
+| `nofeatures`                   | the feature set answers 422 `unsupported_operation`: no lock is known                                                                          |
+| `fail:<code>`                  | the next extension or preload task ends failed with that code (`preload_rolled_back`, ...)                                                     |
 
 ## What the panel does for contract 0.19.0 (data transfer, phase 14a)
 

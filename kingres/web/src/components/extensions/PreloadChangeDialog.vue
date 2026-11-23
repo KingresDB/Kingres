@@ -12,7 +12,8 @@ import SafeName from '../SafeName.vue'
 import { endpoints } from '@/api/endpoints'
 import { keys } from '@/api/queries'
 import { outageSteps } from '@/lib/extensions'
-import type { PreloadRestartPlan } from '@/api/types'
+import BlockerList from './BlockerList.vue'
+import type { PreloadPlan } from '@/api/types'
 
 const props = defineProps<{
   /** The complete list of extra libraries after the change. */
@@ -20,13 +21,13 @@ const props = defineProps<{
   /** The library that is added or removed. */
   library: string
   direction: 'add' | 'remove'
-  plan: PreloadRestartPlan | null
+  plan: PreloadPlan
 }>()
 const emit = defineEmits<{ close: []; done: [] }>()
 
 const ack = ref(false)
-const outage = computed(() => outageSteps(props.plan).length > 0)
-const restart = computed(() => (props.plan?.steps.length ?? 0) > 0)
+const outage = computed(() => outageSteps(props.plan.restartPlan).length > 0)
+const restart = computed(() => (props.plan.restartPlan?.steps.length ?? 0) > 0)
 const start = () =>
   endpoints.setPreloadLibraries({
     libraries: props.libraries,
@@ -43,7 +44,7 @@ const start = () =>
     "
     wide
     :start="start"
-    :confirm-disabled="outage && !ack"
+    :confirm-disabled="!plan.allowed || (outage && !ack)"
     :invalidate="[keys.preload, ['extensions']]"
     @close="emit('close')"
     @done="emit('done')"
@@ -58,7 +59,8 @@ const start = () =>
       Every server checks the library first, in a scratch instance, and nothing is written until all
       servers answer.
     </p>
-    <RestartPlanView :plan="plan" />
+    <BlockerList v-if="plan.blockers.length > 0" :blockers="plan.blockers" database="" />
+    <RestartPlanView :plan="plan.restartPlan" />
     <div v-if="outage" class="field">
       <label class="check" for="preload-ack">
         <input id="preload-ack" v-model="ack" type="checkbox" data-testid="preload-ack" />

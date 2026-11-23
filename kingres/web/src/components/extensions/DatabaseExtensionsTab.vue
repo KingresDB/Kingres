@@ -24,40 +24,30 @@ import PreloadChangeDialog from './PreloadChangeDialog.vue'
 import { endpoints } from '@/api/endpoints'
 import { denialReason } from '@/api/roles'
 import { useSessionStore } from '@/stores/session'
-import {
-  keys,
-  useExtensionCatalog,
-  useExtensionCatalogue,
-  useFeatureSet,
-  usePreloadLibraries,
-} from '@/api/queries'
+import { keys, useExtensionCatalogue, useFeatureSet, usePreloadLibraries } from '@/api/queries'
 import { useTaskAction } from '@/composables/useTask'
 import {
   DIGEST_LABEL,
   FEATURE_LABEL,
-  digestState,
+  DIGEST_ICON,
+  DIGEST_TONE,
+  entryDigest,
   featureLocks,
   hasNewerTested,
   lackingServers,
   needsConfirmation,
   onEveryServer,
   switchView,
-  type DigestState,
 } from '@/lib/extensions'
 import { completenessOf } from '@/lib/partial'
 import { useCompletenessAnnouncement } from '@/composables/useCompletenessAnnouncement'
-import type {
-  DatabaseExtensionCatalogueEntry,
-  ExtensionSwitchPlan,
-  PreloadRestartPlan,
-} from '@/api/types'
+import type { DatabaseExtensionCatalogueEntry, ExtensionSwitchPlan, PreloadPlan } from '@/api/types'
 
 const props = defineProps<{ name: string }>()
 
 const catalogue = useExtensionCatalogue(() => props.name)
 const features = useFeatureSet(() => props.name)
 const preload = usePreloadLibraries()
-const registry = useExtensionCatalog()
 const session = useSessionStore()
 /** Installing and removing need kingres_admin; the plan is read-only, but a switch that cannot be applied stays off. */
 const mayChange = (e: DatabaseExtensionCatalogueEntry): boolean =>
@@ -68,25 +58,12 @@ const completeness = computed(() => completenessOf(catalogue.data.value))
 useCompletenessAnnouncement(completeness, 'list of extensions')
 const locks = computed(() => featureLocks(features.data.value))
 
-const DIGEST_TONE: Record<DigestState, string> = {
-  verified: 'ok',
-  changed: 'warn',
-  missing: 'danger',
-  unchecked: 'neutral',
-}
-const DIGEST_ICON: Record<DigestState, string> = {
-  verified: '✓',
-  changed: '▲',
-  missing: '✖',
-  unchecked: '-',
-}
-
 // --- planning ----------------------------------------------------------------------------------------
 const plan = ref<ExtensionSwitchPlan | null>(null)
 const planning = ref<string | null>(null)
 const planError = ref<unknown>(null)
 const updating = ref<DatabaseExtensionCatalogueEntry | null>(null)
-const preloadStep = ref<{ library: string; plan: PreloadRestartPlan | null } | null>(null)
+const preloadStep = ref<{ library: string; plan: PreloadPlan } | null>(null)
 
 const direct = useTaskAction<ExtensionSwitchPlan>(
   (p) =>
@@ -123,17 +100,19 @@ async function toggle(e: DatabaseExtensionCatalogueEntry): Promise<void> {
 }
 
 /** Step one of a preloaded extension: add the library, with its restart plan; the extension is turned on afterwards. */
-function addLibrary(): void {
+async function addLibrary(): Promise<void> {
   const p = plan.value
   if (!p) return
   const entry = items.value.find((x) => x.name === p.extensionName)
-  const library = entry ? libraryOf(entry) : p.extensionName
-  preloadStep.value = { library, plan: p.restartPlan }
-  plan.value = null
-}
-/** The registry names the library an extension needs; the catalogue of a database does not. */
-function libraryOf(e: DatabaseExtensionCatalogueEntry): string {
-  return registry.data.value?.items.find((x) => x.name === e.name)?.preloadLibraries[0] ?? e.name
+  const library = entry?.preloadLibraries[0] ?? p.extensionName
+  const libraries = [...(preload.data.value?.extra ?? []), library]
+  try {
+    preloadStep.value = { library, plan: await endpoints.planPreloadLibraries({ libraries }) }
+    plan.value = null
+  } catch (error) {
+    planError.value = error
+    plan.value = null
+  }
 }
 const newList = computed(() => {
   const step = preloadStep.value
@@ -235,11 +214,11 @@ function reasonId(e: DatabaseExtensionCatalogueEntry): string {
                   <span
                     v-if="e.status !== 'refused'"
                     class="badge"
-                    :class="`tone-${DIGEST_TONE[digestState(e.servers)]}`"
+                    :class="`tone-${DIGEST_TONE[entryDigest(e)]}`"
                     :data-testid="`digest-${e.name}`"
                   >
-                    <span aria-hidden="true">{{ DIGEST_ICON[digestState(e.servers)] }}</span>
-                    {{ DIGEST_LABEL[digestState(e.servers)] }}
+                    <span aria-hidden="true">{{ DIGEST_ICON[entryDigest(e)] }}</span>
+                    {{ DIGEST_LABEL[entryDigest(e)] }}
                   </span>
                   <span v-if="hasNewerTested(e)" class="badge tone-info" data-testid="newer">
                     Newer version tested: {{ e.targetVersion }}

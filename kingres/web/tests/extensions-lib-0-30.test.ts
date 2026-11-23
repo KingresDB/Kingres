@@ -7,7 +7,9 @@
 import { describe, expect, it } from 'vitest'
 import {
   actionLockText,
-  digestState,
+  countByKind,
+  entryDigest,
+  worstDigest,
   featureLock,
   featureLocks,
   hasNewerTested,
@@ -136,12 +138,30 @@ const entry = (
     name: 'fixture_types',
     summary: 's',
     status: 'supported',
+    reason: null,
+    sqlState: null,
+    overlaps: null,
+    preloadLibraries: [],
+    bundled: true,
+    digestState: 'match',
     installed: false,
     version: null,
     targetVersion: '1.6',
     servers: [
-      { serverId: 'a', available: true, installedVersion: null, packageMatches: true },
-      { serverId: 'b', available: true, installedVersion: null, packageMatches: true },
+      {
+        serverId: 'a',
+        available: true,
+        installedVersion: null,
+        packageMatches: true,
+        digestState: 'match',
+      },
+      {
+        serverId: 'b',
+        available: true,
+        installedVersion: null,
+        packageMatches: true,
+        digestState: 'match',
+      },
     ],
     compatibility: { colour: 'green', limits: [], conflicts: [] },
     scope: 'database',
@@ -328,32 +348,53 @@ describe('the order of a restart', () => {
 })
 
 describe('the files of an extension', () => {
-  const ok = { available: true, packageMatches: true as boolean | null }
-  it('verified when every server matches', () => {
-    expect(digestState([ok, ok])).toBe('verified')
+  it('verified when every one matches', () => {
+    expect(worstDigest(['match', 'match'])).toBe('match')
   })
-  it('changed when a server has other files', () => {
-    expect(digestState([ok, { available: true, packageMatches: false }])).toBe('changed')
+  it('a mismatch ("files changed") wins over a match', () => {
+    expect(worstDigest(['match', 'mismatch'])).toBe('mismatch')
   })
-  it('missing wins over changed', () => {
-    expect(
-      digestState([
-        { available: false, packageMatches: null },
-        { available: true, packageMatches: false },
-      ]),
-    ).toBe('missing')
+  it('missing wins over mismatch, and mismatch over unknown', () => {
+    expect(worstDigest(['mismatch', 'missing', 'match'])).toBe('missing')
+    expect(worstDigest(['unknown', 'mismatch'])).toBe('mismatch')
   })
-  it('not checked when the registry has no digest, or no server answered', () => {
-    expect(digestState([ok, { available: true, packageMatches: null }])).toBe('unchecked')
-    expect(digestState([])).toBe('unchecked')
+  it('unknown wins over match; nothing checked is unknown', () => {
+    expect(worstDigest(['match', 'unknown'])).toBe('unknown')
+    expect(worstDigest([])).toBe('unknown')
+  })
+  it('notApplicable only when every one is; next to a match it does not count', () => {
+    expect(worstDigest(['notApplicable', 'notApplicable'])).toBe('notApplicable')
+    expect(worstDigest(['notApplicable', 'match'])).toBe('match')
+  })
+  it('an entry takes the worst-of answer of the server, not a guess from its servers', () => {
+    expect(entryDigest(entry({ digestState: 'mismatch' }))).toBe('mismatch')
+    expect(entryDigest(entry())).toBe('match')
   })
 
   it('the servers that lack the files, and "on every server"', () => {
     const e = entry({
       servers: [
-        { serverId: 'a', available: true, installedVersion: null, packageMatches: true },
-        { serverId: 'b', available: false, installedVersion: null, packageMatches: null },
-        { serverId: 'c', available: true, installedVersion: null, packageMatches: false },
+        {
+          serverId: 'a',
+          available: true,
+          installedVersion: null,
+          packageMatches: true,
+          digestState: 'match',
+        },
+        {
+          serverId: 'b',
+          available: false,
+          installedVersion: null,
+          packageMatches: null,
+          digestState: 'missing',
+        },
+        {
+          serverId: 'c',
+          available: true,
+          installedVersion: null,
+          packageMatches: false,
+          digestState: 'mismatch',
+        },
       ],
     })
     expect(lackingServers(e)).toEqual(['b', 'c'])
@@ -370,5 +411,21 @@ describe('the files of an extension', () => {
       false,
     )
     expect(hasNewerTested(entry({ installed: false, version: null }))).toBe(false)
+  })
+})
+
+describe('the alerts of extension management', () => {
+  it('counts the three kinds and nothing else', () => {
+    const alerts = [
+      { kind: 'extensionDiffers' },
+      { kind: 'extensionDiffers' },
+      { kind: 'preloadDiffers' },
+      { kind: 'diskSpaceLow' },
+    ]
+    expect(countByKind(alerts)).toEqual({
+      extensionDiffers: 2,
+      extensionUnmanaged: 0,
+      preloadDiffers: 1,
+    })
   })
 })

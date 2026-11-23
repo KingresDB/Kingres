@@ -155,17 +155,31 @@ const MUTANTS = [
   ],
   [
     'lib',
-    'a missing package is not missing',
+    'missing no longer wins over a changed digest',
     LIB,
-    'servers.some((s) => !s.available)',
-    'servers.every((s) => !s.available)',
+    "['missing', 'mismatch', 'unknown']",
+    "['mismatch', 'missing', 'unknown']",
   ],
   [
     'lib',
-    'a changed digest is verified',
+    'an unknown state is verified',
     LIB,
-    'servers.some((s) => s.packageMatches === false)',
-    'servers.some((s) => s.packageMatches === true)',
+    "['missing', 'mismatch', 'unknown']",
+    "['missing', 'mismatch']",
+  ],
+  [
+    'lib',
+    'files that need no check count as a match',
+    LIB,
+    "return states.every((s) => s === 'notApplicable') ? 'notApplicable' : 'match'",
+    "return 'notApplicable'",
+  ],
+  [
+    'lib',
+    'nothing checked is verified',
+    LIB,
+    "if (states.length === 0) return 'unknown'",
+    "if (states.length === 0) return 'match'",
   ],
   [
     'lib',
@@ -174,7 +188,15 @@ const MUTANTS = [
     'entry.installed && entry.targetVersion !== null',
     'entry.targetVersion !== null',
   ],
-  ['lib', 'a changed package is not lacking', LIB, ' || s.packageMatches === false', ''],
+  ['lib', 'a changed package is not lacking', LIB, " || s.digestState === 'mismatch'", ''],
+  ['lib', 'the entry digest is guessed', LIB, 'return entry.digestState', "return 'match'"],
+  [
+    'lib',
+    'an alert of another kind is counted',
+    LIB,
+    '(EXTENSION_ALERT_KINDS as readonly string[]).includes(a.kind)',
+    'true',
+  ],
 
   [
     'mock',
@@ -247,6 +269,27 @@ const MUTANTS = [
     'if (notLoaded.length > 0)',
     'if (notLoaded.length > 99)',
   ],
+  [
+    'mock',
+    'a change that adds and removes is not blocked',
+    MOCK,
+    'if (mixed)\n    blockers.push(',
+    'if (false)\n    blockers.push(',
+  ],
+  [
+    'mock',
+    'a library an extension needs is not a blocker of the preload plan',
+    MOCK,
+    '  for (const lib of removed) {\n    const users = Object.entries(x.installed).flatMap(([db, list]) =>\n      Object.keys(list)\n        .filter((n) => regEntry(n)?.preloadLibraries.includes(lib))\n        .map((n) => `${db}/${n}`),\n    )\n    if (users.length > 0)\n      blockers.push(',
+    '  for (const lib of removed) {\n    const users = Object.entries(x.installed).flatMap(([db, list]) =>\n      Object.keys(list)\n        .filter((n) => regEntry(n)?.preloadLibraries.includes(lib))\n        .map((n) => `${db}/${n}`),\n    )\n    if (users.length > 99)\n      blockers.push(',
+  ],
+  [
+    'mock',
+    'a restart plan is given although the library is loaded',
+    MOCK,
+    "state === 'on' && blockers.some((b) => b.code === 'libraryNotPreloaded')",
+    "state === 'on' && true",
+  ],
 
   [
     'page',
@@ -308,8 +351,8 @@ const MUTANTS = [
     'page',
     'an outage needs no acknowledgement',
     'src/components/extensions/PreloadChangeDialog.vue',
-    ':confirm-disabled="outage && !ack"',
-    ':confirm-disabled="false"',
+    ':confirm-disabled="!plan.allowed || (outage && !ack)"',
+    ':confirm-disabled="!plan.allowed"',
   ],
   [
     'page',
@@ -331,6 +374,27 @@ const MUTANTS = [
     'src/components/extensions/RestartPlanView.vue',
     'const steps = computed(() => orderRestartSteps(props.plan))',
     'const steps = computed(() => props.plan?.steps ?? [])',
+  ],
+  [
+    'page',
+    'a blocked preload change can be confirmed',
+    'src/components/extensions/PreloadChangeDialog.vue',
+    ':confirm-disabled="!plan.allowed || (outage && !ack)"',
+    ':confirm-disabled="outage && !ack"',
+  ],
+  [
+    'page',
+    'the history does not link to the task',
+    'src/components/extensions/ExtensionHistoryTab.vue',
+    'v-if="e.taskId !== null && e.taskId !== undefined"',
+    'v-if="false"',
+  ],
+  [
+    'page',
+    'the dashboard card counts nothing',
+    'src/components/extensions/ExtensionsSummaryCard.vue',
+    'const total = computed(() => EXTENSION_ALERT_KINDS.reduce((n, k) => n + counts.value[k], 0))',
+    'const total = computed(() => 0)',
   ],
 ]
 

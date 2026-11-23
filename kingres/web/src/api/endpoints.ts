@@ -1026,6 +1026,9 @@ export const endpoints = {
   getPreloadLibraries: () => j(api.GET('/cluster/preload')),
   setPreloadLibraries: async (body: S['PreloadUpdateRequest']): Promise<Task> =>
     (await j(api.PUT('/cluster/preload', { body }))) as Task,
+  /** Read-only: what a new list of extra libraries would do (direction, blockers, restart order). */
+  planPreloadLibraries: (body: S['PreloadCheckRequest']) =>
+    j(api.POST('/cluster/preload/plan', { body })),
   checkPreloadLibraries: async (body: S['PreloadCheckRequest']): Promise<Task> =>
     (await j(api.POST('/cluster/preload/check', { body }))) as Task,
 

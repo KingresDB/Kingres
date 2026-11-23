@@ -2974,7 +2974,7 @@ export interface paths {
         put?: never;
         /**
          * Install an extension in a database on every server
-         * @description Added in 0.30.0. Starts the task `extension.install` (subject type `extension`, id `<database>/<name>`). Steps: `Check the registry`, `Check the packages on server <id>` (one per server: files, digests), `Check the requirements on server <id>` (preloaded library, `wal_level`, worker slots, not in recovery), `Create the extension on every node` (one distributed transaction through the map group primary), `Read back on server <id>`, `Record the extension`. Nothing is written until every check has passed. **The create step needs the extension side of phase 15** (the sharding extension's cluster-wide install function): a cluster whose servers do not have it answers 422 `unsupported_operation` at the request, before a task exists. Refusals before the task: 422 `extension_not_listed` (the name or the version is not in the registry), 422 `extension_refused` (the registry refuses it; `detail` carries the reason and the SQLSTATE `KE002`), 409 `feature_locked` (a feature the extension needs is in use or locked, SQLSTATE `KE006` or `KE007`), 409 `extension_version_mismatch` (the servers disagree on the files, `KE003`), 409 `server_requirement_missing` (`KE004`, `detail` names the server and the setting), 409 `already_exists` and 409 `operation_in_progress` while another extension task runs on the database. An extension that is not `trustedOk` in the registry needs a superuser; the task runs the statement as the role that sent the request.
+         * @description Added in 0.30.0. Starts the task `extension.install` (subject type `extension`, id `<database>/<name>`). Steps: `Check the registry`, `Check the packages on server <id>` (one per server: files, digests), `Check the requirements on server <id>` (preloaded library, `wal_level`, worker slots, not in recovery), `Create the extension on every node` (one distributed transaction through the map group primary), `Read back on server <id>`, `Record the extension`. Nothing is written until every check has passed. **The create step needs the extension side of phase 15** (the sharding extension's cluster-wide install function): a cluster whose servers do not have it answers 422 `unsupported_operation` at the request, before a task exists. Refusals before the task: 422 `extension_not_listed` (the name or the version is not in the registry), 422 `extension_refused` (the registry refuses it; `detail` carries the reason and the SQLSTATE `KE002`), 409 `feature_locked` (a feature the extension needs is in use or locked, SQLSTATE `KE006` or `KE007`), 409 `extension_version_mismatch` (the servers disagree on the files, `KE003`), 409 `server_requirement_missing` (`KE004`, `detail` names the server and the setting), 409 `already_exists` and 409 `operation_in_progress` while another extension task runs on the database. Before it creates anything the task checks the bundled files of the extension on every server against the digests of the registry: a file that is missing is 409 `server_requirement_missing` (`KE004`), a file with another digest is 409 `extension_version_mismatch` (`KE003`), and an extension that is not bundled is 422 `extension_not_listed` with the blocker `notBundled` in the plan. Only the tested versions of the registry ship in the packages; nothing is downloaded. The escape hatch for an extension that the registry does not list is a setting of the configuration file of `kingresd` (`extensions-allow-unlisted`, off by default, a restart changes it), never an operation of this API: with it on, an unlisted extension is accepted, the request is audited with the flag `unsupported`, and `getCluster` shows `unsupported: true`. It never overrides a refused entry (`extension_refused`), a locked feature (`feature_locked`) or a ledger lock. An extension that is not `trustedOk` in the registry needs a superuser; the task runs the statement as the role that sent the request.
          */
         post: operations["installDatabaseExtension"];
         delete?: never;
@@ -3027,7 +3027,7 @@ export interface paths {
         post?: never;
         /**
          * Remove an extension of a database from every server
-         * @description Added in 0.30.0. Starts the task `extension.remove`: the dependents check on every server, then `DROP EXTENSION` without `CASCADE` in one distributed transaction, then the read back. There is **no cascade** in this revision: 409 `extension_has_dependents` (SQLSTATE `KE008`) when a column, index, default, view or function on any node depends on the extension, with the list in `reasons` (at most 50). `dryRun` answers the same list with 200 and starts nothing. **The drop step needs the extension side of phase 15**; before it, 422 `unsupported_operation`. A preload library is never removed by this operation (`setPreloadLibraries`).
+         * @description Added in 0.30.0. Starts the task `extension.remove`: the dependents check on every server, then `DROP EXTENSION` without `CASCADE` in one distributed transaction, then the read back. There is **no cascade** in this revision: 409 `extension_has_dependents` (SQLSTATE `KE008`) when a column, index, default, view or function on any node depends on the extension, with one entry in `reasons` for each dependent (at most 50; the shape of `blockers`: `code`, `object` as `<kind> <name>`, `message`). `dryRun` answers the same list with 200 and starts nothing. **The drop step needs the extension side of phase 15**; before it, 422 `unsupported_operation`. A preload library is never removed by this operation (`setPreloadLibraries`).
          */
         delete: operations["removeDatabaseExtension"];
         options?: never;
@@ -3051,7 +3051,7 @@ export interface paths {
         put?: never;
         /**
          * Plan turning an extension on or off in a database
-         * @description Added in 0.30.0. Read-only (a POST because it carries a body; it needs `kingres_readonly` and writes nothing). Answers what `installDatabaseExtension` (`state: on`) or `removeDatabaseExtension` (`state: off`) would do now: the checks (packages on every server, preload library, worker and slot budget, versions), the features that the extension would lock (`locksApplied`), the blockers (`{code, reason, remedy, count, objects}`, at most 20 objects) and, for an extension whose library is not preloaded, the restart plan of `setPreloadLibraries`. `allowed` is true only when there is no blocker. An unlisted extension is not an error here: the plan is `allowed: false` with the blocker `extensionNotListed`.
+         * @description Added in 0.30.0. Read-only (a POST because it carries a body; it needs `kingres_readonly` and writes nothing). Answers what `installDatabaseExtension` (`state: on`) or `removeDatabaseExtension` (`state: off`) would do now: the checks (packages on every server, preload library, worker and slot budget, versions), the features that the extension would lock (`locksApplied`), the blockers (`{code, reason, remedy, count, objects}`, at most 20 objects) and, for state on of an extension whose library is not loaded on every server, the restart plan of `setPreloadLibraries` (with allowed false and the blocker `libraryNotPreloaded`; `restartPlan` is always null for state off). `allowed` is true only when there is no blocker. An unlisted extension is not an error here: the plan is `allowed: false` with the blocker `extensionNotListed`.
          */
         post: operations["planDatabaseExtensionSwitch"];
         delete?: never;
@@ -3097,7 +3097,7 @@ export interface paths {
         get: operations["getPreloadLibraries"];
         /**
          * Set the extra preload libraries of the cluster
-         * @description Added in 0.30.0. Starts the task `preload.update` (subject type `cluster`, id `preload`). `libraries` is the complete list of extra libraries (the fixed head is never sent). Steps: `Check the libraries on server <id>` (the file in `pkglibdir`, its digest against the registry, a scratch instance started with the new list, the settings the library needs), `Write the list on server <id>` (atomic, the previous list is kept), `Record the list`, then with `restart` true `Restart instance <n> (<role>) on server <id>` in the safe order, and `Read back`. Nothing is written until every server answers ok. The order of a restart is **standbys first, then primaries, the map group last** when a library is added, and **primaries first, then standbys** when one is removed; one server at a time per group; an instance that does not come back gets the previous list and the task ends with the code `preload_rolled_back` naming it. `restart` false writes the lists and leaves the restart to `restartPendingInstances` or to a later call; `acknowledgeDowntime` must be true with `restart` true. 400 `validation_failed` for a name that is not a registry library, a duplicate or a fixed library; 409 `extension_has_dependents` when a removed library is needed by an extension installed in any database (`reasons` lists them); 409 `server_requirement_missing` with the server when a check fails; 409 `operation_in_progress` while a configuration or preload task runs.
+         * @description Added in 0.30.0. Starts the task `preload.update` (subject type `cluster`, id `preload`). `libraries` is the complete list of extra libraries (the fixed head is never sent). Steps: `Check the libraries on server <id>` (the file in `pkglibdir`, its digest against the registry, a scratch instance started with the new list, the settings the library needs), `Write the list on server <id>` (atomic, the previous list is kept), `Record the list`, then with `restart` true `Restart instance <n> (<role>) on server <id>` in the safe order, and `Read back`. Nothing is written until every server answers ok. The order of a restart is **standbys first, then primaries, the map group last** when a library is added, and **primaries first, then standbys** when one is removed; one server at a time per group; an instance that does not come back gets the previous list and the task ends with the code `preload_rolled_back` naming it. `restart` false writes the lists and leaves the restart to `restartPendingInstances` or to a later call; `acknowledgeDowntime` must be true with `restart` true. 400 `validation_failed` for a name that is not a registry library, a duplicate or a fixed library; 409 `extension_has_dependents` when a removed library is needed by an extension installed in any database (`reasons` has one entry for each extension and database, with the extension and the databases as the `object`); 409 `server_requirement_missing` with the server when a check fails; 409 `operation_in_progress` while a configuration or preload task runs.
          */
         put: operations["setPreloadLibraries"];
         post?: never;
@@ -3121,6 +3121,26 @@ export interface paths {
          * @description Added in 0.30.0. Starts the read-only task `preload.check` (subject type `cluster`, id `preload`): the checks of the first steps of `setPreloadLibraries` and nothing else. One step per server (`Check the libraries on server <id>`); the `detail` of a step is `ok` or the failure (the library that is missing, `digestDiffers`, or the first lines of the log of the scratch instance), and the task ends `failed` when any server failed, after every server was checked. A scratch instance on every server takes seconds, which is why this is a task.
          */
         post: operations["checkPreloadLibraries"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/cluster/preload/plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Plan a change of the preload list
+         * @description Added in 0.30.0. Read-only (a POST because it carries a body; it needs `kingres_readonly`), and it needs no database: what `setPreloadLibraries` would do with the complete list of extra libraries `libraries`. Answers the `direction` (`add`, `remove` or `none`), the libraries `added` and `removed`, the `effective` list (the fixed head, then the extras by the registry's rank), the `blockers` and the `restartPlan` (standbys first and the map group last when a library is added, primaries first when one is removed; null for `none`). A list that is invalid (a fixed library, a duplicate, a name that is not a preload library of the registry) is 400 `validation_failed`, as for the change. Blockers: `mixedDirection` (a change that adds and removes at once is refused: make two) and `hasDependents` (a library that an installed extension needs, with the extension and its databases as the objects). `allowed` is true only without blockers.
+         */
+        post: operations["planPreloadLibraries"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4317,7 +4337,7 @@ export interface components {
             sqlPosition?: number;
             /** @description Added in 0.14.0. The lines of the report of the sharding extension that make a table not eligible; present for `table_not_eligible` and, from 0.17.0, for `conversion_refused` (the reasons of the refusal, one entry each). */
             blockers?: components["schemas"]["TableBlocker"][];
-            /** @description Added in 0.19.0, optional. Further reasons in the shape of `blockers`; reserved for the archive codes of later revisions, empty or absent for the codes of 0.19.0. */
+            /** @description Added in 0.19.0, optional; since 0.30.0 also the objects behind a refusal of extension management (extension_has_dependents, feature_locked, server_requirement_missing and the other codes that name objects). One entry for each object, in the shape of blockers: the code of the blocker (for example hasDependents, featureInUse), the object (a dependent as <kind> <name>, a feature object, a server, or the name of the extension when the blocker has no object) and the text. Empty or absent when there is nothing to list. */
             reasons?: components["schemas"]["TableBlocker"][];
             /** @description Added in 0.12.0, optional. The whole plan of the request (the same body as `dryRun` answers), present only when `code` is `failover_needs_decision`: the console shows the groups, the candidates and the verdict without asking again. */
             plan?: components["schemas"]["FailoverPlan"];
@@ -4965,8 +4985,12 @@ export interface components {
             /** @description Number of open alerts; 0 when the alert system is not available. */
             openAlerts: number;
         };
-        /** @description Cluster-wide health summary. */
+        /** @description Cluster-wide health summary. From 0.30.0 the optional unsupported and unsupportedReasons say that the cluster uses something the project does not support (the escape hatch for unlisted extensions is on). */
         ClusterOverview: {
+            /** @description Added in 0.30.0, optional. True when the escape hatch for extensions that the registry does not list is on in the configuration file of this server. It never overrides a refused extension or a lock. */
+            unsupported?: boolean;
+            /** @description Added in 0.30.0, optional. One sentence per reason; empty when unsupported is false. */
+            unsupportedReasons?: string[];
             /**
              * Format: uuid
              * @description Cluster identifier; null when the node state carries no cluster identity.
@@ -7166,10 +7190,10 @@ export interface components {
         /**
          * @description Added in 0.30.0. How the extension interacts with sharding (the classes A to G of the design): `pureTypes` (types and functions only), `indexMethods` (index access methods),
          *     `preload` (needs `shared_preload_libraries`), `hooks` (planner, executor or utility hooks), `logicalDecoding`, `conflicting` (takes over ground that KingresDB uses), `workers` (background workers).
-         *     The strictest rule of an entry's classes applies to each use.
+         *     The strictest rule of an entry's classes applies to each use. `refused` (the registry policy of the project owner) is the class of an extension that duplicates a function of KingresDB; such an entry has no other class and its `reason` names the component it overlaps (`overlaps`).
          * @enum {string}
          */
-        ExtensionClass: "pureTypes" | "indexMethods" | "preload" | "hooks" | "logicalDecoding" | "conflicting" | "workers";
+        ExtensionClass: "pureTypes" | "indexMethods" | "preload" | "hooks" | "logicalDecoding" | "conflicting" | "workers" | "refused";
         /**
          * @description Added in 0.30.0. `everywhere`: installed on every node of the database in one transaction. `mapGroup`: on the map group primary only (its state replicates to its standbys).
          *     `perNode`: on every node, each copy independent.
@@ -7222,6 +7246,15 @@ export interface components {
             network: boolean;
             /** @description Further text for the page of the extension, optional. */
             notes?: string[];
+            /**
+             * @description For a refused entry, the component of KingresDB that the extension duplicates (sharding, time partitioning, ledger, columnar storage, sketches, failover); null otherwise. An extension that duplicates a component is never added as supported.
+             * @enum {string|null}
+             */
+            overlaps: "sharding" | "timePartitioning" | "ledger" | "columnar" | "sketches" | "failover" | null;
+            /** @description True when the extension ships inside the KingresDB package or image (the extensions directory of the installed layout). Only tested versions ship; nothing is downloaded, and an entry that is not bundled cannot be switched on (blocker `notBundled`). A refused entry is never bundled. */
+            bundled: boolean;
+            /** @description The tested version of the PostgreSQL 18 line (the version the package carries); null for a refused entry. */
+            testedVersion: string | null;
         };
         /** @description Added in 0.30.0. The registry. */
         ExtensionCatalog: {
@@ -7237,7 +7270,7 @@ export interface components {
         };
         /**
          * @description Added in 0.30.0. The static compatibility of an extension with KingresDB: `green` (every feature keeps working), `amber` (works with the limits listed),
-         *     `red` (conflicts with a feature; the conflicts are listed). A red entry whose status is `refused` has no switch.
+         *     `red` (conflicts with a feature; the conflicts are listed). A red entry whose status is `refused` is shown with a disabled switch and its reason (`overlaps`, `reason`); its `canTurnOn` is false and the only blocker is `extensionRefused`.
          */
         ExtensionCompatibility: {
             /** @enum {string} */
@@ -7248,8 +7281,13 @@ export interface components {
         /** @description Added in 0.30.0. The files of one extension on one server. */
         ExtensionPackageFiles: {
             name: components["schemas"]["ExtensionName"];
-            /** @description True when the library file is in `pkglibdir` of the server (true for an extension with no library of its own). */
-            libraryPresent: boolean;
+            /** @description Null for an extension whose registry entry lists no library file (types and functions only, or a library the registry does not list); true or false for an entry that lists a .so in the extensions directory: whether the file is on the server. A console reads null as nothing to check, never as missing. */
+            libraryPresent: boolean | null;
+            /**
+             * @description The typed state of the files against the registry, as in ExtensionServerState: match, mismatch (another SHA-256), missing (a file is not there), notApplicable (the entry lists no files) or unknown.
+             * @enum {string}
+             */
+            digestState: "match" | "mismatch" | "missing" | "notApplicable" | "unknown";
             /** @description The default version of the control file on this server; null when the server has no control file. */
             version: string | null;
             /** @description SHA-256 of the library file, null when there is none or the extension has no library. */
@@ -7301,7 +7339,7 @@ export interface components {
         };
         /**
          * @description Added in 0.30.0. Why a switch cannot be turned on or off now. `code` is one of `extensionNotListed`, `extensionRefused`, `featureInUse`, `featureLocked`,
-         *     `libraryNotPreloaded`, `packageMissing`, `versionDiffers`, `requirementMissing`, `hasDependents`, `alreadyInstalled`, `notInstalled`, `serverUnreachable`,
+         *     `libraryNotPreloaded`, `packageMissing`, `notBundled`, `filesMissing`, `filesDiffer`, `versionDiffers`, `requirementMissing`, `hasDependents`, `alreadyInstalled`, `notInstalled`, `serverUnreachable`,
          *     `unsupportedHere` (the sharding extension of this cluster has no cluster-wide install yet); clients tolerate codes they do not know.
          */
         SwitchBlocker: {
@@ -7331,6 +7369,11 @@ export interface components {
         /** @description Added in 0.30.0. What a server has of an extension. */
         ExtensionServerState: {
             serverId: components["schemas"]["ServerId"];
+            /**
+             * @description The bundled files of the extension on this server against the digests of the registry: `match`, `mismatch` (a file has another SHA-256), `missing` (a file is not there), `notApplicable` (the entry has no list of files: a contrib extension, or one that is not bundled) or `unknown` (the server could not be read).
+             * @enum {string}
+             */
+            digestState: "match" | "mismatch" | "missing" | "notApplicable" | "unknown";
             /** @description The server's package contains the extension (`pg_available_extensions`). */
             available: boolean;
             /** @description The version installed in the database on this server. */
@@ -7343,8 +7386,26 @@ export interface components {
             name: components["schemas"]["ExtensionName"];
             summary: string;
             status: components["schemas"]["ExtensionStatus"];
+            /** @description Why the entry is refused or only local, as in ExtensionCatalogEntry; null for a supported one. A console shows it next to the disabled switch of a refused entry. */
+            reason: string | null;
+            /** @description The SQLSTATE of the refusal; null for a supported entry. */
+            sqlState: string | null;
+            /**
+             * @description The component of KingresDB that a refused entry duplicates; null otherwise.
+             * @enum {string|null}
+             */
+            overlaps: "sharding" | "timePartitioning" | "ledger" | "columnar" | "sketches" | "failover" | null;
+            /** @description The libraries of the entry that must be in the preload list (empty when none), so that a console can offer the preload step without reading the registry. */
+            preloadLibraries: string[];
             /** @description Installed in the database on at least one server. */
             installed: boolean;
+            /** @description As in `ExtensionCatalogEntry`: the extension ships in the package. A switch of an entry that is not bundled has the blocker `notBundled`. */
+            bundled: boolean;
+            /**
+             * @description The worst `digestState` of the servers (`missing` before `mismatch` before `unknown` before `match`); `notApplicable` when no server has files to check.
+             * @enum {string}
+             */
+            digestState: "match" | "mismatch" | "missing" | "notApplicable" | "unknown";
             /** @description The installed version when every server that has it agrees, else null. */
             version: string | null;
             targetVersion: string | null;
@@ -7445,10 +7506,10 @@ export interface components {
             /** @description The features that are locked while the extension is on (empty for `state: off`). */
             locksApplied: components["schemas"]["FeatureName"][];
             blockers: components["schemas"]["SwitchBlocker"][];
-            /** @description Present when the extension needs a library that is not preloaded yet. */
+            /** @description Set for state on when the extension needs a library that some server has not loaded: the plan comes with allowed false and the blocker libraryNotPreloaded, and when that is the only blocker the next step is the preload change (setPreloadLibraries) and then the install. Always null for state off: removing a library is planned with planPreloadLibraries. */
             restartPlan: components["schemas"]["PreloadRestartPlan"] | null;
         };
-        /** @description Added in 0.30.0. One feature of a database. */
+        /** @description Added in 0.30.0. One feature of a database. When a feature is both in use and locked, state is locked (the lock is what refuses the actions) and inUseCount still counts the objects. */
         FeatureState: {
             feature: components["schemas"]["FeatureName"];
             /** @enum {string} */
@@ -7497,6 +7558,19 @@ export interface components {
             servers: components["schemas"]["PreloadServerState"][];
             partial?: boolean;
             missingServers?: components["schemas"]["MissingServer"][];
+        };
+        /** @description Added in 0.30.0. What a change of the preload list would do. */
+        PreloadPlan: {
+            /** @enum {string} */
+            direction: "add" | "remove" | "none";
+            added: string[];
+            removed: string[];
+            /** @description The list that would be written into shared_preload_libraries. */
+            effective: string[];
+            allowed: boolean;
+            blockers: components["schemas"]["SwitchBlocker"][];
+            /** @description Null when the direction is none or a blocker says that the change cannot be made. */
+            restartPlan: components["schemas"]["PreloadRestartPlan"] | null;
         };
         /** @description Added in 0.30.0. The complete list of extra preload libraries. */
         PreloadUpdateRequest: {
@@ -7815,10 +7889,10 @@ export interface components {
          *     operation: `loginFailed` (a sign-in attempt that was rejected, also for an unknown user), `setupTokenRejected`
          *     (a wrong setup token), `autoFailover` (a failover started by the manager, actor `system`). From 0.5.0 also `certificateRenewed` and `certificateRenewalFailed` (a server renewed its certificates by itself, or failed to; actor `system`). From 0.7.0 also `leaseLost`, `leaseFenced` and `leaseAcquired` (the lease of a shard group, actor `system`, resource type `shardGroup`, resource id the group id) and the operation `cancelStatement`; and the standby events `standbyCreated`, `standbyRemoved`, `standbyRebuilt` (resource type `standby`, by the leader), `standbyInstanceStarted`, `standbyInstanceRemoved`, `standbyInstanceRebuilt` (by the server that runs the instance), `synchronousStandbyNamesChanged` and `replicationSlotDropped` (by the server that runs the primary), all with actor `system` unless an administrator started the task. A denied
          *     or failed call of an operation is recorded under that operation's id with `outcome` `denied` or
-         *     `failure`. Read-only operations are not audited except `executeQuery` and (0.19.0) `downloadDataExport`, because it is where data leaves. From 0.19.0 also `dataTransfer.completed` (a data transfer task ended, written by the task) and `dataTransfer.purged` (the janitor deleted staged files), actor `system`. An upload chunk is not an event. From 0.30.0 also `installDatabaseExtension`, `updateDatabaseExtension`, `removeDatabaseExtension`, `planDatabaseExtensionSwitch`, `setPreloadLibraries` and `checkPreloadLibraries`; the entry names the extension, the versions and the libraries and never a statement.
+         *     `failure`. Read-only operations are not audited except `executeQuery` and (0.19.0) `downloadDataExport`, because it is where data leaves. From 0.19.0 also `dataTransfer.completed` (a data transfer task ended, written by the task) and `dataTransfer.purged` (the janitor deleted staged files), actor `system`. An upload chunk is not an event. From 0.30.0 also `installDatabaseExtension`, `updateDatabaseExtension`, `removeDatabaseExtension`, `planDatabaseExtensionSwitch`, `setPreloadLibraries` , `checkPreloadLibraries` and `planPreloadLibraries`; the entry names the extension, the versions and the libraries and never a statement.
          * @enum {string}
          */
-        AuditAction: "login" | "logout" | "loginFailed" | "setupTokenRejected" | "initCluster" | "joinCluster" | "updateThisServerSettings" | "restartThisServerInstance" | "stopThisServerInstance" | "startThisServerInstance" | "leaveCluster" | "addServer" | "updateServer" | "removeServer" | "failoverServer" | "abandonMapGroupBootstrap" | "autoFailover" | "createServerGroup" | "deleteServerGroup" | "createDatabase" | "updateDatabase" | "dropDatabase" | "distributeTable" | "enableTableLedger" | "restorePreferredPrimaries" | "startRebalance" | "stopRebalance" | "cancelTask" | "createRole" | "updateRole" | "deleteRole" | "setRoleMemberships" | "setRoleClusterRoles" | "createGrant" | "revokeGrants" | "applyGrantTemplate" | "replaceNetworkAccess" | "updateClusterSettings" | "generateLedgerDigest" | "startLedgerVerification" | "executeQuery" | "acknowledgeAlert" | "renewServerCertificates" | "revokeServerCertificates" | "certificateRenewed" | "certificateRenewalFailed" | "cancelStatement" | "leaseLost" | "leaseFenced" | "leaseAcquired" | "standbyCreated" | "standbyRemoved" | "standbyRebuilt" | "standbyInstanceStarted" | "standbyInstanceRemoved" | "standbyInstanceRebuilt" | "synchronousStandbyNamesChanged" | "replicationSlotDropped" | "applyConfigChange" | "revertConfigChange" | "restartPendingInstances" | "resetAutoFailoverCounter" | "failoverGroupStarted" | "failoverGroupPromoted" | "failoverGroupFailed" | "oldPrimaryRebuilt" | "updateLedgerSettings" | "createLedgerSigningKey" | "retireLedgerSigningKey" | "revokeLedgerSigningKey" | "createLedgerAnchorTarget" | "updateLedgerAnchorTarget" | "deleteLedgerAnchorTarget" | "testLedgerAnchorTarget" | "anchorLedgerNow" | "retryLedgerAnchor" | "createLedgerBundle" | "registerLedgerClientKey" | "revokeLedgerClientKey" | "setTableSignaturePolicy" | "upgradeLedgerExtension" | "acknowledgeLedgerDivergence" | "previewTableChange" | "undistributeTable" | "alterTableDistribution" | "createTablePartition" | "attachTablePartition" | "detachTablePartition" | "dropTablePartition" | "drainServer" | "splitBucket" | "previewBucketSplit" | "distributeSchema" | "undistributeSchema" | "moveSchema" | "configureApproximateAggregates" | "setTableStorage" | "setPartitionStorage" | "putPartitionPolicy" | "deletePartitionPolicy" | "runPartitionPolicy" | "exportTable" | "importTable" | "createDataUpload" | "deleteDataUpload" | "downloadDataExport" | "deleteDataExport" | "dataTransfer.completed" | "dataTransfer.purged" | "installDatabaseExtension" | "updateDatabaseExtension" | "removeDatabaseExtension" | "planDatabaseExtensionSwitch" | "setPreloadLibraries" | "checkPreloadLibraries";
+        AuditAction: "login" | "logout" | "loginFailed" | "setupTokenRejected" | "initCluster" | "joinCluster" | "updateThisServerSettings" | "restartThisServerInstance" | "stopThisServerInstance" | "startThisServerInstance" | "leaveCluster" | "addServer" | "updateServer" | "removeServer" | "failoverServer" | "abandonMapGroupBootstrap" | "autoFailover" | "createServerGroup" | "deleteServerGroup" | "createDatabase" | "updateDatabase" | "dropDatabase" | "distributeTable" | "enableTableLedger" | "restorePreferredPrimaries" | "startRebalance" | "stopRebalance" | "cancelTask" | "createRole" | "updateRole" | "deleteRole" | "setRoleMemberships" | "setRoleClusterRoles" | "createGrant" | "revokeGrants" | "applyGrantTemplate" | "replaceNetworkAccess" | "updateClusterSettings" | "generateLedgerDigest" | "startLedgerVerification" | "executeQuery" | "acknowledgeAlert" | "renewServerCertificates" | "revokeServerCertificates" | "certificateRenewed" | "certificateRenewalFailed" | "cancelStatement" | "leaseLost" | "leaseFenced" | "leaseAcquired" | "standbyCreated" | "standbyRemoved" | "standbyRebuilt" | "standbyInstanceStarted" | "standbyInstanceRemoved" | "standbyInstanceRebuilt" | "synchronousStandbyNamesChanged" | "replicationSlotDropped" | "applyConfigChange" | "revertConfigChange" | "restartPendingInstances" | "resetAutoFailoverCounter" | "failoverGroupStarted" | "failoverGroupPromoted" | "failoverGroupFailed" | "oldPrimaryRebuilt" | "updateLedgerSettings" | "createLedgerSigningKey" | "retireLedgerSigningKey" | "revokeLedgerSigningKey" | "createLedgerAnchorTarget" | "updateLedgerAnchorTarget" | "deleteLedgerAnchorTarget" | "testLedgerAnchorTarget" | "anchorLedgerNow" | "retryLedgerAnchor" | "createLedgerBundle" | "registerLedgerClientKey" | "revokeLedgerClientKey" | "setTableSignaturePolicy" | "upgradeLedgerExtension" | "acknowledgeLedgerDivergence" | "previewTableChange" | "undistributeTable" | "alterTableDistribution" | "createTablePartition" | "attachTablePartition" | "detachTablePartition" | "dropTablePartition" | "drainServer" | "splitBucket" | "previewBucketSplit" | "distributeSchema" | "undistributeSchema" | "moveSchema" | "configureApproximateAggregates" | "setTableStorage" | "setPartitionStorage" | "putPartitionPolicy" | "deletePartitionPolicy" | "runPartitionPolicy" | "exportTable" | "importTable" | "createDataUpload" | "deleteDataUpload" | "downloadDataExport" | "deleteDataExport" | "dataTransfer.completed" | "dataTransfer.purged" | "installDatabaseExtension" | "updateDatabaseExtension" | "removeDatabaseExtension" | "planDatabaseExtensionSwitch" | "setPreloadLibraries" | "checkPreloadLibraries" | "planPreloadLibraries";
         /** @description One audit log entry. */
         AuditEvent: {
             /**
@@ -7851,7 +7925,7 @@ export interface components {
             outcome: components["schemas"]["AuditOutcome"];
             /**
              * Format: int64
-             * @description Task started by the action.
+             * @description Task started by the action: set for every operation that starts a task (since 0.30.0, also for the earlier ones that put it into details.taskId), null otherwise.
              */
             taskId?: number | null;
             /** @description Request identifier for log correlation. */
@@ -9613,7 +9687,7 @@ export interface components {
             confirm: string;
         };
         /**
-         * @description Alert type. Clients must tolerate kinds they do not know. Added in 0.30.0 (reserved: the revision names them so that the console can render them; `kingresd` raises them when the sharding extension's `check_cluster` findings are readable): `extensionDiffers` (an extension has another version or files on a server; subject `database`, `warning`), `extensionUnmanaged` (an extension that the registry does not list is installed; `warning`) and `preloadDiffers` (two servers have another preload list; subject `server`, `warning`). Added in 0.19.0: `transferStagingLow` (the reservations of the staged files of the data transfer hold 90 percent of `dataTransfer.stagingQuotaBytes`, `critical` at 98 percent; subject `server`; raised by the server that holds the files, the manager leader). Added in 0.15.0: `rebalanceFailed` (the last automatic rebalance failed and the mode is suspended until an operator starts a rebalance; subject `cluster`; `warning`). Added in 0.13.0: `certificateAuthorityUnavailable` (the map group was failed over and the new manager leader holds no key of the certificate authority, so no certificate can be issued, renewed or revoked until the operator restores `pki/ca.key` and `pki/revoked.json` from the backup of the old leader; subject `cluster`; `critical`). Added in 0.11.0 (ledger phase 7; subjects at `AlertSubject`): `ledgerNotAnchored` (a database has ledger tables and no anchor target is enabled; `info`, `warning` when the setting `anchor.required` is on), `ledgerAnchorBehind` (`warning`, `critical`), `ledgerAnchorFailed` (an anchor record is `failed` or `expired`; `critical`), `ledgerAnchorConflict` (the store holds a different object under the name of an anchor; `critical`), `ledgerChainDiverged` (a chain no longer extends its published log; `critical`), `ledgerGroupUnread` (a shard group's chain could not be read; `warning`, `critical`), `ledgerPublicationBehind` (the newest signed checkpoint of a chain is older than five publication intervals while its head advanced; `warning`), `ledgerSignerUnavailable` (no checkpoint could be signed for two rounds, or the key set is damaged, or the key file is missing on the leader; `critical`) and `ledgerDigestOverdue` (no digest within twice `digestIntervalSeconds`; `warning`). Added in 0.8.0: `clockDifference` (a server's clock differs from the manager leader's by more than `ClusterSettings.clock.maxDifferenceMs`, less the uncertainty of the measurement; `warning`, `critical` at ten times the threshold; `kingresd` does not set the system clock, run NTP or chrony). Added in 0.7.0: `leaseLost` (the `kingresd` that
+         * @description Alert type. Clients must tolerate kinds they do not know. Added in 0.30.0: `extensionDiffers` (an installed extension is not the same on every server: another version or schema, a server without it, or a bundled file that does not match the registry; subject `databaseName` and `aspect` the extension; `warning`), `extensionUnmanaged` (an extension that the registry does not list is installed in a database; same subject; `warning`) and `preloadDiffers` (the configured preload list of a server differs from the first server's; subject `serverId`; `warning`). The manager leader reads every server and raises or clears them; a server that cannot be read leaves them as they are. Added in 0.19.0: `transferStagingLow` (the reservations of the staged files of the data transfer hold 90 percent of `dataTransfer.stagingQuotaBytes`, `critical` at 98 percent; subject `server`; raised by the server that holds the files, the manager leader). Added in 0.15.0: `rebalanceFailed` (the last automatic rebalance failed and the mode is suspended until an operator starts a rebalance; subject `cluster`; `warning`). Added in 0.13.0: `certificateAuthorityUnavailable` (the map group was failed over and the new manager leader holds no key of the certificate authority, so no certificate can be issued, renewed or revoked until the operator restores `pki/ca.key` and `pki/revoked.json` from the backup of the old leader; subject `cluster`; `critical`). Added in 0.11.0 (ledger phase 7; subjects at `AlertSubject`): `ledgerNotAnchored` (a database has ledger tables and no anchor target is enabled; `info`, `warning` when the setting `anchor.required` is on), `ledgerAnchorBehind` (`warning`, `critical`), `ledgerAnchorFailed` (an anchor record is `failed` or `expired`; `critical`), `ledgerAnchorConflict` (the store holds a different object under the name of an anchor; `critical`), `ledgerChainDiverged` (a chain no longer extends its published log; `critical`), `ledgerGroupUnread` (a shard group's chain could not be read; `warning`, `critical`), `ledgerPublicationBehind` (the newest signed checkpoint of a chain is older than five publication intervals while its head advanced; `warning`), `ledgerSignerUnavailable` (no checkpoint could be signed for two rounds, or the key set is damaged, or the key file is missing on the leader; `critical`) and `ledgerDigestOverdue` (no digest within twice `digestIntervalSeconds`; `warning`). Added in 0.8.0: `clockDifference` (a server's clock differs from the manager leader's by more than `ClusterSettings.clock.maxDifferenceMs`, less the uncertainty of the measurement; `warning`, `critical` at ten times the threshold; `kingresd` does not set the system clock, run NTP or chrony). Added in 0.7.0: `leaseLost` (the `kingresd` that
          *     runs the primary of a shard group could not renew the group's lease in time; for a group with a standby the
          *     instance was stopped (fenced), for a group without one it keeps running and this alert is the only effect;
          *     `critical`), `groupWithoutSynchronousStandby` (the group's standby has been unreachable for longer than the
@@ -14333,6 +14407,37 @@ export interface operations {
             404: components["responses"]["NotFound"];
             405: components["responses"]["MethodNotAllowed"];
             409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    planPreloadLibraries: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PreloadCheckRequest"];
+            };
+        };
+        responses: {
+            /** @description The plan; nothing was changed. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreloadPlan"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
             422: components["responses"]["UnprocessableEntity"];
             503: components["responses"]["ServiceUnavailable"];
         };

@@ -130,6 +130,29 @@ const STATES: State[] = [
     },
   },
   {
+    name: 'dashboard: the card of extension alerts, and the alert rows',
+    route: '/dashboard',
+    open: async () => {
+      await fresh(['alerts'])
+      await waitFor('[data-testid="extensions-card-counts"]')
+      await sleep(300)
+    },
+  },
+  {
+    name: 'alerts page: the extension alerts name their extension',
+    route: '/alerts',
+    open: async () => {
+      await fresh(['alerts'])
+      await page.waitForFunction(
+        () => document.body.textContent?.includes('Extension fixture_index'),
+        {
+          timeout: 30_000,
+        },
+      )
+      await sleep(300)
+    },
+  },
+  {
     name: 'cluster history tab',
     route: '/settings/extensions?tab=history',
     open: async () => {

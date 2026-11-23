@@ -4,6 +4,7 @@
 // Installs, updates, removals and preload changes with who and when, from the audit trail (the actions are the operation ids of
 // contract 0.30.0). The audit list has one action filter, so the list is read as a whole and filtered here.
 import { computed } from 'vue'
+import { RouterLink } from 'vue-router'
 import SafeName from '../SafeName.vue'
 import TableWrap from '../TableWrap.vue'
 import QueryBoundary from '../QueryBoundary.vue'
@@ -48,6 +49,7 @@ const rows = computed(() => items.value.filter((e) => EXTENSION_ACTIONS.includes
               <th scope="col">Who</th>
               <th scope="col">What</th>
               <th scope="col">Subject</th>
+              <th scope="col">Task</th>
               <th scope="col">Result</th>
             </tr>
           </thead>
@@ -62,6 +64,14 @@ const rows = computed(() => items.value.filter((e) => EXTENSION_ACTIONS.includes
                   :value="`${e.resourceType} ${e.resourceId ?? ''}`"
                   :max="120"
                 />
+                <template v-else>-</template>
+              </td>
+              <td data-testid="history-task">
+                <RouterLink
+                  v-if="e.taskId !== null && e.taskId !== undefined"
+                  :to="{ name: 'tasks', query: { task: String(e.taskId) } }"
+                  >Task {{ e.taskId }}</RouterLink
+                >
                 <template v-else>-</template>
               </td>
               <td>

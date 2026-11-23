@@ -326,7 +326,13 @@ export function register(operationId: OperationId, handler: Handler): HttpHandle
       const reply = await handler({ s, params: flat, url: new URL(request.url), request, body })
       // A dry run changes nothing and writes no audit event.
       if (MUTATING.has(request.method) && operationId !== 'login' && !dryRun)
-        audit(s, operationId, flat, reply.status)
+        audit(
+          s,
+          operationId,
+          flat,
+          reply.status,
+          reply.status === 202 ? ((reply.body as Task | undefined)?.id ?? null) : null,
+        )
       const headers = { 'X-Request-Id': requestId, ...reply.headers }
       if (reply.networkError) return HttpResponse.error()
       if (reply.stream !== undefined)
@@ -438,6 +444,7 @@ function audit(
   operationId: OperationId,
   params: Record<string, string>,
   status: number,
+  taskId: number | null = null,
 ): void {
   // Only operations in the closed AuditAction enum are audited (not plans, proofs or token checks).
   if (!AUDIT_ACTIONS.includes(operationId)) return
@@ -452,6 +459,7 @@ function audit(
     resourceType: resourceType?.replace(/(Id|Name)$/, ''),
     resourceId,
     outcome: status < 400 ? 'success' : 'failure',
+    taskId,
   })
 }
 

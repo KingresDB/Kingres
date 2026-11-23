@@ -506,6 +506,7 @@ export const AUDIT_ACTION_LABEL: Record<AuditAction, string> = {
   planDatabaseExtensionSwitch: 'Plan an extension switch',
   setPreloadLibraries: 'Change the preload libraries',
   checkPreloadLibraries: 'Check the preload libraries',
+  planPreloadLibraries: 'Plan a preload change',
 }
 
 /** The words for an audit action; an action from a newer server is shown as sent. */

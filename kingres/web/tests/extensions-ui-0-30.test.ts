@@ -268,7 +268,7 @@ describe('the Extensions page of the cluster', () => {
     expect(router.currentRoute.value.name).toBe('extensions')
     const reg = await screen.findByTestId('registry-table', {}, { timeout: 30_000 })
     await waitFor(() =>
-      expect(within(reg).getByTestId('files-plpgsql')).toHaveTextContent('Verified'),
+      expect(within(reg).getByTestId('files-fixture_types')).toHaveTextContent('Verified'),
     )
     expect(within(reg).getByTestId('reg-pg_stat_statements')).toBeInTheDocument()
     expect(within(reg).getByTestId('reg-citus')).toHaveTextContent('Refused')
@@ -291,9 +291,9 @@ describe('the Extensions page of the cluster', () => {
   })
 
   it('says "files changed" for a server whose digest differs', async () => {
-    sw('extensions=changed:plpgsql@10.0.0.12')
+    sw('extensions=changed:fixture_types@10.0.0.12')
     await renderApp('/settings/extensions')
-    const badge = await screen.findByTestId('files-plpgsql', {}, { timeout: 30_000 })
+    const badge = await screen.findByTestId('files-fixture_types', {}, { timeout: 30_000 })
     await waitFor(() => expect(badge).toHaveTextContent('Files changed'))
   })
 
@@ -490,5 +490,106 @@ describe('feature locks across the console', () => {
     const dist = await screen.findByTestId('distribute-monthly_totals', {}, { timeout: 30_000 })
     await waitFor(() => expect(dist).toHaveAttribute('aria-disabled', 'true'))
     expect(await axe(container)).toHaveNoViolations()
+  })
+})
+
+describe('the final contract in the pages', () => {
+  it('the preload tab plans a change with no database at all', async () => {
+    getState().databases.length = 0
+    await renderApp('/settings/extensions?tab=preload')
+    const user = userEvent.setup()
+    await user.click(await screen.findByTestId('add-fixture_preload', {}, { timeout: 30_000 }))
+    const d = await dialog(/Add library fixture_preload/)
+    expect(d.getByTestId('restart-order')).toHaveTextContent(/^Standbys restart first/)
+    expect(d.getAllByTestId('restart-step').length).toBeGreaterThan(0)
+  })
+
+  it('a blocked preload change shows its blockers and cannot be confirmed', async () => {
+    const { endpoints } = await import('@/api/endpoints')
+    await renderApp('/settings/extensions?tab=preload')
+    await screen.findByTestId('preload-list', {}, { timeout: 30_000 })
+    const t = await endpoints.setPreloadLibraries({
+      libraries: ['pg_stat_statements', 'fixture_preload'],
+      restart: true,
+      acknowledgeDowntime: true,
+    })
+    await waitFor(async () => expect((await endpoints.getTask(t.id)).state).toBe('done'), {
+      timeout: 30_000,
+    })
+    const i = await endpoints.installDatabaseExtension('shop', { name: 'fixture_preload' })
+    await waitFor(async () => expect((await endpoints.getTask(i.id)).state).toBe('done'), {
+      timeout: 30_000,
+    })
+    await waitFor(() => expect(screen.getByTestId('remove-fixture_preload')).toBeInTheDocument(), {
+      timeout: 30_000,
+    })
+    await userEvent.setup().click(screen.getByTestId('remove-fixture_preload'))
+    const d = await dialog(/Remove library fixture_preload/)
+    expect(d.getByTestId('blockers')).toHaveTextContent(/needed by 1 installed extension/)
+    expect(d.getByTestId('blockers')).toHaveTextContent('shop/fixture_preload')
+    expect(d.getByRole('button', { name: 'Remove the library and restart' })).toBeDisabled()
+  })
+
+  it('the catalogue says what a refused extension overlaps, and "No files to check" for a built-in one', async () => {
+    await renderApp('/settings/extensions')
+    const reg = await screen.findByTestId('registry-table', {}, { timeout: 30_000 })
+    expect(
+      within(within(reg).getByTestId('reg-timescaledb')).getByTestId('overlaps'),
+    ).toHaveTextContent('Overlaps time partitions (kingres_timepart)')
+    await waitFor(() =>
+      expect(within(reg).getByTestId('files-plpgsql')).toHaveTextContent('No files to check'),
+    )
+  })
+
+  it('a refusal that names objects lists them (Problem.reasons)', async () => {
+    await renderApp(dbTab('reports'))
+    const user = userEvent.setup()
+    await row('fixture_types')
+    // The list says it can be turned off; the server then names what depends on it.
+    await user.click(await toggle('fixture_types'))
+    const d = await dialog(/Turn off fixture_types in reports/)
+    getState().extensions!.dependents['reports/fixture_types'] = [
+      { kind: 'view', name: 'public.v_owner', serverId: null },
+    ]
+    await user.click(d.getByRole('button', { name: 'Turn off and remove' }))
+    const list = await screen.findByTestId('problem-reasons', {}, { timeout: 30_000 })
+    expect(list).toHaveTextContent('view public.v_owner')
+  })
+
+  it('the history links an event to its task', async () => {
+    const { endpoints } = await import('@/api/endpoints')
+    await renderApp('/settings/extensions?tab=history')
+    const t = await endpoints.checkPreloadLibraries({ libraries: ['pg_stat_statements'] })
+    await userEvent.setup().click(screen.getByRole('tab', { name: 'History' }))
+    const cell = await screen.findAllByTestId('history-task', {}, { timeout: 30_000 })
+    await waitFor(() => {
+      const link = screen.getAllByRole('link', { name: `Task ${t.id}` })[0]!
+      expect(link).toHaveAttribute('href', `/tasks?task=${t.id}`)
+    })
+    expect(cell.length).toBeGreaterThan(0)
+  })
+
+  it('the dashboard card is calm when there are no alerts, and counts the three kinds when there are', async () => {
+    const { router } = await renderApp('/dashboard')
+    expect(
+      await screen.findByTestId('extensions-card-calm', {}, { timeout: 30_000 }),
+    ).toBeInTheDocument()
+    sw('extensions=alerts')
+    await router.push('/alerts')
+    await router.push('/dashboard')
+    const counts = await screen.findByTestId('extensions-card-counts', {}, { timeout: 30_000 })
+    expect(within(counts).getAllByRole('listitem')).toHaveLength(3)
+    expect(counts).toHaveTextContent('An extension differs between servers')
+    expect(counts).toHaveTextContent('The preload list differs between servers')
+  })
+
+  it('the alerts show their subject: the database and the extension', async () => {
+    sw('extensions=alerts')
+    await renderApp('/alerts')
+    expect(
+      (await screen.findAllByText('An extension differs between servers', {}, { timeout: 30_000 }))
+        .length,
+    ).toBeGreaterThan(0)
+    expect((await screen.findAllByText(/Extension fixture_index/)).length).toBeGreaterThan(0)
   })
 })

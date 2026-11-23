@@ -58,7 +58,7 @@ describe('contract 0.4.0', () => {
       spec.info.version === '0.4.0'
         ? 86
         : spec.info.version === '0.30.0'
-          ? 184
+          ? 185
           : spec.info.version === '0.19.0'
             ? 171
             : spec.info.version === '0.18.0'
