@@ -1,0 +1,332 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!-- Copyright (c) 2026, RooyeKhat Media Co -->
+<script setup lang="ts">
+// The Extensions tab of a database (contract 0.30.0, phase 15): the registry as a list of switches. Every change is planned first
+// with the read-only `planDatabaseExtensionSwitch`; a plan with blockers, destructive effects (turning off), locks or restarts opens
+// a dialog that asks for confirmation, a plain one is applied at once and its task is followed below the table. A switch is
+// disabled, with the reason and the remedy, when the server names a blocker (a feature in use, dependents, a missing package,
+// an unloaded library); nothing here offers a cascade or a way around a refusal. The server is the guard.
+import { computed, ref } from 'vue'
+import { useMutation } from '@tanstack/vue-query'
+import TableWrap from '../TableWrap.vue'
+import QueryBoundary from '../QueryBoundary.vue'
+import PartialNotice from '../PartialNotice.vue'
+import ProblemNotice from '../ProblemNotice.vue'
+import TaskProgress from '../TaskProgress.vue'
+import TaskActionDialog from '../TaskActionDialog.vue'
+import SafeName from '../SafeName.vue'
+import GateButton from '../GateButton.vue'
+import ExtensionChip from './ExtensionChip.vue'
+import ExtensionSwitch from './ExtensionSwitch.vue'
+import BlockerList from './BlockerList.vue'
+import ExtensionSwitchDialog from './ExtensionSwitchDialog.vue'
+import PreloadChangeDialog from './PreloadChangeDialog.vue'
+import { endpoints } from '@/api/endpoints'
+import { denialReason } from '@/api/roles'
+import { useSessionStore } from '@/stores/session'
+import {
+  keys,
+  useExtensionCatalog,
+  useExtensionCatalogue,
+  useFeatureSet,
+  usePreloadLibraries,
+} from '@/api/queries'
+import { useTaskAction } from '@/composables/useTask'
+import {
+  DIGEST_LABEL,
+  FEATURE_LABEL,
+  digestState,
+  featureLocks,
+  hasNewerTested,
+  lackingServers,
+  needsConfirmation,
+  onEveryServer,
+  switchView,
+  type DigestState,
+} from '@/lib/extensions'
+import { completenessOf } from '@/lib/partial'
+import { useCompletenessAnnouncement } from '@/composables/useCompletenessAnnouncement'
+import type {
+  DatabaseExtensionCatalogueEntry,
+  ExtensionSwitchPlan,
+  PreloadRestartPlan,
+} from '@/api/types'
+
+const props = defineProps<{ name: string }>()
+
+const catalogue = useExtensionCatalogue(() => props.name)
+const features = useFeatureSet(() => props.name)
+const preload = usePreloadLibraries()
+const registry = useExtensionCatalog()
+const session = useSessionStore()
+/** Installing and removing need kingres_admin; the plan is read-only, but a switch that cannot be applied stays off. */
+const mayChange = (e: DatabaseExtensionCatalogueEntry): boolean =>
+  session.can(e.installed ? 'removeDatabaseExtension' : 'installDatabaseExtension')
+const roleId = (e: DatabaseExtensionCatalogueEntry): string => `ext-role-${e.name}`
+const items = computed(() => catalogue.data.value?.items ?? [])
+const completeness = computed(() => completenessOf(catalogue.data.value))
+useCompletenessAnnouncement(completeness, 'list of extensions')
+const locks = computed(() => featureLocks(features.data.value))
+
+const DIGEST_TONE: Record<DigestState, string> = {
+  verified: 'ok',
+  changed: 'warn',
+  missing: 'danger',
+  unchecked: 'neutral',
+}
+const DIGEST_ICON: Record<DigestState, string> = {
+  verified: '✓',
+  changed: '▲',
+  missing: '✖',
+  unchecked: '-',
+}
+
+// --- planning ----------------------------------------------------------------------------------------
+const plan = ref<ExtensionSwitchPlan | null>(null)
+const planning = ref<string | null>(null)
+const planError = ref<unknown>(null)
+const updating = ref<DatabaseExtensionCatalogueEntry | null>(null)
+const preloadStep = ref<{ library: string; plan: PreloadRestartPlan | null } | null>(null)
+
+const direct = useTaskAction<ExtensionSwitchPlan>(
+  (p) =>
+    endpoints.installDatabaseExtension(props.name, {
+      name: p.extensionName,
+      ...(p.version ? { version: p.version } : {}),
+    }),
+  {
+    invalidate: () => [keys.extensionCatalogue(props.name), keys.featureSet(props.name)],
+    label: () => 'Turn on an extension',
+  },
+)
+
+const planMutation = useMutation({
+  mutationFn: (e: DatabaseExtensionCatalogueEntry) =>
+    endpoints.planDatabaseExtensionSwitch(props.name, e.name, {
+      state: e.installed ? 'off' : 'on',
+    }),
+})
+
+async function toggle(e: DatabaseExtensionCatalogueEntry): Promise<void> {
+  planError.value = null
+  planning.value = e.name
+  direct.reset()
+  try {
+    const p = await planMutation.mutateAsync(e)
+    if (!p.allowed || needsConfirmation(p)) plan.value = p
+    else await direct.run(p)
+  } catch (error) {
+    planError.value = error
+  } finally {
+    planning.value = null
+  }
+}
+
+/** Step one of a preloaded extension: add the library, with its restart plan; the extension is turned on afterwards. */
+function addLibrary(): void {
+  const p = plan.value
+  if (!p) return
+  const entry = items.value.find((x) => x.name === p.extensionName)
+  const library = entry ? libraryOf(entry) : p.extensionName
+  preloadStep.value = { library, plan: p.restartPlan }
+  plan.value = null
+}
+/** The registry names the library an extension needs; the catalogue of a database does not. */
+function libraryOf(e: DatabaseExtensionCatalogueEntry): string {
+  return registry.data.value?.items.find((x) => x.name === e.name)?.preloadLibraries[0] ?? e.name
+}
+const newList = computed(() => {
+  const step = preloadStep.value
+  return step ? [...(preload.data.value?.extra ?? []), step.library] : []
+})
+const updateBody = (e: DatabaseExtensionCatalogueEntry) => ({ version: e.targetVersion ?? '' })
+
+function reasonId(e: DatabaseExtensionCatalogueEntry): string {
+  return `ext-reason-${e.name}`
+}
+</script>
+
+<template>
+  <div class="stack-lg" data-testid="extensions-tab">
+    <section aria-labelledby="ext-features-h" class="stack">
+      <h2 id="ext-features-h">Features of this database</h2>
+      <p v-if="locks.length === 0" class="muted" data-testid="no-locks">
+        No extension locks a feature in this database.
+      </p>
+      <ul v-else class="stack" data-testid="lock-list">
+        <li v-for="l in locks" :key="l.feature" class="notice tone-warn">
+          <span aria-hidden="true">&#9650;</span>
+          <span>
+            <strong>{{ FEATURE_LABEL[l.feature] }}</strong> is locked by
+            <strong><SafeName :value="l.extension" :max="80" /></strong>.
+            <SafeName :value="l.reason" kind="text" :max="300" multiline />
+          </span>
+        </li>
+      </ul>
+    </section>
+
+    <section aria-labelledby="ext-list-h" class="stack">
+      <h2 id="ext-list-h">Extensions</h2>
+      <PartialNotice
+        :completeness="completeness"
+        consequence="No switch can be turned on while a server cannot be read."
+      />
+      <ProblemNotice v-if="planError" :error="planError" />
+      <QueryBoundary
+        :loading="catalogue.isPending.value"
+        :error="catalogue.error.value"
+        :empty="items.length === 0"
+        empty-title="The registry is empty"
+        @retry="catalogue.refetch()"
+      >
+        <TableWrap>
+          <table class="table" data-testid="extension-table">
+            <caption class="sr-only">
+              Extensions of the database
+            </caption>
+            <thead>
+              <tr>
+                <th scope="col">Switch</th>
+                <th scope="col">Extension</th>
+                <th scope="col">Servers</th>
+                <th scope="col">Compatibility</th>
+                <th scope="col">Scope</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="e in items" :key="e.name" :data-testid="`ext-${e.name}`">
+                <td class="switch-cell">
+                  <ExtensionSwitch
+                    :on="switchView(e).on"
+                    :disabled="switchView(e).disabled || planning !== null || !mayChange(e)"
+                    :label="`${e.installed ? 'Turn off' : 'Turn on'} ${e.name}`"
+                    :describedby="
+                      switchView(e).disabled ? reasonId(e) : mayChange(e) ? undefined : roleId(e)
+                    "
+                    @toggle="toggle(e)"
+                  />
+                  <p v-if="!mayChange(e)" :id="roleId(e)" class="reason" data-testid="role-reason">
+                    {{
+                      denialReason(
+                        e.installed ? 'removeDatabaseExtension' : 'installDatabaseExtension',
+                      )
+                    }}
+                  </p>
+                  <div
+                    v-if="switchView(e).disabled"
+                    :id="reasonId(e)"
+                    class="reason"
+                    data-testid="switch-reason"
+                  >
+                    <BlockerList :blockers="switchView(e).blockers" :database="name" />
+                  </div>
+                </td>
+                <th scope="row" class="name-cell">
+                  <code><SafeName :value="e.name" :max="80" /></code>
+                  <span v-if="e.version" class="muted"> {{ e.version }}</span>
+                  <span v-else class="muted"> {{ e.targetVersion }} (bundled)</span>
+                  <p class="muted summary">
+                    <SafeName :value="e.summary" kind="text" :max="200" multiline />
+                  </p>
+                  <span
+                    v-if="e.status !== 'refused'"
+                    class="badge"
+                    :class="`tone-${DIGEST_TONE[digestState(e.servers)]}`"
+                    :data-testid="`digest-${e.name}`"
+                  >
+                    <span aria-hidden="true">{{ DIGEST_ICON[digestState(e.servers)] }}</span>
+                    {{ DIGEST_LABEL[digestState(e.servers)] }}
+                  </span>
+                  <span v-if="hasNewerTested(e)" class="badge tone-info" data-testid="newer">
+                    Newer version tested: {{ e.targetVersion }}
+                  </span>
+                  <GateButton
+                    v-if="hasNewerTested(e)"
+                    op="updateDatabaseExtension"
+                    small
+                    :data-testid="`update-${e.name}`"
+                    @click="updating = e"
+                  >
+                    Update
+                  </GateButton>
+                </th>
+                <td>
+                  <template v-if="e.status === 'refused'"
+                    ><span class="muted">Not offered</span></template
+                  >
+                  <span v-else-if="onEveryServer(e)" data-testid="on-every-server"
+                    >On every server</span
+                  >
+                  <span v-else
+                    >Not on every server: lacks it on
+                    <SafeName :value="lackingServers(e).join(', ')" kind="text" :max="200"
+                  /></span>
+                </td>
+                <td><ExtensionChip :compatibility="e.compatibility" /></td>
+                <td>{{ e.scope === 'cluster' ? 'Cluster (preload library)' : 'Database' }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </TableWrap>
+      </QueryBoundary>
+
+      <div v-if="direct.task.value || direct.error.value" class="stack" data-testid="direct-task">
+        <TaskProgress
+          v-if="direct.task.value"
+          :task="direct.task.value"
+          :poll-error="direct.pollError.value"
+        />
+        <ProblemNotice v-if="direct.error.value" :error="direct.error.value" />
+      </div>
+    </section>
+  </div>
+
+  <ExtensionSwitchDialog
+    v-if="plan"
+    :database="name"
+    :plan="plan"
+    @close="plan = null"
+    @done="plan = null"
+    @add-library="addLibrary"
+  />
+  <PreloadChangeDialog
+    v-if="preloadStep"
+    :libraries="newList"
+    :library="preloadStep.library"
+    direction="add"
+    :plan="preloadStep.plan"
+    @close="preloadStep = null"
+  />
+  <TaskActionDialog
+    v-if="updating"
+    :title="`Update ${updating.name} in ${name}`"
+    confirm-label="Update"
+    :start="() => endpoints.updateDatabaseExtension(name, updating!.name, updateBody(updating!))"
+    :invalidate="[keys.extensionCatalogue(name)]"
+    @close="updating = null"
+  >
+    <p>
+      <strong><SafeName :value="updating.name" :max="80" /></strong> goes from
+      {{ updating.version }} to {{ updating.targetVersion }}. A coordinated restore point of every
+      group is taken first: it is the only way back for an extension without a downgrade script.
+    </p>
+  </TaskActionDialog>
+</template>
+
+<style scoped>
+.switch-cell {
+  min-width: 12rem;
+}
+.reason {
+  margin-top: var(--s-2);
+  font-size: var(--fs-sm);
+  max-width: 28rem;
+}
+.name-cell {
+  font-weight: 400;
+  text-align: left;
+}
+.summary {
+  margin: var(--s-1) 0;
+}
+</style>

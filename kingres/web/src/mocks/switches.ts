@@ -70,12 +70,25 @@
 //                                 cut400       the next chunk is cut and answered 400 with Upload-Offset
 //                                 short        the next download ends early, without an error
 //                                 exports      three exports exist: ready, building and expired
+//   ?extensions=<a>,<b>,...       0.30.0 (extension management; combinable with a comma):
+//                                 locked           fixture_lock is on in "reports": distributed tables, moves, time partitions and columnar storage are locked there
+//                                 pending          the library of fixture_preload is configured, but the instances of one server have not restarted yet
+//                                 outage           group 2 has no standby: the restart of its primary is an outage
+//                                 dependents       fixture_types in "reports" has a dependent column (it cannot be turned off)
+//                                 nopkg:<ext>@<server>    the files of the extension are missing on that server (packageMissing)
+//                                 changed:<ext>@<server>  the files differ from the tested build ("files changed", versionDiffers)
+//                                 mismatch:<ext>   the servers disagree on the version of the extension (KE003)
+//                                 unreachable:<server>    that server cannot be read: partial answers, no switch can be turned on
+//                                 old              the sharding extension has no cluster-wide install: 422 unsupported_operation, blocker unsupportedHere
+//                                 nofeatures       the feature set answers 422 unsupported_operation (no lock is known)
+//                                 fail:<code>      the next extension or preload task ends failed with that code (preload_rolled_back, ...)
 //   ?clock=off:<server>:<ms>      the clock of that server is that many milliseconds ahead (negative: behind).
 //   ?clock=unreachable:<server>   the clock of that server cannot be read.
 import { seedPartitioned } from './tables'
 import { applyAnalyticsSwitch } from './analytics'
 import type { MockState } from './state'
 import { applyTransferSwitch } from './transfer-switches'
+import { applyExtensionsSwitch } from './extensions'
 import { loseLease, mockConfig, silenceServer, stallStandby } from './state'
 import { FAIL_STEPS, raiseAutoFailoverLimit, seedAutomaticFailover } from './failover'
 import {
@@ -321,6 +334,7 @@ export function applySwitches(params: URLSearchParams, s: MockState): void {
     if (refuse) mockConfig.opsRefuse = refuse[1] as string
   }
   for (const entry of (params.get('transfer') ?? '').split(',')) applyTransferSwitch(entry, s)
+  for (const entry of (params.get('extensions') ?? '').split(',')) applyExtensionsSwitch(entry, s)
   for (const entry of (params.get('clock') ?? '').split(',')) {
     const off = /^off:([^:]+):(-?\d+(?:\.\d+)?)$/.exec(entry)
     if (off) setClockOffset(s, off[1] as string, Number(off[2]))

@@ -1,0 +1,134 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!-- Copyright (c) 2026, RooyeKhat Media Co -->
+<script setup lang="ts">
+// The plan of one switch (`planDatabaseExtensionSwitch`) and, when the plan allows it and needs a confirmation, the confirmation
+// that starts the task (`installDatabaseExtension` or `removeDatabaseExtension`; there is no cascade). A plan with blockers
+// starts nothing: the dialog gives the reason and the remedy of each blocker. The one blocker that the console can help with is
+// a library that is not preloaded yet: "Add the library (restart needed)" opens the preload change with its restart plan, and
+// the extension is turned on afterwards.
+import { computed } from 'vue'
+import AppDialog from '../AppDialog.vue'
+import TaskActionDialog from '../TaskActionDialog.vue'
+import BlockerList from './BlockerList.vue'
+import RestartPlanView from './RestartPlanView.vue'
+import SafeName from '../SafeName.vue'
+import { endpoints } from '@/api/endpoints'
+import { keys } from '@/api/queries'
+import { FEATURE_LABEL } from '@/lib/extensions'
+import type { ExtensionSwitchPlan } from '@/api/types'
+
+const props = defineProps<{ database: string; plan: ExtensionSwitchPlan }>()
+const emit = defineEmits<{ close: []; addLibrary: []; done: [] }>()
+
+const turningOn = computed(() => props.plan.state === 'on')
+const title = computed(
+  () =>
+    `${turningOn.value ? 'Turn on' : 'Turn off'} ${props.plan.extensionName} in ${props.database}`,
+)
+/** The one blocker that "Add the library" solves: the library is not loaded on every server yet. */
+const libraryOnly = computed(
+  () =>
+    props.plan.blockers.length > 0 &&
+    props.plan.blockers.every((b) => b.code === 'libraryNotPreloaded') &&
+    props.plan.restartPlan !== null &&
+    props.plan.restartPlan.steps.length > 0,
+)
+const start = () =>
+  turningOn.value
+    ? endpoints.installDatabaseExtension(props.database, {
+        name: props.plan.extensionName,
+        ...(props.plan.version ? { version: props.plan.version } : {}),
+      })
+    : endpoints.removeDatabaseExtension(props.database, props.plan.extensionName)
+const invalidate = computed(() => [
+  keys.extensionCatalogue(props.database),
+  keys.featureSet(props.database),
+  ['extensions'],
+])
+</script>
+
+<template>
+  <AppDialog v-if="!plan.allowed" :title="title" wide @close="emit('close')">
+    <p class="notice tone-warn" role="status" data-testid="plan-blocked">
+      <span aria-hidden="true">&#9650;</span>
+      <span>This switch cannot be used now. Nothing is changed.</span>
+    </p>
+    <BlockerList :blockers="plan.blockers" :database="database" />
+    <template v-if="libraryOnly">
+      <h3>Preload the library first</h3>
+      <RestartPlanView :plan="plan.restartPlan" />
+    </template>
+    <template #footer>
+      <button type="button" class="btn" @click="emit('close')">Close</button>
+      <button
+        v-if="libraryOnly"
+        type="button"
+        class="btn btn-primary"
+        data-testid="add-library"
+        @click="emit('addLibrary')"
+      >
+        Add the library (restart needed)
+      </button>
+    </template>
+  </AppDialog>
+  <TaskActionDialog
+    v-else
+    :title="title"
+    :confirm-label="turningOn ? 'Turn on' : 'Turn off and remove'"
+    :danger="!turningOn"
+    wide
+    :start="start"
+    :invalidate="invalidate"
+    @close="emit('close')"
+    @done="emit('done')"
+  >
+    <p v-if="turningOn">
+      <strong><SafeName :value="plan.extensionName" :max="80" /></strong>
+      <template v-if="plan.version"> version {{ plan.version }}</template> is installed on every
+      server of the database in one distributed transaction. Nothing is written until every check
+      has passed.
+    </p>
+    <p v-else class="notice tone-warn" role="alert" data-testid="off-warning">
+      <span aria-hidden="true">&#9650;</span>
+      <span>
+        <strong><SafeName :value="plan.extensionName" :max="80" /></strong> is dropped from every
+        server of the database. Nothing depends on it. The locks it holds are lifted.
+      </span>
+    </p>
+    <h3>Checks</h3>
+    <ul class="checks" data-testid="plan-checks">
+      <li v-for="c in plan.checks" :key="c.name">
+        <span v-if="c.state === 'ok'" aria-hidden="true">&#10003;</span>
+        <span v-else-if="c.state === 'failed'" aria-hidden="true">&#10006;</span>
+        <span v-else aria-hidden="true">-</span>
+        <strong>{{ c.name }}:</strong>
+        <SafeName :value="c.detail" kind="text" :max="300" multiline />
+      </li>
+    </ul>
+    <template v-if="plan.locksApplied.length > 0">
+      <h3>Locks that apply while it is on</h3>
+      <p class="notice tone-warn" role="status" data-testid="plan-locks">
+        <span aria-hidden="true">&#9650;</span>
+        <span>
+          In this database these actions are disabled while
+          <strong><SafeName :value="plan.extensionName" :max="80" /></strong> is on:
+          {{ plan.locksApplied.map((f) => FEATURE_LABEL[f]).join(', ') }}.
+        </span>
+      </p>
+    </template>
+    <template v-if="plan.restartPlan && plan.restartPlan.steps.length > 0">
+      <h3>Restart plan</h3>
+      <RestartPlanView :plan="plan.restartPlan" />
+    </template>
+  </TaskActionDialog>
+</template>
+
+<style scoped>
+.checks {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--s-1);
+}
+</style>

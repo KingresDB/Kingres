@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 <script setup lang="ts">
+import { useFeatureLocks } from '@/composables/useFeatureLocks'
 // One table of a database (contract 0.14.0, increment 9.7 of phase 9): its classes, rows, size and distribution, its columns, the
 // changes that can be made to its distribution (distribute, undistribute, alter) and, for a table the user partitioned (RANGE or
 // LIST), its partitions with create, attach, detach and drop. Every change is a task: the page shows the one that runs, with
@@ -28,10 +29,11 @@ import TableTransferActions from '@/components/transfers/TableTransferActions.vu
 import { useDatabase, useTable, useTablePartitions, useTables, useTasks } from '@/api/queries'
 import { formatBytes, formatNumber } from '@/lib/format'
 import { TABLE_TASKS_LIMIT, runningTaskOfTable, tasksOfTable } from '@/lib/tables'
-import { partitionStorageMeta, ratioText, type StorageFilter } from '@/lib/analytics'
+import { partitionStorageMeta, ratioText, storageKind, type StorageFilter } from '@/lib/analytics'
 import type { TablePartition, TableClass } from '@/api/types'
 
 const props = defineProps<{ name: string; schema: string; table: string }>()
+const featureLocks = useFeatureLocks(() => props.name)
 const database = useDatabase(() => props.name)
 const detail = useTable(
   () => props.name,
@@ -112,7 +114,11 @@ const heldReason = computed(() =>
   holding.value ? `A change of this table is running (task ${holding.value.id}).` : '',
 )
 const distributeReason = computed(
-  () => heldReason.value || (shardingOn.value ? '' : 'Turn on sharding for this database first.'),
+  () =>
+    heldReason.value ||
+    (shardingOn.value
+      ? featureLocks.reason('distributeTable')
+      : 'Turn on sharding for this database first.'),
 )
 const undistributeReason = computed(
   () =>
@@ -130,7 +136,10 @@ const storageReason = computed(() => {
   if (isDistributed.value || isReference.value)
     return 'Converting a distributed table is not available in this version.'
   if (partitioned.value) return 'Convert one partition at a time, in the partitions list below.'
-  return ''
+  // Only a conversion to columnar is locked; a columnar table can always be converted back.
+  return storageKind({ storage: t.value?.storage }) === 'columnar'
+    ? ''
+    : featureLocks.reason('setTableStorage')
 })
 const convertPartitionReason = computed(() => {
   if (heldReason.value) return heldReason.value
@@ -440,7 +449,10 @@ const title = computed(() => `Table ${props.schema}.${props.table}`)
                         :blocked-reason="
                           p.isDefault
                             ? 'A default partition cannot be converted.'
-                            : convertPartitionReason
+                            : convertPartitionReason ||
+                              (p.accessMethod === 'columnar'
+                                ? ''
+                                : featureLocks.reason('setPartitionStorage'))
                         "
                         :data-testid="`convert-${p.name}`"
                         @click="openPartition('convert', p)"
@@ -481,7 +493,7 @@ const title = computed(() => `Table ${props.schema}.${props.table}`)
         v-if="partitioned && (isPlain || isDistributed)"
         :database-name="name"
         :table="t"
-        :held-reason="heldReason"
+        :held-reason="heldReason || featureLocks.reason('putPartitionPolicy')"
       />
     </div>
   </QueryBoundary>

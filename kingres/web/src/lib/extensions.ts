@@ -1,0 +1,233 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+//
+// The rules of the extension console (contract 0.30.0, phase 15), as pure functions so that tests and mutants can reach them
+// without a page: which feature is locked by which extension and the words for it, whether a switch can be used and why not,
+// whether a plan needs a confirmation, and the order in which instances restart for a change of the preload list.
+// The console is never the guard. The SQL level (`KE006`, `KE007`, `KE008`) and `kingresd` refuse the same actions; what is
+// decided here only keeps a person from trying what will be refused, and says why.
+import type {
+  DatabaseExtensionCatalogueEntry,
+  DatabaseFeatureSet,
+  ExtensionSwitchPlan,
+  FeatureName,
+  PreloadRestartPlan,
+  PreloadRestartStep,
+  SwitchBlocker,
+} from '@/api/types'
+
+/** The words for a feature in a sentence about a database ("Distribute table" is the action, this is the feature). */
+export const FEATURE_LABEL: Record<FeatureName, string> = {
+  sharding: 'Distributed tables',
+  moves: 'Bucket moves and rebalance',
+  timepart: 'Time partitions',
+  columnar: 'Columnar storage',
+  ledger: 'Ledger',
+  sketch: 'Approximate aggregates',
+  pushdown: 'Pushdown of extension objects',
+}
+
+/** The features a console action needs, by the contract's operation (the table of "Refusal while locked" of the design). */
+export const FEATURE_OF_ACTION = {
+  distributeTable: 'sharding',
+  distributeSchema: 'sharding',
+  moveSchema: 'moves',
+  splitBucket: 'moves',
+  enableTableLedger: 'ledger',
+  setTableStorage: 'columnar',
+  setPartitionStorage: 'columnar',
+  putPartitionPolicy: 'timepart',
+  configureApproximateAggregates: 'sketch',
+} as const satisfies Record<string, FeatureName>
+
+export type LockedAction = keyof typeof FEATURE_OF_ACTION
+
+/** A feature that an installed extension locks in a database. */
+export interface FeatureLock {
+  feature: FeatureName
+  extension: string
+  /** The registry's reason, or an empty text. */
+  reason: string
+}
+
+/** The lock on a feature, or null when it is free, in use (not locked), unknown or the set is not known. */
+export function featureLock(
+  set: DatabaseFeatureSet | undefined | null,
+  feature: FeatureName,
+): FeatureLock | null {
+  const f = set?.features.find((x) => x.feature === feature)
+  if (!f || f.state !== 'locked' || !f.lockedBy) return null
+  return { feature, extension: f.lockedBy, reason: f.lockReason ?? '' }
+}
+
+/** Every lock of a feature set, in the order of the answer. */
+export function featureLocks(set: DatabaseFeatureSet | undefined | null): FeatureLock[] {
+  const out: FeatureLock[] = []
+  for (const f of set?.features ?? []) {
+    const lock = featureLock(set, f.feature)
+    if (lock) out.push(lock)
+  }
+  return out
+}
+
+/** The reason shown next to a disabled action: the extension is named, with the remedy. Empty when there is no lock. */
+export function lockText(lock: FeatureLock | null): string {
+  if (!lock) return ''
+  const why = lock.reason.trim() === '' ? '' : ` ${lock.reason.trim().replace(/[.]*$/, '')}.`
+  return `Locked by ${lock.extension} in this database.${why} Switch ${lock.extension} off in the Extensions tab to use it again.`
+}
+
+/** The lock text of the feature an action needs (empty text: the action is not locked). */
+export function actionLockText(
+  set: DatabaseFeatureSet | undefined | null,
+  action: LockedAction,
+): string {
+  return lockText(featureLock(set, FEATURE_OF_ACTION[action]))
+}
+
+/** What a switch of the catalogue shows and does. */
+export interface SwitchView {
+  on: boolean
+  /** The registry refuses the extension (it overlaps something KingresDB provides): the switch is shown, disabled, with the reason. */
+  refused: boolean
+  /** The switch cannot be used now; the blockers say why and what to do. */
+  disabled: boolean
+  blockers: SwitchBlocker[]
+}
+
+/**
+ * The state of the switch of one catalogue entry. A refused entry shows its switch disabled, with the registry's reason. An installed extension can be turned off only
+ * when `canTurnOff` (nothing depends on it, and there is no cascade); one that is not installed can be turned on only when
+ * `canTurnOn`. The contract names the blockers; a switch that cannot be used and has none gets a general one, so that it is
+ * never disabled without a reason.
+ */
+export function switchView(entry: DatabaseExtensionCatalogueEntry): SwitchView {
+  const on = entry.installed
+  const refused = entry.status === 'refused'
+  const allowed = on ? entry.switch.canTurnOff : entry.switch.canTurnOn
+  const disabled = refused || !allowed
+  let blockers = entry.switch.blockers
+  if (disabled && blockers.length === 0) {
+    blockers = [
+      {
+        code: 'unknown',
+        reason: refused
+          ? 'The registry refuses this extension: KingresDB already provides what it does.'
+          : on
+            ? 'The server does not allow this extension to be turned off now.'
+            : 'The server does not allow this extension to be turned on now.',
+        remedy: 'Read the server answer for the reason, or try again later.',
+        count: 0,
+        objects: [],
+      },
+    ]
+  }
+  return { on, refused, disabled, blockers }
+}
+
+/** The words for the state of an entry's chip. */
+export const CHIP_LABEL = {
+  green: 'Compatible',
+  amber: 'Works with limits',
+  red: 'Conflicts',
+} as const
+export const CHIP_ICON = { green: '✓', amber: '▲', red: '✖' } as const
+export const CHIP_TONE = { green: 'ok', amber: 'warn', red: 'danger' } as const
+
+/**
+ * Whether a plan needs the person's confirmation before it is applied: turning off drops objects of the extension; a plan
+ * that locks features changes what the database can do; a restart plan with steps restarts instances. A plain turning on
+ * of an extension that locks nothing and restarts nothing does not.
+ */
+export function needsConfirmation(plan: ExtensionSwitchPlan): boolean {
+  if (plan.state === 'off') return true
+  if (plan.locksApplied.length > 0) return true
+  const restart = plan.restartPlan
+  return restart !== null && restart.direction !== 'none' && restart.steps.length > 0
+}
+
+/** The restart steps in the order the design requires for the direction. Anything else than `add` or `remove` restarts nothing. */
+export function orderRestartSteps(
+  plan: PreloadRestartPlan | null | undefined,
+): PreloadRestartStep[] {
+  if (!plan || plan.direction === 'none') return []
+  const adding = plan.direction === 'add'
+  const key = (s: PreloadRestartStep): [number, number, number] =>
+    adding
+      ? [s.shardGroupId === 0 ? 1 : 0, s.role === 'standby' ? 0 : 1, s.shardGroupId]
+      : [s.role === 'primary' ? 0 : 1, s.shardGroupId === 0 ? 1 : 0, s.shardGroupId]
+  return plan.steps
+    .map((s, i) => ({ s, i, k: key(s) }))
+    .sort((a, b) => a.k[0] - b.k[0] || a.k[1] - b.k[1] || a.k[2] - b.k[2] || a.i - b.i)
+    .map((x) => x.s)
+}
+
+/** The words that say which end goes first. */
+export function restartOrderText(plan: PreloadRestartPlan | null | undefined): string {
+  if (!plan || plan.direction === 'none') return 'No instance restarts.'
+  return plan.direction === 'add'
+    ? 'Standbys restart first, then primaries, the map group last, one server at a time in each group.'
+    : 'Primaries restart first, then standbys, one server at a time in each group.'
+}
+
+/** The restarts that are an outage (a primary of a group that has no standby). */
+export function outageSteps(plan: PreloadRestartPlan | null | undefined): PreloadRestartStep[] {
+  return orderRestartSteps(plan).filter((s) => s.outage)
+}
+
+/** The explanation of a blocker for a person: its reason, the remedy and, when the server names objects, how many more there are. */
+export function blockerLines(b: SwitchBlocker): { reason: string; remedy: string; more: number } {
+  return { reason: b.reason, remedy: b.remedy, more: Math.max(0, b.count - b.objects.length) }
+}
+
+/** Where a blocker about a feature in use leads: the tables of the database, filtered to what the blocker names. */
+export function blockerTarget(b: SwitchBlocker): 'tables' | null {
+  return b.code === 'featureInUse' && b.objects.length > 0 ? 'tables' : null
+}
+
+/** "12 distributed tables" for the in-use count of a feature, or the plain count of objects. */
+export function countWords(count: number, singular: string, plural: string): string {
+  return `${count} ${count === 1 ? singular : plural}`
+}
+
+/** The servers of an entry that do not have the package (or have another version). */
+export function lackingServers(entry: DatabaseExtensionCatalogueEntry): string[] {
+  return entry.servers
+    .filter((s) => !s.available || s.packageMatches === false)
+    .map((s) => s.serverId)
+}
+
+/** True when every server has the files (and the digest agrees where it is known). */
+export function onEveryServer(entry: DatabaseExtensionCatalogueEntry): boolean {
+  return entry.servers.length > 0 && lackingServers(entry).length === 0
+}
+
+/** A newer version than the installed one has been tested. */
+export function hasNewerTested(entry: DatabaseExtensionCatalogueEntry): boolean {
+  return entry.installed && entry.targetVersion !== null && entry.targetVersion !== entry.version
+}
+
+/** What the digest check says about the files of an extension on the servers. */
+export type DigestState = 'verified' | 'changed' | 'missing' | 'unchecked'
+
+export const DIGEST_LABEL: Record<DigestState, string> = {
+  verified: 'Verified',
+  changed: 'Files changed',
+  missing: 'Files missing',
+  unchecked: 'Not checked',
+}
+
+/**
+ * The state of the bundled files of an extension on every server: `missing` when a server lacks them, `changed` when a server
+ * has files whose digest is not the tested build's, `verified` when every server matches, `unchecked` when the registry has no
+ * digest to compare with (or no server answered).
+ */
+export function digestState(
+  servers: readonly { available: boolean; packageMatches: boolean | null }[],
+): DigestState {
+  if (servers.length === 0) return 'unchecked'
+  if (servers.some((s) => !s.available)) return 'missing'
+  if (servers.some((s) => s.packageMatches === false)) return 'changed'
+  if (servers.every((s) => s.packageMatches === true)) return 'verified'
+  return 'unchecked'
+}

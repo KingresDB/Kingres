@@ -1,0 +1,347 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+//
+// The rules of the extension console (contract 0.30.0), without a page: which feature is locked by which extension and the words
+// for it, when a switch can be used and why not, when a plan needs a confirmation, the order of a restart, and the state of the
+// files. The mutants of scripts/mutants-extensions.mjs change this module and expect these tests (and the page tests) to fail.
+import { describe, expect, it } from 'vitest'
+import {
+  actionLockText,
+  digestState,
+  featureLock,
+  featureLocks,
+  hasNewerTested,
+  lackingServers,
+  lockText,
+  needsConfirmation,
+  onEveryServer,
+  orderRestartSteps,
+  outageSteps,
+  restartOrderText,
+  switchView,
+} from '@/lib/extensions'
+import type {
+  DatabaseExtensionCatalogueEntry,
+  DatabaseFeatureSet,
+  ExtensionSwitchPlan,
+  PreloadRestartPlan,
+  PreloadRestartStep,
+  SwitchBlocker,
+} from '@/api/types'
+
+const feature = (
+  f: DatabaseFeatureSet['features'][number]['feature'],
+  state: 'free' | 'inUse' | 'locked',
+  lockedBy: string | null = null,
+  lockReason: string | null = null,
+): DatabaseFeatureSet['features'][number] => ({
+  feature: f,
+  state,
+  known: true,
+  inUseCount: state === 'inUse' ? 3 : 0,
+  inUseObjects: [],
+  lockedBy,
+  lockReason,
+  basis: 'catalogues',
+})
+const set = (...features: DatabaseFeatureSet['features']): DatabaseFeatureSet => ({
+  databaseName: 'reports',
+  source: 'catalogues',
+  features,
+})
+
+describe('feature locks', () => {
+  const s = set(
+    feature('sharding', 'locked', 'fixture_lock', 'It cannot live next to distributed tables.'),
+    feature('timepart', 'inUse'),
+    feature('columnar', 'free'),
+    feature('ledger', 'locked', null, null),
+  )
+
+  it('a locked feature names the extension and the reason', () => {
+    expect(featureLock(s, 'sharding')).toEqual({
+      feature: 'sharding',
+      extension: 'fixture_lock',
+      reason: 'It cannot live next to distributed tables.',
+    })
+  })
+
+  it('a feature in use or free is not locked, and neither is one with no extension named', () => {
+    expect(featureLock(s, 'timepart')).toBeNull()
+    expect(featureLock(s, 'columnar')).toBeNull()
+    expect(featureLock(s, 'ledger')).toBeNull()
+    expect(featureLock(s, 'moves')).toBeNull()
+  })
+
+  it('no feature set (an older server) locks nothing', () => {
+    expect(featureLock(undefined, 'sharding')).toBeNull()
+    expect(featureLocks(null)).toEqual([])
+    expect(actionLockText(undefined, 'distributeTable')).toBe('')
+  })
+
+  it('lists the locks in the order of the answer', () => {
+    expect(featureLocks(s).map((l) => l.feature)).toEqual(['sharding'])
+  })
+
+  it('the text names the extension, says what to do and ends the reason with a full stop', () => {
+    const text = lockText(featureLock(s, 'sharding'))
+    expect(text).toContain('Locked by fixture_lock in this database.')
+    expect(text).toContain('It cannot live next to distributed tables.')
+    expect(text).toContain('Switch fixture_lock off')
+    expect(lockText(null)).toBe('')
+  })
+
+  it('an action is locked by the feature it needs, and by no other', () => {
+    const only = (f: 'sharding' | 'moves' | 'timepart' | 'columnar' | 'ledger' | 'sketch') =>
+      set(feature(f, 'locked', 'x', 'r'))
+    const cases: [Parameters<typeof actionLockText>[1], string][] = [
+      ['distributeTable', 'sharding'],
+      ['distributeSchema', 'sharding'],
+      ['moveSchema', 'moves'],
+      ['splitBucket', 'moves'],
+      ['enableTableLedger', 'ledger'],
+      ['setTableStorage', 'columnar'],
+      ['setPartitionStorage', 'columnar'],
+      ['putPartitionPolicy', 'timepart'],
+      ['configureApproximateAggregates', 'sketch'],
+    ]
+    for (const [action, f] of cases) {
+      expect(actionLockText(only(f as 'sharding'), action), `${action} by ${f}`).toContain(
+        'Locked by x',
+      )
+      const others = (['sharding', 'moves', 'timepart', 'columnar', 'ledger', 'sketch'] as const)
+        .filter((o) => o !== f)
+        .map((o) => actionLockText(only(o), action))
+      expect(others, `${action} is free of the other features`).toEqual(others.map(() => ''))
+    }
+  })
+})
+
+const blocker = (code: string, objects: string[] = []): SwitchBlocker => ({
+  code,
+  reason: `reason of ${code}`,
+  remedy: `remedy of ${code}`,
+  count: objects.length,
+  objects,
+})
+const entry = (
+  over: Partial<DatabaseExtensionCatalogueEntry> & {
+    sw?: Partial<DatabaseExtensionCatalogueEntry['switch']>
+  } = {},
+): DatabaseExtensionCatalogueEntry => {
+  const { sw, ...rest } = over
+  return {
+    name: 'fixture_types',
+    summary: 's',
+    status: 'supported',
+    installed: false,
+    version: null,
+    targetVersion: '1.6',
+    servers: [
+      { serverId: 'a', available: true, installedVersion: null, packageMatches: true },
+      { serverId: 'b', available: true, installedVersion: null, packageMatches: true },
+    ],
+    compatibility: { colour: 'green', limits: [], conflicts: [] },
+    scope: 'database',
+    switch: { canTurnOn: true, canTurnOff: false, blockers: [], ...sw },
+    ...rest,
+  }
+}
+
+describe('the state of a switch', () => {
+  it('an extension that is not installed can be turned on when the server says so', () => {
+    expect(switchView(entry())).toMatchObject({ on: false, disabled: false, refused: false })
+  })
+
+  it('it cannot be turned on while a blocker stops it, and the blockers are given', () => {
+    const v = switchView(entry({ sw: { canTurnOn: false, blockers: [blocker('featureInUse')] } }))
+    expect(v.disabled).toBe(true)
+    expect(v.blockers.map((b) => b.code)).toEqual(['featureInUse'])
+  })
+
+  it('an installed extension can be turned off only when nothing depends on it (no cascade)', () => {
+    const base = { installed: true, version: '1.6' }
+    expect(
+      switchView(entry({ ...base, sw: { canTurnOn: false, canTurnOff: true } })).disabled,
+    ).toBe(false)
+    const v = switchView(
+      entry({
+        ...base,
+        sw: {
+          canTurnOn: true,
+          canTurnOff: false,
+          blockers: [blocker('hasDependents', ['index public.a'])],
+        },
+      }),
+    )
+    expect(v).toMatchObject({ on: true, disabled: true })
+    expect(v.blockers[0]?.objects).toEqual(['index public.a'])
+  })
+
+  it('the direction decides which flag counts: an installed one ignores canTurnOn, a free one ignores canTurnOff', () => {
+    expect(
+      switchView(entry({ installed: true, sw: { canTurnOn: true, canTurnOff: false } })).disabled,
+    ).toBe(true)
+    expect(switchView(entry({ sw: { canTurnOn: false, canTurnOff: true } })).disabled).toBe(true)
+  })
+
+  it('a refused entry shows a disabled switch with the reason of the registry', () => {
+    const v = switchView(
+      entry({
+        status: 'refused',
+        sw: { canTurnOn: false, blockers: [blocker('extensionRefused')] },
+      }),
+    )
+    expect(v).toMatchObject({ refused: true, disabled: true })
+    expect(v.blockers[0]?.code).toBe('extensionRefused')
+  })
+
+  it('a refused entry stays disabled even if the server wrongly says it can be turned on', () => {
+    expect(switchView(entry({ status: 'refused' })).disabled).toBe(true)
+  })
+
+  it('a switch that is disabled without a blocker still says why', () => {
+    const v = switchView(entry({ sw: { canTurnOn: false } }))
+    expect(v.blockers).toHaveLength(1)
+    expect(v.blockers[0]?.reason).toMatch(/not allow this extension to be turned on/i)
+    const off = switchView(entry({ installed: true, sw: { canTurnOff: false } }))
+    expect(off.blockers[0]?.reason).toMatch(/turned off/i)
+  })
+})
+
+const plan = (over: Partial<ExtensionSwitchPlan> = {}): ExtensionSwitchPlan => ({
+  extensionName: 'fixture_types',
+  state: 'on',
+  allowed: true,
+  version: '1.6',
+  checks: [],
+  locksApplied: [],
+  blockers: [],
+  restartPlan: null,
+  ...over,
+})
+const step = (
+  serverId: string,
+  role: 'primary' | 'standby',
+  shardGroupId: number,
+  instanceId: number,
+  outage = false,
+): PreloadRestartStep => ({ serverId, instanceId, role, shardGroupId, outage })
+
+describe('when a plan needs a confirmation', () => {
+  it('a plain turning on needs none', () => {
+    expect(needsConfirmation(plan())).toBe(false)
+    expect(needsConfirmation(plan({ restartPlan: { direction: 'none', steps: [] } }))).toBe(false)
+  })
+
+  it('turning off always does (the extension is dropped)', () => {
+    expect(needsConfirmation(plan({ state: 'off' }))).toBe(true)
+  })
+
+  it('locks do', () => {
+    expect(needsConfirmation(plan({ locksApplied: ['sharding'] }))).toBe(true)
+  })
+
+  it('a restart does, and a restart plan with no step does not', () => {
+    expect(
+      needsConfirmation(
+        plan({ restartPlan: { direction: 'add', steps: [step('a', 'standby', 1, 1)] } }),
+      ),
+    ).toBe(true)
+    expect(needsConfirmation(plan({ restartPlan: { direction: 'add', steps: [] } }))).toBe(false)
+  })
+})
+
+describe('the order of a restart', () => {
+  const steps: PreloadRestartStep[] = [
+    step('a', 'primary', 0, 1),
+    step('b', 'standby', 0, 2),
+    step('a', 'primary', 1, 3),
+    step('b', 'standby', 1, 4),
+    step('b', 'primary', 2, 5, true),
+    step('c', 'standby', 2, 6),
+  ]
+  const ids = (p: PreloadRestartPlan) => orderRestartSteps(p).map((s) => s.instanceId)
+
+  it('adding: standbys first, then primaries, the map group (0) last', () => {
+    // groups 1 and 2: standbys (4, 6), then primaries (3, 5); then the map group: its standby (2), its primary (1).
+    expect(ids({ direction: 'add', steps })).toEqual([4, 6, 3, 5, 2, 1])
+  })
+
+  it('removing: primaries first, then standbys', () => {
+    const order = orderRestartSteps({ direction: 'remove', steps })
+    const firstStandby = order.findIndex((s) => s.role === 'standby')
+    expect(order.slice(0, firstStandby).every((s) => s.role === 'primary')).toBe(true)
+    expect(order.slice(firstStandby).every((s) => s.role === 'standby')).toBe(true)
+    expect(order.filter((s) => s.role === 'primary')).toHaveLength(3)
+  })
+
+  it('removing is the opposite of adding for a group: the primary comes before its standby', () => {
+    const o = ids({ direction: 'remove', steps })
+    expect(o.indexOf(3)).toBeLessThan(o.indexOf(4))
+    const a = ids({ direction: 'add', steps })
+    expect(a.indexOf(4)).toBeLessThan(a.indexOf(3))
+  })
+
+  it('direction none, or no plan, restarts nothing', () => {
+    expect(orderRestartSteps({ direction: 'none', steps })).toEqual([])
+    expect(orderRestartSteps(null)).toEqual([])
+    expect(restartOrderText(null)).toBe('No instance restarts.')
+  })
+
+  it('the words say which end goes first', () => {
+    expect(restartOrderText({ direction: 'add', steps })).toMatch(/^Standbys restart first/)
+    expect(restartOrderText({ direction: 'remove', steps })).toMatch(/^Primaries restart first/)
+  })
+
+  it('names the restarts that are an outage', () => {
+    expect(outageSteps({ direction: 'add', steps }).map((s) => s.instanceId)).toEqual([5])
+    expect(outageSteps(null)).toEqual([])
+  })
+})
+
+describe('the files of an extension', () => {
+  const ok = { available: true, packageMatches: true as boolean | null }
+  it('verified when every server matches', () => {
+    expect(digestState([ok, ok])).toBe('verified')
+  })
+  it('changed when a server has other files', () => {
+    expect(digestState([ok, { available: true, packageMatches: false }])).toBe('changed')
+  })
+  it('missing wins over changed', () => {
+    expect(
+      digestState([
+        { available: false, packageMatches: null },
+        { available: true, packageMatches: false },
+      ]),
+    ).toBe('missing')
+  })
+  it('not checked when the registry has no digest, or no server answered', () => {
+    expect(digestState([ok, { available: true, packageMatches: null }])).toBe('unchecked')
+    expect(digestState([])).toBe('unchecked')
+  })
+
+  it('the servers that lack the files, and "on every server"', () => {
+    const e = entry({
+      servers: [
+        { serverId: 'a', available: true, installedVersion: null, packageMatches: true },
+        { serverId: 'b', available: false, installedVersion: null, packageMatches: null },
+        { serverId: 'c', available: true, installedVersion: null, packageMatches: false },
+      ],
+    })
+    expect(lackingServers(e)).toEqual(['b', 'c'])
+    expect(onEveryServer(e)).toBe(false)
+    expect(onEveryServer(entry())).toBe(true)
+    expect(onEveryServer(entry({ servers: [] }))).toBe(false)
+  })
+
+  it('a newer version is marked only for an installed extension whose target differs', () => {
+    expect(hasNewerTested(entry({ installed: true, version: '1.5', targetVersion: '1.6' }))).toBe(
+      true,
+    )
+    expect(hasNewerTested(entry({ installed: true, version: '1.6', targetVersion: '1.6' }))).toBe(
+      false,
+    )
+    expect(hasNewerTested(entry({ installed: false, version: null }))).toBe(false)
+  })
+})
