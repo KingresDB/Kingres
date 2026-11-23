@@ -1,0 +1,425 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 RooyeKhat Media Co
+
+// Package extregistry is the reviewed registry of third-party PostgreSQL extensions (phase 15, docs/design/extension-management-phase15.md, ADR 0029).
+//
+// The source is kingres/extensions/extensions.yaml. "go generate ./internal/extregistry" turns it into registry_gen.go (embedded in kingresd) and into
+// the C header kingres/extensions/ext_registry.h (for the sharding extension). The package holds the types, the validation that the generator and the
+// tests apply to the file, the lookups, the colour of an entry, and the rules of the preload list.
+package extregistry
+
+//go:generate go run ./gen -in ../../../extensions/extensions.yaml -go registry_gen.go -c ../../../extensions/ext_registry.h
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
+)
+
+// Status of an entry.
+const (
+	StatusSupported = "supported"
+	StatusLocalOnly = "local-only"
+	StatusRefused   = "refused"
+)
+
+// Placement of an entry.
+const (
+	PlacementEverywhere = "everywhere"
+	PlacementMapGroup   = "mapGroup"
+	PlacementPerNode    = "perNode"
+)
+
+// Colours of the compatibility of an entry.
+const (
+	ColourGreen = "green"
+	ColourAmber = "amber"
+	ColourRed   = "red"
+)
+
+// The features of KingresDB that an extension can lock (design, "Feature sets and mutual locks").
+const (
+	FeatureSharding = "sharding"
+	FeatureMoves    = "moves"
+	FeatureTimepart = "timepart"
+	FeatureColumnar = "columnar"
+	FeatureLedger   = "ledger"
+	FeatureSketch   = "sketch"
+	FeaturePushdown = "pushdown"
+)
+
+// Features lists the features in their fixed order.
+var Features = []string{FeatureSharding, FeatureMoves, FeatureTimepart, FeatureColumnar, FeatureLedger, FeatureSketch, FeaturePushdown}
+
+var (
+	statuses   = map[string]bool{StatusSupported: true, StatusLocalOnly: true, StatusRefused: true}
+	placements = map[string]bool{PlacementEverywhere: true, PlacementMapGroup: true, PlacementPerNode: true}
+	classes    = map[string]bool{"pureTypes": true, "indexMethods": true, "preload": true, "hooks": true, "logicalDecoding": true, "conflicting": true, "workers": true, "refused": true}
+)
+
+// Classes lists the classes of the registry in the order of the design (A to G).
+var Classes = []string{"pureTypes", "indexMethods", "preload", "hooks", "logicalDecoding", "conflicting", "workers", "refused"}
+
+// MajorVersions are the versions an entry lists for one PostgreSQL major.
+type MajorVersions struct {
+	Major    int      `yaml:"major" json:"major"`
+	Versions []string `yaml:"versions" json:"versions"`
+	Default  string   `yaml:"default" json:"default"`
+}
+
+// Conflict is a line of the conflict matrix.
+type Conflict struct {
+	Feature string `yaml:"feature" json:"feature"`
+	Text    string `yaml:"text" json:"text"`
+}
+
+// BundledFile is a file of a bundled extension and the SHA-256 it must have in the KingresDB package. Path starts with $libdir/ (the package library
+// directory of pg_config) or $sharedir/ (the share directory); there is no URL: nothing is downloaded.
+type BundledFile struct {
+	Major  int    `yaml:"major" json:"major"`
+	Path   string `yaml:"path" json:"path"`
+	SHA256 string `yaml:"sha256" json:"sha256"`
+}
+
+// Entry is one extension of the registry.
+type Entry struct {
+	Name          string          `yaml:"name" json:"name"`
+	Summary       string          `yaml:"summary" json:"summary"`
+	Status        string          `yaml:"status" json:"status"`
+	Classes       []string        `yaml:"classes" json:"classes"`
+	Placement     string          `yaml:"placement" json:"placement"`
+	Versions      []MajorVersions `yaml:"versions" json:"versions"`
+	Schema        string          `yaml:"schema" json:"schema"`
+	TrustedOK     bool            `yaml:"trustedOk" json:"trustedOk"`
+	Preload       []string        `yaml:"preload" json:"preload"`
+	PreloadRank   int             `yaml:"preloadRank" json:"preloadRank"`
+	NeedsPreload  bool            `yaml:"needsPreload" json:"needsPreload"`
+	NeedsWalLevel string          `yaml:"needsWalLevel" json:"needsWalLevel"`
+	WorkerSlots   int             `yaml:"workerSlots" json:"workerSlots"`
+	Requires      []string        `yaml:"requires" json:"requires"`
+	Locks         []string        `yaml:"locks" json:"locks"`
+	NeedsFree     []string        `yaml:"needsFree" json:"needsFree"`
+	Conflicts     []Conflict      `yaml:"conflicts" json:"conflicts"`
+	Limits        []string        `yaml:"limits" json:"limits"`
+	Reason        string          `yaml:"reason" json:"reason"`
+	SQLState      string          `yaml:"sqlState" json:"sqlState"`
+	Verified      *bool           `yaml:"verified" json:"verified"`
+	Network       bool            `yaml:"network" json:"network"`
+	// Overlaps is the component of KingresDB that a refused entry duplicates; its reason names it.
+	Overlaps string `yaml:"overlaps" json:"overlaps"`
+	// Bundled: the extension ships inside the KingresDB package or image. Contrib: it belongs to the PostgreSQL contrib tree, ships with the server
+	// package and needs no list of files. TestedVersion is the tested version of the PostgreSQL 18 line. Files lists the files of a bundled entry that is
+	// not contrib, per major.
+	Bundled       bool          `yaml:"bundled" json:"bundled"`
+	Contrib       bool          `yaml:"contrib" json:"contrib"`
+	TestedVersion string        `yaml:"testedVersion" json:"testedVersion"`
+	Files         []BundledFile `yaml:"files" json:"files"`
+}
+
+// IsVerified reports whether the matrix of the entry has passed (the default is true when the file does not say).
+func (e Entry) IsVerified() bool { return e.Verified == nil || *e.Verified }
+
+// File is the content of extensions.yaml.
+type File struct {
+	Revision int     `yaml:"revision" json:"revision"`
+	Entries  []Entry `yaml:"entries" json:"entries"`
+}
+
+// Colour is the static compatibility of the entry: red for a refused entry or one with a line of the conflict matrix, amber for an entry with a limit or
+// one that is only for local tables, green otherwise.
+func (e Entry) Colour() string {
+	switch {
+	case e.Status == StatusRefused || len(e.Conflicts) > 0:
+		return ColourRed
+	case len(e.Limits) > 0 || e.Status == StatusLocalOnly:
+		return ColourAmber
+	}
+	return ColourGreen
+}
+
+// VersionsFor returns the versions of the entry for a PostgreSQL major.
+func (e Entry) VersionsFor(major int) (MajorVersions, bool) {
+	for _, v := range e.Versions {
+		if v.Major == major {
+			return v, true
+		}
+	}
+	return MajorVersions{}, false
+}
+
+// HasVersion reports whether the registry lists the version for the major.
+func (e Entry) HasVersion(major int, version string) bool {
+	v, ok := e.VersionsFor(major)
+	if !ok {
+		return false
+	}
+	for _, x := range v.Versions {
+		if x == version {
+			return true
+		}
+	}
+	return false
+}
+
+// Installable reports whether kingresd may install the entry as a switch: it is supported or local-only, and not refused.
+func (e Entry) Installable() bool { return e.Status != StatusRefused }
+
+// Validate checks the content of the file and returns every problem it finds, in order; an empty list means the file may be generated.
+func Validate(f File) []string {
+	var p []string
+	add := func(format string, a ...any) { p = append(p, fmt.Sprintf(format, a...)) }
+	if f.Revision < 1 {
+		add("revision must be at least 1")
+	}
+	seen := map[string]bool{}
+	names := map[string]bool{}
+	for _, e := range f.Entries {
+		names[e.Name] = true
+	}
+	ranks := map[string]string{} // library to the entry that gives its rank
+	rankOf := map[string]int{}
+	for i, e := range f.Entries {
+		w := fmt.Sprintf("entry %d (%q)", i, e.Name)
+		if !nameRE(e.Name) {
+			add("%s: the name is not a valid extension name", w)
+		}
+		if seen[e.Name] {
+			add("%s: the name is listed twice", w)
+		}
+		seen[e.Name] = true
+		if e.Summary == "" {
+			add("%s: summary is empty", w)
+		}
+		if !statuses[e.Status] {
+			add("%s: status %q is not supported, local-only or refused", w, e.Status)
+		}
+		if !placements[e.Placement] {
+			add("%s: placement %q is not everywhere, mapGroup or perNode", w, e.Placement)
+		}
+		if len(e.Classes) == 0 {
+			add("%s: classes is empty", w)
+		}
+		for _, c := range e.Classes {
+			if !classes[c] {
+				add("%s: class %q is unknown", w, c)
+			}
+		}
+		for _, ft := range append(append([]string{}, e.Locks...), e.NeedsFree...) {
+			if !featureKnown(ft) {
+				add("%s: feature %q is unknown", w, ft)
+			}
+		}
+		for _, c := range e.Conflicts {
+			if !featureKnown(c.Feature) || c.Text == "" {
+				add("%s: a conflict needs a known feature and a text", w)
+			}
+		}
+		for _, r := range e.Requires {
+			if !names[r] {
+				add("%s: requires %q, which is not an entry", w, r)
+			}
+		}
+		if e.Status == StatusRefused {
+			if e.Reason == "" || !strings.HasPrefix(e.SQLState, "KE") {
+				add("%s: a refused entry needs a reason and a KE sqlState", w)
+			}
+			if len(e.Versions) > 0 {
+				add("%s: a refused entry lists no versions", w)
+			}
+		} else {
+			if len(e.Versions) == 0 {
+				add("%s: no versions", w)
+			}
+			if e.Status == StatusLocalOnly && e.Reason == "" {
+				add("%s: a local-only entry needs a reason", w)
+			}
+		}
+		majors := map[int]bool{}
+		for _, v := range e.Versions {
+			if majors[v.Major] || v.Major < 18 {
+				add("%s: major %d is listed twice or below 18", w, v.Major)
+			}
+			majors[v.Major] = true
+			ok := false
+			for _, x := range v.Versions {
+				if x == "" || strings.ContainsAny(x, ", \t\"") {
+					add("%s: version %q is not valid", w, x)
+				}
+				if x == v.Default {
+					ok = true
+				}
+			}
+			if !ok {
+				add("%s: the default %q of major %d is not in its versions", w, v.Default, v.Major)
+			}
+		}
+		validBundle(e, w, add)
+		validRefusedClass(e, w, add)
+		if e.NeedsPreload && len(e.Preload) == 0 {
+			add("%s: needsPreload without a library", w)
+		}
+		if len(e.Preload) > 0 && e.PreloadRank < 1 {
+			add("%s: a library needs a preloadRank of at least 1", w)
+		}
+		for _, l := range e.Preload {
+			if !libRE(l) {
+				add("%s: %q is not a valid library name", w, l)
+			}
+			if o, dup := ranks[l]; dup {
+				add("%s: library %q is already listed by %s", w, l, o)
+			}
+			ranks[l] = e.Name
+			rankOf[l] = e.PreloadRank
+		}
+		if e.Status == StatusRefused && len(e.Preload) > 0 {
+			add("%s: a refused entry cannot name a preload library", w)
+		}
+	}
+	// A rank belongs to one library: two libraries with one rank would make the order depend on the order of the file.
+	byRank := map[int]string{}
+	libs := make([]string, 0, len(rankOf))
+	for l := range rankOf {
+		libs = append(libs, l)
+	}
+	sort.Strings(libs)
+	for _, l := range libs {
+		if o, dup := byRank[rankOf[l]]; dup {
+			p = append(p, fmt.Sprintf("libraries %q and %q have the same preloadRank %d", o, l, rankOf[l]))
+		}
+		byRank[rankOf[l]] = l
+	}
+	return p
+}
+
+func featureKnown(f string) bool {
+	for _, x := range Features {
+		if x == f {
+			return true
+		}
+	}
+	return false
+}
+
+func nameRE(s string) bool {
+	if s == "" || len(s) > 63 || s[0] < 'a' || s[0] > 'z' {
+		return false
+	}
+	for _, c := range s {
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func libRE(s string) bool { return nameRE(s) && !strings.Contains(s, "-") }
+
+// Revision identifies the content of a file: the first sixteen hexadecimal characters of the SHA-256 of its canonical JSON form.
+func Revision(f File) string {
+	b, _ := json.Marshal(f)
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:8])
+}
+
+// ---------------------------------------------------------------- the embedded registry
+
+// Registry is a loaded registry; the generated file provides the one that kingresd uses.
+type Registry struct {
+	file     File
+	revision string
+	byName   map[string]int
+}
+
+// New makes a Registry of a file that Validate accepts.
+func New(f File) (*Registry, error) {
+	if p := Validate(f); len(p) > 0 {
+		return nil, fmt.Errorf("extregistry: %s", strings.Join(p, "; "))
+	}
+	r := &Registry{file: f, revision: Revision(f), byName: map[string]int{}}
+	for i, e := range f.Entries {
+		r.byName[e.Name] = i
+	}
+	return r, nil
+}
+
+// Default is the registry compiled into kingresd.
+func Default() *Registry {
+	r, err := New(generated)
+	if err != nil {
+		panic(err) // the generator refuses such a file, and a test checks the generated one
+	}
+	return r
+}
+
+// Revision is the revision identifier of the registry.
+func (r *Registry) Revision() string { return r.revision }
+
+// Entries returns a copy of the entries in the order of the file.
+func (r *Registry) Entries() []Entry { return append([]Entry(nil), r.file.Entries...) }
+
+// Lookup returns the entry of a name.
+func (r *Registry) Lookup(name string) (Entry, bool) {
+	i, ok := r.byName[name]
+	if !ok {
+		return Entry{}, false
+	}
+	return r.file.Entries[i], true
+}
+
+// PreloadEntry returns the entry that owns a preload library.
+func (r *Registry) PreloadEntry(lib string) (Entry, bool) {
+	for _, e := range r.file.Entries {
+		for _, l := range e.Preload {
+			if l == lib {
+				return e, true
+			}
+		}
+	}
+	return Entry{}, false
+}
+
+// NeedingLibrary returns the entries that need a library loaded before they can be created.
+func (r *Registry) NeedingLibrary(lib string) []Entry {
+	var out []Entry
+	for _, e := range r.file.Entries {
+		if !e.NeedsPreload {
+			continue
+		}
+		for _, l := range e.Preload {
+			if l == lib {
+				out = append(out, e)
+			}
+		}
+	}
+	return out
+}
+
+// PreloadLibraries returns every library the registry lets an operator add, in rank order.
+func (r *Registry) PreloadLibraries() []string {
+	var libs []string
+	for _, e := range r.file.Entries {
+		if e.Installable() {
+			libs = append(libs, e.Preload...)
+		}
+	}
+	return r.sortByRank(libs)
+}
+
+func (r *Registry) rank(lib string) int {
+	e, _ := r.PreloadEntry(lib)
+	return e.PreloadRank
+}
+
+func (r *Registry) sortByRank(libs []string) []string {
+	out := append([]string(nil), libs...)
+	sort.SliceStable(out, func(i, j int) bool {
+		if ri, rj := r.rank(out[i]), r.rank(out[j]); ri != rj {
+			return ri < rj
+		}
+		return out[i] < out[j]
+	})
+	return out
+}

@@ -670,6 +670,18 @@ for (const [n, prop] of [['SetupTaskSummary', 'detail'], ['NodeStateInfo', 'inte
   for (const a of ['installDatabaseExtension', 'updateDatabaseExtension', 'removeDatabaseExtension', 'planDatabaseExtensionSwitch', 'setPreloadLibraries', 'checkPreloadLibraries']) if (!(schemas.AuditAction?.enum ?? []).includes(a)) fail('AuditAction', 'missing ' + a);
   for (const k of ['extensionDiffers', 'extensionUnmanaged', 'preloadDiffers']) if (!(schemas.AlertKind?.enum ?? []).includes(k)) fail('AlertKind', 'missing ' + k);
   if (JSON.stringify(schemas.FeatureName?.enum) !== '["sharding","moves","timepart","columnar","ledger","sketch","pushdown"]') fail('FeatureName', 'enum must be the seven features of the design');
+  // Bundled delivery: only tested versions ship in the package, nothing is downloaded, and the digests of the files are checked before a switch is turned on.
+  for (const [n, p] of [['ExtensionCatalogEntry', 'bundled'], ['ExtensionCatalogEntry', 'testedVersion'], ['ExtensionCatalogEntry', 'overlaps'], ['DatabaseExtensionCatalogueEntry', 'bundled'], ['DatabaseExtensionCatalogueEntry', 'digestState'], ['ExtensionServerState', 'digestState']]) {
+    if (!schemas[n]?.properties?.[p]) fail(n, p + ' is missing');
+    if (!(schemas[n]?.required ?? []).includes(p)) fail(n, p + ' must be required');
+  }
+  if (!(schemas.ExtensionClass?.enum ?? []).includes('refused')) fail('ExtensionClass', 'must have the class refused');
+  for (const n of ['unsupported', 'unsupportedReasons']) {
+    if (!schemas.ClusterOverview?.properties?.[n]) fail('ClusterOverview', n + ' is missing');
+    if ((schemas.ClusterOverview?.required ?? []).includes(n)) fail('ClusterOverview', n + ' must stay optional (additive change)');
+  }
+  for (const needle of ['nothing is downloaded', 'extensions.allowUnlisted', 'never overrides']) if (!opDesc('installDatabaseExtension').includes(needle)) fail('installDatabaseExtension', 'description must mention ' + needle);
+  if (JSON.stringify(Object.keys(schemas.ExtensionCatalogEntry?.properties ?? {}).filter((k) => /url|download/i.test(k))) !== '[]') fail('ExtensionCatalogEntry', 'has no download or URL member');
   if (!(schemas.DatabaseFeatureSet?.required ?? []).includes('source')) fail('DatabaseFeatureSet', 'source must be required (it says whether the answer waits for the extension view)');
 }
 // ------------------------------------------------------------------ report

@@ -4215,7 +4215,7 @@ paths:
       operationId: installDatabaseExtension
       summary: Install an extension in a database on every server
       description: |
-        Added in 0.30.0. Starts the task `extension.install` (subject type `extension`, id `<database>/<name>`). Steps: `Check the registry`, `Check the packages on server <id>` (one per server: files, digests), `Check the requirements on server <id>` (preloaded library, `wal_level`, worker slots, not in recovery), `Create the extension on every node` (one distributed transaction through the map group primary), `Read back on server <id>`, `Record the extension`. Nothing is written until every check has passed. **The create step needs the extension side of phase 15** (the sharding extension's cluster-wide install function): a cluster whose servers do not have it answers 422 `unsupported_operation` at the request, before a task exists. Refusals before the task: 422 `extension_not_listed` (the name or the version is not in the registry), 422 `extension_refused` (the registry refuses it; `detail` carries the reason and the SQLSTATE `KE002`), 409 `feature_locked` (a feature the extension needs is in use or locked, SQLSTATE `KE006` or `KE007`), 409 `extension_version_mismatch` (the servers disagree on the files, `KE003`), 409 `server_requirement_missing` (`KE004`, `detail` names the server and the setting), 409 `already_exists` and 409 `operation_in_progress` while another extension task runs on the database. An extension that is not `trustedOk` in the registry needs a superuser; the task runs the statement as the role that sent the request.
+        Added in 0.30.0. Starts the task `extension.install` (subject type `extension`, id `<database>/<name>`). Steps: `Check the registry`, `Check the packages on server <id>` (one per server: files, digests), `Check the requirements on server <id>` (preloaded library, `wal_level`, worker slots, not in recovery), `Create the extension on every node` (one distributed transaction through the map group primary), `Read back on server <id>`, `Record the extension`. Nothing is written until every check has passed. **The create step needs the extension side of phase 15** (the sharding extension's cluster-wide install function): a cluster whose servers do not have it answers 422 `unsupported_operation` at the request, before a task exists. Refusals before the task: 422 `extension_not_listed` (the name or the version is not in the registry), 422 `extension_refused` (the registry refuses it; `detail` carries the reason and the SQLSTATE `KE002`), 409 `feature_locked` (a feature the extension needs is in use or locked, SQLSTATE `KE006` or `KE007`), 409 `extension_version_mismatch` (the servers disagree on the files, `KE003`), 409 `server_requirement_missing` (`KE004`, `detail` names the server and the setting), 409 `already_exists` and 409 `operation_in_progress` while another extension task runs on the database. Before it creates anything the task checks the bundled files of the extension on every server against the digests of the registry: a file that is missing is 409 `server_requirement_missing` (`KE004`), a file with another digest is 409 `extension_version_mismatch` (`KE003`), and an extension that is not bundled is 422 `extension_not_listed` with the blocker `notBundled` in the plan. Only the tested versions of the registry ship in the packages; nothing is downloaded. The escape hatch for an extension that the registry does not list is a setting of the configuration file of `kingresd` (`extensions.allowUnlisted`, off by default, a restart changes it), never an operation of this API: with it on, an unlisted extension is accepted, the request is audited with the flag `unsupported`, and `getCluster` shows `unsupported: true`. It never overrides a refused entry (`extension_refused`), a locked feature (`feature_locked`) or a ledger lock. An extension that is not `trustedOk` in the registry needs a superuser; the task runs the statement as the role that sent the request.
       tags: [Extensions]
       x-required-role: kingres_admin
       requestBody:
@@ -7899,9 +7899,16 @@ components:
           description: Number of open alerts; 0 when the alert system is not available.
     ClusterOverview:
       type: object
-      description: Cluster-wide health summary.
+      description: Cluster-wide health summary. From 0.30.0 the optional unsupported and unsupportedReasons say that the cluster uses something the project does not support (the escape hatch for unlisted extensions is on).
       required: [clusterId, name, health, version, mapVersion, mapGroupAvailable, managerLeader, servers, buckets, databaseCount, rebalance, autoFailover, openAlerts, features, updatedAt]
       properties:
+        unsupported:
+          type: boolean
+          description: Added in 0.30.0, optional. True when the escape hatch for extensions that the registry does not list is on in the configuration file of this server. It never overrides a refused extension or a lock.
+        unsupportedReasons:
+          type: array
+          items: { type: string }
+          description: Added in 0.30.0, optional. One sentence per reason; empty when unsupported is false.
         clusterId:
           type:
             - string
@@ -11100,11 +11107,11 @@ components:
         `refused`: never installed by `kingresd` or by the sharding extension (the entry carries the reason and the SQLSTATE).
     ExtensionClass:
       type: string
-      enum: [pureTypes, indexMethods, preload, hooks, logicalDecoding, conflicting, workers]
+      enum: [pureTypes, indexMethods, preload, hooks, logicalDecoding, conflicting, workers, refused]
       description: |
         Added in 0.30.0. How the extension interacts with sharding (the classes A to G of the design): `pureTypes` (types and functions only), `indexMethods` (index access methods),
         `preload` (needs `shared_preload_libraries`), `hooks` (planner, executor or utility hooks), `logicalDecoding`, `conflicting` (takes over ground that KingresDB uses), `workers` (background workers).
-        The strictest rule of an entry's classes applies to each use.
+        The strictest rule of an entry's classes applies to each use. `refused` (the registry policy of the project owner) is the class of an extension that duplicates a function of KingresDB; such an entry has no other class and its `reason` names the component it overlaps (`overlaps`).
     ExtensionPlacement:
       type: string
       enum: [everywhere, mapGroup, perNode]
@@ -11130,7 +11137,7 @@ components:
     ExtensionCatalogEntry:
       type: object
       description: Added in 0.30.0. One entry of the reviewed extension registry.
-      required: [name, summary, status, classes, placement, reason, sqlState, versions, preloadLibraries, needsPreload, schema, requires, locks, needsFree, limits, compatibility, trustedOk, network]
+      required: [name, summary, status, classes, placement, reason, sqlState, overlaps, versions, preloadLibraries, needsPreload, schema, requires, locks, needsFree, limits, compatibility, trustedOk, network, bundled, testedVersion]
       properties:
         name: { $ref: '#/components/schemas/ExtensionName' }
         summary:
@@ -11192,6 +11199,16 @@ components:
           type: array
           items: { type: string }
           description: Further text for the page of the extension, optional.
+        overlaps:
+          type: [string, 'null']
+          enum: [sharding, timePartitioning, ledger, columnar, sketches, failover, null]
+          description: For a refused entry, the component of KingresDB that the extension duplicates (sharding, time partitioning, ledger, columnar storage, sketches, failover); null otherwise. An extension that duplicates a component is never added as supported.
+        bundled:
+          type: boolean
+          description: True when the extension ships inside the KingresDB package or image (the extensions directory of the installed layout). Only tested versions ship; nothing is downloaded, and an entry that is not bundled cannot be switched on (blocker `notBundled`). A refused entry is never bundled.
+        testedVersion:
+          type: [string, 'null']
+          description: The tested version of the PostgreSQL 18 line (the version the package carries); null for a refused entry.
     ExtensionCatalog:
       type: object
       description: Added in 0.30.0. The registry.
@@ -11322,7 +11339,7 @@ components:
       type: object
       description: |
         Added in 0.30.0. Why a switch cannot be turned on or off now. `code` is one of `extensionNotListed`, `extensionRefused`, `featureInUse`, `featureLocked`,
-        `libraryNotPreloaded`, `packageMissing`, `versionDiffers`, `requirementMissing`, `hasDependents`, `alreadyInstalled`, `notInstalled`, `serverUnreachable`,
+        `libraryNotPreloaded`, `packageMissing`, `notBundled`, `filesMissing`, `filesDiffer`, `versionDiffers`, `requirementMissing`, `hasDependents`, `alreadyInstalled`, `notInstalled`, `serverUnreachable`,
         `unsupportedHere` (the sharding extension of this cluster has no cluster-wide install yet); clients tolerate codes they do not know.
       required: [code, reason, remedy, count, objects]
       properties:
@@ -11362,9 +11379,13 @@ components:
     ExtensionServerState:
       type: object
       description: Added in 0.30.0. What a server has of an extension.
-      required: [serverId, available, installedVersion, packageMatches]
+      required: [serverId, available, installedVersion, packageMatches, digestState]
       properties:
         serverId: { $ref: '#/components/schemas/ServerId' }
+        digestState:
+          type: string
+          enum: [match, mismatch, missing, notApplicable, unknown]
+          description: 'The bundled files of the extension on this server against the digests of the registry: `match`, `mismatch` (a file has another SHA-256), `missing` (a file is not there), `notApplicable` (the entry has no list of files: a contrib extension, or one that is not bundled) or `unknown` (the server could not be read).'
         available:
           type: boolean
           description: The server's package contains the extension (`pg_available_extensions`).
@@ -11377,7 +11398,7 @@ components:
     DatabaseExtensionCatalogueEntry:
       type: object
       description: Added in 0.30.0. One switch of the catalogue of a database.
-      required: [name, summary, status, installed, version, targetVersion, servers, compatibility, scope, switch]
+      required: [name, summary, status, installed, version, targetVersion, servers, compatibility, scope, switch, bundled, digestState]
       properties:
         name: { $ref: '#/components/schemas/ExtensionName' }
         summary: { type: string }
@@ -11385,6 +11406,13 @@ components:
         installed:
           type: boolean
           description: Installed in the database on at least one server.
+        bundled:
+          type: boolean
+          description: 'As in `ExtensionCatalogEntry`: the extension ships in the package. A switch of an entry that is not bundled has the blocker `notBundled`.'
+        digestState:
+          type: string
+          enum: [match, mismatch, missing, notApplicable, unknown]
+          description: The worst `digestState` of the servers (`missing` before `mismatch` before `unknown` before `match`); `notApplicable` when no server has files to check.
         version:
           type: [string, 'null']
           description: The installed version when every server that has it agrees, else null.
