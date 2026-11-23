@@ -385,6 +385,7 @@ const MUST_MENTION = {
   '0.13.0': ['certificateAuthorityUnavailable', 'failoverServer', 'taskId', 'additive'],
   '0.15.0': ['byDiskSize', 'RebalanceOptions', 'weight', 'RebalanceSettingsUpdate', 'excludeServerIds', 'drainServer', 'previewServerDrain', 'replicas_cannot_be_kept', 'RebalanceAutomaticSettings', 'rebalanceFailed', 'previewBucketSplit', 'splitBucket', 'bucket.split', 'splitting', 'listSchemas', 'distributeSchema', 'moveSchema', 'schema_pinned', 'ShardingMode', 'additive'],
   '0.17.0': ['getApproximateAggregates', 'configureApproximateAggregates', 'setTableStorage', 'setPartitionStorage', 'putPartitionPolicy', 'runPartitionPolicy', 'planPartitionPolicy', 'database.approximateAggregates', 'table.setStorage', 'partition.maintain', 'extension_missing', 'conversion_refused', 'partition_policy_conflict', 'partitionsAheadLow', 'additive'],
+  '0.30.0': ['getDatabaseExtensionCatalogue', 'planDatabaseExtensionSwitch', 'getDatabaseFeatureSet', 'installDatabaseExtension', 'setPreloadLibraries', 'checkPreloadLibraries', 'extension.install', 'preload.update', 'feature_locked', 'extension_not_listed', 'unsupported_operation', 'additive'],
   '0.18.0': ['abandonMapGroupBootstrap', 'skipped', 'mapGroup', 'additive'],
   '0.14.0': ['previewTableChange', 'undistributeTable', 'alterTableDistribution', 'createTablePartition', 'table_not_eligible', 'dependentViews', 'additive'],
   '0.16.0': ['previewConfigChange', 'warnings', 'config_value_unusual', 'config_reserved_connections', 'additive'],
@@ -393,7 +394,7 @@ const MUST_MENTION = {
   '0.9.0': ['startRebalance', 'previewRebalancePlan', 'nothing_to_rebalance', 'cluster_inconsistent', 'skipped', 'ledgerSummary', 'Prefer', 'additive'],
   '0.5.0': ['renewServerCertificates', 'revokeServerCertificates', 'certificate_authority_unavailable', 'certificate_revoked', 'certificateRenewalFailed', 'partial', 'additive'],
 };
-for (const version of ['0.4.0', '0.5.0', '0.6.0', '0.7.0', '0.8.0', '0.9.0', '0.10.0', '0.11.0', '0.12.0', '0.13.0', '0.14.0', '0.15.0', '0.16.0', '0.17.0', '0.18.0', '0.19.0']) {
+for (const version of ['0.4.0', '0.5.0', '0.6.0', '0.7.0', '0.8.0', '0.9.0', '0.10.0', '0.11.0', '0.12.0', '0.13.0', '0.14.0', '0.15.0', '0.16.0', '0.17.0', '0.18.0', '0.19.0', '0.30.0']) {
   const changelog = changelogOf(version);
   if (!changelog) { fail('README.md', `changelog heading for ${version} is missing`); continue; }
   for (const h of ['#### Breaking', '#### Additive', '#### Documentation']) if (!changelog.includes(h)) fail('README.md', `changelog of ${version} lacks "${h}"`);
@@ -405,7 +406,7 @@ for (const version of ['0.4.0', '0.5.0', '0.6.0', '0.7.0', '0.8.0', '0.9.0', '0.
   if (!m) fail('README.md', `the changelog summary of ${version} must state "N operations added (M operations, P paths)"`);
   else if (version === doc.info?.version && (Number(m[2]) !== operations.length || Number(m[3]) !== Object.keys(doc.paths ?? {}).length)) fail('README.md', `changelog says ${m[2]} operations and ${m[3]} paths, the contract has ${operations.length} and ${Object.keys(doc.paths ?? {}).length}`);
 }
-if (doc.info?.version !== '0.19.0') fail('info.version', 'the contract is revision 0.19.0');
+if (doc.info?.version !== '0.30.0') fail('info.version', 'the contract is revision 0.30.0');
 
 
 // 0.5.0 rules: certificate operations, partial answers, additive changes only.
@@ -641,6 +642,35 @@ for (const [n, prop] of [['SetupTaskSummary', 'detail'], ['NodeStateInfo', 'inte
   // The text says what a reader must not assume.
   for (const needle of ['global snapshot', 'not a security feature']) if (!opDesc('exportTable').includes(needle)) fail('exportTable', 'description must mention ' + needle);
   for (const needle of ['All or nothing', 'import_outcome_unknown']) if (!opDesc('importTable').includes(needle)) fail('importTable', 'description must mention ' + needle);
+}
+
+// 0.30.0 rules, extension management (phase 15; additive only).
+{
+  const ADDED = {
+    listExtensionCatalog: ['get', 'kingres_readonly'], getExtensionCatalogEntry: ['get', 'kingres_readonly'], getExtensionPackages: ['get', 'kingres_readonly'],
+    listDatabaseExtensions: ['get', 'kingres_readonly'], installDatabaseExtension: ['post', 'kingres_admin'], updateDatabaseExtension: ['put', 'kingres_admin'],
+    removeDatabaseExtension: ['delete', 'kingres_admin'], getDatabaseExtensionCatalogue: ['get', 'kingres_readonly'], planDatabaseExtensionSwitch: ['post', 'kingres_readonly'],
+    getDatabaseFeatureSet: ['get', 'kingres_readonly'], getPreloadLibraries: ['get', 'kingres_readonly'], setPreloadLibraries: ['put', 'kingres_admin'], checkPreloadLibraries: ['post', 'kingres_admin'],
+  };
+  for (const [id, [method, role]] of Object.entries(ADDED)) {
+    const o = opById.get(id);
+    if (!o) { fail(id, 'operation of 0.30.0 does not exist'); continue; }
+    if (o.method !== method) fail(id, 'must be a ' + method.toUpperCase());
+    if (o.op['x-required-role'] !== role) fail(id, 'must need ' + role);
+    if (!opDesc(id).includes('0.30.0')) fail(id, 'the description must say "Added in 0.30.0"');
+  }
+  // The operations that start a task answer 202; the read-only ones never do.
+  for (const id of ['installDatabaseExtension', 'updateDatabaseExtension', 'removeDatabaseExtension', 'setPreloadLibraries', 'checkPreloadLibraries']) if (!respCodes(id).includes('202')) fail(id, 'must list 202');
+  for (const id of ['listExtensionCatalog', 'getDatabaseExtensionCatalogue', 'planDatabaseExtensionSwitch', 'getDatabaseFeatureSet', 'getPreloadLibraries']) if (respCodes(id).includes('202')) fail(id, 'is read-only and must not start a task');
+  for (const id of ['installDatabaseExtension', 'updateDatabaseExtension', 'removeDatabaseExtension']) if (!opDesc(id).includes('unsupported_operation')) fail(id, 'must say that it answers unsupported_operation until the extension side exists');
+  for (const n of ['InstallExtensionRequest', 'UpdateExtensionRequest', 'ExtensionSwitchPlanRequest', 'PreloadUpdateRequest', 'PreloadCheckRequest']) if (schemas[n]?.additionalProperties !== false) fail(n, 'must be closed (additionalProperties: false)');
+  for (const c of ['extension_not_listed', 'extension_refused', 'server_requirement_missing', 'extension_has_dependents', 'feature_locked', 'preload_rolled_back']) if (!problemCodes.has(c)) fail('ProblemCode', 'missing ' + c);
+  for (const k of ['extension.install', 'extension.update', 'extension.remove', 'preload.update', 'preload.check']) if (!(schemas.TaskKind?.enum ?? []).includes(k)) fail('TaskKind', 'missing ' + k);
+  if (!(schemas.TaskSubject?.properties?.type?.enum ?? []).includes('extension')) fail('TaskSubject', 'type must include extension');
+  for (const a of ['installDatabaseExtension', 'updateDatabaseExtension', 'removeDatabaseExtension', 'planDatabaseExtensionSwitch', 'setPreloadLibraries', 'checkPreloadLibraries']) if (!(schemas.AuditAction?.enum ?? []).includes(a)) fail('AuditAction', 'missing ' + a);
+  for (const k of ['extensionDiffers', 'extensionUnmanaged', 'preloadDiffers']) if (!(schemas.AlertKind?.enum ?? []).includes(k)) fail('AlertKind', 'missing ' + k);
+  if (JSON.stringify(schemas.FeatureName?.enum) !== '["sharding","moves","timepart","columnar","ledger","sketch","pushdown"]') fail('FeatureName', 'enum must be the seven features of the design');
+  if (!(schemas.DatabaseFeatureSet?.required ?? []).includes('source')) fail('DatabaseFeatureSet', 'source must be required (it says whether the answer waits for the extension view)');
 }
 // ------------------------------------------------------------------ report
 const pathCount = Object.keys(doc.paths ?? {}).length;

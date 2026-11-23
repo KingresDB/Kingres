@@ -415,12 +415,12 @@ of another role: `export_untrusted_code`), `TestStagingMetricsAndAlert`, and on 
 
 ## What is implemented
 
-The server implements revision **0.19.0** of the contract (171 operations, 136
+The server implements revision **0.30.0** of the contract (184 operations, 146
 paths; what is not done is in "Not done in this increment"). "Real" means the operation works against PostgreSQL or the local node
 state. "Not yet" means: after authentication, CSRF and role checks have passed
 the server answers **HTTP 422 with `code: unsupported_operation`**
 (`Operation <id> is not supported by this server version yet.`), which every
-authenticated operation lists in 0.2.0. **171 of 171 operations are real; 0 answer "not yet".**
+authenticated operation lists in 0.2.0. **171 of 184 operations are real; 13 answer "not yet".**
 
 | Tag | Real | Not yet |
 |---|---|---|
@@ -429,6 +429,7 @@ authenticated operation lists in 0.2.0. **171 of 171 operations are real; 0 answ
 | Auth | `login`, `logout`, `getSession` |  |
 | Cluster | `getCluster`, `getClusterSummary` |  |
 | Roles | `listClusterRoles`, `listRoles`, `createRole`, `getRole`, `deleteRole`, `updateRole`, `setRoleClusterRoles`, `setRoleMemberships` |  |
+| Extensions (0.30.0) |  | `listExtensionCatalog`, `getExtensionCatalogEntry`, `getExtensionPackages`, `listDatabaseExtensions`, `installDatabaseExtension`, `updateDatabaseExtension`, `removeDatabaseExtension`, `getDatabaseExtensionCatalogue`, `planDatabaseExtensionSwitch`, `getDatabaseFeatureSet`, `getPreloadLibraries`, `setPreloadLibraries`, `checkPreloadLibraries` |
 | Databases | `getDatabaseCreateOptions`, `listDatabases`, `createDatabase`, `getDatabase`, `dropDatabase`, `updateDatabase`, `getApproximateAggregates`, `configureApproximateAggregates` |  |
 | Schemas | `listSchemas`, `getSchema`, `distributeSchema`, `undistributeSchema`, `moveSchema` |  |
 | Shards | `getBucketDistribution`, `listColocationGroups`, `listBuckets`, `previewBucketSplit`, `splitBucket` |  |
