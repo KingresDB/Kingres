@@ -2893,6 +2893,240 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/extensions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the extension registry
+         * @description Added in 0.30.0 (phase 15). Every entry of the reviewed extension registry that this `kingresd` carries, with its status (`supported`, `localOnly`, `refused`), its classes, its placement, the versions per PostgreSQL major, the libraries it needs preloaded and the text of its limits. The answer does not depend on a database. Not paginated: the registry is a short closed list. `revision` identifies the registry that produced the answer.
+         */
+        get: operations["listExtensionCatalog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/extensions/{extensionName}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Added in 0.30.0. Name of an extension as `pg_extension.extname` spells it. */
+                extensionName: components["parameters"]["ExtensionName"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Get one entry of the extension registry
+         * @description Added in 0.30.0. One registry entry. 404 `not_found` when the registry has no such name (an unlisted extension is not an entry; `planDatabaseExtensionSwitch` and `installDatabaseExtension` answer for it with `extension_not_listed`).
+         */
+        get: operations["getExtensionCatalogEntry"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/extensions/packages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the extension files of every server
+         * @description Added in 0.30.0. For every server and every registry entry that has files: whether the library is present, the version of the control file, the SHA-256 of the library, and whether it equals the digest of the registry (`matches`; null when the registry has no digest for the version, which is the case until the packages of phase 15 exist). A server that cannot be read is listed in `missingServers` and the answer is `partial`, as for the other cluster-wide reads. The leader reads its own server directly and the others through the internal API (`extension.package-check`).
+         */
+        get: operations["getExtensionPackages"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/databases/{databaseName}/extensions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Database name. */
+                databaseName: components["parameters"]["DatabaseName"];
+            };
+            cookie?: never;
+        };
+        /**
+         * List the extensions installed in a database
+         * @description Added in 0.30.0. The extensions installed in the database, read live from `pg_extension` on every server: name, version, schema, the state (`managed` when the registry lists the extension and every server has one version, `unmanaged` when the registry does not list it, `partial` when the servers differ), the nodes that have it and the registry's tested target version. The five extensions of KingresDB itself are listed too. A server that cannot be read is in `missingServers`.
+         */
+        get: operations["listDatabaseExtensions"];
+        put?: never;
+        /**
+         * Install an extension in a database on every server
+         * @description Added in 0.30.0. Starts the task `extension.install` (subject type `extension`, id `<database>/<name>`). Steps: `Check the registry`, `Check the packages on server <id>` (one per server: files, digests), `Check the requirements on server <id>` (preloaded library, `wal_level`, worker slots, not in recovery), `Create the extension on every node` (one distributed transaction through the map group primary), `Read back on server <id>`, `Record the extension`. Nothing is written until every check has passed. **The create step needs the extension side of phase 15** (the sharding extension's cluster-wide install function): a cluster whose servers do not have it answers 422 `unsupported_operation` at the request, before a task exists. Refusals before the task: 422 `extension_not_listed` (the name or the version is not in the registry), 422 `extension_refused` (the registry refuses it; `detail` carries the reason and the SQLSTATE `KE002`), 409 `feature_locked` (a feature the extension needs is in use or locked, SQLSTATE `KE006` or `KE007`), 409 `extension_version_mismatch` (the servers disagree on the files, `KE003`), 409 `server_requirement_missing` (`KE004`, `detail` names the server and the setting), 409 `already_exists` and 409 `operation_in_progress` while another extension task runs on the database. An extension that is not `trustedOk` in the registry needs a superuser; the task runs the statement as the role that sent the request.
+         */
+        post: operations["installDatabaseExtension"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/databases/{databaseName}/extensions/catalogue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Database name. */
+                databaseName: components["parameters"]["DatabaseName"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Get the catalogue of switches of a database
+         * @description Added in 0.30.0. Every registry entry as a switch for this database: `installed`, the installed and target versions, the servers that have it (and the servers that lack the files), the compatibility chip (`green`, `amber`, `red` with one line per limit or conflict), the `scope` (`database`, or `cluster` for a preload library) and the `switch` (`canTurnOn`, `canTurnOff`, `blockers`). The registry is the embedded file; the installed state is read live from `pg_available_extensions` and `pg_extension` on every server. A server that cannot be read is in `missingServers` and no switch can be turned on while one is missing (blocker `serverUnreachable`).
+         */
+        get: operations["getDatabaseExtensionCatalogue"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/databases/{databaseName}/extensions/{extensionName}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Database name. */
+                databaseName: components["parameters"]["DatabaseName"];
+                /** @description Added in 0.30.0. Name of an extension as `pg_extension.extname` spells it. */
+                extensionName: components["parameters"]["ExtensionName"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Update an extension of a database on every server
+         * @description Added in 0.30.0. Starts the task `extension.update`: the steps of `extension.install` with a check of the version path and, before the create step, `Take a restore point` (a coordinated restore point of every group, the only way back for an extension without a downgrade script; its name is the detail of the step). 409 `extension_version_mismatch` when the registry has no tested path from the installed version to `version`, 404 `not_found` when the extension is not installed in the database. **The update step needs the extension side of phase 15**; before it, 422 `unsupported_operation`. Other refusals as for `installDatabaseExtension`.
+         */
+        put: operations["updateDatabaseExtension"];
+        post?: never;
+        /**
+         * Remove an extension of a database from every server
+         * @description Added in 0.30.0. Starts the task `extension.remove`: the dependents check on every server, then `DROP EXTENSION` without `CASCADE` in one distributed transaction, then the read back. There is **no cascade** in this revision: 409 `extension_has_dependents` (SQLSTATE `KE008`) when a column, index, default, view or function on any node depends on the extension, with the list in `reasons` (at most 50). `dryRun` answers the same list with 200 and starts nothing. **The drop step needs the extension side of phase 15**; before it, 422 `unsupported_operation`. A preload library is never removed by this operation (`setPreloadLibraries`).
+         */
+        delete: operations["removeDatabaseExtension"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/databases/{databaseName}/extensions/{extensionName}/switch-plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Database name. */
+                databaseName: components["parameters"]["DatabaseName"];
+                /** @description Added in 0.30.0. Name of an extension as `pg_extension.extname` spells it. */
+                extensionName: components["parameters"]["ExtensionName"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Plan turning an extension on or off in a database
+         * @description Added in 0.30.0. Read-only (a POST because it carries a body; it needs `kingres_readonly` and writes nothing). Answers what `installDatabaseExtension` (`state: on`) or `removeDatabaseExtension` (`state: off`) would do now: the checks (packages on every server, preload library, worker and slot budget, versions), the features that the extension would lock (`locksApplied`), the blockers (`{code, reason, remedy, count, objects}`, at most 20 objects) and, for an extension whose library is not preloaded, the restart plan of `setPreloadLibraries`. `allowed` is true only when there is no blocker. An unlisted extension is not an error here: the plan is `allowed: false` with the blocker `extensionNotListed`.
+         */
+        post: operations["planDatabaseExtensionSwitch"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/databases/{databaseName}/features": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Database name. */
+                databaseName: components["parameters"]["DatabaseName"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Get the feature set of a database
+         * @description Added in 0.30.0. For each KingresDB feature (`sharding`, `moves`, `timepart`, `columnar`, `ledger`, `sketch`, `pushdown`): whether it is `free`, `inUse` (with the count and at most 20 names) or `locked` by an installed extension. `kingresd` computes the answer from what it can read today: the catalogues of the sharding extension, the time-partition policies, `pg_class.relam`, the ledger catalogue, the settings of the database, and `pg_extension` joined to the registry's `locks`. Each row says in `basis` where its answer comes from and `known` says whether it could be read at all; `source` is `catalogues` until the sharding extension's `kingres.feature_set` view exists, from when it is `extensionView` and the view is the authority. The SQL level is always the guard: a disabled button in the console is a courtesy.
+         */
+        get: operations["getDatabaseFeatureSet"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/cluster/preload": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the preload list of the cluster
+         * @description Added in 0.30.0. The cluster-wide ordered preload list: `fixed` (the libraries of KingresDB itself, always present and first, in their fixed order), `extra` (the libraries the operator added, in the registry's `preloadRank` order), `effective` (what `kingresd` writes into `shared_preload_libraries`), and for every server whether its instances run the list (`pendingRestart`) or carry another one (`differs`). A server that cannot be read is in `missingServers`.
+         */
+        get: operations["getPreloadLibraries"];
+        /**
+         * Set the extra preload libraries of the cluster
+         * @description Added in 0.30.0. Starts the task `preload.update` (subject type `cluster`, id `preload`). `libraries` is the complete list of extra libraries (the fixed head is never sent). Steps: `Check the libraries on server <id>` (the file in `pkglibdir`, its digest against the registry, a scratch instance started with the new list, the settings the library needs), `Write the list on server <id>` (atomic, the previous list is kept), `Record the list`, then with `restart` true `Restart instance <n> (<role>) on server <id>` in the safe order, and `Read back`. Nothing is written until every server answers ok. The order of a restart is **standbys first, then primaries, the map group last** when a library is added, and **primaries first, then standbys** when one is removed; one server at a time per group; an instance that does not come back gets the previous list and the task ends with the code `preload_rolled_back` naming it. `restart` false writes the lists and leaves the restart to `restartPendingInstances` or to a later call; `acknowledgeDowntime` must be true with `restart` true. 400 `validation_failed` for a name that is not a registry library, a duplicate or a fixed library; 409 `extension_has_dependents` when a removed library is needed by an extension installed in any database (`reasons` lists them); 409 `server_requirement_missing` with the server when a check fails; 409 `operation_in_progress` while a configuration or preload task runs.
+         */
+        put: operations["setPreloadLibraries"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/cluster/preload/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check a preload list on every server
+         * @description Added in 0.30.0. Starts the read-only task `preload.check` (subject type `cluster`, id `preload`): the checks of the first steps of `setPreloadLibraries` and nothing else. One step per server (`Check the libraries on server <id>`); the `detail` of a step is `ok` or the failure (the library that is missing, `digestDiffers`, or the first lines of the log of the scratch instance), and the task ends `failed` when any server failed, after every server was checked. A scratch instance on every server takes seconds, which is why this is a task.
+         */
+        post: operations["checkPreloadLibraries"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/ledger/status": {
         parameters: {
             query?: never;
@@ -3999,6 +4233,8 @@ export interface components {
          *
          *     422: `table_not_eligible` (added in 0.14.0: the table cannot take the requested change; `blockers` says why).
          *
+         *     Added in 0.30.0 (extension management, phase 15; the `KE` SQLSTATE of the sharding extension is in `detail`): 422 `extension_not_listed` (`KE001`: the name or the version is not in the registry) and `extension_refused` (`KE002`: the registry refuses it, `detail` has the reason); 409 `server_requirement_missing` (`KE004`: a library, a file or a setting that a server needs is missing, `detail` names the server), `feature_locked` (`KE006`: the database uses a feature that the extension cannot live next to, or `KE007`: a feature is locked by an extension; `reasons` names the objects or the extension), `extension_has_dependents` (`KE008`: objects depend on the extension, `reasons` lists them, there is no cascade) and, for a task, `preload_rolled_back` (an instance did not come back with the new preload list and got the previous one). A difference of versions or files between servers (`KE003`) is the existing 409 `extension_version_mismatch`. An install, update or remove on a cluster whose sharding extension has no cluster-wide install yet is 422 `unsupported_operation`.
+         *
          *     Added in 0.19.0 (data transfer): 403 `data_transfer_disabled` (the cluster setting is off) and `insecure_transport` (the request did not arrive over TLS); 409 `transfer_quota_exceeded` (the staging quota or the number of running transfers; `Retry-After` for the second), `upload_incomplete` and `upload_offset_mismatch` (the response header `Upload-Offset` has the right offset); 413 `chunk_too_large`; 422 `upload_checksum_mismatch`, `import_header_mismatch`, `import_ledger_policy`, `import_too_large` (a file above 2 GiB decompressed: split it), `import_end_marker` (an unquoted `.` line) and `export_untrusted_code`. An expired file is 410 with the code `not_found`. The error text of a data transfer never carries a value, a row or text of the server. Clients must tolerate codes they do not know.
          *
          *     409 (state conflict): `conflict` (generic), `already_exists`, `immutable_field`,
@@ -4042,7 +4278,7 @@ export interface components {
          *     system database was stopped on purpose; start it with `startThisServerInstance`).
          * @enum {string}
          */
-        ProblemCode: "bad_request" | "validation_failed" | "unauthenticated" | "invalid_credentials" | "session_expired" | "csrf_token_invalid" | "forbidden" | "setup_token_invalid" | "not_found" | "method_not_allowed" | "conflict" | "already_exists" | "immutable_field" | "rebalance_in_progress" | "operation_in_progress" | "task_not_cancellable" | "last_admin" | "role_in_use" | "optimistic_lock_failed" | "no_replica_available" | "instance_already_running" | "instance_already_stopped" | "server_owns_buckets" | "server_hosts_map_group" | "last_server" | "server_group_not_empty" | "ledger_entry_pending" | "quorum_unavailable" | "system_database_stopped" | "unprocessable" | "sql_error" | "unsupported_operation" | "node_state_invalid" | "node_uninitialized" | "map_group_unavailable" | "leader_unavailable" | "rate_limited" | "service_unavailable" | "internal_error" | "certificate_revoked" | "certificate_authority_unavailable" | "internal_api_disabled" | "workbench_busy" | "config_parameter_unknown" | "config_parameter_managed" | "config_parameter_refused" | "config_level_not_allowed" | "config_value_below_floor" | "config_change_superseded" | "config_restart_order_conflict" | "nothing_pending" | "nothing_to_rebalance" | "rebalance_not_running" | "cluster_inconsistent" | "version_mismatch" | "failover_in_progress" | "group_degraded" | "insufficient_disk" | "no_receiving_server" | "replicas_cannot_be_kept" | "sharding_mode_in_use" | "schema_not_distributable" | "schema_pinned" | "schema_move_in_progress" | "bucket_busy" | "split_unsupported" | "failover_needs_decision" | "lease_settings_differ" | "ledger_not_published" | "origin_prefix_locked" | "signing_key_missing" | "last_signing_key" | "chain_not_diverged" | "table_not_eligible" | "extension_unavailable" | "extension_version_mismatch" | "sketch_hash_mismatch" | "extension_missing" | "conversion_refused" | "partition_policy_conflict" | "data_transfer_disabled" | "insecure_transport" | "transfer_quota_exceeded" | "upload_incomplete" | "upload_offset_mismatch" | "chunk_too_large" | "upload_checksum_mismatch" | "import_header_mismatch" | "import_ledger_policy" | "import_too_large" | "import_end_marker" | "export_untrusted_code";
+        ProblemCode: "bad_request" | "validation_failed" | "unauthenticated" | "invalid_credentials" | "session_expired" | "csrf_token_invalid" | "forbidden" | "setup_token_invalid" | "not_found" | "method_not_allowed" | "conflict" | "already_exists" | "immutable_field" | "rebalance_in_progress" | "operation_in_progress" | "task_not_cancellable" | "last_admin" | "role_in_use" | "optimistic_lock_failed" | "no_replica_available" | "instance_already_running" | "instance_already_stopped" | "server_owns_buckets" | "server_hosts_map_group" | "last_server" | "server_group_not_empty" | "ledger_entry_pending" | "quorum_unavailable" | "system_database_stopped" | "unprocessable" | "sql_error" | "unsupported_operation" | "node_state_invalid" | "node_uninitialized" | "map_group_unavailable" | "leader_unavailable" | "rate_limited" | "service_unavailable" | "internal_error" | "certificate_revoked" | "certificate_authority_unavailable" | "internal_api_disabled" | "workbench_busy" | "config_parameter_unknown" | "config_parameter_managed" | "config_parameter_refused" | "config_level_not_allowed" | "config_value_below_floor" | "config_change_superseded" | "config_restart_order_conflict" | "nothing_pending" | "nothing_to_rebalance" | "rebalance_not_running" | "cluster_inconsistent" | "version_mismatch" | "failover_in_progress" | "group_degraded" | "insufficient_disk" | "no_receiving_server" | "replicas_cannot_be_kept" | "sharding_mode_in_use" | "schema_not_distributable" | "schema_pinned" | "schema_move_in_progress" | "bucket_busy" | "split_unsupported" | "failover_needs_decision" | "lease_settings_differ" | "ledger_not_published" | "origin_prefix_locked" | "signing_key_missing" | "last_signing_key" | "chain_not_diverged" | "table_not_eligible" | "extension_unavailable" | "extension_version_mismatch" | "sketch_hash_mismatch" | "extension_missing" | "conversion_refused" | "partition_policy_conflict" | "data_transfer_disabled" | "insecure_transport" | "transfer_quota_exceeded" | "upload_incomplete" | "upload_offset_mismatch" | "chunk_too_large" | "upload_checksum_mismatch" | "import_header_mismatch" | "import_ledger_policy" | "import_too_large" | "import_end_marker" | "export_untrusted_code" | "extension_not_listed" | "extension_refused" | "server_requirement_missing" | "extension_has_dependents" | "feature_locked" | "preload_rolled_back";
         /** @description One invalid field of a request. */
         ValidationIssue: {
             /** @description JSON Pointer (RFC 6901) to the invalid property of the request body, or the name of the invalid query or path parameter. */
@@ -6857,10 +7093,10 @@ export interface components {
         };
         /**
          * @description Kind of task. Each kind has one fixed `subject.type`; the table is in the README
-         *     (section "Task kinds and subjects"). `standby.reconcile` is added in 0.7.0; the `ledger.key.*`, `ledger.bundle.create`, `ledger.epoch.start` and `ledger.upgrade` kinds in 0.11.0; `table.export` and `table.import` (subject `database/schema.table`) in 0.19.0.
+         *     (section "Task kinds and subjects"). `standby.reconcile` is added in 0.7.0; the `ledger.key.*`, `ledger.bundle.create`, `ledger.epoch.start` and `ledger.upgrade` kinds in 0.11.0; `table.export` and `table.import` (subject `database/schema.table`) in 0.19.0; `extension.install`, `extension.update`, `extension.remove` (subject type `extension`, id `database/name`), `preload.update` and `preload.check` (subject type `cluster`, id `preload`) in 0.30.0.
          * @enum {string}
          */
-        TaskKind: "cluster.init" | "cluster.join" | "server.add" | "server.remove" | "server.failover" | "server.leave" | "instance.start" | "instance.stop" | "instance.restart" | "database.create" | "database.update" | "database.drop" | "table.distribute" | "rebalance" | "bucket.split" | "schema.distribute" | "schema.move" | "schema.undistribute" | "replication.restorePreferredPrimaries" | "ledger.verify" | "networkAccess.apply" | "replicate.apply" | "certificate.renew" | "certificate.revoke" | "standby.reconcile" | "config.apply" | "config.restart" | "ledger.key.create" | "ledger.key.rotate" | "ledger.key.retire" | "ledger.key.revoke" | "ledger.key.distribute" | "ledger.bundle.create" | "ledger.epoch.start" | "ledger.upgrade" | "table.undistribute" | "table.alter" | "table.partition" | "database.approximateAggregates" | "table.setStorage" | "partition.maintain" | "table.export" | "table.import";
+        TaskKind: "cluster.init" | "cluster.join" | "server.add" | "server.remove" | "server.failover" | "server.leave" | "instance.start" | "instance.stop" | "instance.restart" | "database.create" | "database.update" | "database.drop" | "table.distribute" | "rebalance" | "bucket.split" | "schema.distribute" | "schema.move" | "schema.undistribute" | "replication.restorePreferredPrimaries" | "ledger.verify" | "networkAccess.apply" | "replicate.apply" | "certificate.renew" | "certificate.revoke" | "standby.reconcile" | "config.apply" | "config.restart" | "ledger.key.create" | "ledger.key.rotate" | "ledger.key.retire" | "ledger.key.revoke" | "ledger.key.distribute" | "ledger.bundle.create" | "ledger.epoch.start" | "ledger.upgrade" | "table.undistribute" | "table.alter" | "table.partition" | "database.approximateAggregates" | "table.setStorage" | "partition.maintain" | "table.export" | "table.import" | "extension.install" | "extension.update" | "extension.remove" | "preload.update" | "preload.check";
         /** @description One step of a task. */
         TaskStep: {
             /** @description Step name. */
@@ -6912,13 +7148,379 @@ export interface components {
             /** @description Whether starting the same operation again may succeed. */
             retryable?: boolean;
         };
+        /** @description Added in 0.30.0. Name of a PostgreSQL extension as `pg_extension.extname` spells it (lower case; `uuid-ossp` has a hyphen). */
+        ExtensionName: string;
+        /**
+         * @description Added in 0.30.0. A named capability of KingresDB that a database may use and that an extension may lock: `sharding` (distributed tables, reference tables,
+         *     distributed schemas, the router), `moves` (bucket moves, rebalance, split, drain), `timepart` (time partition policies), `columnar` (columnar tables),
+         *     `ledger` (ledger tables), `sketch` (approximate aggregates) and `pushdown` (shipped statements with objects of extensions). The list is fixed by the code; clients tolerate values added later.
+         * @enum {string}
+         */
+        FeatureName: "sharding" | "moves" | "timepart" | "columnar" | "ledger" | "sketch" | "pushdown";
+        /**
+         * @description Added in 0.30.0. `supported`: allowed on local, reference and distributed tables as its classes say. `localOnly`: allowed for local tables only.
+         *     `refused`: never installed by `kingresd` or by the sharding extension (the entry carries the reason and the SQLSTATE).
+         * @enum {string}
+         */
+        ExtensionStatus: "supported" | "localOnly" | "refused";
+        /**
+         * @description Added in 0.30.0. How the extension interacts with sharding (the classes A to G of the design): `pureTypes` (types and functions only), `indexMethods` (index access methods),
+         *     `preload` (needs `shared_preload_libraries`), `hooks` (planner, executor or utility hooks), `logicalDecoding`, `conflicting` (takes over ground that KingresDB uses), `workers` (background workers).
+         *     The strictest rule of an entry's classes applies to each use.
+         * @enum {string}
+         */
+        ExtensionClass: "pureTypes" | "indexMethods" | "preload" | "hooks" | "logicalDecoding" | "conflicting" | "workers";
+        /**
+         * @description Added in 0.30.0. `everywhere`: installed on every node of the database in one transaction. `mapGroup`: on the map group primary only (its state replicates to its standbys).
+         *     `perNode`: on every node, each copy independent.
+         * @enum {string}
+         */
+        ExtensionPlacement: "everywhere" | "mapGroup" | "perNode";
+        /** @description Added in 0.30.0. The versions of an extension that the registry lists for one PostgreSQL major. */
+        ExtensionVersions: {
+            /** @description PostgreSQL major version. */
+            major: number;
+            /** @description Tested versions, oldest first. */
+            versions: string[];
+            /** @description The version `installDatabaseExtension` installs when the request names none (never the control file's default, which can be newer than what was tested). */
+            defaultVersion: string;
+        };
+        /** @description Added in 0.30.0. One entry of the reviewed extension registry. */
+        ExtensionCatalogEntry: {
+            name: components["schemas"]["ExtensionName"];
+            /** @description One line for the console. */
+            summary: string;
+            status: components["schemas"]["ExtensionStatus"];
+            classes: components["schemas"]["ExtensionClass"][];
+            placement: components["schemas"]["ExtensionPlacement"];
+            /** @description Why the extension is refused or only local; null for a supported one. */
+            reason: string | null;
+            /** @description The SQLSTATE of the refusal (`KE002` for a refused extension, `KE001` for one that is not verified yet); null for a supported one. */
+            sqlState: string | null;
+            /** @description Empty for a refused extension. */
+            versions: components["schemas"]["ExtensionVersions"][];
+            /** @description Libraries that must be in `shared_preload_libraries` (empty when none). */
+            preloadLibraries: string[];
+            /** @description True when `CREATE EXTENSION` needs the library loaded on every server first. */
+            needsPreload: boolean;
+            /** @description The order of the library in the preload list (lower is earlier); null when the extension has no library. */
+            preloadRank?: number | null;
+            /** @description The fixed schema of the extension, null when any schema is allowed. */
+            schema: string | null;
+            /** @description Extensions that are installed first. */
+            requires: components["schemas"]["ExtensionName"][];
+            /** @description Features that are locked in a database while the extension is installed in it. */
+            locks: components["schemas"]["FeatureName"][];
+            /** @description Features that must not be in use when the extension is switched on. */
+            needsFree: components["schemas"]["FeatureName"][];
+            /** @description One line of text per limit (the amber lines of the console). */
+            limits: string[];
+            compatibility: components["schemas"]["ExtensionCompatibility"];
+            /** @description True when a database owner may install it (reviewed pure types and functions); otherwise a superuser is needed. */
+            trustedOk: boolean;
+            /** @description True when the extension calls out to the network at run time. */
+            network: boolean;
+            /** @description Further text for the page of the extension, optional. */
+            notes?: string[];
+        };
+        /** @description Added in 0.30.0. The registry. */
+        ExtensionCatalog: {
+            /** @description Identifies the registry file that produced the answer (a digest of its content). */
+            revision: string;
+            items: components["schemas"]["ExtensionCatalogEntry"][];
+        };
+        /** @description Added in 0.30.0. One line of the conflict matrix of an extension. */
+        ExtensionConflict: {
+            feature: components["schemas"]["FeatureName"];
+            /** @description What happens to the feature while the extension is on. */
+            text: string;
+        };
+        /**
+         * @description Added in 0.30.0. The static compatibility of an extension with KingresDB: `green` (every feature keeps working), `amber` (works with the limits listed),
+         *     `red` (conflicts with a feature; the conflicts are listed). A red entry whose status is `refused` has no switch.
+         */
+        ExtensionCompatibility: {
+            /** @enum {string} */
+            colour: "green" | "amber" | "red";
+            limits: string[];
+            conflicts: components["schemas"]["ExtensionConflict"][];
+        };
+        /** @description Added in 0.30.0. The files of one extension on one server. */
+        ExtensionPackageFiles: {
+            name: components["schemas"]["ExtensionName"];
+            /** @description True when the library file is in `pkglibdir` of the server (true for an extension with no library of its own). */
+            libraryPresent: boolean;
+            /** @description The default version of the control file on this server; null when the server has no control file. */
+            version: string | null;
+            /** @description SHA-256 of the library file, null when there is none or the extension has no library. */
+            libraryDigest: string | null;
+            /** @description Whether the digest equals the registry's digest for the version; null when the registry has none (no packages built by the project yet). */
+            matches: boolean | null;
+        };
+        /** @description Added in 0.30.0. The extension files of one server. */
+        ExtensionPackageServer: {
+            serverId: components["schemas"]["ServerId"];
+            extensions: components["schemas"]["ExtensionPackageFiles"][];
+        };
+        /** @description Added in 0.30.0. The extension files of every server. */
+        ExtensionPackages: {
+            items: components["schemas"]["ExtensionPackageServer"][];
+            /** @description Optional. True when a server did not answer. */
+            partial?: boolean;
+            missingServers?: components["schemas"]["MissingServer"][];
+        };
+        /** @description Added in 0.30.0. The state of an extension on one server. */
+        DatabaseExtensionNode: {
+            serverId: components["schemas"]["ServerId"];
+            /** @description The installed version; null when the server does not have the extension in the database. */
+            version: string | null;
+            schema: string | null;
+        };
+        /** @description Added in 0.30.0. An extension installed in a database. */
+        DatabaseExtension: {
+            name: components["schemas"]["ExtensionName"];
+            /** @description The version every server has; null when the servers differ (state `partial`). */
+            version: string | null;
+            schema: string | null;
+            /**
+             * @description `managed`: in the registry and one version on every server. `unmanaged`: not in the registry. `partial`: the servers differ.
+             * @enum {string}
+             */
+            state: "managed" | "unmanaged" | "partial";
+            /** @description The registry's default version for the PostgreSQL major of the servers; null for an unlisted extension. */
+            targetVersion: string | null;
+            /** @description True when the registry has a tested version above the installed one. */
+            updateAvailable: boolean;
+            nodes: components["schemas"]["DatabaseExtensionNode"][];
+        };
+        /** @description Added in 0.30.0. The extensions installed in a database. */
+        DatabaseExtensionList: {
+            items: components["schemas"]["DatabaseExtension"][];
+            partial?: boolean;
+            missingServers?: components["schemas"]["MissingServer"][];
+        };
+        /**
+         * @description Added in 0.30.0. Why a switch cannot be turned on or off now. `code` is one of `extensionNotListed`, `extensionRefused`, `featureInUse`, `featureLocked`,
+         *     `libraryNotPreloaded`, `packageMissing`, `versionDiffers`, `requirementMissing`, `hasDependents`, `alreadyInstalled`, `notInstalled`, `serverUnreachable`,
+         *     `unsupportedHere` (the sharding extension of this cluster has no cluster-wide install yet); clients tolerate codes they do not know.
+         */
+        SwitchBlocker: {
+            code: string;
+            /** @description A sentence, for example `This database uses feature sharding (12 distributed tables).` */
+            reason: string;
+            remedy: string;
+            /** @description How many objects the blocker is about. */
+            count: number;
+            /** @description Names of the objects, at most 20 (50 for dependents of a removal). */
+            objects: string[];
+            /** @description The `KE` SQLSTATE the sharding extension gives for the same refusal, null when none applies. */
+            sqlState?: string | null;
+            /**
+             * @description Where the answer comes from. `catalogues` waits for the sharding extension's view (`extensionView`).
+             * @enum {string}
+             */
+            basis?: "catalogues" | "extensionView" | "registry" | "servers";
+        };
+        /** @description Added in 0.30.0. Whether the switch of an extension can be turned on or off in a database now. */
+        ExtensionSwitch: {
+            canTurnOn: boolean;
+            canTurnOff: boolean;
+            /** @description The blockers of the direction that is possible in principle (on when not installed, off when installed). */
+            blockers: components["schemas"]["SwitchBlocker"][];
+        };
+        /** @description Added in 0.30.0. What a server has of an extension. */
+        ExtensionServerState: {
+            serverId: components["schemas"]["ServerId"];
+            /** @description The server's package contains the extension (`pg_available_extensions`). */
+            available: boolean;
+            /** @description The version installed in the database on this server. */
+            installedVersion: string | null;
+            /** @description Whether the files equal the registry's digests; null while the registry has none. */
+            packageMatches: boolean | null;
+        };
+        /** @description Added in 0.30.0. One switch of the catalogue of a database. */
+        DatabaseExtensionCatalogueEntry: {
+            name: components["schemas"]["ExtensionName"];
+            summary: string;
+            status: components["schemas"]["ExtensionStatus"];
+            /** @description Installed in the database on at least one server. */
+            installed: boolean;
+            /** @description The installed version when every server that has it agrees, else null. */
+            version: string | null;
+            targetVersion: string | null;
+            servers: components["schemas"]["ExtensionServerState"][];
+            compatibility: components["schemas"]["ExtensionCompatibility"];
+            /**
+             * @description `cluster` for an entry that is a preload library only (its switch is `setPreloadLibraries`).
+             * @enum {string}
+             */
+            scope: "database" | "cluster";
+            switch: components["schemas"]["ExtensionSwitch"];
+        };
+        /** @description Added in 0.30.0. The catalogue of switches of a database. */
+        DatabaseExtensionCatalogue: {
+            databaseName: string;
+            /** @description The registry revision, as in `ExtensionCatalog`. */
+            revision: string;
+            items: components["schemas"]["DatabaseExtensionCatalogueEntry"][];
+            partial?: boolean;
+            missingServers?: components["schemas"]["MissingServer"][];
+        };
+        /** @description Added in 0.30.0. The extension to install in the database on every server. */
+        InstallExtensionRequest: {
+            name: components["schemas"]["ExtensionName"];
+            /** @description A version that the registry lists; omitted: the registry's default for the major. */
+            version?: string;
+            /** @description The schema for the objects; omitted: the registry's schema for the extension, or `public`. */
+            schema?: string;
+        };
+        /** @description Added in 0.30.0. The version to update to. */
+        UpdateExtensionRequest: {
+            version: string;
+        };
+        /** @description Added in 0.30.0. An object that depends on an extension. */
+        ExtensionDependent: {
+            /** @description `table`, `column`, `index`, `view`, `function`, `default`, `trigger`, `type` or `extension`. */
+            kind: string;
+            name: string;
+            /** @description The server on which the dependency was found; null when it is the same on every server. */
+            serverId?: components["schemas"]["ServerId"] | null;
+        };
+        /** @description Added in 0.30.0. What `removeDatabaseExtension` with `dryRun` found. */
+        ExtensionRemovalPlan: {
+            extensionName: components["schemas"]["ExtensionName"];
+            canRemove: boolean;
+            /** @description The number of dependents, which can be above the length of the list. */
+            count: number;
+            dependents: components["schemas"]["ExtensionDependent"][];
+        };
+        /** @description Added in 0.30.0. The direction to plan. */
+        ExtensionSwitchPlanRequest: {
+            /** @enum {string} */
+            state: "on" | "off";
+            version?: string;
+            schema?: string;
+        };
+        /** @description Added in 0.30.0. One check of a plan. */
+        PlanCheck: {
+            /** @description `registry`, `packages`, `version`, `preload`, `requirements`, `features`, `dependents`. */
+            name: string;
+            /** @enum {string} */
+            state: "ok" | "failed" | "notChecked";
+            detail: string;
+        };
+        /** @description Added in 0.30.0. One restart of a restart order. */
+        PreloadRestartStep: {
+            serverId: components["schemas"]["ServerId"];
+            /** Format: int32 */
+            instanceId: number;
+            /** @enum {string} */
+            role: "primary" | "standby";
+            /**
+             * Format: int32
+             * @description The group of the instance (0 is the map group).
+             */
+            shardGroupId: number;
+            /** @description True when the instance is a primary of a group with no standby: its restart is an outage. */
+            outage: boolean;
+        };
+        /** @description Added in 0.30.0. The order in which the instances restart for a change of the preload list. */
+        PreloadRestartPlan: {
+            /**
+             * @description `add`: standbys first, map group last. `remove`: primaries first. `none`: the list does not change.
+             * @enum {string}
+             */
+            direction: "add" | "remove" | "none";
+            steps: components["schemas"]["PreloadRestartStep"][];
+        };
+        /** @description Added in 0.30.0. What turning an extension on or off would do now. */
+        ExtensionSwitchPlan: {
+            extensionName: components["schemas"]["ExtensionName"];
+            /** @enum {string} */
+            state: "on" | "off";
+            allowed: boolean;
+            /** @description The version that would be installed (on) or that is installed (off). */
+            version?: string | null;
+            checks: components["schemas"]["PlanCheck"][];
+            /** @description The features that are locked while the extension is on (empty for `state: off`). */
+            locksApplied: components["schemas"]["FeatureName"][];
+            blockers: components["schemas"]["SwitchBlocker"][];
+            /** @description Present when the extension needs a library that is not preloaded yet. */
+            restartPlan: components["schemas"]["PreloadRestartPlan"] | null;
+        };
+        /** @description Added in 0.30.0. One feature of a database. */
+        FeatureState: {
+            feature: components["schemas"]["FeatureName"];
+            /** @enum {string} */
+            state: "free" | "inUse" | "locked";
+            /** @description False when this revision of `kingresd` cannot read the use of the feature; `inUseCount` is then null and `state` is `free` only in the sense that nothing was found. */
+            known: boolean;
+            inUseCount: number | null;
+            inUseObjects: string[];
+            lockedBy: components["schemas"]["ExtensionName"] | null;
+            lockReason: string | null;
+            /**
+             * @description `catalogues`: read by `kingresd` from the catalogues. `extensionView`: read from `kingres.feature_set` of the sharding extension. `notAvailable`: the part waits for the extension side (`known` is false).
+             * @enum {string}
+             */
+            basis: "catalogues" | "extensionView" | "notAvailable";
+        };
+        /** @description Added in 0.30.0. The feature set of a database. */
+        DatabaseFeatureSet: {
+            databaseName: string;
+            /**
+             * @description `catalogues` until the sharding extension has `kingres.feature_set`.
+             * @enum {string}
+             */
+            source: "catalogues" | "extensionView";
+            features: components["schemas"]["FeatureState"][];
+            partial?: boolean;
+            missingServers?: components["schemas"]["MissingServer"][];
+        };
+        /** @description Added in 0.30.0. The preload list of one server. */
+        PreloadServerState: {
+            serverId: components["schemas"]["ServerId"];
+            /** @description The list in the managed file of the server's primary instance. */
+            configured: string[];
+            /** @description The list `shared_preload_libraries` shows in the running instance. */
+            running: string[];
+            /** @description True when an instance of the server runs another list than the one in its file. */
+            pendingRestart: boolean;
+            /** @description True when the configured list is not the cluster's effective list. */
+            differs: boolean;
+        };
+        /** @description Added in 0.30.0. The cluster-wide preload list. */
+        PreloadLibraries: {
+            fixed: string[];
+            extra: string[];
+            effective: string[];
+            servers: components["schemas"]["PreloadServerState"][];
+            partial?: boolean;
+            missingServers?: components["schemas"]["MissingServer"][];
+        };
+        /** @description Added in 0.30.0. The complete list of extra preload libraries. */
+        PreloadUpdateRequest: {
+            /** @description Registry libraries, no duplicate, none of the fixed ones; the order is the registry's rank, not the order sent. */
+            libraries: string[];
+            /** @default false */
+            restart?: boolean;
+            /**
+             * @description Must be true with `restart` true.
+             * @default false
+             */
+            acknowledgeDowntime?: boolean;
+        };
+        /** @description Added in 0.30.0. The list to check. */
+        PreloadCheckRequest: {
+            libraries: string[];
+        };
         /** @description The resource a task works on. */
         TaskSubject: {
             /**
              * @description Resource type.
              * @enum {string}
              */
-            type: "cluster" | "server" | "instance" | "database" | "table" | "rebalance" | "replication" | "ledgerVerification" | "networkAccess" | "config" | "ledgerKey" | "bucket" | "schema";
+            type: "cluster" | "server" | "instance" | "database" | "table" | "rebalance" | "replication" | "ledgerVerification" | "networkAccess" | "config" | "ledgerKey" | "bucket" | "schema" | "extension";
             /**
              * @description Resource identifier: database name; server id (`ServerId`); instance id (`node_id`) as a decimal
              *     string; `database/schema.table` for a table; the verification id; the task id for a rebalance;
@@ -7213,10 +7815,10 @@ export interface components {
          *     operation: `loginFailed` (a sign-in attempt that was rejected, also for an unknown user), `setupTokenRejected`
          *     (a wrong setup token), `autoFailover` (a failover started by the manager, actor `system`). From 0.5.0 also `certificateRenewed` and `certificateRenewalFailed` (a server renewed its certificates by itself, or failed to; actor `system`). From 0.7.0 also `leaseLost`, `leaseFenced` and `leaseAcquired` (the lease of a shard group, actor `system`, resource type `shardGroup`, resource id the group id) and the operation `cancelStatement`; and the standby events `standbyCreated`, `standbyRemoved`, `standbyRebuilt` (resource type `standby`, by the leader), `standbyInstanceStarted`, `standbyInstanceRemoved`, `standbyInstanceRebuilt` (by the server that runs the instance), `synchronousStandbyNamesChanged` and `replicationSlotDropped` (by the server that runs the primary), all with actor `system` unless an administrator started the task. A denied
          *     or failed call of an operation is recorded under that operation's id with `outcome` `denied` or
-         *     `failure`. Read-only operations are not audited except `executeQuery` and (0.19.0) `downloadDataExport`, because it is where data leaves. From 0.19.0 also `dataTransfer.completed` (a data transfer task ended, written by the task) and `dataTransfer.purged` (the janitor deleted staged files), actor `system`. An upload chunk is not an event.
+         *     `failure`. Read-only operations are not audited except `executeQuery` and (0.19.0) `downloadDataExport`, because it is where data leaves. From 0.19.0 also `dataTransfer.completed` (a data transfer task ended, written by the task) and `dataTransfer.purged` (the janitor deleted staged files), actor `system`. An upload chunk is not an event. From 0.30.0 also `installDatabaseExtension`, `updateDatabaseExtension`, `removeDatabaseExtension`, `planDatabaseExtensionSwitch`, `setPreloadLibraries` and `checkPreloadLibraries`; the entry names the extension, the versions and the libraries and never a statement.
          * @enum {string}
          */
-        AuditAction: "login" | "logout" | "loginFailed" | "setupTokenRejected" | "initCluster" | "joinCluster" | "updateThisServerSettings" | "restartThisServerInstance" | "stopThisServerInstance" | "startThisServerInstance" | "leaveCluster" | "addServer" | "updateServer" | "removeServer" | "failoverServer" | "abandonMapGroupBootstrap" | "autoFailover" | "createServerGroup" | "deleteServerGroup" | "createDatabase" | "updateDatabase" | "dropDatabase" | "distributeTable" | "enableTableLedger" | "restorePreferredPrimaries" | "startRebalance" | "stopRebalance" | "cancelTask" | "createRole" | "updateRole" | "deleteRole" | "setRoleMemberships" | "setRoleClusterRoles" | "createGrant" | "revokeGrants" | "applyGrantTemplate" | "replaceNetworkAccess" | "updateClusterSettings" | "generateLedgerDigest" | "startLedgerVerification" | "executeQuery" | "acknowledgeAlert" | "renewServerCertificates" | "revokeServerCertificates" | "certificateRenewed" | "certificateRenewalFailed" | "cancelStatement" | "leaseLost" | "leaseFenced" | "leaseAcquired" | "standbyCreated" | "standbyRemoved" | "standbyRebuilt" | "standbyInstanceStarted" | "standbyInstanceRemoved" | "standbyInstanceRebuilt" | "synchronousStandbyNamesChanged" | "replicationSlotDropped" | "applyConfigChange" | "revertConfigChange" | "restartPendingInstances" | "resetAutoFailoverCounter" | "failoverGroupStarted" | "failoverGroupPromoted" | "failoverGroupFailed" | "oldPrimaryRebuilt" | "updateLedgerSettings" | "createLedgerSigningKey" | "retireLedgerSigningKey" | "revokeLedgerSigningKey" | "createLedgerAnchorTarget" | "updateLedgerAnchorTarget" | "deleteLedgerAnchorTarget" | "testLedgerAnchorTarget" | "anchorLedgerNow" | "retryLedgerAnchor" | "createLedgerBundle" | "registerLedgerClientKey" | "revokeLedgerClientKey" | "setTableSignaturePolicy" | "upgradeLedgerExtension" | "acknowledgeLedgerDivergence" | "previewTableChange" | "undistributeTable" | "alterTableDistribution" | "createTablePartition" | "attachTablePartition" | "detachTablePartition" | "dropTablePartition" | "drainServer" | "splitBucket" | "previewBucketSplit" | "distributeSchema" | "undistributeSchema" | "moveSchema" | "configureApproximateAggregates" | "setTableStorage" | "setPartitionStorage" | "putPartitionPolicy" | "deletePartitionPolicy" | "runPartitionPolicy" | "exportTable" | "importTable" | "createDataUpload" | "deleteDataUpload" | "downloadDataExport" | "deleteDataExport" | "dataTransfer.completed" | "dataTransfer.purged";
+        AuditAction: "login" | "logout" | "loginFailed" | "setupTokenRejected" | "initCluster" | "joinCluster" | "updateThisServerSettings" | "restartThisServerInstance" | "stopThisServerInstance" | "startThisServerInstance" | "leaveCluster" | "addServer" | "updateServer" | "removeServer" | "failoverServer" | "abandonMapGroupBootstrap" | "autoFailover" | "createServerGroup" | "deleteServerGroup" | "createDatabase" | "updateDatabase" | "dropDatabase" | "distributeTable" | "enableTableLedger" | "restorePreferredPrimaries" | "startRebalance" | "stopRebalance" | "cancelTask" | "createRole" | "updateRole" | "deleteRole" | "setRoleMemberships" | "setRoleClusterRoles" | "createGrant" | "revokeGrants" | "applyGrantTemplate" | "replaceNetworkAccess" | "updateClusterSettings" | "generateLedgerDigest" | "startLedgerVerification" | "executeQuery" | "acknowledgeAlert" | "renewServerCertificates" | "revokeServerCertificates" | "certificateRenewed" | "certificateRenewalFailed" | "cancelStatement" | "leaseLost" | "leaseFenced" | "leaseAcquired" | "standbyCreated" | "standbyRemoved" | "standbyRebuilt" | "standbyInstanceStarted" | "standbyInstanceRemoved" | "standbyInstanceRebuilt" | "synchronousStandbyNamesChanged" | "replicationSlotDropped" | "applyConfigChange" | "revertConfigChange" | "restartPendingInstances" | "resetAutoFailoverCounter" | "failoverGroupStarted" | "failoverGroupPromoted" | "failoverGroupFailed" | "oldPrimaryRebuilt" | "updateLedgerSettings" | "createLedgerSigningKey" | "retireLedgerSigningKey" | "revokeLedgerSigningKey" | "createLedgerAnchorTarget" | "updateLedgerAnchorTarget" | "deleteLedgerAnchorTarget" | "testLedgerAnchorTarget" | "anchorLedgerNow" | "retryLedgerAnchor" | "createLedgerBundle" | "registerLedgerClientKey" | "revokeLedgerClientKey" | "setTableSignaturePolicy" | "upgradeLedgerExtension" | "acknowledgeLedgerDivergence" | "previewTableChange" | "undistributeTable" | "alterTableDistribution" | "createTablePartition" | "attachTablePartition" | "detachTablePartition" | "dropTablePartition" | "drainServer" | "splitBucket" | "previewBucketSplit" | "distributeSchema" | "undistributeSchema" | "moveSchema" | "configureApproximateAggregates" | "setTableStorage" | "setPartitionStorage" | "putPartitionPolicy" | "deletePartitionPolicy" | "runPartitionPolicy" | "exportTable" | "importTable" | "createDataUpload" | "deleteDataUpload" | "downloadDataExport" | "deleteDataExport" | "dataTransfer.completed" | "dataTransfer.purged" | "installDatabaseExtension" | "updateDatabaseExtension" | "removeDatabaseExtension" | "planDatabaseExtensionSwitch" | "setPreloadLibraries" | "checkPreloadLibraries";
         /** @description One audit log entry. */
         AuditEvent: {
             /**
@@ -9011,7 +9613,7 @@ export interface components {
             confirm: string;
         };
         /**
-         * @description Alert type. Clients must tolerate kinds they do not know. Added in 0.19.0: `transferStagingLow` (the reservations of the staged files of the data transfer hold 90 percent of `dataTransfer.stagingQuotaBytes`, `critical` at 98 percent; subject `server`; raised by the server that holds the files, the manager leader). Added in 0.15.0: `rebalanceFailed` (the last automatic rebalance failed and the mode is suspended until an operator starts a rebalance; subject `cluster`; `warning`). Added in 0.13.0: `certificateAuthorityUnavailable` (the map group was failed over and the new manager leader holds no key of the certificate authority, so no certificate can be issued, renewed or revoked until the operator restores `pki/ca.key` and `pki/revoked.json` from the backup of the old leader; subject `cluster`; `critical`). Added in 0.11.0 (ledger phase 7; subjects at `AlertSubject`): `ledgerNotAnchored` (a database has ledger tables and no anchor target is enabled; `info`, `warning` when the setting `anchor.required` is on), `ledgerAnchorBehind` (`warning`, `critical`), `ledgerAnchorFailed` (an anchor record is `failed` or `expired`; `critical`), `ledgerAnchorConflict` (the store holds a different object under the name of an anchor; `critical`), `ledgerChainDiverged` (a chain no longer extends its published log; `critical`), `ledgerGroupUnread` (a shard group's chain could not be read; `warning`, `critical`), `ledgerPublicationBehind` (the newest signed checkpoint of a chain is older than five publication intervals while its head advanced; `warning`), `ledgerSignerUnavailable` (no checkpoint could be signed for two rounds, or the key set is damaged, or the key file is missing on the leader; `critical`) and `ledgerDigestOverdue` (no digest within twice `digestIntervalSeconds`; `warning`). Added in 0.8.0: `clockDifference` (a server's clock differs from the manager leader's by more than `ClusterSettings.clock.maxDifferenceMs`, less the uncertainty of the measurement; `warning`, `critical` at ten times the threshold; `kingresd` does not set the system clock, run NTP or chrony). Added in 0.7.0: `leaseLost` (the `kingresd` that
+         * @description Alert type. Clients must tolerate kinds they do not know. Added in 0.30.0 (reserved: the revision names them so that the console can render them; `kingresd` raises them when the sharding extension's `check_cluster` findings are readable): `extensionDiffers` (an extension has another version or files on a server; subject `database`, `warning`), `extensionUnmanaged` (an extension that the registry does not list is installed; `warning`) and `preloadDiffers` (two servers have another preload list; subject `server`, `warning`). Added in 0.19.0: `transferStagingLow` (the reservations of the staged files of the data transfer hold 90 percent of `dataTransfer.stagingQuotaBytes`, `critical` at 98 percent; subject `server`; raised by the server that holds the files, the manager leader). Added in 0.15.0: `rebalanceFailed` (the last automatic rebalance failed and the mode is suspended until an operator starts a rebalance; subject `cluster`; `warning`). Added in 0.13.0: `certificateAuthorityUnavailable` (the map group was failed over and the new manager leader holds no key of the certificate authority, so no certificate can be issued, renewed or revoked until the operator restores `pki/ca.key` and `pki/revoked.json` from the backup of the old leader; subject `cluster`; `critical`). Added in 0.11.0 (ledger phase 7; subjects at `AlertSubject`): `ledgerNotAnchored` (a database has ledger tables and no anchor target is enabled; `info`, `warning` when the setting `anchor.required` is on), `ledgerAnchorBehind` (`warning`, `critical`), `ledgerAnchorFailed` (an anchor record is `failed` or `expired`; `critical`), `ledgerAnchorConflict` (the store holds a different object under the name of an anchor; `critical`), `ledgerChainDiverged` (a chain no longer extends its published log; `critical`), `ledgerGroupUnread` (a shard group's chain could not be read; `warning`, `critical`), `ledgerPublicationBehind` (the newest signed checkpoint of a chain is older than five publication intervals while its head advanced; `warning`), `ledgerSignerUnavailable` (no checkpoint could be signed for two rounds, or the key set is damaged, or the key file is missing on the leader; `critical`) and `ledgerDigestOverdue` (no digest within twice `digestIntervalSeconds`; `warning`). Added in 0.8.0: `clockDifference` (a server's clock differs from the manager leader's by more than `ClusterSettings.clock.maxDifferenceMs`, less the uncertainty of the measurement; `warning`, `critical` at ten times the threshold; `kingresd` does not set the system clock, run NTP or chrony). Added in 0.7.0: `leaseLost` (the `kingresd` that
          *     runs the primary of a shard group could not renew the group's lease in time; for a group with a standby the
          *     instance was stopped (fenced), for a group without one it keeps running and this alert is the only effect;
          *     `critical`), `groupWithoutSynchronousStandby` (the group's standby has been unreachable for longer than the
@@ -9025,7 +9627,7 @@ export interface components {
          *     `server:<leader>|behind:<server>`, `warning` after a minute, `critical` after ten).
          * @enum {string}
          */
-        AlertKind: "serverDown" | "serverSuspect" | "underReplicatedBuckets" | "unavailableBuckets" | "replicationLagHigh" | "diskSpaceLow" | "memoryPressure" | "rebalanceNeeded" | "autoFailoverTriggered" | "autoFailoverLimitReached" | "mapGroupUnavailable" | "ledgerVerificationFailed" | "ledgerPendingTooOld" | "versionMismatch" | "certificateExpiring" | "certificateRenewalFailed" | "replicationPending" | "taskFailed" | "rebalanceFailed" | "leaseLost" | "groupWithoutSynchronousStandby" | "groupUnderReplicated" | "clockDifference" | "failoverNeedsDecision" | "failoverBlocked" | "failoverDataLoss" | "splitPromotion" | "oldPrimaryRunning" | "oldPrimaryNotStopped" | "oldPrimaryNotRebuilt" | "ledgerNotAnchored" | "ledgerAnchorBehind" | "ledgerAnchorFailed" | "ledgerAnchorConflict" | "ledgerChainDiverged" | "ledgerGroupUnread" | "ledgerPublicationBehind" | "ledgerSignerUnavailable" | "ledgerDigestOverdue" | "certificateAuthorityUnavailable" | "partitionsAheadLow" | "partitionPolicyFailed" | "transferStagingLow";
+        AlertKind: "serverDown" | "serverSuspect" | "underReplicatedBuckets" | "unavailableBuckets" | "replicationLagHigh" | "diskSpaceLow" | "memoryPressure" | "rebalanceNeeded" | "autoFailoverTriggered" | "autoFailoverLimitReached" | "mapGroupUnavailable" | "ledgerVerificationFailed" | "ledgerPendingTooOld" | "versionMismatch" | "certificateExpiring" | "certificateRenewalFailed" | "replicationPending" | "taskFailed" | "rebalanceFailed" | "leaseLost" | "groupWithoutSynchronousStandby" | "groupUnderReplicated" | "clockDifference" | "failoverNeedsDecision" | "failoverBlocked" | "failoverDataLoss" | "splitPromotion" | "oldPrimaryRunning" | "oldPrimaryNotStopped" | "oldPrimaryNotRebuilt" | "ledgerNotAnchored" | "ledgerAnchorBehind" | "ledgerAnchorFailed" | "ledgerAnchorConflict" | "ledgerChainDiverged" | "ledgerGroupUnread" | "ledgerPublicationBehind" | "ledgerSignerUnavailable" | "ledgerDigestOverdue" | "certificateAuthorityUnavailable" | "partitionsAheadLow" | "partitionPolicyFailed" | "transferStagingLow" | "extensionDiffers" | "extensionUnmanaged" | "preloadDiffers";
         /** @description An alert. */
         Alert: {
             /**
@@ -9728,6 +10330,8 @@ export interface components {
         ConfigChangeId: number;
         /** @description Server group name. */
         ServerGroupName: string;
+        /** @description Added in 0.30.0. Name of an extension as `pg_extension.extname` spells it. */
+        ExtensionName: components["schemas"]["ExtensionName"];
         /** @description Database name. */
         DatabaseName: string;
         /** @description Schema name. */
@@ -13351,6 +13955,374 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["RestartPendingRequest"];
+            };
+        };
+        responses: {
+            202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    listExtensionCatalog: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The registry. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExtensionCatalog"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getExtensionCatalogEntry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Added in 0.30.0. Name of an extension as `pg_extension.extname` spells it. */
+                extensionName: components["parameters"]["ExtensionName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The entry. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExtensionCatalogEntry"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getExtensionPackages: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The files per server. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExtensionPackages"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    listDatabaseExtensions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Database name. */
+                databaseName: components["parameters"]["DatabaseName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The installed extensions. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatabaseExtensionList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    installDatabaseExtension: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Database name. */
+                databaseName: components["parameters"]["DatabaseName"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InstallExtensionRequest"];
+            };
+        };
+        responses: {
+            202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getDatabaseExtensionCatalogue: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Database name. */
+                databaseName: components["parameters"]["DatabaseName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The catalogue. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatabaseExtensionCatalogue"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    updateDatabaseExtension: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Database name. */
+                databaseName: components["parameters"]["DatabaseName"];
+                /** @description Added in 0.30.0. Name of an extension as `pg_extension.extname` spells it. */
+                extensionName: components["parameters"]["ExtensionName"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateExtensionRequest"];
+            };
+        };
+        responses: {
+            202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    removeDatabaseExtension: {
+        parameters: {
+            query?: {
+                /** @description When true, answer 200 with the dependents and change nothing. */
+                dryRun?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Database name. */
+                databaseName: components["parameters"]["DatabaseName"];
+                /** @description Added in 0.30.0. Name of an extension as `pg_extension.extname` spells it. */
+                extensionName: components["parameters"]["ExtensionName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description With dryRun true: whether the extension can be removed, and what depends on it; nothing was changed. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExtensionRemovalPlan"];
+                };
+            };
+            202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    planDatabaseExtensionSwitch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Database name. */
+                databaseName: components["parameters"]["DatabaseName"];
+                /** @description Added in 0.30.0. Name of an extension as `pg_extension.extname` spells it. */
+                extensionName: components["parameters"]["ExtensionName"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExtensionSwitchPlanRequest"];
+            };
+        };
+        responses: {
+            /** @description The plan; nothing was changed. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExtensionSwitchPlan"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getDatabaseFeatureSet: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Database name. */
+                databaseName: components["parameters"]["DatabaseName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The feature set. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatabaseFeatureSet"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getPreloadLibraries: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The preload list. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreloadLibraries"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    setPreloadLibraries: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PreloadUpdateRequest"];
+            };
+        };
+        responses: {
+            202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    checkPreloadLibraries: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PreloadCheckRequest"];
             };
         };
         responses: {
