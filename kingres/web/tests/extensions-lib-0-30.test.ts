@@ -54,6 +54,8 @@ describe('feature locks', () => {
   const s = set(
     feature('sharding', 'locked', 'fixture_lock', 'It cannot live next to distributed tables.'),
     feature('timepart', 'inUse'),
+    // A feature in use is not locked, even if an extension is named (the state decides).
+    feature('moves', 'inUse', 'fixture_lock', 'in use, not locked'),
     feature('columnar', 'free'),
     feature('ledger', 'locked', null, null),
   )

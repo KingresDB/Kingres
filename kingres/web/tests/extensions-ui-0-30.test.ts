@@ -143,6 +143,19 @@ describe('the Extensions tab of a database', () => {
     )
   })
 
+  it('a plan that comes back blocked is shown, not applied (the list was stale)', async () => {
+    await renderApp(dbTab('shop'))
+    const s = await toggle('fixture_types')
+    expect(aria(s)).toBeNull()
+    // The files go missing on a server after the list was read: the plan is the authority.
+    getState().extensions!.knobs.noPackage.add('fixture_types@10.0.0.13')
+    await userEvent.setup().click(s)
+    const d = await dialog(/Turn on fixture_types in shop/)
+    expect(d.getByTestId('plan-blocked')).toBeInTheDocument()
+    expect(d.getByTestId('blockers')).toHaveTextContent(/missing on server 10.0.0.13/)
+    expect(getState().tasks.some((x) => x.task.kind === 'extension.install')).toBe(false)
+  })
+
   it('turning off asks for a confirmation and drops the extension', async () => {
     await renderApp(dbTab('reports'))
     const user = userEvent.setup()
