@@ -22,7 +22,7 @@ in [dev/documentation.md](dev/documentation.md).
 ### How it was verified
 
 - Unit tests with fakes and a fixture registry in `extregistry`, `ops`, `config`, `httpapi` and `instance`; PostgreSQL-backed tests on PostgreSQL 18 and 19 in lane l12 (the state and the digests of a server, the use of the features, the dependents of an index, a column and a view, the preload list written, pending, loaded and rolled back, the scratch instance with a library that loads and one that does not). Two real defects came out of them: `array_agg` of an unknown-typed literal, and a socket path that is too long for the scratch instance (it now listens on a free loopback port and has no unix socket); the dependents query also listed the entries of the operator classes as dependents.
-- Mutants of the new code: see the counts in the section of the control-plane README.
+- Mutants: 110 one-line mutants of the new code (the rules of the registry and of the preload list, every blocker of the plan in both directions, the feature set, the digest states, the tasks and their order, the rollback, the file-only setting) were applied one at a time. Twelve survived the first run and each is now killed by a test (the worst digest state of several servers, one object in use, a package that is not bundled, a restart that did not load the list, the same version in two schemas, a rank order that differs from the name order, a hook that needs no library, ids of instances on one server and group); one was equivalent (the call ran before the condition) and was rewritten; one check that no test could separate from another (an update of an extension that is not installed) was redundant and was removed.
 
 ### Open
 
