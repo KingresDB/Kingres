@@ -70,6 +70,13 @@ func TestValidateRules(t *testing.T) {
 		{"refused with unknown overlap", func(f *File) { f.Entries[2].Overlaps = "bananas" }, "names the component it overlaps"},
 		{"reason without the component", func(f *File) { f.Entries[2].Reason = "No." }, "must name the component"},
 		{"overlap on a supported entry", func(f *File) { f.Entries[0].Overlaps = "sharding" }, "only a refused entry names an overlap"},
+		{"summary that is not ASCII", func(f *File) { f.Entries[0].Summary = "caf" + string(rune(0xe9)) + "" }, "not printable ASCII"},
+		{"reason that is not ASCII", func(f *File) { f.Entries[2].Reason = "Duplicates the columnar storage " + string(rune(0x2014)) + " no" }, "not printable ASCII"},
+		{"a control character", func(f *File) { f.Entries[0].Limits = []string{"a	limit"} }, "not printable ASCII"},
+		{"alsoRefuses on a supported entry", func(f *File) { f.Entries[0].AlsoRefuses = []string{"alpha_*"} }, "only a refused entry has alsoRefuses"},
+		{"alsoRefuses that is not a name", func(f *File) { f.Entries[2].AlsoRefuses = []string{"Gam ma*"} }, "not a name or a prefix"},
+		{"alsoRefuses that is only a star", func(f *File) { f.Entries[2].AlsoRefuses = []string{"*"} }, "not a name or a prefix"},
+		{"alsoRefuses that would refuse a supported entry", func(f *File) { f.Entries[2].AlsoRefuses = []string{"alp*"} }, "would refuse the supported entry alpha"},
 		{"refused preload", func(f *File) { f.Entries[2].Preload = []string{"gamma"}; f.Entries[2].PreloadRank = 9 }, "refused entry cannot name"},
 	}
 	for _, c := range cases {
@@ -160,5 +167,23 @@ func TestLookups(t *testing.T) {
 	r.Entries()[0].Name = "changed"
 	if e, _ := r.Lookup("alpha"); e.Name != "alpha" {
 		t.Fatal("Entries must return a copy")
+	}
+}
+
+// A name that a refused entry lists (exactly, or by a prefix) is refused with it.
+func TestRefusedByMatchesTheNameAndThePrefixes(t *testing.T) {
+	f := good()
+	f.Entries[2].AlsoRefuses = []string{"gamma_*", "gamma-bgw"}
+	r, err := New(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]bool{"gamma": true, "gamma_bgw": true, "gamma_": true, "gamma-bgw": true, "gamma-bgw2": false, "alpha": false, "gam": false, "beta_gamma_x": false} {
+		if _, got := r.RefusedBy(name); got != want {
+			t.Errorf("RefusedBy(%q) = %v, want %v", name, got, want)
+		}
+	}
+	if e, _ := r.RefusedBy("gamma_bgw"); e.Name != "gamma" {
+		t.Errorf("the refusing entry is %s", e.Name)
 	}
 }

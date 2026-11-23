@@ -364,6 +364,9 @@ func (s *Service) CreateInstance(ctx context.Context, req wire.CreateInstanceReq
 	if !s.Joining() && s.setup.State() == setup.Uninitialized {
 		return errors.New("this server has no cluster certificate yet")
 	}
+	if err := seedPreload(s.mgr, req.PreloadExtra); err != nil {
+		return fmt.Errorf("writing the preload libraries of the cluster: %w", err)
+	}
 	if !s.mgr.Exists(NodeID) {
 		pw, err := s.credentials()
 		if err != nil {
@@ -507,4 +510,13 @@ func (s *Service) ApplyRules(ctx context.Context, rules []api.NetworkAccessRule,
 		}
 	}
 	return s.reloadAll(ctx)
+}
+
+// seedPreload writes the cluster's extra preload libraries on a server that joins, before its instance is created: a server that joined with the fixed list only
+// would differ from the others, and the check of the next preload change would find it so. An empty list leaves the file alone (the server may have its own).
+func seedPreload(m *instance.Manager, extra []string) error {
+	if len(extra) == 0 {
+		return nil
+	}
+	return m.SetExtraPreload(extra)
 }

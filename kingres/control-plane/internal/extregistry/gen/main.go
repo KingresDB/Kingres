@@ -155,6 +155,9 @@ func GoSource(f extregistry.File) []byte {
 		if e.Overlaps != "" {
 			field("Overlaps", q(e.Overlaps))
 		}
+		if len(e.AlsoRefuses) > 0 {
+			field("AlsoRefuses", strs(e.AlsoRefuses))
+		}
 		if e.Bundled {
 			field("Bundled", "true")
 		}
@@ -207,7 +210,7 @@ func CHeader(f extregistry.File) []byte {
 	b.WriteString("\ntypedef struct KsExtVersions\n{\n\tint\t\t\tmajor;\n\tconst char *default_version;\n\tconst char *versions;\t/* comma separated, oldest first */\n} KsExtVersions;\n\n")
 	b.WriteString("typedef struct KsExtEntry\n{\n\tconst char *name;\n\tKsExtStatus status;\n\tKsExtPlacement placement;\n\tunsigned\tclasses;\n")
 	b.WriteString("\tbool\t\tbundled;\t\t/* ships in the KingresDB package */\n\tconst char *tested_version;\n\tbool\t\tneeds_preload;\n\tconst char *preload;\t/* comma separated libraries */\n\tconst char *sqlstate;\t/* KE code of a refusal, or \"\" */\n")
-	b.WriteString("\tconst char *reason;\n\tconst char *overlaps;\t/* component of KingresDB that a refused entry duplicates */\n\tconst char *locks;\t\t/* comma separated features */\n\tconst char *needs_free;\n")
+	b.WriteString("\tconst char *reason;\n\tconst char *overlaps;\t/* component of KingresDB that a refused entry duplicates */\n\tconst char *also_refuses;\t/* comma separated names and prefixes (a trailing *) that a refused entry refuses too */\n\tconst char *locks;\t\t/* comma separated features */\n\tconst char *needs_free;\n")
 	b.WriteString("\tint\t\t\tn_versions;\n\tconst KsExtVersions *versions;\n} KsExtEntry;\n\n")
 	for i, e := range f.Entries {
 		if len(e.Versions) == 0 {
@@ -229,8 +232,8 @@ func CHeader(f extregistry.File) []byte {
 		if len(e.Versions) > 0 {
 			vers, n = fmt.Sprintf("ks_ext_versions_%d", i), len(e.Versions)
 		}
-		fmt.Fprintf(&b, "\t{%s, %s, %s, %s, %t, %s, %t, %s, %s, %s, %s, %s, %s, %d, %s},\n", cstr(e.Name), cEnum("KS_EXT_", map[string]string{"supported": "supported", "local-only": "local_only", "refused": "refused"}[e.Status]),
-			cEnum("KS_EXT_PLACEMENT_", e.Placement), strings.Join(bits, " | "), e.Bundled, cstr(e.TestedVersion), e.NeedsPreload, cstr(strings.Join(e.Preload, ",")), cstr(e.SQLState), cstr(e.Reason), cstr(e.Overlaps),
+		fmt.Fprintf(&b, "\t{%s, %s, %s, %s, %t, %s, %t, %s, %s, %s, %s, %s, %s, %s, %d, %s},\n", cstr(e.Name), cEnum("KS_EXT_", map[string]string{"supported": "supported", "local-only": "local_only", "refused": "refused"}[e.Status]),
+			cEnum("KS_EXT_PLACEMENT_", e.Placement), strings.Join(bits, " | "), e.Bundled, cstr(e.TestedVersion), e.NeedsPreload, cstr(strings.Join(e.Preload, ",")), cstr(e.SQLState), cstr(e.Reason), cstr(e.Overlaps), cstr(strings.Join(e.AlsoRefuses, ",")),
 			cstr(strings.Join(e.Locks, ",")), cstr(strings.Join(e.NeedsFree, ",")), n, vers)
 	}
 	b.WriteString("};\n\n#define KS_EXT_REGISTRY_COUNT (sizeof(ks_ext_registry) / sizeof(ks_ext_registry[0]))\n\n#endif\t\t\t\t\t\t\t/* KINGRES_EXT_REGISTRY_H */\n")

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -51,11 +52,14 @@ func fixtureRegistry(t *testing.T) *extregistry.Registry {
 	free.NeedsFree, free.Limits = []string{extregistry.FeatureSharding}, []string{"a limit"}
 	locker := base("fx_locker")
 	locker.Locks, locker.Conflicts = []string{extregistry.FeatureColumnar}, []extregistry.Conflict{{Feature: extregistry.FeatureColumnar, Text: "owns the columnar tables"}}
+	sig := base("fx_signed")
+	sig.Contrib, sig.Classes, sig.Preload, sig.PreloadRank, sig.NeedsPreload = false, []string{"preload"}, []string{"fxsig"}, 9, true
+	sig.Files = []extregistry.BundledFile{{Major: 18, Path: "$extdir/fx_signed/fxsig.so", SHA256: dGood}, {Major: 18, Path: "$extdir/fx_signed/fx_signed.control", SHA256: dGood}}
 	req := base("fx_req")
 	req.Requires = []string{"fx_pure"}
 	ref := extregistry.Entry{Name: "fx_refused", Summary: "refused", Status: extregistry.StatusRefused, Classes: []string{"refused"}, Overlaps: "sharding", Placement: extregistry.PlacementEverywhere,
-		Reason: "Duplicates KingresDB sharding.", SQLState: "KE002"}
-	r, err := extregistry.New(extregistry.File{Revision: 1, Entries: []extregistry.Entry{pure, files, unb, pre, pre2, free, locker, req, ref}})
+		Reason: "Duplicates KingresDB sharding.", SQLState: "KE002", AlsoRefuses: []string{"fx_refused_*"}}
+	r, err := extregistry.New(extregistry.File{Revision: 1, Entries: []extregistry.Entry{pure, files, unb, pre, pre2, sig, free, locker, req, ref}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,15 +73,22 @@ type fakeCP struct {
 	down     map[string]bool
 	features map[string]featureUse
 	featErr  error
-	deps     map[string][]api.ExtensionDependent // extension -> dependents
-	applied  map[string]int
+	// featErrOn, featuresOn, depsErr and depsOn are what one server says differently from the others.
+	featErrOn  map[string]bool
+	featuresOn map[string]map[string]featureUse
+	depsErr    map[string]bool
+	depsOn     map[string][]api.ExtensionDependent
+	calls2     int
+	deps       map[string][]api.ExtensionDependent // extension -> dependents
+	applied    map[string]int
 	// extOn is true when the sharding extension has the cluster-wide functions.
 	extOn bool
 	calls []string
 }
 
 func newFakeCP(servers ...string) *fakeCP {
-	f := &fakeCP{states: map[string]*extServerState{}, down: map[string]bool{}, features: map[string]featureUse{}, deps: map[string][]api.ExtensionDependent{}, applied: map[string]int{}, extOn: true}
+	f := &fakeCP{states: map[string]*extServerState{}, down: map[string]bool{}, features: map[string]featureUse{}, deps: map[string][]api.ExtensionDependent{}, applied: map[string]int{}, extOn: true,
+		featErrOn: map[string]bool{}, featuresOn: map[string]map[string]featureUse{}, depsErr: map[string]bool{}, depsOn: map[string][]api.ExtensionDependent{}}
 	for _, s := range servers {
 		f.states[s] = &extServerState{Server: s, Reachable: true, Major: 18, Available: map[string]string{"fx_pure": "1.0", "fx_files": "1.0", "fx_preload": "1.0", "fx_second": "1.0", "fx_free": "1.0", "fx_locker": "1.0", "fx_req": "1.0"},
 			Installed: map[string]extInstalled{"kingres_shard": {Version: "0.8", Schema: "kingres"}}, Preload: []string{"kingres_shard", "kingres_ledger", "kingres_columnar", "fxlib"},
@@ -104,23 +115,33 @@ func (f *fakeCP) ServerState(_ context.Context, server, _ string, _ []string) (e
 	return s, nil
 }
 
-func (f *fakeCP) FeatureUse(context.Context, string) (map[string]featureUse, error) {
+func (f *fakeCP) FeatureUse(_ context.Context, server, _ string) (map[string]featureUse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.calls2++
 	if f.featErr != nil {
 		return nil, f.featErr
+	}
+	if f.featErrOn[server] {
+		return nil, errors.New("the catalogue of " + server + " cannot be read")
 	}
 	out := map[string]featureUse{}
 	for k, v := range f.features {
 		out[k] = v
 	}
+	for k, v := range f.featuresOn[server] {
+		out[k] = v
+	}
 	return out, nil
 }
 
-func (f *fakeCP) Dependents(_ context.Context, _, ext string) (int, []api.ExtensionDependent, error) {
+func (f *fakeCP) Dependents(_ context.Context, server, _, ext string) (int, []api.ExtensionDependent, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	d := f.deps[ext]
+	if f.depsErr[server] {
+		return 0, nil, errors.New("the dependents of " + server + " cannot be read")
+	}
+	d := append(append([]api.ExtensionDependent(nil), f.deps[ext]...), f.depsOn[server+"|"+ext]...)
 	return len(d), d, nil
 }
 
@@ -179,6 +200,10 @@ type fakePreloadBackend struct {
 	server     string
 	libs       map[string]bool
 	scratchBad string // a library name that does not load
+	libSHA     string // the digest of the library file in the library directory ("" means dGood)
+	extFiles   map[string]string
+	extraErr   error
+	failSet    error // SetExtraPreload fails with it
 	extra      []string
 	prev       []string
 	restarts   []int
@@ -188,10 +213,18 @@ type fakePreloadBackend struct {
 }
 
 func (b *fakePreloadBackend) Library(_ context.Context, n string) (instance.LibraryFile, error) {
-	return instance.LibraryFile{Name: n, Exists: b.libs[n], SHA256: dGood}, nil
+	sha := b.libSHA
+	if sha == "" {
+		sha = dGood
+	}
+	return instance.LibraryFile{Name: n, Exists: b.libs[n], SHA256: sha}, nil
 }
 
-func (b *fakePreloadBackend) ScratchStart(_ context.Context, libs []string, _ int) (instance.ScratchResult, error) {
+func (b *fakePreloadBackend) ExtensionFile(rel string) (string, error) { return b.extFiles[rel], nil }
+
+func (b *fakePreloadBackend) ExtraPreload() ([]string, error) { return b.extra, b.extraErr }
+
+func (b *fakePreloadBackend) ScratchStart(_ context.Context, libs []string) (instance.ScratchResult, error) {
 	for _, l := range libs {
 		if l == b.scratchBad {
 			return instance.ScratchResult{OK: false, Log: `FATAL: could not access file "` + l + `"`}, nil
@@ -201,14 +234,15 @@ func (b *fakePreloadBackend) ScratchStart(_ context.Context, libs []string, _ in
 }
 
 func (b *fakePreloadBackend) SetExtraPreload(l []string) error {
+	if b.failSet != nil && containsLib(l, "fxlib2") { // only the new list cannot be written; the previous one can
+		return b.failSet
+	}
+	if reflect.DeepEqual(append([]string(nil), b.extra...), append([]string(nil), l...)) {
+		*b.log = append(*b.log, "write "+b.server+" "+strings.Join(l, ",")+" (unchanged)")
+		return nil
+	}
 	b.prev, b.extra = b.extra, append([]string(nil), l...)
 	*b.log = append(*b.log, "write "+b.server+" "+strings.Join(l, ","))
-	return nil
-}
-
-func (b *fakePreloadBackend) RestoreExtraPreload() error {
-	b.extra = b.prev
-	*b.log = append(*b.log, "rollback "+b.server)
 	return nil
 }
 
@@ -239,6 +273,13 @@ func (b *fakePreloadBackend) Restart(_ context.Context, id int) error {
 type fakePreloadStore struct {
 	libs []string
 	log  *[]string
+	prog preloadProgress
+}
+
+func (s *fakePreloadStore) Progress(context.Context) (preloadProgress, error) { return s.prog, nil }
+func (s *fakePreloadStore) SetProgress(_ context.Context, p preloadProgress) error {
+	s.prog = p
+	return nil
 }
 
 func (s *fakePreloadStore) Get(context.Context) ([]string, error) { return s.libs, nil }
@@ -304,7 +345,7 @@ func newExtCluster(t *testing.T, ids ...string) *extCluster {
 	t.Helper()
 	c := &extCluster{cp: newFakeCP(ids...), ops: map[string]*Ops{}, backends: map[string]*fakePreloadBackend{}, ids: ids}
 	c.ext = &fakeExtSide{f: c.cp}
-	c.store = &fakePreloadStore{log: &c.log}
+	c.store = &fakePreloadStore{log: &c.log, libs: []string{"fxlib"}}
 	reg := fixtureRegistry(t)
 	var topo []extregistry.Instance
 	for i, id := range ids {
@@ -312,7 +353,7 @@ func newExtCluster(t *testing.T, ids ...string) *extCluster {
 			extregistry.Instance{Server: id, ID: 10 + i, Role: "standby", Group: (i + 1) % len(ids)})
 	}
 	for _, id := range ids {
-		be := &fakePreloadBackend{f: c.cp, server: id, libs: map[string]bool{"fxlib": true, "fxlib2": true}, failWith: map[int]string{}, failOld: map[int]bool{}, log: &c.log}
+		be := &fakePreloadBackend{f: c.cp, server: id, libs: map[string]bool{"fxlib": true, "fxlib2": true, "fxsig": true}, failWith: map[int]string{}, failOld: map[int]bool{}, extra: []string{"fxlib"}, extFiles: map[string]string{}, log: &c.log}
 		c.backends[id] = be
 		o := &Ops{ServerHost: id, Log: slog.New(slog.DiscardHandler), ExtRegistry: reg, extReaderOverride: c.cp, clusterExtOverride: c.ext,
 			extDatabaseExistsOverride: func(_ context.Context, db string) error {

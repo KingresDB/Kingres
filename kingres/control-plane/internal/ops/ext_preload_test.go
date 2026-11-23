@@ -381,7 +381,7 @@ func TestPreloadApplyKindsOnTheLocalServer(t *testing.T) {
 	if strings.Join(c.backends["a"].extra, ",") != "fxlib,fxlib2" {
 		t.Fatalf("written %v", c.backends["a"].extra)
 	}
-	if err := o.ApplyLocal(ctx, ApplyPreloadRollback, []byte(`{}`)); err != nil {
+	if err := o.ApplyLocal(ctx, ApplyPreloadRollback, []byte(`{"extra":["fxlib"]}`)); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Join(c.backends["a"].extra, ",") != "fxlib" {

@@ -42,6 +42,7 @@ const (
 	blkInstalled     = "alreadyInstalled"
 	blkNotInstalled  = "notInstalled"
 	blkUnreachable   = "serverUnreachable"
+	blkNotChecked    = "notChecked"
 )
 
 // SQLSTATEs of the sharding extension that a blocker corresponds to.
@@ -177,6 +178,15 @@ func (o *Ops) gather(ctx context.Context, db string, paths []string) gathered {
 	}
 	sort.Strings(servers[1:])
 	var g gathered
+	release, ok := o.extSlot(ctx)
+	defer release()
+	if !ok { // the request ended while it waited for its turn
+		for _, s := range servers {
+			g.states = append(g.states, extServerState{Server: s})
+			g.missing = append(g.missing, api.MissingServer{ServerID: s, Reason: "timeout"})
+		}
+		return g
+	}
 	rd := o.extReaderOrDefault()
 	for _, s := range servers {
 		st, err := rd.ServerState(ctx, s, db, paths)
@@ -189,6 +199,106 @@ func (o *Ops) gather(ctx context.Context, db string, paths []string) gathered {
 		g.states = append(g.states, st)
 	}
 	return g
+}
+
+// extSlot is the turn of a read of the servers: at most two reads of the catalogue, the plan, the feature set or the alerts run at once, because each of them
+// asks every server (and may hash files). The release function is always safe to call; ok is false when the request ended before its turn.
+func (o *Ops) extSlot(ctx context.Context) (release func(), ok bool) {
+	o.extSemOnce.Do(func() { o.extSem = make(chan struct{}, 2) })
+	select {
+	case o.extSem <- struct{}{}:
+		return func() { <-o.extSem }, true
+	case <-ctx.Done():
+		return func() {}, false
+	}
+}
+
+// featureUseAll reads the use of the features on every server of g and puts it together: a feature is in use when any server uses it, with the largest count
+// of a server (the catalogues of the sharding extension are the same everywhere) and the names of all, at most 20. A server that cannot be read is an error, and
+// a feature that any server cannot say is not known: nothing is taken for free that was not seen.
+func (o *Ops) featureUseAll(ctx context.Context, db string, g gathered) (map[string]featureUse, error) {
+	rd := o.extReaderOrDefault()
+	out := map[string]featureUse{}
+	for _, ft := range extregistry.Features {
+		out[ft] = featureUse{Known: true}
+	}
+	unknown := map[string]bool{}
+	for _, s := range g.states {
+		if !s.Reachable {
+			return nil, fmt.Errorf("server %s cannot be read", s.Server)
+		}
+		fu, err := rd.FeatureUse(ctx, s.Server, db)
+		if err != nil {
+			return nil, err
+		}
+		for ft, u := range fu {
+			if !u.Known {
+				unknown[ft] = true
+				continue
+			}
+			cur := out[ft]
+			cur.Count = max(cur.Count, u.Count)
+			cur.Objects = mergeNames(cur.Objects, u.Objects, 20)
+			out[ft] = cur
+		}
+	}
+	for ft := range unknown {
+		out[ft] = featureUse{}
+	}
+	return out, nil
+}
+
+// mergeNames joins two lists of names without duplicates, sorted, at most n.
+func mergeNames(a, b []string, n int) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, x := range append(append([]string(nil), a...), b...) {
+		if !seen[x] {
+			seen[x] = true
+			out = append(out, x)
+		}
+	}
+	sort.Strings(out)
+	return firstN(out, n)
+}
+
+// dependentsAll reads the dependents of an extension on every server of g and puts them together (the count is the largest of a server; a name that only some
+// servers have names the first of them). A server that cannot be read is an error.
+func (o *Ops) dependentsAll(ctx context.Context, db, name string, g gathered) (int, []api.ExtensionDependent, error) {
+	rd := o.extReaderOrDefault()
+	total := 0
+	where := map[string][]string{}
+	kinds := map[string]string{}
+	var servers []string
+	for _, s := range g.states {
+		if !s.Reachable {
+			return 0, nil, fmt.Errorf("server %s cannot be read", s.Server)
+		}
+		servers = append(servers, s.Server)
+		n, items, err := rd.Dependents(ctx, s.Server, db, name)
+		if err != nil {
+			return 0, nil, err
+		}
+		total = max(total, n)
+		for _, d := range items {
+			where[d.Name] = append(where[d.Name], s.Server)
+			kinds[d.Name] = d.Kind
+		}
+	}
+	names := make([]string, 0, len(where))
+	for n := range where {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	out := []api.ExtensionDependent{}
+	for _, n := range firstN(names, 50) {
+		d := api.ExtensionDependent{Kind: kinds[n], Name: n}
+		if len(where[n]) < len(servers) {
+			d.ServerID = strp(where[n][0])
+		}
+		out = append(out, d)
+	}
+	return max(total, len(names)), out, nil
 }
 
 // allPaths are the files of every bundled entry of the registry (for every major: the server's own major decides which are checked).
@@ -325,7 +435,7 @@ func (o *Ops) GetExtensionPackages(ctx context.Context) api.ExtensionPackages {
 			f.DigestState = digestStateOf(e, st)
 			// libraryPresent: the registry knows the library file of an entry that lists a .so; for an entry without one the answer is null (no library, or not known).
 			for _, fl := range e.FilesFor(st.Major) {
-				if strings.HasSuffix(fl.Path, ".so") {
+				if strings.HasSuffix(fl.Path, ".so") && st.DigestsErr == "" {
 					present := st.Digests[fl.Path] != ""
 					f.LibraryPresent = &present
 					if present {
@@ -376,7 +486,9 @@ type switchFacts struct {
 	// dependents of the extension in the database (for turning off).
 	dependents      int
 	dependentObject []string
-	version         string // the requested version, "" for the default
+	// featuresErr and dependentsErr say that the use of the features or the dependents could not be read on every server: nothing is allowed on that evidence.
+	featuresErr, dependentsErr error
+	version                    string // the requested version, "" for the default
 }
 
 // installedAnywhere: the extension is installed in the database on at least one reachable server.
@@ -394,6 +506,11 @@ func installedAnywhere(g gathered, name string) bool {
 // through the registry check and nothing else; it never lets a refused one through.
 func (o *Ops) onBlockers(name string, e extregistry.Entry, listed bool, f switchFacts) []api.SwitchBlocker {
 	var out []api.SwitchBlocker
+	if !listed {
+		if r, ok := o.registry().RefusedBy(name); ok {
+			return []api.SwitchBlocker{mkBlocker(blkRefused, fmt.Sprintf("%s belongs to the refused extension %s: %s", name, r.Name, r.Reason), "It cannot be switched on: it duplicates a function of KingresDB.", ke002, "registry")}
+		}
+	}
 	switch {
 	case !listed && o.ExtAllowUnlisted:
 		// accepted as unsupported: no registry facts exist, so only the generic server checks below do not apply either
@@ -409,6 +526,9 @@ func (o *Ops) onBlockers(name string, e extregistry.Entry, listed bool, f switch
 			ids = append(ids, m.ServerID)
 		}
 		out = append(out, mkBlocker(blkUnreachable, "A server could not be read, so nothing is known about its files.", "Bring the server back, then try again.", ke004, "servers", ids...))
+	}
+	if f.featuresErr != nil {
+		out = append(out, mkBlocker(blkNotChecked, "The use of the features of this database could not be read on every server, so nothing is known about what the extension needs free.", "Bring every server back, then try again.", ke004, "servers"))
 	}
 	if installedAnywhere(f.g, name) {
 		out = append(out, mkBlocker(blkInstalled, "The extension is installed in this database.", "Nothing to do.", "", "servers"))
@@ -553,6 +673,9 @@ func (o *Ops) offBlockers(name string, f switchFacts) []api.SwitchBlocker {
 		}
 		out = append(out, mkBlocker(blkUnreachable, "A server could not be read, so its dependents are not known.", "Bring the server back, then try again.", ke004, "servers", ids...))
 	}
+	if f.dependentsErr != nil {
+		out = append(out, mkBlocker(blkNotChecked, "The dependents of the extension could not be read on every server, so it is not known whether it can be removed.", "Bring every server back, then try again.", ke004, "servers"))
+	}
 	if f.dependents > 0 {
 		b := mkBlocker(blkDependents, fmt.Sprintf("The extension is used by %d objects.", f.dependents), "Drop or change the objects that use it; there is no cascade.", ke008, "catalogues", firstN(f.dependentObject, 50)...)
 		b.Count = f.dependents
@@ -583,15 +706,14 @@ func (o *Ops) facts(ctx context.Context, db, name string, e extregistry.Entry, l
 	f := switchFacts{version: version}
 	f.g = o.gather(ctx, db, e.FilePaths())
 	f.major = majorOf(f.g.states)
-	rd := o.extReaderOrDefault()
-	if fu, err := rd.FeatureUse(ctx, db); err == nil {
+	if fu, err := o.featureUseAll(ctx, db, f.g); err == nil {
 		f.features, f.featuresKnow = fu, true
+	} else {
+		f.featuresErr = err
 	}
 	if !wantOn && installedAnywhere(f.g, name) {
-		n, items, err := rd.Dependents(ctx, db, name)
-		if err != nil {
-			return f, fmt.Errorf("reading the dependents of %s: %w", name, err)
-		}
+		n, items, err := o.dependentsAll(ctx, db, name, f.g)
+		f.dependentsErr = err
 		f.dependents = n
 		for _, d := range items {
 			f.dependentObject = append(f.dependentObject, d.Name)
@@ -628,7 +750,11 @@ func (o *Ops) PlanSwitch(ctx context.Context, db, name string, req api.Extension
 				}
 			}
 			out.LocksApplied = nzs(e.Locks)
-			out.RestartPlan = o.restartPlanFor(ctx, e, f.g)
+			for _, b := range out.Blockers {
+				if b.Code == blkLibrary { // the plan comes with the blocker that it answers
+					out.RestartPlan = o.restartPlanFor(ctx, e, f.g)
+				}
+			}
 		}
 	} else {
 		out.Blockers = o.offBlockers(name, f)
@@ -670,7 +796,7 @@ func planChecks(o *Ops, name string, e extregistry.Entry, listed, on bool, f swi
 		return api.PlanCheck{Name: n, State: "ok", Detail: okText}
 	}
 	if !on {
-		return []api.PlanCheck{chk("dependents", has(blkDependents, blkNotInstalled, blkUnreachable, blkRefused), "nothing depends on the extension")}
+		return []api.PlanCheck{chk("dependents", has(blkDependents, blkNotInstalled, blkUnreachable, blkRefused, blkNotChecked), "nothing depends on the extension")}
 	}
 	reg := chk("registry", has(blkNotListed, blkRefused, blkNotBundled), "listed and bundled")
 	if !listed && o.ExtAllowUnlisted && reg.State == "ok" {
@@ -687,7 +813,7 @@ func planChecks(o *Ops, name string, e extregistry.Entry, listed, on bool, f swi
 		chk("requirements", has(blkRequirement, blkInstalled), "the requirements are met"),
 	)
 	if f.featuresKnow {
-		checks = append(checks, chk("features", has(blkFeatureInUse, blkFeatureLocked), "no feature the extension needs is in use or locked"))
+		checks = append(checks, chk("features", has(blkFeatureInUse, blkFeatureLocked, blkNotChecked), "no feature the extension needs is in use or locked"))
 	} else {
 		checks = append(checks, api.PlanCheck{Name: "features", State: "notChecked", Detail: "the use of the features could not be read"})
 	}
@@ -706,8 +832,7 @@ func (o *Ops) GetDatabaseExtensionCatalogue(ctx context.Context, db string) (api
 	g := o.gather(ctx, db, o.allPaths())
 	out.Partial, out.MissingServers = len(g.missing) > 0, g.missing
 	major := majorOf(g.states)
-	rd := o.extReaderOrDefault()
-	features, _ := rd.FeatureUse(ctx, db)
+	features, featuresErr := o.featureUseAll(ctx, db, g)
 	for _, e := range r.Entries() {
 		item := api.DatabaseExtensionCatalogueEntry{
 			Name: e.Name, Summary: e.Summary, Status: apiStatus(e.Status), Bundled: e.Bundled, Servers: []api.ExtensionServerState{}, PreloadLibraries: nzs(e.Preload),
@@ -756,15 +881,13 @@ func (o *Ops) GetDatabaseExtensionCatalogue(ctx context.Context, db string) (api
 				item.Version = strp(v)
 			}
 		}
-		f := switchFacts{g: g, major: major, features: features, featuresKnow: features != nil}
+		f := switchFacts{g: g, major: major, features: features, featuresKnow: featuresErr == nil, featuresErr: featuresErr}
 		if item.Installed {
 			if e.Installable() {
-				n, items, err := rd.Dependents(ctx, db, e.Name)
-				if err == nil {
-					f.dependents = n
-					for _, d := range items {
-						f.dependentObject = append(f.dependentObject, d.Name)
-					}
+				n, items, err := o.dependentsAll(ctx, db, e.Name, g)
+				f.dependentsErr, f.dependents = err, n
+				for _, d := range items {
+					f.dependentObject = append(f.dependentObject, d.Name)
 				}
 			}
 			bl := o.offBlockers(e.Name, f)

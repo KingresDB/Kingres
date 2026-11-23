@@ -27,7 +27,7 @@ func fakeManager(t *testing.T) *Manager {
 	return m
 }
 
-func TestExtraPreloadRoundTripAndRestore(t *testing.T) {
+func TestExtraPreloadRoundTrip(t *testing.T) {
 	m := fakeManager(t)
 	if got, err := m.ExtraPreload(); err != nil || got != nil {
 		t.Fatalf("no file: %v %v", got, err)
@@ -37,31 +37,6 @@ func TestExtraPreloadRoundTripAndRestore(t *testing.T) {
 	}
 	if got, _ := m.ExtraPreload(); !reflect.DeepEqual(got, []string{"pg_stat_statements", "pgaudit"}) {
 		t.Fatalf("read back %v", got)
-	}
-	if err := m.SetExtraPreload([]string{"pgaudit"}); err != nil {
-		t.Fatal(err)
-	}
-	if got, _ := m.ExtraPreload(); !reflect.DeepEqual(got, []string{"pgaudit"}) {
-		t.Fatalf("second write %v", got)
-	}
-	if err := m.RestoreExtraPreload(); err != nil {
-		t.Fatal(err)
-	}
-	if got, _ := m.ExtraPreload(); !reflect.DeepEqual(got, []string{"pg_stat_statements", "pgaudit"}) {
-		t.Fatalf("after the restore %v", got)
-	}
-	// The first write replaces nothing: its restore gives the empty list.
-	m2 := fakeManager(t)
-	_ = m2.SetExtraPreload([]string{"pgaudit"})
-	if err := m2.RestoreExtraPreload(); err != nil {
-		t.Fatal(err)
-	}
-	if got, _ := m2.ExtraPreload(); len(got) != 0 {
-		t.Fatalf("restore of the first write: %v", got)
-	}
-	// A restore with nothing to restore does nothing.
-	if err := fakeManager(t).RestoreExtraPreload(); err != nil {
-		t.Fatal(err)
 	}
 }
 

@@ -5,6 +5,7 @@ package extregistry
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 )
 
@@ -172,5 +173,62 @@ func validRefusedClass(e Entry, w string, add func(string, ...any)) {
 		add("%s: a refused entry names the component it overlaps (one of %s)", w, strings.Join(Components, ", "))
 	case !strings.Contains(strings.ToLower(e.Reason), label):
 		add("%s: the reason must name the component %q", w, label)
+	}
+}
+
+// printable says that every character of s is a printable ASCII character (space to tilde): the texts of the registry are shown in a console and written
+// into the header for C, and nothing else belongs there.
+func printable(s string) bool {
+	for _, c := range s {
+		if c < 0x20 || c > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+// validText: the text fields of an entry are printable ASCII.
+func validText(e Entry, w string, add func(string, ...any)) {
+	texts := map[string]string{"summary": e.Summary, "reason": e.Reason, "schema": e.Schema, "needsWalLevel": e.NeedsWalLevel, "testedVersion": e.TestedVersion, "sqlState": e.SQLState}
+	for i, l := range e.Limits {
+		texts[fmt.Sprintf("limits[%d]", i)] = l
+	}
+	for i, c := range e.Conflicts {
+		texts[fmt.Sprintf("conflicts[%d].text", i)] = c.Text
+	}
+	for _, v := range e.Versions {
+		for _, x := range v.Versions {
+			texts["a version"] = x
+		}
+	}
+	names := make([]string, 0, len(texts))
+	for k := range texts {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	for _, k := range names {
+		if !printable(texts[k]) {
+			add("%s: %s has a character that is not printable ASCII", w, k)
+		}
+	}
+}
+
+// validAlsoRefuses: only a refused entry lists further refused names, each an exact name or a prefix with a trailing *, and none of them may be the name (or the
+// start of the name) of an entry that is not refused.
+func validAlsoRefuses(e Entry, all []Entry, w string, add func(string, ...any)) {
+	if len(e.AlsoRefuses) > 0 && e.Status != StatusRefused {
+		add("%s: only a refused entry has alsoRefuses", w)
+	}
+	for _, p := range e.AlsoRefuses {
+		base := strings.TrimSuffix(p, "*")
+		if base == "" || !nameRE(base) || strings.Count(p, "*") > 1 {
+			add("%s: alsoRefuses %q is not a name or a prefix with a trailing *", w, p)
+			continue
+		}
+		for _, o := range all {
+			if o.Status != StatusRefused && matchesAny([]string{p}, o.Name) {
+				add("%s: alsoRefuses %q would refuse the supported entry %s", w, p, o.Name)
+			}
+		}
 	}
 }
