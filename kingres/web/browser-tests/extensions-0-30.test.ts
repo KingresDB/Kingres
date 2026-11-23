@@ -65,9 +65,27 @@ async function fresh(switches: string[] = [], shardingOn = false): Promise<void>
     switches,
     shardingOn,
   )
-  await sleep(300)
+  await sleep(800)
 }
-const waitFor = (selector: string) => page.waitForSelector(selector, { timeout: 30_000 })
+/** Waits for a selector; a failure says what the page showed instead. */
+const waitFor = async (selector: string) => {
+  try {
+    await page.waitForSelector(selector, { timeout: 30_000 })
+  } catch (error) {
+    const shown = await page.evaluate(
+      () =>
+        (
+          document.querySelector('[role="dialog"]') ?? document.querySelector('main')
+        )?.textContent?.slice(0, 200) ?? 'nothing',
+    )
+    throw new Error(
+      `${selector} did not appear. At ${await page.evaluate(() => location.href)} the page shows: ${shown}`,
+      { cause: error },
+    )
+  }
+}
+/** A click by the DOM: a mouse click at 320 pixels can land on the header that covers the element. */
+const press = (selector: string) => page.$eval(selector, (el) => (el as HTMLElement).click())
 const dialogOpen = async () => {
   await waitFor('[role="dialog"]')
   await sleep(300)
@@ -125,7 +143,7 @@ const STATES: State[] = [
     open: async () => {
       await fresh(['outage'])
       await waitFor('[data-testid="add-fixture_preload"]')
-      await page.click('[data-testid="add-fixture_preload"]')
+      await press('[data-testid="add-fixture_preload"]')
       await dialogOpen()
       await waitFor('[data-testid="outage-badge"]')
     },
@@ -137,7 +155,7 @@ const STATES: State[] = [
     open: async () => {
       await fresh()
       await waitFor('[data-testid="remove-pg_stat_statements"]')
-      await page.click('[data-testid="remove-pg_stat_statements"]')
+      await press('[data-testid="remove-pg_stat_statements"]')
       await dialogOpen()
     },
     close: closeDialog,
@@ -164,8 +182,8 @@ const STATES: State[] = [
     route: '/databases/reports?tab=extensions',
     open: async () => {
       await fresh()
-      await waitFor('[data-testid="ext-fixture_lock"] [role="switch"]')
-      await page.click('[data-testid="ext-fixture_lock"] [role="switch"]')
+      await waitFor('[data-testid="ext-fixture_lock"] [role="switch"]:not([aria-disabled="true"])')
+      await press('[data-testid="ext-fixture_lock"] [role="switch"]')
       await waitFor('[data-testid="plan-locks"]')
       await sleep(300)
     },
@@ -176,8 +194,10 @@ const STATES: State[] = [
     route: '/databases/shop?tab=extensions',
     open: async () => {
       await fresh(['outage'])
-      await waitFor('[data-testid="ext-fixture_preload"] [role="switch"]')
-      await page.click('[data-testid="ext-fixture_preload"] [role="switch"]')
+      await waitFor(
+        '[data-testid="ext-fixture_preload"] [role="switch"]:not([aria-disabled="true"])',
+      )
+      await press('[data-testid="ext-fixture_preload"] [role="switch"]')
       await waitFor('[data-testid="add-library"]')
       await sleep(300)
     },
@@ -188,8 +208,8 @@ const STATES: State[] = [
     route: '/databases/reports?tab=extensions',
     open: async () => {
       await fresh()
-      await waitFor('[data-testid="ext-fixture_types"] [role="switch"]')
-      await page.click('[data-testid="ext-fixture_types"] [role="switch"]')
+      await waitFor('[data-testid="ext-fixture_types"] [role="switch"]:not([aria-disabled="true"])')
+      await press('[data-testid="ext-fixture_types"] [role="switch"]')
       await waitFor('[data-testid="off-warning"]')
       await sleep(300)
     },

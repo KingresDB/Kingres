@@ -124,7 +124,7 @@ function storageBlocked(t: Table): string {
     @retry="database.refetch()"
   >
     <div v-if="db" class="stack-lg">
-      <TabBar v-model="tab" :tabs="TABS" label="Database" />
+      <TabBar v-model="tab" :tabs="TABS" label="Database" class="db-tabs" />
       <div
         v-if="tab === 'extensions'"
         id="panel-extensions"
@@ -438,6 +438,10 @@ function storageBlocked(t: Table): string {
 </template>
 
 <style scoped>
+/* Room between the link above and the tabs: two targets close together fail the target-size rule. */
+.db-tabs {
+  margin-top: var(--s-4);
+}
 .kv {
   display: grid;
   grid-template-columns: fit-content(45%) minmax(0, 1fr);

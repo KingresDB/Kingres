@@ -47,6 +47,11 @@ function tableLink(database: string, object: string) {
   display: grid;
   gap: var(--s-2);
 }
+.objects li {
+  min-height: 1.75rem;
+  display: flex;
+  align-items: center;
+}
 .objects {
   margin: var(--s-1) 0 0;
   padding-left: 1.2em;
