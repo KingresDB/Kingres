@@ -450,7 +450,7 @@ Third-party PostgreSQL extensions (pgvector, PostGIS, pg_cron, pgaudit and the l
 
 | Part | What it adds | In the web console |
 |---|---|---|
-| Registry and refusals | A reviewed allowlist with a test matrix per extension and major; every other extension is refused at `CREATE EXTENSION` with SQLSTATE class `KE` | Extensions page: catalogue with status and reason |
+| Registry and refusals | A reviewed allowlist of extensions the owner approved, bundled with the packages, with a test matrix per extension and major; the no-overlap rule refuses every extension that duplicates a KingresDB component (Citus, TimescaleDB, pg_partman, other columnar and sketch extensions, failover tools); every other extension is refused at `CREATE EXTENSION` with SQLSTATE class `KE` | Extensions page: catalogue with status and reason |
 | Cluster-wide install | Install, upgrade and removal on every node in one transaction, version agreement, `add_node` and standbys, restore point before an upgrade | Database page: Extensions tab, tasks with a step per server |
 | Preload allowlist | An ordered cluster-wide list of libraries, checked on every server with a scratch start, restarted standbys first | Extensions page: Preload tab |
 | Pushdown | Curated function lists for pgvector (with top-k merge) and PostGIS, proved equal to the complete scan | Workbench shows the extensions of a shipped fragment |
