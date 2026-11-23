@@ -636,7 +636,7 @@ function remove(c: Ctx): ReturnType<Handler> {
   if (deps.length > 0)
     throw problem(
       'extension_has_dependents',
-      `${name} is used by ${deps.length} objects. There is no cascade.`,
+      `${name} is used by ${deps.length} object${deps.length === 1 ? '' : 's'}. There is no cascade.`,
       {
         sqlState: 'KE008',
         reasons: reasonsOf(

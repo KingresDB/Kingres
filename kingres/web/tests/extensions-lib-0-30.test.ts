@@ -185,6 +185,31 @@ describe('the state of a switch', () => {
     expect(switchView(entry({ sw: { canTurnOn: false, canTurnOff: true } })).disabled).toBe(true)
   })
 
+  it('a library that is not loaded yet keeps the switch usable (the plan adds the library first); other blockers with it do not', () => {
+    const lib = switchView(
+      entry({ sw: { canTurnOn: false, blockers: [blocker('libraryNotPreloaded', ['a'])] } }),
+    )
+    expect(lib).toMatchObject({ disabled: false, libraryStep: true })
+    const both = switchView(
+      entry({
+        sw: {
+          canTurnOn: false,
+          blockers: [blocker('libraryNotPreloaded'), blocker('packageMissing', ['b'])],
+        },
+      }),
+    )
+    expect(both).toMatchObject({ disabled: true, libraryStep: false })
+    // An installed extension is never "adding a library".
+    expect(
+      switchView(
+        entry({
+          installed: true,
+          sw: { canTurnOff: false, blockers: [blocker('libraryNotPreloaded')] },
+        }),
+      ).libraryStep,
+    ).toBe(false)
+  })
+
   it('a refused entry shows a disabled switch with the reason of the registry', () => {
     const v = switchView(
       entry({

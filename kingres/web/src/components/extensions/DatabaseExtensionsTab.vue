@@ -201,7 +201,11 @@ function reasonId(e: DatabaseExtensionCatalogueEntry): string {
                     :disabled="switchView(e).disabled || planning !== null || !mayChange(e)"
                     :label="`${e.installed ? 'Turn off' : 'Turn on'} ${e.name}`"
                     :describedby="
-                      switchView(e).disabled ? reasonId(e) : mayChange(e) ? undefined : roleId(e)
+                      switchView(e).disabled || switchView(e).libraryStep
+                        ? reasonId(e)
+                        : mayChange(e)
+                          ? undefined
+                          : roleId(e)
                     "
                     @toggle="toggle(e)"
                   />
@@ -213,7 +217,7 @@ function reasonId(e: DatabaseExtensionCatalogueEntry): string {
                     }}
                   </p>
                   <div
-                    v-if="switchView(e).disabled"
+                    v-if="switchView(e).disabled || switchView(e).libraryStep"
                     :id="reasonId(e)"
                     class="reason"
                     data-testid="switch-reason"
@@ -286,7 +290,6 @@ function reasonId(e: DatabaseExtensionCatalogueEntry): string {
     :database="name"
     :plan="plan"
     @close="plan = null"
-    @done="plan = null"
     @add-library="addLibrary"
   />
   <PreloadChangeDialog

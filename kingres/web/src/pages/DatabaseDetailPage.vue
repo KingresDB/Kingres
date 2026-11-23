@@ -314,12 +314,12 @@ function storageBlocked(t: Table): string {
                           v-if="t.classes.includes('plain')"
                           op="distributeTable"
                           small
-                          :disabled="!shardingOn"
-                          :blocked-reason="featureLocks.reason('distributeTable')"
-                          :data-testid="`distribute-${t.name}`"
-                          :title="
-                            shardingOn ? undefined : 'Turn on sharding for this database first.'
+                          :blocked-reason="
+                            shardingOn
+                              ? featureLocks.reason('distributeTable')
+                              : 'Turn on sharding for this database first.'
                           "
+                          :data-testid="`distribute-${t.name}`"
                           @click="distributing = t"
                         >
                           Distribute table

@@ -93,6 +93,11 @@ export interface SwitchView {
   /** The switch cannot be used now; the blockers say why and what to do. */
   disabled: boolean
   blockers: SwitchBlocker[]
+  /**
+   * The only thing in the way of turning it on is a preload library that is not loaded everywhere yet. The switch stays usable:
+   * it opens the plan, whose first step is "Add the library (restart needed)"; the extension is turned on afterwards.
+   */
+  libraryStep: boolean
 }
 
 /**
@@ -105,7 +110,13 @@ export function switchView(entry: DatabaseExtensionCatalogueEntry): SwitchView {
   const on = entry.installed
   const refused = entry.status === 'refused'
   const allowed = on ? entry.switch.canTurnOff : entry.switch.canTurnOn
-  const disabled = refused || !allowed
+  const libraryStep =
+    !on &&
+    !refused &&
+    !allowed &&
+    entry.switch.blockers.length > 0 &&
+    entry.switch.blockers.every((b) => b.code === 'libraryNotPreloaded')
+  const disabled = (refused || !allowed) && !libraryStep
   let blockers = entry.switch.blockers
   if (disabled && blockers.length === 0) {
     blockers = [
@@ -122,7 +133,7 @@ export function switchView(entry: DatabaseExtensionCatalogueEntry): SwitchView {
       },
     ]
   }
-  return { on, refused, disabled, blockers }
+  return { on, refused, disabled, blockers, libraryStep }
 }
 
 /** The words for the state of an entry's chip. */
