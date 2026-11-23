@@ -43,6 +43,9 @@ func (r *Registry) ValidatePreload(fixed, extra []string) []PreloadProblem {
 	return out
 }
 
+// SortedExtra returns the libraries in the order of the registry's rank.
+func (r *Registry) SortedExtra(libs []string) []string { return r.sortByRank(libs) }
+
 // Effective returns the value of shared_preload_libraries: the fixed head, then the extra libraries by rank. It refuses a list that ValidatePreload refuses.
 func (r *Registry) Effective(fixed, extra []string) ([]string, error) {
 	if p := r.ValidatePreload(fixed, extra); len(p) > 0 {

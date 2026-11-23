@@ -84,7 +84,7 @@ func extErr(code problem.Code, format string, a ...any) *extError {
 // callError makes the error travel over the internal API with its code.
 func (e *extError) callError() *internalapi.CallError {
 	status := http.StatusConflict
-	if e.code == problem.ExtensionUnavailable {
+	if e.code == problem.ExtensionUnavailable || e.code == problem.ExtensionNotListed || e.code == problem.ExtensionRefused {
 		status = http.StatusUnprocessableEntity
 	}
 	return &internalapi.CallError{Status: status, Code: string(e.code), Message: e.msg}
@@ -94,6 +94,8 @@ func (e *extError) callError() *internalapi.CallError {
 var extensionCodes = map[string]bool{
 	string(problem.ExtensionUnavailable): true, string(problem.ExtensionVersionMismatch): true,
 	string(problem.SketchHashMismatch): true, string(problem.ExtensionMissing): true,
+	string(problem.ExtensionNotListed): true, string(problem.ExtensionRefused): true, string(problem.ServerRequirementMissing): true,
+	string(problem.ExtensionHasDependents): true, string(problem.FeatureLocked): true, string(problem.PreloadRolledBack): true,
 }
 
 // asExtError turns the answer of another server (or of this one) into an extError when it carries one of the codes, and returns any other error as it is.
@@ -375,6 +377,12 @@ func (o *Ops) settingsLocal(ctx context.Context, p settingsOp) ([]string, error)
 
 // applyExtensionKind runs the kinds of this file for ApplyLocal; it reports whether the kind was one of them.
 func (o *Ops) applyExtensionKind(ctx context.Context, kind string, raw []byte) (bool, error) {
+	if ok, err := o.applyPreloadKind(ctx, kind, raw); ok {
+		return true, err
+	}
+	if ok, err := o.applyExtTaskKind(ctx, kind, raw); ok {
+		return true, err
+	}
 	switch kind {
 	case ApplyExtensionCheck, ApplyExtensionInstall, ApplyExtensionVerify:
 		var p extensionOp

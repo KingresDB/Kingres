@@ -18,7 +18,9 @@ func preloadRegistry(t *testing.T) *Registry {
 		e := Entry{Name: name, Summary: name, Status: status, Classes: []string{"preload"}, Placement: PlacementPerNode, Preload: []string{lib}, PreloadRank: rank, NeedsPreload: true, Versions: ver}
 		return e
 	}
-	r, err := New(File{Revision: 1, Entries: []Entry{mk("x30", "lib30", 30, StatusSupported), mk("x10", "lib10", 10, StatusSupported), mk("x20", "lib20", 20, StatusSupported)}})
+	x20 := mk("x20", "lib20", 30, StatusSupported)
+	x20.NeedsPreload = false // a hook that may be loaded without its extension
+	r, err := New(File{Revision: 1, Entries: []Entry{mk("x30", "lib30", 10, StatusSupported), mk("x10", "lib10", 20, StatusSupported), x20}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +33,7 @@ func TestEffectiveOrdersByRankNotByInput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"kingres_shard", "kingres_ledger", "kingres_columnar", "lib10", "lib20", "lib30"}
+	want := []string{"kingres_shard", "kingres_ledger", "kingres_columnar", "lib30", "lib10", "lib20"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("effective = %v, want %v", got, want)
 	}
@@ -116,6 +118,7 @@ func insts() []Instance {
 		{Server: "s1", ID: 4, Role: "standby", Group: 1},
 		{Server: "s3", ID: 5, Role: "primary", Group: 2}, // no standby: an outage
 		{Server: "s2", ID: 6, Role: "standby", Group: 3},
+		{Server: "s1", ID: 9, Role: "standby", Group: 1}, // the same server and group as 4: the id decides
 	}
 }
 
@@ -129,11 +132,11 @@ func idsOf(in []Instance) []int {
 
 func TestRestartOrder(t *testing.T) {
 	// Add: standbys first (groups ascending, the map group last), then primaries the same way.
-	if got := idsOf(RestartOrder(DirectionAdd, insts())); !reflect.DeepEqual(got, []int{4, 6, 2, 3, 5, 1}) {
+	if got := idsOf(RestartOrder(DirectionAdd, insts())); !reflect.DeepEqual(got, []int{4, 9, 6, 2, 3, 5, 1}) {
 		t.Errorf("add order = %v", got)
 	}
 	// Remove: primaries first, then standbys, the map group last in each phase.
-	if got := idsOf(RestartOrder(DirectionRemove, insts())); !reflect.DeepEqual(got, []int{3, 5, 1, 4, 6, 2}) {
+	if got := idsOf(RestartOrder(DirectionRemove, insts())); !reflect.DeepEqual(got, []int{3, 5, 1, 4, 9, 6, 2}) {
 		t.Errorf("remove order = %v", got)
 	}
 	if RestartOrder(DirectionNone, insts()) != nil || RestartOrder("", insts()) != nil {
@@ -178,9 +181,12 @@ func TestOutage(t *testing.T) {
 
 func TestRemovalBlockers(t *testing.T) {
 	r := preloadRegistry(t)
-	got := r.RemovalBlockers([]string{"lib10", "lib20", "lib30"}, map[string][]string{"x10": {"db1", "db2"}, "x30": nil})
+	got := r.RemovalBlockers([]string{"lib10", "lib20", "lib30"}, map[string][]string{"x10": {"db1", "db2"}, "x20": {"db3"}, "x30": nil})
 	if len(got) != 1 || len(got["lib10"]) != 1 || got["lib10"][0] != "x10 (db1, db2)" {
 		t.Fatalf("blockers = %v", got)
+	}
+	if got := r.NeedingLibrary("lib20"); len(got) != 0 {
+		t.Fatalf("an entry that does not need its library loaded is not listed: %v", got)
 	}
 	if len(r.RemovalBlockers(nil, map[string][]string{"x10": {"db1"}})) != 0 {
 		t.Fatal("nothing removed, nothing blocked")

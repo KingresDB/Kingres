@@ -154,7 +154,7 @@ func (m *Manager) EnsureConfig(id int) (bool, error) {
 	if preloadDiffers(string(cur), want) {
 		m.log.Warn("shared_preload_libraries of an instance is brought up to date; it takes effect when the instance is restarted (standbys first), and until then a columnar table cannot be written",
 			"instance", id, "now", preloadOf(string(cur)), "next", want)
-		if want != PreloadLibraries {
+		if !strings.HasPrefix(want, PreloadLibraries) {
 			m.log.Warn("the installation has no kingres_columnar library: the instance does not preload it, and columnar storage is not available on this server", "instance", id)
 		}
 	}
@@ -236,6 +236,18 @@ func libraryIn(list, lib string) bool {
 // tables), the library stays in the list and a warning says that the instance will not start until the library is back. A new instance, which never had it, gets
 // the list without it.
 func (m *Manager) preloadListFor(id int) string {
+	head := m.fixedPreloadFor(id)
+	extras, err := m.ExtraPreload()
+	if err != nil {
+		m.log.Warn("the extra preload list of this server is not valid and is left out", "error", err)
+		return head
+	}
+	return withExtras(head, extras)
+}
+
+// fixedPreloadFor is the fixed head for an instance: PreloadLibraries, without kingres_columnar when the installation has no library file for it and the
+// instance never had it.
+func (m *Manager) fixedPreloadFor(id int) string {
 	if m.libraryExists(columnarLibrary) {
 		return PreloadLibraries
 	}

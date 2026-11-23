@@ -680,7 +680,7 @@ for (const [n, prop] of [['SetupTaskSummary', 'detail'], ['NodeStateInfo', 'inte
     if (!schemas.ClusterOverview?.properties?.[n]) fail('ClusterOverview', n + ' is missing');
     if ((schemas.ClusterOverview?.required ?? []).includes(n)) fail('ClusterOverview', n + ' must stay optional (additive change)');
   }
-  for (const needle of ['nothing is downloaded', 'extensions.allowUnlisted', 'never overrides']) if (!opDesc('installDatabaseExtension').includes(needle)) fail('installDatabaseExtension', 'description must mention ' + needle);
+  for (const needle of ['nothing is downloaded', 'extensions-allow-unlisted', 'never overrides']) if (!opDesc('installDatabaseExtension').includes(needle)) fail('installDatabaseExtension', 'description must mention ' + needle);
   if (JSON.stringify(Object.keys(schemas.ExtensionCatalogEntry?.properties ?? {}).filter((k) => /url|download/i.test(k))) !== '[]') fail('ExtensionCatalogEntry', 'has no download or URL member');
   if (!(schemas.DatabaseFeatureSet?.required ?? []).includes('source')) fail('DatabaseFeatureSet', 'source must be required (it says whether the answer waits for the extension view)');
 }

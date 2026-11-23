@@ -54,8 +54,21 @@ func TestEmbeddedRegistry(t *testing.T) {
 	if libs := r.PreloadLibraries(); len(libs) != 1 || libs[0] != "pg_stat_statements" {
 		t.Errorf("libraries %v", libs)
 	}
-	// Every supported entry has a recipe next to the registry, and no binary is kept there.
-	for name := range supported {
+}
+
+// Every supported entry has a recipe next to the registry.
+func TestEverySupportedEntryHasARecipe(t *testing.T) {
+	if _, err := os.Stat("../../../extensions/extensions.yaml"); err != nil {
+		t.Skip("the registry files of kingres/extensions are not beside a test binary that runs outside the source tree")
+	}
+	for _, e := range Default().Entries() {
+		if e.Status == StatusRefused {
+			if _, err := os.Stat("../../../extensions/" + e.Name); err == nil {
+				t.Errorf("%s is refused and has a recipe", e.Name)
+			}
+			continue
+		}
+		name := e.Name
 		b, err := os.ReadFile("../../../extensions/" + name + "/recipe.yaml")
 		if err != nil {
 			t.Errorf("%s has no recipe: %v", name, err)

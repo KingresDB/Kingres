@@ -90,6 +90,19 @@ func hex64(s string) bool {
 	return true
 }
 
+// FilePaths returns the paths of the files that the entry lists, for every major, without duplicates.
+func (e Entry) FilePaths() []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, f := range e.Files {
+		if !seen[f.Path] {
+			seen[f.Path] = true
+			out = append(out, f.Path)
+		}
+	}
+	return out
+}
+
 // FilesFor returns the files the entry lists for a PostgreSQL major.
 func (e Entry) FilesFor(major int) []BundledFile {
 	var out []BundledFile

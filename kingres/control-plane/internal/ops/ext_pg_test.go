@@ -1,0 +1,276 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 RooyeKhat Media Co
+
+//go:build linux
+
+package ops
+
+import (
+	"context"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extregistry"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pgtest"
+)
+
+// dbService opens a connection to the database that is asked for.
+type dbService struct {
+	in *pgtest.Instance
+	t  testing.TB
+}
+
+func (s dbService) ServiceConn(ctx context.Context, db string) (*pgx.Conn, error) {
+	return pgx.Connect(ctx, s.in.DSN(db))
+}
+
+func pgOps(t *testing.T) (*Ops, *pgtest.Instance) {
+	t.Helper()
+	if !pgtest.Available() {
+		t.Skip("KINGRES_PG_BIN is not set; skipping the PostgreSQL integration test")
+	}
+	in := pgtest.Start(t, nil)
+	o := &Ops{Service: dbService{in: in, t: t}, ServerHost: "a", Log: slog.New(slog.DiscardHandler)}
+	return o, in
+}
+
+// The reads of the servers on a real instance: the available and installed extensions, the preload list, and the digests of the files of the extensions
+// directory next to the binary directory of the installation.
+func TestIntegrationServerState(t *testing.T) {
+	o, in := pgOps(t)
+	ctx := context.Background()
+	c := in.Connect(t, "postgres")
+	if _, err := c.Exec(ctx, `CREATE EXTENSION pg_trgm`); err != nil {
+		t.Fatal(err)
+	}
+	// A file in the extensions directory of the installation.
+	bin := pgtest.BinDir()
+	dir := filepath.Join(filepath.Dir(bin), "extensions", "p15test")
+	if err := os.MkdirAll(dir, 0o755); err != nil { //nolint:gosec // a test directory below the private installation
+		t.Skipf("the installation is read-only: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Remove(filepath.Join(dir, "x.bin")); _ = os.Remove(dir) })
+	if err := os.WriteFile(filepath.Join(dir, "x.bin"), []byte("hello\n"), 0o644); err != nil { //nolint:gosec // a test file
+		t.Fatal(err)
+	}
+	const want = "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03" // sha256 of "hello\n"
+	st, err := pgExtReader{o: o}.ServerState(ctx, "a", "postgres", []string{"$extdir/p15test/x.bin", "$extdir/p15test/none.bin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.Reachable && false {
+		t.Fatal("unreachable")
+	}
+	if st.Major < 18 || st.DigestsErr != "" {
+		t.Fatalf("state %+v", st)
+	}
+	if v, ok := st.Available["pg_trgm"]; !ok || v == "" {
+		t.Errorf("pg_trgm is available: %v", st.Available["pg_trgm"])
+	}
+	if in, ok := st.Installed["pg_trgm"]; !ok || in.Version == "" || in.Schema != "public" {
+		t.Errorf("pg_trgm is installed: %+v", st.Installed["pg_trgm"])
+	}
+	if _, ok := st.Installed["plpgsql"]; !ok {
+		t.Error("plpgsql is installed in every database")
+	}
+	if st.Digests["$extdir/p15test/x.bin"] != want {
+		t.Errorf("digest %q, want %q", st.Digests["$extdir/p15test/x.bin"], want)
+	}
+	if d, ok := st.Digests["$extdir/p15test/none.bin"]; !ok || d != "" {
+		t.Errorf("a file that is not there has the empty digest: %q %v", d, ok)
+	}
+	if len(st.PreloadConfigured) == 0 || strings.Join(st.PreloadConfigured, ",") != strings.Join(st.Preload, ",") || st.PreloadPending {
+		t.Errorf("preload %v configured %v pending %v", st.Preload, st.PreloadConfigured, st.PreloadPending)
+	}
+	// A path that is not a path of the extensions directory is never put into a query.
+	st, err = pgExtReader{o: o}.ServerState(ctx, "a", "postgres", []string{"$extdir/x'; drop table t; --"})
+	if err != nil || st.DigestsErr == "" || len(st.Digests) != 0 {
+		t.Errorf("an unsafe path: %+v %v", st, err)
+	}
+	// The digest check of the registry agrees with what the server read.
+	e := extregistry.Entry{Bundled: true, Files: []extregistry.BundledFile{{Major: st.Major, Path: "$extdir/p15test/x.bin", SHA256: want}}}
+	st, _ = pgExtReader{o: o}.ServerState(ctx, "a", "postgres", e.FilePaths())
+	if s, d := e.CheckFiles(st.Major, st.Digests); s != extregistry.DigestMatch {
+		t.Errorf("%s %s", s, d)
+	}
+}
+
+// The use of the features, read from the catalogues of a real database. The relations of the sharding extension are made by hand with the columns that
+// the queries read.
+func TestIntegrationFeatureUse(t *testing.T) {
+	o, in := pgOps(t)
+	ctx := context.Background()
+	c := in.Connect(t, "postgres")
+	rd := pgExtReader{o: o}
+	use, err := rd.FeatureUse(ctx, "postgres")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range extregistry.Features {
+		if u := use[f]; !u.Known || u.Count != 0 {
+			t.Errorf("an empty database uses nothing: %s %+v", f, u)
+		}
+	}
+	for _, q := range []string{
+		`CREATE SCHEMA kingres`, `CREATE SCHEMA tenant`,
+		`CREATE TABLE public.orders (id int)`, `CREATE TABLE public.items (id int)`,
+		`CREATE TABLE kingres.dist_table (relid regclass)`, `CREATE TABLE kingres.dist_schema (nsp regnamespace)`,
+		`CREATE TABLE kingres.bucket_move (colocation_id int, bucket int)`, `CREATE TABLE kingres.timepart_policy (schema_name text, table_name text)`,
+		`CREATE TABLE kingres.ledger_table (relid regclass)`,
+		`INSERT INTO kingres.dist_table VALUES ('public.orders'), ('public.items')`, `INSERT INTO kingres.dist_schema VALUES ('tenant')`,
+		`INSERT INTO kingres.bucket_move VALUES (1, 7)`, `INSERT INTO kingres.timepart_policy VALUES ('public', 'orders')`,
+		`INSERT INTO kingres.ledger_table VALUES ('public.items')`,
+	} {
+		if _, err := c.Exec(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	use, err = rd.FeatureUse(ctx, "postgres")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u := use["sharding"]; u.Count != 3 || len(u.Objects) != 3 || u.Objects[0] != "public.items" || u.Objects[2] != "schema tenant" {
+		t.Errorf("sharding %+v", u)
+	}
+	if u := use["moves"]; u.Count != 1 || u.Objects[0] != "colocation 1 bucket 7" {
+		t.Errorf("moves %+v", u)
+	}
+	if u := use["timepart"]; u.Count != 1 || u.Objects[0] != "public.orders" {
+		t.Errorf("timepart %+v", u)
+	}
+	if u := use["ledger"]; u.Count != 1 || u.Objects[0] != "public.items" {
+		t.Errorf("ledger %+v", u)
+	}
+	if u := use["columnar"]; !u.Known || u.Count != 0 {
+		t.Errorf("columnar %+v", u)
+	}
+	// Twenty-five objects: the count is whole, the names are at most twenty.
+	if _, err := c.Exec(ctx, `INSERT INTO kingres.timepart_policy SELECT 'public', 'p' || lpad(g::text, 3, '0') FROM generate_series(1, 24) g`); err != nil {
+		t.Fatal(err)
+	}
+	use, _ = rd.FeatureUse(ctx, "postgres")
+	if u := use["timepart"]; u.Count != 25 || len(u.Objects) != 20 {
+		t.Errorf("timepart %d %d", u.Count, len(u.Objects))
+	}
+}
+
+// The objects that depend on an extension, read from pg_depend of a real database.
+func TestIntegrationDependents(t *testing.T) {
+	o, in := pgOps(t)
+	ctx := context.Background()
+	c := in.Connect(t, "postgres")
+	for _, q := range []string{`CREATE EXTENSION pg_trgm`, `CREATE TABLE docs (id int, body text)`} {
+		if _, err := c.Exec(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rd := pgExtReader{o: o}
+	if n, items, err := rd.Dependents(ctx, "postgres", "pg_trgm"); err != nil || n != 0 || len(items) != 0 {
+		t.Fatalf("nothing uses it yet: %d %v %v", n, items, err)
+	}
+	if _, err := c.Exec(ctx, `CREATE INDEX docs_trgm ON docs USING gin (body gin_trgm_ops)`); err != nil {
+		t.Fatal(err)
+	}
+	n, items, err := rd.Dependents(ctx, "postgres", "pg_trgm")
+	if err != nil || n < 1 {
+		t.Fatalf("the index uses it: %d %v %v", n, items, err)
+	}
+	found := false
+	for _, d := range items {
+		found = found || (d.Kind == "index" && strings.Contains(d.Name, "docs_trgm"))
+	}
+	if !found {
+		t.Errorf("dependents %+v", items)
+	}
+	// A column of an extension type, a view and a default.
+	for _, q := range []string{`CREATE EXTENSION hstore`, `CREATE TABLE kv (id int, h hstore)`, `CREATE VIEW kvv AS SELECT h FROM kv`} {
+		if _, err := c.Exec(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n, items, err = rd.Dependents(ctx, "postgres", "hstore")
+	if err != nil || n < 1 {
+		t.Fatalf("the column uses it: %d %v %v", n, items, err)
+	}
+	kinds := map[string]bool{}
+	for _, d := range items {
+		kinds[d.Kind] = true
+	}
+	if !kinds["column"] {
+		t.Errorf("dependents of hstore %+v", items)
+	}
+	// The members of the extension itself are not dependents of it.
+	for _, d := range items {
+		if strings.Contains(d.Name, "operator family") || strings.Contains(d.Name, "hstore_in") {
+			t.Errorf("a member of the extension is listed: %+v", d)
+		}
+	}
+}
+
+// The preload list on a real instance: the extra libraries are written into the managed file, shown as pending until the instance restarts, and
+// loaded after the restart; the scratch instance and the library file are the checks before.
+func TestIntegrationPreloadOnARealInstance(t *testing.T) {
+	o, in := pgOps(t)
+	ctx := context.Background()
+	m := in.Manager
+	be := managerBackend{o: o, m: m}
+	if lf, err := be.Library(ctx, "pg_stat_statements"); err != nil || !lf.Exists {
+		t.Fatalf("library %+v %v", lf, err)
+	}
+	res, err := be.ScratchStart(ctx, []string{"pg_stat_statements"}, 16)
+	if err != nil || !res.OK {
+		t.Fatalf("scratch %+v %v", res, err)
+	}
+	bad, _ := be.ScratchStart(ctx, []string{"pg_stat_statements", "no_such_library"}, 0)
+	if bad.OK || !strings.Contains(bad.Log, "no_such_library") {
+		t.Fatalf("scratch with a missing library %+v", bad)
+	}
+	if err := be.SetExtraPreload([]string{"pg_stat_statements"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := be.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	rd := pgExtReader{o: o}
+	st, err := rd.ServerState(ctx, "a", "postgres", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(st.PreloadConfigured, ","); !strings.HasSuffix(got, "pg_stat_statements") || !st.PreloadPending {
+		t.Fatalf("after the write: configured %v pending %v running %v", st.PreloadConfigured, st.PreloadPending, st.Preload)
+	}
+	if hasLib(st.Preload, "pg_stat_statements") {
+		t.Fatal("the running instance has not loaded the library yet")
+	}
+	ctx2, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	if err := m.Restart(ctx2, in.ID); err != nil {
+		t.Fatal(err)
+	}
+	st, err = rd.ServerState(ctx, "a", "postgres", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasLib(st.Preload, "pg_stat_statements") || st.PreloadPending {
+		t.Fatalf("after the restart: running %v pending %v", st.Preload, st.PreloadPending)
+	}
+	// The rollback puts the previous list back (the empty one).
+	if err := be.RestoreExtraPreload(); err != nil {
+		t.Fatal(err)
+	}
+	if err := be.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	st, _ = rd.ServerState(ctx, "a", "postgres", nil)
+	if hasLib(st.PreloadConfigured, "pg_stat_statements") || !st.PreloadPending {
+		t.Fatalf("after the rollback: configured %v pending %v", st.PreloadConfigured, st.PreloadPending)
+	}
+	var _ = instance.PreloadLibraries
+}

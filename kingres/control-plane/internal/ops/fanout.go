@@ -145,7 +145,8 @@ func (o *Ops) ApplyLocal(ctx context.Context, kind string, raw json.RawMessage) 
 		return o.Local.DropRole(ctx, p.Name)
 	case ApplyLedgerClient:
 		return o.ledgerClientApply(ctx, raw)
-	case ApplyExtensionCheck, ApplyExtensionInstall, ApplyExtensionVerify, ApplyDatabaseSettings:
+	case ApplyExtensionCheck, ApplyExtensionInstall, ApplyExtensionVerify, ApplyDatabaseSettings, ApplyExtensionPackages, ApplyExtensionRequirements, ApplyExtensionReadBack,
+		ApplyPreloadCheck, ApplyPreloadWrite, ApplyPreloadRollback, ApplyPreloadRestart:
 		_, err := o.applyExtensionKind(ctx, kind, raw)
 		return err
 	case ApplyGrant:

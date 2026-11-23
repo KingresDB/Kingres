@@ -106,6 +106,12 @@ func TestColour(t *testing.T) {
 	}
 }
 
+func TestIsVerified(t *testing.T) {
+	if !(Entry{}).IsVerified() || !(Entry{Verified: b(true)}).IsVerified() || (Entry{Verified: b(false)}).IsVerified() {
+		t.Fatal("verified unless the file says false")
+	}
+}
+
 func TestRevisionFollowsTheContent(t *testing.T) {
 	a, bb := good(), good()
 	if Revision(a) != Revision(bb) || len(Revision(a)) != 16 {

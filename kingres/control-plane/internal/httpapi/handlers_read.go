@@ -41,6 +41,11 @@ func (s *Server) getCluster(_ *call, w http.ResponseWriter, r *http.Request) err
 	if out.Rebalance.Reasons == nil {
 		out.Rebalance.Reasons = []string{}
 	}
+	if s.deps.Ops != nil {
+		if flag, why := s.deps.Ops.ClusterUnsupported(); flag {
+			out.Unsupported, out.UnsupportedReasons = true, why
+		}
+	}
 	s.writeJSON(w, r, http.StatusOK, out)
 	return nil
 }
