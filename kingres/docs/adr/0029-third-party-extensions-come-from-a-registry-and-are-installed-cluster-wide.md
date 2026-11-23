@@ -1,0 +1,42 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+# ADR 0029: Third-party extensions come from a registry and are installed cluster-wide, in one transaction
+
+- Status: Proposed
+- Date: 2026-11-23
+- Source: [../design/extension-management-phase15.md](../design/extension-management-phase15.md); `contrib/kingres_shard/src/schema_ddl.c` (`T_CreateExtensionStmt`), `contrib/kingres_shard/README.md` ("Objects of extensions"), `kingres/control-plane/internal/instance/render.go` (`PreloadLibraries`)
+
+## Context
+
+`CREATE EXTENSION` runs on the node the user is connected to and nowhere else. The sharding extension refuses only the form with
+`SCHEMA <distributed schema>`; `add_node` copies KingresDB's own extensions only; the preload list is a constant that `kingresd` manages;
+pushdown ships objects of one compiled-in extension (`kingres_sketch`) and accepts every `IMMUTABLE` C function of a listed extension, which is safe only
+because KingresDB wrote that extension. Users will want pgvector, PostGIS, pg_cron, pgaudit and others. Left as it is, an extension exists on one node,
+a distributed table cannot be made on a new node, a library that is not preloaded is found at the first failure, and unreviewed C code runs inside every server.
+
+## Decision
+
+1. A **registry** (one reviewed file, `extensions.yaml`) is the allowlist. It is compiled into `kingres_shard` and embedded in `kingresd` by a generator, and the two are
+   compared by a test and by `check_cluster`. An extension that is not in it is refused at `CREATE EXTENSION` with SQLSTATE class `KE` (`KE001` unlisted, `KE002` refused,
+   `KE003` nodes disagree, `KE004` server prerequisite missing, `KE005` use refused). A superuser setting (`allow_unlisted_extensions`) lets an unlisted extension through
+   as `unmanaged`, audited and reported; it never bypasses `KE002`.
+2. A listed extension is created, updated and dropped on every node of its placement in **one two-phase transaction**, from SQL (the utility hook) and from the REST task (the
+   same SQL function), after a probe has checked exact version, schema and library digest on every node. `add_node` installs the managed extensions on the new node before any
+   table; a standby is checked for files and preload. Upgrade takes a coordinated restore point; removal is never cascaded.
+3. **Preload is a cluster-wide ordered list**: the three KingresDB libraries first and fixed, then registry libraries by rank. A change is checked on every server (file, digest, and a scratch
+   instance started with the new list) before any file is written, restarted standbys first when adding and primaries first when removing, and rolled back if a server does not start.
+4. **Pushdown of a third-party extension uses a curated list of exact signatures per version**, not "every immutable function", with the fingerprint (version, schema, library digest, system-library
+   versions) in the shipped-statement marker and the complete-scan equivalence proof (ADR 0022) before an object enters the list.
+5. **Binaries are rebuilt against KingresDB's `pg_config`**; a PGDG or Pigsty binary is never loaded. The registry holds the digests of the project's builds, and an ABI guard in the build
+   pins the layout of the structs that extensions use.
+6. Conflicting extensions (Citus, TimescaleDB, other table-storage engines for distributed use, multi-master replicators, pg_partman on distributed tables) are refused with a reason.
+
+## Consequences
+
+- A user sees one answer for an extension on any node, and the console and `psql` give the same safety.
+- Every new extension costs a recipe, a registry entry and a passing matrix on both majors: slower than "install what you like", by design.
+- The registry has two generated copies; a drift is a test failure.
+- An upgrade that turns out wrong has the restore point as the only way back for an extension without a downgrade script.
+- The first revision refuses TimescaleDB; users who need it wait for a later decision (open question 2 of the design).
+- `kingresd` does not install operating-system packages; operators install the signed packages, and `kingresd` verifies them (open question 1).
+
+Depends on **[Needs verification]** items of the design: the hook chain order with other extensions, WAL behaviour of third-party access methods, machine-dependence of floating point in pgvector and GEOS.
