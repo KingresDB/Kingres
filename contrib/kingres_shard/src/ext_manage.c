@@ -1200,9 +1200,10 @@ kingres_shard_ext_new_node_install(const char *host, int port)
 	conn = kingres_shard_connect_control(host, port, &err);
 	if (conn == NULL)
 		ereport(ERROR,
-				(errcode(ERRCODE_CONNECTION_FAILURE),
-				 errmsg("could not connect to the new node %s:%d to make the managed extensions", host, port),
-				 errdetail_internal("%s", err ? err : "")));
+				(errcode(ERRCODE_SQLCLIENT_UNABLE_TO_ESTABLISH_SQLCONNECTION),
+				 errmsg("could not connect to node %s:%d", host, port),
+				 errdetail_internal("%s", err ? err : ""),
+				 errhint("The managed extensions of the cluster are made on a new node before anything else.")));
 	/*
 	 * A node that already belongs to a cluster is refused before anything is changed on it: the extensions are committed on the node at the end of
 	 * this function, and add_node checks the same thing later, after kingres_shard is made there (review M4).

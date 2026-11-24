@@ -20956,7 +20956,7 @@ REVOKE ALL ON FUNCTION kingres.internal_close_function(regprocedure) FROM PUBLIC
 -- check_cluster: what is different between the nodes in extensions
 -- ---------------------------------------------------------------------------
 
-CREATE FUNCTION kingres.internal_check_extensions()
+CREATE FUNCTION kingres.internal_check_extensions(p_skip int[] DEFAULT '{}')
     RETURNS TABLE (check_name text, node_id int, object text, detail text)
     LANGUAGE plpgsql
     SET search_path = pg_catalog, kingres, pg_temp
@@ -20981,9 +20981,9 @@ BEGIN
             RETURN NEXT;
         END IF;
     END LOOP;
-    FOR n IN SELECT nd.node_id AS id FROM kingres.node nd WHERE nd.is_active AND nd.role OPERATOR(pg_catalog.=) 'primary' AND nd.node_id OPERATOR(pg_catalog.<>) COALESCE(v_loc, 0) ORDER BY nd.node_id LOOP
+    FOR n IN SELECT nd.node_id AS id FROM kingres.node nd WHERE nd.is_active AND nd.role OPERATOR(pg_catalog.=) 'primary' AND nd.node_id OPERATOR(pg_catalog.<>) COALESCE(v_loc, 0) AND NOT (nd.node_id OPERATOR(pg_catalog.=) ANY (p_skip)) ORDER BY nd.node_id LOOP
         BEGIN
-            v_rev := kingres.internal_exec_scalar(n.id, 'SELECT kingres.extension_registry_version()', 20000);
+            v_rev := kingres.internal_exec_scalar(n.id, 'SELECT kingres.extension_registry_version()');
             IF v_rev IS DISTINCT FROM kingres.extension_registry_version() THEN
                 check_name := 'registry_differs'; node_id := n.id; object := 'kingres.extension_registry_version';
                 detail := pg_catalog.format('node %s has registry %s and this node %s: the nodes run another build of kingres_shard', n.id, v_rev, kingres.extension_registry_version());
@@ -20993,7 +20993,7 @@ BEGIN
             FOR x IN SELECT pg_catalog.split_part(i.item, ' ', 1) AS name, pg_catalog.split_part(i.item, ' ', 2) AS version, pg_catalog.split_part(i.item, ' ', 3) AS state
                        FROM pg_catalog.unnest(pg_catalog.string_to_array(kingres.internal_exec_scalar(n.id,
                             'SELECT COALESCE(pg_catalog.string_agg(r.name OPERATOR(pg_catalog.||) '' '' OPERATOR(pg_catalog.||) r.version OPERATOR(pg_catalog.||) '' '' OPERATOR(pg_catalog.||) r.state, '','' ORDER BY r.name), '''') '
-                            'FROM kingres.extension_registry r WHERE r.state OPERATOR(pg_catalog.<>) ''managed''', 20000), ',')) AS i(item)
+                            'FROM kingres.extension_registry r WHERE r.state OPERATOR(pg_catalog.<>) ''managed'''), ',')) AS i(item)
                       WHERE i.item OPERATOR(pg_catalog.<>) ''
             LOOP
                 IF x.state OPERATOR(pg_catalog.=) 'unmanaged' THEN
@@ -21007,7 +21007,7 @@ BEGIN
             END LOOP;
             FOR x IN SELECT r.name, r.version, r.schema_name FROM kingres.extension_registry r WHERE r.state OPERATOR(pg_catalog.=) 'managed' ORDER BY r.name LOOP
                 v_ver := kingres.internal_exec_scalar(n.id,
-                    pg_catalog.format('SELECT e.extversion OPERATOR(pg_catalog.||) '' '' OPERATOR(pg_catalog.||) n.nspname FROM pg_catalog.pg_extension e JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) e.extnamespace WHERE e.extname OPERATOR(pg_catalog.=) %L', x.name::pg_catalog.text), 20000);
+                    pg_catalog.format('SELECT e.extversion OPERATOR(pg_catalog.||) '' '' OPERATOR(pg_catalog.||) n.nspname FROM pg_catalog.pg_extension e JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) e.extnamespace WHERE e.extname OPERATOR(pg_catalog.=) %L', x.name::pg_catalog.text));
                 IF v_ver IS NULL THEN
                     check_name := 'extension_missing'; node_id := n.id; object := x.name::pg_catalog.text;
                     detail := pg_catalog.format('extension %s %s is on this node and not on node %s', x.name, x.version, n.id);
@@ -21024,7 +21024,7 @@ BEGIN
     END LOOP;
 END;
 $$;
-REVOKE ALL ON FUNCTION kingres.internal_check_extensions() FROM PUBLIC;
+REVOKE ALL ON FUNCTION kingres.internal_check_extensions(int[]) FROM PUBLIC;
 
 ALTER FUNCTION kingres.check_cluster(interval) RENAME TO internal_check_cluster_09;
 CREATE FUNCTION kingres.check_cluster(p_prepared_older_than interval DEFAULT interval '5 minutes')
@@ -21032,9 +21032,19 @@ CREATE FUNCTION kingres.check_cluster(p_prepared_older_than interval DEFAULT int
     LANGUAGE plpgsql
     SET search_path = pg_catalog, kingres, pg_temp
     AS $$
+DECLARE
+    b      pg_catalog.record;
+    v_skip pg_catalog.int4[] := '{}';
 BEGIN
-    RETURN QUERY SELECT b.check_name, b.node_id, b.object, b.detail FROM kingres.internal_check_cluster_09(p_prepared_older_than) b;
-    RETURN QUERY SELECT e.check_name, e.node_id, e.object, e.detail FROM kingres.internal_check_extensions() e;
+    FOR b IN SELECT x.check_name, x.node_id, x.object, x.detail FROM kingres.internal_check_cluster_09(p_prepared_older_than) x LOOP
+        check_name := b.check_name; node_id := b.node_id; object := b.object; detail := b.detail;
+        RETURN NEXT;
+        IF b.check_name OPERATOR(pg_catalog.=) 'node_unreachable' AND b.node_id IS NOT NULL THEN
+            v_skip := pg_catalog.array_append(v_skip, b.node_id);
+        END IF;
+    END LOOP;
+    -- a node that the base check found not answering is not asked again (the time of check_cluster is bounded per node, t/207)
+    RETURN QUERY SELECT e.check_name, e.node_id, e.object, e.detail FROM kingres.internal_check_extensions(v_skip) e;
 END;
 $$;
 COMMENT ON FUNCTION kingres.check_cluster(interval) IS
