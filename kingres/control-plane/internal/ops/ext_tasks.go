@@ -75,13 +75,46 @@ func (p pgClusterExt) run(ctx context.Context, db, sql string, args ...any) erro
 	return keProblem(err)
 }
 
+// extensionCallProblem maps the errors of the extension functions that are not of the class KE (kingres_shard 0.10): the feature lock that could not be got within
+// kingres_shard.feature_lock_timeout (55P03, an operation or an action holds it: try again), a call refused for its isolation level (25001, the role of the service has a
+// default_transaction_isolation above read committed) and a caller that is refused (42501 from the checks of the extension; any other permission error is not this). Anything
+// else is returned as it is.
+func extensionCallProblem(err error, pe *pgconn.PgError) error {
+	var code problem.Code
+	switch {
+	case pe.Code == "55P03" && strings.Contains(pe.Message, "feature lock"):
+		code = problem.Conflict
+	case pe.Code == "25001" && strings.Contains(pe.Message, "READ COMMITTED"):
+		code = problem.ServerRequirementMissing
+	case pe.Code == "42501" && (strings.Contains(pe.Message, "for function internal_ext_apply") || strings.Contains(pe.Message, "for function internal_feature_") ||
+		strings.HasSuffix(pe.Message, "is for superusers")):
+		code = problem.Forbidden
+	default:
+		return err
+	}
+	msg := pe.Message
+	if pe.Detail != "" {
+		msg += ": " + pe.Detail
+	}
+	switch code {
+	case problem.Conflict:
+		msg += " (retry the task later)"
+	case problem.ServerRequirementMissing:
+		msg += " (the service role must run in READ COMMITTED)"
+	}
+	return extErr(code, "%s (SQLSTATE %s)", clipText(msg), pe.Code)
+}
+
 // keProblem turns an error of the sharding extension of the class KE (design, "Refusals") into the problem code that the REST API and the task record:
 // KE001 not listed, KE002 refused, KE003 the nodes disagree, KE004 and KE005 a prerequisite or a use that is refused, KE006 and KE007 a feature (in use
 // at the switch-on, locked afterwards), KE008 dependents. Any other error is returned as it is.
 func keProblem(err error) error {
 	var pe *pgconn.PgError
-	if err == nil || !errors.As(err, &pe) || len(pe.Code) != 5 || !strings.HasPrefix(pe.Code, "KE") {
+	if err == nil || !errors.As(err, &pe) || len(pe.Code) != 5 {
 		return err
+	}
+	if !strings.HasPrefix(pe.Code, "KE") {
+		return extensionCallProblem(err, pe)
 	}
 	var code problem.Code
 	switch pe.Code {

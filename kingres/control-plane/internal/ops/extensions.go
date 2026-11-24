@@ -90,6 +90,8 @@ func (e *extError) callError() *internalapi.CallError {
 	status := http.StatusConflict
 	if e.code == problem.ExtensionUnavailable || e.code == problem.ExtensionNotListed || e.code == problem.ExtensionRefused {
 		status = http.StatusUnprocessableEntity
+	} else if e.code == problem.Forbidden {
+		status = http.StatusForbidden
 	}
 	return &internalapi.CallError{Status: status, Code: string(e.code), Message: e.msg}
 }
