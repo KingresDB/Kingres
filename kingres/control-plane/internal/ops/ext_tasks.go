@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extregistry"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
@@ -70,7 +72,39 @@ func (p pgClusterExt) run(ctx context.Context, db, sql string, args ...any) erro
 	}
 	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
 	_, err = c.Exec(ctx, sql, args...)
-	return err
+	return keProblem(err)
+}
+
+// keProblem turns an error of the sharding extension of the class KE (design, "Refusals") into the problem code that the REST API and the task record:
+// KE001 not listed, KE002 refused, KE003 the nodes disagree, KE004 and KE005 a prerequisite or a use that is refused, KE006 and KE007 a feature (in use
+// at the switch-on, locked afterwards), KE008 dependents. Any other error is returned as it is.
+func keProblem(err error) error {
+	var pe *pgconn.PgError
+	if err == nil || !errors.As(err, &pe) || len(pe.Code) != 5 || !strings.HasPrefix(pe.Code, "KE") {
+		return err
+	}
+	var code problem.Code
+	switch pe.Code {
+	case ke001:
+		code = problem.ExtensionNotListed
+	case ke002:
+		code = problem.ExtensionRefused
+	case ke003:
+		code = problem.ExtensionVersionMismatch
+	case ke004, "KE005":
+		code = problem.ServerRequirementMissing
+	case ke006, ke007:
+		code = problem.FeatureLocked
+	case ke008:
+		code = problem.ExtensionHasDependents
+	default:
+		return err
+	}
+	msg := pe.Message
+	if pe.Detail != "" {
+		msg += ": " + pe.Detail
+	}
+	return extErr(code, "%s (SQLSTATE %s)", clipText(msg), pe.Code)
 }
 
 func (p pgClusterExt) Available(ctx context.Context, db string) (bool, error) {

@@ -662,6 +662,19 @@ Each increment builds on both majors, passes its own tests, and keeps the contra
 
 Increments 1, 3 and 3b touch `contrib/kingres_shard`; as the roadmap says, **only one line of work changes that extension at a time**, so 1, 2, 3, 3b, 8 and 9 are sequential; 4 and 5 (control plane), 6 (console) and 7 (packaging) can run beside them once their dependencies are merged.
 
+### Status of the increments (branch p15-shard)
+
+- **Built** (`kingres_shard` 0.10, after the first release): 1 (registry compiled into the library, `KE001` and `KE002` at `CREATE EXTENSION` before any script runs, the escape hatch, `kingres.supported_extensions`,
+  `kingres.extension_registry`, the grandfathering update), 2 without the standby package check (cluster-wide create, update and drop in one transaction with the probe and `KE003`, `add_node` of a primary, the findings
+  of `check_cluster`), 3b without the entry points outside `kingres_shard` (feature set, locks, `KE006` to `KE008`, the guard at the entry points of sharding and moves, the race), the three seam functions, the
+  mapping of the `KE` SQLSTATEs in `kingresd`, the layout of the extensions folder and the stage check. Tested with pure SQL fixtures only: no real extension is in the registry.
+- **Not built:** 3 (the table-level rules of the classes), the lock enforcement of `timepart`, `columnar`, `ledger`, `sketch` and `pushdown` in their own extensions, the standby package check at registration,
+  `extension_library_not_loaded` and `preload_differs` in `check_cluster`, 7 (packaging of real extensions), 8 and 9 (pushdown of pgvector and PostGIS), 10 (the operator guide), 11 (TimescaleDB is refused: it duplicates
+  time partitioning).
+- **Changes against the text above:** the registry check is in the ProcessUtility hook (nothing of the extension has run); the cluster operation and the record are in event triggers of the extension; the guarded functions keep
+  their body under `internal_<name>_body`; `switch_extension_on` takes the version and schema as optional; the escape hatch is `kingres_shard.allow_unlisted_extensions`; the overlay table of the design is not built
+  (the fixtures of the tests use the developer setting `kingres_shard.fixture_extensions`).
+
 ### Risks
 
 - A third-party extension can be wrong in a way the matrix does not see (an `IMMUTABLE` that is not). The mitigation is the curated list, the differential tests, and the escape `shippable_extensions = 'none'`.

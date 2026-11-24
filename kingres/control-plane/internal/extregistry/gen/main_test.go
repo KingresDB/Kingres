@@ -5,7 +5,10 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -15,7 +18,7 @@ import (
 const (
 	yamlPath = "../../../../extensions/extensions.yaml"
 	goPath   = "../registry_gen.go"
-	cPath    = "../../../../extensions/ext_registry.h"
+	cPath    = "../../../../../contrib/kingres_shard/src/ext_registry.h"
 )
 
 func read(t *testing.T, p string) []byte {
@@ -40,7 +43,7 @@ func TestGeneratedFilesAreCurrent(t *testing.T) {
 		t.Error("registry_gen.go is stale; run: go generate ./internal/extregistry")
 	}
 	if !bytes.Equal(read(t, cPath), CHeader(f)) {
-		t.Error("kingres/extensions/ext_registry.h is stale; run: go generate ./internal/extregistry")
+		t.Error("contrib/kingres_shard/src/ext_registry.h is stale; run: go generate ./internal/extregistry")
 	}
 }
 
@@ -116,5 +119,52 @@ func TestRunCheckFailsOnAStaleFile(t *testing.T) {
 	}
 	if !bytes.Equal(read(t, out), read(t, goPath)) {
 		t.Error("run wrote another file than the checked-in one")
+	}
+}
+
+// The check of a staged extensions folder (the layout in kingres/extensions/README.md): a bundled entry that is not contrib needs its files, below
+// extensions/ of the staged tree, with the digests of the registry; a file that no entry lists is refused. The entry is a fixture of this test, not
+// an entry of the registry.
+func TestCheckStage(t *testing.T) {
+	content := []byte("a fixture file of the test\n")
+	sum := sha256.Sum256(content)
+	f := extregistry.File{Revision: 1, Entries: []extregistry.Entry{
+		{Name: "fixture_bundled", Status: "supported", Bundled: true, TestedVersion: "1.0",
+			Versions: []extregistry.MajorVersions{{Major: 18, Versions: []string{"1.0"}, Default: "1.0"}},
+			Files:    []extregistry.BundledFile{{Major: 18, Path: "$extdir/fixture_bundled/fixture.so", SHA256: hex.EncodeToString(sum[:])}}},
+		{Name: "fixture_contrib", Status: "supported", Bundled: true, Contrib: true, TestedVersion: "1.0"},
+	}}
+	stage := t.TempDir()
+	put := func(rel string, b []byte) {
+		t.Helper()
+		p := filepath.Join(stage, "extensions", filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil { //nolint:gosec // a test directory
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, b, 0o644); err != nil { //nolint:gosec // a test file
+			t.Fatal(err)
+		}
+	}
+	if p := CheckStage(f, stage, 18); len(p) != 1 || !strings.Contains(p[0], "fixture_bundled: missing") {
+		t.Errorf("an empty folder: %v", p)
+	}
+	put("fixture_bundled/fixture.so", content)
+	if p := CheckStage(f, stage, 18); len(p) != 0 {
+		t.Errorf("the staged tree is what the registry says: %v", p)
+	}
+	put("fixture_bundled/fixture.so", []byte("another build\n"))
+	if p := CheckStage(f, stage, 18); len(p) != 1 || !strings.Contains(p[0], "fixture_bundled: mismatch") {
+		t.Errorf("another digest: %v", p)
+	}
+	put("fixture_bundled/fixture.so", content)
+	put("other/extra.so", []byte("x"))
+	if p := CheckStage(f, stage, 18); len(p) != 1 || !strings.Contains(p[0], "other/extra.so is staged and no entry of the registry lists it") {
+		t.Errorf("a file that nobody lists: %v", p)
+	}
+	if p := CheckStage(f, stage, 19); len(p) == 0 {
+		t.Errorf("a major that the entry has no files for is not silently fine: %v", p)
+	}
+	if err := runStage(yamlPath, stage, 0); err == nil {
+		t.Error("-stage needs -major")
 	}
 }

@@ -45,6 +45,7 @@
 #include "catalog.h"
 #include "kingres_shard.h"
 #include "dist_table.h"
+#include "ext_manage.h"
 #include "fanout.h"
 #include "node_admin.h"
 #include "node_conn.h"
@@ -1464,6 +1465,7 @@ kingres_add_node_body(PG_FUNCTION_ARGS)
 	int			node_id;
 	MemoryContext fcxt = CurrentMemoryContext;	/* the context of the call: what the staging returns must outlive the SPI connection of this function */
 	int			staged_schemas = 0;
+	List	   *managed_extensions = NIL;
 	bool		has_progress = false;
 	List	   *late_scripts = NIL;
 	int			nlate = 0;
@@ -1574,6 +1576,8 @@ kingres_add_node_body(PG_FUNCTION_ARGS)
 	if (is_primary)
 	{
 		record_pending_node(host, port, 0);
+		/* the managed extensions first: a table or a schema of the cluster may use their types */
+		managed_extensions = kingres_shard_ext_new_node_install(host, port);
 		staged_schemas = stage_schemas_on_node(host, port, fcxt, &late_scripts, &nlate, &has_progress);
 		kingres_shard_fault_point("add_node_staged");
 		kc = kingres_shard_get_conn(host, port, false, NULL);
@@ -1593,6 +1597,7 @@ kingres_add_node_body(PG_FUNCTION_ARGS)
 					 errmsg("node %s:%d already belongs to a cluster", host, port)));
 		}
 		PQclear(res);
+		kingres_shard_ext_new_node_record(kc, managed_extensions);
 		/*
 		 * The nodes must agree on the encoding, the default collation and its
 		 * library version, and run the same version of the extension: shipped

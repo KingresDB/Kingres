@@ -27,3 +27,4 @@ TestGeneratedFilesAreCurrent the registry files of kingres/extensions are not be
 TestBothSidesCarryTheSameData the registry files of kingres/extensions are not beside a test binary that runs outside the source tree
 TestRunCheckFailsOnAStaleFile the registry files of kingres/extensions are not beside a test binary that runs outside the source tree
 TestEverySupportedEntryHasARecipe the registry files of kingres/extensions are not beside a test binary that runs outside the source tree
+TestIntegrationClusterExtAgainstTheShardingExtension the installation has no kingres_shard 0.10 (an installation made before phase 15 has no extension seam to test)

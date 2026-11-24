@@ -325,7 +325,13 @@ WHERE d.deptype = 'n'
   AND EXISTS (SELECT 1 FROM pg_catalog.pg_depend m WHERE m.refclassid = 'pg_extension'::regclass AND m.refobjid = e.oid AND m.deptype = 'e'
               AND m.classid = d.refclassid AND m.objid = d.refobjid)
   AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend x WHERE x.classid = d.classid AND x.objid = d.objid AND x.refclassid = 'pg_extension'::regclass
-                  AND x.refobjid = e.oid AND x.deptype = 'e')) y`, nil
+                  AND x.refobjid = e.oid AND x.deptype = 'e')
+  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend x WHERE x.classid = 'pg_class'::regclass AND x.refclassid = 'pg_extension'::regclass AND x.refobjid = e.oid AND x.deptype = 'e'
+                  AND x.objid = CASE d.classid
+                    WHEN 'pg_rewrite'::regclass THEN (SELECT w.ev_class FROM pg_catalog.pg_rewrite w WHERE w.oid = d.objid)
+                    WHEN 'pg_trigger'::regclass THEN (SELECT w.tgrelid FROM pg_catalog.pg_trigger w WHERE w.oid = d.objid)
+                    WHEN 'pg_attrdef'::regclass THEN (SELECT w.adrelid FROM pg_catalog.pg_attrdef w WHERE w.oid = d.objid)
+                    WHEN 'pg_constraint'::regclass THEN (SELECT w.conrelid FROM pg_catalog.pg_constraint w WHERE w.oid = d.objid) END)) y`, nil
 }
 
 func (p pgExtReader) Dependents(ctx context.Context, server, db, ext string) (int, []api.ExtensionDependent, error) {

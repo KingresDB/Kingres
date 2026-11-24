@@ -1,0 +1,219 @@
+-- sql/ext_registry.sql
+--   The registry of phase 15 on one node (kingres_shard 0.10): what the view shows, the refusals at CREATE EXTENSION before any script runs
+--   (KE001, KE002), the escape hatch for an extension that is not listed, the extensions of KingresDB itself, and the record of what is installed.
+--
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Portions Copyright (c) 2026, RooyeKhat Media Co
+SET search_path = public;
+CREATE EXTENSION kingres_shard;
+-- The registry that is shipped: the first release's extensions and the refused ones; no third-party extension.
+SELECT name, status, placement, overlaps_with FROM kingres.supported_extensions ORDER BY name;
+        name        |  status   | placement  |  overlaps_with   
+--------------------+-----------+------------+------------------
+ citus              | refused   | everywhere | sharding
+ citus_columnar     | refused   | everywhere | columnar
+ pg_mooncake        | refused   | everywhere | columnar
+ pg_partman         | refused   | everywhere | timePartitioning
+ pg_stat_statements | supported | perNode    | 
+ pglogical          | refused   | everywhere | failover
+ plpgsql            | supported | everywhere | 
+ timescaledb        | refused   | everywhere | timePartitioning
+(8 rows)
+
+SELECT name, versions IS NOT NULL AS lists_versions FROM kingres.supported_extensions WHERE status = 'supported' ORDER BY name;
+        name        | lists_versions 
+--------------------+----------------
+ pg_stat_statements | t
+ plpgsql            | t
+(2 rows)
+
+SELECT length(kingres.extension_registry_version()) AS revision_length;
+ revision_length 
+-----------------
+              16
+(1 row)
+
+-- Refusals, by SQLSTATE: the statement does nothing.
+CREATE FUNCTION public.try_sql(stmt text) RETURNS text LANGUAGE plpgsql AS $$
+BEGIN
+    EXECUTE stmt;
+    RETURN 'ok';
+EXCEPTION WHEN OTHERS THEN
+    RETURN SQLSTATE || ': ' || SQLERRM;
+END $$;
+SELECT public.try_sql('CREATE EXTENSION pg_trgm');
+                                try_sql                                
+-----------------------------------------------------------------------
+ KE001: extension "pg_trgm" is not in the list of supported extensions
+(1 row)
+
+SELECT public.try_sql('CREATE EXTENSION citus');
+                                                                try_sql                                                                 
+----------------------------------------------------------------------------------------------------------------------------------------
+ KE002: extension "citus" is not supported: Duplicates KingresDB sharding: same hooks, same catalog idea and same job as kingres_shard.
+(1 row)
+
+SELECT public.try_sql('CREATE EXTENSION timescaledb');
+                                                                                    try_sql                                                                                    
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ KE002: extension "timescaledb" is not supported: Duplicates KingresDB time partitioning (kingres_timepart) and replaces planner and utility paths with its own chunk catalog.
+(1 row)
+
+SELECT public.try_sql('CREATE EXTENSION citus_stat_statements');
+                                                                        try_sql                                                                         
+--------------------------------------------------------------------------------------------------------------------------------------------------------
+ KE002: extension "citus_stat_statements" is not supported: Duplicates KingresDB sharding: same hooks, same catalog idea and same job as kingres_shard.
+(1 row)
+
+SELECT split_part(public.try_sql('CREATE EXTENSION pg_stat_statements VERSION ''9.9'''), ':', 1) AS a_version_that_is_not_listed;
+ a_version_that_is_not_listed 
+------------------------------
+ KE001
+(1 row)
+
+SELECT count(*) AS pg_trgm_installed FROM pg_extension WHERE extname = 'pg_trgm';
+ pg_trgm_installed 
+-------------------
+                 0
+(1 row)
+
+-- The functions that kingresd calls answer the same way.
+SELECT public.try_sql('SELECT kingres.switch_extension_on(''pg_trgm'')');
+                                try_sql                                
+-----------------------------------------------------------------------
+ KE001: extension "pg_trgm" is not in the list of supported extensions
+(1 row)
+
+SELECT public.try_sql('SELECT kingres.switch_extension_on(''pg_partman'')');
+                                                                      try_sql                                                                      
+---------------------------------------------------------------------------------------------------------------------------------------------------
+ KE002: extension "pg_partman" is not supported: Duplicates KingresDB time partitioning (kingres_timepart): two creators of partitions would race.
+(1 row)
+
+SELECT public.try_sql('SELECT kingres.switch_extension_on(''kingres_columnar'')');
+                                      try_sql                                       
+------------------------------------------------------------------------------------
+ KE002: extension "kingres_columnar" is a part of KingresDB and is not managed here
+(1 row)
+
+SELECT public.try_sql('SELECT kingres.update_extension(''pg_stat_statements'', (SELECT default_version FROM pg_available_extensions WHERE name = ''pg_stat_statements''))');
+                        try_sql                         
+--------------------------------------------------------
+ 42704: extension "pg_stat_statements" is not installed
+(1 row)
+
+-- The escape hatch: a superuser, an unlisted extension, this node only; a refused one never.
+SET kingres_shard.allow_unlisted_extensions = on;
+SELECT public.try_sql('CREATE EXTENSION pg_trgm');
+WARNING:  extension "pg_trgm" is not in the list of supported extensions: it is made on this node only and is unmanaged
+ try_sql 
+---------
+ ok
+(1 row)
+
+SELECT public.try_sql('CREATE EXTENSION citus');
+                                                                try_sql                                                                 
+----------------------------------------------------------------------------------------------------------------------------------------
+ KE002: extension "citus" is not supported: Duplicates KingresDB sharding: same hooks, same catalog idea and same job as kingres_shard.
+(1 row)
+
+RESET kingres_shard.allow_unlisted_extensions;
+SELECT name, version, state FROM kingres.extension_registry ORDER BY name;
+  name   | version |   state   
+---------+---------+-----------
+ pg_trgm | 1.6     | unmanaged
+ plpgsql | 1.0     | managed
+(2 rows)
+
+DROP EXTENSION pg_trgm;
+SELECT name, state FROM kingres.extension_registry ORDER BY name;
+  name   |  state  
+---------+---------
+ plpgsql | managed
+(1 row)
+
+-- A listed extension: made by the statement and by the function, recorded, never with CASCADE.
+SELECT public.try_sql('CREATE EXTENSION pg_stat_statements');
+ try_sql 
+---------
+ ok
+(1 row)
+
+SELECT name, state, locks FROM kingres.extension_registry ORDER BY name;
+        name        |  state  | locks 
+--------------------+---------+-------
+ pg_stat_statements | managed | {}
+ plpgsql            | managed | {}
+(2 rows)
+
+SELECT public.try_sql('DROP EXTENSION pg_stat_statements CASCADE');
+                                                 try_sql                                                 
+---------------------------------------------------------------------------------------------------------
+ KE008: DROP EXTENSION pg_stat_statements CASCADE is not allowed for an extension that KingresDB manages
+(1 row)
+
+SELECT public.try_sql('SELECT kingres.switch_extension_off(''pg_stat_statements'')');
+ try_sql 
+---------
+ ok
+(1 row)
+
+SELECT name FROM kingres.extension_registry ORDER BY name;
+  name   
+---------
+ plpgsql
+(1 row)
+
+SELECT jsonb_pretty(kingres.switch_extension_on('pg_stat_statements') - 'version');
+           jsonb_pretty            
+-----------------------------------
+ {                                +
+     "name": "pg_stat_statements",+
+     "state": "managed",          +
+     "schema": "public",          +
+     "nodesChanged": 0            +
+ }
+(1 row)
+
+SELECT public.try_sql('SELECT kingres.switch_extension_off(''pg_stat_statements'')');
+ try_sql 
+---------
+ ok
+(1 row)
+
+-- The extensions of KingresDB are not recorded and not checked.
+CREATE EXTENSION IF NOT EXISTS kingres_sketch;
+SELECT count(*) AS own_extensions_in_the_registry FROM kingres.extension_registry WHERE name LIKE 'kingres\_%';
+ own_extensions_in_the_registry 
+--------------------------------
+                              0
+(1 row)
+
+DROP EXTENSION kingres_sketch;
+-- The features of a database that uses nothing.
+SELECT feature, state, in_use_count FROM kingres.feature_set ORDER BY feature;
+ feature  | state | in_use_count 
+----------+-------+--------------
+ columnar | free  |            0
+ ledger   | free  |            0
+ moves    | free  |            0
+ pushdown | free  |            0
+ sharding | free  |            0
+ sketch   | free  |            0
+ timepart | free  |            0
+(7 rows)
+
+SELECT kingres.feature_locked('sharding') IS NULL AS sharding_free, kingres.feature_in_use('sharding') AS sharding_in_use;
+ sharding_free | sharding_in_use 
+---------------+-----------------
+ t             | f
+(1 row)
+
+SELECT public.try_sql('SELECT kingres.feature_in_use(''nothing'')');
+             try_sql              
+----------------------------------
+ 22023: unknown feature "nothing"
+(1 row)
+
+DROP FUNCTION public.try_sql(text);
+DROP EXTENSION kingres_shard;

@@ -23,11 +23,39 @@ func main() {
 	goOut := flag.String("go", "", "Go file to write (empty: none)")
 	cOut := flag.String("c", "", "C header to write (empty: none)")
 	check := flag.Bool("check", false, "write nothing, fail when a file differs")
+	stage := flag.String("stage", "", "check the staged extensions folder of a package build (the directory that holds extensions/) against the digests of the registry, for -major")
+	major := flag.Int("major", 0, "the PostgreSQL major of -stage")
 	flag.Parse()
+	if *stage != "" {
+		if err := runStage(*in, *stage, *major); err != nil {
+			fmt.Fprintln(os.Stderr, "gen:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if err := run(*in, *goOut, *cOut, *check); err != nil {
 		fmt.Fprintln(os.Stderr, "gen:", err)
 		os.Exit(1)
 	}
+}
+
+// runStage reads the registry and checks a staged tree against it.
+func runStage(in, stage string, major int) error {
+	raw, err := os.ReadFile(in) //nolint:gosec // a path given on the command line
+	if err != nil {
+		return err
+	}
+	f, err := Parse(raw)
+	if err != nil {
+		return err
+	}
+	if major < 1 {
+		return fmt.Errorf("-stage needs -major")
+	}
+	if p := CheckStage(f, stage, major); len(p) > 0 {
+		return fmt.Errorf("the staged extensions do not match the registry:\n  %s", strings.Join(p, "\n  "))
+	}
+	return nil
 }
 
 func run(in, goOut, cOut string, check bool) error {
@@ -193,7 +221,7 @@ func cEnum(prefix, v string) string {
 	return prefix + strings.ToUpper(r.Replace(v))
 }
 
-// CHeader renders ext_registry.h. The sharding extension includes it when its phase 15 work starts; until then it is a generated file that nothing compiles.
+// CHeader renders ext_registry.h. contrib/kingres_shard includes it (src/ext_manage.c).
 func CHeader(f extregistry.File) []byte {
 	var b bytes.Buffer
 	b.WriteString("/* SPDX-License-Identifier: AGPL-3.0-only */\n/* Copyright (c) 2026 RooyeKhat Media Co */\n\n")

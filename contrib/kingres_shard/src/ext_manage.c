@@ -1,0 +1,931 @@
+/*-------------------------------------------------------------------------
+ *
+ * ext_manage.c
+ *	  Management of third-party extensions (phase 15, version 0.10).
+ *
+ * The registry that kingresd embeds is also compiled into this library
+ * (ext_registry.h, generated from kingres/extensions/extensions.yaml): the
+ * check at CREATE EXTENSION has to run inside PostgreSQL, before the script
+ * of an extension that nobody reviewed gets a chance to run.  This file has
+ *
+ *	 - the lookup in the registry and the check that the ProcessUtility hook
+ *	   makes before CREATE EXTENSION, ALTER EXTENSION ... UPDATE and
+ *	   DROP EXTENSION ... CASCADE (KE001, KE002, KE008);
+ *	 - kingres.internal_ext_apply(op, name): makes the other primaries do what
+ *	   this node has just done to an extension, in the transaction of the
+ *	   caller, so that the two-phase commit of DDL propagation covers every
+ *	   node: the nodes are probed first (KE003 when one of them lacks the
+ *	   version or has another one), and nothing is sent anywhere before every
+ *	   node has answered;
+ *	 - the SQL views of the registry (kingres.internal_registry(),
+ *	   kingres.extension_registry_version()).
+ *
+ * The rows of kingres.extension_registry, the feature locks and the SQL entry
+ * points (switch_extension_on/off, update_extension) are in the install
+ * script; they call what is here.
+ *
+ * Developer setting: kingres_shard.fixture_extensions names fixture entries
+ * (kingres_fx_*) that the library then treats as registry entries.  It is
+ * fixed at server start, empty by default, and exists so that the seam is
+ * tested without a real third-party extension in the registry.
+ *
+ * SPDX-License-Identifier: AGPL-3.0-only
+ * Portions Copyright (c) 2026, RooyeKhat Media Co
+ *
+ * IDENTIFICATION
+ *	  contrib/kingres_shard/src/ext_manage.c
+ *
+ *-------------------------------------------------------------------------
+ */
+#include "postgres.h"
+
+#include "access/xact.h"
+#include "catalog/namespace.h"
+#include "catalog/pg_type_d.h"
+#include "commands/extension.h"
+#include "executor/spi.h"
+#include "fmgr.h"
+#include "lib/stringinfo.h"
+#include "miscadmin.h"
+#include "nodes/parsenodes.h"
+#include "nodes/value.h"
+#include "utils/builtins.h"
+#include "utils/guc.h"
+#include "utils/jsonb.h"
+#include "utils/json.h"
+
+#include "catalog.h"
+#include "ext_manage.h"
+#include "ext_registry.h"
+#include "forward_auth.h"
+#include "kingres_shard.h"
+#include "node_admin.h"
+#include "node_conn.h"
+
+PG_FUNCTION_INFO_V1(kingres_extension_registry_version);
+PG_FUNCTION_INFO_V1(kingres_internal_registry);
+PG_FUNCTION_INFO_V1(kingres_internal_session_forwarded);
+PG_FUNCTION_INFO_V1(kingres_internal_ext_apply);
+
+bool		kingres_shard_allow_unlisted_extensions = false;
+char	   *kingres_shard_fixture_extensions = NULL;
+
+/* The extensions of KingresDB itself: they have their own install paths and are not entries of the registry. */
+static const char *const own_extensions[] = {
+	"kingres_shard", "kingres_columnar", "kingres_ledger", "kingres_timepart", "kingres_sketch", NULL
+};
+
+/*
+ * Fixture entries.  They are in no list that is shipped: kingres_shard.fixture_extensions has to name them.  Each one is
+ * a pure SQL extension of t/fixtures (found through extension_control_path).  Fields as in ext_registry.h.
+ */
+static const KsExtVersions fx_versions[] = {
+	{18, "1.0", "1.0,1.1"},
+	{19, "1.0", "1.0,1.1"},
+};
+
+static const KsExtEntry ks_ext_fixtures[] = {
+	{"kingres_fx_pure", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, false, "1.0", false, "", "", "", "", "", "", "", 2, fx_versions},
+	{"kingres_fx_dep", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, false, "1.0", false, "", "", "", "", "", "", "", 2, fx_versions},
+	{"kingres_fx_lock", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_CONFLICTING, false, "1.0", false, "", "", "", "", "", "sharding,moves", "sharding", 2, fx_versions},
+	{"kingres_fx_mapgroup", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_MAP_GROUP, KS_EXT_CLASS_PURETYPES, false, "1.0", false, "", "", "", "", "", "", "", 2, fx_versions},
+	{"kingres_fx_refused", KS_EXT_REFUSED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_REFUSED, false, "", false, "", "KE002", "Fixture of the tests: a refused entry.", "sharding", "kingres_fx_refused_*", "", "", 0, NULL},
+};
+
+#define KS_EXT_FIXTURE_COUNT (sizeof(ks_ext_fixtures) / sizeof(ks_ext_fixtures[0]))
+
+static bool
+is_own_extension(const char *name)
+{
+	int			i;
+
+	for (i = 0; own_extensions[i] != NULL; i++)
+		if (strcmp(own_extensions[i], name) == 0)
+			return true;
+	return false;
+}
+
+/* Is the comma separated list "list" holding the exact item? */
+static bool
+list_has_item(const char *list, const char *item)
+{
+	size_t		n = strlen(item);
+	const char *p = list;
+
+	while (p != NULL && *p != '\0')
+	{
+		const char *e = strchr(p, ',');
+		size_t		len = e != NULL ? (size_t) (e - p) : strlen(p);
+
+		if (len == n && strncmp(p, item, n) == 0)
+			return true;
+		if (e == NULL)
+			break;
+		p = e + 1;
+	}
+	return false;
+}
+
+static bool
+fixture_enabled(const char *name)
+{
+	return kingres_shard_fixture_extensions != NULL && kingres_shard_fixture_extensions[0] != '\0' &&
+		list_has_item(kingres_shard_fixture_extensions, name);
+}
+
+/* The name matches a pattern of a refused entry: exactly, or by the prefix before a trailing '*'. */
+static bool
+refuses_name(const KsExtEntry *e, const char *name)
+{
+	const char *p = e->also_refuses;
+
+	while (p != NULL && *p != '\0')
+	{
+		const char *end = strchr(p, ',');
+		size_t		len = end != NULL ? (size_t) (end - p) : strlen(p);
+
+		if (len > 0 && p[len - 1] == '*')
+		{
+			if (strncmp(name, p, len - 1) == 0)
+				return true;
+		}
+		else if (strlen(name) == len && strncmp(name, p, len) == 0)
+			return true;
+		if (end == NULL)
+			break;
+		p = end + 1;
+	}
+	return false;
+}
+
+/* The entry of the registry for an extension name, or NULL: the entry itself, or a refused entry that refuses the name too. */
+static const KsExtEntry *
+ext_lookup(const char *name)
+{
+	size_t		i;
+
+	for (i = 0; i < KS_EXT_REGISTRY_COUNT; i++)
+		if (strcmp(ks_ext_registry[i].name, name) == 0)
+			return &ks_ext_registry[i];
+	for (i = 0; i < KS_EXT_FIXTURE_COUNT; i++)
+		if (fixture_enabled(ks_ext_fixtures[i].name) && strcmp(ks_ext_fixtures[i].name, name) == 0)
+			return &ks_ext_fixtures[i];
+	for (i = 0; i < KS_EXT_REGISTRY_COUNT; i++)
+		if (ks_ext_registry[i].status == KS_EXT_REFUSED && refuses_name(&ks_ext_registry[i], name))
+			return &ks_ext_registry[i];
+	for (i = 0; i < KS_EXT_FIXTURE_COUNT; i++)
+		if (fixture_enabled(ks_ext_fixtures[i].name) && ks_ext_fixtures[i].status == KS_EXT_REFUSED &&
+			refuses_name(&ks_ext_fixtures[i], name))
+			return &ks_ext_fixtures[i];
+	return NULL;
+}
+
+/* The versions that the registry lists for a major (a comma separated list), or NULL. */
+static const char *
+versions_for_major(const KsExtEntry *e, int major)
+{
+	int			i;
+
+	for (i = 0; i < e->n_versions; i++)
+		if (e->versions[i].major == major)
+			return e->versions[i].versions;
+	return NULL;
+}
+
+static bool
+version_listed(const KsExtEntry *e, int major, const char *version)
+{
+	const char *v = versions_for_major(e, major);
+
+	return v != NULL && list_has_item(v, version);
+}
+
+static void
+refuse_entry(const KsExtEntry *e, const char *name)
+{
+	ereport(ERROR,
+			(errcode(ERRCODE_KINGRES_EXT_REFUSED),
+			 errmsg("extension \"%s\" is not supported: %s", name, e->reason[0] != '\0' ? e->reason : "the registry refuses it"),
+			 e->overlaps[0] != '\0' ? errdetail("It overlaps %s of KingresDB.", e->overlaps) : 0,
+			 errhint("A refused extension cannot be switched on, and no setting changes that.")));
+}
+
+static void
+refuse_unlisted(const char *name)
+{
+	ereport(ERROR,
+			(errcode(ERRCODE_KINGRES_EXT_NOT_LISTED),
+			 errmsg("extension \"%s\" is not in the list of supported extensions", name),
+			 errhint("See SELECT * FROM kingres.supported_extensions. Ask an administrator to add it to the registry, "
+					 "or, as a superuser, SET kingres_shard.allow_unlisted_extensions = on to make it on this node only (it is then unmanaged).")));
+}
+
+static void
+refuse_version(const KsExtEntry *e, const char *name, const char *version)
+{
+	const char *listed = versions_for_major(e, kingres_shard_server_major());
+
+	ereport(ERROR,
+			(errcode(ERRCODE_KINGRES_EXT_NOT_LISTED),
+			 errmsg("version \"%s\" of extension \"%s\" is not in the registry for PostgreSQL %d", version, name, kingres_shard_server_major()),
+			 errhint("The registry lists: %s.", listed != NULL ? listed : "no version of this major")));
+}
+
+/* The value of the option "defname" of a statement, or NULL. */
+static const char *
+option_string(List *options, const char *defname)
+{
+	ListCell   *lc;
+
+	foreach(lc, options)
+	{
+		DefElem    *de = lfirst_node(DefElem, lc);
+
+		if (strcmp(de->defname, defname) == 0 && de->arg != NULL)
+			return strVal(de->arg);
+	}
+	return NULL;
+}
+
+void
+kingres_shard_ext_precheck(Node *parsetree)
+{
+	const KsCatalog *cat;
+	const KsExtEntry *e;
+
+	if (creating_extension)
+		return;
+	if (!IsA(parsetree, CreateExtensionStmt) && !IsA(parsetree, AlterExtensionStmt) && !IsA(parsetree, DropStmt))
+		return;
+	if (IsA(parsetree, DropStmt))
+	{
+		DropStmt   *ds = (DropStmt *) parsetree;
+		ListCell   *lc;
+
+		if (ds->removeType != OBJECT_EXTENSION || ds->behavior != DROP_CASCADE)
+			return;
+		cat = kingres_shard_catalog();
+		if (!cat->present || kingres_shard_session_forwarded())
+			return;
+		foreach(lc, ds->objects)
+		{
+			const char *name = strVal(lfirst(lc));
+
+			if (is_own_extension(name))
+				continue;
+			e = ext_lookup(name);
+			if (e != NULL && e->status != KS_EXT_REFUSED)
+				ereport(ERROR,
+						(errcode(ERRCODE_KINGRES_EXT_HAS_DEPENDENTS),
+						 errmsg("DROP EXTENSION %s CASCADE is not allowed for an extension that KingresDB manages", name),
+						 errhint("Drop what depends on it first, or use DROP EXTENSION without CASCADE; the dependents are listed by kingres.internal_ext_dependents('%s').", name)));
+		}
+		return;
+	}
+
+	cat = kingres_shard_catalog();
+	if (!cat->present || kingres_shard_session_forwarded())
+		return;
+
+	if (IsA(parsetree, CreateExtensionStmt))
+	{
+		CreateExtensionStmt *ce = (CreateExtensionStmt *) parsetree;
+		const char *version = option_string(ce->options, "new_version");
+
+		if (is_own_extension(ce->extname))
+			return;
+		if (ce->if_not_exists && OidIsValid(get_extension_oid(ce->extname, true)))
+			return;
+		e = ext_lookup(ce->extname);
+		if (e == NULL)
+		{
+			if (!kingres_shard_allow_unlisted_extensions)
+				refuse_unlisted(ce->extname);
+			ereport(WARNING,
+					(errmsg("extension \"%s\" is not in the list of supported extensions: it is made on this node only and is unmanaged", ce->extname)));
+			return;
+		}
+		if (e->status == KS_EXT_REFUSED)
+			refuse_entry(e, ce->extname);
+		if (version != NULL && !version_listed(e, kingres_shard_server_major(), version))
+			refuse_version(e, ce->extname, version);
+	}
+	else
+	{
+		AlterExtensionStmt *ae = (AlterExtensionStmt *) parsetree;
+		const char *version = option_string(ae->options, "new_version");
+
+		if (is_own_extension(ae->extname))
+			return;
+		e = ext_lookup(ae->extname);
+		if (e == NULL)
+			return;				/* an extension that was there before the registry: node-local, unmanaged */
+		if (e->status == KS_EXT_REFUSED)
+			refuse_entry(e, ae->extname);
+		if (version != NULL && !version_listed(e, kingres_shard_server_major(), version))
+			refuse_version(e, ae->extname, version);
+	}
+}
+
+/* ------------------------------------------------------------------------
+ * Settings
+ * ------------------------------------------------------------------------ */
+
+static bool
+check_fixture_extensions(char **newval, void **extra, GucSource source)
+{
+	char	   *copy;
+	char	   *tok;
+
+	if (*newval == NULL || (*newval)[0] == '\0')
+		return true;
+	copy = pstrdup(*newval);
+	for (tok = strtok(copy, ", "); tok != NULL; tok = strtok(NULL, ", "))
+	{
+		size_t		i;
+		bool		known = false;
+
+		for (i = 0; i < KS_EXT_FIXTURE_COUNT; i++)
+			known = known || strcmp(ks_ext_fixtures[i].name, tok) == 0;
+		if (!known)
+		{
+			GUC_check_errdetail("\"%s\" is not a fixture of kingres_shard.", tok);
+			pfree(copy);
+			return false;
+		}
+	}
+	pfree(copy);
+	return true;
+}
+
+void
+kingres_shard_ext_manage_init(void)
+{
+	DefineCustomBoolVariable("kingres_shard.allow_unlisted_extensions",
+							 "Let a superuser make an extension that the registry does not list, on this node only.",
+							 "The extension is then unmanaged: it is not copied to the other nodes, not upgraded by the cluster operation and reported by check_cluster. "
+							 "A refused extension is refused whatever this says. kingresd never sets it.",
+							 &kingres_shard_allow_unlisted_extensions,
+							 false,
+							 PGC_SUSET, GUC_NOT_IN_SAMPLE,
+							 NULL, NULL, NULL);
+
+	DefineCustomStringVariable("kingres_shard.fixture_extensions",
+							   "Developer setting: the fixture entries (kingres_fx_*) that the registry check treats as listed.",
+							   "Fixed at server start, empty by default. The fixtures are pure SQL extensions of the tests of kingres_shard.",
+							   &kingres_shard_fixture_extensions,
+							   "",
+							   PGC_POSTMASTER, GUC_NOT_IN_SAMPLE | GUC_SUPERUSER_ONLY,
+							   check_fixture_extensions, NULL, NULL);
+}
+
+/* ------------------------------------------------------------------------
+ * SQL: the registry as data
+ * ------------------------------------------------------------------------ */
+
+Datum
+kingres_extension_registry_version(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_TEXT_P(cstring_to_text(KINGRES_EXT_REGISTRY_REVISION));
+}
+
+Datum
+kingres_internal_session_forwarded(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_BOOL(kingres_shard_session_forwarded());
+}
+
+static void
+json_string_array(StringInfo buf, const char *list)
+{
+	const char *p = list;
+	bool		first = true;
+
+	appendStringInfoChar(buf, '[');
+	while (p != NULL && *p != '\0')
+	{
+		const char *e = strchr(p, ',');
+		size_t		len = e != NULL ? (size_t) (e - p) : strlen(p);
+		char	   *item = pnstrdup(p, len);
+
+		if (!first)
+			appendStringInfoChar(buf, ',');
+		first = false;
+		escape_json(buf, item);
+		pfree(item);
+		if (e == NULL)
+			break;
+		p = e + 1;
+	}
+	appendStringInfoChar(buf, ']');
+}
+
+static void
+json_entry(StringInfo buf, const KsExtEntry *e)
+{
+	static const char *const status_name[] = {"supported", "localOnly", "refused"};
+	static const char *const placement_name[] = {"everywhere", "mapGroup", "perNode"};
+	int			i;
+
+	appendStringInfoString(buf, "{\"name\":");
+	escape_json(buf, e->name);
+	appendStringInfo(buf, ",\"status\":\"%s\",\"placement\":\"%s\",\"classes\":%u,\"bundled\":%s,\"testedVersion\":",
+					 status_name[e->status], placement_name[e->placement], e->classes, e->bundled ? "true" : "false");
+	escape_json(buf, e->tested_version);
+	appendStringInfo(buf, ",\"needsPreload\":%s,\"preload\":", e->needs_preload ? "true" : "false");
+	json_string_array(buf, e->preload);
+	appendStringInfoString(buf, ",\"sqlstate\":");
+	escape_json(buf, e->sqlstate);
+	appendStringInfoString(buf, ",\"reason\":");
+	escape_json(buf, e->reason);
+	appendStringInfoString(buf, ",\"overlaps\":");
+	escape_json(buf, e->overlaps);
+	appendStringInfoString(buf, ",\"alsoRefuses\":");
+	json_string_array(buf, e->also_refuses);
+	appendStringInfoString(buf, ",\"locks\":");
+	json_string_array(buf, e->locks);
+	appendStringInfoString(buf, ",\"needsFree\":");
+	json_string_array(buf, e->needs_free);
+	appendStringInfoString(buf, ",\"versions\":[");
+	for (i = 0; i < e->n_versions; i++)
+	{
+		if (i > 0)
+			appendStringInfoChar(buf, ',');
+		appendStringInfo(buf, "{\"major\":%d,\"default\":", e->versions[i].major);
+		escape_json(buf, e->versions[i].default_version);
+		appendStringInfoString(buf, ",\"versions\":");
+		json_string_array(buf, e->versions[i].versions);
+		appendStringInfoChar(buf, '}');
+	}
+	appendStringInfoString(buf, "]}");
+}
+
+/*
+ * kingres.internal_registry() returns jsonb
+ *
+ * The entries of the compiled registry (and the fixtures that the developer setting names), as an array.
+ */
+Datum
+kingres_internal_registry(PG_FUNCTION_ARGS)
+{
+	StringInfoData buf;
+	size_t		i;
+	bool		first = true;
+
+	initStringInfo(&buf);
+	appendStringInfoChar(&buf, '[');
+	for (i = 0; i < KS_EXT_REGISTRY_COUNT; i++)
+	{
+		if (!first)
+			appendStringInfoChar(&buf, ',');
+		first = false;
+		json_entry(&buf, &ks_ext_registry[i]);
+	}
+	for (i = 0; i < KS_EXT_FIXTURE_COUNT; i++)
+	{
+		if (!fixture_enabled(ks_ext_fixtures[i].name))
+			continue;
+		if (!first)
+			appendStringInfoChar(&buf, ',');
+		first = false;
+		json_entry(&buf, &ks_ext_fixtures[i]);
+	}
+	appendStringInfoChar(&buf, ']');
+	PG_RETURN_DATUM(DirectFunctionCall1(jsonb_in, CStringGetDatum(buf.data)));
+}
+
+/* ------------------------------------------------------------------------
+ * The other nodes follow
+ * ------------------------------------------------------------------------ */
+
+typedef struct ApplyTarget
+{
+	int			node_id;
+	char	   *host;
+	int			port;
+	KsConn	   *kc;
+} ApplyTarget;
+
+static int
+compare_apply_targets(const ListCell *a, const ListCell *b)
+{
+	const ApplyTarget *x = (const ApplyTarget *) lfirst(a);
+	const ApplyTarget *y = (const ApplyTarget *) lfirst(b);
+
+	return x->node_id - y->node_id;
+}
+
+/* One text value of the first row of a SPI query with one text parameter, or NULL. */
+static char *
+spi_text(MemoryContext cxt, const char *sql, const char *param, int col)
+{
+	Oid			argtypes[1] = {TEXTOID};
+	Datum		values[1];
+	char	   *out = NULL;
+
+	values[0] = CStringGetTextDatum(param);
+	if (SPI_execute_with_args(sql, 1, argtypes, values, NULL, true, 1) != SPI_OK_SELECT)
+		elog(ERROR, "kingres_shard: the catalog of extensions could not be read");
+	if (SPI_processed == 1)
+	{
+		char	   *v = SPI_getvalue(SPI_tuptable->vals[0], SPI_tuptable->tupdesc, col);
+
+		if (v != NULL)
+			out = MemoryContextStrdup(cxt, v);
+	}
+	return out;
+}
+
+/* The question that each node answers before anything is sent: is the version there, and what does the node have now? */
+#define KS_EXT_PROBE_SQL \
+	"SELECT (SELECT count(*) FROM pg_catalog.pg_available_extension_versions WHERE name OPERATOR(pg_catalog.=) $1 AND version OPERATOR(pg_catalog.=) $2)::pg_catalog.text, " \
+	"(SELECT e.extversion FROM pg_catalog.pg_extension e WHERE e.extname OPERATOR(pg_catalog.=) $1), " \
+	"(SELECT n.nspname FROM pg_catalog.pg_extension e JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) e.extnamespace WHERE e.extname OPERATOR(pg_catalog.=) $1)::pg_catalog.text, " \
+	"(SELECT count(*) FROM pg_catalog.pg_namespace n WHERE n.nspname OPERATOR(pg_catalog.=) $3)::pg_catalog.text"
+
+/*
+ * kingres.internal_ext_apply(op text, name text) returns int
+ *
+ * op is 'create', 'update' or 'drop'.  The local node has just done it (this is called from the event triggers of the
+ * install script, in the transaction of the statement); the function reads what the extension is here and makes every
+ * other active primary the same, in the same transaction: the commit of that transaction is the two-phase commit of
+ * DDL propagation.  The answer is the number of nodes that were changed.
+ *
+ * It sends nothing for an unmanaged or own extension, nothing for a placement on the map group only, and nothing from a
+ * session of another node.  Every node is asked first (the version must be available there, KE003; for a drop nothing may
+ * depend on the extension there, KE008); only then is a statement sent.
+ */
+Datum
+kingres_internal_ext_apply(PG_FUNCTION_ARGS)
+{
+	char	   *op = text_to_cstring(PG_GETARG_TEXT_PP(0));
+	char	   *name = text_to_cstring(PG_GETARG_TEXT_PP(1));
+	const KsCatalog *cat;
+	const KsExtEntry *e;
+	char	   *version = NULL;
+	char	   *schema = NULL;
+	List	   *targets = NIL;
+	ListCell   *lc;
+	char	   *stmt;
+	char	   *stmt_noschema = NULL;
+	bool		relocatable = false;
+	int			changed = 0;
+	MemoryContext callercxt;
+	bool		do_create = strcmp(op, "create") == 0;
+	bool		do_update = strcmp(op, "update") == 0;
+	bool		do_drop = strcmp(op, "drop") == 0;
+
+	if (!do_create && !do_update && !do_drop)
+		ereport(ERROR, (errcode(ERRCODE_INVALID_PARAMETER_VALUE), errmsg("unknown operation \"%s\"", op)));
+
+	cat = kingres_shard_catalog();
+	if (!cat->present || cat->local_node_id == 0 || kingres_shard_session_forwarded() || is_own_extension(name))
+		PG_RETURN_INT32(0);
+
+	e = ext_lookup(name);
+	if (e == NULL)
+	{
+		if (!kingres_shard_allow_unlisted_extensions && !do_drop)
+			refuse_unlisted(name);
+		PG_RETURN_INT32(0);		/* unmanaged: it exists on this node only */
+	}
+	if (e->status == KS_EXT_REFUSED)
+		refuse_entry(e, name);
+
+	callercxt = CurrentMemoryContext;
+	if (SPI_connect() != SPI_OK_CONNECT)
+		elog(ERROR, "SPI_connect failed");
+	version = spi_text(callercxt, "SELECT e.extversion FROM pg_catalog.pg_extension e WHERE e.extname OPERATOR(pg_catalog.=) $1", name, 1);
+	{
+		char	   *rel = spi_text(callercxt, "SELECT e.extrelocatable::pg_catalog.text FROM pg_catalog.pg_extension e WHERE e.extname OPERATOR(pg_catalog.=) $1", name, 1);
+
+		relocatable = rel != NULL && strcmp(rel, "true") == 0;
+	}
+	schema = spi_text(callercxt, "SELECT n.nspname::pg_catalog.text FROM pg_catalog.pg_extension e JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) e.extnamespace "
+					  "WHERE e.extname OPERATOR(pg_catalog.=) $1", name, 1);
+	SPI_finish();
+
+	if (do_drop)
+	{
+		if (version != NULL)
+			ereport(ERROR, (errmsg("extension \"%s\" still exists on this node", name)));
+	}
+	else
+	{
+		if (version == NULL)
+			ereport(ERROR, (errmsg("extension \"%s\" does not exist on this node", name)));
+		if (!version_listed(e, kingres_shard_server_major(), version))
+			refuse_version(e, name, version);
+	}
+
+	/* Only the map group primary runs cluster operations, as for the other DDL. */
+	kingres_shard_require_map_group();
+	if (e->placement == KS_EXT_PLACEMENT_MAP_GROUP)
+		PG_RETURN_INT32(0);
+
+	kingres_shard_lock_catalog();
+	cat = kingres_shard_catalog();
+	foreach(lc, cat->nodes)
+	{
+		KsNode	   *n = (KsNode *) lfirst(lc);
+		ApplyTarget *t;
+
+		if (n->node_id == cat->local_node_id || !n->is_active || !n->is_primary)
+			continue;
+		t = palloc0(sizeof(ApplyTarget));
+		t->node_id = n->node_id;
+		t->host = pstrdup(n->host);
+		t->port = n->port;
+		targets = lappend(targets, t);
+	}
+	list_sort(targets, compare_apply_targets);
+
+	/* First every node is asked; nothing is sent before all have answered. */
+	foreach(lc, targets)
+	{
+		ApplyTarget *t = (ApplyTarget *) lfirst(lc);
+		const char *params[3];
+		PGresult   *res;
+		const char *have_version;
+
+		t->kc = kingres_shard_get_conn(t->host, t->port, false, NULL);
+		kingres_shard_begin_write_xact(t->kc);
+		params[0] = name;
+		params[1] = version != NULL ? version : "";
+		params[2] = schema != NULL ? schema : "";
+		res = kingres_shard_exec_params(t->kc, KS_EXT_PROBE_SQL, 3, NULL, params, true);
+		if (PQntuples(res) != 1)
+			ereport(ERROR,
+					(errcode(ERRCODE_KINGRES_EXT_PREREQUISITE),
+					 errmsg("node %d (%s:%d) did not answer the question about extension \"%s\"", t->node_id, t->host, t->port, name)));
+		have_version = PQgetisnull(res, 0, 1) ? NULL : PQgetvalue(res, 0, 1);
+		if (!do_drop && strcmp(PQgetvalue(res, 0, 0), "0") == 0)
+		{
+			PQclear(res);
+			ereport(ERROR,
+					(errcode(ERRCODE_KINGRES_EXT_NODES_DIFFER),
+					 errmsg("node %d (%s:%d) does not have version %s of extension \"%s\"", t->node_id, t->host, t->port, version, name),
+					 errhint("Finish the package upgrade on every server first. Nothing was changed on any node.")));
+		}
+		if (do_update && have_version == NULL)
+		{
+			PQclear(res);
+			ereport(ERROR,
+					(errcode(ERRCODE_KINGRES_EXT_NODES_DIFFER),
+					 errmsg("node %d (%s:%d) does not have extension \"%s\"", t->node_id, t->host, t->port, name),
+					 errhint("Make the extension on every node before it is updated. Nothing was changed on any node.")));
+		}
+		if (do_create && have_version != NULL && strcmp(have_version, version) != 0)
+		{
+			char	   *seen = pstrdup(have_version);
+
+			PQclear(res);
+			ereport(ERROR,
+					(errcode(ERRCODE_KINGRES_EXT_NODES_DIFFER),
+					 errmsg("node %d (%s:%d) has extension \"%s\" at version %s and this node has %s", t->node_id, t->host, t->port, name, seen, version),
+					 errhint("Bring the nodes to one version first. Nothing was changed on any node.")));
+		}
+		if (do_drop && have_version != NULL)
+		{
+			PGresult   *dep;
+			const char *dp[1];
+
+			dp[0] = name;
+			dep = kingres_shard_exec_params(t->kc,
+											"SELECT (pg_catalog.jsonb_array_length(" KINGRES_SHARD_SCHEMA ".internal_ext_dependents($1)->'objects'))::pg_catalog.text",
+											1, NULL, dp, true);
+			if (PQntuples(dep) == 1 && strcmp(PQgetvalue(dep, 0, 0), "0") != 0)
+			{
+				char	   *n_deps = pstrdup(PQgetvalue(dep, 0, 0));
+
+				PQclear(dep);
+				PQclear(res);
+				ereport(ERROR,
+						(errcode(ERRCODE_KINGRES_EXT_HAS_DEPENDENTS),
+						 errmsg("extension \"%s\" is used by %s objects on node %d (%s:%d)", name, n_deps, t->node_id, t->host, t->port),
+						 errhint("Nothing depends on it must be true on every node before it is dropped; there is no CASCADE.")));
+			}
+			PQclear(dep);
+		}
+		PQclear(res);
+	}
+
+	/* Then every node does it, in the transaction of this session. */
+	if (do_create)
+	{
+		stmt = psprintf("CREATE EXTENSION %s VERSION %s SCHEMA %s", quote_identifier(name), quote_literal_cstr(version),
+						quote_identifier(schema));
+		stmt_noschema = psprintf("CREATE EXTENSION %s VERSION %s", quote_identifier(name), quote_literal_cstr(version));
+	}
+	else if (do_update)
+		stmt = psprintf("ALTER EXTENSION %s UPDATE TO %s", quote_identifier(name), quote_literal_cstr(version));
+	else
+		stmt = psprintf("DROP EXTENSION %s", quote_identifier(name));
+
+	foreach(lc, targets)
+	{
+		ApplyTarget *t = (ApplyTarget *) lfirst(lc);
+		PGresult   *res;
+		const char *params[3];
+		bool		skip = false;
+		bool		schema_there = false;
+
+		params[0] = name;
+		params[1] = version != NULL ? version : "";
+		params[2] = schema != NULL ? schema : "";
+		res = kingres_shard_exec_params(t->kc, KS_EXT_PROBE_SQL, 3, NULL, params, true);
+		schema_there = PQntuples(res) == 1 && strcmp(PQgetvalue(res, 0, 3), "0") != 0;
+		if (PQntuples(res) == 1 && !PQgetisnull(res, 0, 1))
+		{
+			const char *have = PQgetvalue(res, 0, 1);
+
+			/* already as wanted (a node that got the extension with add_node, a repeated call) */
+			skip = (!do_drop && version != NULL && strcmp(have, version) == 0);
+		}
+		else if (do_drop)
+			skip = true;
+		PQclear(res);
+		if (!skip)
+		{
+			/*
+			 * An extension that fixes its schema in the control file makes it itself; for one that is relocatable the schema is made first
+			 * (this node has it).  A schema that is not there on the node is never named in a statement that needs it to exist.
+			 */
+			if (do_create && !schema_there && relocatable)
+				kingres_shard_exec_ddl(t->kc, psprintf("CREATE SCHEMA %s", quote_identifier(schema)));
+			kingres_shard_exec_ddl(t->kc, (do_create && !schema_there && !relocatable) ? stmt_noschema : stmt);
+			changed++;
+		}
+		/* the registry row of the node follows what the node has now */
+		{
+			PGresult   *rr;
+			const char *rp[1];
+
+			rp[0] = name;
+			rr = kingres_shard_exec_params(t->kc, "SELECT " KINGRES_SHARD_SCHEMA ".internal_ext_sync($1)", 1, NULL, rp, true);
+			PQclear(rr);
+		}
+	}
+	PG_RETURN_INT32(changed);
+}
+
+/* ------------------------------------------------------------------------
+ * A new node gets the managed extensions (add_node)
+ * ------------------------------------------------------------------------ */
+
+static void
+new_node_exec(PGconn *conn, const char *sql, const char *host, int port, const char *what)
+{
+	PGresult   *res = kingres_shard_bounded_exec(conn, sql, true);
+
+	if (res == NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_CONNECTION_FAILURE),
+				 errmsg("the new node %s:%d stopped answering while %s", host, port, what)));
+	if (PQresultStatus(res) != PGRES_COMMAND_OK && PQresultStatus(res) != PGRES_TUPLES_OK)
+	{
+		char	   *msg = pstrdup(PQresultErrorMessage(res));
+		int			state = kingres_shard_result_sqlstate(res);
+
+		PQclear(res);
+		ereport(ERROR,
+				(errcode(state != 0 ? state : ERRCODE_KINGRES_EXT_PREREQUISITE),
+				 errmsg("the new node %s:%d refused a statement while %s", host, port, what),
+				 errdetail_internal("%s", kingres_shard_scrub_conn_error(msg))));
+	}
+	PQclear(res);
+}
+
+/*
+ * kingres_shard_ext_new_node_install
+ *
+ * add_node of a primary: before anything else is made on the new node, every managed extension of the registry that has a placement beyond the
+ * map group is made there, at the version and in the schema that this node has, in dependency order (the order in which they were installed
+ * here).  A node that lacks the version, or has another one, is refused with KE003 before the node has changed anything but its own list of
+ * extensions: the work is one transaction of the new node.  Returns the names, for kingres_shard_ext_new_node_record() once kingres_shard is
+ * on the node.
+ */
+List *
+kingres_shard_ext_new_node_install(const char *host, int port)
+{
+	MemoryContext callercxt = CurrentMemoryContext;
+	List	   *names = NIL;
+	List	   *versions = NIL;
+	List	   *schemas = NIL;
+	List	   *relocs = NIL;
+	uint64		i;
+	char	   *err = NULL;
+	PGconn	   *conn;
+	ListCell   *l1;
+	ListCell   *l2;
+	ListCell   *l3;
+	ListCell   *l4;
+
+	if (SPI_connect() != SPI_OK_CONNECT)
+		elog(ERROR, "SPI_connect failed");
+	if (SPI_execute("SELECT r.name::pg_catalog.text, r.version, r.schema_name::pg_catalog.text, e.extrelocatable::pg_catalog.text FROM " KINGRES_SHARD_SCHEMA ".extension_registry r "
+					"JOIN pg_catalog.pg_extension e ON e.extname OPERATOR(pg_catalog.=) r.name "
+					"WHERE r.state OPERATOR(pg_catalog.=) 'managed' ORDER BY r.installed_at, r.name", true, 0) != SPI_OK_SELECT)
+		elog(ERROR, "kingres_shard: the registry of extensions could not be read");
+	for (i = 0; i < SPI_processed; i++)
+	{
+		MemoryContext old = MemoryContextSwitchTo(callercxt);
+		char	   *n = SPI_getvalue(SPI_tuptable->vals[i], SPI_tuptable->tupdesc, 1);
+		const KsExtEntry *e = ext_lookup(n);
+
+		if (e != NULL && e->status != KS_EXT_REFUSED && e->placement != KS_EXT_PLACEMENT_MAP_GROUP)
+		{
+			names = lappend(names, pstrdup(n));
+			versions = lappend(versions, SPI_getvalue(SPI_tuptable->vals[i], SPI_tuptable->tupdesc, 2));
+			schemas = lappend(schemas, SPI_getvalue(SPI_tuptable->vals[i], SPI_tuptable->tupdesc, 3));
+			relocs = lappend(relocs, SPI_getvalue(SPI_tuptable->vals[i], SPI_tuptable->tupdesc, 4));
+		}
+		MemoryContextSwitchTo(old);
+	}
+	SPI_finish();
+
+	if (names == NIL)
+		return NIL;
+
+	conn = kingres_shard_connect_control(host, port, &err);
+	if (conn == NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_CONNECTION_FAILURE),
+				 errmsg("could not connect to the new node %s:%d to make the managed extensions", host, port),
+				 errdetail_internal("%s", err ? err : "")));
+	PG_TRY();
+	{
+		new_node_exec(conn, "SET lc_messages = 'C'", host, port, "setting the language of the messages");
+		new_node_exec(conn, "BEGIN", host, port, "starting the transaction of the extensions");
+		forfour(l1, names, l2, versions, l3, schemas, l4, relocs)
+		{
+			const char *name = (const char *) lfirst(l1);
+			const char *version = (const char *) lfirst(l2);
+			const char *schema = (const char *) lfirst(l3);
+			bool		relocatable = strcmp((const char *) lfirst(l4), "true") == 0;
+			PGresult   *res;
+			char	   *probe;
+			int			avail;
+			char	   *have = NULL;
+
+			probe = psprintf("SELECT (SELECT count(*) FROM pg_catalog.pg_available_extension_versions WHERE name OPERATOR(pg_catalog.=) %s AND version OPERATOR(pg_catalog.=) %s), "
+							 "(SELECT e.extversion FROM pg_catalog.pg_extension e WHERE e.extname OPERATOR(pg_catalog.=) %s)",
+							 quote_literal_cstr(name), quote_literal_cstr(version), quote_literal_cstr(name));
+			res = kingres_shard_bounded_exec(conn, probe, true);
+			if (res == NULL || PQresultStatus(res) != PGRES_TUPLES_OK || PQntuples(res) != 1)
+				ereport(ERROR,
+						(errcode(ERRCODE_KINGRES_EXT_PREREQUISITE),
+						 errmsg("the new node %s:%d did not answer the question about extension \"%s\"", host, port, name)));
+			avail = atoi(PQgetvalue(res, 0, 0));
+			if (!PQgetisnull(res, 0, 1))
+				have = pstrdup(PQgetvalue(res, 0, 1));
+			PQclear(res);
+			if (have != NULL)
+			{
+				if (strcmp(have, version) != 0)
+					ereport(ERROR,
+							(errcode(ERRCODE_KINGRES_EXT_NODES_DIFFER),
+							 errmsg("the new node %s:%d has extension \"%s\" at version %s and this node has %s", host, port, name, have, version),
+							 errhint("Bring the new node to the version of the cluster, or drop the extension there.")));
+				continue;
+			}
+			if (avail == 0)
+				ereport(ERROR,
+						(errcode(ERRCODE_KINGRES_EXT_NODES_DIFFER),
+						 errmsg("the new node %s:%d does not have version %s of extension \"%s\"", host, port, version, name),
+						 errhint("Install the package of the extension on the new node first (the same files as on the other servers).")));
+			if (relocatable)
+				new_node_exec(conn, psprintf("CREATE SCHEMA IF NOT EXISTS %s", quote_identifier(schema)), host, port, psprintf("making the schema of extension \"%s\"", name));
+			new_node_exec(conn,
+						  relocatable ? psprintf("CREATE EXTENSION %s VERSION %s SCHEMA %s", quote_identifier(name), quote_literal_cstr(version), quote_identifier(schema))
+						  : psprintf("CREATE EXTENSION %s VERSION %s", quote_identifier(name), quote_literal_cstr(version)),
+						  host, port, psprintf("making extension \"%s\"", name));
+		}
+		new_node_exec(conn, "COMMIT", host, port, "committing the extensions");
+	}
+	PG_CATCH();
+	{
+		PQfinish(conn);
+		PG_RE_THROW();
+	}
+	PG_END_TRY();
+	PQfinish(conn);
+	return names;
+}
+
+/* After kingres_shard is on the new node: its registry rows say what it has. */
+void
+kingres_shard_ext_new_node_record(KsConn *kc, List *names)
+{
+	ListCell   *lc;
+
+	foreach(lc, names)
+	{
+		const char *rp[1];
+		PGresult   *rr;
+
+		rp[0] = (const char *) lfirst(lc);
+		rr = kingres_shard_exec_params(kc, "SELECT " KINGRES_SHARD_SCHEMA ".internal_ext_sync($1)", 1, NULL, rp, true);
+		PQclear(rr);
+	}
+}

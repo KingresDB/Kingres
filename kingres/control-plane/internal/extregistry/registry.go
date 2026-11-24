@@ -4,11 +4,11 @@
 // Package extregistry is the reviewed registry of third-party PostgreSQL extensions (phase 15, docs/design/extension-management-phase15.md, ADR 0029).
 //
 // The source is kingres/extensions/extensions.yaml. "go generate ./internal/extregistry" turns it into registry_gen.go (embedded in kingresd) and into
-// the C header kingres/extensions/ext_registry.h (for the sharding extension). The package holds the types, the validation that the generator and the
+// the C header contrib/kingres_shard/src/ext_registry.h (compiled into the sharding extension). The package holds the types, the validation that the generator and the
 // tests apply to the file, the lookups, the colour of an entry, and the rules of the preload list.
 package extregistry
 
-//go:generate go run ./gen -in ../../../extensions/extensions.yaml -go registry_gen.go -c ../../../extensions/ext_registry.h
+//go:generate go run ./gen -in ../../../extensions/extensions.yaml -go registry_gen.go -c ../../../../contrib/kingres_shard/src/ext_registry.h
 
 import (
 	"crypto/sha256"

@@ -7,6 +7,43 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-11-24 (branch p15-shard, from g2 and the merge of p15-web): the extension side of phase 15 (kingres_shard 0.10)
+
+Work after the first release; it is not merged into g2.
+
+### What was done
+
+- **Merge.** `p15-web` (which holds `p15-cp` and the design) merged into the branch. The contract was renumbered from the placeholder 0.30.0 to **0.33.0** (g2 has 0.30.0 to 0.32.0: 192 operations, 153 paths), the sysdb migration `0051` to `0045`, the registry header moved to `contrib/kingres_shard/src/ext_registry.h` (the build copies `contrib/<extension>` only). The fixed preload head now has `pg_stat_statements` (g2): the fakes of the preload tests carry four libraries.
+- **`kingres_shard` 0.10** (`contrib/kingres_shard`, plan in the scratch area `p15shard-plan.md`): the registry compiled in (`src/ext_manage.c`), `KE001` and `KE002` before any script runs (ProcessUtility hook), `KE008` for `DROP EXTENSION ... CASCADE`, `kingres.supported_extensions`, `kingres.extension_registry`, event triggers that make `CREATE`, `ALTER ... UPDATE` and `DROP EXTENSION` of a listed extension happen on every node in one transaction after every node has been asked (`KE003`), `kingres.switch_extension_on/off` and `update_extension` (the three functions kingresd calls), `add_node` that makes the managed extensions on the new node first, `kingres.feature_set` with locks (`KE006`, `KE007`) and the guard at `create_distributed_table`, `create_reference_table` (and the `_concurrently` forms), `distribute_schema`, `move_bucket`, `split_bucket`, `check_cluster` findings for extensions. README of the extension: "Extension management".
+- **kingresd.** `keProblem` turns the SQLSTATEs `KE001` to `KE008` of the three functions into the problem codes of the tasks. The query for the dependents of an extension no longer counts the rules, triggers, defaults and constraints of the members of the extension itself (found with `pg_stat_statements`, whose views would have counted as two dependents: a defect of the first version of p15-cp).
+- **Packaging layout.** `kingres/extensions/README.md`: the staged tree and `$extdir`; `gen -stage <dir> -major N` checks a staged folder against the digests of the registry and refuses a file that no entry lists.
+- **Tests.** TAP `t/300_extension_registry.pl`, `t/301_extension_cluster.pl`, `t/302_feature_locks.pl` with pure SQL fixtures (`t/fixtures/extension/kingres_fx_*`, made known by the developer setting `kingres_shard.fixture_extensions`), the regression test `ext_registry`, the changed `catalog`, `security` and `upgrade`; Go: `ext_seam_test.go`, `ext_seam_pg_test.go` (a real instance with the real extension), `gen/main_test.go` (`TestCheckStage`).
+
+### How it was verified
+
+See the report of the branch: PostgreSQL 18 and 19 from one source (the build runs with `EXT_WERROR=1`), the three new TAP tests and thirty of the older ones on both majors, the regression tests on 18, the Go integration test on lane `p15`, `vitest`, the contract check, eight mutants of the new code (all killed).
+
+### Needs-verification items
+
+None of `architecture.md`. Of the design: the hook order with other extensions (class D) is not verified here: no real extension is in the registry.
+
+### Decisions and deviations
+
+- The registry check is in the hook, the record and the propagation are in event triggers (the design says "the hook" for both); `ddl_command_end` lists the extension that a `CASCADE` makes for the one that is typed only through its dependencies, so the trigger follows them.
+- The overlay table of the design is not built; the tests use a developer setting (like `fault_injection`) that makes five fixture entries part of a test node's registry.
+- The guarded functions keep their bodies under `internal_<name>_body`; a later script that replaces one of them replaces the guard as well.
+- **Default policy.** An extension that the registry does not list is refused at `CREATE EXTENSION` after the update to 0.10 (the design's rule); `kingres_shard.allow_unlisted_extensions` is the escape. With only `plpgsql` and `pg_stat_statements` listed, tenants that make `pg_trgm`, `citext` or `pgcrypto` need them listed (the owner's list) before 0.10 is merged.
+
+### Still open
+
+Phase 15 after this branch: the table-level rules of the classes (increment 3), the lock enforcement in `kingres_timepart`, `kingres_columnar`, `kingres_ledger` and `kingres_sketch`, the standby package check at registration and `extension_library_not_loaded` / `preload_differs` in `check_cluster`, the packaging of real extensions (recipes, digests, the copy step in `build-deb.sh` and the `Dockerfile`, `test-deb` and `test-image`), the pushdown for third-party extensions (increments 8 and 9), the operator guide (increment 10), reading `kingres.feature_set` in `getDatabaseFeatureSet`, a cluster test with kingresd over three servers, and the list of extensions that the owner approves.
+
+### Core patches
+
+None.
+
+---
+
 ## 2026-11-24 (branch rel-prep, from g2): the documentation of the first release brought up to g2
 
 ### What was done

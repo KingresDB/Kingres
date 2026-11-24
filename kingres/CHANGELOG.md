@@ -8,7 +8,13 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ## [Unreleased]
 
-Nothing yet. The changes planned for the first release are in the section below.
+Work after the first release (not part of it until it is merged):
+
+- **Extension management** (phase 15, `kingres_shard` 0.10, contract 0.33.0). An extension that the registry does not list is refused at `CREATE EXTENSION` (`KE001`), a refused one (Citus, TimescaleDB, `pg_partman`, ...)
+  always (`KE002`); a listed one is created, updated and dropped on every node in one transaction, after every node has been asked (`KE003`), with the same safety from `psql` and from the console; `kingres.extension_registry`
+  records what is installed; `add_node` makes the managed extensions on the new node first; an extension can lock features (`kingres.feature_set`, `KE006`, `KE007`); `check_cluster` reports differences in extensions.
+  An existing database keeps its extensions: the update records them and refuses nothing. A cluster that creates extensions that are not listed (for example `pg_trgm`) needs them listed, or
+  `kingres_shard.allow_unlisted_extensions` set by a superuser, once it is updated to 0.10.
 
 ## [0.1.0] - not released
 

@@ -4,7 +4,7 @@
 # The extension registry of phase 15 (docs/design/extension-management-phase15.md, ADR 0029). It is reviewed like code: a change of this file is a
 # change of what KingresDB allows. "go generate ./internal/extregistry" (in kingres/control-plane) writes
 #   control-plane/internal/extregistry/registry_gen.go   (embedded in kingresd)
-#   extensions/ext_registry.h                            (for contrib/kingres_shard; the sharding extension does not include it yet)
+#   contrib/kingres_shard/src/ext_registry.h            (compiled into the sharding extension)
 # and a test fails when either generated file differs from this one.
 #
 # POLICY. The registry holds only entries that the project owner approved. Until the owner approves a list, it has the entries of the first release

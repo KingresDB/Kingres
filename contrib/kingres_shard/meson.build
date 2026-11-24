@@ -9,6 +9,7 @@ kingres_shard_sources = files(
   'src/count_distinct.c',
   'src/dist_scan.c',
   'src/dist_table.c',
+  'src/ext_manage.c',
   'src/fanout.c',
   'src/failover.c',
   'src/fault.c',
@@ -73,6 +74,8 @@ install_data(
   'kingres_shard--0.8.sql',
   'kingres_shard--0.8--0.9.sql',
   'kingres_shard--0.9.sql',
+  'kingres_shard--0.9--0.10.sql',
+  'kingres_shard--0.10.sql',
   kwargs: contrib_data_args,
 )
 
@@ -84,6 +87,7 @@ tests += {
     'sql': [
       'version',
       'catalog',
+      'ext_registry',
       'bucket_for',
       'bucket_lookup',
       'bucket_layout',
@@ -356,6 +360,9 @@ tests += {
       't/280_runtime_objects_owner.pl',
       't/278_schema_spoof.pl',
       't/281_dist_timepart.pl',
+      't/300_extension_registry.pl',
+      't/301_extension_cluster.pl',
+      't/302_feature_locks.pl',
     ],
   },
 }

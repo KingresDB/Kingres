@@ -362,7 +362,8 @@ function storageBlocked(t: Table): string {
                           small
                           :data-testid="`policy-${t.name}`"
                           :blocked-reason="
-                            operationReason(t.operation) || featureLocks.reason('putPartitionPolicy')
+                            operationReason(t.operation) ||
+                            featureLocks.reason('putPartitionPolicy')
                           "
                           @click="policyFor = t"
                         >
