@@ -2043,7 +2043,9 @@ that are guarded (`create_distributed_table`, `create_reference_table`, their `_
 `needsFree` are refused in such a transaction with `25001` ("must run in a READ COMMITTED transaction") instead of running on a stale registry or a stale count (`t/305`). The other extension operations (an extension that
 needs nothing free, `DROP EXTENSION`, `ALTER EXTENSION ... UPDATE`) work at every level. The other features' entry points are in other extensions (`kingres_timepart`, `kingres_columnar`,
 `kingres_ledger`, `kingres_sketch`); they call `kingres.feature_locked(feature)` when their own change is made. The functions that are guarded are kept under another name (`internal_<name>_body`) and the old name
-is a wrapper with the same privileges, so a later script that replaces one of them replaces the guard too.
+is an entry point (`kingres_guarded_entry`, in `src/ext_manage.c`) with the same privileges: it asks the guard and then calls the body through the function manager, which does not test the privilege on the body.
+The bodies are closed to every role but the owner (the update revokes PUBLIC and every grantee of the old function from them), so a role that was granted EXECUTE on the old function cannot call the body and skip
+the guard, while a role that may call the entry point still gets through it and from it what it got before (`t/309`).
 
 `check_cluster` adds `extension_version_differs`, `extension_missing`, `extension_unmanaged`, `extension_partial` and `registry_differs` to its findings.
 

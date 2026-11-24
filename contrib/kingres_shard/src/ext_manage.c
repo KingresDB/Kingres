@@ -51,6 +51,7 @@
 #include "miscadmin.h"
 #include "nodes/parsenodes.h"
 #include "nodes/value.h"
+#include "parser/parse_func.h"
 #include "storage/lmgr.h"
 #include "storage/proc.h"
 #include "utils/acl.h"
@@ -58,6 +59,7 @@
 #include "utils/guc.h"
 #include "utils/jsonb.h"
 #include "utils/json.h"
+#include "utils/lsyscache.h"
 #include "utils/syscache.h"
 
 #include "catalog.h"
@@ -73,6 +75,7 @@ PG_FUNCTION_INFO_V1(kingres_internal_registry);
 PG_FUNCTION_INFO_V1(kingres_internal_session_forwarded);
 PG_FUNCTION_INFO_V1(kingres_internal_ext_apply);
 PG_FUNCTION_INFO_V1(kingres_internal_feature_lock);
+PG_FUNCTION_INFO_V1(kingres_guarded_entry);
 
 bool		kingres_shard_allow_unlisted_extensions = false;
 char	   *kingres_shard_fixture_extensions = NULL;
@@ -685,6 +688,68 @@ kingres_internal_feature_lock(PG_FUNCTION_ARGS)
 	PG_END_TRY();
 	LockTimeout = saved;
 	PG_RETURN_VOID();
+}
+
+/* ------------------------------------------------------------------------
+ * The guarded entry points
+ * ------------------------------------------------------------------------ */
+
+/*
+ * kingres_guarded_entry
+ *
+ * The body of the seven entry points of kingres_shard that use a feature (create_distributed_table, create_reference_table, their _concurrently
+ * forms, distribute_schema, move_bucket, split_bucket) after version 0.10: the function that a role calls asks kingres.internal_feature_guard(feature)
+ * (KE007 when an extension locks the feature) and then runs the function that holds the work, kingres.internal_<name>_body, with the same arguments and
+ * the same session.  The body is called through the function manager, which does not look at its EXECUTE privilege, so the body can be closed to every
+ * role (a role that was granted EXECUTE on the old function has it on this one and not on the body, and so cannot skip the guard by calling the body)
+ * while the roles that may call the entry point still can.  The feature is named by the entry point.
+ */
+Datum
+kingres_guarded_entry(PG_FUNCTION_ARGS)
+{
+	Oid			fn = fcinfo->flinfo->fn_oid;
+	char	   *name = get_func_name(fn);
+	char	   *nsp = get_namespace_name(get_func_namespace(fn));
+	const char *feature;
+	Oid			textarg = TEXTOID;
+	Oid			guard;
+	Oid			body;
+	Oid			bodyargs[FUNC_MAX_ARGS];
+	Oid		   *argtypes;
+	int			nargs;
+	int			i;
+	FmgrInfo	finfo;
+	LOCAL_FCINFO(call, FUNC_MAX_ARGS);
+	Datum		result;
+
+	if (name == NULL || nsp == NULL)
+		elog(ERROR, "kingres_guarded_entry: the function is not known");
+	if (strcmp(name, "move_bucket") == 0 || strcmp(name, "split_bucket") == 0)
+		feature = "moves";
+	else if (strcmp(name, "create_distributed_table") == 0 || strcmp(name, "create_reference_table") == 0 ||
+			 strcmp(name, "create_distributed_table_concurrently") == 0 || strcmp(name, "create_reference_table_concurrently") == 0 ||
+			 strcmp(name, "distribute_schema") == 0)
+		feature = "sharding";
+	else
+		elog(ERROR, "kingres_guarded_entry: \"%s\" is not an entry point that uses a feature", name);
+
+	guard = LookupFuncName(list_make2(makeString(nsp), makeString("internal_feature_guard")), 1, &textarg, false);
+	(void) OidFunctionCall1(guard, CStringGetTextDatum(feature));
+
+	(void) get_func_signature(fn, &argtypes, &nargs);
+	if (nargs > FUNC_MAX_ARGS)
+		elog(ERROR, "kingres_guarded_entry: too many arguments");
+	for (i = 0; i < nargs; i++)
+		bodyargs[i] = argtypes[i];
+	body = LookupFuncName(list_make2(makeString(nsp), makeString(psprintf("internal_%s_body", name))), nargs, bodyargs, false);
+
+	fmgr_info(body, &finfo);
+	InitFunctionCallInfoData(*call, &finfo, nargs, fcinfo->fncollation, fcinfo->context, fcinfo->resultinfo);
+	for (i = 0; i < nargs; i++)
+		call->args[i] = fcinfo->args[i];
+	result = FunctionCallInvoke(call);
+	fcinfo->isnull = call->isnull;
+	return result;
 }
 
 /* ------------------------------------------------------------------------

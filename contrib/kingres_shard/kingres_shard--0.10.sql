@@ -20837,17 +20837,32 @@ BEGIN
 END;
 $$;
 
-ALTER FUNCTION kingres.create_distributed_table(regclass, name, regclass, int) RENAME TO internal_create_distributed_table_body;
-CREATE FUNCTION kingres.create_distributed_table(relation regclass, dist_column name, colocate_with regclass DEFAULT NULL, bucket_count int DEFAULT NULL)
+-- Close a function to every role but its owner: no grantee of the old function keeps a way to call the body that the guard protects.  The entry point
+-- (kingres_guarded_entry) calls it without a privilege check, so the roles that may call the entry point still get through it.
+CREATE FUNCTION kingres.internal_close_function(p_fn regprocedure)
     RETURNS void
     LANGUAGE plpgsql
     SET search_path = pg_catalog, kingres, pg_temp
     AS $$
+DECLARE
+    a pg_catalog.record;
 BEGIN
-    PERFORM kingres.internal_feature_guard('sharding');
-    PERFORM kingres.internal_create_distributed_table_body(relation, dist_column, colocate_with, bucket_count);
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION %s FROM PUBLIC', p_fn::pg_catalog.text);
+    FOR a IN SELECT DISTINCT x.grantee FROM pg_catalog.pg_proc p, LATERAL pg_catalog.aclexplode(p.proacl) x
+              WHERE p.oid OPERATOR(pg_catalog.=) p_fn::pg_catalog.oid AND x.grantee OPERATOR(pg_catalog.<>) 0 AND x.grantee OPERATOR(pg_catalog.<>) p.proowner
+    LOOP
+        EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION %s FROM %I', p_fn::pg_catalog.text,
+                                  (SELECT r.rolname FROM pg_catalog.pg_roles r WHERE r.oid OPERATOR(pg_catalog.=) a.grantee));
+    END LOOP;
 END;
 $$;
+
+ALTER FUNCTION kingres.create_distributed_table(regclass, name, regclass, int) RENAME TO internal_create_distributed_table_body;
+CREATE FUNCTION kingres.create_distributed_table(relation regclass, dist_column name, colocate_with regclass DEFAULT NULL, bucket_count int DEFAULT NULL)
+    RETURNS void
+    AS 'MODULE_PATHNAME', 'kingres_guarded_entry'
+    LANGUAGE C
+    SET search_path = pg_catalog, kingres, pg_temp;
 COMMENT ON FUNCTION kingres.create_distributed_table(regclass, name, regclass, int) IS
     'Turn an empty table into a hash-partitioned distributed table (map group primary only)';
 SELECT kingres.internal_copy_function_acl('kingres.internal_create_distributed_table_body(regclass, name, regclass, int)'::regprocedure,
@@ -20856,14 +20871,9 @@ SELECT kingres.internal_copy_function_acl('kingres.internal_create_distributed_t
 ALTER FUNCTION kingres.create_reference_table(regclass) RENAME TO internal_create_reference_table_body;
 CREATE FUNCTION kingres.create_reference_table(relation regclass)
     RETURNS void
-    LANGUAGE plpgsql STRICT
-    SET search_path = pg_catalog, kingres, pg_temp
-    AS $$
-BEGIN
-    PERFORM kingres.internal_feature_guard('sharding');
-    PERFORM kingres.internal_create_reference_table_body(relation);
-END;
-$$;
+    AS 'MODULE_PATHNAME', 'kingres_guarded_entry'
+    LANGUAGE C STRICT
+    SET search_path = pg_catalog, kingres, pg_temp;
 COMMENT ON FUNCTION kingres.create_reference_table(regclass) IS
     'Make a table a reference table: a full copy on every node (map group primary only)';
 SELECT kingres.internal_copy_function_acl('kingres.internal_create_reference_table_body(regclass)'::regprocedure,
@@ -20872,14 +20882,9 @@ SELECT kingres.internal_copy_function_acl('kingres.internal_create_reference_tab
 ALTER FUNCTION kingres.create_distributed_table_concurrently(regclass, name, regclass, int) RENAME TO internal_create_distributed_table_concurrently_body;
 CREATE FUNCTION kingres.create_distributed_table_concurrently(relation regclass, dist_column name, colocate_with regclass DEFAULT NULL, bucket_count int DEFAULT NULL)
     RETURNS bigint
-    LANGUAGE plpgsql
-    SET search_path = pg_catalog, kingres, pg_temp
-    AS $$
-BEGIN
-    PERFORM kingres.internal_feature_guard('sharding');
-    RETURN kingres.internal_create_distributed_table_concurrently_body(relation, dist_column, colocate_with, bucket_count);
-END;
-$$;
+    AS 'MODULE_PATHNAME', 'kingres_guarded_entry'
+    LANGUAGE C
+    SET search_path = pg_catalog, kingres, pg_temp;
 COMMENT ON FUNCTION kingres.create_distributed_table_concurrently(regclass, name, regclass, int) IS
     'Make a table that holds rows a distributed table without blocking its writers; returns the id of the operation';
 SELECT kingres.internal_copy_function_acl('kingres.internal_create_distributed_table_concurrently_body(regclass, name, regclass, int)'::regprocedure,
@@ -20888,14 +20893,9 @@ SELECT kingres.internal_copy_function_acl('kingres.internal_create_distributed_t
 ALTER FUNCTION kingres.create_reference_table_concurrently(regclass) RENAME TO internal_create_reference_table_concurrently_body;
 CREATE FUNCTION kingres.create_reference_table_concurrently(relation regclass)
     RETURNS bigint
-    LANGUAGE plpgsql
-    SET search_path = pg_catalog, kingres, pg_temp
-    AS $$
-BEGIN
-    PERFORM kingres.internal_feature_guard('sharding');
-    RETURN kingres.internal_create_reference_table_concurrently_body(relation);
-END;
-$$;
+    AS 'MODULE_PATHNAME', 'kingres_guarded_entry'
+    LANGUAGE C
+    SET search_path = pg_catalog, kingres, pg_temp;
 COMMENT ON FUNCTION kingres.create_reference_table_concurrently(regclass) IS
     'Make a table that holds rows a reference table without blocking its writers; returns the id of the operation';
 SELECT kingres.internal_copy_function_acl('kingres.internal_create_reference_table_concurrently_body(regclass)'::regprocedure,
@@ -20904,14 +20904,9 @@ SELECT kingres.internal_copy_function_acl('kingres.internal_create_reference_tab
 ALTER FUNCTION kingres.distribute_schema(regnamespace, int) RENAME TO internal_distribute_schema_body;
 CREATE FUNCTION kingres.distribute_schema(nsp regnamespace, group_id int DEFAULT NULL)
     RETURNS int
-    LANGUAGE plpgsql
-    SET search_path = pg_catalog, kingres, pg_temp
-    AS $$
-BEGIN
-    PERFORM kingres.internal_feature_guard('sharding');
-    RETURN kingres.internal_distribute_schema_body(nsp, group_id);
-END;
-$$;
+    AS 'MODULE_PATHNAME', 'kingres_guarded_entry'
+    LANGUAGE C
+    SET search_path = pg_catalog, kingres, pg_temp;
 COMMENT ON FUNCTION kingres.distribute_schema(regnamespace, int) IS
     'Make a schema a distributed schema: its tables live on one shard group (map group primary only)';
 SELECT kingres.internal_copy_function_acl('kingres.internal_distribute_schema_body(regnamespace, int)'::regprocedure,
@@ -20920,14 +20915,9 @@ SELECT kingres.internal_copy_function_acl('kingres.internal_distribute_schema_bo
 ALTER FUNCTION kingres.move_bucket(int, int, int) RENAME TO internal_move_bucket_body;
 CREATE FUNCTION kingres.move_bucket(colocation_id int, bucket int, target_group int)
     RETURNS bigint
-    LANGUAGE plpgsql
-    SET search_path = pg_catalog, kingres, pg_temp
-    AS $$
-BEGIN
-    PERFORM kingres.internal_feature_guard('moves');
-    RETURN kingres.internal_move_bucket_body(colocation_id, bucket, target_group);
-END;
-$$;
+    AS 'MODULE_PATHNAME', 'kingres_guarded_entry'
+    LANGUAGE C
+    SET search_path = pg_catalog, kingres, pg_temp;
 COMMENT ON FUNCTION kingres.move_bucket(int, int, int) IS
     'Move one bucket of a colocation group to another shard group with logical replication; returns the id of its row in kingres.bucket_move (map group primary, superuser)';
 SELECT kingres.internal_copy_function_acl('kingres.internal_move_bucket_body(int, int, int)'::regprocedure,
@@ -20936,27 +20926,23 @@ SELECT kingres.internal_copy_function_acl('kingres.internal_move_bucket_body(int
 ALTER FUNCTION kingres.split_bucket(int, int, int, text) RENAME TO internal_split_bucket_body;
 CREATE FUNCTION kingres.split_bucket(colocation_id int, bucket int, parts int DEFAULT 2, verify text DEFAULT 'count')
     RETURNS bigint
-    LANGUAGE plpgsql
-    SET search_path = pg_catalog, kingres, pg_temp
-    AS $$
-BEGIN
-    PERFORM kingres.internal_feature_guard('moves');
-    RETURN kingres.internal_split_bucket_body(colocation_id, bucket, parts, verify);
-END;
-$$;
+    AS 'MODULE_PATHNAME', 'kingres_guarded_entry'
+    LANGUAGE C
+    SET search_path = pg_catalog, kingres, pg_temp;
 COMMENT ON FUNCTION kingres.split_bucket(int, int, int, text) IS
     'Split one bucket into parts (2, 4, 8 or 16) buckets of a larger modulus, in place and online; map group primary, superuser; returns the id of the record in kingres.bucket_split';
 SELECT kingres.internal_copy_function_acl('kingres.internal_split_bucket_body(int, int, int, text)'::regprocedure,
                                           'kingres.split_bucket(int, int, int, text)'::regprocedure);
 
-REVOKE ALL ON FUNCTION kingres.internal_create_distributed_table_body(regclass, name, regclass, int) FROM PUBLIC;
-REVOKE ALL ON FUNCTION kingres.internal_create_reference_table_body(regclass) FROM PUBLIC;
-REVOKE ALL ON FUNCTION kingres.internal_create_distributed_table_concurrently_body(regclass, name, regclass, int) FROM PUBLIC;
-REVOKE ALL ON FUNCTION kingres.internal_create_reference_table_concurrently_body(regclass) FROM PUBLIC;
-REVOKE ALL ON FUNCTION kingres.internal_distribute_schema_body(regnamespace, int) FROM PUBLIC;
-REVOKE ALL ON FUNCTION kingres.internal_move_bucket_body(int, int, int) FROM PUBLIC;
-REVOKE ALL ON FUNCTION kingres.internal_split_bucket_body(int, int, int, text) FROM PUBLIC;
+SELECT kingres.internal_close_function('kingres.internal_create_distributed_table_body(regclass, name, regclass, int)'::regprocedure);
+SELECT kingres.internal_close_function('kingres.internal_create_reference_table_body(regclass)'::regprocedure);
+SELECT kingres.internal_close_function('kingres.internal_create_distributed_table_concurrently_body(regclass, name, regclass, int)'::regprocedure);
+SELECT kingres.internal_close_function('kingres.internal_create_reference_table_concurrently_body(regclass)'::regprocedure);
+SELECT kingres.internal_close_function('kingres.internal_distribute_schema_body(regnamespace, int)'::regprocedure);
+SELECT kingres.internal_close_function('kingres.internal_move_bucket_body(int, int, int)'::regprocedure);
+SELECT kingres.internal_close_function('kingres.internal_split_bucket_body(int, int, int, text)'::regprocedure);
 REVOKE ALL ON FUNCTION kingres.internal_copy_function_acl(regprocedure, regprocedure) FROM PUBLIC;
+REVOKE ALL ON FUNCTION kingres.internal_close_function(regprocedure) FROM PUBLIC;
 
 -- ---------------------------------------------------------------------------
 -- check_cluster: what is different between the nodes in extensions
