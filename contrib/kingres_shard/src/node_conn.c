@@ -2531,17 +2531,17 @@ kingres_shard_report_error(KsConn *kc, PGresult *res, const char *sql)
 	 */
 	if (sqlstate == ERRCODE_LOCK_NOT_AVAILABLE && control_depth > 0)
 	{
-		int			id = kingres_shard_conn_node_id(kc->host, kc->port);
-
 		ereport(ERROR,
 				(errcode(sqlstate),
 				 errmsg("lock not available on node %s: the node did not get a lock within its lock timeout",
-						id > 0 ? psprintf("%d (%s:%d)", id, kc->host, kc->port) :
-						psprintf("%s:%d", kc->host, kc->port)),
+						kingres_shard_hide_addresses ? conn_label(kc) :
+						(kingres_shard_conn_node_id(kc->host, kc->port) > 0 ?
+						 psprintf("%d (%s:%d)", kingres_shard_conn_node_id(kc->host, kc->port), kc->host, kc->port) :
+						 psprintf("%s:%d", kc->host, kc->port))),
 				 errdetail("The node said: %s", primary),
 				 errhint("Another session on that node holds a lock that this call needs (see pg_locks there); repeat the call when it is gone."),
 				 context ? errcontext("%s", context) : 0,
-				 errcontext("remote node %s:%d", kc->host, kc->port)));
+				 errcontext("remote node %s", kingres_shard_hide_addresses ? conn_label(kc) : psprintf("%s:%d", kc->host, kc->port))));
 	}
 
 	ereport(ERROR,
@@ -2550,7 +2550,7 @@ kingres_shard_report_error(KsConn *kc, PGresult *res, const char *sql)
 			 detail ? errdetail_internal("%s", detail) : 0,
 			 hint ? errhint("%s", hint) : 0,
 			 context ? errcontext("%s", context) : 0,
-			 errcontext("remote node %s:%d", kc->host, kc->port)));
+			 errcontext("remote node %s", kingres_shard_hide_addresses ? conn_label(kc) : psprintf("%s:%d", kc->host, kc->port))));
 	(void) sql;
 }
 

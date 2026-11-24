@@ -30,6 +30,7 @@ Work after the first release (not part of it until it is merged):
   Second review: a login can no longer forge the proof that lets it hold the exclusive feature lock or call `internal_ext_apply` (the proof is set after the hook's checks and cleared by the event trigger and by a
   sub-transaction abort), nor take the shared lock outside an entry point; an entry with `locks` or `needsFree` is for superusers at run time too.
   Third review: the proof survives a caught error in the script of an extension, ends with the statement in the hook, and the superuser rule for `locks` / `needsFree` covers extensions made by `CASCADE`.
+  Fourth review: the proof is not usable by an extension script that runs as the role, a nested statement keeps the outer level, and the remote-error context carries no address for a role that is not a superuser.
 
 ## [0.1.0] - not released
 

@@ -93,8 +93,9 @@ static int	feature_lock_timeout = 30000;
 static bool ext_proof = false;
 static SubTransactionId ext_proof_subid = InvalidSubTransactionId;	/* the sub-transaction level that the proof belongs to */
 
+/* the outermost statement keeps its level: a nested statement that sets the proof does not take it over (review L2) */
 #define EXT_PROOF_SET() \
-	do { ext_proof = true; ext_proof_subid = GetCurrentSubTransactionId(); } while (0)
+	do { if (!ext_proof) ext_proof_subid = GetCurrentSubTransactionId(); ext_proof = true; } while (0)
 
 /* > 0 while kingres_guarded_entry asks the guard: the shared feature lock is taken only there (or by a superuser) */
 static int	guarded_entry_depth = 0;
@@ -168,6 +169,7 @@ static const KsExtEntry ks_ext_fixtures[] = {
 	{"kingres_fx_cascade2", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, false, "1.0", false, "", "", "", "", "", "", "", 2, fx_versions},
 	{"kingres_fx_catch", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, false, "1.0", false, "", "", "", "", "", "", "", 2, fx_versions},
 	{"kingres_fx_lockreq", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, false, "1.0", false, "", "", "", "", "", "", "", 2, fx_versions},
+	{"kingres_fx_nosu", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, false, "1.0", false, "", "", "", "", "", "", "", 2, fx_versions},
 	{"kingres_fx_refused", KS_EXT_REFUSED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_REFUSED, false, "", false, "", "KE002", "Fixture of the tests: a refused entry.", "sharding", "kingres_fx_refused_*", "", "", 0, NULL},
 };
 
@@ -719,7 +721,7 @@ kingres_internal_feature_lock(PG_FUNCTION_ARGS)
 	int			wait = feature_lock_timeout;
 	MemoryContext oldcxt = CurrentMemoryContext;
 
-	if (!superuser() && (exclusive ? !ext_proof : guarded_entry_depth == 0))
+	if (!superuser() && (exclusive ? (!ext_proof || creating_extension) : guarded_entry_depth == 0))
 		ereport(ERROR,
 				(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
 				 errmsg("permission denied for function internal_feature_lock"),
@@ -911,7 +913,8 @@ ext_apply_trusted(const char *name, bool do_drop)
 
 	if (superuser())
 		return true;
-	if (!ext_proof)
+	/* not while a script runs: the legitimate callers are the event triggers, after it (an extension with superuser = false has a script that runs as the role) */
+	if (!ext_proof || creating_extension)
 		return false;
 	if (do_drop)
 		return true;

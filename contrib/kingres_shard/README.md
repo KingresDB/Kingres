@@ -2044,6 +2044,11 @@ extension that requires it (`KE008`). The untrusted-schema refusal covers `SET S
 version where installed, roles) before it commits the managed extensions there. The messages of the node sessions of an extension operation name a node by its id for a role that is not a superuser, also when a connection fails.
 `check_cluster` reports `extension_check_failed` for a node that answered the base check and then failed the extension probes (`t/312`, `t/313`).
 
+**Residual (fourth review).** The proof is live from the check of the hook to the end of the statement, so an event trigger that an administrator created on `ddl_command_start`, `ddl_command_end` or `sql_drop`
+runs as the role of the statement while it is live; such a trigger that builds dynamic SQL from the names of objects would run that SQL as the role with the proof. Keep those triggers static. The proof is not for a
+script: an extension whose script runs as the role (`superuser = false`) cannot use it, because it is refused while an extension script runs; a nested extension statement does not take over the level of the
+outer proof (`t/315`).
+
 **The proof ends with its statement (third review).** The proof belongs to the sub-transaction level in which the statement runs: a caught error in an install script, which is a deeper sub-transaction that aborts,
 does not take it (a role that may make a trusted extension makes one whose script has a `DO ... EXCEPTION` block); the abort of its own level does. The ProcessUtility hook clears it when the statement has run or failed,
 whatever the event triggers did. An extension with `locks` or `needsFree` that a `CASCADE` makes for another one is for a superuser too. The messages about the major or the version of a node carry its id, not its
