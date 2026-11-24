@@ -141,7 +141,7 @@ is($n2->safe_psql('postgres', q{SELECT pg_get_userbyid(extowner) FROM pg_extensi
 ($rc, $out, $e2) = run_sql($n1, q{SET ROLE ec_user; INSERT INTO kingres.extension_registry (name, version, schema_name, state) VALUES ('x', '1', 'x', 'managed')});
 like($e2, qr/permission denied/, 'the role cannot write the registry of installed extensions itself');
 $err = err_of($n1, q{SET ROLE ec_user; SELECT kingres.internal_ext_apply('create', 'kingres_fx_dep')});
-like($err, qr/does not exist on this node/, 'kingres.internal_ext_apply does what this node has, and nothing else');
+like($err, qr/ERROR:  42501: permission denied for function internal_ext_apply/, 'kingres.internal_ext_apply is refused to a role that has made no extension statement (t/304 has the rest)');
 $err = err_of($n1, q{SET ROLE ec_user; SELECT kingres.switch_extension_on('kingres_fx_dep')});
 like($err, qr/ERROR:  (42501|0A000):/, 'an extension that is not trusted is refused to that role as PostgreSQL refuses it');
 is(everywhere('kingres_fx_dep'), '- - -', '... on every node');

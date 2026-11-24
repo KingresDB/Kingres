@@ -623,6 +623,22 @@ BEGIN
 END;
 $$;
 
+-- Repeating what a node has already done (the nodes that still lack the extension follow) is not a statement of the caller, so no event trigger vouches for it:
+-- only a superuser may ask (review M2).
+CREATE FUNCTION kingres.internal_require_superuser_for(p_what text)
+    RETURNS void
+    LANGUAGE plpgsql
+    SET search_path = pg_catalog, kingres, pg_temp
+    AS $$
+BEGIN
+    IF NOT (SELECT r.rolsuper FROM pg_catalog.pg_roles r WHERE r.rolname OPERATOR(pg_catalog.=) current_user) THEN
+        RAISE EXCEPTION 'permission denied: % is for superusers', p_what
+            USING ERRCODE = 'insufficient_privilege',
+                  HINT = 'A role that may create the extension makes it with CREATE EXTENSION or kingres.switch_extension_on(); every node follows in that statement.';
+    END IF;
+END;
+$$;
+
 -- Switches an extension on in this database, on every node, in one transaction.  version and schema may be NULL (the registry's default for this major,
 -- and the schema of the control file).  An extension that is already there at that version is made the same on every node (a repeat does no harm).
 CREATE FUNCTION kingres.switch_extension_on(name text, version text DEFAULT NULL, schema text DEFAULT NULL)
@@ -657,6 +673,7 @@ BEGIN
         END IF;
         EXECUTE v_sql;
     ELSIF v_have OPERATOR(pg_catalog.=) v_version THEN
+        PERFORM kingres.internal_require_superuser_for('making the other nodes follow an extension that exists here');
         PERFORM kingres.internal_feature_lock(true);
         v_nodes := kingres.internal_ext_apply('create', v_name);
         PERFORM kingres.internal_ext_sync(v_name);
@@ -712,6 +729,7 @@ DECLARE
 BEGIN
     PERFORM kingres.internal_ext_entry_or_refuse(v_name);
     IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_extension e WHERE e.extname OPERATOR(pg_catalog.=) v_name) THEN
+        PERFORM kingres.internal_require_superuser_for('making the other nodes drop an extension that is gone here');
         PERFORM kingres.internal_feature_lock(true);
         PERFORM kingres.internal_ext_apply('drop', v_name);        -- idempotent: the nodes that still have it follow
         PERFORM kingres.internal_ext_sync(v_name);

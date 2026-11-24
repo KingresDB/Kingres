@@ -660,6 +660,34 @@ spi_text(MemoryContext cxt, const char *sql, const char *param, int col)
 	"(SELECT count(*) FROM pg_catalog.pg_namespace n WHERE n.nspname OPERATOR(pg_catalog.=) $3)::pg_catalog.text"
 
 /*
+ * May this session ask for the other nodes to follow?  See kingres_internal_ext_apply.
+ */
+static bool
+ext_apply_trusted(const char *name, bool do_drop)
+{
+	Oid			extoid;
+	HeapTuple	tup;
+	bool		ok = false;
+
+	if (superuser())
+		return true;
+	if (!ext_statement_seen)
+		return false;
+	if (do_drop)
+		return true;
+	extoid = get_extension_oid(name, true);
+	if (!OidIsValid(extoid))
+		return false;
+	tup = SearchSysCache1(EXTENSIONOID, ObjectIdGetDatum(extoid));
+	if (HeapTupleIsValid(tup))
+	{
+		ok = TransactionIdIsCurrentTransactionId(HeapTupleHeaderGetXmin(tup->t_data));
+		ReleaseSysCache(tup);
+	}
+	return ok;
+}
+
+/*
  * kingres.internal_ext_apply(op text, name text) returns int
  *
  * op is 'create', 'update' or 'drop'.  The local node has just done it (this is called from the event triggers of the
@@ -697,6 +725,17 @@ kingres_internal_ext_apply(PG_FUNCTION_ARGS)
 	cat = kingres_shard_catalog();
 	if (!cat->present || cat->local_node_id == 0 || kingres_shard_session_forwarded() || is_own_extension(name))
 		PG_RETURN_INT32(0);
+
+	/*
+	 * Who may make the other nodes follow: a superuser, or the event trigger of an extension statement of this transaction (the hook has seen it;
+	 * the extension row was made or changed here, or for a drop the statement is the proof).  Any other role would lock the catalog and open
+	 * a transaction on every node with each call (review M2).
+	 */
+	if (!ext_apply_trusted(name, do_drop))
+		ereport(ERROR,
+				(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
+				 errmsg("permission denied for function internal_ext_apply"),
+				 errdetail("It is called by the event triggers of CREATE EXTENSION, ALTER EXTENSION and DROP EXTENSION of a listed extension, and by a superuser.")));
 
 	e = ext_lookup(name);
 	if (e == NULL)

@@ -2005,6 +2005,9 @@ is available there and what it has now (`KE003`), and for a drop whether anythin
 extension that another one requires is made first (a cascade makes both). A node that cannot make it fails the whole statement and nothing is left behind (`t/301`). Placement `mapGroup` makes it on the map
 group primary only. The statement runs on the map group primary, like the other DDL; elsewhere it is refused with the hint that names the primary. A role that is not a superuser (a trusted extension) works the same:
 the registry row is written by `kingres.internal_ext_sync(name)`, which is `SECURITY DEFINER` and only mirrors `pg_extension` and the compiled registry into `kingres.extension_registry`.
+Who may make the other nodes follow: `kingres.internal_ext_apply` answers a superuser and the event triggers of an extension statement of the same transaction (for a create or an update the extension row must
+have been made or changed in that transaction; for a drop the statement is the proof), and nobody else (`42501`, `t/304`). A call of `switch_extension_on` or `switch_extension_off` that only repeats what this node
+has already done (the nodes that still lack the extension follow) is for superusers.
 
 **`kingres.extension_registry`** has one row per extension of the database that is not one of KingresDB's own: `name`, `version`, `schema_name`, `state` (`managed`, `unmanaged`; `partial` and
 `pending-removal` are reserved for the recovery of a commit that did not finish), the features it locks and the reason. Every node has its own copy, written in the transaction of the DDL.

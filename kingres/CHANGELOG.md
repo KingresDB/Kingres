@@ -17,6 +17,7 @@ Work after the first release (not part of it until it is merged):
   `kingres_shard.allow_unlisted_extensions` set by a superuser, once it is updated to 0.10.
 - **Extension management, hardening** (review of phase 15). The lock that orders feature actions against extension operations is a lock on an object of the extension and not the advisory key `(1263353936, 1)` that any login
   could take; its wait is bounded by `kingres_shard.feature_lock_timeout` (30 s) and fails with `55P03` and a clear message.
+  `kingres.internal_ext_apply` is refused (`42501`) to a role that is not a superuser and has made no extension statement in the transaction.
 
 ## [0.1.0] - not released
 
