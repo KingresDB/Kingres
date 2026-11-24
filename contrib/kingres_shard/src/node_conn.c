@@ -455,6 +455,19 @@ note_stuck(const char *host, int port, int code, const char *msg)
 
 bool		kingres_shard_hide_addresses = false;
 
+/* host:port, or the id of the node when the messages must not carry addresses (kingres_shard_hide_addresses); "a node" for one that has no id */
+static char *
+addr_text(const char *host, int port)
+{
+	if (kingres_shard_hide_addresses)
+	{
+		int			id = kingres_shard_conn_node_id(host, port);
+
+		return id > 0 ? psprintf("%d", id) : pstrdup("a node");
+	}
+	return psprintf("%s:%d", host, port);
+}
+
 static char *
 node_label(const char *host, int port)
 {
@@ -1110,8 +1123,8 @@ kingres_shard_get_conn(const char *host, int port, bool missing_ok,
 			}
 			ereport(ERROR,
 					(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
-					 errmsg("node %s:%d runs PostgreSQL %d, this node runs PostgreSQL %d",
-							host, port, theirs, KS_SERVER_MAJOR),
+					 errmsg("node %s runs PostgreSQL %d, this node runs PostgreSQL %d",
+							addr_text(host, port), theirs, KS_SERVER_MAJOR),
 					 errdetail("A cluster runs one major version of PostgreSQL, and a statement that needs another node would run on two."),
 					 errhint("Upgrade every node of the cluster to the same major version; kingres.check_cluster() lists the nodes of another major.")));
 		}
@@ -2473,9 +2486,9 @@ kingres_shard_report_error(KsConn *kc, PGresult *res, const char *sql)
 		strstr(primary, "function " KINGRES_SHARD_SCHEMA ".internal_") != NULL)
 		ereport(ERROR,
 				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
-				 errmsg("node %s:%d runs an older version of the kingres_shard SQL objects",
-						kc->host, kc->port),
-				 errdetail("%s", primary),
+				 errmsg("node %s runs an older version of the kingres_shard SQL objects",
+						addr_text(kc->host, kc->port)),
+				 kingres_shard_hide_addresses ? errdetail_log("%s", primary) : errdetail("%s", primary),
 				 errhint("Run ALTER EXTENSION kingres_shard UPDATE on that node; every node of a cluster must run the same version.")));
 
 	/*
@@ -2502,11 +2515,11 @@ kingres_shard_report_error(KsConn *kc, PGresult *res, const char *sql)
 			ereport(ERROR,
 					(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
 					 theirs ?
-					 errmsg("node %s:%d runs kingres_shard %s, this node runs %s", kc->host, kc->port,
+					 errmsg("node %s runs kingres_shard %s, this node runs %s", addr_text(kc->host, kc->port),
 							theirs, KINGRES_SHARD_EXT_VERSION) :
-					 errmsg("node %s:%d did not accept the session of this node, and its kingres_shard version could not be read",
-							kc->host, kc->port),
-					 errdetail("The node said: %s", primary),
+					 errmsg("node %s did not accept the session of this node, and its kingres_shard version could not be read",
+							addr_text(kc->host, kc->port)),
+					 kingres_shard_hide_addresses ? errdetail_log("The node said: %s", primary) : errdetail("The node said: %s", primary),
 					 errhint("Every node of a cluster must run the same version of kingres_shard; run ALTER EXTENSION kingres_shard UPDATE on the nodes that run an older one.")));
 	}
 

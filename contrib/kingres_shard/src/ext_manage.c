@@ -76,7 +76,6 @@ PG_FUNCTION_INFO_V1(kingres_internal_session_forwarded);
 PG_FUNCTION_INFO_V1(kingres_internal_ext_apply);
 PG_FUNCTION_INFO_V1(kingres_internal_feature_lock);
 PG_FUNCTION_INFO_V1(kingres_guarded_entry);
-PG_FUNCTION_INFO_V1(kingres_internal_ext_proof_clear);
 
 bool		kingres_shard_allow_unlisted_extensions = false;
 char	   *kingres_shard_fixture_extensions = NULL;
@@ -86,15 +85,32 @@ static int	feature_lock_timeout = 30000;
  * The proof that a CREATE EXTENSION, ALTER EXTENSION or DROP EXTENSION statement of an extension that is not KingresDB's own has passed the
  * check of the ProcessUtility hook and is about to have an effect: set by the hook after every check passed (a statement that does nothing, such
  * as DROP EXTENSION IF EXISTS of a name that is not there, or that was refused, sets nothing), read by the exclusive feature lock and by
- * internal_ext_apply, cleared by the event triggers of the statement when they are done (kingres.internal_ext_proof_clear), at the end of the
+ * internal_ext_apply, cleared by the hook when the statement has run or failed, at the end of the
  * transaction and when a sub-transaction aborts (a rolled back savepoint does not leave it behind).  The functions are executable by PUBLIC
  * because the event triggers run as the role of the statement, so without a proof that a role cannot forge they would be a way to hold the
  * lock or to make the nodes follow (review N1).
  */
 static bool ext_proof = false;
+static SubTransactionId ext_proof_subid = InvalidSubTransactionId;	/* the sub-transaction level that the proof belongs to */
+
+#define EXT_PROOF_SET() \
+	do { ext_proof = true; ext_proof_subid = GetCurrentSubTransactionId(); } while (0)
 
 /* > 0 while kingres_guarded_entry asks the guard: the shared feature lock is taken only there (or by a superuser) */
 static int	guarded_entry_depth = 0;
+
+bool
+kingres_shard_ext_proof_active(void)
+{
+	return ext_proof;
+}
+
+/* The proof ends with its statement: the hook calls this when the statement has been run, or has failed, whatever the event triggers did (review L5). */
+void
+kingres_shard_ext_proof_clear(void)
+{
+	ext_proof = false;
+}
 
 static void
 ext_proof_xact_callback(XactEvent event, void *arg)
@@ -117,10 +133,16 @@ ext_proof_xact_callback(XactEvent event, void *arg)
 static void
 ext_proof_subxact_callback(SubXactEvent event, SubTransactionId mySubid, SubTransactionId parentSubid, void *arg)
 {
+	/*
+	 * The proof belongs to the sub-transaction level in which the statement runs.  An abort of a deeper level (a caught error in the script or in a trigger of
+	 * the statement) leaves it; the abort of its own level ends the statement, and a level that commits hands it to its parent (review L2).
+	 */
+	if (!ext_proof || ext_proof_subid != mySubid)
+		return;
 	if (event == SUBXACT_EVENT_ABORT_SUB)
-	{
 		ext_proof = false;
-	}
+	else if (event == SUBXACT_EVENT_COMMIT_SUB)
+		ext_proof_subid = parentSubid;
 }
 
 /* The extensions of KingresDB itself: they have their own install paths and are not entries of the registry. */
@@ -144,6 +166,8 @@ static const KsExtEntry ks_ext_fixtures[] = {
 	{"kingres_fx_mapgroup", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_MAP_GROUP, KS_EXT_CLASS_PURETYPES, false, "1.0", false, "", "", "", "", "", "", "", 2, fx_versions},
 	{"kingres_fx_cascade", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, false, "1.0", false, "", "", "", "", "", "", "", 2, fx_versions},
 	{"kingres_fx_cascade2", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, false, "1.0", false, "", "", "", "", "", "", "", 2, fx_versions},
+	{"kingres_fx_catch", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, false, "1.0", false, "", "", "", "", "", "", "", 2, fx_versions},
+	{"kingres_fx_lockreq", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, false, "1.0", false, "", "", "", "", "", "", "", 2, fx_versions},
 	{"kingres_fx_refused", KS_EXT_REFUSED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_REFUSED, false, "", false, "", "KE002", "Fixture of the tests: a refused entry.", "sharding", "kingres_fx_refused_*", "", "", 0, NULL},
 };
 
@@ -417,7 +441,7 @@ kingres_shard_ext_precheck(Node *parsetree)
 						 errhint("Drop what depends on it first, or use DROP EXTENSION without CASCADE; the dependents are listed by kingres.internal_ext_dependents('%s').", name)));
 		}
 		if (any)
-			ext_proof = true;
+			EXT_PROOF_SET();
 		return;
 	}
 
@@ -465,7 +489,7 @@ kingres_shard_ext_precheck(Node *parsetree)
 					(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
 					 errmsg("extension \"%s\" locks or needs free features of the database: only a superuser may make it", ce->extname),
 					 errhint("Ask an administrator, or use kingres.switch_extension_on() as a superuser.")));
-		ext_proof = true;
+		EXT_PROOF_SET();
 	}
 	else
 	{
@@ -481,7 +505,7 @@ kingres_shard_ext_precheck(Node *parsetree)
 			refuse_entry(e, ae->extname);
 		if (version != NULL && !version_listed(e, kingres_shard_server_major(), version))
 			refuse_version(e, ae->extname, version);
-		ext_proof = true;
+		EXT_PROOF_SET();
 	}
 }
 
@@ -740,18 +764,6 @@ kingres_internal_feature_lock(PG_FUNCTION_ARGS)
 	}
 	PG_END_TRY();
 	LockTimeout = saved;
-	PG_RETURN_VOID();
-}
-
-/*
- * kingres.internal_ext_proof_clear() returns void
- *
- * The event triggers of an extension statement call it when they are done: the proof that the hook let the statement through ends with the statement.
- */
-Datum
-kingres_internal_ext_proof_clear(PG_FUNCTION_ARGS)
-{
-	ext_proof = false;
 	PG_RETURN_VOID();
 }
 

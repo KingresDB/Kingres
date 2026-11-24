@@ -374,6 +374,7 @@ tests += {
       't/311_extension_messages.pl',
       't/312_feature_lock_proof.pl',
       't/313_review_two_lows.pl',
+      't/314_review_three_lows.pl',
     ],
   },
 }

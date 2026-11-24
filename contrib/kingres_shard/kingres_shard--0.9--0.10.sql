@@ -125,13 +125,6 @@ CREATE FUNCTION kingres.internal_feature_lock(p_exclusive bool, p_fresh bool)
     LANGUAGE C
     SET search_path = pg_catalog, kingres, pg_temp;
 
--- The event triggers of an extension statement call this when they are done: the proof that the hook let the statement through ends with the statement.
-CREATE FUNCTION kingres.internal_ext_proof_clear()
-    RETURNS void
-    AS 'MODULE_PATHNAME', 'kingres_internal_ext_proof_clear'
-    LANGUAGE C
-    SET search_path = pg_catalog, kingres, pg_temp;
-
 -- The entry of the registry for one extension name, or NULL.
 CREATE FUNCTION kingres.internal_registry_entry(p_name text)
     RETURNS jsonb
@@ -244,7 +237,7 @@ BEGIN
     -- make it say managed again (review L5)
     SELECT x.state INTO v_old FROM kingres.extension_registry x WHERE x.name OPERATOR(pg_catalog.=) p_name;
     IF v_old OPERATOR(pg_catalog.=) ANY (ARRAY['partial', 'pending-removal'])
-       AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.rolsuper AND pg_catalog.pg_has_role(session_user, r.oid, 'MEMBER')) THEN
+       AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.rolsuper AND pg_catalog.pg_has_role(session_user, r.oid, 'SET')) THEN
         RETURN;
     END IF;
     SELECT e.extversion, n.nspname INTO v_ext
@@ -561,6 +554,11 @@ BEGIN
                 USING ERRCODE = 'KE001', HINT = 'Create it with VERSION and a version that SELECT * FROM kingres.supported_extensions lists.';
         END IF;
         IF v_row.version IS NULL THEN
+            -- an extension that locks features or needs some free is for a superuser, also when a CASCADE made it for another one (the hook sees the one that the statement names)
+            IF COALESCE(pg_catalog.jsonb_array_length(v_entry OPERATOR(pg_catalog.->) 'locks'), 0) OPERATOR(pg_catalog.>) 0
+               OR COALESCE(pg_catalog.jsonb_array_length(v_entry OPERATOR(pg_catalog.->) 'needsFree'), 0) OPERATOR(pg_catalog.>) 0 THEN
+                PERFORM kingres.internal_require_superuser_for(pg_catalog.format('making extension %s, which locks or needs free features of the database,', r.extname));
+            END IF;
             -- a new extension: the lock of the features is taken exclusively, and the features it needs free are free
             PERFORM kingres.internal_feature_lock(true, COALESCE(pg_catalog.jsonb_array_length(v_entry OPERATOR(pg_catalog.->) 'needsFree') OPERATOR(pg_catalog.>) 0, false));
             FOR v_f IN SELECT f.value FROM pg_catalog.jsonb_array_elements_text(v_entry OPERATOR(pg_catalog.->) 'needsFree') f(value) LOOP
@@ -584,7 +582,6 @@ BEGIN
         END IF;
         PERFORM kingres.internal_ext_sync(r.extname);
     END LOOP;
-    PERFORM kingres.internal_ext_proof_clear();
 END;
 $$;
 
@@ -627,7 +624,6 @@ BEGIN
         END IF;
         PERFORM kingres.internal_ext_sync(r.object_name);
     END LOOP;
-    PERFORM kingres.internal_ext_proof_clear();
 END;
 $$;
 

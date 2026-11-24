@@ -2044,6 +2044,12 @@ extension that requires it (`KE008`). The untrusted-schema refusal covers `SET S
 version where installed, roles) before it commits the managed extensions there. The messages of the node sessions of an extension operation name a node by its id for a role that is not a superuser, also when a connection fails.
 `check_cluster` reports `extension_check_failed` for a node that answered the base check and then failed the extension probes (`t/312`, `t/313`).
 
+**The proof ends with its statement (third review).** The proof belongs to the sub-transaction level in which the statement runs: a caught error in an install script, which is a deeper sub-transaction that aborts,
+does not take it (a role that may make a trusted extension makes one whose script has a `DO ... EXCEPTION` block); the abort of its own level does. The ProcessUtility hook clears it when the statement has run or failed,
+whatever the event triggers did. An extension with `locks` or `needsFree` that a `CASCADE` makes for another one is for a superuser too. The messages about the major or the version of a node carry its id, not its
+address, for a role that is not a superuser. The share lock that a role holds after one call of an entry point lasts to the end of its transaction, as for every lock; a role that was granted an entry is trusted with that
+(`t/314`).
+
 **What is refused so that the nodes stay the same.** `ALTER EXTENSION ... SET SCHEMA` and `ALTER EXTENSION ... ADD` / `DROP` of a member on a listed extension would change this node only, so they are refused
 (`0A000`, hint: drop the extension and make it again); an extension that the registry does not list and that was made on one node only may still be changed there. `DROP SCHEMA ... CASCADE` and `DROP OWNED`
 drop an extension past the rule that nothing may depend on it, so they are refused when they would take a managed extension (`KE008`; the `sql_drop` trigger now fires for those tags), and the same goes for a refused one that

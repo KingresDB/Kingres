@@ -51,6 +51,10 @@ extern void kingres_shard_ext_manage_init(void);
  */
 extern void kingres_shard_ext_precheck(Node *parsetree);
 
+/* The proof that precheck sets for a statement that may change an extension: asked and cleared by the ProcessUtility hook around the statement. */
+extern bool kingres_shard_ext_proof_active(void);
+extern void kingres_shard_ext_proof_clear(void);
+
 /* add_node of a primary: the managed extensions are made on the new node first, and recorded once kingres_shard is there. */
 extern List *kingres_shard_ext_new_node_install(const char *host, int port);
 extern void kingres_shard_ext_new_node_record(KsConn *kc, List *names);
