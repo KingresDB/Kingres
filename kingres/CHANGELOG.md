@@ -24,6 +24,7 @@ Work after the first release (not part of it until it is merged):
   The registry check fails closed when the schema `kingres` is not closed, and the unproved claim "forwarded" of a node outside a cluster exempts superusers only.
   A refused extension that is installed can be switched off and dropped on every node.
   The functions that are guarded by the feature locks are entry points that call a body closed to every role but the owner: no role that was granted the old function can skip the guard.
+  `kingres.internal_ext_sync` does not overwrite a `partial` or `pending-removal` row for a login that is not a superuser; `installed_by` is that login.
 
 ## [0.1.0] - not released
 

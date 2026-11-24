@@ -370,6 +370,7 @@ tests += {
       't/307_extension_trust.pl',
       't/308_refused_removal.pl',
       't/309_guarded_entries.pl',
+      't/310_registry_rows.pl',
     ],
   },
 }

@@ -226,10 +226,18 @@ DECLARE
     v_entry   pg_catalog.jsonb;
     v_state   pg_catalog.text := 'unmanaged';
     v_locks   pg_catalog.text[] := '{}';
+    v_old     pg_catalog.text;
     v_reason  pg_catalog.text;
     v_major   pg_catalog.int4 := pg_catalog.current_setting('server_version_num')::pg_catalog.int4 OPERATOR(pg_catalog./) 10000;
 BEGIN
     IF kingres.internal_ext_is_own(p_name) THEN
+        RETURN;
+    END IF;
+    -- a row that an operation left behind (partial) or is removing (pending-removal) is for the recovery of that operation: a caller that is not a superuser does not
+    -- make it say managed again (review L5)
+    SELECT x.state INTO v_old FROM kingres.extension_registry x WHERE x.name OPERATOR(pg_catalog.=) p_name;
+    IF v_old OPERATOR(pg_catalog.=) ANY (ARRAY['partial', 'pending-removal'])
+       AND NOT (SELECT r.rolsuper FROM pg_catalog.pg_roles r WHERE r.rolname OPERATOR(pg_catalog.=) session_user) THEN
         RETURN;
     END IF;
     SELECT e.extversion, n.nspname INTO v_ext
@@ -252,8 +260,8 @@ BEGIN
             v_reason := pg_catalog.format('extension %s conflicts with %s', p_name, pg_catalog.array_to_string(v_locks, ', '));
         END IF;
     END IF;
-    INSERT INTO kingres.extension_registry AS r (name, version, schema_name, state, locks, lock_reason)
-    VALUES (p_name, v_ext.extversion, v_ext.nspname, v_state, v_locks, v_reason)
+    INSERT INTO kingres.extension_registry AS r (name, version, schema_name, state, locks, lock_reason, installed_by)
+    VALUES (p_name, v_ext.extversion, v_ext.nspname, v_state, v_locks, v_reason, session_user)
     ON CONFLICT (name) DO UPDATE
        SET version = EXCLUDED.version, schema_name = EXCLUDED.schema_name, state = EXCLUDED.state,
            locks = EXCLUDED.locks, lock_reason = EXCLUDED.lock_reason;
