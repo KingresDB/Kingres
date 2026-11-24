@@ -2029,6 +2029,9 @@ the lock (`t/302`). The wait is bounded: `kingres_shard.feature_lock_timeout` (`
 not KingresDB's own are refused (`55000`) instead of being let through as if there were no registry; `DROP EXTENSION` still works. The claim "this session was opened by another node" exempts a session from the check only when it
 is proved, or, on a node that is not part of a cluster and so has no secret to prove it with, when the session is a superuser's (`t/307`).
 
+**Getting rid of a refused extension.** A refused extension that is installed (it was made before the registry existed) can be dropped on every node: `kingres.switch_extension_off(name)` and a plain `DROP EXTENSION`
+both do it (with the dependents check of every node, never a cascade), although it can never be made or changed (`t/308`).
+
 **What is refused so that the nodes stay the same.** `ALTER EXTENSION ... SET SCHEMA` and `ALTER EXTENSION ... ADD` / `DROP` of a member on a listed extension would change this node only, so they are refused
 (`0A000`, hint: drop the extension and make it again); an extension that the registry does not list and that was made on one node only may still be changed there. `DROP SCHEMA ... CASCADE` and `DROP OWNED`
 drop an extension past the rule that nothing may depend on it, so they are refused when they would take a managed extension (`KE008`; the `sql_drop` trigger now fires for those tags), and the same goes for a refused one that

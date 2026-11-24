@@ -22,6 +22,7 @@ Work after the first release (not part of it until it is merged):
   `ALTER EXTENSION ... SET SCHEMA / ADD / DROP` of a managed extension, and `DROP SCHEMA ... CASCADE` or `DROP OWNED` that would take one, are refused; a `CASCADE` that would make an unlisted or refused extension is `KE001`
   or `KE002`; `add_node` refuses a node that belongs to a cluster before it changes it.
   The registry check fails closed when the schema `kingres` is not closed, and the unproved claim "forwarded" of a node outside a cluster exempts superusers only.
+  A refused extension that is installed can be switched off and dropped on every node.
 
 ## [0.1.0] - not released
 

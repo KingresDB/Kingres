@@ -368,6 +368,7 @@ tests += {
       't/305_feature_lock_isolation.pl',
       't/306_extension_drift.pl',
       't/307_extension_trust.pl',
+      't/308_refused_removal.pl',
     ],
   },
 }
