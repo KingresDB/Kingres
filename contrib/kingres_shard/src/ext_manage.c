@@ -121,6 +121,8 @@ static const KsExtEntry ks_ext_fixtures[] = {
 	{"kingres_fx_dep", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, false, "1.0", false, "", "", "", "", "", "", "", 2, fx_versions},
 	{"kingres_fx_lock", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_CONFLICTING, false, "1.0", false, "", "", "", "", "", "sharding,moves", "sharding", 2, fx_versions},
 	{"kingres_fx_mapgroup", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_MAP_GROUP, KS_EXT_CLASS_PURETYPES, false, "1.0", false, "", "", "", "", "", "", "", 2, fx_versions},
+	{"kingres_fx_cascade", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, false, "1.0", false, "", "", "", "", "", "", "", 2, fx_versions},
+	{"kingres_fx_cascade2", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, false, "1.0", false, "", "", "", "", "", "", "", 2, fx_versions},
 	{"kingres_fx_refused", KS_EXT_REFUSED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_REFUSED, false, "", false, "", "KE002", "Fixture of the tests: a refused entry.", "sharding", "kingres_fx_refused_*", "", "", 0, NULL},
 };
 
@@ -287,8 +289,42 @@ kingres_shard_ext_precheck(Node *parsetree)
 
 	if (creating_extension)
 		return;
-	if (!IsA(parsetree, CreateExtensionStmt) && !IsA(parsetree, AlterExtensionStmt) && !IsA(parsetree, DropStmt))
+	if (!IsA(parsetree, CreateExtensionStmt) && !IsA(parsetree, AlterExtensionStmt) && !IsA(parsetree, DropStmt) &&
+		!IsA(parsetree, AlterObjectSchemaStmt) && !IsA(parsetree, AlterExtensionContentsStmt))
 		return;
+	if (IsA(parsetree, AlterObjectSchemaStmt) || IsA(parsetree, AlterExtensionContentsStmt))
+	{
+		const char *name;
+		const char *what;
+
+		if (IsA(parsetree, AlterObjectSchemaStmt))
+		{
+			AlterObjectSchemaStmt *as = (AlterObjectSchemaStmt *) parsetree;
+
+			if (as->objectType != OBJECT_EXTENSION)
+				return;
+			name = strVal(as->object);
+			what = "SET SCHEMA";
+		}
+		else
+		{
+			AlterExtensionContentsStmt *ac = (AlterExtensionContentsStmt *) parsetree;
+
+			name = ac->extname;
+			what = ac->action > 0 ? "ADD" : "DROP";
+		}
+		cat = kingres_shard_catalog();
+		if (!cat->present || kingres_shard_session_forwarded() || is_own_extension(name))
+			return;
+		e = ext_lookup(name);
+		if (e != NULL && e->status != KS_EXT_REFUSED)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("ALTER EXTENSION %s %s is not allowed for an extension that KingresDB manages", name, what),
+					 errdetail("It would change this node only, and the nodes of the cluster would no longer have the same extension."),
+					 errhint("Drop the extension and make it again (kingres.switch_extension_off, kingres.switch_extension_on), in the schema that you want.")));
+		return;
+	}
 	if (IsA(parsetree, DropStmt))
 	{
 		DropStmt   *ds = (DropStmt *) parsetree;
@@ -755,7 +791,8 @@ kingres_internal_ext_apply(PG_FUNCTION_ARGS)
 			refuse_unlisted(name);
 		PG_RETURN_INT32(0);		/* unmanaged: it exists on this node only */
 	}
-	if (e->status == KS_EXT_REFUSED)
+	/* a refused extension is never made or changed; one that was there before the registry may be dropped (on every node) */
+	if (e->status == KS_EXT_REFUSED && !do_drop)
 		refuse_entry(e, name);
 
 	callercxt = CurrentMemoryContext;
@@ -963,6 +1000,41 @@ new_node_exec(PGconn *conn, const char *sql, const char *host, int port, const c
 }
 
 /*
+ * Does the new node belong to a cluster already (kingres_shard is there and has a local node or a distributed table)?  The error is the one that
+ * add_node gives after it has made kingres_shard on the node.
+ */
+static void
+new_node_refuse_member(PGconn *conn, const char *host, int port)
+{
+	PGresult   *res = kingres_shard_bounded_exec(conn, "SELECT count(*) FROM pg_catalog.pg_extension e WHERE e.extname OPERATOR(pg_catalog.=) 'kingres_shard'", true);
+	bool		installed;
+
+	if (res == NULL || PQresultStatus(res) != PGRES_TUPLES_OK || PQntuples(res) != 1)
+		ereport(ERROR,
+				(errcode(ERRCODE_KINGRES_EXT_PREREQUISITE),
+				 errmsg("the new node %s:%d did not answer the question about kingres_shard", host, port),
+				 errdetail_internal("%s", res != NULL ? kingres_shard_scrub_conn_error(pstrdup(PQresultErrorMessage(res))) : "no answer")));
+	installed = strcmp(PQgetvalue(res, 0, 0), "0") != 0;
+	PQclear(res);
+	if (!installed)
+		return;
+	res = kingres_shard_bounded_exec(conn,
+									 "SELECT (SELECT count(*) FROM " KINGRES_SHARD_SCHEMA ".local_node) + (SELECT count(*) FROM " KINGRES_SHARD_SCHEMA ".dist_table)", true);
+	if (res == NULL || PQresultStatus(res) != PGRES_TUPLES_OK || PQntuples(res) != 1)
+		ereport(ERROR,
+				(errcode(ERRCODE_KINGRES_EXT_PREREQUISITE),
+				 errmsg("the new node %s:%d did not answer the question about its cluster", host, port)));
+	if (strcmp(PQgetvalue(res, 0, 0), "0") != 0)
+	{
+		PQclear(res);
+		ereport(ERROR,
+				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+				 errmsg("node %s:%d already belongs to a cluster", host, port)));
+	}
+	PQclear(res);
+}
+
+/*
  * kingres_shard_ext_new_node_install
  *
  * add_node of a primary: before anything else is made on the new node, every managed extension of the registry that has a placement beyond the
@@ -1019,6 +1091,20 @@ kingres_shard_ext_new_node_install(const char *host, int port)
 				(errcode(ERRCODE_CONNECTION_FAILURE),
 				 errmsg("could not connect to the new node %s:%d to make the managed extensions", host, port),
 				 errdetail_internal("%s", err ? err : "")));
+	/*
+	 * A node that already belongs to a cluster is refused before anything is changed on it: the extensions are committed on the node at the end of
+	 * this function, and add_node checks the same thing later, after kingres_shard is made there (review M4).
+	 */
+	PG_TRY();
+	{
+		new_node_refuse_member(conn, host, port);
+	}
+	PG_CATCH();
+	{
+		PQfinish(conn);
+		PG_RE_THROW();
+	}
+	PG_END_TRY();
 	PG_TRY();
 	{
 		new_node_exec(conn, "SET lc_messages = 'C'", host, port, "setting the language of the messages");

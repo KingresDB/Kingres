@@ -19,6 +19,8 @@ Work after the first release (not part of it until it is merged):
   could take; its wait is bounded by `kingres_shard.feature_lock_timeout` (30 s) and fails with `55P03` and a clear message.
   `kingres.internal_ext_apply` is refused (`42501`) to a role that is not a superuser and has made no extension statement in the transaction.
   The guards of the feature locks (`KE006`, `KE007`) are refused in `REPEATABLE READ` and `SERIALIZABLE` (`25001`) where they would read a stale snapshot.
+  `ALTER EXTENSION ... SET SCHEMA / ADD / DROP` of a managed extension, and `DROP SCHEMA ... CASCADE` or `DROP OWNED` that would take one, are refused; a `CASCADE` that would make an unlisted or refused extension is `KE001`
+  or `KE002`; `add_node` refuses a node that belongs to a cluster before it changes it.
 
 ## [0.1.0] - not released
 

@@ -20144,6 +20144,25 @@ SELECT e.entry
  LIMIT 1;
 $$;
 
+-- The refused entry that refuses a name, by its own name or by a pattern of alsoRefuses (an exact name, or a prefix with a trailing *), or NULL.
+CREATE FUNCTION kingres.internal_registry_refusing(p_name text)
+    RETURNS jsonb
+    LANGUAGE sql STABLE
+    SET search_path = pg_catalog, kingres, pg_temp
+    AS $$
+SELECT e.entry
+  FROM pg_catalog.jsonb_array_elements(kingres.internal_registry()) AS e(entry)
+ WHERE (e.entry OPERATOR(pg_catalog.->>) 'status') OPERATOR(pg_catalog.=) 'refused'
+   AND ((e.entry OPERATOR(pg_catalog.->>) 'name') OPERATOR(pg_catalog.=) p_name
+        OR EXISTS (SELECT 1
+                     FROM pg_catalog.jsonb_array_elements_text(e.entry OPERATOR(pg_catalog.->) 'alsoRefuses') AS a(pat)
+                    WHERE a.pat OPERATOR(pg_catalog.=) p_name
+                       OR (pg_catalog.right(a.pat, 1) OPERATOR(pg_catalog.=) '*'
+                           AND pg_catalog.left(p_name, pg_catalog.length(a.pat) OPERATOR(pg_catalog.-) 1) OPERATOR(pg_catalog.=) pg_catalog.left(a.pat, pg_catalog.length(a.pat) OPERATOR(pg_catalog.-) 1))))
+ ORDER BY e.entry OPERATOR(pg_catalog.->>) 'name'
+ LIMIT 1;
+$$;
+
 -- The registry as a user sees it.
 CREATE VIEW kingres.supported_extensions AS
 SELECT e.entry OPERATOR(pg_catalog.->>) 'name' AS name,
@@ -20458,6 +20477,7 @@ DECLARE
     v_entry  pg_catalog.jsonb;
     v_f      pg_catalog.text;
     v_use    pg_catalog.record;
+    v_ref    pg_catalog.jsonb;
     v_major  pg_catalog.int4 := pg_catalog.current_setting('server_version_num')::pg_catalog.int4 OPERATOR(pg_catalog./) 10000;
 BEGIN
     IF kingres.internal_session_forwarded() THEN
@@ -20502,8 +20522,24 @@ BEGIN
         v_entry := kingres.internal_registry_entry(r.extname);
         SELECT x.version, x.state INTO v_row FROM kingres.extension_registry x WHERE x.name OPERATOR(pg_catalog.=) r.extname;
         IF v_entry IS NULL THEN
-            PERFORM kingres.internal_ext_sync(r.extname);       -- allowed by kingres_shard.allow_unlisted_extensions: this node only
+            -- an extension that a CASCADE made for the listed one (the hook only sees the one that the statement names), or one that was there before the registry
+            IF v_row.version IS NULL THEN
+                v_ref := kingres.internal_registry_refusing(r.extname);
+                IF v_ref IS NOT NULL THEN
+                    RAISE EXCEPTION 'extension "%" is not supported: %', r.extname, v_ref OPERATOR(pg_catalog.->>) 'reason'
+                        USING ERRCODE = 'KE002', DETAIL = pg_catalog.format('It overlaps %s of KingresDB.', v_ref OPERATOR(pg_catalog.->>) 'overlaps');
+                END IF;
+                IF NOT COALESCE(pg_catalog.current_setting('kingres_shard.allow_unlisted_extensions', true), 'off')::pg_catalog.bool THEN
+                    RAISE EXCEPTION 'extension "%" is not in the list of supported extensions', r.extname
+                        USING ERRCODE = 'KE001', DETAIL = 'It was made by CASCADE, as a requirement of another extension.', HINT = 'See SELECT * FROM kingres.supported_extensions.';
+                END IF;
+            END IF;
+            PERFORM kingres.internal_ext_sync(r.extname);       -- allowed by kingres_shard.allow_unlisted_extensions, or there before the registry: this node only
             CONTINUE;
+        END IF;
+        IF (v_entry OPERATOR(pg_catalog.->>) 'status') OPERATOR(pg_catalog.=) 'refused' THEN
+            RAISE EXCEPTION 'extension "%" is not supported: %', r.extname, v_entry OPERATOR(pg_catalog.->>) 'reason'
+                USING ERRCODE = 'KE002', DETAIL = pg_catalog.format('It overlaps %s of KingresDB.', v_entry OPERATOR(pg_catalog.->>) 'overlaps');
         END IF;
         IF NOT EXISTS (SELECT 1
                          FROM pg_catalog.jsonb_array_elements(v_entry OPERATOR(pg_catalog.->) 'versions') m(item)
@@ -20539,7 +20575,8 @@ BEGIN
 END;
 $$;
 
--- sql_drop of DROP EXTENSION: a managed extension is dropped on the other nodes in the same transaction, and its row goes.
+-- sql_drop of DROP EXTENSION: a managed extension is dropped on the other nodes in the same transaction, and its row goes.  An extension that DROP SCHEMA ... CASCADE
+-- or DROP OWNED drops with the rest is refused (KE008): those statements bypass the rule of DROP EXTENSION that nothing may depend on it.
 CREATE FUNCTION kingres.extension_drop()
     RETURNS event_trigger
     LANGUAGE plpgsql
@@ -20559,7 +20596,14 @@ BEGIN
             CONTINUE;
         END IF;
         SELECT x.state INTO v_st FROM kingres.extension_registry x WHERE x.name OPERATOR(pg_catalog.=) r.object_name;
-        IF v_st OPERATOR(pg_catalog.=) 'managed' THEN
+        -- a refused extension that was there before the registry is dropped on every node too: it is what an operator wants to get rid of
+        IF v_st OPERATOR(pg_catalog.=) 'managed' OR (v_st IS NOT NULL AND kingres.internal_registry_refusing(r.object_name) IS NOT NULL) THEN
+            IF TG_TAG OPERATOR(pg_catalog.<>) 'DROP EXTENSION' THEN
+                -- DROP SCHEMA ... CASCADE and DROP OWNED take the extension and everything that depends on it on this node, past the rule that nothing may depend on it
+                RAISE EXCEPTION 'extension "%" is managed by KingresDB and cannot be dropped by %', r.object_name, TG_TAG
+                    USING ERRCODE = 'KE008',
+                          HINT = 'Drop it with DROP EXTENSION (no CASCADE) or kingres.switch_extension_off() first, then the schema or the objects of the role.';
+            END IF;
             PERFORM kingres.internal_feature_lock(true, false);
             PERFORM kingres.internal_ext_apply('drop', r.object_name);
         END IF;
@@ -20575,7 +20619,7 @@ CREATE EVENT TRIGGER kingres_extension_ddl_end
 
 CREATE EVENT TRIGGER kingres_extension_drop
     ON sql_drop
-    WHEN TAG IN ('DROP EXTENSION')
+    WHEN TAG IN ('DROP EXTENSION', 'DROP SCHEMA', 'DROP OWNED')
     EXECUTE FUNCTION kingres.extension_drop();
 
 -- ---------------------------------------------------------------------------
@@ -20607,25 +20651,30 @@ SELECT EXISTS (SELECT 1
                   AND (m.item OPERATOR(pg_catalog.->) 'versions') OPERATOR(pg_catalog.?) p_version);
 $$;
 
--- The registry check of the three functions: the entry, or KE001 / KE002.
-CREATE FUNCTION kingres.internal_ext_entry_or_refuse(p_name text)
+-- The registry check of the three functions: the entry, or KE001 / KE002.  p_removal: switching a refused extension off is allowed (it is what an operator does with
+-- one that was installed before the registry existed), the entry that refuses it is returned.
+CREATE FUNCTION kingres.internal_ext_entry_or_refuse(p_name text, p_removal bool DEFAULT false)
     RETURNS jsonb
     LANGUAGE plpgsql STABLE
     SET search_path = pg_catalog, kingres, pg_temp
     AS $$
 DECLARE
     v_entry pg_catalog.jsonb := kingres.internal_registry_entry(p_name);
+    v_ref   pg_catalog.jsonb := kingres.internal_registry_refusing(p_name);
 BEGIN
     IF kingres.internal_ext_is_own(p_name) THEN
         RAISE EXCEPTION 'extension "%" is a part of KingresDB and is not managed here', p_name USING ERRCODE = 'KE002';
     END IF;
+    IF v_ref IS NOT NULL THEN
+        IF p_removal THEN
+            RETURN v_ref;
+        END IF;
+        RAISE EXCEPTION 'extension "%" is not supported: %', p_name, v_ref OPERATOR(pg_catalog.->>) 'reason'
+            USING ERRCODE = 'KE002', DETAIL = pg_catalog.format('It overlaps %s of KingresDB.', v_ref OPERATOR(pg_catalog.->>) 'overlaps');
+    END IF;
     IF v_entry IS NULL THEN
         RAISE EXCEPTION 'extension "%" is not in the list of supported extensions', p_name
             USING ERRCODE = 'KE001', HINT = 'See SELECT * FROM kingres.supported_extensions.';
-    END IF;
-    IF (v_entry OPERATOR(pg_catalog.->>) 'status') OPERATOR(pg_catalog.=) 'refused' THEN
-        RAISE EXCEPTION 'extension "%" is not supported: %', p_name, v_entry OPERATOR(pg_catalog.->>) 'reason'
-            USING ERRCODE = 'KE002', DETAIL = pg_catalog.format('It overlaps %s of KingresDB.', v_entry OPERATOR(pg_catalog.->>) 'overlaps');
     END IF;
     RETURN v_entry;
 END;
@@ -20735,7 +20784,7 @@ DECLARE
     v_name pg_catalog.text := name;
     v_dep  pg_catalog.jsonb;
 BEGIN
-    PERFORM kingres.internal_ext_entry_or_refuse(v_name);
+    PERFORM kingres.internal_ext_entry_or_refuse(v_name, true);
     IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_extension e WHERE e.extname OPERATOR(pg_catalog.=) v_name) THEN
         PERFORM kingres.internal_require_superuser_for('making the other nodes drop an extension that is gone here');
         PERFORM kingres.internal_feature_lock(true, false);

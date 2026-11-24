@@ -2025,6 +2025,12 @@ extension `locks` while it is installed in a database and which it `needsFree` b
 `pg_advisory_lock`; the exclusive side is for the event triggers of the extension statements and for a superuser), so a distribution that runs while an extension is being switched on waits for it and then finds
 the lock (`t/302`). The wait is bounded: `kingres_shard.feature_lock_timeout` (`SUSET`, 30 s by default; a smaller `lock_timeout` of the session applies too) and the call then fails with `55P03` and the message
 "could not get the feature lock of this database within N ms" (`t/303`). A session that holds the lock for long (a transaction that called an action and stays open) holds the waiters up to that limit.
+**What is refused so that the nodes stay the same.** `ALTER EXTENSION ... SET SCHEMA` and `ALTER EXTENSION ... ADD` / `DROP` of a member on a listed extension would change this node only, so they are refused
+(`0A000`, hint: drop the extension and make it again); an extension that the registry does not list and that was made on one node only may still be changed there. `DROP SCHEMA ... CASCADE` and `DROP OWNED`
+drop an extension past the rule that nothing may depend on it, so they are refused when they would take a managed extension (`KE008`; the `sql_drop` trigger now fires for those tags), and the same goes for a refused one that
+is installed. `CREATE EXTENSION a CASCADE` that would make an extension that the registry does not list is `KE001` (with `kingres_shard.allow_unlisted_extensions` on it is made here as unmanaged) and one that it refuses
+is `KE002` (not `KE001`). `add_node` asks whether the new node already belongs to a cluster before it makes the managed extensions there (`t/306`).
+
 **Isolation.** The guard works because the statement after the lock wait reads what other sessions committed meanwhile. A `REPEATABLE READ` or `SERIALIZABLE` transaction reads from its old snapshot, so the entry points
 that are guarded (`create_distributed_table`, `create_reference_table`, their `_concurrently` forms, `distribute_schema`, `move_bucket`, `split_bucket`) and `CREATE EXTENSION` of an extension that has features it
 `needsFree` are refused in such a transaction with `25001` ("must run in a READ COMMITTED transaction") instead of running on a stale registry or a stale count (`t/305`). The other extension operations (an extension that

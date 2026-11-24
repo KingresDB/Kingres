@@ -22,7 +22,7 @@ sub fixture_dir { return "$FindBin::RealBin/fixtures"; }
 sub fixtures_conf
 {
 	my $dir = fixture_dir();
-	return "kingres_shard.fixture_extensions = 'kingres_fx_pure,kingres_fx_dep,kingres_fx_lock,kingres_fx_mapgroup,kingres_fx_refused'\n"
+	return "kingres_shard.fixture_extensions = 'kingres_fx_pure,kingres_fx_dep,kingres_fx_lock,kingres_fx_mapgroup,kingres_fx_refused,kingres_fx_cascade,kingres_fx_cascade2'\n"
 	  . "extension_control_path = '$dir:\$system'\n";
 }
 
