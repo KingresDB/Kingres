@@ -82,7 +82,7 @@ func TestScratchStartOnARealInstallation(t *testing.T) {
 // A server that joins gets the cluster's extra libraries before its instance exists: the managed file that Init writes has them, in the order given.
 func TestInitAfterSeedingRendersTheExtraLibraries(t *testing.T) {
 	m, _ := realManager(t)
-	if err := m.SetExtraPreload([]string{"pg_stat_statements"}); err != nil {
+	if err := m.SetExtraPreload([]string{"auto_explain"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.Init(context.Background(), instance.Spec{ID: 1, SuperuserPassword: "x", Settings: instance.ManagedSettings{Port: pgtest.FreePort(t)}}); err != nil {
@@ -96,7 +96,7 @@ func TestInitAfterSeedingRendersTheExtraLibraries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(conf), "shared_preload_libraries") || !strings.Contains(string(conf), "pg_stat_statements") {
+	if !strings.Contains(string(conf), "shared_preload_libraries") || !strings.Contains(string(conf), "auto_explain") {
 		t.Fatalf("the managed file has no extra library:\n%s", conf)
 	}
 }

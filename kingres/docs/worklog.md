@@ -21,7 +21,10 @@ Work after the first release; it is not merged into g2.
 
 ### How it was verified
 
-See the report of the branch: PostgreSQL 18 and 19 from one source (the build runs with `EXT_WERROR=1`), the three new TAP tests and thirty of the older ones on both majors, the regression tests on 18, the Go integration test on lane `p15`, `vitest`, the contract check, eight mutants of the new code (all killed).
+- Both majors from one source, built with `EXT_WERROR=1`. TAP of `kingres_shard`: the three new tests and 28 older ones (the install and upgrade scripts, the security and spoof tests, `add_node`, `check_cluster`, moves, splits, distribution, extension search path) on PostgreSQL 18 (31 files, 2618 assertions) and on 19 (31 files, 2618), `t/046_two_majors.pl` with both installations (30); `pg_regress` 26 of 26 on both (the new `ext_registry` gives the same output on both, `catalog`, `security`, `upgrade` changed).
+- Go on lane `p15`, both majors: `ops` (`TestIntegrationClusterExtAgainstTheShardingExtension`, the server state, the dependents, the preload on a real instance), `instance`, `sysdb`, `task`, `rebalance` exclusion; unit tests of `ops`, `extregistry`, `httpapi`, `contract`; `vitest` 2252 of 2252, `vue-tsc`, `prettier`, the contract check (153 paths, 192 operations).
+- Eight mutants of the new code, all killed: the refusal of an unlisted extension, the refusal of a refused one, the probe of the other nodes (`KE003`), the record on the other nodes, the guard at `move_bucket`, the needs-free check (`KE006`), the install on a new node, the dependents query.
+- Not green and not from this branch: `TestIntegrationSetStorage*` of `ops` (the start of a task reads `kingres_cp.task`, which the in-memory store of that test does not have; the same files are in g2).
 
 ### Needs-verification items
 

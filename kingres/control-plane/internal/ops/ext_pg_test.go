@@ -278,23 +278,24 @@ func TestIntegrationDependents(t *testing.T) {
 
 // The preload list on a real instance: the extra libraries are written into the managed file, shown as pending until the instance restarts, and
 // loaded after the restart; the scratch instance and the library file are the checks before.
+// pg_stat_statements is in the fixed head since the first release, so auto_explain stands for the extra libraries here.
 func TestIntegrationPreloadOnARealInstance(t *testing.T) {
 	o, in := pgOps(t)
 	ctx := context.Background()
 	m := in.Manager
 	be := managerBackend{o: o, m: m}
-	if lf, err := be.Library(ctx, "pg_stat_statements"); err != nil || !lf.Exists {
+	if lf, err := be.Library(ctx, "auto_explain"); err != nil || !lf.Exists {
 		t.Fatalf("library %+v %v", lf, err)
 	}
-	res, err := be.ScratchStart(ctx, []string{"pg_stat_statements"})
+	res, err := be.ScratchStart(ctx, []string{"auto_explain"})
 	if err != nil || !res.OK {
 		t.Fatalf("scratch %+v %v", res, err)
 	}
-	bad, _ := be.ScratchStart(ctx, []string{"pg_stat_statements", "no_such_library"})
+	bad, _ := be.ScratchStart(ctx, []string{"auto_explain", "no_such_library"})
 	if bad.OK || !strings.Contains(bad.Log, "no_such_library") {
 		t.Fatalf("scratch with a missing library %+v", bad)
 	}
-	if err := be.SetExtraPreload([]string{"pg_stat_statements"}); err != nil {
+	if err := be.SetExtraPreload([]string{"auto_explain"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := be.Refresh(ctx); err != nil {
@@ -305,10 +306,10 @@ func TestIntegrationPreloadOnARealInstance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(st.PreloadConfigured, ","); !strings.HasSuffix(got, "pg_stat_statements") || !st.PreloadPending {
+	if got := strings.Join(st.PreloadConfigured, ","); !strings.HasSuffix(got, "auto_explain") || !st.PreloadPending {
 		t.Fatalf("after the write: configured %v pending %v running %v", st.PreloadConfigured, st.PreloadPending, st.Preload)
 	}
-	if hasLib(st.Preload, "pg_stat_statements") {
+	if hasLib(st.Preload, "auto_explain") {
 		t.Fatal("the running instance has not loaded the library yet")
 	}
 	ctx2, cancel := context.WithTimeout(ctx, 2*time.Minute)
@@ -320,7 +321,7 @@ func TestIntegrationPreloadOnARealInstance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !hasLib(st.Preload, "pg_stat_statements") || st.PreloadPending {
+	if !hasLib(st.Preload, "auto_explain") || st.PreloadPending {
 		t.Fatalf("after the restart: running %v pending %v", st.Preload, st.PreloadPending)
 	}
 	// The rollback puts the previous list back (the empty one).
@@ -331,7 +332,7 @@ func TestIntegrationPreloadOnARealInstance(t *testing.T) {
 		t.Fatal(err)
 	}
 	st, _ = rd.ServerState(ctx, "a", "postgres", nil)
-	if hasLib(st.PreloadConfigured, "pg_stat_statements") || !st.PreloadPending {
+	if hasLib(st.PreloadConfigured, "auto_explain") || !st.PreloadPending {
 		t.Fatalf("after the rollback: configured %v pending %v", st.PreloadConfigured, st.PreloadPending)
 	}
 	var _ = instance.PreloadLibraries
