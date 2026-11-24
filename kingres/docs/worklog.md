@@ -29,6 +29,12 @@ Work after the first release; it is not merged into g2. The review (four medium 
 
 `kingres_shard` TAP, every file of `t/` except `t/046` (needs two installations): 253 files, 60 371 tests on PostgreSQL 18 and 60 428 on 19, all pass (`t/207` once failed by 0.3 s under the load of six parallel runs on 19 and passed alone); regress 26 of 26 on both; built with `EXT_WERROR=1`. The full run also found four things that were in the branch before the review fixes and are fixed in the last commit: `check_cluster` asked a node again that it had found not answering (`t/086`, `t/207`), `add_node` of an unreachable address changed its error (`t/091`), `t/047` and `t/058` named version 0.9. Go: `extregistry` (with the new rule), `ops` and `instance` unit tests, and `TestIntegrationClusterExtAgainstTheShardingExtension` on lane `p15` (PostgreSQL 18). Every fix has a mutant that its test kills.
 
+### Second review (re-review of 8a8a1708f3): N1, L-a to L-g, I-1
+
+- **N1** the proof "an extension statement passed the hook" is set only after the hook's checks and when the statement has an effect, cleared by the event triggers of the statement, at the end of the transaction and on a sub-transaction abort; the shared lock is taken only inside an entry point; `internal_feature_guard` is closed to PUBLIC. `t/312`.
+- **L-b** KE008 for a managed extension dropped as a dependency; **L-c** `add_node` checks major, collation, version and roles before it commits the extensions; **L-d** the untrusted-schema refusal covers `SET SCHEMA`, `ADD`, `DROP`, `DROP CASCADE`; **L-e** `SET ROLE` to a superuser role recovers a partial row; **L-f** `locks` / `needsFree` entries are for superusers at run time; **L-g** no addresses in the errors of an extension operation for a role that is not a superuser; **I-1** `extension_check_failed`; **L-a** COALESCE. `t/313`.
+- Verified: `kingres_shard` TAP, 255 files on each major (10 766 + 49 644 tests on 18, 10 767 + 49 626 on 19), all pass; regress 26 of 26 on both; `TestIntegrationClusterExtAgainstTheShardingExtension` on 18 and 19 (lane p15); `extregistry`. Every fix has a mutant that its test kills.
+
 ### Open
 
 - kingresd does not map `55P03` (feature lock timeout), `25001` and `42501` of these functions to problem codes of its own; they come back as the generic error with the message.
