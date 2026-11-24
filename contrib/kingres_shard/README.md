@@ -2025,6 +2025,10 @@ extension `locks` while it is installed in a database and which it `needsFree` b
 `pg_advisory_lock`; the exclusive side is for the event triggers of the extension statements and for a superuser), so a distribution that runs while an extension is being switched on waits for it and then finds
 the lock (`t/302`). The wait is bounded: `kingres_shard.feature_lock_timeout` (`SUSET`, 30 s by default; a smaller `lock_timeout` of the session applies too) and the call then fails with `55P03` and the message
 "could not get the feature lock of this database within N ms" (`t/303`). A session that holds the lock for long (a transaction that called an action and stays open) holds the waiters up to that limit.
+**The check does not open.** When `kingres_shard` is installed and its schema is not closed any more (a superuser made `kingres` writable by others), `CREATE EXTENSION` and `ALTER EXTENSION` of an extension that is
+not KingresDB's own are refused (`55000`) instead of being let through as if there were no registry; `DROP EXTENSION` still works. The claim "this session was opened by another node" exempts a session from the check only when it
+is proved, or, on a node that is not part of a cluster and so has no secret to prove it with, when the session is a superuser's (`t/307`).
+
 **What is refused so that the nodes stay the same.** `ALTER EXTENSION ... SET SCHEMA` and `ALTER EXTENSION ... ADD` / `DROP` of a member on a listed extension would change this node only, so they are refused
 (`0A000`, hint: drop the extension and make it again); an extension that the registry does not list and that was made on one node only may still be changed there. `DROP SCHEMA ... CASCADE` and `DROP OWNED`
 drop an extension past the rule that nothing may depend on it, so they are refused when they would take a managed extension (`KE008`; the `sql_drop` trigger now fires for those tags), and the same goes for a refused one that

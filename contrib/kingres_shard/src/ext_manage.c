@@ -128,6 +128,20 @@ static const KsExtEntry ks_ext_fixtures[] = {
 
 #define KS_EXT_FIXTURE_COUNT (sizeof(ks_ext_fixtures) / sizeof(ks_ext_fixtures[0]))
 
+/*
+ * Is this a session that another node of the cluster opened, so that what it does was checked and is propagated by its origin?  The claim
+ * is proved by a token.  A node that is not part of a cluster has no secret and believes the claim, which is harmless for the objects of
+ * the cluster (there are none) but must not let a role that is not a superuser make an extension past the registry (review L2): there the
+ * claim counts only for a superuser session.
+ */
+static bool
+ext_session_exempt(void)
+{
+	if (!kingres_shard_session_forwarded())
+		return false;
+	return kingres_shard_session_verified() || superuser_arg(GetSessionUserId());
+}
+
 static bool
 is_own_extension(const char *name)
 {
@@ -314,7 +328,7 @@ kingres_shard_ext_precheck(Node *parsetree)
 			what = ac->action > 0 ? "ADD" : "DROP";
 		}
 		cat = kingres_shard_catalog();
-		if (!cat->present || kingres_shard_session_forwarded() || is_own_extension(name))
+		if (!cat->present || ext_session_exempt() || is_own_extension(name))
 			return;
 		e = ext_lookup(name);
 		if (e != NULL && e->status != KS_EXT_REFUSED)
@@ -336,7 +350,7 @@ kingres_shard_ext_precheck(Node *parsetree)
 		if (ds->behavior != DROP_CASCADE)
 			return;
 		cat = kingres_shard_catalog();
-		if (!cat->present || kingres_shard_session_forwarded())
+		if (!cat->present || ext_session_exempt())
 			return;
 		foreach(lc, ds->objects)
 		{
@@ -355,7 +369,23 @@ kingres_shard_ext_precheck(Node *parsetree)
 	}
 
 	cat = kingres_shard_catalog();
-	if (!cat->present || kingres_shard_session_forwarded())
+	if (!cat->present)
+	{
+		/*
+		 * Not "no registry to check": when kingres_shard is installed and its schema is not closed (a superuser made it writable by others, or gave
+		 * it away), the check cannot be trusted, and an extension that nobody reviewed would be made without it (review L1).  Fail closed.
+		 * Statements of a session of another node, and of KingresDB's own extensions, are as before.
+		 */
+		if (kingres_shard_catalog_untrusted() && !ext_session_exempt() &&
+			(IsA(parsetree, CreateExtensionStmt) ? !is_own_extension(((CreateExtensionStmt *) parsetree)->extname)
+			 : !is_own_extension(((AlterExtensionStmt *) parsetree)->extname)))
+			ereport(ERROR,
+					(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+					 errmsg("the registry of extensions cannot be trusted: the schema \"" KINGRES_SHARD_SCHEMA "\" is not owned by a superuser, or lets a role that is not a superuser create objects in it"),
+					 errhint("A superuser has to give the schema to a superuser and REVOKE CREATE ON SCHEMA " KINGRES_SHARD_SCHEMA " FROM PUBLIC before an extension is made or updated.")));
+		return;
+	}
+	if (ext_session_exempt())
 		return;
 
 	if (IsA(parsetree, CreateExtensionStmt))
@@ -477,7 +507,7 @@ kingres_extension_registry_version(PG_FUNCTION_ARGS)
 Datum
 kingres_internal_session_forwarded(PG_FUNCTION_ARGS)
 {
-	PG_RETURN_BOOL(kingres_shard_session_forwarded());
+	PG_RETURN_BOOL(ext_session_exempt());
 }
 
 static void
@@ -770,7 +800,7 @@ kingres_internal_ext_apply(PG_FUNCTION_ARGS)
 		ereport(ERROR, (errcode(ERRCODE_INVALID_PARAMETER_VALUE), errmsg("unknown operation \"%s\"", op)));
 
 	cat = kingres_shard_catalog();
-	if (!cat->present || cat->local_node_id == 0 || kingres_shard_session_forwarded() || is_own_extension(name))
+	if (!cat->present || cat->local_node_id == 0 || ext_session_exempt() || is_own_extension(name))
 		PG_RETURN_INT32(0);
 
 	/*

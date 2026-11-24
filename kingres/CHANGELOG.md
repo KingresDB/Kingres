@@ -21,6 +21,7 @@ Work after the first release (not part of it until it is merged):
   The guards of the feature locks (`KE006`, `KE007`) are refused in `REPEATABLE READ` and `SERIALIZABLE` (`25001`) where they would read a stale snapshot.
   `ALTER EXTENSION ... SET SCHEMA / ADD / DROP` of a managed extension, and `DROP SCHEMA ... CASCADE` or `DROP OWNED` that would take one, are refused; a `CASCADE` that would make an unlisted or refused extension is `KE001`
   or `KE002`; `add_node` refuses a node that belongs to a cluster before it changes it.
+  The registry check fails closed when the schema `kingres` is not closed, and the unproved claim "forwarded" of a node outside a cluster exempts superusers only.
 
 ## [0.1.0] - not released
 

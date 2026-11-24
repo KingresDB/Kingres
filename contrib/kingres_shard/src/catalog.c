@@ -302,6 +302,19 @@ kingres_shard_require_catalog(void)
 				 errmsg("the extension kingres_shard is not installed in this database, or its schema \"" KINGRES_SHARD_SCHEMA "\" is not a superuser's")));
 }
 
+/*
+ * kingres_shard_catalog_untrusted
+ *
+ * kingres_shard is installed in this database and its schema is not closed (a superuser made it writable by others, or gave it away): the catalog
+ * is treated as absent, which a check that has to hold must not read as "nothing to check".
+ */
+bool
+kingres_shard_catalog_untrusted(void)
+{
+	trust_refresh();
+	return OidIsValid(trust.extoid) && !trust.trusted;
+}
+
 /* One LOG line per backend, database and reason; never a message to the session. */
 static void
 trust_log(int reason, const char *what)
