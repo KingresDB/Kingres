@@ -453,11 +453,15 @@ note_stuck(const char *host, int port, int code, const char *msg)
 	MemoryContextSwitchTo(old);
 }
 
+bool		kingres_shard_hide_addresses = false;
+
 static char *
 node_label(const char *host, int port)
 {
 	int			id = kingres_shard_conn_node_id(host, port);
 
+	if (id > 0 && kingres_shard_hide_addresses)
+		return psprintf("%d", id);
 	return id > 0 ? psprintf("%d (%s:%d)", id, host, port) : psprintf("%s:%d", host, port);
 }
 
@@ -470,6 +474,8 @@ node_label(const char *host, int port)
 static char *
 conn_label(KsConn *kc)
 {
+	if (kc->node_id > 0 && kingres_shard_hide_addresses)
+		return psprintf("%d", kc->node_id);
 	return kc->node_id > 0 ? psprintf("%d (%s:%d)", kc->node_id, kc->host, kc->port) :
 		psprintf("%s:%d", kc->host, kc->port);
 }
@@ -1117,6 +1123,11 @@ kingres_shard_get_conn(const char *host, int port, bool missing_ok,
 					*errmsg_out = err;
 				return NULL;
 			}
+			if (kingres_shard_hide_addresses)
+				ereport(ERROR,
+						(errcode(ERRCODE_SQLCLIENT_UNABLE_TO_ESTABLISH_SQLCONNECTION),
+						 errmsg("could not connect to node %s", node_label(host, port)),
+						 errdetail_log("%s", err)));
 			ereport(ERROR,
 					(errcode(ERRCODE_SQLCLIENT_UNABLE_TO_ESTABLISH_SQLCONNECTION),
 					 errmsg("could not connect to node %s:%d", host, port),

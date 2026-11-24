@@ -76,20 +76,28 @@ PG_FUNCTION_INFO_V1(kingres_internal_session_forwarded);
 PG_FUNCTION_INFO_V1(kingres_internal_ext_apply);
 PG_FUNCTION_INFO_V1(kingres_internal_feature_lock);
 PG_FUNCTION_INFO_V1(kingres_guarded_entry);
+PG_FUNCTION_INFO_V1(kingres_internal_ext_proof_clear);
 
 bool		kingres_shard_allow_unlisted_extensions = false;
 char	   *kingres_shard_fixture_extensions = NULL;
 static int	feature_lock_timeout = 30000;
 
 /*
- * Has a CREATE EXTENSION, ALTER EXTENSION or DROP EXTENSION statement of an extension that is not KingresDB's own passed the check of the
- * ProcessUtility hook in this transaction?  The functions that only the event triggers of those statements (and a superuser) are meant
- * to call test it: a role that has run no such statement cannot take the exclusive feature lock.  Reset at the end of every transaction.
+ * The proof that a CREATE EXTENSION, ALTER EXTENSION or DROP EXTENSION statement of an extension that is not KingresDB's own has passed the
+ * check of the ProcessUtility hook and is about to have an effect: set by the hook after every check passed (a statement that does nothing, such
+ * as DROP EXTENSION IF EXISTS of a name that is not there, or that was refused, sets nothing), read by the exclusive feature lock and by
+ * internal_ext_apply, cleared by the event triggers of the statement when they are done (kingres.internal_ext_proof_clear), at the end of the
+ * transaction and when a sub-transaction aborts (a rolled back savepoint does not leave it behind).  The functions are executable by PUBLIC
+ * because the event triggers run as the role of the statement, so without a proof that a role cannot forge they would be a way to hold the
+ * lock or to make the nodes follow (review N1).
  */
-static bool ext_statement_seen = false;
+static bool ext_proof = false;
+
+/* > 0 while kingres_guarded_entry asks the guard: the shared feature lock is taken only there (or by a superuser) */
+static int	guarded_entry_depth = 0;
 
 static void
-ext_statement_xact_callback(XactEvent event, void *arg)
+ext_proof_xact_callback(XactEvent event, void *arg)
 {
 	switch (event)
 	{
@@ -98,10 +106,20 @@ ext_statement_xact_callback(XactEvent event, void *arg)
 		case XACT_EVENT_ABORT:
 		case XACT_EVENT_PARALLEL_ABORT:
 		case XACT_EVENT_PREPARE:
-			ext_statement_seen = false;
+			ext_proof = false;
+			guarded_entry_depth = 0;
 			break;
 		default:
 			break;
+	}
+}
+
+static void
+ext_proof_subxact_callback(SubXactEvent event, SubTransactionId mySubid, SubTransactionId parentSubid, void *arg)
+{
+	if (event == SUBXACT_EVENT_ABORT_SUB)
+	{
+		ext_proof = false;
 	}
 }
 
@@ -298,6 +316,21 @@ option_string(List *options, const char *defname)
 	return NULL;
 }
 
+/*
+ * The registry check cannot be trusted when kingres_shard is installed and its schema is not closed (a superuser made it writable by others, or gave it
+ * away): an extension that nobody reviewed would be made, changed or taken apart without it (review L1, L-d).  name NULL: any extension that is not
+ * KingresDB's own.
+ */
+static void
+refuse_if_untrusted(const char *name)
+{
+	if ((name == NULL || !is_own_extension(name)) && kingres_shard_catalog_untrusted())
+		ereport(ERROR,
+				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+				 errmsg("the registry of extensions cannot be trusted: the schema \"" KINGRES_SHARD_SCHEMA "\" is not owned by a superuser, or lets a role that is not a superuser create objects in it"),
+				 errhint("A superuser has to give the schema to a superuser and REVOKE CREATE ON SCHEMA " KINGRES_SHARD_SCHEMA " FROM PUBLIC before an extension is made, changed or updated.")));
+}
+
 void
 kingres_shard_ext_precheck(Node *parsetree)
 {
@@ -331,7 +364,13 @@ kingres_shard_ext_precheck(Node *parsetree)
 			what = ac->action > 0 ? "ADD" : "DROP";
 		}
 		cat = kingres_shard_catalog();
-		if (!cat->present || ext_session_exempt() || is_own_extension(name))
+		if (!cat->present)
+		{
+			if (!ext_session_exempt())
+				refuse_if_untrusted(name);
+			return;
+		}
+		if (ext_session_exempt() || is_own_extension(name))
 			return;
 		e = ext_lookup(name);
 		if (e != NULL && e->status != KS_EXT_REFUSED)
@@ -347,19 +386,28 @@ kingres_shard_ext_precheck(Node *parsetree)
 		DropStmt   *ds = (DropStmt *) parsetree;
 		ListCell   *lc;
 
+		bool		any = false;
+
 		if (ds->removeType != OBJECT_EXTENSION)
 			return;
-		ext_statement_seen = true;
-		if (ds->behavior != DROP_CASCADE)
-			return;
 		cat = kingres_shard_catalog();
-		if (!cat->present || ext_session_exempt())
+		if (!cat->present)
+		{
+			if (ds->behavior == DROP_CASCADE && !ext_session_exempt())
+				refuse_if_untrusted(NULL);
+			return;
+		}
+		if (ext_session_exempt())
 			return;
 		foreach(lc, ds->objects)
 		{
 			const char *name = strVal(lfirst(lc));
 
 			if (is_own_extension(name))
+				continue;
+			if (OidIsValid(get_extension_oid(name, true)))
+				any = true;
+			if (ds->behavior != DROP_CASCADE)
 				continue;
 			e = ext_lookup(name);
 			if (e != NULL && e->status != KS_EXT_REFUSED)
@@ -368,6 +416,8 @@ kingres_shard_ext_precheck(Node *parsetree)
 						 errmsg("DROP EXTENSION %s CASCADE is not allowed for an extension that KingresDB manages", name),
 						 errhint("Drop what depends on it first, or use DROP EXTENSION without CASCADE; the dependents are listed by kingres.internal_ext_dependents('%s').", name)));
 		}
+		if (any)
+			ext_proof = true;
 		return;
 	}
 
@@ -379,13 +429,9 @@ kingres_shard_ext_precheck(Node *parsetree)
 		 * it away), the check cannot be trusted, and an extension that nobody reviewed would be made without it (review L1).  Fail closed.
 		 * Statements of a session of another node, and of KingresDB's own extensions, are as before.
 		 */
-		if (kingres_shard_catalog_untrusted() && !ext_session_exempt() &&
-			(IsA(parsetree, CreateExtensionStmt) ? !is_own_extension(((CreateExtensionStmt *) parsetree)->extname)
-			 : !is_own_extension(((AlterExtensionStmt *) parsetree)->extname)))
-			ereport(ERROR,
-					(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
-					 errmsg("the registry of extensions cannot be trusted: the schema \"" KINGRES_SHARD_SCHEMA "\" is not owned by a superuser, or lets a role that is not a superuser create objects in it"),
-					 errhint("A superuser has to give the schema to a superuser and REVOKE CREATE ON SCHEMA " KINGRES_SHARD_SCHEMA " FROM PUBLIC before an extension is made or updated.")));
+		if (!ext_session_exempt())
+			refuse_if_untrusted(IsA(parsetree, CreateExtensionStmt) ? ((CreateExtensionStmt *) parsetree)->extname
+								: ((AlterExtensionStmt *) parsetree)->extname);
 		return;
 	}
 	if (ext_session_exempt())
@@ -398,7 +444,6 @@ kingres_shard_ext_precheck(Node *parsetree)
 
 		if (is_own_extension(ce->extname))
 			return;
-		ext_statement_seen = true;
 		if (ce->if_not_exists && OidIsValid(get_extension_oid(ce->extname, true)))
 			return;
 		e = ext_lookup(ce->extname);
@@ -414,6 +459,13 @@ kingres_shard_ext_precheck(Node *parsetree)
 			refuse_entry(e, ce->extname);
 		if (version != NULL && !version_listed(e, kingres_shard_server_major(), version))
 			refuse_version(e, ce->extname, version);
+		/* an entry that locks features or needs some free is for a superuser, whatever the control file says about trusted (review L-f) */
+		if ((e->locks[0] != '\0' || e->needs_free[0] != '\0') && !superuser())
+			ereport(ERROR,
+					(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
+					 errmsg("extension \"%s\" locks or needs free features of the database: only a superuser may make it", ce->extname),
+					 errhint("Ask an administrator, or use kingres.switch_extension_on() as a superuser.")));
+		ext_proof = true;
 	}
 	else
 	{
@@ -422,7 +474,6 @@ kingres_shard_ext_precheck(Node *parsetree)
 
 		if (is_own_extension(ae->extname))
 			return;
-		ext_statement_seen = true;
 		e = ext_lookup(ae->extname);
 		if (e == NULL)
 			return;				/* an extension that was there before the registry: node-local, unmanaged */
@@ -430,6 +481,7 @@ kingres_shard_ext_precheck(Node *parsetree)
 			refuse_entry(e, ae->extname);
 		if (version != NULL && !version_listed(e, kingres_shard_server_major(), version))
 			refuse_version(e, ae->extname, version);
+		ext_proof = true;
 	}
 }
 
@@ -486,7 +538,8 @@ kingres_shard_ext_manage_init(void)
 							PGC_SUSET, GUC_UNIT_MS | GUC_NOT_IN_SAMPLE,
 							NULL, NULL, NULL);
 
-	RegisterXactCallback(ext_statement_xact_callback, NULL);
+	RegisterXactCallback(ext_proof_xact_callback, NULL);
+	RegisterSubXactCallback(ext_proof_subxact_callback, NULL);
 
 	DefineCustomStringVariable("kingres_shard.fixture_extensions",
 							   "Developer setting: the fixture entries (kingres_fx_*) that the registry check treats as listed.",
@@ -642,11 +695,11 @@ kingres_internal_feature_lock(PG_FUNCTION_ARGS)
 	int			wait = feature_lock_timeout;
 	MemoryContext oldcxt = CurrentMemoryContext;
 
-	if (exclusive && !superuser() && !ext_statement_seen)
+	if (!superuser() && (exclusive ? !ext_proof : guarded_entry_depth == 0))
 		ereport(ERROR,
 				(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
 				 errmsg("permission denied for function internal_feature_lock"),
-				 errdetail("The exclusive feature lock is taken by CREATE EXTENSION, ALTER EXTENSION and DROP EXTENSION of a listed extension, and by a superuser.")));
+				 errdetail("The exclusive feature lock is taken by the event triggers of CREATE EXTENSION, ALTER EXTENSION and DROP EXTENSION of a listed extension, the shared one by the entry points that use a feature, and both by a superuser.")));
 	if (fresh && IsolationUsesXactSnapshot())
 		ereport(ERROR,
 				(errcode(ERRCODE_ACTIVE_SQL_TRANSACTION),
@@ -687,6 +740,18 @@ kingres_internal_feature_lock(PG_FUNCTION_ARGS)
 	}
 	PG_END_TRY();
 	LockTimeout = saved;
+	PG_RETURN_VOID();
+}
+
+/*
+ * kingres.internal_ext_proof_clear() returns void
+ *
+ * The event triggers of an extension statement call it when they are done: the proof that the hook let the statement through ends with the statement.
+ */
+Datum
+kingres_internal_ext_proof_clear(PG_FUNCTION_ARGS)
+{
+	ext_proof = false;
 	PG_RETURN_VOID();
 }
 
@@ -734,7 +799,16 @@ kingres_guarded_entry(PG_FUNCTION_ARGS)
 		elog(ERROR, "kingres_guarded_entry: \"%s\" is not an entry point that uses a feature", name);
 
 	guard = LookupFuncName(list_make2(makeString(nsp), makeString("internal_feature_guard")), 1, &textarg, false);
-	(void) OidFunctionCall1(guard, CStringGetTextDatum(feature));
+	guarded_entry_depth++;
+	PG_TRY();
+	{
+		(void) OidFunctionCall1(guard, CStringGetTextDatum(feature));
+	}
+	PG_FINALLY();
+	{
+		guarded_entry_depth--;
+	}
+	PG_END_TRY();
 
 	(void) get_func_signature(fn, &argtypes, &nargs);
 	if (nargs > FUNC_MAX_ARGS)
@@ -825,7 +899,7 @@ ext_apply_trusted(const char *name, bool do_drop)
 
 	if (superuser())
 		return true;
-	if (!ext_statement_seen)
+	if (!ext_proof)
 		return false;
 	if (do_drop)
 		return true;
@@ -853,8 +927,8 @@ ext_apply_trusted(const char *name, bool do_drop)
  * session of another node.  Every node is asked first (the version must be available there, KE003; for a drop nothing may
  * depend on the extension there, KE008); only then is a statement sent.
  */
-Datum
-kingres_internal_ext_apply(PG_FUNCTION_ARGS)
+static Datum
+ext_apply_body(PG_FUNCTION_ARGS)
 {
 	char	   *op = text_to_cstring(PG_GETARG_TEXT_PP(0));
 	char	   *name = text_to_cstring(PG_GETARG_TEXT_PP(1));
@@ -1084,6 +1158,26 @@ kingres_internal_ext_apply(PG_FUNCTION_ARGS)
 	PG_RETURN_INT32(changed);
 }
 
+Datum
+kingres_internal_ext_apply(PG_FUNCTION_ARGS)
+{
+	bool		saved = kingres_shard_hide_addresses;
+	Datum		result = (Datum) 0;
+
+	/* the messages of the node sessions name a node by its id for a role that is not a superuser (review L-g) */
+	kingres_shard_hide_addresses = !superuser();
+	PG_TRY();
+	{
+		result = ext_apply_body(fcinfo);
+	}
+	PG_FINALLY();
+	{
+		kingres_shard_hide_addresses = saved;
+	}
+	PG_END_TRY();
+	return result;
+}
+
 /* ------------------------------------------------------------------------
  * A new node gets the managed extensions (add_node)
  * ------------------------------------------------------------------------ */
@@ -1118,7 +1212,7 @@ new_node_exec(PGconn *conn, const char *sql, const char *host, int port, const c
 static void
 new_node_refuse_member(PGconn *conn, const char *host, int port)
 {
-	PGresult   *res = kingres_shard_bounded_exec(conn, "SELECT count(*) FROM pg_catalog.pg_extension e WHERE e.extname OPERATOR(pg_catalog.=) 'kingres_shard'", true);
+	PGresult   *res = kingres_shard_bounded_exec(conn, "SELECT pg_catalog.count(*) FROM pg_catalog.pg_extension e WHERE e.extname OPERATOR(pg_catalog.=) 'kingres_shard'", true);
 	bool		installed;
 
 	if (res == NULL || PQresultStatus(res) != PGRES_TUPLES_OK || PQntuples(res) != 1)
@@ -1131,7 +1225,7 @@ new_node_refuse_member(PGconn *conn, const char *host, int port)
 	if (!installed)
 		return;
 	res = kingres_shard_bounded_exec(conn,
-									 "SELECT (SELECT count(*) FROM " KINGRES_SHARD_SCHEMA ".local_node) + (SELECT count(*) FROM " KINGRES_SHARD_SCHEMA ".dist_table)", true);
+									 "SELECT (SELECT pg_catalog.count(*) FROM " KINGRES_SHARD_SCHEMA ".local_node) OPERATOR(pg_catalog.+) (SELECT pg_catalog.count(*) FROM " KINGRES_SHARD_SCHEMA ".dist_table)", true);
 	if (res == NULL || PQresultStatus(res) != PGRES_TUPLES_OK || PQntuples(res) != 1)
 		ereport(ERROR,
 				(errcode(ERRCODE_KINGRES_EXT_PREREQUISITE),

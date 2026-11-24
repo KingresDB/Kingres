@@ -20132,6 +20132,13 @@ CREATE FUNCTION kingres.internal_feature_lock(p_exclusive bool, p_fresh bool)
     LANGUAGE C
     SET search_path = pg_catalog, kingres, pg_temp;
 
+-- The event triggers of an extension statement call this when they are done: the proof that the hook let the statement through ends with the statement.
+CREATE FUNCTION kingres.internal_ext_proof_clear()
+    RETURNS void
+    AS 'MODULE_PATHNAME', 'kingres_internal_ext_proof_clear'
+    LANGUAGE C
+    SET search_path = pg_catalog, kingres, pg_temp;
+
 -- The entry of the registry for one extension name, or NULL.
 CREATE FUNCTION kingres.internal_registry_entry(p_name text)
     RETURNS jsonb
@@ -20244,7 +20251,7 @@ BEGIN
     -- make it say managed again (review L5)
     SELECT x.state INTO v_old FROM kingres.extension_registry x WHERE x.name OPERATOR(pg_catalog.=) p_name;
     IF v_old OPERATOR(pg_catalog.=) ANY (ARRAY['partial', 'pending-removal'])
-       AND NOT (SELECT r.rolsuper FROM pg_catalog.pg_roles r WHERE r.rolname OPERATOR(pg_catalog.=) session_user) THEN
+       AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.rolsuper AND pg_catalog.pg_has_role(session_user, r.oid, 'MEMBER')) THEN
         RETURN;
     END IF;
     SELECT e.extversion, n.nspname INTO v_ext
@@ -20463,6 +20470,10 @@ BEGIN
 END;
 $$;
 
+-- The guard is reached through the entry points (kingres_guarded_entry, which needs no privilege on it) and not by a role: a role that called it would hold the
+-- shared feature lock for as long as its transaction lasts.
+REVOKE ALL ON FUNCTION kingres.internal_feature_guard(text) FROM PUBLIC;
+
 -- ---------------------------------------------------------------------------
 -- The event triggers: the other nodes follow, the record is written, the features lock.  The check that has to run before any code of the
 -- extension is in the ProcessUtility hook (ext_manage.c).
@@ -20558,7 +20569,7 @@ BEGIN
         END IF;
         IF v_row.version IS NULL THEN
             -- a new extension: the lock of the features is taken exclusively, and the features it needs free are free
-            PERFORM kingres.internal_feature_lock(true, pg_catalog.jsonb_array_length(v_entry OPERATOR(pg_catalog.->) 'needsFree') OPERATOR(pg_catalog.>) 0);
+            PERFORM kingres.internal_feature_lock(true, COALESCE(pg_catalog.jsonb_array_length(v_entry OPERATOR(pg_catalog.->) 'needsFree') OPERATOR(pg_catalog.>) 0, false));
             FOR v_f IN SELECT f.value FROM pg_catalog.jsonb_array_elements_text(v_entry OPERATOR(pg_catalog.->) 'needsFree') f(value) LOOP
                 SELECT u.in_use_count, u.in_use_objects INTO v_use FROM kingres.internal_feature_use(v_f) u;
                 IF v_use.in_use_count OPERATOR(pg_catalog.>) 0 THEN
@@ -20580,6 +20591,7 @@ BEGIN
         END IF;
         PERFORM kingres.internal_ext_sync(r.extname);
     END LOOP;
+    PERFORM kingres.internal_ext_proof_clear();
 END;
 $$;
 
@@ -20597,7 +20609,7 @@ BEGIN
     IF kingres.internal_session_forwarded() THEN
         RETURN;
     END IF;
-    FOR r IN SELECT o.object_name FROM pg_catalog.pg_event_trigger_dropped_objects() o
+    FOR r IN SELECT o.object_name, o.original FROM pg_catalog.pg_event_trigger_dropped_objects() o
               WHERE o.object_type OPERATOR(pg_catalog.=) 'extension' ORDER BY o.object_name
     LOOP
         IF kingres.internal_ext_is_own(r.object_name) THEN
@@ -20612,11 +20624,17 @@ BEGIN
                     USING ERRCODE = 'KE008',
                           HINT = 'Drop it with DROP EXTENSION (no CASCADE) or kingres.switch_extension_off() first, then the schema or the objects of the role.';
             END IF;
+            IF NOT r.original THEN
+                -- DROP EXTENSION a CASCADE where a is not a listed extension, and a managed extension requires a: it goes with its dependents, past the KE008 rule
+                RAISE EXCEPTION 'extension "%" is managed by KingresDB and cannot be dropped as a dependency of another extension', r.object_name
+                    USING ERRCODE = 'KE008', HINT = 'Drop it with DROP EXTENSION (no CASCADE) or kingres.switch_extension_off() first.';
+            END IF;
             PERFORM kingres.internal_feature_lock(true, false);
             PERFORM kingres.internal_ext_apply('drop', r.object_name);
         END IF;
         PERFORM kingres.internal_ext_sync(r.object_name);
     END LOOP;
+    PERFORM kingres.internal_ext_proof_clear();
 END;
 $$;
 
@@ -21019,7 +21037,10 @@ BEGIN
                 END IF;
             END LOOP;
         EXCEPTION WHEN OTHERS THEN
-            NULL;                       -- a node that cannot be asked is reported by the base check (node_unreachable), once
+            -- a node that the base check found not answering is not asked at all (p_skip); one that answered it and fails here is reported, not dropped
+            check_name := 'extension_check_failed'; node_id := n.id; object := NULL;
+            detail := pg_catalog.format('the extensions of node %s could not be compared: %s', n.id, SQLERRM);
+            RETURN NEXT;
         END;
     END LOOP;
 END;
@@ -21039,7 +21060,7 @@ BEGIN
     FOR b IN SELECT x.check_name, x.node_id, x.object, x.detail FROM kingres.internal_check_cluster_09(p_prepared_older_than) x LOOP
         check_name := b.check_name; node_id := b.node_id; object := b.object; detail := b.detail;
         RETURN NEXT;
-        IF b.check_name OPERATOR(pg_catalog.=) 'node_unreachable' AND b.node_id IS NOT NULL THEN
+        IF b.check_name OPERATOR(pg_catalog.=) ANY (ARRAY['node_unreachable', 'extension_version_differs']) AND b.node_id IS NOT NULL THEN
             v_skip := pg_catalog.array_append(v_skip, b.node_id);
         END IF;
     END LOOP;

@@ -2035,6 +2035,15 @@ is proved, or, on a node that is not part of a cluster and so has no secret to p
 **Getting rid of a refused extension.** A refused extension that is installed (it was made before the registry existed) can be dropped on every node: `kingres.switch_extension_off(name)` and a plain `DROP EXTENSION`
 both do it (with the dependents check of every node, never a cascade), although it can never be made or changed (`t/308`).
 
+**The proof and the shared lock (second review).** `kingres.internal_feature_lock`, `kingres.internal_ext_apply` and the guard are the hooks of the event triggers and the entry points, so they check who calls them.
+The exclusive lock and `internal_ext_apply` need a superuser or the proof that an extension statement has passed the hook and is about to have an effect: the hook sets it after every check (a `DROP EXTENSION IF EXISTS` of a
+name that is not there, a `CREATE EXTENSION IF NOT EXISTS` of one that is, a refused statement sets nothing), the event trigger of the statement clears it when it is done, and a sub-transaction that aborts clears it. The
+shared lock is taken only inside an entry point (or by a superuser); `kingres.internal_feature_guard` is not executable by PUBLIC (the entry points call it without a privilege). A role that makes an entry that locks
+features or needs a feature free (`locks`, `needsFree`) is refused unless it is a superuser, whatever the control file says about `trusted`. `DROP EXTENSION` of an unlisted extension with `CASCADE` does not take a managed
+extension that requires it (`KE008`). The untrusted-schema refusal covers `SET SCHEMA`, `ADD`, `DROP` and `DROP ... CASCADE` too. `add_node` makes the checks that need nothing of `kingres_shard` on the new node (major, collation,
+version where installed, roles) before it commits the managed extensions there. The messages of the node sessions of an extension operation name a node by its id for a role that is not a superuser, also when a connection fails.
+`check_cluster` reports `extension_check_failed` for a node that answered the base check and then failed the extension probes (`t/312`, `t/313`).
+
 **What is refused so that the nodes stay the same.** `ALTER EXTENSION ... SET SCHEMA` and `ALTER EXTENSION ... ADD` / `DROP` of a member on a listed extension would change this node only, so they are refused
 (`0A000`, hint: drop the extension and make it again); an extension that the registry does not list and that was made on one node only may still be changed there. `DROP SCHEMA ... CASCADE` and `DROP OWNED`
 drop an extension past the rule that nothing may depend on it, so they are refused when they would take a managed extension (`KE008`; the `sql_drop` trigger now fires for those tags), and the same goes for a refused one that

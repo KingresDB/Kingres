@@ -207,4 +207,7 @@ extern PGconn *kingres_shard_connect_control(const char *host, int port,
 /* Text of a connection error with secret paths of node_conninfo removed. */
 extern char *kingres_shard_scrub_conn_error(const char *msg);
 
+/* True while the messages of a node session must not carry the address of the node (an extension operation run by a role that is not a superuser, review L-g). */
+extern PGDLLIMPORT bool kingres_shard_hide_addresses;
+
 #endif							/* KINGRES_SHARD_NODE_CONN_H */

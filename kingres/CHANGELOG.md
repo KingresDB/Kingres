@@ -27,6 +27,8 @@ Work after the first release (not part of it until it is merged):
   `kingres.internal_ext_sync` does not overwrite a `partial` or `pending-removal` row for a login that is not a superuser; `installed_by` is that login.
   `KE003` and `KE008` name a node by its id; its host and port are in the DETAIL for a superuser and in the server log.
   The registry generator refuses an entry that is `trustedOk` and has `locks`.
+  Second review: a login can no longer forge the proof that lets it hold the exclusive feature lock or call `internal_ext_apply` (the proof is set after the hook's checks and cleared by the event trigger and by a
+  sub-transaction abort), nor take the shared lock outside an entry point; an entry with `locks` or `needsFree` is for superusers at run time too.
 
 ## [0.1.0] - not released
 

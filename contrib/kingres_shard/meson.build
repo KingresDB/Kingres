@@ -372,6 +372,8 @@ tests += {
       't/309_guarded_entries.pl',
       't/310_registry_rows.pl',
       't/311_extension_messages.pl',
+      't/312_feature_lock_proof.pl',
+      't/313_review_two_lows.pl',
     ],
   },
 }
