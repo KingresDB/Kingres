@@ -6,12 +6,16 @@
 import { computed } from 'vue'
 import SafeName from './SafeName.vue'
 import { safeText } from '@/lib/safe-text'
-import { describeProblem } from '@/api/problem'
+import { ApiError, describeProblem } from '@/api/problem'
 
 const props = defineProps<{ error: unknown }>()
 const emit = defineEmits<{ retry: [] }>()
 
 const view = computed(() => describeProblem(props.error))
+/** `Problem.reasons` (contract 0.30.0): one entry for each object that the refusal names, at most 50. */
+const reasons = computed(() =>
+  props.error instanceof ApiError ? (props.error.problem.reasons ?? []).slice(0, 50) : [],
+)
 const icon = computed(() =>
   view.value.tone === 'info' ? 'ⓘ' : view.value.tone === 'warning' ? '▲' : '✖',
 )
@@ -33,6 +37,15 @@ const toneClass = computed(() => `tone-${view.value.tone === 'warning' ? 'warn' 
         The server asks you to wait {{ view.retryAfterSeconds }}
         {{ view.retryAfterSeconds === 1 ? 'second' : 'seconds' }} before you try again.
       </span>
+      <ul
+        v-if="reasons.length > 0"
+        data-testid="problem-reasons"
+        style="margin: 0; padding-left: 1.2em"
+      >
+        <li v-for="(r, i) in reasons" :key="i">
+          <code><SafeName :value="r.object" kind="text" :max="120" /></code>
+        </li>
+      </ul>
       <span v-if="view.sqlState" class="mono">SQLSTATE {{ safeText(view.sqlState, 10) }}</span>
       <ul v-if="Object.keys(view.fieldErrors).length" style="margin: 0; padding-left: 1.2em">
         <li v-for="(msg, field) in view.fieldErrors" :key="field">

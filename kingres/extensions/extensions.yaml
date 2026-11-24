@@ -1,0 +1,144 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026 RooyeKhat Media Co
+#
+# The extension registry of phase 15 (docs/design/extension-management-phase15.md, ADR 0029). It is reviewed like code: a change of this file is a
+# change of what KingresDB allows. "go generate ./internal/extregistry" (in kingres/control-plane) writes
+#   control-plane/internal/extregistry/registry_gen.go   (embedded in kingresd)
+#   extensions/ext_registry.h                            (for contrib/kingres_shard; the sharding extension does not include it yet)
+# and a test fails when either generated file differs from this one.
+#
+# POLICY. The registry holds only entries that the project owner approved. Until the owner approves a list, it has the entries of the first release
+# (plpgsql and pg_stat_statements) and the refused entries. An extension that duplicates a function of KingresDB (sharding, time partitioning, ledger,
+# columnar, sketches, failover) is never added: it is listed as refused, with the component it overlaps. An extension that is not in this file is not
+# supported (KE001). Only tested versions ship, inside the KingresDB package or image, in the extensions directory of the installed layout; nothing is
+# downloaded. Each supported entry has a directory next to this file with its recipe (recipe.yaml: the pinned source, its sha256 and the build steps); no
+# binary is kept in git.
+#
+# Fields of an entry:
+#   name         the extension name as pg_extension spells it
+#   summary      one line for the console
+#   status       supported | local-only | refused
+#   classes      pureTypes indexMethods preload hooks logicalDecoding conflicting workers refused (design, "Compatibility classes"); a refused entry
+#                has the class refused and only that class
+#   alsoRefuses  for a refused entry: further names that it refuses, an exact name or a prefix with a trailing * (a part of the extension, such as
+#                pg_partman_bgw); the escape hatch for unlisted extensions never lets such a name through
+#   overlaps     for a refused entry: the component of KingresDB it duplicates (sharding timePartitioning ledger columnar sketches failover); the
+#                reason must name it
+#   placement    everywhere | mapGroup | perNode
+#   versions     per PostgreSQL major: major, versions (tested, oldest first), default
+#   schema       fixed schema, or omitted for any
+#   trustedOk    true when a database owner may install it (reviewed pure types and functions)
+#   preload      libraries that must be in shared_preload_libraries; preloadRank orders them (lower is earlier); needsPreload
+#                says CREATE EXTENSION needs the library loaded first
+#   needsWalLevel, workerSlots, requires   requirements of the install
+#   locks        features that are locked in a database while the extension is installed in it
+#   needsFree    features that must not be in use when it is switched on
+#   conflicts    lines of the conflict matrix: feature and text (each gives the entry the colour red)
+#   limits       lines of text, one per limit (each gives the entry the colour amber)
+#   reason, sqlState   for a refused or local-only entry: why, and the KE code (KE001 not verified, KE002 refused, KE005 refused use)
+#   verified     false while the matrix of the entry has not passed: its versions are placeholders
+#   network      the extension calls out to the network at run time
+#   bundled      true when the extension ships inside the KingresDB package or image. contrib: true marks an extension of the PostgreSQL contrib tree,
+#                which ships with the server package and needs no list of files; every other bundled entry lists its files.
+#   testedVersion  the tested version of the PostgreSQL 18 line (the default of that major)
+#   files        for a bundled entry that is not contrib: per major, path ($extdir/<file>, below the extensions directory of the installed layout) and
+#                sha256 of the file. kingresd checks them before an extension is switched on.
+#
+# Features: sharding moves timepart columnar ledger sketch pushdown.
+# The three libraries of KingresDB itself (kingres_shard, kingres_ledger, kingres_columnar) are not entries: they are the fixed head of the preload list.
+
+revision: 1
+
+entries:
+  # ------------------------------------------------------------------ the first release
+  - name: plpgsql
+    summary: The PL/pgSQL procedural language.
+    status: supported
+    bundled: true
+    contrib: true
+    testedVersion: "1.0"
+    classes: [pureTypes]
+    placement: everywhere
+    trustedOk: true
+    versions: [{major: 18, versions: ["1.0"], default: "1.0"}, {major: 19, versions: ["1.0"], default: "1.0"}]
+    schema: pg_catalog
+  - name: pg_stat_statements
+    summary: Statistics of the statements that run on a node.
+    status: supported
+    bundled: true
+    contrib: true
+    testedVersion: "1.12"
+    classes: [preload, hooks]
+    placement: perNode
+    preload: [pg_stat_statements]
+    preloadRank: 10
+    needsPreload: true
+    versions: [{major: 18, versions: ["1.12"], default: "1.12"}, {major: 19, versions: ["1.13"], default: "1.13"}]
+    limits:
+      - "A fragment that is sent to a group is a statement of its own on that node, so it is counted there."
+
+  # ------------------------------------------------------------------ refused: they duplicate a function of KingresDB
+  - name: citus
+    summary: Distributed PostgreSQL (Citus).
+    status: refused
+    classes: [refused]
+    overlaps: sharding
+    alsoRefuses: ["citus_*"]
+    placement: everywhere
+    reason: "Duplicates KingresDB sharding: same hooks, same catalog idea and same job as kingres_shard."
+    sqlState: KE002
+    conflicts:
+      - {feature: sharding, text: "Takes over the planner, executor and utility hooks of every backend."}
+  - name: citus_columnar
+    summary: The columnar storage of Citus.
+    status: refused
+    classes: [refused]
+    overlaps: columnar
+    placement: everywhere
+    reason: "Duplicates KingresDB columnar storage (kingres_columnar); a table access method other than heap and kingres_columnar cannot be moved or split."
+    sqlState: KE002
+    conflicts:
+      - {feature: columnar, text: "A second columnar engine."}
+  - name: timescaledb
+    summary: Time-series extension.
+    status: refused
+    classes: [refused]
+    overlaps: timePartitioning
+    alsoRefuses: ["timescaledb_*"]
+    placement: everywhere
+    reason: "Duplicates KingresDB time partitioning (kingres_timepart) and replaces planner and utility paths with its own chunk catalog."
+    sqlState: KE002
+    conflicts:
+      - {feature: timepart, text: "A second creator of partitions."}
+      - {feature: sharding, text: "A hypertable cannot be distributed, referenced or moved."}
+  - name: pg_partman
+    summary: Partition creation and retention by function and background worker.
+    status: refused
+    classes: [refused]
+    overlaps: timePartitioning
+    alsoRefuses: ["pg_partman_*"]
+    placement: everywhere
+    reason: "Duplicates KingresDB time partitioning (kingres_timepart): two creators of partitions would race."
+    sqlState: KE002
+    conflicts:
+      - {feature: timepart, text: "A second creator of partitions."}
+  - name: pg_mooncake
+    summary: A second columnar storage engine.
+    status: refused
+    classes: [refused]
+    overlaps: columnar
+    alsoRefuses: ["pg_mooncake_*"]
+    placement: everywhere
+    reason: "Duplicates KingresDB columnar storage (kingres_columnar): one access method per table."
+    sqlState: KE002
+    conflicts:
+      - {feature: columnar, text: "kingres_columnar cannot own the same table."}
+  - name: pglogical
+    summary: Logical replication between PostgreSQL servers.
+    status: refused
+    classes: [refused]
+    overlaps: failover
+    alsoRefuses: ["pglogical_*"]
+    placement: everywhere
+    reason: "Duplicates KingresDB failover and replication: it takes the replication slots and origins that bucket moves and failover use."
+    sqlState: KE002

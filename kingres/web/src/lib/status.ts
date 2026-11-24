@@ -264,6 +264,9 @@ export const ALERT_KIND_LABEL: Record<AlertKind, string> = {
   transferStagingLow: 'The staging area of the data transfer is nearly full',
   extensionSchemaUntrusted: 'The schema of a KingresDB extension cannot be trusted',
   extensionSkipped: 'An extension was not installed in a database on a server',
+  extensionDiffers: 'An extension differs between servers',
+  extensionUnmanaged: 'An extension was installed outside KingresDB',
+  preloadDiffers: 'The preload list differs between servers',
 }
 
 /** The label of an alert kind; a kind from a newer server is shown as sent (through SafeName). */
@@ -320,6 +323,11 @@ export const TASK_KIND_LABEL: Record<TaskKind, string> = {
   'ledger.bundle.create': 'Create a ledger bundle',
   'ledger.epoch.start': 'Start a new ledger epoch',
   'ledger.upgrade': 'Upgrade the ledger extension',
+  'extension.install': 'Install an extension in a database',
+  'extension.update': 'Update an extension in a database',
+  'extension.remove': 'Remove an extension from a database',
+  'preload.update': 'Change the preload libraries of the cluster',
+  'preload.check': 'Check the preload libraries on every server',
 }
 
 /**
@@ -507,6 +515,13 @@ export const AUDIT_ACTION_LABEL: Record<AuditAction, string> = {
   deleteDataExport: 'Delete an export file',
   'dataTransfer.completed': 'A data transfer ended',
   'dataTransfer.purged': 'Staged transfer files were removed',
+  installDatabaseExtension: 'Install an extension',
+  updateDatabaseExtension: 'Update an extension',
+  removeDatabaseExtension: 'Remove an extension',
+  planDatabaseExtensionSwitch: 'Plan an extension switch',
+  setPreloadLibraries: 'Change the preload libraries',
+  checkPreloadLibraries: 'Check the preload libraries',
+  planPreloadLibraries: 'Plan a preload change',
 }
 
 /** The words for an audit action; an action from a newer server is shown as sent. */

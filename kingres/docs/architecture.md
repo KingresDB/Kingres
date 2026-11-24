@@ -444,6 +444,20 @@ The control plane does not set the system clock of a server: that needs the righ
 
 Not requested and therefore not scheduled: isolating one tenant on a bucket of its own (phase 10's split is the mechanism it would use), row-level security on distributed tables, statistics per tenant, distributed functions. The order of implementation is 2b, 9, 10, 11, 12, after phases 4 and 5 are complete; the extension is changed by one line of work at a time, because parallel changes to `contrib/kingres_shard` have conflicted before.
 
+### Phase 15: extension management (added 2026-11-23, after the first release)
+
+Third-party PostgreSQL extensions (pgvector, PostGIS, pg_cron, pgaudit and the like) on a cluster. It is **not** part of the first release: the scope of 2026-11-15 stays as decided, and the work starts after the first release. The design is [design/extension-management-phase15.md](design/extension-management-phase15.md) and the decision is [ADR 0029](adr/0029-third-party-extensions-come-from-a-registry-and-are-installed-cluster-wide.md).
+
+| Part | What it adds | In the web console |
+|---|---|---|
+| Registry and refusals | A reviewed allowlist with a test matrix per extension and major; every other extension is refused at `CREATE EXTENSION` with SQLSTATE class `KE` | Extensions page: catalogue with status and reason |
+| Cluster-wide install | Install, upgrade and removal on every node in one transaction, version agreement, `add_node` and standbys, restore point before an upgrade | Database page: Extensions tab, tasks with a step per server |
+| Preload allowlist | An ordered cluster-wide list of libraries, checked on every server with a scratch start, restarted standbys first | Extensions page: Preload tab |
+| Pushdown | Curated function lists for pgvector (with top-k merge) and PostGIS, proved equal to the complete scan | Workbench shows the extensions of a shipped fragment |
+| Packaging | Curated extension packages built against KingresDB's `pg_config` for both majors, and a documented way to build others | Package status per server |
+
+Depends on the first release (phases 0 to 7, 2b and 9 to 14) and on the version handshake and restore points of phase 5.
+
 ### Risks
 
 | Risk | Evidence | Mitigation (recommendation) |

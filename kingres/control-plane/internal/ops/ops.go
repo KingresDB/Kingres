@@ -31,6 +31,8 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extregistry"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fault"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlx"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/store"
@@ -111,6 +113,25 @@ type Ops struct {
 	DiskFree DiskFree
 	// Remote reads from another server (the extension versions of getApproximateAggregates); nil: the other servers show as unreachable.
 	Remote RemoteQuerier
+	// ExtRegistry is the extension registry (nil: the one compiled into kingresd). ExtAllowUnlisted is the escape hatch of the configuration file
+	// (extensions.allowUnlisted): an extension that the registry does not list is accepted as unsupported. It never overrides a refused entry or a lock.
+	// Fault is the fault-injection hook of the tests (nil: off).
+	Fault            *fault.Hook
+	ExtRegistry      *extregistry.Registry
+	ExtAllowUnlisted bool
+	// The seams of extension management (tests supply their own).
+	extReaderOverride extReader
+	// extQueryOverride replaces the one statement that the reader sends to a server (tests); digestCache keeps the digests of the files of the servers for a short time.
+	extQueryOverride          func(ctx context.Context, server, db, sql string) (string, error)
+	digestCache               sync.Map
+	extSemOnce                sync.Once
+	extSem                    chan struct{}
+	extDatabaseExistsOverride func(context.Context, string) error
+	preloadStoreOverride      preloadStore
+	preloadTopologyOverride   preloadTopology
+	preloadBackendOverride    preloadBackend
+	databaseNamesOverride     func(context.Context) ([]string, error)
+	clusterExtOverride        clusterExt
 	// extBackendOverride replaces the local PostgreSQL side of the extension steps (tests).
 	extBackendOverride extBackend
 	// metrics counts the runs of time-partitioning policies (maintain.go).

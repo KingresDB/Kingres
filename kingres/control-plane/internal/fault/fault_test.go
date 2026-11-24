@@ -42,3 +42,24 @@ func TestHookFollowsTheFile(t *testing.T) {
 		t.Fatal("an unreadable file means no faults")
 	}
 }
+
+func TestPreloadRestartKill(t *testing.T) {
+	var nilHook *Hook
+	if nilHook.PreloadRestartKilled(3) {
+		t.Fatal("a nil hook kills nothing")
+	}
+	dir := t.TempDir()
+	h := New(dir)
+	at := time.Unix(1000, 0)
+	h.now = func() time.Time { return at }
+	if h.PreloadRestartKilled(3) {
+		t.Fatal("no file, no fault")
+	}
+	if err := os.WriteFile(filepath.Join(dir, FileName), []byte(`{"preloadRestartKill":[3,7]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	at = at.Add(time.Second)
+	if !h.PreloadRestartKilled(3) || !h.PreloadRestartKilled(7) || h.PreloadRestartKilled(4) {
+		t.Fatal("only the listed instances are cut")
+	}
+}

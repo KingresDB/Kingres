@@ -64,7 +64,8 @@ type createParams struct {
 // Definitions returns the task definitions of this package; the engine that
 // runs them is built by the caller (cluster wiring).
 func (o *Ops) Definitions() []task.Definition {
-	return append(append(o.baseDefinitions(), o.tableDefinitions()...), o.schemaDefinitions()...)
+	defs := append(append(o.baseDefinitions(), o.tableDefinitions()...), o.schemaDefinitions()...)
+	return append(append(defs, o.extDefinitions()...), o.preloadDefinitions()...)
 }
 
 func (o *Ops) baseDefinitions() []task.Definition {

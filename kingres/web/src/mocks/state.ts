@@ -40,6 +40,7 @@ import type {
 import { createConfigState, type ConfigState } from './config-data'
 import { createLedger7State, type Ledger7State } from './ledger-data'
 import type { AnalyticsState } from './analytics'
+import type { ExtensionsState } from './extensions-data'
 import {
   createTransferState,
   defaultDataTransferSettings,
@@ -360,6 +361,8 @@ export interface MockState {
   partitions?: Record<string, components['schemas']['TablePartition'][]>
   /** Phase 12 (0.18.0): approximate aggregates, storage, policies and runs; see mocks/analytics.ts. */
   analytics?: AnalyticsState
+  /** Phase 15 (0.30.0): installed extensions, dependents and the preload list; see mocks/extensions.ts. */
+  extensions?: ExtensionsState
   tasks: TaskRec[]
   nextTaskId: number
   roles: Role[]

@@ -41,6 +41,11 @@ func (s *Server) getCluster(_ *call, w http.ResponseWriter, r *http.Request) err
 	if out.Rebalance.Reasons == nil {
 		out.Rebalance.Reasons = []string{}
 	}
+	if s.deps.Ops != nil {
+		if flag, why := s.deps.Ops.ClusterUnsupported(); flag {
+			out.Unsupported, out.UnsupportedReasons = true, why
+		}
+	}
 	s.writeJSON(w, r, http.StatusOK, out)
 	return nil
 }
@@ -337,7 +342,8 @@ func (s *Server) listTasks(_ *call, w http.ResponseWriter, r *http.Request) erro
 			"replication.restorePreferredPrimaries", "ledger.verify", "networkAccess.apply", "replicate.apply",
 			"certificate.renew", "certificate.revoke", "standby.reconcile", "config.apply", "config.restart",
 			"ledger.key.create", "ledger.key.rotate", "ledger.key.retire", "ledger.key.revoke", "ledger.key.distribute",
-			"ledger.bundle.create", "ledger.epoch.start", "ledger.upgrade", "table.export", "table.import", "database.export", "archive.validate", "database.import"),
+			"ledger.bundle.create", "ledger.epoch.start", "ledger.upgrade", "table.export", "table.import", "database.export", "archive.validate", "database.import",
+			"extension.install", "extension.update", "extension.remove", "preload.update", "preload.check"),
 	}
 	page := pp.page()
 	if p := pp.err(); p != nil {

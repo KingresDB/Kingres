@@ -14,11 +14,18 @@ import StatusBadge from './StatusBadge.vue'
 import TableWrap from './TableWrap.vue'
 import ApproximateAggregatesDialog from './ApproximateAggregatesDialog.vue'
 import { useApproximateAggregates } from '@/api/queries'
+import { useFeatureLocks } from '@/composables/useFeatureLocks'
 import { COUNT_DISTINCT_LABEL, SERVER_STATE, rateToPercent } from '@/lib/analytics'
 
 const props = defineProps<{ databaseName: string }>()
 const aggregates = useApproximateAggregates(() => props.databaseName)
 const open = ref(false)
+const featureLocks = useFeatureLocks(() => props.databaseName)
+// A database that has the aggregates on can still change or turn them off; only turning them on is locked.
+const lockedReason = () =>
+  aggregates.data.value?.enabled
+    ? featureLocks.unknownReason('configureApproximateAggregates')
+    : featureLocks.reason('configureApproximateAggregates')
 </script>
 
 <template>
@@ -30,6 +37,7 @@ const open = ref(false)
         small
         data-testid="aggregates-configure"
         :disabled="!aggregates.data.value"
+        :blocked-reason="lockedReason()"
         @click="open = true"
       >
         Configure

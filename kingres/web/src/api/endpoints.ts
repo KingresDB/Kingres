@@ -982,6 +982,80 @@ export const endpoints = {
   restartPendingInstances: async (body: RestartPendingRequest): Promise<Task> =>
     (await j(api.POST('/config/restarts', { body }))) as Task,
 
+  // --- extension management (0.30.0, phase 15)
+  listExtensionCatalog: () => j(api.GET('/extensions')),
+  getExtensionCatalogEntry: (extensionName: string) =>
+    j(api.GET('/extensions/{extensionName}', { params: { path: { extensionName } } })),
+  getExtensionPackages: () => j(api.GET('/extensions/packages')),
+  listDatabaseExtensions: (databaseName: string) =>
+    j(api.GET('/databases/{databaseName}/extensions', { params: { path: { databaseName } } })),
+  getDatabaseExtensionCatalogue: (databaseName: string) =>
+    j(
+      api.GET('/databases/{databaseName}/extensions/catalogue', {
+        params: { path: { databaseName } },
+      }),
+    ),
+  getDatabaseFeatureSet: (databaseName: string) =>
+    j(api.GET('/databases/{databaseName}/features', { params: { path: { databaseName } } })),
+  /** Read-only (a POST because it carries a body): what turning the extension on or off would do now. */
+  planDatabaseExtensionSwitch: (
+    databaseName: string,
+    extensionName: string,
+    body: S['ExtensionSwitchPlanRequest'],
+  ) =>
+    j(
+      api.POST('/databases/{databaseName}/extensions/{extensionName}/switch-plan', {
+        params: { path: { databaseName, extensionName } },
+        body,
+      }),
+    ),
+  installDatabaseExtension: async (
+    databaseName: string,
+    body: S['InstallExtensionRequest'],
+  ): Promise<Task> =>
+    (await j(
+      api.POST('/databases/{databaseName}/extensions', {
+        params: { path: { databaseName } },
+        body,
+      }),
+    )) as Task,
+  updateDatabaseExtension: async (
+    databaseName: string,
+    extensionName: string,
+    body: S['UpdateExtensionRequest'],
+  ): Promise<Task> =>
+    (await j(
+      api.PUT('/databases/{databaseName}/extensions/{extensionName}', {
+        params: { path: { databaseName, extensionName } },
+        body,
+      }),
+    )) as Task,
+  /** Without `dryRun` the answer is the task; the dependents list comes from `planDatabaseExtensionRemoval`. */
+  removeDatabaseExtension: async (databaseName: string, extensionName: string): Promise<Task> =>
+    (await j(
+      api.DELETE('/databases/{databaseName}/extensions/{extensionName}', {
+        params: { path: { databaseName, extensionName } },
+      }),
+    )) as Task,
+  /** The dependents of an extension (`dryRun=true`): 200 with the list, nothing is started. */
+  planDatabaseExtensionRemoval: async (
+    databaseName: string,
+    extensionName: string,
+  ): Promise<S['ExtensionRemovalPlan']> =>
+    (await j(
+      api.DELETE('/databases/{databaseName}/extensions/{extensionName}', {
+        params: { path: { databaseName, extensionName }, query: { dryRun: true } },
+      }),
+    )) as S['ExtensionRemovalPlan'],
+  getPreloadLibraries: () => j(api.GET('/cluster/preload')),
+  setPreloadLibraries: async (body: S['PreloadUpdateRequest']): Promise<Task> =>
+    (await j(api.PUT('/cluster/preload', { body }))) as Task,
+  /** Read-only: what a new list of extra libraries would do (direction, blockers, restart order). */
+  planPreloadLibraries: (body: S['PreloadCheckRequest']) =>
+    j(api.POST('/cluster/preload/plan', { body })),
+  checkPreloadLibraries: async (body: S['PreloadCheckRequest']): Promise<Task> =>
+    (await j(api.POST('/cluster/preload/check', { body }))) as Task,
+
   // --- data transfer (0.19.0): table export and import, resumable uploads, downloads
   /** 202 + task `table.export`; when it is done its `detail` is `transfer <id>`, the id of the export file. */
   exportTable: async (
