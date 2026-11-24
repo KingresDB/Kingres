@@ -764,6 +764,18 @@ typedef struct ApplyTarget
 	KsConn	   *kc;
 } ApplyTarget;
 
+/*
+ * Where a node is: for a superuser in the DETAIL of the error, for everybody else in the server log only (a role that triggers an operation on an
+ * extension must not read the addresses of the other nodes from the message, review L7).
+ */
+static int
+node_address_detail(const ApplyTarget *t)
+{
+	if (superuser())
+		return errdetail("Node %d is %s:%d.", t->node_id, t->host, t->port);
+	return errdetail_log("Node %d is %s:%d.", t->node_id, t->host, t->port);
+}
+
 static int
 compare_apply_targets(const ListCell *a, const ListCell *b)
 {
@@ -955,14 +967,16 @@ kingres_internal_ext_apply(PG_FUNCTION_ARGS)
 		if (PQntuples(res) != 1)
 			ereport(ERROR,
 					(errcode(ERRCODE_KINGRES_EXT_PREREQUISITE),
-					 errmsg("node %d (%s:%d) did not answer the question about extension \"%s\"", t->node_id, t->host, t->port, name)));
+					 errmsg("node %d did not answer the question about extension \"%s\"", t->node_id, name),
+					 node_address_detail(t)));
 		have_version = PQgetisnull(res, 0, 1) ? NULL : PQgetvalue(res, 0, 1);
 		if (!do_drop && strcmp(PQgetvalue(res, 0, 0), "0") == 0)
 		{
 			PQclear(res);
 			ereport(ERROR,
 					(errcode(ERRCODE_KINGRES_EXT_NODES_DIFFER),
-					 errmsg("node %d (%s:%d) does not have version %s of extension \"%s\"", t->node_id, t->host, t->port, version, name),
+					 errmsg("node %d does not have version %s of extension \"%s\"", t->node_id, version, name),
+						 node_address_detail(t),
 					 errhint("Finish the package upgrade on every server first. Nothing was changed on any node.")));
 		}
 		if (do_update && have_version == NULL)
@@ -970,7 +984,8 @@ kingres_internal_ext_apply(PG_FUNCTION_ARGS)
 			PQclear(res);
 			ereport(ERROR,
 					(errcode(ERRCODE_KINGRES_EXT_NODES_DIFFER),
-					 errmsg("node %d (%s:%d) does not have extension \"%s\"", t->node_id, t->host, t->port, name),
+					 errmsg("node %d does not have extension \"%s\"", t->node_id, name),
+						 node_address_detail(t),
 					 errhint("Make the extension on every node before it is updated. Nothing was changed on any node.")));
 		}
 		if (do_create && have_version != NULL && strcmp(have_version, version) != 0)
@@ -980,7 +995,8 @@ kingres_internal_ext_apply(PG_FUNCTION_ARGS)
 			PQclear(res);
 			ereport(ERROR,
 					(errcode(ERRCODE_KINGRES_EXT_NODES_DIFFER),
-					 errmsg("node %d (%s:%d) has extension \"%s\" at version %s and this node has %s", t->node_id, t->host, t->port, name, seen, version),
+					 errmsg("node %d has extension \"%s\" at version %s and this node has %s", t->node_id, name, seen, version),
+						 node_address_detail(t),
 					 errhint("Bring the nodes to one version first. Nothing was changed on any node.")));
 		}
 		if (do_drop && have_version != NULL)
@@ -1000,7 +1016,8 @@ kingres_internal_ext_apply(PG_FUNCTION_ARGS)
 				PQclear(res);
 				ereport(ERROR,
 						(errcode(ERRCODE_KINGRES_EXT_HAS_DEPENDENTS),
-						 errmsg("extension \"%s\" is used by %s objects on node %d (%s:%d)", name, n_deps, t->node_id, t->host, t->port),
+						 errmsg("extension \"%s\" is used by %s objects on node %d", name, n_deps, t->node_id),
+						 node_address_detail(t),
 						 errhint("Nothing depends on it must be true on every node before it is dropped; there is no CASCADE.")));
 			}
 			PQclear(dep);

@@ -90,7 +90,7 @@ $n3->safe_psql('postgres', q{ALTER SYSTEM SET extension_control_path = '$system'
 $n3->reload;
 sleep 1;
 my $err = err_of($n1, q{SELECT kingres.switch_extension_on('kingres_fx_lock')});
-like($err, qr/ERROR:  KE003: node 3 \(.*\) does not have version 1\.0 of extension "kingres_fx_lock"/, 'KE003 names the node that lacks the version');
+like($err, qr/ERROR:  KE003: node 3 does not have version 1\.0 of extension "kingres_fx_lock"/, 'KE003 names the node that lacks the version');
 is(everywhere('kingres_fx_lock'), '- - -', '... and the node that could have had it does not have it');
 is(join('', map { reg_row($_, 'kingres_fx_lock') } @nodes), '', '... nor a row');
 $n3->safe_psql('postgres', q{ALTER SYSTEM RESET extension_control_path});
@@ -98,7 +98,7 @@ $n3->reload;
 # a node with another version
 by_hand($n2, q{CREATE EXTENSION kingres_fx_lock VERSION '1.0'});
 $err = err_of($n1, q{SELECT kingres.switch_extension_on('kingres_fx_lock', '1.1')});
-like($err, qr/ERROR:  KE003: node 2 \(.*\) has extension "kingres_fx_lock" at version 1\.0 and this node has 1\.1/, 'KE003 for a node that has another version');
+like($err, qr/ERROR:  KE003: node 2 has extension "kingres_fx_lock" at version 1\.0 and this node has 1\.1/, 'KE003 for a node that has another version');
 is(everywhere('kingres_fx_lock'), '- 1.0' . $AT . 'kingres_fx_lock -', '... nothing was changed on any node');
 like(problems(), qr/^$|extension_unmanaged/, 'check_cluster does not call it a problem of the cluster operation');
 by_hand($n2, q{DROP EXTENSION kingres_fx_lock});

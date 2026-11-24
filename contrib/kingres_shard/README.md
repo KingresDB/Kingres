@@ -2001,7 +2001,7 @@ until the cluster or the registry changes.
 **On every node, in one transaction.** `CREATE EXTENSION`, `ALTER EXTENSION ... UPDATE` and `DROP EXTENSION` of a listed extension, typed or sent by `kingres.switch_extension_on(name, version, schema)`,
 `kingres.update_extension(name, version)` and `kingres.switch_extension_off(name)` (the three functions that `kingresd` calls; each answers one `jsonb` row), are made on the map group primary and then
 on every other active primary in the same two-phase transaction as the other DDL of the extension (`kingres.internal_ext_apply`, `src/ext_manage.c`). Every node is asked first whether the version
-is available there and what it has now (`KE003`), and for a drop whether anything depends on the extension there (`KE008`); only then is a statement sent, so a refusal leaves every node as it was. An
+is available there and what it has now (`KE003`), and for a drop whether anything depends on the extension there (`KE008`); only then is a statement sent, so a refusal leaves every node as it was. `KE003` and `KE008` name the node by its id; the address of the node is in the DETAIL for a superuser and in the server log for everybody (`t/311`). An
 extension that another one requires is made first (a cascade makes both). A node that cannot make it fails the whole statement and nothing is left behind (`t/301`). Placement `mapGroup` makes it on the map
 group primary only. The statement runs on the map group primary, like the other DDL; elsewhere it is refused with the hint that names the primary. A role that is not a superuser (a trusted extension) works the same:
 the registry row is written by `kingres.internal_ext_sync(name)`, which is `SECURITY DEFINER` and only mirrors `pg_extension` and the compiled registry into `kingres.extension_registry`.
@@ -2010,7 +2010,7 @@ have been made or changed in that transaction; for a drop the statement is the p
 has already done (the nodes that still lack the extension follow) is for superusers.
 
 **`kingres.extension_registry`** has one row per extension of the database that is not one of KingresDB's own: `name`, `version`, `schema_name`, `state` (`managed`, `unmanaged`; `partial` and
-`pending-removal` are reserved for the recovery of a commit that did not finish), the features it locks and the reason. Every node has its own copy, written in the transaction of the DDL.
+`pending-removal` are reserved for the recovery of a commit that did not finish; `kingres.internal_ext_sync` does not overwrite or remove such a row for a login that is not a superuser, `t/310`), the features it locks and the reason. Every node has its own copy, written in the transaction of the DDL.
 `ALTER EXTENSION kingres_shard UPDATE TO '0.10'` records what is installed: listed extensions of a listed version as managed, the rest as unmanaged; nothing is refused or dropped.
 
 **`add_node`** of a primary makes every managed extension of the registry (placement other than `mapGroup`) on the new node first, in the order they were installed here, at the version and in the schema
