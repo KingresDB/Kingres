@@ -215,6 +215,11 @@ func Validate(f File) []string {
 				add("%s: feature %q is unknown", w, ft)
 			}
 		}
+		// A trusted extension is made by a role that is not a superuser (a database owner, a role with CREATE on the database); the locks of an entry lock features of
+		// the whole database for the cluster, so only a superuser may make one that locks (review of phase 15, L6).
+		if e.TrustedOK && len(e.Locks) > 0 {
+			add("%s: a trustedOk entry cannot lock features (a role that is not a superuser could lock them for the cluster)", w)
+		}
 		for _, c := range e.Conflicts {
 			if !featureKnown(c.Feature) || c.Text == "" {
 				add("%s: a conflict needs a known feature and a text", w)

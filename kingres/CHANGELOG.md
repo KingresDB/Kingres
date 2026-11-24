@@ -26,6 +26,7 @@ Work after the first release (not part of it until it is merged):
   The functions that are guarded by the feature locks are entry points that call a body closed to every role but the owner: no role that was granted the old function can skip the guard.
   `kingres.internal_ext_sync` does not overwrite a `partial` or `pending-removal` row for a login that is not a superuser; `installed_by` is that login.
   `KE003` and `KE008` name a node by its id; its host and port are in the DETAIL for a superuser and in the server log.
+  The registry generator refuses an entry that is `trustedOk` and has `locks`.
 
 ## [0.1.0] - not released
 

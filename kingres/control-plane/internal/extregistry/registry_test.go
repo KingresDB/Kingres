@@ -43,6 +43,7 @@ func TestValidateRules(t *testing.T) {
 		{"unknown class", func(f *File) { f.Entries[0].Classes = []string{"magic"} }, "class"},
 		{"unknown lock", func(f *File) { f.Entries[0].Locks = []string{"nothing"} }, "feature"},
 		{"unknown needsFree", func(f *File) { f.Entries[0].NeedsFree = []string{"nothing"} }, "feature"},
+		{"trusted entry that locks", func(f *File) { f.Entries[0].TrustedOK = true; f.Entries[0].Locks = []string{"sharding"} }, "trustedOk entry cannot lock"},
 		{"conflict without text", func(f *File) { f.Entries[0].Conflicts = []Conflict{{Feature: "sharding"}} }, "conflict"},
 		{"requires unknown", func(f *File) { f.Entries[0].Requires = []string{"nope"} }, "requires"},
 		{"refused without reason", func(f *File) { f.Entries[2].Reason = "" }, "refused entry needs"},

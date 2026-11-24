@@ -27,7 +27,7 @@
 #   placement    everywhere | mapGroup | perNode
 #   versions     per PostgreSQL major: major, versions (tested, oldest first), default
 #   schema       fixed schema, or omitted for any
-#   trustedOk    true when a database owner may install it (reviewed pure types and functions)
+#   trustedOk    true when a database owner may install it (reviewed pure types and functions); an entry that has locks cannot be trustedOk (the generator refuses it)
 #   preload      libraries that must be in shared_preload_libraries; preloadRank orders them (lower is earlier); needsPreload
 #                says CREATE EXTENSION needs the library loaded first
 #   needsWalLevel, workerSlots, requires   requirements of the install

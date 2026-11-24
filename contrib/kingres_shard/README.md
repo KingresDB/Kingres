@@ -2017,6 +2017,9 @@ has already done (the nodes that still lack the extension follow) is for superus
 of this node, in one transaction of the new node, before any schema or table is staged (a column of a distributed table may use their types). A node that lacks the files or has another version is `KE003`
 and has changed nothing but its own list of extensions. A standby gets the extensions by physical replication; its package check belongs to the control plane.
 
+**Trusted entries do not lock.** An entry that a database owner may install (`trustedOk`) cannot have `locks`: a role that is not a superuser would lock features of the whole cluster. The registry generator
+refuses such a file (`internal/extregistry`, `TestValidateRules`).
+
 **Feature sets and locks.** `kingres.feature_set` has one row per feature (`sharding`, `moves`, `timepart`, `columnar`, `ledger`, `sketch`, `pushdown`): `free`, `in_use` (the count and at most 20 names, read from
 the catalogues each time) or `locked` (by which extension and why); `kingres.feature_in_use(feature)` and `kingres.feature_locked(feature)` are the same for a program. The registry entry says which features an
 extension `locks` while it is installed in a database and which it `needsFree` before it may be switched on (`KE006`, with the objects in the detail and the remedy in the hint). The entry points of
