@@ -116,9 +116,10 @@ CREATE FUNCTION kingres.internal_ext_apply(op text, name text)
     LANGUAGE C
     SET search_path = pg_catalog, kingres, pg_temp;
 
--- The feature lock: shared for the actions that use a feature, exclusive for the operations that change what an extension locks.  A lock on an object of
+-- The feature lock: shared for the actions that use a feature, exclusive for the operations that change what an extension locks.  p_fresh says that the caller reads
+-- data after the lock: a transaction with one snapshot (REPEATABLE READ, SERIALIZABLE) cannot, and is refused (25001).  A lock on an object of
 -- the extension, never an advisory lock (any login could take that key); the wait is bounded by kingres_shard.feature_lock_timeout.  See ext_manage.c.
-CREATE FUNCTION kingres.internal_feature_lock(p_exclusive bool)
+CREATE FUNCTION kingres.internal_feature_lock(p_exclusive bool, p_fresh bool)
     RETURNS void
     AS 'MODULE_PATHNAME', 'kingres_internal_feature_lock'
     LANGUAGE C
@@ -417,7 +418,7 @@ DECLARE
     v_by     pg_catalog.text;
     v_reason pg_catalog.text;
 BEGIN
-    PERFORM kingres.internal_feature_lock(false);
+    PERFORM kingres.internal_feature_lock(false, true);
     v_by := kingres.feature_locked(p_feature);
     IF v_by IS NOT NULL THEN
         SELECT r.lock_reason INTO v_reason FROM kingres.extension_registry r WHERE r.name::pg_catalog.text OPERATOR(pg_catalog.=) v_by;
@@ -506,7 +507,7 @@ BEGIN
         END IF;
         IF v_row.version IS NULL THEN
             -- a new extension: the lock of the features is taken exclusively, and the features it needs free are free
-            PERFORM kingres.internal_feature_lock(true);
+            PERFORM kingres.internal_feature_lock(true, pg_catalog.jsonb_array_length(v_entry OPERATOR(pg_catalog.->) 'needsFree') OPERATOR(pg_catalog.>) 0);
             FOR v_f IN SELECT f.value FROM pg_catalog.jsonb_array_elements_text(v_entry OPERATOR(pg_catalog.->) 'needsFree') f(value) LOOP
                 SELECT u.in_use_count, u.in_use_objects INTO v_use FROM kingres.internal_feature_use(v_f) u;
                 IF v_use.in_use_count OPERATOR(pg_catalog.>) 0 THEN
@@ -552,7 +553,7 @@ BEGIN
         END IF;
         SELECT x.state INTO v_st FROM kingres.extension_registry x WHERE x.name OPERATOR(pg_catalog.=) r.object_name;
         IF v_st OPERATOR(pg_catalog.=) 'managed' THEN
-            PERFORM kingres.internal_feature_lock(true);
+            PERFORM kingres.internal_feature_lock(true, false);
             PERFORM kingres.internal_ext_apply('drop', r.object_name);
         END IF;
         PERFORM kingres.internal_ext_sync(r.object_name);
@@ -674,7 +675,7 @@ BEGIN
         EXECUTE v_sql;
     ELSIF v_have OPERATOR(pg_catalog.=) v_version THEN
         PERFORM kingres.internal_require_superuser_for('making the other nodes follow an extension that exists here');
-        PERFORM kingres.internal_feature_lock(true);
+        PERFORM kingres.internal_feature_lock(true, false);
         v_nodes := kingres.internal_ext_apply('create', v_name);
         PERFORM kingres.internal_ext_sync(v_name);
     ELSE
@@ -730,7 +731,7 @@ BEGIN
     PERFORM kingres.internal_ext_entry_or_refuse(v_name);
     IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_extension e WHERE e.extname OPERATOR(pg_catalog.=) v_name) THEN
         PERFORM kingres.internal_require_superuser_for('making the other nodes drop an extension that is gone here');
-        PERFORM kingres.internal_feature_lock(true);
+        PERFORM kingres.internal_feature_lock(true, false);
         PERFORM kingres.internal_ext_apply('drop', v_name);        -- idempotent: the nodes that still have it follow
         PERFORM kingres.internal_ext_sync(v_name);
         RETURN pg_catalog.jsonb_build_object('name', v_name, 'removed', false);

@@ -66,7 +66,7 @@ for my $variant ('pg_advisory_lock', 'pg_advisory_lock_shared')
 }
 
 # --- the lock itself: a role cannot take it exclusively
-my $err = err_of($n1, q{SET ROLE lk_plain; SELECT kingres.internal_feature_lock(true)});
+my $err = err_of($n1, q{SET ROLE lk_plain; SELECT kingres.internal_feature_lock(true, false)});
 like($err, qr/ERROR:  42501: permission denied for function internal_feature_lock/, 'a role that runs no extension statement cannot take the exclusive feature lock');
 
 # --- a holder of the real lock: the waiter fails after a bounded wait, with a clear error, and nothing is changed

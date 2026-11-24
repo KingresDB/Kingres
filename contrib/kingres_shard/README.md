@@ -2024,7 +2024,11 @@ extension `locks` while it is installed in a database and which it `needsFree` b
 `move_bucket` and `split_bucket` for `moves`) and are refused with `KE007` while an extension locks it. The guard takes the share side of a lock that a switch-on takes exclusively (`kingres.internal_feature_lock`: a lock on an object of the extension, not an advisory lock, so no login can take it with
 `pg_advisory_lock`; the exclusive side is for the event triggers of the extension statements and for a superuser), so a distribution that runs while an extension is being switched on waits for it and then finds
 the lock (`t/302`). The wait is bounded: `kingres_shard.feature_lock_timeout` (`SUSET`, 30 s by default; a smaller `lock_timeout` of the session applies too) and the call then fails with `55P03` and the message
-"could not get the feature lock of this database within N ms" (`t/303`). A session that holds the lock for long (a transaction that called an action and stays open) holds the waiters up to that limit. The other features' entry points are in other extensions (`kingres_timepart`, `kingres_columnar`,
+"could not get the feature lock of this database within N ms" (`t/303`). A session that holds the lock for long (a transaction that called an action and stays open) holds the waiters up to that limit.
+**Isolation.** The guard works because the statement after the lock wait reads what other sessions committed meanwhile. A `REPEATABLE READ` or `SERIALIZABLE` transaction reads from its old snapshot, so the entry points
+that are guarded (`create_distributed_table`, `create_reference_table`, their `_concurrently` forms, `distribute_schema`, `move_bucket`, `split_bucket`) and `CREATE EXTENSION` of an extension that has features it
+`needsFree` are refused in such a transaction with `25001` ("must run in a READ COMMITTED transaction") instead of running on a stale registry or a stale count (`t/305`). The other extension operations (an extension that
+needs nothing free, `DROP EXTENSION`, `ALTER EXTENSION ... UPDATE`) work at every level. The other features' entry points are in other extensions (`kingres_timepart`, `kingres_columnar`,
 `kingres_ledger`, `kingres_sketch`); they call `kingres.feature_locked(feature)` when their own change is made. The functions that are guarded are kept under another name (`internal_<name>_body`) and the old name
 is a wrapper with the same privileges, so a later script that replaces one of them replaces the guard too.
 

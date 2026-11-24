@@ -548,7 +548,7 @@ kingres_internal_registry(PG_FUNCTION_ARGS)
  * ------------------------------------------------------------------------ */
 
 /*
- * kingres.internal_feature_lock(exclusive bool) returns void
+ * kingres.internal_feature_lock(exclusive bool, fresh bool) returns void
  *
  * The lock that orders the actions that use a feature (shared: create_distributed_table, move_bucket, ...) against the operations that
  * change what an extension locks (exclusive: CREATE / DROP EXTENSION of a listed extension, the switch functions).  It is a lock on an
@@ -558,11 +558,16 @@ kingres_internal_registry(PG_FUNCTION_ARGS)
  *
  * The exclusive side is for the event triggers of the extension statements (the hook has seen one in this transaction) and for a
  * superuser.
+ *
+ * fresh says that the caller reads data after the lock and needs the latest committed state (the registry, what a feature has in use).  A
+ * transaction with one snapshot (REPEATABLE READ, SERIALIZABLE) would read what was true before it waited, which is the race that the lock
+ * exists to close, so it is refused (25001, as the other entry points that depend on a fresh read do) instead of being let through on stale data.
  */
 Datum
 kingres_internal_feature_lock(PG_FUNCTION_ARGS)
 {
 	bool		exclusive = PG_GETARG_BOOL(0);
+	bool		fresh = PG_GETARG_BOOL(1);
 	Oid			extoid;
 	int			saved = LockTimeout;
 	int			wait = feature_lock_timeout;
@@ -573,6 +578,12 @@ kingres_internal_feature_lock(PG_FUNCTION_ARGS)
 				(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
 				 errmsg("permission denied for function internal_feature_lock"),
 				 errdetail("The exclusive feature lock is taken by CREATE EXTENSION, ALTER EXTENSION and DROP EXTENSION of a listed extension, and by a superuser.")));
+	if (fresh && IsolationUsesXactSnapshot())
+		ereport(ERROR,
+				(errcode(ERRCODE_ACTIVE_SQL_TRANSACTION),
+				 errmsg("this action must run in a READ COMMITTED transaction"),
+				 errdetail("It reads what other sessions committed while it waited for the feature lock, which the snapshot of a REPEATABLE READ or SERIALIZABLE transaction does not show."),
+				 errhint("Run it in a READ COMMITTED transaction.")));
 	extoid = get_extension_oid("kingres_shard", true);
 	if (!OidIsValid(extoid))
 		ereport(ERROR,

@@ -365,6 +365,7 @@ tests += {
       't/302_feature_locks.pl',
       't/303_feature_lock_key.pl',
       't/304_ext_apply_caller.pl',
+      't/305_feature_lock_isolation.pl',
     ],
   },
 }
