@@ -7,6 +7,35 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-11-24 (branch p15-shard): the security review of the extension side of phase 15, fixed
+
+Work after the first release; it is not merged into g2. The review (four medium and seven low findings, none critical or high) was by code reading; each finding has its commit, a test that fails before it and a mutant check.
+
+### What was done
+
+- **M1** the guard and the extension operations no longer use the advisory key `(1263353936, 1)` that any login can take: `kingres.internal_feature_lock` locks an object of the extension (exclusive side for superusers and the event triggers of an extension statement), the wait is bounded by `kingres_shard.feature_lock_timeout` (30 s) and fails with `55P03`. `t/303`.
+- **M2** `kingres.internal_ext_apply` answers superusers and the event triggers of an extension statement of the transaction (the extension row made or changed in it); a repeat of what a node has done is for superusers. `t/304`.
+- **M3** the guard and the needs-free check refuse `REPEATABLE READ` and `SERIALIZABLE` (25001) where they would read a stale snapshot. `t/305`.
+- **M4** `SET SCHEMA` and `ADD` / `DROP` of a member of a managed extension are refused (0A000); `DROP SCHEMA ... CASCADE` and `DROP OWNED` that would take one are `KE008`; a `CASCADE` that makes an unlisted extension is `KE001`, a refused one `KE002`; `add_node` asks whether the node belongs to a cluster before it makes the extensions. `t/306`.
+- **L1, L2** the registry check fails closed when the schema `kingres` is not closed; the unproved `forwarded` claim on a node with local id 0 exempts superusers only. `t/307`.
+- **L3** a refused extension that is installed can be switched off and dropped on every node (code in the M4 commit, test `t/308`).
+- **L4** the seven guarded entry points are one C function that calls the guard and then the body without needing a privilege on it; the bodies are closed to every role but the owner. `t/309`.
+- **L5** `internal_ext_sync` leaves `partial` / `pending-removal` rows to a superuser; `installed_by` is the session user. `t/310`.
+- **L6** the registry generator refuses a `trustedOk` entry with `locks` (`extregistry`, `TestValidateRules`).
+- **L7** `KE003` and `KE008` name a node by its id; the address is in the DETAIL for a superuser and in the log. `t/311`.
+- Older tests that named the version 0.9 of this node (`t/047`, `t/058`) follow 0.10.
+
+### How it was verified
+
+`kingres_shard` TAP, every file of `t/` except `t/046` (needs two installations): 253 files, 60 371 tests on PostgreSQL 18 and 60 428 on 19, all pass (`t/207` once failed by 0.3 s under the load of six parallel runs on 19 and passed alone); regress 26 of 26 on both; built with `EXT_WERROR=1`. The full run also found four things that were in the branch before the review fixes and are fixed in the last commit: `check_cluster` asked a node again that it had found not answering (`t/086`, `t/207`), `add_node` of an unreachable address changed its error (`t/091`), `t/047` and `t/058` named version 0.9. Go: `extregistry` (with the new rule), `ops` and `instance` unit tests, and `TestIntegrationClusterExtAgainstTheShardingExtension` on lane `p15` (PostgreSQL 18). Every fix has a mutant that its test kills.
+
+### Open
+
+- kingresd does not map `55P03` (feature lock timeout), `25001` and `42501` of these functions to problem codes of its own; they come back as the generic error with the message.
+- The statement that proves a caller of `internal_ext_apply` stays true for the rest of the transaction, so a role that has made an extension in a transaction can call the function again in it (it can already make extensions).
+
+---
+
 ## 2026-11-24 (branch p15-shard, from g2 and the merge of p15-web): the extension side of phase 15 (kingres_shard 0.10)
 
 Work after the first release; it is not merged into g2.
