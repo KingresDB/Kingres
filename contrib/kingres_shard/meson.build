@@ -363,6 +363,7 @@ tests += {
       't/300_extension_registry.pl',
       't/301_extension_cluster.pl',
       't/302_feature_locks.pl',
+      't/303_feature_lock_key.pl',
     ],
   },
 }

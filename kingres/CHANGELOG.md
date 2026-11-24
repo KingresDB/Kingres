@@ -15,6 +15,8 @@ Work after the first release (not part of it until it is merged):
   records what is installed; `add_node` makes the managed extensions on the new node first; an extension can lock features (`kingres.feature_set`, `KE006`, `KE007`); `check_cluster` reports differences in extensions.
   An existing database keeps its extensions: the update records them and refuses nothing. A cluster that creates extensions that are not listed (for example `pg_trgm`) needs them listed, or
   `kingres_shard.allow_unlisted_extensions` set by a superuser, once it is updated to 0.10.
+- **Extension management, hardening** (review of phase 15). The lock that orders feature actions against extension operations is a lock on an object of the extension and not the advisory key `(1263353936, 1)` that any login
+  could take; its wait is bounded by `kingres_shard.feature_lock_timeout` (30 s) and fails with `55P03` and a clear message.
 
 ## [0.1.0] - not released
 

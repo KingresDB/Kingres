@@ -39,8 +39,10 @@
  */
 #include "postgres.h"
 
+#include "access/htup_details.h"
 #include "access/xact.h"
 #include "catalog/namespace.h"
+#include "catalog/pg_extension.h"
 #include "catalog/pg_type_d.h"
 #include "commands/extension.h"
 #include "executor/spi.h"
@@ -49,10 +51,14 @@
 #include "miscadmin.h"
 #include "nodes/parsenodes.h"
 #include "nodes/value.h"
+#include "storage/lmgr.h"
+#include "storage/proc.h"
+#include "utils/acl.h"
 #include "utils/builtins.h"
 #include "utils/guc.h"
 #include "utils/jsonb.h"
 #include "utils/json.h"
+#include "utils/syscache.h"
 
 #include "catalog.h"
 #include "ext_manage.h"
@@ -66,9 +72,35 @@ PG_FUNCTION_INFO_V1(kingres_extension_registry_version);
 PG_FUNCTION_INFO_V1(kingres_internal_registry);
 PG_FUNCTION_INFO_V1(kingres_internal_session_forwarded);
 PG_FUNCTION_INFO_V1(kingres_internal_ext_apply);
+PG_FUNCTION_INFO_V1(kingres_internal_feature_lock);
 
 bool		kingres_shard_allow_unlisted_extensions = false;
 char	   *kingres_shard_fixture_extensions = NULL;
+static int	feature_lock_timeout = 30000;
+
+/*
+ * Has a CREATE EXTENSION, ALTER EXTENSION or DROP EXTENSION statement of an extension that is not KingresDB's own passed the check of the
+ * ProcessUtility hook in this transaction?  The functions that only the event triggers of those statements (and a superuser) are meant
+ * to call test it: a role that has run no such statement cannot take the exclusive feature lock.  Reset at the end of every transaction.
+ */
+static bool ext_statement_seen = false;
+
+static void
+ext_statement_xact_callback(XactEvent event, void *arg)
+{
+	switch (event)
+	{
+		case XACT_EVENT_COMMIT:
+		case XACT_EVENT_PARALLEL_COMMIT:
+		case XACT_EVENT_ABORT:
+		case XACT_EVENT_PARALLEL_ABORT:
+		case XACT_EVENT_PREPARE:
+			ext_statement_seen = false;
+			break;
+		default:
+			break;
+	}
+}
 
 /* The extensions of KingresDB itself: they have their own install paths and are not entries of the registry. */
 static const char *const own_extensions[] = {
@@ -262,7 +294,10 @@ kingres_shard_ext_precheck(Node *parsetree)
 		DropStmt   *ds = (DropStmt *) parsetree;
 		ListCell   *lc;
 
-		if (ds->removeType != OBJECT_EXTENSION || ds->behavior != DROP_CASCADE)
+		if (ds->removeType != OBJECT_EXTENSION)
+			return;
+		ext_statement_seen = true;
+		if (ds->behavior != DROP_CASCADE)
 			return;
 		cat = kingres_shard_catalog();
 		if (!cat->present || kingres_shard_session_forwarded())
@@ -294,6 +329,7 @@ kingres_shard_ext_precheck(Node *parsetree)
 
 		if (is_own_extension(ce->extname))
 			return;
+		ext_statement_seen = true;
 		if (ce->if_not_exists && OidIsValid(get_extension_oid(ce->extname, true)))
 			return;
 		e = ext_lookup(ce->extname);
@@ -317,6 +353,7 @@ kingres_shard_ext_precheck(Node *parsetree)
 
 		if (is_own_extension(ae->extname))
 			return;
+		ext_statement_seen = true;
 		e = ext_lookup(ae->extname);
 		if (e == NULL)
 			return;				/* an extension that was there before the registry: node-local, unmanaged */
@@ -369,6 +406,18 @@ kingres_shard_ext_manage_init(void)
 							 false,
 							 PGC_SUSET, GUC_NOT_IN_SAMPLE,
 							 NULL, NULL, NULL);
+
+	DefineCustomIntVariable("kingres_shard.feature_lock_timeout",
+							"How long an action that uses a feature, or an extension operation, waits for the feature lock of the database.",
+							"The lock is taken by every action that uses sharding or moves, shared, and by every operation on a listed extension, exclusively; "
+							"a call that cannot get it within this time fails with lock_not_available instead of waiting without limit. "
+							"A smaller lock_timeout of the session applies too.",
+							&feature_lock_timeout,
+							30000, 100, INT_MAX,
+							PGC_SUSET, GUC_UNIT_MS | GUC_NOT_IN_SAMPLE,
+							NULL, NULL, NULL);
+
+	RegisterXactCallback(ext_statement_xact_callback, NULL);
 
 	DefineCustomStringVariable("kingres_shard.fixture_extensions",
 							   "Developer setting: the fixture entries (kingres_fx_*) that the registry check treats as listed.",
@@ -492,6 +541,73 @@ kingres_internal_registry(PG_FUNCTION_ARGS)
 	}
 	appendStringInfoChar(&buf, ']');
 	PG_RETURN_DATUM(DirectFunctionCall1(jsonb_in, CStringGetDatum(buf.data)));
+}
+
+/* ------------------------------------------------------------------------
+ * The feature lock
+ * ------------------------------------------------------------------------ */
+
+/*
+ * kingres.internal_feature_lock(exclusive bool) returns void
+ *
+ * The lock that orders the actions that use a feature (shared: create_distributed_table, move_bucket, ...) against the operations that
+ * change what an extension locks (exclusive: CREATE / DROP EXTENSION of a listed extension, the switch functions).  It is a lock on an
+ * object of the extension (the extension of kingres_shard, subid 1), not an advisory lock: an advisory lock key is visible to every
+ * login (pg_advisory_lock), and a login that took it could stall every action of the database.  The wait is bounded
+ * (kingres_shard.feature_lock_timeout, or a smaller lock_timeout of the session) and its failure says what was waited for.
+ *
+ * The exclusive side is for the event triggers of the extension statements (the hook has seen one in this transaction) and for a
+ * superuser.
+ */
+Datum
+kingres_internal_feature_lock(PG_FUNCTION_ARGS)
+{
+	bool		exclusive = PG_GETARG_BOOL(0);
+	Oid			extoid;
+	int			saved = LockTimeout;
+	int			wait = feature_lock_timeout;
+	MemoryContext oldcxt = CurrentMemoryContext;
+
+	if (exclusive && !superuser() && !ext_statement_seen)
+		ereport(ERROR,
+				(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
+				 errmsg("permission denied for function internal_feature_lock"),
+				 errdetail("The exclusive feature lock is taken by CREATE EXTENSION, ALTER EXTENSION and DROP EXTENSION of a listed extension, and by a superuser.")));
+	extoid = get_extension_oid("kingres_shard", true);
+	if (!OidIsValid(extoid))
+		ereport(ERROR,
+				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+				 errmsg("the extension kingres_shard is not installed in this database")));
+
+	if (saved > 0 && saved < wait)
+		wait = saved;
+	LockTimeout = wait;
+	PG_TRY();
+	{
+		LockDatabaseObject(ExtensionRelationId, extoid, 1, exclusive ? ExclusiveLock : ShareLock);
+	}
+	PG_CATCH();
+	{
+		ErrorData  *edata;
+
+		LockTimeout = saved;
+		MemoryContextSwitchTo(oldcxt);
+		edata = CopyErrorData();
+		if (edata->sqlerrcode == ERRCODE_LOCK_NOT_AVAILABLE)
+		{
+			FlushErrorState();
+			FreeErrorData(edata);
+			ereport(ERROR,
+					(errcode(ERRCODE_LOCK_NOT_AVAILABLE),
+					 errmsg("could not get the feature lock of this database within %d ms", wait),
+					 errdetail("An extension is being switched on or off, or an action that uses a feature of KingresDB is running and holds the lock."),
+					 errhint("Try again later; kingres_shard.feature_lock_timeout sets how long a call waits.")));
+		}
+		ReThrowError(edata);
+	}
+	PG_END_TRY();
+	LockTimeout = saved;
+	PG_RETURN_VOID();
 }
 
 /* ------------------------------------------------------------------------
