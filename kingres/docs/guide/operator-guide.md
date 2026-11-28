@@ -309,3 +309,45 @@ A failed import is read from its task: the steps say where it stopped and the co
 - **Settings.** `pg_stat_statements.max` (restart), `.save` (reload), `.track`, `.track_utility` and `.track_planning` are not managed and can be set on the Configuration page at the cluster, server group and server level (the last three also per database).
 
 **PL/pgSQL.** `plpgsql` is installed in every database that `kingresd` makes. `CREATE FUNCTION` is **not** propagated by `kingres_shard`: a function is local to the server where you made it, so make it on every server that may run a statement that calls it. A PL/pgSQL function in a filter, a read or a write against a distributed table works from every server that has it.
+
+## 15. Extensions
+
+This chapter is for the release that follows 0.1.0 (REST contract 0.35.0, `kingres_shard` 0.10). KingresDB runs third-party PostgreSQL extensions from a **reviewed registry**; anything else is refused with a reason before a line of its script runs. The design is [extension-management-phase15.md](../design/extension-management-phase15.md) and [ADR 0029](../adr/0029-third-party-extensions-come-from-a-registry-and-are-installed-cluster-wide.md).
+
+**The registry.** `SELECT * FROM kingres.supported_extensions` lists every entry: its status (`supported`, `local-only`, `refused`), its versions for your PostgreSQL major, and for a refused entry the reason. The same list is the catalogue on **Settings, Extensions** in the console. Only tested versions ship, inside the KingresDB package or image; nothing is downloaded. An extension that duplicates a KingresDB component (Citus, TimescaleDB, pg_partman, other storage engines, other sketch types, other failover tools) is refused for good, whatever its quality.
+
+**Switching an extension on or off.** From the console (Databases, Extensions tab), from the REST API (`installDatabaseExtension`, `updateDatabaseExtension`, `removeDatabaseExtension`) or in SQL (`CREATE EXTENSION`, `ALTER EXTENSION ... UPDATE`, `DROP EXTENSION`, or `kingres.switch_extension_on/off` and `kingres.update_extension`). All of them go through the same check and make the change on **every server of the database in one transaction**: either all servers have it or none. A refusal carries a SQLSTATE of class `KE`:
+
+| SQLSTATE | Meaning |
+|---|---|
+| `KE001` | The extension, or that version, is not in the registry |
+| `KE002` | The extension is refused (it overlaps a KingresDB component, or conflicts with failover and moves) |
+| `KE003` | The servers do not agree on the version or the files (a server has other library files; a standby lacks the package) |
+| `KE004` | A requirement of a server is missing: the preload library is not loaded, a standby does not preload what its primary does |
+| `KE005` | A use is refused: a table uses an extension in a way its class does not allow (see below), or the schema is open to roles that are not superusers |
+| `KE006` | Switching on is refused: the database uses a feature the extension locks (for example distributed tables) |
+| `KE007` | A KingresDB action is refused because an extension locks its feature in this database |
+| `KE008` | Switching off is refused: objects depend on the extension (there is no cascade) |
+| `KE009` | A file of a bundled extension differs from the tested build |
+
+None of them goes away by repeating the statement; each message names what to change.
+
+**Preload libraries.** An extension that needs a library in `shared_preload_libraries` (for example `pgaudit` or `pg_cron`) is refused with `KE004` on a server that has not loaded it. Add the library on **Settings, Extensions, Preload** (or `setPreloadLibraries`): `kingresd` checks the library file and starts a scratch instance with the new list before it writes anything, then restarts the servers one at a time, standbys first when a library is added and primaries first when one is removed. `kingres.check_cluster()` reports `extension_library_not_loaded` (a server lacks a library that a managed extension needs), `preload_differs` (the preload lists of two servers differ) and `hook_order_differs` (the same libraries in another order: the library loaded last is called first). A missing library is a reason not to move buckets (the move is refused); the other two are warnings (alert `preloadDiffers`).
+
+**What a table may use.** `create_distributed_table` and `create_reference_table` refuse with `KE005`, before anything is changed, a table that uses an extension against the rules of its class (the Distribute dialog of the console shows the same rows; `kingres.table_change_report()` lists them):
+
+- a distribution column of a type of an extension, unless the registry marks the type as a distribution key (any other column may have such a type);
+- a column type, a default or an index access method of an extension that is installed on one node only (placement `per-node` or `map-group`, for example `pg_cron` and `pgaudit`);
+- an index through an access method that the registry does not list for tables, and any unique index or exclusion constraint through the access method of an extension (only btree and hash enforce uniqueness across buckets);
+- a table access method other than `heap` and `columnar`;
+- the parent of a pg_partman set.
+
+Settings that change what an index scan answers (`hnsw.ef_search` and the like) are listed in the registry as forwarded settings: the value of your session is applied on the remote transaction of every shipped statement, and again when you change it.
+
+**Locks.** An extension that cannot live next to a KingresDB feature on the same data (a table rewriter next to the ledger, a trigger-based extension) is admitted under a lock: it can be switched on only when the features it needs free are not in use (`KE006`), and while it is on those features are refused (`KE007`) wherever they start: `create_distributed_table`, `move_bucket` and the other sharding entry points, the policy functions of `kingres_timepart`, a new `columnar` relation, `ledger_enable`, the start of a sketch, and the settings `count_distinct_mode = approximate` and `shippable_extensions` (a locked `pushdown` also stops the shipping of extension functions). A single server without `kingres_shard` has no lock. `kingres.feature_set` shows the state of each feature. The lock is read when an action starts and is not held for its whole run, so an action that starts at the instant an extension is switched on may see the state before the switch.
+
+**Standbys and new servers.** `add_node` of a primary makes every managed extension on the new node first, at the cluster's version, and refuses with `KE003` or `KE004` before anything else changes. Registering a standby checks that it has the control and script files of every managed extension, that its extension libraries are the same files as the ones of the server that registers it, and that it preloads every library its primary preloads (`KE003`, `KE004`); a standby that cannot be reached is registered with a warning.
+
+**Extensions you build yourself.** An extension that is not in the registry can be made only on one node, only by a superuser, and only when `kingres_shard.allow_unlisted_extensions` is on (a line in a configuration file written by hand, with a restart). It is then `unmanaged`: not copied, not updated by the cluster, reported by `check_cluster`, with a red banner in the console. It never overrides a refusal or a lock.
+
+**Open.** Pushdown of the functions of an extension (pgvector distance operators, PostGIS) is not built, and the table rules do not look at tables of a distributed schema. The first real extensions (pgvector, pg_cron, pgaudit) arrive with the packaging work of the same phase.

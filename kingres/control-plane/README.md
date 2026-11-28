@@ -3980,6 +3980,8 @@ The review is in `kingres/docs/reviews/2026-11-22-control-plane-phase12-fixes.md
 
 ## Extension management (phase 15, contract 0.35.0)
 
+The findings of `kingres.check_cluster()` about extensions are `extension_unmanaged`, `extension_partial`, `extension_missing`, `extension_version_differs`, `registry_differs`, `extension_library_not_loaded`, `preload_differs` and `hook_order_differs`. The rebalance check (`internal/rebalance/pg.go`, `forbidding`) refuses a move for `extension_version_differs` and `extension_library_not_loaded`; the others only warn, and the alerts `extensionDiffers`, `extensionUnmanaged` and `preloadDiffers` are raised from the servers directly (`ext_alerts.go`). The registry has the fields `accessMethods`, `distributionKeys` and `forwardedSettings` for the table rules of the sharding extension.
+
 The design is [design/extension-management-phase15.md](../docs/design/extension-management-phase15.md) and [ADR 0029](../docs/adr/0029-third-party-extensions-come-from-a-registry-and-are-installed-cluster-wide.md); this is the control-plane part that needs nothing from the sharding extension (contract 0.35.0). The registry is `kingres/extensions/extensions.yaml` (policy, fields and recipes in [kingres/extensions/README.md](../extensions/README.md)).
 
 ### The registry and its generator
