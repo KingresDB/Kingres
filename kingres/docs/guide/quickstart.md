@@ -11,7 +11,7 @@ Choose the major first: `kingres_<version>+pg18-<revision>_amd64.deb` (PostgreSQ
 1. Install the package. The service starts by itself.
 
    ```
-   sudo apt install ./kingres_0.1.0+pg18-1_amd64.deb
+   sudo apt install ./kingres_0.1.1+pg18-1_amd64.deb
    ```
 
 2. Read the one-time setup token. The node is uninitialized and its console listens on `127.0.0.1:8091` only.

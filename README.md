@@ -18,7 +18,9 @@ is built for PostgreSQL 18 (this branch) and for PostgreSQL 19 (branch
 `kingres-19`), from one source of each extension.
 
 **Status.**  The first release is 0.1.0 (2026-11-28), tagged
-`kingres-0.1.0-pg18` and `kingres-0.1.0-pg19`.  It contains every phase of the roadmap except phase 8 (a global snapshot and a
+`kingres-0.1.0-pg18` and `kingres-0.1.0-pg19`.  Its patch release 0.1.1
+(2026-11-29, `kingres-0.1.1-pg18` and `kingres-0.1.1-pg19`) fixes a wrong answer of
+the pushdown of an outer join (see `kingres/CHANGELOG.md`).  The first release contains every phase of the roadmap except phase 8 (a global snapshot and a
 multi-node ledger), which is future roadmap, and phase 15 (management of
 third-party extensions), which comes after the first release.  Sharding,
 query pushdown, table lifecycle, elasticity, distributed schemas, high
