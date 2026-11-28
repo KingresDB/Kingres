@@ -384,6 +384,8 @@ tests += {
       't/352_repartition_outer.pl',
       't/353_repartition_keys.pl',
       't/354_write_local_target.pl',
+      't/355_repartition_choice.pl',
+      't/356_routing_types.pl',
     ],
   },
 }
