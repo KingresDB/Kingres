@@ -43,10 +43,10 @@
 #   --without-other-major  do not run those tests (they are then reported as not run)
 #   --upgrade-rpm FILE  the same package with a higher release (build-rpm.sh --revision 2),
 #                     to test an upgrade; without it the upgrade is reported as not run
-#   --keep            leave the container running (name kingres-rpm-test)
+#   --keep            leave the container running (name kingres-rpm-test-<target>-pg<major>)
 #
 # The container needs --privileged and the host cgroup namespace to run systemd; it is
-# removed at the end unless --keep is given.  The image is kingres-rpm-test:systemd-<target>; the
+# removed at the end unless --keep is given.  The container is kingres-rpm-test-<target>-pg<major>, the image kingres-rpm-test:systemd-<target>; the
 # environment variable KINGRES_RPM_TEST_NAME (default kingres-rpm-test) replaces the name of the
 # container and the repository of the image.  Needs docker.
 #
@@ -105,8 +105,13 @@ fi
 target="${rpm_vr##*.}"
 read -r _ target_dist target_image _ <<<"$(awk -v t="${target}" '$1 == t {print; exit}' "${here}/../rpm/targets.txt")"
 [ -n "${target_image:-}" ] || { echo "test-rpm.sh: the dist tag of ${rpm_file} (${target}) is not a target of rpm/targets.txt" >&2; exit 2; }
-name="${KINGRES_RPM_TEST_NAME:-kingres-rpm-test}"
-image="${name}:systemd-${target}"
+repo_name="${KINGRES_RPM_TEST_NAME:-kingres-rpm-test}"
+# one container per target and major, so that runs of different targets can go side by side
+name="${repo_name}-${target}-pg${major}"
+image="${repo_name}:systemd-${target}"
+# The login shell of the service user: /sbin/nologin on el9 (as before the other targets), /usr/sbin/nologin where /sbin is a link by design.
+nologin=/usr/sbin/nologin
+if [ "${target}" = el9 ]; then nologin=/sbin/nologin; fi
 tmp="$(mktemp -d)"
 x() { docker exec "${name}" "$@"; }
 sh_() { docker exec "${name}" bash -c "$1" "${@:2}"; }
@@ -189,7 +194,7 @@ check_eq "the build time of the package is the SOURCE_DATE_EPOCH of the build (t
 check_eq "the build host in the package is the fixed name" kingres-build "$(x rpm -q --qf '%{BUILDHOST}' "${pkg}")"
 check_eq "the server's major is the one in the package name" "${major}" \
     "$(x /opt/kingres/bin/postgres --version | sed -n 's/^postgres (PostgreSQL) \([0-9][0-9]*\).*/\1/p')"
-check_eq "system user (uid below 1000, nologin)" "yes /sbin/nologin /var/lib/kingres" \
+check_eq "system user (uid below 1000, nologin)" "yes ${nologin} /var/lib/kingres" \
     "$(sh_ 'u=$(getent passwd kingres); uid=$(echo "$u" | cut -d: -f3); [ "$uid" -lt 1000 ] && echo -n "yes " ; echo "$u" | cut -d: -f7,6 | awk -F: "{print \$2, \$1}"')"
 check_eq "group exists" kingres "$(x getent group kingres | cut -d: -f1)"
 check_eq "data directory" "750 kingres kingres" "$(x stat -c '%a %U %G' /var/lib/kingres)"
