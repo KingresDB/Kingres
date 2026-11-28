@@ -220,8 +220,8 @@ func (w *fakeWitness) serve(rw http.ResponseWriter, r *http.Request) {
 		rw.WriteHeader(404)
 		return
 	}
-	if r.URL.Path == witness.PathCloseLog {
-		w.closeLog(rw, r)
+	if r.URL.Path == witness.PathCloseLog || r.URL.Path == witness.PathCloseLogCheck {
+		w.closeLog(rw, r, r.URL.Path == witness.PathCloseLogCheck)
 		return
 	}
 	if r.URL.Path != witness.PathAddCheckpoint {
@@ -362,7 +362,7 @@ func (w *fakeWitness) logFor(origin string) *witness.Log {
 	return nil
 }
 
-func (w *fakeWitness) closeLog(rw http.ResponseWriter, r *http.Request) {
+func (w *fakeWitness) closeLog(rw http.ResponseWriter, r *http.Request, dry bool) {
 	body, _ := io.ReadAll(io.LimitReader(r.Body, witness.MaxAnswerSize+1))
 	text, err := witness.NoteText(body)
 	if err != nil {
@@ -375,6 +375,16 @@ func (w *fakeWitness) closeLog(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d := witness.CloseLog(w.logFor(c.Old), w.states[c.Old], w.states[c.New], body, w.clk.Now())
+	if dry {
+		if d.Status == 200 && d.Next != nil {
+			_, _ = rw.Write([]byte(witness.CheckWouldRecord + "\n"))
+		} else if d.Status == 200 {
+			_, _ = rw.Write([]byte(witness.CheckAlreadyRecorded + "\n"))
+		} else {
+			rw.WriteHeader(d.Status)
+		}
+		return
+	}
 	if d.Next != nil {
 		w.states[d.Next.Origin] = d.Next
 	}

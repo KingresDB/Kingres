@@ -31,9 +31,11 @@ import (
 //     reads it first with PlanAggregateEpoch.
 //  2. Every enabled witness is asked for the checkpoint it holds of the old origin; the head that most witnesses hold (the larger one on a
 //     tie) must be held by at least k of them (k of the policy, at least 1).
-//  3. A closing statement naming that head, the new origin and the new epoch is signed under the name of the old origin and sent to each
-//     witness that holds that head. The old log is closed HERE only after at least one witness accepted: a refusal leaves everything as it
-//     was, and a repeat of the whole start gives the same statement (a signature of Ed25519 is deterministic) and the same answers.
+//  3. A closing statement naming that head, the new origin and the new epoch is signed under the name of the old origin. A dry run at the
+//     witnesses that hold the head must show that at least k would record it (nothing is sent, nothing changes if not); then the old log
+//     is frozen at that head (aggepoch_freeze.go: no new checkpoint, so no witness can be taken past the head), and the statement is
+//     sent to each witness that holds the head. The old log is closed HERE only after at least k witnesses accepted. A repeat of the start
+//     gives the same statement (a signature of Ed25519 is deterministic), reuses the frozen head and the same answers.
 //  4. The old log is closed, the log of epoch e + 1 is created under the new origin, and its row remembers what it closes (in its detail:
 //     "epoch-start closes <old origin> <size> <root>"). Every checkpoint of that log carries the extension lines `epoch e + 1` and
 //     `closes <old origin> <size> <root>`; a witness cosigns its first checkpoint only with them.
@@ -83,6 +85,9 @@ type EpochWitnesses interface {
 	EpochHeads(ctx context.Context, origin string, keys []ed25519.PublicKey) (heads []EpochHead, threshold int, err error)
 	// EpochClose sends the signed closing statement to the witness of this name.
 	EpochClose(ctx context.Context, witnessName string, statement []byte) error
+	// EpochCheck is the dry run of EpochClose: the witness records nothing; recorded is true when it has the statement already, false when it
+	// would record it. A refusal is a plain error; an answer that was not got is an error wrapping ErrWitnessUnknown.
+	EpochCheck(ctx context.Context, witnessName string, statement []byte) (recorded bool, err error)
 }
 
 // AggregateEpochPlan is what StartAggregateEpoch would do: the origins the operator declares at the witnesses.
@@ -97,6 +102,9 @@ type AggregateEpochPlan struct {
 	ClosingSize  int64
 	ClosingRoot  []byte
 	ClosingKnown bool
+	// Frozen: a start has frozen the open log at FrozenHead ("<size>:<root in hex>"); see aggepoch_freeze.go. Not in the REST view yet.
+	Frozen     bool
+	FrozenHead string
 }
 
 // AggregateEpochResult is what a start did.
@@ -208,6 +216,7 @@ func (c *Collector) PlanAggregateEpoch(ctx context.Context, db string) (Aggregat
 		}
 	case open != nil:
 		plan.Epoch, plan.Origin = open.Epoch, open.Origin
+		plan.FrozenHead, plan.Frozen = frozenHead(open.Detail)
 	default:
 		return plan, ErrNoAggregate
 	}

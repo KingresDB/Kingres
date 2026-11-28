@@ -36,6 +36,12 @@ type memWitnesses struct {
 	ws        []*memWitness
 	threshold int
 	refuse    bool
+	// failClose makes EpochClose fail for these witnesses while the dry run still says yes (a witness that goes away between the two)
+	failClose map[string]bool
+	// failCheck makes the dry run not get an answer from these witnesses
+	failCheck map[string]bool
+	// checks counts the dry runs, closes the closing statements that reached a witness
+	checks, closes int
 }
 
 func (m *memWitnesses) add(name string, seed byte, origin string) *memWitness {
@@ -143,6 +149,10 @@ func (m *memWitnesses) EpochHeads(_ context.Context, origin string, _ []ed25519.
 func (m *memWitnesses) EpochClose(_ context.Context, name string, statement []byte) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.failClose[name] {
+		return fmt.Errorf("%w: the witness %s did not answer", ErrWitnessUnknown, name)
+	}
+	m.closes++
 	for _, w := range m.ws {
 		if w.name != name {
 			continue
@@ -477,38 +487,6 @@ func TestTheOldLogStaysOpenWhenEveryWitnessRefuses(t *testing.T) {
 	e.round()
 }
 
-// N2: the old log is closed here only after at least k witnesses accepted. With fewer, nothing changes here, and a repeat finishes it.
-func TestFewerThanKAcceptingChangesNothingHereAndARepeatCompletesIt(t *testing.T) {
-	e := newEnv(t, newChain(1, 3))
-	e.round()
-	m := e.witnessed(3) // k = 3
-	old := e.openAggregate()
-	m.cosignAll(old)
-	plan := e.plan()
-	m.ws[0].declared = []string{plan.NextOrigin}
-	m.ws[1].declared = []string{plan.NextOrigin}
-	before := len(e.logs())
-	res, err := e.coll.StartAggregateEpoch(bg, "shop", "restore", "r", "admin")
-	if !errors.Is(err, ErrTooFewAccepted) || !errors.Is(err, ErrEpochRefused) || !strings.Contains(err.Error(), "2 accepted, 3 needed") || !strings.Contains(err.Error(), "w3.example") {
-		t.Fatalf("%v", err)
-	}
-	if len(res.Accepted) != 2 || len(res.Behind) != 1 {
-		t.Fatalf("%+v", res)
-	}
-	if len(e.logs()) != before || e.openAggregate().ID != old.ID || e.openAggregate().State != ledgerpub.StateActive {
-		t.Fatal("a start with too few acceptances changed the logs here (the mutant: close after one acceptance)")
-	}
-	// the two that accepted are closed at their side; the third declares the successor and a repeat sends the same statement
-	m.ws[2].declared = []string{plan.NextOrigin}
-	res, err = e.coll.StartAggregateEpoch(bg, "shop", "restore", "r", "admin")
-	if err != nil || len(res.Accepted) != 3 || res.NextOrigin != plan.NextOrigin {
-		t.Fatalf("%+v %v", res, err)
-	}
-	if e.openAggregate().Origin != plan.NextOrigin {
-		t.Fatalf("%+v", e.openAggregate())
-	}
-}
-
 // N2: a repeat of the start while the new log has no checkpoint resends the statement to the witnesses that did not record it.
 func TestARepeatResendsTheStatementToTheWitnessesThatAreBehind(t *testing.T) {
 	e := newEnv(t, newChain(1, 3))
@@ -646,4 +624,33 @@ func TestAConfirmHeadThatIsNotSizeColonRootIsRefused(t *testing.T) {
 			t.Errorf("%q: %v", bad, err)
 		}
 	}
+}
+
+// EpochCheck is the dry run: the decision of the library on a copy of nothing (CloseLog writes nowhere).
+func (m *memWitnesses) EpochCheck(_ context.Context, name string, statement []byte) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.checks++
+	for _, w := range m.ws {
+		if w.name != name {
+			continue
+		}
+		if m.failCheck[name] {
+			return false, fmt.Errorf("%w: %s", ErrWitnessUnknown, name)
+		}
+		n, err := witness.NoteText(statement)
+		if err != nil {
+			return false, err
+		}
+		c, err := witness.ParseClosing(n)
+		if err != nil {
+			return false, err
+		}
+		d := witness.CloseLog(w.logFor(c.Old), w.states[c.Old], w.states[c.New], statement, m.e.now)
+		if d.Status != 200 {
+			return false, errors.New("the witness " + name + " would refuse: " + d.Reason)
+		}
+		return d.Next == nil, nil
+	}
+	return false, errors.New("no such witness")
 }

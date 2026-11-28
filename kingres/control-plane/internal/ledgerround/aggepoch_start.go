@@ -18,12 +18,15 @@ import (
 	"github.com/KingresDB/Kingres/kingres/verifier/witness"
 )
 
-// The start of an epoch (review of 34474041d8: N2, N4, N5).
+// The start of an epoch (review of 34474041d8: N2, N4, N5; of b613ccb7ab: N9).
 //
 //   - The old log is closed here, and the successor created, only after at least k witnesses accepted the closing statement (k of the
-//     policy; with no threshold every enabled witness, all of them reporting the same head, and the request confirms that head). Fewer
-//     accepted: nothing changes here. A witness that did accept stays closed at its side, which is harmless, because the statement is
-//     deterministic: a repeat of the start sends the same statement again and a witness that recorded it answers the same.
+//     policy; with no threshold every enabled witness, all of them reporting the same head, and the request confirms that head). Before
+//     anything is sent a dry run at the witnesses must show that k would accept, or the start is refused with nothing sent and nothing
+//     changed; then the old log is frozen at the head (aggepoch_freeze.go). If fewer than k accept after all, the log stays frozen at that
+//     head, a witness that did accept stays closed at its side, which is harmless because no witness can be taken past the head and the
+//     statement is deterministic: a repeat of the start reuses the head and sends the same statement again, and a witness that recorded it
+//     answers the same. The start can be abandoned (unfrozen) only while no witness recorded the statement.
 //   - A repeat of the start while the successor has no checkpoint yet (and a start that finds the old log closed and the successor missing)
 //     sends the statement again to the witnesses that hold the closing head, and reports who recorded it (resent) and who is still behind.
 //   - The signed statement is kept in the detail of the closed log (ledgerpub.ClosingNote) and served and bundled with it.
@@ -213,9 +216,23 @@ func (c *Collector) closeAtWitnesses(ctx context.Context, pc ledgersign.PubConte
 	}
 	var best hk
 	bestN := 0
-	for x, n := range count {
-		if n > bestN || (n == bestN && x.size > best.size) {
-			best, bestN = x, n
+	frozenAt, frozen := frozenHead(old.Detail)
+	if frozen {
+		// a start froze the log at this head (N9): it is reused, whatever else the witnesses hold now
+		size, root, ok := parseHead(frozenAt)
+		if !ok {
+			return out, fmt.Errorf("ledgerround: the frozen head %q of %s does not parse", frozenAt, old.Origin)
+		}
+		best = hk{size, string(root)}
+		bestN = count[best]
+		if bestN == 0 {
+			return out, fmt.Errorf("%w (no witness holds the frozen head %s)", ErrHeadNotHeld, frozenAt)
+		}
+	} else {
+		for x, n := range count {
+			if n > bestN || (n == bestN && x.size > best.size) {
+				best, bestN = x, n
+			}
 		}
 	}
 	if bestN == 0 {
@@ -251,6 +268,31 @@ func (c *Collector) closeAtWitnesses(ctx context.Context, pc ledgersign.PubConte
 		return out, err
 	}
 	out.closing, out.note, out.refusals = cl, raw, map[string]string{}
+	// the dry run (N9): nothing is sent and nothing is frozen unless at least `need` of the witnesses that hold the head would record the
+	// statement (one that has it already counts: a repeat)
+	would := 0
+	for _, h := range heads {
+		if h.None || h.Err != "" || h.Size != best.size || string(h.Root) != best.root {
+			continue
+		}
+		if _, err := ew.EpochCheck(ctx, h.Witness, raw); err != nil {
+			out.refusals[h.Witness] = err.Error()
+			continue
+		}
+		would++
+	}
+	if would < need {
+		return epochClosing{behind: behindOf(heads, best.size, best.root), refusals: out.refusals},
+			fmt.Errorf("%w (%d of %d witnesses would record it, %d needed%s); nothing was sent and the log is not frozen", ErrCannotClose, would, len(heads), need, refusedNames(out.refusals))
+	}
+	if !frozen {
+		if err := c.cfg.Store.SetState(ctx, pc.Term, old.ID, old.State, withFreeze(old.Detail, headText)); err != nil {
+			return out, err
+		}
+		if err := c.hook("after-freeze"); err != nil {
+			return out, err
+		}
+	}
 	for _, h := range heads {
 		if h.None || h.Err != "" || h.Size != best.size || string(h.Root) != best.root {
 			out.behind = append(out.behind, h.Witness)
@@ -267,20 +309,35 @@ func (c *Collector) closeAtWitnesses(ctx context.Context, pc ledgersign.PubConte
 		out.accepted = append(out.accepted, h.Witness)
 	}
 	if len(out.accepted) < need {
-		names := make([]string, 0, len(out.refusals))
-		for w := range out.refusals {
-			names = append(names, w)
-		}
-		sort.Strings(names)
-		text := ""
-		if len(names) > 0 {
-			text = "; refused or not reached: " + strings.Join(names, ", ")
-		}
-		// the texts of the refusals are ours (never the answer of the witness: the log of the daemon has it) and are in the result
+		// the texts of the refusals are ours (never the answer of the witness: the log of the daemon has it) and are in the result. The log
+		// stays frozen at the head: a repeat of the start sends the same statement again, or the start is abandoned if no witness recorded it
 		return epochClosing{accepted: out.accepted, behind: out.behind, refusals: out.refusals},
-			fmt.Errorf("%w (%d accepted, %d needed%s)", ErrTooFewAccepted, len(out.accepted), need, text)
+			fmt.Errorf("%w (%d accepted, %d needed%s); the log stays frozen at %s", ErrTooFewAccepted, len(out.accepted), need, refusedNames(out.refusals), headText)
 	}
 	return out, nil
+}
+
+func refusedNames(refusals map[string]string) string {
+	names := make([]string, 0, len(refusals))
+	for w := range refusals {
+		names = append(names, w)
+	}
+	sort.Strings(names)
+	if len(names) == 0 {
+		return ""
+	}
+	return "; refused or not reached: " + strings.Join(names, ", ")
+}
+
+// behindOf lists the witnesses that do not hold the head.
+func behindOf(heads []EpochHead, size int64, root string) []string {
+	var out []string
+	for _, h := range heads {
+		if h.None || h.Err != "" || h.Size != size || string(h.Root) != root {
+			out = append(out, h.Witness)
+		}
+	}
+	return out
 }
 
 // resend sends the signed statement again to every enabled witness that holds the closing head (or whose head could not be read), and

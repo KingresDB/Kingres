@@ -134,20 +134,52 @@ func (s *Service) EpochClose(ctx context.Context, name string, statement []byte)
 		if err == nil {
 			return nil
 		}
-		var ref *witness.Refused
-		if errors.As(err, &ref) {
-			s.log.Info("a witness refused a closing statement", "witness", name, "status", ref.Status, "text", ref.Text)
-			switch ref.Status {
-			case http.StatusForbidden:
-				return fmt.Errorf("the witness %s does not accept the new origin as a successor of this log: declare it under successors of the log in its configuration, and check that epochs are on for the log", name)
-			case http.StatusNotFound:
-				return fmt.Errorf("the witness %s does not follow this log", name)
-			case http.StatusUnprocessableEntity:
-				return fmt.Errorf("the witness %s refused the statement: it holds another head of the log, or it already closed the log with another successor", name)
-			}
-			return fmt.Errorf("the witness %s answered %d", name, ref.Status)
-		}
-		return fmt.Errorf("the witness %s did not answer: %s", name, clip(err.Error(), 200))
+		return s.closeError(name, err)
 	}
 	return fmt.Errorf("no enabled witness is named %s", name)
+}
+
+// closeError turns what a witness answered to a closing statement (or to its dry run) into the error the operator reads. A refusal is a
+// plain error; an answer that was not got (transport, a failure of the witness) is ledgerround.ErrWitnessUnknown, so that a caller that must
+// know whether the witness recorded the statement can tell "no" from "not known".
+func (s *Service) closeError(name string, err error) error {
+	var ref *witness.Refused
+	if errors.As(err, &ref) {
+		s.log.Info("a witness refused a closing statement", "witness", name, "status", ref.Status, "text", ref.Text)
+		switch ref.Status {
+		case http.StatusForbidden:
+			return fmt.Errorf("the witness %s does not accept the new origin as a successor of this log: declare it under successors of the log in its configuration, and check that epochs are on for the log", name)
+		case http.StatusNotFound:
+			return fmt.Errorf("the witness %s does not follow this log (or it is too old to know the dry run of the closing statement)", name)
+		case http.StatusUnprocessableEntity:
+			return fmt.Errorf("the witness %s refused the statement: it holds another head of the log, or it already closed the log with another successor", name)
+		}
+		return fmt.Errorf("%w: the witness %s answered %d", ledgerround.ErrWitnessUnknown, name, ref.Status)
+	}
+	return fmt.Errorf("%w: the witness %s did not answer: %s", ledgerround.ErrWitnessUnknown, name, clip(err.Error(), 200))
+}
+
+// EpochCheck is the dry run of EpochClose (the witness records nothing): recorded is true when the witness has this statement already.
+func (s *Service) EpochCheck(ctx context.Context, name string, statement []byte) (bool, error) {
+	rows, err := s.cfg.Store.Witnesses(ctx)
+	if err != nil {
+		return false, err
+	}
+	for _, r := range rows {
+		if r.Name != name || !r.Enabled {
+			continue
+		}
+		cl, _, err := s.clientFor(r)
+		if err != nil {
+			return false, fmt.Errorf("%w: the witness %s cannot be asked: %v", ledgerround.ErrWitnessUnknown, name, err)
+		}
+		callCtx, cancel := context.WithTimeout(ctx, CallTimeout)
+		recorded, err := cl.CheckCloseLog(callCtx, statement)
+		cancel()
+		if err != nil {
+			return false, s.closeError(name, err)
+		}
+		return recorded, nil
+	}
+	return false, fmt.Errorf("no enabled witness is named %s", name)
 }
