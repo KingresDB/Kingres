@@ -8,6 +8,27 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-11-28 (branch kingres-18-0.1, from the tag kingres-0.1.0-pg18): patch release 0.1.1, the wrong answer of an outer join with two distributed tables in one arm
+
+### What was done
+
+- **The fault.** In 0.1.0 (`kingres_shard` 0.9, every pushdown switch on by default) the analysis of a statement (`pd_walk` in `contrib/kingres_shard/src/pushdown.c`, shared by the closed query, the partial aggregation and the join rows) united the key variables of the ON clause of an outer join as if they paired the tables inside one arm. `(a CROSS JOIN b) LEFT JOIN c ON c.k = a.k AND c.k = b.k` was pushed and a `count(*)` over 6 and 6 rows returned 14 instead of 36: a group has only the pairs of its own rows.
+- **The fix** (`pushdown.c`, about 80 lines, no SQL change): a pass before the walk unites the equalities of every WHERE clause and of every inner join; at each outer join, before its own ON clause is united, an arm with two or more distributed tables in more than one key class is refused ("an outer join has an arm with distributed tables that are not joined on their distribution keys inside the arm"), and the complete scan answers (ADR 0022). The unions of the outer joins inside the arm count (they were checked themselves); the ones of the enclosing joins do not, because they are united after the check. A shape that 0.1.0 answered correctly (an aligning equality in WHERE or in a later inner join, an inner join or a chain of joins inside the arm) is still pushed.
+- **Compared with the backport of the joins line** (184 lines, a log of every union per join and a check at the end of the walk): both pass the same test file, including the generated families; this one is smaller. The first draft of the backport (everything but the own ON clause) was unsound for two enclosing joins that repeat each other's equalities; the test has that shape.
+- **Test** `t/284_outer_join_arm_pairing.pl` (5773 tests): the wrong shape under the closed query, the partial aggregation and the join rows, LEFT, RIGHT and FULL, with the three plan profiles and the single node; the planner's reason; the shapes still accepted; the generated families of nested outer joins. `expected/repartition_plans.out`: the DEBUG reason of three statements. Mutants: the check off, 779 failures with the count 14 for 36; no pre-pass, 26 failures.
+- **Version** 0.1.1 in the top-level `meson.build`; changelog, README status and first-steps commands. The REST contract (0.34.0), `kingres_shard` 0.9 (its scripts are byte-identical to the tag) and the other components are unchanged.
+- **Workaround for 0.1.0** (verified on the three paths with the fix removed): only `kingres_shard.enable_pushdown = off` (or the closed, join and partial switches all off) avoids the fault; `enable_pushdown_join = off` alone does not.
+
+### How it was verified
+
+Tree build with assertions and no warning, core regression suite, the whole `kingres_shard` suite (regress and every TAP file, in tree) on PostgreSQL 18.7 and 19.0 from the maintenance branches; the other extensions, `kingresd` and the console are untouched and were carried over. The numbers are in the record of the checks of the release.
+
+### Still open
+
+The date of the release in the changelog is set by hand in the commit that is tagged. A server that is still on 0.1.0 pushes the wrong shape: upgrade every server of a cluster.
+
+---
+
 ## 2026-11-24 (branch rel-prep, from g2): the documentation of the first release brought up to g2
 
 ### What was done
