@@ -16,6 +16,7 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extguard"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extregistry"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
@@ -152,6 +153,11 @@ type catalogTopology struct{ o *Ops }
 func (t catalogTopology) Instances(ctx context.Context) ([]extregistry.Instance, error) {
 	var out []extregistry.Instance
 	err := t.o.asService(ctx, sysdb.Database, func(tx pgx.Tx) error {
+		// The system database is read only when the sharding extension is there and its schema is the extension's alone (extguard).
+		info, err := extPresent(ctx, tx, extguard.Shard)
+		if err != nil || !info.Present {
+			return err
+		}
 		var have bool
 		if err := tx.QueryRow(ctx, `SELECT to_regclass('kingres.node') IS NOT NULL`).Scan(&have); err != nil || !have {
 			return err

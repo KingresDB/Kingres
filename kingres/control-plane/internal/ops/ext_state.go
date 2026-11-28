@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extguard"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extregistry"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/peerclient"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlx"
@@ -269,15 +270,40 @@ func ownerSQL(rel, ext string) string {
 ) THEN 'ok' ELSE 'foreign' END`
 }
 
+// trustSQL answers 'absent' (the extension is not installed), 'ok' (it is, and its schema is its own alone) or 'foreign' (extguard found the schema or the
+// extension untrusted), for an extension of KingresDB: the same checks as extguard.Verify, as one statement that can be sent to another server. The check of the
+// ownership of a relation (ownerSQL) comes after it, not instead of it.
+func trustSQL(ext string) (string, error) {
+	status, err := extguard.StatusSQL(ext)
+	if err != nil {
+		return "", err
+	}
+	return `SELECT coalesce((SELECT CASE WHEN s.reason = '' THEN 'ok' ELSE 'foreign' END FROM (` + status + `) AS s(extversion, reason)), 'absent')`, nil
+}
+
 func (p pgExtReader) FeatureUse(ctx context.Context, server, db string) (map[string]featureUse, error) {
 	out := map[string]featureUse{}
 	for _, f := range extregistry.Features {
 		q := featureQueries[f]
 		state := "ok"
 		for _, rel := range q.relations {
-			raw, err := p.one(ctx, server, db, ownerSQL(rel.name, featureOwner(rel.ext)))
-			if err != nil {
-				return nil, fmt.Errorf("reading the use of the feature %s on server %s: %w", f, server, err)
+			// A relation of an extension of KingresDB is read only after extguard has found the schema of the extension trusted; the tests that make the
+			// relations with an extension of their own (featureOwnerOverride) have no such extension.
+			raw := "ok"
+			if own := featureOwner(rel.ext); extguard.IsKingres(own) {
+				sql, err := trustSQL(own)
+				if err != nil {
+					return nil, err
+				}
+				if raw, err = p.one(ctx, server, db, sql); err != nil {
+					return nil, fmt.Errorf("reading the use of the feature %s on server %s: %w", f, server, err)
+				}
+			}
+			if raw == "ok" {
+				var err error
+				if raw, err = p.one(ctx, server, db, ownerSQL(rel.name, featureOwner(rel.ext))); err != nil {
+					return nil, fmt.Errorf("reading the use of the feature %s on server %s: %w", f, server, err)
+				}
 			}
 			switch {
 			case raw == "foreign" || state == "foreign":

@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extguard"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extregistry"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
@@ -71,6 +72,11 @@ func (p pgClusterExt) run(ctx context.Context, db, sql string, args ...any) erro
 		return err
 	}
 	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+	// The schema kingres of a database is the tenant's to spoof until it is checked: the functions are called, as the service role, only when the schema is the
+	// extension's alone (extguard).
+	if _, err := needExt(ctx, c, extguard.Shard, "The sharding extension is not installed in the database "+db+"; the extension functions of phase 15 are not there."); err != nil {
+		return err
+	}
 	_, err = c.Exec(ctx, sql, args...)
 	return keProblem(err)
 }
@@ -149,6 +155,10 @@ func (p pgClusterExt) Available(ctx context.Context, db string) (bool, error) {
 		return false, err
 	}
 	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+	info, err := extPresent(ctx, c, extguard.Shard)
+	if err != nil || !info.Present {
+		return false, err
+	}
 	var ok bool
 	err = c.QueryRow(ctx, `SELECT to_regprocedure('kingres.switch_extension_on(text,text,text)') IS NOT NULL
 		AND to_regprocedure('kingres.switch_extension_off(text)') IS NOT NULL

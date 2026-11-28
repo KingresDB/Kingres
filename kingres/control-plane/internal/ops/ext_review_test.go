@@ -489,6 +489,9 @@ func TestP1ARelationOfAnotherOwnerIsNeverRead(t *testing.T) {
 	var contentQueries []string
 	o := &Ops{ServerHost: "a"}
 	o.extQueryOverride = func(_ context.Context, _, _, sql string) (string, error) {
+		if strings.Contains(sql, "s(extversion, reason)") { // the check of extguard comes first: the schema of the extension is trusted
+			return "ok", nil
+		}
 		if strings.Contains(sql, "pg_depend d") && strings.Contains(sql, "to_regclass") { // the ownership query
 			switch {
 			case strings.Contains(sql, "to_regclass('kingres.timepart_policy')"):
@@ -530,5 +533,41 @@ func TestP1ARelationOfAnotherOwnerIsNeverRead(t *testing.T) {
 	o.extQueryOverride = func(context.Context, string, string, string) (string, error) { return "", errors.New("down") }
 	if _, err := (pgExtReader{o: o}).FeatureUse(context.Background(), "a", "shop"); err == nil {
 		t.Error("an unreadable server gave an answer")
+	}
+}
+
+// The schema kingres of a database is read only after extguard has found it the extension's own: when the check says that the extension or its schema is
+// untrusted ("foreign") or that the extension is absent, nothing of the schema is queried, whatever the ownership of the relation says.
+func TestFeatureUseAsksExtguardBeforeAnyRelationOfKingres(t *testing.T) {
+	for _, tc := range []struct {
+		trust     string
+		wantKnown bool
+	}{{"foreign", false}, {"absent", true}} {
+		var asked []string
+		o := &Ops{ServerHost: "a"}
+		o.extQueryOverride = func(_ context.Context, _, _, sql string) (string, error) {
+			asked = append(asked, sql)
+			if strings.Contains(sql, "s(extversion, reason)") {
+				return tc.trust, nil
+			}
+			if strings.Contains(sql, "pg_depend d") {
+				return "ok", nil // the ownership of a relation: it may not be reached
+			}
+			return `{"n": 0, "objs": []}`, nil // the features that read no relation of kingres (columnar, sketch, pushdown) are still read
+		}
+		use, err := pgExtReader{o: o}.FeatureUse(context.Background(), "a", "shop")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range []string{"sharding", "moves", "timepart", "ledger"} {
+			if u := use[f]; u.Known != tc.wantKnown || u.Count != 0 || len(u.Objects) != 0 {
+				t.Errorf("trust %s: feature %s was read: %+v", tc.trust, f, u)
+			}
+		}
+		for _, q := range asked {
+			if !strings.Contains(q, "s(extversion, reason)") && strings.Contains(q, "kingres.") {
+				t.Errorf("trust %s: a relation of kingres was queried after the check said so: %s", tc.trust, q)
+			}
+		}
 	}
 }
