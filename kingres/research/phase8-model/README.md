@@ -3,7 +3,7 @@
 # Phase 8 model (P8-M): atomic visibility of distributed transactions
 
 An exhaustive state-space checker, in Go with no third-party module, of the protocol of
-[phase8-atomic-visibility.md](../../docs/design/phase8-atomic-visibility.md) (revision 07ec1c1338).
+[phase8-atomic-visibility.md](../../docs/design/phase8-atomic-visibility.md) (revision c1e50090ef, which takes the findings below).
 Java and TLC are not installed on the build machine, so this is the "checker written in Go" option of the
 plan. It explores **every** interleaving of the bounded scenarios below, breadth first (so a counterexample
 is a shortest one), and prints a counterexample as a trace.
@@ -79,7 +79,7 @@ design), and the choice of tick: a proof for other values of `dtx_window` and `s
 No violation in any scenario, in R and in L. The statement can run in the scenarios that check it
 (`quiesce`, `anomaly`: after a failover or a clock jump the reader gets a run).
 
-## Mutants m1 to m26
+## Mutants m1 to m30
 
 "Caught" is a counterexample trace of a fractured read (m24: the statement can no longer run, because the
 anomaly never recovers).
@@ -112,6 +112,10 @@ anomaly never recovers).
 | m24 sticky clock anomaly (N3) | anomaly | caught (the statement never runs) | caught |
 | m25 row cap without making the cluster not ready (N4) | cap | caught | caught |
 | m26 promotion does not mark the group not ready (N5) | promo | caught | caught |
+| m27 retention deletes while an open snapshot has the transaction in progress (F1) | retention | caught | caught |
+| m28 a group counted ready for exactly `slop` or less (F2) | recgap | caught | caught |
+| m29 `ready` only under the snapshot, cap removes before marking not ready (F3) | cap | caught | caught |
+| m30 pending taken from `xip`, xid at or above `xmax` (F4) | core | caught | caught |
 
 **Masked** means the protocol has two rules that both stop the fracture and the mutant breaks only one:
 m7 is hidden in R by the invisibility rule of F4 (a transaction that committed between snapshot and report
@@ -137,3 +141,15 @@ the text says; `go test` runs them).
 
 F2 needs "more than", not "at least": two events of one tick happen in any order, so a rule that is true
 at an age of exactly `slop` leaves a round that began in the same tick as the flip.
+
+## Text and model agree (design revision c1e50090ef)
+
+The repaired protocol (variant R) is the text of the design: pending by invisibility (1.2, 4.2), retention
+below the oldest open snapshot, `ready_age` strictly more than `slop`, `ready` under the snapshot and at the
+call, the hook with pop and push, the participants in the gid. The model's retention rule is slightly
+stricter than the text (it blocks deletion while an open reader snapshot has the transaction invisible, the
+text says xid below the oldest xmin), and it takes the participants of a prepared transaction as known (the
+gid component of F5; `av_max_parts` has no effect in the model). Mutants m27 to m30 are the findings F1 to
+F4 as mutants of the repaired text. `go run . -all`: 14 scenarios without violation in R and in L; 30
+mutants, 27 caught alone in R and 28 in L (R: m7, m11, m16 masked; L: m11, m16 masked), the masked ones
+caught in their combinations.

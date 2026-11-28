@@ -72,8 +72,9 @@ func matrix() []entry {
 		9: "core", 10: "recgap", 11: "quiesce", 12: "c1", 13: "core", 14: "c1", 15: "failover",
 		16: "failover", 17: "recgap", 18: "l3", 19: "retention", 20: "freeze", 21: "core",
 		22: "switch", 23: "switch", 24: "anomaly", 25: "cap", 26: "promo",
+		27: "retention", 28: "recgap", 29: "cap", 30: "core",
 	}
-	for m := 1; m <= 26; m++ {
+	for m := 1; m <= 30; m++ {
 		e = append(e, entry{name: fmt.Sprintf("m%d", m), mut: []int{m}, scenario: sc[m], live: m == 24})
 	}
 	// combinations that unmask a mutant hidden by a redundant rule of the protocol
@@ -105,6 +106,15 @@ func run(c Cfg, limit int, trace bool) Result {
 }
 
 func apply(c *Cfg, muts []int) {
+	defer func() {
+		// m27..m30 are the findings F1 to F4 of the design as first written
+		c.NoHorizon = c.NoHorizon || c.m(27)
+		c.NoReadyAge = c.NoReadyAge || c.m(28)
+		c.NoLiveReady = c.NoLiveReady || c.m(29)
+		if c.m(30) {
+			c.LiteralXip, c.XmaxBlind = true, true
+		}
+	}()
 	for i, m := range muts {
 		if i == 0 {
 			c.Mutant = m

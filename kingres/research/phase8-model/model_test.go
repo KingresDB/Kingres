@@ -42,7 +42,8 @@ func TestMutantsCaught(t *testing.T) {
 		{[]int{1}, "core"}, {[]int{2}, "core"}, {[]int{3}, "core"}, {[]int{4}, "core"},
 		{[]int{5}, "core"}, {[]int{6}, "core"}, {[]int{9}, "core"}, {[]int{13}, "core"},
 		{[]int{18}, "l3"}, {[]int{19}, "retention"}, {[]int{20}, "freeze"}, {[]int{21}, "core"},
-		{[]int{22}, "switch"}, {[]int{23}, "switch"}, {[]int{25}, "cap"},
+		{[]int{22}, "switch"}, {[]int{23}, "switch"}, {[]int{25}, "cap"}, {[]int{27}, "retention"},
+		{[]int{28}, "recgap"}, {[]int{29}, "cap"}, {[]int{30}, "core"},
 		{[]int{7, 4}, "core"},
 	}
 	for _, c := range cases {
