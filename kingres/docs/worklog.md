@@ -35,6 +35,8 @@ in [dev/documentation.md](dev/documentation.md).
 
 - Second re-review (0 critical, 1 high, 5 medium, 3 low): cluster-wide readiness and settings, the switch task for `enforce`, a recovering clock anomaly, a row cap, `av_state` privileges and promotion detection, a separate `young` budget, a repartition-avoidance setting and counter; mutants m22 to m26.
 
+- The model (P8-M) and the spike (P8-S) ran on branch `p8-impl` (commit `1d43048977`): the design text now takes their findings: pending by invisibility (F4), retention below every open snapshot's xmin (F1), ready for more than `slop` (F2), `ready` also at the call and the cap marking before removing (F3), the participants in the gid (F5), the hook that also replaces the active-stack entry (F-S1), the two read senders, and the notes on the masked mutants. P8-1 may start.
+
 ### How it was verified
 
 - Documentation only; relative links checked by script.
