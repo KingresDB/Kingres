@@ -533,6 +533,7 @@ func (s *Service) ApplyRules(ctx context.Context, rules []api.NetworkAccessRule,
 // AdminKeysCacheFile is the path, from the data directory, of the cache of the administrators' keys that kingresd keeps for the declaration that a server is lost
 // (cmd/kingresd, adminkeys.go). It holds the keys of the cluster that the server belongs to, so it goes with the server's membership.
 const AdminKeysCacheFile = "failover/admin-keys.json"
+
 // seedPreload writes the cluster's extra preload libraries on a server that joins, before its instance is created: a server that joined with the fixed list only
 // would differ from the others, and the check of the next preload change would find it so. An empty list leaves the file alone (the server may have its own).
 func seedPreload(m *instance.Manager, extra []string) error {
