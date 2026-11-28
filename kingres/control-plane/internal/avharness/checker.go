@@ -240,7 +240,7 @@ func (c *checker) pair(events []Event) {
 	var all []*op
 	for _, e := range events {
 		switch e.Type {
-		case Nemesis:
+		case NemesisEvent:
 			c.rep.Stats.NemesisEvents++
 		case Invoke:
 			if p := pending[e.Process]; p != nil { // the client began again without a completion: the old one is indeterminate

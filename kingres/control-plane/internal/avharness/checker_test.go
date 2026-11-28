@@ -344,7 +344,7 @@ func TestHistoryRoundTrip(t *testing.T) {
 	h.write(0, 1, OK, rowsAt(1, 0, 1)...)
 	h.invokeRead(1, FRead, 1)
 	h.done(1, OK, FRead, seenKeys(1, 0))
-	h.r.Add(Event{Process: -1, Type: Nemesis, F: "kill", Note: "start"})
+	h.r.Add(Event{Process: -1, Type: NemesisEvent, F: "kill", Note: "start"})
 	var buf bytes.Buffer
 	if err := WriteHistory(&buf, h.r.Events()); err != nil {
 		t.Fatal(err)

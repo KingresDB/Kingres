@@ -26,11 +26,11 @@ import (
 // take effect: a write was rolled back or refused before the commit was sent; a read that failed), or info (it is
 // not known whether it took effect: an error at or after COMMIT, a lost connection, a timeout).
 const (
-	Invoke  = "invoke"
-	OK      = "ok"
-	Fail    = "fail"
-	Info    = "info"
-	Nemesis = "nemesis" // a fault started or stopped; not an operation
+	Invoke       = "invoke"
+	OK           = "ok"
+	Fail         = "fail"
+	Info         = "info"
+	NemesisEvent = "nemesis" // a fault started or stopped; not an operation
 )
 
 // Operation names (the F field of an event).
