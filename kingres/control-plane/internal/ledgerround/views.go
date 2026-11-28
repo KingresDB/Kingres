@@ -171,7 +171,15 @@ func (c *Collector) Aggregate(ctx context.Context, db string, size *int64) (api.
 		return api.LedgerAggregate{}, serviceDown(c, "aggregate leaf", err)
 	}
 	s, members := summary(cp, e, groupLookup(logs))
-	return api.LedgerAggregate{LedgerAggregateSummary: s, Members: members, Anchors: []api.DigestAnchor{}, Statement: Statement}, nil
+	out := api.LedgerAggregate{LedgerAggregateSummary: s, Members: members, Anchors: []api.DigestAnchor{}, Statement: Statement}
+	if c.cfg.Witnesses != nil {
+		if list, sum, werr := c.cfg.Witnesses(ctx, agg.ID, cp.Size, cp.Note); werr != nil {
+			c.log.Warn("the cosignatures of the witnesses could not be read", "error", werr.Error())
+		} else if sum != nil {
+			out.WitnessCosignatures, out.WitnessSummary = list, sum
+		}
+	}
+	return out, nil
 }
 
 // Aggregates lists the aggregate checkpoints of a database without members, newest first.
