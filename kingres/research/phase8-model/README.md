@@ -153,3 +153,16 @@ gid component of F5; `av_max_parts` has no effect in the model). Mutants m27 to 
 F4 as mutants of the repaired text. `go run . -all`: 14 scenarios without violation in R and in L; 30
 mutants, 27 caught alone in R and 28 in L (R: m7, m11, m16 masked; L: m11, m16 masked), the masked ones
 caught in their combinations.
+
+## Retention exactly as the text says (variant `-text-horizon`)
+
+The text deletes a row when its xid is below the oldest xmin of the open snapshots **of its node**
+(`GetOldestNonRemovableTransactionId`) and all participants confirm no prepared transaction. The model
+with that rule **fails** on `retention` (shortest trace, 19 steps): D decides at g0 and its row at g0
+ages; a reader takes its snapshot at g1 while D is prepared there; `COMMIT PREPARED` reaches g1; the row
+at g0 is deleted (no snapshot at g0 holds it, g1 has committed); the reader's snapshot at g0 now sees D
+without its row, and the pending entry of g1 finds a miss at g0, which is read as "invisible". `failover`,
+`cap` and `c1` pass with the text's rule (they do not reach this case). Repair: the horizon must hold across
+the participants (delete only when D's xid is below the oldest xmin of the open snapshots at **every**
+participant group, which is the stricter rule of the model), or keep the row for longer than the longest
+statement after the last participant committed.

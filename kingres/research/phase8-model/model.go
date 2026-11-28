@@ -119,6 +119,7 @@ type Cfg struct {
 	Caps        int  // evidence rows removed by the row cap allowed
 	GFreeze     bool // the clock freezes hit a group (clock_anomaly) instead of the origin or the reader
 	NoHorizon   bool // retention ignores open snapshots that hold the transaction in xip (the design as written)
+	TextHorizon bool // retention exactly as the text says: only the snapshots of the node of the row count
 	NoReadyAge  bool // a group counts as ready at once when kingresd marks it (the design as written)
 	NoLiveReady bool // the report reads ready only under its snapshot, not also at call time (the design as written)
 	LiteralXip  bool // pending = prepared or committed-after transactions that are IN xip (the design as written)
@@ -620,6 +621,9 @@ func succ(c *Cfg, s *State) []Succ {
 				ok := true
 				if !c.NoHorizon && s.R.Phase == rAcq {
 					for q := 0; q < c.NG; q++ {
+						if c.TextHorizon && q != g {
+							continue
+						}
 						if s.R.S[q].Taken && s.R.S[q].Xip[d] {
 							ok = false // the horizon: an open snapshot has the transaction in xip
 						}

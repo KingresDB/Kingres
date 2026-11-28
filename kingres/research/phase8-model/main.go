@@ -132,6 +132,7 @@ func main() {
 	all := flag.Bool("all", false, "run the protocol on every scenario and every mutant on its scenario")
 	strict := flag.Bool("strict-ready", false, "use the strict readiness rule")
 	nohor := flag.Bool("no-horizon", false, "retention without the snapshot horizon rule (the design as written)")
+	texthor := flag.Bool("text-horizon", false, "retention exactly as the text: xid below the oldest xmin of the snapshots of the row's node")
 	noage := flag.Bool("no-ready-age", false, "no wait after ready (the design as written)")
 	nolive := flag.Bool("no-live-ready", false, "ready only under the snapshot (the design as written)")
 	literal := flag.Bool("literal-xip", false, "pending only from xip (the design as written): variant L")
@@ -141,6 +142,7 @@ func main() {
 	set := func(c *Cfg) {
 		c.StrictReady = *strict
 		c.NoHorizon = *nohor
+		c.TextHorizon = *texthor
 		c.NoReadyAge = *noage
 		c.NoLiveReady = *nolive
 		c.LiteralXip = c.LiteralXip || *literal

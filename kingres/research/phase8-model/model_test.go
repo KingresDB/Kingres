@@ -66,6 +66,7 @@ func TestFindingsOfTheDesignAsWritten(t *testing.T) {
 	}{
 		{"F1 retention ignores open snapshots", "retention", func(c *Cfg) { c.NoHorizon = true }},
 		{"F2 no wait after the group is marked ready", "recgap", func(c *Cfg) { c.NoReadyAge = true }},
+		{"F1b retention by the horizon of the row's node only (the text)", "retention", func(c *Cfg) { c.TextHorizon = true }},
 		{"F3 ready read only under the snapshot", "cap", func(c *Cfg) { c.NoLiveReady = true }},
 		{"F4 pending only from xip, xid at or above xmax", "core", func(c *Cfg) { c.LiteralXip, c.XmaxBlind = true, true }},
 	}
