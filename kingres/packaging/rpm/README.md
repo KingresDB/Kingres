@@ -67,9 +67,15 @@ you made. The output directory gets the package, `dependencies.txt` (the require
 rpm computed), `rpmlint.txt`, `BUILD-INFO` and `SHA256SUMS`. The build stops when `rpmlint` reports an
 error. `release/release.sh` calls it for both majors and copies only the package into the release.
 
-**Reproducible.** The time of every file and of the build is the commit time, the build host is a fixed name,
-owners are root, the payload compression is fixed, and the paths of the build are fixed (`/src`, `/work`), so
-the same commit gives the same package, byte for byte.
+**Reproducible, for one state of the builder.** The time of every file and of the build is the commit time (`SOURCE_DATE_EPOCH`
+is passed into the build, `source_date_epoch_from_changelog` is 0 so the date of the spec changelog does not replace it, and
+`test-rpm.sh` checks that the installed package's `BUILDTIME` is the `SOURCE_DATE_EPOCH` of its `BUILD-INFO`), the build host is a fixed
+name, owners are root, the payload compression is fixed and the paths of the build are fixed (`/src`, `/work`). Two builds of the
+same commit with the same builder image and the same dnf packages (gcc, glibc-devel, binutils, rpm-build, xz) gave the same package:
+`check-reproducible.sh` builds twice without the Docker cache and compares the files with `cmp` (PG18, 2026-11-28: identical, SHA-256
+`7a3dbf53...c0f`). The dnf packages are the updates of AlmaLinux 9 at the time of the build and are **not pinned** (an exact-version
+list would stop working when the mirrors drop those versions), so the same commit built a month later may give a different `postgres`
+or a different package; the proof is for one state of the builder, not for all time.
 
 ## What the package does
 
@@ -81,7 +87,7 @@ Layout, service, settings, users and directories are those of the Debian package
 | Dependencies | `dpkg-shlibdeps` list, `adduser`, `init-system-helpers`, `tzdata` | rpm's own list from the programs (libraries of BaseOS and AppStream: `libicu`, `openssl-libs`, `lz4-libs`, `libzstd`, `readline`, `zlib`, `libxml2`, `libuuid`, `liburing`, `numactl-libs`, `systemd-libs`), `tzdata`, `systemd`, `shadow-utils` for the user. The private `libpq` of `/opt/kingres/lib` is neither provided nor required |
 | Settings files | conffiles | `%config(noreplace)`: your changes survive an upgrade; a changed default is written as `*.rpmnew` |
 | `/var/lib/kingres` | made by `postinst`, not shipped | owned by the package (`%dir`, 0750 `kingres:kingres`) so that rpm gives it the owner and the SELinux label; its contents are not |
-| Service user | `adduser --system`, shell `/usr/sbin/nologin` | `useradd -r`, shell `/sbin/nologin`, home `/var/lib/kingres` |
+| Service user | `adduser --system`, shell `/usr/sbin/nologin`, next free system id | `useradd -r`, shell `/sbin/nologin`, home `/var/lib/kingres`, next free system id (no fixed uid or gid, as in the deb; `README.rpm` says to `chown` data copied to another host) |
 | Documents | `/usr/share/doc/kingres/` | the same directory (`README.rpm` in place of `README.Debian`); the licence files are marked as licence files |
 | Remove | stops the service; **settings stay** | stops the service; data, user and group stay; a settings file you changed stays as `.rpmsave`, one you did not change goes with the package |
 | Purge | `apt purge` deletes data, settings, user | **RPM has no purge.** The commands in `README.rpm` ("Removing everything") do it |
@@ -91,7 +97,7 @@ Scriptlets (equivalents of the maintainer scripts):
 | Scriptlet | What it does |
 |---|---|
 | `%pre` (of `preinst`) | Refuses, before anything is unpacked, when `/var/lib/kingres/instances/*/pgdata/PG_VERSION` is of another major (the same message as the Debian package, naming `kingres-pg<N>` as the way to stay on that major). Then makes the group and the user `kingres` if they are missing |
-| `%post` (of `postinst`) | First installation: enables and starts `kingres.service`, prints where the setup token is. Upgrade: reloads systemd and **restarts** the service (new server programs must not run under an old postmaster), which restarts the database |
+| `%post` (of `postinst`) | First installation: enables and starts `kingres.service`, prints where the setup token is. Upgrade: reloads systemd and **try-restarts** the service: a running service is restarted (new server programs must not run under an old postmaster), which restarts the database; a service that was stopped on purpose stays stopped (the Debian `postinst` does the same) |
 | `%preun` (of `prerm`) | On erase (not on upgrade): stops and disables the service (`ExecStop` shuts the database down) |
 | `%postun` (of `postrm`) | Reloads systemd. Deletes nothing |
 
@@ -113,7 +119,9 @@ What is needed, from the policy of the distribution (`selinux-policy-targeted` 3
 - **Domain.** `systemd` (`init_t`) running a `bin_t` file has the rule `type_transition init_t bin_t:process
   unconfined_service_t`. So `kingresd`, and the `pg_ctl` and `postgres` it starts (also `bin_t`, no transition),
   run in `unconfined_service_t`, which is allowed to bind and connect on every port (`corenet_unconfined_type`).
-  **No port rule (`semanage port`) and no policy module are needed**, and none is shipped.
+  The unit has `NoNewPrivileges=yes`, so `init_t` also needs `process2 { nnp_transition nosuid_transition }` on `unconfined_service_t`:
+  `sesearch -A -s init_t -t unconfined_service_t -c process2` on that policy prints `allow init_t unconfined_service_t:process2 { nnp_transition nosuid_transition }`,
+  and `allow unconfined_service_t bin_t:file entrypoint` is there. **No port rule (`semanage port`) and no policy module are needed**, and none is shipped.
 - **Ports.** 8091 (panel and REST API), 8092 (server-to-server API), 5432 (database), or what `kingresd.json`
   and `kingresd.env` say, are open for this domain. The firewall is separate: `README.rpm` shows the `firewall-cmd`
   lines; the package opens nothing.

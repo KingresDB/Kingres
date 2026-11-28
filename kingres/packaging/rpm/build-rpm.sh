@@ -29,7 +29,8 @@
 #   --print-name    print the file name that would be made and stop
 #
 # Needs docker with BuildKit (docker build --output).  Environment: KINGRES_REPO, the git
-# repository that holds the commit of a --context (default: the one this script is in).
+# repository that holds the commit of a --context (default: the one this script is in).  KINGRES_RPM_NO_CACHE=1
+# builds without the Docker cache (check-reproducible.sh).
 
 set -euo pipefail
 
@@ -94,6 +95,7 @@ args=(--file "${context}/kingres/packaging/rpm/Dockerfile" --target out
     --build-arg "VERSION=${version}" --build-arg "PG_VERSION=${pg_version}" --build-arg "PG_MAJOR=${pg_major}"
     --build-arg "REVISION=${revision}" --build-arg "SOURCE_DATE_EPOCH=${epoch}"
     --output "type=local,dest=${out}")
+[ -z "${KINGRES_RPM_NO_CACHE:-}" ] || args+=(--no-cache)
 docker build "${args[@]}" "${context}"
 [ -f "${out}/${name}" ] || { echo "build-rpm.sh: the build did not make ${out}/${name}" >&2; exit 1; }
 if [ -n "${tag}" ]; then
