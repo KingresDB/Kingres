@@ -426,6 +426,7 @@ check "the tags are annotated" bash -c "[ \"\$(git -c safe.directory='*' -C '${r
 check "the build was made from the commit of each branch" bash -c "grep -q 'build ${c18} ' '${KINGRES_TEST_LOG}' && grep -q 'build ${c19} ' '${KINGRES_TEST_LOG}'"
 check "no image was built" bash -c "! grep -q '^image' '${KINGRES_TEST_LOG}'"
 check "the manual steps are printed" has "gh release create kingres-0.1.0-pg19"
+check "the Docker Hub step is printed, with the version and no push by the script" has "docker push kingres/kingres:0.1.0-pg18 && docker push kingres/kingres:0.1.0-pg19"
 check "nothing was pushed" remote_empty
 
 note "a second run into the same directory, and with the tags present"

@@ -523,7 +523,13 @@ Manual steps (this script never pushes and never contacts GitHub):
   3. Create the GitHub release of each tag with its files and the notes, for example:
        gh release create ${tag18} --title "KingresDB ${version} on PostgreSQL 18" --notes-file ${out}/RELEASE-NOTES.md ${out}/pg18/* ${out}/kingres-SHA256SUMS ${out}/kingres-SHA256SUMS.note
        gh release create ${tag19} --title "KingresDB ${version} on PostgreSQL 19" --notes-file ${out}/RELEASE-NOTES.md ${out}/pg19/* ${out}/kingres-SHA256SUMS ${out}/kingres-SHA256SUMS.note
-  4. The checksums are signed (kingres-SHA256SUMS.note); the packages and images themselves are not signed, and publishing them is a separate decision of the project owner.
+  4. The checksums are signed (kingres-SHA256SUMS.note); the packages and images themselves are not signed, and publishing them in an apt or dnf repository is a separate decision of the project owner.
+  5. Push the images to Docker Hub (printed text only; this script never logs in or pushes). Load each published archive after checking its SHA-256 against kingres-SHA256SUMS, tag it kingres/kingres:${version}-pg18 and kingres/kingres:${version}-pg19, push both, then move latest-pg18 and latest-pg19 to them. Log in only with --password-stdin and log out right after:
+       docker load -i ${out}/pg18/kingres-${version}-pg18-image.tar.gz && docker tag kingres:${version}-pg18 kingres/kingres:${version}-pg18
+       docker load -i ${out}/pg19/kingres-${version}-pg19-image.tar.gz && docker tag kingres:${version}-pg19 kingres/kingres:${version}-pg19
+       docker push kingres/kingres:${version}-pg18 && docker push kingres/kingres:${version}-pg19
+       docker tag kingres/kingres:${version}-pg18 kingres/kingres:latest-pg18 && docker push kingres/kingres:latest-pg18   # likewise latest-pg19
+     The archive stays on the release page. There is no tag without the major.
 STEPS
 }
 

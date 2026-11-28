@@ -224,6 +224,8 @@ and `/work`. Network access is needed for `npm ci` and `go mod download` only.
 
 ## Container image
 
+The images of the releases are public on Docker Hub as `kingres/kingres:<version>-pg18` and `kingres/kingres:<version>-pg19` (and `latest-pg18`, `latest-pg19`, which follow the newest release; there is no tag without the major): `docker pull kingres/kingres:0.1.1-pg18`. Each is the image of the release archive; its label `org.opencontainers.image.revision` is the commit of the tag. The install guide ([../docs/guide/install.md](../docs/guide/install.md), "From a container image") has the details. Use 0.1.1: 0.1.0 has a known wrong answer of the pushdown of some outer joins.
+
 ```
 # one image per major, from a product branch (a clean snapshot is made):
 kingres/packaging/docker/build-image.sh --rev kingres-18     # kingres:0.1.0-pg18
@@ -233,6 +235,12 @@ docker run -d --name kingres --stop-timeout 120 \
   -v kingres-data:/var/lib/kingres kingres:0.1.0-pg18
 docker exec kingres cat /var/lib/kingres/setup-token      # the one-time token
 ```
+
+On Windows, Git Bash rewrites the path argument of `docker exec` into a Windows path (`cat: 'C:/Users/.../Git/var/lib/kingres/setup-token': No such file or directory`):
+use `MSYS_NO_PATHCONV=1 docker exec kingres cat /var/lib/kingres/setup-token` or `//var/lib/kingres/setup-token`.
+PowerShell and CMD need no change, but there `docker run` goes on one line (or uses a backtick, not a backslash, at
+the end of a line) and `docker load -i <file>.tar.gz` reads the archive without `gunzip`. The install guide
+([../docs/guide/install.md](../docs/guide/install.md), "On Windows") has the full example.
 
 `build-image.sh [--context DIR | --rev REV] [--tag TAG]` reads the version, the
 PostgreSQL version and the major from the context and passes them to the
@@ -857,7 +865,7 @@ with the files of the package, and the flow test of this directory expects the n
 
 - **No Patroni, no etcd, no metrics store** (decided: `kingresd` does the failover itself
   ([ADR 0021](../docs/adr/0021-failover-in-kingresd.md)) and exposes Prometheus-format metrics itself).
-- `kingres-cli` (not in this package yet: see rpm/README.md, "Other packages of the product"); removing or leaving servers, standbys and rebalancing in the compose test
+- `kingres-cli` is in the package and the image, but the compose test does not run it; removing or leaving servers, standbys and rebalancing in the compose test
   (the test does not exercise them, nor failover or switchover, which `kingresd` has; the cluster tests of the control plane cover those).
 - RPM for other distributions than the RHEL 9 and 10 families and Fedora 44 and 45 (see rpm/README.md), arm64, Windows; package signing and an apt or dnf repository; image signing and
   publishing; SBOM; debug symbols package (`-dbgsym`); a `kingres-dev` package;

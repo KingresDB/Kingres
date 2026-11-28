@@ -224,8 +224,13 @@ func (b *PG) Loads(ctx context.Context, dbs []string, o Options) ([]GroupLoad, e
 				var l GroupLoad
 				var node, host string
 				var load int64
-				if err := rows.Scan(&l.Group, &node, &host, &l.Receiving, &l.Weight, &l.Buckets, &load, &l.Deviation, &l.Available); err != nil {
+				// kingres.group_load gives no deviation (NULL) for a group that does not receive buckets, such as the group of a server that is being drained.
+				var deviation *float64
+				if err := rows.Scan(&l.Group, &node, &host, &l.Receiving, &l.Weight, &l.Buckets, &load, &deviation, &l.Available); err != nil {
 					return err
+				}
+				if deviation != nil {
+					l.Deviation = *deviation
 				}
 				l.Database, l.Load, l.Node, l.Server = db, float64(load), node, host
 				out = append(out, l)

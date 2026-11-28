@@ -1,0 +1,383 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package cli
+
+import (
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/contract"
+)
+
+// templateRegexp turns a path template into a regular expression.
+func templateRegexp(o contract.Operation) *regexp.Regexp {
+	re := regexp.QuoteMeta(contract.BasePath + o.Path)
+	re = regexp.MustCompile(`\\\{[A-Za-z]+\\\}`).ReplaceAllString(re, `[^/?]+`)
+	return regexp.MustCompile("^" + re + `(\?.*)?$`)
+}
+
+func dummyArgs(s Spec) []string {
+	var args []string
+	for _, a := range s.Args {
+		switch a.Kind {
+		case ArgDatabase:
+			args = append(args, "db1")
+		case ArgSchema:
+			args = append(args, "db1/sch")
+		case ArgTable:
+			args = append(args, "db1/sch.tbl")
+		default:
+			args = append(args, "v1")
+		}
+	}
+	return args
+}
+
+func requiredFlags(s Spec) []string {
+	var out []string
+	for _, f := range s.Flags {
+		if !f.Required {
+			continue
+		}
+		v := "x"
+		switch f.Kind {
+		case "int", "float", "intlist":
+			v = "1"
+		case "list":
+			v = "a,b"
+		case "bool":
+			v = "true"
+		case "json":
+			v = `{"a":1}`
+		}
+		out = append(out, "--"+f.Name+"="+v)
+	}
+	return out
+}
+
+// TestEverySpecCallsItsOperation runs every data command against the fake and
+// checks that it made the request of its operation: the method, the path of the
+// template, the bearer token, and a body only where the operation has one.
+func TestEverySpecCallsItsOperation(t *testing.T) {
+	ops := map[string]contract.Operation{}
+	for _, o := range contract.Operations() {
+		ops[o.ID] = o
+	}
+	for _, s := range specs {
+		t.Run(s.Name, func(t *testing.T) {
+			f := newFake(t, nil)
+			e := newEnv(t, f)
+			e.vars["KINGRES_SETUP_TOKEN"] = "setup-secret"
+			words := strings.Fields(s.Name)
+			args := append(append(append([]string{}, words...), dummyArgs(s)...), requiredFlags(s)...)
+			args = append(args, "--yes")
+			code, out, errs := e.run(args...)
+			if code != ExitOK {
+				t.Fatalf("exit %d\nstdout: %s\nstderr: %s", code, out, errs)
+			}
+			r := f.last()
+			op := ops[s.Op]
+			if r.Method != op.Method {
+				t.Errorf("method %s, want %s", r.Method, op.Method)
+			}
+			if !templateRegexp(op).MatchString(r.Path) {
+				t.Errorf("path %s does not match %s", r.Path, op.Path)
+			}
+			if !op.Public() && r.Header.Get("Authorization") != "Bearer tok-123" {
+				t.Errorf("authorization %q", r.Header.Get("Authorization"))
+			}
+			if strings.Contains(out+errs, "tok-123") || strings.Contains(out+errs, "setup-secret") {
+				t.Errorf("a secret is in the output:\n%s\n%s", out, errs)
+			}
+		})
+	}
+}
+
+func TestBodiesAndQueries(t *testing.T) {
+	type tc struct {
+		name  string
+		args  []string
+		path  string // expected request path and query
+		body  string // expected JSON body, "" for none
+		stdin string
+	}
+	cases := []tc{
+		{"database create", []string{"database", "create", "sales", "--sharded", "--buckets", "256", "--durability", "syncApply", "--ledger-mode", "appendOnly", "--owner", "app"},
+			"/api/v1/databases", `{"name":"sales","sharding":{"enabled":true,"bucketCount":256},"replication":{"durability":"syncApply"},"ledger":{"mode":"appendOnly"},"general":{"owner":"app"}}`, ""},
+		{"database drop", []string{"database", "drop", "sales", "--yes"}, "/api/v1/databases/sales?confirm=sales", "", ""},
+		{"table distribute", []string{"table", "distribute", "sales/public.orders", "--column", "customer_id", "--buckets", "64", "--mode", "online"},
+			"/api/v1/databases/sales/schemas/public/tables/orders/distribution", `{"method":"hash","distributionColumn":"customer_id","bucketCount":64,"mode":"online"}`, ""},
+		{"table reference", []string{"table", "reference", "sales/public.countries"},
+			"/api/v1/databases/sales/schemas/public/tables/countries/distribution", `{"method":"reference"}`, ""},
+		{"table undistribute", []string{"table", "undistribute", "sales/public.orders", "--yes", "--mode", "blocking"},
+			"/api/v1/databases/sales/schemas/public/tables/orders/distribution?mode=blocking", "", ""},
+		{"schema move", []string{"schema", "move", "sales/audit", "--to-group", "3"}, "/api/v1/databases/sales/schemas/audit/moves", `{"targetShardGroupId":3}`, ""},
+		{"server drain", []string{"server", "drain", "10.0.0.2", "--remove-when-done", "--max-concurrent-moves", "2"}, "/api/v1/servers/10.0.0.2/drain", `{"removeWhenDone":true,"maxConcurrentMoves":2}`, ""},
+		{"server failover switchover", []string{"server", "failover", "10.0.0.2", "--mode", "graceful", "--dry-run", "--groups", "1,2"}, "/api/v1/servers/10.0.0.2/failover", `{"mode":"graceful","dryRun":true,"shardGroupIds":[1,2]}`, ""},
+		{"server add", []string{"server", "add", "10.0.0.9:8091", "--fingerprint", "ab:cd", "--group", "rack1", "--setup-token-file", "-"}, "/api/v1/servers", `{"address":"10.0.0.9:8091","expectedFingerprint":"ab:cd","serverGroup":"rack1","setupToken":"tok-new"}`, "tok-new\n"},
+		{"server update", []string{"server", "update", "s1", "--weight", "1.5", "--should-have-shards=false"}, "/api/v1/servers/s1", `{"weight":1.5,"shouldHaveShards":false}`, ""},
+		{"server id with colons is escaped", []string{"server", "show", "fe80::1"}, "/api/v1/servers/fe80::1", "", ""},
+		{"rebalance start", []string{"rebalance", "start", "--strategy", "byDiskSize", "--database", "a,b", "--force"}, "/api/v1/rebalance", `{"strategy":"byDiskSize","databases":["a","b"],"force":true}`, ""},
+		{"failover abandon", []string{"failover", "abandon", "--reason", "disk lost", "--yes"}, "/api/v1/failover/map/abandon", `{"reason":"disk lost"}`, ""},
+		{"task list", []string{"task", "list", "--state", "failed", "--limit", "5"}, "/api/v1/tasks?limit=5&state=failed", "", ""},
+		{"alert ack", []string{"alert", "ack", "17"}, "/api/v1/alerts/17/acknowledgement", "", ""},
+		{"audit list", []string{"audit", "list", "--actor", "root_admin", "--action", "createDatabase"}, "/api/v1/audit?action=createDatabase&actor=root_admin", "", ""},
+		{"config preview", []string{"config", "preview", "--set", "cluster:max_connections=200", "--set", "server@10.0.0.2:work_mem=64MB", "--expected-revision", "7"},
+			"/api/v1/config/changes/preview", `{"changes":[{"level":"cluster","name":"max_connections","value":"200"},{"level":"server","name":"work_mem","scopeId":"10.0.0.2","value":"64MB"}],"expectedRevision":7}`, ""},
+		{"config apply ipv6 scope", []string{"config", "apply", "--set", "server@fe80::2:work_mem=1MB"},
+			"/api/v1/config/changes", `{"changes":[{"level":"server","name":"work_mem","scopeId":"fe80::2","value":"1MB"}]}`, ""},
+		{"config revert", []string{"config", "revert", "12"}, "/api/v1/config/changes/12/revert", "", ""},
+		{"ledger verify", []string{"ledger", "verify", "sales", "--scope", "full"}, "/api/v1/databases/sales/ledger/verifications", `{"scope":"full"}`, ""},
+		{"role create no secret", []string{"role", "create", "app", "--cluster-roles", "kingres_readonly", "--no-such"}, "", "", ""},
+		{"role set-cluster-roles", []string{"role", "set-cluster-roles", "app", "--roles", "kingres_ops,kingres_readonly"}, "/api/v1/roles/app/cluster-roles", `{"clusterRoles":["kingres_ops","kingres_readonly"]}`, ""},
+		{"query", []string{"query", "--database", "sales", "SELECT 1", "--row-limit", "5"}, "/api/v1/query", `{"database":"sales","sql":"SELECT 1","rowLimit":5}`, ""},
+		{"query from stdin", []string{"query", "--database", "sales", "--file", "-"}, "/api/v1/query", `{"database":"sales","sql":"SELECT 2"}`, "SELECT 2\n"},
+		{"ledger proof", []string{"ledger", "proof", "sales", "--schema", "public", "--table", "t", "--key", "id=42", "--key", "code=\"007\"", "--key", "name=bob"},
+			"/api/v1/databases/sales/ledger/inclusion-proofs", `{"schema":"public","table":"t","primaryKey":{"id":42,"code":"007","name":"bob"}}`, ""},
+		{"api call", []string{"api", "call", "getServer", "--path", "serverId=a b"}, "/api/v1/servers/a%20b", "", ""},
+		{"data flag", []string{"database", "create", "x", "--data", `{"general":{"owner":"o"},"name":"ignored"}`, "--buckets", "8"}, "/api/v1/databases", `{"name":"x","general":{"owner":"o"},"sharding":{"bucketCount":8}}`, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFake(t, func(w http.ResponseWriter, r *http.Request, body []byte) {
+				writeJSONBody(w, 200, `{"columns":[],"rows":[],"rowCount":0,"commandTag":"SELECT","durationMs":1,"truncated":false}`)
+			})
+			e := newEnv(t, f)
+			e.stdin = c.stdin
+			code, out, errs := e.run(c.args...)
+			if c.path == "" {
+				if code != ExitUsage {
+					t.Fatalf("exit %d, want %d (usage)\n%s%s", code, ExitUsage, out, errs)
+				}
+				return
+			}
+			if code != ExitOK {
+				t.Fatalf("exit %d\n%s%s", code, out, errs)
+			}
+			r := f.last()
+			if r.Path != c.path {
+				t.Errorf("path %q, want %q", r.Path, c.path)
+			}
+			if c.body == "" {
+				if len(r.Body) != 0 {
+					t.Errorf("unexpected body %s", r.Body)
+				}
+				return
+			}
+			if got, want := string(normJSON(t, r.Body)), string(normJSON(t, []byte(c.body))); got != want {
+				t.Errorf("body\n got %s\nwant %s", got, want)
+			}
+		})
+	}
+}
+
+func TestUsageErrors(t *testing.T) {
+	f := newFake(t, nil)
+	e := newEnv(t, f)
+	for _, args := range [][]string{
+		{"nosuch"},
+		{"database"},
+		{"database", "create"},
+		{"database", "drop", "a", "b", "--yes"},
+		{"table", "show", "no-slash"},
+		{"table", "distribute", "db/s.t"},
+		{"server", "failover", "s1"},
+		{"login", "--password", "hunter2"},
+		{"database", "list", "--no-such-flag"},
+		{"config", "apply"},
+		{"config", "apply", "--set", "bogus"},
+		{"config", "apply", "--set", "cluster:a"},
+		{"config", "apply", "--set", "server:a=b"},
+		{"api", "call", "noSuchOperation"},
+		{"task", "show", "1", "--limit", "x"},
+	} {
+		code, out, errs := e.run(args...)
+		if code != ExitUsage {
+			t.Errorf("%v: exit %d, want usage\n%s%s", args, code, out, errs)
+		}
+		if !strings.Contains(errs, "kingres-cli:") {
+			t.Errorf("%v: no message: %q", args, errs)
+		}
+	}
+	if f.count() != 0 {
+		t.Errorf("a usage error reached the server (%d requests)", f.count())
+	}
+}
+
+func TestConfirmationNeedsYes(t *testing.T) {
+	f := newFake(t, nil)
+	e := newEnv(t, f)
+	code, _, errs := e.run("database", "drop", "sales")
+	if code != ExitUsage || !strings.Contains(errs, "--yes") {
+		t.Fatalf("no tty, no --yes: exit %d %q", code, errs)
+	}
+	if f.count() != 0 {
+		t.Fatal("the call was made without confirmation")
+	}
+	// On a terminal the operator is asked; "n" declines.
+	e.tty = true
+	e.stdin = "n\n"
+	code, _, errs = e.run("database", "drop", "sales")
+	if code != ExitCanceled || f.count() != 0 {
+		t.Fatalf("declined: exit %d requests %d %q", code, f.count(), errs)
+	}
+	// A question without a place for the argument has no leftovers of the format.
+	e.stdin = "n\n"
+	code, _, errs = e.run("failover", "abandon", "--reason", "x")
+	if code != ExitCanceled || strings.Contains(errs, "%!") || !strings.Contains(errs, "abandon the failover of the map group") || f.count() != 0 {
+		t.Fatalf("question: exit %d %q", code, errs)
+	}
+	e.stdin = "y\n"
+	code, _, _ = e.run("database", "drop", "sales")
+	if code != ExitOK || f.count() != 1 {
+		t.Fatalf("confirmed: exit %d requests %d", code, f.count())
+	}
+}
+
+func TestPagesAreFollowed(t *testing.T) {
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request, body []byte) {
+		switch r.URL.Query().Get("cursor") {
+		case "":
+			writeJSONBody(w, 200, `{"items":[{"id":1,"kind":"k","state":"done"}],"nextCursor":"c2"}`)
+		case "c2":
+			writeJSONBody(w, 200, `{"items":[{"id":2,"kind":"k","state":"done"}],"nextCursor":"c3"}`)
+		default:
+			writeJSONBody(w, 200, `{"items":[{"id":3,"kind":"k","state":"done"}],"nextCursor":null}`)
+		}
+	})
+	e := newEnv(t, f)
+	code, out, errs := e.run("task", "list", "--all", "--json")
+	if code != 0 {
+		t.Fatalf("%d %s", code, errs)
+	}
+	m := jsonOf(t, []byte(out))
+	if items := m["items"].([]any); len(items) != 3 || m["nextCursor"] != nil {
+		t.Fatalf("items %v next %v", items, m["nextCursor"])
+	}
+	// A single page shows the cursor to continue.
+	code, out, _ = e.run("task", "list")
+	if code != 0 || !strings.Contains(out, "more: --cursor c2") {
+		t.Fatalf("one page: %d\n%s", code, out)
+	}
+}
+
+func TestHelp(t *testing.T) {
+	e := newEnv(t, newFake(t, nil))
+	code, out, _ := e.run("help")
+	if code != 0 || !strings.Contains(out, "Exit codes:") || !strings.Contains(out, "database") {
+		t.Fatalf("help: %d\n%s", code, out)
+	}
+	code, out, _ = e.run("help", "database")
+	if code != 0 || !strings.Contains(out, "database create") {
+		t.Fatalf("help database: %d\n%s", code, out)
+	}
+	code, out, _ = e.run("database", "create", "-h")
+	if code != 0 || !strings.Contains(out, "--buckets") || !strings.Contains(out, "--json") {
+		t.Fatalf("command help: %d\n%s", code, out)
+	}
+	code, out, _ = e.run("--version")
+	if code != 0 || !strings.HasPrefix(out, "kingres-cli ") {
+		t.Fatalf("version: %d %q", code, out)
+	}
+	// A flag in front of the command is a global flag.
+	code, _, _ = e.run("--json", "task", "list")
+	if code != 0 {
+		t.Fatalf("leading global flag: %d", code)
+	}
+}
+
+func TestSecretFromFile(t *testing.T) {
+	f := newFake(t, nil)
+	e := newEnv(t, f)
+	pf := filepath.Join(e.dir, "pw")
+	if err := os.WriteFile(pf, []byte("s3cret\r\nsecond line\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs := e.run("role", "create", "app", "--password-file", pf)
+	if code != 0 {
+		t.Fatalf("%d %s", code, errs)
+	}
+	if got := jsonOf(t, f.last().Body)["password"]; got != "s3cret" {
+		t.Fatalf("password %v", got)
+	}
+	if strings.Contains(out+errs, "s3cret") {
+		t.Fatal("the password is in the output")
+	}
+	// From the environment.
+	e.vars["KINGRES_ROLE_PASSWORD"] = "fromenv"
+	e.run("role", "create", "app2")
+	if got := jsonOf(t, f.last().Body)["password"]; got != "fromenv" {
+		t.Fatalf("password %v", got)
+	}
+	// No secret at all: a role without a password.
+	delete(e.vars, "KINGRES_ROLE_PASSWORD")
+	e.run("role", "create", "app3", "--login=false")
+	if _, ok := jsonOf(t, f.last().Body)["password"]; ok {
+		t.Fatal("a password was sent that nobody gave")
+	}
+	// The server add needs its token: no file, no variable, no terminal.
+	code, _, errs = e.run("server", "add", "10.0.0.9:8091", "--allow-unpinned")
+	if code != ExitUsage || !strings.Contains(errs, "KINGRES_SETUP_TOKEN") {
+		t.Fatalf("missing secret: %d %q", code, errs)
+	}
+	// An empty file is refused.
+	empty := filepath.Join(e.dir, "empty")
+	os.WriteFile(empty, nil, 0o600)
+	if code, _, _ = e.run("server", "add", "h:1", "--allow-unpinned", "--setup-token-file", empty); code != ExitUsage {
+		t.Fatalf("empty secret: %d", code)
+	}
+}
+
+func TestGoldenOutputs(t *testing.T) {
+	answers := map[string]string{
+		"/api/v1/servers": `{"items":[
+ {"id":"10.0.0.2","address":"10.0.0.2:8091","status":"live","version":"0.1.0","serverGroup":"rack1","instances":[{"id":1},{"id":2}],"isManagerLeader":true,"shouldHaveShards":true,"sizeBytes":1073741824},
+ {"id":"10.0.0.3","address":"10.0.0.3:8091","status":"draining","version":null,"serverGroup":null,"instances":[{"id":3}],"isManagerLeader":false,"shouldHaveShards":false,"sizeBytes":null}]}`,
+		"/api/v1/databases": `{"items":[{"name":"sales","status":"ready","sharding":{"enabled":true,"bucketCount":128},"replication":{"durability":"sync"},"ledger":{"mode":"appendOnly"},"stats":{"sizeBytes":5242880},"createdAt":"2026-11-01T10:00:00Z"},
+ {"name":"crm","status":"creating","sharding":{"enabled":false,"bucketCount":null},"replication":{"durability":null},"ledger":{"mode":"off"},"stats":null,"createdAt":"2026-11-02T10:00:00Z"}]}`,
+		"/api/v1/tasks/9": `{"id":9,"kind":"database.create","state":"failed","progress":{"percent":40,"currentStep":"Create the tables","steps":[]},"error":{"code":"sql_error","message":"relation \"t\" already exists"},
+ "subject":{"type":"database","id":"sales"},"detail":null,"cancellable":false,"createdAt":"2026-11-28T10:00:00Z","updatedAt":"2026-11-28T10:01:00Z","createdBy":"root_admin"}`,
+		"/api/v1/tasks": `{"items":[{"id":9,"kind":"database.create","state":"running","progress":{"percent":40},"subject":{"id":"sales"},"createdBy":"root_admin","updatedAt":"2026-11-28T10:01:00Z"},
+ {"id":8,"kind":"rebalance","state":"done","progress":{"percent":100},"subject":null,"createdBy":"system","updatedAt":"2026-11-28T09:00:00Z"}],"nextCursor":null}`,
+		"/api/v1/cluster": `{"name":"prod","health":"degraded","version":"0.1.0","databaseCount":2,"openAlerts":1,"managerLeader":{"serverId":"10.0.0.2","address":"10.0.0.2:8091"},"mapGroupAvailable":true,
+ "servers":{"live":1,"draining":1},"rebalance":{"needed":true,"running":false,"reasons":["serverAdded"]},"updatedAt":"2026-11-28T10:00:00Z"}`,
+		"/api/v1/alerts": `{"items":[{"id":3,"severity":"critical","state":"open","title":"Group without standby","serverId":null,"databaseName":"sales","raisedAt":"2026-11-28T08:00:00Z"}],"nextCursor":null}`,
+	}
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request, body []byte) {
+		if a, ok := answers[r.URL.Path]; ok {
+			writeJSONBody(w, 200, a)
+			return
+		}
+		problem(w, 404, "not_found", "no such answer")
+	})
+	e := newEnv(t, f)
+	for _, c := range []struct {
+		name string
+		args []string
+	}{
+		{"server-list", []string{"server", "list"}},
+		{"database-list", []string{"database", "list"}},
+		{"task-show", []string{"task", "show", "9"}},
+		{"task-list", []string{"task", "list"}},
+		{"cluster-status", []string{"cluster", "status"}},
+		{"alert-list", []string{"alert", "list"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			code, out, errs := e.run(c.args...)
+			if code != 0 {
+				t.Fatalf("exit %d %s", code, errs)
+			}
+			golden(t, c.name+".txt", out)
+			code, out, _ = e.run(append(c.args, "--json")...)
+			if code != 0 {
+				t.Fatal(code)
+			}
+			golden(t, c.name+".json", out)
+		})
+	}
+}
