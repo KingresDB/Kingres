@@ -596,3 +596,57 @@ describe('accessibility', () => {
     expect(await axe(await dialog())).toHaveNoViolations()
   })
 })
+
+// Finding N13: the epoch card of the Witnesses tab shows a frozen log and offers to resend the closing statement and to give the start up.
+describe('the epoch of the aggregate log', () => {
+  const frozenView = (db: string) => ({
+    database: db,
+    epoch: 1,
+    origin: `ledger.example.test/kingres/a/${'ab'.repeat(32)}`,
+    nextEpoch: 2,
+    nextOrigin: `ledger.example.test/kingres/a/${'cd'.repeat(32)}`,
+    witnessed: true,
+    waiting: false,
+    closingSize: null,
+    closingRoot: null,
+    frozen: true,
+    frozenHead: `7:${'ef'.repeat(32)}`,
+  })
+
+  it('says that the log is frozen, and abandon and resend call the server', async () => {
+    const calls: string[] = []
+    mockServer.use(
+      http.get('*/api/v1/databases/:db/ledger/aggregate-epoch', ({ params }) =>
+        HttpResponse.json(frozenView(String(params.db))),
+      ),
+      http.post('*/api/v1/databases/:db/ledger/aggregate-epoch/abandon', async ({ request }) => {
+        calls.push('abandon ' + JSON.stringify(await request.json()))
+        return HttpResponse.json({ ...frozenView('shop'), frozen: false, frozenHead: null })
+      }),
+      http.post('*/api/v1/databases/:db/ledger/aggregate-epoch/resend', () => {
+        calls.push('resend')
+        return HttpResponse.json({
+          ...frozenView('shop'),
+          accepted: [],
+          behind: ['w2'],
+          resent: ['w1'],
+        })
+      }),
+    )
+    const user = userEvent.setup()
+    await open([{ name: 'w1' }])
+    const card = await screen.findByTestId('epoch-card')
+    expect(await within(card).findByTestId('epoch-frozen')).toHaveTextContent(/Frozen/)
+    await user.click(within(card).getByRole('button', { name: /Send the closing statement again/ }))
+    expect(await within(card).findByTestId('epoch-notice')).toHaveTextContent(
+      /1 witness\(es\) have it, 1 still behind/,
+    )
+    await user.click(within(card).getByRole('button', { name: /Give up the start/ }))
+    const d = await dialog()
+    await user.type(within(d).getByRole('textbox', { name: /Type/i }), 'shop')
+    await user.click(within(d).getByRole('button', { name: /Give up the start/ }))
+    await waitFor(() => expect(calls.some((c) => c.startsWith('abandon'))).toBe(true))
+    expect(calls[0]).toBe('resend')
+    expect(calls[1]).toContain('"confirm":"shop"')
+  })
+})

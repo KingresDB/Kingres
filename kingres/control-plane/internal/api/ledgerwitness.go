@@ -134,6 +134,9 @@ type LedgerAggregateEpoch struct {
 	// ClosingSize and ClosingRoot are what the closing statement named (null before a start closed the log).
 	ClosingSize *int64  `json:"closingSize"`
 	ClosingRoot *string `json:"closingRoot"`
+	// Frozen is true while a start of a new epoch holds the open log at FrozenHead ("<size>:<root in hex>", null when not frozen).
+	Frozen     bool    `json:"frozen"`
+	FrozenHead *string `json:"frozenHead"`
 }
 
 // LedgerAggregateEpochRequest is the body of startLedgerAggregateEpoch.
@@ -143,6 +146,12 @@ type LedgerAggregateEpochRequest struct {
 	Confirm string `json:"confirm"`
 	// ConfirmHead is "<size>:<root in hex>" of the head the operator expects to close: required when the witness policy has no threshold, checked whenever given.
 	ConfirmHead string `json:"confirmHead,omitempty"`
+}
+
+// LedgerAggregateEpochAbandonRequest is the body of abandonLedgerAggregateEpochStart.
+type LedgerAggregateEpochAbandonRequest struct {
+	Reason  string `json:"reason"`
+	Confirm string `json:"confirm"`
 }
 
 // LedgerAggregateEpochResult is the answer of startLedgerAggregateEpoch.

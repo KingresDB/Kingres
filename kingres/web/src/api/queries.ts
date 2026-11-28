@@ -139,6 +139,7 @@ export const keys = {
   ledgerPublication: ['ledgerPublication'] as const,
   ledgerAnchorTargets: ['ledgerAnchorTargets'] as const,
   ledgerWitnesses: ['ledgerWitnesses'] as const,
+  ledgerEpoch: (name: string) => ['ledger', name, 'epoch'] as const,
   ledgerClientKeys: (name: string) => ['ledger', name, 'clientKeys'] as const,
   alerts: ['alerts'] as const,
   logs: ['logs'] as const,
@@ -715,6 +716,15 @@ export const useLedgerWitnesses = (enabled: MaybeRefOrGetter<boolean> = true) =>
     queryFn: endpoints.listLedgerWitnesses,
     refetchInterval: every(POLL.normal),
     enabled: computed(() => toValue(enabled)),
+  })
+
+/** 0.35.0: the epoch of the aggregate log of a database (frozen or not). */
+export const useLedgerAggregateEpoch = (name: MaybeRefOrGetter<string>) =>
+  useQuery({
+    queryKey: computed(() => keys.ledgerEpoch(toValue(name))),
+    queryFn: () => endpoints.getLedgerAggregateEpoch(toValue(name)),
+    refetchInterval: every(POLL.normal),
+    enabled: computed(() => toValue(name) !== ''),
   })
 
 /** 0.11.0: the client keys of a database (a server may answer 422 `unsupported_operation`: extension older than 0.3, or not built). */

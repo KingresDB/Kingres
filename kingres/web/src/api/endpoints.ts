@@ -848,6 +848,30 @@ export const endpoints = {
   updateLedgerWitnessSettings: (body: S['LedgerWitnessSettingsUpdate']) =>
     j(api.PUT('/ledger/witness-settings', { body })),
   getLedgerWitnessPolicy: () => j(api.GET('/ledger/witness-policy')),
+  /** 0.35.0: the origins of the next epoch of the aggregate log of a database, and whether a start froze it. */
+  getLedgerAggregateEpoch: (databaseName: string) =>
+    j(
+      api.GET('/databases/{databaseName}/ledger/aggregate-epoch', {
+        params: { path: { databaseName } },
+      }),
+    ),
+  abandonLedgerAggregateEpochStart: (
+    databaseName: string,
+    body: S['LedgerAggregateEpochAbandonRequest'],
+  ) =>
+    j(
+      api.POST('/databases/{databaseName}/ledger/aggregate-epoch/abandon', {
+        params: { path: { databaseName } },
+        body,
+      }),
+    ),
+  resendLedgerAggregateEpochClosing: (databaseName: string) =>
+    j(
+      api.POST('/databases/{databaseName}/ledger/aggregate-epoch/resend', {
+        params: { path: { databaseName } },
+        body: {} as never,
+      }),
+    ),
   getLedgerAggregate: (databaseName: string, size?: number) =>
     j(
       api.GET('/databases/{databaseName}/ledger/aggregate', {

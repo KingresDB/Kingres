@@ -261,6 +261,7 @@ export const ALERT_KIND_LABEL: Record<AlertKind, string> = {
   ledgerWitnessRefused: 'A ledger witness refused a checkpoint',
   ledgerWitnessBelowThreshold: 'A ledger checkpoint has too few witness cosignatures',
   ledgerWitnessStale: 'The witness cosignatures of the ledger are getting old',
+  ledgerEpochStartFrozen: 'A new epoch of the ledger is half started and the log is frozen',
   certificateAuthorityUnavailable: 'The certificate authority is unavailable',
   partitionsAheadLow: 'Partitions ahead are running low',
   partitionPolicyFailed: 'A partitioning policy failed',
@@ -384,6 +385,8 @@ const ALERT_KIND_HINT: Partial<Record<AlertKind, string>> = {
     'The newest aggregate checkpoint has fewer valid cosignatures than the threshold of the witness policy, so an auditor who requires that many will refuse it. Look at which witness does not answer.',
   ledgerWitnessStale:
     'The newest witness cosignature is at 80 percent of the maximum age of the policy. After that an auditor refuses the checkpoint as stale; the server asks the witnesses again every few minutes.',
+  ledgerEpochStartFrozen:
+    'A start of a new epoch of the aggregate log froze the log at the head the witnesses hold and has not finished: nothing new is published for this database until it does. Finish it by starting the epoch again once the new origin is declared as a successor at enough witnesses, resend the closing statement to witnesses that are behind, or give the start up - which is only possible while no witness recorded the closing statement. All three are on the Witnesses tab of the Ledger page.',
 }
 
 /** The extra sentence for an alert kind, or null. */
@@ -502,6 +505,8 @@ export const AUDIT_ACTION_LABEL: Record<AuditAction, string> = {
   removeLedgerWitness: 'Remove a ledger witness',
   updateLedgerWitnessSettings: 'Change the ledger witness policy settings',
   startLedgerAggregateEpoch: 'Start a new epoch of the aggregate log',
+  abandonLedgerAggregateEpochStart: 'Give up a started epoch of the aggregate log',
+  resendLedgerAggregateEpochClosing: 'Send the closing statement of the epoch again',
   testLedgerAnchorTarget: 'Test a ledger anchor target',
   anchorLedgerNow: 'Anchor the ledger now',
   retryLedgerAnchor: 'Retry a ledger anchor',

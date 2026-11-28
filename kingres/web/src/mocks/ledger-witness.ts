@@ -175,6 +175,29 @@ export function witnessHandlers(): Partial<Record<OperationId, Handler>> {
         resent: [],
       })
     },
+    abandonLedgerAggregateEpochStart: (c) => {
+      const db = c.params.databaseName ?? ''
+      const b = (c.body ?? {}) as S['LedgerAggregateEpochAbandonRequest']
+      if (b.confirm !== db)
+        throw problem('validation_failed', 'confirm must equal the database name.')
+      throw problem(
+        'ledger_epoch_refused',
+        'the start cannot be abandoned: no start is under way. Nothing was changed.',
+      )
+    },
+    resendLedgerAggregateEpochClosing: (c) => {
+      const db = c.params.databaseName ?? ''
+      const w = stateOf(c)
+      return ok({
+        ...epochView(
+          db,
+          w.items.some((x) => x.enabled),
+        ),
+        accepted: [],
+        behind: [],
+        resent: [],
+      })
+    },
     getLedgerWitnessPolicy: (c) => {
       const w = stateOf(c)
       if (w.settings.threshold === 0)
@@ -246,5 +269,7 @@ function epochView(db: string, witnessed: boolean): S['LedgerAggregateEpoch'] {
     waiting: false,
     closingSize: null,
     closingRoot: null,
+    frozen: false,
+    frozenHead: null,
   }
 }

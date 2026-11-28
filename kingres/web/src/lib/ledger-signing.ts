@@ -255,4 +255,5 @@ export const LEDGER_ALERT_KINDS: readonly string[] = [
   'ledgerWitnessRefused',
   'ledgerWitnessBelowThreshold',
   'ledgerWitnessStale',
+  'ledgerEpochStartFrozen',
 ]
