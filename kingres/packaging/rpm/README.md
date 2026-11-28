@@ -46,7 +46,7 @@ To add a release, add a line to `targets.txt` (pull the tag, read the digest, re
 | Difference | Where | What |
 |---|---|---|
 | Build packages | `builder-packages.sh` | The same names on all targets (`gcc`, `meson`, `ninja-build`, `liburing-devel`, `numactl-devel`, ...). On the RHEL family they come from BaseOS, AppStream and CRB (the developer repository of the same distribution; `meson`, `ninja-build`, `liburing-devel` are in CRB); on Fedora from the `fedora` repository. `dnf` is dnf 4 on el9 and el10 and dnf5 on Fedora; the script uses only what both do |
-| rpmlint | `builder-packages.sh`, `make-rpm.sh`, `rpmlintrc` | rpmlint 1.11 (el9: `-f`), rpmlint 2.8 (el10) and 2.9 (Fedora): `-r` and `--ignore-unused-rpmlintrc`; the filters of `rpmlintrc` are one list |
+| rpmlint | `builder-packages.sh`, `make-rpm.sh`, `rpmlintrc` | rpmlint 1.11 (el9: `-f`), rpmlint 2.8 (el10, fc44) and 2.9 (fc45): `-r` and `--ignore-unused-rpmlintrc`; the filters of `rpmlintrc` are one list |
 | Login shell of the service user | `kingres.spec` | `/sbin/nologin` on el9 (kept, so that the el9 package is the one it was before the other targets), `/usr/sbin/nologin` on the others, where `/sbin` is a link to `/usr/sbin` by design |
 | Compiler standard | `builder-packages.sh` | Fedora builds with `-std=gnu17`, see "The C standard" |
 
@@ -185,7 +185,7 @@ future work.
 
 ## rpmlint
 
-`rpmlint` runs in the build (1.11 on el9, 2.8 on el10, 2.9 on Fedora; `-f` or `-r` with `rpmlintrc`); its output is in `rpmlint.txt` next to the package. The filtered
+`rpmlint` runs in the build (1.11 on el9, 2.8 on el10 and Fedora 44, 2.9 on Fedora 45; `-f` or `-r` with `rpmlintrc`); its output is in `rpmlint.txt` next to the package. The filtered
 messages and why:
 
 | Message | Why it is accepted |
@@ -197,6 +197,7 @@ messages and why:
 | `non-readable /etc/kingres/kingresd.env` (error) | The file may hold secrets: root only, 0600 |
 | `non-standard-dir-perm /var/lib/kingres` (error) | The directory holds the setup token, the CA key and the databases: 0750 |
 | `invalid-license` (warning) | rpmlint 1.11 knows only the old license names; the tag is the SPDX expression `AGPL-3.0-only AND PostgreSQL` |
+| `invalid-url` (warning, rpmlint 1.11) | rpmlint 1.11 opens the URL tag, so the result depends on the network of the build machine (a timeout was seen once); the URL is the repository of the project |
 | `spelling-error ... timepart`, `crypto-policy-non-compliance-openssl` (warnings) | `kingres_timepart` is an extension name; PostgreSQL's own `ssl_ciphers` setting is the administrator's |
 | `shared-library-not-executable` (error, rpmlint 2) | Libraries are 0644 as in the Debian package; the loader does not need the bit, and the mode is the same on every target |
 | `position-independent-executable-suggested` (warning, rpmlint 2) | The programs are built as the project's recipe builds them, with the same flags on every target and in the Debian package |

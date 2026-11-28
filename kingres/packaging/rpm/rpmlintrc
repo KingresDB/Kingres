@@ -53,3 +53,6 @@ addFilter("non-standard-gid")
 # ("does not interfere with the distribution's PostgreSQL packages"); the text is the same on every
 # target and is not reworded for one checker.
 addFilter("spelling-error .* distribution's")
+# rpmlint 1.11 (el9) opens the URL tag to check it, so the result depends on the network of the build
+# machine ("handshake operation timed out" was seen once); the URL is the project's repository.
+addFilter("invalid-url")
