@@ -8,6 +8,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -44,7 +46,10 @@ var (
 	ErrNotFrozen = errors.New("ledgerround: no epoch start is under way for this database (its aggregate log is not frozen)")
 	// ErrAbandonRefused: a witness recorded the closing statement or could not be asked, so the start cannot be abandoned; complete it with
 	// the same head.
-	ErrAbandonRefused = fmt.Errorf("%w: the start cannot be abandoned", ErrEpochRefused)
+	// ErrWitnessNotDeclared and ErrWitnessNoLog: the witness refused the dry run because the successor is not declared (403) or it does not follow the log (404).
+	ErrWitnessNotDeclared = errors.New("ledgerround: the witness does not accept the successor")
+	ErrWitnessNoLog       = errors.New("ledgerround: the witness does not follow the log")
+	ErrAbandonRefused     = fmt.Errorf("%w: the start cannot be abandoned", ErrEpochRefused)
 )
 
 // Frozen tells whether an epoch start froze the aggregate log (an open log with the marker in its detail).
@@ -92,12 +97,48 @@ func withoutFreeze(detail string) string {
 	return detail
 }
 
-func withFreeze(detail, head string) string {
+func withFreeze(detail, head string, sent []string) string {
 	d := withoutFreeze(detail)
 	if d != "" {
 		d += " "
 	}
-	return d + freezeToken + " " + head
+	d += freezeToken + " " + head
+	if len(sent) > 0 {
+		esc := make([]string, len(sent))
+		for i, n := range sent {
+			esc[i] = url.QueryEscape(n)
+		}
+		d += " sent=" + strings.Join(esc, ",")
+	}
+	return d
+}
+
+// frozenSent reads the names of the witnesses the closing statement was (about to be) sent to, from the marker.
+func frozenSent(detail string) []string {
+	var out []string
+	for _, t := range strings.Fields(detail) {
+		if rest, ok := strings.CutPrefix(t, "sent="); ok {
+			for _, e := range strings.Split(rest, ",") {
+				if n, err := url.QueryUnescape(e); err == nil && n != "" {
+					out = append(out, n)
+				}
+			}
+		}
+	}
+	return out
+}
+
+func unionNames(a, b []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, n := range append(append([]string(nil), a...), b...) {
+		if !seen[n] {
+			seen[n] = true
+			out = append(out, n)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // AbandonAggregateEpochStart ends the freeze of the aggregate log of a database without an epoch change. It is allowed only while no
@@ -140,6 +181,20 @@ func (c *Collector) AbandonAggregateEpochStart(ctx context.Context, db, actor st
 		if err != nil {
 			return err
 		}
+		sentTo := map[string]bool{}
+		for _, n := range frozenSent(open.Detail) {
+			sentTo[n] = true
+		}
+		asked := map[string]bool{}
+		for _, h := range heads {
+			asked[h.Witness] = true
+		}
+		// a witness that was sent the statement and is disabled or removed now is not asked, and may have recorded it (finding N15)
+		for n := range sentTo {
+			if !asked[n] {
+				return fmt.Errorf("%w: the statement was sent to the witness %s, which is disabled or removed now and cannot be asked; enable it again, or complete the start with the same head %s", ErrAbandonRefused, n, head)
+			}
+		}
 		for _, h := range heads {
 			recorded, cerr := ew.EpochCheck(ctx, h.Witness, note)
 			switch {
@@ -147,6 +202,10 @@ func (c *Collector) AbandonAggregateEpochStart(ctx context.Context, db, actor st
 				return fmt.Errorf("%w: the witness %s recorded the closing statement; complete the start with the same head %s", ErrAbandonRefused, h.Witness, head)
 			case errors.Is(cerr, ErrWitnessUnknown):
 				return fmt.Errorf("%w: it is not known whether the witness %s recorded the closing statement (%v); try again when it answers", ErrAbandonRefused, h.Witness, cerr)
+			case sentTo[h.Witness] && (errors.Is(cerr, ErrWitnessNotDeclared) || errors.Is(cerr, ErrWitnessNoLog)):
+				// it was sent the statement and now says it does not accept or follow: its configuration changed after it recorded the statement, or it
+				// never did; that cannot be told from here
+				return fmt.Errorf("%w: the witness %s was sent the closing statement and now refuses the dry run (%v): its configuration may have changed after it recorded the statement, so it is not known whether it did", ErrAbandonRefused, h.Witness, cerr)
 			}
 			// any other answer is a refusal of the statement: that witness did not record it
 		}

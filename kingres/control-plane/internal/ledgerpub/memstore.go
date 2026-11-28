@@ -371,6 +371,7 @@ func (m *MemStore) SetState(_ context.Context, term scheduler.Term, logID int64,
 		return fmt.Errorf("%w: a closed log stays closed", ErrConflict)
 	}
 	r.State, r.Detail = state, detail
+	r.UpdatedAt = m.now()
 	if state == StateClosed && r.ClosedAt == nil {
 		t := m.now()
 		r.ClosedAt = &t

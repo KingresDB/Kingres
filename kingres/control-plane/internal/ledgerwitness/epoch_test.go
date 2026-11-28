@@ -113,7 +113,7 @@ func TestAStaleHeadIsNotAHead(t *testing.T) {
 	}
 	e.clk.Add(2 * time.Hour)
 	heads, _, _ = e.svc.EpochHeads(bg, e.pub.log.Origin, keys)
-	if len(heads) != 1 || !strings.Contains(heads[0].Err, "maximum age") {
+	if len(heads) != 1 || !heads[0].Stale || heads[0].Err != "" || heads[0].Size < 1 {
 		t.Fatalf("a head cosigned two hours ago was accepted with a maximum age of one: %+v", heads)
 	}
 }
@@ -273,3 +273,32 @@ func TestTheRefreshWaitsLongerThanTheWitnessReusesItsCosignature(t *testing.T) {
 }
 
 func ptrString(s string) *string { return &s }
+
+// N13: a freeze that lasts more than a few minutes is an alert that says what to do, and it clears when the freeze ends.
+func TestAFrozenAggregateLogRaisesAnAlertThatClearsWhenTheFreezeEnds(t *testing.T) {
+	e := newEnv(t)
+	e.add("w1", 21, true)
+	e.pub.publish(3, e.clk.Now())
+	_ = e.pass()
+	frozen := "epoch-closing 3:" + strings.Repeat("00", 32)
+	if err := e.pub.store.SetState(bg, 1, e.pub.log.ID, ledgerpub.StateActive, frozen); err != nil {
+		t.Fatal(err)
+	}
+	e.clk.Add(FrozenAlertAfter - time.Minute)
+	_ = e.pass()
+	if e.al.has(AlertEpochStartFrozen) {
+		t.Fatal("an alert before the freeze lasted long enough")
+	}
+	e.clk.Add(2 * time.Minute)
+	_ = e.pass()
+	if !e.al.has(AlertEpochStartFrozen) {
+		t.Fatal("no alert for a freeze that lasts")
+	}
+	if err := e.pub.store.SetState(bg, 1, e.pub.log.ID, ledgerpub.StateActive, ""); err != nil {
+		t.Fatal(err)
+	}
+	_ = e.pass()
+	if e.al.has(AlertEpochStartFrozen) {
+		t.Fatal("the alert stays after the freeze ended")
+	}
+}

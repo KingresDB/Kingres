@@ -40,6 +40,9 @@ type memWitnesses struct {
 	failClose map[string]bool
 	// failCheck makes the dry run not get an answer from these witnesses
 	failCheck map[string]bool
+	// stale makes every head Stale (cosigned longer ago than the maximum age); disabled leaves witnesses out of EpochHeads (and of EpochCheck)
+	stale    bool
+	disabled map[string]bool
 	// checks counts the dry runs, closes the closing statements that reached a witness
 	checks, closes int
 }
@@ -134,7 +137,10 @@ func (m *memWitnesses) EpochHeads(_ context.Context, origin string, _ []ed25519.
 	defer m.mu.Unlock()
 	var out []EpochHead
 	for _, w := range m.ws {
-		h := EpochHead{Witness: w.name}
+		if m.disabled[w.name] {
+			continue
+		}
+		h := EpochHead{Witness: w.name, Stale: m.stale}
 		if st := w.states[origin]; st == nil {
 			h.None = true
 		} else {
@@ -647,6 +653,9 @@ func (m *memWitnesses) EpochCheck(_ context.Context, name string, statement []by
 			return false, err
 		}
 		d := witness.CloseLog(w.logFor(c.Old), w.states[c.Old], w.states[c.New], statement, m.e.now)
+		if d.Status == 403 {
+			return false, fmt.Errorf("%w: %s", ErrWitnessNotDeclared, d.Reason)
+		}
 		if d.Status != 200 {
 			return false, errors.New("the witness " + name + " would refuse: " + d.Reason)
 		}

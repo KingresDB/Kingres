@@ -207,16 +207,16 @@ func (c *Collector) closeAtWitnesses(ctx context.Context, pc ledgersign.PubConte
 		size int64
 		root string
 	}
+	frozenAt, frozen := frozenHead(old.Detail)
 	count := map[hk]int{}
 	for _, h := range heads {
-		if h.None || h.Err != "" {
+		if !h.usable(frozen) {
 			continue
 		}
 		count[hk{h.Size, string(h.Root)}]++
 	}
 	var best hk
 	bestN := 0
-	frozenAt, frozen := frozenHead(old.Detail)
 	if frozen {
 		// a start froze the log at this head (N9): it is reused, whatever else the witnesses hold now
 		size, root, ok := parseHead(frozenAt)
@@ -271,8 +271,9 @@ func (c *Collector) closeAtWitnesses(ctx context.Context, pc ledgersign.PubConte
 	// the dry run (N9): nothing is sent and nothing is frozen unless at least `need` of the witnesses that hold the head would record the
 	// statement (one that has it already counts: a repeat)
 	would := 0
+	var willSend []string
 	for _, h := range heads {
-		if h.None || h.Err != "" || h.Size != best.size || string(h.Root) != best.root {
+		if !h.usable(frozen) || h.Size != best.size || string(h.Root) != best.root {
 			continue
 		}
 		if _, err := ew.EpochCheck(ctx, h.Witness, raw); err != nil {
@@ -280,13 +281,16 @@ func (c *Collector) closeAtWitnesses(ctx context.Context, pc ledgersign.PubConte
 			continue
 		}
 		would++
+		willSend = append(willSend, h.Witness)
 	}
 	if would < need {
-		return epochClosing{behind: behindOf(heads, best.size, best.root), refusals: out.refusals},
+		return epochClosing{behind: behindOf(heads, best.size, best.root, frozen), refusals: out.refusals},
 			fmt.Errorf("%w (%d of %d witnesses would record it, %d needed%s); nothing was sent and the log is not frozen", ErrCannotClose, would, len(heads), need, refusedNames(out.refusals))
 	}
-	if !frozen {
-		if err := c.cfg.Store.SetState(ctx, pc.Term, old.ID, old.State, withFreeze(old.Detail, headText)); err != nil {
+	// the freeze records whom the statement is about to be sent to (N15): the abandonment must know who may have recorded it
+	sent := unionNames(frozenSent(old.Detail), willSend)
+	if !frozen || len(sent) != len(frozenSent(old.Detail)) {
+		if err := c.cfg.Store.SetState(ctx, pc.Term, old.ID, old.State, withFreeze(old.Detail, headText, sent)); err != nil {
 			return out, err
 		}
 		if err := c.hook("after-freeze"); err != nil {
@@ -294,10 +298,12 @@ func (c *Collector) closeAtWitnesses(ctx context.Context, pc ledgersign.PubConte
 		}
 	}
 	for _, h := range heads {
-		if h.None || h.Err != "" || h.Size != best.size || string(h.Root) != best.root {
+		if !h.usable(frozen) || h.Size != best.size || string(h.Root) != best.root {
 			out.behind = append(out.behind, h.Witness)
 			if h.Err != "" {
 				out.refusals[h.Witness] = h.Err
+			} else if h.Stale && !frozen {
+				out.refusals[h.Witness] = "the checkpoint it serves was cosigned more than the maximum age of a cosignature ago"
 			}
 			continue
 		}
@@ -330,10 +336,10 @@ func refusedNames(refusals map[string]string) string {
 }
 
 // behindOf lists the witnesses that do not hold the head.
-func behindOf(heads []EpochHead, size int64, root string) []string {
+func behindOf(heads []EpochHead, size int64, root string, frozen bool) []string {
 	var out []string
 	for _, h := range heads {
-		if h.None || h.Err != "" || h.Size != size || string(h.Root) != root {
+		if !h.usable(frozen) || h.Size != size || string(h.Root) != root {
 			out = append(out, h.Witness)
 		}
 	}
