@@ -846,6 +846,12 @@ pgvector 0.8.7, pg_cron 1.6.8, pgaudit 18.1 (PostgreSQL 18.7) and 19.0 (PostgreS
 - `t/350_bundled_extensions.pl`: 116 tests on each major, passing (and `t/300` to `t/315` of the same suite on both majors). One test is a TODO: `check_cluster` reports a `mapGroup` extension as missing on the other nodes.
 - Not run: the Debian package of the extensions (`build-deb.sh` and `test-deb.sh` were not run with them), the compose test, and any cluster test of `kingresd` with the real files.
 
+### The run of 2026-11-28, second part (review fixes of the extension packaging)
+
+- Image builds of both majors from the dated Ubuntu snapshot, the extension step run as the unprivileged user `kingres-ext` with the regression tests in it (the sandbox of the build does not allow a network namespace: the warning appears, the network is not cut off there); the files pass the check against the registry without `KINGRES_EXT_ALLOW_UNPINNED`. Found and fixed on the way: the run path of every library was `/work/stage/opt/kingres/lib` (lintian `custom-library-search-path`), now `/opt/kingres/lib`; the tests of the build did not find libpq of the private copy when the prefix is not installed.
+- `check-bundled.sh --image` on both images: 64 checks, 0 failed. The Debian packages were made from the `/work` tree of the image build (the same bytes), lintian reports no error, `check-bundled.sh --deb` 53 checks, 0 failed, and `test-deb.sh` (install, cluster, restarts, upgrade, other major, remove, reinstall, purge) passes with 343 checks on each major. `test-release.sh` 70 checks, 0 failed (with the new refusal of KINGRES_EXT_ALLOW_UNPINNED). `stage-prebuilt.sh` staged the files of the image into a copy of the package tree: the same extension tree, and a file that was changed is refused.
+- `t/300` and `t/350` (122 tests) pass on both majors, with the role tests of pg_cron.
+- Not run: the compose test, a cluster test of `kingresd` with the real files, an RPM.
 ### The run of 2026-11-19 (kingres_shard 0.7, kingres_timepart 0.2, kingres_columnar 0.2)
 
 Same machine, one major at a time, one docker build at a time. PostgreSQL 18 from
