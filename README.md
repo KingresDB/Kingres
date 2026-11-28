@@ -28,9 +28,8 @@ carry the Debian packages, the container images and the signed checksums (how to
 check and install them: [kingres/docs/guide/install.md](kingres/docs/guide/install.md#download-a-release)).
 The release contains every phase of the roadmap except phase 8 (atomic visibility
 of distributed transactions and a multi-node ledger), which is in design and not
-Sharding,
-third-party extensions), which comes after the first release.  Sharding,
-query pushdown, table lifecycle, elasticity, distributed schemas, high
+built, and phase 15 (management of third-party extensions), which comes after it.
+Sharding, query pushdown, table lifecycle, elasticity, distributed schemas, high
 availability, the ledger with its verifier, signing and anchoring, the control
 plane and the console, analytics, configuration from the console and the export
 and import of tables and databases are built.  The README of the project states
