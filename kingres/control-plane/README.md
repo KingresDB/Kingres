@@ -3,7 +3,7 @@
 # kingresd: the KingresDB control plane
 
 `kingresd` is the control-plane server of KingresDB. It serves the management
-REST API that the web panel uses (`kingres-cli` is planned, not built, and will use it too)
+REST API that the web panel uses (`kingres-cli`, `cmd/kingres-cli`, uses it too)
 (`kingres/api/openapi.yaml`, conventions in `kingres/api/README.md`) and the
 embedded web panel, on one port (default `127.0.0.1:8091`). It runs on every
 server of a cluster.
