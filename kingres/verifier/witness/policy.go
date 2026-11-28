@@ -169,16 +169,38 @@ func (o Outcome) Reason() string {
 // the future rule against ref, and the caller must say that freshness was not checked. n must be a note whose text has been verified
 // against the log's key by the caller; the cosignatures are verified here over its text.
 func (p Policy) Evaluate(n *signednote.Note, ref time.Time, checkAge bool) Outcome {
+	tol := FutureSkew
+	if !checkAge {
+		tol = 0
+	}
+	return p.evaluate(n, ref, checkAge, tol)
+}
+
+// EvaluateAsOf judges the cosignatures as of a time the auditor states (--as-of): no cosignature may be dated after it (no tolerance), and
+// with checkAge the age rule applies at that time. The result reads "agreed by k witnesses as of asOf".
+func (p Policy) EvaluateAsOf(n *signednote.Note, asOf time.Time, checkAge bool) Outcome {
+	return p.evaluate(n, asOf, checkAge, 0)
+}
+
+// Newest returns the time of the newest valid cosignature of the policy's witnesses (false when there is none).
+func (p Policy) Newest(n *signednote.Note) (time.Time, bool) {
+	valid, _ := Verify(n, p.Witnesses)
+	var best int64
+	for _, v := range valid {
+		if v.Time > best {
+			best = v.Time
+		}
+	}
+	return time.Unix(best, 0), len(valid) > 0
+}
+
+func (p Policy) evaluate(n *signednote.Note, ref time.Time, checkAge bool, tol time.Duration) Outcome {
 	valid, wrong := Verify(n, p.Witnesses)
 	o := Outcome{Threshold: p.Threshold, Wrong: wrong, AgeChecked: checkAge}
 	have := map[string]bool{}
 	for _, v := range valid {
 		c := Counted{Name: v.Cosigner.Name, Time: v.Time}
 		t := time.Unix(v.Time, 0)
-		tol := FutureSkew
-		if !checkAge {
-			tol = 0 // as of a stated time: a cosignature dated after that time contradicts the statement
-		}
 		if t.After(ref.Add(tol)) {
 			c.Future = true
 			o.LaterThanRef = true

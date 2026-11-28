@@ -93,6 +93,7 @@ type pubInputs struct {
 	walk    *events.Walk // the events, read once and tolerantly (see events)
 	walkErr error
 	walked  bool
+	wit     witMode
 }
 
 // loadPubInputs reads --trust and --now and opens the source. A problem is an input error.
@@ -107,6 +108,10 @@ func loadPubInputsOpt(trustPath, source string, nowFlag nowArg, applyEvents bool
 		return nil, errors.New("missing --trust")
 	}
 	p := &pubInputs{spec: source}
+	var werr error
+	if p.wit, werr = nowFlag.wit.parse(); werr != nil {
+		return nil, werr
+	}
 	data, err := readArg(trustPath, trust.MaxFileSize)
 	if err != nil {
 		return nil, err
@@ -155,7 +160,7 @@ func (p *pubInputs) logIn(spec logSpec, src pubsrc.Source) *logInputs {
 	if src == nil {
 		src = p.src
 	}
-	return &logInputs{trust: p.trust, spec: spec, source: p.spec, dir: src, shared: true, now: p.now}
+	return &logInputs{trust: p.trust, spec: spec, source: p.spec, dir: src, shared: true, now: p.now, wit: p.wit}
 }
 
 // openLog is a log of the publication whose checkpoint was read and verified.

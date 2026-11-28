@@ -77,6 +77,7 @@ Commands:
   monitor       watch a publication for a rollback, a fork or a rewrite
   attestation   verify a client attestation of a ledger entry
   release       check the signed sums note of a release, and binaries against it
+  witness       check a checkpoint against the witness policy of a trust file
   trust         create (init), print (show) or follow the key events of (follow) a trust file
   version       print the version
 
@@ -159,6 +160,8 @@ func dispatch(args []string, stdout, stderr io.Writer, version string) int {
 		return e.runMonitor(args[1:])
 	case "attestation":
 		return e.runAttestation(args[1:])
+	case "witness":
+		return e.runWitness(args[1:])
 	case "release":
 		return e.runRelease(args[1:])
 	}
@@ -232,6 +235,7 @@ func (e *env) runProof(args []string) int {
 	epoch := fs.Uint64("epoch", 0, "with --bundle: the epoch of the chain log (default: the only one in the source)")
 	aggID := fs.String("aggregate-id", "", "with --bundle --log-leg aggregate: the aggregate id (default: the only one in the source)")
 	nowFlag := fs.String("now", "", "with --bundle: time for key validity windows, RFC 3339 (default: system clock)")
+	addWitnessFlags(fs)
 	var acceptEpoch logListFlag
 	fs.Var(&acceptEpoch, "accept-epoch-closed", "with --bundle --log-leg aggregate: the number of an epoch-closed event whose finding you accept (repeatable)")
 	if code, done := e.parseFlags(fs, args); done {

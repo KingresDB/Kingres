@@ -242,6 +242,7 @@ func (e *env) runAttestation(args []string) int {
 	rowHash := fs.String("row-hash", "", "expected row hash of the row proof")
 	opFlag := fs.String("op", "any", "expected operation of the row's entry: I, D or any")
 	nowFlag := fs.String("now", "", "time for key validity windows, RFC 3339 (default: system clock)")
+	addWitnessFlags(fs)
 	if code, done := e.parseFlags(fs, args); done {
 		return code
 	}

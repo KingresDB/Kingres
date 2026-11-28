@@ -500,6 +500,10 @@ func exitRows(x *exitEnv) []exitRow {
 	add(
 		row("runTrust:exitUsage#1", 2, "trust"),
 		row("runTrust:exitUsage#2", 2, "trust", "nonsense"),
+		row("runWitness:exitUsage#1", 2, "witness"),
+		row("runWitness:exitUsage#2", 2, "witness", "nonsense"),
+		row("runWitness:exitUsage#3", 2, "witness", "check", "a", "b"),
+		row("runWitness:exitUsage#4", 2, "witness", "check"),
 	)
 	pubB64 := b64(x.p.signer.pub)
 	init := func(more ...string) []string {
