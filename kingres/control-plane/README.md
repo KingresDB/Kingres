@@ -466,10 +466,10 @@ and "Results of the spikes and changes made by the code (phase 14c)").
 
 ## What is implemented
 
-The server implements revision **0.34.0** of the contract (178 operations, 142
+The server implements revision **0.35.0** of the contract (184 operations, 146
 paths). "Real" means the operation works against PostgreSQL or the local node
 state. An operation that a server does not implement answers, after authentication, CSRF and role checks,
-**HTTP 422 with `code: unsupported_operation`**, which every authenticated operation lists. **178 of 178 operations are real; 0 answer "not yet".** The one exception inside an operation is the check `anchors` of `startLedgerVerification`, which answers 422 `unsupported_operation`.
+**HTTP 422 with `code: unsupported_operation`**, which every authenticated operation lists. **184 of 184 operations are real; 0 answer "not yet".** The one exception inside an operation is the check `anchors` of `startLedgerVerification`, which answers 422 `unsupported_operation`.
 
 | Tag | Real | Not yet |
 |---|---|---|
@@ -481,7 +481,7 @@ state. An operation that a server does not implement answers, after authenticati
 | Databases | `getDatabaseCreateOptions`, `listDatabases`, `createDatabase`, `getDatabase`, `dropDatabase`, `updateDatabase`, `getApproximateAggregates`, `configureApproximateAggregates` |  |
 | Schemas | `listSchemas`, `getSchema`, `distributeSchema`, `undistributeSchema`, `moveSchema` |  |
 | Shards | `getBucketDistribution`, `listColocationGroups`, `listBuckets`, `previewBucketSplit`, `splitBucket` |  |
-| Ledger | `getLedgerStatus`, `listLedgerBlocks`, `listLedgerDigests`, `generateLedgerDigest`, `startLedgerVerification`, `listLedgerStatus`, `createInclusionProof`, `listLedgerVerifications`, `getLedgerVerification`, `getLedgerSettings`, `updateLedgerSettings`, `getLedgerSigning`, `createLedgerSigningKey`, `retireLedgerSigningKey`, `revokeLedgerSigningKey`, `getLedgerTrustFile`, `getLedgerPublication`, `getLedgerAggregate`, `listLedgerAggregates`, `listLedgerAnchorTargets`, `createLedgerAnchorTarget`, `getLedgerAnchorTarget`, `updateLedgerAnchorTarget`, `deleteLedgerAnchorTarget`, `testLedgerAnchorTarget`, `listLedgerAnchors`, `anchorLedgerNow`, `retryLedgerAnchor`, `downloadLedgerAnchor`, `listLedgerClientKeys`, `registerLedgerClientKey`, `revokeLedgerClientKey`, `setTableSignaturePolicy`, `upgradeLedgerExtension`, `createLedgerBundle`, `getLedgerBundle`, `acknowledgeLedgerDivergence` | |
+| Ledger | `getLedgerStatus`, `listLedgerBlocks`, `listLedgerDigests`, `generateLedgerDigest`, `startLedgerVerification`, `listLedgerStatus`, `createInclusionProof`, `listLedgerVerifications`, `getLedgerVerification`, `getLedgerSettings`, `updateLedgerSettings`, `getLedgerSigning`, `createLedgerSigningKey`, `retireLedgerSigningKey`, `revokeLedgerSigningKey`, `getLedgerTrustFile`, `getLedgerPublication`, `getLedgerAggregate`, `listLedgerAggregates`, `listLedgerAnchorTargets`, `createLedgerAnchorTarget`, `getLedgerAnchorTarget`, `updateLedgerAnchorTarget`, `deleteLedgerAnchorTarget`, `testLedgerAnchorTarget`, `listLedgerAnchors`, `anchorLedgerNow`, `retryLedgerAnchor`, `downloadLedgerAnchor`, `listLedgerClientKeys`, `registerLedgerClientKey`, `revokeLedgerClientKey`, `setTableSignaturePolicy`, `upgradeLedgerExtension`, `createLedgerBundle`, `getLedgerBundle`, `acknowledgeLedgerDivergence`, `listLedgerWitnesses`, `addLedgerWitness`, `updateLedgerWitness`, `removeLedgerWitness`, `updateLedgerWitnessSettings`, `getLedgerWitnessPolicy` | |
 | Tables | `getTable`, `distributeTable`, `enableTableLedger`, `listTables`, `previewTableChange`, `listRelatedTables`, `undistributeTable`, `alterTableDistribution`, `listTablePartitions`, `createTablePartition`, `attachTablePartition`, `detachTablePartition`, `dropTablePartition`, `setTableStorage`, `setPartitionStorage`, `getPartitionPolicy`, `putPartitionPolicy`, `deletePartitionPolicy`, `runPartitionPolicy`, `listPartitionPolicyRuns`, `getPartitionPolicyRun`, `planPartitionPolicy` |  |
 | Grants | `listGrants`, `createGrant`, `revokeGrants`, `applyGrantTemplate` |  |
 | Health | `getHealth`, `getReadiness` |  |
@@ -3645,6 +3645,55 @@ The review ([report](../docs/reviews/2026-11-20-kingresd-anchoring-wiring-and-pu
 * **The record of what was published (P7A-11, P7A-14).** A write that fails (disk full, directory gone, more than 32 MiB) leaves the record in memory current and the file behind; nothing is signed, and the critical alert stands, until it is written (it is tried before the next signature). The rename is followed by a sync of the directory.
 * **Decisions (P7A-15).** Written in correction 244 of the design: paths of `credentialsPath` and `caBundlePath`, addresses as IPs, what `kingres_readonly` reads, the probe objects of the Test in a bucket with a compliance retention, and `anchor_minimum`. They are decisions that stand, not defects.
 * **Not done:** a recovery of the lost rows of the aggregate log and the events from a mirror (it would keep the history unbroken; ADR 0025 names it); a console action for the acceptance; a cluster test of a restore of `kingres_cp` from a backup.
+
+## Witnesses of the aggregate log (multi-node ledger, increment L-3; contract 0.35.0)
+
+Design: `docs/design/phase8-multinode-ledger.md` (3.3, 5.1, 7, 18) and ADR 0033. Package `internal/ledgerwitness`; the library that reads and writes the
+formats is the public package `kingres/verifier/witness` (C2SP tlog-cosignature, Ed25519, signed-note signature type 0x04; C2SP tlog-witness), which
+`kingres-witness` (the service, `kingres/witness`) and `kingres-verify` use too.
+
+- **What it is.** The operator lists witnesses (`addLedgerWitness`: a name, the submission URL, the verifier key that the witness's operator gave, an
+  operator text, the statement that the witness is independent of the operator of the log). The manager leader asks every enabled witness for a
+  cosignature of the newest checkpoint of every **aggregate** log (chain logs are not cosigned in this increment) with a consistency proof from the
+  size the witness cosigned last. The witness cosigns only an extension of what it holds, so a log that was rewritten, restored from an old backup or
+  forked is refused.
+- **The job `ledger.witness`** runs on the leader every 30 seconds. A pass reads the witnesses, the states and the newest checkpoints, asks the witnesses
+  side by side (up to 8; the logs of one witness one after the other), and then makes the alerts equal to the state. A witness is asked when it has not
+  cosigned the newest size, when it holds a larger tree than the checkpoint (a rollback shows at once), when it refused last time (one try a minute), and
+  when its cosignature is a quarter of `maxCosignatureAgeSeconds` old (the same checkpoint gets a cosignature of a later time, so that a log that does
+  not grow does not go stale for an auditor). Everything is idempotent: the witness holds a size, the store holds the cosignatures, a leader that takes
+  over asks for what is missing (a witness answers the size it holds with a 409 and the client goes on from it), and a request that is repeated gets a
+  cosignature of the same checkpoint, which replaces the stored one only when its time is newer.
+- **What is stored.** What a witness answers is data until it verifies: the line must verify under the key of the witness over the text of the checkpoint
+  that was sent, and its time must not be more than ten minutes in the future. Only then the cosignature (`kingres_cp.ledger_cosignature`, one for each
+  witness, log and size) and the state (`ledger_witness_state`) are written, in one transaction under the term of the leader and the revision of the
+  witness row (an answer to a request made for an old configuration, or for a witness that was removed, is dropped). Migration 0046.
+- **What is served.** The checkpoint of the publication (`<origin>/checkpoint`, the HTTP listener and `ledger.bundle.create`) carries the cosignature
+  lines after the lines of the log. The note in `ledger_checkpoint` is not changed (anchors, the state files and a re-signing at a key rotation work on
+  those bytes); the lines are added when the file is served. A note has room for 32 signature lines: the cosignatures with the oldest times are left out
+  first. `getLedgerAggregate` gains `witnessCosignatures` and `witnessSummary`.
+- **Failure.** A witness that does not answer keeps its old state, gets the error in `lastError` and is asked again after a backoff of 30 seconds that
+  doubles to ten minutes. A witness that **refuses** (400 or 422: the checkpoint is not an extension of what it holds, or smaller) is marked refused with
+  the kind `fork` or `rollback` and the alert `ledgerWitnessRefused` (critical) is raised; the log is **not** stopped in this increment. The alert clears
+  when the witness accepts. A refusal is what a restored backup of the system database looks like to a witness (ADR 0025): the way out for the
+  operator is a new epoch of the aggregate log with the closing statement of `kingres/verifier/witness` (epoch.go); the publisher does not start one
+  yet.
+- **Alerts** (contract 0.35.0): `ledgerWitnessRefused`; `ledgerWitnessBelowThreshold` (warning: the newest checkpoint is older than ten minutes or three
+  passes and has fewer counted cosignatures than the threshold); `ledgerWitnessStale` (warning: the newest cosignature is at 80 percent of the maximum
+  age). The last two are judged only with a threshold above 0 and a valid policy.
+- **Settings** (`updateLedgerWitnessSettings`): `threshold` (k, 0 = no policy; the witnesses are still asked), `maxCosignatureAgeSeconds` (default 86400),
+  `maxCosignatureSkewSeconds` (300) and `assumedColluding` (f). A policy that `kingres-verify` would not accept is refused with 422
+  `ledger_witness_policy_invalid`: k must be more than half of the enabled witnesses (two disjoint sets of k witnesses can each cosign another history),
+  and with f above 0, 2k - n must be above f; a k below floor(2n/3) + 1 is a warning. Adding or enabling a witness and changing the settings are
+  checked; removing or disabling one is not (it could lock the operator out), and the summary of `listLedgerWitnesses` then says the policy is not valid.
+  `getLedgerWitnessPolicy` gives the member `witness_policy` for the trust file of an auditor.
+- **What project-run witnesses prove.** In this release every witness is run by the project or by the operator of the cluster: **one trust domain** with
+  the party the witnesses are meant to constrain. They show that the formats, the quorum and freshness rules and the failure handling work. They do not
+  protect against the operator of the cluster. `listLedgerWitnesses` counts the enabled witnesses and those stated independent (`summary.independent`);
+  with none the console says "no independent witness". The shipped trust file has no witness policy.
+- **Egress.** A request goes to the host and port of the witness's URL and no other; it follows no redirect; the URL is https, or http for a loopback IP
+  address; a host name that resolves to a loopback, link-local or unspecified address is refused (the rule of the anchoring, `ledgeranchor.Egress`).
+
 ## Table lifecycle (contract 0.14.0, increment 9.6 of the shard design)
 
 `distributeTable` (changed: a table with rows can be distributed), `undistributeTable`, `alterTableDistribution` and the five partition operations

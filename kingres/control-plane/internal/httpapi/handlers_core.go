@@ -56,6 +56,9 @@ func (s *Server) handlers() map[string]handlerFunc {
 	for k, v := range s.ledgerSigningHandlers() {
 		m[k] = v
 	}
+	for k, v := range s.ledgerWitnessHandlers() {
+		m[k] = v
+	}
 	for k, v := range s.ledgerAnchorHandlers() {
 		m[k] = v
 	}

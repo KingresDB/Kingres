@@ -104,6 +104,8 @@ type Deps struct {
 	LedgerSigning LedgerSigner
 	// LedgerAnchoring serves the anchor targets and the anchor records of the ledger (phase 7, step 10); nil makes them answer "not supported".
 	LedgerAnchoring LedgerAnchoring
+	// LedgerWitnesses serves the witnesses of the ledger and the settings of their policy (contract 0.35.0); nil makes them answer "not supported".
+	LedgerWitnesses LedgerWitnesses
 	// Config serves the Configuration operations (phase 13); nil makes them answer "not supported".
 	Config *pgconfig.Leader
 	// LocalSettings serves getThisServerSettings and updateThisServerSettings;
