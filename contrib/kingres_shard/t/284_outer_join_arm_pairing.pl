@@ -97,6 +97,9 @@ my @wrong = (
 	[ 'closed, rows, RIGHT JOIN', q{SELECT a.k AS ak, b.k AS bk, c.k AS ck FROM public.c RIGHT JOIN (public.a CROSS JOIN public.b) ON c.k = a.k AND c.k = b.k WHERE a.k <= 6 AND b.k <= 6 ORDER BY 1, 2}, 1 ],
 	[ 'closed, rows, FULL JOIN', q{SELECT a.k AS ak, b.k AS bk, c.k AS ck FROM (public.a CROSS JOIN public.b) FULL JOIN public.c ON c.k = a.k AND c.k = b.k WHERE a.k <= 6 AND b.k <= 6 ORDER BY 1, 2, 3}, 1 ],
 	[ 'closed, rows, the nullable arm is the arm of c and d', q{SELECT a.k AS ak, c.k AS ck, d.k AS dk FROM public.a LEFT JOIN (public.c CROSS JOIN public.d) ON a.k = c.k AND a.k = d.k WHERE a.k <= 6 ORDER BY 1, 2, 3}, 1 ],
+	# a second outer join whose ON clause equates its table with both keys again must not align the arm of the first one
+	[ 'closed, rows, two outer joins that each equate both keys', q{SELECT a.k AS ak, b.k AS bk, c.k AS ck, d.k AS dk FROM public.a CROSS JOIN public.b LEFT JOIN public.c ON c.k = a.k AND c.k = b.k LEFT JOIN public.d ON d.k = a.k AND d.k = b.k WHERE a.k <= 6 AND b.k <= 6 ORDER BY 1, 2}, 1 ],
+	[ 'partial aggregation, two outer joins that each equate both keys', q{SELECT count(*), count(c.k), count(d.k) FROM public.a CROSS JOIN public.b LEFT JOIN public.c ON c.k = a.k AND c.k = b.k LEFT JOIN public.d ON d.k = a.k AND d.k = b.k}, 0 ],
 	# a partial aggregation
 	[ 'partial aggregation, count(*)', q{SELECT count(*) FROM public.a CROSS JOIN public.b LEFT JOIN public.c ON c.k = a.k AND c.k = b.k}, 0 ],
 	[ 'partial aggregation, count of the matched', q{SELECT count(*), count(c.k), sum(a.x + b.y) FROM public.a CROSS JOIN public.b LEFT JOIN public.c ON c.k = a.k AND c.k = b.k}, 0 ],
