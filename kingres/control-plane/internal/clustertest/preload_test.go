@@ -13,7 +13,9 @@ import (
 	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clustertest"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extregistry"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fault"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 )
 
 // Phase 15, the preload allowlist on a cluster of three servers with a standby for every group (design extension-management-phase15.md, "Preload
@@ -159,6 +161,17 @@ func putPreload(t *testing.T, leader *clustertest.Node, libs []string, restart b
 }
 
 func TestPreloadChangeOrderAndRollbackOnACluster(t *testing.T) {
+	// The test adds a library that the registry lists and that is not in the fixed head. Since 0.1.0 the head holds pg_stat_statements, the only library
+	// that the registry has, so there is nothing to add until the first extension that needs its library (pgaudit, pg_cron) is in the registry.
+	extra := false
+	for _, l := range extregistry.Default().PreloadLibraries() {
+		if !strings.Contains(","+instance.PreloadLibraries+",", ","+l+",") {
+			extra = true
+		}
+	}
+	if !extra {
+		t.Skip("no entry of the registry has a library outside the fixed head of the preload list (pg_stat_statements is in it); the first extension that needs preload turns this test on")
+	}
 	c := sharedCluster(t)
 	leader := c.Nodes[0]
 	nodes := readNodes(t, leader)
@@ -182,7 +195,7 @@ func TestPreloadChangeOrderAndRollbackOnACluster(t *testing.T) {
 	if !strings.HasPrefix(fixed, "kingres_shard,kingres_ledger") {
 		t.Fatalf("the fixed head %q", fixed)
 	}
-	lib := "pg_stat_statements"
+	lib := extraLibrary()
 	check := func(what, wantExtra string) {
 		t.Helper()
 		extra, servers := preloadLists(t, leader)
@@ -296,4 +309,14 @@ func TestPreloadChangeOrderAndRollbackOnACluster(t *testing.T) {
 	}
 	sort.Strings(names)
 	t.Logf("instances %s", strings.Join(names, ","))
+}
+
+// extraLibrary is a library that the registry lets an operator add and that is not in the fixed head.
+func extraLibrary() string {
+	for _, l := range extregistry.Default().PreloadLibraries() {
+		if !strings.Contains(","+instance.PreloadLibraries+",", ","+l+",") {
+			return l
+		}
+	}
+	return ""
 }
