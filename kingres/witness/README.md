@@ -28,6 +28,7 @@ origin. `epochs: true` lets the witness accept a closing statement (an epoch cha
 |---|---|
 | `POST /add-checkpoint` | tlog-witness: old size, proof, checkpoint; 200 cosignature line, 400, 403, 404, 409 (`text/x.tlog.size`), 422 |
 | `POST /kingres-close-log` | the project's call: a closing statement of an epoch (library `epoch.go`); the old log is closed, one successor only |
+| `POST /kingres-close-log-check` | the dry run of the call above: the same decision, nothing recorded, no limit spent; 200 `would-record` or `already-recorded`, or the refusal the real call would give |
 | `GET /<sha256 of origin>/checkpoint` | tlog-witness monitoring: the latest cosigned checkpoint with the lines of the log and of this witness |
 | `GET /healthz` | `ok` |
 

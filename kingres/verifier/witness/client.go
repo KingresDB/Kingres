@@ -135,6 +135,25 @@ func (c *Client) CloseLog(ctx context.Context, statement []byte) error {
 	return nil
 }
 
+// CheckCloseLog is the dry run of CloseLog: it records nothing at the witness. It returns recorded true when the witness has the statement
+// recorded already, false when it would record it; a statement it would refuse is a *Refused error.
+func (c *Client) CheckCloseLog(ctx context.Context, statement []byte) (recorded bool, err error) {
+	status, _, ans, err := c.post(ctx, c.Submission+PathCloseLogCheck, statement)
+	if err != nil {
+		return false, err
+	}
+	if status != http.StatusOK {
+		return false, &Refused{Status: status, Text: clip(ans)}
+	}
+	switch strings.TrimSpace(string(ans)) {
+	case CheckAlreadyRecorded:
+		return true, nil
+	case CheckWouldRecord:
+		return false, nil
+	}
+	return false, &Refused{Status: status, Text: "an answer that is not one of the dry run: " + clip(ans)}
+}
+
 // Latest fetches the latest checkpoint the witness holds for an origin (the monitoring call). A 404 is ErrNeverCosigned.
 func (c *Client) Latest(ctx context.Context, origin string) ([]byte, error) {
 	base := c.Monitoring

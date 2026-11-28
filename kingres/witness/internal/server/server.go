@@ -97,6 +97,7 @@ func (s *Service) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST "+witness.PathAddCheckpoint, s.addCheckpoint)
 	mux.HandleFunc("POST "+witness.PathCloseLog, s.closeLog)
+	mux.HandleFunc("POST "+witness.PathCloseLogCheck, s.closeLogCheck)
 	mux.HandleFunc("GET /{hash}/checkpoint", s.monitor)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -301,8 +302,15 @@ func (s *Service) addCheckpoint(w http.ResponseWriter, r *http.Request) {
 	reply(w, http.StatusOK, "", []byte(c.Line()))
 }
 
-func (s *Service) closeLog(w http.ResponseWriter, r *http.Request) {
-	if s.limited(w, s.ipAdd, s.remoteIP(r)) || s.limited(w, s.ipCls, s.remoteIP(r)) {
+func (s *Service) closeLog(w http.ResponseWriter, r *http.Request) { s.closeLogDo(w, r, false) }
+
+// closeLogCheck is the dry run of closeLog (finding N9): the same decision, written nowhere, answered 200 with "would-record" or
+// "already-recorded", or with the refusal the real call would give. It spends nothing of the close-log limits (only the per-address
+// request bucket), keeps no evidence, and does not count against the daily cap, so the cap can still refuse the real call.
+func (s *Service) closeLogCheck(w http.ResponseWriter, r *http.Request) { s.closeLogDo(w, r, true) }
+
+func (s *Service) closeLogDo(w http.ResponseWriter, r *http.Request, dry bool) {
+	if s.limited(w, s.ipAdd, s.remoteIP(r)) || (!dry && s.limited(w, s.ipCls, s.remoteIP(r))) {
 		return
 	}
 	body, ok := readBody(w, r, witness.MaxAnswerSize)
@@ -341,6 +349,14 @@ func (s *Service) closeLog(w http.ResponseWriter, r *http.Request) {
 	if st != nil && st.Closed != nil && st.Closed.Successor == cl.New {
 		// a repeat of an accepted statement does not count against the cap, and may complete a successor lost in a crash
 		dec := witness.CloseLog(lg, st, s.st.Get(cl.New), body, s.now())
+		if dry {
+			if dec.Status == http.StatusOK {
+				reply(w, http.StatusOK, "", []byte(witness.CheckAlreadyRecorded+"\n"))
+			} else {
+				reply(w, dec.Status, "", []byte(dec.Reason+"\n"))
+			}
+			return
+		}
 		if dec.Status == http.StatusOK && s.ensureSuccessor(st, lg) {
 			reply(w, http.StatusOK, "", []byte(dec.Reason+"\n"))
 			return
@@ -353,6 +369,14 @@ func (s *Service) closeLog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dec := witness.CloseLog(lg, st, s.st.Get(cl.New), body, s.now())
+	if dry {
+		if dec.Status == http.StatusOK && dec.Next != nil {
+			reply(w, http.StatusOK, "", []byte(witness.CheckWouldRecord+"\n"))
+		} else {
+			reply(w, dec.Status, "", []byte(dec.Reason+"\n"))
+		}
+		return
+	}
 	if dec.Evidence != "" {
 		s.evidence(r, dec.Evidence, cl.Old, dec.Reason, body)
 	}
