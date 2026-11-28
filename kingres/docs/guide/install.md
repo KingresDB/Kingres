@@ -128,6 +128,34 @@ docker exec kingres cat /var/lib/kingres/setup-token
 
 Open `http://127.0.0.1:8091/`, enter the token and create the cluster. Give `docker stop` time to shut the database down (`--stop-timeout 120`); use a volume with one major only. The image runs with a read-only root file system and no capabilities. By default the database accepts no network login: add rules on the console's network access page before other containers connect. The full list of settings, the volume layout and the three-node compose cluster are in [../../packaging/README.md](../../packaging/README.md).
 
+
+### On Windows
+
+The commands above are for a Linux shell. On Windows (Docker Desktop) three things differ:
+
+- **Git Bash.** Git Bash rewrites an argument that looks like a Unix path into a Windows path, so `docker exec kingres cat /var/lib/kingres/setup-token` fails with `cat: 'C:/Users/.../Git/var/lib/kingres/setup-token': No such file or directory`. Switch the rewriting off for the command, or double the first slash:
+
+  ```
+  MSYS_NO_PATHCONV=1 docker exec kingres cat /var/lib/kingres/setup-token
+  docker exec kingres cat //var/lib/kingres/setup-token
+  ```
+
+  PowerShell and CMD do not rewrite arguments and need no change.
+- **Loading the image.** In PowerShell or CMD, `docker load` reads the compressed archive itself; there is no `gunzip`: `docker load -i kingres-0.1.1-pg18-image.tar.gz`.
+- **Line continuation.** The backslash at the end of a line is bash only. In PowerShell put the command on one line, or end each line with a backtick. The ports stay bound to `127.0.0.1`:
+
+  ```
+  docker run -d --name kingres --stop-timeout 120 -p 127.0.0.1:8091:8091 -p 127.0.0.1:5432:5432 -v kingres-data:/var/lib/kingres kingres:0.1.1-pg18
+
+  docker run -d --name kingres --stop-timeout 120 `
+    -p 127.0.0.1:8091:8091 -p 127.0.0.1:5432:5432 `
+    -v kingres-data:/var/lib/kingres kingres:0.1.1-pg18
+
+  docker exec kingres cat /var/lib/kingres/setup-token
+  ```
+
+  (The first form and the second are the same command.) In CMD the continuation character is `^`.
+
 ## From source
 
 Two ways: build exactly what a release contains, or build a development tree.

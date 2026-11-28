@@ -234,6 +234,12 @@ docker run -d --name kingres --stop-timeout 120 \
 docker exec kingres cat /var/lib/kingres/setup-token      # the one-time token
 ```
 
+On Windows, Git Bash rewrites the path argument of `docker exec` into a Windows path (`cat: 'C:/Users/.../Git/var/lib/kingres/setup-token': No such file or directory`):
+use `MSYS_NO_PATHCONV=1 docker exec kingres cat /var/lib/kingres/setup-token` or `//var/lib/kingres/setup-token`.
+PowerShell and CMD need no change, but there `docker run` goes on one line (or uses a backtick, not a backslash, at
+the end of a line) and `docker load -i <file>.tar.gz` reads the archive without `gunzip`. The install guide
+([../docs/guide/install.md](../docs/guide/install.md), "On Windows") has the full example.
+
 `build-image.sh [--context DIR | --rev REV] [--tag TAG]` reads the version, the
 PostgreSQL version and the major from the context and passes them to the
 Dockerfile, which compares them with what the recipe found (a plain `docker
