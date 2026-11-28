@@ -173,6 +173,8 @@ check_eq "BUILD-INFO names the major" "${major}" "$(x sed -n 's/^PostgreSQL: .* 
 pg_version="$(x sed -n 's/^PostgreSQL: \(.*\) (major .*$/\1/p' /opt/kingres/share/BUILD-INFO)"
 check "BUILD-INFO says what the package name says (PostgreSQL ${pg_version})" test "${pg_version}" != ""
 check_eq "the server is that PostgreSQL" "postgres (PostgreSQL) ${pg_version}" "$(x /opt/kingres/bin/postgres --version)"
+check_eq "the build time of the package is the SOURCE_DATE_EPOCH of the build (the commit time)" "$(x sed -n 's/^SOURCE_DATE_EPOCH: //p' /opt/kingres/share/BUILD-INFO)" "$(x rpm -q --qf '%{BUILDTIME}' "${pkg}")"
+check_eq "the build host in the package is the fixed name" kingres-build "$(x rpm -q --qf '%{BUILDHOST}' "${pkg}")"
 check_eq "the server's major is the one in the package name" "${major}" \
     "$(x /opt/kingres/bin/postgres --version | sed -n 's/^postgres (PostgreSQL) \([0-9][0-9]*\).*/\1/p')"
 check_eq "system user (uid below 1000, nologin)" "yes /sbin/nologin /var/lib/kingres" \
@@ -356,14 +358,25 @@ if [ -n "${upgrade_rpm}" ] && [ "${node_down}" -eq 0 ]; then
     docker cp "${upgrade_rpm}" "${name}:/tmp/kingres2.rpm"
     sh_ 'echo "# local change" >>/etc/kingres/kingresd.env'
     env_modified=1
-    pm_before_up="$(postmaster_pid)"
+    # A service that was stopped on purpose stays stopped over an upgrade (try-restart).
+    x systemctl stop kingres
+    check_eq "service stopped for maintenance before the upgrade" inactive "$(x systemctl is-active kingres || true)"
     check "dnf install of the next release" x dnf -y install /tmp/kingres2.rpm
     check_eq "version after upgrade" "${up_vr}" "$(rpm_state "${pkg}")"
     check_eq "only one release of the package is installed" 1 "$(x rpm -q "${pkg}" | wc -l)"
-    check_eq "service active after upgrade" active "$(x systemctl is-active kingres)"
+    check_eq "a service that was stopped stays stopped over the upgrade" inactive "$(x systemctl is-active kingres || true)"
+    check "... and no database process was started by it" sh_ '! pgrep -x postgres && ! pgrep -x kingresd'
+    x systemctl start kingres
+    check_eq "service active after start" active "$(x systemctl is-active kingres)"
     wait_ready
     wait_for "database is back after the upgrade" 60 db_up
-    check "the database was restarted by the upgrade (a new postmaster)" test "$(postmaster_pid)" != "${pm_before_up}"
+    # A running service is restarted by an upgrade (a reinstall of the same package runs the same scriptlets).
+    pm_before_up="$(postmaster_pid)"
+    check "dnf reinstall of the next release while the service runs" x dnf -y reinstall /tmp/kingres2.rpm
+    check_eq "service active after the reinstall" active "$(x systemctl is-active kingres)"
+    wait_ready
+    wait_for "database is back after the restart" 60 db_up
+    check "the database was restarted by the upgrade of a running service (a new postmaster)" test "$(postmaster_pid)" != "${pm_before_up}"
     flow_check_api "after upgrade"
     flow_check_data "after upgrade"
     check "local configuration change kept" sh_ 'grep -q "# local change" /etc/kingres/kingresd.env'

@@ -171,10 +171,11 @@ if [ "$1" -eq 1 ]; then
 fi
 if [ -d /run/systemd/system ]; then
     systemctl daemon-reload >/dev/null 2>&1 || :
-    # A restart only for an upgrade (new server programs must not run under an old
-    # postmaster); the database is shut down and started by the unit.
+    # An upgrade restarts a service that is running (new server programs must not run under
+    # an old postmaster; the database is shut down and started by the unit) and leaves a
+    # service that was stopped on purpose stopped: try-restart.
     if [ "$1" -ge 2 ]; then
-        systemctl restart kingres.service >/dev/null 2>&1 || :
+        systemctl try-restart kingres.service >/dev/null 2>&1 || :
     else
         systemctl start kingres.service >/dev/null 2>&1 || :
     fi

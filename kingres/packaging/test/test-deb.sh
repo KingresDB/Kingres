@@ -310,11 +310,24 @@ if [ -n "${work}" ] && [ "${node_down}" -eq 0 ]; then
     "${here}/../deb/build-deb.sh" --work "${work}" --revision 2 --out "${tmp}/up" >/dev/null
     docker cp "${tmp}/up/kingres_"*"-2_amd64.deb" "${name}:/tmp/kingres2.deb"
     sh_ 'echo "# local change" >>/etc/kingres/kingresd.env'
+    # A service that was stopped on purpose stays stopped over an upgrade (try-restart).
+    x systemctl stop kingres
+    check_eq "service stopped for maintenance before the upgrade" inactive "$(x systemctl is-active kingres || true)"
     check "apt-get install of revision 2" x apt-get install -y --no-install-recommends -o Dpkg::Options::=--force-confold /tmp/kingres2.deb
     check_eq "version after upgrade" "${base_version}-2" "$(x dpkg-query -W -f '${Version}' kingres)"
-    check_eq "service active after upgrade" active "$(x systemctl is-active kingres)"
+    check_eq "a service that was stopped stays stopped over the upgrade" inactive "$(x systemctl is-active kingres || true)"
+    check "... and no database process was started by it" sh_ '! pgrep -x postgres && ! pgrep -x kingresd'
+    x systemctl start kingres
+    check_eq "service active after start" active "$(x systemctl is-active kingres)"
     wait_ready
     wait_for "database is back after the upgrade" 60 db_up
+    # A running service is restarted by an upgrade (a reinstall runs the same maintainer scripts).
+    pm_before_up="$(postmaster_pid)"
+    check "apt-get install --reinstall of revision 2 while the service runs" x apt-get install -y --reinstall --no-install-recommends -o Dpkg::Options::=--force-confold /tmp/kingres2.deb
+    check_eq "service active after the reinstall" active "$(x systemctl is-active kingres)"
+    wait_ready
+    wait_for "database is back after the restart" 60 db_up
+    check "the database was restarted by the upgrade of a running service (a new postmaster)" test "$(postmaster_pid)" != "${pm_before_up}"
     flow_check_api "after upgrade"
     flow_check_data "after upgrade"
     check "local configuration change kept" sh_ 'grep -q "# local change" /etc/kingres/kingresd.env'
