@@ -417,7 +417,8 @@ if [ "${skip_rpm}" -eq 0 ]; then
         for f in kingres/packaging/rpm/Dockerfile kingres/packaging/rpm/make-rpm.sh kingres/packaging/rpm/kingres.spec kingres/packaging/build/man-pages.sh; do
             if ! g cat-file -e "${!want}:${f}" 2>/dev/null; then gate_fail "kingres-${m} (${!want:0:12}) has no ${f}: the RPM cannot be built from it (sync kingres-19 from kingres-18 first, or give --skip-rpm)"; fi
         done
-        if ! g show "${!want}:kingres/packaging/build/build.sh" 2>/dev/null | grep -q KINGRES_SKIP_SHLIBDEPS; then
+        g show "${!want}:kingres/packaging/build/build.sh" >"${tmp}/build-sh-${m}" 2>/dev/null || : >"${tmp}/build-sh-${m}"
+        if ! grep -q KINGRES_SKIP_SHLIBDEPS "${tmp}/build-sh-${m}"; then
             gate_fail "kingres-${m} (${!want:0:12}): build.sh does not know KINGRES_SKIP_SHLIBDEPS, which the RPM build needs"
         fi
     done

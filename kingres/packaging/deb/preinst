@@ -80,11 +80,11 @@ esac
 state_file=/run/kingres-upgrade-state
 rm -f "${state_file}"
 if [ "$1" = upgrade ] && [ -d /run/systemd/system ]; then
-    if systemctl is-active --quiet kingres.service; then
-        echo active >"${state_file}"
-    else
-        echo inactive >"${state_file}"
-    fi
+    # a service that is starting or reloading counts as running
+    case "$(systemctl is-active kingres.service 2>/dev/null || true)" in
+        active | activating | reloading) echo active >"${state_file}" ;;
+        *) echo inactive >"${state_file}" ;;
+    esac
 fi
 
 exit 0

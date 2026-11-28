@@ -55,10 +55,20 @@ else
     echo "DIFFERENT: the two builds of ${commit:0:12} differ" >&2
     exit 1
 fi
+# The build time of the package is read with rpm: the host's, or the one of the pinned AlmaLinux 9
+# image of the Dockerfile (nothing is installed there).
+got=""
 if command -v rpm >/dev/null; then
     got="$(rpm -qp --qf '%{BUILDTIME}' "${a}")"
-    [ "${got}" = "${want_epoch}" ] || { echo "BUILDTIME ${got} is not the commit time ${want_epoch}" >&2; exit 1; }
+elif command -v docker >/dev/null; then
+    image="$(sed -n 's/^ARG ALMA_IMAGE=//p' "${here}/Dockerfile")"
+    got="$(docker run --rm -v "$(dirname "${a}"):/pkg:ro" "${image}" rpm -qp --qf '%{BUILDTIME}' "/pkg/$(basename "${a}")")" || got=""
+fi
+if [ -z "${got}" ]; then
+    echo "SKIPPED: the BUILDTIME check (neither rpm nor docker could read the package); test-rpm.sh checks it on the installed package"
+elif [ "${got}" = "${want_epoch}" ]; then
     echo "BUILDTIME is the commit time (${want_epoch}): SOURCE_DATE_EPOCH is honoured"
 else
-    echo "rpm is not installed here: the BUILDTIME check is in test-rpm.sh"
+    echo "BUILDTIME ${got} is not the commit time ${want_epoch}" >&2
+    exit 1
 fi

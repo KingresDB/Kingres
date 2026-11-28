@@ -317,6 +317,11 @@ if [ -n "${work}" ] && [ "${node_down}" -eq 0 ]; then
     check_eq "version after upgrade" "${base_version}-2" "$(x dpkg-query -W -f '${Version}' kingres)"
     check_eq "a service that was stopped stays stopped over the upgrade" inactive "$(x systemctl is-active kingres || true)"
     check "... and no database process was started by it" sh_ '! pgrep -x postgres && ! pgrep -x kingresd'
+    # an aborted upgrade, removal or deconfigure leaves the old package as it was: it starts nothing
+    for a in abort-upgrade abort-remove abort-deconfigure; do
+        check "the postinst called with ${a} does not start a service that was stopped on purpose" sh_ \
+            '/var/lib/dpkg/info/kingres.postinst "$1" 0.0.1 >/dev/null 2>&1; ! pgrep -x kingresd && [ "$(systemctl is-active kingres || true)" != active ]' _ "${a}"
+    done
     x systemctl start kingres
     check_eq "service active after start" active "$(x systemctl is-active kingres)"
     wait_ready
