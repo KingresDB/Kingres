@@ -20885,6 +20885,7 @@ DECLARE
     v_f      pg_catalog.text;
     v_use    pg_catalog.record;
     v_ref    pg_catalog.jsonb;
+    v_who    pg_catalog.text;
     v_major  pg_catalog.int4 := pg_catalog.current_setting('server_version_num')::pg_catalog.int4 OPERATOR(pg_catalog./) 10000;
 BEGIN
     IF kingres.internal_session_forwarded() THEN
@@ -20925,6 +20926,13 @@ BEGIN
         SELECT e.extname::pg_catalog.text AS extname, e.extversion INTO r FROM pg_catalog.pg_extension e WHERE e.extname OPERATOR(pg_catalog.=) v_cur;
         IF kingres.internal_ext_is_own(r.extname) THEN
             CONTINUE;
+        END IF;
+        -- the schema that the extension really has (the one the control file fixes, the one of a CASCADE, the one of an update): the check of the statement saw only the one that it names
+        SELECT kingres.internal_schema_open_holder(e.extnamespace) INTO v_who FROM pg_catalog.pg_extension e WHERE e.extname OPERATOR(pg_catalog.=) r.extname;
+        IF v_who IS NOT NULL THEN
+            RAISE EXCEPTION 'extension "%" cannot be made in schema "%": % (a role that is not a superuser can create objects in it)', r.extname,
+                (SELECT n.nspname FROM pg_catalog.pg_extension e JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) e.extnamespace WHERE e.extname OPERATOR(pg_catalog.=) r.extname), v_who
+                USING ERRCODE = 'KE005', HINT = 'Give the schema to a superuser and REVOKE CREATE ON SCHEMA from PUBLIC and from the roles that are not superusers.';
         END IF;
         v_entry := kingres.internal_registry_entry(r.extname);
         SELECT x.version, x.state INTO v_row FROM kingres.extension_registry x WHERE x.name OPERATOR(pg_catalog.=) r.extname;
@@ -21641,16 +21649,27 @@ BEGIN
     END LOOP;
 
     -- the parent of a pg_partman set: it creates and drops the partitions by its own functions (the no-overlap rule keeps the extension out, a set that was made before is met here)
+    -- the schema of the extension; without the extension only a table that a superuser made in the schema partman counts (a table of that name that another role made is
+    -- no registry of a pg_partman set)
     SELECT n.nspname INTO v_pm FROM pg_catalog.pg_extension e JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) e.extnamespace WHERE e.extname OPERATOR(pg_catalog.=) 'pg_partman';
-    v_pm := COALESCE(v_pm, 'partman');
-    IF pg_catalog.to_regclass(pg_catalog.format('%I.part_config', v_pm)) IS NOT NULL THEN
+    IF v_pm IS NULL AND EXISTS (SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace
+                                  JOIN pg_catalog.pg_roles r ON r.oid OPERATOR(pg_catalog.=) c.relowner
+                                 WHERE n.nspname OPERATOR(pg_catalog.=) 'partman' AND c.relname OPERATOR(pg_catalog.=) 'part_config' AND c.relkind OPERATOR(pg_catalog.=) 'r' AND r.rolsuper) THEN
+        v_pm := 'partman';
+    END IF;
+    IF v_pm IS NOT NULL THEN
         BEGIN
+          IF pg_catalog.to_regclass(pg_catalog.format('%I.part_config', v_pm)) IS NOT NULL THEN
             EXECUTE pg_catalog.format('SELECT EXISTS (SELECT 1 FROM %I.part_config c WHERE c.parent_table OPERATOR(pg_catalog.=) $1)', v_pm)
                INTO v_found
               USING (SELECT n.nspname OPERATOR(pg_catalog.||) '.' OPERATOR(pg_catalog.||) c.relname
                        FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace
                       WHERE c.oid OPERATOR(pg_catalog.=) p_relid::pg_catalog.oid);
+          END IF;
         EXCEPTION WHEN OTHERS THEN
+            -- the answer is not known (no SELECT on the table, another shape): the table is refused rather than let through
+            RETURN QUERY SELECT 'blocker'::pg_catalog.text, 'partman_parent'::pg_catalog.text, p_relid::pg_catalog.regclass::pg_catalog.text,
+                                v_pfx OPERATOR(pg_catalog.||) pg_catalog.format('it cannot be told whether the table is the parent of a pg_partman set (%s); SELECT on %I.part_config is needed', SQLERRM, v_pm);
             v_found := false;
         END;
         IF v_found THEN
@@ -21753,6 +21772,57 @@ SELECT r.name::pg_catalog.text, r.version
 $$;
 REVOKE ALL ON FUNCTION kingres.internal_package_targets() FROM PUBLIC;
 
+-- The libraries that the managed extensions need preloaded (needsPreload), normalized.
+CREATE FUNCTION kingres.internal_package_libraries()
+    RETURNS SETOF text
+    LANGUAGE sql STABLE
+    SET search_path = pg_catalog, kingres, pg_temp
+    AS $$
+SELECT DISTINCT pg_catalog.regexp_replace(pg_catalog.regexp_replace(lib.value, '^\$libdir/', ''), '\.so$', '')
+  FROM kingres.extension_registry r
+  CROSS JOIN LATERAL kingres.internal_registry_entry(r.name::pg_catalog.text) AS e(entry)
+  CROSS JOIN LATERAL pg_catalog.jsonb_array_elements_text(e.entry OPERATOR(pg_catalog.->) 'preload') AS lib(value)
+ WHERE r.state OPERATOR(pg_catalog.=) 'managed' AND (e.entry OPERATOR(pg_catalog.->>) 'needsPreload') OPERATOR(pg_catalog.=) 'true';
+$$;
+REVOKE ALL ON FUNCTION kingres.internal_package_libraries() FROM PUBLIC;
+
+-- Who can plant objects in a schema that an extension runs its script in: the owner (unless a superuser, the caller or pg_database_owner), PUBLIC or a role
+-- (the same set) that holds CREATE.  NULL when nobody can.  The event trigger of CREATE EXTENSION and ALTER EXTENSION asks it about the schema the extension
+-- has, the C check of the statement asked about the schema that the statement names.
+CREATE FUNCTION kingres.internal_schema_open_holder(p_schema oid)
+    RETURNS text
+    LANGUAGE plpgsql STABLE
+    SET search_path = pg_catalog, kingres, pg_temp
+    AS $$
+DECLARE
+    v_owner pg_catalog.oid;
+    v_me    pg_catalog.oid := (SELECT r.oid FROM pg_catalog.pg_roles r WHERE r.rolname OPERATOR(pg_catalog.=) current_user);
+    v_who   pg_catalog.text;
+BEGIN
+    SELECT n.nspowner INTO v_owner FROM pg_catalog.pg_namespace n WHERE n.oid OPERATOR(pg_catalog.=) p_schema;
+    IF NOT FOUND THEN
+        RETURN NULL;
+    END IF;
+    SELECT r.rolname INTO v_who
+      FROM pg_catalog.pg_roles r
+     WHERE r.oid OPERATOR(pg_catalog.=) v_owner AND NOT r.rolsuper AND r.oid OPERATOR(pg_catalog.<>) v_me AND r.rolname OPERATOR(pg_catalog.<>) 'pg_database_owner';
+    IF v_who IS NOT NULL THEN
+        RETURN v_who OPERATOR(pg_catalog.||) ' owns it';
+    END IF;
+    SELECT CASE WHEN a.grantee OPERATOR(pg_catalog.=) 0 THEN 'PUBLIC' ELSE g.rolname::pg_catalog.text END INTO v_who
+      FROM pg_catalog.pg_namespace n,
+           LATERAL pg_catalog.aclexplode(COALESCE(n.nspacl, pg_catalog.acldefault('n', n.nspowner))) a
+      LEFT JOIN pg_catalog.pg_roles g ON g.oid OPERATOR(pg_catalog.=) a.grantee
+     WHERE n.oid OPERATOR(pg_catalog.=) p_schema AND a.privilege_type OPERATOR(pg_catalog.=) 'CREATE'
+       AND (a.grantee OPERATOR(pg_catalog.=) 0
+            OR (NOT g.rolsuper AND g.oid OPERATOR(pg_catalog.<>) v_me AND g.rolname OPERATOR(pg_catalog.<>) 'pg_database_owner'))
+     ORDER BY a.grantee
+     LIMIT 1;
+    RETURN v_who;
+END;
+$$;
+REVOKE ALL ON FUNCTION kingres.internal_schema_open_holder(oid) FROM PUBLIC;
+
 -- The list of libraries of a shared_preload_libraries value, in order, without spaces and quotes.
 CREATE FUNCTION kingres.internal_preload_list(p_value text)
     RETURNS text[]
@@ -21779,6 +21849,7 @@ DECLARE
     v_loc   pg_catalog.int4;
     v_mine  pg_catalog.text[];
     v_list  pg_catalog.text[];
+    v_pkg   pg_catalog.text;
 BEGIN
     PERFORM kingres.internal_require_superuser();
     SELECT l.node_id INTO v_loc FROM kingres.local_node l;
@@ -21808,6 +21879,16 @@ BEGIN
                 IF NOT (x.lib OPERATOR(pg_catalog.=) ANY (v_list)) THEN
                     check_name := 'extension_library_not_loaded'; node_id := n.id; object := x.name::pg_catalog.text;
                     detail := pg_catalog.format('extension %s needs the library %s in shared_preload_libraries, and node %s (%s) has not loaded it', x.name, x.lib, n.id, n.role);
+                    RETURN NEXT;
+                END IF;
+            END LOOP;
+            -- the files of the libraries of every managed extension must be the same as here (a standby that could not be asked at its registration is met here)
+            FOR x IN SELECT t.name, kingres.internal_ext_package(t.name) AS mine FROM kingres.internal_package_targets() t ORDER BY t.name LOOP
+                v_pkg := kingres.internal_exec_scalar(n.id, pg_catalog.format('SELECT kingres.internal_ext_package(%L)', x.name));
+                IF v_pkg IS DISTINCT FROM x.mine OR x.mine OPERATOR(pg_catalog.~~) '%=missing%' THEN
+                    check_name := 'extension_package_differs'; node_id := n.id; object := x.name::pg_catalog.text;
+                    detail := pg_catalog.format('the libraries of extension %s on node %s (%s) are not those of this node (%s here, %s there)', x.name, n.id, n.role,
+                                                CASE WHEN x.mine = '' THEN '(no library)' ELSE x.mine END, COALESCE(NULLIF(v_pkg, ''), '(no library or no answer)'));
                     RETURN NEXT;
                 END IF;
             END LOOP;

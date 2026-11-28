@@ -811,11 +811,13 @@ library in `shared_preload_libraries`.
 ## The feature lock
 
 When `kingres_shard` 0.10 is installed in the database and an extension that it manages locks the feature `sketch`
-(`kingres.feature_locked('sketch')` names it; design/extension-management-phase15.md, "Feature sets and mutual locks"), the functions that start a sketch (\`hll_empty\`, \`tdigest_empty\`, \`topn_empty\`, and the first call of every sketch aggregate of a group: \`hll_add_agg\`, \`approx_count_distinct\`, \`tdigest_agg\`, \`approx_percentile\`, \`topn_add_agg\` and the union aggregates) and, in \`kingres_shard\`, \`SET kingres_shard.count_distinct_mode = approximate\` (a \`SET\` of a session in a transaction; a value from a configuration file or \`ALTER DATABASE\` is not checked)
+(`kingres.feature_locked('sketch')` names it; design/extension-management-phase15.md, "Feature sets and mutual locks"), the functions that start a sketch (`hll_empty`, `tdigest_empty`, `topn_empty`, and the first call of every sketch aggregate of a group: `hll_add_agg`, `approx_count_distinct`, `tdigest_agg`, `approx_percentile`, `topn_add_agg` and the union aggregates) and, in `kingres_shard`, `SET kingres_shard.count_distinct_mode = approximate` (a `SET` of a session in a transaction; a value from a configuration file or `ALTER DATABASE` is not checked)
 refuse with SQLSTATE `KE007` (the extension named in the message, its reason in the DETAIL, the remedy in the HINT). Without
 `kingres_shard`, or before its 0.10, nothing is locked. The check (`src/feature_guard.h`, the same file in `kingres_columnar`,
 `kingres_ledger`, `kingres_sketch` and `kingres_shard`) reads `kingres.extension_registry` directly: it needs no SQL function, no
-privilege on the schema and no new version of the extension, and it does not take the shared feature lock of `kingres_shard`, so an
-action that starts while an extension is being switched on may still see the state before the switch.
+privilege on the schema and no new version of the extension, and, when `kingres_shard` is installed, the guard of an entry point takes its shared feature lock first (held to the end of the transaction), so the switch-on of an
+extension that needs the feature free waits for the action and then sees what it made (`KE006`). It trusts only the table that `kingres_shard` made: the schema and the table
+must belong to a superuser, the table must be an ordinary table and its columns must have the types of `kingres.extension_registry`; a table of that name that anything else
+made is ignored, so it can neither lock nor crash.
 
-Functions that read or change a sketch that exists are not locked. The feature \`pushdown\` is the same for \`SET kingres_shard.shippable_extensions\` to anything but \`none\`; the default (\`all\`) is not changed by a lock.
+Functions that read or change a sketch that exists are not locked. The input functions that rebuild a sketch from its text or binary form (`hll_in`, `topn_from_bytea` and the like) are not guarded either: a lock stops a sketch from being started, not one from being restored. A plan that was cached before the lock and a `SET` that comes from `ALTER DATABASE` or `ALTER ROLE` are met by the guards at run time (the first call of an aggregate), not at the `SET`. The feature `pushdown` is the same for `SET kingres_shard.shippable_extensions` to anything but `none`; the default (`all`) is not changed by a lock.

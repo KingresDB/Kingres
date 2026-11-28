@@ -3004,11 +3004,12 @@ it has been looked at, not by how likely it is to be wrong.
 ## The feature lock
 
 When `kingres_shard` 0.10 is installed in the database and an extension that it manages locks the feature `ledger`
-(`kingres.feature_locked('ledger')` names it; design/extension-management-phase15.md, "Feature sets and mutual locks"), the entry point that puts a table under the ledger (\`kingres.ledger_enable\`, through \`ledger_register_table\`) and
-refuse with SQLSTATE `KE007` (the extension named in the message, its reason in the DETAIL, the remedy in the HINT). Without
+(`kingres.feature_locked('ledger')` names it; design/extension-management-phase15.md, "Feature sets and mutual locks"), the entry point that puts a table under the ledger (`kingres.ledger_enable`, through `ledger_register_table`) refuses with SQLSTATE `KE007` (the extension named in the message, its reason in the DETAIL, the remedy in the HINT). Without
 `kingres_shard`, or before its 0.10, nothing is locked. The check (`src/feature_guard.h`, the same file in `kingres_columnar`,
 `kingres_ledger`, `kingres_sketch` and `kingres_shard`) reads `kingres.extension_registry` directly: it needs no SQL function, no
-privilege on the schema and no new version of the extension, and it does not take the shared feature lock of `kingres_shard`, so an
-action that starts while an extension is being switched on may still see the state before the switch.
+privilege on the schema and no new version of the extension, and, when `kingres_shard` is installed, the guard of an entry point takes its shared feature lock first (held to the end of the transaction), so the switch-on of an
+extension that needs the feature free waits for the action and then sees what it made (`KE006`). It trusts only the table that `kingres_shard` made: the schema and the table
+must belong to a superuser, the table must be an ordinary table and its columns must have the types of `kingres.extension_registry`; a table of that name that anything else
+made is ignored, so it can neither lock nor crash.
 
 A ledger table that exists keeps its chain, its capture and its verification while the feature is locked.

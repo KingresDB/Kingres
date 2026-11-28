@@ -1463,7 +1463,8 @@ check_standby_packages(const char *host, int port, const KsNode *primary)
 		spi_run("SELECT " KINGRES_SHARD_SCHEMA ".internal_ext_package($1)", SPI_OK_SELECT, 1, argtypes, values);
 		mine = pstrdup(SPI_getvalue(SPI_tuptable->vals[0], SPI_tuptable->tupdesc, 1));
 		theirs = ask_node(host, port, psprintf("SELECT " KINGRES_SHARD_SCHEMA ".internal_ext_package(%s)", quote_literal_cstr(name)), &err);
-		if (theirs == NULL || strcmp(mine, theirs) != 0)
+		/* a library that is missing on both sides is not the same file, it is no file */
+		if (theirs == NULL || strcmp(mine, theirs) != 0 || strstr(mine, "=missing") != NULL)
 			ereport(ERROR,
 					(errcode(ERRCODE_KINGRES_EXT_NODES_DIFFER),
 					 errmsg("the libraries of extension \"%s\" on standby %s:%d are not those of this node", name, host, port),
@@ -1472,29 +1473,38 @@ check_standby_packages(const char *host, int port, const KsNode *primary)
 	}
 	if (primary != NULL)
 	{
+		/*
+		 * The libraries that the standby must preload: those of the primary of its group that belong to KingresDB (kingres_*), and those that a managed
+		 * extension needs (needsPreload in the registry).  Other libraries of the primary (auto_explain, a hook of the site) are its own business: a
+		 * standby of a cluster that was registered before phase 15 keeps working.  Names are compared without "$libdir/" and the suffix.
+		 */
 		char	   *plist = ask_node(primary->host, primary->port, "SELECT pg_catalog.current_setting('shared_preload_libraries')", NULL);
 		char	   *slist = ask_node(host, port, "SELECT pg_catalog.current_setting('shared_preload_libraries')", NULL);
 		List	   *want = NIL;
-		List	   *have = NIL;
+		List	   *managed = NIL;
 		char	   *pcopy;
-		char	   *scopy;
+		char	   *mcopy;
+		char	   *mlibs;
 
+		spi_run("SELECT COALESCE(pg_catalog.string_agg(l, ','), '') FROM " KINGRES_SHARD_SCHEMA ".internal_package_libraries() AS l", SPI_OK_SELECT, 0, NULL, NULL);
+		mlibs = pstrdup(SPI_getvalue(SPI_tuptable->vals[0], SPI_tuptable->tupdesc, 1));
 		if (plist != NULL && slist != NULL)
 		{
 			pcopy = pstrdup(plist);
-			scopy = pstrdup(slist);
-			if (SplitIdentifierString(pcopy, ',', &want) && SplitIdentifierString(scopy, ',', &have))
+			mcopy = pstrdup(mlibs);
+			if (SplitIdentifierString(pcopy, ',', &want) && SplitIdentifierString(mcopy, ',', &managed))
 			{
 				foreach(l1, want)
 				{
-					bool		found = false;
+					char	   *lib = kingres_shard_normalize_library((const char *) lfirst(l1));
+					bool		needed = strncmp(lib, "kingres_", 8) == 0;
 
-					foreach(l2, have)
-						found = found || strcmp((const char *) lfirst(l1), (const char *) lfirst(l2)) == 0;
-					if (!found)
+					foreach(l2, managed)
+						needed = needed || strcmp(kingres_shard_normalize_library((const char *) lfirst(l2)), lib) == 0;
+					if (needed && !kingres_shard_preload_has(slist, lib))
 						ereport(ERROR,
 								(errcode(ERRCODE_KINGRES_EXT_PREREQUISITE),
-								 errmsg("standby %s:%d does not preload the library \"%s\", which the primary of its group does", host, port, (char *) lfirst(l1)),
+								 errmsg("standby %s:%d does not preload the library \"%s\", which the primary of its group does", host, port, lib),
 								 errdetail("The standby loads: %s.", slist[0] != '\0' ? slist : "(nothing)"),
 								 errhint("Set shared_preload_libraries on the standby to the list of its primary and restart it, then register it again.")));
 				}

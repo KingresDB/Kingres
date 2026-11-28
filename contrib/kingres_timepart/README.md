@@ -1295,8 +1295,7 @@ the entry points that make or run a policy refuse with SQLSTATE `KE007`, the ext
 DETAIL and the remedy in the HINT: `timepart_set_policy`, `create_time_partitions`, `drop_old_time_partitions`, `timepart_adopt`
 and `timepart_begin_run`. Reading, `timepart_unset_policy` and the functions of a run that has begun stay open, so a lock never
 stops the clean-up of what exists. Without `kingres_shard` (or before its 0.10) nothing is locked and the functions behave as in 0.3.
-The guard (`kingres.timepart__feature_guard()`) reads the lock without the shared feature lock of `kingres_shard`: an action that
-starts while an extension is being switched on may still see the state before the switch.
+The guard (`kingres.timepart__feature_guard()`) reads the lock without the shared feature lock of `kingres_shard` (the policy functions are SQL and the lock function is not open to a role): an action that starts while an extension is being switched on may still see the state before the switch.  While the lock holds, `timepart_begin_run` is refused too, so the background retention and creation of partitions stop for the databases where it holds; the policies stay as they are and run again when the extension is switched off.  The internal functions (`timepart_create_one`, `timepart_retire_one`) are not guarded: they need the ownership of the table.
 
 ## Limits
 

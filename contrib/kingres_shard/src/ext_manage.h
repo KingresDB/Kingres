@@ -59,6 +59,10 @@ extern void kingres_shard_ext_proof_clear(void);
 /* The settings that the registry says to forward to the remote session of a statement (those of the listed entries and of the enabled fixtures); names only, kept for the backend. */
 extern const List *kingres_shard_ext_forwarded_settings(void);
 
+/* Library names as shared_preload_libraries and pg_proc.probin spell them: "$libdir/x", "x" and "x.so" are one library. */
+extern char *kingres_shard_normalize_library(const char *lib);
+extern bool kingres_shard_preload_has(const char *list, const char *lib);
+
 extern List *kingres_shard_ext_new_node_install(const char *host, int port);
 extern void kingres_shard_ext_new_node_record(KsConn *kc, List *names);
 

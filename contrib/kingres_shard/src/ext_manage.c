@@ -45,6 +45,7 @@
 #include "catalog/pg_authid_d.h"
 #include "catalog/pg_extension.h"
 #include "catalog/pg_namespace.h"
+#include "utils/varlena.h"
 #include "catalog/pg_type_d.h"
 #include "commands/extension.h"
 #include "common/cryptohash.h"
@@ -58,6 +59,7 @@
 #include "parser/parse_func.h"
 #include "storage/fd.h"
 #include "storage/lmgr.h"
+#include "storage/lock.h"
 #include "storage/proc.h"
 #include "utils/acl.h"
 #include "utils/builtins.h"
@@ -172,6 +174,7 @@ static const KsExtEntry ks_ext_fixtures[] = {
 	{"kingres_fx_pure", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, false, "1.0", false, "", "", "", "", "", "", "", "", "", "", 2, fx_versions},
 	{"kingres_fx_dep", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, false, "1.0", false, "", "", "", "", "", "", "", "", "", "", 2, fx_versions},
 	{"kingres_fx_lock", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_CONFLICTING, false, "1.0", false, "", "", "", "", "", "sharding,moves", "sharding", "", "", "", 2, fx_versions},
+	{"kingres_fx_lockcol", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_CONFLICTING, false, "1.0", false, "", "", "", "", "", "columnar", "columnar", "", "", "", 2, fx_versions},
 	{"kingres_fx_mapgroup", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_MAP_GROUP, KS_EXT_CLASS_PURETYPES, false, "1.0", false, "", "", "", "", "", "", "", "", "", "", 2, fx_versions},
 	{"kingres_fx_cascade", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, false, "1.0", false, "", "", "", "", "", "", "", "", "", "", 2, fx_versions},
 	{"kingres_fx_cascade2", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, false, "1.0", false, "", "", "", "", "", "", "", "", "", "", 2, fx_versions},
@@ -369,54 +372,94 @@ refuse_if_untrusted(const char *name)
 }
 
 /*
+ * The name of a library as shared_preload_libraries and pg_proc.probin may spell it: without "$libdir/" and without the suffix of shared libraries, so that
+ * "$libdir/pgaudit", "pgaudit" and "pgaudit.so" are one library.
+ */
+char *
+kingres_shard_normalize_library(const char *lib)
+{
+	const char *p = lib;
+	char	   *s;
+	size_t		n;
+	size_t		sl = strlen(DLSUFFIX);
+
+	if (strncmp(p, "$libdir/", 8) == 0)
+		p += 8;
+	s = pstrdup(p);
+	n = strlen(s);
+	if (n > sl && strcmp(s + n - sl, DLSUFFIX) == 0)
+		s[n - sl] = '\0';
+	return s;
+}
+
+/* Is the library in a shared_preload_libraries value (names compared as kingres_shard_normalize_library spells them)? */
+bool
+kingres_shard_preload_has(const char *list, const char *lib)
+{
+	char	   *copy = pstrdup(list != NULL ? list : "");
+	List	   *items = NIL;
+	ListCell   *lc;
+	char	   *want = kingres_shard_normalize_library(lib);
+
+	if (!SplitIdentifierString(copy, ',', &items))
+		return false;
+	foreach(lc, items)
+	{
+		if (strcmp(kingres_shard_normalize_library((const char *) lfirst(lc)), want) == 0)
+			return true;
+	}
+	return false;
+}
+
+/* The first library of the entry that a shared_preload_libraries value lacks, or NULL. */
+static const char *
+missing_preload_library(const KsExtEntry *e, const char *list)
+{
+	char	   *want;
+	char	   *tok;
+
+	if (!e->needs_preload || e->preload[0] == '\0')
+		return NULL;
+	want = pstrdup(e->preload);
+	for (tok = strtok(want, ","); tok != NULL; tok = strtok(NULL, ","))
+		if (!kingres_shard_preload_has(list, tok))
+			return tok;
+	return NULL;
+}
+
+/*
  * KE004: an extension that needs a preloaded library is not made on a server that has not loaded it: a promoted standby or a restarted node would run without
- * the hook or the worker.  This node is asked here, before anything runs; the other nodes are reported by check_cluster (extension_library_not_loaded).
+ * the hook or the worker.  This node is asked here, before anything runs; every other primary is asked by kingres.internal_ext_apply before it sends a
+ * statement (ext_apply_body), and the standbys are checked at their registration and by check_cluster (extension_library_not_loaded).
  */
 static void
 refuse_if_library_not_preloaded(const KsExtEntry *e, const char *name)
 {
-	char	   *copy;
-	List	   *have = NIL;
-	char	   *want;
-	char	   *tok;
-	const char *cur;
+	const char *cur = GetConfigOption("shared_preload_libraries", true, false);
+	const char *lib = missing_preload_library(e, cur);
 
-	if (!e->needs_preload || e->preload[0] == '\0')
-		return;
-	cur = GetConfigOption("shared_preload_libraries", true, false);
-	copy = pstrdup(cur != NULL ? cur : "");
-	if (!SplitIdentifierString(copy, ',', &have))
-		have = NIL;
-	want = pstrdup(e->preload);
-	for (tok = strtok(want, ","); tok != NULL; tok = strtok(NULL, ","))
-	{
-		ListCell   *lc;
-		bool		found = false;
-
-		foreach(lc, have)
-			found = found || strcmp((const char *) lfirst(lc), tok) == 0;
-		if (!found)
-			ereport(ERROR,
-					(errcode(ERRCODE_KINGRES_EXT_PREREQUISITE),
-					 errmsg("extension \"%s\" needs the library \"%s\" in shared_preload_libraries, and this server has not loaded it", name, tok),
-					 errhint("Add the library on the Preload page (or kingres setPreloadLibraries) and restart the servers, then make the extension.")));
-	}
+	if (lib != NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_KINGRES_EXT_PREREQUISITE),
+				 errmsg("extension \"%s\" needs the library \"%s\" in shared_preload_libraries, and this server has not loaded it", name, lib),
+				 errhint("Add the library on the Preload page (or kingres setPreloadLibraries) and restart the servers, then make the extension.")));
 }
 
 /*
- * The schema of a new extension must not be one that a role other than the installer and the superusers can create objects in: the script of the
+ * The schema of an extension must not be one that a role other than the installer and the superusers can create objects in, or own: the script of the
  * extension runs with that schema first in its search_path, and code that calls an unqualified function or operator would find what such a role planted
- * (design, "Security", item 4; the reviews of the sharding extension S-A and S-B are the same problem).  The roles that count are the holders of
- * CREATE in the ACL of the schema: PUBLIC, and every role that is not a superuser, is not the installer and is not pg_database_owner (the ACL of the schema
- * public of PostgreSQL 15 and later gives CREATE to that role, and a role that is its member is the owner of the database, which can already do what any
- * superuser does in it).  The schema is the one that SCHEMA names; a schema that does not exist is made by the statement for the installer and has
- * no other holder.  A statement without SCHEMA is not looked at (the control file or the search_path chooses the schema, not the caller).
+ * (design, "Security", item 4; the reviews of the sharding extension S-A and S-B are the same problem).  The roles that count are the owner of the schema,
+ * unless it is a superuser, the installer or pg_database_owner (a role that owns a schema can plant objects in it and then revoke its own CREATE, so the
+ * ACL alone is not enough), and the holders of CREATE in its ACL: PUBLIC, and every role that is not a superuser, is not the installer and is not
+ * pg_database_owner (the ACL of the schema public of PostgreSQL 15 and later gives CREATE to that role, and a role that is its member is the owner of the
+ * database, which can already do what any superuser does in it).  The schema is held with a share lock while the check is made and until the end of the
+ * transaction, so that it is not given away between the check and the statement; the event trigger of the extension statements asks the same question
+ * again about the schema the extension really has (kingres.internal_schema_open_holder: a schema fixed by the control file, one made by CASCADE).
+ * A schema that does not exist is made by the statement for the installer and has no other holder.
  */
 static void
-refuse_schema_open_to_others(const CreateExtensionStmt *ce)
+refuse_schema_open(Oid nspoid, const char *extname)
 {
-	const char *schema = option_string(ce->options, "schema");
-	Oid			nspoid = InvalidOid;
 	HeapTuple	tup;
 	Form_pg_namespace nsp;
 	Datum		aclDatum;
@@ -424,43 +467,55 @@ refuse_schema_open_to_others(const CreateExtensionStmt *ce)
 	Acl		   *acl;
 	AclItem    *aip;
 	int			i;
+	char	   *sname;
+	char	   *who = NULL;
 
-	if (schema == NULL)
-		return;
-	nspoid = get_namespace_oid(schema, true);
 	if (!OidIsValid(nspoid))
 		return;
+	LockDatabaseObject(NamespaceRelationId, nspoid, 0, ShareLock);
 	tup = SearchSysCache1(NAMESPACEOID, ObjectIdGetDatum(nspoid));
 	if (!HeapTupleIsValid(tup))
 		return;
 	nsp = (Form_pg_namespace) GETSTRUCT(tup);
-	aclDatum = SysCacheGetAttr(NAMESPACEOID, tup, Anum_pg_namespace_nspacl, &isNull);
-	if (isNull)
-		acl = acldefault(OBJECT_SCHEMA, nsp->nspowner);
-	else
-		acl = DatumGetAclPCopy(aclDatum);
-	aip = ACL_DAT(acl);
-	for (i = 0; i < ACL_NUM(acl); i++)
+	sname = pstrdup(NameStr(nsp->nspname));
+	if (!(nsp->nspowner == GetUserId() || nsp->nspowner == ROLE_PG_DATABASE_OWNER || superuser_arg(nsp->nspowner)))
+		who = psprintf("%s owns it and", GetUserNameFromId(nsp->nspowner, true));
+	if (who == NULL)
 	{
-		Oid			grantee = aip[i].ai_grantee;
-
-		if ((ACLITEM_GET_PRIVS(aip[i]) & ACL_CREATE) == 0)
-			continue;
-		if (grantee != ACL_ID_PUBLIC && (grantee == GetUserId() || grantee == ROLE_PG_DATABASE_OWNER || superuser_arg(grantee)))
-			continue;
+		aclDatum = SysCacheGetAttr(NAMESPACEOID, tup, Anum_pg_namespace_nspacl, &isNull);
+		if (isNull)
+			acl = acldefault(OBJECT_SCHEMA, nsp->nspowner);
+		else
+			acl = DatumGetAclPCopy(aclDatum);
+		aip = ACL_DAT(acl);
+		for (i = 0; i < ACL_NUM(acl) && who == NULL; i++)
 		{
-			char	   *who = grantee == ACL_ID_PUBLIC ? pstrdup("PUBLIC") : GetUserNameFromId(grantee, true);
-			char	   *sname = pstrdup(NameStr(nsp->nspname));
+			Oid			grantee = aip[i].ai_grantee;
 
-			ReleaseSysCache(tup);
-			ereport(ERROR,
-					(errcode(ERRCODE_KINGRES_EXT_USE_REFUSED),
-					 errmsg("extension \"%s\" cannot be made in schema \"%s\": %s can create objects in it", ce->extname, sname, who != NULL ? who : "a role that is not a superuser"),
-					 errdetail("The script of the extension runs with this schema first in its search_path, so what that role creates there could be called with the privileges of the installer."),
-					 errhint("REVOKE CREATE ON SCHEMA %s FROM PUBLIC (and from the other roles), or make the extension in a schema that only superusers can create in.", quote_identifier(sname))));
+			if ((ACLITEM_GET_PRIVS(aip[i]) & ACL_CREATE) == 0)
+				continue;
+			if (grantee != ACL_ID_PUBLIC && (grantee == GetUserId() || grantee == ROLE_PG_DATABASE_OWNER || superuser_arg(grantee)))
+				continue;
+			who = grantee == ACL_ID_PUBLIC ? pstrdup("PUBLIC") : psprintf("%s", GetUserNameFromId(grantee, true));
 		}
 	}
 	ReleaseSysCache(tup);
+	if (who != NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_KINGRES_EXT_USE_REFUSED),
+				 errmsg("extension \"%s\" cannot be made in schema \"%s\": %s can create objects in it", extname, sname, who),
+				 errdetail("The script of the extension runs with this schema first in its search_path, so what that role creates there could be called with the privileges of the installer."),
+				 errhint("Give the schema to a superuser and REVOKE CREATE ON SCHEMA %s FROM PUBLIC (and from the other roles), or make the extension in a schema that only superusers can create in.", quote_identifier(sname))));
+}
+
+/* CREATE EXTENSION ... SCHEMA s: a statement without SCHEMA is looked at by the event trigger, which knows the schema that the extension has. */
+static void
+refuse_schema_open_to_others(const CreateExtensionStmt *ce)
+{
+	const char *schema = option_string(ce->options, "schema");
+
+	if (schema != NULL)
+		refuse_schema_open(get_namespace_oid(schema, true), ce->extname);
 }
 
 /*
@@ -627,6 +682,7 @@ kingres_shard_ext_precheck(Node *parsetree)
 		{
 			if (!kingres_shard_allow_unlisted_extensions)
 				refuse_unlisted(ce->extname);
+			refuse_schema_open_to_others(ce);
 			ereport(WARNING,
 					(errmsg("extension \"%s\" is not in the list of supported extensions: it is made on this node only and is unmanaged", ce->extname)));
 			return;
@@ -659,6 +715,12 @@ kingres_shard_ext_precheck(Node *parsetree)
 			refuse_entry(e, ae->extname);
 		if (version != NULL && !version_listed(e, kingres_shard_server_major(), version))
 			refuse_version(e, ae->extname, version);
+		{
+			Oid			extoid = get_extension_oid(ae->extname, true);
+
+			if (OidIsValid(extoid))
+				refuse_schema_open(get_extension_schema(extoid), ae->extname);
+		}
 		EXT_PROOF_SET();
 	}
 }
@@ -780,7 +842,7 @@ kingres_internal_file_digest(PG_FUNCTION_ARGS)
 			PG_RETURN_NULL();
 	if (strstr(name, "..") != NULL || name[0] == '.')
 		PG_RETURN_NULL();
-	snprintf(path, sizeof(path), "%s/%s%s", pkglib_path, name, strstr(name, DLSUFFIX) != NULL ? "" : DLSUFFIX);
+	snprintf(path, sizeof(path), "%s/%s%s", pkglib_path, name, (strlen(name) > strlen(DLSUFFIX) && strcmp(name + strlen(name) - strlen(DLSUFFIX), DLSUFFIX) == 0) ? "" : DLSUFFIX);
 	fp = AllocateFile(path, "rb");
 	if (fp == NULL)
 		PG_RETURN_NULL();
@@ -1302,6 +1364,27 @@ ext_apply_body(PG_FUNCTION_ARGS)
 					 errmsg("node %d has extension \"%s\" at version %s and this node has %s", t->node_id, name, seen, version),
 						 node_address_detail(t),
 					 errhint("Bring the nodes to one version first. Nothing was changed on any node.")));
+		}
+		if (do_create && e->needs_preload)
+		{
+			PGresult   *pl = kingres_shard_exec_params(t->kc, "SELECT pg_catalog.current_setting('shared_preload_libraries')", 0, NULL, NULL, true);
+			const char *lib = NULL;
+
+			if (PQntuples(pl) == 1)
+				lib = missing_preload_library(e, PQgetvalue(pl, 0, 0));
+			if (lib != NULL)
+			{
+				char	   *missing = pstrdup(lib);
+
+				PQclear(pl);
+				PQclear(res);
+				ereport(ERROR,
+						(errcode(ERRCODE_KINGRES_EXT_PREREQUISITE),
+						 errmsg("extension \"%s\" needs the library \"%s\" in shared_preload_libraries, and node %d has not loaded it", name, missing, t->node_id),
+						 node_address_detail(t),
+						 errhint("Add the library on the Preload page and restart the servers, then make the extension. Nothing was changed on any node.")));
+			}
+			PQclear(pl);
 		}
 		if (do_drop && have_version != NULL)
 		{
