@@ -428,7 +428,49 @@ kingres_shard_repart_explain_reason(void)
 	return NULL;
 }
 
-/* The candidates that ship fewer tables first, and among them the one that ships the table that comes first. */
+/* The rows of a table that the catalog knows of (what the last ANALYZE or vacuum of the table saw); 0 when it has not been counted. */
+static double
+rp_table_rows(Oid relid)
+{
+	HeapTuple	tp = SearchSysCache1(RELOID, ObjectIdGetDatum(relid));
+	double		rows = 0.0;
+
+	if (HeapTupleIsValid(tp))
+	{
+		rows = ((Form_pg_class) GETSTRUCT(tp))->reltuples;
+		ReleaseSysCache(tp);
+	}
+	return rows > 0.0 ? rows : 0.0;
+}
+
+static int
+rp_cand_keep_nulls(const KsRepartCand *cand)
+{
+	ListCell   *lc;
+	int			n = 0;
+
+	foreach(lc, cand->ships)
+		if (((const KsRepartShip *) lfirst(lc))->keep_null)
+			n++;
+	return n;
+}
+
+static double
+rp_cand_rows(const KsRepartCand *cand)
+{
+	ListCell   *lc;
+	double		rows = 0.0;
+
+	foreach(lc, cand->ships)
+		rows += rp_table_rows(((const KsRepartShip *) lfirst(lc))->relid);
+	return rows;
+}
+
+/*
+ * The candidates that ship fewer tables first; among them the ones that ship fewer preserved tables (a table that an outer join preserves
+ * needs the rule for its NULL keys and cannot be pruned: 0.9 only sent the nullable table), then the one that moves fewer rows (the
+ * small dimension is sent whole, not the big fact table routed), and then the one that ships the table that comes first.
+ */
 static int
 rp_cand_cmp(const ListCell *a, const ListCell *b)
 {
@@ -436,9 +478,21 @@ rp_cand_cmp(const ListCell *a, const ListCell *b)
 	const KsRepartCand *cb = (const KsRepartCand *) lfirst(b);
 	int			na = list_length(ca->ships);
 	int			nb = list_length(cb->ships);
+	int			ka;
+	int			kb;
+	double		ra;
+	double		rb;
 
 	if (na != nb)
 		return na < nb ? -1 : 1;
+	ka = rp_cand_keep_nulls(ca);
+	kb = rp_cand_keep_nulls(cb);
+	if (ka != kb)
+		return ka < kb ? -1 : 1;
+	ra = rp_cand_rows(ca);
+	rb = rp_cand_rows(cb);
+	if (ra != rb)
+		return ra < rb ? -1 : 1;
 	return (int) ((const KsRepartShip *) linitial(ca->ships))->rti - (int) ((const KsRepartShip *) linitial(cb->ships))->rti;
 }
 
