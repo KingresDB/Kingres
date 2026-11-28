@@ -4,9 +4,9 @@
 #
 # kingres/packaging/rpm/make-rpm.sh
 #
-# Build kingres-pg<major>-<version>-<revision>.el9.x86_64.rpm from the tree that
+# Build kingres-pg<major>-<version>-<revision><dist>.x86_64.rpm from the tree that
 # kingres/packaging/build/build.sh staged (the RPM twin of deb/build-deb.sh).  It runs on
-# the RHEL 9 family (the Dockerfile of this directory is the builder) and needs rpm-build,
+# the RHEL family or Fedora, in a container of the target (the Dockerfile of this directory is the builder; the dist tag comes from it), and needs rpm-build,
 # and rpmlint for --lint.  No source is compiled here: the package is the staged tree plus
 # the files of this directory and of deb/ (unit, settings, copyright), assembled into a
 # package root in the same layout as the Debian package, and described by kingres.spec.
@@ -96,6 +96,17 @@ if [ -x "${root}${prefix}/bin/kingres-verify" ]; then
     ln -s "${prefix}/bin/kingres-verify" "${root}/usr/bin/kingres-verify"
     printf '%s\n' '/usr/bin/kingres-verify' '/usr/share/man/man1/kingres-verify.1*' >>"${optional}"
 fi
+# HOOK: extension packages and their digest sets, per platform.  The ABI of a third-party
+# extension (pgvector, pg_cron, pgaudit; branch p15-pkg) is compiled against the staged
+# pg_config of THIS build, with this target's compiler, so its binary differs from the one of
+# the Debian package and from every other target's: the registry of the extensions needs one
+# digest set per platform, keyed by the target of rpm/targets.txt (el9, el10, fc44, fc45; the
+# key is in $KINGRES_PLATFORM in the builder and is the dist tag without its dot).  When the
+# extension packaging is merged: build each extension here, for the target, with
+# ${KINGRES_PLATFORM}, compare it with the digests of that platform, and make the package
+# kingres-pg<major>-<extension> with the same dist tag.  A target that has no digest set yet
+# builds no extension package and says so; no extension is built by this script today.
+
 # HOOK: kingres-cli.  A program of the product that is not tied to a PostgreSQL major.  When
 # build.sh stages it as bin/kingres-cli it is linked into /usr/bin like kingresd, and its
 # manual page (written by build/man-pages.sh) is listed.  If the project makes a package of

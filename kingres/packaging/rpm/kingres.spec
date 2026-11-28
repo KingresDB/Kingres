@@ -3,7 +3,8 @@
 #
 # kingres/packaging/rpm/kingres.spec
 #
-# The RPM of KingresDB for the RHEL 9 family (AlmaLinux 9, Rocky Linux 9), one per
+# The RPM of KingresDB for the RHEL family (el9, el10: AlmaLinux, Rocky Linux, RHEL) and for
+# Fedora (fcNN), one spec for all targets of rpm/targets.txt and one package per
 # PostgreSQL major: kingres-pg18 and kingres-pg19.  Like the Debian package it is the
 # STAGED TREE that build/build.sh made, repackaged: nothing is compiled here.  The
 # script make-rpm.sh assembles the package root (layout, links, unit, settings,
@@ -25,7 +26,19 @@
 # a name per build (PGDG: postgresql18-server).  The two names CONFLICT, so that dnf
 # refuses to put the one over the other before it does anything, and both PROVIDE
 # "kingres" and "kingres-pg-major = <major>" so that other packages can depend on either.
-# The file is kingres-pg18-<version>-<revision>.el9.x86_64.rpm.
+# The file is kingres-pg18-<version>-<revision><dist>.x86_64.rpm, the dist tag (.el9, .el10,
+# .fc45) coming from the builder, which is a container of the target.
+#
+# Where the targets differ the spec says so with %if on %{?fedora} / %{?rhel}; the kinds of
+# difference are:
+#   - library package names: none here (rpm finds the run-time dependencies itself from the
+#     programs; the -devel names of the build are in builder-packages.sh)
+#   - systemd macros: the same on all targets (systemd-rpm-macros)
+#   - the login shell of the service user: /sbin/nologin on el9 (kept, so that the el9
+#     package is the same as before the other targets were added), /usr/sbin/nologin on
+#     the targets where /sbin is a link to /usr/sbin by design (el10, Fedora)
+#   - SELinux: no policy module and no target-specific file context on any target (see
+#     rpm/README.md, "SELinux"); the checks run per target by test-rpm-selinux.sh
 #
 # HOOKS for the other packages of the product (see packaging/rpm/README.md, "Other
 # packages"):
@@ -160,7 +173,11 @@ EOF
 done
 getent group kingres >/dev/null || groupadd -r kingres
 getent passwd kingres >/dev/null || \
+%if 0%{?rhel} == 9
     useradd -r -g kingres -d /var/lib/kingres -M -s /sbin/nologin -c "KingresDB server" kingres
+%else
+    useradd -r -g kingres -d /var/lib/kingres -M -s /usr/sbin/nologin -c "KingresDB server" kingres
+%endif
 exit 0
 
 %post
@@ -238,7 +255,11 @@ exit 0
 %changelog
 * Sat Nov 28 2026 Mohammad Rasoul Kazemi (RooyeKhat) <rooyekhat.media@gmail.com> - %{version}-%{release}
 - First RPM packaging of KingresDB for PostgreSQL %{pg_major} (%{pg_version}), for the
-  RHEL 9 family: the PostgreSQL based server with the kingres_columnar, kingres_ledger,
+%if 0%{?fedora}
+  Fedora %{fedora}: the PostgreSQL based server with the kingres_columnar, kingres_ledger,
+%else
+  RHEL %{rhel} family: the PostgreSQL based server with the kingres_columnar, kingres_ledger,
+%endif
   kingres_shard, kingres_sketch and kingres_timepart extensions, kingresd with the
   embedded management panel, kingres-watchdog, kingres-verify and the kingres.service unit.
 - One package per PostgreSQL major, kingres-pg18 and kingres-pg19, which conflict.
