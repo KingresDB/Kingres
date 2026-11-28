@@ -835,6 +835,16 @@ This section is the record of the runs, in the wording of their time, with the
 extension versions and counts of those days. The current state is described above and in the
 [guide](../docs/guide/README.md).
 
+### The run of 2026-11-28 (bundled third-party extensions)
+
+pgvector 0.8.7, pg_cron 1.6.8, pgaudit 18.1 (PostgreSQL 18.7) and 19.0 (PostgreSQL 19.0), from the pinned archives:
+
+- Build on a developer installation of both majors: the regression tests of each extension pass (pgvector 14 of 14, pg_cron 1 of 1, pgaudit 1 of 1; the TAP tests of pgvector and pgaudit are not run: the installation has no TAP kit); rebuilt in other work directories, the files have the same SHA-256.
+- Release build (`docker build` of `docker/Dockerfile`, both majors, `ubuntu:24.04` pinned by digest): a first build with `KINGRES_EXT_UPDATE_DIGESTS=1` read the digests, a second without it passed the check against the registry; the ABI digests of the release profile are pinned and equal those of the assertion profile.
+- `extensions/test/check-bundled.sh --image` on both images: 63 checks, 0 failed (digests, links, documents, a server with the three libraries preloaded, an HNSW index scan, a pg_cron job, an audit line). It found that `pg_cron.so` did not find `libpq.so.5` in the image (fixed: a run path in the recipe).
+- `t/350_bundled_extensions.pl`: 116 tests on each major, passing (and `t/300` to `t/315` of the same suite on both majors). One test is a TODO: `check_cluster` reports a `mapGroup` extension as missing on the other nodes.
+- Not run: the Debian package of the extensions (`build-deb.sh` and `test-deb.sh` were not run with them), the compose test, and any cluster test of `kingresd` with the real files.
+
 ### The run of 2026-11-19 (kingres_shard 0.7, kingres_timepart 0.2, kingres_columnar 0.2)
 
 Same machine, one major at a time, one docker build at a time. PostgreSQL 18 from
