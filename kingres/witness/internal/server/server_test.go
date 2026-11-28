@@ -688,3 +688,53 @@ func TestTheSameForkIsRecordedOnce(t *testing.T) {
 		t.Fatalf("%q %v", data, err)
 	}
 }
+
+// N9: the dry run of a closing statement gives the decision of the real call and records nothing: no state, no daily count, no per-address
+// close count, no evidence.
+func TestTheDryRunOfAClosingStatementRecordsNothingAndSpendsNoLimit(t *testing.T) {
+	e := newEnv(t, t.TempDir(), true, func(o *Options) { o.Config.Rate.CloseLogPerDay = 1; o.Config.Rate.CloseLogPerHour = 2 })
+	defer e.stop()
+	tr := testutil.NewTree(40, "x")
+	e.add(tr, 0, 20)
+	stmt := func(size int, to string) []byte {
+		c := witness.Closing{Old: origin, Size: uint64(size), Root: tr.Root(size), New: to, Epoch: 2}
+		return witness.SignNote(e.logKey, origin, []byte(c.Text()))
+	}
+	// five dry runs of an acceptable statement: more than the close-log limits of the real call allow
+	for i := 0; i < 5; i++ {
+		st, body, _ := e.post(witness.PathCloseLogCheck, stmt(20, origin+"/e2"))
+		if st != 200 || strings.TrimSpace(body) != witness.CheckWouldRecord {
+			t.Fatalf("dry run %d: %d %q", i, st, body)
+		}
+	}
+	if s := e.st.Get(origin); s == nil || s.Closed != nil || e.st.Get(origin+"/e2") != nil {
+		t.Fatalf("the dry run recorded the statement: %+v", s)
+	}
+	// the refusals of the real call, without evidence
+	if st, _, _ := e.post(witness.PathCloseLogCheck, stmt(19, origin+"/e2")); st != 422 {
+		t.Fatalf("a head that is not held: %d", st)
+	}
+	if st, _, _ := e.post(witness.PathCloseLogCheck, witness.SignNote(testutil.Key(9), origin, []byte((witness.Closing{Old: origin, Size: 20, Root: tr.Root(20), New: origin + "/e2", Epoch: 2}).Text()))); st != 403 {
+		t.Fatalf("not signed by the log: %d", st)
+	}
+	if ev, err := os.ReadDir(filepath.Join(e.dir)); err == nil {
+		for _, f := range ev {
+			if strings.HasPrefix(f.Name(), "evidence") {
+				if info, _ := f.Info(); info != nil && info.Size() > 0 {
+					t.Fatalf("a dry run left evidence in %s", f.Name())
+				}
+			}
+		}
+	}
+	// the real call still works (the dry runs spent nothing), and then the dry run says "already recorded"
+	if st, body, _ := e.post(witness.PathCloseLog, stmt(20, origin+"/e2")); st != 200 {
+		t.Fatalf("%d %s", st, body)
+	}
+	if st, body, _ := e.post(witness.PathCloseLogCheck, stmt(20, origin+"/e2")); st != 200 || strings.TrimSpace(body) != witness.CheckAlreadyRecorded {
+		t.Fatalf("%d %q", st, body)
+	}
+	// another successor of a closed log: a refusal
+	if st, _, _ := e.post(witness.PathCloseLogCheck, stmt(20, origin+"/e2b")); st != 422 {
+		t.Fatalf("a second successor: %d", st)
+	}
+}

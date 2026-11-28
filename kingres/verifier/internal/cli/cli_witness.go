@@ -4,6 +4,7 @@
 package cli
 
 import (
+	"crypto/ed25519"
 	"errors"
 	"flag"
 	"fmt"
@@ -185,7 +186,7 @@ func (in *logInputs) judgeWitnesses(note []byte, cp *checkpoint.Checkpoint) ([]s
 			if in.pub.deferred == nil {
 				in.pub.deferred = map[string]deferredLog{}
 			}
-			in.pub.deferred[cp.Origin] = deferredLog{err: err, size: cp.Size, root: cp.Root}
+			in.pub.deferred[cp.Origin] = deferredLog{err: err, size: cp.Size, root: cp.Root, in: in}
 			return append(notes, "witnesses: this aggregate log does not meet the policy ("+o.Reason()+"); it is accepted only if a witnessed aggregate log of this run names it as closed by an epoch change, which is decided at the end of the run"), nil
 		}
 		return notes, err
@@ -262,8 +263,55 @@ func (p *pubInputs) noteClosedOrigins(cp *checkpoint.Checkpoint) {
 	if p.closedOrigins == nil {
 		p.closedOrigins = map[string]witness.Closing{}
 	}
-	p.closedOrigins[info.Closes.Old] = *info.Closes
+	c := *info.Closes
+	c.New, c.Epoch = cp.Origin, info.Epoch // the log that carries the line is the successor
+	p.closedOrigins[info.Closes.Old] = c
 }
+
+// checkClosingStatement checks the signed closing statement of a deferred (closed) aggregate log when the bundle holds one (the file
+// epoch-closing beside its checkpoint; finding N5): it is signed under the old origin by a key of the trust file for that log, it names the old
+// origin, and its head, successor and epoch equal the closes line of the witnessed successor. A statement that does not check fails the run;
+// none in the bundle is a note, since the cosigned closes line of the successor is what the decision rests on. note says what was checked.
+func checkClosingStatement(d deferredLog, origin string, c witness.Closing) (note string, err error) {
+	if d.in == nil {
+		return "", nil
+	}
+	raw, rerr := d.in.readPublished(pubFileClosing, signednote.MaxNoteSize)
+	if rerr != nil {
+		var pe *pubError
+		if errors.As(rerr, &pe) && pe.kind == pubAbsent {
+			return "the bundle holds no signed closing statement for " + origin + " (epoch-closing): the cluster's signature on the closing of this log was not checked, only the cosigned closes line of its successor", nil
+		}
+		return "", fmt.Errorf("the signed closing statement of %s cannot be read: %w", origin, rerr)
+	}
+	keys, _, kerr := d.in.trust.SignerKeys(origin, d.in.now)
+	if kerr != nil {
+		return "", fmt.Errorf("the signed closing statement of %s: %w", origin, kerr)
+	}
+	lg := &witness.Log{Origin: origin}
+	for _, k := range keys {
+		lg.Keys = append(lg.Keys, ed25519.PublicKey(k.Public))
+	}
+	if verr := witness.VerifyLogNote(lg, raw); verr != nil {
+		return "", fmt.Errorf("the signed closing statement of %s is not signed under the name of that log by a key of the trust file: %w", origin, verr)
+	}
+	text, terr := witness.NoteText(raw)
+	if terr != nil {
+		return "", fmt.Errorf("the signed closing statement of %s: %w", origin, terr)
+	}
+	st, perr := witness.ParseClosing(text)
+	if perr != nil {
+		return "", fmt.Errorf("the signed closing statement of %s: %w", origin, perr)
+	}
+	if st.Old != origin || st.Size != c.Size || st.Root != c.Root || st.New != c.New || (c.Epoch != 0 && st.Epoch != c.Epoch) {
+		return "", fmt.Errorf("the signed closing statement of %s names %s at size %d with root %x, closing into %s as epoch %d, and the cosigned successor says it closes %s at size %d with root %x as %s (epoch %d): the head the cluster signed is not the head the witnesses recorded",
+			origin, st.Old, st.Size, st.Root[:8], st.New, st.Epoch, c.Old, c.Size, c.Root[:8], c.New, c.Epoch)
+	}
+	return "the signed closing statement of " + origin + " (epoch-closing) verifies under a key of the trust file and names exactly the head, the successor and the epoch of the cosigned closes line", nil
+}
+
+// pubFileClosing is the file of a closed aggregate log that holds its signed closing statement (ledgerpub.EpochClosingFile).
+const pubFileClosing = "epoch-closing"
 
 // settleDeferred is the end of a run that deferred aggregate logs: each one that does not meet the policy must be named, with its exact size and root, as closed by a
 // witnessed aggregate log of the run, else the run fails at the step witnesses with the reason the policy gave.
@@ -285,6 +333,13 @@ func (p *pubInputs) settleDeferred() (notes []string, err error) {
 		if d.size != c.Size || d.root != c.Root {
 			return notes, &checkpoint.Error{Step: "witnesses", Err: fmt.Errorf("%s: a witnessed aggregate log of this run says it closed this origin at size %d with root %x, and the checkpoint of the bundle has size %d and root %x, so the witnesses did not record it: %w", o, c.Size, c.Root[:8], d.size, d.root[:8], d.err)}
 		}
+		cn, cerr := checkClosingStatement(d, o, c)
+		if cerr != nil {
+			return notes, &checkpoint.Error{Step: "witnesses", Err: cerr}
+		}
+		if cn != "" {
+			notes = append(notes, "witnesses: "+cn)
+		}
 		notes = append(notes, "witnesses: the aggregate log "+o+" does not meet the policy at its head and is accepted because a witnessed aggregate log of this run says it closed it by an epoch change at exactly this size and root (the head the witnesses recorded); the tail above it that the epoch change declared lost is not in this log")
 	}
 	return notes, nil
@@ -295,4 +350,6 @@ type deferredLog struct {
 	err  error
 	size uint64
 	root merkle.Hash
+	// in reads the other files of the log (its signed closing statement)
+	in *logInputs
 }

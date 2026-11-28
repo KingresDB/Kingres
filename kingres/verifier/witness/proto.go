@@ -31,8 +31,16 @@ const (
 	PathAddCheckpoint = "/add-checkpoint"
 	// PathCloseLog is the project's call that records the closing statement of an epoch (epoch.go).
 	PathCloseLog = "/kingres-close-log"
+	// PathCloseLogCheck is the dry run of PathCloseLog: the same decision, nothing recorded (finding N9).
+	PathCloseLogCheck = "/kingres-close-log-check"
 	// ContentTypeSize is the media type of the answer of a 409 (tlog-witness).
 	ContentTypeSize = "text/x.tlog.size"
+)
+
+// The answers of the dry run when the statement is acceptable (the body of a 200).
+const (
+	CheckWouldRecord     = "would-record"
+	CheckAlreadyRecorded = "already-recorded"
 )
 
 // MonitorPath is the path below the monitoring prefix of the latest checkpoint of a log.

@@ -5,12 +5,15 @@ package ledgerwitness
 
 import (
 	"crypto/ed25519"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgerlog"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgerpub"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgerround"
 	"github.com/KingresDB/Kingres/kingres/verifier/witness"
 )
 
@@ -142,3 +145,131 @@ func TestARefusingWitnessIsAskedLessAndLessOften(t *testing.T) {
 		t.Fatal("an acceptance did not clear the backoff")
 	}
 }
+
+// N9: the dry run records nothing, says whether the witness has the statement already, and tells a refusal from "not known".
+func TestTheDryRunOfAClosingStatementRecordsNothingAndSeparatesARefusalFromAnUnknown(t *testing.T) {
+	e := newEnv(t)
+	w1, _ := e.add("w1", 21, true)
+	e.pub.publish(3, e.clk.Now())
+	if err := e.pass(); err != nil {
+		t.Fatal(err)
+	}
+	origin := e.pub.log.Origin
+	keys := []ed25519.PublicKey{e.pub.signer.Public()}
+	heads, _, _ := e.svc.EpochHeads(bg, origin, keys)
+	newOrigin := origin + "-e2"
+	cl := witness.Closing{Old: origin, Size: uint64(heads[0].Size), New: newOrigin, Epoch: 2}
+	copy(cl.Root[:], heads[0].Root)
+	note, err := ledgerlog.SignNote(bg, []byte(cl.Text()), origin, e.pub.signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := note.Marshal()
+	// not declared: a refusal, and not "unknown"
+	if _, err := e.svc.EpochCheck(bg, "w1", raw); err == nil || errors.Is(err, ledgerround.ErrWitnessUnknown) || !strings.Contains(err.Error(), "successors") {
+		t.Fatalf("%v", err)
+	}
+	w1.set(func(w *fakeWitness) { w.declared = []string{newOrigin} })
+	recorded, err := e.svc.EpochCheck(bg, "w1", raw)
+	if err != nil || recorded {
+		t.Fatalf("%v %v", recorded, err)
+	}
+	if st := w1.held(origin); st.Closed != nil || w1.held(newOrigin) != nil {
+		t.Fatal("the dry run recorded the statement")
+	}
+	if err := e.svc.EpochClose(bg, "w1", raw); err != nil {
+		t.Fatal(err)
+	}
+	if recorded, err := e.svc.EpochCheck(bg, "w1", raw); err != nil || !recorded {
+		t.Fatalf("after the closing: %v %v", recorded, err)
+	}
+	// a witness that fails is "not known"
+	w1.set(func(w *fakeWitness) { w.status = 500 })
+	if _, err := e.svc.EpochCheck(bg, "w1", raw); !errors.Is(err, ledgerround.ErrWitnessUnknown) {
+		t.Fatalf("%v", err)
+	}
+	if _, err := e.svc.EpochCheck(bg, "nobody", raw); err == nil {
+		t.Fatal("an unknown witness")
+	}
+}
+
+// N9: the witness job submits nothing of a log that an epoch start froze.
+func TestAFrozenAggregateLogIsNotSubmittedToTheWitnesses(t *testing.T) {
+	e := newEnv(t)
+	w, _ := e.add("w1", 21, true)
+	e.pub.publish(3, e.clk.Now())
+	if err := e.pass(); err != nil {
+		t.Fatal(err)
+	}
+	n := w.count()
+	frozen := "epoch-closing 1:" + strings.Repeat("00", 32)
+	if err := e.pub.store.SetState(bg, 1, e.pub.log.ID, ledgerpub.StateActive, frozen); err != nil {
+		t.Fatal(err)
+	}
+	e.pub.publish(2, e.clk.Now())
+	_ = e.pass()
+	if w.count() != n {
+		t.Fatal("a frozen log was submitted to a witness")
+	}
+	if err := e.pub.store.SetState(bg, 1, e.pub.log.ID, ledgerpub.StateActive, ""); err != nil {
+		t.Fatal(err)
+	}
+	_ = e.pass()
+	if w.count() == n {
+		t.Fatal("the log is not submitted after the freeze ended")
+	}
+}
+
+// N12: a change of the witness's row clears the wait after refusals.
+func TestAChangedWitnessIsAskedAtOnceAfterItRefused(t *testing.T) {
+	e := newEnv(t)
+	w, r := e.add("w1", 21, true)
+	e.pub.publish(3, e.clk.Now())
+	w.status = 422
+	_ = e.pass()
+	if rows, _ := e.store.Witnesses(bg); e.svc.due(rows[0]) {
+		t.Fatal("not waiting after a refusal")
+	}
+	w.status = 0
+	if _, err := e.svc.Update(bg, r.ID, api.LedgerWitnessUpdate{Operator: ptrString("someone else")}); err != nil {
+		t.Fatal(err)
+	}
+	rows, _ := e.store.Witnesses(bg)
+	if !e.svc.due(rows[0]) {
+		t.Fatal("a changed witness still waits")
+	}
+}
+
+// N12: the longest wait after a refusal is a quarter of an hour.
+func TestTheRefusalBackoffIsCappedLow(t *testing.T) {
+	if RefusedBackoffMax > 15*time.Minute || RefusedBackoffSlow >= RefusedBackoffMax {
+		t.Fatalf("%s %s", RefusedBackoffSlow, RefusedBackoffMax)
+	}
+}
+
+// N10: the refresh of an unchanged head is not asked for sooner than the witness reuses its cosignature, so it is a new cosignature.
+func TestTheRefreshWaitsLongerThanTheWitnessReusesItsCosignature(t *testing.T) {
+	e := newEnv(t)
+	w, _ := e.add("w1", 21, true)
+	if _, err := e.svc.UpdateSettings(bg, api.LedgerWitnessSettingsUpdate{MaxCosignatureAgeSeconds: ptr(600)}); err != nil {
+		t.Fatal(err)
+	}
+	e.pub.publish(3, e.clk.Now())
+	_ = e.pass()
+	n := w.count()
+	e.clk.Add(3 * time.Minute) // over a quarter of the age (150 s): the old rule asked now and got the stored cosignature
+	_ = e.pass()
+	if w.count() != n {
+		t.Fatal("asked inside the interval in which the witness answers the stored cosignature")
+	}
+	e.clk.Add(witness.RefreshInterval)
+	_ = e.pass()
+	if w.count() == n {
+		t.Fatal("not asked after the interval")
+	}
+	if v := cosigsOf(t, e, w); len(v) != 1 || v[0].Time != e.clk.Now().Unix() {
+		t.Fatalf("the refresh gave no new time: %+v", v)
+	}
+}
+
+func ptrString(s string) *string { return &s }

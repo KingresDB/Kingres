@@ -19,6 +19,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgeranchor"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgerlog"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgerpub"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgerround"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/scheduler"
 	"github.com/KingresDB/Kingres/kingres/verifier/witness"
@@ -35,10 +36,12 @@ const (
 	// BackoffMax is the longest wait after a witness failed to answer.
 	BackoffMax = 10 * time.Minute
 	// RefusedBackoff is how long a witness that refused a checkpoint is left alone before the next try; the second refusal waits
-	// RefusedBackoffSlow and every later one RefusedBackoffMax, so that a witness is not flooded with the same fork (each one is evidence it keeps).
+	// RefusedBackoffSlow and every later one RefusedBackoffMax, so that a witness is not flooded with the same fork (each one is evidence it
+	// keeps, once: the witness deduplicates it). The cap is low, so that a witness that was fixed or replaced is noticed within a quarter of
+	// an hour (finding N12); a change of the witness's row (its URL, its key, enabling it) clears the wait at once.
 	RefusedBackoff     = time.Minute
-	RefusedBackoffSlow = 10 * time.Minute
-	RefusedBackoffMax  = time.Hour
+	RefusedBackoffSlow = 5 * time.Minute
+	RefusedBackoffMax  = 15 * time.Minute
 )
 
 // Alert kinds of this package (contract 0.35.0).
@@ -95,6 +98,8 @@ type backoffState struct {
 	// refusals counts the checkpoints this witness refused since it last accepted one: each refusal waits longer (finding N7)
 	refusals int
 	until    time.Time
+	// rev is the revision of the witness's row when the wait began: a row that was changed since is asked at once (finding N12)
+	rev int64
 }
 
 // New builds a Service.
@@ -163,6 +168,10 @@ func (s *Service) aggregates(ctx context.Context) ([]logWork, error) {
 	var out []logWork
 	for _, l := range logs {
 		if l.Kind != ledgerpub.KindAggregate || l.State != ledgerpub.StateActive {
+			continue
+		}
+		if ledgerround.Frozen(l) {
+			// an epoch start froze the log at the head the witnesses hold: no witness is taken past it (finding N9)
 			continue
 		}
 		cp, err := s.cfg.Pub.LatestCheckpoint(ctx, l.ID)
@@ -237,6 +246,10 @@ func (s *Service) due(r Row) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	b, ok := s.backoff[r.ID]
+	if ok && b.rev != r.Revision {
+		delete(s.backoff, r.ID) // the row changed: whatever made it fail may be gone
+		return true
+	}
 	return !ok || !s.now().Before(b.until)
 }
 
@@ -244,6 +257,7 @@ func (s *Service) failed(r Row, wait time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	b := s.backoff[r.ID]
+	b.rev = r.Revision
 	b.fails++
 	if wait <= 0 {
 		wait = s.cfg.Interval
@@ -311,8 +325,11 @@ func (s *Service) needs(st State, w logWork, set Settings) bool {
 		return true
 	}
 	refresh := time.Duration(set.MaxAgeSeconds) * time.Second / 4
-	if refresh < time.Minute {
-		refresh = time.Minute
+	// a witness answers the stored cosignature of an unchanged head for witness.RefreshInterval: asking sooner gets the old time again (finding
+	// N10). So the refresh waits longer than that, and a maximum age below about four times the interval cannot be kept fresh (see
+	// MinUsefulMaxAge).
+	if floor := witness.RefreshInterval + s.cfg.Interval; refresh < floor {
+		refresh = floor
 	}
 	return s.now().Sub(time.Unix(st.CosignedAt, 0)) >= refresh
 }
