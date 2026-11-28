@@ -14,7 +14,7 @@ package, and tests each of them.
 | Container image | `docker/Dockerfile`, `docker/build-image.sh` | `kingres:<version>-pg18` or `kingres:<version>-pg19`: minimal Ubuntu 24.04, non-root, `kingresd` as the entry point, health check, starts uninitialized |
 | Development cluster | `docker/compose.yaml`, `docker/tokens.sh` | Three nodes of one image (one major), one network, fixed names, published panel ports, volumes |
 | Debian package | `deb/` | `kingres_<version>+pg18-<revision>_amd64.deb` or `kingres_<version>+pg19-<revision>_amd64.deb` with the `kingres.service` unit |
-| RPM package | `rpm/` | `kingres-pg18-<version>-<revision>.el9.x86_64.rpm` or `kingres-pg19-...` for the RHEL 9 family (AlmaLinux 9), built in Docker; see [rpm/README.md](rpm/README.md) and [The RPM package](#the-rpm-package) |
+| RPM package | `rpm/` | `kingres-pg18-<version>-<revision><dist>.x86_64.rpm` or `kingres-pg19-...` per target: `.el9`, `.el10` (AlmaLinux, Rocky, RHEL), `.fc44`, `.fc45` (Fedora), each built in Docker in a container of that target; see [rpm/README.md](rpm/README.md) and [The RPM package](#the-rpm-package) |
 | Artifact tests | `test/` | Image, compose and package tests (the package tests run systemd in a container); each is run once per major |
 | Where the checks run | developer machines | Every check of this directory runs on a developer's machine (see [Tests of the artifacts](#tests-of-the-artifacts)); no CI workflow of this project exists, runs or is published on GitHub, by decision of the project owner |
 | Release script | `release/release.sh` | Checks the two product branches, requires the record of the final checks, builds the Debian package, the RPM and the image per major, writes `kingres-SHA256SUMS` with its note signed by the release key (`--key-file`) and the release notes and prepares (never pushes) the two tags; see [../docs/dev/releases.md](../docs/dev/releases.md), "The release script" |
@@ -39,7 +39,7 @@ either from **the source it is given**; the major is never typed a second time:
 | Thing | PostgreSQL 18 | PostgreSQL 19 |
 |---|---|---|
 | Debian package | `kingres_0.1.0+pg18-<revision>_amd64.deb` | `kingres_0.1.0+pg19-<revision>_amd64.deb` |
-| RPM (RHEL 9 family) | `kingres-pg18-0.1.0-<revision>.el9.x86_64.rpm` | `kingres-pg19-0.1.0-<revision>.el9.x86_64.rpm` |
+| RPM (one per target: `.el9`, `.el10`, `.fc44`, `.fc45`) | `kingres-pg18-0.1.0-<revision><dist>.x86_64.rpm` | `kingres-pg19-0.1.0-<revision><dist>.x86_64.rpm` |
 | Image | `kingres:0.1.0-pg18` | `kingres:0.1.0-pg19` |
 | `share/BUILD-INFO` | `PostgreSQL: 18.7 (major 18)` | `PostgreSQL: 19.0 (major 19)` |
 | Image labels | `org.kingres.postgresql.major=18`, `.version=18.7`, `org.opencontainers.image.version=0.1.0-pg18` | the same with 19 and `19.0` |
@@ -577,12 +577,13 @@ before this change), `non-standard-file-perm` (the
 ## The RPM package
 
 ```
-rpm/build-rpm.sh --rev kingres-18 --out ~/out18        # kingres-pg18-0.1.0-1.el9.x86_64.rpm
+rpm/build-rpm.sh --rev kingres-18 --out ~/out18                     # kingres-pg18-0.1.0-1.el9.x86_64.rpm (the default target)
+rpm/build-rpm.sh --rev kingres-18 --target fc45 --out ~/out18-fc45  # kingres-pg18-0.1.0-1.fc45.x86_64.rpm
 sudo dnf install ./kingres-pg18-0.1.0-1.el9.x86_64.rpm
 ```
 
-For AlmaLinux 9 and the other RHEL 9 family distributions (amd64). It is built in a container (the base `almalinux:9`
-pinned by digest) from a clean snapshot of a commit, because a binary built on Ubuntu 24.04 does not run on glibc 2.34;
+For the RHEL 9 and 10 families (AlmaLinux, Rocky Linux, RHEL) and for Fedora 44 and 45 (amd64): one file per system, the target. It is built in a container of the target (the bases are in `rpm/targets.txt`, `almalinux:9`, `almalinux:10`, `fedora:44` and `fedora:45`,
+each pinned by digest) from a clean snapshot of a commit, because a binary built on Ubuntu 24.04 does not run on glibc 2.34 (el9), and each target links against its own glibc;
 `build.sh` is the same recipe (`KINGRES_SKIP_SHLIBDEPS=1`: rpm finds the dependencies itself) and `rpm/make-rpm.sh` repackages
 the staged tree with `rpm/kingres.spec`. The layout, the service, the settings, the user and the directories are those of the
 Debian package; what differs (the major is in the **name**, `kingres-pg18` and `kingres-pg19`, which conflict; `%config(noreplace)`
@@ -624,7 +625,8 @@ once in the copyright file.
 test/test-image.sh   --rev kingres-19 [--port 58790]       # build the image, run it, full cluster flow
 test/test-compose.sh --rev kingres-19 [--port-base 58700]  # three nodes joined into one cluster
 test/test-deb.sh --deb FILE --other-deb FILE --work WORK   # install ... purge under systemd
-test/test-rpm.sh --rpm FILE --other-rpm FILE --upgrade-rpm FILE   # the same for the RPM, in AlmaLinux 9
+test/test-rpm.sh --rpm FILE --other-rpm FILE --upgrade-rpm FILE   # the same for the RPM, in a container of its target
+test/test-rpm-selinux.sh --rpm FILE                        # the SELinux policy of the target, read with sesearch (no kernel with SELinux needed)
 test/test-verifier-package.sh [--work DIR]                 # the verifier in the package, no Docker
 test/test-modes.sh [--rev REV]                              # the scripts are committed (and archived) as executable, no Docker
 test/test-release.sh [--work DIR]                          # the release script, no Docker, no build
@@ -692,11 +694,11 @@ the instance).
   data); after `apt remove` (data kept) it is refused again; with no package and
   a leftover data directory of this major it is refused; and after a purge it
   installs and starts (and the package of the first major is refused in turn).
-- **`test-rpm.sh`** starts a clean `almalinux:9` (pinned by digest) with systemd as PID 1 (`Dockerfile.systemd-rpm`, image
-  `kingres-rpm-test:systemd`) and does what `test-deb.sh` does with the RPM's own commands: the dependencies are downloaded,
+- **`test-rpm.sh`** starts a clean container of the package's target (the dist tag of the file name; `almalinux:9`, `almalinux:10`, `fedora:44` or `fedora:45`, pinned by digest in `rpm/targets.txt`) with systemd as PID 1 (`Dockerfile.systemd-rpm`, image
+  `kingres-rpm-test:systemd-<target>`) and does what `test-deb.sh` does with the RPM's own commands: the dependencies are downloaded,
   **the network is cut** and the RPM is installed from the cache (the install and the first start need no network); the
   package provides `kingres` and the major, conflicts with the other major's package, and neither provides nor requires the
-  private libpq; owners, modes, `%config(noreplace)` flags, the user (uid below 1000, `/sbin/nologin`), `Type=notify`,
+  private libpq; owners, modes, `%config(noreplace)` flags, the user (uid below 1000, `/sbin/nologin` on el9 and `/usr/sbin/nologin` on the other targets), `Type=notify`,
   `LimitCORE=0`; the extension files, the licence files (marked as licence files), the throw-away server (`pg-smoke.sh`); the
   cluster flow and the extension checks of `flow.sh`; the sandbox; manager-only restart, `kill -9`, `systemctl restart`,
   stop and start with no crash recovery; an upgrade to the next release (`--upgrade-rpm`, built with `--revision 2`) that keeps
@@ -856,7 +858,7 @@ with the files of the package, and the flow test of this directory expects the n
   ([ADR 0021](../docs/adr/0021-failover-in-kingresd.md)) and exposes Prometheus-format metrics itself).
 - `kingres-cli` (not in this package yet: see rpm/README.md, "Other packages of the product"); removing or leaving servers, standbys and rebalancing in the compose test
   (the test does not exercise them, nor failover or switchover, which `kingresd` has; the cluster tests of the control plane cover those).
-- RPM for other distributions than the RHEL 9 family (see rpm/README.md), arm64, Windows; package signing and an apt or dnf repository; image signing and
+- RPM for other distributions than the RHEL 9 and 10 families and Fedora 44 and 45 (see rpm/README.md), arm64, Windows; package signing and an apt or dnf repository; image signing and
   publishing; SBOM; debug symbols package (`-dbgsym`); a `kingres-dev` package;
   man pages beyond one-page stubs; the licences of every compiled-in Go and npm
   dependency as full texts (only the dependency lists are shipped); NLS, GSSAPI,
