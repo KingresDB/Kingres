@@ -90,6 +90,8 @@ Exit status: 0 verified, 1 verification failed, 2 usage or input error,
 type env struct {
 	stdout, stderr io.Writer
 	version        string
+	// chainCovered: a sub-run of monitor whose run also polls an aggregate log (cli_witness.go, nowOfEnv).
+	chainCovered bool
 }
 
 // Run executes the command line args (without the program name) and returns

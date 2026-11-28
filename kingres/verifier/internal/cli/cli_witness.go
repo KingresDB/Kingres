@@ -108,9 +108,9 @@ func epochNotes(cp *checkpoint.Checkpoint) []string {
 	if info.Epoch < 2 {
 		return nil
 	}
-	n := fmt.Sprintf("epoch %d of this log: the log's epoch changed %d time(s)", info.Epoch, info.Epoch-1)
+	n := fmt.Sprintf("epoch %d claimed by this checkpoint (UNVERIFIED here: nothing in this run checks the closing statement or that any witness recorded it)", info.Epoch)
 	if c := info.Closes; c != nil {
-		n += fmt.Sprintf("; it succeeds %s, closed at size %d with root %x (the statement the witnesses recorded)", c.Old, c.Size, c.Root)
+		n += fmt.Sprintf("; it says it succeeds %s, closed at size %d with root %x", c.Old, c.Size, c.Root)
 	}
 	return []string{n + ". An epoch change is visible and counted, not prevented: history above the closing size of the old log is declared lost"}
 }
@@ -128,8 +128,13 @@ func (in *logInputs) judgeWitnesses(note []byte, cp *checkpoint.Checkpoint) ([]s
 	}
 	if in.spec.kind == "chain" {
 		// The publisher asks the witnesses about the aggregate log only (design 5.1, L-3): the aggregate commits to the head of every chain
-		// log, so a chain log is covered through it, and a chain checkpoint is not expected to carry cosignatures.
-		return append(notes, "witnesses: not applied to a chain log, which witnesses do not follow; the cosigned aggregate log commits to its head"), nil
+		// log, and a chain checkpoint carries no cosignatures. A command that judges a chain log on its own would report success for a
+		// checkpoint nobody witnessed, so it fails; a check of a publication (aggregate, bundle, proof) opens the chain as a part of it
+		// and the aggregate that covers it is judged in the same run (a bundle insists on one).
+		if !in.covered {
+			return notes, &checkpoint.Error{Step: "witnesses", Err: errors.New("not witnessed: the witnesses follow the aggregate log, not a chain log, so the witness policy cannot judge this chain checkpoint on its own; verify the aggregate log that commits to it (kingres-verify aggregate, or bundle verify)")}
+		}
+		return append(notes, "witnesses: not applied to this chain log, which witnesses do not follow; the cosigned aggregate log of this run commits to its head"), nil
 	}
 	n, err := signednote.Parse(note)
 	if err != nil {
@@ -227,4 +232,11 @@ func (e *env) runWitness(args []string) int {
 		return exit(ExitUsage)
 	}
 	return e.runCheckpoint(append(out, "--note", file, "--require-witnesses"))
+}
+
+// nowOfEnv is nowOf for a command run by this env: a sub-run of monitor carries the fact that the aggregate is polled in the same run.
+func (e *env) nowOfEnv(fs *flag.FlagSet, val *string) nowArg {
+	a := nowOf(fs, val)
+	a.chainCovered = e.chainCovered
+	return a
 }

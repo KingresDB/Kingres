@@ -302,7 +302,7 @@ func TestEpochNote(t *testing.T) {
 	note := witness.SignNote(p.signer.priv, p.origin, []byte(text))
 	p.write(t, "checkpoint", string(note))
 	code, out, errs := run(t, cpArgs(p, "--now", at(t0))...)
-	if code != 0 || !strings.Contains(out, "epoch 3 of this log: the log's epoch changed 2 time(s)") || !strings.Contains(out, "size 650") {
+	if code != 0 || !strings.Contains(out, "epoch 3 claimed by this checkpoint (UNVERIFIED") || !strings.Contains(out, "size 650") {
 		t.Fatalf("%d %s %s", code, out, errs)
 	}
 }
@@ -405,14 +405,55 @@ func TestMonitorAppliesThePolicy(t *testing.T) {
 	}
 }
 
-// The publisher asks the witnesses about the aggregate log only, so a chain log under a policy is not judged on cosignatures: the
-// aggregate commits to its head (a bundle holds both kinds of log and must verify).
-func TestAChainLogIsNotJudgedByTheWitnessPolicy(t *testing.T) {
+// H1: the witnesses follow the aggregate log only. A chain log judged on its own under a policy is "not witnessed" and fails (status 1), in
+// every command that judges one log; inside a check of a publication (aggregate, bundle) it is covered by the aggregate of the run.
+func TestAChainLogJudgedOnItsOwnFailsUnderAPolicy(t *testing.T) {
 	p := newPublication(t, 300, 700)
 	ws := newTestWitnesses(3)
 	setPolicy(t, p.trust, ws, 3, 24*time.Hour)
 	code, out, errs := run(t, cpArgs(p, "--now", at(t0))...)
-	if code != 0 || !strings.Contains(out, "not applied to a chain log") {
-		t.Fatalf("%d %s %s", code, out, errs)
+	if code != 1 || !strings.Contains(out+errs, "not witnessed") {
+		t.Fatalf("checkpoint: %d %s %s", code, out, errs)
+	}
+	note := filepath.Join(testdir.New(t), "cp.note")
+	if err := os.WriteFile(note, []byte(readCheckpoint(t, p)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs = run(t, "witness", "check", note, "--trust", p.trust, "--log", p.log(), "--now", at(t0))
+	if code != 1 || !strings.Contains(out+errs, "not witnessed") {
+		t.Fatalf("witness check: %d %s %s", code, out, errs)
+	}
+	// without a policy the same command does what it did before (a warning)
+	q := newPublication(t, 300, 700)
+	if code, out, errs := run(t, cpArgs(q, "--now", at(t0))...); code != 0 {
+		t.Fatalf("no policy: %d %s %s", code, out, errs)
+	}
+}
+
+// A bundle under a policy: the aggregate is judged on its cosignatures and must name every chain log of the bundle.
+func TestBundleUnderAPolicyNeedsAWitnessedAggregateThatCoversTheChains(t *testing.T) {
+	w, _, _ := stdWorld(t)
+	w.bundleJSON()
+	ws := newTestWitnesses(3)
+	setPolicy(t, w.trust, ws, 3, 24*time.Hour)
+	// no cosignature: the aggregate fails the policy
+	wantRun(t, 1, w.bundleArgs(), "witnesses")
+	aggCP := filepath.Join(w.dir, "a", w.aggID, "checkpoint")
+	raw, err := os.ReadFile(aggCP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cosigned := cosign(t, string(raw), ws, same(time.Date(2026, 11, 19, 11, 30, 0, 0, time.UTC), 3))
+	if err := os.WriteFile(aggCP, []byte(cosigned), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wantRun(t, 0, w.bundleArgs(), "VERIFIED:")
+	// a chain log that no aggregate of the bundle names is not covered
+	c := makeChain(0xc3, 2, nil)
+	w.addChain(c, 2)
+	w.bundleJSON()
+	out := wantRun(t, 1, w.bundleArgs(), "witnesses")
+	if !strings.Contains(out, "not witnessed") {
+		t.Fatalf("%s", out)
 	}
 }

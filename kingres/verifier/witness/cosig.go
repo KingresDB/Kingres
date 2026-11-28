@@ -215,6 +215,9 @@ func ParseLines(body []byte) ([]Cosignature, error) {
 	if body[len(body)-1] != '\n' {
 		return nil, errors.New("the answer does not end with a newline")
 	}
+	if body[0] == '\n' || strings.Contains(string(body), "\n\n") {
+		return nil, errors.New("the answer has an empty line: it must be signature lines only")
+	}
 	// A note needs a text and a blank line; the answer is signature lines only, so a one line text lets the note parser read it.
 	n, err := signednote.Parse(append([]byte("x\n\n"), body...))
 	if err != nil {

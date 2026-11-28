@@ -124,6 +124,7 @@ type monitorArgs struct {
 	interval             time.Duration
 	polls                int
 	init                 bool
+	hasAggregate         bool // set by the poll: an aggregate log is among the logs polled
 	allowShared          bool
 	now                  nowArg
 }
@@ -227,6 +228,12 @@ func (e *env) monitorPoll(r *result, a monitorArgs, extra []logSpec, poll int) o
 			}
 		}
 	}
+	a.hasAggregate = false
+	for _, s := range slugs {
+		if set[s].kind == "aggregate" {
+			a.hasAggregate = true
+		}
+	}
 	// events first: the chains they retired are looked for in the logs below
 	walk, eo := e.monitorEvents(r, p, meta, poll)
 	note(eo)
@@ -285,7 +292,7 @@ func (l logSpec) kindAndShort() string {
 // checkpointSub runs `checkpoint --state` for one log and returns its JSON result.
 func (e *env) checkpointSub(a monitorArgs, p *pubInputs, spec logSpec, state string) (int, jsonOutput, string) {
 	var out, errb bytes.Buffer
-	sub := &env{stdout: &out, stderr: &errb, version: e.version}
+	sub := &env{stdout: &out, stderr: &errb, version: e.version, chainCovered: a.hasAggregate}
 	args := []string{"--trust", a.trust, "--log", spec.kindID(), "--source", a.source, "--state", state, "--json"}
 	if a.now.given {
 		args = append(args, "--now", a.now.val)

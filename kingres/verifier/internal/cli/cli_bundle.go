@@ -122,6 +122,7 @@ func (e *env) bundleVerifyRun(r *result, a bundleVerifyArgs) outcome {
 		return o
 	}
 	r.notes = append(r.notes, p.notes...)
+	p.chainsCovered = true // checked after the aggregates: with a witness policy an aggregate of the bundle must name every chain log of it
 	raw, err := p.src.ReadFile("bundle.json", bundleidx.MaxSize)
 	if err != nil {
 		if absent(err) {
@@ -268,6 +269,25 @@ func (e *env) bundleVerifyRun(r *result, a bundleVerifyArgs) outcome {
 		}
 		aggLogs = append(aggLogs, rep.log)
 		nAggs++
+	}
+	// A witness policy judges the aggregate logs (the witnesses follow nothing else), so a chain log of the bundle counts only when an
+	// aggregate that passed the policy names it as a member.
+	if p.trust.Witness != nil && nChains > 0 {
+		for _, s := range slugs {
+			fl := logs[s]
+			if fl.spec.kind != "chain" {
+				continue
+			}
+			covered := false
+			for _, m := range aggMembers {
+				if _, ok := m[fl.spec.id]; ok {
+					covered = true
+				}
+			}
+			if !covered {
+				return failedOut("witnesses", fmt.Errorf("not witnessed: the chain log %s is not a member of any aggregate log of the bundle, and the witnesses follow the aggregate logs only; add the aggregate that covers it", fl.spec.rel()))
+			}
+		}
 	}
 	// proofs and attestations
 	for i, pe := range ix.Proofs {

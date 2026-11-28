@@ -94,6 +94,8 @@ type pubInputs struct {
 	walkErr error
 	walked  bool
 	wit     witMode
+	// chainsCovered: this run also judges the aggregate that commits to the chain logs it opens (aggregate, bundle verify).
+	chainsCovered bool
 }
 
 // loadPubInputs reads --trust and --now and opens the source. A problem is an input error.
@@ -160,7 +162,7 @@ func (p *pubInputs) logIn(spec logSpec, src pubsrc.Source) *logInputs {
 	if src == nil {
 		src = p.src
 	}
-	return &logInputs{trust: p.trust, spec: spec, source: p.spec, dir: src, shared: true, now: p.now, wit: p.wit}
+	return &logInputs{trust: p.trust, spec: spec, source: p.spec, dir: src, shared: true, now: p.now, wit: p.wit, covered: p.chainsCovered}
 }
 
 // openLog is a log of the publication whose checkpoint was read and verified.

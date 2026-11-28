@@ -139,6 +139,8 @@ type nowArg struct {
 	val   string
 	given bool
 	wit   witOpts // the witness flags of the command (cli_witness.go)
+	// chainCovered is not a flag: monitor sets it for the sub-runs of the chain logs when it polls an aggregate log in the same run.
+	chainCovered bool
 }
 
 // nowOf reads --now from a parsed flag set.
@@ -187,6 +189,9 @@ type logInputs struct {
 	notes  []string
 	walk   *events.Walk // the events of the source, when they were read (applyEvents)
 	wit    witMode
+	// covered is set when the log is opened as a part of a publication check (aggregate, bundle, proof): the aggregate that commits to a chain
+	// log is checked in the same run, so a chain checkpoint is not judged on its own.
+	covered bool
 }
 
 // close releases the source directory.
@@ -271,7 +276,7 @@ func loadLogInputs(trustPath, logFlag, source string, nowFlag nowArg, noteGiven 
 	if logFlag == "" {
 		return nil, errors.New("missing --log")
 	}
-	in := &logInputs{source: source}
+	in := &logInputs{source: source, covered: nowFlag.chainCovered}
 	var err error
 	if in.spec, err = parseLogSpec(logFlag); err != nil {
 		return nil, err
@@ -413,7 +418,7 @@ func (e *env) runCheckpoint(args []string) int {
 	}
 	const cmd = "checkpoint"
 	r := &result{cmd: cmd}
-	in, err := loadLogInputs(*trustPath, *logFlag, *source, nowOf(fs, nowFlag), *note != "")
+	in, err := loadLogInputs(*trustPath, *logFlag, *source, e.nowOfEnv(fs, nowFlag), *note != "")
 	if err != nil {
 		return e.finishPub(r, *asJSON, err)
 	}
@@ -517,7 +522,7 @@ func (e *env) runConsistency(args []string) int {
 	if *oldFlag == "" {
 		return e.inputError(cmd, *asJSON, errors.New("missing --old"))
 	}
-	in, err := loadLogInputs(*trustPath, *logFlag, *source, nowOf(fs, nowFlag), *newFlag != "")
+	in, err := loadLogInputs(*trustPath, *logFlag, *source, e.nowOfEnv(fs, nowFlag), *newFlag != "")
 	if err != nil {
 		return e.finishPub(r, *asJSON, err)
 	}
