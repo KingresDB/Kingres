@@ -309,3 +309,50 @@ A failed import is read from its task: the steps say where it stopped and the co
 - **Settings.** `pg_stat_statements.max` (restart), `.save` (reload), `.track`, `.track_utility` and `.track_planning` are not managed and can be set on the Configuration page at the cluster, server group and server level (the last three also per database).
 
 **PL/pgSQL.** `plpgsql` is installed in every database that `kingresd` makes. `CREATE FUNCTION` is **not** propagated by `kingres_shard`: a function is local to the server where you made it, so make it on every server that may run a statement that calls it. A PL/pgSQL function in a filter, a read or a write against a distributed table works from every server that has it.
+
+## 15. Atomic visibility of distributed transactions (phase 8, not released: a draft)
+
+> **Not released.** This section describes the control plane that is built for phase 8, part 1, against an interface. The extension side (`kingres_shard` 0.11) is not built yet, so nothing here can be switched on in a cluster today:
+> the page says "unsupported" and every stage above off is refused. The text is the draft of the chapter that ships with the feature. The design is [phase8-atomic-visibility.md](../design/phase8-atomic-visibility.md); the interface to the extension is
+> [phase8-av-seams.md](../design/phase8-av-seams.md). The REST contract is 0.36.0, a placeholder number.
+
+**What it gives.** With atomic visibility switched on for a database, a **read-only statement that reads more than one shard group** is designed so that it never sees a distributed (two-phase commit) transaction on one group and not on another, and sees each group in one state for the whole
+statement. Where the protocol cannot be sure, the statement **fails with a clear error** instead of reading. It is **off by default**, set **per database**, and has a **kill switch**. Until the model, the test harness and an independent review have closed the conditions of the design, "designed to" is
+the honest wording.
+
+**What it does not give.** Not a global snapshot and not snapshot isolation across groups: the order of two transactions that are independent in the database but related in the application can still be seen inverted across groups (a reply visible before its post), and write skew across groups remains.
+Write related rows in one transaction, or keep related data in one group. It covers only read-only statements (autocommit, or the read-only part of a `READ COMMITTED` transaction before its first write); `REPEATABLE READ` and `SERIALIZABLE` statements run as before. A transaction that lost its part at
+a participant after an asynchronous failover (`kingres.dtx_incident`) is partial in the database itself and is read as it is.
+
+**The stages.** The console page Database, Atomic visibility (and `kingres-cli atomic-visibility status`) shows them. Going up is one stage at a time; going down may skip stages.
+
+| Stage | What happens | What to check before the next one |
+|---|---|---|
+| `off` | nothing is recorded or checked | the cluster runs `kingres_shard` 0.11 on every node (the page says so) |
+| `record` | every distributed transaction writes a small evidence row at each of its participants; nothing changes for readers; a prepare phase longer than the window is only counted | the cost for writers (the counters), the rate of overruns, and that every group is ready for at least the retention time plus the window (63 s by default) |
+| `observe` | covered statements run as before and also run the protocol as a shadow that counts what it would have done, never waiting or failing | `Shadow violations` and the rounds: they say how often a statement would have waited; no prepare overrun in the last window |
+| `enforce` | covered statements read from validated snapshots or fail; a prepare phase longer than the window is rolled back at its origin | the error rate (the alert `atomicVisibilityErrorsHigh`), the waits (`atomicVisibilityWaitHigh`), and the kill switch ready |
+
+The scope of `enforce` is `autocommit` (start here) or `statements` (the read-only part of explicit transactions too).
+
+**What a change does.** The change is a task (`atomicVisibility.setMode`, shown on the Tasks page). `off` to `record` first marks the cluster **not ready**, waits for every primary to acknowledge it, and only then switches recording on; it then waits until recording is continuous (the window `Wt`,
+3 s by default, has passed and no prepared transaction older than the gap exists) and marks the groups and the cluster ready. `observe` to `enforce` sets the action on a prepare overrun to `rollback` on **every node, standbys included**, while the mode is still `observe`, waits for a window
+without an overrun and without a prepared transaction older than `dtx_window`, checks everything again and sets `enforce`; if the window does not come the task fails with the reason, the mode stays `observe` and the action goes back to `count`. Lowering sets the mode first and then the settings. `off`
+is a gap: recording stops and the cluster stays not ready until `record` has made it ready again. **For a few seconds while the settings of the nodes change, an origin whose settings differ from the expected ones refuses to start a distributed transaction; repeat the write.** If a request is refused, the
+dialog lists every reason (a node that does not answer, an old extension, a group that is not ready, settings that differ, a recent overrun, an old prepared transaction); nothing was changed.
+
+**After a failover.** A promoted group is **not ready** unless the failover proved that its new primary held every commit (a switchover, or a failover of a group that ran with a synchronous standby and lost nothing). Covered statements that include a not-ready group fail with "evidence missing" until the
+manager has restored readiness, which takes `Wt` and a look for prepared transactions older than the gap, about 3 to 4 seconds by default; a node that was just promoted or started is *young* for `Wt + dtx_window` and covered statements wait for it up to `av_young_wait` (6 s). The alert
+`atomicVisibilityGroupNotReady` names the group and the node that block.
+
+**The kill switch.** One cluster-wide switch (the console, `kingres-cli atomic-visibility kill`): every statement that starts after the reload runs as without the feature, running statements finish, **recording goes on**, so taking the switch off again is safe. It is not per database and not a task: the
+answer lists the servers that have not applied it yet, and the manager tells them again until they have. Use it when covered statements fail or wait more than you can accept.
+
+**Alerts.** `dtxMemberBacklog` (the evidence table is at half its cap: a participant may be down), `atomicVisibilityWaitHigh`, `inDoubtDecidedTransaction` (critical after 60 s: a transaction that is committed on one group is still prepared on another), `atomicVisibilityErrorsHigh`,
+`atomicVisibilityGroupNotReady`, `dtxWindowOverrun`, `dtxIncident` and `monotonicClockAnomaly`. A rising error rate at `enforce` is the signal to lower the stage or press the kill switch.
+
+**Settings.** `kingres_shard.dtx_window` 1 s, `av_slop` 500 ms (so `Wt = 2 * (dtx_window + av_slop)` is 3 s), `av_wait_timeout` 5 s, `av_max_rounds` 20, `av_young_wait` 6 s (at least `Wt + dtx_window`), `dtx_member_retention` 60 s (at least `2 * Wt`), `dtx_member_max_rows` 5 000 000,
+`av_max_parts` 16. The page shows the effective values and refuses a stage while they are not valid together. Change them on the Configuration page. **Limit of this increment:** the manager compares the nodes with these defaults, not with values an operator changed; a changed value shows as "settings differ"
+and the stage is refused until the control plane reads the configuration (a later increment).
+
+**Commands (planned with the CLI).** `kingres-cli atomic-visibility status [--database d]`, `set --database d --mode <mode> [--scope autocommit|statements]`, `kill`, `unkill`.

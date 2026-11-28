@@ -3976,3 +3976,25 @@ The review is in `kingres/docs/reviews/2026-11-22-control-plane-phase12-fixes.md
   installation lacks it (a warning in the log says so; the instance cannot start until the package that has the file is back, which is better than dropping the library from under columnar tables). `EnsureConfig` writes the marker and reloads a running instance only when the list changed.
 - **Leader-ahead skew (P12D-08).** A skew refusal or a refusal for the owner is an issue of the policy and one alert for it, not a failure counted at every tick; the scheduler logs a change of the reason once.
 - **Smaller (P12D-09).** `maintainRunning` fails closed (`service_unavailable` when the task store cannot say). The back-off looks at the last run only. Tests cover the registration of `OnFail`, the mapping of 42501 and the reload of a running instance.
+
+## Atomic visibility of distributed transactions (phase 8, part 1; not released)
+
+The control-plane side of `kingres/docs/design/phase8-atomic-visibility.md`, built against an interface before the extension exists (increment P8-4, branch `p8-cp`). The seam is `internal/atomicvis` (`Ext`, the SQL contract in `kingres/docs/design/phase8-av-seams.md`); the extension
+side (`kingres_shard` 0.11) is not built, so nothing here runs in a real cluster yet. The contract is 0.36.0, a placeholder; the migration is 0060, a placeholder.
+
+| File | What it holds |
+|---|---|
+| `internal/atomicvis/seam.go`, `fake.go` | the interface to the extension, and an in-memory extension for the tests (a gap when recording changes, a push acknowledged by the node, a mode that follows to the standbys) |
+| `internal/atomicvis/pgext.go`, `remote.go` | the PostgreSQL implementation (one statement per method, extguard before any call, nothing into a schema of a node whose extension is absent, older or untrusted) and the internal call to the server that runs a node (`POST /internal/v1/atomicvis/call`, a closed set of operations) |
+| `internal/atomicvis/settings.go` | the settings of the design with their defaults and checks (`Wt` is derived; `av_young_wait >= Wt + dtx_window`; `dtx_member_retention >= 2 * Wt`) and the settings hash |
+| `internal/atomicvis/service.go`, `ready.go`, `tasks.go` | the request and its refusals (the reasons), the stage rules, the task `atomicVisibility.setMode` |
+| `internal/atomicvis/keeper.go` | the cluster readiness (stored, pushed, acknowledged; a gap is entered only after the acknowledgement), the restore after a gap, the convergence of the nodes, the keeper job, the hook after a promotion |
+| `internal/atomicvis/kill.go`, `alerts.go`, `metrics.go`, `status.go` | the kill switch, the eight alerts, the metrics and their change between passes, the answer of `getAtomicVisibility` |
+| `internal/atomicvis/pgstore.go`, `internal/sysdb/migrations/0060_atomic_visibility.sql` | the state in `kingres_cp` |
+| `internal/failover/steps.go` (`OnPromoted`) | the hook after a promotion, with what the failover proved |
+| `cmd/kingresd/atomicvis.go` | the wiring: the catalog as the topology, the connections of this server, the internal call, the scheduler job, the failover hook |
+
+Tests: the unit tests of `internal/atomicvis` run on the fake (every rule: the refusals, the order of gap and action, the acknowledgement, the restore after Wt and with no older prepared transaction, enforce with the action on every node and the window, the second gate, lowering, going to off, the keeper,
+the kill switch with a node that was away, the hook, the alerts and their counters, the status, the statements against the seams document); `internal/httpapi/atomicvis_http_test.go` validates the answers against the contract and checks the roles; `internal/failover/promoted_hook_test.go` the hook. The test of the
+store against a real PostgreSQL (`TestPGStore`) skips without `KINGRES_PG_BIN`. **Mutants checked** (the change was made, the test failed, the change was taken back): no wait for the acknowledgement; the restore without the prepared-transaction check; the restore without the Wt wait; the last gate of enforce left out; enforce
+without the action on the standbys; the hook that marks nothing; a quiet window of zero; no reset of the action after a failed switch.
