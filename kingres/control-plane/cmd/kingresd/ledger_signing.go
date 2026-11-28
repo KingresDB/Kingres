@@ -251,7 +251,7 @@ func newLedgerParts(cfg config.Config, svc *cluster.Service, self string, log *s
 	}
 	coll, err = ledgerround.New(ledgerround.Config{
 		Witnesses: wit.ForAggregate, EpochWitnesses: wit,
-		Store:     pub, Source: src, Keys: s, Log: log.With("component", "ledger-round"), Alert: alertFn,
+		Store: pub, Source: src, Keys: s, Log: log.With("component", "ledger-round"), Alert: alertFn,
 		Published: pubState, PullState: pullState(members, holderHosts, log.With("component", "ledger-state")),
 		MissingFor: missingFor(log),
 		OnNewChain: opsSvc.SyncClientKeys,
