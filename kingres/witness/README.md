@@ -55,6 +55,8 @@ After the operator of a cluster accepted a restore of its system database, the c
 
 A witness that holds another head than the one the cluster chooses stays on the old log. The successor inherits the keys of the old log and what is left of its `successors`.
 
+**A declared successor is a standing permission.** The witness accepts a closing statement for any origin listed in `successors` for as long as the line stays in the configuration, whenever the holder of the log key sends one that names the head the witness holds. Declare one epoch at a time and remove the line (and restart) once the epoch has started. The cluster publishes the signed statement as `<old log prefix>/epoch-closing` (and in bundles), so an auditor can compare it with the `closes` line of the new log.
+
 ## What it proves, and what it does not
 
 - A cosignature says: at the time in it, this witness had seen this checkpoint and that it extends everything the witness cosigned before
