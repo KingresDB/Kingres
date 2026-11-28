@@ -379,3 +379,43 @@ func TestInitChainRefusesAnotherRuleSet(t *testing.T) {
 		t.Fatal("a state of another rule set was loaded")
 	}
 }
+
+func TestHostileSnapshotOfferIsBoundedAndTemporaryFilesAreCleaned(t *testing.T) {
+	a := newApp(t, t.TempDir(), nil)
+	hash := make([]byte, 32)
+	o, _ := a.OfferSnapshot(ctx, &abci.RequestOfferSnapshot{Snapshot: &abci.Snapshot{Format: SnapshotFormat, Chunks: MaxSnapshotChunks + 1, Hash: hash}, AppHash: []byte{1}})
+	if o.Result != abci.ResponseOfferSnapshot_REJECT {
+		t.Fatalf("an offer of %d chunks: %v", MaxSnapshotChunks+1, o.Result)
+	}
+	o, _ = a.OfferSnapshot(ctx, &abci.RequestOfferSnapshot{Snapshot: &abci.Snapshot{Format: SnapshotFormat, Chunks: MaxSnapshotChunks, Hash: hash}, AppHash: []byte{1}})
+	if o.Result != abci.ResponseOfferSnapshot_ACCEPT {
+		t.Fatalf("an offer of %d chunks: %v", MaxSnapshotChunks, o.Result)
+	}
+	// a crash left temporary files
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "snapshots"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"app-state.json.tmp123", "snapshots/chunk-0.tmp9"} {
+		if err := os.WriteFile(filepath.Join(dir, f), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := New(Options{Dir: dir}); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"app-state.json.tmp123", "snapshots/chunk-0.tmp9"} {
+		if _, err := os.Stat(filepath.Join(dir, f)); err == nil {
+			t.Fatalf("%s was not removed", f)
+		}
+	}
+}
+
+func TestTheFirstBlockIsHeightOne(t *testing.T) {
+	l := newLog("kingres.test/app")
+	a := newApp(t, t.TempDir(), l)
+	if _, err := a.FinalizeBlock(ctx, &abci.RequestFinalizeBlock{Height: 77}); err == nil {
+		t.Fatal("a first block at height 77")
+	}
+	block(t, a, 1)
+}

@@ -361,6 +361,9 @@ func cmdBackup(args []string, out io.Writer) error {
 	if *home == "" || *dst == "" {
 		return errors.New("-home and -out are required")
 	}
+	if ents, err := os.ReadDir(*dst); err == nil && len(ents) > 0 {
+		return errors.New("the backup directory is not empty: a backup goes into a new directory, so that no older file is mixed in")
+	}
 	if err := os.MkdirAll(filepath.Join(*dst, "config"), 0o700); err != nil {
 		return err
 	}

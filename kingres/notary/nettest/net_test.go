@@ -445,7 +445,7 @@ func TestFourValidatorsRegisterAndProve(t *testing.T) {
 
 	// what the verifier refuses
 	other := pin
-	other.Validators = append(append([]notaryproof.Validator(nil), pin.Validators...), notaryproof.Validator{PubKey: bytes.Repeat([]byte{7}, 32), Power: 10})
+	other.Validators = append(append([]notaryproof.Validator(nil), pin.Validators...), notaryproof.Validator{PubKey: realKey(7), Power: 10})
 	if _, err := notaryproof.Verify(p, other, notaryproof.Options{Now: time.Now()}); err != notaryproof.ErrValidatorSetChanged {
 		t.Fatalf("a changed set: %v", err)
 	}
@@ -592,4 +592,9 @@ func TestAByzantineValidatorDoesNotStopTheOthersAndTwoFaultsHaltSafely(t *testin
 			t.Fatalf("node %d holds size %d: a transaction without a quorum was applied", i, l[0].Size)
 		}
 	}
+}
+
+func realKey(b byte) []byte {
+	seed := sha256.Sum256([]byte{b, 99})
+	return ed25519.NewKeyFromSeed(seed[:]).Public().(ed25519.PublicKey)
 }

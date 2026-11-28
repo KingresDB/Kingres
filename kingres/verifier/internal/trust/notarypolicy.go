@@ -93,6 +93,9 @@ func parseNotaryPolicy(v jsonx.Value) (*NotaryPolicy, error) {
 		if err != nil || len(kb) != 32 {
 			return nil, fmt.Errorf("%s.pub_key is not 32 bytes of canonical base64 (an Ed25519 key)", vo.Path())
 		}
+		if err := notaryproof.CheckValidatorKey(kb); err != nil {
+			return nil, fmt.Errorf("%s.pub_key cannot be used: %w", vo.Path(), err)
+		}
 		if seen[string(kb)] {
 			return nil, fmt.Errorf("%s: a validator key appears twice", vo.Path())
 		}

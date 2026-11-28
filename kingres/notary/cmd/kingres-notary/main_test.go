@@ -87,6 +87,9 @@ func TestInitShowBackupRestore(t *testing.T) {
 	}
 	// restore into a new directory gives the same identity and no state file; into a used one it refuses
 	nh := filepath.Join(t.TempDir(), "r")
+	if code, _, e := runCmd(t, "backup", "-home", home, "-out", bk); code == 0 || !strings.Contains(e, "not empty") {
+		t.Fatalf("a backup into a used directory: %q", e)
+	}
 	if code, _, e := runCmd(t, "restore", "-from", bk, "-home", nh); code == 0 || !strings.Contains(e, "-last-height is required") {
 		t.Fatalf("restore without -last-height: %q", e)
 	}

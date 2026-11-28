@@ -10,6 +10,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"github.com/KingresDB/Kingres/kingres/verifier/notaryproof"
+	"github.com/KingresDB/Kingres/kingres/verifier/witness"
 	"net/http"
 	"strings"
 	"testing"
@@ -251,7 +253,7 @@ func TestRegisterLogNeedsMoreThanTwoThirds(t *testing.T) {
 	l.grow(5)
 	cfg := l.config()
 	vote := func(i int) Vote {
-		return Vote{Member: ms[i].ID, Sig: base64.StdEncoding.EncodeToString(ed25519.Sign(ks[i], VoteMessage(cfg)))}
+		return Vote{Member: ms[i].ID, Sig: base64.StdEncoding.EncodeToString(ed25519.Sign(ks[i], VoteMessage(r.ChainID, cfg)))}
 	}
 	reg := func(votes ...Vote) []byte { return Tx{Kind: "register_log", Log: &cfg, Votes: votes}.Encode() }
 	expectCode(t, r, reg(vote(0), vote(1)), CodeGovernance)
@@ -260,7 +262,7 @@ func TestRegisterLogNeedsMoreThanTwoThirds(t *testing.T) {
 	// a vote for another configuration
 	other := cfg
 	other.Epochs = true
-	bad := Vote{Member: ms[2].ID, Sig: base64.StdEncoding.EncodeToString(ed25519.Sign(ks[2], VoteMessage(other)))}
+	bad := Vote{Member: ms[2].ID, Sig: base64.StdEncoding.EncodeToString(ed25519.Sign(ks[2], VoteMessage(r.ChainID, other)))}
 	expectCode(t, r, reg(vote(0), vote(1), bad), CodeGovernance)
 	// a stranger
 	stranger := Vote{Member: "zz", Sig: vote(0).Sig}
@@ -369,7 +371,7 @@ func TestTwoThirdsBoundaryOfThreeMembers(t *testing.T) {
 	l := newLog(t, "kingres.test/three", "n")
 	cfg := l.config()
 	vote := func(i int) Vote {
-		return Vote{Member: ms[i].ID, Sig: base64.StdEncoding.EncodeToString(ed25519.Sign(ks[i], VoteMessage(cfg)))}
+		return Vote{Member: ms[i].ID, Sig: base64.StdEncoding.EncodeToString(ed25519.Sign(ks[i], VoteMessage(r.ChainID, cfg)))}
 	}
 	// exactly two thirds is not more than two thirds
 	expectCode(t, r, Tx{Kind: "register_log", Log: &cfg, Votes: []Vote{vote(0), vote(1)}}.Encode(), CodeGovernance)
@@ -434,4 +436,100 @@ func TestAPanicInTheDecisionIsAFixedRefusalAndChangesNothing(t *testing.T) {
 	}
 	panicHook = nil
 	expectOK(t, r, 3, l.submit(t, 5, 9), "submit") // the chain goes on
+}
+
+func TestSmallOrderAndDuplicateKeysAreRefused(t *testing.T) {
+	identity := make([]byte, 32)
+	identity[0] = 1 // the point (0, 1): the identity, of order 1
+	ident := base64.StdEncoding.EncodeToString(identity)
+	l := newLog(t, "kingres.test/log1", "a")
+	// a log key of small order
+	bad := l.config()
+	bad.Keys = []string{ident}
+	if _, err := New(Genesis{Logs: []LogConfig{bad}}); err == nil || !strings.Contains(err.Error(), "small order") {
+		t.Fatalf("a small-order log key: %v", err)
+	}
+	// a non-canonical encoding of a point (y = p)
+	nc := make([]byte, 32)
+	for i := range nc {
+		nc[i] = 0xff
+	}
+	nc[0], nc[31] = 0xed, 0x7f
+	bad.Keys = []string{base64.StdEncoding.EncodeToString(nc)}
+	if _, err := New(Genesis{Logs: []LogConfig{bad}}); err == nil {
+		t.Fatal("a non-canonical key")
+	}
+	// a member key of small order, and two members with one key
+	ms, _ := members(2)
+	if _, err := New(Genesis{Members: []Member{{ID: "x", Key: ident}}}); err == nil {
+		t.Fatal("a small-order member key")
+	}
+	dup := []Member{ms[0], {ID: "other", Key: ms[0].Key}}
+	if _, err := New(Genesis{Members: dup}); err == nil || !strings.Contains(err.Error(), "another member") {
+		t.Fatalf("two members with one key: %v", err)
+	}
+	if _, err := New(Genesis{Members: ms, Logs: []LogConfig{l.config()}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestVotesAreBoundToTheChain(t *testing.T) {
+	ms, ks := members(3)
+	l := newLog(t, "kingres.test/new", "n")
+	cfg := l.config()
+	a := mustNew(t, Genesis{ChainID: "net-a", Members: ms})
+	b := mustNew(t, Genesis{ChainID: "net-b", Members: ms})
+	votesFor := func(chain string) []Vote {
+		var vs []Vote
+		for i := range ks {
+			vs = append(vs, Vote{Member: ms[i].ID, Sig: base64.StdEncoding.EncodeToString(ed25519.Sign(ks[i], VoteMessage(chain, cfg)))})
+		}
+		return vs
+	}
+	tx := func(chain string) []byte { return Tx{Kind: "register_log", Log: &cfg, Votes: votesFor(chain)}.Encode() }
+	// the votes of net-a do not register the log in net-b, and the chain id is in the state hash
+	expectCode(t, b, tx("net-a"), CodeGovernance)
+	expectOK(t, a, 1, tx("net-a"), "register_log")
+	expectOK(t, b, 1, tx("net-b"), "register_log")
+	if mustNew(t, Genesis{ChainID: "net-a", Members: ms}).StateHash() == mustNew(t, Genesis{ChainID: "net-b", Members: ms}).StateHash() {
+		t.Fatal("the chain id is not in the state hash")
+	}
+}
+
+func TestTheLargestEntryFitsTheLeafLimitOfTheVerifier(t *testing.T) {
+	big := strings.Repeat("A", MaxNoteSize*4/3)
+	refNote := strings.Repeat("A", MaxRefusalNote*4/3)
+	proof := EncodeProof(make([]Hash, MaxProofHashes))
+	e := Entry{Origin: strings.Repeat("o", 255), Note: big, Height: 1 << 40,
+		Config:       LogConfig{Origin: strings.Repeat("o", 255), Keys: make([]string, MaxKeysPerLog), Successors: make([]string, MaxSuccessors)},
+		Equivocation: &Equivocation{Size: 1 << 60, Note1: big, Note2: big, Height: 1 << 40}}
+	for i := range e.Config.Keys {
+		e.Config.Keys[i] = base64.StdEncoding.EncodeToString(make([]byte, 32))
+	}
+	for i := range e.Config.Successors {
+		e.Config.Successors[i] = strings.Repeat("s", 255)
+	}
+	for i := 0; i < MaxRefusalsPerLog; i++ {
+		e.Refusals = append(e.Refusals, Refusal{Kind: "inconsistent", Height: 1 << 40, Old: 1 << 60, Size: 1 << 60, Note: refNote, Proof: proof})
+	}
+	if n := len(EntryLeaf(&e)); n >= notaryproof.MaxLeafSize {
+		t.Fatalf("the largest entry is %d bytes, the verifier reads at most %d: its proof would fail exactly when it matters", n, notaryproof.MaxLeafSize)
+	}
+	// the cap on a refusal note is enforced
+	l := newLog(t, "kingres.test/log1", "a")
+	l.grow(30)
+	r := mustNew(t, Genesis{Logs: []LogConfig{l.config()}})
+	expectOK(t, r, 1, l.submit(t, 0, 5), "submit")
+	if n := len(l.note(20)); n > MaxRefusalNote {
+		t.Fatalf("test setup: a plain note has %d bytes", n)
+	}
+	text := l.origin + "\n20\n" + strings.Repeat("A", 43) + "=\n" + strings.Repeat("e \n", MaxRefusalNote/3)
+	hugeNote := witness.SignNote(l.priv, l.origin, []byte(text))
+	if len(hugeNote) <= MaxRefusalNote || len(hugeNote) > MaxNoteSize {
+		t.Skipf("test setup: the note has %d bytes", len(hugeNote))
+	}
+	tx := Tx{Kind: "report", Report: &Report{Type: "refusal", Old: 5, Proof: EncodeProof([]Hash{{1}}), Note: b64(hugeNote)}}.Encode()
+	if res := r.Check(tx); res.Code != CodeEvidence && res.Code != CodeMalformed && res.Code != 400 {
+		t.Fatalf("a huge refusal note: %+v", res)
+	}
 }

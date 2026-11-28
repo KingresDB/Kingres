@@ -188,6 +188,7 @@ func ReadIdentity(home string) (id *Identity, err error) {
 // WriteGenesis writes <home>/config/genesis.json with the validators and the registry genesis as application state.
 func WriteGenesis(path, chainID string, validators []cmttypes.GenesisValidator, reg registry.Genesis) error {
 	reg.Rules = registry.RulesVersion
+	reg.ChainID = chainID
 	app, err := json.Marshal(reg)
 	if err != nil {
 		return err

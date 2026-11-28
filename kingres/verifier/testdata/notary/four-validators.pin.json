@@ -2,19 +2,19 @@
   "chain_id": "kingres-notary-test",
   "validators": [
     {
-      "pub_key": "RgRJgGvFuueWtV/lvDTl4mcgW3ilZzl3nIPhRKx9Y3E=",
+      "pub_key": "RkksOT5nW0XZXJdDo2bVWGcgCuSOLf4lBvVhEOC/cR8=",
       "power": 10
     },
     {
-      "pub_key": "sNKlpjEz3PerfJb2fJB9X0+rjkuhrAaMCz/inyujMJo=",
+      "pub_key": "6M7aaAKBl9Dkc099z4QFjpiR4bJnZmIavB3q3FgQqMY=",
       "power": 10
     },
     {
-      "pub_key": "pWqAvz9z/TJCC7tDrJkeZ6JS6jn4fL4BA2TJCOJr11s=",
+      "pub_key": "7gxYEXFc4j+PMEI7ohQTmn89nTex6qujtDD1slfF5hw=",
       "power": 10
     },
     {
-      "pub_key": "4fYtiHoBynHKuVRSpx4MFv4nB7JaLQGOYaO+bCCHCb8=",
+      "pub_key": "SOBUPC2ZHdk3a2XE6B6NXOi5vI22ahHBbc93KRbWDvo=",
       "power": 10
     }
   ]

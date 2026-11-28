@@ -43,8 +43,11 @@ const RulesVersion = "kingres-notary-rules/1"
 
 // Limits (denial of service by a member: every one of them is checked before anything is verified).
 const (
-	MaxTxSize         = 160 << 10
-	MaxNoteSize       = 64 << 10
+	// The sizes are bounded so that the largest entry the registry can hold (the registered note, an equivocation with two notes, 16 refusals) stays
+	// under the limit of a leaf that the verifier reads (notaryproof.MaxLeafSize); a test computes it.
+	MaxTxSize         = 64 << 10
+	MaxNoteSize       = 16 << 10
+	MaxRefusalNote    = 8 << 10
 	MaxProofHashes    = witness.MaxProofLines
 	MaxLogs           = 1024
 	MaxKeysPerLog     = 8
@@ -96,6 +99,8 @@ type LogConfig struct {
 
 // Genesis is the initial state.
 type Genesis struct {
+	// ChainID is the id of the chain; the application sets it from InitChain. It is in the state hash and in the votes of members.
+	ChainID string `json:"chain_id"`
 	// Rules is the rule set the network runs under; a binary of another rule set refuses the genesis (RulesVersion).
 	Rules   string      `json:"rules"`
 	Members []Member    `json:"members"`
@@ -138,6 +143,8 @@ type Entry struct {
 
 // Registry is the state. It is not safe for concurrent use except through Clone copies that are only read.
 type Registry struct {
+	// ChainID is the id of the chain the registry runs on.
+	ChainID string
 	Members []Member
 	entries map[string]*Entry
 	order   []string // sorted origins
@@ -155,8 +162,8 @@ func New(g Genesis) (*Registry, error) {
 	if len(g.Members) > MaxMembers {
 		return nil, fmt.Errorf("at most %d members", MaxMembers)
 	}
-	r := &Registry{entries: map[string]*Entry{}}
-	seen := map[string]bool{}
+	r := &Registry{entries: map[string]*Entry{}, ChainID: g.ChainID}
+	seen, seenKey := map[string]bool{}, map[string]bool{}
 	for _, m := range g.Members {
 		if m.ID == "" || len(m.ID) > 64 || seen[m.ID] {
 			return nil, fmt.Errorf("member id %q is empty, too long or repeated", m.ID)
@@ -165,6 +172,10 @@ func New(g Genesis) (*Registry, error) {
 		if _, err := decodeKey(m.Key); err != nil {
 			return nil, fmt.Errorf("member %q: %w", m.ID, err)
 		}
+		if seenKey[m.Key] {
+			return nil, fmt.Errorf("member %q has the key of another member: two members with one key would count twice toward two thirds", m.ID)
+		}
+		seenKey[m.Key] = true
 	}
 	r.Members = append(r.Members, g.Members...)
 	sort.Slice(r.Members, func(i, j int) bool { return r.Members[i].ID < r.Members[j].ID })
@@ -180,6 +191,9 @@ func decodeKey(s string) (ed25519.PublicKey, error) {
 	b, err := base64.StdEncoding.DecodeString(s)
 	if err != nil || len(b) != ed25519.PublicKeySize {
 		return nil, errors.New("a key is not 32 bytes of base64")
+	}
+	if err := checkEd25519(b); err != nil {
+		return nil, fmt.Errorf("a key cannot be used: %w", err)
 	}
 	return b, nil
 }
@@ -261,7 +275,7 @@ func (r *Registry) invalidate() {
 
 // Clone is a deep copy.
 func (r *Registry) Clone() *Registry {
-	c := &Registry{Members: append([]Member(nil), r.Members...), entries: make(map[string]*Entry, len(r.entries))}
+	c := &Registry{ChainID: r.ChainID, Members: append([]Member(nil), r.Members...), entries: make(map[string]*Entry, len(r.entries))}
 	for o, e := range r.entries {
 		cp := *e
 		cp.Config.Keys = append([]string(nil), e.Config.Keys...)
@@ -297,8 +311,9 @@ func (r *Registry) paramsLeaf() []byte {
 	b, _ := json.Marshal(struct {
 		Version int      `json:"version"`
 		Rules   string   `json:"rules"`
+		ChainID string   `json:"chain_id"`
 		Members []Member `json:"members"`
-	}{Version, RulesVersion, r.Members})
+	}{Version, RulesVersion, r.ChainID, r.Members})
 	return append([]byte("P\x00params\x00"), b...)
 }
 
@@ -361,13 +376,14 @@ func (r *Registry) Prove(origin string) (*EntryProof, error) {
 type stored struct {
 	Version int      `json:"version"`
 	Rules   string   `json:"rules"`
+	ChainID string   `json:"chain_id"`
 	Members []Member `json:"members"`
 	Entries []*Entry `json:"entries"`
 }
 
 // Marshal is the serialisation of the state (a snapshot, and the file of the application). It is canonical: the same state gives the same bytes.
 func (r *Registry) Marshal() []byte {
-	s := stored{Version: Version, Rules: RulesVersion, Members: r.Members}
+	s := stored{Version: Version, Rules: RulesVersion, ChainID: r.ChainID, Members: r.Members}
 	for _, o := range r.order {
 		s.Entries = append(s.Entries, r.entries[o])
 	}
@@ -389,7 +405,7 @@ func Unmarshal(data []byte) (*Registry, error) {
 	if s.Rules != RulesVersion {
 		return nil, fmt.Errorf("the state was written under the rule set %q and this binary has %q: a state is read only by the binary of its rules", s.Rules, RulesVersion)
 	}
-	r := &Registry{Members: s.Members, entries: map[string]*Entry{}}
+	r := &Registry{Members: s.Members, ChainID: s.ChainID, entries: map[string]*Entry{}}
 	for _, e := range s.Entries {
 		if e == nil || e.Origin == "" || r.entries[e.Origin] != nil || e.Config.Origin != e.Origin {
 			return nil, errors.New("the state has a bad or repeated entry")
@@ -436,10 +452,11 @@ type Vote struct {
 	Sig    string `json:"sig"` // base64 Ed25519 over VoteMessage
 }
 
-// VoteMessage is what a member signs to approve the registration of a log.
-func VoteMessage(lc LogConfig) []byte {
+// VoteMessage is what a member signs to approve the registration of a log: the chain id is in it, so the votes of one network cannot be replayed in another
+// that has the same members.
+func VoteMessage(chainID string, lc LogConfig) []byte {
 	b, _ := json.Marshal(lc)
-	return append([]byte("kingres-notary-register-log/v1\n"), b...)
+	return append([]byte("kingres-notary-register-log/v2\n"+chainID+"\n"), b...)
 }
 
 // Encode is the wire form of a transaction.
@@ -718,7 +735,7 @@ func (r *Registry) decideRegister(t *Tx, height int64) (Result, change) {
 	if err := r.checkConfig(*t.Log); err != nil {
 		return refusal(CodeGovernance, "%v", err), nil
 	}
-	msg := VoteMessage(*t.Log)
+	msg := VoteMessage(r.ChainID, *t.Log)
 	counted := map[string]bool{}
 	for _, v := range t.Votes {
 		var key ed25519.PublicKey
@@ -863,6 +880,9 @@ func (r *Registry) decideRefusal(rp *Report, height int64) (Result, change) {
 	}
 	st := e.State
 	d := witness.AddCheckpoint(lg, &st, req, epoch0)
+	if len(noteB) > MaxRefusalNote {
+		return Result{Code: CodeEvidence, Log: fmt.Sprintf("the note has %d bytes: a refusal is recorded only for a note of at most %d bytes", len(noteB), MaxRefusalNote), Origin: origin}, nil
+	}
 	if d.Evidence != "fork" && d.Evidence != "closed-log" {
 		return Result{Code: CodeEvidence, Log: "the registry does not refuse this submission as a fork or as growth of a closed log", Origin: origin}, nil
 	}

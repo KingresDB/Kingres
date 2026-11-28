@@ -71,6 +71,10 @@ func buildOnce(ctx context.Context, src Source, origin string, minSize uint64) (
 	if err != nil {
 		return nil, err
 	}
+	if q.Response.Code == 1 {
+		// the state of that height is not kept (above the last height, or this node was restarted and keeps only the latest): one block later it is
+		return nil, fmt.Errorf("%w: %s", ErrNotYet, q.Response.Log)
+	}
 	if q.Response.Code != 0 {
 		return nil, fmt.Errorf("the notary answers: %s", q.Response.Log)
 	}

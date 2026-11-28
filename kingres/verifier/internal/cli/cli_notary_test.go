@@ -326,9 +326,12 @@ func TestNotaryCheckOfARealProof(t *testing.T) {
 }
 
 func TestNotaryPolicyOfTheTrustFileIsValidated(t *testing.T) {
+	goodKey := base64.StdEncoding.EncodeToString(newNotaryFix(1).vs[0].PubKey)
+	ident := make([]byte, 32)
+	ident[0] = 1
 	p, _, _ := aggregatePub(t)
 	base, _ := os.ReadFile(p.trust)
-	good := `"notary_policy": {"chain_id":"c","validators":[{"pub_key":"` + base64.StdEncoding.EncodeToString(make([]byte, 32)) + `","power":10}],"pinned_at":"2026-11-28T12:00:00Z","trust_period":"720h","max_notary_age":"24h"}`
+	good := `"notary_policy": {"chain_id":"c","validators":[{"pub_key":"` + goodKey + `","power":10}],"pinned_at":"2026-11-28T12:00:00Z","trust_period":"720h","max_notary_age":"24h"}`
 	with := func(member string) []byte {
 		s := strings.TrimRight(string(base), "\n ")
 		s = strings.TrimSuffix(s, "}")
@@ -338,8 +341,8 @@ func TestNotaryPolicyOfTheTrustFileIsValidated(t *testing.T) {
 		t.Fatal(err)
 	}
 	bad := map[string]string{
-		"no validators":   strings.Replace(good, `"validators":[{"pub_key":"`+base64.StdEncoding.EncodeToString(make([]byte, 32))+`","power":10}]`, `"validators":[]`, 1),
-		"short key":       strings.Replace(good, base64.StdEncoding.EncodeToString(make([]byte, 32)), "AAAA", 1),
+		"no validators":   strings.Replace(good, `"validators":[{"pub_key":"`+goodKey+`","power":10}]`, `"validators":[]`, 1),
+		"short key":       strings.Replace(good, goodKey, "AAAA", 1),
 		"zero power":      strings.Replace(good, `"power":10`, `"power":0`, 1),
 		"no pinned_at":    strings.Replace(good, `"pinned_at":"2026-11-28T12:00:00Z",`, "", 1),
 		"bad time":        strings.Replace(good, "2026-11-28T12:00:00Z", "yesterday", 1),
@@ -348,13 +351,14 @@ func TestNotaryPolicyOfTheTrustFileIsValidated(t *testing.T) {
 		"huge period":     strings.Replace(good, "720h", "999999h", 1),
 		"unknown member":  strings.Replace(good, `"chain_id":"c",`, `"chain_id":"c","extra":1,`, 1),
 		"empty chain":     strings.Replace(good, `"chain_id":"c"`, `"chain_id":""`, 1),
+		"small order key": strings.Replace(good, goodKey, base64.StdEncoding.EncodeToString(ident), 1),
 	}
 	for name, m := range bad {
 		if _, err := trust.Parse(with(m)); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
-	dup := strings.Replace(good, `"power":10}]`, `"power":10},{"pub_key":"`+base64.StdEncoding.EncodeToString(make([]byte, 32))+`","power":10}]`, 1)
+	dup := strings.Replace(good, `"power":10}]`, `"power":10},{"pub_key":"`+goodKey+`","power":10}]`, 1)
 	if _, err := trust.Parse(with(dup)); err == nil {
 		t.Error("a repeated validator key")
 	}

@@ -36,12 +36,16 @@ import (
 // Format is the value of the format field of a proof.
 const Format = "kingres-notary-proof/v1"
 
+// MaxClockSkew is how far ahead of the time of the check a block time or a pin time may be (clocks differ; a block of far in the future would pass every
+// freshness check for ever).
+const MaxClockSkew = 10 * time.Minute
+
 // Limits of a proof (a proof is untrusted input).
 const (
 	MaxProofSize  = 4 << 20
 	MaxValidators = 500
 	MaxPathLength = 64
-	MaxLeafSize   = 256 << 10
+	MaxLeafSize   = 512 << 10
 )
 
 // Time is a protobuf timestamp.
@@ -164,6 +168,7 @@ var (
 	ErrValidatorSetChanged = errors.New("the proof is signed by a validator set that the trust file does not pin: a proof of another set is not accepted; refresh the pinned validator set from a channel you trust (the project's notary operators), and do not accept it from the proof itself")
 	ErrPinExpired          = errors.New("the pinned validator set is older than the trust period: refresh it from a channel you trust before relying on a notary proof")
 	ErrStale               = errors.New("the notary proof is older than the allowed age")
+	ErrFuture              = errors.New("the notary proof is from the future: its block time (or the time the pin was made) is later than the time of the check by more than the allowed clock skew")
 )
 
 // Registered is what a verified proof establishes.
@@ -225,6 +230,9 @@ func Verify(p *Proof, pin Pin, opt Options) (*Registered, error) {
 	}
 	if pin.TrustPeriod > 0 && opt.Now.After(pin.PinnedAt.Add(pin.TrustPeriod)) {
 		return nil, ErrPinExpired
+	}
+	if pin.PinnedAt.After(opt.Now.Add(MaxClockSkew)) {
+		return nil, fmt.Errorf("%w: the validator set was pinned at %s", ErrFuture, pin.PinnedAt.Format(time.RFC3339))
 	}
 	pinned, err := canonicalSet(pin.Validators)
 	if err != nil {
@@ -297,6 +305,9 @@ func Verify(p *Proof, pin Pin, opt Options) (*Registered, error) {
 		}
 		out.Note = n
 	}
+	if out.HeaderTime.After(opt.Now.Add(MaxClockSkew)) {
+		return out, fmt.Errorf("%w: the block is from %s", ErrFuture, out.HeaderTime.Format(time.RFC3339))
+	}
 	if opt.MaxAge > 0 && opt.Now.Sub(out.HeaderTime) > opt.MaxAge {
 		return out, fmt.Errorf("%w: the block is from %s and the limit is %s", ErrStale, out.HeaderTime.Format(time.RFC3339), opt.MaxAge)
 	}
@@ -318,6 +329,9 @@ func canonicalSet(vs []Validator) ([]Validator, error) {
 	for _, v := range out {
 		if len(v.PubKey) != ed25519.PublicKeySize || v.Power <= 0 {
 			return nil, errors.New("a validator needs an Ed25519 key and a positive power")
+		}
+		if err := checkEd25519(v.PubKey); err != nil {
+			return nil, fmt.Errorf("a validator key cannot be used: %w", err)
 		}
 		if seen[string(v.PubKey)] {
 			return nil, errors.New("a validator is repeated")
@@ -567,3 +581,7 @@ func verifyInclusion(leaf [32]byte, index, size uint64, path [][32]byte, root [3
 }
 
 func decodeB64(s string) ([]byte, error) { return base64.StdEncoding.DecodeString(s) }
+
+// CheckValidatorKey refuses a validator key that cannot be used: not the canonical encoding of a point of the curve, or of small order (a signature under
+// such a key proves nothing).
+func CheckValidatorKey(key []byte) error { return checkEd25519(key) }

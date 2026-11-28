@@ -113,7 +113,7 @@ func TestValidatorSetChangeIsRefusedWithTheWayToRefresh(t *testing.T) {
 	// a fifth validator, one missing, a changed power and a swapped key: each is a set the trust file does not pin
 	cases := map[string]func(Pin) Pin{
 		"added": func(x Pin) Pin {
-			x.Validators = append(append([]Validator(nil), x.Validators...), Validator{PubKey: bytes.Repeat([]byte{9}, 32), Power: 10})
+			x.Validators = append(append([]Validator(nil), x.Validators...), Validator{PubKey: realKey(9), Power: 10})
 			return x
 		},
 		"removed": func(x Pin) Pin { x.Validators = x.Validators[:3]; return x },
@@ -124,7 +124,7 @@ func TestValidatorSetChangeIsRefusedWithTheWayToRefresh(t *testing.T) {
 		},
 		"key": func(x Pin) Pin {
 			x.Validators = append([]Validator(nil), x.Validators...)
-			x.Validators[1].PubKey = bytes.Repeat([]byte{4}, 32)
+			x.Validators[1].PubKey = realKey(4)
 			return x
 		},
 	}
@@ -143,7 +143,7 @@ func TestTheProofCannotCarryItsOwnSet(t *testing.T) {
 	// an attacker with five fresh keys signs a header of their own and ships their set in the proof: the pin does not have it
 	p, pin := loadFixture(t, "four-validators")
 	m := clone(t, p)
-	m.Validators = append(m.Validators, Validator{PubKey: bytes.Repeat([]byte{5}, 32), Power: 1000})
+	m.Validators = append(m.Validators, Validator{PubKey: realKey(5), Power: 1000})
 	if _, err := Verify(m, pin, opts(p)); !errors.Is(err, ErrValidatorSetChanged) {
 		t.Fatal(err)
 	}
@@ -422,4 +422,44 @@ func TestHeaderOfAnotherSetIsRefusedEvenWhenSigned(t *testing.T) {
 	if _, err := Verify(p, pin, Options{Now: time.Unix(1_800_000_100, 0)}); err == nil || !strings.Contains(err.Error(), "validators hash") {
 		t.Fatalf("%v", err)
 	}
+}
+
+func TestSmallOrderValidatorKeysAndFutureTimesAreRefused(t *testing.T) {
+	now := Options{Now: time.Unix(1_800_000_100, 0)}
+	p, pin := synth(t, []int64{10, 10, 10}, []int{0, 1, 2}, nil)
+	// a pinned key of small order (the identity point): a "signature" under it proves nothing
+	ident := make([]byte, 32)
+	ident[0] = 1
+	bad := pin
+	bad.Validators = append([]Validator(nil), pin.Validators...)
+	bad.Validators[0].PubKey = ident
+	if _, err := Verify(p, bad, now); err == nil || !strings.Contains(err.Error(), "small order") {
+		t.Fatalf("a small-order pinned key: %v", err)
+	}
+	if err := CheckValidatorKey(ident); err == nil {
+		t.Fatal("CheckValidatorKey")
+	}
+	if err := CheckValidatorKey(pin.Validators[0].PubKey); err != nil {
+		t.Fatalf("a good key: %v", err)
+	}
+	// a block from the future (the block time is 1_800_000_000)
+	early := Options{Now: time.Unix(1_800_000_000, 0).Add(-MaxClockSkew - time.Minute)}
+	if _, err := Verify(p, pin, early); !errors.Is(err, ErrFuture) {
+		t.Fatalf("a future block: %v", err)
+	}
+	if _, err := Verify(p, pin, Options{Now: time.Unix(1_800_000_000, 0).Add(-MaxClockSkew + time.Minute)}); err != nil {
+		t.Fatalf("a block inside the skew: %v", err)
+	}
+	// a pin made in the future extends no trust period
+	fut := pin
+	fut.PinnedAt = time.Unix(1_800_000_100, 0).Add(MaxClockSkew + time.Minute)
+	fut.TrustPeriod = 24 * time.Hour
+	if _, err := Verify(p, fut, now); !errors.Is(err, ErrFuture) {
+		t.Fatalf("a future pin: %v", err)
+	}
+}
+
+func realKey(b byte) []byte {
+	seed := sha256.Sum256([]byte{b, 99})
+	return ed25519.NewKeyFromSeed(seed[:]).Public().(ed25519.PublicKey)
 }

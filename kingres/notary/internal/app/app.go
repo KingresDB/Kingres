@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -34,6 +35,10 @@ const History = 256
 
 // SnapshotChunkSize is the size of a state-sync chunk.
 const SnapshotChunkSize = 1 << 20
+
+// MaxSnapshotChunks bounds a snapshot offered to this node: the state is bounded by the number of logs and their notes, and an offer is checked only after
+// all its chunks are held (64 MiB at most), so a hostile offer cannot make a syncing node allocate gigabytes.
+const MaxSnapshotChunks = 64
 
 // SnapshotFormat is the format number of the snapshots.
 const SnapshotFormat = 1
@@ -86,6 +91,16 @@ func New(opt Options) (*App, error) {
 	}
 	if err := os.MkdirAll(filepath.Join(opt.Dir, "snapshots"), 0o700); err != nil {
 		return nil, err
+	}
+	// a crash between creating and renaming a file leaves a temporary file: they are removed at start
+	for _, d := range []string{opt.Dir, filepath.Join(opt.Dir, "snapshots")} {
+		if ents, err := os.ReadDir(d); err == nil {
+			for _, e := range ents {
+				if !e.IsDir() && strings.Contains(e.Name(), ".tmp") {
+					_ = os.Remove(filepath.Join(d, e.Name()))
+				}
+			}
+		}
 	}
 	a := &App{opt: opt, history: map[int64]*registry.Registry{}, limit: newLimiter(time.Now)}
 	b, err := os.ReadFile(a.statePath())
@@ -166,6 +181,10 @@ func (a *App) InitChain(_ context.Context, req *abci.RequestInitChain) (*abci.Re
 	if g.Rules != registry.RulesVersion {
 		return nil, fmt.Errorf("the genesis is for the rule set %q and this binary runs %q: every validator of a network runs one rule set; use the binary of the network or a new genesis", g.Rules, registry.RulesVersion)
 	}
+	if g.ChainID != "" && g.ChainID != req.ChainId {
+		return nil, fmt.Errorf("the genesis names the chain %q and the chain is %q", g.ChainID, req.ChainId)
+	}
+	g.ChainID = req.ChainId
 	r, err := registry.New(g)
 	if err != nil {
 		return nil, fmt.Errorf("the registry genesis is not valid: %w", err)
@@ -231,7 +250,7 @@ func (a *App) FinalizeBlock(_ context.Context, req *abci.RequestFinalizeBlock) (
 	if a.committed == nil {
 		return nil, errors.New("the chain has no state yet")
 	}
-	if a.height != 0 && req.Height != a.height+1 {
+	if req.Height != a.height+1 {
 		return nil, fmt.Errorf("block %d after height %d", req.Height, a.height)
 	}
 	work := a.committed
@@ -507,7 +526,7 @@ func (a *App) OfferSnapshot(_ context.Context, req *abci.RequestOfferSnapshot) (
 	if s == nil || s.Format != SnapshotFormat {
 		return &abci.ResponseOfferSnapshot{Result: abci.ResponseOfferSnapshot_REJECT_FORMAT}, nil
 	}
-	if s.Chunks == 0 || s.Chunks > 4096 || len(s.Hash) != sha256.Size || len(req.AppHash) == 0 {
+	if s.Chunks == 0 || s.Chunks > MaxSnapshotChunks || len(s.Hash) != sha256.Size || len(req.AppHash) == 0 {
 		return &abci.ResponseOfferSnapshot{Result: abci.ResponseOfferSnapshot_REJECT}, nil
 	}
 	a.restore = &restoring{snap: s, appH: append([]byte(nil), req.AppHash...), chunks: map[uint32][]byte{}}
