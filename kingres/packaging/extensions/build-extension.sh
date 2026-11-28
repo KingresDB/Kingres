@@ -282,7 +282,7 @@ if [ "${run_tests}" = 1 ]; then
     # pg_regress puts the socket of its temporary instance below PG_REGRESS_SOCK_DIR, never in /tmp.
     set +e
     ( cd "${src}" &&
-      PG_REGRESS_SOCK_DIR="${sd}" PGTZ=UTC make installcheck "PG_CONFIG=${pgcopy}/bin/pg_config" "${mv_args[@]}" \
+      LD_LIBRARY_PATH="$("${pgcopy}/bin/pg_config" --libdir)${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" PG_REGRESS_SOCK_DIR="${sd}" PGTZ=UTC make installcheck "PG_CONFIG=${pgcopy}/bin/pg_config" "${mv_args[@]}" \
           "REGRESS_OPTS=${ro} --temp-instance=${wk}/tmp_check ${regress_opts[*]:-} ${skip_opts[*]:-}" ) >"${wk}/log/installcheck.log" 2>&1
     rc=$?
     set -e

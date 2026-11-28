@@ -41,6 +41,11 @@ Work after the first release (not part of it until it is merged):
   Written in [docs/dev/building-extensions.md](docs/dev/building-extensions.md); the entries say what each does in a cluster: **vector** is answered by the complete scan on a distributed table until the pushdown of pgvector
   (increment 8) is built; **pg_cron** exists on the map group primary only, one scheduler for the cluster, in the database of `cron.database_name`; **pgaudit** is a setting and a log of each node. `t/350_bundled_extensions.pl`
   runs the matrix of the design on them.
+- **Bundled extensions, review fixes.** `KINGRES_EXT_ALLOW_UNPINNED` (the only way to build when the files differ from the registry) is marked in BUILD-INFO, the SBOMs and the image label, and refused by `check-bundled.sh` and
+  `release.sh`; the ABI guard has no bypass. The builder image takes its packages from a dated Ubuntu snapshot, the Debian package can be made from the files of the image (`extract-from-image.sh`, `build.sh --prebuilt-extensions`),
+  and the registry keeps digests per platform. `kingresd` checks the file that PostgreSQL loads as well as its verified copy, and the preload check needs both. The extension step of the image build runs as an unprivileged user, tests
+  included, and offline where the kernel allows. A registry entry can require settings (`cron.use_background_workers = on`, `cron.max_running_jobs` at most 4, `pgaudit.log` not `none`), checked before switch-on (`requirementMissing`).
+  Archives with links are refused; the stage check is per major.
 - `kingres_shard` 0.10: the comment on `kingres.dist_table.partition_method` no longer says that nothing sets it (a table that the user partitioned sets it). The recovery of distributed transactions asks a participant's standby for at most two seconds when it decides whether the commit decisions are safe to forget, and the code now says why that differs from the five seconds of the commit path.
 
 ## [0.1.0] - 2026-11-28
