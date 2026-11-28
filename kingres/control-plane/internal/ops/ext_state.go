@@ -108,7 +108,7 @@ func digestSQL(paths []string) (string, error) {
 		f := "(SELECT regexp_replace(setting, '/[^/]*$', '') FROM pg_catalog.pg_config WHERE name = 'BINDIR') || '/extensions/" + rel + "'"
 		// The file that PostgreSQL loads or reads is another path (a library from the library directory, the control file and the scripts from the share directory), reached
 		// by a link to the file above. The digest of the entry is the one of the file above only when the file at the loaded path has the same bytes: a copy that was put
-		// there by hand, or a link that points elsewhere, gives the digest of the loaded file, which is not the registry's.
+		// there by hand, or a link that points elsewhere, gives "<copy digest>!=<loaded digest>", which is never the registry's: both digests are visible, and a wrong copy under a right loaded file is a mismatch too.
 		base := rel[strings.LastIndex(rel, "/")+1:]
 		loaded := "(SELECT setting FROM pg_catalog.pg_config WHERE name = 'SHAREDIR') || '/extension/" + base + "'"
 		if strings.HasSuffix(base, ".so") {
@@ -117,7 +117,7 @@ func digestSQL(paths []string) (string, error) {
 		dig := func(expr string) string {
 			return "(SELECT CASE WHEN (pg_catalog.pg_stat_file(f, true)).size IS NULL THEN NULL ELSE encode(sha256(pg_catalog.pg_read_binary_file(f)), 'hex') END FROM (SELECT " + expr + " AS f) q)"
 		}
-		parts = append(parts, "'"+p+"', (SELECT CASE WHEN c IS NULL OR l IS NULL THEN NULL WHEN c = l THEN c ELSE l END FROM (SELECT "+dig(f)+" AS c, "+dig(loaded)+" AS l) d)")
+		parts = append(parts, "'"+p+"', (SELECT CASE WHEN c IS NULL OR l IS NULL THEN NULL WHEN c = l THEN c ELSE c || '!=' || l END FROM (SELECT "+dig(f)+" AS c, "+dig(loaded)+" AS l) d)")
 	}
 	if len(parts) == 0 {
 		return "", nil

@@ -158,7 +158,7 @@ func (e Entry) CheckFilesPlatform(major int, platform string, found map[string]s
 		case have == "":
 			missing = append(missing, f.Path)
 		case have != f.SHA256:
-			differ = append(differ, f.Path)
+			differ = append(differ, f.Path+" (found "+have+")")
 		}
 	}
 	switch {

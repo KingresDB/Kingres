@@ -278,17 +278,31 @@ elif ls "${src}"/kingres/extensions/*/source.yaml >/dev/null 2>&1; then
     [ -z "${KINGRES_EXT_CACHE:-}" ] || ext_args+=(--cache "${KINGRES_EXT_CACHE}")
     export KINGRES_FINAL_PREFIX="${prefix}" KINGRES_EXTREGISTRY_GEN="${ext_bin}/extregistry-gen"
     if [ "$(id -u)" -eq 0 ] && [ -n "${KINGRES_EXT_BUILD_USER:-}" ]; then
-        # As root (the image build) the extensions are built, and their regression tests run, by an unprivileged user: the Makefiles of upstream are code, and
-        # initdb of the tests refuses root.  The user owns the staged tree and the work area for the step; they go back to root after it.
+        # As root (the image build) the extensions are built, and their regression tests run, by an unprivileged user: the Makefiles of upstream are code, and initdb of the
+        # tests refuses root.  The user gets NOTHING of the staged server: it reads it (the headers and the PGXS kit) and writes into a private tree of its own (extstage, the
+        # work area and extout).  Root then checks that tree against the registry and copies only the extension files, with their links, into the stage (stage-prebuilt.sh).
         ext_user="${KINGRES_EXT_BUILD_USER}"
         id "${ext_user}" >/dev/null 2>&1 || die "the user ${ext_user} of KINGRES_EXT_BUILD_USER does not exist"
-        mkdir -p "${work}/extensions" "${info}/doc"
-        chown -R "${ext_user}" "${stage}" "${work}/extensions" "${ext_bin}" "${info}"
-        chmod -R a+rX "${src}"
+        rm -rf "${work}/extensions" "${work}/extstage" "${work}/extout" "${work}/extfrom"
+        mkdir -p "${work}/extensions" "${work}/extstage" "${work}/extout"
+        chown -R "${ext_user}" "${work}/extensions" "${work}/extstage" "${work}/extout"
+        chmod -R a+rX "${src}" "${ext_bin}"
         runuser -u "${ext_user}" -- env PATH="${PATH}" HOME="${work}/extensions" KINGRES_BUILD_AS_ROOT= KINGRES_EXT_OFFLINE="${KINGRES_EXT_OFFLINE:-}" \
             KINGRES_FINAL_PREFIX="${prefix}" KINGRES_EXTREGISTRY_GEN="${ext_bin}/extregistry-gen" KINGRES_EXT_ALLOW_UNPINNED="${KINGRES_EXT_ALLOW_UNPINNED:-}" \
-            bash "${src}/kingres/packaging/extensions/build-all.sh" "${ext_args[@]}" || die "the bundled extensions did not build"
-        chown -R root:root "${stage}" "${work}/extensions" "${ext_bin}" "${info}"
+            bash "${src}/kingres/packaging/extensions/build-all.sh" --pg "${stage}${prefix}" --major "${pg_major}" --stage "${work}/extstage" --work "${work}/extensions" \
+                --doc-out "${work}/extout/doc" --info "${work}/extout/info" --epoch "${SOURCE_DATE_EPOCH}" --extbuild "${ext_bin}/extbuild" \
+            || die "the bundled extensions did not build"
+        # Back as root: what the user made is read, checked against the registry and copied; the user's tree is not used afterwards.
+        mkdir -p "${work}/extfrom/doc"
+        cp -a "${work}/extstage/extensions" "${work}/extfrom/extensions"
+        cp -a "${work}/extout/doc/extensions" "${work}/extfrom/doc/extensions"
+        cp "${work}/extout/info/bundled-extensions" "${work}/extfrom/bundled-extensions"
+        chown -R root:root "${work}/extfrom"
+        bash "${src}/kingres/packaging/extensions/stage-prebuilt.sh" --from "${work}/extfrom" --stage "${stage}${prefix}" --major "${pg_major}" --doc-out "${info}/doc" --info "${info}" \
+            --gen "${ext_bin}/extregistry-gen" --platform "${KINGRES_PLATFORM:-ubuntu2404-amd64}" || die "the extensions built by ${ext_user} are not what the registry says"
+        for f in "${work}"/extout/info/ext-digests-*.yaml "${work}/extout/info/ext-check.txt" "${work}/extout/info/unpinned-extensions"; do
+            [ ! -f "${f}" ] || cp "${f}" "${info}/$(basename "${f}")"
+        done
     else
         bash "${src}/kingres/packaging/extensions/build-all.sh" "${ext_args[@]}" || die "the bundled extensions did not build"
     fi

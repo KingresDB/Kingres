@@ -97,6 +97,8 @@ type RequiredSetting struct {
 	Value    string `yaml:"value" json:"value"`
 	NotValue string `yaml:"notValue" json:"notValue"`
 	AtMost   *int   `yaml:"atMost" json:"atMost"`
+	// AuditList: the setting is a list of audit classes (pgaudit.log): it holds when the list, read as pgaudit reads it, names at least one class.
+	AuditList bool `yaml:"auditList" json:"auditList,omitempty"`
 	// Why is the sentence that the console shows with the blocker.
 	Why string `yaml:"why" json:"why"`
 }
@@ -104,6 +106,8 @@ type RequiredSetting struct {
 // Holds says whether the value of the setting on a server is one that the extension can work with.
 func (s RequiredSetting) Holds(have string) bool {
 	switch {
+	case s.AuditList:
+		return len(AuditClasses(have)) > 0
 	case s.AtMost != nil:
 		n, err := strconv.Atoi(strings.TrimSpace(have))
 		return err == nil && n <= *s.AtMost
@@ -113,9 +117,48 @@ func (s RequiredSetting) Holds(have string) bool {
 	return have == s.Value
 }
 
+// auditClassNames are the classes that pgaudit.log can name; "all" is every one of them.
+var auditClassNames = []string{"read", "write", "function", "role", "ddl", "misc", "misc_set"}
+
+// AuditClasses resolves a value of pgaudit.log the way pgaudit reads it: a comma separated list, case-insensitive, in order; "all" names every class, "none" empties the
+// list, and "-class" takes a class out ("all, -misc" is every class but misc). The result is the classes that remain, in the order of auditClassNames. A setting of a role
+// or of a database (ALTER ROLE ... SET pgaudit.log) is not seen by this: only the value that a server has by default is.
+func AuditClasses(v string) []string {
+	on := map[string]bool{}
+	for _, item := range strings.Split(strings.ToLower(v), ",") {
+		item = strings.TrimSpace(item)
+		switch {
+		case item == "":
+		case item == "none":
+			on = map[string]bool{}
+		case item == "all":
+			for _, c := range auditClassNames {
+				on[c] = true
+			}
+		case strings.HasPrefix(item, "-"):
+			delete(on, strings.TrimSpace(item[1:]))
+		default:
+			for _, c := range auditClassNames {
+				if c == item {
+					on[c] = true
+				}
+			}
+		}
+	}
+	var out []string
+	for _, c := range auditClassNames {
+		if on[c] {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
 // Want is the requirement in words: "= on", "not none", "at most 4".
 func (s RequiredSetting) Want() string {
 	switch {
+	case s.AuditList:
+		return "a list that names at least one audit class"
 	case s.AtMost != nil:
 		return fmt.Sprintf("at most %d", *s.AtMost)
 	case s.NotValue != "":
@@ -308,7 +351,7 @@ func Validate(f File) []string {
 		}
 		for _, s := range e.Settings {
 			n := 0
-			for _, set := range []bool{s.Value != "", s.NotValue != "", s.AtMost != nil} {
+			for _, set := range []bool{s.Value != "", s.NotValue != "", s.AtMost != nil, s.AuditList} {
 				if set {
 					n++
 				}

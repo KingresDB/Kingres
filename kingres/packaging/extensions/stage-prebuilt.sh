@@ -19,6 +19,7 @@
 #   --doc-out DIR   receives extensions/<project>/ documents (default: not written)
 #   --info DIR      receives bundled-extensions
 #   --gen PATH      the extregistry-gen program (default: built with go from kingres/control-plane)
+#   --platform P    the platform whose digests of the registry are checked (default KINGRES_PLATFORM, else ubuntu2404-amd64)
 
 set -euo pipefail
 
@@ -26,7 +27,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 kingres_dir="$(cd "${here}/../.." && pwd)"
 die() { printf 'stage-prebuilt.sh: error: %s\n' "$*" >&2; exit 1; }
 
-from=""; stage=""; major=""; doc_out=""; info=""; ext_root="${kingres_dir}/extensions"; gen="${KINGRES_EXTREGISTRY_GEN:-}"
+from=""; stage=""; major=""; doc_out=""; info=""; ext_root="${kingres_dir}/extensions"; gen="${KINGRES_EXTREGISTRY_GEN:-}"; platform="${KINGRES_PLATFORM:-ubuntu2404-amd64}"
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --from) from="$2"; shift 2 ;;
@@ -36,6 +37,7 @@ while [ "$#" -gt 0 ]; do
         --info) info="$2"; shift 2 ;;
         --ext-root) ext_root="$2"; shift 2 ;;
         --gen) gen="$2"; shift 2 ;;
+        --platform) platform="$2"; shift 2 ;;
         *) die "unknown argument '$1'" ;;
     esac
 done
@@ -69,6 +71,6 @@ if [ -n "${doc_out}" ] && [ -d "${from}/doc/extensions" ]; then
     mkdir -p "${doc_out}"; rm -rf "${doc_out}/extensions"; cp -a "${from}/doc/extensions" "${doc_out}/extensions"
 fi
 if [ -n "${info}" ] && [ -f "${from}/bundled-extensions" ]; then mkdir -p "${info}"; cp "${from}/bundled-extensions" "${info}/bundled-extensions"; fi
-"${gen}" -in "${ext_root}/extensions.yaml" -stage "${stage}" -major "${major}" -platform "${KINGRES_PLATFORM:-ubuntu2404-amd64}" ||
+"${gen}" -in "${ext_root}/extensions.yaml" -stage "${stage}" -major "${major}" -platform "${platform}" ||
     die "the files taken from the image are not what the registry says for PostgreSQL ${major}"
 echo "the extension files of the image are staged and are what the registry says"

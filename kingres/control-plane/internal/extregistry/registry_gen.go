@@ -6,7 +6,7 @@
 package extregistry
 
 // GeneratedRevision is the revision of the file the registry was generated from.
-const GeneratedRevision = "4a21f6c9f80d3811"
+const GeneratedRevision = "a688a3a1774850a2"
 
 // generated is the content of extensions.yaml.
 var generated = File{Revision: 1, Entries: []Entry{
@@ -111,7 +111,7 @@ var generated = File{Revision: 1, Entries: []Entry{
 		NeedsPreload: true,
 		Limits:       []string{"Every node writes the audit lines of the statements it runs, into its own log. A statement that is sent to the groups is audited on each node that runs a part of it, but there it is the statement that the sharding extension sent (the shipped fragment, with the application name kingres_shard): the user and the text of the client appear only in the log of the node that received the statement. The logs of the nodes together are an audit trail of what ran where, not of who asked for it.", "The audit settings (pgaudit.log and the others) are settings of the nodes; set them for the cluster on the configuration page so that every node audits the same."},
 		Settings: []RequiredSetting{
-			{Name: "pgaudit.log", Value: "", NotValue: "none", Why: "With the default pgaudit.log = none the extension audits nothing; set the classes to audit (write, ddl, role, ...) on the configuration page before it is switched on."},
+			{Name: "pgaudit.log", Value: "", NotValue: "", AuditList: true, Why: "With pgaudit.log = none (the default), or a list that resolves to no class (none, or -x subtractions of all), the extension audits nothing; set the classes to audit (write, ddl, role, ...) on the configuration page before it is switched on. Settings of a role or a database (ALTER ROLE ... SET pgaudit.log) are not seen by this check, and the check is made when the extension is switched on only."},
 		},
 		Bundled:       true,
 		TestedVersion: "18.1",

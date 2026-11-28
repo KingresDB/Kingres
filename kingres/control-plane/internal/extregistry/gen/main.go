@@ -176,6 +176,9 @@ func GoSource(f extregistry.File) []byte {
 				if s.AtMost != nil {
 					at = fmt.Sprintf(", AtMost: intPtr(%d)", *s.AtMost)
 				}
+				if s.AuditList {
+					at += ", AuditList: true"
+				}
 				fmt.Fprintf(&b, "\t\t\t{Name: %s, Value: %s, NotValue: %s%s, Why: %s},\n", q(s.Name), q(s.Value), q(s.NotValue), at, q(s.Why))
 			}
 			b.WriteString("\t\t},\n")
