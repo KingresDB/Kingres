@@ -572,6 +572,13 @@ const entries: Record<ProblemCode, Entry> = {
     message:
       'The archive has ledger tables, and an import starts a new chain for them. Tick the acknowledgement and try again.',
   },
+  ledger_witness_policy_invalid: {
+    tone: 'warning',
+    heading: 'The witness policy would not be valid',
+    message:
+      'The threshold must be more than half of the enabled witnesses (and, with an assumed number of colluding witnesses, 2k - n must be above it). Change the threshold or the witnesses.',
+    withDetail: true,
+  },
   chain_not_diverged: {
     tone: 'info',
     heading: 'This chain has not diverged',

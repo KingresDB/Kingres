@@ -13,6 +13,7 @@ import type { Ctx, Handler } from './http'
 import { createTask, mockConfig, nowIso } from './state'
 import type { DbRec, MockState } from './state'
 import { hex64, NOT_BUILT_YET, prefixLocked, signingKey, type Ledger7State } from './ledger-data'
+import { witnessHandlers } from './ledger-witness'
 import {
   aggregateMembers,
   aggregateSummary,
@@ -878,6 +879,7 @@ export function seedClientKeys(s: MockState): void {
 
 export function ledgerHandlers(): Partial<Record<OperationId, Handler>> {
   return {
+    ...witnessHandlers(),
     getLedgerSettings: (c) => ok(structuredClone(l7(c.s).settings)),
     updateLedgerSettings: updateSettings,
     getLedgerSigning: (c) => ok(signingView(c.s)),

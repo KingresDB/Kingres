@@ -258,6 +258,9 @@ export const ALERT_KIND_LABEL: Record<AlertKind, string> = {
   ledgerPublicationBehind: 'Ledger publication is behind',
   ledgerSignerUnavailable: 'Ledger checkpoints cannot be signed',
   ledgerDigestOverdue: 'No ledger digest for too long',
+  ledgerWitnessRefused: 'A ledger witness refused a checkpoint',
+  ledgerWitnessBelowThreshold: 'A ledger checkpoint has too few witness cosignatures',
+  ledgerWitnessStale: 'The witness cosignatures of the ledger are getting old',
   certificateAuthorityUnavailable: 'The certificate authority is unavailable',
   partitionsAheadLow: 'Partitions ahead are running low',
   partitionPolicyFailed: 'A partitioning policy failed',
@@ -375,6 +378,12 @@ const ALERT_KIND_HINT: Partial<Record<AlertKind, string>> = {
   ledgerSignerUnavailable:
     'No checkpoint could be signed: the key set is damaged, a key file is missing on the leader, or the signer does not answer. Published history is not harmed, but nothing new is signed until this is fixed. See the Signing tab of the Ledger page.',
   ledgerDigestOverdue: 'No digest was made within twice the digest interval of this database.',
+  ledgerWitnessRefused:
+    'A witness refused the newest checkpoint of the aggregate log as not extending the one it cosigned: the log was forked, rolled back or restored from an old backup, or the witness was replaced. The witness keeps what it cosigned, so an auditor who requires its cosignature will not accept this history. The way out is a new epoch of the log with a closing statement, not a repair.',
+  ledgerWitnessBelowThreshold:
+    'The newest aggregate checkpoint has fewer valid cosignatures than the threshold of the witness policy, so an auditor who requires that many will refuse it. Look at which witness does not answer.',
+  ledgerWitnessStale:
+    'The newest witness cosignature is at 80 percent of the maximum age of the policy. After that an auditor refuses the checkpoint as stale; the server asks the witnesses again every few minutes.',
 }
 
 /** The extra sentence for an alert kind, or null. */
@@ -488,6 +497,10 @@ export const AUDIT_ACTION_LABEL: Record<AuditAction, string> = {
   createLedgerAnchorTarget: 'Add a ledger anchor target',
   updateLedgerAnchorTarget: 'Change a ledger anchor target',
   deleteLedgerAnchorTarget: 'Delete a ledger anchor target',
+  addLedgerWitness: 'Add a ledger witness',
+  updateLedgerWitness: 'Change a ledger witness',
+  removeLedgerWitness: 'Remove a ledger witness',
+  updateLedgerWitnessSettings: 'Change the ledger witness policy settings',
   testLedgerAnchorTarget: 'Test a ledger anchor target',
   anchorLedgerNow: 'Anchor the ledger now',
   retryLedgerAnchor: 'Retry a ledger anchor',

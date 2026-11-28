@@ -131,6 +131,7 @@ const STATUS: Record<ProblemCode, number> = {
   signing_key_missing: 409,
   last_signing_key: 409,
   chain_not_diverged: 409,
+  ledger_witness_policy_invalid: 422,
   table_not_eligible: 422,
   extension_unavailable: 422,
   extension_version_mismatch: 409,
