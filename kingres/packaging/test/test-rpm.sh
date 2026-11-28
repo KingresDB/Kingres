@@ -4,7 +4,8 @@
 #
 # kingres/packaging/test/test-rpm.sh
 #
-# Install the .rpm into a clean AlmaLinux 9 container (the RHEL 9 family) that runs systemd
+# Install the .rpm into a clean container of its target (AlmaLinux 9 or 10, Fedora; the dist tag
+# of the file name says which, rpm/targets.txt names the pinned base image) that runs systemd
 # as PID 1 and check the whole life cycle with a real database, as test-deb.sh does for the
 # Debian package:
 #   install     dependencies resolve from the distribution; the install itself needs no
@@ -34,7 +35,7 @@
 # Usage:
 #   test-rpm.sh --rpm FILE (--other-rpm FILE | --without-other-major) [--upgrade-rpm FILE] [--keep]
 #
-#   --rpm FILE        the package to test; its name (kingres-pg18-0.1.0-1.el9.x86_64.rpm) says
+#   --rpm FILE        the package to test; its name (kingres-pg18-0.2.0-1.el10.x86_64.rpm) says
 #                     which PostgreSQL major the test expects everywhere else
 #   --other-rpm FILE  the package of the OTHER major, for the tests that it is refused (with
 #                     data present, after removal, and from a leftover data directory) and
@@ -45,7 +46,13 @@
 #   --keep            leave the container running (name kingres-rpm-test)
 #
 # The container needs --privileged and the host cgroup namespace to run systemd; it is
-# removed at the end unless --keep is given.  The image is kingres-rpm-test:systemd.  Needs docker.
+# removed at the end unless --keep is given.  The image is kingres-rpm-test:systemd-<target>; the
+# environment variable KINGRES_RPM_TEST_NAME (default kingres-rpm-test) replaces the name of the
+# container and the repository of the image.  Needs docker.
+#
+# The file name decides the target: kingres-pg18-0.2.0-1.el10.x86_64.rpm is tested on the el10
+# line of rpm/targets.txt.  Every target is a different system (the package manager is dnf 4 on
+# el9 and el10, dnf5 on Fedora), so what is checked is the same and what is run is the target's own.
 
 # The test commands are single-quoted on purpose: they run inside the container.
 # shellcheck disable=SC2016
@@ -93,8 +100,13 @@ if [ "${no_other}" -eq 0 ]; then
     other_pkg="kingres-pg${other_major}"
 fi
 
-name=kingres-rpm-test
-image=kingres-rpm-test:systemd
+# The target is the dist tag of the file name (.el9, .el10, .fc45); its line of rpm/targets.txt
+# gives the pinned base image of the test host.
+target="${rpm_vr##*.}"
+read -r _ target_dist target_image _ <<<"$(awk -v t="${target}" '$1 == t {print; exit}' "${here}/../rpm/targets.txt")"
+[ -n "${target_image:-}" ] || { echo "test-rpm.sh: the dist tag of ${rpm_file} (${target}) is not a target of rpm/targets.txt" >&2; exit 2; }
+name="${KINGRES_RPM_TEST_NAME:-kingres-rpm-test}"
+image="${name}:systemd-${target}"
 tmp="$(mktemp -d)"
 x() { docker exec "${name}" "$@"; }
 sh_() { docker exec "${name}" bash -c "$1" "${@:2}"; }
@@ -125,8 +137,8 @@ rpm_state() { if x rpm -q "$1" >/dev/null 2>&1; then x rpm -q --qf '%{VERSION}-%
 setup_state() { x curl -fsS http://127.0.0.1:8091/api/v1/setup/state | sed -n 's/^{"state":"\([a-z]*\)".*/\1/p'; }
 
 # ------------------------------------------------------------ the container
-note "starting a clean AlmaLinux 9 with systemd"
-docker build --quiet --file "${here}/Dockerfile.systemd-rpm" --tag "${image}" "${here}" >/dev/null
+note "starting a clean ${target} (${target_image}) with systemd"
+docker build --quiet --file "${here}/Dockerfile.systemd-rpm" --build-arg "BASE_IMAGE=${target_image}" --tag "${image}" "${here}" >/dev/null
 docker run --detach --name "${name}" --privileged --cgroupns=host \
     --volume /sys/fs/cgroup:/sys/fs/cgroup:rw --tmpfs /run --tmpfs /run/lock \
     "${image}" >/dev/null
@@ -153,7 +165,7 @@ else
     tail -20 "${tmp}/download.log"
 fi
 docker network disconnect bridge "${name}" >/dev/null 2>&1 || true
-check "the container has no network now" sh_ '! curl -sS -m 5 -o /dev/null https://repo.almalinux.org/ 2>/dev/null'
+check "the container has no network now" sh_ '! curl -sS -m 5 -o /dev/null https://github.com/ 2>/dev/null'
 if x dnf -y --cacheonly install /tmp/kingres.rpm >"${tmp}/install.log" 2>&1; then
     pass "dnf install of the package (no network)"
 else
