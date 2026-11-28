@@ -572,6 +572,74 @@ const entries: Record<ProblemCode, Entry> = {
     message:
       'The archive has ledger tables, and an import starts a new chain for them. Tick the acknowledgement and try again.',
   },
+  av_version_unsupported: {
+    tone: 'warning',
+    heading: 'A node lacks the extension version',
+    message:
+      'Atomic visibility needs the sharding extension at version 0.11 or later on every node. Update the extension on the nodes that are listed, then try again.',
+    withDetail: true,
+  },
+  av_node_unreachable: {
+    tone: 'warning',
+    heading: 'A node did not answer',
+    message:
+      'The change needs every node to answer. Nothing was changed. Bring the node back, or lower the stage first if you only want to go down.',
+    withDetail: true,
+    retryable: true,
+  },
+  av_cluster_not_ready: {
+    tone: 'warning',
+    heading: 'The cluster is not ready for this stage',
+    message:
+      'A group or the cluster is not ready, a node has not taken the cluster state, a node is young or reports a clock anomaly, or recording has not run long enough. The reasons are listed. Nothing was changed.',
+    withDetail: true,
+    retryable: true,
+  },
+  av_settings_differ: {
+    tone: 'warning',
+    heading: 'The settings of the nodes differ',
+    message:
+      'A node runs other settings than the cluster expects, or the settings are not valid together. The reasons are listed. Nothing was changed.',
+    withDetail: true,
+  },
+  av_window_action: {
+    tone: 'warning',
+    heading: 'The prepare window does not roll back on every node',
+    message:
+      'Enforce needs the action on a prepare overrun to be rollback on every node, standbys included. The mode stays at observe and the action goes back to count.',
+    withDetail: true,
+  },
+  av_overrun_recent: {
+    tone: 'warning',
+    heading: 'A prepare phase overran the window recently',
+    message:
+      'Enforce waits for a window without an overrun. Overruns kept coming. Find out why distributed commits take so long, then try again. The mode stays at observe.',
+    withDetail: true,
+    retryable: true,
+  },
+  av_prepared_too_old: {
+    tone: 'warning',
+    heading: 'A prepared transaction is too old',
+    message:
+      'A prepared transaction older than the window or the gap exists on a node. It must end first. The mode did not change.',
+    withDetail: true,
+    retryable: true,
+  },
+  av_invalid_transition: {
+    tone: 'warning',
+    heading: 'That is not a stage change',
+    message:
+      'Go up one stage at a time (off, record, observe, enforce). Going down may skip stages. The scope statements is for enforce only.',
+    withDetail: true,
+  },
+  av_ack_timeout: {
+    tone: 'warning',
+    heading: 'A node did not acknowledge the cluster state',
+    message:
+      'The change waits for every primary to take the new cluster state before it acts. One did not within the time limit. Nothing risky was done; the cluster stays not ready until it is restored.',
+    withDetail: true,
+    retryable: true,
+  },
   chain_not_diverged: {
     tone: 'info',
     heading: 'This chain has not diverged',

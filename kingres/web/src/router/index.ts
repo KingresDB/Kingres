@@ -78,6 +78,13 @@ export const routes: RouteRecordRaw[] = [
         meta: { title: 'Database', operation: 'getDatabase' },
       },
       {
+        path: 'databases/:name/atomic-visibility',
+        name: 'atomicVisibility',
+        component: () => import('@/pages/AtomicVisibilityPage.vue'),
+        props: true,
+        meta: { title: 'Atomic visibility', operation: 'getAtomicVisibility' },
+      },
+      {
         path: 'databases/:name/tables/:schema/:table',
         name: 'table',
         component: () => import('@/pages/TableDetailPage.vue'),

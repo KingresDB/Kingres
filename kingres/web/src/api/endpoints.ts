@@ -356,6 +356,22 @@ export const endpoints = {
         body,
       }),
     ),
+  // --- atomic visibility of distributed transactions (contract 0.36.0, phase 8, not released)
+  getAtomicVisibility: (databaseName: string) =>
+    j(
+      api.GET('/databases/{databaseName}/atomic-visibility', {
+        params: { path: { databaseName } },
+      }),
+    ),
+  setAtomicVisibility: (databaseName: string, body: S['SetAtomicVisibilityRequest']) =>
+    j(
+      api.PUT('/databases/{databaseName}/atomic-visibility', {
+        params: { path: { databaseName } },
+        body,
+      }),
+    ),
+  killAtomicVisibility: () => j(api.POST('/atomic-visibility/kill')),
+  unkillAtomicVisibility: () => j(api.DELETE('/atomic-visibility/kill')),
   setTableStorage: (
     databaseName: string,
     schemaName: string,

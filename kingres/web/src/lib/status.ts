@@ -264,6 +264,14 @@ export const ALERT_KIND_LABEL: Record<AlertKind, string> = {
   transferStagingLow: 'The staging area of the data transfer is nearly full',
   extensionSchemaUntrusted: 'The schema of a KingresDB extension cannot be trusted',
   extensionSkipped: 'An extension was not installed in a database on a server',
+  dtxMemberBacklog: 'The evidence table of distributed transactions is growing',
+  atomicVisibilityWaitHigh: 'Reads wait long for distributed transactions',
+  inDoubtDecidedTransaction: 'A decided distributed transaction is not complete everywhere',
+  atomicVisibilityErrorsHigh: 'Atomic visibility fails many statements',
+  atomicVisibilityGroupNotReady: 'Atomic visibility cannot read a group',
+  dtxWindowOverrun: 'A prepare phase was longer than the window',
+  dtxIncident: 'A distributed transaction lost a part',
+  monotonicClockAnomaly: 'The monotonic clock of a node is not steady',
 }
 
 /** The label of an alert kind; a kind from a newer server is shown as sent (through SafeName). */
@@ -295,6 +303,7 @@ export const TASK_KIND_LABEL: Record<TaskKind, string> = {
   'schema.undistribute': 'Make a schema local',
 
   'database.approximateAggregates': 'Change approximate aggregates',
+  'atomicVisibility.setMode': 'Change the atomic visibility stage of a database',
   'table.setStorage': 'Change the storage of a table',
   'partition.maintain': 'Maintain the partitions of a table',
   'table.export': 'Export a table as CSV',
@@ -409,6 +418,14 @@ export const AUDIT_ACTION_LABEL: Record<AuditAction, string> = {
   failoverServer: 'Fail over a server',
   abandonMapGroupBootstrap: 'Give up the bootstrap of the map group',
   releaseMapGroupHold: 'Release the hold of the map group (local command)',
+  setAtomicVisibility: 'Change the atomic visibility stage of a database',
+  killAtomicVisibility: 'Switch atomic visibility off everywhere (kill switch)',
+  unkillAtomicVisibility: 'Take the atomic visibility kill switch off',
+  atomicVisibilityNotReady: 'The cluster was marked not ready for atomic visibility',
+  atomicVisibilityReady: 'The cluster is ready for atomic visibility again',
+  atomicVisibilityModeChanged: 'A stage of atomic visibility was reached',
+  atomicVisibilityKillApplied: 'The kill switch was applied to the nodes',
+  atomicVisibilityPromotion: 'A shard group was promoted (atomic visibility)',
   autoFailover: 'Automatic failover',
   createServerGroup: 'Create a server group',
   deleteServerGroup: 'Delete a server group',

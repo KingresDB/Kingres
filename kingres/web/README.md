@@ -4,7 +4,7 @@
 # KingresDB web panel
 
 The management console of KingresDB: a single-page application (Vue 3, TypeScript, Vite) that is a client
-of the REST API in `kingres/api/openapi.yaml` (contract 0.34.0, 178 operations; the generated files follow the same
+of the REST API in `kingres/api/openapi.yaml` (contract 0.36.0, 182 operations; the generated files follow the same
 revision) and nothing else. The information architecture follows the
 "Management panel" chapter of `docs/architecture.md`: a first-run wizard, a **Cluster** scope and a
 **This server** scope. The guide for operators is in [../docs/guide/README.md](../docs/guide/README.md).
@@ -467,7 +467,7 @@ tokens instead.
 
 ## Contract revisions and the checks against them
 
-The generated files (`src/api/schema.d.ts`, `src/api/operations.generated.ts`) follow contract **0.34.0**, the revision of `kingres/api/openapi.yaml` they are generated from. `npm run api:check` and the contract tests compare
+The generated files (`src/api/schema.d.ts`, `src/api/operations.generated.ts`) follow contract **0.36.0**, the revision of `kingres/api/openapi.yaml` they are generated from. `npm run api:check` and the contract tests compare
 with that file. While the working tree holds a draft of a later revision they fail, and that failure says nothing about the
 panel; to check against another copy of the contract (for example the committed one), point `KINGRES_API_SPEC` at it:
 
