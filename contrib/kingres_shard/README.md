@@ -1730,8 +1730,9 @@ each set of tables that can stay and chooses by cost.  Outer joins (`LEFT`, `RIG
 * A distributed table of another colocation group that the statement joins on the distribution keys is routed to the placement of the first (0.9 answered such a join with the scan).
 * The ON clause of an outer join does not pair the tables inside one arm: `(a CROSS JOIN b) LEFT JOIN c ON c.k = a.k AND c.k = b.k`
   is not a join of `a` and `b` on their keys (the analysis of `pushdown.c` refuses it; 0.9 pushed such a statement down and
-  returned too few rows, see the CHANGELOG).  Any other equality may pair them: with `WHERE a.k = b.k` the statement is pushed down
-  as before.  The check runs when every equality of the statement is known.
+  returned too few rows, see the CHANGELOG).  Only an equality that holds for every row of the arm may pair them (a `WHERE` clause, an inner join, or the ON clause of an outer
+  join whose tables are all inside the arm): with `WHERE a.k = b.k` the statement is pushed down as before, but the ON clauses of two
+  joins above the arm that repeat each other's equalities do not pair it.  The check runs when every equality of the statement is known.
 * When a preserved table and a nullable one could each be shipped, the plan that ships a nullable table (a small dimension sent whole)
   is tried before the one that routes the preserved table; the cost decides between the paths.
 

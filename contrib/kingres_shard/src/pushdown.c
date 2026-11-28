@@ -151,6 +151,7 @@ typedef struct PdArms
 {
 	Bitmapset  *lset;
 	Bitmapset  *rset;
+	Bitmapset  *all;			/* lset and rset: the tables under the join */
 	int			join;
 } PdArms;
 
@@ -371,6 +372,7 @@ pd_walk(PdCtx *c, Node *n)
 
 			arms->lset = bms_copy(lset);
 			arms->rset = bms_copy(rset);
+			arms->all = bms_union(lset, rset);
 			arms->join = ++c->njoins;
 			c->arms = lappend(c->arms, arms);
 			jid = arms->join;
@@ -584,34 +586,42 @@ kingres_shard_pushdown_analyze_keys(Query *level, KsPushdown *pd, const char **r
 		PD_NO(c.reason);
 
 	/*
-	 * Now every equality of the statement is known.  An arm of an outer join must have its distributed tables in one class by the
-	 * equalities other than the ON clause of that join (a WHERE clause, an inner join or an outer join inside the arm may pair them).
+	 * Now every equality of the statement is known.  The distributed tables of an arm of an outer join must be in one class by the
+	 * equalities that hold for every row the arm produces: those of a WHERE clause and of inner joins, and those of the ON clause of an
+	 * outer join whose tables are all inside the arm.  Never the ON clause of the join itself, of a join above it or of one outside the
+	 * arm: they say which rows match, and two joins above that repeat each other's equalities would otherwise cover for each other.
 	 */
 	foreach(lc, c.arms)
 	{
 		PdArms	   *arms = (PdArms *) lfirst(lc);
-		int		   *uf = palloc(sizeof(int) * nrtes);
-		ListCell   *lu;
+		int			side;
 
-		for (i = 0; i < nrtes; i++)
-			uf[i] = i;
-		foreach(lu, c.unions)
+		for (side = 0; side < 2; side++)
 		{
-			PdUnion    *u = (PdUnion *) lfirst(lu);
-			int			x;
-			int			y;
+			Bitmapset  *arm = (side == 0) ? arms->lset : arms->rset;
+			int		   *uf = palloc(sizeof(int) * nrtes);
+			ListCell   *lu;
 
-			if (u->join == arms->join)
-				continue;
-			for (x = u->a; uf[x] != x; x = uf[x])
-				;
-			for (y = u->b; uf[y] != y; y = uf[y])
-				;
-			if (x != y)
-				uf[x] = y;
+			for (i = 0; i < nrtes; i++)
+				uf[i] = i;
+			foreach(lu, c.unions)
+			{
+				PdUnion    *u = (PdUnion *) lfirst(lu);
+				int			x;
+				int			y;
+
+				if (u->join != 0 && !bms_is_subset(((PdArms *) list_nth(c.arms, u->join - 1))->all, arm))
+					continue;
+				for (x = u->a; uf[x] != x; x = uf[x])
+					;
+				for (y = u->b; uf[y] != y; y = uf[y])
+					;
+				if (x != y)
+					uf[x] = y;
+			}
+			if (count_roots(&c, uf, arm) > 1)
+				PD_NO("an outer join has an arm with distributed tables that are not joined on their distribution keys inside the arm (its ON clause does not pair them)");
 		}
-		if (count_roots(&c, uf, arms->lset) > 1 || count_roots(&c, uf, arms->rset) > 1)
-			PD_NO("an outer join has an arm with distributed tables that are not joined on their distribution keys inside the arm (its ON clause does not pair them)");
 	}
 
 	{
