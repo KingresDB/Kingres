@@ -47,7 +47,7 @@ for n in 1 2; do
 done
 a="$(find "${work}/build1" -maxdepth 1 -name '*.rpm')"
 b="$(find "${work}/build2" -maxdepth 1 -name '*.rpm')"
-[ -f "${a}" ] && [ -f "${b}" ] || { echo "check-reproducible.sh: a build made no package" >&2; exit 1; }
+if [ ! -f "${a}" ] || [ ! -f "${b}" ]; then echo "check-reproducible.sh: a build made no package" >&2; exit 1; fi
 sha256sum "${a}" "${b}"
 if cmp "${a}" "${b}"; then
     echo "IDENTICAL: the two builds of ${commit:0:12} are the same package"
