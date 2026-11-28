@@ -680,3 +680,10 @@ What was built, and where it differs from the text above. The specifications wer
 5. **Epoch after a restore (M4)** is built: section 19 item 4 and the operator guide, section 7.
 6. **The verifier says what it did not check (M5):** `epoch N claimed by this checkpoint (UNVERIFIED ...)`.
 7. **Publisher (L2-L4, L8):** private address ranges refused for witness URLs unless `KINGRES_LEDGER_WITNESS_ALLOW_PRIVATE=1`, the text of a witness answer kept out of the console, a witness that went back to a smaller size is shown, at most 28 witnesses.
+
+## 21. Changes after the second review (2026-11-29)
+
+1. **The closed old aggregate log (N1).** Under a policy, a bundle accepts an aggregate log that does not meet it only if a policy-meeting aggregate log of the same bundle names its origin in `closes` AND the old log's checkpoint is exactly the size and root of that line (the head the witnesses recorded). A fork, a rewrite, a shorter log and a longer one fail at step `witnesses`. A shorter old log with a consistency proof to the closed head is not accepted yet (the bundle has no place for the proof).
+2. **Closing needs k acceptances (N2)**, a resend of the same statement while the new log has no checkpoint, with threshold 0 an explicit `confirmHead` and agreement of all witnesses (N4), fresh heads only; the signed closing statement is served as `epoch-closing` of the closed log and put in bundles (N5). A declared successor is a standing permission (N3).
+3. **Witness (N6, N7, N8).** No lock is made for the name of a successor in an unsigned statement; the head again inside five minutes writes nothing and is answered with the stored cosignature, and the stored note keeps only the log's and the witness's lines; the same refused fork is recorded once; the publisher backs off 1 minute, 10 minutes, 1 hour after a refusal; one successor belongs to one log.
+4. **Chain coverage in a bundle** counts only the members that `aggregate` checked against the signed chain log.

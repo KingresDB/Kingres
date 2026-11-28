@@ -238,6 +238,13 @@ func (w *fakeWitness) serve(rw http.ResponseWriter, r *http.Request) {
 	if d.Evidence != "" {
 		w.events = append(w.events, d.Evidence)
 	}
+	if d.Reuse {
+		st := w.states[req.Origin()]
+		if line, ok := witness.CosignatureLine([]byte(st.Note), w.name, witness.KeyID(w.name, w.priv.Public().(ed25519.PublicKey))); ok {
+			_, _ = rw.Write([]byte(line))
+			return
+		}
+	}
 	if !d.Cosign {
 		if d.ContentType != "" {
 			rw.Header().Set("Content-Type", d.ContentType)

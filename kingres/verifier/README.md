@@ -1391,6 +1391,8 @@ Verifies the checkpoint note in a file (its log signature and the cosignatures) 
 
 The policy is applied to the aggregate logs, which the publisher asks the witnesses to cosign. A chain log is not judged by it (a note says so): the aggregate commits to every chain head, so a chain checked through `aggregate`, `bundle verify` or `proof --log-leg aggregate` is covered by the cosigned aggregate.
 
+An aggregate log that an epoch change closed need not be cosigned at its head. `bundle verify` accepts such a log under a policy only when a policy-meeting aggregate log of the same bundle names its origin in its `closes` line and the checkpoint of the closed log is exactly the size and root of that line, the head the witnesses recorded. A fork, a rewrite, a shorter log or a longer one fails at step `witnesses`; a shorter log with a consistency proof to the closed head is not accepted yet. The signed closing statement is served as `epoch-closing` next to the checkpoint of the closed log and is in the bundle; this program does not check it yet.
+
 ### `monitor`
 
 `monitor` runs `checkpoint --state` for every log, so the policy applies to every poll and the notes (`witnesses: ...`, the epoch) are
