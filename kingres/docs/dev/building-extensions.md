@@ -145,6 +145,23 @@ A core patch of KingresDB that changes one of these layouts fails the guard, in 
 Two builds of the same recipe against the same installation with the same compiler give the same files, whatever the work directory (tested: another path of another length gives the same SHA-256 for all three extensions on both majors). The inputs that matter are the pinned archive, the headers and `pg_config` of the installation, the compiler and the linker. The release image is built in `ubuntu:24.04` pinned by digest, **with unpinned apt packages** (as the rest of the product): a new `gcc` or `binutils` of that release can change the bytes. A build then fails the check against the registry, which is the intended behaviour: nobody ships a file that is not the tested one. The remedy is to build again in the new environment, run the matrix again, and pin the new digests in a reviewed commit (part 7).
 
 A deb that is built on the build host and an image that is built in the container must carry the same bytes, because one registry checks both. A release therefore needs the host and the container to have the same compiler; see the release notes of the extension packaging in the packaging README.
+The compiler is pinned by a **dated snapshot of the Ubuntu archive** (`UBUNTU_SNAPSHOT` in `docker/Dockerfile`, `snapshot.ubuntu.com`) next to the base image digest, so the packages of the build stage are the same in every build of one recipe. A new snapshot is a reviewed change followed by new digests (part 7).
+
+### One build for every package
+
+The image build is **the** build of the extension files. The Debian package is made from those same files, not from a second build on the host (a second compiler patch level would give other bytes, and one registry checks both): build the image, take the files out of it (`extensions/extract-from-image.sh IMAGE DIR`) and give them to the package build (`build/build.sh --prebuilt-extensions DIR`, which stages them with their links through `extensions/stage-prebuilt.sh` and still checks the staged tree against the registry). The release script must build the image first and pass the directory; this is the order that keeps the package and the image byte for byte equal.
+
+### One set of digests per platform
+
+`files[].sha256` belongs to a platform (`platform`, default `ubuntu24-amd64`: the Debian package and the image). A package for another platform (an RPM for `el9-x86_64`) adds its own files lines with that platform; the checks take the lines of the platform they run on (`gen -stage ... -platform el9-x86_64`; `kingresd` reads the default platform until a package says another). There is no "any of several digests" for one platform.
+
+### The build is not a place for the network, root or an unchecked file
+
+After the archive is checked, the build runs as an unprivileged user (`KINGRES_EXT_BUILD_USER`, the user `kingres-ext` of the Dockerfile) and, where the kernel allows an unprivileged user namespace, without a network (`KINGRES_EXT_OFFLINE=1`; it says so when it cannot). The regression tests of each extension run in the same step, as that user (initdb refuses root). The helper programs are built before that step with the modules of the recipe (`go mod download` is the one fetch of the recipe, verified by `go.sum`); the extension step downloads only the archive. The archive is copied once to a private read-only file; that copy is hashed, checked and extracted, and every link in an archive is refused.
+
+**What the commit check is.** The commit that a git archive records in its header is part of the hashed bytes, so it is not a second authentication: it is a cross-check made when the digest is pinned (the maintainer sees that the archive is the one of the tag). The authentication is the SHA-256 in `source.yaml`.
+
+**Licence texts.** The copyright lines of the Debian `copyright` stanzas were compared with the `LICENSE` files of the three releases: pgvector (PostgreSQL Global Development Group 1996-2026, Regents of the University of California 1994), pg_cron (Citus Data 2015) and pgaudit (the copyright is novated to the PostgreSQL Global Development Group). Compare them again when a version changes.
 
 ## 6. The check on a server
 
@@ -158,11 +175,15 @@ kingres/packaging/extensions/test/check-bundled.sh --deb kingres_0.2.0+pg18-1_am
 
 It compares the SHA-256 of every listed file with the registry for the major of the tree, checks the links, the licence files and the SBOM, and starts a throw-away server with the three libraries preloaded to create each extension and use it (a vector query with an index, a pg_cron job, an audit line).
 
+The digest of an entry is the digest of the file that is **loaded**: for a library, the file in the library directory, and for the control file and the scripts, the file in the share directory (the links of part 3), and the digest of the verified copy in `extensions/`. The two must be equal and equal to the registry's; a hand-copied library or a link that points elsewhere is a mismatch, and the preload check needs both digests to be right (not either).
+
+**Required settings.** An entry can require settings (`settings:` in the registry: `value`, `notValue` or `atMost`, with the reason). `kingresd` reads them on every server where the library is loaded and refuses to switch the extension on while one is wrong (the blocker `requirementMissing`, `KE004`): `cron.use_background_workers = on` and `cron.max_running_jobs` at most 4 for pg_cron (its five worker slots are the launcher and four jobs), and `pgaudit.log` not `none` for pgaudit. A setting of a library exists only after the library is loaded, so the order is: add the library on the Preload page and restart, set the setting, switch the extension on.
+
 ## 7. Pinning the digests, and changing a version
 
 Pin from the release build, in the release environment:
 
-1. Build with the digests not yet pinned: `docker build --build-arg KINGRES_EXT_ALLOW_UNPINNED=1 ...` (or `KINGRES_EXT_ALLOW_UNPINNED=1 build/build.sh`). The build does not fail on a digest that differs; it writes `info/ext-digests-<project>-pg<major>.yaml`.
+1. Build with the digests not yet pinned: `docker build --build-arg KINGRES_EXT_ALLOW_UNPINNED=1 ...` (or `KINGRES_EXT_ALLOW_UNPINNED=1 build/build.sh`). The build does not fail on a digest that differs; it writes `info/ext-digests-<project>-pg<major>.yaml`. **Such a build is marked**: BUILD-INFO says `UNPINNED extensions`, the SBOM of each extension has the property `kingres:unpinned`, the image has the label `org.kingres.extensions.unpinned`; `check-bundled.sh` fails on the marker, `extract-from-image.sh` refuses it, and `release.sh` fails when the variable is set and when a build is marked. The variable does not skip the ABI guard: a new ABI profile is pinned with `abi-digest.sh --pin` on an installation of that profile.
 2. Write them into the registry and regenerate:
    `extbuild registry -registry kingres/extensions/extensions.yaml -name vector -digests ext-digests-pgvector-pg18.yaml -digests ext-digests-pgvector-pg19.yaml`, then `go generate ./internal/extregistry` in `kingres/control-plane`.
 3. Pin the ABI digests of the release profile (`abi-digest.sh --pin`) when they are new.

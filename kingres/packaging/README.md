@@ -125,12 +125,13 @@ second package that is pinned to the exact KingresDB version. The first list, ap
   (which the build of an extension needs), builds each recipe of `kingres/extensions/<project>/` from its pinned upstream release against the staged `pg_config` (the ABI of KingresDB, not of
   stock PostgreSQL; an ABI guard pins the struct layouts), and then checks the staged tree against the registry: a file with another digest, a missing file and a file that no entry lists each
   fail the build. Network access is needed once per archive, to the official release URL; `KINGRES_EXT_CACHE=DIR` keeps the archives (each is checked again against its pinned SHA-256).
-- **Reproducibility and the compiler.** The files do not depend on the work directory (tested: three work directories of different length, same SHA-256), only on the pinned source, the headers
-  of the build and the compiler and linker. The image is built in `ubuntu:24.04` pinned by digest with unpinned apt packages, so a new `gcc` or `binutils` of that release can change the bytes; the
-  build then fails the check against the registry, and the digests are pinned again from a new, tested release build (`KINGRES_EXT_ALLOW_UNPINNED=1` reads them; see the guide).
-  **The package and the image must carry the same bytes**, because one registry checks both: build both with the same compiler (the release script's builds on the host and in the container must agree).
-- **Tests as root.** `initdb` refuses to run as root, so the regression tests of an extension run in the build only when it is not root (the package build on the host runs them; the image build, which is
-  root in a container, relies on the digests of the registry being those of the tested build).
+- **Reproducibility, the compiler and one build.** The files do not depend on the work directory (tested: three work directories of different length, same SHA-256), only on the pinned source, the headers
+  of the build and the compiler and linker. The builder stage of the image takes its packages from a **dated snapshot** of the Ubuntu archive (`UBUNTU_SNAPSHOT`), next to the base image digest; moving the date is a
+  reviewed change followed by new digests. The image build is **the** build of the extension files, and the Debian package is made from the same files (`extensions/extract-from-image.sh`, then
+  `build/build.sh --prebuilt-extensions DIR`, which stages them and still checks them against the registry), so the package and the image carry the same bytes. The registry keeps its digests per platform
+  (`ubuntu24-amd64` by default; an RPM adds `el9-x86_64`).
+- **Who builds, and tests.** In the image build the extension step runs as the unprivileged user `kingres-ext` (not root), without a network where the kernel allows a user namespace, and the regression tests of
+  each extension run in that step as that user. `KINGRES_EXT_ALLOW_UNPINNED` (the only way to build when the digests differ) is marked in BUILD-INFO, in the SBOM and in the image label, and refused by `check-bundled.sh` and `release.sh`.
 - **Check of an artifact**: `extensions/test/check-bundled.sh --tree DIR | --deb FILE | --image IMAGE` compares every listed file with the registry, checks the links, the documents and the SBOMs, and
   (tree and image) starts a throw-away server with the libraries preloaded and uses the three extensions (an HNSW index scan, a pg_cron job, an audit line).
 - **Runs.** Under [What was run](#what-was-run): the build of the three extensions on both majors, the image checks and the matrix.

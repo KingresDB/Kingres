@@ -30,7 +30,8 @@ ENV DEBIAN_FRONTEND=noninteractive
 # and the libraries that make the bytes of the server and of the bundled extensions are the same in every build of one recipe.  Moving to a newer snapshot is a reviewed
 # change of this date, followed by a new run of the tests and, for the extensions, new digests in the registry (docs/dev/building-extensions.md).
 ARG UBUNTU_SNAPSHOT=20261128T000000Z
-RUN printf 'Types: deb\nURIs: http://snapshot.ubuntu.com/ubuntu/%s\nSuites: noble noble-updates noble-security\nComponents: main universe\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' "${UBUNTU_SNAPSHOT}" >/etc/apt/sources.list.d/ubuntu.sources \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/* \
+ && printf 'Types: deb\nURIs: https://snapshot.ubuntu.com/ubuntu/%s\nSuites: noble noble-updates noble-security\nComponents: main universe\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' "${UBUNTU_SNAPSHOT}" >/etc/apt/sources.list.d/ubuntu.sources \
  && echo 'Acquire::Check-Valid-Until "false";' >/etc/apt/apt.conf.d/99snapshot
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
