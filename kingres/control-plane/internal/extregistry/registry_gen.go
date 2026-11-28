@@ -6,7 +6,7 @@
 package extregistry
 
 // GeneratedRevision is the revision of the file the registry was generated from.
-const GeneratedRevision = "f40ebd85a2eeb723"
+const GeneratedRevision = "1475445afeb32377"
 
 // generated is the content of extensions.yaml.
 var generated = File{Revision: 1, Entries: []Entry{
@@ -51,10 +51,10 @@ var generated = File{Revision: 1, Entries: []Entry{
 		Files: []BundledFile{
 			{Major: 18, Path: "$extdir/pgvector/vector--0.8.7.sql", SHA256: "a4ceca5931cb614b40bec09ce6994a57058513d9af612c15b1458a338134609d"},
 			{Major: 18, Path: "$extdir/pgvector/vector.control", SHA256: "9f7d0fcada5e68aa41adf9d5b3ab3fd43c83f2edd462c391a0f715d72a9941ec"},
-			{Major: 18, Path: "$extdir/pgvector/vector.so", SHA256: "2624350c67c89ef910a99291cc870e34e94a242997df27d9de67a68e0ff5efa7"},
+			{Major: 18, Path: "$extdir/pgvector/vector.so", SHA256: "3a4ffecd4cfd966c41abdde186050d5cc941f1acb11903bf748a24f66b0ea3e4"},
 			{Major: 19, Path: "$extdir/pgvector/vector--0.8.7.sql", SHA256: "a4ceca5931cb614b40bec09ce6994a57058513d9af612c15b1458a338134609d"},
 			{Major: 19, Path: "$extdir/pgvector/vector.control", SHA256: "9f7d0fcada5e68aa41adf9d5b3ab3fd43c83f2edd462c391a0f715d72a9941ec"},
-			{Major: 19, Path: "$extdir/pgvector/vector.so", SHA256: "29955845c309bf7db7e89bc401d50f0ffe0b025e1765b1c660d04b3f8635faa6"},
+			{Major: 19, Path: "$extdir/pgvector/vector.so", SHA256: "766f945eb42c7a3193a51abd15c49aeb5d41edf991120187c93150c9fc7f2d09"},
 		},
 	},
 	{
@@ -82,7 +82,7 @@ var generated = File{Revision: 1, Entries: []Entry{
 			{Major: 18, Path: "$extdir/pg_cron/pg_cron--1.4-1--1.5.sql", SHA256: "a30958dc15b57919a63343c4ccc51d26c4df7a2716cc51787811bacd9e5adbaa"},
 			{Major: 18, Path: "$extdir/pg_cron/pg_cron--1.5--1.6.sql", SHA256: "af8553b6dcbaa7de25e340fc6967a1a12ebd910d42874f8e882208a795510bfa"},
 			{Major: 18, Path: "$extdir/pg_cron/pg_cron.control", SHA256: "4f040fceed11594458269d3c0db688fd4164f92bae0455c047323d68a3f71e1b"},
-			{Major: 18, Path: "$extdir/pg_cron/pg_cron.so", SHA256: "0a28365b113ddefa99aab9f1ed7efe341ba2ad654f1f09a8a18ae19fac0f9996"},
+			{Major: 18, Path: "$extdir/pg_cron/pg_cron.so", SHA256: "692159a6c630b6fb2813d7f69522b176b9c69130a8a88f5bb1cc29e9c463afb8"},
 			{Major: 19, Path: "$extdir/pg_cron/pg_cron--1.0--1.1.sql", SHA256: "b6d3be0320445018d9ded3189a15427a9474167c6a3910a35f4ccefb4ff17a87"},
 			{Major: 19, Path: "$extdir/pg_cron/pg_cron--1.0.sql", SHA256: "48528d84b1cf07780207969169397ffbce2a16a3b723f1a4ac6021a2c8236fc5"},
 			{Major: 19, Path: "$extdir/pg_cron/pg_cron--1.1--1.2.sql", SHA256: "9308d2a5676e80f15dc8f7b255bfe022f06555440e7d7ae8c7869ff33266fca1"},
@@ -92,7 +92,7 @@ var generated = File{Revision: 1, Entries: []Entry{
 			{Major: 19, Path: "$extdir/pg_cron/pg_cron--1.4-1--1.5.sql", SHA256: "a30958dc15b57919a63343c4ccc51d26c4df7a2716cc51787811bacd9e5adbaa"},
 			{Major: 19, Path: "$extdir/pg_cron/pg_cron--1.5--1.6.sql", SHA256: "af8553b6dcbaa7de25e340fc6967a1a12ebd910d42874f8e882208a795510bfa"},
 			{Major: 19, Path: "$extdir/pg_cron/pg_cron.control", SHA256: "4f040fceed11594458269d3c0db688fd4164f92bae0455c047323d68a3f71e1b"},
-			{Major: 19, Path: "$extdir/pg_cron/pg_cron.so", SHA256: "10f8e9aef7f890a1f547e63b599d975164352f1768ae5875d0b57558a9bde4b7"},
+			{Major: 19, Path: "$extdir/pg_cron/pg_cron.so", SHA256: "8c622216eb031953414802bca1b47946c3d84234944a803edf64c8415b110559"},
 		},
 	},
 	{
@@ -111,10 +111,10 @@ var generated = File{Revision: 1, Entries: []Entry{
 		Files: []BundledFile{
 			{Major: 18, Path: "$extdir/pgaudit/pgaudit--18.1.sql", SHA256: "3a8625a1f51de20e43ef8c7bd85bf042d5e41fed1df81b4a89418411a13770f1"},
 			{Major: 18, Path: "$extdir/pgaudit/pgaudit.control", SHA256: "c2960abbc65ce99cf2d6cdf73815d80108cd48f2a2cd057f35f133caee0a978e"},
-			{Major: 18, Path: "$extdir/pgaudit/pgaudit.so", SHA256: "1944771cec077416c680816fde8f9abe4b999b25b1e88e5a87c96c6aed35fb72"},
+			{Major: 18, Path: "$extdir/pgaudit/pgaudit.so", SHA256: "a1f41f251b65a8fac4431f4a88eddf9493139ed222152368eccc8f61998f48cf"},
 			{Major: 19, Path: "$extdir/pgaudit/pgaudit--19.0.sql", SHA256: "3a8625a1f51de20e43ef8c7bd85bf042d5e41fed1df81b4a89418411a13770f1"},
 			{Major: 19, Path: "$extdir/pgaudit/pgaudit.control", SHA256: "c0bcd05e5565a4844436ed69f49db3a5ccfcf2cc066004d42ff8f616c7a5d63b"},
-			{Major: 19, Path: "$extdir/pgaudit/pgaudit.so", SHA256: "3ce7e93395a493c5097520b13704d498cb828372d0d06a4fa586b6f493cd2148"},
+			{Major: 19, Path: "$extdir/pgaudit/pgaudit.so", SHA256: "48563f6db8231644ac29116a4c91283c3ebf936edcbef41b35af5200c0c62b70"},
 		},
 	},
 	{
