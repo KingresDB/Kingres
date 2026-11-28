@@ -50,6 +50,24 @@ case "${target}" in
     *) echo "builder-packages.sh: unknown target ${target}" >&2; exit 2 ;;
 esac
 dnf -y --setopt=install_weak_deps=False install "${common[@]}"
+
+# The compiler setting of the target, sourced by the Dockerfile before build.sh.  GCC 15 and later
+# (Fedora 43 and later) default to C23 (-std=gnu23), in which PostgreSQL 19's pg_noreturn is the
+# attribute [[noreturn]], which must come FIRST in a declaration; the extensions of KingresDB write
+# "extern pg_noreturn void ..." and "static pg_noreturn void ..." (contrib/kingres_columnar:
+# kingres_columnar.h, kc_catalog.c, kc_encode.c, kc_write.c; contrib/kingres_shard:
+# placement_check.h), which C23 refuses.  The Fedora targets are therefore built with the C
+# standard of GCC 14 and of the RHEL targets (-std=gnu17), on both majors, until the source
+# says "pg_noreturn extern void" and "pg_noreturn static void" (valid in C11 and C23 alike).
+# The RHEL targets use their compiler's default (gcc 11 on el9, gcc 14 on el10: gnu17).
+mkdir -p /opt/kingres-build
+case "${target}" in
+    fc[0-9]*) printf '# sourced by the Dockerfile before build.sh (see builder-packages.sh)
+export CFLAGS="${CFLAGS:+${CFLAGS} }-std=gnu17"
+' >/opt/kingres-build/compiler-env.sh ;;
+    *) printf '# the default compiler settings of the target
+' >/opt/kingres-build/compiler-env.sh ;;
+esac
 if [ "${target}" = el10 ]; then
     dnf -y install epel-release
     dnf config-manager --set-disabled epel
