@@ -66,7 +66,8 @@ ENV DEBIAN_FRONTEND=noninteractive
 # programs (version constraints and alternatives removed), plus tzdata (time
 # zone rules), tini (reaps the instances kingresd starts) and CA certificates.
 COPY --from=build /work/info/shlibs.depends /tmp/shlibs.depends
-RUN apt-get update \
+RUN ! grep -q '^#' /tmp/shlibs.depends \
+ && apt-get update \
  && packages="$(sed -e 's/([^)]*)//g' -e 's/|[^,]*//g' -e 's/,/ /g' /tmp/shlibs.depends)" \
  && apt-get install -y --no-install-recommends ${packages} tzdata tini ca-certificates \
  && rm -rf /var/lib/apt/lists/* /tmp/shlibs.depends

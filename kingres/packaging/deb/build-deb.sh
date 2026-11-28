@@ -65,6 +65,7 @@ prefix="$(cat "${info}/prefix")"
 deb_version="${version}+pg${pg_major}"
 full_version="${deb_version}-${revision}"
 shlibs="$(cat "${info}/shlibs.depends")"
+case "${shlibs}" in "#"*|"") die "${info}/shlibs.depends is not a Debian dependency list (the work area was built with KINGRES_SKIP_SHLIBDEPS for the RPM); run build/build.sh again without it" ;; esac
 epoch="$(sed -n 's/^SOURCE_DATE_EPOCH: //p' "${stage}${prefix}/share/BUILD-INFO")"
 [ -n "${epoch}" ] || die "no SOURCE_DATE_EPOCH in the build info"
 
