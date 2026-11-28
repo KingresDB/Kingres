@@ -1,0 +1,245 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+#
+# kingres/packaging/rpm/kingres.spec
+#
+# The RPM of KingresDB for the RHEL 9 family (AlmaLinux 9, Rocky Linux 9), one per
+# PostgreSQL major: kingres-pg18 and kingres-pg19.  Like the Debian package it is the
+# STAGED TREE that build/build.sh made, repackaged: nothing is compiled here.  The
+# script make-rpm.sh assembles the package root (layout, links, unit, settings,
+# documents, manual pages) and calls rpmbuild with the macros below; the spec only
+# says what the package is, which files belong to it and what its scriptlets do.
+#
+# Macros the caller must define (rpmbuild --define "NAME VALUE"):
+#   kingres_version   0.1.0 (a "-" of the source version is a "~" here: 0.2.0~rc1)
+#   pg_major          18 or 19
+#   pg_version        18.7, 19.0 (the PostgreSQL version of the build)
+#   revision          the package revision, 1 for the first build of a version
+#   pkgroot           the assembled package root (make-rpm.sh makes it)
+#   optional_files    a file with the file-list lines of the optional parts (see HOOKS)
+#   source_date_epoch the time of the commit built (the reproducible build)
+#
+# Name.  The package is "kingres-pg<major>", not "kingres" with the major in the
+# version as the Debian package does: dpkg lets a version carry "+pg18", but an RPM
+# version must sort sensibly and the usual way to keep two builds of one product apart is
+# a name per build (PGDG: postgresql18-server).  The two names CONFLICT, so that dnf
+# refuses to put the one over the other before it does anything, and both PROVIDE
+# "kingres" and "kingres-pg-major = <major>" so that other packages can depend on either.
+# The file is kingres-pg18-<version>-<revision>.el9.x86_64.rpm.
+#
+# HOOKS for the other packages of the product (see packaging/rpm/README.md, "Other
+# packages"):
+#   kingres-cli       a program of the product that is not tied to a PostgreSQL major.  When
+#                     build.sh stages bin/kingres-cli, make-rpm.sh links it into /usr/bin and
+#                     lists the link and the manual page in the optional file list, so this
+#                     package carries it.  If the project decides on a package of its own
+#                     (kingres-cli), remove the "kingres-cli" lines of make-rpm.sh and add
+#                     "Recommends: kingres-cli" below.
+#   extensions        third-party extensions are separate packages built against one major,
+#                     named kingres-pg<major>-<extension>, with
+#                         Requires: kingres-pg-major = <major>
+#                     and files only below /opt/kingres/lib/postgresql and
+#                     /opt/kingres/share/postgresql/extension; they must not own a file of
+#                     this package.  The preload list is written by kingresd, not by a package.
+
+%if "%{pg_major}" != "18" && "%{pg_major}" != "19"
+%{error:define pg_major as 18 or 19}
+%endif
+%{!?kingres_version:%{error:define kingres_version}}
+%{!?pg_version:%{error:define pg_version}}
+%{!?revision:%{error:define revision}}
+%{!?pkgroot:%{error:define pkgroot}}
+%{!?optional_files:%{error:define optional_files}}
+
+Name:           kingres-pg%{pg_major}
+Version:        %{kingres_version}
+Release:        %{revision}%{?dist}
+Summary:        KingresDB, a distributed PostgreSQL %{pg_major} database with a panel
+# KingresDB's own code is AGPL-3.0-only, PostgreSQL's code keeps the PostgreSQL License.
+License:        AGPL-3.0-only AND PostgreSQL
+URL:            https://github.com/KingresDB/Kingres
+Vendor:         RooyeKhat Media Co
+Packager:       Mohammad Rasoul Kazemi (RooyeKhat) <rooyekhat.media@gmail.com>
+ExclusiveArch:  x86_64
+BuildRequires:  systemd-rpm-macros
+
+# One PostgreSQL major per machine: every server of a cluster runs one major, and the
+# programs of one major cannot run the data directory of the other.
+%if "%{pg_major}" == "18"
+Conflicts:      kingres-pg19
+%else
+Conflicts:      kingres-pg18
+%endif
+Provides:       kingres = %{version}-%{release}
+Provides:       kingres-pg-major = %{pg_major}
+
+# Run-time libraries are found by rpm itself from the programs of the package
+# (AutoReq), and they are all packages of the distribution (BaseOS and AppStream).
+# The private libpq of /opt/kingres/lib, which the programs of the product find
+# through their RUNPATH, must neither be provided to the system (it would shadow or
+# conflict with the distribution's libpq) nor be looked for in it.
+%global __provides_exclude_from ^/opt/kingres/
+%global __requires_exclude ^(libpq|libecpg|libpgtypes|libecpg_compat)\\.so
+Requires:       tzdata
+Requires:       systemd
+Requires(pre):  shadow-utils
+Requires(post): systemd
+Requires(preun): systemd
+Requires(postun): systemd
+Recommends:     ca-certificates
+
+# Nothing is compiled or stripped by rpmbuild: build.sh built, stripped and checked the
+# tree, and a package that is the same bytes on every build must not be changed by a
+# build step that depends on the builder.  No debuginfo package, no build-id links
+# (the programs are stripped, as in the Debian package).
+%global debug_package %{nil}
+%global __os_install_post %{nil}
+%global _build_id_links none
+%global _missing_build_ids_terminate_build 0
+# The same inputs give the same bytes.
+%global source_date_epoch_from_changelog 0
+%global use_source_date_epoch_as_buildtime 1
+%global clamp_mtime_to_source_date_epoch 1
+%global _buildhost kingres-build
+%global _binary_payload w6.xzdio
+
+%description
+KingresDB is a database server based on PostgreSQL %{pg_major} (%{pg_version}), with
+the kingres_columnar, kingres_ledger, kingres_shard, kingres_sketch and
+kingres_timepart extensions, and kingresd, the control plane that serves the
+web management panel and the REST API on every node.
+
+One package serves each supported PostgreSQL major: kingres-pg18 and
+kingres-pg19 conflict with each other, and the package refuses to be
+installed over the data directory of the other major.
+
+The package installs one self-contained tree in /opt/kingres, so it does not
+interfere with the distribution's PostgreSQL packages, and one systemd
+service, kingres.service. After installation the node is uninitialized and
+the panel shows the first-run wizard. Client programs are on the PATH as
+kingres-psql, kingres-pg_dump and so on.
+
+%prep
+# nothing: the package is the staged tree (see the header)
+
+%build
+# nothing: build/build.sh built it
+
+%install
+cp -a "%{pkgroot}/." "%{buildroot}/"
+
+%pre
+# keep one PostgreSQL major per system, then make the service
+# user.  The other package is refused by the package manager (Conflicts); this refuses
+# what the package manager cannot see: a data directory of the other major that stays
+# after the other package was removed (a removal keeps the data), whatever the state
+# of the packages.  Nothing has been unpacked when it refuses.
+PG_MAJOR=%{pg_major}
+DATA_DIR=/var/lib/kingres
+for v in "${DATA_DIR}"/instances/*/pgdata/PG_VERSION; do
+    [ -f "${v}" ] || continue
+    data_major="$(sed -n '1s/^\([0-9][0-9]*\).*/\1/p' "${v}")"
+    if [ -n "${data_major}" ] && [ "${data_major}" != "${PG_MAJOR}" ]; then
+        cat >&2 <<EOF
+
+kingres: refusing to install KingresDB for PostgreSQL ${PG_MAJOR}.
+The data directory $(dirname "${v}") is a PostgreSQL ${data_major} cluster.
+
+KingresDB cannot be moved between PostgreSQL majors by the package manager:
+the programs of one major cannot run the data directory of another, and the
+procedure that would move a cluster does not exist yet.  Nothing was changed.
+
+  - To stay on PostgreSQL ${data_major}, install the package kingres-pg${data_major}.
+  - To use PostgreSQL ${PG_MAJOR}, use a system without KingresDB data, or
+    first take a logical backup (kingres-pg_dump) and remove the data by hand
+    (see "Removing everything" in /usr/share/doc/kingres/README.rpm).
+
+EOF
+        exit 1
+    fi
+done
+getent group kingres >/dev/null || groupadd -r kingres
+getent passwd kingres >/dev/null || \
+    useradd -r -g kingres -d /var/lib/kingres -M -s /sbin/nologin -c "KingresDB server" kingres
+exit 0
+
+%post
+# Enable the unit and start it (restart on an upgrade), the way the Debian package does.
+# The data directory, the owners and the modes come from the file list.
+if [ "$1" -eq 1 ]; then
+    systemctl enable kingres.service >/dev/null 2>&1 || :
+fi
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload >/dev/null 2>&1 || :
+    # A restart only for an upgrade (new server programs must not run under an old
+    # postmaster); the database is shut down and started by the unit.
+    if [ "$1" -ge 2 ]; then
+        systemctl restart kingres.service >/dev/null 2>&1 || :
+    else
+        systemctl start kingres.service >/dev/null 2>&1 || :
+    fi
+fi
+if [ "$1" -eq 1 ]; then
+    cat <<'EOF'
+
+KingresDB is installed.  The node is uninitialized: open the panel on this
+server at http://127.0.0.1:8091/ and enter the one-time setup token, which is
+in /var/lib/kingres/setup-token (readable by root and the kingres user):
+
+    sudo cat /var/lib/kingres/setup-token
+
+EOF
+fi
+exit 0
+
+%preun
+# Stop and disable the service when the package is erased (not on an upgrade: the
+# post-install scriptlet of the new package restarts it).  The data, the settings and the user stay.
+%systemd_preun kingres.service
+
+%postun
+# Nothing is deleted here, on purpose: RPM has no "purge".  The data directory
+# (every database of the node), the user and the group stay after an erase; see
+# "Removing everything" in /usr/share/doc/kingres/README.rpm.  A settings file
+# that you changed is kept as kingresd.json.rpmsave / kingresd.env.rpmsave.
+%systemd_postun kingres.service
+
+%files -f %{optional_files}
+%defattr(-,root,root,-)
+/opt/kingres
+%{_unitdir}/kingres.service
+%dir %attr(0755,root,root) /etc/kingres
+%config(noreplace) %attr(0644,root,root) /etc/kingres/kingresd.json
+%config(noreplace) %attr(0600,root,root) /etc/kingres/kingresd.env
+# The node's state.  Owned by the service user, not readable by others: it holds the
+# setup token, the certificate authority key and the databases.  The directory is
+# listed so that rpm makes it with the right owner and label; what is inside is not.
+%dir %attr(0750,kingres,kingres) /var/lib/kingres
+%dir /usr/share/doc/kingres
+%license /usr/share/doc/kingres/AGPL-3.0.txt
+%license /usr/share/doc/kingres/copyright
+%doc /usr/share/doc/kingres/README.rpm
+%doc /usr/share/doc/kingres/DEPENDENCIES.control-plane.md
+%doc /usr/share/doc/kingres/DEPENDENCIES.web.md
+/usr/share/doc/kingres/BUILD-INFO
+%{_bindir}/kingres-psql
+%{_bindir}/kingres-pg_dump
+%{_bindir}/kingres-pg_dumpall
+%{_bindir}/kingres-pg_restore
+%{_bindir}/kingres-pg_basebackup
+%{_bindir}/kingres-pg_isready
+%{_bindir}/kingres-pg_config
+%{_bindir}/kingresd
+%{_mandir}/man1/kingres-pg_*.1*
+%{_mandir}/man1/kingres-psql.1*
+%{_mandir}/man8/kingresd.8*
+
+%changelog
+* Sat Nov 28 2026 Mohammad Rasoul Kazemi (RooyeKhat) <rooyekhat.media@gmail.com> - %{version}-%{release}
+- First RPM packaging of KingresDB for PostgreSQL %{pg_major} (%{pg_version}), for the
+  RHEL 9 family: the PostgreSQL based server with the kingres_columnar, kingres_ledger,
+  kingres_shard, kingres_sketch and kingres_timepart extensions, kingresd with the
+  embedded management panel, kingres-watchdog, kingres-verify and the kingres.service unit.
+- One package per PostgreSQL major, kingres-pg18 and kingres-pg19, which conflict.
+- KingresDB's own code is under AGPL-3.0-only; the PostgreSQL files keep the PostgreSQL
+  License (see the copyright file).
