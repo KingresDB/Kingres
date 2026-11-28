@@ -304,20 +304,45 @@ func (e *env) coveredChains(a monitorArgs, set map[string]logSpec, slugs []strin
 	}
 	defer p.close()
 	for _, ag := range aggs {
+		// the aggregate is verified once per poll, with every member checked (finding N17); the members it checked cover their chains
+		if coverageVerifyHook != nil {
+			coverageVerifyHook()
+		}
+		if rep, o := p.verifyAggregate(&result{cmd: "monitor"}, ag.id, aggOptions{}); o.ok() && rep != nil {
+			for _, c := range chains {
+				if k, ok := memberOf(c); ok && rep.checked[k] {
+					out[c.kindID()] = true
+				}
+			}
+			continue
+		}
+		// the whole check did not pass (a member does not check, or one is stale): the chains are judged one by one, so that one bad member does not
+		// take the cover of the others, and a chain that is not shown to be a checked member stays uncovered
 		for _, c := range chains {
-			cid, err := hex.DecodeString(c.id)
-			if err != nil || len(cid) != 32 || out[c.kindID()] {
+			k, ok := memberOf(c)
+			if !ok || out[c.kindID()] {
 				continue
 			}
-			k := memberKey{epoch: uint32(c.epoch)} // #nosec G115 -- range checked at parse
-			copy(k.chain[:], cid)
-			rep, o := p.verifyAggregate(&result{cmd: "monitor"}, ag.id, aggOptions{only: &k})
-			if o.ok() && rep != nil && rep.checked[k] {
+			if rep, o := p.verifyAggregate(&result{cmd: "monitor"}, ag.id, aggOptions{only: &k}); o.ok() && rep != nil && rep.checked[k] {
 				out[c.kindID()] = true
 			}
 		}
 	}
 	return out
+}
+
+// coverageVerifyHook is called before each whole check of an aggregate for coverage (tests count them).
+var coverageVerifyHook func()
+
+// memberOf is the key of a chain log in the members of an aggregate leaf.
+func memberOf(c logSpec) (memberKey, bool) {
+	cid, err := hex.DecodeString(c.id)
+	if err != nil || len(cid) != 32 {
+		return memberKey{}, false
+	}
+	k := memberKey{epoch: uint32(c.epoch)} // #nosec G115 -- range checked at parse
+	copy(k.chain[:], cid)
+	return k, true
 }
 
 func (l logSpec) kindAndShort() string {

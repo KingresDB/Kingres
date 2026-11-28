@@ -180,6 +180,21 @@ func (in *logInputs) judgeWitnesses(note []byte, cp *checkpoint.Checkpoint) ([]s
 	if o.SkewWarning {
 		notes = append(notes, fmt.Sprintf("the cosignature times of the witnesses differ by %s, more than max_cosignature_skew: a witness may have a wrong clock (the time is the only freshness signal)", o.Spread))
 	}
+	oldest := int64(0)
+	for _, c := range o.Cosignatures {
+		if !c.Stale && !c.Future && (oldest == 0 || c.Time < oldest) {
+			oldest = c.Time
+		}
+	}
+	if o.Met && in.spec.kind == "aggregate" && in.pub != nil && oldest > 0 {
+		// the time of the cosignatures of a successor says when its closing statement was in force (finding N16)
+		if info, perr := witness.ParseExtensions(cp.Extensions); perr == nil && info.Closes != nil {
+			if in.pub.closeAt == nil {
+				in.pub.closeAt = map[string]int64{}
+			}
+			in.pub.closeAt[info.Closes.Old] = oldest
+		}
+	}
 	if !o.Met {
 		err := &checkpoint.Error{Step: "witnesses", Err: errors.New(o.Reason())}
 		if in.spec.kind == "aggregate" && in.pub != nil && in.pub.deferWitness {
@@ -272,7 +287,7 @@ func (p *pubInputs) noteClosedOrigins(cp *checkpoint.Checkpoint) {
 // epoch-closing beside its checkpoint; finding N5): it is signed under the old origin by a key of the trust file for that log, it names the old
 // origin, and its head, successor and epoch equal the closes line of the witnessed successor. A statement that does not check fails the run;
 // none in the bundle is a note, since the cosigned closes line of the successor is what the decision rests on. note says what was checked.
-func checkClosingStatement(d deferredLog, origin string, c witness.Closing) (note string, err error) {
+func checkClosingStatement(d deferredLog, origin string, c witness.Closing, closeAt int64) (note string, err error) {
 	if d.in == nil {
 		return "", nil
 	}
@@ -284,7 +299,13 @@ func checkClosingStatement(d deferredLog, origin string, c witness.Closing) (not
 		}
 		return "", fmt.Errorf("the signed closing statement of %s cannot be read: %w", origin, rerr)
 	}
-	keys, _, kerr := d.in.trust.SignerKeys(origin, d.in.now)
+	// the keys that could sign when the statement was made, not only those that may sign now: a key retired or expired since still verifies a
+	// good statement (finding N16); a key revoked in the trust file never does. The time is the oldest counted cosignature of the successor.
+	at := d.in.now
+	if closeAt > 0 {
+		at = time.Unix(closeAt, 0)
+	}
+	keys, _, kerr := d.in.trust.SignerKeys(origin, at)
 	if kerr != nil {
 		return "", fmt.Errorf("the signed closing statement of %s: %w", origin, kerr)
 	}
@@ -333,7 +354,7 @@ func (p *pubInputs) settleDeferred() (notes []string, err error) {
 		if d.size != c.Size || d.root != c.Root {
 			return notes, &checkpoint.Error{Step: "witnesses", Err: fmt.Errorf("%s: a witnessed aggregate log of this run says it closed this origin at size %d with root %x, and the checkpoint of the bundle has size %d and root %x, so the witnesses did not record it: %w", o, c.Size, c.Root[:8], d.size, d.root[:8], d.err)}
 		}
-		cn, cerr := checkClosingStatement(d, o, c)
+		cn, cerr := checkClosingStatement(d, o, c, p.closeAt[o])
 		if cerr != nil {
 			return notes, &checkpoint.Error{Step: "witnesses", Err: cerr}
 		}

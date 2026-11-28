@@ -555,11 +555,18 @@ func TestMonitorCountsAChainAsCoveredOnlyWhenThePolledAggregateChecksItsMember(t
 	srv := serve(t, w)
 	// the member chain is covered by the cosigned aggregate
 	wantRun(t, 0, w.monitorArgs(srv, st, 1), "VERIFIED:", "witnesses: 4 listed, 3 valid")
+	// the aggregate is verified once for all the chains of a poll, not once for each chain (finding N17)
+	calls := 0
+	coverageVerifyHook = func() { calls++ }
+	t.Cleanup(func() { coverageVerifyHook = nil })
 	// a chain that is not a member of the last leaf is not, although the same aggregate is polled in the same run
 	st2 := filepath.Join(testdir.New(t), "state")
 	out := wantRun(t, 1, w.monitorArgs(srv, st2, 1, "--log", "chain:"+stranger.idHex+":e1"), "witnesses")
 	if !strings.Contains(out, "not witnessed") {
 		t.Fatalf("a chain that no checked member of the aggregate names was counted as covered: %s", out)
+	}
+	if calls != 1 {
+		t.Fatalf("the aggregate was verified %d times for two chains in one poll", calls)
 	}
 }
 
@@ -579,6 +586,8 @@ func TestABundleChecksTheSignedClosingStatementOfTheClosedAggregateLog(t *testin
 		{"names another root", "otherroot", false, "the head the cluster signed is not the head the witnesses recorded"},
 		{"names another epoch", "otherepoch", false, "the head the cluster signed is not the head the witnesses recorded"},
 		{"is not a note", "garbage", false, "closing statement"},
+		{"signed by a key that was retired since (not_after before now, after the cosignatures)", "retiredkey", true, "(epoch-closing) verifies under a key of the trust file"},
+		{"signed by a key the trust file revokes", "revokedkey", false, "not signed under the name of that log by a key of the trust file"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w, a, b := stdWorld(t)
@@ -615,6 +624,9 @@ func TestABundleChecksTheSignedClosingStatementOfTheClosedAggregateLog(t *testin
 			switch tc.mode {
 			case "wrongkey":
 				signWith = w.s2
+			case "retiredkey", "revokedkey":
+				signWith = w.s2
+				addTrustKey(t, w.trust, w.s2, tc.mode == "revokedkey")
 			case "othersuccessor":
 				st.New = origin + "x"
 			case "otherroot":
@@ -642,5 +654,28 @@ func TestABundleChecksTheSignedClosingStatementOfTheClosedAggregateLog(t *testin
 				t.Fatalf("%s", out)
 			}
 		})
+	}
+}
+
+// addTrustKey lists another key in the trust file: valid until 11:45 on the day of the bundle tests (after the cosignatures at 11:30 and
+// before --now at 12:00), or revoked.
+func addTrustKey(t *testing.T, path string, s signer, revoked bool) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := trust.Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	until := time.Date(2026, 11, 19, 11, 45, 0, 0, time.UTC)
+	f.Keys = append(f.Keys, trust.Key{Name: "older", Public: s.pub, Fingerprint: s.fp(), NotAfter: &until, Revoked: revoked})
+	out, err := f.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, out, 0o644); err != nil {
+		t.Fatal(err)
 	}
 }
