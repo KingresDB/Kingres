@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 # Extension management: design of phase 15
 
-Status: proposed, 2026-11-23. Revised 2026-11-23: extensions are **bundled** with the KingresDB packages; **the no-overlap rule** (no extension that duplicates a KingresDB component, so Citus, TimescaleDB and pg_partman are refused) and the escape hatch in a configuration file are the owner's decisions; the **candidate list awaits the owner's approval**. Decision record: [ADR 0029](../adr/0029-third-party-extensions-come-from-a-registry-and-are-installed-cluster-wide.md).
+Status: accepted, 2026-11-28 ([ADR 0029](../adr/0029-third-party-extensions-come-from-a-registry-and-are-installed-cluster-wide.md)). Revised 2026-11-23: extensions are **bundled** with the KingresDB packages; **the no-overlap rule** (no extension that duplicates a KingresDB component, so Citus, TimescaleDB and pg_partman are refused) and the escape hatch in a configuration file are the owner's decisions. The owner decided the open questions on 2026-11-25 (see "Open questions"); the contract revision of this work is **0.35.0** and the sysdb migration is 0046 (the numbers in this text, 0.20.0 and the like, are those of the time it was written).
 Phase 15 comes **after the first release** ([architecture.md](../architecture.md), "Phase 15"). It is not part of the scope that
 the project owner fixed on 2026-11-15, so no beta waits for it.
 Builds on the sharding extension ([`contrib/kingres_shard/README.md`](../../../contrib/kingres_shard/README.md): "Objects of extensions",
@@ -280,32 +280,32 @@ A cell is **supported** when its row passes on a clean machine of the CI (the pr
 
 The refused entries of the first revision are those of "Class F: refused extensions (the no-overlap rule)", plus the untrusted procedural languages (`plpython3u`, `plperlu`, `pltclu`, `plsh`), `adminpack` (it reads and writes server files outside the transfer layer), and `file_fdw` and `pg_read_*`-style file extensions (the data-transfer layer of phase 14a owns file access). Each has a reason in the registry and the message says it. A change of the list is a change of a reviewed file, not a setting.
 
-### Candidates (awaiting the user's approval)
+### Candidates (approved on 2026-11-25 with the conditions below)
 
-**The registry holds only entries that the user approved**, and **nothing goes into a package before that approval.** The tables below are the proposal. Every row is **awaiting the user's approval**. "Tested version" is the version that the matrix would test first: it is the latest release known when this was written, and it is fixed by the matrix when it passes, not by this document **[Needs verification]**. Licences are the upstream's, read from memory of the projects and to be checked against the source archive at the time of the recipe **[Needs verification]**. The "Class" column is the proposed compatibility class (A to G) and placement.
+**The registry holds only entries that the owner approved**, and **nothing goes into a package before that approval.** The owner decided on 2026-11-25: the first list is **pgvector, pg_cron and pgaudit**; every other row is approved only where it does not conflict with sharding or the ledger (the matrix of the entry decides, and a row that conflicts stays out until the lock design is applied to it); PostGIS is a separate package pinned to the exact KingresDB version, the rest ship in the main package. A row marked "held" conflicts and is not approved. "Tested version" is the version that the matrix would test first: it is the latest release known when this was written, and it is fixed by the matrix when it passes, not by this document **[Needs verification]**. Licences are the upstream's, read from memory of the projects and to be checked against the source archive at the time of the recipe **[Needs verification]**. The "Class" column is the proposed compatibility class (A to G) and placement.
 
 | # | Name | Tested version (first) | Licence | Purpose | Overlap or conflict | Proposed class | Status |
 |---|---|---|---|---|---|---|---|
-| 1 | pgvector (`vector`) | 0.8.x | PostgreSQL | Vector types, distance operators, HNSW and IVFFlat indexes | none | A and B, `everywhere`; pushdown (increment 8) | awaiting the user's approval |
-| 2 | PostGIS (`postgis`) | 3.5.x | GPL-2.0-or-later (ships GEOS, PROJ as separate libraries) | Geometry and geography types, spatial indexes and functions | none; check the licence mix with AGPL-3.0-only **[Needs verification]** | A and B, `everywhere`; pushdown (increment 9); optional second package | awaiting the user's approval |
-| 3 | pg_cron | 1.6.x | PostgreSQL | Job scheduler inside the server | none (the project's own schedulers are in `kingresd`) | G, `map-group` | awaiting the user's approval |
-| 4 | pgaudit | the release for the major | PostgreSQL | Session and object audit logging | none (the ledger is tamper evidence of data, not an audit log of statements) | C and D observer, `per-node` | awaiting the user's approval |
-| 5 | pg_stat_statements | contrib of the server | PostgreSQL | Statement statistics | none | C and D observer, `per-node` (the first release adds it separately) | awaiting the user's approval |
-| 6 | auto_explain | contrib of the server | PostgreSQL | Logs plans of slow statements | none | C and D observer, `per-node` | awaiting the user's approval |
-| 7 | pg_hint_plan | the release for the major | BSD-style (PostgreSQL-like) **[Needs verification]** | Plan hints | none; can turn off pushdown | D rewriter, amber | awaiting the user's approval |
-| 8 | pg_trgm | contrib | PostgreSQL | Trigram similarity and indexes | none | A and B, `everywhere` | awaiting the user's approval |
-| 9 | btree_gist, btree_gin | contrib | PostgreSQL | Scalar types in GiST and GIN | none | B, `everywhere` | awaiting the user's approval |
-| 10 | citext | contrib | PostgreSQL | Case-insensitive text | none | A, `everywhere`; distribution key only with a deterministic collation | awaiting the user's approval |
-| 11 | hstore, ltree, intarray, cube, seg, isn, earthdistance | contrib | PostgreSQL | Key-value, tree paths, integer arrays, geometry cubes, ranges, product numbers, earth distance | none | A (and B for the indexes), `everywhere` | awaiting the user's approval |
-| 12 | uuid-ossp | contrib | PostgreSQL (needs a system UUID library) | UUID generation | none | A, `everywhere`; libraries must be on every server | awaiting the user's approval |
-| 13 | pgcrypto | contrib | PostgreSQL (needs OpenSSL) | Hashes and encryption functions | none | A, `everywhere` | awaiting the user's approval |
-| 14 | unaccent, fuzzystrmatch, tablefunc | contrib | PostgreSQL | Text normalisation, fuzzy matching, crosstab | none | A, `everywhere` (unaccent: rules file in the digest list) | awaiting the user's approval |
-| 15 | bloom | contrib | PostgreSQL | Bloom index access method | none | B, `everywhere` | awaiting the user's approval |
-| 16 | pg_buffercache, pgstattuple, pg_prewarm, pg_visibility, pg_freespacemap, amcheck, pageinspect, pg_walinspect | contrib | PostgreSQL | Inspection and maintenance of one node | none | `per-node`, superuser tools | awaiting the user's approval |
-| 17 | pg_stat_kcache | the release for the major | PostgreSQL | OS-level statistics per statement | none | C and D observer, `per-node` | awaiting the user's approval |
-| 18 | postgres_fdw, dblink | contrib | PostgreSQL | Foreign data and remote queries | bypasses the router when pointed at the cluster | amber, local tables only | awaiting the user's approval |
-| 19 | pg_repack | 1.5.x | BSD-style **[Needs verification]** | Online table reorganisation | rewrites tables; the ledger forbids it | lock (two-way, per ledger table), amber | awaiting the user's approval |
-| 20 | pg_ivm | the release for the major | PostgreSQL **[Needs verification]** | Incrementally maintained views | adds DML triggers; the ledger forbids them on a ledger table | lock (two-way, per ledger table), amber | awaiting the user's approval |
+| 1 | pgvector (`vector`) | 0.8.x | PostgreSQL | Vector types, distance operators, HNSW and IVFFlat indexes | none | A and B, `everywhere`; pushdown (increment 8) | approved, first list |
+| 2 | PostGIS (`postgis`) | 3.5.x | GPL-2.0-or-later (ships GEOS, PROJ as separate libraries) | Geometry and geography types, spatial indexes and functions | none; check the licence mix with AGPL-3.0-only **[Needs verification]** | A and B, `everywhere`; pushdown (increment 9); optional second package | approved, separate package pinned to the exact KingresDB version |
+| 3 | pg_cron | 1.6.x | PostgreSQL | Job scheduler inside the server | none (the project's own schedulers are in `kingresd`) | G, `map-group` | approved, first list |
+| 4 | pgaudit | the release for the major | PostgreSQL | Session and object audit logging | none (the ledger is tamper evidence of data, not an audit log of statements) | C and D observer, `per-node` | approved, first list |
+| 5 | pg_stat_statements | contrib of the server | PostgreSQL | Statement statistics | none | C and D observer, `per-node` (the first release adds it separately) | approved (in the first release, as its own record) |
+| 6 | auto_explain | contrib of the server | PostgreSQL | Logs plans of slow statements | none | C and D observer, `per-node` | approved if it passes the matrix without a conflict |
+| 7 | pg_hint_plan | the release for the major | BSD-style (PostgreSQL-like) **[Needs verification]** | Plan hints | none; can turn off pushdown | D rewriter, amber | approved if it passes the matrix without a conflict |
+| 8 | pg_trgm | contrib | PostgreSQL | Trigram similarity and indexes | none | A and B, `everywhere` | approved if it passes the matrix without a conflict |
+| 9 | btree_gist, btree_gin | contrib | PostgreSQL | Scalar types in GiST and GIN | none | B, `everywhere` | approved if it passes the matrix without a conflict |
+| 10 | citext | contrib | PostgreSQL | Case-insensitive text | none | A, `everywhere`; distribution key only with a deterministic collation | approved if it passes the matrix without a conflict |
+| 11 | hstore, ltree, intarray, cube, seg, isn, earthdistance | contrib | PostgreSQL | Key-value, tree paths, integer arrays, geometry cubes, ranges, product numbers, earth distance | none | A (and B for the indexes), `everywhere` | approved if it passes the matrix without a conflict |
+| 12 | uuid-ossp | contrib | PostgreSQL (needs a system UUID library) | UUID generation | none | A, `everywhere`; libraries must be on every server | approved if it passes the matrix without a conflict |
+| 13 | pgcrypto | contrib | PostgreSQL (needs OpenSSL) | Hashes and encryption functions | none | A, `everywhere` | approved if it passes the matrix without a conflict |
+| 14 | unaccent, fuzzystrmatch, tablefunc | contrib | PostgreSQL | Text normalisation, fuzzy matching, crosstab | none | A, `everywhere` (unaccent: rules file in the digest list) | approved if it passes the matrix without a conflict |
+| 15 | bloom | contrib | PostgreSQL | Bloom index access method | none | B, `everywhere` | approved if it passes the matrix without a conflict |
+| 16 | pg_buffercache, pgstattuple, pg_prewarm, pg_visibility, pg_freespacemap, amcheck, pageinspect, pg_walinspect | contrib | PostgreSQL | Inspection and maintenance of one node | none | `per-node`, superuser tools | approved if it passes the matrix without a conflict |
+| 17 | pg_stat_kcache | the release for the major | PostgreSQL | OS-level statistics per statement | none | C and D observer, `per-node` | approved if it passes the matrix without a conflict |
+| 18 | postgres_fdw, dblink | contrib | PostgreSQL | Foreign data and remote queries | bypasses the router when pointed at the cluster | amber, local tables only | held: bypasses the router; not approved while it conflicts |
+| 19 | pg_repack | 1.5.x | BSD-style **[Needs verification]** | Online table reorganisation | rewrites tables; the ledger forbids it | lock (two-way, per ledger table), amber | held: the ledger forbids the rewrite; not approved while it conflicts |
+| 20 | pg_ivm | the release for the major | PostgreSQL **[Needs verification]** | Incrementally maintained views | adds DML triggers; the ledger forbids them on a ledger table | lock (two-way, per ledger table), amber | held: the ledger forbids its triggers; not approved while it conflicts |
 
 Not candidates (refused, so they are not up for approval): the extensions in the tables of "Class F". Candidates that a user may propose later are added to this table, approved, and only then get a recipe.
 
@@ -694,7 +694,7 @@ An entry with status `refused` (Citus, TimescaleDB, pg_partman and the others of
 
 **The unsupported-configuration banner.** While `kingres_shard.allow_unlisted_extensions` is on in the configuration file of any server, every page of the console shows a red banner, "Unsupported configuration: untested extensions are allowed on server X", with a link to the Extensions page, where each extension installed that way is marked "not tested, installed by hand". The banner cannot be dismissed and the setting cannot be changed from the console.
 
-## REST contract revision 0.20.0 (additive)
+## REST contract revision 0.20.0 (additive; numbered 0.35.0 when it was merged)
 
 No operation, field or enum value of 0.19.0 changes meaning. New:
 
@@ -743,18 +743,20 @@ Each increment builds on both majors, passes its own tests, and keeps the contra
 Increments 1, 3 and 3b touch `contrib/kingres_shard`; as the roadmap says, **only one line of work changes that extension at a time**, so 1, 2, 3, 3b, 8 and 9 are sequential; 4 and 5 (control plane), 6 (console) and 7 (packaging) can run beside them once their dependencies are merged.
 
 **Increment 7 is central and is moved earlier.** Since the extensions are bundled (see "Delivery: bundled with KingresDB"), the packaged and tested set is what every other increment installs and tests. Increment 7 needs only the registry file format of increment 1 (not its hook), so it starts as soon as that format is fixed and runs beside increments 1 to 3; increments 2, 4, 5, 8 and 9 take the bundled files and digests it produces as their test input. Nothing in 7 changes `contrib/kingres_shard`.
-### Status of the increments (branch p15-shard)
+### Status of the increments (merged into kingres-18 after release 0.1.0, 2026-11-28)
 
-- **Built** (`kingres_shard` 0.10, after the first release): 1 (registry compiled into the library, `KE001` and `KE002` at `CREATE EXTENSION` before any script runs, the escape hatch, `kingres.supported_extensions`,
-  `kingres.extension_registry`, the grandfathering update), 2 without the standby package check (cluster-wide create, update and drop in one transaction with the probe and `KE003`, `add_node` of a primary, the findings
-  of `check_cluster`), 3b without the entry points outside `kingres_shard` (feature set, locks, `KE006` to `KE008`, the guard at the entry points of sharding and moves, the race), the three seam functions, the
-  mapping of the `KE` SQLSTATEs in `kingresd`, the layout of the extensions folder and the stage check. Tested with pure SQL fixtures only: no real extension is in the registry.
-- **Not built:** 3 (the table-level rules of the classes), the lock enforcement of `timepart`, `columnar`, `ledger`, `sketch` and `pushdown` in their own extensions, the standby package check at registration,
-  `extension_library_not_loaded` and `preload_differs` in `check_cluster`, 7 (packaging of real extensions), 8 and 9 (pushdown of pgvector and PostGIS), 10 (the operator guide), 11 (TimescaleDB is refused: it duplicates
-  time partitioning).
+- **Built** (`kingres_shard` 0.10, REST contract 0.35.0, sysdb migration 0046): 1 (registry compiled into the library, KE001 and KE002 at CREATE EXTENSION before any script runs, the escape hatch, kingres.supported_extensions,
+  kingres.extension_registry, the grandfathering update), 2 without the standby package check (cluster-wide create, update and drop in one transaction with the probe and KE003, add_node of a primary, the findings
+  of check_cluster), 3b without the entry points outside kingres_shard (feature set, locks, KE006 to KE008, the guard at the entry points of sharding and moves, the race), the three seam functions, the
+  mapping of the KE SQLSTATEs in kingresd, the layout of the extensions folder and the stage check; 4 (the control plane: the registry and its generator, the catalogue and database endpoints, the three extension tasks, the
+  alerts and the audit actions); 5 (the preload allowlist, its check, its restart order and its rollback); 6 (the console: the Extensions page, the database tab, the dashboard card). Every read of the schema kingres
+  from the control plane goes through extguard first. Tested with pure SQL fixtures only: no real extension is in the registry, so none of pgvector, pg_cron or pgaudit can be switched on yet.
+- **Not built:** 3 (the table-level rules of the classes), the lock enforcement of timepart, columnar, ledger, sketch and pushdown in their own extensions, the standby package check at registration,
+  extension_library_not_loaded and preload_differs in check_cluster, 7 (packaging of real extensions: the recipes, the build, the digests, the folder in the packages and the image), 8 and 9 (pushdown of pgvector
+  and PostGIS), 10 (the operator guide, the closing review). Increment 11 (TimescaleDB under a lock) is **not planned**: the owner refused TimescaleDB on 2026-11-25 because it duplicates time partitioning.
 - **Changes against the text above:** the registry check is in the ProcessUtility hook (nothing of the extension has run); the cluster operation and the record are in event triggers of the extension; the guarded functions keep
-  their body under `internal_<name>_body`; `switch_extension_on` takes the version and schema as optional; the escape hatch is `kingres_shard.allow_unlisted_extensions`; the overlay table of the design is not built
-  (the fixtures of the tests use the developer setting `kingres_shard.fixture_extensions`).
+  their body under internal_<name>_body; switch_extension_on takes the version and schema as optional; the escape hatch is kingres_shard.allow_unlisted_extensions; the overlay table of the design is not built
+  (the fixtures of the tests use the developer setting kingres_shard.fixture_extensions).
 
 ### Risks
 
@@ -766,14 +768,16 @@ Increments 1, 3 and 3b touch `contrib/kingres_shard`; as the roadmap says, **onl
 
 ## Open questions
 
-These are decisions for the project owner, with the recommended default (also in the final report of this design work):
+All four are decided. The owner's decisions of 2026-11-23 and 2026-11-25:
 
-1. **Who puts the files on the servers?** Decided on 2026-11-23: **bundled** (see "Delivery: bundled with KingresDB"). No longer open.
-2. **Citus and TimescaleDB are refused** by the owner's final decision of 2026-11-23, as instances of the no-overlap rule. No longer open.
-3. **The no-overlap rule and the list.** Decided: no extension that duplicates a KingresDB component is ever added; the registry holds only entries that the owner approves. **Open:** the owner's approval of each row of "Candidates (awaiting the user's approval)".
-4. **The escape hatch** (provisional, pending the owner's final word, as described in "The escape hatch"). Kept, off by default, set only in a configuration file and needing a restart; every use is audited and the console shows a red "unsupported configuration" banner; it never overrides refused entries or the ledger locks.
-
-What remains for the owner: approve the candidate rows (item 3) and confirm the escape hatch (item 4).
+1. **Who puts the files on the servers?** The project's own operating-system packages (and the image) carry the tested extensions; kingresd installs nothing and only verifies the files against the digests of the registry
+   (KE009). See "Delivery: bundled with KingresDB".
+2. **Citus and TimescaleDB are refused**, as instances of the no-overlap rule. TimescaleDB is refused for good (it duplicates time partitioning), so the later admission under a lock that an earlier text planned
+   (increment 11) is not planned.
+3. **The list.** The first list of real extensions is **pgvector, pg_cron and pgaudit**. Any other extension is added only where it does not conflict with sharding or the ledger; a candidate that conflicts stays out. No
+   extension that duplicates a KingresDB component is ever added. PostGIS is a **separate package, pinned to the exact KingresDB version** (it brings GEOS and PROJ); every other extension is in the main package.
+4. **The escape hatch is kept as designed:** off by default, set only in a configuration file and needing a restart, every use audited, a red "unsupported configuration" banner in the console; it never overrides a
+   refused entry or a lock of the ledger.
 
 ## Tests (summary)
 
