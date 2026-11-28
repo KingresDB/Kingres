@@ -6,6 +6,7 @@ package server
 import (
 	"bytes"
 	"crypto/ed25519"
+	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -238,15 +239,19 @@ func TestRefusedRequestsLeaveEvidence(t *testing.T) {
 	if st, _ := func() (int, string) { s, x, _ := e.post(witness.PathAddCheckpoint, b); return s, x }(); st != 403 {
 		t.Fatal(st)
 	}
-	data, err := os.ReadFile(filepath.Join(dir, "evidence.log"))
+	data, err := os.ReadFile(filepath.Join(dir, "evidence-fork.log"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
-	if len(lines) != 2 || !strings.Contains(lines[0], `"kind":"fork"`) || !strings.Contains(lines[1], `"kind":"rollback"`) {
+	if len(lines) != 1 || !strings.Contains(lines[0], `"kind":"fork"`) {
 		t.Fatalf("%q", data)
 	}
-	if fi, _ := os.Stat(filepath.Join(dir, "evidence.log")); runtimeHasModes() && fi.Mode().Perm()&0o077 != 0 {
+	// a replay of an old public checkpoint proves nothing about the log and leaves no evidence at all (finding M3)
+	if _, err := os.Stat(filepath.Join(dir, "evidence.log")); err == nil {
+		t.Fatal("a replay left evidence")
+	}
+	if fi, _ := os.Stat(filepath.Join(dir, "evidence-fork.log")); runtimeHasModes() && fi.Mode().Perm()&0o077 != 0 {
 		t.Fatalf("the evidence log has the mode %v", fi.Mode())
 	}
 }
@@ -283,11 +288,11 @@ func TestPerOriginLimit(t *testing.T) {
 	defer e.stop()
 	tr := testutil.NewTree(10, "x")
 	got := map[int]int{}
-	for i := 0; i < 5; i++ {
-		st, _, _ := e.add(tr, 0, 5)
+	for _, r := range [][2]int{{0, 5}, {5, 6}, {6, 7}, {6, 7}, {6, 7}} { // each request moves the log forward and spends a token of the log
+		st, _, _ := e.add(tr, r[0], r[1])
 		got[st]++
 	}
-	if got[429] != 3 {
+	if got[429] != 3 || got[200] != 2 {
 		t.Fatalf("%v", got)
 	}
 	// an unknown origin costs the limit of nobody
@@ -414,7 +419,7 @@ func TestEpochFlowOverHTTP(t *testing.T) {
 	if st := post(0, 3, cl.Extensions()...); st != 200 {
 		t.Fatalf("first checkpoint of the epoch: %d", st)
 	}
-	if st := post(3, 8); st != 200 {
+	if st := post(3, 8, "epoch 2"); st != 200 {
 		t.Fatalf("growth of the successor: %d", st)
 	}
 	// the closed log is still served by the monitoring call
@@ -441,8 +446,8 @@ func TestEpochChangesHaveADailyCapAndRepeatsAreFree(t *testing.T) {
 	if st, _, _ := e.post(witness.PathCloseLog, stmt(origin+"/e2")); st != 200 {
 		t.Fatalf("a repeat is not an epoch change: %d", st)
 	}
-	if st, _, _ := e.post(witness.PathCloseLog, stmt(origin+"/other")); st != 429 {
-		t.Fatalf("a second epoch change on the same day: %d", st)
+	if st, _, _ := e.post(witness.PathCloseLog, stmt(origin+"/e2b")); st != 422 {
+		t.Fatalf("a second successor is refused and spends no daily count: %d", st)
 	}
 }
 
@@ -485,3 +490,134 @@ func TestWitnessWithoutEpochsRefusesTheStatement(t *testing.T) {
 		t.Fatal(st)
 	}
 }
+
+// M1: nobody without the log key can spend what belongs to the log.
+func TestUnsignedRequestsDoNotSpendTheLogsBucket(t *testing.T) {
+	e := newEnv(t, t.TempDir(), false, func(o *Options) { o.Config.Rate.PerOriginPerMinute = 2 })
+	defer e.stop()
+	tr := testutil.NewTree(40, "x")
+	other := testutil.NewTree(40, "y")
+	for i := 0; i < 20; i++ {
+		b, _ := witness.EncodeAddRequest(0, nil, testutil.Note(testutil.Key(9), origin, 5, other.Root(5)))
+		if st, _, _ := e.post(witness.PathAddCheckpoint, b); st != 403 {
+			t.Fatalf("garbage %d: %d", i, st)
+		}
+	}
+	if st, _, _ := e.add(tr, 0, 5); st != 200 {
+		t.Fatalf("the log after the flood: %d", st)
+	}
+	if st, _, _ := e.add(tr, 5, 9); st != 200 {
+		t.Fatalf("the log after the flood, second: %d", st)
+	}
+}
+
+// M1 and M3: a replay of a public checkpoint (the head again, an old size) does not use the log's tokens either.
+func TestReplaysDoNotSpendTheLogsBucket(t *testing.T) {
+	e := newEnv(t, t.TempDir(), false, func(o *Options) { o.Config.Rate.PerOriginPerMinute = 2 })
+	defer e.stop()
+	tr := testutil.NewTree(40, "x")
+	if st, _, _ := e.add(tr, 0, 20); st != 200 {
+		t.Fatal(st)
+	}
+	for i := 0; i < 15; i++ {
+		if st, _, _ := e.add(tr, 20, 20); st != 200 {
+			t.Fatalf("the head again: %d", st)
+		}
+		if st, _, _ := e.add(tr, 20, 10); st != 400 {
+			t.Fatalf("an old checkpoint: %d", st)
+		}
+	}
+	if st, _, _ := e.add(tr, 20, 25); st != 200 {
+		t.Fatalf("progress after the replays: %d", st)
+	}
+}
+
+func TestAnUnsignedClosingStatementSpendsNoDailyCount(t *testing.T) {
+	e := newEnv(t, t.TempDir(), true, func(o *Options) { o.Config.Rate.CloseLogPerDay = 1 })
+	defer e.stop()
+	tr := testutil.NewTree(40, "x")
+	e.add(tr, 0, 20)
+	c := witness.Closing{Old: origin, Size: 20, Root: tr.Root(20), New: origin + "/e2", Epoch: 2}
+	for i := 0; i < 5; i++ {
+		if st, _, _ := e.post(witness.PathCloseLog, witness.SignNote(testutil.Key(9), origin, []byte(c.Text()))); st != 403 {
+			t.Fatalf("unsigned %d: %d", i, st)
+		}
+	}
+	if st, _, _ := e.post(witness.PathCloseLog, witness.SignNote(e.logKey, origin, []byte(c.Text()))); st != 200 {
+		t.Fatalf("the real statement after the flood: %d", st)
+	}
+}
+
+// M1: behind a trusted proxy the source is read from X-Forwarded-For; from any other peer the header is ignored.
+func TestSourceAddressBehindATrustedProxy(t *testing.T) {
+	get := func(trusted []string, header string) int {
+		e := newEnv(t, t.TempDir(), false, func(o *Options) { o.Config.Rate.PerIPPerMinute = 2; o.Config.TrustedProxies = trusted })
+		defer e.stop()
+		got := 0
+		for i := 0; i < 6; i++ {
+			req, _ := http.NewRequest(http.MethodGet, e.srv.URL+"/healthz", nil)
+			req.Header.Set("X-Forwarded-For", "203.0.113."+strings.Repeat("1", i%3+1)+", 10.0.0.1")
+			_ = header
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode == 200 {
+				got++
+			}
+		}
+		return got
+	}
+	_ = get
+	// healthz is not limited: use the monitoring call, which is
+	count := func(trusted []string) int {
+		e := newEnv(t, t.TempDir(), false, func(o *Options) { o.Config.Rate.PerIPPerMinute = 2; o.Config.TrustedProxies = trusted })
+		defer e.stop()
+		ok := 0
+		for i := 0; i < 6; i++ {
+			req, _ := http.NewRequest(http.MethodGet, e.srv.URL+"/"+witness.OriginHash(origin)+"/checkpoint", nil)
+			req.Header.Set("X-Forwarded-For", "203.0.113."+string(rune('1'+i))+", 10.0.0.1")
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != 429 {
+				ok++
+			}
+		}
+		return ok
+	}
+	if got := count(nil); got != 2 {
+		t.Fatalf("without a trusted proxy the header is ignored and one source has 2 tokens: %d", got)
+	}
+	if got := count([]string{"127.0.0.0/8", "10.0.0.0/8"}); got != 6 {
+		t.Fatalf("behind a trusted proxy every client has its own bucket: %d", got)
+	}
+}
+
+// L1: a statement cannot replace the state of a log that has one.
+func TestAClosingStatementDoesNotOverwriteALogThatCosignedMeanwhile(t *testing.T) {
+	dir := t.TempDir()
+	e := newEnv(t, dir, true, nil)
+	defer e.stop()
+	tr := testutil.NewTree(40, "x")
+	e.add(tr, 0, 20)
+	succ := origin + "/e2"
+	if err := e.st.Put(&witness.State{Origin: succ, Size: 5, Root: b64h(testutil.NewTree(5, "z").Root(5)), CosignedAt: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.PutNew(&witness.State{Origin: succ, Epoch: 2}); err == nil {
+		t.Fatal("PutNew replaced a state")
+	}
+	c := witness.Closing{Old: origin, Size: 20, Root: tr.Root(20), New: succ, Epoch: 2}
+	if st, _, _ := e.post(witness.PathCloseLog, witness.SignNote(e.logKey, origin, []byte(c.Text()))); st != 422 {
+		t.Fatalf("a successor that already has a state: %d", st)
+	}
+	if got := e.st.Get(succ); got == nil || got.Size != 5 {
+		t.Fatalf("the state of the successor was replaced: %+v", got)
+	}
+}
+
+func b64h(h testutil.Hash) string { return base64.StdEncoding.EncodeToString(h[:]) }

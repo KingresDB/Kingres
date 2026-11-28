@@ -35,14 +35,16 @@ func TestBuckets(t *testing.T) {
 func TestBucketTableIsBounded(t *testing.T) {
 	b := New(1, time.Minute)
 	now := time.Unix(1000, 0)
+	maxKeys = 100
+	defer func() { maxKeys = 10000 }()
 	refused := 0
 	for i := 0; i < maxKeys+50; i++ {
 		if ok, _ := b.Allow(strconv.Itoa(i), now); !ok {
 			refused++
 		}
 	}
-	if refused != 50 {
-		t.Fatalf("%d", refused)
+	if refused != 0 || len(b.m) > maxKeys {
+		t.Fatalf("%d refused, %d keys", refused, len(b.m))
 	}
 	if ok, _ := b.Allow("late", now.Add(2*time.Minute)); !ok {
 		t.Fatal("idle keys are dropped")

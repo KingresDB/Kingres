@@ -29,7 +29,12 @@ import (
 const (
 	maxStateFile = 256 << 10
 	evidenceName = "evidence.log"
-	tmpPrefix    = ".tmp-"
+	// forkEvidenceName holds the evidence that needs the holder of a log key to have signed two histories (a fork, a closing statement that
+	// names another head, a second successor). It is never rotated away: it grows until an operator moves it, up to forkEvidenceMax, and a
+	// request that would pass the limit is logged and not written (the first evidence is kept, not the last).
+	forkEvidenceName = "evidence-fork.log"
+	forkEvidenceMax  = 256 << 20
+	tmpPrefix        = ".tmp-"
 )
 
 // ErrDamaged is wrapped by the error of Open for a state that cannot be trusted.
@@ -171,6 +176,7 @@ func (s *Store) Get(origin string) *witness.State {
 		c.Predecessor = &x
 	}
 	c.Keys = append([]string(nil), st.Keys...)
+	c.Successors = append([]string(nil), st.Successors...)
 	return &c
 }
 
@@ -247,7 +253,12 @@ func (s *Store) AppendEvidence(e Evidence) error {
 	s.evMu.Lock()
 	defer s.evMu.Unlock()
 	p := filepath.Join(s.dir, evidenceName)
-	if fi, err := os.Stat(p); err == nil && fi.Size()+int64(len(b)) > s.evidenceMax {
+	if strongKind(e.Kind) {
+		p = filepath.Join(s.dir, forkEvidenceName)
+		if fi, err := os.Stat(p); err == nil && fi.Size()+int64(len(b)) > forkEvidenceMax {
+			return errors.New("the fork evidence file is full (an operator must move it); this record was not written")
+		}
+	} else if fi, err := os.Stat(p); err == nil && fi.Size()+int64(len(b)) > s.evidenceMax {
 		if err := os.Rename(p, p+".1"); err != nil {
 			return err
 		}
@@ -270,4 +281,29 @@ func (s *Store) AppendEvidence(e Evidence) error {
 func OriginHashOf(origin string) string {
 	h := sha256.Sum256([]byte(origin))
 	return hex.EncodeToString(h[:])
+}
+
+// strongKind says whether the evidence of this kind needs the holder of a log key to have signed two histories. A request that only
+// repeats an old public checkpoint proves nothing and is not kept at all (the library gives it no evidence kind).
+func strongKind(kind string) bool {
+	switch kind {
+	case "fork", "closing-mismatch", "second-successor":
+		return true
+	}
+	return false
+}
+
+// ErrExists is returned by PutNew when the log already has a state.
+var ErrExists = errors.New("the log already has a state")
+
+// PutNew is Put for a state that must not replace one: a successor created by a closing statement. The caller holds the lock of the
+// origin.
+func (s *Store) PutNew(st *witness.State) error {
+	s.mu.Lock()
+	_, have := s.states[st.Origin]
+	s.mu.Unlock()
+	if have {
+		return ErrExists
+	}
+	return s.Put(st)
 }

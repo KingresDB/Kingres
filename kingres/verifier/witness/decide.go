@@ -22,6 +22,9 @@ type Log struct {
 	Origin string
 	Keys   []ed25519.PublicKey
 	Epochs bool
+	// Successors are the origins the operator of the witness declared as allowed successors of this log (an epoch change may name one of them
+	// and no other). None of them may be a configured log: a closing statement of one log must not decide the first checkpoint of another.
+	Successors []string
 }
 
 // SignedKeys are the signed-note keys of the log.
@@ -67,6 +70,8 @@ type State struct {
 	Predecessor *Predecessor `json:"predecessor,omitempty"`
 	// Keys are the log keys inherited through a closing statement (base64), for a log that is not in the configuration.
 	Keys []string `json:"keys,omitempty"`
+	// Successors are what this log may still name as successor (inherited from the log it succeeds, without the origin that was used).
+	Successors []string `json:"successors,omitempty"`
 }
 
 // RootHash is the stored root.
@@ -140,12 +145,10 @@ func AddCheckpoint(lg *Log, st *State, req *AddRequest, now time.Time) Decision 
 		stored, storedRoot = st.Size, st.RootHash()
 	}
 	if req.OldSize > cp.Size {
-		d := refuse(http.StatusBadRequest, "the old size %d is larger than the checkpoint size %d", req.OldSize, cp.Size)
-		if cp.Size < stored {
-			d.Evidence = "rollback"
-			d.Reason += fmt.Sprintf(" (a validly signed checkpoint of size %d, below the %d this witness cosigned)", cp.Size, stored)
-		}
-		return d
+		// No evidence is kept for this: an old checkpoint of the log is public (anyone can replay it with an old size), so a request like
+		// this proves nothing about the log. Only a different root at a size the witness holds, or at a consistent extension, needs the
+		// holder of the log key to have signed two histories.
+		return refuse(http.StatusBadRequest, "the old size %d is larger than the checkpoint size %d", req.OldSize, cp.Size)
 	}
 	if req.OldSize != stored {
 		return Decision{Status: http.StatusConflict, Body: EncodeSize(stored), ContentType: ContentTypeSize, Reason: fmt.Sprintf("the old size is %d, the witness holds %d", req.OldSize, stored)}
@@ -167,7 +170,12 @@ func AddCheckpoint(lg *Log, st *State, req *AddRequest, now time.Time) Decision 
 	if st != nil && st.Epoch > 0 {
 		epoch = st.Epoch
 	}
-	next := &State{Origin: lg.Origin, Size: cp.Size, Root: b64(cp.Root), CosignedAt: now.Unix(), Epoch: epoch}
+	// the time of a cosignature never goes back, so a clock that was stepped back does not give a log an older time than it had (L7)
+	at := now.Unix()
+	if st != nil && st.CosignedAt > at {
+		at = st.CosignedAt
+	}
+	next := &State{Origin: lg.Origin, Size: cp.Size, Root: b64(cp.Root), CosignedAt: at, Epoch: epoch}
 	if st != nil {
 		next.Closed, next.Predecessor, next.Keys = st.Closed, st.Predecessor, st.Keys
 	}
@@ -182,6 +190,19 @@ func AddCheckpoint(lg *Log, st *State, req *AddRequest, now time.Time) Decision 
 		pc := *p
 		pc.Satisfied = true
 		next.Predecessor = &pc
+	}
+	// The lines epoch and closes are the log's claim about its own history and the verifier shows them as such; a witness cosigns them
+	// only where it recorded the closing statement that they repeat: in the checkpoints of a recorded successor, unchanged. Any other
+	// log, and any later change of the epoch line, is refused, so a log cannot label an unrelated restart as a witnessed handover.
+	if p := next.Predecessor; p != nil {
+		want := Closing{Old: p.Origin, Size: p.Size}
+		rb, _ := base64.StdEncoding.DecodeString(p.Root)
+		copy(want.Root[:], rb)
+		if info.Epoch != epoch || (info.Closes != nil && *info.Closes != want) {
+			return refuse(http.StatusUnprocessableEntity, "the epoch lines of this log must stay \"epoch %d\" and the recorded closing statement", epoch)
+		}
+	} else if info.Epoch > 1 || info.Closes != nil {
+		return refuse(http.StatusUnprocessableEntity, "the checkpoint carries epoch or closes lines and this witness recorded no closing statement for %q", lg.Origin)
 	}
 	return Decision{Status: http.StatusOK, Cosign: true, Text: req.Note.Text, Next: next}
 }
@@ -253,6 +274,17 @@ func CloseLog(lg *Log, st *State, succ *State, note []byte, now time.Time) Decis
 	if succ != nil {
 		return refuse(http.StatusUnprocessableEntity, "the witness already follows %q", c.New)
 	}
+	// The successor must be one the operator of the witness declared for this log: a closing statement can never decide the fate of
+	// another log (a configured log is not a declared successor), nor make the witness follow an origin nobody expected.
+	declared := false
+	for _, s := range lg.Successors {
+		if s == c.New {
+			declared = true
+		}
+	}
+	if !declared {
+		return refuse(http.StatusForbidden, "%q is not a successor that this witness was configured to accept for %q", c.New, lg.Origin)
+	}
 	if !ValidName(c.New) {
 		return refuse(http.StatusBadRequest, "the successor origin is not valid")
 	}
@@ -262,7 +294,13 @@ func CloseLog(lg *Log, st *State, succ *State, note []byte, now time.Time) Decis
 	for _, k := range lg.Keys {
 		keysB64 = append(keysB64, base64.StdEncoding.EncodeToString(k))
 	}
-	child := &State{Origin: c.New, Epoch: c.Epoch, Keys: keysB64, Predecessor: &Predecessor{Origin: c.Old, Size: c.Size, Root: b64(c.Root)}}
+	var rest []string
+	for _, s := range lg.Successors {
+		if s != c.New {
+			rest = append(rest, s)
+		}
+	}
+	child := &State{Origin: c.New, Epoch: c.Epoch, Keys: keysB64, Successors: rest, Predecessor: &Predecessor{Origin: c.Old, Size: c.Size, Root: b64(c.Root)}}
 	return Decision{Status: http.StatusOK, Next: &closed, Also: child, Reason: fmt.Sprintf("closed %q at size %d; successor %q", c.Old, c.Size, c.New)}
 }
 
@@ -271,7 +309,7 @@ func LogOf(st *State) (*Log, error) {
 	if st == nil || len(st.Keys) == 0 {
 		return nil, errors.New("the state has no inherited keys")
 	}
-	lg := &Log{Origin: st.Origin, Epochs: true}
+	lg := &Log{Origin: st.Origin, Epochs: true, Successors: st.Successors}
 	for _, k := range st.Keys {
 		b, err := base64.StdEncoding.DecodeString(k)
 		if err != nil || len(b) != ed25519.PublicKeySize {

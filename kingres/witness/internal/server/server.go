@@ -15,7 +15,9 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -39,17 +41,18 @@ type Options struct {
 
 // Service answers the calls.
 type Service struct {
-	cfg    *config.Config
-	key    ed25519.PrivateKey
-	st     *store.Store
-	log    *slog.Logger
-	now    func() time.Time
-	after  func()
-	logs   map[string]*witness.Log
-	ipAdd  *limit.Buckets
-	origin *limit.Buckets
-	ipCls  *limit.Buckets
-	dayCls *limit.Daily
+	cfg     *config.Config
+	key     ed25519.PrivateKey
+	st      *store.Store
+	log     *slog.Logger
+	now     func() time.Time
+	after   func()
+	logs    map[string]*witness.Log
+	ipAdd   *limit.Buckets
+	origin  *limit.Buckets
+	ipCls   *limit.Buckets
+	dayCls  *limit.Daily
+	proxies []netip.Prefix
 	// closeMu serialises the closing statements: one creates a second log, and two at once must not race for the same successor.
 	closeMu sync.Mutex
 }
@@ -71,13 +74,14 @@ func New(o Options) (*Service, error) {
 		if err != nil {
 			return nil, err
 		}
-		lg := &witness.Log{Origin: l.Origin, Epochs: l.Epochs}
+		lg := &witness.Log{Origin: l.Origin, Epochs: l.Epochs, Successors: l.Successors}
 		for _, k := range keys {
 			lg.Keys = append(lg.Keys, ed25519.PublicKey(k))
 		}
 		s.logs[l.Origin] = lg
 	}
 	r := o.Config.Rate
+	s.proxies = o.Config.ProxyPrefixes()
 	s.ipAdd = limit.New(r.PerIPPerMinute, time.Minute)
 	s.origin = limit.New(r.PerOriginPerMinute, time.Minute)
 	s.ipCls = limit.New(r.CloseLogPerHour, time.Hour)
@@ -111,12 +115,43 @@ func (s *Service) logFor(origin string) *witness.Log {
 	return nil
 }
 
-func remoteIP(r *http.Request) string {
+// remoteIP is the source address the limits are kept by: the address of the connection, or, when the connection comes from a trusted
+// proxy of the configuration, the last entry of X-Forwarded-For that is not a trusted proxy. The header of any other client is ignored.
+func (s *Service) remoteIP(r *http.Request) string {
 	h, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		return r.RemoteAddr
+		h = r.RemoteAddr
+	}
+	if len(s.proxies) == 0 || !s.trusted(h) {
+		return h
+	}
+	parts := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
+	for i := len(parts) - 1; i >= 0; i-- {
+		p := strings.TrimSpace(parts[i])
+		if p == "" {
+			continue
+		}
+		if !s.trusted(p) {
+			if _, err := netip.ParseAddr(p); err != nil {
+				return h // not an address: do not let a header make up keys
+			}
+			return p
+		}
 	}
 	return h
+}
+
+func (s *Service) trusted(ip string) bool {
+	a, err := netip.ParseAddr(ip)
+	if err != nil {
+		return false
+	}
+	for _, p := range s.proxies {
+		if p.Contains(a.Unmap()) {
+			return true
+		}
+	}
+	return false
 }
 
 func reply(w http.ResponseWriter, status int, ctype string, body []byte) {
@@ -156,7 +191,7 @@ func readBody(w http.ResponseWriter, r *http.Request, max int) ([]byte, bool) {
 }
 
 func (s *Service) evidence(r *http.Request, kind, origin, reason string, note []byte) {
-	err := s.st.AppendEvidence(store.Evidence{Time: s.now().UTC(), Kind: kind, Origin: origin, Reason: reason, Remote: remoteIP(r), Note: base64.StdEncoding.EncodeToString(note)})
+	err := s.st.AppendEvidence(store.Evidence{Time: s.now().UTC(), Kind: kind, Origin: origin, Reason: reason, Remote: s.remoteIP(r), Note: base64.StdEncoding.EncodeToString(note)})
 	if err != nil {
 		s.log.Error("the evidence log could not be written", "kind", kind, "origin", origin, "error", err.Error())
 	}
@@ -164,7 +199,7 @@ func (s *Service) evidence(r *http.Request, kind, origin, reason string, note []
 }
 
 func (s *Service) addCheckpoint(w http.ResponseWriter, r *http.Request) {
-	if s.limited(w, s.ipAdd, remoteIP(r)) {
+	if s.limited(w, s.ipAdd, s.remoteIP(r)) {
 		return
 	}
 	body, ok := readBody(w, r, witness.MaxRequestSize)
@@ -181,14 +216,22 @@ func (s *Service) addCheckpoint(w http.ResponseWriter, r *http.Request) {
 		text(w, http.StatusNotFound, "the origin is not followed by this witness")
 		return
 	}
-	if s.limited(w, s.origin, origin) {
-		return
-	}
 	unlock := s.st.Lock(origin)
 	defer unlock()
 	// read the log and the state under the lock: a closing statement may have created the log a moment ago
 	lg, st := s.logFor(origin), s.st.Get(origin)
+	// The signature of the log key comes before anything that is shared: a request without one is charged to its source address only,
+	// so that nobody without the key can use up the bucket of the log (finding M1).
+	if err := witness.VerifyLogNote(lg, req.Raw); err != nil {
+		text(w, http.StatusForbidden, "no valid signature of a key for the origin")
+		return
+	}
 	dec := witness.AddCheckpoint(lg, st, req, s.now())
+	// The bucket of the log is spent only by a request that moves the log forward (a larger size is cosigned and written). A replay of
+	// a public checkpoint, an old size or the head again costs the source address its token and nothing of the log's.
+	if dec.Cosign && (st == nil || dec.Next.Size > st.Size) && s.limited(w, s.origin, origin) {
+		return
+	}
 	if dec.Evidence != "" {
 		s.evidence(r, dec.Evidence, origin, dec.Reason, req.Raw)
 	}
@@ -229,7 +272,7 @@ func (s *Service) addCheckpoint(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) closeLog(w http.ResponseWriter, r *http.Request) {
-	if s.limited(w, s.ipAdd, remoteIP(r)) || s.limited(w, s.ipCls, remoteIP(r)) {
+	if s.limited(w, s.ipAdd, s.remoteIP(r)) || s.limited(w, s.ipCls, s.remoteIP(r)) {
 		return
 	}
 	body, ok := readBody(w, r, witness.MaxAnswerSize)
@@ -254,7 +297,16 @@ func (s *Service) closeLog(w http.ResponseWriter, r *http.Request) {
 	defer s.closeMu.Unlock()
 	unlock := s.st.Lock(cl.Old)
 	defer unlock()
+	// the successor is locked too (always after the old log, and only here, so no order can cross): its first checkpoint cannot be
+	// cosigned between the read below and the write of its state (finding L1)
+	unlockNew := s.st.Lock(cl.New)
+	defer unlockNew()
 	lg, st := s.logFor(cl.Old), s.st.Get(cl.Old)
+	// the signature first: an unsigned statement spends nothing of the log's (finding M1)
+	if err := witness.VerifyLogNote(lg, body); err != nil {
+		text(w, http.StatusForbidden, "no valid signature of a key for the old origin")
+		return
+	}
 	if st != nil && st.Closed != nil && st.Closed.Successor == cl.New {
 		// a repeat of an accepted statement does not count against the cap, and may complete a successor lost in a crash
 		dec := witness.CloseLog(lg, st, s.st.Get(cl.New), body, s.now())
@@ -269,17 +321,18 @@ func (s *Service) closeLog(w http.ResponseWriter, r *http.Request) {
 		text(w, http.StatusInternalServerError, "the successor could not be stored")
 		return
 	}
-	if !s.dayCls.Allow(cl.Old, s.now()) {
-		w.Header().Set("Retry-After", "86400")
-		text(w, http.StatusTooManyRequests, "too many epoch changes for this log today")
-		return
-	}
 	dec := witness.CloseLog(lg, st, s.st.Get(cl.New), body, s.now())
 	if dec.Evidence != "" {
 		s.evidence(r, dec.Evidence, cl.Old, dec.Reason, body)
 	}
 	if dec.Next == nil {
 		reply(w, dec.Status, "", []byte(dec.Reason+"\n"))
+		return
+	}
+	// the daily count is spent by a statement that would be recorded, never by one that is refused (finding M1)
+	if !s.dayCls.Allow(cl.Old, s.now()) {
+		w.Header().Set("Retry-After", "86400")
+		text(w, http.StatusTooManyRequests, "too many epoch changes for this log today")
 		return
 	}
 	// the closed log first, then the successor: a crash between them leaves "closed" and the repeat of the statement completes it
@@ -292,7 +345,7 @@ func (s *Service) closeLog(w http.ResponseWriter, r *http.Request) {
 		s.after()
 	}
 	if dec.Also != nil {
-		if err := s.st.Put(dec.Also); err != nil {
+		if err := s.st.PutNew(dec.Also); err != nil {
 			s.log.Error("the successor could not be made durable", "origin", cl.New, "error", err.Error())
 			text(w, http.StatusInternalServerError, "the witness could not store the successor")
 			return
@@ -311,7 +364,13 @@ func (s *Service) ensureSuccessor(st *witness.State, lg *witness.Log) bool {
 	if epoch < 1 {
 		epoch = 1
 	}
-	child := &witness.State{Origin: st.Closed.Successor, Epoch: epoch + 1,
+	var rest []string
+	for _, x := range lg.Successors {
+		if x != st.Closed.Successor {
+			rest = append(rest, x)
+		}
+	}
+	child := &witness.State{Origin: st.Closed.Successor, Epoch: epoch + 1, Successors: rest,
 		Predecessor: &witness.Predecessor{Origin: st.Origin, Size: st.Closed.Size, Root: st.Closed.Root}}
 	for _, k := range lg.Keys {
 		child.Keys = append(child.Keys, base64.StdEncoding.EncodeToString(k))
@@ -324,7 +383,7 @@ func (s *Service) ensureSuccessor(st *witness.State, lg *witness.Log) bool {
 }
 
 func (s *Service) monitor(w http.ResponseWriter, r *http.Request) {
-	if s.limited(w, s.ipAdd, remoteIP(r)) {
+	if s.limited(w, s.ipAdd, s.remoteIP(r)) {
 		return
 	}
 	origin, ok := s.st.OriginOf(r.PathValue("hash"))

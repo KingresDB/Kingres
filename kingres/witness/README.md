@@ -22,7 +22,7 @@ is not a seed. The seed is never logged or printed.
 
 See `packaging/witness.example.json`. The file is read strictly (unknown member, duplicate origin, a log key that is not a valid
 Ed25519 point, trailing data: an error). Each log lists the origin and the public keys that sign its checkpoints under the name of the
-origin. `epochs: true` lets the witness accept a closing statement (an epoch change) for the log. A log that is not listed answers 404.
+origin. `epochs: true` lets the witness accept a closing statement (an epoch change) for the log, and only to a successor origin listed in `successors` (at most 8; never a log of the same file, so one log's statement cannot decide another log's first checkpoint). `trusted_proxies` (IP or CIDR) names reverse proxies whose `X-Forwarded-For` is read for the source address of the limits; without it the connection address is the source. A log that is not listed answers 404.
 
 | Call | Meaning |
 |---|---|
@@ -43,9 +43,7 @@ One file for each log in `state_dir` (`<sha256 of origin>.json`): the size and r
 note it serves, the epoch records. A state is written to a temporary file, synced, renamed over the old one and the directory is synced
 **before** the answer is sent, under a lock for the log, so two requests for one log never race and a cosignature is never given for a
 position a restart could forget. A state file that does not parse, or does not fit its name, stops the start with a message: the witness
-would otherwise cosign from a forgotten position. `evidence.log` (and one older `evidence.log.1`, rotated at `evidence_max_bytes`) holds,
-as JSON lines, every request that was refused although the log's signature on it was valid (a fork, a rollback, growth of a closed log, a
-second successor), with the note as sent: it can prove that the log misbehaved. A request whose signature does not verify is not kept.
+`evidence-fork.log` holds, as JSON lines, every request that was refused although the log's signature on it was valid and that needs the holder of the log key to have signed two histories (a fork, a closing statement that names another head, a second successor), with the note as sent: it can prove that the log misbehaved. It is never rotated away (it grows until an operator moves it; at 256 MiB new records are not written and an error is logged). `evidence.log` (rotated at `evidence_max_bytes`, one older file kept) holds the lesser kind (growth of a closed log). A replay of an old public checkpoint is refused and kept nowhere: it proves nothing about the log. A request whose signature does not verify is not kept.
 
 ## What it proves, and what it does not
 

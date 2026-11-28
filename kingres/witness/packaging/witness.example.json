@@ -9,7 +9,8 @@
     {
       "origin": "ledger.example.org/kingres/a/0123456789abcdef",
       "keys": ["REPLACE-WITH-THE-BASE64-OF-THE-32-BYTE-LOG-PUBLIC-KEY"],
-      "epochs": true
+      "epochs": true,
+      "successors": ["ledger.example.org/kingres/a/0123456789abcdef-e2"]
     }
   ],
   "rate": {

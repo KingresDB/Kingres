@@ -64,3 +64,29 @@ func FuzzParse(f *testing.F) {
 		}
 	})
 }
+
+// M2: a successor is an origin that is not a log of the file, and trusted proxies are addresses.
+func TestSuccessorsAndProxies(t *testing.T) {
+	logs := func(succ string) string {
+		return `{"name":"w.example/w1","listen":"127.0.0.1:8443","key_file":"/k","state_dir":"/s","logs":[{"origin":"o.example/a","keys":["` + key(1) + `"],"epochs":true,"successors":[` + succ + `]},{"origin":"o.example/b","keys":["` + key(2) + `"]}]}`
+	}
+	if _, err := Parse([]byte(logs(`"o.example/a2"`))); err != nil {
+		t.Fatal(err)
+	}
+	for name, s := range map[string]string{"a log of the file": `"o.example/b"`, "itself": `"o.example/a"`, "twice": `"o.example/a2","o.example/a2"`, "invalid": `"a b"`} {
+		if _, err := Parse([]byte(logs(s))); err == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+	noEpochs := strings.Replace(logs(`"o.example/a2"`), `"epochs":true`, `"epochs":false`, 1)
+	if _, err := Parse([]byte(noEpochs)); err == nil {
+		t.Error("successors without epochs")
+	}
+	withProxy := func(p string) string { return strings.Replace(good(), `"logs"`, `"trusted_proxies":[`+p+`],"logs"`, 1) }
+	if _, err := Parse([]byte(withProxy(`"10.0.0.0/8","192.0.2.1","2001:db8::/32"`))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Parse([]byte(withProxy(`"not-an-ip"`))); err == nil {
+		t.Error("a trusted proxy that is not an address")
+	}
+}

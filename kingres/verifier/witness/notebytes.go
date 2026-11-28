@@ -40,3 +40,18 @@ func NoteText(note []byte) ([]byte, error) {
 	}
 	return n.Text, nil
 }
+
+// VerifyLogNote parses a signed note and verifies it against the keys of the log, as AddCheckpoint does, and nothing else: a cheap check
+// a service can make before it spends a limit or a lock on a request.
+func VerifyLogNote(lg *Log, note []byte) error {
+	n, err := signednote.Parse(note)
+	if err != nil {
+		return err
+	}
+	keys, err := lg.SignedKeys()
+	if err != nil {
+		return err
+	}
+	_, err = signednote.Verify(n, keys)
+	return err
+}

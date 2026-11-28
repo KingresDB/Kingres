@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
 
 	"github.com/KingresDB/Kingres/kingres/verifier/witness"
@@ -40,6 +41,9 @@ type Log struct {
 	Keys []string `json:"keys"`
 	// Epochs says that the witness accepts a closing statement (an epoch change) for this log.
 	Epochs bool `json:"epochs"`
+	// Successors are the origins an epoch change of this log may name (at most 8). None of them may be a log of this file: a closing
+	// statement of one log must not decide the first checkpoint of another. A log with epochs and no successor cannot change epoch.
+	Successors []string `json:"successors,omitempty"`
 }
 
 // Rate holds the limits. Tokens refill evenly over the period; the burst is the whole amount.
@@ -67,6 +71,10 @@ type Config struct {
 	Rate     Rate   `json:"rate"`
 	// EvidenceMaxBytes is the size at which the evidence log is rotated (one older file is kept).
 	EvidenceMaxBytes int64 `json:"evidence_max_bytes,omitempty"`
+	// TrustedProxies are the addresses (IP or CIDR) of reverse proxies in front of the witness. Only a request from one of them is read for
+	// the header X-Forwarded-For, whose last entry that is not a trusted proxy is then the source address of the limits. Without any, the
+	// address of the connection is the source (behind a proxy that is the proxy: one bucket for everybody).
+	TrustedProxies []string `json:"trusted_proxies,omitempty"`
 }
 
 // Parse reads and validates a configuration. Defaults are filled in.
@@ -109,6 +117,29 @@ func Parse(data []byte) (*Config, error) {
 		}
 		if _, err := l.PublicKeys(); err != nil {
 			return nil, fmt.Errorf("logs[%d] (%s): %w", i, l.Origin, err)
+		}
+	}
+	for i, l := range c.Logs {
+		if len(l.Successors) > 0 && !l.Epochs {
+			return nil, fmt.Errorf("logs[%d]: successors need epochs", i)
+		}
+		if len(l.Successors) > 8 {
+			return nil, fmt.Errorf("logs[%d]: %d successors, expected at most 8", i, len(l.Successors))
+		}
+		dup := map[string]bool{}
+		for _, s := range l.Successors {
+			if !witness.ValidName(s) || s == l.Origin || seen[s] || dup[s] {
+				return nil, fmt.Errorf("logs[%d]: the successor %q is not valid, is the log itself, is listed twice, or is a log of this file", i, s)
+			}
+			dup[s] = true
+		}
+	}
+	if len(c.TrustedProxies) > 16 {
+		return nil, errors.New("at most 16 trusted proxies")
+	}
+	for _, p := range c.TrustedProxies {
+		if _, err := parseProxy(p); err != nil {
+			return nil, err
 		}
 	}
 	r := &c.Rate
@@ -160,4 +191,27 @@ func (l Log) PublicKeys() ([][]byte, error) {
 		out = append(out, b)
 	}
 	return out, nil
+}
+
+// parseProxy reads an IP address or a CIDR.
+func parseProxy(s string) (netip.Prefix, error) {
+	if p, err := netip.ParsePrefix(s); err == nil {
+		return p, nil
+	}
+	a, err := netip.ParseAddr(s)
+	if err != nil {
+		return netip.Prefix{}, fmt.Errorf("trusted proxy %q is not an IP address or a CIDR", s)
+	}
+	return netip.PrefixFrom(a, a.BitLen()), nil
+}
+
+// ProxyPrefixes are the trusted proxies as prefixes.
+func (c *Config) ProxyPrefixes() []netip.Prefix {
+	var out []netip.Prefix
+	for _, p := range c.TrustedProxies {
+		if x, err := parseProxy(p); err == nil {
+			out = append(out, x)
+		}
+	}
+	return out
 }

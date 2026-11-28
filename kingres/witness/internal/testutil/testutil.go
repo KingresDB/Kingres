@@ -107,7 +107,11 @@ func Config(name, stateDir, keyFile string, logKey ed25519.PrivateKey, epochs bo
 	c := &config.Config{Name: name, Listen: "127.0.0.1:0", KeyFile: keyFile, StateDir: stateDir, EvidenceMaxBytes: 1 << 20,
 		Rate: config.Rate{PerIPPerMinute: 100000, PerOriginPerMinute: 100000, CloseLogPerHour: 100000, CloseLogPerDay: 100000}}
 	for _, o := range origins {
-		c.Logs = append(c.Logs, config.Log{Origin: o, Epochs: epochs, Keys: []string{base64.StdEncoding.EncodeToString(logKey.Public().(ed25519.PublicKey))}})
+		l := config.Log{Origin: o, Epochs: epochs, Keys: []string{base64.StdEncoding.EncodeToString(logKey.Public().(ed25519.PublicKey))}}
+		if epochs {
+			l.Successors = []string{o + "/e2", o + "/e2b"}
+		}
+		c.Logs = append(c.Logs, l)
 	}
 	return c
 }

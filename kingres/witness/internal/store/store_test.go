@@ -96,7 +96,7 @@ func TestEvidenceRotates(t *testing.T) {
 	dir := t.TempDir()
 	s, _ := Open(dir, 600)
 	for i := 0; i < 6; i++ {
-		if err := s.AppendEvidence(Evidence{Time: time.Unix(1, 0), Kind: "fork", Origin: origin, Reason: strings.Repeat("r", 100), Note: "x"}); err != nil {
+		if err := s.AppendEvidence(Evidence{Time: time.Unix(1, 0), Kind: "closed-log", Origin: origin, Reason: strings.Repeat("r", 100), Note: "x"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -104,5 +104,23 @@ func TestEvidenceRotates(t *testing.T) {
 	b, err := os.Stat(filepath.Join(dir, evidenceName+".1"))
 	if err != nil || a.Size() > 600 || b.Size() > 600 {
 		t.Fatalf("%v %v %v", a, b, err)
+	}
+}
+
+// M3: evidence of a fork is never rotated away, however much other evidence follows.
+func TestForkEvidenceIsNotRotatedAway(t *testing.T) {
+	dir := t.TempDir()
+	s, _ := Open(dir, 600)
+	if err := s.AppendEvidence(Evidence{Time: time.Unix(1, 0), Kind: "fork", Origin: origin, Reason: "the first fork", Note: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 40; i++ {
+		if err := s.AppendEvidence(Evidence{Time: time.Unix(1, 0), Kind: "closed-log", Origin: origin, Reason: strings.Repeat("r", 100), Note: "x"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b, err := os.ReadFile(filepath.Join(dir, forkEvidenceName))
+	if err != nil || !strings.Contains(string(b), "the first fork") {
+		t.Fatalf("%q %v", b, err)
 	}
 }

@@ -204,7 +204,11 @@ func (w *memWitness) handler() http.Handler {
 }
 
 func logCfg(priv ed25519.PrivateKey, epochs bool) *Log {
-	return &Log{Origin: origin, Keys: []ed25519.PublicKey{priv.Public().(ed25519.PublicKey)}, Epochs: epochs}
+	l := &Log{Origin: origin, Keys: []ed25519.PublicKey{priv.Public().(ed25519.PublicKey)}, Epochs: epochs}
+	if epochs {
+		l.Successors = []string{origin + "/e2", origin + "/e2-other"}
+	}
+	return l
 }
 
 func addBody(t *testing.T, tr *tree, priv ed25519.PrivateKey, old, size int, ext ...string) []byte {
@@ -478,7 +482,7 @@ func TestAddCheckpointDecisions(t *testing.T) {
 		t.Fatalf("%d %q %q", st, body, ct)
 	}
 	// rollback: a validly signed smaller checkpoint
-	if st, _, _ := w.add(addBody(t, tr, logKey, 17, 12)); st != 400 || w.events[len(w.events)-1] != "rollback" {
+	if st, _, _ := w.add(addBody(t, tr, logKey, 17, 12)); st != 400 || len(w.events) != 0 {
 		t.Fatalf("rollback: %d %v", st, w.events)
 	}
 	// fork: same size, other root
@@ -702,8 +706,16 @@ func TestEpochClosingRules(t *testing.T) {
 	if st, _, _ := w.add(nb(cl.Extensions()...)); st != 200 {
 		t.Fatalf("the first checkpoint of the epoch: %d", st)
 	}
-	// afterwards no closing lines are needed
+	// afterwards the closing lines are not needed again, but the epoch line must stay and may not change
 	b, _ := EncodeAddRequest(3, nt.proof(3, 8), logNote(logKey, succ1, 8, nt.root(8)))
+	if st, _, _ := w.add(b); st != 422 {
+		t.Fatalf("growth of the successor that drops its epoch line: %d", st)
+	}
+	b, _ = EncodeAddRequest(3, nt.proof(3, 8), logNote(logKey, succ1, 8, nt.root(8), "epoch 3"))
+	if st, _, _ := w.add(b); st != 422 {
+		t.Fatalf("growth of the successor that changes its epoch line: %d", st)
+	}
+	b, _ = EncodeAddRequest(3, nt.proof(3, 8), logNote(logKey, succ1, 8, nt.root(8), "epoch 2"))
 	if st, _, _ := w.add(b); st != 200 {
 		t.Fatalf("growth of the successor: %d", st)
 	}
@@ -807,4 +819,89 @@ func FuzzParseLinesAndEpoch(f *testing.F) {
 		_, _ = ParseSize(b)
 		_, _ = ParseVKey(string(b))
 	})
+}
+
+// M2: a closing statement names only a successor the operator of the witness declared for that log, and never poisons another log.
+func TestAClosingStatementCannotNameAnUndeclaredOrConfiguredSuccessor(t *testing.T) {
+	keyX, keyY := seedKey(1), seedKey(2)
+	originY := "ledger.example/kingres/a/0002"
+	x := logCfg(keyX, true)
+	y := &Log{Origin: originY, Keys: []ed25519.PublicKey{keyY.Public().(ed25519.PublicKey)}}
+	w := newMemWitness("w", 11, x, y)
+	tr := newTree(40, "x")
+	if st, _, _ := w.add(addBody(t, tr, keyX, 0, 20)); st != 200 {
+		t.Fatal(st)
+	}
+	stmt := func(newOrigin string) []byte {
+		c := Closing{Old: origin, Size: 20, Root: tr.root(20), New: newOrigin, Epoch: 2}
+		return SignNote(keyX, origin, []byte(c.Text()))
+	}
+	// the origin of another configured log, and an origin nobody declared
+	for _, bad := range []string{originY, "ledger.example/kingres/a/9999"} {
+		if st, _ := w.close(stmt(bad)); st != 403 {
+			t.Fatalf("successor %s: %d", bad, st)
+		}
+	}
+	if w.states[originY] != nil || w.states[origin].Closed != nil {
+		t.Fatal("a refused statement changed the state")
+	}
+	// the other log's first checkpoint is not touched by it
+	ty := newTree(5, "y")
+	by, _ := EncodeAddRequest(0, nil, SignNote(keyY, originY, cpText(originY, 3, ty.root(3))))
+	if st, _, _ := w.add(by); st != 200 {
+		t.Fatalf("the first checkpoint of the other log: %d", st)
+	}
+	// the declared one works, and the child keeps the rest of the list
+	if st, _ := w.close(stmt(origin + "/e2")); st != 200 {
+		t.Fatalf("declared successor: %d", st)
+	}
+	if got := w.states[origin+"/e2"].Successors; len(got) != 1 || got[0] != origin+"/e2-other" {
+		t.Fatalf("%v", got)
+	}
+}
+
+// M5: epoch and closes lines are cosigned only for a recorded successor.
+func TestEpochLinesNeedARecordedClosingStatement(t *testing.T) {
+	logKey := seedKey(1)
+	tr := newTree(40, "x")
+	w := newMemWitness("w", 11, logCfg(logKey, true))
+	cl := Closing{Old: "other.example/log", Size: 4, Root: tr.root(4), New: origin, Epoch: 2}
+	for _, ext := range [][]string{{"epoch 2"}, cl.Extensions(), {"closes other.example/log 4 " + b64(tr.root(4))}} {
+		if st, _, _ := w.add(addBody(t, tr, logKey, 0, 5, ext...)); st == 200 {
+			t.Fatalf("epoch lines %v cosigned for a log with no predecessor", ext)
+		}
+	}
+	if st, _, _ := w.add(addBody(t, tr, logKey, 0, 5, "epoch 1")); st != 200 {
+		t.Fatalf("epoch 1 line: %d", st)
+	}
+}
+
+// L8: an answer with an empty line is not a list of signature lines.
+func TestParseLinesRefusesAnEmptyLine(t *testing.T) {
+	c, _ := Sign(seedKey(2), "w", []byte("o\n1\nAAAA\n"), 5)
+	if _, err := ParseLines([]byte(c.Line())); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParseLines([]byte(c.Line() + "\n" + c.Line())); err == nil {
+		t.Fatal("an empty line between lines")
+	}
+	if _, err := ParseLines([]byte("\n" + c.Line())); err == nil {
+		t.Fatal("a leading empty line")
+	}
+}
+
+// L7: the time of the cosignatures of a log never goes back, even when the clock of the witness does.
+func TestCosignatureTimeIsMonotone(t *testing.T) {
+	logKey := seedKey(1)
+	tr := newTree(40, "x")
+	w := newMemWitness("w", 11, logCfg(logKey, false))
+	w.add(addBody(t, tr, logKey, 0, 5))
+	first := w.states[origin].CosignedAt
+	w.now = w.now.Add(-time.Hour)
+	if st, _, _ := w.add(addBody(t, tr, logKey, 5, 9)); st != 200 {
+		t.Fatal(st)
+	}
+	if got := w.states[origin].CosignedAt; got != first {
+		t.Fatalf("the time went from %d to %d", first, got)
+	}
 }

@@ -22,8 +22,9 @@ type Buckets struct {
 	m      map[string]*bucket
 }
 
-// maxKeys bounds the table: when it is full, buckets idle for a full period are dropped (they are full again anyway).
-const maxKeys = 10000
+// maxKeys bounds the table: when it is full, buckets idle for a full period are dropped (they are full again anyway), and if none is,
+// the least recently used one is evicted.
+var maxKeys = 10000
 
 // New makes buckets that allow amount events for each period.
 func New(amount int, period time.Duration) *Buckets {
@@ -43,7 +44,17 @@ func (b *Buckets) Allow(key string, now time.Time) (bool, time.Duration) {
 				}
 			}
 			if len(b.m) >= maxKeys {
-				return false, b.period // a flood of keys: refuse until some are idle
+				// a flood of keys: drop the one that was used longest ago, so that a new source is never locked out by old ones (the
+				// dropped key starts full again if it returns, which a flood of keys cannot exploit for more than the table size)
+				var oldest string
+				var at time.Time
+				first := true
+				for k, v := range b.m {
+					if first || v.last.Before(at) {
+						oldest, at, first = k, v.last, false
+					}
+				}
+				delete(b.m, oldest)
 			}
 		}
 		x = &bucket{tokens: b.amount, last: now}
