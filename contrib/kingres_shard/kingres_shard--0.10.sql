@@ -21821,7 +21821,6 @@ BEGIN
     RETURN v_who;
 END;
 $$;
-REVOKE ALL ON FUNCTION kingres.internal_schema_open_holder(oid) FROM PUBLIC;
 
 -- The list of libraries of a shared_preload_libraries value, in order, without spaces and quotes.
 CREATE FUNCTION kingres.internal_preload_list(p_value text)

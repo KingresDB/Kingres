@@ -77,6 +77,8 @@ is(join(' ', map { ext_at($_, 'kingres_fx_pure') || '-' } @nodes), join(' ', ("1
 $err = err_of($n1, "SET ROLE np_maker;\nDROP EXTENSION kingres_fx_pure");
 is($err, '', 'and drops it');
 is(join(' ', map { ext_at($_, 'kingres_fx_pure') || '-' } @nodes), '- -', '... on every node');
+# the schema that the maker's extension left behind is the maker's: a superuser does not make an extension in it
+$_->safe_psql('postgres', 'DROP SCHEMA IF EXISTS kingres_fx_pure CASCADE') for @nodes;
 
 # --- nothing of this stalls the others
 my $t0 = time();

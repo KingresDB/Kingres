@@ -29,7 +29,7 @@ like($n1->safe_psql('postgres', q{SELECT reason FROM kingres.supported_extension
 is($n1->safe_psql('postgres', q{SELECT overlaps_with FROM kingres.supported_extensions WHERE name = 'timescaledb'}), 'timePartitioning', '... and names the component');
 unlike($n1->safe_psql('postgres', q{SELECT string_agg(name, ',') FROM kingres.supported_extensions WHERE name NOT LIKE 'kingres_fx_%'}),
 	qr/pgvector|vector|postgis|pg_cron|pgaudit/, 'no real third-party extension is in the registry');
-is($n1->safe_psql('postgres', q{SELECT count(*) FROM kingres.supported_extensions WHERE name LIKE 'kingres_fx_%'}), '13', 'the fixtures named by the developer setting are in it');
+is($n1->safe_psql('postgres', q{SELECT count(*) FROM kingres.supported_extensions WHERE name LIKE 'kingres_fx_%'}), '14', 'the fixtures named by the developer setting are in it');
 
 my $header = do { local (@ARGV, $/) = ("$FindBin::RealBin/../src/ext_registry.h"); <> };
 my ($rev) = $header =~ /KINGRES_EXT_REGISTRY_REVISION "([0-9a-f]+)"/;
