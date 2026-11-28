@@ -69,6 +69,11 @@ type Runner struct {
 	// a code that is not retried) or "pause" (the task pauses), or "" for nothing.
 	Inject func(point string) string
 
+	// OnPromoted, when set, is called after a group was promoted and recorded (the step "promote"), with what the failover proved: nil in the product before phase 8
+	// is wired. It must not block for long and its error is only logged: a failover is never failed by it. Atomic visibility (internal/atomicvis) marks the promoted
+	// group not ready unless the promotion was proven complete (design phase8-atomic-visibility.md, 4.1, N5).
+	OnPromoted func(ctx context.Context, p Promoted) error
+
 	// The bounds. Each is named, none is derived from a hard-coded formula in a step.
 	FreezeTTL          time.Duration // the freeze of a group; renewed by every step that relies on it (default 5 min)
 	GoneTTL            time.Duration // the standbys of a dead server are not waited for (default 5 min)
@@ -1253,6 +1258,7 @@ func (r *Runner) promote(ctx context.Context, env *task.Env, sc *stepCtx) error 
 			sc.event(ctx, "promoted", map[string]any{"status": ans.Status, "timeline": ans.Timeline, "lsn": ans.Lsn, "tookMs": ans.TookMs})
 			r.Plan.Audit(ctx, "failoverGroupPromoted", sc.group, map[string]any{"from": sc.old(), "to": nw.Server, "timeline": ans.Timeline,
 				"lsn": ans.Lsn, "allowDataLoss": sc.in.AllowDataLoss, "termBefore": run.ExpectedTerm})
+			sc.notifyPromoted(ctx, nw)
 			return nil
 		case IsCode(err, "unprovable"):
 			// The callee refused before it promoted: this is still before the point of no return.
@@ -2023,4 +2029,35 @@ func (sc *stepCtx) oldUnfreeze(ctx context.Context) error {
 	oc, cancel := sc.oldCtx(ctx)
 	defer cancel()
 	return sc.oldErr(ctx, oc, sc.r.Peers.Unfreeze(oc, sc.old(), sc.group))
+}
+
+// Promoted describes a group whose standby was promoted by a failover or a switchover.
+type Promoted struct {
+	Group int32
+	// NodeID is the catalog node of the new primary, Server the server that runs it.
+	NodeID int32
+	Server string
+	// ProvedComplete is true when the failover proved that the new primary holds every commit the old one acknowledged: a switchover (the old primary was stopped
+	// cleanly and its checkpoint was proven) or a hard failover whose verdict is "none" (a synchronous standby that held everything). False otherwise, and
+	// when the record of the verdict cannot be read.
+	ProvedComplete bool
+}
+
+// notifyPromoted calls the hook of the runner (nil: nothing) after the promotion of the group of the step; its error is logged and never fails the step.
+func (sc *stepCtx) notifyPromoted(ctx context.Context, nw StandbyRec) {
+	if sc.r.OnPromoted == nil {
+		return
+	}
+	p := Promoted{Group: sc.group, NodeID: int32(nw.CatalogNode), Server: nw.Server, ProvedComplete: sc.in.graceful()}
+	if !p.ProvedComplete {
+		if g, ok, err := sc.rows.Group(ctx, sc.group); err == nil && ok {
+			var dl DataLoss
+			if json.Unmarshal(g.DataLoss, &dl) == nil && dl.Verdict == VerdictNone {
+				p.ProvedComplete = true
+			}
+		}
+	}
+	if err := sc.r.OnPromoted(ctx, p); err != nil && sc.r.Log != nil {
+		sc.r.Log.Warn("failover: the hook after the promotion failed", "group", sc.group, "error", err)
+	}
 }
