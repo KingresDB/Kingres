@@ -1,0 +1,294 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package app
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"testing"
+
+	abci "github.com/cometbft/cometbft/abci/types"
+
+	"github.com/KingresDB/Kingres/kingres/notary/registry"
+	"github.com/KingresDB/Kingres/kingres/verifier/witness"
+)
+
+type tlog struct {
+	origin string
+	priv   ed25519.PrivateKey
+	leaves []registry.Hash
+}
+
+func newLog(origin string) *tlog {
+	seed := sha256.Sum256([]byte(origin))
+	l := &tlog{origin: origin, priv: ed25519.NewKeyFromSeed(seed[:])}
+	for i := 0; i < 50; i++ {
+		l.leaves = append(l.leaves, registry.LeafHash([]byte(fmt.Sprint(origin, i))))
+	}
+	return l
+}
+
+func (l *tlog) genesis() []byte {
+	b, _ := json.Marshal(registry.Genesis{Logs: []registry.LogConfig{{Origin: l.origin, Keys: []string{base64.StdEncoding.EncodeToString(l.priv.Public().(ed25519.PublicKey))}}}})
+	return b
+}
+
+func (l *tlog) submit(t *testing.T, old, size int) []byte {
+	p, err := registry.ConsistencyProof(old, l.leaves[:size])
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := registry.Root(l.leaves[:size])
+	text := l.origin + "\n" + strconv.Itoa(size) + "\n" + base64.StdEncoding.EncodeToString(root[:]) + "\n"
+	note := witness.SignNote(l.priv, l.origin, []byte(text))
+	return registry.Tx{Kind: "submit", Old: uint64(old), Proof: registry.EncodeProof(p), Note: base64.StdEncoding.EncodeToString(note)}.Encode()
+}
+
+var ctx = context.Background()
+
+func block(t *testing.T, a *App, h int64, txs ...[]byte) *abci.ResponseFinalizeBlock {
+	t.Helper()
+	r, err := a.FinalizeBlock(ctx, &abci.RequestFinalizeBlock{Height: h, Txs: txs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Commit(ctx, &abci.RequestCommit{}); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func newApp(t *testing.T, dir string, l *tlog) *App {
+	a, err := New(Options{Dir: dir, SnapshotInterval: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l != nil {
+		if _, err := a.InitChain(ctx, &abci.RequestInitChain{AppStateBytes: l.genesis()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return a
+}
+
+func TestBlocksResultsAndRestart(t *testing.T) {
+	dir := t.TempDir()
+	l := newLog("kingres.test/app")
+	a := newApp(t, dir, l)
+	h0 := a.StateHash()
+	r1 := block(t, a, 1, l.submit(t, 0, 5), []byte("junk"), l.submit(t, 0, 3))
+	if len(r1.TxResults) != 3 || r1.TxResults[0].Code != 0 || r1.TxResults[1].Code == 0 || r1.TxResults[2].Code != 409 {
+		t.Fatalf("results %+v", r1.TxResults)
+	}
+	if bytes.Equal(r1.AppHash, h0) || !bytes.Equal(r1.AppHash, a.StateHash()) {
+		t.Fatal("the application hash of the block is not the hash of the state")
+	}
+	// two submissions in one block apply in order
+	r2 := block(t, a, 2, l.submit(t, 5, 8), l.submit(t, 8, 9))
+	if r2.TxResults[0].Code != 0 || r2.TxResults[1].Code != 0 {
+		t.Fatalf("results %+v", r2.TxResults)
+	}
+	// an empty block keeps the hash
+	r3 := block(t, a, 3)
+	if !bytes.Equal(r3.AppHash, r2.AppHash) {
+		t.Fatal("an empty block changed the hash")
+	}
+
+	// restart: the state file written at height 2 (the last change) is read back; CometBFT replays the empty block 3
+	b := newApp(t, dir, nil)
+	if b.Height() != 2 && b.Height() != 3 {
+		t.Fatalf("restarted at height %d", b.Height())
+	}
+	if !bytes.Equal(b.StateHash(), r2.AppHash) {
+		t.Fatal("hash after restart")
+	}
+	info, _ := b.Info(ctx, &abci.RequestInfo{})
+	if info.LastBlockHeight != b.Height() || info.AppVersion != registry.Version {
+		t.Fatalf("info %+v", info)
+	}
+	// a block that is not the next one is refused
+	if _, err := b.FinalizeBlock(ctx, &abci.RequestFinalizeBlock{Height: b.Height() + 5}); err == nil {
+		t.Fatal("a gap in heights")
+	}
+	// replaying block 3 after the restart gives the hash the first run gave
+	if b.Height() == 2 {
+		r := block(t, b, 3)
+		if !bytes.Equal(r.AppHash, r3.AppHash) {
+			t.Fatal("the replayed block gave another hash")
+		}
+	}
+}
+
+func TestStateFileTamperingIsDetected(t *testing.T) {
+	dir := t.TempDir()
+	l := newLog("kingres.test/app")
+	a := newApp(t, dir, l)
+	block(t, a, 1, l.submit(t, 0, 5))
+	p := filepath.Join(dir, "app-state.json")
+	b, _ := os.ReadFile(p)
+	bad := bytes.Replace(b, []byte(`"size":5`), []byte(`"size":6`), 1)
+	if bytes.Equal(b, bad) {
+		t.Fatal("test setup: the state file has no size 5")
+	}
+	if err := os.WriteFile(p, bad, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New(Options{Dir: dir}); err == nil {
+		t.Fatal("a changed state file was accepted")
+	}
+}
+
+func mustB64(t *testing.T, s string) []byte {
+	b, err := base64.StdEncoding.DecodeString(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestQueriesAndHistory(t *testing.T) {
+	l := newLog("kingres.test/app")
+	a := newApp(t, t.TempDir(), l)
+	block(t, a, 1, l.submit(t, 0, 5))
+	block(t, a, 2, l.submit(t, 5, 9))
+	q, _ := a.Query(ctx, &abci.RequestQuery{Path: "/entry", Data: []byte(l.origin), Height: 1})
+	var ans EntryAnswer
+	if q.Code != 0 || json.Unmarshal(q.Value, &ans) != nil || ans.Height != 1 {
+		t.Fatalf("%+v", q)
+	}
+	var path []registry.Hash
+	for _, p := range ans.Path {
+		var h registry.Hash
+		copy(h[:], p)
+		path = append(path, h)
+	}
+	var root registry.Hash
+	copy(root[:], mustB64(t, ans.AppHash))
+	if err := registry.VerifyInclusion(registry.LeafHash(ans.Leaf), ans.Index, ans.Size, path, root); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(ans.Leaf, []byte(`"size":5`)) {
+		t.Fatal("the answer for height 1 is not the state of height 1")
+	}
+	for _, bad := range []abci.RequestQuery{{Path: "/entry", Data: []byte("x")}, {Path: "/nothing"}, {Path: "/entry", Data: []byte(l.origin), Height: 99}} {
+		if q, _ := a.Query(ctx, &bad); q.Code == 0 {
+			t.Fatalf("%+v should fail", bad)
+		}
+	}
+	q, _ = a.Query(ctx, &abci.RequestQuery{Path: "/logs"})
+	var logs []Summary
+	if json.Unmarshal(q.Value, &logs) != nil || len(logs) != 1 || logs[0].Size != 9 {
+		t.Fatalf("logs %s", q.Value)
+	}
+}
+
+func TestSnapshotsRestoreAState(t *testing.T) {
+	l := newLog("kingres.test/app")
+	a := newApp(t, t.TempDir(), l)
+	block(t, a, 1, l.submit(t, 0, 5))
+	block(t, a, 2, l.submit(t, 5, 9)) // a snapshot at height 2
+	ls, _ := a.ListSnapshots(ctx, &abci.RequestListSnapshots{})
+	if len(ls.Snapshots) != 1 || ls.Snapshots[0].Height != 2 {
+		t.Fatalf("snapshots %+v", ls.Snapshots)
+	}
+	s := ls.Snapshots[0]
+	appHash := a.StateHash()
+	chunks := make([][]byte, s.Chunks)
+	for i := range chunks {
+		c, _ := a.LoadSnapshotChunk(ctx, &abci.RequestLoadSnapshotChunk{Height: s.Height, Format: s.Format, Chunk: uint32(i)})
+		chunks[i] = c.Chunk
+	}
+
+	restore := func(trusted []byte, mutate func([][]byte)) abci.ResponseApplySnapshotChunk_Result {
+		b := newApp(t, t.TempDir(), nil)
+		o, _ := b.OfferSnapshot(ctx, &abci.RequestOfferSnapshot{Snapshot: s, AppHash: trusted})
+		if o.Result != abci.ResponseOfferSnapshot_ACCEPT {
+			t.Fatalf("offer %v", o.Result)
+		}
+		cs := make([][]byte, len(chunks))
+		for i := range chunks {
+			cs[i] = append([]byte(nil), chunks[i]...)
+		}
+		if mutate != nil {
+			mutate(cs)
+		}
+		var last abci.ResponseApplySnapshotChunk_Result
+		for i, c := range cs {
+			r, err := b.ApplySnapshotChunk(ctx, &abci.RequestApplySnapshotChunk{Index: uint32(i), Chunk: c, Sender: "peer"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			last = r.Result
+		}
+		if last == abci.ResponseApplySnapshotChunk_ACCEPT && (b.Height() != 2 || !bytes.Equal(b.StateHash(), appHash)) {
+			t.Fatalf("restored height %d", b.Height())
+		}
+		return last
+	}
+	if r := restore(appHash, nil); r != abci.ResponseApplySnapshotChunk_ACCEPT {
+		t.Fatalf("a good snapshot: %v", r)
+	}
+	// a state that does not lead to the trusted application hash, and a changed chunk, are rejected
+	wrong := append([]byte(nil), appHash...)
+	wrong[0] ^= 1
+	if r := restore(wrong, nil); r != abci.ResponseApplySnapshotChunk_REJECT_SNAPSHOT {
+		t.Fatalf("another application hash: %v", r)
+	}
+	if r := restore(appHash, func(c [][]byte) { c[0][len(c[0])/2] ^= 1 }); r != abci.ResponseApplySnapshotChunk_REJECT_SNAPSHOT {
+		t.Fatalf("a changed chunk: %v", r)
+	}
+	// a snapshot of another format
+	b := newApp(t, t.TempDir(), nil)
+	o, _ := b.OfferSnapshot(ctx, &abci.RequestOfferSnapshot{Snapshot: &abci.Snapshot{Format: 9, Chunks: 1, Hash: make([]byte, 32)}, AppHash: appHash})
+	if o.Result != abci.ResponseOfferSnapshot_REJECT_FORMAT {
+		t.Fatal("format")
+	}
+}
+
+func TestOldSnapshotsAreRemoved(t *testing.T) {
+	l := newLog("kingres.test/app")
+	a, err := New(Options{Dir: t.TempDir(), SnapshotInterval: 1, KeepSnapshots: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.InitChain(ctx, &abci.RequestInitChain{AppStateBytes: l.genesis()}); err != nil {
+		t.Fatal(err)
+	}
+	for h := int64(1); h <= 5; h++ {
+		block(t, a, h)
+	}
+	ls, _ := a.ListSnapshots(ctx, &abci.RequestListSnapshots{})
+	if len(ls.Snapshots) != 2 || ls.Snapshots[0].Height != 5 || ls.Snapshots[1].Height != 4 {
+		t.Fatalf("%+v", ls.Snapshots)
+	}
+}
+
+func TestProcessProposalRefusesAHugeTransaction(t *testing.T) {
+	a := newApp(t, t.TempDir(), newLog("kingres.test/app"))
+	r, _ := a.ProcessProposal(ctx, &abci.RequestProcessProposal{Txs: [][]byte{make([]byte, registry.MaxTxSize+1)}})
+	if r.Status != abci.ResponseProcessProposal_REJECT {
+		t.Fatal("a huge transaction in a proposal")
+	}
+	r, _ = a.ProcessProposal(ctx, &abci.RequestProcessProposal{Txs: [][]byte{[]byte("junk")}})
+	if r.Status != abci.ResponseProcessProposal_ACCEPT {
+		t.Fatal("a small bad transaction fails in the block, not in the proposal")
+	}
+}
+
+func TestInitChainRefusesABadGenesis(t *testing.T) {
+	a := newApp(t, t.TempDir(), nil)
+	for _, g := range []string{`{`, `{"logs":[{"origin":""}]}`, `{"x":1}`} {
+		if _, err := a.InitChain(ctx, &abci.RequestInitChain{AppStateBytes: []byte(g)}); err == nil {
+			t.Fatalf("%s accepted", g)
+		}
+	}
+}

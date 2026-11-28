@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package main
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func runCmd(t *testing.T, args ...string) (int, string, string) {
+	t.Helper()
+	var out, errw bytes.Buffer
+	code := run(args, &out, &errw)
+	return code, out.String(), errw.String()
+}
+
+func TestVersionNamesThePinnedConsensusLibrary(t *testing.T) {
+	code, out, _ := runCmd(t, "version")
+	if code != 0 || !strings.Contains(out, "CometBFT v0.38.26") {
+		t.Fatalf("%d %q", code, out)
+	}
+}
+
+func TestUnknownAndMissingArguments(t *testing.T) {
+	if code, _, _ := runCmd(t); code != 2 {
+		t.Fatal("no command")
+	}
+	if code, _, e := runCmd(t, "frobnicate"); code != 2 || !strings.Contains(e, "unknown command") {
+		t.Fatal("unknown command")
+	}
+	if code, _, _ := runCmd(t, "init"); code == 0 {
+		t.Fatal("init without -home")
+	}
+	if code, _, _ := runCmd(t, "proof"); code == 0 {
+		t.Fatal("proof without -origin")
+	}
+	if code, _, _ := runCmd(t, "submit", "-api", "http://127.0.0.1:1"); code == 0 {
+		t.Fatal("submit without -tx")
+	}
+}
+
+func TestInitShowBackupRestore(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "n")
+	if code, out, e := runCmd(t, "init", "-home", home, "-chain-id", "c1"); code != 0 || !strings.Contains(out, "node id") {
+		t.Fatalf("init: %d %q %q", code, out, e)
+	}
+	_, val, _ := runCmd(t, "show-validator", "-home", home)
+	key, _ := os.ReadFile(filepath.Join(home, "config", "priv_validator_key.json"))
+	// the private key never appears in what the tool prints
+	for _, line := range strings.Split(string(key), "\n") {
+		if i := strings.Index(line, `"value": "`); i >= 0 && len(line) > 80 {
+			secret := strings.Trim(strings.TrimSpace(line[i+len(`"value": "`):]), `",`)
+			if len(secret) > 40 && strings.Contains(val, secret) {
+				t.Fatal("show-validator printed a private key")
+			}
+		}
+	}
+	if !strings.Contains(val, `"pub_key"`) || !strings.Contains(val, `"ed25519"`) {
+		t.Fatalf("show-validator: %q", val)
+	}
+	// a data directory with a state file of the validator
+	if err := os.WriteFile(filepath.Join(home, "data", "priv_validator_state.json"), []byte(`{"height":"9"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bk := filepath.Join(t.TempDir(), "bk")
+	if code, out, e := runCmd(t, "backup", "-home", home, "-out", bk); code != 0 || !strings.Contains(out, "never be restored") {
+		t.Fatalf("backup: %d %q %q", code, out, e)
+	}
+	var found []string
+	_ = filepath.Walk(bk, func(p string, fi os.FileInfo, err error) error {
+		if err == nil && !fi.IsDir() {
+			found = append(found, filepath.ToSlash(strings.TrimPrefix(p, bk)))
+		}
+		return nil
+	})
+	for _, f := range found {
+		if strings.Contains(f, "state") {
+			t.Fatalf("the backup holds %s", f)
+		}
+	}
+	if len(found) != 4 {
+		t.Fatalf("backup files %v", found)
+	}
+	// restore into a new directory gives the same identity and no state file; into a used one it refuses
+	nh := filepath.Join(t.TempDir(), "r")
+	if code, _, e := runCmd(t, "restore", "-from", bk, "-home", nh); code != 0 {
+		t.Fatalf("restore: %q", e)
+	}
+	if _, err := os.Stat(filepath.Join(nh, "data", "priv_validator_state.json")); err == nil {
+		t.Fatal("a validator state file was restored")
+	}
+	_, id1, _ := runCmd(t, "show-node-id", "-home", home)
+	_, id2, _ := runCmd(t, "show-node-id", "-home", nh)
+	if id1 != id2 {
+		t.Fatal("the restored node has another id")
+	}
+	if code, _, e := runCmd(t, "restore", "-from", bk, "-home", nh); code == 0 || !strings.Contains(e, "not empty") {
+		t.Fatal("restore into a used directory")
+	}
+}
+
+func TestTestnetCommand(t *testing.T) {
+	dir := t.TempDir()
+	code, out, e := runCmd(t, "testnet", "-out", dir, "-validators", "4", "-base-port", "40100")
+	if code != 0 || strings.Count(out, "node id") != 4 {
+		t.Fatalf("%d %q %q", code, out, e)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "node3", "config", "genesis.json")); err != nil {
+		t.Fatal(err)
+	}
+}
