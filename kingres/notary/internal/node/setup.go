@@ -33,7 +33,10 @@ func DefaultConfig(home string) *cfg.Config {
 	c.RPC.ListenAddress = "tcp://127.0.0.1:26657"
 	c.RPC.Unsafe = false
 	c.RPC.CORSAllowedOrigins = nil
-	c.P2P.ListenAddress = "tcp://0.0.0.0:26656"
+	// the validators listen on the interface their peers reach; the default is the loopback one so that nothing is open until the operator chooses
+	c.P2P.ListenAddress = "tcp://127.0.0.1:26656"
+	c.P2P.MaxNumInboundPeers = 10
+	c.P2P.MaxNumOutboundPeers = 10
 	c.P2P.PexReactor = false
 	c.P2P.AddrBookStrict = true
 	c.Mempool.MaxTxBytes = registry.MaxTxSize + 4096
@@ -184,6 +187,7 @@ func ReadIdentity(home string) (id *Identity, err error) {
 
 // WriteGenesis writes <home>/config/genesis.json with the validators and the registry genesis as application state.
 func WriteGenesis(path, chainID string, validators []cmttypes.GenesisValidator, reg registry.Genesis) error {
+	reg.Rules = registry.RulesVersion
 	app, err := json.Marshal(reg)
 	if err != nil {
 		return err
@@ -274,6 +278,16 @@ func Testnet(o TestnetOptions) ([]*TestnetNode, error) {
 			}
 		}
 		n.Config.P2P.PersistentPeers = strings.Join(peers, ",")
+		// a closed network: the validators are the only peers, and no stranger is counted in
+		var ids []string
+		for j, m := range nodes {
+			if i != j {
+				ids = append(ids, m.Identity.NodeID)
+			}
+		}
+		n.Config.P2P.UnconditionalPeerIDs = strings.Join(ids, ",")
+		n.Config.P2P.MaxNumInboundPeers = o.Validators
+		n.Config.P2P.MaxNumOutboundPeers = o.Validators
 		if err := WriteGenesis(n.Config.GenesisFile(), o.ChainID, gvals, o.Registry); err != nil {
 			return nil, err
 		}

@@ -8,6 +8,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -285,5 +287,107 @@ func TestRestoredSigningStateBlocksSigningAtOrBelowTheHeight(t *testing.T) {
 	}
 	if _, err := pv.LastSignState.CheckHRS(501, 0, 1); err != nil {
 		t.Fatalf("the validator cannot sign above the height: %v", err)
+	}
+}
+
+func TestExposureIsEnforced(t *testing.T) {
+	home := t.TempDir()
+	c := DefaultConfig(home)
+	if err := CheckExposure(c, "127.0.0.1:26680", RunOptions{}); err != nil {
+		t.Fatalf("the defaults: %v", err)
+	}
+	for _, a := range []string{"127.0.0.1:1", "localhost:1", "[::1]:1", "tcp://127.0.0.1:1"} {
+		if !isLoopback(a) {
+			t.Fatalf("%s is loopback", a)
+		}
+	}
+	for _, a := range []string{":26657", "0.0.0.0:1", "tcp://0.0.0.0:26657", "10.0.0.1:1", "example.com:1", "garbage"} {
+		if isLoopback(a) {
+			t.Fatalf("%s is not loopback", a)
+		}
+	}
+	bad := map[string]func(*cfg.Config){
+		"rpc 0.0.0.0":    func(c *cfg.Config) { c.RPC.ListenAddress = "tcp://0.0.0.0:26657" },
+		"rpc empty host": func(c *cfg.Config) { c.RPC.ListenAddress = "tcp://:26657" },
+		"grpc":           func(c *cfg.Config) { c.RPC.GRPCListenAddress = "tcp://0.0.0.0:36658" },
+		"pprof":          func(c *cfg.Config) { c.RPC.PprofListenAddress = "0.0.0.0:6060" },
+	}
+	for name, f := range bad {
+		c := DefaultConfig(home)
+		f(c)
+		if err := CheckExposure(c, "127.0.0.1:1", RunOptions{}); err == nil || !strings.Contains(err.Error(), "loopback") {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if err := CheckExposure(c, "127.0.0.1:1", RunOptions{AllowRemote: true}); err != nil {
+			t.Fatalf("%s with -allow-remote-api: %v", name, err)
+		}
+	}
+	if err := CheckExposure(DefaultConfig(home), "0.0.0.0:26680", RunOptions{}); err == nil {
+		t.Fatal("an API on every interface")
+	}
+	// the unsafe RPC is refused whatever the flag
+	u := DefaultConfig(home)
+	u.RPC.Unsafe = true
+	if err := CheckExposure(u, "127.0.0.1:1", RunOptions{AllowRemote: true, AllowOpenP2P: true}); err == nil || !strings.Contains(err.Error(), "unsafe") {
+		t.Fatalf("unsafe: %v", err)
+	}
+	// peer exchange is off unless asked for
+	p := DefaultConfig(home)
+	p.P2P.PexReactor = true
+	if err := CheckExposure(p, "127.0.0.1:1", RunOptions{}); err == nil {
+		t.Fatal("peer exchange accepted")
+	}
+	if err := CheckExposure(p, "127.0.0.1:1", RunOptions{AllowOpenP2P: true}); err != nil {
+		t.Fatal(err)
+	}
+	// a configuration file that says so is refused at Run, before anything starts
+	if _, err := InitHome(home, nil); err != nil {
+		t.Fatal(err)
+	}
+	cc, _ := Load(home)
+	cc.RPC.ListenAddress = "tcp://0.0.0.0:26657"
+	if _, err := Run(cc, RunOptions{Log: io.Discard}); err == nil || !strings.Contains(err.Error(), "loopback") {
+		t.Fatalf("Run: %v", err)
+	}
+}
+
+func TestTestnetIsAClosedNetwork(t *testing.T) {
+	nodes, err := Testnet(TestnetOptions{Dir: t.TempDir(), Validators: 4, Fast: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, n := range nodes {
+		l, err := Load(n.Home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if l.P2P.PexReactor || l.P2P.MaxNumInboundPeers != 4 || l.P2P.MaxNumOutboundPeers != 4 {
+			t.Fatalf("node %d: pex %v in %d out %d", i, l.P2P.PexReactor, l.P2P.MaxNumInboundPeers, l.P2P.MaxNumOutboundPeers)
+		}
+		if got := strings.Count(l.P2P.UnconditionalPeerIDs, ",") + 1; got != 3 || strings.Contains(l.P2P.UnconditionalPeerIDs, n.Identity.NodeID) {
+			t.Fatalf("node %d unconditional peers %q", i, l.P2P.UnconditionalPeerIDs)
+		}
+		if !strings.HasPrefix(l.P2P.ListenAddress, "tcp://127.0.0.1:") {
+			t.Fatalf("p2p %s", l.P2P.ListenAddress)
+		}
+	}
+	if d := DefaultConfig(t.TempDir()); !strings.HasPrefix(d.P2P.ListenAddress, "tcp://127.0.0.1:") || d.P2P.MaxNumInboundPeers > 10 {
+		t.Fatalf("the defaults open the p2p port: %s %d", d.P2P.ListenAddress, d.P2P.MaxNumInboundPeers)
+	}
+}
+
+func TestConcurrentRequestsAreBounded(t *testing.T) {
+	in := &Instance{txSem: make(chan struct{}, 2)}
+	rec := httptest.NewRecorder()
+	if !in.acquire(in.txSem, rec) || !in.acquire(in.txSem, rec) {
+		t.Fatal("the places were refused")
+	}
+	rec = httptest.NewRecorder()
+	if in.acquire(in.txSem, rec) || rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("a third request: %d", rec.Code)
+	}
+	<-in.txSem
+	if !in.acquire(in.txSem, httptest.NewRecorder()) {
+		t.Fatal("a free place was refused")
 	}
 }

@@ -14,7 +14,9 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	abci "github.com/cometbft/cometbft/abci/types"
 
@@ -38,7 +40,7 @@ func newLog(origin string) *tlog {
 }
 
 func (l *tlog) genesis() []byte {
-	b, _ := json.Marshal(registry.Genesis{Logs: []registry.LogConfig{{Origin: l.origin, Keys: []string{base64.StdEncoding.EncodeToString(l.priv.Public().(ed25519.PublicKey))}}}})
+	b, _ := json.Marshal(registry.Genesis{Rules: registry.RulesVersion, Logs: []registry.LogConfig{{Origin: l.origin, Keys: []string{base64.StdEncoding.EncodeToString(l.priv.Public().(ed25519.PublicKey))}}}})
 	return b
 }
 
@@ -290,5 +292,90 @@ func TestInitChainRefusesABadGenesis(t *testing.T) {
 		if _, err := a.InitChain(ctx, &abci.RequestInitChain{AppStateBytes: []byte(g)}); err == nil {
 			t.Fatalf("%s accepted", g)
 		}
+	}
+}
+
+func TestCheckTxRefusesARepeatOfTheRegisteredHeadAndOtherSpellings(t *testing.T) {
+	l := newLog("kingres.test/app")
+	a := newApp(t, t.TempDir(), l)
+	tx := l.submit(t, 0, 5)
+	if r, _ := a.CheckTx(ctx, &abci.RequestCheckTx{Tx: tx}); r.Code != 0 {
+		t.Fatalf("a good transaction: %+v", r)
+	}
+	block(t, a, 1, tx)
+	// the head again: refused by the mempool, a success for the API
+	if r, _ := a.CheckTx(ctx, &abci.RequestCheckTx{Tx: l.submit(t, 5, 5)}); r.Code != CodeNoop {
+		t.Fatalf("a repeat of the head: %+v", r)
+	}
+	if res := a.CheckLatest(l.submit(t, 5, 5)); !res.OK() || res.Kind != "noop" {
+		t.Fatalf("the API sees a success: %+v", res)
+	}
+	// another spelling of a valid transaction
+	next := l.submit(t, 5, 9)
+	spaced := bytes.Replace(next, []byte(`"kind":`), []byte(`"kind": `), 1)
+	if r, _ := a.CheckTx(ctx, &abci.RequestCheckTx{Tx: spaced}); r.Code != registry.CodeMalformed {
+		t.Fatalf("a non-canonical spelling: %+v", r)
+	}
+}
+
+func TestPerLogRateLimitInCheckTx(t *testing.T) {
+	now := time.Unix(1000, 0)
+	lim := newLimiter(func() time.Time { return now })
+	for i := 0; i < limitBurst; i++ {
+		if !lim.allow("a") {
+			t.Fatalf("refused inside the burst at %d", i)
+		}
+	}
+	if lim.allow("a") {
+		t.Fatal("the burst was not bounded")
+	}
+	if !lim.allow("b") {
+		t.Fatal("another log must not be limited by the first")
+	}
+	now = now.Add(2 * time.Second) // 2 s at limitPerSecond tokens
+	n := 0
+	for lim.allow("a") {
+		n++
+	}
+	if n != 2*limitPerSecond {
+		t.Fatalf("%d tokens came back in two seconds, expected %d", n, 2*limitPerSecond)
+	}
+	// in the application: a flood of distinct valid submissions for one log is cut off, the recheck is not counted
+	l := newLog("kingres.test/app")
+	a := newApp(t, t.TempDir(), l)
+	a.limit = newLimiter(func() time.Time { return now })
+	refused := 0
+	for i := 0; i < limitBurst+10; i++ {
+		if r, _ := a.CheckTx(ctx, &abci.RequestCheckTx{Tx: l.submit(t, 0, 1+i%40)}); r.Code == CodeRateLimited {
+			refused++
+		}
+	}
+	if refused != 10 {
+		t.Fatalf("%d refused, expected 10", refused)
+	}
+	if r, _ := a.CheckTx(ctx, &abci.RequestCheckTx{Tx: l.submit(t, 0, 3), Type: abci.CheckTxType_Recheck}); r.Code != 0 {
+		t.Fatalf("a recheck is not limited: %+v", r)
+	}
+}
+
+func TestInitChainRefusesAnotherRuleSet(t *testing.T) {
+	for _, g := range []string{`{"logs":[]}`, `{"rules":"kingres-notary-rules/0","logs":[]}`} {
+		a := newApp(t, t.TempDir(), nil)
+		if _, err := a.InitChain(ctx, &abci.RequestInitChain{AppStateBytes: []byte(g)}); err == nil || !strings.Contains(err.Error(), "rule set") {
+			t.Fatalf("%s: %v", g, err)
+		}
+	}
+	// a state file written under another rule set is not read
+	dir := t.TempDir()
+	l := newLog("kingres.test/app")
+	a := newApp(t, dir, l)
+	block(t, a, 1, l.submit(t, 0, 5))
+	p := filepath.Join(dir, "app-state.json")
+	b, _ := os.ReadFile(p)
+	if err := os.WriteFile(p, bytes.Replace(b, []byte(registry.RulesVersion), []byte("kingres-notary-rules/0"), -1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New(Options{Dir: dir}); err == nil {
+		t.Fatal("a state of another rule set was loaded")
 	}
 }

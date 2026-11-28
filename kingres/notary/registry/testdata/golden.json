@@ -1,0 +1,131 @@
+{
+  "rules": "kingres-notary-rules/1",
+  "steps": [
+    {
+      "name": "submit a 0-5",
+      "code": 0,
+      "kind": "submit",
+      "hash": "dfcf5407d6bf4877a4093b8f4d520fda9624180451da748e4f18aaa7a9d42a4a"
+    },
+    {
+      "name": "submit a 5-9",
+      "code": 0,
+      "kind": "submit",
+      "hash": "40c34c70258798a3a27ea521a2436542c7f160b9cab31a4ec75035a0fe7faa66"
+    },
+    {
+      "name": "repeat head",
+      "code": 0,
+      "kind": "noop",
+      "hash": "40c34c70258798a3a27ea521a2436542c7f160b9cab31a4ec75035a0fe7faa66"
+    },
+    {
+      "name": "stale old size",
+      "code": 409,
+      "kind": "",
+      "hash": "40c34c70258798a3a27ea521a2436542c7f160b9cab31a4ec75035a0fe7faa66"
+    },
+    {
+      "name": "rollback",
+      "code": 400,
+      "kind": "",
+      "hash": "40c34c70258798a3a27ea521a2436542c7f160b9cab31a4ec75035a0fe7faa66"
+    },
+    {
+      "name": "fork larger",
+      "code": 422,
+      "kind": "",
+      "hash": "40c34c70258798a3a27ea521a2436542c7f160b9cab31a4ec75035a0fe7faa66"
+    },
+    {
+      "name": "bad proof",
+      "code": 422,
+      "kind": "",
+      "hash": "40c34c70258798a3a27ea521a2436542c7f160b9cab31a4ec75035a0fe7faa66"
+    },
+    {
+      "name": "unknown log",
+      "code": 404,
+      "kind": "",
+      "hash": "40c34c70258798a3a27ea521a2436542c7f160b9cab31a4ec75035a0fe7faa66"
+    },
+    {
+      "name": "submit m 0-7",
+      "code": 0,
+      "kind": "submit",
+      "hash": "61c66c9ede1065d84d8f3eda4f02dd6969147c6a6b9a782155d98fe49932cd07"
+    },
+    {
+      "name": "refusal claim",
+      "code": 0,
+      "kind": "refusal",
+      "hash": "5130e3bbdeb9cb602fc734a940a1f6b98b9543d9921e61e7fef03dfa49e39f25"
+    },
+    {
+      "name": "close wrong head",
+      "code": 422,
+      "kind": "",
+      "hash": "5130e3bbdeb9cb602fc734a940a1f6b98b9543d9921e61e7fef03dfa49e39f25"
+    },
+    {
+      "name": "close undeclared",
+      "code": 403,
+      "kind": "",
+      "hash": "5130e3bbdeb9cb602fc734a940a1f6b98b9543d9921e61e7fef03dfa49e39f25"
+    },
+    {
+      "name": "close",
+      "code": 0,
+      "kind": "close",
+      "hash": "ff1f6433f9050c5d13446648d6433ab514b94b1975335dc6e056381f4e982156"
+    },
+    {
+      "name": "close again",
+      "code": 0,
+      "kind": "noop",
+      "hash": "ff1f6433f9050c5d13446648d6433ab514b94b1975335dc6e056381f4e982156"
+    },
+    {
+      "name": "closed log grows",
+      "code": 422,
+      "kind": "",
+      "hash": "ff1f6433f9050c5d13446648d6433ab514b94b1975335dc6e056381f4e982156"
+    },
+    {
+      "name": "successor without lines",
+      "code": 422,
+      "kind": "",
+      "hash": "ff1f6433f9050c5d13446648d6433ab514b94b1975335dc6e056381f4e982156"
+    },
+    {
+      "name": "successor first",
+      "code": 0,
+      "kind": "submit",
+      "hash": "9a6f113706223728c533cae7bad6d761b937002031d5e49ae2b1f45063351de6"
+    },
+    {
+      "name": "successor next",
+      "code": 0,
+      "kind": "submit",
+      "hash": "7f8d999b986ab8b7c8aa8f262c86ea6d17a21328020c39835a75696abec1664d"
+    },
+    {
+      "name": "equivocation one note",
+      "code": 0,
+      "kind": "equivocation",
+      "hash": "3a440ebf1f2461ff04ba08b538b3c4969a7445697becdbc63b18e0313a26f10d"
+    },
+    {
+      "name": "frozen submit",
+      "code": 1003,
+      "kind": "",
+      "hash": "3a440ebf1f2461ff04ba08b538b3c4969a7445697becdbc63b18e0313a26f10d"
+    },
+    {
+      "name": "garbage",
+      "code": 1001,
+      "kind": "",
+      "hash": "3a440ebf1f2461ff04ba08b538b3c4969a7445697becdbc63b18e0313a26f10d"
+    }
+  ]
+}

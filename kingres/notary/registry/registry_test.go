@@ -8,8 +8,10 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -383,4 +385,53 @@ func TestASameSizeForkIsReportedAsEquivocationNotAsARefusal(t *testing.T) {
 	f.grow(20)
 	tx := Tx{Kind: "report", Report: &Report{Type: "refusal", Old: 10, Note: b64(f.note(10))}}.Encode()
 	expectCode(t, r, tx, CodeEvidence)
+}
+
+func TestOnlyTheCanonicalEncodingIsAccepted(t *testing.T) {
+	l := newLog(t, "kingres.test/log1", "a")
+	l.grow(20)
+	r := mustNew(t, Genesis{Logs: []LogConfig{l.config()}})
+	good := l.submit(t, 0, 5)
+	// the same transaction with other bytes: space, a changed field order, an escaped character, a trailing newline
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(good, &m); err != nil {
+		t.Fatal(err)
+	}
+	spaced := bytes.Replace(good, []byte(`"kind":`), []byte(`"kind": `), 1)
+	reordered := []byte(`{"kind":"submit",` + string(good[1:]))
+	reordered = bytes.Replace(reordered, []byte(`"v":1,"kind":"submit",`), []byte(``), 1)
+	escaped := bytes.Replace(good, []byte(`"submit"`), []byte(`"\u0073ubmit"`), 1)
+	newline := append(append([]byte(nil), good...), '\n')
+	for name, tx := range map[string][]byte{"spaced": spaced, "reordered": reordered, "escaped": escaped, "newline": newline} {
+		if bytes.Equal(tx, good) {
+			t.Fatalf("%s: test setup", name)
+		}
+		res := expectCode(t, r, tx, CodeMalformed)
+		if !strings.Contains(res.Log, "canonical") && name != "reordered" {
+			t.Fatalf("%s: %q", name, res.Log)
+		}
+	}
+	expectOK(t, r, 1, good, "submit")
+}
+
+func TestAPanicInTheDecisionIsAFixedRefusalAndChangesNothing(t *testing.T) {
+	l := newLog(t, "kingres.test/log1", "a")
+	l.grow(20)
+	r := mustNew(t, Genesis{Logs: []LogConfig{l.config()}})
+	expectOK(t, r, 1, l.submit(t, 0, 5), "submit")
+	panicHook = func(string) { panic("boom") }
+	defer func() { panicHook = nil }()
+	before := r.StateHash()
+	for _, tx := range [][]byte{l.submit(t, 5, 9), l.report(l.note(5)), l.closing(5, 2, "x", l.priv)} {
+		a := r.Apply(2, tx)
+		c := r.Check(tx)
+		if a.Code != CodeInternal || c != a {
+			t.Fatalf("apply %+v check %+v", a, c)
+		}
+	}
+	if r.StateHash() != before {
+		t.Fatal("a panic changed the state")
+	}
+	panicHook = nil
+	expectOK(t, r, 3, l.submit(t, 5, 9), "submit") // the chain goes on
 }

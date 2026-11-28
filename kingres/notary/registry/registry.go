@@ -34,6 +34,13 @@ import (
 // Version is the version of the state machine and of its transactions.
 const Version = 1
 
+// RulesVersion names the consensus rules of the state machine: the transaction formats, the decisions (which are those of the witness library of the verifier
+// module, applied by its code) and the state hash. Validators of one network must run the same rule set: it is in the genesis, in the parameters leaf
+// of the state (so the application hash of the first block already differs between binaries of different rules) and in every state file and snapshot.
+// A change of any decision, in this package or in package witness, is a new rule set: change this string, regenerate the golden vectors
+// (testdata/golden.json; the golden test fails until then), and upgrade the validators together (README, "Upgrades").
+const RulesVersion = "kingres-notary-rules/1"
+
 // Limits (denial of service by a member: every one of them is checked before anything is verified).
 const (
 	MaxTxSize         = 160 << 10
@@ -55,6 +62,7 @@ const (
 	CodeFrozen     = 1003 // the log has recorded equivocation
 	CodeGovernance = 1004
 	CodeEvidence   = 1005 // the evidence is not valid
+	CodeInternal   = 1007 // a panic in the decision, turned into a refusal
 )
 
 // Result is what a transaction did.
@@ -88,6 +96,8 @@ type LogConfig struct {
 
 // Genesis is the initial state.
 type Genesis struct {
+	// Rules is the rule set the network runs under; a binary of another rule set refuses the genesis (RulesVersion).
+	Rules   string      `json:"rules"`
 	Members []Member    `json:"members"`
 	Logs    []LogConfig `json:"logs"`
 }
@@ -139,6 +149,9 @@ type Registry struct {
 
 // New builds the state of a genesis document and refuses an invalid one.
 func New(g Genesis) (*Registry, error) {
+	if g.Rules != "" && g.Rules != RulesVersion {
+		return nil, fmt.Errorf("the genesis is for the rule set %q and this binary has %q", g.Rules, RulesVersion)
+	}
 	if len(g.Members) > MaxMembers {
 		return nil, fmt.Errorf("at most %d members", MaxMembers)
 	}
@@ -283,8 +296,9 @@ func (r *Registry) Lookup(origin string) (Entry, bool) {
 func (r *Registry) paramsLeaf() []byte {
 	b, _ := json.Marshal(struct {
 		Version int      `json:"version"`
+		Rules   string   `json:"rules"`
 		Members []Member `json:"members"`
-	}{Version, r.Members})
+	}{Version, RulesVersion, r.Members})
 	return append([]byte("P\x00params\x00"), b...)
 }
 
@@ -346,13 +360,14 @@ func (r *Registry) Prove(origin string) (*EntryProof, error) {
 
 type stored struct {
 	Version int      `json:"version"`
+	Rules   string   `json:"rules"`
 	Members []Member `json:"members"`
 	Entries []*Entry `json:"entries"`
 }
 
 // Marshal is the serialisation of the state (a snapshot, and the file of the application). It is canonical: the same state gives the same bytes.
 func (r *Registry) Marshal() []byte {
-	s := stored{Version: Version, Members: r.Members}
+	s := stored{Version: Version, Rules: RulesVersion, Members: r.Members}
 	for _, o := range r.order {
 		s.Entries = append(s.Entries, r.entries[o])
 	}
@@ -370,6 +385,9 @@ func Unmarshal(data []byte) (*Registry, error) {
 	}
 	if s.Version != Version {
 		return nil, fmt.Errorf("the state has version %d, expected %d", s.Version, Version)
+	}
+	if s.Rules != RulesVersion {
+		return nil, fmt.Errorf("the state was written under the rule set %q and this binary has %q: a state is read only by the binary of its rules", s.Rules, RulesVersion)
 	}
 	r := &Registry{Members: s.Members, entries: map[string]*Entry{}}
 	for _, e := range s.Entries {
@@ -500,25 +518,42 @@ func (r *Registry) Check(raw []byte) Result {
 }
 
 // Apply decides a transaction and, if it succeeds, changes the state (FinalizeBlock). A refused transaction changes nothing.
-func (r *Registry) Apply(height int64, raw []byte) Result {
-	res, ch := r.decide(raw, height)
-	if res.OK() && ch != nil {
+func (r *Registry) Apply(height int64, raw []byte) (res Result) {
+	result, ch := r.decide(raw, height)
+	if result.OK() && ch != nil {
+		defer r.invalidate()
 		ch(r)
-		r.invalidate()
 	}
-	return res
+	return result
 }
 
 // epoch0 is the fixed time the witness rules are given: the registry reads no clock.
 var epoch0 = time.Unix(0, 0)
 
-func (r *Registry) decide(raw []byte, height int64) (Result, change) {
+// panicHook lets a test make the decision panic.
+var panicHook func(kind string)
+
+func (r *Registry) decide(raw []byte, height int64) (res Result, ch change) {
+	// A panic in the decision would halt every validator on the same block and again after every restart (the block stays in the store), so
+	// it becomes a fixed refusal: the same on every validator, with no change of state.
+	defer func() {
+		if p := recover(); p != nil {
+			res, ch = Result{Code: CodeInternal, Log: "the transaction could not be decided"}, nil
+		}
+	}()
 	if len(raw) > MaxTxSize {
 		return refusal(CodeTooLarge, "the transaction is larger than %d bytes", MaxTxSize), nil
 	}
 	t, err := DecodeTx(raw)
 	if err != nil {
 		return refusal(CodeMalformed, "%v", err), nil
+	}
+	// one effect has one spelling: only the canonical encoding is accepted, so a valid transaction cannot be replayed under other bytes
+	if !bytes.Equal(t.Encode(), raw) {
+		return refusal(CodeMalformed, "not the canonical encoding of the transaction (the JSON of the notary tool, no extra space or other field order)"), nil
+	}
+	if panicHook != nil {
+		panicHook(t.Kind)
 	}
 	switch t.Kind {
 	case "submit":
@@ -653,16 +688,19 @@ func (r *Registry) decideClose(t *Tx, height int64) (Result, change) {
 		return Result{Kind: "noop", Origin: origin, Log: d.Reason}, nil
 	}
 	next, child := d.Next, d.Also
+	cl, lerr := witness.LogOf(child)
+	if lerr != nil {
+		return Result{Code: http.StatusInternalServerError, Log: "the successor log cannot be built: " + lerr.Error(), Origin: origin}, nil
+	}
+	cfg := LogConfig{Origin: child.Origin, Epochs: true, Successors: child.Successors}
+	for _, k := range cl.Keys {
+		cfg.Keys = append(cfg.Keys, base64.StdEncoding.EncodeToString(k))
+	}
 	return Result{Kind: "close", Origin: origin}, func(r *Registry) {
 		en := r.entries[origin]
 		en.State = *next
 		en.State.CosignedAt = 0
 		en.Height = height
-		cl, _ := witness.LogOf(child)
-		cfg := LogConfig{Origin: child.Origin, Epochs: true, Successors: child.Successors}
-		for _, k := range cl.Keys {
-			cfg.Keys = append(cfg.Keys, base64.StdEncoding.EncodeToString(k))
-		}
 		ch := *child
 		ch.Keys = nil // the keys live in the configuration of the entry
 		r.entries[child.Origin] = &Entry{Origin: child.Origin, Config: cfg, State: ch, Height: height}

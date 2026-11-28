@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strconv"
 	"sync"
+	"time"
 
 	abci "github.com/cometbft/cometbft/abci/types"
 
@@ -66,6 +67,7 @@ type App struct {
 	history   map[int64]*registry.Registry
 
 	restore *restoring
+	limit   *limiter
 }
 
 type restoring struct {
@@ -85,7 +87,7 @@ func New(opt Options) (*App, error) {
 	if err := os.MkdirAll(filepath.Join(opt.Dir, "snapshots"), 0o700); err != nil {
 		return nil, err
 	}
-	a := &App{opt: opt, history: map[int64]*registry.Registry{}}
+	a := &App{opt: opt, history: map[int64]*registry.Registry{}, limit: newLimiter(time.Now)}
 	b, err := os.ReadFile(a.statePath())
 	switch {
 	case errors.Is(err, os.ErrNotExist):
@@ -149,7 +151,7 @@ func (a *App) Registry(height int64) (*registry.Registry, int64, error) {
 func (a *App) Info(_ context.Context, _ *abci.RequestInfo) (*abci.ResponseInfo, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return &abci.ResponseInfo{Data: "kingres-notary", Version: Version, AppVersion: registry.Version, LastBlockHeight: a.height, LastBlockAppHash: a.appHash}, nil
+	return &abci.ResponseInfo{Data: "kingres-notary", Version: Version + " " + registry.RulesVersion, AppVersion: registry.Version, LastBlockHeight: a.height, LastBlockAppHash: a.appHash}, nil
 }
 
 func (a *App) InitChain(_ context.Context, req *abci.RequestInitChain) (*abci.ResponseInitChain, error) {
@@ -160,6 +162,9 @@ func (a *App) InitChain(_ context.Context, req *abci.RequestInitChain) (*abci.Re
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&g); err != nil {
 		return nil, fmt.Errorf("the app_state of the genesis is not a registry genesis: %w", err)
+	}
+	if g.Rules != registry.RulesVersion {
+		return nil, fmt.Errorf("the genesis is for the rule set %q and this binary runs %q: every validator of a network runs one rule set; use the binary of the network or a new genesis", g.Rules, registry.RulesVersion)
 	}
 	r, err := registry.New(g)
 	if err != nil {
@@ -182,6 +187,14 @@ func (a *App) CheckTx(_ context.Context, req *abci.RequestCheckTx) (*abci.Respon
 		return &abci.ResponseCheckTx{Code: registry.CodeMalformed, Log: "the chain has no state yet"}, nil
 	}
 	res := r.Check(req.Tx)
+	if res.OK() && res.Kind == "noop" {
+		// an idempotent repeat is a success for the submitter, but it must not take room in a block: it is refused here (the local API answers it
+		// without broadcasting)
+		return &abci.ResponseCheckTx{Code: CodeNoop, Log: "already registered: " + res.Log}, nil
+	}
+	if res.OK() && req.Type != abci.CheckTxType_Recheck && !a.limit.allow(res.Origin) {
+		return &abci.ResponseCheckTx{Code: CodeRateLimited, Log: "too many transactions for this log: try again in a few seconds"}, nil
+	}
 	return &abci.ResponseCheckTx{Code: res.Code, Log: res.Log, Data: []byte(res.Data)}, nil
 }
 

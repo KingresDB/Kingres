@@ -101,6 +101,10 @@ func (i *Instance) handleProof(w http.ResponseWriter, r *http.Request) {
 		}
 		wait = d
 	}
+	if !i.acquire(i.proofSem, w) {
+		return
+	}
+	defer func() { <-i.proofSem }()
 	ctx, cancel := context.WithTimeout(r.Context(), wait+20*time.Second)
 	defer cancel()
 	p, err := proof.Build(ctx, i.Client, origin, minSize, wait)
@@ -120,8 +124,18 @@ func (i *Instance) handleTx(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusRequestEntityTooLarge, "the transaction is too large")
 		return
 	}
-	if res := i.App.CheckLatest(body); !res.OK() {
+	if !i.acquire(i.txSem, w) {
+		return
+	}
+	defer func() { <-i.txSem }()
+	res := i.App.CheckLatest(body)
+	if !res.OK() {
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"code": res.Code, "log": res.Log, "data": res.Data})
+		return
+	}
+	if res.Kind == "noop" {
+		// an idempotent repeat is a success that needs no block
+		writeJSON(w, http.StatusOK, map[string]any{"code": 0, "log": res.Log, "noop": true})
 		return
 	}
 	cr, err := i.Client.BroadcastTxCommit(r.Context(), cmttypes.Tx(body))
@@ -160,4 +174,20 @@ func (i *Instance) handleState(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(q.Response.Value)
+}
+
+// maxConcurrent bounds the requests of one kind that run at once: each broadcast holds a subscription of CometBFT (which allows 100 in all) and
+// each proof with a wait polls.
+const maxConcurrent = 16
+
+// acquire takes a place or answers 503 without waiting.
+func (i *Instance) acquire(sem chan struct{}, w http.ResponseWriter) bool {
+	select {
+	case sem <- struct{}{}:
+		return true
+	default:
+		w.Header().Set("Retry-After", "2")
+		fail(w, http.StatusServiceUnavailable, "too many requests at once: try again")
+		return false
+	}
 }

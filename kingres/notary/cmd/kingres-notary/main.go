@@ -170,6 +170,8 @@ func cmdStart(args []string, out, errw io.Writer) error {
 	home := fs.String("home", "", "home directory")
 	api := fs.String("api", "127.0.0.1:26680", "local API address (loopback only; empty: off)")
 	snap := fs.Int64("snapshot-interval", 1000, "blocks between state-sync snapshots (0: none)")
+	remote := fs.Bool("allow-remote-api", false, "let the RPC and the API listen beyond the loopback interface (they have no authentication: only behind your own access control)")
+	openP2P := fs.Bool("allow-open-p2p", false, "allow peer exchange (an open network); the default is a closed network of the validators")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -180,7 +182,7 @@ func cmdStart(args []string, out, errw io.Writer) error {
 	if err != nil {
 		return err
 	}
-	in, err := node.Run(c, node.RunOptions{APIAddr: *api, Log: errw, SnapshotInterval: *snap})
+	in, err := node.Run(c, node.RunOptions{APIAddr: *api, Log: errw, SnapshotInterval: *snap, AllowRemote: *remote, AllowOpenP2P: *openP2P})
 	if err != nil {
 		return err
 	}
