@@ -41,3 +41,10 @@ func TestLedgerWitnessPolicyInvalidOfContract035(t *testing.T) {
 		t.Errorf("%+v", p)
 	}
 }
+
+func TestLedgerEpochRefusedOfContract035(t *testing.T) {
+	p := New(LedgerEpochRefused, "d")
+	if string(p.Code) != "ledger_epoch_refused" || p.Status != 409 || p.Title == "" || p.Type != "https://kingresdb.dev/problems/ledger-epoch-refused" {
+		t.Fatalf("%+v", p)
+	}
+}

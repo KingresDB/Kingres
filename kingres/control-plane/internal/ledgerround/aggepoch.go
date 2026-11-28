@@ -12,9 +12,11 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgerkeys"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgerlog"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgerpub"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/verifier/witness"
 )
 
@@ -385,4 +387,67 @@ func (c *Collector) hook(point string) error {
 		return nil
 	}
 	return c.cfg.Hook(point)
+}
+
+// ---- the REST view (contract 0.35.0: getLedgerAggregateEpoch, startLedgerAggregateEpoch) ----
+
+func epochView(p AggregateEpochPlan) api.LedgerAggregateEpoch {
+	v := api.LedgerAggregateEpoch{Database: p.Database, Epoch: p.Epoch, Origin: p.Origin, NextEpoch: p.NextEpoch, NextOrigin: p.NextOrigin, Witnessed: p.Witnessed, Waiting: p.Waiting}
+	if p.ClosingKnown {
+		size, root := p.ClosingSize, hexOf(p.ClosingRoot)
+		v.ClosingSize, v.ClosingRoot = &size, &root
+	}
+	return v
+}
+
+func epochProblem(err error) error {
+	switch {
+	case errors.Is(err, ErrNoAggregate):
+		return problem.New(problem.LedgerNotPublished, "The ledger of this database has no published aggregate yet.")
+	case errors.Is(err, ErrNoWitnesses), errors.Is(err, ErrNoHead), errors.Is(err, ErrHeadNotHeld), errors.Is(err, ErrEpochRefused):
+		return problem.New(problem.LedgerEpochRefused, strings.TrimPrefix(err.Error(), "ledgerround: ")+". Nothing was changed.")
+	}
+	var p *problem.Problem
+	if errors.As(err, &p) {
+		return p
+	}
+	return problem.New(problem.ServiceUnavailable, "The aggregate log cannot be changed now.").WithRetryAfter(5)
+}
+
+// AggregateEpoch is getLedgerAggregateEpoch.
+func (c *Collector) AggregateEpoch(ctx context.Context, db string) (api.LedgerAggregateEpoch, error) {
+	p, err := c.PlanAggregateEpoch(ctx, db)
+	if err != nil {
+		return api.LedgerAggregateEpoch{}, epochProblem(err)
+	}
+	return epochView(p), nil
+}
+
+// StartAggregateEpochRequest is startLedgerAggregateEpoch.
+func (c *Collector) StartAggregateEpochRequest(ctx context.Context, db, actor string, in api.LedgerAggregateEpochRequest) (api.LedgerAggregateEpochResult, error) {
+	var fe []problem.FieldError
+	if in.Confirm != db {
+		fe = append(fe, problem.FieldError{Field: "/confirm", Message: "must equal the name of the database", Code: "confirm_mismatch"})
+	}
+	if in.Kind != "restore" && in.Kind != "other" {
+		fe = append(fe, problem.FieldError{Field: "/kind", Message: "restore or other", Code: "invalid_value"})
+	}
+	if n := len([]rune(in.Reason)); n < 1 || n > 200 {
+		fe = append(fe, problem.FieldError{Field: "/reason", Message: "1 to 200 characters", Code: "invalid_length"})
+	}
+	if len(fe) > 0 {
+		return api.LedgerAggregateEpochResult{}, problem.Validation("The request is not valid.", fe...)
+	}
+	res, err := c.StartAggregateEpoch(ctx, db, in.Kind, in.Reason, actor)
+	if err != nil {
+		return api.LedgerAggregateEpochResult{}, epochProblem(err)
+	}
+	out := api.LedgerAggregateEpochResult{LedgerAggregateEpoch: epochView(res.AggregateEpochPlan), Accepted: res.Accepted, Behind: res.Behind}
+	if out.Accepted == nil {
+		out.Accepted = []string{}
+	}
+	if out.Behind == nil {
+		out.Behind = []string{}
+	}
+	return out, nil
 }

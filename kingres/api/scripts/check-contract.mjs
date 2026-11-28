@@ -396,7 +396,7 @@ const MUST_MENTION = {
   '0.28.0': ['failoverServer', 'unsupported_operation', 'lostServerId', 'additive'],
   '0.29.0': ['exportDatabase', 'validateDatabaseArchive', 'database.export', 'archive.validate', 'ArchiveReport', 'export_not_readable', 'archive_invalid', 'databaseArchive', 'additive'],
   '0.31.0': ['schemaName', 'kind', 'schema_pinned', 'drainServer', 'previewServerDrain', 'additive'],
-  '0.35.0': ['listLedgerWitnesses', 'ledger_witness_policy_invalid', 'additive'],
+  '0.35.0': ['listLedgerWitnesses', 'ledger_witness_policy_invalid', 'startLedgerAggregateEpoch', 'ledger_epoch_refused', 'additive'],
   '0.34.0': ['releaseMapGroupHold', 'kingresd -release-map-hold', 'additive'],
   '0.33.0': ['failoverServer', 'kingres_admin', 'allowDataLoss', 'forbidden'],
   '0.32.0': ['listRelatedTables', 'RelatedTablesPlan', 'relatedTables', 'TableOperation', 'Table.operation', 'related_table_missing', 'additive'],

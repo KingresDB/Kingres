@@ -5240,6 +5240,55 @@ paths:
         '409': { $ref: '#/components/responses/Conflict' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /databases/{databaseName}/ledger/aggregate-epoch:
+    parameters:
+      - $ref: '#/components/parameters/DatabaseName'
+    get:
+      operationId: getLedgerAggregateEpoch
+      summary: Get the origins of the next epoch of the aggregate log
+      description: |
+        Added in 0.35.0. The origin of the aggregate log of the database now and the origin it would have in its next epoch. After a restore of the system database that you accepted, every witness refuses the forked aggregate log; the way on is a new aggregate log under a new origin that the witnesses accept only through a closing statement of the old one. Declare `nextOrigin` as a successor of `origin` in the configuration of every witness (`successors` of the log, with `epochs` on) before `startLedgerAggregateEpoch`. `waiting` is true when a start closed the old log and has not created the new one; `closingSize` and `closingRoot` (hex) are what the closing statement named. 404 for an unknown database; 409 `ledger_not_published` when the database has no aggregate log.
+      tags: [Ledger]
+      x-required-role: kingres_readonly
+      responses:
+        '200':
+          description: The origins.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LedgerAggregateEpoch' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+    post:
+      operationId: startLedgerAggregateEpoch
+      summary: Start a new epoch of the aggregate log
+      description: |
+        Added in 0.35.0. Ends the aggregate log of the database and begins the next epoch under a new origin of the same prefix: it asks every enabled witness for the checkpoint it holds, takes the head that most of them hold (at least as many as the threshold of the policy), signs a closing statement that names it and sends it to each witness that holds it, and only after at least one witness recorded it closes the old log here and creates the new one. Every checkpoint of the new log carries the lines `epoch <n>` and `closes <old origin> <size> <root>`. The history of the old log above the size in the statement is declared lost. `confirm` must equal the database name; `kind` is `restore` or `other`. The answer lists the witnesses that recorded the statement (`accepted`) and those that did not (`behind`: another head, no answer, or a refusal, usually because `nextOrigin` is not declared as a successor in its configuration). Repeating a start that was interrupted finishes it. 400 `validation_failed`; 404; 409 `ledger_not_published` (no aggregate log) and `ledger_epoch_refused` (no enabled witness, no witness holds a checkpoint, no head is held by as many witnesses as the policy needs, or no witness accepted the statement; nothing was changed).
+      tags: [Ledger]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LedgerAggregateEpochRequest' }
+      responses:
+        '200':
+          description: The epoch was started.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LedgerAggregateEpochResult' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
   /databases/{databaseName}/ledger/aggregates:
     parameters:
       - $ref: '#/components/parameters/DatabaseName'
@@ -7027,7 +7076,7 @@ components:
         `server_hosts_map_group`, `last_server` (`removeServer`, `leaveCluster`), `server_group_not_empty`
         (`deleteServerGroup`), `ledger_entry_pending` (`createInclusionProof`).
 
-        Added in 0.11.0 (409, ledger phase 7): `ledger_not_published` (the database has no published aggregate: `getLedgerAggregate`, `anchorLedgerNow`, `createLedgerBundle`), `origin_prefix_locked` (`updateLedgerSettings`: a checkpoint exists, the prefix cannot change), `signing_key_missing` (`createLedgerSigningKey` for a rotation when no key is active; `getLedgerTrustFile` when no key exists), `last_signing_key` (`retireLedgerSigningKey`, `revokeLedgerSigningKey`: no other key is active and in force) and `chain_not_diverged` (`acknowledgeLedgerDivergence`). Added in 0.35.0 (422): `ledger_witness_policy_invalid` (`addLedgerWitness`, `updateLedgerWitness`, `updateLedgerWitnessSettings`: the threshold and the enabled witnesses do not make a policy that `kingres-verify` accepts; `getLedgerWitnessPolicy`: no threshold is set). Clients must tolerate codes they do not know.
+        Added in 0.11.0 (409, ledger phase 7): `ledger_not_published` (the database has no published aggregate: `getLedgerAggregate`, `anchorLedgerNow`, `createLedgerBundle`), `origin_prefix_locked` (`updateLedgerSettings`: a checkpoint exists, the prefix cannot change), `signing_key_missing` (`createLedgerSigningKey` for a rotation when no key is active; `getLedgerTrustFile` when no key exists), `last_signing_key` (`retireLedgerSigningKey`, `revokeLedgerSigningKey`: no other key is active and in force) and `chain_not_diverged` (`acknowledgeLedgerDivergence`). Added in 0.35.0 (409): `ledger_epoch_refused` (`startLedgerAggregateEpoch`: no enabled witness, no witness holds a checkpoint of the log, no head is held by as many witnesses as the policy needs, or no witness accepted the closing statement; nothing was changed). Added in 0.35.0 (422): `ledger_witness_policy_invalid` (`addLedgerWitness`, `updateLedgerWitness`, `updateLedgerWitnessSettings`: the threshold and the enabled witnesses do not make a policy that `kingres-verify` accepts; `getLedgerWitnessPolicy`: no threshold is set). Clients must tolerate codes they do not know.
 
         Added in 0.9.0 (409, rebalancing): `nothing_to_rebalance` (`startRebalance`: the plan is empty),
         `rebalance_not_running` (`stopRebalance`), `cluster_inconsistent` (`kingres.check_cluster()` reports something that
@@ -7133,6 +7182,7 @@ components:
         - last_signing_key
         - chain_not_diverged
         - ledger_witness_policy_invalid
+        - ledger_epoch_refused
         - table_not_eligible
         - extension_unavailable
         - extension_version_mismatch
@@ -11964,6 +12014,7 @@ components:
         - updateLedgerWitness
         - removeLedgerWitness
         - updateLedgerWitnessSettings
+        - startLedgerAggregateEpoch
         - testLedgerAnchorTarget
         - anchorLedgerNow
         - retryLedgerAnchor
@@ -14443,6 +14494,38 @@ components:
       additionalProperties: false
       properties:
         policy: { type: string, enum: [required], description: The only value; the policy cannot go back. }
+    LedgerAggregateEpoch:
+      type: object
+      description: Added in 0.35.0. The origins of the aggregate log of a database now and in its next epoch.
+      required: [database, epoch, origin, nextEpoch, nextOrigin, witnessed, waiting, closingSize, closingRoot]
+      properties:
+        database: { type: string }
+        epoch: { type: integer, minimum: 1 }
+        origin: { type: string }
+        nextEpoch: { type: integer, minimum: 2 }
+        nextOrigin: { type: string, description: The origin to declare as a successor at every witness. }
+        witnessed: { type: boolean, description: True when at least one witness is enabled. }
+        waiting: { type: boolean, description: A start closed the old log and has not created the new one. }
+        closingSize: { type: [integer, 'null'], format: int64, description: The size the closing statement named; null before a start closed the log. }
+        closingRoot: { type: [string, 'null'], description: The root the closing statement named (64 hex characters). }
+    LedgerAggregateEpochRequest:
+      type: object
+      description: Added in 0.35.0. What the operator states about the start of a new epoch of the aggregate log.
+      required: [kind, reason, confirm]
+      additionalProperties: false
+      properties:
+        kind: { type: string, enum: [restore, other] }
+        reason: { type: string, minLength: 1, maxLength: 200 }
+        confirm: { type: string, description: Must equal the database name. }
+    LedgerAggregateEpochResult:
+      description: Added in 0.35.0. The epoch as it is now, and which witnesses recorded the closing statement.
+      allOf:
+        - $ref: '#/components/schemas/LedgerAggregateEpoch'
+        - type: object
+          required: [accepted, behind]
+          properties:
+            accepted: { type: array, items: { type: string }, description: Names of the witnesses that recorded the statement. }
+            behind: { type: array, items: { type: string }, description: Names of the witnesses that did not (they stay on the old log). }
     AcknowledgeLedgerDivergenceRequest:
       type: object
       description: Added in 0.11.0. What the operator states about a diverged chain.

@@ -18,10 +18,12 @@ import (
 
 // fakePublisher answers like internal/ledgerround does, with fixed data.
 type fakePublisher struct {
-	size *int64
-	page store.Page
-	db   string
-	fail error
+	size     *int64
+	page     store.Page
+	db       string
+	fail     error
+	epochReq api.LedgerAggregateEpochRequest
+	actor    string
 }
 
 func aggregate() api.LedgerAggregate {
@@ -107,4 +109,51 @@ func TestLedgerPublicationWithoutAServiceIsNotSupported(t *testing.T) {
 	for _, p := range []string{"/api/v1/ledger/publication", "/api/v1/databases/shop/ledger/aggregate", "/api/v1/databases/shop/ledger/aggregates"} {
 		wantProblem(t, e.do(req{method: "GET", path: p, bearer: ro}), 422, "unsupported_operation")
 	}
+}
+
+func (f *fakePublisher) AggregateEpoch(_ context.Context, db string) (api.LedgerAggregateEpoch, error) {
+	f.db = db
+	return api.LedgerAggregateEpoch{Database: db, Epoch: 1, Origin: "ledger.example.com/kingres/a/" + strings.Repeat("ab", 32), NextEpoch: 2, NextOrigin: "ledger.example.com/kingres/a/" + strings.Repeat("cd", 32), Witnessed: true}, f.fail
+}
+
+func (f *fakePublisher) StartAggregateEpochRequest(_ context.Context, db, actor string, in api.LedgerAggregateEpochRequest) (api.LedgerAggregateEpochResult, error) {
+	f.db, f.epochReq, f.actor = db, in, actor
+	size, root := int64(7), strings.Repeat("ef", 32)
+	v, _ := f.AggregateEpoch(context.Background(), db)
+	v.ClosingSize, v.ClosingRoot = &size, &root
+	return api.LedgerAggregateEpochResult{LedgerAggregateEpoch: v, Accepted: []string{"w1"}, Behind: []string{}}, f.fail
+}
+
+func TestTheAggregateEpochOperationsMatchTheContract(t *testing.T) {
+	fake := &fakePublisher{}
+	e := newEnv(t, func(d *Deps) { d.LedgerPublication = fake })
+	e.initialize()
+	chk := newSchemaChecker(t)
+	ro, admin := e.token(auth.RoleReadonly), e.token(auth.RoleAdmin)
+	w := e.do(req{method: "GET", path: "/api/v1/databases/shop/ledger/aggregate-epoch", bearer: ro})
+	if w.Code != 200 {
+		t.Fatalf("%d %s", w.Code, w.Body.String())
+	}
+	if err := chk.validateResponse("getLedgerAggregateEpoch", "200", w.Body.Bytes()); err != nil {
+		t.Errorf("%v\n%s", err, w.Body.String())
+	}
+	if !forwardsToLeader(operationOf(t, "getLedgerAggregateEpoch")) || !forwardsToLeader(operationOf(t, "startLedgerAggregateEpoch")) {
+		t.Error("both are run by the leader")
+	}
+	body := map[string]any{"kind": "restore", "reason": "restored", "confirm": "shop"}
+	// a reader does not start an epoch
+	wantProblem(t, e.do(req{method: "POST", path: "/api/v1/databases/shop/ledger/aggregate-epoch", body: body, bearer: ro}), 403, "forbidden")
+	w = e.do(req{method: "POST", path: "/api/v1/databases/shop/ledger/aggregate-epoch", body: body, bearer: admin})
+	if w.Code != 200 {
+		t.Fatalf("%d %s", w.Code, w.Body.String())
+	}
+	if err := chk.validateResponse("startLedgerAggregateEpoch", "200", w.Body.Bytes()); err != nil {
+		t.Errorf("%v\n%s", err, w.Body.String())
+	}
+	if fake.epochReq.Kind != "restore" || fake.epochReq.Confirm != "shop" || fake.actor == "" || fake.db != "shop" {
+		t.Errorf("%+v %q", fake.epochReq, fake.actor)
+	}
+	wantProblem(t, e.do(req{method: "POST", path: "/api/v1/databases/shop/ledger/aggregate-epoch", body: map[string]any{"kind": "restore", "reason": "r", "confirm": "shop", "x": 1}, bearer: admin}), 400, "validation_failed")
+	fake.fail = problem.New(problem.LedgerEpochRefused, "no witness accepted. Nothing was changed.")
+	wantProblem(t, e.do(req{method: "POST", path: "/api/v1/databases/shop/ledger/aggregate-epoch", body: body, bearer: admin}), 409, "ledger_epoch_refused")
 }

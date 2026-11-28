@@ -118,3 +118,35 @@ type LedgerAggregateWitnesses struct {
 	// Newest is the time of the newest cosignature; null when there is none.
 	Newest *time.Time `json:"newest"`
 }
+
+// LedgerAggregateEpoch is the answer of getLedgerAggregateEpoch: the origins of the aggregate log of a database now and in the next epoch, which an
+// operator declares at every witness before a new epoch is started (contract 0.35.0).
+type LedgerAggregateEpoch struct {
+	Database   string `json:"database"`
+	Epoch      int    `json:"epoch"`
+	Origin     string `json:"origin"`
+	NextEpoch  int    `json:"nextEpoch"`
+	NextOrigin string `json:"nextOrigin"`
+	// Witnessed is true when at least one witness is enabled: only then a new epoch is needed and possible.
+	Witnessed bool `json:"witnessed"`
+	// Waiting is true when a start closed the old log and has not created the new one (repeat the start).
+	Waiting bool `json:"waiting"`
+	// ClosingSize and ClosingRoot are what the closing statement named (null before a start closed the log).
+	ClosingSize *int64  `json:"closingSize"`
+	ClosingRoot *string `json:"closingRoot"`
+}
+
+// LedgerAggregateEpochRequest is the body of startLedgerAggregateEpoch.
+type LedgerAggregateEpochRequest struct {
+	Kind    string `json:"kind"`
+	Reason  string `json:"reason"`
+	Confirm string `json:"confirm"`
+}
+
+// LedgerAggregateEpochResult is the answer of startLedgerAggregateEpoch.
+type LedgerAggregateEpochResult struct {
+	LedgerAggregateEpoch
+	// Accepted are the witnesses that recorded the closing statement; Behind the others (another head, no answer, a refusal): they stay on the old log.
+	Accepted []string `json:"accepted"`
+	Behind   []string `json:"behind"`
+}

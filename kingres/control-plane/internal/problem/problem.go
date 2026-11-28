@@ -113,6 +113,9 @@ const (
 	// Added in contract 0.35.0 (witnesses of the ledger): the threshold, the maximum age or the assumed collusion do not make a policy that the
 	// verifier accepts for the enabled witnesses (the threshold is not more than half of them, or 2k - n is not above f).
 	LedgerWitnessPolicyInvalid Code = "ledger_witness_policy_invalid"
+	// Added in contract 0.35.0: a new epoch of the aggregate log cannot be started (no witness, no witness holds a checkpoint, the head is not held by
+	// enough of them, or no witness accepted the closing statement); the detail says which and nothing was changed.
+	LedgerEpochRefused Code = "ledger_epoch_refused"
 	// Added in contract 0.14.0 (the table lifecycle): the table cannot take the requested change; Blockers says why.
 	TableNotEligible Code = "table_not_eligible"
 	// Added in contract 0.17.0 (phase 12): the extensions of the analytics, the storage format and the time-partitioning policy.
@@ -286,6 +289,7 @@ var specs = map[Code]struct {
 	LastSigningKey:                  {409, "Last signing key", "last-signing-key"},
 	ChainNotDiverged:                {409, "The chain is not diverged", "chain-not-diverged"},
 	LedgerWitnessPolicyInvalid:      {422, "The witness policy is not valid", "ledger-witness-policy-invalid"},
+	LedgerEpochRefused:              {409, "A new epoch of the aggregate log cannot be started", "ledger-epoch-refused"},
 	TableNotEligible:                {422, "The table cannot take this change", "table-not-eligible"},
 	ExtensionUnavailable:            {422, "The extension is not available", "extension-unavailable"},
 	ExtensionVersionMismatch:        {409, "The extension versions differ", "extension-version-mismatch"},

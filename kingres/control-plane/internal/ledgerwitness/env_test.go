@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -171,6 +172,7 @@ type fakeWitness struct {
 	wrongKey bool // sign with another key
 	wrongTxt bool // sign another text
 	redirect string
+	declared []string // successors declared in its configuration
 	calls    int
 	events   []string
 }
@@ -181,7 +183,7 @@ func newFakeWitness(t *testing.T, name string, seed byte, clk *clock, pub ed2551
 	for i := range s {
 		s[i] = seed
 	}
-	w := &fakeWitness{t: t, name: name, priv: ed25519.NewKeyFromSeed(s), clk: clk, logs: map[string]*witness.Log{origin: {Origin: origin, Keys: []ed25519.PublicKey{pub}}}, states: map[string]*witness.State{}}
+	w := &fakeWitness{t: t, name: name, priv: ed25519.NewKeyFromSeed(s), clk: clk, logs: map[string]*witness.Log{origin: {Origin: origin, Keys: []ed25519.PublicKey{pub}, Epochs: true}}, states: map[string]*witness.State{}}
 	w.srv = httptest.NewServer(http.HandlerFunc(w.serve))
 	t.Cleanup(w.srv.Close)
 	return w
@@ -208,6 +210,20 @@ func (w *fakeWitness) serve(rw http.ResponseWriter, r *http.Request) {
 		rw.Write([]byte("SECRET-INTERNAL-SERVICE-BANNER"))
 		return
 	}
+	if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/checkpoint") {
+		for o, st := range w.states {
+			if r.URL.Path == "/"+witness.OriginHash(o)+"/checkpoint" && st.Note != "" {
+				_, _ = rw.Write([]byte(st.Note))
+				return
+			}
+		}
+		rw.WriteHeader(404)
+		return
+	}
+	if r.URL.Path == witness.PathCloseLog {
+		w.closeLog(rw, r)
+		return
+	}
 	if r.URL.Path != witness.PathAddCheckpoint {
 		rw.WriteHeader(404)
 		return
@@ -218,7 +234,7 @@ func (w *fakeWitness) serve(rw http.ResponseWriter, r *http.Request) {
 		rw.WriteHeader(400)
 		return
 	}
-	d := witness.AddCheckpoint(w.logs[req.Origin()], w.states[req.Origin()], req, w.clk.Now())
+	d := witness.AddCheckpoint(w.logFor(req.Origin()), w.states[req.Origin()], req, w.clk.Now())
 	if d.Evidence != "" {
 		w.events = append(w.events, d.Evidence)
 	}
@@ -322,4 +338,42 @@ func (e *env) served() []byte {
 		e.t.Fatal(err)
 	}
 	return o.Data
+}
+
+// logFor is the log as the witness follows it: the configured one with the successors the operator declared, or one that a closing statement made.
+func (w *fakeWitness) logFor(origin string) *witness.Log {
+	if l := w.logs[origin]; l != nil {
+		c := *l
+		c.Successors = w.declared
+		return &c
+	}
+	if st := w.states[origin]; st != nil {
+		if l, err := witness.LogOf(st); err == nil {
+			return l
+		}
+	}
+	return nil
+}
+
+func (w *fakeWitness) closeLog(rw http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(io.LimitReader(r.Body, witness.MaxAnswerSize+1))
+	text, err := witness.NoteText(body)
+	if err != nil {
+		rw.WriteHeader(400)
+		return
+	}
+	c, err := witness.ParseClosing(text)
+	if err != nil {
+		rw.WriteHeader(400)
+		return
+	}
+	d := witness.CloseLog(w.logFor(c.Old), w.states[c.Old], w.states[c.New], body, w.clk.Now())
+	if d.Next != nil {
+		w.states[d.Next.Origin] = d.Next
+	}
+	if d.Also != nil {
+		w.states[d.Also.Origin] = d.Also
+	}
+	rw.WriteHeader(d.Status)
+	_, _ = rw.Write([]byte(d.Reason + "\n"))
 }

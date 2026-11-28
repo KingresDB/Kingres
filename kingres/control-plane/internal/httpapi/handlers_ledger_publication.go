@@ -20,13 +20,18 @@ type LedgerPublisher interface {
 	Aggregate(ctx context.Context, db string, size *int64) (api.LedgerAggregate, error)
 	Aggregates(ctx context.Context, db string, p store.Page) (api.LedgerAggregatePage, error)
 	Publication(ctx context.Context) (api.LedgerPublication, error)
+	// AggregateEpoch and StartAggregateEpochRequest serve the new epoch of the aggregate log after a restore (contract 0.35.0).
+	AggregateEpoch(ctx context.Context, db string) (api.LedgerAggregateEpoch, error)
+	StartAggregateEpochRequest(ctx context.Context, db, actor string, in api.LedgerAggregateEpochRequest) (api.LedgerAggregateEpochResult, error)
 }
 
 func (s *Server) ledgerPublicationHandlers() map[string]handlerFunc {
 	return map[string]handlerFunc{
-		"getLedgerPublication": s.getLedgerPublication,
-		"getLedgerAggregate":   s.getLedgerAggregate,
-		"listLedgerAggregates": s.listLedgerAggregates,
+		"getLedgerPublication":      s.getLedgerPublication,
+		"getLedgerAggregate":        s.getLedgerAggregate,
+		"listLedgerAggregates":      s.listLedgerAggregates,
+		"getLedgerAggregateEpoch":   s.getLedgerAggregateEpoch,
+		"startLedgerAggregateEpoch": s.startLedgerAggregateEpoch,
 	}
 }
 
@@ -94,6 +99,48 @@ func (s *Server) listLedgerAggregates(_ *call, w http.ResponseWriter, r *http.Re
 	if err != nil {
 		return s.publicationProblem(r, err)
 	}
+	s.writeJSON(w, r, http.StatusOK, out)
+	return nil
+}
+
+func (s *Server) getLedgerAggregateEpoch(_ *call, w http.ResponseWriter, r *http.Request) error {
+	lp, err := s.needLedgerPublisher()
+	if err != nil {
+		return err
+	}
+	pp := newParams(r)
+	db := pp.pathName("databaseName")
+	if p := pp.err(); p != nil {
+		return p
+	}
+	out, err := lp.AggregateEpoch(r.Context(), db)
+	if err != nil {
+		return s.publicationProblem(r, err)
+	}
+	s.writeJSON(w, r, http.StatusOK, out)
+	return nil
+}
+
+func (s *Server) startLedgerAggregateEpoch(c *call, w http.ResponseWriter, r *http.Request) error {
+	lp, err := s.needLedgerPublisher()
+	if err != nil {
+		return err
+	}
+	pp := newParams(r)
+	db := pp.pathName("databaseName")
+	if p := pp.err(); p != nil {
+		return p
+	}
+	var in api.LedgerAggregateEpochRequest
+	if err := s.bodyClosed(w, r, &in); err != nil {
+		return err
+	}
+	c.addDetails(map[string]any{"kind": in.Kind})
+	out, err := lp.StartAggregateEpochRequest(r.Context(), db, c.session.Username, in)
+	if err != nil {
+		return s.publicationProblem(r, err)
+	}
+	c.addDetails(map[string]any{"epoch": out.NextEpoch, "accepted": len(out.Accepted), "behind": len(out.Behind)})
 	s.writeJSON(w, r, http.StatusOK, out)
 	return nil
 }
