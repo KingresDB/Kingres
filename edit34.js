@@ -1,0 +1,10 @@
+const fs=require("fs");
+let f="CHANGELOG.md";let s=fs.readFileSync(f,"utf8");
+const m=s.match(/^<{7} HEAD\n([\s\S]*?)^={7}\n([\s\S]*?)^>{7} kingres-18\n/m);
+let mine=m[1].replace(/^Work after the first release[^\n]*\n\n/,"");
+let theirs=m[2];
+const k=theirs.indexOf("## [0.1.1]");
+const head=theirs.slice(0,k).replace(/\n+$/,"\n");
+const rest=theirs.slice(k);
+const out=head+"\n### Phase 15, extension management (after the first release; not part of 0.1.1)\n\n"+mine.replace(/\n+$/,"\n")+"\n"+rest;
+s=s.replace(m[0],()=>out);fs.writeFileSync(f,s);

@@ -1,0 +1,192 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+#
+# kingres/packaging/rpm/make-rpm.sh
+#
+# Build kingres-pg<major>-<version>-<revision>.el9.x86_64.rpm from the tree that
+# kingres/packaging/build/build.sh staged (the RPM twin of deb/build-deb.sh).  It runs on
+# the RHEL 9 family (the Dockerfile of this directory is the builder) and needs rpm-build,
+# and rpmlint for --lint.  No source is compiled here: the package is the staged tree plus
+# the files of this directory and of deb/ (unit, settings, copyright), assembled into a
+# package root in the same layout as the Debian package, and described by kingres.spec.
+#
+# Usage:
+#   make-rpm.sh [--work DIR] [--out DIR] [--revision N] [--lint]
+#
+#   --work DIR     the work area of build.sh (default: $HOME/kingres-packaging); build.sh must
+#                  have run with KINGRES_SKIP_SHLIBDEPS=1 where dpkg is not there
+#   --out DIR      where the .rpm is written (default: WORK/rpm)
+#   --revision N   the RPM release number (default 1)
+#   --lint         run rpmlint (rpmlintrc of this directory) and fail on errors
+#
+# The result is reproducible for a given staged tree: file times and the build time are the
+# commit time (SOURCE_DATE_EPOCH, from BUILD-INFO), owners are root, the build host is a
+# fixed name, and the payload is xz-compressed with fixed options.
+#
+# Layout (the Debian package's; see packaging/README.md and rpm/README.md):
+#   /opt/kingres/...                     the product (staged tree)
+#   /usr/bin/kingres-psql, kingresd ...  symbolic links to /opt/kingres/bin
+#   /usr/lib/systemd/system/kingres.service
+#   /etc/kingres/kingresd.json, kingresd.env     (config, noreplace)
+#   /usr/share/doc/kingres/...           copyright, AGPL-3.0.txt, README.rpm, dependency lists
+#   /var/lib/kingres                     owned by the package, empty
+
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+deb="${here}/../deb"
+work="${HOME}/kingres-packaging"
+out=""
+revision=1
+lint=0
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --work)     work="$2"; shift 2 ;;
+        --out)      out="$2"; shift 2 ;;
+        --revision) revision="$2"; shift 2 ;;
+        --lint)     lint=1; shift ;;
+        *) echo "make-rpm.sh: unknown argument '$1' (see the header of this script)" >&2; exit 2 ;;
+    esac
+done
+out="${out:-${work}/rpm}"
+case "${revision}" in ''|*[!0-9]*) echo "make-rpm.sh: --revision must be a number" >&2; exit 2 ;; esac
+
+die() { printf 'make-rpm.sh: error: %s\n' "$*" >&2; exit 1; }
+command -v rpmbuild >/dev/null || die "rpmbuild is not installed (dnf install rpm-build)"
+
+stage="${work}/stage"
+info="${work}/info"
+if [ ! -d "${stage}" ] || [ ! -f "${info}/version" ]; then die "no staged tree in ${work}; run build/build.sh first"; fi
+version="$(cat "${info}/version")"
+pg_version="$(cat "${info}/pg-version")"
+pg_major="$(cat "${info}/pg-major")"
+prefix="$(cat "${info}/prefix")"
+[ "${prefix}" = /opt/kingres ] || die "the package layout needs the prefix /opt/kingres, not ${prefix}"
+# An RPM version has no "-": 0.2.0-rc1 is 0.2.0~rc1, which sorts before 0.2.0.
+rpm_version="${version//-/\~}"
+epoch="$(sed -n 's/^SOURCE_DATE_EPOCH: //p' "${stage}${prefix}/share/BUILD-INFO")"
+[ -n "${epoch}" ] || die "no SOURCE_DATE_EPOCH in the build info"
+export SOURCE_DATE_EPOCH="${epoch}"
+
+root="${work}/rpm-root"
+rm -rf "${root}"
+mkdir -p "${root}" "${out}"
+
+# ---- the product ------------------------------------------------------------
+mkdir -p "${root}/opt"
+cp -a "${stage}${prefix}" "${root}${prefix}"
+
+# ---- command-line names -----------------------------------------------------
+# As in the Debian package: the clients get a "kingres-" prefix on the PATH, because
+# /usr/bin/psql, pg_dump and the others belong to the distribution's postgresql packages.
+mkdir -p "${root}/usr/bin"
+for c in psql pg_dump pg_dumpall pg_restore pg_basebackup pg_isready pg_config; do
+    [ -x "${root}${prefix}/bin/${c}" ] || die "missing client program ${c}"
+    ln -s "${prefix}/bin/${c}" "${root}/usr/bin/kingres-${c}"
+done
+ln -s "${prefix}/bin/kingresd" "${root}/usr/bin/kingresd"
+
+# The parts that are there only when the build staged them: the spec reads this file as
+# the optional part of its file list.
+optional="${work}/rpm-optional.files"
+: >"${optional}"
+if [ -x "${root}${prefix}/bin/kingres-verify" ]; then
+    ln -s "${prefix}/bin/kingres-verify" "${root}/usr/bin/kingres-verify"
+    printf '%s\n' '/usr/bin/kingres-verify' '/usr/share/man/man1/kingres-verify.1*' >>"${optional}"
+fi
+# HOOK: kingres-cli.  A program of the product that is not tied to a PostgreSQL major.  When
+# build.sh stages it as bin/kingres-cli it is linked into /usr/bin like kingresd, and its
+# manual page (written by build/man-pages.sh) is listed.  If the project makes a package of
+# its own for it, delete this block and let that package own the files.
+if [ -x "${root}${prefix}/bin/kingres-cli" ]; then
+    ln -s "${prefix}/bin/kingres-cli" "${root}/usr/bin/kingres-cli"
+    printf '%s\n' '/usr/bin/kingres-cli' >>"${optional}"
+fi
+# its manual page, when build/man-pages.sh wrote one (checked after the pages are made, below)
+
+# ---- service, configuration, documentation ----------------------------------
+# The unit is the one of the Debian package except for the one line that names the README
+# (README.Debian there).  A copy that drifts is not allowed, so the difference is checked.
+# It must switch core dumps off (the ledger signing key can be in memory).
+grep -qx "LimitCORE=0" "${deb}/kingres.service" || die "kingres.service has no LimitCORE=0 line"
+unit="${root}/usr/lib/systemd/system/kingres.service"
+mkdir -p "$(dirname "${unit}")"
+sed 's#^Documentation=file:///usr/share/doc/kingres/README.Debian$#Documentation=file:///usr/share/doc/kingres/README.rpm#' \
+    "${deb}/kingres.service" >"${unit}"
+chmod 0644 "${unit}"
+grep -qx "Documentation=file:///usr/share/doc/kingres/README.rpm" "${unit}" || die "the Documentation line of the unit was not changed"
+[ "$(diff "${deb}/kingres.service" "${unit}" | grep -c '^[<>]')" -eq 2 ] || die "the unit differs from the Debian unit in more than the Documentation line"
+grep -qx "LimitCORE=0" "${unit}" || die "the unit lost LimitCORE=0"
+
+install -D -m 0644 "${deb}/kingresd.json" "${root}/etc/kingres/kingresd.json"
+install -D -m 0600 "${deb}/kingresd.env" "${root}/etc/kingres/kingresd.env"
+mkdir -p "${root}/var/lib/kingres"
+doc="${root}/usr/share/doc/kingres"
+# The Debian copyright file (machine-readable) says which licence covers which files; it
+# lists README.Debian among the AGPL files, so README.rpm is added next to it.
+sed 's#^\( *\)usr/share/doc/kingres/README.Debian$#&\n\1usr/share/doc/kingres/README.rpm#' "${deb}/copyright" >"${work}/rpm-copyright"
+grep -q 'usr/share/doc/kingres/README.rpm' "${work}/rpm-copyright" || die "README.rpm was not added to the copyright file"
+install -D -m 0644 "${work}/rpm-copyright" "${doc}/copyright"
+install -D -m 0644 "${here}/README.rpm" "${doc}/README.rpm"
+for f in AGPL-3.0.txt DEPENDENCIES.control-plane.md DEPENDENCIES.web.md; do
+    [ -f "${info}/doc/${f}" ] || die "${info}/doc/${f} is missing; run build/build.sh again"
+    install -D -m 0644 "${info}/doc/${f}" "${doc}/${f}"
+done
+ln -s "${prefix}/share/BUILD-INFO" "${doc}/BUILD-INFO"
+
+# ---- manual pages ------------------------------------------------------------
+# shellcheck source=../build/man-pages.sh
+. "${here}/../build/man-pages.sh"
+write_man_pages "${root}" "${version}" "${pg_major}" "${prefix}" /usr/share/doc/kingres/README.rpm
+if [ -x "${root}${prefix}/bin/kingres-cli" ] && [ -e "${root}/usr/share/man/man1/kingres-cli.1.gz" ]; then
+    printf '%s\n' '/usr/share/man/man1/kingres-cli.1*' >>"${optional}"
+fi
+
+# ---- permissions and times ----------------------------------------------------
+find "${root}" -type d -exec chmod 0755 {} +
+chmod 0750 "${root}/var/lib/kingres"
+find "${root}${prefix}" -type f -perm -u+x -exec chmod 0755 {} +
+find "${root}${prefix}" -type f ! -perm -u+x -exec chmod 0644 {} +
+find "${root}${prefix}/lib" -type f -name '*.so*' -exec chmod 0644 {} +
+chmod 0600 "${root}/etc/kingres/kingresd.env"
+find "${root}" -exec touch -h --date="@${epoch}" {} +
+
+# ---- rpmbuild ------------------------------------------------------------------
+top="${work}/rpmbuild"
+rm -rf "${top}"
+mkdir -p "${top}"/{BUILD,RPMS,SRPMS,SPECS,SOURCES,BUILDROOT}
+cp "${here}/kingres.spec" "${top}/SPECS/kingres.spec"
+rpmbuild -bb --quiet \
+    --define "_topdir ${top}" \
+    --define "kingres_version ${rpm_version}" \
+    --define "pg_major ${pg_major}" \
+    --define "pg_version ${pg_version}" \
+    --define "revision ${revision}" \
+    --define "pkgroot ${root}" \
+    --define "optional_files ${optional}" \
+    "${top}/SPECS/kingres.spec"
+built="$(find "${top}/RPMS" -name '*.rpm' -type f)"
+[ "$(printf '%s\n' "${built}" | wc -l)" -eq 1 ] || die "rpmbuild did not make exactly one package: ${built}"
+rpm_file="${out}/$(basename "${built}")"
+rm -f "${rpm_file}"
+cp "${built}" "${rpm_file}"
+printf 'built %s (%s bytes)\n' "${rpm_file}" "$(stat -c %s "${rpm_file}")"
+{
+    echo "Name: $(rpm -qp --qf '%{NAME}' "${rpm_file}")"
+    echo "Version-Release: $(rpm -qp --qf '%{VERSION}-%{RELEASE}' "${rpm_file}")"
+    echo "Requires:"
+    rpm -qp --requires "${rpm_file}" | sort | sed 's/^/  /'
+    echo "Provides:"
+    rpm -qp --provides "${rpm_file}" | sort | sed 's/^/  /'
+    echo "Conflicts:"
+    rpm -qp --conflicts "${rpm_file}" | sort | sed 's/^/  /'
+} >"${out}/dependencies.txt"
+
+if [ "${lint}" -eq 1 ]; then
+    command -v rpmlint >/dev/null || die "rpmlint is not installed"
+    # rpmlint exits non-zero for errors only; warnings are listed (the accepted ones are
+    # filtered in rpmlintrc, each with its reason).
+    rpmlint -f "${here}/rpmlintrc" "${rpm_file}" | tee "${out}/rpmlint.txt" || die "rpmlint reported errors (see ${out}/rpmlint.txt)"
+fi

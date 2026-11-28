@@ -29,6 +29,7 @@ A release is one commit of `kingres-18` and the sync commit of `kingres-19` made
 |---|---|---|
 | Tag | `kingres-<version>-pg18` | `kingres-<version>-pg19` |
 | Debian package | `kingres_<version>+pg18-<revision>_amd64.deb` | `kingres_<version>+pg19-<revision>_amd64.deb` |
+| RPM (RHEL 9 family, from the release after 0.1.1) | `kingres-pg18-<version>-<revision>.el9.x86_64.rpm` | `kingres-pg19-<version>-<revision>.el9.x86_64.rpm` |
 | Image tag | `kingres:<version>-pg18` | `kingres:<version>-pg19` |
 | What the server reports | `18.x (KingresDB <version>)` | `19.x (KingresDB <version>)` |
 
@@ -39,25 +40,35 @@ Before a release is tagged, on each branch:
 - the whole tree builds without a compiler warning and the upstream regression suite passes;
 - the suites of every KingresDB extension pass in tree;
 - the integration suite of the control plane passes against instances of that major;
-- the package tests pass (the Debian package, the image, and the three-node compose cluster);
+- the package tests pass (the Debian package, the RPM, the image, and the three-node compose cluster);
 - the console's checks pass (they do not depend on the major, and are run once);
-- the heading of the release in `kingres/CHANGELOG.md` carries its date, set by hand in the commit that is tagged (for example `## [0.1.0] - 2026-12-01` in place of `## [0.1.0] - not released`). The release script reads the changelog from the commit `--commit18` and never edits it, so a heading left as it is would be tagged as it stands. The heading must still start with `## [<version>]`, which is what the script matches, and the section must have no `### Pending` part.
+- the heading of the release in `kingres/CHANGELOG.md` carries its date, set by hand in the commit that is tagged (for example `## [0.1.0] - 2026-11-28` in place of `## [0.1.0] - not released`). The release script reads the changelog from the commit `--commit18` and never edits it, so a heading left as it is would be tagged as it stands. The heading must still start with `## [<version>]`, which is what the script matches, and the section must have no `### Pending` part.
 
 A cluster runs one major: all its servers are installed from the same branch. Moving a cluster from one major to the next is a separate procedure that is not designed yet.
+
+## The patch release 0.1.1 (2026-11-28)
+
+0.1.1 is the first patch release. It was published on 2026-11-28 as `kingres-0.1.1-pg18` (commit `b70e7d0c90`) and `kingres-0.1.1-pg19` (commit `c796d5f43f`), and fixes one wrong answer of the pushdown of an outer join (the `[0.1.1]` section of [../../CHANGELOG.md](../../CHANGELOG.md)). How it was made, as a record for the next patch release:
+
+- **A maintenance branch per minor line.** A patch release of a minor line is made on a maintenance branch of that line, so that the new work of the product branches stays out of it: `kingres-18-0.1` and `kingres-19-0.1` for the line 0.1.
+- **The tags were made by hand** on the two maintenance commits (`kingres-0.1.1-pg18`, `kingres-0.1.1-pg19`). The release script was not used for the tags.
+- **The sums were signed with tools built from `kingres-18`.** The `release.sh` in the tag predates the signing of the product checksums, so `kingres-SHA256SUMS` and `kingres-SHA256SUMS.note` were made with the script and the verifier of `kingres-18`, and signed with the release key. A verifier of 0.1.0 cannot check them (it refuses a `+` in a name and files over 256 MiB).
+- **A date mistake.** The heading of the `[0.1.1]` section in the CHANGELOG of the tags says 2026-11-29; the release was published on 2026-11-28. The tag is not moved. The CHANGELOG of `kingres-18` has 2026-11-28.
+- **The release pages of 0.1.0** were edited to say "Superseded by 0.1.1". The verifier was not released again; its files stay on the page of `kingres-0.1.0-pg18`.
 
 ## State on 2026-11-22
 
 - Upstream tagged `REL_19_0` (PostgreSQL 19.0) on 2026-11-16, 47 commits after `REL_19_RC2`. `kingres-19` merged it on 2026-11-22. The only file that both upstream and the core patches change is `meson.build` (upstream the version line, KP-0001 the KingresDB version), and the merge had no conflict. Outside `contrib/kingres_*` and `kingres/`, `kingres-19` now differs from `REL_19_0` only by the core patches (`LICENSE`, `README.md`, `contrib/meson.build`, `meson.build`).
 - Checked on `kingres-19` after the merge: the tree builds with assertions enabled and without a compiler warning, the core regression suite passes, and the in-tree suites of the extensions pass (319 passed, 0 failed, 2 skipped: the test that needs an installation of the other major, and the columnar upgrade test that needs an older installation). The integration suite of the control plane runs against 19.0 installations from then on.
-- `kingres-19` is no longer a pre-release branch; nothing has been tagged on either branch yet.
+- `kingres-19` is no longer a pre-release branch. The first release, 0.1.0, was tagged from the two branches on 2026-11-28 (`kingres-0.1.0-pg18`, `kingres-0.1.0-pg19`).
 
-## State on 2026-11-15
+## State on 2026-11-15 (history)
 
-- `kingres-18` is on `REL_18_7` and is the default branch.
-- `kingres-19` exists since 2026-11-15, on `REL_19_RC2`: upstream has no final release of PostgreSQL 19 yet (it is scheduled for 2026-11-19). Until the branch is on `REL_19_0` it is a pre-release and nothing is tagged from it. It consists of the upstream tag, one commit with the core patches that existed then, KP-0001 to KP-0003 (they applied without a change to their content), one commit for KP-0004 (the `LICENSE` file), and sync commits. The register has four entries.
+- `kingres-18` was on `REL_18_7` and is the default branch.
+- `kingres-19` existed since 2026-11-15 on `REL_19_RC2` (a pre-release then; it moved to `REL_19_0` on 2026-11-22, see above, and is on `REL_19_0` now). It consisted of the upstream tag, one commit with the core patches that existed then, KP-0001 to KP-0003 (they applied without a change to their content), one commit for KP-0004 (the `LICENSE` file), and sync commits. The register has four entries.
 - Checked on `kingres-19` at the sync from `d504f44464`, on the tree exactly as committed: the whole tree builds with assertions enabled and without a compiler warning; the core regression suite passes (243 tests); the suites of the four extensions pass in tree (73 suites, and the test that needs an installation of the other major skips). Out of tree, every extension passes on 18.7 and on 19rc2 with `-Werror`; `kingres_shard` runs 47 TAP files with 5847 subtests on each.
 - Checked on 19 later (the work log of 2026-11-16 and the following days has the runs, and [../../packaging/README.md](../../packaging/README.md) has the numbers): the integration suite of the control plane passes against PostgreSQL 19 instances, and the package, image and compose tests give the same numbers on both majors; the packaging builds one major at a time and names its artifacts with the major (`+pg18`, `+pg19`). When this section was first written (2026-11-15) neither had been checked on 19.
-- No release has been tagged on either branch.
+- That was the state before the first release; 0.1.0 was tagged on 2026-11-28.
 
 ## History rewritten on 2026-11-16
 
@@ -77,24 +88,37 @@ Pushing `kingres-19` needs credentials that may write workflow files whenever th
 
 ```
 kingres/packaging/release/release.sh --version <version> --commit18 <sha> --commit19 <sha> \
-    --checks-file <record> --out <dir> [--work <dir>] [--revision N] [--skip-images] [--sign-tags] [--dry-run]
+    --checks-file <record> --key-file <release key> --out <dir> [--date YYYY-MM-DD] [--work <dir>] [--revision N] [--skip-images] [--skip-rpm] [--sign-tags] [--dry-run]
 ```
 
-1. **Gates** (all are checked, every failure is listed, nothing is built if one fails): a clean working tree; `kingres-18` and `kingres-19` at the commits you name; `kingres_version` of `meson.build` equal to `--version` on both; PostgreSQL major 18 and 19 and both final releases (a pre-release such as `19rc2` is refused); `contrib/kingres_*` and `kingres` identical on both commits; neither tag exists; `kingres/CHANGELOG.md` has a section `## [<version>]` without a `### Pending` part; the release-notes template exists; the record of the final checks says every required check passed on the right commit; the output directory is empty; Docker is available unless `--skip-images` is given.
-2. **Builds**, per major, from the commit of the branch: `build/build.sh`, `deb/build-deb.sh` and, unless skipped, `docker/build-image.sh` and `docker save`. Artifacts go to `<dir>/pg18` and `<dir>/pg19`.
-3. **Checksums**: `<dir>/SHA256SUMS`, checked with `sha256sum -c` before the script goes on. They are not signed.
-4. **Release notes**: `<dir>/RELEASE-NOTES.md`, made from [`kingres/docs/release-notes-template.md`](../release-notes-template.md) with the changelog section, the artifacts and the recorded checks.
-5. **Tags**: `kingres-<version>-pg18` and `kingres-<version>-pg19` are created **locally** as annotated tags (signed with `--sign-tags`) on the two commits, as the very last step.
-6. It prints the manual steps and stops: pushing the branches and the tags, and creating the GitHub release of each tag with its files. **The script never pushes and never contacts GitHub.** No GitHub Actions are used.
+1. **Gates** (all are checked, every failure is listed, nothing is built if one fails): a clean working tree; `kingres-18` and `kingres-19` at the commits you name; `kingres_version` of `meson.build` equal to `--version` on both; PostgreSQL major 18 and 19 and both final releases (a pre-release such as `19rc2` is refused); `contrib/kingres_*` and `kingres` identical on both commits; neither tag exists; `kingres/CHANGELOG.md` has a section `## [<version>]` without a `### Pending` part; the release-notes template exists; unless `--skip-rpm`, both commits carry the RPM packaging (`packaging/rpm`, `build/man-pages.sh` and the `KINGRES_SKIP_SHLIBDEPS` change of `build.sh`, so the sync of `kingres-19` must be made after they were added); the record of the final checks says every required check passed on the right commit; a git committer identity is set (user.name and user.email, or GIT_COMMITTER_NAME and GIT_COMMITTER_EMAIL; the tags are the last step and would fail after the builds without one); a release key file is given (not for a dry run); the output directory is empty; Docker is available unless `--skip-images` is given.
+2. **The tool and the key**, before the first build: `kingres-release-tool` and `kingres-verify` are built with go from `kingres/verifier` of the commit of `kingres-18`, and the key is read once, so that a key that cannot be used is found now (go must be on the PATH of the machine that makes the release).
+3. **Builds**, per major, from the commit of the branch: `build/build.sh`, `deb/build-deb.sh` and, unless skipped, `rpm/build-rpm.sh` (the RPM, built on AlmaLinux 9 in Docker from the same commit; only the package is copied into the release, the builder's other files stay in the work area) and `docker/build-image.sh` with `docker save`. Artifacts go to `<dir>/pg18` and `<dir>/pg19`.
+4. **Checksums, signed**: `<dir>/kingres-SHA256SUMS`, one line per package and image of both majors by the plain name of the file, checked with `sha256sum -c` (in a folder that holds the files by those names) and signed with the release key into `<dir>/kingres-SHA256SUMS.note`, a signed note of the same format as the verifier's; the script then checks the note and every file with `kingres-verify release verify` and the public key of the key file. The names differ on purpose from the verifier's sums (`kingres-verify-SHA256SUMS` and its `.note`, made by `kingres/verifier/scripts/release.sh`), because the release page of a tag holds both. The packages and images themselves are not signed.
+5. **Release notes**: `<dir>/RELEASE-NOTES.md`, dated by `--date` or, by default, the local date of the machine (not UTC; the date is printed at the start and with the plan), made from [`kingres/docs/release-notes-template.md`](../release-notes-template.md) with the changelog section, the artifacts and the recorded checks.
+6. **Tags**: `kingres-<version>-pg18` and `kingres-<version>-pg19` are created **locally** as annotated tags (signed with `--sign-tags`) on the two commits, as the very last step.
+7. It prints the manual steps and stops: pushing the branches and the tags, and creating the GitHub release of each tag with its files. **The script never pushes and never contacts GitHub.** No GitHub Actions are used.
 
-`--dry-run` runs every gate and prints the plan and the manual steps; it builds nothing, writes nothing and creates no tag, and exits non-zero when a gate fails.
+`--dry-run` runs every gate and prints the plan and the manual steps; it builds nothing, signs nothing, writes nothing and creates no tag, and exits non-zero when a gate fails. A real run without `--key-file` is refused before anything is built; a dry run without one says that it skipped the key. (The verifier's own script marks a dry run by recording the commit as `unknown` in its signed `RELEASE` file; the product has nothing signed in a dry run, so there is nothing to mark.)
 
-**The record of the final checks** is a text file that whoever ran the checks keeps, one line per run: `<commit> <major> <check> <pass|fail> [text]`, where `<major>` is `18`, `19` or `all`. The required checks are the list under "What a release is" above: for each major `tree-build` (builds without a warning), `core-regress` (the upstream suite), `extension-suites` (every KingresDB extension in tree), `integration` (the control plane's suite), `package-deb`, `package-image` and `package-compose` (the last two are not required with `--skip-images`), and for `all` the `console` checks. A later line replaces an earlier one, and a check recorded on another commit does not count. The script does not run these multi-hour suites; it refuses to release without them.
+**Checking a file of a release.** `kingres-verify release verify --sums kingres-SHA256SUMS --note kingres-SHA256SUMS.note --key <release key> --binary <file>` checks a package or an image the same way as a verifier binary (the line is found by the name of the file; `--name` names a renamed one), with the key from the documentation ([../../verifier/README.md](../../verifier/README.md), "The release key"), not from the download. The packaging README ([../../packaging/README.md](../../packaging/README.md), "Checking the files of a release") has the details. 0.1.0 was published before this: its `SHA256SUMS` is not signed and its lines carry the directory (`pg18/...`).
 
-**Without Docker.** A build machine without Docker can build the packages; use `--skip-images`. The script then says so, the notes say the images were not built, and the image checks are not required. Build and test the images on a machine with Docker before a release that is meant to carry them.
+**The record of the final checks** is a text file that whoever ran the checks keeps, one line per run: `<commit> <major> <check> <pass|fail> [text]`, where `<major>` is `18`, `19` or `all`. The required checks are the list under "What a release is" above: for each major `tree-build` (builds without a warning), `core-regress` (the upstream suite), `extension-suites` (every KingresDB extension in tree), `integration` (the control plane's suite), `package-deb`, `package-rpm` (not required with `--skip-rpm`), `package-image` and `package-compose` (the last two are not required with `--skip-images`), and for `all` the `console` checks. A later line replaces an earlier one, and a check recorded on another commit does not count. The script does not run these multi-hour suites; it refuses to release without them.
 
-**Test.** `kingres/packaging/test/test-release.sh` runs the real script against a small test repository with stand-ins for the three build scripts and for docker, and checks every gate, the dry run, the checksums, the notes, the tags and that nothing is pushed.
+**Without Docker.** A build machine without Docker can build the Debian packages; use `--skip-images --skip-rpm` (the RPM is built in a container). The script then says so, the notes say the images and the RPMs were not built, and their checks are not required. Build and test the images on a machine with Docker before a release that is meant to carry them.
 
-After the script: push, then publish. Signing the checksums, signing packages and images and publishing them are the project owner's decisions and are not part of the script. No release is tagged before every phase of the first release is finished ([../architecture.md](../architecture.md), "Scope of the first release").
+**Test.** `kingres/packaging/test/test-release.sh` runs the real script against a small test repository with stand-ins for the four build scripts and for docker, and checks every gate, the dry run, the checksums, the notes, the tags and that nothing is pushed.
 
+After the script: push, then publish. Signing the packages and images themselves and publishing them in an apt or dnf repository are the project owner decisions and are not part of the script. The images are pushed to Docker Hub by hand after the release (below). What the script changes for the next release compared with 0.1.0 (where the tags, the date of the notes and the names of the sums were made or fixed by hand): it refuses at the start when no git identity is set (0.1.0: the tag step failed after the builds in a clone without one, and the tags were made by hand with the script's message), it writes the local date or `--date` (0.1.0 said 2026-11-27 for a release made on 2026-11-28 by the local clock), and the sums are signed and named so that they do not meet the verifier's on the release page (0.1.0: the verifier's sums were renamed by hand to `kingres-verify-SHA256SUMS` and `kingres-verify-SHA256SUMS.note`, and the product's `SHA256SUMS` was not signed).
+
+
+**Push the images to Docker Hub (a step after the script, by hand).** The release images are public on Docker Hub as `kingres/kingres:<version>-pg18` and `kingres/kingres:<version>-pg19`, and `latest-pg18` and `latest-pg19` point to the newest release. Every release pushes its images there too, after the release pages exist. The image pushed is the published one:
+
+1. Load each published archive (`docker load -i kingres-<version>-pgNN-image.tar.gz`) after checking its SHA-256 against the signed `kingres-SHA256SUMS`.
+2. Tag it `kingres/kingres:<version>-pgNN` (the loaded image is `kingres:<version>-pgNN`) and push it.
+3. Move `latest-pg18` and `latest-pg19` to the new release (tag and push). There is no tag without the major.
+4. Check the label: `docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' kingres/kingres:<version>-pgNN` must be the commit of the tag.
+5. Log in only with `docker login --username <user> --password-stdin` (the token from a file or a prompt, never on a command line, never written into a repository file or a log) and `docker logout` right after the pushes.
+
+The archive stays on the release page: it is what the checksums and the signed note cover. `release.sh` prints these steps and never logs in or pushes. The images of 0.1.0 and 0.1.1 were pushed this way on 2026-11-28 (`0.1.0-pg18`, `0.1.0-pg19`, `0.1.1-pg18`, `0.1.1-pg19`, `latest-pg18`, `latest-pg19`; both `latest` tags are 0.1.1).
 **The tag of the verifier.** A KingresDB release makes only the product tags `kingres-<version>-pg18` and `kingres-<version>-pg19`; no separate `v<version>` tag is made. The signed release of the verifier (`kingres/verifier`, see its README) is therefore cut with `--tag kingres-<version>-pg18`.

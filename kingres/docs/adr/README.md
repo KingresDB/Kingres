@@ -14,7 +14,7 @@ An ADR records one decision: the context, the decision, its consequences and the
 | [0004](0004-postgresql-license-no-citus-code.md) | PostgreSQL License; no Citus code | Superseded by 0024 in its choice of licence | 2026-11-14 | 3 |
 | [0005](0005-wsl2-build-environment.md) | WSL2 as the build environment | Accepted | 2026-11-14 | 4 |
 | [0006](0006-sharding-mvp-first.md) | Sharding MVP first | Accepted | 2026-11-14 | 5 |
-| [0007](0007-fixed-hash-buckets.md) | Fixed hash buckets (default 1024; the implemented default is 128, see the note in the ADR) | Accepted | 2026-11-14 | - |
+| [0007](0007-fixed-hash-buckets.md) | Fixed hash buckets (default 128; the decision text says 1024, see the note in the ADR) | Accepted | 2026-11-14 | - |
 | [0008](0008-map-group-source-of-truth.md) | Map group in PostgreSQL is the source of truth; etcd only for leader election | Accepted; the Patroni and etcd parts are superseded by 0021 and 0018 | 2026-11-14 | - |
 | [0009](0009-two-phase-commit-no-global-snapshot.md) | 2PC without a global snapshot at first | Accepted | 2026-11-14 | - |
 | [0010](0010-writes-on-any-node.md) | Writes on any node: a primary per server and a router in the agent; no conflict-resolving multi-master | Accepted | 2026-11-14 | - |
@@ -37,6 +37,11 @@ An ADR records one decision: the context, the decision, its consequences and the
 | [0027](0027-transfers-are-staged-encrypted-files-run-as-the-requesting-role.md) | Exports are staged encrypted files, and transfers run as the role that asked | Accepted | 2026-11-23 | - |
 | [0028](0028-ledger-tables-are-carried-as-data-and-restart-their-chain.md) | Ledger tables are carried as data, and the imported ledger starts a new chain | Accepted | 2026-11-22 | - |
 | [0029](0029-third-party-extensions-come-from-a-registry-and-are-installed-cluster-wide.md) | Third-party extensions come from a registry and are installed cluster-wide, in one transaction | Accepted | 2026-11-23 | - |
+| [0030](0030-atomic-visibility-by-validated-snapshots.md) | Atomic visibility of distributed transactions by validating ordinary snapshots against durable per-participant evidence | Proposed | 2026-11-28 | - (would supersede 0009 in part) |
+| [0031](0031-what-atomic-visibility-guarantees-and-what-it-does-not.md) | What atomic visibility guarantees, and what it does not | Proposed | 2026-11-28 | - |
+| [0032](0032-phase-8-makes-no-core-patch.md) | Phase 8 makes no core patch; the hook design is a rejected alternative | Proposed | 2026-11-28 | - |
+| [0033](0033-multi-node-ledger-witnesses-then-a-bft-notary-of-checkpoints.md) | The multi-node ledger is witnesses and a BFT notary of checkpoints, in one release; no Raft, no replicated SQL | Proposed | 2026-11-28 | 8 (extends 0013) |
+| [0034](0034-phase-8-is-off-by-default-staged-and-has-a-kill-switch.md) | Phase 8 is off by default, staged, has a kill switch, and ships as one release with both parts | Proposed | 2026-11-28 | - |
 "Open decision #" refers to the table "Open decisions" in architecture.md.
 
 ## Statuses
