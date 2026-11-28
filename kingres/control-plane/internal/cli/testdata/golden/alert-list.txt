@@ -1,0 +1,2 @@
+ID  SEVERITY  STATE  TITLE                  SERVER  DATABASE  RAISED
+3   critical  open   Group without standby  -       sales     2026-11-28T08:00:00Z

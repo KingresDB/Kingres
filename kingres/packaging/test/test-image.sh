@@ -158,6 +158,7 @@ smoke_out="$(docker run --rm --read-only --tmpfs /tmp --cap-drop ALL \
 echo "${smoke_out}"
 check_smoke_output "image" "${major}" "${smoke_out}"
 check "kingres-verify runs" docker run --rm --entrypoint kingres-verify "${tag}" --help
+check "kingres-cli runs" docker run --rm --entrypoint kingres-cli "${tag}" version
 if [ "${node_down}" -eq 0 ]; then
     check_eq "kingresd reports its version" "${kversion}" \
         "$(curl -fsS "${base}/api/v1/setup/state" | sed -n 's/.*"version":"\([^"]*\)".*/\1/p')"

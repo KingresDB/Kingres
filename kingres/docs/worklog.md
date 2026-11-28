@@ -92,6 +92,37 @@ None of `architecture.md`. Of the design: the hook order with other extensions (
 ### Still open
 
 Phase 15 after this branch: the table-level rules of the classes (increment 3), the lock enforcement in `kingres_timepart`, `kingres_columnar`, `kingres_ledger` and `kingres_sketch`, the standby package check at registration and `extension_library_not_loaded` / `preload_differs` in `check_cluster`, the packaging of real extensions (recipes, digests, the copy step in `build-deb.sh` and the `Dockerfile`, `test-deb` and `test-image`), the pushdown for third-party extensions (increments 8 and 9), the operator guide (increment 10), reading `kingres.feature_set` in `getDatabaseFeatureSet`, a cluster test with kingresd over three servers, and the list of extensions that the owner approves.
+## 2026-11-28 (branch rpm-more): the RPM for the RHEL 10 family and Fedora
+
+### What was done
+
+- **Targets.** `kingres/packaging/rpm/targets.txt` lists the targets with the base image of each pinned by digest: `el9` (AlmaLinux 9, as before), `el10` (AlmaLinux 10.3), `fc44` and `fc45` (Fedora 44 and 45; Fedora 45 was released on 2026-11-03, Fedora 43 has days left and is not built). `build-rpm.sh --target T` builds in a container of that target and the file carries its dist tag (`.el9`, `.el10`, `.fc44`, `.fc45`); the Dockerfile, the build packages (`builder-packages.sh`), the spec (conditionals only for the login shell of the service user and the user/group provides Fedora's rpm requires), `make-rpm.sh` (rpmlint 1 and 2) and `check-reproducible.sh` take the target.
+- **Tests.** `test-rpm.sh` takes the target from the package name; `test-rpm-selinux.sh` reads the policy of each target with `sesearch`, `seinfo` and `matchpathcon` (27 checks); `test-release.sh` covers the targets (gates, builds, sums).
+- **Release script.** `release.sh` reads the targets from `targets.txt` of `kingres-18`, gates each commit's packaging files and target lines, builds every target for both majors, lists every file in the signed `kingres-SHA256SUMS` (1 GiB each) and requires one `package-rpm-<target>` check per target; `--skip-rpm` is as before.
+- **Documentation.** The install guide says which file for which system, the packaging and RPM READMEs, `releases.md`, the limitations and the changelog are updated; the per-platform digest hook for the extension packages is in `make-rpm.sh` and the RPM README.
+
+### How it was verified
+
+Docker in WSL2, the pinned images. `test-rpm.sh`: 375 passed, 0 failed on each of el9, el10, fc44 and fc45 for each of the two majors (eight runs, with the other major's package and a second release); `test-rpm-selinux.sh`: 27 passed, 0 failed on each of the eight packages; rpmlint 0 errors on all; `check-reproducible.sh` twice without cache: identical on el10 and fc45 (PostgreSQL 18); `test-release.sh` all checks pass. The el9 package was compared with the one the old packaging makes from the same tree: the files, scriptlets, requires and changelog are identical except the commit stamp in `kingresd`, `kingres-watchdog` and `BUILD-INFO`.
+
+### Needs-verification items
+
+- Nothing was run with SELinux enforcing (WSL2 has no SELinux): the labels, the transition and the domain rules were read from the policy of each target.
+- Rocky Linux and RHEL themselves, Fedora 43 and earlier were not built or run.
+
+### Decisions and deviations
+
+- **rpmlint on el10 comes from EPEL** (AlmaLinux 10 has none in BaseOS, AppStream or CRB); EPEL is enabled for that one install only and nothing from it is a build or run-time dependency of the package.
+- **The Fedora targets compile with `-std=gnu17`.** GCC 15 and later default to C23, which refuses `extern pg_noreturn void` (PostgreSQL 19's `[[noreturn]]` must come first) in `kingres_columnar` (4 places) and `kingres_shard` (`placement_check.h`); the packaging does not change the extensions. The source fix is five lines and is reported to the owner of those files.
+- The el9 package keeps `/sbin/nologin` and has no user/group provides, so that it stays what it was; the other targets use `/usr/sbin/nologin`, and Fedora provides `user(kingres)` and `group(kingres)`.
+
+### Still open
+
+- The extension packages (pgvector, pg_cron, pgaudit) need one digest set per platform (`el9`, `el10`, `fc44`, `fc45`) before they can be built for the RPM targets.
+- The source fix for the C23 placement of `pg_noreturn`, after which the Fedora compiler setting can go.
+
+---
+
 ## 2026-11-28 (branch docs-011): the patch release 0.1.1 is published
 
 ### What was done

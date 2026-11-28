@@ -4,9 +4,9 @@
 #
 # kingres/packaging/rpm/make-rpm.sh
 #
-# Build kingres-pg<major>-<version>-<revision>.el9.x86_64.rpm from the tree that
+# Build kingres-pg<major>-<version>-<revision><dist>.x86_64.rpm from the tree that
 # kingres/packaging/build/build.sh staged (the RPM twin of deb/build-deb.sh).  It runs on
-# the RHEL 9 family (the Dockerfile of this directory is the builder) and needs rpm-build,
+# the RHEL family or Fedora, in a container of the target (the Dockerfile of this directory is the builder; the dist tag comes from it), and needs rpm-build,
 # and rpmlint for --lint.  No source is compiled here: the package is the staged tree plus
 # the files of this directory and of deb/ (unit, settings, copyright), assembled into a
 # package root in the same layout as the Debian package, and described by kingres.spec.
@@ -96,6 +96,17 @@ if [ -x "${root}${prefix}/bin/kingres-verify" ]; then
     ln -s "${prefix}/bin/kingres-verify" "${root}/usr/bin/kingres-verify"
     printf '%s\n' '/usr/bin/kingres-verify' '/usr/share/man/man1/kingres-verify.1*' >>"${optional}"
 fi
+# HOOK: extension packages and their digest sets, per platform.  The ABI of a third-party
+# extension (pgvector, pg_cron, pgaudit; branch p15-pkg) is compiled against the staged
+# pg_config of THIS build, with this target's compiler, so its binary differs from the one of
+# the Debian package and from every other target's: the registry of the extensions needs one
+# digest set per platform, keyed by the target of rpm/targets.txt (el9, el10, fc44, fc45; the
+# key is in $KINGRES_PLATFORM in the builder and is the dist tag without its dot).  When the
+# extension packaging is merged: build each extension here, for the target, with
+# ${KINGRES_PLATFORM}, compare it with the digests of that platform, and make the package
+# kingres-pg<major>-<extension> with the same dist tag.  A target that has no digest set yet
+# builds no extension package and says so; no extension is built by this script today.
+
 # HOOK: kingres-cli.  A program of the product that is not tied to a PostgreSQL major.  When
 # build.sh stages it as bin/kingres-cli it is linked into /usr/bin like kingresd, and its
 # manual page (written by build/man-pages.sh) is listed.  If the project makes a package of
@@ -129,7 +140,29 @@ doc="${root}/usr/share/doc/kingres"
 sed 's#^\( *\)usr/share/doc/kingres/README.Debian$#&\n\1usr/share/doc/kingres/README.rpm#' "${deb}/copyright" >"${work}/rpm-copyright"
 grep -q 'usr/share/doc/kingres/README.rpm' "${work}/rpm-copyright" || die "README.rpm was not added to the copyright file"
 install -D -m 0644 "${work}/rpm-copyright" "${doc}/copyright"
-install -D -m 0644 "${here}/README.rpm" "${doc}/README.rpm"
+# README.rpm is written for el9 (the text of the first RPM); the other targets get the same text with
+# the name of their system, their dist tag and the policy that was read for them.  For el9 the file is
+# copied as it is, so that the el9 package is what it was before the other targets were added.
+platform="${KINGRES_PLATFORM:-el9}"
+case "${platform}" in
+    el9)  readme_label="the RHEL 9 family (AlmaLinux 9, Rocky Linux 9)"; readme_policy="AlmaLinux 9 (selinux-policy-targeted 38.1.86)" ;;
+    el10) readme_label="the RHEL 10 family (AlmaLinux 10, Rocky Linux 10)"; readme_policy="AlmaLinux 10 (selinux-policy-targeted 42.1.27)" ;;
+    fc44) readme_label="Fedora 44"; readme_policy="Fedora 44 (selinux-policy-targeted 44.12)" ;;
+    fc45) readme_label="Fedora 45"; readme_policy="Fedora 45 (selinux-policy-targeted 45.26)" ;;
+    *)    readme_label="this system (${platform})"; readme_policy="this system (its selinux-policy-targeted)" ;;
+esac
+if [ "${platform}" = el9 ]; then
+    cp "${here}/README.rpm" "${work}/README.rpm"
+else
+    title="KingresDB for ${readme_label}"
+    {
+        printf '%s\n' "${title}"
+        printf '%*s\n' "${#title}" '' | tr ' ' '='
+        tail -n +3 "${here}/README.rpm" | sed -e "s#\.el9\.x86_64\.rpm#.${platform}.x86_64.rpm#g" \
+            -e "s#policy of AlmaLinux 9 (selinux-policy-targeted 38.1.86)#policy of ${readme_policy}#"
+    } >"${work}/README.rpm"
+fi
+install -D -m 0644 "${work}/README.rpm" "${doc}/README.rpm"
 for f in AGPL-3.0.txt DEPENDENCIES.control-plane.md DEPENDENCIES.web.md; do
     [ -f "${info}/doc/${f}" ] || die "${info}/doc/${f} is missing; run build/build.sh again"
     install -D -m 0644 "${info}/doc/${f}" "${doc}/${f}"
@@ -188,5 +221,24 @@ if [ "${lint}" -eq 1 ]; then
     command -v rpmlint >/dev/null || die "rpmlint is not installed"
     # rpmlint exits non-zero for errors only; warnings are listed (the accepted ones are
     # filtered in rpmlintrc, each with its reason).
-    rpmlint -f "${here}/rpmlintrc" "${rpm_file}" | tee "${out}/rpmlint.txt" || die "rpmlint reported errors (see ${out}/rpmlint.txt)"
+    # rpmlint 1.x (el9) takes the filter file with -f, rpmlint 2.x (el10, Fedora) with -r.
+    # The filters are one list for both: a filter that one version of rpmlint never reports (it has no such
+    # check) is not an error (--ignore-unused-rpmlintrc, rpmlint 2 only).
+    # The help text is read into a variable first (a pipe into grep -q under pipefail can fail on SIGPIPE).
+    lint_help="$(rpmlint --help 2>&1 || true)"
+    case "${lint_help}" in
+        *"-r RPMLINTRC"*) rc_opt=(-r "${here}/rpmlintrc" --ignore-unused-rpmlintrc) ;;
+        *)                rc_opt=(-f "${here}/rpmlintrc") ;;
+    esac
+    # rpmlint may come from a repository that is not the distribution's (EPEL on el10): it checks a COPY of
+    # the package, and the package that is delivered must be the same bytes afterwards.
+    sum_before="$(sha256sum "${rpm_file}" | cut -d' ' -f1)"
+    lint_dir="${work}/lint-copy"
+    rm -rf "${lint_dir}"
+    mkdir -p "${lint_dir}"
+    cp "${rpm_file}" "${lint_dir}/"
+    rpmlint --version | head -1 | tee "${out}/rpmlint.txt"
+    rpmlint "${rc_opt[@]}" "${lint_dir}/$(basename "${rpm_file}")" | tee -a "${out}/rpmlint.txt" || die "rpmlint reported errors (see ${out}/rpmlint.txt)"
+    [ "$(sha256sum "${rpm_file}" | cut -d' ' -f1)" = "${sum_before}" ] || die "the package changed while rpmlint ran"
+    echo "package sha256 before and after rpmlint: ${sum_before}" | tee -a "${out}/rpmlint.txt"
 fi

@@ -35,3 +35,24 @@ addFilter("spelling-error .* timepart")
 # PostgreSQL's own use of SSL_CTX_set_cipher_list (the ssl_ciphers setting); the system-wide crypto
 # policy is not bypassed, and the setting is the administrator's.
 addFilter("crypto-policy-non-compliance-openssl")
+
+# ---- messages of rpmlint 2 (el10 and Fedora; rpmlint 1.11 of el9 has no such checks) ----
+# Libraries are 0644 in this package, as in the Debian package (Debian policy; lintian checks it); the
+# dynamic loader does not need the execute bit, and the private libpq is found by RUNPATH.  Changing
+# the mode only for some targets would make the files of the targets differ for no reason.
+addFilter("shared-library-not-executable")
+# PostgreSQL's programs are built as the project's recipe builds them (build/build.sh, the same
+# flags on every target and in the Debian package); rpmlint 2 suggests position independent executables.
+addFilter("position-independent-executable-suggested")
+# The user and group kingres get the next free system id on each installation (no fixed uid or gid,
+# as in the Debian package; README.rpm says to chown data that is copied to another host), so the
+# package cannot name an id from the static range.
+addFilter("non-standard-uid")
+addFilter("non-standard-gid")
+# The Fedora dictionary of rpmlint 2 does not know the possessive "distribution's" of the description
+# ("does not interfere with the distribution's PostgreSQL packages"); the text is the same on every
+# target and is not reworded for one checker.
+addFilter("spelling-error .* distribution's")
+# rpmlint 1.11 (el9) opens the URL tag to check it, so the result depends on the network of the build
+# machine ("handshake operation timed out" was seen once); the URL is the project's repository.
+addFilter("invalid-url")

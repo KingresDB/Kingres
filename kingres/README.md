@@ -61,7 +61,7 @@ The repository root is the PostgreSQL source tree (the fork). KingresDB's own co
 | `contrib/kingres_timepart/` | Time partitioning (SQL and PL/pgSQL): partitions created ahead of time and retention by policy, for ordinary tables and for user-partitioned distributed tables; old partitions can be converted to columnar storage and back. The control plane has policies and a scheduler for it. |
 | `kingres/api/` | The OpenAPI contract (`openapi.yaml`). The REST API and the web client are generated from or checked against it. |
 | `kingres/extensions/` | The registry of the extensions that may be switched on (phase 15): `extensions.yaml` (reviewed like code; only the entries the owner approved and the refused ones), a recipe per supported entry, and the generated C header for `kingres_shard`. No binary is kept in git. |
-| `kingres/control-plane/` | Go code: `kingresd` (agent, manager, client router, REST API) and `kingres-watchdog`; `kingres-cli` is planned and not built. |
+| `kingres/control-plane/` | Go code: `kingresd` (agent, manager, client router, REST API) and `kingres-watchdog`; `kingres-cli` is its command-line client (`cmd/kingres-cli`). |
 | `kingres/web/` | The admin panel: Vue 3 and TypeScript single-page application. |
 | `kingres/verifier/` | Standalone command-line verifier for ledger digests and proofs. It does not trust the database. |
 | `kingres/packaging/` | The single `kingres` package: `.deb`, Docker image, systemd unit, the release script. |

@@ -1,0 +1,11 @@
+name                 prod
+health               degraded
+version              0.1.0
+databases            2
+open alerts          1
+manager leader       10.0.0.2
+map group available  true
+servers              {"draining":1,"live":1}
+rebalance needed     true
+rebalance running    false
+updated              2026-11-28T10:00:00Z

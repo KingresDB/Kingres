@@ -9,7 +9,7 @@ KingresDB is released for two PostgreSQL majors at the same time. Choose one; a 
 | Product branch | `kingres-18` | `kingres-19` |
 | Git tag of a release | `kingres-<version>-pg18` | `kingres-<version>-pg19` |
 | Debian package | `kingres_<version>+pg18-<revision>_amd64.deb` | `kingres_<version>+pg19-<revision>_amd64.deb` |
-| RPM (RHEL 9 family), from the release after 0.1.1 | `kingres-pg18-<version>-<revision>.el9.x86_64.rpm` | `kingres-pg19-<version>-<revision>.el9.x86_64.rpm` |
+| RPM (RHEL 9 and 10 families, Fedora 44 and 45; one file per system), from the release after 0.1.1 | `kingres-pg18-<version>-<revision><dist>.x86_64.rpm`, `<dist>` = `.el9`, `.el10`, `.fc44` or `.fc45` | `kingres-pg19-<version>-<revision><dist>.x86_64.rpm` |
 | Container image | `kingres:<version>-pg18` | `kingres:<version>-pg19` |
 | What the server reports | `18.x (KingresDB <version>)` | `19.x (KingresDB <version>)` |
 
@@ -95,22 +95,31 @@ All settings of `kingresd` are listed in [../../control-plane/README.md](../../c
 
 **Removing.** `apt remove kingres` stops the node and removes the programs; data, settings and the user stay, and installing again brings the same cluster back. `apt purge kingres` also deletes `/var/lib/kingres` (every database of the node, the certificates, the audit log). Take a backup first.
 
-## From the RPM package (RHEL 9 family)
+## From the RPM package (RHEL 9 and 10 families, Fedora)
 
-From the release after 0.1.1. Supported: AlmaLinux 9 on amd64 (the package is built and tested there; Rocky Linux 9 and RHEL 9 are binary compatible but were not run). Install it with dnf so that the run-time libraries of the distribution come along; the installation itself needs no network once they are there:
+From the release after 0.1.1. There is one file per system, because each is built in a container of that system and links against its libraries; take the file whose dist tag is yours (`cat /etc/os-release`):
+
+| Your system | File to take (PostgreSQL 18; `kingres-pg19-...` for 19) |
+|---|---|
+| RHEL 9, AlmaLinux 9, Rocky Linux 9 | `kingres-pg18-<version>-<revision>.el9.x86_64.rpm` |
+| RHEL 10, AlmaLinux 10, Rocky Linux 10 | `kingres-pg18-<version>-<revision>.el10.x86_64.rpm` |
+| Fedora 44 | `kingres-pg18-<version>-<revision>.fc44.x86_64.rpm` |
+| Fedora 45 | `kingres-pg18-<version>-<revision>.fc45.x86_64.rpm` |
+
+amd64 only. Do not take the file of another system: it is neither built nor tested for yours (the programs link against the glibc and the libraries of the system they were built in, and `dnf` checks the library names in the dependencies, not whether another release's build will run). The packages are built and tested on AlmaLinux 9, AlmaLinux 10 and Fedora 44 and 45; Rocky Linux and RHEL are binary compatible with AlmaLinux of the same major, but were not run. Fedora 43 and earlier are not built (a Fedora release is supported for about 13 months). Install it with dnf so that the run-time libraries of the distribution come along; the installation itself needs no network once they are there:
 
 ```
-sudo dnf install ./kingres-pg18-<version>-<revision>.el9.x86_64.rpm
+sudo dnf install ./kingres-pg18-<version>-<revision>.el9.x86_64.rpm      # or .el10, .fc44, .fc45
 ```
 
 It does what the Debian package does (same layout under `/opt/kingres`, same commands in `/usr/bin`, the service `kingres.service` enabled and started, the node uninitialized with its console on `127.0.0.1:8091`, settings in `/etc/kingres/` that an upgrade does not overwrite, state in `/var/lib/kingres`), with these differences:
 
 - **The major is in the name**: `kingres-pg18` and `kingres-pg19`. The two conflict, so `dnf` refuses one over the other before it changes anything, and the package also refuses a data directory of the other major that stays after a removal. There is no procedure yet to move a cluster between majors ([upgrade.md](upgrade.md)).
-- **Upgrade** is `sudo dnf install ./kingres-pg18-<new>.rpm`; the service restarts, the data is not touched. A settings file you changed is kept; a changed default is written next to it as `*.rpmnew`.
+- **Upgrade** is `sudo dnf install ./kingres-pg18-<new>.rpm`; the service restarts, the data is not touched. A settings file you changed is kept; a changed default is written next to it as `*.rpmnew`. After an upgrade of the operating system to the next release (for example Fedora 44 to 45, or AlmaLinux 9 to 10), install the file of the new system: the one you have was built for the old one.
 - **Remove**: `sudo dnf remove kingres-pg18` stops the node and removes the programs; data, user and group stay (a settings file you changed stays as `*.rpmsave`, one you did not change is removed with the package). **RPM has no purge**: to delete everything, after the removal, `sudo rm -rf /var/lib/kingres /etc/kingres && sudo userdel kingres` (every database of the node, the certificates and the audit log go; take a backup first).
-- **Firewall and SELinux**: the package opens no port; open 8091 (console), 8092 (server-to-server API) and 5432 (database) with `firewall-cmd` where other machines must reach them. The service runs under SELinux in enforcing mode without a policy module of its own (this was derived from the distribution's policy, not run with enforcing SELinux). The details are in [../../packaging/rpm/README.md](../../packaging/rpm/README.md).
+- **Firewall and SELinux**: the package opens no port; open 8091 (console), 8092 (server-to-server API) and 5432 (database) with `firewall-cmd` where other machines must reach them. The service runs under SELinux in enforcing mode without a policy module of its own (this was derived from the policy of each system, which was read with `sesearch` on all four, and not run with enforcing SELinux). The details are in [../../packaging/rpm/README.md](../../packaging/rpm/README.md).
 
-Check the package with `kingres-verify release verify` and the release key before you install it ([above](#download-a-release)): `--binary kingres-pg18-<version>-<revision>.el9.x86_64.rpm`.
+Check the package with `kingres-verify release verify` and the release key before you install it ([above](#download-a-release)): `--binary kingres-pg18-<version>-<revision>.el9.x86_64.rpm` (the file you took).
 
 ## From a container image
 
