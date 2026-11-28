@@ -5,6 +5,7 @@ package clustertest_test
 
 import (
 	"context"
+	"os"
 	"regexp"
 	"sort"
 	"strconv"
@@ -163,14 +164,8 @@ func putPreload(t *testing.T, leader *clustertest.Node, libs []string, restart b
 func TestPreloadChangeOrderAndRollbackOnACluster(t *testing.T) {
 	// The test adds a library that the registry lists and that is not in the fixed head. Since 0.1.0 the head holds pg_stat_statements, the only library
 	// that the registry has, so there is nothing to add until the first extension that needs its library (pgaudit, pg_cron) is in the registry.
-	extra := false
-	for _, l := range extregistry.Default().PreloadLibraries() {
-		if !strings.Contains(","+instance.PreloadLibraries+",", ","+l+",") {
-			extra = true
-		}
-	}
-	if !extra {
-		t.Skip("no entry of the registry has a library outside the fixed head of the preload list (pg_stat_statements is in it); the first extension that needs preload turns this test on")
+	if extraLibrary() == "" {
+		t.Skip("no entry of the registry has a library outside the fixed head of the preload list and the test hook of kingresd is not set (KINGRES_TEST_PRELOAD_LIBRARY)")
 	}
 	c := sharedCluster(t)
 	leader := c.Nodes[0]
@@ -311,8 +306,12 @@ func TestPreloadChangeOrderAndRollbackOnACluster(t *testing.T) {
 	t.Logf("instances %s", strings.Join(names, ","))
 }
 
-// extraLibrary is a library that the registry lets an operator add and that is not in the fixed head.
+// extraLibrary is a library that the registry lets an operator add and that is not in the fixed head: the one of the test hook of kingresd, or one of the
+// registry that is shipped.
 func extraLibrary() string {
+	if l := os.Getenv("KINGRES_TEST_PRELOAD_LIBRARY"); l != "" {
+		return l
+	}
 	for _, l := range extregistry.Default().PreloadLibraries() {
 		if !strings.Contains(","+instance.PreloadLibraries+",", ","+l+",") {
 			return l

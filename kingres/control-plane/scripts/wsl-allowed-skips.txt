@@ -33,4 +33,3 @@ TestBothSidesCarryTheSameData the registry files of kingres/extensions are not b
 TestRunCheckFailsOnAStaleFile the registry files of kingres/extensions are not beside a test binary that runs outside the source tree
 TestEverySupportedEntryHasARecipe the registry files of kingres/extensions are not beside a test binary that runs outside the source tree
 TestIntegrationClusterExtAgainstTheShardingExtension the installation has no kingres_shard 0.10 (an installation made before phase 15 has no extension seam to test)
-TestPreloadChangeOrderAndRollbackOnACluster no entry of the registry has a library outside the fixed head of the preload list (pg_stat_statements is in it); the first extension that needs preload turns it on
