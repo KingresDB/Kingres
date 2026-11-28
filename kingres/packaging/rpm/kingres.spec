@@ -34,6 +34,8 @@
 #   - library package names: none here (rpm finds the run-time dependencies itself from the
 #     programs; the -devel names of the build are in builder-packages.sh)
 #   - systemd macros: the same on all targets (systemd-rpm-macros)
+#   - the user and group provides on Fedora (its rpm requires user(kingres) and group(kingres) of a package
+#     that owns files as that user; the %pre makes them, so the package provides them)
 #   - the login shell of the service user: /sbin/nologin on el9 (kept, so that the el9
 #     package is the same as before the other targets were added), /usr/sbin/nologin on
 #     the targets where /sbin is a link to /usr/sbin by design (el10, Fedora)
@@ -85,6 +87,13 @@ Conflicts:      kingres-pg18
 %endif
 Provides:       kingres = %{version}-%{release}
 Provides:       kingres-pg-major = %{pg_major}
+%if 0%{?fedora}
+# Fedora's rpm makes a package that owns files as a user or group require "user(NAME)" and "group(NAME)"
+# (the sysusers dependency generator); this package makes the user and the group in %pre, so it
+# provides them itself.  The RHEL family has no such requirement, and its package stays as it was.
+Provides:       user(kingres)
+Provides:       group(kingres)
+%endif
 
 # Run-time libraries are found by rpm itself from the programs of the package
 # (AutoReq), and they are all packages of the distribution (BaseOS and AppStream).
