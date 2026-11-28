@@ -227,7 +227,17 @@ func TestCLIEndToEnd(t *testing.T) {
 			t.Fatal("test setup: the victim must be neither the leader nor the front")
 		}
 		r.ok("server", "drain-preview", victim.Host)
-		r.ok("server", "drain", victim.Host, "--remove-when-done", "--acknowledge-local-data", "--wait", "--wait-timeout", "25m")
+		// The standbys of a new cluster may still be coming up: the drain is refused with 409 group_degraded until
+		// they are healthy (exit code 7), and the operator repeats it.
+		for end := time.Now().Add(5 * time.Minute); ; time.Sleep(3 * time.Second) {
+			code, out, errs := r.do("server", "drain", victim.Host, "--remove-when-done", "--acknowledge-local-data", "--wait", "--wait-timeout", "25m")
+			if code == 0 {
+				break
+			}
+			if code != cli.ExitConflict || !strings.Contains(errs, "group_degraded") || time.Now().After(end) {
+				t.Fatalf("server drain: exit %d stdout: %s stderr: %s", code, out, errs)
+			}
+		}
 		// The removal is the task that --remove-when-done makes after the drain task has ended: wait for the server
 		// to go, and ask for the removal with the CLI if it has not started.
 		var servers []any
