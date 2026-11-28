@@ -100,6 +100,12 @@ my @wrong = (
 	# a second outer join whose ON clause equates its table with both keys again must not align the arm of the first one
 	[ 'closed, rows, two outer joins that each equate both keys', q{SELECT a.k AS ak, b.k AS bk, c.k AS ck, d.k AS dk FROM public.a CROSS JOIN public.b LEFT JOIN public.c ON c.k = a.k AND c.k = b.k LEFT JOIN public.d ON d.k = a.k AND d.k = b.k WHERE a.k <= 6 AND b.k <= 6 ORDER BY 1, 2}, 1 ],
 	[ 'partial aggregation, two outer joins that each equate both keys', q{SELECT count(*), count(c.k), count(d.k) FROM public.a CROSS JOIN public.b LEFT JOIN public.c ON c.k = a.k AND c.k = b.k LEFT JOIN public.d ON d.k = a.k AND d.k = b.k}, 0 ],
+	# the key link split over three levels: the second ON clause links d to c and to b, c to a
+	[ 'closed, rows, the key link split over three levels', q{SELECT a.k AS ak, b.k AS bk, c.k AS ck, d.k AS dk FROM public.a CROSS JOIN public.b LEFT JOIN public.c ON c.k = a.k LEFT JOIN public.d ON d.k = c.k AND d.k = b.k WHERE a.k <= 6 AND b.k <= 6 ORDER BY 1, 2}, 1 ],
+	[ 'partial aggregation, the key link split over three levels', q{SELECT count(*), count(d.k) FROM public.a CROSS JOIN public.b LEFT JOIN public.c ON c.k = a.k LEFT JOIN public.d ON d.k = c.k AND d.k = b.k}, 0 ],
+	# RIGHT and FULL versions of two outer joins
+	[ 'closed, rows, two RIGHT JOINs', q{SELECT a.k AS ak, b.k AS bk, c.k AS ck, d.k AS dk FROM public.d RIGHT JOIN (public.c RIGHT JOIN (public.a CROSS JOIN public.b) ON c.k = a.k AND c.k = b.k) ON d.k = a.k AND d.k = b.k WHERE a.k <= 6 AND b.k <= 6 ORDER BY 1, 2}, 1 ],
+	[ 'partial aggregation, two FULL JOINs', q{SELECT count(*), count(c.k), count(d.k) FROM ((public.a CROSS JOIN public.b) FULL JOIN public.c ON c.k = a.k AND c.k = b.k) FULL JOIN public.d ON d.k = a.k AND d.k = b.k WHERE a.k <= 6 AND b.k <= 6}, 0 ],
 	# a partial aggregation
 	[ 'partial aggregation, count(*)', q{SELECT count(*) FROM public.a CROSS JOIN public.b LEFT JOIN public.c ON c.k = a.k AND c.k = b.k}, 0 ],
 	[ 'partial aggregation, count of the matched', q{SELECT count(*), count(c.k), sum(a.x + b.y) FROM public.a CROSS JOIN public.b LEFT JOIN public.c ON c.k = a.k AND c.k = b.k}, 0 ],
@@ -158,6 +164,10 @@ my @pushed = (
 	[ 'a chain of left joins, count', q{SELECT count(*), count(c.k) FROM public.a LEFT JOIN public.b ON b.k = a.k LEFT JOIN public.c ON c.k = a.k AND c.k = b.k}, 0 ],
 	[ 'a chain of left joins, a window', q{SELECT a.k, c.z, row_number() OVER (ORDER BY a.k) FROM public.a LEFT JOIN public.b ON b.k = a.k LEFT JOIN public.c ON c.k = a.k AND c.k = b.k}, 0 ],
 	[ 'a plain left join', q{SELECT a.k AS ak, c.z FROM public.a LEFT JOIN public.c ON c.k = a.k WHERE a.k <= 40 ORDER BY 1}, 1 ],
+	# an arm that is an outer join pairing its own tables, under another LEFT JOIN; a nested LEFT JOIN on the key of the nullable table
+	[ 'an arm that is an outer join pairing its tables', q{SELECT a.k AS ak, b.k AS bk, c.k AS ck, d.k AS dk FROM public.a LEFT JOIN public.c ON c.k = a.k LEFT JOIN public.b ON b.k = c.k LEFT JOIN public.d ON d.k = a.k AND d.k = b.k WHERE a.k <= 40 ORDER BY 1, 2}, 1 ],
+	[ 'a nested LEFT JOIN on the key of the nullable table', q{SELECT a.k AS ak, c.k AS ck, d.k AS dk FROM public.a LEFT JOIN public.c ON c.k = a.k LEFT JOIN public.d ON d.k = c.k WHERE a.k <= 40 ORDER BY 1, 2}, 1 ],
+	[ 'a nested LEFT JOIN, count', q{SELECT count(*), count(d.k) FROM public.a LEFT JOIN public.c ON c.k = a.k LEFT JOIN public.d ON d.k = c.k}, 0 ],
 	# inner joins of the same tables (the ON clause of an inner join does pair the tables)
 	[ 'inner join of the same tables, rows', q{SELECT a.k AS ak, b.k AS bk, c.z FROM public.a CROSS JOIN public.b JOIN public.c ON c.k = a.k AND c.k = b.k WHERE a.k <= 40 ORDER BY 1, 2}, 1 ],
 	[ 'inner join of the same tables, count', q{SELECT count(*) FROM public.a CROSS JOIN public.b JOIN public.c ON c.k = a.k AND c.k = b.k}, 0 ],
