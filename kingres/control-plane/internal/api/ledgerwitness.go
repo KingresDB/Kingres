@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package api
+
+import "time"
+
+// The schemas of the witnesses of the ledger (contract 0.35.0; design phase8-multinode-ledger.md, ADR 0033). A witness is public information: its
+// verifier key is public and no secret is part of any of these types.
+
+// LedgerWitness is a witness as the API shows it, with what the leader knows of it over the aggregate logs.
+type LedgerWitness struct {
+	ID                       int64   `json:"id"`
+	Name                     string  `json:"name"`
+	SubmissionURL            string  `json:"submissionUrl"`
+	MonitorURL               *string `json:"monitorUrl"`
+	VKey                     string  `json:"vkey"`
+	Operator                 string  `json:"operator"`
+	IndependentOfLogOperator bool    `json:"independentOfLogOperator"`
+	Enabled                  bool    `json:"enabled"`
+	// Status is never, ok, lagging, unreachable or refused.
+	Status string `json:"status"`
+	// LastCosignedSize is the largest size of an aggregate log that the witness cosigned (0 when none); LagSize is how far the newest checkpoint is above it.
+	LastCosignedSize int64      `json:"lastCosignedSize"`
+	LastCosignedAt   *time.Time `json:"lastCosignedAt"`
+	LagSize          int64      `json:"lagSize"`
+	LastError        *string    `json:"lastError"`
+	// Refusal is what the witness said when it refused a checkpoint (a fork or a rollback); null when it did not.
+	Refusal *string `json:"refusal"`
+}
+
+// LedgerWitnessSettings are the settings of the witness policy.
+type LedgerWitnessSettings struct {
+	// Threshold is k; 0 means no policy (the witnesses are still asked and no alert about the threshold is raised).
+	Threshold                 int `json:"threshold"`
+	MaxCosignatureAgeSeconds  int `json:"maxCosignatureAgeSeconds"`
+	MaxCosignatureSkewSeconds int `json:"maxCosignatureSkewSeconds"`
+	AssumedColluding          int `json:"assumedColluding"`
+}
+
+// LedgerWitnessSummary says what the list adds up to.
+type LedgerWitnessSummary struct {
+	Listed int `json:"listed"`
+	// Enabled are the witnesses that are asked; Independent are the enabled ones that the operator stated are independent of the log operator.
+	Enabled     int      `json:"enabled"`
+	Independent int      `json:"independent"`
+	PolicyValid bool     `json:"policyValid"`
+	PolicyError *string  `json:"policyError"`
+	Warnings    []string `json:"warnings"`
+	// Statement is the sentence that the console shows next to the counts (what the witnesses prove and do not prove).
+	Statement string `json:"statement"`
+}
+
+// LedgerWitnessList is the answer of listLedgerWitnesses.
+type LedgerWitnessList struct {
+	Items    []LedgerWitness       `json:"items"`
+	Settings LedgerWitnessSettings `json:"settings"`
+	Summary  LedgerWitnessSummary  `json:"summary"`
+}
+
+// LedgerWitnessCreate is the body of addLedgerWitness.
+type LedgerWitnessCreate struct {
+	Name                     string  `json:"name"`
+	SubmissionURL            string  `json:"submissionUrl"`
+	MonitorURL               *string `json:"monitorUrl"`
+	VKey                     string  `json:"vkey"`
+	Operator                 string  `json:"operator"`
+	IndependentOfLogOperator bool    `json:"independentOfLogOperator"`
+	Enabled                  bool    `json:"enabled"`
+}
+
+// LedgerWitnessUpdate is the body of updateLedgerWitness; a nil member is left as it is. The key cannot change (a new key is a new witness). An
+// empty monitorUrl removes the monitoring URL.
+type LedgerWitnessUpdate struct {
+	Name                     *string `json:"name"`
+	SubmissionURL            *string `json:"submissionUrl"`
+	MonitorURL               *string `json:"monitorUrl"`
+	Operator                 *string `json:"operator"`
+	IndependentOfLogOperator *bool   `json:"independentOfLogOperator"`
+	Enabled                  *bool   `json:"enabled"`
+}
+
+// LedgerWitnessSettingsUpdate is the body of updateLedgerWitnessSettings; a nil member is left as it is.
+type LedgerWitnessSettingsUpdate struct {
+	Threshold                 *int `json:"threshold"`
+	MaxCosignatureAgeSeconds  *int `json:"maxCosignatureAgeSeconds"`
+	MaxCosignatureSkewSeconds *int `json:"maxCosignatureSkewSeconds"`
+	AssumedColluding          *int `json:"assumedColluding"`
+}
+
+// LedgerWitnessPolicy is the answer of getLedgerWitnessPolicy: the member of a trust file that an auditor who chooses to trust these witnesses adds
+// (kingres-verify reads it as it is).
+type LedgerWitnessPolicy struct {
+	// WitnessPolicy is the value of the member "witness_policy" of the trust file.
+	WitnessPolicy map[string]any `json:"witnessPolicy"`
+	// Member is the member as text, ready to paste into the trust file: "witness_policy": {...}.
+	Member   string   `json:"member"`
+	Warnings []string `json:"warnings"`
+	Note     string   `json:"note"`
+}
+
+// LedgerWitnessCosignature is a cosignature that a checkpoint of the aggregate carries.
+type LedgerWitnessCosignature struct {
+	Witness     string    `json:"witness"`
+	Time        time.Time `json:"time"`
+	Independent bool      `json:"independent"`
+	// Valid is true when the cosignature verified now under the key of the witness over the text of the checkpoint (only those are stored).
+	Valid bool `json:"valid"`
+}
+
+// LedgerAggregateWitnesses is what the cosignatures of an aggregate checkpoint add up to under the settings.
+type LedgerAggregateWitnesses struct {
+	Listed      int `json:"listed"`
+	Cosigned    int `json:"cosigned"`
+	Counted     int `json:"counted"`
+	Threshold   int `json:"threshold"`
+	Independent int `json:"independent"`
+	// Newest is the time of the newest cosignature; null when there is none.
+	Newest *time.Time `json:"newest"`
+}

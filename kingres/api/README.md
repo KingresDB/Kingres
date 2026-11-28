@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # KingresDB management REST API
 
-`openapi.yaml` (OpenAPI 3.1, version 0.34.0) is the contract between the Go backend (`kingresd`) and the
+`openapi.yaml` (OpenAPI 3.1, version 0.35.0) is the contract between the Go backend (`kingresd`) and the
 Vue/TypeScript panel and, when it is built, the planned `kingres-cli` (it does not exist yet). Lint it and run the mechanical rule check with:
 
 ```
@@ -392,6 +392,30 @@ Where the architecture document leaves something open, the simplest option was c
     range and the cluster's replica count.
 
 ## Changelog
+
+### 0.35.0
+
+Revision for the witnesses of the ledger (multi-node ledger, increment L-3). Summary for the panel and for `kingres-cli`:
+6 operations added (184 operations, 146 paths); **four audit actions, three alert kinds and one problem code added**; two optional members added to
+`LedgerAggregate`.
+
+#### Breaking
+
+None.
+
+#### Additive
+
+This revision is additive.
+
+- `listLedgerWitnesses` (`GET /ledger/witnesses`), `addLedgerWitness` (`POST`), `updateLedgerWitness` (`PATCH /ledger/witnesses/{witnessId}`), `removeLedgerWitness` (`DELETE`), `updateLedgerWitnessSettings` (`PUT /ledger/witness-settings`) and `getLedgerWitnessPolicy` (`GET /ledger/witness-policy`). Tag `Ledger`; the reads are `kingres_readonly`, the changes `kingres_admin`; all run on the manager leader.
+- `LedgerAggregate` gains the optional `witnessCosignatures` and `witnessSummary`; they are absent when the cluster lists no witness. The checkpoint file of the publication carries the cosignature lines of the witnesses as extra signature lines after those of the log.
+- `AuditAction` gains `addLedgerWitness`, `updateLedgerWitness`, `removeLedgerWitness` and `updateLedgerWitnessSettings`. `AlertKind` gains `ledgerWitnessRefused`, `ledgerWitnessBelowThreshold` and `ledgerWitnessStale`. `ProblemCode` gains `ledger_witness_policy_invalid` (422).
+
+#### Documentation
+
+- What witnesses prove: a witness run by the operator or by the project is one trust domain with the operator. `LedgerWitnessSummary` counts the witnesses that are stated independent, and its `statement` is the text the console shows.
+
+
 
 ### 0.34.0
 

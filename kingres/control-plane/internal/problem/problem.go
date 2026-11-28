@@ -110,6 +110,9 @@ const (
 	SigningKeyMissing  Code = "signing_key_missing"
 	LastSigningKey     Code = "last_signing_key"
 	ChainNotDiverged   Code = "chain_not_diverged"
+	// Added in contract 0.35.0 (witnesses of the ledger): the threshold, the maximum age or the assumed collusion do not make a policy that the
+	// verifier accepts for the enabled witnesses (the threshold is not more than half of them, or 2k - n is not above f).
+	LedgerWitnessPolicyInvalid Code = "ledger_witness_policy_invalid"
 	// Added in contract 0.14.0 (the table lifecycle): the table cannot take the requested change; Blockers says why.
 	TableNotEligible Code = "table_not_eligible"
 	// Added in contract 0.17.0 (phase 12): the extensions of the analytics, the storage format and the time-partitioning policy.
@@ -282,6 +285,7 @@ var specs = map[Code]struct {
 	SigningKeyMissing:               {409, "No signing key", "signing-key-missing"},
 	LastSigningKey:                  {409, "Last signing key", "last-signing-key"},
 	ChainNotDiverged:                {409, "The chain is not diverged", "chain-not-diverged"},
+	LedgerWitnessPolicyInvalid:      {422, "The witness policy is not valid", "ledger-witness-policy-invalid"},
 	TableNotEligible:                {422, "The table cannot take this change", "table-not-eligible"},
 	ExtensionUnavailable:            {422, "The extension is not available", "extension-unavailable"},
 	ExtensionVersionMismatch:        {409, "The extension versions differ", "extension-version-mismatch"},

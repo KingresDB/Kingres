@@ -3567,6 +3567,98 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/ledger/witnesses": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the witnesses of the ledger
+         * @description Added in 0.35.0 (multi-node ledger, witnesses). Every witness the operator listed, with what the manager leader knows of it (the size of the aggregate log it last cosigned, when, how far it is behind, why its last request failed, whether it refused a checkpoint), the settings of the witness policy, and a summary: how many witnesses are listed, enabled and stated independent of the operator of the log, whether the policy is one that `kingres-verify` would accept, and the sentence about what witnesses prove. Not paginated.
+         *     A witness is a separate service (`kingres-witness`) that cosigns a checkpoint only if it extends the one it cosigned before. The cosignatures are served as extra signature lines of the checkpoint of the aggregate log. Witnesses run by the operator or by the project are one trust domain with the operator; the summary counts the independent ones, and the console shows both numbers.
+         */
+        get: operations["listLedgerWitnesses"];
+        put?: never;
+        /**
+         * Add a witness
+         * @description Added in 0.35.0. The witness is identified by its verifier key (`<name>+<hex id>+<base64 of 0x04 and the Ed25519 key>`, signature type 0x04 of C2SP signed-note), which comes from the operator of the witness. The submission URL is https, or http for a loopback IP address; the manager leader reaches that host and no other and follows no redirect. 400 `validation_failed` for a malformed field or key; 409 `already_exists` for a name or a key that is listed; 422 `ledger_witness_policy_invalid` when the witness is enabled and the threshold of the settings would no longer be valid for the enabled witnesses (more than half of them are required).
+         */
+        post: operations["addLedgerWitness"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ledger/witnesses/{witnessId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Identifier of a witness. */
+                witnessId: number;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove a witness
+         * @description Added in 0.35.0. The witness and the cosignatures stored for it are deleted from the cluster; checkpoints that auditors already hold keep their cosignature lines. Removing a witness can leave fewer enabled witnesses than the threshold needs; the summary of `listLedgerWitnesses` then says the policy is not valid. 404 for an unknown id.
+         */
+        delete: operations["removeLedgerWitness"];
+        options?: never;
+        head?: never;
+        /**
+         * Change a witness
+         * @description Added in 0.35.0. Any of `name`, `submissionUrl`, `monitorUrl` (an empty string removes it), `operator`, `independentOfLogOperator` and `enabled`. The key cannot change: a new key is a new witness. 400 `validation_failed`; 404; 409 `already_exists` for a name in use; 422 `ledger_witness_policy_invalid` when enabling the witness would make the policy invalid.
+         */
+        patch: operations["updateLedgerWitness"];
+        trace?: never;
+    };
+    "/ledger/witness-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Change the witness policy settings
+         * @description Added in 0.35.0. Every member is optional. `threshold` is k, the number of cosignatures a checkpoint needs; 0 means no policy (the witnesses are still asked and no alert about the threshold is raised). With a threshold the policy must be one that `kingres-verify` accepts for the enabled witnesses: more than half of them are required (two disjoint sets of k witnesses must not exist), and when `assumedColluding` (f) is set, 2k - n must be above f; otherwise 422 `ledger_witness_policy_invalid`. `maxCosignatureAgeSeconds` (60 to 31622400, default 86400) is how old a cosignature may be for an auditor to count it; the manager leader asks a witness again for the same checkpoint when its cosignature is a quarter of that age old. 400 `validation_failed` for a value out of range.
+         */
+        put: operations["updateLedgerWitnessSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ledger/witness-policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the witness policy as a trust file member
+         * @description Added in 0.35.0. The member `witness_policy` that an auditor adds to the trust file of `kingres-verify` to require the cosignatures of these witnesses: the witnesses with their verifier keys, the threshold, the maximum age and skew of a cosignature. Only witnesses that the auditor chooses to trust belong in an auditor's file, and the key of a witness should come from the operator of the witness; `independent_of_log_operator` is a statement that the auditor makes, and the value here is what this cluster's operator says. 422 `ledger_witness_policy_invalid` when the threshold is 0 or the policy is not valid.
+         */
+        get: operations["getLedgerWitnessPolicy"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/databases/{databaseName}/ledger/aggregate": {
         parameters: {
             query?: never;
@@ -4276,7 +4368,7 @@ export interface components {
          *     `server_hosts_map_group`, `last_server` (`removeServer`, `leaveCluster`), `server_group_not_empty`
          *     (`deleteServerGroup`), `ledger_entry_pending` (`createInclusionProof`).
          *
-         *     Added in 0.11.0 (409, ledger phase 7): `ledger_not_published` (the database has no published aggregate: `getLedgerAggregate`, `anchorLedgerNow`, `createLedgerBundle`), `origin_prefix_locked` (`updateLedgerSettings`: a checkpoint exists, the prefix cannot change), `signing_key_missing` (`createLedgerSigningKey` for a rotation when no key is active; `getLedgerTrustFile` when no key exists), `last_signing_key` (`retireLedgerSigningKey`, `revokeLedgerSigningKey`: no other key is active and in force) and `chain_not_diverged` (`acknowledgeLedgerDivergence`). Clients must tolerate codes they do not know.
+         *     Added in 0.11.0 (409, ledger phase 7): `ledger_not_published` (the database has no published aggregate: `getLedgerAggregate`, `anchorLedgerNow`, `createLedgerBundle`), `origin_prefix_locked` (`updateLedgerSettings`: a checkpoint exists, the prefix cannot change), `signing_key_missing` (`createLedgerSigningKey` for a rotation when no key is active; `getLedgerTrustFile` when no key exists), `last_signing_key` (`retireLedgerSigningKey`, `revokeLedgerSigningKey`: no other key is active and in force) and `chain_not_diverged` (`acknowledgeLedgerDivergence`). Added in 0.35.0 (422): `ledger_witness_policy_invalid` (`addLedgerWitness`, `updateLedgerWitness`, `updateLedgerWitnessSettings`: the threshold and the enabled witnesses do not make a policy that `kingres-verify` accepts; `getLedgerWitnessPolicy`: no threshold is set). Clients must tolerate codes they do not know.
          *
          *     Added in 0.9.0 (409, rebalancing): `nothing_to_rebalance` (`startRebalance`: the plan is empty),
          *     `rebalance_not_running` (`stopRebalance`), `cluster_inconsistent` (`kingres.check_cluster()` reports something that
@@ -4309,7 +4401,7 @@ export interface components {
          *     system database was stopped on purpose; start it with `startThisServerInstance`).
          * @enum {string}
          */
-        ProblemCode: "bad_request" | "validation_failed" | "unauthenticated" | "invalid_credentials" | "session_expired" | "csrf_token_invalid" | "forbidden" | "setup_token_invalid" | "not_found" | "method_not_allowed" | "conflict" | "already_exists" | "immutable_field" | "rebalance_in_progress" | "operation_in_progress" | "task_not_cancellable" | "last_admin" | "role_in_use" | "optimistic_lock_failed" | "no_replica_available" | "instance_already_running" | "instance_already_stopped" | "server_owns_buckets" | "server_hosts_map_group" | "last_server" | "server_group_not_empty" | "ledger_entry_pending" | "quorum_unavailable" | "system_database_stopped" | "unprocessable" | "sql_error" | "unsupported_operation" | "node_state_invalid" | "node_uninitialized" | "map_group_unavailable" | "leader_unavailable" | "rate_limited" | "service_unavailable" | "internal_error" | "certificate_revoked" | "certificate_authority_unavailable" | "internal_api_disabled" | "workbench_busy" | "config_parameter_unknown" | "config_parameter_managed" | "config_parameter_refused" | "config_level_not_allowed" | "config_value_below_floor" | "config_change_superseded" | "config_restart_order_conflict" | "nothing_pending" | "nothing_to_rebalance" | "rebalance_not_running" | "cluster_inconsistent" | "version_mismatch" | "failover_in_progress" | "group_degraded" | "insufficient_disk" | "no_receiving_server" | "replicas_cannot_be_kept" | "sharding_mode_in_use" | "schema_not_distributable" | "schema_pinned" | "schema_move_in_progress" | "bucket_busy" | "split_unsupported" | "failover_needs_decision" | "lease_settings_differ" | "ledger_not_published" | "origin_prefix_locked" | "signing_key_missing" | "last_signing_key" | "chain_not_diverged" | "table_not_eligible" | "extension_unavailable" | "extension_version_mismatch" | "sketch_hash_mismatch" | "extension_missing" | "conversion_refused" | "partition_policy_conflict" | "data_transfer_disabled" | "insecure_transport" | "transfer_quota_exceeded" | "upload_incomplete" | "upload_offset_mismatch" | "chunk_too_large" | "upload_checksum_mismatch" | "import_header_mismatch" | "import_ledger_policy" | "import_too_large" | "import_end_marker" | "export_untrusted_code" | "export_not_readable" | "large_objects_present" | "schema_unrecognised" | "archive_invalid" | "archive_incompatible" | "archive_statement_refused" | "ledger_restart_not_acknowledged";
+        ProblemCode: "bad_request" | "validation_failed" | "unauthenticated" | "invalid_credentials" | "session_expired" | "csrf_token_invalid" | "forbidden" | "setup_token_invalid" | "not_found" | "method_not_allowed" | "conflict" | "already_exists" | "immutable_field" | "rebalance_in_progress" | "operation_in_progress" | "task_not_cancellable" | "last_admin" | "role_in_use" | "optimistic_lock_failed" | "no_replica_available" | "instance_already_running" | "instance_already_stopped" | "server_owns_buckets" | "server_hosts_map_group" | "last_server" | "server_group_not_empty" | "ledger_entry_pending" | "quorum_unavailable" | "system_database_stopped" | "unprocessable" | "sql_error" | "unsupported_operation" | "node_state_invalid" | "node_uninitialized" | "map_group_unavailable" | "leader_unavailable" | "rate_limited" | "service_unavailable" | "internal_error" | "certificate_revoked" | "certificate_authority_unavailable" | "internal_api_disabled" | "workbench_busy" | "config_parameter_unknown" | "config_parameter_managed" | "config_parameter_refused" | "config_level_not_allowed" | "config_value_below_floor" | "config_change_superseded" | "config_restart_order_conflict" | "nothing_pending" | "nothing_to_rebalance" | "rebalance_not_running" | "cluster_inconsistent" | "version_mismatch" | "failover_in_progress" | "group_degraded" | "insufficient_disk" | "no_receiving_server" | "replicas_cannot_be_kept" | "sharding_mode_in_use" | "schema_not_distributable" | "schema_pinned" | "schema_move_in_progress" | "bucket_busy" | "split_unsupported" | "failover_needs_decision" | "lease_settings_differ" | "ledger_not_published" | "origin_prefix_locked" | "signing_key_missing" | "last_signing_key" | "chain_not_diverged" | "ledger_witness_policy_invalid" | "table_not_eligible" | "extension_unavailable" | "extension_version_mismatch" | "sketch_hash_mismatch" | "extension_missing" | "conversion_refused" | "partition_policy_conflict" | "data_transfer_disabled" | "insecure_transport" | "transfer_quota_exceeded" | "upload_incomplete" | "upload_offset_mismatch" | "chunk_too_large" | "upload_checksum_mismatch" | "import_header_mismatch" | "import_ledger_policy" | "import_too_large" | "import_end_marker" | "export_untrusted_code" | "export_not_readable" | "large_objects_present" | "schema_unrecognised" | "archive_invalid" | "archive_incompatible" | "archive_statement_refused" | "ledger_restart_not_acknowledged";
         /** @description One invalid field of a request. */
         ValidationIssue: {
             /** @description JSON Pointer (RFC 6901) to the invalid property of the request body, or the name of the invalid query or path parameter. */
@@ -7572,10 +7664,11 @@ export interface components {
          *     (a wrong setup token), `autoFailover` (a failover started by the manager, actor `system`). From 0.5.0 also `certificateRenewed` and `certificateRenewalFailed` (a server renewed its certificates by itself, or failed to; actor `system`). From 0.7.0 also `leaseLost`, `leaseFenced` and `leaseAcquired` (the lease of a shard group, actor `system`, resource type `shardGroup`, resource id the group id) and the operation `cancelStatement`; and the standby events `standbyCreated`, `standbyRemoved`, `standbyRebuilt` (resource type `standby`, by the leader), `standbyInstanceStarted`, `standbyInstanceRemoved`, `standbyInstanceRebuilt` (by the server that runs the instance), `synchronousStandbyNamesChanged` and `replicationSlotDropped` (by the server that runs the primary), all with actor `system` unless an administrator started the task. A denied
          *     or failed call of an operation is recorded under that operation's id with `outcome` `denied` or
          *     `failure`. Read-only operations are not audited except `executeQuery` and (0.19.0) `downloadDataExport`, because it is where data leaves. From 0.19.0 also `dataTransfer.completed` (a data transfer task ended, written by the task) and `dataTransfer.purged` (the janitor deleted staged files), actor `system`. An upload chunk is not an event.
+         *     From 0.35.0 also `addLedgerWitness`, `updateLedgerWitness`, `removeLedgerWitness` and `updateLedgerWitnessSettings`.
          *     From 0.34.0 also `releaseMapGroupHold` (written by the local command `kingresd -release-map-hold`, which ends the hold of the primary of the map group on the server of the old leader when no server can: source `cli`, actor `system`, resource type `shardGroup`, resource id `0`; `details` name the lost server, the server the command ran on and the operating system user; `outcome` is `failure` when the command was refused after it began).
          * @enum {string}
          */
-        AuditAction: "login" | "logout" | "loginFailed" | "setupTokenRejected" | "initCluster" | "joinCluster" | "updateThisServerSettings" | "restartThisServerInstance" | "stopThisServerInstance" | "startThisServerInstance" | "leaveCluster" | "addServer" | "updateServer" | "removeServer" | "failoverServer" | "abandonMapGroupBootstrap" | "releaseMapGroupHold" | "autoFailover" | "createServerGroup" | "deleteServerGroup" | "createDatabase" | "updateDatabase" | "dropDatabase" | "distributeTable" | "enableTableLedger" | "restorePreferredPrimaries" | "startRebalance" | "stopRebalance" | "cancelTask" | "createRole" | "updateRole" | "deleteRole" | "setRoleMemberships" | "setRoleClusterRoles" | "createGrant" | "revokeGrants" | "applyGrantTemplate" | "replaceNetworkAccess" | "updateClusterSettings" | "generateLedgerDigest" | "startLedgerVerification" | "executeQuery" | "acknowledgeAlert" | "renewServerCertificates" | "revokeServerCertificates" | "certificateRenewed" | "certificateRenewalFailed" | "cancelStatement" | "leaseLost" | "leaseFenced" | "leaseAcquired" | "standbyCreated" | "standbyRemoved" | "standbyRebuilt" | "standbyInstanceStarted" | "standbyInstanceRemoved" | "standbyInstanceRebuilt" | "synchronousStandbyNamesChanged" | "replicationSlotDropped" | "applyConfigChange" | "revertConfigChange" | "restartPendingInstances" | "resetAutoFailoverCounter" | "failoverGroupStarted" | "failoverGroupPromoted" | "failoverGroupFailed" | "oldPrimaryRebuilt" | "updateLedgerSettings" | "createLedgerSigningKey" | "retireLedgerSigningKey" | "revokeLedgerSigningKey" | "createLedgerAnchorTarget" | "updateLedgerAnchorTarget" | "deleteLedgerAnchorTarget" | "testLedgerAnchorTarget" | "anchorLedgerNow" | "retryLedgerAnchor" | "createLedgerBundle" | "registerLedgerClientKey" | "revokeLedgerClientKey" | "setTableSignaturePolicy" | "upgradeLedgerExtension" | "acknowledgeLedgerDivergence" | "previewTableChange" | "undistributeTable" | "alterTableDistribution" | "createTablePartition" | "attachTablePartition" | "detachTablePartition" | "dropTablePartition" | "drainServer" | "splitBucket" | "previewBucketSplit" | "distributeSchema" | "undistributeSchema" | "moveSchema" | "configureApproximateAggregates" | "setTableStorage" | "setPartitionStorage" | "putPartitionPolicy" | "deletePartitionPolicy" | "runPartitionPolicy" | "exportTable" | "importTable" | "createDataUpload" | "deleteDataUpload" | "downloadDataExport" | "deleteDataExport" | "exportDatabase" | "validateDatabaseArchive" | "importDatabase" | "dataTransfer.completed" | "dataTransfer.purged" | "setCaEscrow" | "rotateCaEscrow";
+        AuditAction: "login" | "logout" | "loginFailed" | "setupTokenRejected" | "initCluster" | "joinCluster" | "updateThisServerSettings" | "restartThisServerInstance" | "stopThisServerInstance" | "startThisServerInstance" | "leaveCluster" | "addServer" | "updateServer" | "removeServer" | "failoverServer" | "abandonMapGroupBootstrap" | "releaseMapGroupHold" | "autoFailover" | "createServerGroup" | "deleteServerGroup" | "createDatabase" | "updateDatabase" | "dropDatabase" | "distributeTable" | "enableTableLedger" | "restorePreferredPrimaries" | "startRebalance" | "stopRebalance" | "cancelTask" | "createRole" | "updateRole" | "deleteRole" | "setRoleMemberships" | "setRoleClusterRoles" | "createGrant" | "revokeGrants" | "applyGrantTemplate" | "replaceNetworkAccess" | "updateClusterSettings" | "generateLedgerDigest" | "startLedgerVerification" | "executeQuery" | "acknowledgeAlert" | "renewServerCertificates" | "revokeServerCertificates" | "certificateRenewed" | "certificateRenewalFailed" | "cancelStatement" | "leaseLost" | "leaseFenced" | "leaseAcquired" | "standbyCreated" | "standbyRemoved" | "standbyRebuilt" | "standbyInstanceStarted" | "standbyInstanceRemoved" | "standbyInstanceRebuilt" | "synchronousStandbyNamesChanged" | "replicationSlotDropped" | "applyConfigChange" | "revertConfigChange" | "restartPendingInstances" | "resetAutoFailoverCounter" | "failoverGroupStarted" | "failoverGroupPromoted" | "failoverGroupFailed" | "oldPrimaryRebuilt" | "updateLedgerSettings" | "createLedgerSigningKey" | "retireLedgerSigningKey" | "revokeLedgerSigningKey" | "createLedgerAnchorTarget" | "updateLedgerAnchorTarget" | "deleteLedgerAnchorTarget" | "addLedgerWitness" | "updateLedgerWitness" | "removeLedgerWitness" | "updateLedgerWitnessSettings" | "testLedgerAnchorTarget" | "anchorLedgerNow" | "retryLedgerAnchor" | "createLedgerBundle" | "registerLedgerClientKey" | "revokeLedgerClientKey" | "setTableSignaturePolicy" | "upgradeLedgerExtension" | "acknowledgeLedgerDivergence" | "previewTableChange" | "undistributeTable" | "alterTableDistribution" | "createTablePartition" | "attachTablePartition" | "detachTablePartition" | "dropTablePartition" | "drainServer" | "splitBucket" | "previewBucketSplit" | "distributeSchema" | "undistributeSchema" | "moveSchema" | "configureApproximateAggregates" | "setTableStorage" | "setPartitionStorage" | "putPartitionPolicy" | "deletePartitionPolicy" | "runPartitionPolicy" | "exportTable" | "importTable" | "createDataUpload" | "deleteDataUpload" | "downloadDataExport" | "deleteDataExport" | "exportDatabase" | "validateDatabaseArchive" | "importDatabase" | "dataTransfer.completed" | "dataTransfer.purged" | "setCaEscrow" | "rotateCaEscrow";
         /** @description The escrow of the key of the cluster certificate authority (0.26.0). */
         CaEscrowStatus: {
             /** @description Whether the leader keeps sealed copies of the CA key on the servers that can become leader. */
@@ -9127,6 +9220,184 @@ export interface components {
          * @enum {string}
          */
         LedgerAnchorState: "pending" | "submitted" | "anchored" | "failed" | "superseded" | "expired";
+        /** @description Added in 0.35.0. A witness of the ledger with what the manager leader knows of it. Nothing secret is part of it. */
+        LedgerWitness: {
+            /**
+             * Format: int64
+             * @description Identifier.
+             */
+            id: number;
+            /** @description A unique label. The name that the signature lines carry is the one inside `vkey`. */
+            name: string;
+            /** @description The prefix of the add-checkpoint call of the witness (C2SP tlog-witness). */
+            submissionUrl: string;
+            /** @description The prefix of the monitoring call; null when it is the submission prefix. */
+            monitorUrl: string | null;
+            /** @description The verifier key `<name>+<hex key id>+<base64 of 0x04 and the Ed25519 key>`. */
+            vkey: string;
+            /** @description Free text naming who runs the witness. */
+            operator: string;
+            /** @description What this cluster's operator states */
+            independentOfLogOperator: boolean;
+            /** @description Whether the witness is asked for cosignatures. */
+            enabled: boolean;
+            /**
+             * @description `never`: no cosignature yet. `ok`: it cosigned the newest checkpoint. `lagging`: it cosigned an older one. `unreachable`: its last request failed. `refused`: it refused a checkpoint as not extending what it holds (a fork or a rollback).
+             * @enum {string}
+             */
+            status: "never" | "ok" | "lagging" | "unreachable" | "refused";
+            /**
+             * Format: int64
+             * @description The largest size of an aggregate log that the witness cosigned.
+             */
+            lastCosignedSize: number;
+            /**
+             * Format: date-time
+             * @description The time inside its newest cosignature; null when none.
+             */
+            lastCosignedAt: string | null;
+            /**
+             * Format: int64
+             * @description How far the newest aggregate checkpoint is above the size the witness cosigned.
+             */
+            lagSize: number;
+            /** @description Why the last request failed; null when it did not. */
+            lastError: string | null;
+            /** @description What the witness said when it refused a checkpoint; null when it did not. */
+            refusal: string | null;
+        };
+        /** @description Added in 0.35.0. The settings of the witness policy. */
+        LedgerWitnessSettings: {
+            /** @description k, the number of cosignatures a checkpoint needs; 0 means no policy. */
+            threshold: number;
+            /** @description How old a cosignature may be for an auditor to count it (default 86400). */
+            maxCosignatureAgeSeconds: number;
+            /** @description How far apart the times of the counted cosignatures may be before the verifier warns (default 300). */
+            maxCosignatureSkewSeconds: number;
+            /** @description f, the number of colluding witnesses the policy assumes; with f above 0 the policy needs 2k - n > f. */
+            assumedColluding: number;
+        };
+        /** @description Added in 0.35.0. What the list of witnesses adds up to. */
+        LedgerWitnessSummary: {
+            /** @description How many witnesses are listed. */
+            listed: number;
+            /** @description How many are asked. */
+            enabled: number;
+            /** @description How many of the enabled ones are stated independent of the operator of the log. With 0 the console says there is no independent witness. */
+            independent: number;
+            /** @description Whether the threshold and the enabled witnesses make a policy that `kingres-verify` accepts (always true with the threshold 0). */
+            policyValid: boolean;
+            /** @description Why not. */
+            policyError: string | null;
+            /** @description Warnings, for example a threshold below floor(2n/3) + 1. */
+            warnings: string[];
+            /** @description The text of what witnesses prove and do not prove. */
+            statement: string;
+        };
+        /** @description Added in 0.35.0. The witnesses, the settings and the summary. */
+        LedgerWitnessList: {
+            /** @description The witnesses. */
+            items: components["schemas"]["LedgerWitness"][];
+            settings: components["schemas"]["LedgerWitnessSettings"];
+            summary: components["schemas"]["LedgerWitnessSummary"];
+        };
+        /** @description Added in 0.35.0. A new witness. */
+        LedgerWitnessCreate: {
+            /** @description A unique label. */
+            name: string;
+            /** @description The prefix of the add-checkpoint call; https */
+            submissionUrl: string;
+            /** @description The prefix of the monitoring call. */
+            monitorUrl?: string | null;
+            /** @description The verifier key of the witness */
+            vkey: string;
+            /**
+             * @description Who runs the witness.
+             * @default
+             */
+            operator?: string;
+            /**
+             * @description The operator's statement of independence.
+             * @default false
+             */
+            independentOfLogOperator?: boolean;
+            /**
+             * @description Whether the witness is asked.
+             * @default false
+             */
+            enabled?: boolean;
+        };
+        /** @description Added in 0.35.0. Changes to a witness; every member is optional. The key cannot change. */
+        LedgerWitnessUpdate: {
+            /** @description The new label. */
+            name?: string;
+            /** @description The new submission prefix. */
+            submissionUrl?: string;
+            /** @description The new monitoring prefix; an empty string removes it. */
+            monitorUrl?: string | null;
+            /** @description Who runs the witness. */
+            operator?: string;
+            /** @description The operator's statement of independence. */
+            independentOfLogOperator?: boolean;
+            /** @description Whether the witness is asked. */
+            enabled?: boolean;
+        };
+        /** @description Added in 0.35.0. Changes to the witness policy settings; every member is optional. */
+        LedgerWitnessSettingsUpdate: {
+            /** @description k; 0 means no policy. */
+            threshold?: number;
+            /** @description The maximum age of a cosignature. */
+            maxCosignatureAgeSeconds?: number;
+            /** @description The skew warning. */
+            maxCosignatureSkewSeconds?: number;
+            /** @description f. */
+            assumedColluding?: number;
+        };
+        /** @description Added in 0.35.0. The witness policy as the member of a trust file of `kingres-verify`. */
+        LedgerWitnessPolicy: {
+            /** @description The value of the member `witness_policy`: `witnesses` (`name`, `key`, `operator`, `independent_of_log_operator`), `threshold`, `max_cosignature_age`, `max_cosignature_skew`, and `assumed_colluding` when set. The names of its members are those of the trust file, not camelCase. */
+            witnessPolicy: {
+                [key: string]: unknown;
+            };
+            /** @description The member as text, `"witness_policy": {...}`, ready to paste into a trust file. */
+            member: string;
+            /** @description Warnings of the validation of the policy. */
+            warnings: string[];
+            /** @description Who may put it into a trust file */
+            note: string;
+        };
+        /** @description Added in 0.35.0. A cosignature of a witness that a checkpoint of the aggregate carries. */
+        LedgerWitnessCosignature: {
+            /** @description The label of the witness. */
+            witness: string;
+            /**
+             * Format: date-time
+             * @description The time inside the cosignature
+             */
+            time: string;
+            /** @description The operator's statement of independence of the witness. */
+            independent: boolean;
+            /** @description Whether the cosignature verified under the key of the witness over the text of the checkpoint (only verified ones are stored). */
+            valid: boolean;
+        };
+        /** @description Added in 0.35.0. What the cosignatures of an aggregate checkpoint add up to under the settings. */
+        LedgerAggregateWitnesses: {
+            /** @description How many witnesses are enabled. */
+            listed: number;
+            /** @description How many cosignatures the checkpoint has. */
+            cosigned: number;
+            /** @description How many of them count now (not older than the maximum age) under the policy; 0 without a threshold. */
+            counted: number;
+            /** @description k from the settings. */
+            threshold: number;
+            /** @description How many counted cosignatures are of witnesses stated independent. */
+            independent: number;
+            /**
+             * Format: date-time
+             * @description The time of the newest cosignature.
+             */
+            newest: string | null;
+        };
         /** @description Added in 0.11.0. An anchor target. Credentials are write-only and never part of it. */
         LedgerAnchorTarget: {
             /**
@@ -9271,6 +9542,10 @@ export interface components {
             anchors: components["schemas"]["LedgerAnchor"][];
             /** @description The text of what the aggregate proves and does not prove. */
             statement: string;
+            /** @description Added in 0.35.0. The cosignatures of witnesses of this checkpoint. Absent when the cluster lists no witness. */
+            witnessCosignatures?: components["schemas"]["LedgerWitnessCosignature"][];
+            /** @description Added in 0.35.0. What the cosignatures add up to under the settings. Absent when the cluster lists no witness. */
+            witnessSummary?: components["schemas"]["LedgerAggregateWitnesses"];
         };
         /** @description Added in 0.11.0. A page of aggregates, newest first. */
         LedgerAggregatePage: {
@@ -9409,7 +9684,7 @@ export interface components {
             confirm: string;
         };
         /**
-         * @description Alert type. Clients must tolerate kinds they do not know. Added in 0.30.0: `extensionSkipped` (an extension of a database was not installed on a server because a role of the tenant made a schema of the extension its own, so its owner there differs from the owner on the leader; the operation that found it, adding a server among them, went on without that extension; `kingresd` raises it when it applies the database to the server, and clears it when a later apply of that extension on that server succeeds or when the database is dropped; the message names the extension, the schema and the two owners; one alert for each skipped extension; subject `server` and `database`, and `aspect` is `extension:<name>`; `warning`). Added in 0.24.0: `extensionSchemaUntrusted` (the schema of a KingresDB extension in a database is not owned by a superuser, or an object in it is not a member of an extension, or a role that is not a superuser can create objects in it, so the service role does not read or call anything in it; the monitor raises it for the database and the readings of that database that depend on the extension are not available; subject `server` and `database`; `critical`). Added in 0.19.0: `transferStagingLow` (the reservations of the staged files of the data transfer hold 90 percent of `dataTransfer.stagingQuotaBytes`, `critical` at 98 percent; subject `server`; raised by the server that holds the files, the manager leader). Added in 0.15.0: `rebalanceFailed` (the last automatic rebalance failed and the mode is suspended until an operator starts a rebalance; subject `cluster`; `warning`). Added in 0.13.0: `certificateAuthorityUnavailable` (the map group was failed over and the new manager leader holds no key of the certificate authority, so no certificate can be issued, renewed or revoked until the operator restores `pki/ca.key` and `pki/revoked.json` from the backup of the old leader; subject `cluster`; `critical`). Added in 0.11.0 (ledger phase 7; subjects at `AlertSubject`): `ledgerNotAnchored` (a database has ledger tables and no anchor target is enabled; `info`, `warning` when the setting `anchor.required` is on), `ledgerAnchorBehind` (`warning`, `critical`), `ledgerAnchorFailed` (an anchor record is `failed` or `expired`; `critical`), `ledgerAnchorConflict` (the store holds a different object under the name of an anchor; `critical`), `ledgerChainDiverged` (a chain no longer extends its published log; `critical`), `ledgerGroupUnread` (a shard group's chain could not be read; `warning`, `critical`), `ledgerPublicationBehind` (the newest signed checkpoint of a chain is older than five publication intervals while its head advanced; `warning`), `ledgerSignerUnavailable` (no checkpoint could be signed for two rounds, or the key set is damaged, or the key file is missing on the leader; `critical`) and `ledgerDigestOverdue` (no digest within twice `digestIntervalSeconds`; `warning`). Added in 0.8.0: `clockDifference` (a server's clock differs from the manager leader's by more than `ClusterSettings.clock.maxDifferenceMs`, less the uncertainty of the measurement; `warning`, `critical` at ten times the threshold; `kingresd` does not set the system clock, run NTP or chrony). Added in 0.7.0: `leaseLost` (the `kingresd` that
+         * @description Alert type. Clients must tolerate kinds they do not know. Added in 0.35.0 (ledger witnesses; subject `databaseName`, and `aspect` `witness:<label>` for the first): `ledgerWitnessRefused` (a witness refused the checkpoint of the aggregate log as not extending the one it cosigned: a fork, a restored backup or a rollback of the log; `critical`), `ledgerWitnessBelowThreshold` (the newest aggregate checkpoint, older than ten minutes, has fewer valid cosignatures than the threshold of the policy; `warning`) and `ledgerWitnessStale` (the newest cosignature is at 80 percent of the maximum age of the policy; `warning`). Added in 0.30.0: `extensionSkipped` (an extension of a database was not installed on a server because a role of the tenant made a schema of the extension its own, so its owner there differs from the owner on the leader; the operation that found it, adding a server among them, went on without that extension; `kingresd` raises it when it applies the database to the server, and clears it when a later apply of that extension on that server succeeds or when the database is dropped; the message names the extension, the schema and the two owners; one alert for each skipped extension; subject `server` and `database`, and `aspect` is `extension:<name>`; `warning`). Added in 0.24.0: `extensionSchemaUntrusted` (the schema of a KingresDB extension in a database is not owned by a superuser, or an object in it is not a member of an extension, or a role that is not a superuser can create objects in it, so the service role does not read or call anything in it; the monitor raises it for the database and the readings of that database that depend on the extension are not available; subject `server` and `database`; `critical`). Added in 0.19.0: `transferStagingLow` (the reservations of the staged files of the data transfer hold 90 percent of `dataTransfer.stagingQuotaBytes`, `critical` at 98 percent; subject `server`; raised by the server that holds the files, the manager leader). Added in 0.15.0: `rebalanceFailed` (the last automatic rebalance failed and the mode is suspended until an operator starts a rebalance; subject `cluster`; `warning`). Added in 0.13.0: `certificateAuthorityUnavailable` (the map group was failed over and the new manager leader holds no key of the certificate authority, so no certificate can be issued, renewed or revoked until the operator restores `pki/ca.key` and `pki/revoked.json` from the backup of the old leader; subject `cluster`; `critical`). Added in 0.11.0 (ledger phase 7; subjects at `AlertSubject`): `ledgerNotAnchored` (a database has ledger tables and no anchor target is enabled; `info`, `warning` when the setting `anchor.required` is on), `ledgerAnchorBehind` (`warning`, `critical`), `ledgerAnchorFailed` (an anchor record is `failed` or `expired`; `critical`), `ledgerAnchorConflict` (the store holds a different object under the name of an anchor; `critical`), `ledgerChainDiverged` (a chain no longer extends its published log; `critical`), `ledgerGroupUnread` (a shard group's chain could not be read; `warning`, `critical`), `ledgerPublicationBehind` (the newest signed checkpoint of a chain is older than five publication intervals while its head advanced; `warning`), `ledgerSignerUnavailable` (no checkpoint could be signed for two rounds, or the key set is damaged, or the key file is missing on the leader; `critical`) and `ledgerDigestOverdue` (no digest within twice `digestIntervalSeconds`; `warning`). Added in 0.8.0: `clockDifference` (a server's clock differs from the manager leader's by more than `ClusterSettings.clock.maxDifferenceMs`, less the uncertainty of the measurement; `warning`, `critical` at ten times the threshold; `kingresd` does not set the system clock, run NTP or chrony). Added in 0.7.0: `leaseLost` (the `kingresd` that
          *     runs the primary of a shard group could not renew the group's lease in time; for a group with a standby the
          *     instance was stopped (fenced), for a group without one it keeps running and this alert is the only effect;
          *     `critical`), `groupWithoutSynchronousStandby` (the group's standby has been unreachable for longer than the
@@ -9423,7 +9698,7 @@ export interface components {
          *     `server:<leader>|behind:<server>`, `warning` after a minute, `critical` after ten).
          * @enum {string}
          */
-        AlertKind: "serverDown" | "serverSuspect" | "underReplicatedBuckets" | "unavailableBuckets" | "replicationLagHigh" | "diskSpaceLow" | "memoryPressure" | "rebalanceNeeded" | "autoFailoverTriggered" | "autoFailoverLimitReached" | "mapGroupUnavailable" | "ledgerVerificationFailed" | "ledgerPendingTooOld" | "versionMismatch" | "certificateExpiring" | "certificateRenewalFailed" | "replicationPending" | "taskFailed" | "rebalanceFailed" | "leaseLost" | "groupWithoutSynchronousStandby" | "groupUnderReplicated" | "clockDifference" | "failoverNeedsDecision" | "failoverBlocked" | "failoverDataLoss" | "splitPromotion" | "oldPrimaryRunning" | "oldPrimaryNotStopped" | "oldPrimaryNotRebuilt" | "ledgerNotAnchored" | "ledgerAnchorBehind" | "ledgerAnchorFailed" | "ledgerAnchorConflict" | "ledgerChainDiverged" | "ledgerGroupUnread" | "ledgerPublicationBehind" | "ledgerSignerUnavailable" | "ledgerDigestOverdue" | "certificateAuthorityUnavailable" | "partitionsAheadLow" | "partitionPolicyFailed" | "transferStagingLow" | "extensionSchemaUntrusted" | "extensionSkipped";
+        AlertKind: "serverDown" | "serverSuspect" | "underReplicatedBuckets" | "unavailableBuckets" | "replicationLagHigh" | "diskSpaceLow" | "memoryPressure" | "rebalanceNeeded" | "autoFailoverTriggered" | "autoFailoverLimitReached" | "mapGroupUnavailable" | "ledgerVerificationFailed" | "ledgerPendingTooOld" | "versionMismatch" | "certificateExpiring" | "certificateRenewalFailed" | "replicationPending" | "taskFailed" | "rebalanceFailed" | "leaseLost" | "groupWithoutSynchronousStandby" | "groupUnderReplicated" | "clockDifference" | "failoverNeedsDecision" | "failoverBlocked" | "failoverDataLoss" | "splitPromotion" | "oldPrimaryRunning" | "oldPrimaryNotStopped" | "oldPrimaryNotRebuilt" | "ledgerNotAnchored" | "ledgerAnchorBehind" | "ledgerAnchorFailed" | "ledgerAnchorConflict" | "ledgerChainDiverged" | "ledgerGroupUnread" | "ledgerPublicationBehind" | "ledgerSignerUnavailable" | "ledgerDigestOverdue" | "ledgerWitnessRefused" | "ledgerWitnessBelowThreshold" | "ledgerWitnessStale" | "certificateAuthorityUnavailable" | "partitionsAheadLow" | "partitionPolicyFailed" | "transferStagingLow" | "extensionSchemaUntrusted" | "extensionSkipped";
         /** @description An alert. */
         Alert: {
             /**
@@ -14760,6 +15035,179 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    listLedgerWitnesses: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The witnesses. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LedgerWitnessList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    addLedgerWitness: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LedgerWitnessCreate"];
+            };
+        };
+        responses: {
+            /** @description The witness. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LedgerWitness"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    removeLedgerWitness: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Identifier of a witness. */
+                witnessId: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The witness was removed. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    updateLedgerWitness: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Identifier of a witness. */
+                witnessId: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LedgerWitnessUpdate"];
+            };
+        };
+        responses: {
+            /** @description The witness after the change. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LedgerWitness"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    updateLedgerWitnessSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LedgerWitnessSettingsUpdate"];
+            };
+        };
+        responses: {
+            /** @description The settings after the change. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LedgerWitnessSettings"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getLedgerWitnessPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The member. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LedgerWitnessPolicy"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
             422: components["responses"]["UnprocessableEntity"];
             503: components["responses"]["ServiceUnavailable"];
