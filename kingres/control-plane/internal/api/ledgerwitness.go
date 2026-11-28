@@ -141,6 +141,8 @@ type LedgerAggregateEpochRequest struct {
 	Kind    string `json:"kind"`
 	Reason  string `json:"reason"`
 	Confirm string `json:"confirm"`
+	// ConfirmHead is "<size>:<root in hex>" of the head the operator expects to close: required when the witness policy has no threshold, checked whenever given.
+	ConfirmHead string `json:"confirmHead,omitempty"`
 }
 
 // LedgerAggregateEpochResult is the answer of startLedgerAggregateEpoch.
@@ -149,4 +151,6 @@ type LedgerAggregateEpochResult struct {
 	// Accepted are the witnesses that recorded the closing statement; Behind the others (another head, no answer, a refusal): they stay on the old log.
 	Accepted []string `json:"accepted"`
 	Behind   []string `json:"behind"`
+	// Resent are the witnesses that recorded the same closing statement in a repeat of the start (the successor had no checkpoint yet).
+	Resent []string `json:"resent"`
 }

@@ -172,6 +172,7 @@ export function witnessHandlers(): Partial<Record<OperationId, Handler>> {
         closingRoot: 'ab'.repeat(32),
         accepted: enabled.map((x) => x.name),
         behind: [],
+        resent: [],
       })
     },
     getLedgerWitnessPolicy: (c) => {

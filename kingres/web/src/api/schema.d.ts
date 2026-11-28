@@ -3701,7 +3701,7 @@ export interface paths {
         put?: never;
         /**
          * Start a new epoch of the aggregate log
-         * @description Added in 0.35.0. Ends the aggregate log of the database and begins the next epoch under a new origin of the same prefix: it asks every enabled witness for the checkpoint it holds, takes the head that most of them hold (at least as many as the threshold of the policy), signs a closing statement that names it and sends it to each witness that holds it, and only after at least one witness recorded it closes the old log here and creates the new one. Every checkpoint of the new log carries the lines `epoch <n>` and `closes <old origin> <size> <root>`. The history of the old log above the size in the statement is declared lost. `confirm` must equal the database name; `kind` is `restore` or `other`. The answer lists the witnesses that recorded the statement (`accepted`) and those that did not (`behind`: another head, no answer, or a refusal, usually because `nextOrigin` is not declared as a successor in its configuration). Repeating a start that was interrupted finishes it. 400 `validation_failed`; 404; 409 `ledger_not_published` (no aggregate log) and `ledger_epoch_refused` (no enabled witness, no witness holds a checkpoint, no head is held by as many witnesses as the policy needs, or no witness accepted the statement; nothing was changed).
+         * @description Added in 0.35.0. Ends the aggregate log of the database and begins the next epoch under a new origin of the same prefix: it asks every enabled witness for the checkpoint it holds, takes the head that most of them hold (at least as many as the threshold of the policy), signs a closing statement that names it and sends it to each witness that holds it, and only after at least `k` witnesses (the threshold of the policy; with no threshold every enabled witness, all reporting the same head) recorded it closes the old log here and creates the new one. A head that no witness cosigned within the maximum age does not count. With no threshold the request must carry `confirmHead` (`size:root`). Every checkpoint of the new log carries the lines `epoch <n>` and `closes <old origin> <size> <root>`. The history of the old log above the size in the statement is declared lost. `confirm` must equal the database name; `kind` is `restore` or `other`. The answer lists the witnesses that recorded the statement (`accepted`) and those that did not (`behind`: another head, no answer, or a refusal, usually because `nextOrigin` is not declared as a successor in its configuration). Repeating a start that was interrupted finishes it, and a repeat while the new log has no checkpoint sends the same statement again to the witnesses that hold the head (`resent`). The signed statement is kept with the closed log and served as `epoch-closing` below its prefix. 400 `validation_failed`; 404; 409 `ledger_not_published` (no aggregate log) and `ledger_epoch_refused` (no enabled witness, no witness holds a checkpoint, no head is held by as many witnesses as the policy needs, or fewer witnesses accepted the statement than the policy needs, or no witness did, or the policy has no threshold and the head is not agreed and confirmed; nothing was changed here).
          */
         post: operations["startLedgerAggregateEpoch"];
         delete?: never;
@@ -9725,6 +9725,8 @@ export interface components {
             reason: string;
             /** @description Must equal the database name. */
             confirm: string;
+            /** @description The head the operator expects to close, size and root in hex, as `size:root`. Required when the witness policy has no threshold (then every enabled witness must report this head and every one must accept); when given with a threshold it must equal the head the witnesses hold. Added in 0.35.0. */
+            confirmHead?: string;
         };
         /** @description Added in 0.35.0. The epoch as it is now, and which witnesses recorded the closing statement. */
         LedgerAggregateEpochResult: components["schemas"]["LedgerAggregateEpoch"] & {
@@ -9732,6 +9734,8 @@ export interface components {
             accepted: string[];
             /** @description Names of the witnesses that did not (they stay on the old log). */
             behind: string[];
+            /** @description Names of the witnesses that recorded the same statement in a repeat of the start (while the new log has no checkpoint yet). */
+            resent: string[];
         };
         /** @description Added in 0.11.0. What the operator states about a diverged chain. */
         AcknowledgeLedgerDivergenceRequest: {

@@ -9,11 +9,11 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
-	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgerkeys"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgerlog"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgerpub"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
@@ -55,6 +55,15 @@ var (
 	// ErrEpochRefused: every witness that was asked refused the closing statement (the usual cause: the new origin is not declared as a
 	// successor in its configuration). Nothing was changed here.
 	ErrEpochRefused = errors.New("ledgerround: no witness accepted the closing statement")
+	// ErrTooFewAccepted: fewer witnesses accepted the closing statement than the policy needs (k, or every enabled witness when the policy has
+	// no threshold). Nothing was changed here; the witnesses that did accept stay closed at their side, and a repeat of the start sends the
+	// same statement to the others.
+	ErrTooFewAccepted = fmt.Errorf("%w: too few witnesses accepted the closing statement", ErrEpochRefused)
+	// ErrHeadNotAgreed: the policy has no threshold, so every enabled witness must report the same head of the old log.
+	ErrHeadNotAgreed = fmt.Errorf("%w: the policy has no threshold and the enabled witnesses do not all report the same head of the log", ErrEpochRefused)
+	// ErrHeadNotConfirmed: the policy has no threshold and the request did not confirm the head (confirmHead "<size>:<root in hex>"), or
+	// confirmed another one.
+	ErrHeadNotConfirmed = fmt.Errorf("%w: the head to close is not confirmed", ErrEpochRefused)
 )
 
 // EpochHead is what a witness answered when it was asked for the checkpoint it holds of an origin.
@@ -96,6 +105,9 @@ type AggregateEpochResult struct {
 	// Accepted are the witnesses that recorded the closing statement; Behind those that hold another head, did not answer or refused: they
 	// stay on the old log until they are replaced or hold the head.
 	Accepted, Behind []string
+	// Resent are the witnesses that recorded the same closing statement in a repeat of the start (a witness that had recorded it already
+	// answers the same, so a witness may be both here and in Accepted of the first call).
+	Resent []string
 	// Refusals are the texts (never more than a short sentence) of the refusals, by witness.
 	Refusals map[string]string
 }
@@ -103,7 +115,7 @@ type AggregateEpochResult struct {
 // epochMark is the start of the detail of the row of a log that begins an epoch, and closedMark of one that an epoch start closed.
 const (
 	epochMark  = "epoch-start closes "
-	closedMark = "retired: aggregate-epoch closes "
+	closedMark = ledgerpub.ClosedAggregatePrefix
 )
 
 func closesDetail(prefix string, c witness.Closing) string {
@@ -204,184 +216,6 @@ func (c *Collector) PlanAggregateEpoch(ctx context.Context, db string) (Aggregat
 	return plan, err
 }
 
-// StartAggregateEpoch ends the aggregate log of a database and begins the next epoch (see the comment at the top of this file). Every step is
-// idempotent and resumable; a start that failed before a witness accepted changed nothing.
-func (c *Collector) StartAggregateEpoch(ctx context.Context, db, kind, reason, actor string) (AggregateEpochResult, error) {
-	var res AggregateEpochResult
-	if !EpochKinds[kind] {
-		return res, errors.New("ledgerround: the kind of an epoch start is restore, failover-loss or other")
-	}
-	l := c.lock(db)
-	l.Lock()
-	defer l.Unlock()
-	logs, err := c.cfg.Store.Logs(ctx)
-	if err != nil {
-		return res, err
-	}
-	open, waiting := aggregateRows(logs, db)
-	if open == nil && waiting == nil {
-		return res, ErrNoAggregate
-	}
-	pc, err := c.prepare(ctx)
-	if err != nil {
-		return res, err
-	}
-	res.Database = db
-	res.Witnessed = c.cfg.EpochWitnesses != nil
-	var closing witness.Closing
-	var old ledgerpub.LogRow
-	if waiting != nil {
-		// a start that closed the old log and did not create the successor: finish it
-		old = *waiting
-		cl, ok := parseCloses(waiting.Detail, closedMark)
-		if !ok {
-			return res, fmt.Errorf("ledgerround: the closed aggregate log %s does not say what it closed", waiting.Origin)
-		}
-		closing = cl
-		closing.Epoch = old.Epoch + 1
-		if closing.New, err = c.epochOrigin(pc.Prefix, pc.ClusterID, db, closing.Epoch); err != nil {
-			return res, err
-		}
-		res.Waiting = true
-	} else {
-		old = *open
-		if old.Epoch > 1 && old.Size == 0 {
-			// the epoch that this start began has no checkpoint yet: nothing has changed since, and a start again would only skip an epoch
-			res.AggregateEpochPlan = AggregateEpochPlan{Database: db, Epoch: old.Epoch, Origin: old.Origin, Witnessed: res.Witnessed}
-			return res, nil
-		}
-		closing, res.Accepted, res.Behind, res.Refusals, err = c.closeAtWitnesses(ctx, pc.Prefix, pc.ClusterID, pc.Signers, db, old)
-		if err != nil {
-			return res, err
-		}
-		if err := c.hook("after-witnesses"); err != nil {
-			return res, err
-		}
-		detail := closesDetail(closedMark, closing)
-		if err := c.cfg.Store.SetState(ctx, pc.Term, old.ID, ledgerpub.StateClosed, detail); err != nil {
-			return res, err
-		}
-		if err := c.hook("after-close"); err != nil {
-			return res, err
-		}
-	}
-	// the successor: created once, and told what it closes
-	have := false
-	for _, x := range logs {
-		if x.Kind == ledgerpub.KindAggregate && x.Database == db && x.Epoch == closing.Epoch {
-			have = true
-		}
-	}
-	if !have {
-		row, err := c.cfg.Store.CreateLog(ctx, pc.Term, ledgerpub.LogRow{Kind: ledgerpub.KindAggregate, Database: db, Epoch: closing.Epoch, Origin: closing.New})
-		if err != nil {
-			return res, err
-		}
-		if err := c.cfg.Store.SetState(ctx, pc.Term, row.ID, ledgerpub.StateActive, closesDetail(epochMark, closing)); err != nil {
-			return res, err
-		}
-	} else if all, lerr := c.cfg.Store.Logs(ctx); lerr == nil {
-		// a crash between the creation and the note: the row exists without it
-		for _, x := range all {
-			if x.Kind == ledgerpub.KindAggregate && x.Database == db && x.Epoch == closing.Epoch && x.State == ledgerpub.StateActive && x.Detail == "" {
-				if err := c.cfg.Store.SetState(ctx, pc.Term, x.ID, ledgerpub.StateActive, closesDetail(epochMark, closing)); err != nil {
-					return res, err
-				}
-			}
-		}
-	}
-	c.log.Info("a new epoch of the aggregate log", "database", db, "epoch", closing.Epoch, "old", old.Origin, "new", closing.New, "size", closing.Size, "kind", kind, "reason", reason, "by", actor)
-	res.AggregateEpochPlan = AggregateEpochPlan{Database: db, Epoch: old.Epoch, Origin: old.Origin, NextEpoch: closing.Epoch, NextOrigin: closing.New, Witnessed: res.Witnessed,
-		ClosingSize: int64(closing.Size), ClosingRoot: closing.Root[:], ClosingKnown: true} //nolint:gosec // below 2^62
-	return res, nil
-}
-
-// closeAtWitnesses reads the heads, chooses one, signs the statement and has the witnesses that hold it record it. It changes nothing here.
-func (c *Collector) closeAtWitnesses(ctx context.Context, prefix string, clusterID []byte, signers []ledgerkeys.Signer, db string, old ledgerpub.LogRow) (witness.Closing, []string, []string, map[string]string, error) {
-	var none witness.Closing
-	ew := c.cfg.EpochWitnesses
-	if ew == nil {
-		return none, nil, nil, nil, ErrNoWitnesses
-	}
-	var keys []ed25519.PublicKey
-	for _, s := range signers {
-		keys = append(keys, s.Public())
-	}
-	heads, k, err := ew.EpochHeads(ctx, old.Origin, keys)
-	if err != nil {
-		return none, nil, nil, nil, err
-	}
-	if len(heads) == 0 {
-		return none, nil, nil, nil, ErrNoWitnesses
-	}
-	type hk struct {
-		size int64
-		root string
-	}
-	count := map[hk]int{}
-	for _, h := range heads {
-		if h.None || h.Err != "" {
-			continue
-		}
-		count[hk{h.Size, string(h.Root)}]++
-	}
-	var best hk
-	bestN := 0
-	for x, n := range count {
-		if n > bestN || (n == bestN && x.size > best.size) {
-			best, bestN = x, n
-		}
-	}
-	if bestN == 0 {
-		return none, nil, nil, nil, ErrNoHead
-	}
-	if k < 1 {
-		k = 1
-	}
-	if bestN < k {
-		return none, nil, nil, nil, fmt.Errorf("%w (the best is held by %d of %d witnesses, the policy needs %d)", ErrHeadNotHeld, bestN, len(heads), k)
-	}
-	cl := witness.Closing{Old: old.Origin, Size: uint64(best.size), New: "", Epoch: old.Epoch + 1} //nolint:gosec // a stored size
-	copy(cl.Root[:], best.root)
-	if cl.New, err = c.epochOrigin(prefix, clusterID, db, cl.Epoch); err != nil {
-		return none, nil, nil, nil, err
-	}
-	note, err := ledgerlog.SignNote(ctx, []byte(cl.Text()), old.Origin, signers...)
-	if err != nil {
-		return none, nil, nil, nil, fmt.Errorf("signing the closing statement: %w", err)
-	}
-	raw, err := note.Marshal()
-	if err != nil {
-		return none, nil, nil, nil, err
-	}
-	var accepted, behind []string
-	refusals := map[string]string{}
-	for _, h := range heads {
-		if h.None || h.Err != "" || h.Size != best.size || string(h.Root) != best.root {
-			behind = append(behind, h.Witness)
-			if h.Err != "" {
-				refusals[h.Witness] = h.Err
-			}
-			continue
-		}
-		if err := ew.EpochClose(ctx, h.Witness, raw); err != nil {
-			behind = append(behind, h.Witness)
-			refusals[h.Witness] = err.Error()
-			continue
-		}
-		accepted = append(accepted, h.Witness)
-	}
-	if len(accepted) == 0 {
-		first := ""
-		for _, v := range refusals {
-			first = v
-			break
-		}
-		return none, nil, behind, refusals, fmt.Errorf("%w: %s", ErrEpochRefused, first)
-	}
-	return cl, accepted, behind, refusals, nil
-}
-
 func (c *Collector) hook(point string) error {
 	if c.cfg.Hook == nil {
 		return nil
@@ -432,22 +266,30 @@ func (c *Collector) StartAggregateEpochRequest(ctx context.Context, db, actor st
 	if in.Kind != "restore" && in.Kind != "other" {
 		fe = append(fe, problem.FieldError{Field: "/kind", Message: "restore or other", Code: "invalid_value"})
 	}
+	if in.ConfirmHead != "" && !confirmHeadRE.MatchString(in.ConfirmHead) {
+		fe = append(fe, problem.FieldError{Field: "/confirmHead", Message: "size:root in hex", Code: "invalid_value"})
+	}
 	if n := len([]rune(in.Reason)); n < 1 || n > 200 {
 		fe = append(fe, problem.FieldError{Field: "/reason", Message: "1 to 200 characters", Code: "invalid_length"})
 	}
 	if len(fe) > 0 {
 		return api.LedgerAggregateEpochResult{}, problem.Validation("The request is not valid.", fe...)
 	}
-	res, err := c.StartAggregateEpoch(ctx, db, in.Kind, in.Reason, actor)
+	res, err := c.StartAggregateEpochConfirmed(ctx, db, in.Kind, in.Reason, actor, in.ConfirmHead)
 	if err != nil {
 		return api.LedgerAggregateEpochResult{}, epochProblem(err)
 	}
-	out := api.LedgerAggregateEpochResult{LedgerAggregateEpoch: epochView(res.AggregateEpochPlan), Accepted: res.Accepted, Behind: res.Behind}
+	out := api.LedgerAggregateEpochResult{LedgerAggregateEpoch: epochView(res.AggregateEpochPlan), Accepted: res.Accepted, Behind: res.Behind, Resent: res.Resent}
 	if out.Accepted == nil {
 		out.Accepted = []string{}
+	}
+	if out.Resent == nil {
+		out.Resent = []string{}
 	}
 	if out.Behind == nil {
 		out.Behind = []string{}
 	}
 	return out, nil
 }
+
+var confirmHeadRE = regexp.MustCompile(`^[0-9]+:[0-9a-f]{64}$`)

@@ -121,7 +121,7 @@ func (f *fakePublisher) StartAggregateEpochRequest(_ context.Context, db, actor 
 	size, root := int64(7), strings.Repeat("ef", 32)
 	v, _ := f.AggregateEpoch(context.Background(), db)
 	v.ClosingSize, v.ClosingRoot = &size, &root
-	return api.LedgerAggregateEpochResult{LedgerAggregateEpoch: v, Accepted: []string{"w1"}, Behind: []string{}}, f.fail
+	return api.LedgerAggregateEpochResult{LedgerAggregateEpoch: v, Accepted: []string{"w1"}, Behind: []string{}, Resent: []string{}}, f.fail
 }
 
 func TestTheAggregateEpochOperationsMatchTheContract(t *testing.T) {
@@ -152,6 +152,10 @@ func TestTheAggregateEpochOperationsMatchTheContract(t *testing.T) {
 	}
 	if fake.epochReq.Kind != "restore" || fake.epochReq.Confirm != "shop" || fake.actor == "" || fake.db != "shop" {
 		t.Errorf("%+v %q", fake.epochReq, fake.actor)
+	}
+	head := "5:" + strings.Repeat("ab", 32)
+	if w := e.do(req{method: "POST", path: "/api/v1/databases/shop/ledger/aggregate-epoch", body: map[string]any{"kind": "restore", "reason": "r", "confirm": "shop", "confirmHead": head}, bearer: admin}); w.Code != 200 || fake.epochReq.ConfirmHead != head {
+		t.Errorf("confirmHead: %d %+v", w.Code, fake.epochReq)
 	}
 	wantProblem(t, e.do(req{method: "POST", path: "/api/v1/databases/shop/ledger/aggregate-epoch", body: map[string]any{"kind": "restore", "reason": "r", "confirm": "shop", "x": 1}, bearer: admin}), 400, "validation_failed")
 	fake.fail = problem.New(problem.LedgerEpochRefused, "no witness accepted. Nothing was changed.")

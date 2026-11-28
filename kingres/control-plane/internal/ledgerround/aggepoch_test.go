@@ -7,11 +7,13 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgerlog"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgerpub"
 	"github.com/KingresDB/Kingres/kingres/verifier/witness"
@@ -473,4 +475,175 @@ func TestTheOldLogStaysOpenWhenEveryWitnessRefuses(t *testing.T) {
 	}
 	// and rounds go on as before
 	e.round()
+}
+
+// N2: the old log is closed here only after at least k witnesses accepted. With fewer, nothing changes here, and a repeat finishes it.
+func TestFewerThanKAcceptingChangesNothingHereAndARepeatCompletesIt(t *testing.T) {
+	e := newEnv(t, newChain(1, 3))
+	e.round()
+	m := e.witnessed(3) // k = 3
+	old := e.openAggregate()
+	m.cosignAll(old)
+	plan := e.plan()
+	m.ws[0].declared = []string{plan.NextOrigin}
+	m.ws[1].declared = []string{plan.NextOrigin}
+	before := len(e.logs())
+	res, err := e.coll.StartAggregateEpoch(bg, "shop", "restore", "r", "admin")
+	if !errors.Is(err, ErrTooFewAccepted) || !errors.Is(err, ErrEpochRefused) || !strings.Contains(err.Error(), "2 accepted, 3 needed") || !strings.Contains(err.Error(), "w3.example") {
+		t.Fatalf("%v", err)
+	}
+	if len(res.Accepted) != 2 || len(res.Behind) != 1 {
+		t.Fatalf("%+v", res)
+	}
+	if len(e.logs()) != before || e.openAggregate().ID != old.ID || e.openAggregate().State != ledgerpub.StateActive {
+		t.Fatal("a start with too few acceptances changed the logs here (the mutant: close after one acceptance)")
+	}
+	// the two that accepted are closed at their side; the third declares the successor and a repeat sends the same statement
+	m.ws[2].declared = []string{plan.NextOrigin}
+	res, err = e.coll.StartAggregateEpoch(bg, "shop", "restore", "r", "admin")
+	if err != nil || len(res.Accepted) != 3 || res.NextOrigin != plan.NextOrigin {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if e.openAggregate().Origin != plan.NextOrigin {
+		t.Fatalf("%+v", e.openAggregate())
+	}
+}
+
+// N2: a repeat of the start while the new log has no checkpoint resends the statement to the witnesses that did not record it.
+func TestARepeatResendsTheStatementToTheWitnessesThatAreBehind(t *testing.T) {
+	e := newEnv(t, newChain(1, 3))
+	e.round()
+	m := e.witnessed(3)
+	m.threshold = 2
+	old := e.openAggregate()
+	m.cosignAll(old)
+	plan := e.plan()
+	m.ws[0].declared = []string{plan.NextOrigin}
+	m.ws[1].declared = []string{plan.NextOrigin}
+	res, err := e.coll.StartAggregateEpoch(bg, "shop", "restore", "r", "admin")
+	if err != nil || len(res.Accepted) != 2 || len(res.Behind) != 1 || len(res.Resent) != 0 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if m.ws[2].states[old.Origin].Closed != nil {
+		t.Fatal("w3 recorded a statement it did not accept")
+	}
+	// repeated while w3 still has not declared the successor: sent again, still behind, nothing created twice
+	n := len(e.logs())
+	res, err = e.coll.StartAggregateEpoch(bg, "shop", "restore", "r", "admin")
+	if err != nil || len(res.Resent) != 2 || len(res.Behind) != 1 || res.Behind[0] != "w3.example" || len(e.logs()) != n {
+		t.Fatalf("%+v %v", res, err)
+	}
+	m.ws[2].declared = []string{plan.NextOrigin}
+	res, err = e.coll.StartAggregateEpoch(bg, "shop", "restore", "r", "admin")
+	if err != nil || len(res.Resent) != 3 || len(res.Behind) != 0 || len(e.logs()) != n {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if st := m.ws[2].states[old.Origin]; st == nil || st.Closed == nil || st.Closed.Successor != plan.NextOrigin {
+		t.Fatalf("the resend did not reach w3: %+v", st)
+	}
+}
+
+// N4: with no threshold the witnesses must agree on the head, the request must name it, and every witness must accept.
+func TestWithNoThresholdTheHeadMustBeAgreedAndConfirmed(t *testing.T) {
+	e := newEnv(t, newChain(1, 3))
+	e.round()
+	m := e.witnessed(2)
+	m.threshold = 0
+	old := e.openAggregate()
+	m.cosignAll(old)
+	plan := e.plan()
+	declare(m, plan.NextOrigin)
+	if _, err := e.coll.StartAggregateEpoch(bg, "shop", "restore", "r", "admin"); !errors.Is(err, ErrHeadNotConfirmed) {
+		t.Fatalf("not confirmed: %v", err)
+	}
+	if _, err := e.coll.StartAggregateEpochConfirmed(bg, "shop", "restore", "r", "admin", "1:"+strings.Repeat("0", 64)); !errors.Is(err, ErrHeadNotConfirmed) {
+		t.Fatalf("another head: %v", err)
+	}
+	if e.openAggregate().ID != old.ID {
+		t.Fatal("a refusal changed the logs")
+	}
+	head := fmt.Sprintf("%d:%x", old.Size, old.Root)
+	res, err := e.coll.StartAggregateEpochConfirmed(bg, "shop", "restore", "r", "admin", head)
+	if err != nil || len(res.Accepted) != 2 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	// heads that differ: refused whatever is confirmed
+	a := newChain(1, 3)
+	e2 := newEnv(t, a)
+	e2.round()
+	m2 := e2.witnessed(2)
+	m2.threshold = 0
+	first := e2.openAggregate()
+	if err := m2.cosign(m2.ws[0], first); err != nil {
+		t.Fatal(err)
+	}
+	a.add(5)
+	e2.round()
+	if err := m2.cosign(m2.ws[1], e2.openAggregate()); err != nil {
+		t.Fatal(err)
+	}
+	declare(m2, e2.plan().NextOrigin)
+	cur := e2.openAggregate()
+	if _, err := e2.coll.StartAggregateEpochConfirmed(bg, "shop", "restore", "r", "admin", fmt.Sprintf("%d:%x", cur.Size, cur.Root)); !errors.Is(err, ErrHeadNotAgreed) {
+		t.Fatalf("heads that differ: %v", err)
+	}
+	// with a threshold, a confirmation that names another head is refused too
+	e3 := newEnv(t, newChain(1, 3))
+	e3.round()
+	m3 := e3.witnessed(2)
+	m3.cosignAll(e3.openAggregate())
+	declare(m3, e3.plan().NextOrigin)
+	if _, err := e3.coll.StartAggregateEpochConfirmed(bg, "shop", "restore", "r", "admin", "1:"+strings.Repeat("a", 64)); !errors.Is(err, ErrHeadNotConfirmed) {
+		t.Fatalf("%v", err)
+	}
+}
+
+// N5: the signed closing statement is kept with the closed log, names the head and the new origin, and is signed by a key of the cluster.
+func TestTheClosingStatementIsKeptSignedWithTheClosedLog(t *testing.T) {
+	e := newEnv(t, newChain(1, 3))
+	e.round()
+	m := e.witnessed(2)
+	old := e.openAggregate()
+	m.cosignAll(old)
+	plan := e.plan()
+	declare(m, plan.NextOrigin)
+	if _, err := e.coll.StartAggregateEpoch(bg, "shop", "restore", "r", "admin"); err != nil {
+		t.Fatal(err)
+	}
+	var closed ledgerpub.LogRow
+	for _, l := range e.logs() {
+		if l.Origin == old.Origin {
+			closed = l
+		}
+	}
+	note, ok := ledgerpub.ClosingNote(closed.Detail)
+	if !ok {
+		t.Fatalf("no statement in %q", closed.Detail)
+	}
+	if err := witness.VerifyLogNote(&witness.Log{Origin: old.Origin, Keys: []ed25519.PublicKey{e.keys.signers[0].Public()}}, note); err != nil {
+		t.Fatalf("the kept statement is not signed by a key of the cluster: %v", err)
+	}
+	text, err := witness.NoteText(note)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cl, err := witness.ParseClosing(text)
+	if err != nil || cl.Old != old.Origin || cl.New != plan.NextOrigin || int64(cl.Size) != old.Size || cl.Epoch != 2 || string(cl.Root[:]) != string(old.Root) {
+		t.Fatalf("%+v %v", cl, err)
+	}
+	// and the one that the witnesses recorded is this one
+	if st := m.ws[0].states[old.Origin]; st == nil || st.Closed == nil || st.Closed.Successor != plan.NextOrigin {
+		t.Fatalf("%+v", st)
+	}
+}
+
+func TestAConfirmHeadThatIsNotSizeColonRootIsRefused(t *testing.T) {
+	e := newEnv(t, newChain(1, 3))
+	e.round()
+	for _, bad := range []string{"5", "5:abc", "x:" + strings.Repeat("a", 64), "5:" + strings.Repeat("A", 64)} {
+		_, err := e.coll.StartAggregateEpochRequest(bg, "shop", "admin", api.LedgerAggregateEpochRequest{Kind: "restore", Reason: "r", Confirm: "shop", ConfirmHead: bad})
+		if err == nil || !strings.Contains(err.Error(), "not valid") {
+			t.Errorf("%q: %v", bad, err)
+		}
+	}
 }
