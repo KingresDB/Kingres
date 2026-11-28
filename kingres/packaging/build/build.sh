@@ -277,6 +277,10 @@ go_build "${cp_dir}" "${bin}/kingresd" ./cmd/kingresd
 # The lease watchdog stops the instance when kingresd hangs or dies and the
 # lease of the group runs out; kingresd looks for it next to itself.
 go_build "${cp_dir}" "${bin}/kingres-watchdog" ./cmd/kingres-watchdog
+# The command-line client of the REST API (a static binary like kingresd; the package links it
+# into /usr/bin as kingres-cli).
+log "building kingres-cli ${version}"
+go_build "${cp_dir}" "${bin}/kingres-cli" ./cmd/kingres-cli
 
 if [ -f "${src}/kingres/verifier/go.mod" ]; then
     log "building kingres-verify ${version}"

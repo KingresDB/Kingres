@@ -189,6 +189,10 @@ note "command-line names and the distribution's names"
 check_eq "kingres-psql reports PostgreSQL ${pg_version}" "psql (PostgreSQL) ${pg_version}" "$(x kingres-psql --version)"
 check "kingres-pg_dump runs" x kingres-pg_dump --version
 check "kingres-pg_isready runs" sh_ 'kingres-pg_isready -p 1; [ $? -ne 127 ]'
+check "kingres-cli runs" sh_ 'kingres-cli version | grep -q "^kingres-cli "'
+check "kingres-cli is the file of /opt/kingres/bin, linked from /usr/bin" sh_ \
+    '[ "$(readlink /usr/bin/kingres-cli)" = /opt/kingres/bin/kingres-cli ] && [ -x /opt/kingres/bin/kingres-cli ]'
+check "kingres-cli has a manual page" sh_ 'test -f /usr/share/man/man1/kingres-cli.1.gz'
 check "kingres-verify runs" x kingres-verify --help
 check "kingres-verify has the release subcommand" sh_ 'kingres-verify release --help | grep -q "release verify"'
 check "kingres-verify is the file of /opt/kingres/bin, linked from /usr/bin" sh_ \
