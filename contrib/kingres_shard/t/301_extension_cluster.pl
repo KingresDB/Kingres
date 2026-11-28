@@ -83,6 +83,7 @@ $n1->safe_psql('postgres', q{DROP EXTENSION kingres_fx_dep});
 $n1->safe_psql('postgres', q{SELECT kingres.switch_extension_on('kingres_fx_mapgroup')});
 is(everywhere('kingres_fx_mapgroup'), "1.0${AT}kingres_fx_mapgroup - -", 'an extension of placement mapGroup is on the map group only');
 is(reg_row($n1, 'kingres_fx_mapgroup'), '1.0:managed', '... and has its row there');
+is(problems(), '', 'check_cluster does not report the map group extension as missing on the other nodes');
 $n1->safe_psql('postgres', q{SELECT kingres.switch_extension_off('kingres_fx_mapgroup')});
 
 # --- KE003: the nodes are asked first, and nothing is changed anywhere

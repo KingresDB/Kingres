@@ -20764,7 +20764,7 @@ BEGIN
                   FROM pg_catalog.pg_class c
                   JOIN pg_catalog.pg_namespace cn ON cn.oid OPERATOR(pg_catalog.=) c.relnamespace
                   JOIN pg_catalog.pg_am a ON a.oid OPERATOR(pg_catalog.=) c.relam
-                 WHERE a.amname OPERATOR(pg_catalog.=) 'kingres_columnar' AND c.relkind OPERATOR(pg_catalog.=) ANY (ARRAY['r', 'm', 'p'])) x;
+                 WHERE a.amname OPERATOR(pg_catalog.=) 'columnar' AND c.relkind OPERATOR(pg_catalog.=) ANY (ARRAY['r', 'm', 'p'])) x;
     ELSIF p_feature OPERATOR(pg_catalog.=) 'ledger' THEN
         IF kingres.internal_member_relation('ledger_table', 'kingres_ledger') IS NOT NULL THEN
             EXECUTE 'SELECT pg_catalog.count(*), COALESCE((pg_catalog.array_agg(x.n ORDER BY x.n))[1:20], ''{}'') FROM '
@@ -20775,9 +20775,14 @@ BEGIN
         END IF;
     ELSIF p_feature OPERATOR(pg_catalog.=) 'sketch' THEN
         IF EXISTS (SELECT 1 FROM pg_catalog.pg_extension e WHERE e.extname OPERATOR(pg_catalog.=) 'kingres_sketch')
-           AND COALESCE(pg_catalog.current_setting('kingres_shard.enable_sketch_pushdown', true), 'off') OPERATOR(pg_catalog.=) 'on' THEN
+           AND (COALESCE(pg_catalog.current_setting('kingres_shard.count_distinct_mode', true), 'exact') OPERATOR(pg_catalog.=) 'approximate'
+                OR EXISTS (SELECT 1
+                             FROM pg_catalog.pg_db_role_setting s, pg_catalog.pg_database d, LATERAL pg_catalog.unnest(s.setconfig) c
+                            WHERE d.datname OPERATOR(pg_catalog.=) pg_catalog.current_database()
+                              AND s.setdatabase OPERATOR(pg_catalog.=) ANY (ARRAY[0::pg_catalog.oid, d.oid])
+                              AND c OPERATOR(pg_catalog.=) 'kingres_shard.count_distinct_mode=approximate')) THEN
             in_use_count := 1;
-            in_use_objects := ARRAY['kingres_shard.enable_sketch_pushdown = on'];
+            in_use_objects := ARRAY['kingres_shard.count_distinct_mode = approximate'];
         END IF;
     ELSIF p_feature OPERATOR(pg_catalog.=) 'pushdown' THEN
         IF EXISTS (SELECT 1 FROM pg_catalog.pg_extension e WHERE e.extname OPERATOR(pg_catalog.=) 'kingres_sketch')
@@ -21409,7 +21414,7 @@ BEGIN
                 END IF;
                 RETURN NEXT;
             END LOOP;
-            FOR x IN SELECT r.name, r.version, r.schema_name FROM kingres.extension_registry r WHERE r.state OPERATOR(pg_catalog.=) 'managed' ORDER BY r.name LOOP
+            FOR x IN SELECT r.name, r.version, r.schema_name FROM kingres.extension_registry r WHERE r.state OPERATOR(pg_catalog.=) 'managed' AND COALESCE(kingres.internal_registry_entry(r.name::pg_catalog.text) OPERATOR(pg_catalog.->>) 'placement', 'everywhere') OPERATOR(pg_catalog.<>) 'mapGroup' ORDER BY r.name LOOP
                 v_ver := kingres.internal_exec_scalar(n.id,
                     pg_catalog.format('SELECT e.extversion OPERATOR(pg_catalog.||) '' '' OPERATOR(pg_catalog.||) n.nspname FROM pg_catalog.pg_extension e JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) e.extnamespace WHERE e.extname OPERATOR(pg_catalog.=) %L', x.name::pg_catalog.text));
                 IF v_ver IS NULL THEN
@@ -21452,12 +21457,377 @@ BEGIN
     END LOOP;
     -- a node that the base check found not answering is not asked again (the time of check_cluster is bounded per node, t/207)
     RETURN QUERY SELECT e.check_name, e.node_id, e.object, e.detail FROM kingres.internal_check_extensions(v_skip) e;
+    RETURN QUERY SELECT e.check_name, e.node_id, e.object, e.detail FROM kingres.internal_check_preload(v_skip) e;
 END;
 $$;
 COMMENT ON FUNCTION kingres.check_cluster(interval) IS
     'The differences between the nodes and the damage a failure can leave: one row for each finding, none for a healthy cluster; superusers only';
 SELECT kingres.internal_copy_function_acl('kingres.internal_check_cluster_09(interval)'::regprocedure, 'kingres.check_cluster(interval)'::regprocedure);
 REVOKE ALL ON FUNCTION kingres.internal_check_cluster_09(interval) FROM PUBLIC;
+
+-- ---------------------------------------------------------------------------
+-- The table-level rules of the compatibility classes (design, "Compatibility classes", increment 3)
+-- ---------------------------------------------------------------------------
+
+-- The extension that owns a type, and the type of it that decides: the type itself, its base type (a domain), its element type (an array), or its subtype
+-- (a range or a multirange).  NULL for a built-in type and for a type that a user made.
+CREATE FUNCTION kingres.internal_owning_extension_type(p_type oid, OUT extname name, OUT typname name)
+    LANGUAGE plpgsql STABLE
+    SET search_path = pg_catalog, kingres, pg_temp
+    AS $$
+DECLARE
+    v_type pg_catalog.oid := p_type;
+    t      pg_catalog.pg_type%ROWTYPE;
+    i      pg_catalog.int4;
+BEGIN
+    FOR i IN 1..6 LOOP
+        SELECT e.extname INTO extname
+          FROM pg_catalog.pg_depend d
+          JOIN pg_catalog.pg_extension e ON e.oid OPERATOR(pg_catalog.=) d.refobjid
+         WHERE d.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_type'::pg_catalog.regclass AND d.objid OPERATOR(pg_catalog.=) v_type
+           AND d.refclassid OPERATOR(pg_catalog.=) 'pg_catalog.pg_extension'::pg_catalog.regclass AND d.deptype OPERATOR(pg_catalog.=) 'e'
+         LIMIT 1;
+        SELECT * INTO t FROM pg_catalog.pg_type x WHERE x.oid OPERATOR(pg_catalog.=) v_type;
+        IF NOT FOUND THEN
+            extname := NULL;
+            RETURN;
+        END IF;
+        IF extname IS NOT NULL THEN
+            typname := t.typname;
+            RETURN;
+        END IF;
+        IF t.typtype OPERATOR(pg_catalog.=) 'd' THEN
+            v_type := t.typbasetype;
+        ELSIF t.typcategory OPERATOR(pg_catalog.=) 'A' AND t.typelem OPERATOR(pg_catalog.<>) 0 THEN
+            v_type := t.typelem;
+        ELSIF t.typtype OPERATOR(pg_catalog.=) ANY (ARRAY['r', 'm']) THEN
+            SELECT r.rngsubtype INTO v_type FROM pg_catalog.pg_range r
+             WHERE r.rngtypid OPERATOR(pg_catalog.=) v_type OR r.rngmultitypid OPERATOR(pg_catalog.=) v_type LIMIT 1;
+        ELSE
+            RETURN;
+        END IF;
+    END LOOP;
+END;
+$$;
+
+-- The extension that a function or an access method belongs to, or NULL.
+CREATE FUNCTION kingres.internal_member_extension(p_class regclass, p_oid oid)
+    RETURNS name
+    LANGUAGE sql STABLE
+    SET search_path = pg_catalog, kingres, pg_temp
+    AS $$
+SELECT e.extname
+  FROM pg_catalog.pg_depend d JOIN pg_catalog.pg_extension e ON e.oid OPERATOR(pg_catalog.=) d.refobjid
+ WHERE d.classid OPERATOR(pg_catalog.=) p_class::pg_catalog.oid AND d.objid OPERATOR(pg_catalog.=) p_oid
+   AND d.refclassid OPERATOR(pg_catalog.=) 'pg_catalog.pg_extension'::pg_catalog.regclass AND d.deptype OPERATOR(pg_catalog.=) 'e'
+ LIMIT 1;
+$$;
+
+-- The rows of table_change_report() that come from the extensions the table uses, for the kinds distribute and distribute_reference (KE005 when raised):
+--   table_access_method          the table (or a partition) uses an access method other than heap and columnar;
+--   distribution_column_type     the distribution column has the type of an extension that is not marked as a distribution key in the registry;
+--   extension_placement          a column type, a default or an index access method of an extension that is installed on one node only (map-group, per-node);
+--   access_method                an index uses the access method of an extension that the registry does not list for tables;
+--   unique_through_access_method a unique index or an exclusion constraint through the access method of an extension (only btree and hash enforce uniqueness
+--                                across the buckets of a distributed table);
+--   partman_parent               the table is the parent of a pg_partman set.
+CREATE FUNCTION kingres.internal_extension_rule_blockers(p_kind text, p_relid regclass, p_options jsonb)
+    RETURNS TABLE (severity text, code text, object text, detail text)
+    LANGUAGE plpgsql STABLE
+    SET search_path = pg_catalog, kingres, pg_temp
+    AS $$
+DECLARE
+    v_dist  pg_catalog.name := p_options OPERATOR(pg_catalog.->>) 'column';
+    v_pfx   pg_catalog.text;
+    v_rel   pg_catalog.oid;
+    v_name  pg_catalog.text;
+    v_am    pg_catalog.name;
+    a       pg_catalog.record;
+    ix      pg_catalog.record;
+    v_ext   pg_catalog.name;
+    v_type  pg_catalog.name;
+    v_entry pg_catalog.jsonb;
+    v_pm    pg_catalog.name;
+    v_found pg_catalog.bool;
+BEGIN
+    IF p_kind OPERATOR(pg_catalog.<>) ALL (ARRAY['distribute', 'distribute_reference']) THEN
+        RETURN;
+    END IF;
+    IF EXISTS (SELECT 1 FROM kingres.dist_table d WHERE d.relid OPERATOR(pg_catalog.=) p_relid) THEN
+        RETURN;
+    END IF;
+    v_pfx := CASE p_kind WHEN 'distribute' THEN pg_catalog.format('cannot distribute table "%s": ', p_relid::pg_catalog.regclass::pg_catalog.text)
+                         ELSE pg_catalog.format('cannot make table "%s" a reference table: ', p_relid::pg_catalog.regclass::pg_catalog.text) END;
+    FOR v_rel IN SELECT p_relid::pg_catalog.oid UNION SELECT t.relid::pg_catalog.oid FROM pg_catalog.pg_partition_tree(p_relid) t ORDER BY 1 LOOP
+        SELECT n.nspname OPERATOR(pg_catalog.||) '.' OPERATOR(pg_catalog.||) c.relname, am.amname INTO v_name, v_am
+          FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace
+          LEFT JOIN pg_catalog.pg_am am ON am.oid OPERATOR(pg_catalog.=) c.relam
+         WHERE c.oid OPERATOR(pg_catalog.=) v_rel;
+        IF v_am IS NOT NULL AND v_am OPERATOR(pg_catalog.<>) ALL (ARRAY['heap', 'columnar']) THEN
+            RETURN QUERY SELECT 'blocker'::pg_catalog.text, 'table_access_method'::pg_catalog.text, v_name,
+                                v_pfx OPERATOR(pg_catalog.||) pg_catalog.format('the table access method "%s" of "%s" is not supported on distributed and reference tables (heap and columnar are)', v_am, v_name);
+        END IF;
+
+        -- the types of the columns
+        FOR a IN SELECT att.attname, att.atttypid FROM pg_catalog.pg_attribute att
+                  WHERE att.attrelid OPERATOR(pg_catalog.=) v_rel AND att.attnum OPERATOR(pg_catalog.>) 0 AND NOT att.attisdropped ORDER BY att.attnum LOOP
+            SELECT x.extname, x.typname INTO v_ext, v_type FROM kingres.internal_owning_extension_type(a.atttypid) x;
+            IF v_ext IS NULL OR kingres.internal_ext_is_own(v_ext::pg_catalog.text) THEN
+                CONTINUE;
+            END IF;
+            v_entry := kingres.internal_registry_entry(v_ext::pg_catalog.text);
+            IF v_entry IS NOT NULL AND (v_entry OPERATOR(pg_catalog.->>) 'status') OPERATOR(pg_catalog.<>) 'refused'
+               AND (v_entry OPERATOR(pg_catalog.->>) 'placement') OPERATOR(pg_catalog.<>) 'everywhere' THEN
+                RETURN QUERY SELECT 'blocker'::pg_catalog.text, 'extension_placement'::pg_catalog.text, v_name,
+                                    v_pfx OPERATOR(pg_catalog.||) pg_catalog.format('column "%s" has the type "%s" of extension "%s", which is installed on one node only (placement %s): a distributed or reference table needs a type that every node has',
+                                                                                    a.attname, v_type, v_ext, v_entry OPERATOR(pg_catalog.->>) 'placement');
+            ELSIF p_kind OPERATOR(pg_catalog.=) 'distribute' AND v_rel OPERATOR(pg_catalog.=) p_relid::pg_catalog.oid AND a.attname OPERATOR(pg_catalog.=) v_dist
+                  AND (v_entry IS NULL OR (v_entry OPERATOR(pg_catalog.->>) 'status') OPERATOR(pg_catalog.=) 'refused'
+                       OR NOT ((v_entry OPERATOR(pg_catalog.->) 'distributionKeys') OPERATOR(pg_catalog.?) v_type::pg_catalog.text)) THEN
+                RETURN QUERY SELECT 'blocker'::pg_catalog.text, 'distribution_column_type'::pg_catalog.text, v_name,
+                                    v_pfx OPERATOR(pg_catalog.||) pg_catalog.format('the distribution column "%s" has the type "%s" of extension "%s", which the registry does not mark as a distribution key',
+                                                                                    a.attname, v_type, v_ext);
+            END IF;
+        END LOOP;
+
+        -- the defaults that call a function of an extension that is installed on one node only
+        FOR a IN SELECT DISTINCT att.attname, kingres.internal_member_extension('pg_catalog.pg_proc'::pg_catalog.regclass, d.refobjid) AS extname
+                   FROM pg_catalog.pg_attrdef ad
+                   JOIN pg_catalog.pg_attribute att ON att.attrelid OPERATOR(pg_catalog.=) ad.adrelid AND att.attnum OPERATOR(pg_catalog.=) ad.adnum
+                   JOIN pg_catalog.pg_depend d ON d.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_attrdef'::pg_catalog.regclass AND d.objid OPERATOR(pg_catalog.=) ad.oid
+                                             AND d.refclassid OPERATOR(pg_catalog.=) 'pg_catalog.pg_proc'::pg_catalog.regclass
+                  WHERE ad.adrelid OPERATOR(pg_catalog.=) v_rel LOOP
+            IF a.extname IS NULL OR kingres.internal_ext_is_own(a.extname::pg_catalog.text) THEN
+                CONTINUE;
+            END IF;
+            v_entry := kingres.internal_registry_entry(a.extname::pg_catalog.text);
+            IF v_entry IS NOT NULL AND (v_entry OPERATOR(pg_catalog.->>) 'status') OPERATOR(pg_catalog.<>) 'refused'
+               AND (v_entry OPERATOR(pg_catalog.->>) 'placement') OPERATOR(pg_catalog.<>) 'everywhere' THEN
+                RETURN QUERY SELECT 'blocker'::pg_catalog.text, 'extension_placement'::pg_catalog.text, v_name,
+                                    v_pfx OPERATOR(pg_catalog.||) pg_catalog.format('the default of column "%s" calls a function of extension "%s", which is installed on one node only (placement %s)',
+                                                                                    a.attname, a.extname, v_entry OPERATOR(pg_catalog.->>) 'placement');
+            END IF;
+        END LOOP;
+
+        -- the indexes: the access method of an extension must be listed for tables, and only btree and hash enforce uniqueness
+        FOR ix IN SELECT ic.relname AS idx, am.amname, i.indisunique, k.contype,
+                         kingres.internal_member_extension('pg_catalog.pg_am'::pg_catalog.regclass, am.oid) AS extname
+                    FROM pg_catalog.pg_index i
+                    JOIN pg_catalog.pg_class ic ON ic.oid OPERATOR(pg_catalog.=) i.indexrelid
+                    JOIN pg_catalog.pg_am am ON am.oid OPERATOR(pg_catalog.=) ic.relam
+                    LEFT JOIN pg_catalog.pg_constraint k ON k.conindid OPERATOR(pg_catalog.=) i.indexrelid AND k.conrelid OPERATOR(pg_catalog.=) i.indrelid
+                                                       AND k.contype OPERATOR(pg_catalog.=) ANY (ARRAY['p', 'u', 'x']::pg_catalog."char"[])
+                   WHERE i.indrelid OPERATOR(pg_catalog.=) v_rel ORDER BY ic.relname LOOP
+            IF ix.extname IS NULL OR kingres.internal_ext_is_own(ix.extname::pg_catalog.text) THEN
+                CONTINUE;
+            END IF;
+            v_entry := kingres.internal_registry_entry(ix.extname::pg_catalog.text);
+            IF v_entry IS NULL OR (v_entry OPERATOR(pg_catalog.->>) 'status') OPERATOR(pg_catalog.=) 'refused'
+               OR ((v_entry OPERATOR(pg_catalog.->>) 'placement') OPERATOR(pg_catalog.=) 'everywhere'
+                   AND NOT ((v_entry OPERATOR(pg_catalog.->) 'accessMethods') OPERATOR(pg_catalog.?) ix.amname::pg_catalog.text)) THEN
+                RETURN QUERY SELECT 'blocker'::pg_catalog.text, 'access_method'::pg_catalog.text, ix.idx::pg_catalog.text,
+                                    v_pfx OPERATOR(pg_catalog.||) pg_catalog.format('the index "%s" uses the access method "%s" of extension "%s", which the registry does not list for distributed and reference tables', ix.idx, ix.amname, ix.extname);
+            ELSIF (v_entry OPERATOR(pg_catalog.->>) 'placement') OPERATOR(pg_catalog.<>) 'everywhere' THEN
+                RETURN QUERY SELECT 'blocker'::pg_catalog.text, 'extension_placement'::pg_catalog.text, ix.idx::pg_catalog.text,
+                                    v_pfx OPERATOR(pg_catalog.||) pg_catalog.format('the index "%s" uses the access method "%s" of extension "%s", which is installed on one node only (placement %s)',
+                                                                                    ix.idx, ix.amname, ix.extname, v_entry OPERATOR(pg_catalog.->>) 'placement');
+            END IF;
+            IF ix.indisunique OR ix.contype OPERATOR(pg_catalog.=) 'x' THEN
+                RETURN QUERY SELECT 'blocker'::pg_catalog.text, 'unique_through_access_method'::pg_catalog.text, ix.idx::pg_catalog.text,
+                                    v_pfx OPERATOR(pg_catalog.||) pg_catalog.format('%s "%s" goes through the access method "%s" of extension "%s": only btree and hash enforce uniqueness across the buckets of a table',
+                                                                                    CASE WHEN ix.contype OPERATOR(pg_catalog.=) 'x' THEN 'the exclusion constraint' ELSE 'the unique index' END, ix.idx, ix.amname, ix.extname);
+            END IF;
+        END LOOP;
+    END LOOP;
+
+    -- the parent of a pg_partman set: it creates and drops the partitions by its own functions (the no-overlap rule keeps the extension out, a set that was made before is met here)
+    SELECT n.nspname INTO v_pm FROM pg_catalog.pg_extension e JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) e.extnamespace WHERE e.extname OPERATOR(pg_catalog.=) 'pg_partman';
+    v_pm := COALESCE(v_pm, 'partman');
+    IF pg_catalog.to_regclass(pg_catalog.format('%I.part_config', v_pm)) IS NOT NULL THEN
+        BEGIN
+            EXECUTE pg_catalog.format('SELECT EXISTS (SELECT 1 FROM %I.part_config c WHERE c.parent_table OPERATOR(pg_catalog.=) $1)', v_pm)
+               INTO v_found
+              USING (SELECT n.nspname OPERATOR(pg_catalog.||) '.' OPERATOR(pg_catalog.||) c.relname
+                       FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace
+                      WHERE c.oid OPERATOR(pg_catalog.=) p_relid::pg_catalog.oid);
+        EXCEPTION WHEN OTHERS THEN
+            v_found := false;
+        END;
+        IF v_found THEN
+            RETURN QUERY SELECT 'blocker'::pg_catalog.text, 'partman_parent'::pg_catalog.text, p_relid::pg_catalog.regclass::pg_catalog.text,
+                                v_pfx OPERATOR(pg_catalog.||) 'the table is the parent of a pg_partman set, which creates and drops its partitions by its own functions; KingresDB keeps time partitions with kingres_timepart';
+        END IF;
+    END IF;
+END;
+$$;
+REVOKE ALL ON FUNCTION kingres.internal_extension_rule_blockers(text, regclass, jsonb) FROM PUBLIC;
+
+-- The report of a table (0.9) with the rows of the extension rules added for a distribution.
+ALTER FUNCTION kingres.table_change_report(text, regclass, jsonb) RENAME TO internal_table_change_report_09;
+CREATE FUNCTION kingres.table_change_report(kind text, relation regclass,
+                                            options jsonb DEFAULT '{}'::jsonb)
+    RETURNS TABLE (severity text, code text, object text, detail text)
+    LANGUAGE plpgsql
+    SET search_path = pg_catalog, kingres, pg_temp
+    AS $$
+BEGIN
+    RETURN QUERY SELECT b.severity, b.code, b.object, b.detail FROM kingres.internal_table_change_report_09(kind, relation, options) b;
+    RETURN QUERY SELECT r.severity, r.code, r.object, r.detail FROM kingres.internal_extension_rule_blockers(kind, relation, options) r;
+END;
+$$;
+COMMENT ON FUNCTION kingres.table_change_report(text, regclass, jsonb) IS
+    'What a change of a table would meet: blockers, warnings and notes, without changing anything (the storage of the table and the extensions it uses included)';
+SELECT kingres.internal_copy_function_acl('kingres.internal_table_change_report_09(text, regclass, jsonb)'::regprocedure, 'kingres.table_change_report(text, regclass, jsonb)'::regprocedure);
+REVOKE ALL ON FUNCTION kingres.internal_table_change_report_09(text, regclass, jsonb) FROM PUBLIC;
+
+-- The checks of create_distributed_table() and create_reference_table(): a blocker of the extension rules is KE005, before anything else is asked of the nodes.
+ALTER FUNCTION kingres.internal_raise_blockers(text, regclass, jsonb) RENAME TO internal_raise_blockers_09;
+CREATE FUNCTION kingres.internal_raise_blockers(p_kind text, p_relid regclass, p_options jsonb)
+    RETURNS void
+    LANGUAGE plpgsql
+    SET search_path = pg_catalog, kingres, pg_temp
+    AS $$
+DECLARE
+    v_rows  pg_catalog.text[];
+    v_codes pg_catalog.text[];
+    v_n     pg_catalog.int4;
+BEGIN
+    SELECT pg_catalog.array_agg(t.detail ORDER BY t.o), pg_catalog.array_agg(t.code ORDER BY t.o) INTO v_rows, v_codes
+      FROM (SELECT r.detail, r.code, pg_catalog.row_number() OVER () AS o
+              FROM kingres.internal_extension_rule_blockers(p_kind, p_relid, p_options) r WHERE r.severity OPERATOR(pg_catalog.=) 'blocker') t;
+    v_n := COALESCE(pg_catalog.cardinality(v_rows), 0);
+    IF v_n OPERATOR(pg_catalog.=) 1 THEN
+        RAISE EXCEPTION '%', v_rows[1]
+            USING ERRCODE = 'KE005', HINT = 'kingres.table_change_report() lists what prevents the change, with the warnings and notes.';
+    ELSIF v_n OPERATOR(pg_catalog.>) 1 THEN
+        RAISE EXCEPTION '% problems with the extensions of table "%" prevent the change', v_n, p_relid
+            USING ERRCODE = 'KE005',
+                  DETAIL = (SELECT pg_catalog.string_agg(pg_catalog.format('%s: %s', v_codes[i], v_rows[i]), E'\n' ORDER BY i) FROM pg_catalog.generate_subscripts(v_rows, 1) AS i),
+                  HINT = 'kingres.table_change_report() lists them with the warnings and notes.';
+    END IF;
+    PERFORM kingres.internal_raise_blockers_09(p_kind, p_relid, p_options);
+END;
+$$;
+SELECT kingres.internal_copy_function_acl('kingres.internal_raise_blockers_09(text, regclass, jsonb)'::regprocedure, 'kingres.internal_raise_blockers(text, regclass, jsonb)'::regprocedure);
+REVOKE ALL ON FUNCTION kingres.internal_raise_blockers_09(text, regclass, jsonb) FROM PUBLIC;
+
+-- ---------------------------------------------------------------------------
+-- The package check of a standby at its registration, and the preload findings of check_cluster
+-- ---------------------------------------------------------------------------
+
+-- The SHA-256 of the file of a library (a name as pg_proc.probin has it, "$libdir/name" or "name") in the library directory of this server, or NULL when the file is not there.
+CREATE FUNCTION kingres.internal_file_digest(p_library text)
+    RETURNS text
+    AS 'MODULE_PATHNAME', 'kingres_internal_file_digest'
+    LANGUAGE C STABLE STRICT
+    SET search_path = pg_catalog, kingres, pg_temp;
+REVOKE ALL ON FUNCTION kingres.internal_file_digest(text) FROM PUBLIC;
+
+-- What this server has of the libraries of an extension: "library=digest;..." for every library that a function of the extension names (a library that is not there says "missing").
+-- Two servers of one build give the same text; a standby that lacks a library, or has another build, does not.
+CREATE FUNCTION kingres.internal_ext_package(p_name text)
+    RETURNS text
+    LANGUAGE sql STABLE
+    SET search_path = pg_catalog, kingres, pg_temp
+    AS $$
+SELECT COALESCE(pg_catalog.string_agg(l.lib OPERATOR(pg_catalog.||) '=' OPERATOR(pg_catalog.||) COALESCE(kingres.internal_file_digest(l.lib), 'missing'), ';' ORDER BY l.lib), '')
+  FROM (SELECT DISTINCT p.probin AS lib
+          FROM pg_catalog.pg_proc p
+          JOIN pg_catalog.pg_depend d ON d.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_proc'::pg_catalog.regclass AND d.objid OPERATOR(pg_catalog.=) p.oid AND d.deptype OPERATOR(pg_catalog.=) 'e'
+          JOIN pg_catalog.pg_extension e ON e.oid OPERATOR(pg_catalog.=) d.refobjid AND e.extname OPERATOR(pg_catalog.=) p_name
+         WHERE p.probin IS NOT NULL) l;
+$$;
+REVOKE ALL ON FUNCTION kingres.internal_ext_package(text) FROM PUBLIC;
+
+-- The managed extensions that a standby of a group must have the files of: every one that is not placed on the map group only.
+CREATE FUNCTION kingres.internal_package_targets()
+    RETURNS TABLE (name text, version text)
+    LANGUAGE sql STABLE
+    SET search_path = pg_catalog, kingres, pg_temp
+    AS $$
+SELECT r.name::pg_catalog.text, r.version
+  FROM kingres.extension_registry r
+ WHERE r.state OPERATOR(pg_catalog.=) 'managed'
+   AND COALESCE(kingres.internal_registry_entry(r.name::pg_catalog.text) OPERATOR(pg_catalog.->>) 'placement', 'everywhere') OPERATOR(pg_catalog.<>) 'mapGroup'
+ ORDER BY r.installed_at, r.name;
+$$;
+REVOKE ALL ON FUNCTION kingres.internal_package_targets() FROM PUBLIC;
+
+-- The list of libraries of a shared_preload_libraries value, in order, without spaces and quotes.
+CREATE FUNCTION kingres.internal_preload_list(p_value text)
+    RETURNS text[]
+    LANGUAGE sql IMMUTABLE
+    SET search_path = pg_catalog, kingres, pg_temp
+    AS $$
+SELECT COALESCE(pg_catalog.array_agg(x.lib ORDER BY x.ord), '{}'::pg_catalog.text[])
+  FROM (SELECT pg_catalog.btrim(pg_catalog.btrim(i.item), '"') AS lib, i.ord
+          FROM pg_catalog.unnest(pg_catalog.string_to_array(COALESCE(p_value, ''), ',')) WITH ORDINALITY AS i(item, ord)) x
+ WHERE x.lib OPERATOR(pg_catalog.<>) '';
+$$;
+
+-- check_cluster: the libraries that a managed extension needs and a server has not loaded (extension_library_not_loaded), and servers whose preload lists differ
+-- (preload_differs; hook_order_differs when it is the same set in another order, because the library loaded last is called first).  Standbys are asked too: a promoted
+-- standby that lacks the library runs without the hook or the worker.
+CREATE FUNCTION kingres.internal_check_preload(p_skip int[] DEFAULT '{}')
+    RETURNS TABLE (check_name text, node_id int, object text, detail text)
+    LANGUAGE plpgsql
+    SET search_path = pg_catalog, kingres, pg_temp
+    AS $$
+DECLARE
+    n       pg_catalog.record;
+    x       pg_catalog.record;
+    v_loc   pg_catalog.int4;
+    v_mine  pg_catalog.text[];
+    v_list  pg_catalog.text[];
+BEGIN
+    PERFORM kingres.internal_require_superuser();
+    SELECT l.node_id INTO v_loc FROM kingres.local_node l;
+    v_mine := kingres.internal_preload_list(pg_catalog.current_setting('shared_preload_libraries'));
+    FOR x IN SELECT r.name, lib.value AS lib
+               FROM kingres.extension_registry r
+               CROSS JOIN LATERAL kingres.internal_registry_entry(r.name::pg_catalog.text) AS e(entry)
+               CROSS JOIN LATERAL pg_catalog.jsonb_array_elements_text(e.entry OPERATOR(pg_catalog.->) 'preload') AS lib(value)
+              WHERE r.state OPERATOR(pg_catalog.=) 'managed' AND (e.entry OPERATOR(pg_catalog.->>) 'needsPreload') OPERATOR(pg_catalog.=) 'true'
+              ORDER BY r.name, lib.value LOOP
+        IF NOT (x.lib OPERATOR(pg_catalog.=) ANY (v_mine)) THEN
+            check_name := 'extension_library_not_loaded'; node_id := v_loc; object := x.name::pg_catalog.text;
+            detail := pg_catalog.format('extension %s needs the library %s in shared_preload_libraries, and this node has not loaded it', x.name, x.lib);
+            RETURN NEXT;
+        END IF;
+    END LOOP;
+    FOR n IN SELECT nd.node_id AS id, nd.role FROM kingres.node nd
+              WHERE nd.is_active AND nd.node_id OPERATOR(pg_catalog.<>) COALESCE(v_loc, 0) AND NOT (nd.node_id OPERATOR(pg_catalog.=) ANY (p_skip)) ORDER BY nd.node_id LOOP
+        BEGIN
+            v_list := kingres.internal_preload_list(kingres.internal_exec_scalar(n.id, 'SELECT pg_catalog.current_setting(''shared_preload_libraries'')'));
+            FOR x IN SELECT r.name, lib.value AS lib
+                       FROM kingres.extension_registry r
+                       CROSS JOIN LATERAL kingres.internal_registry_entry(r.name::pg_catalog.text) AS e(entry)
+                       CROSS JOIN LATERAL pg_catalog.jsonb_array_elements_text(e.entry OPERATOR(pg_catalog.->) 'preload') AS lib(value)
+                      WHERE r.state OPERATOR(pg_catalog.=) 'managed' AND (e.entry OPERATOR(pg_catalog.->>) 'needsPreload') OPERATOR(pg_catalog.=) 'true'
+                      ORDER BY r.name, lib.value LOOP
+                IF NOT (x.lib OPERATOR(pg_catalog.=) ANY (v_list)) THEN
+                    check_name := 'extension_library_not_loaded'; node_id := n.id; object := x.name::pg_catalog.text;
+                    detail := pg_catalog.format('extension %s needs the library %s in shared_preload_libraries, and node %s (%s) has not loaded it', x.name, x.lib, n.id, n.role);
+                    RETURN NEXT;
+                END IF;
+            END LOOP;
+            IF (SELECT pg_catalog.array_agg(i ORDER BY i) FROM pg_catalog.unnest(v_list) AS i) IS DISTINCT FROM (SELECT pg_catalog.array_agg(i ORDER BY i) FROM pg_catalog.unnest(v_mine) AS i) THEN
+                check_name := 'preload_differs'; node_id := n.id; object := 'shared_preload_libraries';
+                detail := pg_catalog.format('node %s (%s) loads %s and this node loads %s', n.id, n.role, pg_catalog.array_to_string(v_list, ','), pg_catalog.array_to_string(v_mine, ','));
+                RETURN NEXT;
+            ELSIF v_list IS DISTINCT FROM v_mine THEN
+                check_name := 'hook_order_differs'; node_id := n.id; object := 'shared_preload_libraries';
+                detail := pg_catalog.format('node %s (%s) loads %s and this node loads %s: the same libraries in another order, so their hooks are called in another order', n.id, n.role, pg_catalog.array_to_string(v_list, ','), pg_catalog.array_to_string(v_mine, ','));
+                RETURN NEXT;
+            END IF;
+        EXCEPTION WHEN OTHERS THEN
+            -- a node that cannot be asked is reported by the base check (node_unreachable, standby not streaming), not here
+            NULL;
+        END;
+    END LOOP;
+END;
+$$;
+REVOKE ALL ON FUNCTION kingres.internal_check_preload(int[]) FROM PUBLIC;
 
 -- ---------------------------------------------------------------------------
 -- The extensions that are there when the extension is updated: recorded, nothing is dropped and nothing is refused

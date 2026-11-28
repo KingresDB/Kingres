@@ -49,8 +49,9 @@
 #define KFG_ATT_LOCKS 5
 #define KFG_ATT_REASON 6
 
-static inline void
-kingres_feature_guard(const char *feature)
+/* Does an extension lock the feature?  The name of the first one (by name) and its reason, or false.  Raises nothing. */
+static inline bool
+kingres_feature_locked_by(const char *feature, char **by_out, char **reason_out)
 {
 	Oid			nsp = get_namespace_oid("kingres", true);
 	Oid			relid;
@@ -62,15 +63,15 @@ kingres_feature_guard(const char *feature)
 	Snapshot	snap;
 
 	if (!OidIsValid(nsp) || !IsTransactionState())
-		return;
+		return false;
 	relid = get_relname_relid("extension_registry", nsp);
 	if (!OidIsValid(relid))
-		return;
+		return false;
 	rel = table_open(relid, AccessShareLock);
 	if (RelationGetDescr(rel)->natts < KFG_ATT_REASON)
 	{
 		table_close(rel, AccessShareLock);
-		return;
+		return false;
 	}
 	/* the latest committed state, as a lock needs it (a REPEATABLE READ transaction keeps its own); registered, as a scan needs */
 	snap = GetTransactionSnapshot();
@@ -118,14 +119,26 @@ kingres_feature_guard(const char *feature)
 	systable_endscan(scan);
 	UnregisterSnapshot(snap);
 	table_close(rel, AccessShareLock);
-	if (by != NULL)
-	{
+	if (by == NULL)
+		return false;
+	*by_out = by;
+	*reason_out = reason;
+	return true;
+}
+
+/* The guard of an entry point: KE007 when an extension locks the feature. */
+static inline void
+kingres_feature_guard(const char *feature)
+{
+	char	   *by = NULL;
+	char	   *reason = NULL;
+
+	if (kingres_feature_locked_by(feature, &by, &reason))
 		ereport(ERROR,
 				(errcode(KINGRES_FEATURE_SQLSTATE),
 				 errmsg("feature %s is locked in this database by extension %s", feature, by),
 				 reason ? errdetail_internal("%s", reason) : 0,
 				 errhint("Switch %s off first (kingres.switch_extension_off('%s')).", by, by)));
-	}
 }
 
 #endif							/* KINGRES_FEATURE_GUARD_H */

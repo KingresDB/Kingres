@@ -59,7 +59,11 @@
 #include "catalog/pg_type.h"
 #include "utils/lsyscache.h"
 
+#include "access/xact.h"
+#include "utils/timestamp.h"
+
 #include "catalog.h"
+#include "feature_guard.h"
 #include "pg_compat.h"
 #include "shippable.h"
 #include "repartition.h"
@@ -186,12 +190,36 @@ kingres_shard_ext_list_check(const char *list)
 static bool ship_allow_ext = false;
 static List *ship_used_ext = NIL;	/* of char *: "name:version" of every extension the walk used */
 
+/*
+ * Does an extension lock the feature "pushdown" in this database?  Then nothing of an extension is shipped, as with shippable_extensions = none; the lock
+ * is the one of the registry of the database (feature_guard.h), read once per statement.
+ */
+static bool
+pushdown_locked(void)
+{
+	static TimestampTz stmt = 0;
+	static bool locked = false;
+	TimestampTz now = GetCurrentStatementStartTimestamp();
+
+	if (stmt != now || !IsTransactionState())
+	{
+		char	   *by;
+		char	   *reason;
+
+		locked = kingres_feature_locked_by("pushdown", &by, &reason);
+		stmt = now;
+	}
+	return locked;
+}
+
 static bool
 ext_setting_allows(const char *name)
 {
 	const char *s = kingres_shard_shippable_extensions;
 	size_t		len = strlen(name);
 
+	if (pushdown_locked())
+		return false;
 	if (s == NULL || strcmp(s, "all") == 0)
 		return true;
 	if (strcmp(s, "none") == 0)

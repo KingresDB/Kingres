@@ -12,7 +12,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-#define KINGRES_EXT_REGISTRY_REVISION "877cb3eddb53e322"
+#define KINGRES_EXT_REGISTRY_REVISION "615483d4ac0ba3fc"
 #define KINGRES_EXT_REGISTRY_FILE_REVISION 1
 
 typedef enum KsExtStatus
@@ -62,6 +62,9 @@ typedef struct KsExtEntry
 	const char *also_refuses;	/* comma separated names and prefixes (a trailing *) that a refused entry refuses too */
 	const char *locks;		/* comma separated features */
 	const char *needs_free;
+	const char *access_methods;	/* comma separated index access methods that a distributed or reference table may use */
+	const char *distribution_keys;	/* comma separated types that may be the distribution column */
+	const char *forwarded_settings;	/* comma separated settings that the sender applies on the remote session */
 	int			n_versions;
 	const KsExtVersions *versions;
 } KsExtEntry;
@@ -76,14 +79,14 @@ static const KsExtVersions ks_ext_versions_1[] = {
 };
 
 static const KsExtEntry ks_ext_registry[] = {
-	{"plpgsql", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, true, "1.0", false, "", "", "", "", "", "", "", 2, ks_ext_versions_0},
-	{"pg_stat_statements", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_PER_NODE, KS_EXT_CLASS_PRELOAD | KS_EXT_CLASS_HOOKS, true, "1.12", true, "pg_stat_statements", "", "", "", "", "", "", 2, ks_ext_versions_1},
-	{"citus", KS_EXT_REFUSED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_REFUSED, false, "", false, "", "KE002", "Duplicates KingresDB sharding: same hooks, same catalog idea and same job as kingres_shard.", "sharding", "citus_*", "", "", 0, NULL},
-	{"citus_columnar", KS_EXT_REFUSED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_REFUSED, false, "", false, "", "KE002", "Duplicates KingresDB columnar storage (kingres_columnar); a table access method other than heap and kingres_columnar cannot be moved or split.", "columnar", "", "", "", 0, NULL},
-	{"timescaledb", KS_EXT_REFUSED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_REFUSED, false, "", false, "", "KE002", "Duplicates KingresDB time partitioning (kingres_timepart) and replaces planner and utility paths with its own chunk catalog.", "timePartitioning", "timescaledb_*", "", "", 0, NULL},
-	{"pg_partman", KS_EXT_REFUSED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_REFUSED, false, "", false, "", "KE002", "Duplicates KingresDB time partitioning (kingres_timepart): two creators of partitions would race.", "timePartitioning", "pg_partman_*", "", "", 0, NULL},
-	{"pg_mooncake", KS_EXT_REFUSED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_REFUSED, false, "", false, "", "KE002", "Duplicates KingresDB columnar storage (kingres_columnar): one access method per table.", "columnar", "pg_mooncake_*", "", "", 0, NULL},
-	{"pglogical", KS_EXT_REFUSED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_REFUSED, false, "", false, "", "KE002", "Duplicates KingresDB failover and replication: it takes the replication slots and origins that bucket moves and failover use.", "failover", "pglogical_*", "", "", 0, NULL},
+	{"plpgsql", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, true, "1.0", false, "", "", "", "", "", "", "", "", "", "", 2, ks_ext_versions_0},
+	{"pg_stat_statements", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_PER_NODE, KS_EXT_CLASS_PRELOAD | KS_EXT_CLASS_HOOKS, true, "1.12", true, "pg_stat_statements", "", "", "", "", "", "", "", "", "", 2, ks_ext_versions_1},
+	{"citus", KS_EXT_REFUSED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_REFUSED, false, "", false, "", "KE002", "Duplicates KingresDB sharding: same hooks, same catalog idea and same job as kingres_shard.", "sharding", "citus_*", "", "", "", "", "", 0, NULL},
+	{"citus_columnar", KS_EXT_REFUSED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_REFUSED, false, "", false, "", "KE002", "Duplicates KingresDB columnar storage (kingres_columnar); a table access method other than heap and kingres_columnar cannot be moved or split.", "columnar", "", "", "", "", "", "", 0, NULL},
+	{"timescaledb", KS_EXT_REFUSED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_REFUSED, false, "", false, "", "KE002", "Duplicates KingresDB time partitioning (kingres_timepart) and replaces planner and utility paths with its own chunk catalog.", "timePartitioning", "timescaledb_*", "", "", "", "", "", 0, NULL},
+	{"pg_partman", KS_EXT_REFUSED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_REFUSED, false, "", false, "", "KE002", "Duplicates KingresDB time partitioning (kingres_timepart): two creators of partitions would race.", "timePartitioning", "pg_partman_*", "", "", "", "", "", 0, NULL},
+	{"pg_mooncake", KS_EXT_REFUSED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_REFUSED, false, "", false, "", "KE002", "Duplicates KingresDB columnar storage (kingres_columnar): one access method per table.", "columnar", "pg_mooncake_*", "", "", "", "", "", 0, NULL},
+	{"pglogical", KS_EXT_REFUSED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_REFUSED, false, "", false, "", "KE002", "Duplicates KingresDB failover and replication: it takes the replication slots and origins that bucket moves and failover use.", "failover", "pglogical_*", "", "", "", "", "", 0, NULL},
 };
 
 #define KS_EXT_REGISTRY_COUNT (sizeof(ks_ext_registry) / sizeof(ks_ext_registry[0]))

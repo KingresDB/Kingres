@@ -2082,10 +2082,28 @@ until the cluster or the registry changes.
 | `KE002` | refused (the reason and the component it overlaps are in the message and the detail) |
 | `KE003` | a node lacks the version or has another one; nothing was changed on any node |
 | `KE004` | a prerequisite of a node is missing |
-| `KE005` | a use that its class refuses (reserved: the table-level rules are not built) |
+| `KE005` | a use that its class refuses: the table-level rules below, and a schema (named by SCHEMA) in which a role other than the installer and the superusers can create objects |
 | `KE006` | the extension cannot be switched on: the database uses a feature that it needs free |
 | `KE007` | a KingresDB action is refused: an extension locks the feature |
 | `KE008` | the extension is used by objects (never a cascade) |
+
+### The table-level rules of the classes (increment 3)
+
+`create_distributed_table` and `create_reference_table` (and their concurrent forms) refuse with `KE005`, before anything is changed, a table that uses an extension against the rules of its class.
+The checks are the rows `distribution_column_type`, `extension_placement`, `access_method`, `unique_through_access_method`, `table_access_method` and `partman_parent` of
+`kingres.table_change_report('distribute' | 'distribute_reference', ...)`; `internal_raise_blockers` raises them first, as one `KE005` that counts and lists them.
+
+- A distribution column whose type belongs to an extension needs the type in the registry's `distributionKeys`; other columns may have such types (an array, a domain, a range is resolved to the type of the extension).
+- A column type, a default that calls a function, or an index access method of an extension of placement `per-node` or `map-group` is refused (every node must have what the table names).
+- An index access method of an extension must be in the entry's `accessMethods`; a unique index or an exclusion constraint through it is refused (only btree and hash enforce uniqueness across buckets).
+- A table access method other than `heap` and `columnar` is refused, for the table and for each partition; the parent of a pg_partman set is refused.
+- Not looked at: tables of a distributed schema, and the extensions of KingresDB itself.
+- `forwardedSettings` of an entry (for example `hnsw.ef_search`) are applied on the remote transaction with `SET LOCAL` whenever the local session has the setting, in the same place as the `TimeZone` (`sync_forwarded_settings` in `node_conn.c`), and again when the value changes.
+- `CREATE EXTENSION ... SCHEMA s` of a listed extension is refused (`KE005`) when `PUBLIC`, or a role other than the installer, the superusers and `pg_database_owner`, holds `CREATE` on `s`. A statement without `SCHEMA` is not looked at. t/320 is the variant of t/252 for the statements that name an extension's functions: the shipped text is schema qualified and runs under `search_path = pg_catalog`.
+- `CREATE EXTENSION` of an extension that needs a preload library is refused with `KE004` on a server that has not loaded it (this server is asked; the others are reported by `check_cluster`).
+- A standby is checked at its registration (`add_node(..., 'standby')`): the version of every managed extension that is not placed on the map group only must be available there, the libraries (`kingres.internal_ext_package`, the SHA-256 of each library file that the extension's functions name) must be the same files as on the registering node (`KE003`), and every library that the primary of its group preloads must be in its `shared_preload_libraries` (`KE004`). A standby that cannot be reached is registered with a warning, as before.
+- `check_cluster()` adds `extension_library_not_loaded`, `preload_differs` and `hook_order_differs`; an extension of placement `map-group` is no longer reported as missing on the other nodes.
+- A lock of the feature `pushdown` turns the shipping of extension functions off (as `shippable_extensions = none`); the locks of the other features are checked inside their own extensions (see the READMEs of `kingres_timepart`, `kingres_columnar`, `kingres_ledger` and `kingres_sketch`).
 
 **On every node, in one transaction.** `CREATE EXTENSION`, `ALTER EXTENSION ... UPDATE` and `DROP EXTENSION` of a listed extension, typed or sent by `kingres.switch_extension_on(name, version, schema)`,
 `kingres.update_extension(name, version)` and `kingres.switch_extension_off(name)` (the three functions that `kingresd` calls; each answers one `jsonb` row), are made on the map group primary and then

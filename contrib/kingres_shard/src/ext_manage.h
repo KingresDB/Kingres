@@ -56,6 +56,9 @@ extern bool kingres_shard_ext_proof_active(void);
 extern void kingres_shard_ext_proof_clear(void);
 
 /* add_node of a primary: the managed extensions are made on the new node first, and recorded once kingres_shard is there. */
+/* The settings that the registry says to forward to the remote session of a statement (those of the listed entries and of the enabled fixtures); names only, kept for the backend. */
+extern const List *kingres_shard_ext_forwarded_settings(void);
+
 extern List *kingres_shard_ext_new_node_install(const char *host, int port);
 extern void kingres_shard_ext_new_node_record(KsConn *kc, List *names);
 
