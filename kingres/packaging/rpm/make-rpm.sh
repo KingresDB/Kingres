@@ -140,7 +140,29 @@ doc="${root}/usr/share/doc/kingres"
 sed 's#^\( *\)usr/share/doc/kingres/README.Debian$#&\n\1usr/share/doc/kingres/README.rpm#' "${deb}/copyright" >"${work}/rpm-copyright"
 grep -q 'usr/share/doc/kingres/README.rpm' "${work}/rpm-copyright" || die "README.rpm was not added to the copyright file"
 install -D -m 0644 "${work}/rpm-copyright" "${doc}/copyright"
-install -D -m 0644 "${here}/README.rpm" "${doc}/README.rpm"
+# README.rpm is written for el9 (the text of the first RPM); the other targets get the same text with
+# the name of their system, their dist tag and the policy that was read for them.  For el9 the file is
+# copied as it is, so that the el9 package is what it was before the other targets were added.
+platform="${KINGRES_PLATFORM:-el9}"
+case "${platform}" in
+    el9)  readme_label="the RHEL 9 family (AlmaLinux 9, Rocky Linux 9)"; readme_policy="AlmaLinux 9 (selinux-policy-targeted 38.1.86)" ;;
+    el10) readme_label="the RHEL 10 family (AlmaLinux 10, Rocky Linux 10)"; readme_policy="AlmaLinux 10 (selinux-policy-targeted 42.1.27)" ;;
+    fc44) readme_label="Fedora 44"; readme_policy="Fedora 44 (selinux-policy-targeted 44.12)" ;;
+    fc45) readme_label="Fedora 45"; readme_policy="Fedora 45 (selinux-policy-targeted 45.26)" ;;
+    *)    readme_label="this system (${platform})"; readme_policy="this system (its selinux-policy-targeted)" ;;
+esac
+if [ "${platform}" = el9 ]; then
+    cp "${here}/README.rpm" "${work}/README.rpm"
+else
+    title="KingresDB for ${readme_label}"
+    {
+        printf '%s\n' "${title}"
+        printf '%*s\n' "${#title}" '' | tr ' ' '='
+        tail -n +3 "${here}/README.rpm" | sed -e "s#\.el9\.x86_64\.rpm#.${platform}.x86_64.rpm#g" \
+            -e "s#policy of AlmaLinux 9 (selinux-policy-targeted 38.1.86)#policy of ${readme_policy}#"
+    } >"${work}/README.rpm"
+fi
+install -D -m 0644 "${work}/README.rpm" "${doc}/README.rpm"
 for f in AGPL-3.0.txt DEPENDENCIES.control-plane.md DEPENDENCIES.web.md; do
     [ -f "${info}/doc/${f}" ] || die "${info}/doc/${f} is missing; run build/build.sh again"
     install -D -m 0644 "${info}/doc/${f}" "${doc}/${f}"

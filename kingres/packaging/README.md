@@ -596,11 +596,12 @@ kingres-verify release verify --sums kingres-SHA256SUMS --note kingres-SHA256SUM
     --key <release key> --binary kingres-pg18-0.1.0-1.el9.x86_64.rpm
 ```
 
-`rpmlint` runs in the build and reports no error; the accepted messages are filtered in `rpm/rpmlintrc` with their reasons (the
-same decisions as the lintian overrides). Run on 2026-11-28 (AlmaLinux 9 image
-`sha256:02df0571...`, `kingres-18` at `d1344c1aa9` and `kingres-19` with the packaging of this directory as an overlay): 16,681,409 bytes for
-PostgreSQL 18; `test/test-rpm.sh` 366 passed, 0 failed on each major (the other major's package as `--other-rpm`, a second release as
-`--upgrade-rpm`); one check is not run, SELinux enforcing (the kernel has none).
+`rpmlint` runs in the build and reports no error on any target; the accepted messages are filtered in `rpm/rpmlintrc` with their reasons (the
+same decisions as the lintian overrides). Run on 2026-11-28 on the four targets of `rpm/targets.txt` (AlmaLinux 9 and 10.3, Fedora 44 and 45, the pinned
+images named there), for both majors of each: `test/test-rpm.sh` 375 passed, 0 failed on each of the eight packages (the other major's package of the
+same target as `--other-rpm`, a second release as `--upgrade-rpm`), `test/test-rpm-selinux.sh` 27 passed, 0 failed on each of them, and
+`check-reproducible.sh` identical twice on el10 and fc45 (PostgreSQL 18). One check is not run on any target, SELinux enforcing (the kernel has none).
+The per-target record is in [rpm/README.md](rpm/README.md), "Tests".
 
 ## Licences
 

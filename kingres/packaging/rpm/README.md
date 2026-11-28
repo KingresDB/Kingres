@@ -160,11 +160,19 @@ nothing else differs, and that `LimitCORE=0` is there). The man pages come from 
 What is needed, from the policy of each target, read with `sesearch`, `seinfo` and `matchpathcon` by `test/test-rpm-selinux.sh` (not by
 running a system in enforcing mode):
 
-SELINUX_TABLE
+| Target | Policy and tools read | Result (both majors) |
+|---|---|---|
+| el9 | `selinux-policy-targeted` 38.1.86-1.el9, `setools-console` 4.4.4 | 27 checks passed, 0 failed |
+| el10 | `selinux-policy-targeted` 42.1.27-2.el10_3.2, `setools-console` 4.7.1 | 27 passed, 0 failed |
+| fc44 | `selinux-policy-targeted` 44.12-1.fc44, `setools-console` 4.6.0 | 27 passed, 0 failed |
+| fc45 | `selinux-policy-targeted` 45.26-1.fc45, `setools-console` 4.7.1 | 27 passed, 0 failed |
+
+The same rules, the same labels and the same result on all four (run on 2026-11-28 on the packages of both majors of each target); there is
+no target-specific file context, port rule or module.
 
 - **File contexts.** The policy labels `/opt/(.*/)?bin(/.*)?` `bin_t`, `/opt/(.*/)?lib(/.*)?` and `/opt/.*\.so` `lib_t`,
   and `/var/lib(/.*)?` `var_lib_t`. rpm sets the labels when it installs the files (and the data directory, which the
-  package owns). No `semanage fcontext` is needed. The script checks the label of every file of the package (476 files:
+  package owns). No `semanage fcontext` is needed. The script checks the label of every file of the package (476 files for PostgreSQL 18, 484 for 19:
   `usr_t`, `lib_t`, `bin_t`, `man_t`, `etc_t`, `var_lib_t`, `systemd_unit_file_t`; none of another service's domain).
 - **Domain.** `systemd` (`init_t`) running a `bin_t` file has the rule `type_transition init_t bin_t:process
   unconfined_service_t`. So `kingresd`, and the `pg_ctl` and `postgres` it starts (also `bin_t`, no transition),
@@ -219,7 +227,21 @@ the data directory of the other major as a leftover. `test/test-rpm-selinux.sh -
 `pg_stat_statements` and `plpgsql` are in a package. `test/test-release.sh` covers the RPM part of the release script with
 stand-ins.
 
-TESTS_RECORD
+**What was run (2026-11-28, Docker in WSL2, the base images of `targets.txt`).** Each package of the table was built from a clean snapshot
+of the commit named in its `BUILD-INFO` (`source commit`; the el9 and el10 packages come from earlier commits of the branch than the Fedora ones, and the files that make an el9 or el10 package did not change in between: what the later commits changed for Fedora only, the user and group provides and the C standard, is not in them), and tested with the other major's package as `--other-rpm` and a second
+release (`--revision 2`, built the same way) as `--upgrade-rpm`:
+
+| Target | `test-rpm.sh` PostgreSQL 18 | `test-rpm.sh` PostgreSQL 19 | `test-rpm-selinux.sh` 18 / 19 | `rpmlint` 18 / 19 |
+|---|---|---|---|---|
+| el9 (AlmaLinux 9) | 375 passed, 0 failed | 375 passed, 0 failed | 27/0, 27/0 | 0 errors / 0 errors |
+| el10 (AlmaLinux 10.3) | 375 passed, 0 failed | 375 passed, 0 failed | 27/0, 27/0 | 0 errors, 0 warnings / the same |
+| fc44 (Fedora 44) | 375 passed, 0 failed | 375 passed, 0 failed | 27/0, 27/0 | 0 errors, 0 warnings / the same |
+| fc45 (Fedora 45) | 375 passed, 0 failed | 375 passed, 0 failed | 27/0, 27/0 | 0 errors, 0 warnings / the same |
+
+(The package of PostgreSQL 18 has 476 files, that of 19 has 484.) The one check that is **not run** on any target is "SELinux enforcing"
+(the kernel has none). The el9 package was built and tested as before the other targets were added, with the same checks; its content
+was compared with the package that the old packaging makes from the same tree: the 476 files, the scriptlets, the requires and the
+changelog are identical, only `kingresd`, `kingres-watchdog` (the commit is stamped into them) and `BUILD-INFO` differ, because the commit differs.
 
 ## Other packages of the product
 
