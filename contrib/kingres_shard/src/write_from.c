@@ -84,9 +84,9 @@ kingres_shard_write_from_init(void)
 							 NULL, NULL, NULL);
 	DefineCustomIntVariable("kingres_shard.write_from_max_source_bytes",
 							"The most that this node holds of the rows that an UPDATE ... FROM or DELETE ... USING reads and sends to the shard groups.",
-							"A statement whose read side needs more fails before any group has run anything; restrict the read side, or raise the setting.",
+							"A statement whose read side needs more fails before any group has run anything; restrict the read side, or raise the setting (at most 256MB).  A read side that is sent whole counts once for each group that receives it.",
 							&kingres_shard_write_from_max_source_kb,
-							65536, 1024, 524288,
+							65536, 1024, 262144,
 							PGC_USERSET, GUC_UNIT_KB,
 							NULL, NULL, NULL);
 }

@@ -278,6 +278,18 @@ refused('an update of the distribution column through a join',
 	isnt($rd, 0, 'a read side above write_from_max_source_bytes is refused');
 	like($ed, qr/write_from_max_source_bytes/, 'the error names the setting');
 	$c->compare_tables('public.t', order_by => 'id', name => 'a refused statement changed nothing');
+
+	# the setting is capped at 256MB, and a read side that is sent whole counts once for each group that receives it
+	($rd, $od, $ed) = run_sql($nodes[0], q{SET kingres_shard.write_from_max_source_bytes = '300MB'});
+	isnt($rd, 0, 'write_from_max_source_bytes above 256MB is refused');
+	like($ed, qr/outside the valid range/, '... as out of range');
+	my $q = q{(SELECT g AS k, repeat('x', 100) AS s FROM generate_series(1, 6000) g) q};
+	($rd, $od, $ed) = run_sql($nodes[0], "SET kingres_shard.write_from_max_source_bytes = '1MB';\nUPDATE public.t SET v = q.s FROM $q WHERE t.id = q.k");
+	is($rd, 0, 'a read side of about 650kB routed by the key fits in 1MB') or diag($ed);
+	($rd, $od, $ed) = run_sql($nodes[0], "SET kingres_shard.write_from_max_source_bytes = '1MB';\nUPDATE public.t SET v = q.s FROM $q WHERE t.n = q.k % 7");
+	isnt($rd, 0, 'the same read side sent whole to every group does not (it counts once for each group)');
+	like($ed, qr/write_from_max_source_bytes/, '... and the error names the setting');
 }
 
 done_testing();
+

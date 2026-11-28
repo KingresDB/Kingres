@@ -1324,6 +1324,7 @@ kingres_shard_merge_collect(const char *source_sql, ParamListInfo params, int nc
 	Datum	   *values = palloc(sizeof(Datum) * Max(n, 1));
 	char	   *nulls = palloc(Max(n, 1));
 	int64		limit = (int64) (for_write ? kingres_shard_write_from_max_source_kb : kingres_shard_merge_max_source_kb) * 1024;
+	int			ntargets = Max(list_length(group_ids), 1);	/* a read side that is sent whole goes to each of them */
 	FmgrInfo   *outf = NULL;
 	Oid			route_type = InvalidOid;
 	Portal		portal;
@@ -1421,6 +1422,12 @@ kingres_shard_merge_collect(const char *source_sql, ParamListInfo params, int nc
 				else
 				{
 					kd = SPI_getbinval(tup, td, ncols + 1, &isnull);
+				/*
+				 * The key of an UPDATE ... FROM or DELETE ... USING is a condition  T.key = expr  of the WHERE: a row of the read side whose
+				 * expression is NULL matches no row of the target, so it is not sent (a MERGE routes it, a NOT MATCHED row with a NULL key is inserted).
+				 */
+				if (isnull && for_write)
+					continue;
 				/* a NULL key hashes like the router's: tuple routing puts the inserted row into the bucket of slot 0 */
 				if (!kingres_shard_try_bucket(coloc->dist_type, coloc->collation, coloc, route_type, kd, isnull, &bucket))
 					ereport(ERROR,
@@ -1463,7 +1470,7 @@ kingres_shard_merge_collect(const char *source_sql, ParamListInfo params, int nc
 				}
 				share->nrows++;
 				sh->rows++;
-				if (sh->bytes > limit)
+				if (sh->bytes * (for_write && bcast ? ntargets : 1) > limit)
 					ereport(ERROR,
 							(errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
 							 errmsg(for_write ? "the read side of this statement needs more than kingres_shard.write_from_max_source_bytes (%d kB)" :
