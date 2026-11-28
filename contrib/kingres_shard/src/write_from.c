@@ -820,21 +820,13 @@ kingres_shard_write_from_build(Query *q, KsWriteFrom *w, const char **why)
 		RangeTblRef *srtr;
 		Oid		   *ptypes2;
 
-		foreach(lc, move)
+		/* a LATERAL item reads columns of the other items of FROM, which the SELECT that reads the moved relations does not have */
 		{
-			Node	   *n = (Node *) lfirst(lc);
+			int			mx = -1;
 
-			if (IsA(n, RangeTblRef))
-			{
-				RangeTblEntry *rte = rt_fetch(((RangeTblRef *) n)->rtindex, q->rtable);
-
-				if (rte->lateral)
+			while ((mx = bms_next_member(moved, mx)) >= 0)
+				if (rt_fetch(mx, q->rtable)->lateral)
 					WF_NO("it reads a LATERAL item");
-			}
-			else if (IsA(n, JoinExpr))
-			{
-				/* a LATERAL item inside the join reads columns of the other items: the join is shipped whole, so only the target would be out of reach */
-			}
 		}
 		/* the conditions of WHERE: those that name only the read side go to the read; the others stay in the text */
 		foreach(lc, conj)

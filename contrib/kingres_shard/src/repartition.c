@@ -428,6 +428,20 @@ kingres_shard_repart_explain_reason(void)
 	return NULL;
 }
 
+/* The candidates that ship fewer tables first, and among them the one that ships the table that comes first. */
+static int
+rp_cand_cmp(const ListCell *a, const ListCell *b)
+{
+	const KsRepartCand *ca = (const KsRepartCand *) lfirst(a);
+	const KsRepartCand *cb = (const KsRepartCand *) lfirst(b);
+	int			na = list_length(ca->ships);
+	int			nb = list_length(cb->ships);
+
+	if (na != nb)
+		return na < nb ? -1 : 1;
+	return (int) ((const KsRepartShip *) linitial(ca->ships))->rti - (int) ((const KsRepartShip *) linitial(cb->ships))->rti;
+}
+
 KsPushdownInfo *
 kingres_shard_repart_prepare(Query *parse, const char **why)
 {
@@ -678,6 +692,8 @@ kingres_shard_repart_prepare(Query *parse, const char **why)
 					cand->no_prune = true;
 			cands = lappend(cands, cand);
 		}
+		/* the candidates that ship fewer tables first, and among them the one that ships the table that comes first: the order that 0.9 had for the shapes it ran */
+		list_sort(cands, rp_cand_cmp);
 		ncands = list_length(cands);
 		if (ncands == 0)
 			RP_NO(why1 != NULL ? why1 : "the distributed tables are not joined so that shipping some of them aligns the others (the tables that stay must be joined on their distribution keys, and be in one colocation group)");

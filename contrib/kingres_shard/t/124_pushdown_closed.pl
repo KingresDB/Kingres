@@ -138,7 +138,6 @@ my @almost = (
 	[ 'sub-select in the list',      q{SELECT id, (SELECT count(*) FROM public.s2 WHERE s2.id = s1.id) FROM public.s1 WHERE id < 40 ORDER BY 1}, 1, qr/sub-select/ ],
 	[ 'with',                        q{WITH x AS (SELECT id, a FROM public.s1) SELECT id, count(*) FROM x GROUP BY id ORDER BY 1 LIMIT 10}, 1, undef ],
 	[ 'join on a non-key',           q{SELECT s1.id, s2.c FROM public.s1 JOIN public.s2 ON s2.id = s1.a WHERE s1.id < 300 ORDER BY 1, 2}, 1, qr/key/ ],
-	[ 'another colocation group',    q{SELECT s1.id, far.w FROM public.s1 JOIN public.far ON far.id = s1.id ORDER BY 1}, 1, qr/colocation/ ],
 	[ 'key from the nullable side',  q{SELECT s2.id, count(*) FROM public.s1 LEFT JOIN public.s2 ON s2.id = s1.id GROUP BY s2.id ORDER BY 1 NULLS LAST LIMIT 20}, 1, qr/grouping/ ],
 	[ 'whole row',                   q{SELECT s2, count(*) FROM public.s2 GROUP BY s2.id, s2 ORDER BY s2.id LIMIT 5}, 1, undef ],
 	[ 'local table',                 q{SELECT s1.id, count(*) FROM public.s1 JOIN public.loc ON loc.x = s1.a GROUP BY s1.id ORDER BY 1 LIMIT 30}, 1, qr/local table/ ],
@@ -162,6 +161,15 @@ for my $q (@almost)
 		my $reason = reason_of($n1, $sql);
 		like($reason // '(none)', $why, "almost closed: $name says why") or diag("reason: " . ($reason // '(none)'));
 	}
+}
+# another colocation group is not a closed query (the groups of the two tables are not the same), and since 0.10 it is not the scan either:
+# the table of the other group is routed to the placement of the first by its key (the repartitioned join, design 4.1)
+{
+	my $sql = q{SELECT s1.id, far.w FROM public.s1 JOIN public.far ON far.id = s1.id ORDER BY 1};
+	$c->compare('another colocation group', $sql, ordered => 1, plans => ['pushed', 'scan'], profiles => 0, normalize => 1);
+	my $plan = plan_of($n1, $sql);
+	unlike($plan, qr/Pushed: closed|Pushed: join rows/, 'another colocation group: is not a closed query, whatever else is planned');
+	like($plan, qr/Pushed: repartitioned join|Distributed Scan/, 'another colocation group: the table of the other group is routed to the placement of the first, or the scan answers');
 }
 # the one that is a closed query whose statement has a junk column that DISTINCT would see
 like(plan_of($n1, q{SELECT id, count(*) FROM public.s1 WHERE id = 5 GROUP BY id FOR UPDATE}), qr/./, 'row locking is planned (and never shipped)');

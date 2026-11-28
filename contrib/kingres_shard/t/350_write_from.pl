@@ -252,6 +252,10 @@ refused('a sub-select in the condition',
 	q{UPDATE public.t SET n = 1 FROM public.loc WHERE t.id = loc.x - 20 AND t.n IN (SELECT z FROM public.loc)}, qr/cannot be shipped|sub-select/, 'public.t');
 refused('a whole row of the read side',
 	q{UPDATE public.t SET v = loc::text FROM public.loc WHERE t.id = loc.x - 20}, qr/cannot be shipped|whole row/, 'public.t');
+refused('a LATERAL item',
+	q{UPDATE public.t SET n = q.k FROM public.loc, LATERAL (SELECT loc.x AS k) q WHERE t.id = q.k}, qr/LATERAL/, 'public.t');
+refused('an update of the distribution column through a join',
+	q{UPDATE public.t SET id = s.id + 5000 FROM public.s WHERE t.id = s.id}, qr/an UPDATE of the distribution column/, 'public.t');
 {
 	my $k = $turn++ % 3;
 	my $sql = q{UPDATE public.t SET v = 'off' FROM public.loc WHERE t.id = loc.x - 20};

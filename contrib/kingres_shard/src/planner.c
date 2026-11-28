@@ -4213,8 +4213,25 @@ planner_hook_body(Query *parse, const char *query_string,
 					return plan_distributed_write(parse, span_ref, cat, relids);
 				{
 					const char *wwhy1 = NULL;
-					PlannedStmt *wj1 = plan_write_from(parse, &wwhy1);
+					PlannedStmt *wj1;
+					bool		read_side = false;
+					ListCell   *lrs;
+					Index		rsi = 0;
 
+					/* a statement that reads nothing but its target has no read side to send: the refusal is the one of 0.9 */
+					foreach(lrs, parse->rtable)
+					{
+						RangeTblEntry *rsrte = (RangeTblEntry *) lfirst(lrs);
+
+						rsi++;
+						if (rsi != (Index) parse->resultRelation &&
+							(rsrte->rtekind == RTE_RELATION || rsrte->rtekind == RTE_SUBQUERY ||
+							 rsrte->rtekind == RTE_FUNCTION || rsrte->rtekind == RTE_VALUES))
+							read_side = true;
+					}
+					if (!read_side)
+						return plan_distributed_write(parse, span_ref, cat, relids);
+					wj1 = plan_write_from(parse, &wwhy1);
 					if (wj1 != NULL)
 						return wj1;
 					if (wwhy1 != NULL && kingres_shard_enable_write_from)
@@ -4236,9 +4253,10 @@ planner_hook_body(Query *parse, const char *query_string,
 				if (wj != NULL)
 					return wj;
 				error_write_spans_groups(parse, span_ref,
-										 wwhy != NULL ? psprintf("The statement cannot be run on the shard groups: %s.", wwhy) :
-										 span_detail ? span_detail :
-										 "The statement reads a distributed table other than as its target (a subquery, a join, a self join).");
+										 psprintf("%s%s",
+												  span_detail ? span_detail :
+												  "The statement reads a distributed table other than as its target (a subquery, a join, a self join).",
+												  wwhy != NULL ? psprintf("  Run on the shard groups it cannot be shipped: %s.", wwhy) : ""));
 			}
 		}
 		error_spans_groups(span_ref, span_detail);

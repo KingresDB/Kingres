@@ -129,7 +129,6 @@ my @refused = (
 	q{SELECT id, max(n::text) FROM public.s GROUP BY id},
 	q{SELECT id, count(*) FROM public.s WHERE id IN (SELECT id FROM public.o) GROUP BY id},
 	q{SELECT s.id, o.w FROM public.s JOIN public.o ON o.id = s.n},
-	q{SELECT s.id, a.w FROM public.s JOIN public.away a ON a.id = s.id},
 	q{SELECT s.id, count(*) FROM public.s JOIN public.loc ON loc.x = s.g GROUP BY s.id},
 	q{SELECT o.id, count(*) FROM public.s LEFT JOIN public.o ON o.id = s.id GROUP BY o.id},
 	q{SELECT id % 10, count(*) FROM public.s GROUP BY id % 10},
