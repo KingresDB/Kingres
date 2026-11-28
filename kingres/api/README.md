@@ -3,7 +3,7 @@
 # KingresDB management REST API
 
 `openapi.yaml` (OpenAPI 3.1, version 0.34.0) is the contract between the Go backend (`kingresd`) and the
-Vue/TypeScript panel and, when it is built, the planned `kingres-cli` (it does not exist yet). Lint it and run the mechanical rule check with:
+Vue/TypeScript panel and `kingres-cli` (`kingres/control-plane/cmd/kingres-cli`). Lint it and run the mechanical rule check with:
 
 ```
 npx --yes @redocly/cli@latest lint kingres/api/openapi.yaml     # from the repository root
@@ -1538,3 +1538,12 @@ schema now requires a property the 0.1.0 server did not send.
    `syncApply`=`remote_apply`" hold everywhere in `openapi.yaml` (schema defaults, ranges, descriptions and
    examples); no leftover value was found in the YAML, the missing mapping in the README was added and the check
    script now guards both.
+
+## The command-line client
+
+`kingres-cli` (`kingres/control-plane/cmd/kingres-cli`) calls this contract through the generated operation table
+`internal/contract`, so a request is never built from a copy of a path. Every change of the contract also gets its
+command: add the operation to `internal/cli/commands.go` (or list it in `internal/cli/coverage.go` with a reason),
+and run `go test ./internal/cli`; `TestEveryOperationIsCoveredOrListed` and `TestSpecsMatchTheContract` fail for an
+operation without a command and for a command whose arguments, flags or columns no longer match the schemas. The
+steps are in [../control-plane/cmd/kingres-cli/README.md](../control-plane/cmd/kingres-cli/README.md).
