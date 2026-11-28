@@ -670,3 +670,13 @@ What was built, and where it differs from the text above. The specifications wer
    stripped, stale, future and forged cosignatures, a second successor), fuzz of the parsers, three real witness
    processes against a fake publisher, and an end-to-end test with a real kingresd publication that is written and
    has not been run yet (the phase 15 gate was running).
+
+## 20. Changes after the review of the layer 1 branch (2026-11-29)
+
+1. **Chain logs (H1).** A chain log judged on its own under a witness policy fails with "not witnessed" (status 1); inside `aggregate`, `proof --log-leg aggregate` and `bundle verify` it is covered by the aggregate of the run, and a bundle under a policy needs an aggregate that names every chain log of the bundle. `monitor` covers its chain polls only when it polls an aggregate in the same run.
+2. **Rate limits (M1).** The signature of the log key is checked before anything shared is charged; the bucket of the log is spent only by a request that moves the log forward, the daily count of epoch changes only by a statement that would be recorded. Behind a reverse proxy the source address is read from `X-Forwarded-For` only for a configured trusted proxy. A full bucket table evicts the least recently used key.
+3. **Successors (M2).** A closing statement may name only an origin that the operator of the witness declared in `successors` of that log, and never an origin that is a configured log; the successor is locked and created only if it has no state (L1). The successor's checkpoints must keep the recorded `epoch N` line (M5); a log without a recorded predecessor may not carry `epoch` above 1 or `closes` lines.
+4. **Evidence (M3).** A request with an old size above the checkpoint size is the replay of a public checkpoint and leaves no evidence; fork, closing-mismatch and second-successor evidence goes to `evidence-fork.log`, which is never rotated away.
+5. **Epoch after a restore (M4)** is built: section 19 item 4 and the operator guide, section 7.
+6. **The verifier says what it did not check (M5):** `epoch N claimed by this checkpoint (UNVERIFIED ...)`.
+7. **Publisher (L2-L4, L8):** private address ranges refused for witness URLs unless `KINGRES_LEDGER_WITNESS_ALLOW_PRIVATE=1`, the text of a witness answer kept out of the console, a witness that went back to a smaller size is shown, at most 28 witnesses.
