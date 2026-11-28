@@ -491,6 +491,12 @@ func (m *MemStore) Object(ctx context.Context, origin, rest string) (Object, err
 	if err != nil {
 		return Object{}, err
 	}
+	if rest == EpochClosingFile {
+		if note, ok := ClosingNote(row.Detail); ok && row.State == StateClosed {
+			return Object{Data: note, ContentType: "text/plain; charset=utf-8"}, nil
+		}
+		return Object{}, ErrNotFound
+	}
 	r, err := ParseRest(rest)
 	if err != nil {
 		return Object{}, ErrNotFound

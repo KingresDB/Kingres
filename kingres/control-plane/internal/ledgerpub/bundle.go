@@ -169,6 +169,16 @@ func (s PGStore) WriteBundle(ctx context.Context, db string, req BundleRequest, 
 		if err := put(lp+"/checkpoint", cp.Data); err != nil {
 			return info, err
 		}
+		if l.Kind == KindAggregate && l.State == StateClosed {
+			// the signed closing statement of an epoch change, beside the checkpoint of the log it closed (finding N5)
+			if o, oerr := s.Object(ctx, l.Origin, EpochClosingFile); oerr == nil {
+				if err := put(lp+"/"+EpochClosingFile, o.Data); err != nil {
+					return info, err
+				}
+			} else if !errors.Is(oerr, ErrNotFound) {
+				return info, oerr
+			}
+		}
 		keys, err := ledgerlog.Required(uint64(l.Size))
 		if err != nil {
 			return info, err
