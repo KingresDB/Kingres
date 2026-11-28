@@ -144,9 +144,9 @@ func (n Node) String() string {
 	return fmt.Sprintf("node %d (%s of group %d, %s:%d)", n.ID, role, n.GroupID, n.Host, n.Port)
 }
 
-// Subject of the tasks: one mode task at a time per database.
+// Subject of the tasks: the database (type "database", id the name), so that one task runs at a time per database and not while another database task runs on it.
 const (
-	SubjectType = "atomicVisibility"
+	SubjectType = "database"
 	// KindSetMode is the task kind of a change of mode.
 	KindSetMode = "atomicVisibility.setMode"
 )

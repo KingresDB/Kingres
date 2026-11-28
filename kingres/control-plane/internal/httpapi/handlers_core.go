@@ -53,6 +53,9 @@ func (s *Server) handlers() map[string]handlerFunc {
 	for k, v := range s.analyticsHandlers() {
 		m[k] = v
 	}
+	for k, v := range s.atomicVisibilityHandlers() {
+		m[k] = v
+	}
 	for k, v := range s.ledgerSigningHandlers() {
 		m[k] = v
 	}

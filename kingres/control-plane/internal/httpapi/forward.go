@@ -69,6 +69,8 @@ var leaderBoundReads = map[string]bool{
 	"listLedgerVerifications": true, "getLedgerVerification": true,
 	// The signing keys, the events and the trust file are in the leader's system database (phase 7).
 	"getLedgerSettings": true, "getLedgerSigning": true, "getLedgerTrustFile": true,
+	// The state of atomic visibility (phase 8) is in the leader's system database and the keeper runs there.
+	"getAtomicVisibility": true,
 	// The logs, the aggregates and the digests of the publication are in the leader's system database (phase 7, steps 5 and 6).
 	"getLedgerPublication": true, "getLedgerAggregate": true, "listLedgerAggregates": true, "listLedgerDigests": true,
 	// The anchor targets and records are in the leader's system database too (phase 7, step 10).

@@ -100,6 +100,8 @@ type Deps struct {
 	MapFailover MapFailoverer
 	// LedgerPublication serves the aggregates and the state of the publication of the ledger (phase 7); nil makes them answer "not supported".
 	LedgerPublication LedgerPublisher
+	// AtomicVisibility serves the operations of atomic visibility of distributed transactions (phase 8, not released); nil makes them answer "not supported".
+	AtomicVisibility AtomicVisibilityService
 	// LedgerSigning serves the signing keys and the settings of the ledger (phase 7); nil makes them answer "not supported".
 	LedgerSigning LedgerSigner
 	// LedgerAnchoring serves the anchor targets and the anchor records of the ledger (phase 7, step 10); nil makes them answer "not supported".
