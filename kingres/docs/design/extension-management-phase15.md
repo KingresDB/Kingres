@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 # Extension management: design of phase 15
 
-Status: proposed, 2026-11-23. Decision record: [ADR 0029](../adr/0029-third-party-extensions-come-from-a-registry-and-are-installed-cluster-wide.md).
+Status: proposed, 2026-11-23. Revised 2026-11-23: extensions are **bundled** with the KingresDB packages; **the no-overlap rule** (no extension that duplicates a KingresDB component, so Citus, TimescaleDB and pg_partman are refused) and the escape hatch in a configuration file are the owner's decisions; the **candidate list awaits the owner's approval**. Decision record: [ADR 0029](../adr/0029-third-party-extensions-come-from-a-registry-and-are-installed-cluster-wide.md).
 Phase 15 comes **after the first release** ([architecture.md](../architecture.md), "Phase 15"). It is not part of the scope that
 the project owner fixed on 2026-11-15, so no beta waits for it.
 Builds on the sharding extension ([`contrib/kingres_shard/README.md`](../../../contrib/kingres_shard/README.md): "Objects of extensions",
@@ -11,7 +11,7 @@ list, the restart order), on the extensions of phase 12 ([analytics-phase12-stor
 ([ADR 0023](../adr/0023-one-extension-source-for-several-majors.md)). It revises the REST contract by one additive minor revision (written here
 as **0.20.0**; the contract is 0.19.0 on the staging branch today, and the number is taken when the work is merged, as in the earlier designs).
 
-The goal: an operator can use third-party PostgreSQL extensions (pgvector, PostGIS, pg_cron, pgaudit, pg_partman and the like, the kind
+The goal: an operator can use third-party PostgreSQL extensions (pgvector, PostGIS, pg_cron, pgaudit and the like, the kind
 that the Pigsty catalogue lists) on a KingresDB cluster, with the system saying, before anything is written, what works, where, and what is refused and why.
 
 ## Sources read
@@ -60,9 +60,8 @@ Goals:
 7. Security: only reviewed code is loaded; supply chain checked.
 8. A console page.
 
-Non-goals: running any extension that the registry does not list (an escape hatch exists and is audited, see "Refusals"); an extension "store" that
-downloads and installs operating-system packages from the console (see "Open questions"); a new sharding strategy for an extension's data (an extension's
-own tables stay local, the rules say when that is allowed); making Citus, TimescaleDB or other distributed or columnar engines work next to the sharding extension.
+Non-goals: running any extension that the registry does not list, except through the escape hatch of the configuration file ("The escape hatch"); an extension "store" or any download at run time (the tested extensions are bundled in the KingresDB packages, see "Delivery: bundled with KingresDB"); a new sharding strategy for an extension's data (an extension's
+own tables stay local, the rules say when that is allowed); making an extension that overlaps a KingresDB component work (the no-overlap rule).
 
 ## Compatibility classes
 
@@ -85,7 +84,7 @@ The registry gives each extension a placement:
 | Placement | Meaning | Examples |
 |---|---|---|
 | `everywhere` | Installed on every node of the database, in one transaction | pgvector, PostGIS, citext, hstore, ltree, pg_trgm, btree_gist, btree_gin, intarray, pgcrypto, uuid-ossp, fuzzystrmatch, unaccent |
-| `map-group` | Installed on the primary of the map group only; its state replicates to that group's standbys | pg_cron (the scheduler runs once per cluster, see class G), pg_partman for local tables |
+| `map-group` | Installed on the primary of the map group only; its state replicates to that group's standbys | pg_cron (the scheduler runs once per cluster, see class G) |
 | `per-node` | Installed on every node, each node's copy independent (its tables are local, its output is about that node) | pgaudit, pg_stat_statements, auto_explain, pgstattuple, pg_buffercache, pg_prewarm, pg_stat_kcache |
 
 `map-group` and `per-node` extensions may not own the type of a column, the access method of an index, or a default of any distributed or reference table
@@ -128,7 +127,7 @@ classes, pgvector's `hnsw` and `ivfflat`).
 
 ### Class C: extensions that need preload (`shared_preload_libraries`)
 
-pg_stat_statements, pgaudit, pg_cron, auto_explain, pg_stat_kcache, pg_hint_plan (hooks, class D), pg_partman's background worker (class G), set_user, passwordcheck, pg_failover_slots and the like.
+pg_stat_statements, pgaudit, pg_cron, auto_explain, pg_stat_kcache, pg_hint_plan (hooks, class D), set_user, passwordcheck, pg_failover_slots and the like.
 
 - **Local, reference, distributed tables:** the rule for the *tables* is the rule of the other classes the extension belongs to; preload adds a rule for the *server*.
 - **The library must be loaded on every server, and on every standby, before the extension is created**, because a promoted standby that lacks the library runs without the hook or the worker and its `CREATE EXTENSION` state is already replicated. The registry says `preload: [pgaudit]` and `needsPreload: true`; `CREATE EXTENSION` (through the hook and through the API) is refused with `KE004` when `pg_settings.shared_preload_libraries` of any server (read through the probe) lacks the library. The remedy text is "add it on the Preload page, then restart the servers" (phase 13 already says the remedy for a library that is not loaded is a restart).
@@ -142,7 +141,7 @@ pg_stat_statements, auto_explain, pgaudit (executor and utility), pg_hint_plan, 
 
 - **Observers** (pg_stat_statements, auto_explain, pgaudit, pg_stat_kcache): allowed, class `observer`. They do not change a plan or a statement. Facts to document and to test: a shipped fragment is an ordinary statement on the remote node, so it is counted and logged there as a statement of its own (the audit log of a group's node shows the fragments, with the remote session's role and the marker comment; the text that the user typed is in the log of the node they connected to). pgaudit's session logging therefore logs on several nodes; the registry notes it. An observer that normalizes a query text must not choke on the marker comment `/* kingres:... */`; the matrix test covers it.
 - **Rewriters** (pg_hint_plan, anything that changes the plan tree or the parse tree): `local-only`. They act on the plan of the statement on the node that planned it; they can replace the custom scan that `kingres_shard` put in, or hint a join order that changes what the router can push down. Allowed for local tables and for sessions that work on local tables; **on a distributed table the answer is still correct** (the complete scan and the placement check run in executor nodes and are not in a plan the hook can drop, **[Needs verification]**), but the registry marks the extension `rewriter` and the console shows the warning "plan hints may turn off pushdown". If the matrix test finds a case where the hook changes the answer, the extension moves to the refused list.
-- **Takers** (an extension that replaces the planner or `ProcessUtility` and does not chain: TimescaleDB, Citus, pg_duckdb's executor takeover, orioledb's hooks): refused (class F).
+- **Takers** (an extension that replaces the planner or `ProcessUtility` and does not chain: TimescaleDB, Citus, pg_duckdb's executor takeover, orioledb's hooks): refused (class F, the no-overlap rule).
 - **Utility hooks that rewrite DDL** (the extensions that add `CREATE ... WITH` options): refused for distributed schemas; `kingres_shard` must see the original statement to propagate it.
 - **Hook order rule:** the kingres libraries are first in `shared_preload_libraries`, so they are the **innermost** hooks and every extension that is loaded after them sees the statement before it reaches `kingres_shard` and after `kingres_shard` has produced its plan nodes. The registry's `preloadRank` puts the observers after the three kingres libraries; a rewriter's matrix test is run in that order only. **[Needs verification]** against the actual hook installation in `kingres_shard.c` (`_PG_init`): the first increment of the matrix prints the hook chain of a started instance and pins it.
 - **kingres_shard refuses:** nothing at table creation; the check is at `CREATE EXTENSION` and at preload edit (the registry decides). `check_cluster` reports `hook_order_differs` when two servers have another preload order.
@@ -159,27 +158,36 @@ The sharding extension already uses logical decoding for bucket moves and for th
 - **Refused:** pglogical, BDR, spock and other multi-master logical replication: they claim `max_replication_slots`, replication origins and DDL replication that the move and the phase 5 failover use, and a second replicator would apply rows to a distributed table behind the router. `KE002`.
 - `wal_level = logical`, `max_replication_slots` and `max_wal_senders` must be enough for the moves **plus** the extension's slots; the install check reads the settings and the number of free slots (phase 13's `config/check`) and refuses with `KE004` and the numbers.
 
-### Class F: conflicting extensions
+### Class F: refused extensions (the no-overlap rule)
 
-Extensions that take over the same ground as KingresDB's own parts. They are listed with a reason.
+**The no-overlap rule** (the project owner's decision of 2026-11-23, [ADR 0029](../adr/0029-third-party-extensions-come-from-a-registry-and-are-installed-cluster-wide.md)): **no extension that duplicates a function of KingresDB is ever added to the registry**, whatever its quality. The functions are the components of the project: sharding and distribution (`kingres_shard`), time partitioning (`kingres_timepart`), the tamper-evident ledger (`kingres_ledger`), columnar storage (`kingres_columnar`), sketches and approximate aggregates (`kingres_sketch`), and failover and high availability (`kingresd`). Two implementations of one function in one database would race (two creators of partitions, two sets of hooks on the same statements, two placements of one row) and would split the tests, the documentation and the guarantees. The class is called **refused (overlaps `<component>`)**; the registry entry has `status: refused`, `reasonClass: overlap` and `overlaps: <component>`, and the refusal is `KE002` with the message "extension X is not supported: it overlaps kingres_shard". Citus and TimescaleDB are in this class: **both are refused, with no later path** (an earlier draft planned TimescaleDB under a two-way lock after the first release; the owner replaced that with this rule).
+
+The rule is about *duplication*, not about *conflict*. An extension that does not duplicate a component but cannot live next to a KingresDB feature on the same table (a table rewriter, a DML trigger) stays admissible and gets a **two-way lock** ("Feature sets and mutual locks"). The table has the refused entries; each has a reason in the registry and the console shows the reason:
+
+| Extension | Overlaps | Rule |
+|---|---|---|
+| Citus, `citus_columnar` | `kingres_shard` (sharding, distribution, metadata, topology, and the same planner and `ProcessUtility` hooks) and `kingres_columnar` | Refused, `KE002` |
+| TimescaleDB | `kingres_timepart` (time partitioning and retention), `kingres_shard` (distributing hypertables), `kingres_columnar` (compression); it also takes the planner and utility hooks and has its own workers and licence terms for the parts that matter (TSL, a DBaaS clause) | Refused, `KE002` |
+| pg_partman | `kingres_timepart` (it creates and drops partitions by its own functions and worker) | Refused, `KE002` |
+| Hydra columnar, pg_mooncake, orioledb, pg_duckdb table storage and other table access methods | `kingres_columnar` (storage format) | Refused, `KE002` |
+| postgresql-hll, tdigest, pg_topn (`topn`), Apache DataSketches bindings and similar sketch types | `kingres_sketch` | Refused, `KE002` |
+| Extensions that add an immutable, append-only or hash-chained table | `kingres_ledger` | Refused, `KE002` |
+| pg_auto_failover (`pgautofailover`), repmgr and the like | failover and high availability of `kingresd` | Refused, `KE002` |
+
+Refused for conflict without duplicating a function:
 
 | Extension | Why | Rule |
 |---|---|---|
-| Citus (and `citus_columnar`) | Same hooks, same catalog idea (`pg_dist_*`), same job | Refused everywhere, `KE002` |
-| TimescaleDB | Replaces the planner and utility paths for hypertables, has its own chunk catalog and background workers, tied to its own licence for the parts that matter (TSL) | Refused in the first revision, `KE002`. See open question 2 |
-| Other table access methods and columnar engines (Hydra columnar, pg_mooncake, orioledb, pg_duckdb table storage, zheap-style methods) | Table access methods other than `heap` and `kingres_columnar` cannot be moved by logical decoding, rebuilt by `create_distributed_table`, or split | **Local tables only** if the registry lists them; `create_distributed_table` and `create_reference_table` refuse a table whose `relam` is not `heap` or `kingres_columnar` (`KE005`) |
-| pg_partman | It creates and drops partitions by its own functions and by a background worker, as `kingres_timepart` does ([analytics-phase12-storage.md](analytics-phase12-storage.md)). Two creators of partitions would race, and partman's catalog (`part_config`) is local | Allowed for **local tables** (placement `map-group`, class G). On a table that is or becomes distributed it is refused: `create_distributed_table` refuses a parent that has a row in `part_config` (`KE005`, "use time partition policies"), and `check_cluster` reports `extension_conflict` for a distributed table found in it. pg_partman's `partman.create_parent` on a distributed table is refused by the same check in the utility hook (the first `CREATE TABLE ... PARTITION OF` under it is the signal and `partman` is in the call stack of SPI, **[Needs verification]**; the `part_config` check is the reliable part) |
-| pg_cron on distributed tables | Not a conflict: see class G | - |
-| Extensions that change the transaction or commit protocol (pg_tle for hooks, pgactive, 2PC emulators) | They conflict with the commit protocol (`dtx_log`, prepared transactions) | Refused |
-| Extensions that own foreign data on behalf of the cluster (postgres_fdw, dblink to other nodes of the same cluster) | Works, bypasses the router and the placement checks | Allowed on local tables with a warning; refused as the target of a distributed table's data |
+| pglogical, BDR, spock, pgactive | They take the replication slots and origins that moves and failover use and would apply rows behind the router | Refused, `KE002`, reason class `conflict` |
+| Extensions that change the transaction or commit protocol (pg_tle hooks, 2PC emulators) | They conflict with the commit protocol (`dtx_log`, prepared transactions) | Refused, `KE002`, reason class `conflict` |
 
-Before the check is built, the safe default for **every extension that is not in the registry** is the same as for these: refused (see "Allowlist and registry").
+Not refused, listed here because the question is asked: postgres_fdw and dblink to other nodes of the same cluster bypass the router and the placement checks; they are allowed on local tables with a warning (amber) and refused as the target of a distributed table's data. pg_cron is not a conflict (class G).
 
-**Refused outright is one of two options.** For Citus and TimescaleDB the design also describes admitting the extension **under a lock** in a database that does not use the conflicting features, with a per-database feature set that `kingres_shard` and `kingresd` both read (see "Feature sets and mutual locks"). The table above is the default (Option A); the same table is the list of locks if Option B is chosen.
+Before the registry exists, the safe default for **every extension that is not in the registry** is the same: refused (see "Allowlist and registry").
 
 ### Class G: extensions with background workers
 
-pg_cron, pg_partman (`pg_partman_bgw`), pg_squeeze, pg_repack (client side, no worker), pgsodium, pg_stat_monitor, TimescaleDB, pg_prometheus and others. A worker needs a free `max_worker_processes` slot, starts only when the instance is a primary (most workers check `RecoveryInProgress()` **[Needs verification per extension]**), and connects to one database.
+pg_cron, pg_squeeze, pg_repack (client side, no worker), pgsodium, pg_stat_monitor, pg_prometheus and others. A worker needs a free `max_worker_processes` slot, starts only when the instance is a primary (most workers check `RecoveryInProgress()` **[Needs verification per extension]**), and connects to one database.
 
 - **Local table:** allowed.
 - **Reference table:** allowed; a job that writes it must write through the router (the write is propagated like any other write from a session; a job that runs `SET kingres_shard.*` off is not supported).
@@ -196,14 +204,14 @@ pg_cron, pg_partman (`pg_partman_bgw`), pg_squeeze, pg_repack (client side, no w
 | C preload | per its other classes | per its other classes | per its other classes | - | library not loaded on every server and standby |
 | D hooks | observers yes; rewriters local tables | as local | observers yes; rewriters warn | - | takers; DDL-rewriting hooks |
 | E logical decoding | yes | warn (n copies) | decoders: local-only semantics, includes move traffic | - | multi-master replicators; not enough slots or `wal_level` |
-| F conflicting | per row | per row | refused | table AM not `heap`/`kingres_columnar`; pg_partman parent | Citus, TimescaleDB (first revision) |
+| F refused | refused (no-overlap rule) | refused | refused | table AM not `heap`/`kingres_columnar` (reachable only through the escape hatch) | the overlap and conflict entries of class F |
 | G workers | yes | yes | jobs are sessions; one scheduler (`map-group`) | - | no worker slot; library not loaded; node in recovery |
 
 ## Allowlist and registry
 
 ### One source, two uses
 
-The registry is **one file**, `kingres/registry/extensions.yaml`, reviewed like code. A generator (`kingres/registry/gen`) produces two outputs that a test compares with the source:
+The registry is **one file**, `kingres/extensions/manifest.yaml`, reviewed like code. A generator (`kingres/extensions/gen`) produces two outputs that a test compares with the source:
 
 - `contrib/kingres_shard/src/ext_registry.h`, compiled into the library: the hook at `CREATE EXTENSION` runs inside PostgreSQL, where `kingresd` is not available. It holds names, versions per major, placement, classes, refusal codes and reasons, the shippable function list (see "Pushdown"), and the forwarded settings.
 - `kingres/control-plane/internal/extregistry/registry_gen.go`, embedded in `kingresd`: the same data, plus the package digests (which the library does not need), the preload data, and text for the console.
@@ -211,6 +219,7 @@ The registry is **one file**, `kingres/registry/extensions.yaml`, reviewed like 
 A mismatch between the two is a unit test failure and `check_cluster` finding `registry_differs` (the version of the generated header is in `kingres.extension_registry_version()`).
 
 An entry has: `name`, `status` (`supported`, `local-only`, `refused`), `classes`, `placement`, `versions` (a list per major: `{major: 18, versions: ["0.8.1"], packageDigests: {amd64: sha256..., arm64: ...}}`), `schema` (a fixed schema name, or `any`; relocatable extensions are allowed only with a name that matches the safe character set of the marker), `trusted` (what the control file says; the registry records it but the policy below decides), `preload` and `preloadRank`, `needsWalLevel`, `workerSlots`, `distributionKey` (types), `forwardedSettings`, `shippable` (see below), `requires` (other extensions, installed first), `tests` (the matrix id), `reason` and `sqlstate` for refused ones.
+Entries of bundled extensions also have `bundled: true`, the exact tested `version` per major, and `files: [{path, sha256}]` per major and architecture (see "Delivery: bundled with KingresDB"). The registry holds **only entries that the user approved**. A refused entry has `reasonClass` `overlap` (with `overlaps: <component>`), `conflict` or `unsafe.
 
 ### Refusals
 
@@ -226,10 +235,20 @@ A `CREATE EXTENSION` in a database where `kingres_shard` is installed runs the c
 | `KE007` | A KingresDB action is refused: the feature is locked in this database by an extension | `feature F is locked in this database by extension X`; hint: switch X off first |
 | `KE008` | Switching off is refused: objects depend on the extension (never cascaded) | `extension X is used by N objects`; the list |
 | `KE005` | The use is refused: an object of the extension in a place its class does not allow (distribution column type, access method, table access method, partman parent) | names the object |
+| `KE009` | A file of a bundled extension on a server differs from the tested build (missing or another SHA-256) | `a file of extension X on server S differs from the tested build`; hint: reinstall the KingresDB package on that server |
 
 The class `KE` is new (like `KS`); the codes are defined in `kingres_shard.h` next to `KS001`. None of them is retryable by the client: the same statement gives the same answer until the cluster or the registry changes, so, unlike `KS001`, the hint never says "repeat".
 
-**The escape hatch.** A superuser can `SET kingres_shard.allow_unlisted_extensions = on` (`SUSET`, default `off`, never set by `kingresd`): `KE001` is then a warning, and the statement is run as before (on this node only, class "unmanaged"). It exists for test clusters and for an operator who owns the consequences. The extension is recorded in `kingres.extension_registry` with `state = 'unmanaged'`, `check_cluster` reports `extension_unmanaged` for as long as it exists, the audit trail of `kingresd` records it when `kingresd` sees it, and the console shows it in red. An unmanaged extension is not propagated, not upgraded by the cluster operation, and not shipped. **KE002 is not bypassed by this setting** (a refused extension is refused: the escape hatch is for unlisted code, not for conflicting code).
+**The escape hatch** (kept by the project owner's decision of 2026-11-23; **provisional**, pending the final word). The setting `kingres_shard.allow_unlisted_extensions` is **off by default** and:
+
+- **is set only in a configuration file**, a file that an administrator writes by hand (`kingres-unsupported.conf`, included after the managed files, never written by `kingresd`). It is a `PGC_POSTMASTER` setting with `GUC_DISALLOW_IN_AUTO_FILE`: it cannot be changed by `SET`, `ALTER SYSTEM`, `ALTER ROLE/DATABASE ... SET`, nor by the configuration API or the console (the phase 13 validator lists it as refused), and a change **needs a restart**;
+- **lets an untested extension past the allowlist and nothing else**: `KE001` becomes a warning for an extension that is not bundled (the administrator has installed its files by hand, on every server). The extension is recorded in `kingres.extension_registry` with `state = 'unmanaged'`, is run on this node only, is not propagated, not upgraded by the cluster operation and not shipped;
+- **never overrides** the `refused` class (`KE002`, the no-overlap entries included), the **feature locks** (`KE006`, `KE007`), and in particular the **ledger integrity locks** (an extension that rewrites a ledger table, or adds triggers or DML hooks to it, is refused);
+- **is audited at every use**: the node logs a `WARNING` for each unlisted `CREATE EXTENSION`, `kingresd` records an audit event (`extension.unsupported`, with the server, the database, the extension, the version and the role when known) the first time it sees the extension, and a continuing alert `unsupportedConfiguration` stays while the setting is on;
+- **is shown in the console** as a red banner, "unsupported configuration", on every page, and the extension is marked "not tested, installed by hand". `check_cluster` reports `extension_unmanaged` for as long as it exists.
+
+The files of such an extension are the administrator's: the digest check (`KE009`) does not apply to them, and KingresDB does not support them.
+
 
 **Databases that already have extensions** when phase 15 is installed (`ALTER EXTENSION kingres_shard UPDATE`): nothing is dropped and nothing is refused; the update records every installed extension, with `state = 'unmanaged'` for those not in the registry and `state = 'managed'` for the listed ones whose versions agree on all nodes, and `check_cluster` reports the rest.
 
@@ -259,13 +278,41 @@ A cell is **supported** when its row passes on a clean machine of the CI (the pr
 
 ### Refused list (first revision)
 
-`citus`, `citus_columnar`, `timescaledb`, `pglogical`, `bdr`, `spock`, `pgactive`, the untrusted procedural languages (`plpython3u`, `plperlu`, `pltclu`, `plsh`), `adminpack` (it reads and writes server files outside the transfer layer), `file_fdw` and `pg_read_*`-style file extensions (the data-transfer layer of phase 14a owns file access), and every table-access-method engine for distributed use (class F). Each has a reason in the registry and the message says it. A change of the list is a change of a reviewed file, not a setting.
+The refused entries of the first revision are those of "Class F: refused extensions (the no-overlap rule)", plus the untrusted procedural languages (`plpython3u`, `plperlu`, `pltclu`, `plsh`), `adminpack` (it reads and writes server files outside the transfer layer), and `file_fdw` and `pg_read_*`-style file extensions (the data-transfer layer of phase 14a owns file access). Each has a reason in the registry and the message says it. A change of the list is a change of a reviewed file, not a setting.
+
+### Candidates (awaiting the user's approval)
+
+**The registry holds only entries that the user approved**, and **nothing goes into a package before that approval.** The tables below are the proposal. Every row is **awaiting the user's approval**. "Tested version" is the version that the matrix would test first: it is the latest release known when this was written, and it is fixed by the matrix when it passes, not by this document **[Needs verification]**. Licences are the upstream's, read from memory of the projects and to be checked against the source archive at the time of the recipe **[Needs verification]**. The "Class" column is the proposed compatibility class (A to G) and placement.
+
+| # | Name | Tested version (first) | Licence | Purpose | Overlap or conflict | Proposed class | Status |
+|---|---|---|---|---|---|---|---|
+| 1 | pgvector (`vector`) | 0.8.x | PostgreSQL | Vector types, distance operators, HNSW and IVFFlat indexes | none | A and B, `everywhere`; pushdown (increment 8) | awaiting the user's approval |
+| 2 | PostGIS (`postgis`) | 3.5.x | GPL-2.0-or-later (ships GEOS, PROJ as separate libraries) | Geometry and geography types, spatial indexes and functions | none; check the licence mix with AGPL-3.0-only **[Needs verification]** | A and B, `everywhere`; pushdown (increment 9); optional second package | awaiting the user's approval |
+| 3 | pg_cron | 1.6.x | PostgreSQL | Job scheduler inside the server | none (the project's own schedulers are in `kingresd`) | G, `map-group` | awaiting the user's approval |
+| 4 | pgaudit | the release for the major | PostgreSQL | Session and object audit logging | none (the ledger is tamper evidence of data, not an audit log of statements) | C and D observer, `per-node` | awaiting the user's approval |
+| 5 | pg_stat_statements | contrib of the server | PostgreSQL | Statement statistics | none | C and D observer, `per-node` (the first release adds it separately) | awaiting the user's approval |
+| 6 | auto_explain | contrib of the server | PostgreSQL | Logs plans of slow statements | none | C and D observer, `per-node` | awaiting the user's approval |
+| 7 | pg_hint_plan | the release for the major | BSD-style (PostgreSQL-like) **[Needs verification]** | Plan hints | none; can turn off pushdown | D rewriter, amber | awaiting the user's approval |
+| 8 | pg_trgm | contrib | PostgreSQL | Trigram similarity and indexes | none | A and B, `everywhere` | awaiting the user's approval |
+| 9 | btree_gist, btree_gin | contrib | PostgreSQL | Scalar types in GiST and GIN | none | B, `everywhere` | awaiting the user's approval |
+| 10 | citext | contrib | PostgreSQL | Case-insensitive text | none | A, `everywhere`; distribution key only with a deterministic collation | awaiting the user's approval |
+| 11 | hstore, ltree, intarray, cube, seg, isn, earthdistance | contrib | PostgreSQL | Key-value, tree paths, integer arrays, geometry cubes, ranges, product numbers, earth distance | none | A (and B for the indexes), `everywhere` | awaiting the user's approval |
+| 12 | uuid-ossp | contrib | PostgreSQL (needs a system UUID library) | UUID generation | none | A, `everywhere`; libraries must be on every server | awaiting the user's approval |
+| 13 | pgcrypto | contrib | PostgreSQL (needs OpenSSL) | Hashes and encryption functions | none | A, `everywhere` | awaiting the user's approval |
+| 14 | unaccent, fuzzystrmatch, tablefunc | contrib | PostgreSQL | Text normalisation, fuzzy matching, crosstab | none | A, `everywhere` (unaccent: rules file in the digest list) | awaiting the user's approval |
+| 15 | bloom | contrib | PostgreSQL | Bloom index access method | none | B, `everywhere` | awaiting the user's approval |
+| 16 | pg_buffercache, pgstattuple, pg_prewarm, pg_visibility, pg_freespacemap, amcheck, pageinspect, pg_walinspect | contrib | PostgreSQL | Inspection and maintenance of one node | none | `per-node`, superuser tools | awaiting the user's approval |
+| 17 | pg_stat_kcache | the release for the major | PostgreSQL | OS-level statistics per statement | none | C and D observer, `per-node` | awaiting the user's approval |
+| 18 | postgres_fdw, dblink | contrib | PostgreSQL | Foreign data and remote queries | bypasses the router when pointed at the cluster | amber, local tables only | awaiting the user's approval |
+| 19 | pg_repack | 1.5.x | BSD-style **[Needs verification]** | Online table reorganisation | rewrites tables; the ledger forbids it | lock (two-way, per ledger table), amber | awaiting the user's approval |
+| 20 | pg_ivm | the release for the major | PostgreSQL **[Needs verification]** | Incrementally maintained views | adds DML triggers; the ledger forbids them on a ledger table | lock (two-way, per ledger table), amber | awaiting the user's approval |
+
+Not candidates (refused, so they are not up for approval): the extensions in the tables of "Class F". Candidates that a user may propose later are added to this table, approved, and only then get a recipe.
 
 ## Feature sets and mutual locks
 
-Some extensions cannot live next to a KingresDB feature in the same database. Refusing them everywhere (class F) is the safe default; this section is the
-**second option**, an extension that is allowed **under a lock**: it is switched on only in a database that does not use the features it conflicts with, and while it is on, those features are
-locked out in that database. The lock is enforced in `kingres_shard` (SQL level), in `kingresd` (task level) and shown in the console; the console is never the only guard.
+Some extensions do not duplicate a KingresDB function but cannot live next to a KingresDB feature on the same table or in the same database (a table rewriter, a DML trigger). They are **not** refused under the no-overlap rule; they are admitted **under a lock**: switched on only where the features they conflict with are not in use, and while on, those features are
+locked out where they would clash. The lock is enforced in `kingres_shard` (SQL level), in `kingresd` (task level) and shown in the console; the console is never the only guard. An extension that **duplicates** a component is not here: it is refused (class F).
 
 ### The feature set
 
@@ -292,11 +339,8 @@ Each registry entry has `locks` (features the extension locks out while it is on
 
 | Extension (under the lock) | Locks out while on | Needs free before it is switched on | What stays allowed |
 |---|---|---|---|
-| Citus | `sharding`, `moves`, `timepart`, `columnar`, `ledger`, `sketch`, `pushdown`; and `kingres_shard` itself cannot be created in the database | the same, and `kingres_shard` not created | Local tables with Citus's single-node use; nothing of KingresDB's sharding |
-| TimescaleDB | `sharding` for tables and schemas that hold a hypertable or a continuous aggregate (a hypertable cannot be distributed, referenced or moved), `timepart` (a second creator of partitions), `columnar` on a hypertable or its chunks, `moves` of a hypertable | `timepart` and `columnar` not in use for the tables it would manage, and no distributed or reference table among them | Distributed tables, reference tables and colocated joins on **other** tables of the database; the ledger on tables that are not hypertables; `kingres_sketch` |
-| Another columnar or table-storage engine (class F) | Its tables cannot be distributed, referenced or moved; `kingres_columnar` cannot own the same table (one access method per table) | nothing at switch-on (the engine and `kingres_columnar` own different tables); per table when a table is attached | `kingres_columnar` on other tables |
 | Extensions with DML hooks or row triggers that rewrite or add writes (`dml-modifier`: pg_ivm, temporal_tables, audit-trigger style extensions) | `ledger` **per table**: `ledger_enable(table)` is refused on a table where the extension has a trigger, rule or maintained view; the extension's trigger or maintained view is refused on a ledger table | checked per table when the extension is attached to a table, not at switch-on | Everything else |
-| pg_partman | `timepart` on tables that partman manages, and `sharding` of a partman parent (class F) | no `timepart` policy and no distributed table among the tables it manages | partman on local tables |
+| Table rewriters (pg_repack and the like) | `ledger` **per table**: a rewrite of a ledger table is refused (the chain assumes the heap it was written to); the extension is refused on a ledger table | checked per table when the extension is attached to a table | Everything else, including distributed tables where the extension's own rules allow it |
 | Hook rewriters (pg_hint_plan) | nothing locked | nothing | amber only: it can turn off pushdown (a limit, not a lock) |
 | Multi-master replicators (pglogical, BDR, spock) | not allowed under a lock: **refused outright** (they take the replication slots and origins that moves and failover use) | - | - |
 
@@ -346,14 +390,15 @@ The SQL check stays the authority, since a person with `psql` never goes through
 
 `KE006` (switch-on refused: a conflicting feature is in use), `KE007` (a KingresDB action refused: locked by an extension) and `KE008` (switch-off refused: dependents) are not retryable until the cluster changes, like the other `KE` codes.
 
-### Two options for Citus and TimescaleDB
+### The no-overlap rule and the refused extensions
 
-| | Option A: refused outright (the default of this design so far) | Option B: allowed under the lock, only in a database that does not use the conflicting features |
-|---|---|---|
-| Citus | `KE002`, no switch | A database with Citus has no KingresDB sharding; `kingres_shard` is not created there. But **preload is cluster-wide**: Citus's library must be first in `shared_preload_libraries` and its planner, executor and utility hooks run in every backend of the instance, including databases that use `kingres_shard`. The hook order of class D is then not ours to guarantee, and failover, moves and 2PC have not been tested with it |
-| TimescaleDB | `KE002`, no switch | Allowed on local tables in a database with no distributed table or schema that would hold a hypertable, no `timepart` and no columnar table among them. Its library is also preloaded cluster-wide and takes hooks and background workers; the matrix must prove that databases that do not use it are unaffected and that the hook chain with `kingres_shard` is stable. Only the **Apache-licensed build** can be packaged (the compression, continuous-aggregate and policy parts have a licence the project cannot redistribute under AGPL), so compression is not offered |
+The rule and the table of refused extensions are in "Class F: refused extensions (the no-overlap rule)". What this section adds:
 
-**Recommendation:** refuse **Citus** outright (Option A): the same ground as `kingres_shard`, a cluster-wide hook takeover, and a locked database would have nothing of KingresDB's sharding left to protect. Allow **TimescaleDB** under the lock (Option B) in the last increment of the phase, **only if** its matrix passes (hook chain, unaffected databases, moves and failover of other tables, both majors). Until it passes, its entry stays `refused` and the console shows it red with "not yet verified". The mechanism (`locks`, `needsFree`, `KE006` to `KE008`) is built in increment 3b for both options, so the choice changes a registry entry and a test matrix, not the code.
+- **Citus and TimescaleDB are refused with the same code and the same weight as every other overlap.** Neither has a path to a later release. The catalogue lists each as "Refused (overlaps `<component>`)" with the reason, and no switch.
+- **The escape hatch cannot admit them** (it lets an untested extension past the allowlist and nothing else, see "The escape hatch"), and the ledger integrity locks and the refused class are checked before the setting is looked at.
+- **Preload is cluster-wide**, so a lock per database could not contain an extension that takes the planner and utility hooks in every backend. That is one more reason that overlapping extensions are refused and not "allowed under a lock".
+- **Licence.** TimescaleDB's TSL features cannot be redistributed in a package under AGPL together with a managed service (the DBaaS clause of the Timescale License); this is a reason in its registry entry, not the reason for the refusal, which is the overlap.
+- **Adding a candidate that overlaps a component needs a new ADR** that supersedes this rule; a registry entry cannot do it.
 
 ## Cluster-wide install, upgrade and removal
 
@@ -414,7 +459,7 @@ New finding kinds (names are the rows of `check_cluster()`, written in the same 
 | `extension_files_differ` | A server's library or script digest differs from the registry's (warning) |
 | `extension_partial` | `state = 'partial'`, a node waits to commit or abort |
 | `extension_unmanaged` | An extension that the registry does not list (or that was made with the escape hatch) |
-| `extension_conflict` | A refused combination exists: a distributed table with a partman parent row, a table access method other than the allowed ones |
+| `extension_conflict` | A refused combination exists: a table access method other than the allowed ones |
 | `extension_library_not_loaded` | The extension needs a library that `shared_preload_libraries` of a server does not have |
 | `preload_differs` | The preload lists of two servers differ (`hook_order_differs` when the same set is in another order) |
 | `registry_differs` | The generated registry in the library differs from the one `kingresd` embeds |
@@ -548,16 +593,48 @@ A C extension is compiled against the server's headers and checked at load by `P
 
 Therefore the registry's digests are of **KingresDB-built** files; the package check compares them; a file with another digest is `KE003`.
 
+### Delivery: bundled with KingresDB
+
+Decided by the project owner on 2026-11-23. Only the **tested versions** of the curated extensions ship, and they ship **inside the KingresDB packages** (the deb and the image), in one folder for extensions: `<pkglibdir>/kingres-ext/<name>/<version>/` for the libraries and the control and script files are installed beside the server's own files in `extension/` under names that carry the version (`pgvector--0.8.1.sql`), so the server finds them without a path setting and several tested versions can sit side by side for an upgrade path. They are installed together with KingresDB and switched on and off from the console. The rules:
+
+1. **Nothing is downloaded at run time**, by `kingresd` or by the server. A new extension or a new version of one is a new KingresDB release; there is no extension store.
+2. **Each registry entry carries** `bundled: true`, the exact tested version (per major), and the **SHA-256 of each file** (`files: [{path, sha256}]`, per major and architecture). The digests are produced by the build (increment 7) and compared by a test with the files of the package.
+3. **`kingresd` checks the digests before it switches an extension on**, on every server of the placement (the `extension.package-check` call): a file that is missing or has another digest is refused with **`KE009`** ("a file of extension X on server S differs from the tested build"), and the task stops before any SQL is run. The check is repeated by `check_cluster` (`extension_files_differ`, now an error for a bundled extension) and when the extension is updated.
+4. **The extension is installable only at its bundled version.** `CREATE EXTENSION x VERSION v` with another version is `KE001`; `ALTER EXTENSION UPDATE` goes along the paths of the bundled versions only.
+5. A release that raises the bundled version of an extension raises it on every server by the package upgrade; the cluster operation `ALTER EXTENSION UPDATE` then runs as before, with the restore point.
+6. The size of the package grows with the set. PostGIS, with GEOS and PROJ, is the largest piece; it may be a second, optional package in the same repository that installs into the same folder, if the owner wants the base package small. This design assumes one folder, filled by the package or the optional package, and the same digest check.
+
+### Where the extensions live: `kingres/extensions/`
+
+A folder beside the project's own code holds the curated extensions that KingresDB can run. **Nothing in it is a binary**; it holds the data that builds them:
+
+    kingres/extensions/
+      manifest.yaml                the registry (see "Allowlist and registry"); only approved entries
+      <name>/
+        source.yaml                the pinned upstream source: URL, tag or commit, SHA-256 of the archive,
+                                   the signature or tag fingerprint where upstream publishes one
+        recipe.yaml                the build recipe, one section per major (18 and 19): build system,
+                                   dependencies, flags, regression tests to run, the files installed
+        NOTICE                     the licence notice of the extension (SPDX id, copyright, the text
+                                   that must travel with the binaries)
+      gen/                         the generator of ext_registry.h and the Go package from manifest.yaml
+
+- **No vendored binaries and no vendored upstream source in git.** The build fetches the archive at the pinned URL, checks the SHA-256 and the signature, and refuses on a mismatch. A change of version is a change of `source.yaml` in a reviewed commit.
+- **Only approved entries** are in `manifest.yaml`. A candidate that is not approved has no folder.
+- The build (`kingres/packaging/build-extension.sh <name> <major>`, increment 7) runs the recipe against KingresDB's own `pg_config`, and installs the result into the **extensions directory of the installed layout**: `<pkglibdir>/kingres-ext/<name>/<version>/` for libraries, the control and script files in the server's `extension/` directory under versioned names. The deb and the image contain it, so the extensions are **installed together with KingresDB**, **digest-checked** by `kingresd` before a switch-on, and **switched on and off from the console**.
+- The licence notice of each extension is installed with it (`/usr/share/doc/kingresdb/extensions/<name>/NOTICE`) and listed in the SBOM.
+- The paths in earlier drafts of this design (`kingres/registry/`, `kingres/packaging/extensions/`) are replaced by this folder.
+
 ### Build
 
 Two supported ways, one recipe:
 
-1. **A curated set, built by the project.** A recipe per extension, `kingres/packaging/extensions/<name>/recipe.yaml`: upstream URL, version, **SHA-256 of the source archive**, upstream signature or tag fingerprint where upstream publishes one, licence (an SPDX id), build system (PGXS, CMake, autotools), build dependencies, the matrix id, the packages it produces. `kingres/packaging/build-extension.sh <name> <major>` runs in the project's build container: fetch with checksum, verify the signature, `make PG_CONFIG=<prefix>/bin/pg_config` (or CMake with the same), `make install DESTDIR`, run the ABI guard, run the extension's regression tests against a private install (a private `cp -a` copy of the prefix, as the memory rule on installs says), print the digests that go into the registry. Output: `kingres-ext-<name>-<major>_<version>_<arch>.deb` (control `Depends: kingresdb-<major> (= <the exact kingres version it was built against>)`, so the package manager refuses a combination that was not built together) and a layer in the image build. The curated set for the first revision: pgvector, pg_cron, pgaudit, pg_partman, pg_hint_plan, PostGIS (its own recipe, with GEOS, PROJ and a pinned system library set; the largest piece) and the contrib extensions that the distribution of `contrib` provides without separate work. Both majors from one recipe, as ADR 0023 does for the project's own extensions; a version that fails on one major is listed for the other only.
-2. **A documented way to build any allowlisted extension** for an operator who wants a version or an extension the project does not package yet (`kingres/docs/dev/building-extensions.md`, written in increment 7): install the development package of KingresDB (`pg_config`, headers, `pgxs.mk`), fetch the source, `make PG_CONFIG=... && make install` into a staging directory, run `kingresd extension fingerprint <staging>` (prints the digests and runs the ABI guard), and give the digests to an administrator who adds a **registry entry** (the entry is code reviewed; the registry is a file, so an operator may keep a local overlay file, `/etc/kingres/extensions.d/*.yaml`, that can add `supported` entries with digests but **cannot** override a `refused` entry; an overlay entry is shown as "local" in the console and is unmanaged for the compiled-in check unless `kingresd` writes it into `kingres.extension_registry` through the privileged API, **[Needs verification]** how the library sees an overlay; the proposal is that `kingresd` loads the overlay into the catalog table `kingres.extension_allowed` which the hook reads, and the compiled registry is the default for what is not in the table).
+1. **The bundled set, built by the project.** A recipe per extension, `kingres/extensions/<name>/recipe.yaml` (with `source.yaml` and `NOTICE` beside it): upstream URL, version, **SHA-256 of the source archive**, upstream signature or tag fingerprint where upstream publishes one, licence (an SPDX id), build system (PGXS, CMake, autotools), build dependencies, the matrix id, and the files it installs. `kingres/packaging/build-extension.sh <name> <major>` runs in the project's build container: fetch with checksum, verify the signature, `make PG_CONFIG=<prefix>/bin/pg_config` (or CMake with the same), `make install DESTDIR`, run the ABI guard, run the extension's regression tests against a private install (a private `cp -a` copy of the prefix), and print the per-file digests that go into the registry. The output goes into the **folder for extensions** of the KingresDB package (below), not into a package of its own. The curated set for the first revision: pgvector, pg_cron, pgaudit, pg_partman, pg_hint_plan, PostGIS (its own recipe, with GEOS, PROJ and a pinned system library set; the largest piece) and the contrib extensions. Both majors from one recipe, as ADR 0023 does for the project's own extensions; a version that fails on one major is bundled for the other only.
+2. **By hand, for the escape hatch only.** An operator who wants an extension or a version that is not bundled builds it against the development package of KingresDB (`pg_config`, headers, `pgxs.mk`: `make PG_CONFIG=... && make install`, see `kingres/docs/dev/building-extensions.md`, written in increment 7) and installs the files on every server by hand. KingresDB does not support it, does not test it, and accepts it only when `kingres_shard.allow_unlisted_extensions` is set in the configuration file (see "The escape hatch"). The earlier idea of an overlay file that adds `supported` entries is dropped: a supported entry is a bundled, tested one, and only a release adds it.
 
 ### Docker image
 
-`kingresdb:<major>` stays small. A second image `kingresdb:<major>-extensions` adds the curated set, built `FROM` the first. A user who wants a custom set writes a `Dockerfile` `FROM kingresdb:<major>-build` (headers, `pg_config`, a compiler) and uses way 2. The image carries `SBOM` (CycloneDX) and the digests of its extension files, so the package check works for containers too.
+`kingresdb:<major>` contains the folder of bundled extensions, as the deb does: one image, the same files and digests. There is no separate "extensions" image and nothing is added at run time. A user who needs an extension that is not bundled uses the escape hatch and installs its files by hand (`FROM kingresdb:<major>-build`, which has headers, `pg_config` and a compiler, is for building those files). The image carries `SBOM` (CycloneDX) and the digests of its extension files, so the digest check works for containers too.
 
 ## Security
 
@@ -571,10 +648,10 @@ Two supported ways, one recipe:
 5. **Supply chain.**
    - Sources are fetched by **commit or tag with a pinned SHA-256 of the archive** and, where upstream publishes a signature (a signed tag or a detached `.asc`), it is verified with a key whose fingerprint is in the recipe. The recipe is reviewed code. A source change is a change of the recipe's digest in a reviewed commit.
    - Builds are made in the project's container from pinned base images, offline after the fetch (no network at build time except the declared fetch), so the same recipe gives the same files; the digest of each output file goes into the registry and the SBOM.
-   - Licences are recorded per recipe with an SPDX identifier; the build refuses a recipe with no licence or one marked "no redistribution". A licence that conflicts with AGPL-3.0-only distribution of the combined image (a source-available licence such as the TimescaleDB TSL) is not packaged.
-   - The packages are signed with the project's repository key (the same one as the project's packages); `kingresd` does not install anything: the package manager does (open question 1), and the **package check** is the second line: every server reports the digests of the files of installed extensions, and a difference between servers or from the registry is `KE003` / `extension_files_differ`.
+   - Licences are recorded per recipe with an SPDX identifier; the build refuses a recipe with no licence or one marked "no redistribution". A licence that conflicts with AGPL-3.0-only distribution of the combined image (a source-available licence) is not packaged.
+   - The bundled files are signed with the project's repository key (the same one as the project's packages), and installed by the package manager together with KingresDB. `kingresd` installs nothing and downloads nothing; it **checks the digest of every bundled file** against the registry before it switches an extension on (`KE009`), and the **package check** is the second line: every server reports the digests of the files of installed extensions, and a difference between servers or from the registry is `KE003` / `extension_files_differ`.
    - A dependency review per recipe: what the extension fetches or loads at run time (some extensions download data, call out to the network, or load other libraries by name); a recipe whose extension does so must say it, and the registry records `network: true` and shows it in the console.
-6. **Audit.** Install, update, removal, preload change and use of the escape hatch are audit events of `kingresd` (closed enum, new actions `extension.install`, `extension.update`, `extension.remove`, `preload.update`) with the role, the database and the versions, and, for SQL typed by a user, a `LOG` line of the node (the audit table of `kingresd` records what it ran itself).
+6. **Audit.** Install, update, removal, preload change and use of the escape hatch are audit events of `kingresd` (closed enum, new actions `extension.unsupported`, `extension.install`, `extension.update`, `extension.remove`, `preload.update`) with the role, the database and the versions, and, for SQL typed by a user, a `LOG` line of the node (the audit table of `kingresd` records what it ran itself).
 
 ## Console
 
@@ -589,7 +666,7 @@ Two supported ways, one recipe:
 - **Table detail page** (phase 9): a table that depends on an extension shows it, and the "Distribute" dialog's checks name the refusals of `KE005` before the task starts (distribution column type, access method).
 - **Workbench** (`EXPLAIN`): a shipped fragment that uses an extension shows the marker's extensions and the behaviour id, so a user sees why a query was or was not pushed down.
 
-The console never offers to bypass a refusal. The escape hatch exists in SQL only.
+The console never offers to bypass a refusal, and it has no control for the escape hatch: that setting is a line in a configuration file and needs a restart (see "The escape hatch"); the console only shows the banner.
 
 ### The catalogue with switches
 
@@ -608,10 +685,14 @@ Behaviour of a switch:
 - **Turning on.** The switch opens a plan (the read-only `planDatabaseExtensionSwitch`): the checks (packages on every server, preload library, worker and slot budget, version), the **locks that will apply** ("while on, these actions are disabled in this database: Distribute, Move bucket, Time partitions"), and the **blockers**. With a blocker the switch is disabled and the dialog gives its reason and remedy, for example "This database has 12 distributed tables. Undistribute them first", with a link to the Tables page filtered to them. Nothing is written until the user confirms.
 - **A preload extension** shows the **restart plan** in the same dialog before it is switched on: the preload list before and after, the check per server (library found, digest, scratch start), the order of restarts (standbys first, then primaries, one server at a time per group, the map group last), which restarts are an outage (a group with no standby), and the expected duration of the checks. The switch has two steps: "Add the library (restart needed)", which needs the confirmation of the plan, then "Install in the database", disabled with "library not loaded on server X" until every server runs it.
 - **Turning off.** Enabled only when nothing depends on the extension; otherwise disabled with the list of dependents (tables, indexes, views, up to 50, with links) and no cascade option. A preload library that no database needs shows "Remove library" with the reverse restart plan (primaries first).
-- **After it is on.** The actions that it locks are disabled in the console with the reason, naming the extension: the Distribute button of a table says "Locked by TimescaleDB in this database", the same for Move, Split, Rebalance, the storage format, time partitions and the approximate-aggregates switch. The console reads `getDatabaseFeatureSet` for this. The SQL level refuses the same actions with `KE007`, so a disabled button is a courtesy and never the guard.
+- **After it is on.** The actions that it locks are disabled in the console with the reason, naming the extension: the Distribute button of a table says "Locked by pg_ivm in this database", the same for Move, Split, Rebalance, the storage format, time partitions and the approximate-aggregates switch. The console reads `getDatabaseFeatureSet` for this. The SQL level refuses the same actions with `KE007`, so a disabled button is a courtesy and never the guard.
 - A refusal that comes back from the server (`KE006`, `KE007`, `KE008`) is shown with its message, detail and hint, never as a generic error.
 
 Colours: green when the entry's static compatibility is green; amber when it has limits; red when it has a row in the conflict matrix (see "Feature sets and mutual locks"); a red entry with status `refused` has no switch.
+
+An entry with status `refused` (Citus, TimescaleDB, pg_partman and the others of class F) is listed in the catalogue with a **Refused (overlaps `<component>`)** chip and the reason ("a second sharding system that clashes with kingres_shard over planner and DDL hooks, metadata and topology") and no switch. A bundled extension that has not been switched on shows its bundled version; a file whose digest does not match shows a red "files differ from the tested build" and a disabled switch (`KE009`).
+
+**The unsupported-configuration banner.** While `kingres_shard.allow_unlisted_extensions` is on in the configuration file of any server, every page of the console shows a red banner, "Unsupported configuration: untested extensions are allowed on server X", with a link to the Extensions page, where each extension installed that way is marked "not tested, installed by hand". The banner cannot be dismissed and the setting cannot be changed from the console.
 
 ## REST contract revision 0.20.0 (additive)
 
@@ -633,7 +714,7 @@ No operation, field or enum value of 0.19.0 changes meaning. New:
 | `planDatabaseExtensionSwitch` | `POST /databases/{databaseName}/extensions/{extensionName}/switch-plan` (`state`: `on` or `off`) | `kingres_readonly` | - (read-only: the checks, the locks that would apply, the blockers `{code, reason, remedy, count, objects[]}`, and for a preload extension the restart plan per server) |
 | `getDatabaseFeatureSet` | `GET /databases/{databaseName}/features` | `kingres_readonly` | - (the rows of `kingres.feature_set`: state, in-use count and objects, `lockedBy`) |
 
-Schemas: `ExtensionCatalogEntry` (name, status, classes, placement, reason, versions per major, preload libraries, notes), `DatabaseExtension` (name, version, schema, state, nodes), `ExtensionPackages` (per server: library digest, versions, matches), `PreloadLibraries` (fixed, extra, effective, pending restart per server). Problem codes: `extensionNotListed` (409 for the KE001 case, 422 on a body that names an unlisted extension), `extensionRefused`, `extensionVersionDiffers`, `serverRequirementMissing`, `extensionHasDependents`, each carrying the SQLSTATE in `detail`. New alert kinds `extensionDiffers`, `extensionUnmanaged`, `preloadDiffers`. New audit actions as above. The settings `preload.extra` is a cluster setting, readable and written only through these operations.
+Schemas: `ExtensionCatalogEntry` (name, status, classes, placement, reason, versions per major, preload libraries, notes), `DatabaseExtension` (name, version, schema, state, nodes), `ExtensionPackages` (per server: library digest, versions, matches), `PreloadLibraries` (fixed, extra, effective, pending restart per server). Problem codes: `extensionNotListed` (409 for the KE001 case, 422 on a body that names an unlisted extension), `extensionRefused`, `extensionVersionDiffers`, `serverRequirementMissing`, `extensionFilesDiffer` (KE009), `extensionHasDependents`, each carrying the SQLSTATE in `detail`. New alert kinds `extensionDiffers`, `extensionUnmanaged`, `preloadDiffers`, `unsupportedConfiguration`. New audit actions as above. The settings `preload.extra` is a cluster setting, readable and written only through these operations.
 
 Internal API (`POST /internal/v1/apply`, closed set): `extension.package-check` (digests of the files of an extension on this server, the library check), `preload.check` (the scratch start and the requirements), `preload.write` (the managed list, atomically, and the previous list for rollback), `extension.sql` (a fixed set of statements run by the map group primary through the sharding extension's SQL function, not free text).
 
@@ -647,21 +728,21 @@ Each increment builds on both majors, passes its own tests, and keeps the contra
 
 | # | Increment | Size | Depends on |
 |---|---|---|---|
-| 1 | **Registry and refusal.** `extensions.yaml`, the generator, `ext_registry.h`, `KE001` to `KE005`, the hook check at `CREATE EXTENSION` (still on this node), `allow_unlisted_extensions`, `kingres.supported_extensions`, `kingres.extension_registry`, the grandfathering update, `check_cluster` kinds `extension_unmanaged` and `registry_differs`; tests of the refusals and of the generator-versus-Go equality | M | - |
+| 1 | **Registry and refusal.** `kingres/extensions/manifest.yaml` (the no-overlap entries as refused, with `overlaps`), the generator, `ext_registry.h`, `KE001` to `KE005` and `KE009`, the hook check at `CREATE EXTENSION` (still on this node), `allow_unlisted_extensions` (a postmaster setting read from the configuration file only), `kingres.supported_extensions`, `kingres.extension_registry`, the grandfathering update, `check_cluster` kinds `extension_unmanaged` and `registry_differs`; tests of the refusals and of the generator-versus-Go equality | M | - |
 | 2 | **Cluster-wide `CREATE`, `ALTER ... UPDATE` and `DROP EXTENSION`** in the hook: the probe and fingerprint, one 2PC across the placement, dependency order, `map-group` and `per-node` placements, the dependents check on the leaves, `add_node` (primary and standby) integration, `extension_*` findings of `check_cluster`, `KE003` | L | 1 |
-| 3 | **Table-level rules of the classes.** `create_distributed_table` and `create_reference_table` checks: distribution column type, access method, table access method, partman parent, unique and exclusion through an AM; `forwardedSettings` carried to the remote session; the `search_path` rules (schema privilege check, fully qualified marker names) and the new `t/252` variant | M | 1 |
+| 3 | **Table-level rules of the classes.** `create_distributed_table` and `create_reference_table` checks: distribution column type, access method, table access method, unique and exclusion through an AM; `forwardedSettings` carried to the remote session; the `search_path` rules (schema privilege check, fully qualified marker names) and the new `t/252` variant | M | 1 |
 | 3b | **Feature sets and locks.** `kingres.feature_set`, `feature_in_use`, `feature_locked`, `feature_lock`, the registry's `locks`, `needsFree` and `limits`, `switch_extension_on` and `switch_extension_off`, `KE006` to `KE008`, the check at every entry point of the lock table (sharding, moves, timepart, columnar, ledger, sketch, pushdown), the race test (a `create_distributed_table` at the same time as a switch-on), a test of each row of the matrix in both directions | L | 2, 3 |
 | 4 | **Control plane.** Package check, `preload.check`, the five tasks, internal operations, the extension catalog and database endpoints, contract 0.20.0, alerts, audit, the problem codes, the generated operation table, contract tests; integration tests on a cluster of three servers with a standby | L | 2 |
 | 5 | **Preload allowlist.** `preload.extra`, `render.go` and `configfile.go` (an ordered list with the fixed head, the missing-file rule only for `kingres_columnar`), the scratch instance, standby-first and primary-first restart orders in the restart task, rollback, `preload_differs`, tests of both orders and of a failed start | M | 4 |
 | 6 | **Console.** The Extensions page (three tabs), the database tab, the dashboard card, table checks, the workbench marker, the types, the mock, component tests and browser tests | M | 4, 5 |
-| 7 | **Packaging.** The recipe format, `build-extension.sh`, the ABI guard and its digest script, SBOM, signatures, the debs and the extensions image for **pgvector, pg_cron, pgaudit** first on both majors, `building-extensions.md`, the overlay file; the matrix of increments 1 to 5 run on these three. Then pg_partman, pg_hint_plan, the contrib set | L | 1 (needs the digests for the registry) |
+| 7 | **Packaging of the bundled, tested set (central).** The folder `kingres/extensions/` (manifest, `source.yaml`, `recipe.yaml`, `NOTICE` per extension; only entries the owner approved, so **no recipe is written before the approval of its row in "Candidates"**), the recipe format, `build-extension.sh`, the ABI guard and its digest script, SBOM, signatures, the folder for extensions in the deb and in the image, the per-file digests and the `bundled` data of the registry, the digest check of `kingresd` (`KE009`), `building-extensions.md` (for the escape hatch only); **pgvector, pg_cron, pgaudit** first on both majors, the matrix of increments 1 to 5 run on them, then pg_partman, pg_hint_plan, the contrib set and PostGIS (increment 9) | L | 1 (the registry file format only) |
 | 8 | **Pushdown for pgvector.** The curated `shippable` format in `ext_object_ok` and in the generator, marker v2 (`name:version:schema:behaviourId`), the probe, the forwarded settings, the ordering key for the top-k merge in the sort and limit pushdown, the equivalence, probe, top-k and CPU tests | L | 3, 7 |
 | 9 | **PostGIS.** Packaging with GEOS and PROJ pinned, the matrix, the curated list and `ST_Extent` partial aggregation, the reference-table join pattern, the equivalence tests; `ST_Transform` only if the checksum probe is ready | L | 8 |
 | 10 | **Documentation and closing.** Operator guide ("Extensions"), the READMEs of the control plane, the sharding extension, the contract and the console, the work-log entry, the report of what ran, and the review fixes | S | all |
-| 11 | **TimescaleDB under the lock** (Option B, only if the owner chooses it and its matrix passes): the Apache build recipe, the hook-chain and unaffected-database tests, the registry entry changed from `refused` to `local-only` with locks | M | 3b, 7 |
 
 Increments 1, 3 and 3b touch `contrib/kingres_shard`; as the roadmap says, **only one line of work changes that extension at a time**, so 1, 2, 3, 3b, 8 and 9 are sequential; 4 and 5 (control plane), 6 (console) and 7 (packaging) can run beside them once their dependencies are merged.
 
+**Increment 7 is central and is moved earlier.** Since the extensions are bundled (see "Delivery: bundled with KingresDB"), the packaged and tested set is what every other increment installs and tests. Increment 7 needs only the registry file format of increment 1 (not its hook), so it starts as soon as that format is fixed and runs beside increments 1 to 3; increments 2, 4, 5, 8 and 9 take the bundled files and digests it produces as their test input. Nothing in 7 changes `contrib/kingres_shard`.
 ### Status of the increments (branch p15-shard)
 
 - **Built** (`kingres_shard` 0.10, after the first release): 1 (registry compiled into the library, `KE001` and `KE002` at `CREATE EXTENSION` before any script runs, the escape hatch, `kingres.supported_extensions`,
@@ -680,16 +761,19 @@ Increments 1, 3 and 3b touch `contrib/kingres_shard`; as the roadmap says, **onl
 - A third-party extension can be wrong in a way the matrix does not see (an `IMMUTABLE` that is not). The mitigation is the curated list, the differential tests, and the escape `shippable_extensions = 'none'`.
 - The hook chain with other extensions' hooks is the least known part (`[Needs verification]` above). The first matrix step prints and pins it; a rewriter that breaks an answer moves to the refused list.
 - Upgrade has no way back for extensions without a downgrade script; the restore point is the answer and it is disruptive. The console says so before it starts.
-- A registry that is code means a new extension needs a project release. The overlay file is the relief valve and is limited by the rule that it cannot override a refusal.
+- A registry that is code means a new extension needs a project release. The escape hatch of the configuration file is the relief valve for untested extensions and cannot override a refusal or a lock.
 - Two copies of the registry (library and `kingresd`) can drift; they are generated from one file and compared by a test and by `check_cluster`.
 
 ## Open questions
 
 These are decisions for the project owner, with the recommended default (also in the final report of this design work):
 
-1. **Who puts the files on the servers?** Recommended: the operating system's package manager does, `kingresd` only verifies digests (the packages are signed by the project). The alternative, `kingresd` writing extension files into `pkglibdir` from a signed bundle, needs root or a privileged helper and widens the attack surface.
-2. **Citus and TimescaleDB: refused outright, or allowed under the lock?** Recommended: Citus refused outright; TimescaleDB allowed under the lock (Apache build only, local tables, a database that does not use the conflicting features) in the last increment, and only after its matrix passes; until then it stays refused. See "Two options for Citus and TimescaleDB". If the owner prefers the simplest rule, refuse both and skip increment 11; the mechanism of increment 3b is built either way.
-3. **The escape hatch** `allow_unlisted_extensions` for a superuser: keep it (recommended, audited, shown in red, never set by `kingresd`, and it never bypasses a refusal), or remove it and make an overlay entry the only way.
+1. **Who puts the files on the servers?** Decided on 2026-11-23: **bundled** (see "Delivery: bundled with KingresDB"). No longer open.
+2. **Citus and TimescaleDB are refused** by the owner's final decision of 2026-11-23, as instances of the no-overlap rule. No longer open.
+3. **The no-overlap rule and the list.** Decided: no extension that duplicates a KingresDB component is ever added; the registry holds only entries that the owner approves. **Open:** the owner's approval of each row of "Candidates (awaiting the user's approval)".
+4. **The escape hatch** (provisional, pending the owner's final word, as described in "The escape hatch"). Kept, off by default, set only in a configuration file and needing a restart; every use is audited and the console shows a red "unsupported configuration" banner; it never overrides refused entries or the ledger locks.
+
+What remains for the owner: approve the candidate rows (item 3) and confirm the escape hatch (item 4).
 
 ## Tests (summary)
 

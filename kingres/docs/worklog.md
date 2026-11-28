@@ -649,6 +649,8 @@ The extension side (functions, view, table, `KE` SQLSTATEs, `check_cluster` kind
 
 Wrote [design/extension-management-phase15.md](design/extension-management-phase15.md) and [ADR 0029](adr/0029-third-party-extensions-come-from-a-registry-and-are-installed-cluster-wide.md), and added "Phase 15" to the roadmap in architecture.md as after the first release. Documentation only; no code, no test run. The facts about the code were read in `schema_ddl.c`, `shippable.c`, `render.go` and the sharding README. Items that depend on third-party behaviour are marked **[Needs verification]** in the design. Second commit adds the feature sets and mutual locks (KE006 to KE008), the console catalogue of switches with compatibility colours, three REST operations and increments 3b and 11. Open: three questions for the owner (who installs files, Citus and TimescaleDB refused or under a lock, the escape hatch), listed at the end of the design.
 
+Later the same day: extensions are bundled with the packages (digest check, KE009); the no-overlap rule refuses Citus, TimescaleDB, pg_partman and the other overlapping extensions; the candidate list awaits the owner approval; the layout is kingres/extensions/; the escape hatch is a configuration-file setting.
+
 ---
 
 ## 2026-11-22 (staging branch g15): cp-1011, p13-fix and web-15b merged, contract revisions renumbered
