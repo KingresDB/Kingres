@@ -24,7 +24,8 @@ pushdown of some outer joins; install 0.1.1, not 0.1.0.  It is tagged
 [kingres-0.1.1-pg18](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.1.1-pg18)
 and
 [kingres-0.1.1-pg19](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.1.1-pg19)
-carry the Debian packages, the container images and the signed checksums (how to
+carry the Debian packages, the container images and the signed checksums; the images are also on
+[Docker Hub](https://hub.docker.com/r/kingres/kingres) (how to
 check and install them: [kingres/docs/guide/install.md](kingres/docs/guide/install.md#download-a-release)).
 The release contains every phase of the roadmap except phase 8 (atomic visibility
 of distributed transactions and a multi-node ledger), which is in design and not

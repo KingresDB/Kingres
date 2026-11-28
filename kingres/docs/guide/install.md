@@ -114,19 +114,70 @@ Check the package with `kingres-verify release verify` and the release key befor
 
 ## From a container image
 
-The image is `kingres:<version>-pg18` or `kingres:<version>-pg19`. There is no tag without the major. Load the image archive of a release ([above](#download-a-release)), or build it from a product branch (`kingres/packaging/docker/build-image.sh --rev kingres-18`; needs Docker):
+The image is `kingres/kingres:<version>-pg18` or `kingres/kingres:<version>-pg19` on [Docker Hub](https://hub.docker.com/r/kingres/kingres) (public), and `kingres:<version>-pg18` or `-pg19` when you load the archive of a release or build it yourself. There is no tag without the major. The tags `latest-pg18` and `latest-pg19` follow the newest release (0.1.1 now); a cluster should name the version. **Use 0.1.1:** 0.1.0 has a known wrong answer of the pushdown of some outer joins ([../../CHANGELOG.md](../../CHANGELOG.md), `[0.1.1]`).
+
+**Pull it** (the first way):
 
 ```
-gunzip -c kingres-<version>-pg18-image.tar.gz | docker load
+docker pull kingres/kingres:0.1.1-pg18
 docker run -d --name kingres --stop-timeout 120 \
   -p 127.0.0.1:8091:8091 -p 127.0.0.1:5432:5432 \
-  -v kingres-data:/var/lib/kingres kingres:<version>-pg18
+  -v kingres-data:/var/lib/kingres kingres/kingres:0.1.1-pg18
 docker exec kingres cat /var/lib/kingres/setup-token
 ```
 
+**Check what you pulled.** Each image on Docker Hub is the image of the release archive, and its label `org.opencontainers.image.revision` is the commit of the tag of the release. Compare it with the tag on the release page:
+
+```
+docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' kingres/kingres:0.1.1-pg18
+# b70e7d0c90ac8bb31585ac248a848b55a93ae4f2 for 0.1.1-pg18, c796d5f43f1b6151e97fbcd4223fda8e7ef96b4f for 0.1.1-pg19
+```
+
+The label shows which source the image was built from; it is not a signature (the images are not signed, and a registry tag can be moved). To check the bytes, use the archive of the release page and the signed `kingres-SHA256SUMS` ([above](#download-a-release)).
+
+**Offline, or to check the archive first.** Load the image archive of a release ([above](#download-a-release)); the image is then `kingres:0.1.1-pg18`:
+
+```
+gunzip -c kingres-0.1.1-pg18-image.tar.gz | docker load
+docker run -d --name kingres --stop-timeout 120 \
+  -p 127.0.0.1:8091:8091 -p 127.0.0.1:5432:5432 \
+  -v kingres-data:/var/lib/kingres kingres:0.1.1-pg18
+docker exec kingres cat /var/lib/kingres/setup-token
+```
+
+You can also build it from a product branch (`kingres/packaging/docker/build-image.sh --rev kingres-18`; needs Docker).
+
 **Publish the console port and the database port on 127.0.0.1 only, as above.** The image listens on `0.0.0.0:8091` over plain HTTP and accepts setup from other machines (`KINGRES_LISTEN`, `KINGRES_ALLOW_REMOTE_SETUP=true`, `KINGRES_PG_LISTEN=0.0.0.0`); only the setup token guards it. `docker run -p 8091:8091` on a network that is not trusted sends the setup token and the first administrator password in clear text. Bind to `127.0.0.1` as the compose file does, or put TLS in front (`KINGRES_TLS_CERT_FILE`, `KINGRES_TLS_KEY_FILE`). The PostgreSQL port 5432 also listens on `0.0.0.0` inside the container (`KINGRES_PG_LISTEN`): publish it on `127.0.0.1` or on a private network only, and add rules on the network access page before other machines connect.
 
-Open `http://127.0.0.1:8091/`, enter the token and create the cluster. Give `docker stop` time to shut the database down (`--stop-timeout 120`); use a volume with one major only. The image runs with a read-only root file system and no capabilities. By default the database accepts no network login: add rules on the console's network access page before other containers connect. The full list of settings, the volume layout and the three-node compose cluster are in [../../packaging/README.md](../../packaging/README.md).
+Open `http://127.0.0.1:8091/`, enter the token and create the cluster. Give `docker stop` time to shut the database down (`--stop-timeout 120`); use a volume with one major only. The image runs as the non-root user `kingres` (uid and gid 10001). A plain `docker run` does not make the root file system read-only or drop capabilities; the compose file does (`read_only: true`, a tmpfs on `/tmp`, `cap_drop: ALL`, `no-new-privileges`), and the compose tests run the image that way. To run it so with `docker run`, add `--read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true`. By default the database accepts no network login: add rules on the console's network access page before other containers connect. The full list of settings, the volume layout and the three-node compose cluster are in [../../packaging/README.md](../../packaging/README.md).
+
+
+### On Windows
+
+The commands above are for a Linux shell. On Windows (Docker Desktop) three things differ:
+
+- **Git Bash.** Git Bash rewrites an argument that looks like a Unix path into a Windows path, so `docker exec kingres cat /var/lib/kingres/setup-token` fails with `cat: 'C:/Users/.../Git/var/lib/kingres/setup-token': No such file or directory`. Switch the rewriting off for the command, or double the first slash:
+
+  ```
+  MSYS_NO_PATHCONV=1 docker exec kingres cat /var/lib/kingres/setup-token
+  docker exec kingres cat //var/lib/kingres/setup-token
+  ```
+
+  PowerShell and CMD do not rewrite arguments and need no change.
+- **Loading the image.** In PowerShell or CMD, `docker load` reads the compressed archive itself; there is no `gunzip`: `docker load -i kingres-0.1.1-pg18-image.tar.gz`.
+- **Line continuation.** The backslash at the end of a line is bash only. In PowerShell put the command on one line, or end each line with a backtick. The ports stay bound to `127.0.0.1`:
+
+  ```
+  docker run -d --name kingres --stop-timeout 120 -p 127.0.0.1:8091:8091 -p 127.0.0.1:5432:5432 -v kingres-data:/var/lib/kingres kingres/kingres:0.1.1-pg18
+
+  docker run -d --name kingres --stop-timeout 120 `
+    -p 127.0.0.1:8091:8091 -p 127.0.0.1:5432:5432 `
+    -v kingres-data:/var/lib/kingres kingres/kingres:0.1.1-pg18
+
+  docker exec kingres cat /var/lib/kingres/setup-token
+  ```
+
+  (The first form and the second are the same command.) In CMD the continuation character is `^`.
 
 ## From source
 

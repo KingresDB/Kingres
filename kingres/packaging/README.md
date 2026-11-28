@@ -224,6 +224,8 @@ and `/work`. Network access is needed for `npm ci` and `go mod download` only.
 
 ## Container image
 
+The images of the releases are public on Docker Hub as `kingres/kingres:<version>-pg18` and `kingres/kingres:<version>-pg19` (and `latest-pg18`, `latest-pg19`, which follow the newest release; there is no tag without the major): `docker pull kingres/kingres:0.1.1-pg18`. Each is the image of the release archive; its label `org.opencontainers.image.revision` is the commit of the tag. The install guide ([../docs/guide/install.md](../docs/guide/install.md), "From a container image") has the details. Use 0.1.1: 0.1.0 has a known wrong answer of the pushdown of some outer joins.
+
 ```
 # one image per major, from a product branch (a clean snapshot is made):
 kingres/packaging/docker/build-image.sh --rev kingres-18     # kingres:0.1.0-pg18
@@ -233,6 +235,12 @@ docker run -d --name kingres --stop-timeout 120 \
   -v kingres-data:/var/lib/kingres kingres:0.1.0-pg18
 docker exec kingres cat /var/lib/kingres/setup-token      # the one-time token
 ```
+
+On Windows, Git Bash rewrites the path argument of `docker exec` into a Windows path (`cat: 'C:/Users/.../Git/var/lib/kingres/setup-token': No such file or directory`):
+use `MSYS_NO_PATHCONV=1 docker exec kingres cat /var/lib/kingres/setup-token` or `//var/lib/kingres/setup-token`.
+PowerShell and CMD need no change, but there `docker run` goes on one line (or uses a backtick, not a backslash, at
+the end of a line) and `docker load -i <file>.tar.gz` reads the archive without `gunzip`. The install guide
+([../docs/guide/install.md](../docs/guide/install.md), "On Windows") has the full example.
 
 `build-image.sh [--context DIR | --rev REV] [--tag TAG]` reads the version, the
 PostgreSQL version and the major from the context and passes them to the
