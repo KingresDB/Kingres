@@ -536,7 +536,7 @@ checked offline with `kingres-verify`.
 ### Upgrade, removal, purge
 
 - **Upgrade**: `apt install ./kingres_<new>.deb`. Configuration changes you made
-  are kept (conffiles); `postinst` restarts the service, which restarts the
+  are kept (conffiles); `postinst` restarts the service if it was running when the upgrade began (the `preinst` notes it; a service that was stopped on purpose stays stopped), which restarts the
   database (data in `/var/lib/kingres` is untouched; tested with data present).
   An upgrade from one PostgreSQL major to the other (`+pg18` to `+pg19` or back) is
   **refused** by the package, as above: the procedure to move a cluster does not
