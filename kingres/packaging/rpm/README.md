@@ -59,6 +59,20 @@ avoided**: AlmaLinux 10 (and so RHEL 10) has no `rpmlint` in BaseOS, AppStream o
 version 2.8.0). On el10 only, `epel-release` (from the AlmaLinux `extras` repository) is installed after the build tools, EPEL is used
 for `rpmlint` alone and is disabled again. `rpmlint` checks the finished package; no EPEL package is a build or a run-time dependency
 of the product (`dependencies.txt` shows it: only the target's own libraries). The build log lists everything that was installed.
+The EPEL step is checked and logged: the list of installed packages is taken before and after it, the step fails if a package that was
+there (every build tool is) is replaced or removed, and the packages it added are printed in the build log. `rpmlint` checks a **copy** of the
+package, and `make-rpm.sh` compares the SHA-256 of the package before and after the lint and fails if it changed (the sum is in
+`rpmlint.txt`), so a tool from a repository that is not the distribution's cannot alter what is delivered.
+
+**User and group on Fedora.** The package makes the user and the group `kingres` in `%pre` (`groupadd`, `useradd`) on every target, Fedora
+included, **on purpose** and not with a `sysusers.d` file as the Fedora guidelines prefer: the Debian package and the RPM of the other
+targets do the same, one behaviour is tested on all of them, and the `%pre` must also refuse (before anything is unpacked) a data directory of the
+other major, so it runs anyway. The consequence is the one Fedora's rpm has for such a package: it requires `user(kingres)` and `group(kingres)`
+because the package owns files as that user, and the package therefore provides them (spec, Fedora only).
+
+**Release minimum.** `targets-minimum.txt` is the list of targets a release must carry. `release.sh` refuses a release whose `targets.txt`
+lacks one of them, unless `--drop-rpm-target NAME` says the drop is meant (a loud warning is printed and the notes name it), and it requires, per
+target, the checks `package-rpm-<target>` (`test-rpm.sh`) and `package-rpm-selinux-<target>` (`test-rpm-selinux.sh`), so the record shows that both ran.
 
 **The C standard.** GCC 15 and later (Fedora 43 and later; Fedora 44 has GCC 16) default to C23. In C23 PostgreSQL 19's `pg_noreturn`
 is the attribute `[[noreturn]]`, which must come first in a declaration; four extension files and one header of KingresDB write
