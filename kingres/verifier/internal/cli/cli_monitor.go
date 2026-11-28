@@ -99,6 +99,7 @@ func (e *env) runMonitor(args []string) int {
 	initFlag := fs.Bool("init", false, "this is the first run: the state directory holds no record and no log state, and none is expected. Without it a missing or emptied monitor.json is an error, because what was seen is what makes a rollback visible")
 	allowShared := fs.Bool("allow-shared-state-dir", false, "accept a state directory that others can write (Unix); refused by default")
 	nowFlag := fs.String("now", "", "time for key validity windows, RFC 3339 (default: system clock)")
+	addWitnessFlags(fs)
 	if code, done := e.parseFlags(fs, args); done {
 		return code
 	}
@@ -238,6 +239,11 @@ func (e *env) monitorPoll(r *result, a monitorArgs, extra []logSpec, poll int) o
 			info, _ := sub.Info.(map[string]any)
 			st, _ := info["state"].(map[string]any)
 			r.ok(label, fmt.Sprintf("checkpoint verified, size %v, state %v", info["size"], st["action"]))
+			for _, n := range sub.Notes {
+				if witnessNote(n) {
+					r.notes = appendNew(r.notes, []string{label + ": " + n})
+				}
+			}
 			note(e.monitorAudit(r, p, spec, filepath.Join(a.state, s+".state"), s, meta, walk, label))
 		case ExitIncomplete:
 			note(incompleteOut(label + ": " + strings.Join(sub.Missing, "; ")))
@@ -283,6 +289,15 @@ func (e *env) checkpointSub(a monitorArgs, p *pubInputs, spec logSpec, state str
 	args := []string{"--trust", a.trust, "--log", spec.kindID(), "--source", a.source, "--state", state, "--json"}
 	if a.now.given {
 		args = append(args, "--now", a.now.val)
+	}
+	if a.now.wit.require {
+		args = append(args, "--require-witnesses")
+	}
+	if a.now.wit.maxAgeGiven {
+		args = append(args, "--max-age", a.now.wit.maxAge)
+	}
+	if a.now.wit.asOfGiven {
+		args = append(args, "--as-of", a.now.wit.asOf)
 	}
 	if a.allowShared {
 		args = append(args, "--allow-shared-state-dir")

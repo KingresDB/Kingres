@@ -436,6 +436,7 @@ func (e *env) runAggregate(args []string) int {
 	fs.Var(&acceptEpoch, "accept-epoch-closed", "the number of an epoch-closed event whose finding you accept (repeatable)")
 	chainsFrom := fs.String("chains-from", "", "where the chain logs are read when not in --source")
 	nowFlag := fs.String("now", "", "time for key validity windows, RFC 3339 (default: system clock)")
+	addWitnessFlags(fs)
 	if code, done := e.parseFlags(fs, args); done {
 		return code
 	}

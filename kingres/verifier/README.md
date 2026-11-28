@@ -244,6 +244,7 @@ unknown subcommand.
 | `bundle fetch` | 0, 1, 2, 3 |
 | `monitor` | 0, 1, 2, 3 |
 | `attestation` | 0, 1, 2, 3 |
+| `witness check` | 0, 1, 2 |
 | `release verify` | 0, 1, 2 |
 | `trust init` | 0, 2 |
 | `trust show` | 0, 2 |
@@ -1298,6 +1299,99 @@ original: only the signed chain log of a publication you were given by someone o
 
 `kingres-verify version`, `kingres-verify --help`, `kingres-verify <command> --help`
 (all exit with status 0).
+
+## Witnesses: the witness policy, `witness check`, `--as-of` (phase 8, multi-node ledger)
+
+A signature of the cluster's key shows that the key signed a checkpoint. It does not show that the cluster shows the same history to
+everyone, and an older genuine checkpoint verifies for ever. A **witness** is an independent service that keeps the latest checkpoint
+it saw of each log, accepts a new one only with a consistency proof from the one it holds, and then **cosigns** it
+([C2SP tlog-witness](https://c2sp.org/tlog-witness) and [tlog-cosignature](https://c2sp.org/tlog-cosignature), read at commit
+`d35150e795e178b7ad26cdff0ec1877bcc9e9723`; Ed25519, signed-note signature type 0x04, the cosignature carries the time at which the witness
+made it). The cosignature lines are lines of the same signed note as the checkpoint, so every command that reads a checkpoint sees them
+without a new file. The design is `kingres/docs/design/phase8-multinode-ledger.md` and ADR 0033.
+
+### The witness policy of the trust file
+
+The trust file may hold one optional member `witness_policy`. It is your own statement; nothing the cluster publishes can add to it:
+
+```json
+"witness_policy": {
+  "witnesses": [
+    {"name": "w1.example", "key": "w1.example+1a2b3c4d+BAbc...=", "operator": "who runs it", "independent_of_log_operator": true}
+  ],
+  "threshold": 3,
+  "max_cosignature_age": "24h",
+  "max_cosignature_skew": "5m",
+  "assumed_colluding": 1
+}
+```
+
+- `key` is the verifier key of the witness, `<name>+<8 hex digits of the key id>+<base64 of 0x04 and the 32 byte key>`; its name must
+  equal `name`. A key of another signature type (ML-DSA-44, 0x06, which tlog-cosignature recommends for new deployments) is refused with
+  that reason: this version implements Ed25519 only.
+- `threshold` is k, the number of witnesses whose cosignatures must count. **The policy is refused (exit status 2) when 2k <= n**: with
+  k <= n/2 two disjoint sets of k witnesses can each cosign another history and no witness has seen both. A split view needs at least
+  2k - n colluding witnesses; `assumed_colluding` (f) makes the verifier refuse a policy unless 2k - n > f. A k below floor(2n/3) + 1 is
+  accepted with a warning that says how few colluding witnesses it takes.
+- `max_cosignature_age` is required (a Go duration such as `24h`, or a number of seconds, at most 366 days). A cosignature older than this
+  does not count. `max_cosignature_skew` (default 5 minutes) is only a warning: when the times of the counted cosignatures differ by more,
+  one witness may have a wrong clock, and the time is the only freshness signal there is.
+- `operator` (free text) and `independent_of_log_operator` (boolean, **you** set it) are for the output: it says how many of the
+  witnesses that counted are independent of whoever runs the log. A witness's key may not be used under two names, and a witness may not be
+  listed twice.
+- The reserved member `witnesses` (an empty list) is unchanged. **A verifier older than this release refuses a file with
+  `witness_policy`** (it does not know the member), which fails closed: an old verifier cannot be made to ignore a policy.
+
+**The release's default trust file lists no project witness as production trust.** `kingres-verify trust init` writes none, and the
+witnesses the project runs for its own tests are one trust domain with the project: if the party that runs the cluster also runs the
+witnesses, they do not constrain it. What a project-run witness set shows is that the formats, the quorum and age rules, the epoch rules
+and the failure handling work. It does not show independence, and the output says `no independent witness` when none of the witnesses that
+counted is marked `independent_of_log_operator` in your file. "Agreement among organisations" needs real independent members.
+
+### What a command does with a policy
+
+Every command that verifies the checkpoint of a log with `--trust` (`checkpoint`, `consistency`, `aggregate`, `anchors`, `proof --bundle`,
+`bundle verify`, `bundle fetch`, `monitor`, `attestation --bundle`) applies the policy in the same place as the signature check, so none can
+forget it:
+
+| Situation | Result |
+|---|---|
+| The trust file has a policy and at least k valid, fresh cosignatures | verified; the output says `witnesses: N listed, K valid, M independent; C count toward the threshold of k` and the time of the newest cosignature |
+| Fewer than k, **none (stripped)**, stale (older than `max_cosignature_age` at the reference time), dated in the future (more than 10 minutes ahead of the reference time), or a line of a listed witness that does not verify | **failure, exit status 1, step `witnesses`**, exactly like a bad signature: the policy is your own file, and a publisher must not be able to downgrade it by leaving the lines out |
+| The trust file has no policy | **a note only** (`witnesses: not checked`), exit status unchanged |
+| `--require-witnesses` and no policy | failure, exit status 1, step `witnesses` |
+
+No new exit status exists: a failed witness policy is status 1 like every failed check of a signed fact; a trust file that is refused is
+status 2. A cosignature line that names a listed witness and does not verify counts for nothing and is reported.
+
+**Freshness.** A cosignature that verifies today verifies for ever, so the age is judged against the time of the check (the system
+clock, or `--now`). `--max-age DURATION` replaces `max_cosignature_age` for one run. A stored bundle is judged **as of** a time with
+`--as-of TIME` (RFC 3339): the age rule is applied at that time, no cosignature may be dated after it (that run fails: the statement
+contradicts the evidence), and the output says `verified as of <time>; not checked for freshness`, because nothing was said about
+whether the checkpoint is the latest. `--as-of cosigned` judges as of the newest cosignature found and does not judge the age at all; the
+threshold and the signatures still count. The time is chosen by you, so what the output proves is "agreed by k witnesses at or before
+that time", and the newest cosignature time is printed so that the claim can be read against the evidence. `--max-age` and `--as-of` are
+accepted by the same commands as `--now`.
+
+**Epochs.** A log that was restored cannot go on under its origin (a witness refuses it); the operator starts a new epoch, and a witness
+accepts the new log only after a closing statement of the old one. The first checkpoints of the new log carry the extension lines
+`epoch N` and `closes <old origin> <size> <root>`; the verifier prints `epoch N of this log: the log's epoch changed N-1 time(s)` and what
+the closing statement named. That makes a change visible and countable; it does not prevent it.
+
+### `witness check`
+
+```
+kingres-verify witness check NOTE_FILE --trust T --log chain:<id>:e<N>|aggregate:<id> [--max-age D] [--as-of TIME|cosigned] [--now TIME] [--json]
+```
+
+Verifies the checkpoint note in a file (its log signature and the cosignatures) against the policy and prints the outcome. It is
+`checkpoint --note NOTE_FILE --require-witnesses`, so a trust file without a policy fails here (exit status 1). Exit statuses 0, 1, 2.
+
+### `monitor`
+
+`monitor` runs `checkpoint --state` for every log, so the policy applies to every poll and the notes (`witnesses: ...`, the epoch) are
+copied into its output. A checkpoint that fails the policy does not move the state, and the poll ends at that finding. The state files hold
+the log's own signature lines only, as before: their format did not change, and a state written by an earlier version is read as it was.
 
 ## Limits and memory
 

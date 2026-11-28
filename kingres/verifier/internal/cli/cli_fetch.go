@@ -66,6 +66,7 @@ func (e *env) runBundleFetch(args []string) int {
 	maxFiles := fs.Int("max-files", defaultMaxFetchFiles, "the most files this run writes")
 	maxBytes := fs.Int64("max-bytes", defaultMaxFetchBytes, "the most bytes this run writes")
 	nowFlag := fs.String("now", "", "time for key validity windows, RFC 3339 (default: system clock)")
+	addWitnessFlags(fs)
 	if code, done := e.parseFlags(fs, args); done {
 		return code
 	}
@@ -431,7 +432,7 @@ func (e *env) fetchOneLog(r *result, f *fetcher, p *pubInputs, a bundleFetchArgs
 		}
 		return outcome{}
 	}
-	mp := &pubInputs{trust: p.trust, base: p.base, spec: a.out, now: p.now}
+	mp := &pubInputs{trust: p.trust, base: p.base, spec: a.out, now: p.now, wit: p.wit}
 	if mp.src, err = pubsrc.OpenDir(a.out); err != nil {
 		restore()
 		return inputOut(err)

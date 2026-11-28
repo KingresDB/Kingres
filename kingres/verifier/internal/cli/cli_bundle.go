@@ -73,6 +73,7 @@ func (e *env) runBundleVerify(args []string) int {
 	fs.Var(&wormURLs, "worm-url", "URL of the WORM object version (anonymous or presigned), or TARGET=URL (repeatable)")
 	fs.Var(&headers, "btc-header", "HEIGHT:HEX of a Bitcoin block header (80 bytes, 160 hex digits) you obtained yourself (repeatable)")
 	nowFlag := fs.String("now", "", "time for key validity windows, RFC 3339 (default: system clock)")
+	addWitnessFlags(fs)
 	if code, done := e.parseFlags(fs, args); done {
 		return code
 	}
