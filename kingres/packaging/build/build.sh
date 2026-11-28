@@ -463,6 +463,7 @@ mkdir -p "$(dirname "${bi}")"
 {
     echo "KingresDB ${version}"
     echo "PostgreSQL: ${pg_version} (major ${pg_major})"
+    echo "platform: ${KINGRES_PLATFORM:-ubuntu2404-amd64}"
     echo "kingres extensions: ${kingres_exts[*]}"
     echo "kingres extension versions: $(printf '%s, ' "${kingres_ext_versions[@]}" | sed 's/, $//')"
     if [ -s "${info}/bundled-extensions" ]; then

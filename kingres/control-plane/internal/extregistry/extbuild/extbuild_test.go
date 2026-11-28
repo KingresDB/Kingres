@@ -553,3 +553,58 @@ func TestAPrefixInAMakeVariableIsExpandedOnlyByTheBuild(t *testing.T) {
 		t.Fatalf("%v\n%s", err, v)
 	}
 }
+
+// The RPM build writes its own set (el9-x86_64) beside the one of the Debian package and the image: writing the set of one platform leaves the others as they are.
+func TestWriteRegistryFilesKeepsTheSetsOfOtherPlatforms(t *testing.T) {
+	dir := t.TempDir()
+	reg := filepath.Join(dir, "extensions.yaml")
+	if err := os.WriteFile(reg, []byte(miniRegistry), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	d := stageDir(t, map[string]string{"demo.control": "c", "demo--1.2.sql": "s", "demo.so": "so"})
+	write := func(platform, name string) {
+		l, err := ListFiles(d, "demo", 18, platform)
+		if err != nil {
+			t.Fatal(err)
+		}
+		df := filepath.Join(dir, name)
+		if err := os.WriteFile(df, []byte(l.YAML()), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := WriteRegistryFiles(reg, "demo", []string{df}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(extregistry.DefaultPlatform, "d.yaml")
+	if err := os.WriteFile(filepath.Join(d, "demo.so"), []byte("el9 build"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	write("el9-x86_64", "e.yaml")
+	raw, _ := os.ReadFile(reg)
+	var f extregistry.File
+	if err := yaml.Unmarshal(raw, &f); err != nil {
+		t.Fatal(err)
+	}
+	var e extregistry.Entry
+	for _, x := range f.Entries {
+		if x.Name == "demo" {
+			e = x
+		}
+	}
+	if len(e.FilesForPlatform(18, extregistry.DefaultPlatform)) != 3 || len(e.FilesForPlatform(18, "el9-x86_64")) != 3 || len(e.Files) != 6 {
+		t.Fatalf("both sets are there: %+v", e.Files)
+	}
+	def, el := e.FilesForPlatform(18, extregistry.DefaultPlatform), e.FilesForPlatform(18, "el9-x86_64")
+	if def[2].SHA256 == el[2].SHA256 || strings.Contains(string(raw), `platform: "ubuntu2404-amd64"`) {
+		t.Errorf("the library differs by platform and the default platform is written as none: %s", raw)
+	}
+	// the default set again, from another build: the el9 set stays
+	if err := os.WriteFile(filepath.Join(d, "demo.so"), []byte("so again"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	write(extregistry.DefaultPlatform, "d2.yaml")
+	raw, _ = os.ReadFile(reg)
+	if strings.Count(string(raw), `platform: "el9-x86_64"`) != 3 {
+		t.Errorf("the el9 set was changed:\n%s", raw)
+	}
+}

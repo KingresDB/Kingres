@@ -52,6 +52,8 @@ type extServerState struct {
 	DigestsErr string
 	// Settings maps the settings that an entry of the registry requires to their value on the server (a setting of a library that is not loaded is not there).
 	Settings map[string]string
+	// Platform is the platform line of share/BUILD-INFO of the server's installation ("" when there is none: the default platform).
+	Platform string
 }
 
 // featureUse is the use of one KingresDB feature in one database, as the catalogues say.
@@ -91,6 +93,7 @@ const stateSQL = `SELECT jsonb_build_object(
                FROM pg_catalog.pg_extension e JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace),
  'preload', current_setting('shared_preload_libraries'),
  'configured', (SELECT setting FROM pg_catalog.pg_file_settings WHERE name = 'shared_preload_libraries' ORDER BY seqno DESC LIMIT 1),
+ 'platform', (SELECT substring(pg_catalog.pg_read_file(regexp_replace(setting, '/[^/]*$', '') || '/share/BUILD-INFO', true) from '(?n)^platform: ([A-Za-z0-9_-]+)$') FROM pg_catalog.pg_config WHERE name = 'BINDIR'),
  'pending', coalesce((SELECT pending_restart FROM pg_catalog.pg_settings WHERE name = 'shared_preload_libraries'), false))::text`
 
 // digestSQL builds the query that reads the digests of the files of the registry. The extensions directory is the directory "extensions" next to the
@@ -165,6 +168,7 @@ func (p pgExtReader) ServerState(ctx context.Context, server, db string, paths [
 		Preload    string                  `json:"preload"`
 		Configured *string                 `json:"configured"`
 		Pending    bool                    `json:"pending"`
+		Platform   *string                 `json:"platform"`
 	}
 	if err := json.Unmarshal([]byte(raw), &v); err != nil {
 		return st, fmt.Errorf("the state of server %s is not valid: %w", server, err)
@@ -172,6 +176,9 @@ func (p pgExtReader) ServerState(ctx context.Context, server, db string, paths [
 	st.Reachable, st.Major, st.Available, st.Installed = true, v.Major, v.Available, v.Installed
 	st.Preload = splitLibraries(v.Preload)
 	st.PreloadPending = v.Pending
+	if v.Platform != nil {
+		st.Platform = *v.Platform
+	}
 	if v.Configured != nil {
 		st.PreloadConfigured = splitLibraries(*v.Configured)
 	}
@@ -457,3 +464,11 @@ func majorOf(states []extServerState) int {
 }
 
 var _ = strconv.Itoa
+
+// platform is the platform whose digests of the registry apply to the server: the one its installation says, the default one when it says none.
+func (s extServerState) platform() string {
+	if s.Platform == "" {
+		return extregistry.DefaultPlatform
+	}
+	return s.Platform
+}

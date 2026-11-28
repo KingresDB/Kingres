@@ -111,7 +111,7 @@ func (e Entry) FilePaths() []string {
 }
 
 // DefaultPlatform is the platform of the files that name none: the Debian package and the image, built on Ubuntu 24.04 for amd64.
-const DefaultPlatform = "ubuntu24-amd64"
+const DefaultPlatform = "ubuntu2404-amd64"
 
 var platformRE = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9_]+)+$`)
 
@@ -137,11 +137,19 @@ func (e Entry) FilesForPlatform(major int, platform string) []BundledFile {
 	return out
 }
 
-// CheckFiles compares the SHA-256 digests found on one server with the registry. found maps a path of the entry to the digest of the file on the server,
-// and has "" (or no key) for a file that is not there. The state is DigestMissing before DigestMismatch when both occur; the detail names the files.
+// CheckFiles is CheckFilesPlatform for the default platform.
 func (e Entry) CheckFiles(major int, found map[string]string) (state, detail string) {
-	files := e.FilesFor(major)
+	return e.CheckFilesPlatform(major, DefaultPlatform, found)
+}
+
+// CheckFilesPlatform compares the SHA-256 digests found on one server with the registry's set for the platform that the server runs (the platform line of its BUILD-INFO).
+// An entry that ships files and has no set for that platform (the RPM build has not added its set yet) is DigestMissing: it fails closed and never passes.
+func (e Entry) CheckFilesPlatform(major int, platform string, found map[string]string) (state, detail string) {
+	files := e.FilesForPlatform(major, platform)
 	if len(files) == 0 {
+		if e.Bundled && !e.Contrib {
+			return DigestMissing, "the registry has no digests of this entry for the platform " + platform
+		}
 		return DigestNotApplicable, ""
 	}
 	var missing, differ []string

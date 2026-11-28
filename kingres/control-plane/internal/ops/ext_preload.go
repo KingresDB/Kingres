@@ -440,6 +440,7 @@ func (o *Ops) preloadCheckLocal(ctx context.Context, p preloadOp) error {
 		fixed[f] = true
 	}
 	major := 0
+	platform := extregistry.DefaultPlatform
 	for _, l := range p.Effective {
 		if !instance.ValidLibraryName(l) {
 			return errors.New("the library name is not valid")
@@ -462,10 +463,10 @@ func (o *Ops) preloadCheckLocal(ctx context.Context, p preloadOp) error {
 		}
 		if major == 0 {
 			if st, err := o.extReaderOrDefault().ServerState(ctx, o.ServerHost, "postgres", nil); err == nil {
-				major = st.Major
+				major, platform = st.Major, st.platform()
 			}
 		}
-		for _, fl := range e.FilesFor(major) {
+		for _, fl := range e.FilesForPlatform(major, platform) {
 			if !strings.HasSuffix(fl.Path, "/"+l+".so") {
 				continue
 			}

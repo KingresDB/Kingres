@@ -69,6 +69,6 @@ if [ -n "${doc_out}" ] && [ -d "${from}/doc/extensions" ]; then
     mkdir -p "${doc_out}"; rm -rf "${doc_out}/extensions"; cp -a "${from}/doc/extensions" "${doc_out}/extensions"
 fi
 if [ -n "${info}" ] && [ -f "${from}/bundled-extensions" ]; then mkdir -p "${info}"; cp "${from}/bundled-extensions" "${info}/bundled-extensions"; fi
-"${gen}" -in "${ext_root}/extensions.yaml" -stage "${stage}" -major "${major}" ||
+"${gen}" -in "${ext_root}/extensions.yaml" -stage "${stage}" -major "${major}" -platform "${KINGRES_PLATFORM:-ubuntu2404-amd64}" ||
     die "the files taken from the image are not what the registry says for PostgreSQL ${major}"
 echo "the extension files of the image are staged and are what the registry says"

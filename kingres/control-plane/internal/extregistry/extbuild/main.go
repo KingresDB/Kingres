@@ -56,6 +56,7 @@ func run(cmd string, args []string, out io.Writer) error {
 	pgVersion := fs.String("pg-version", "", "")
 	epoch := fs.Int64("epoch", 0, "")
 	unpinned := fs.Bool("unpinned", false, "")
+	platform := fs.String("platform", "", "")
 	var digests, needed multi
 	fs.Var(&digests, "digests", "")
 	fs.Var(&needed, "needed", "")
@@ -98,7 +99,7 @@ func run(cmd string, args []string, out io.Writer) error {
 		}
 		return CheckArchive(*file, src)
 	case "files":
-		l, err := ListFiles(*dir, *name, *major)
+		l, err := ListFiles(*dir, *name, *major, *platform)
 		if err != nil {
 			return err
 		}

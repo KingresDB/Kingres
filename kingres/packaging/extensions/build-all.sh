@@ -97,7 +97,7 @@ fi
 # The whole staged tree against the registry.
 printf '\n==> checking the staged extensions against the registry\n'
 set +e
-out="$("${gen}" -in "${ext_root}/extensions.yaml" -stage "${stage}" -major "${major}" 2>&1)"
+out="$("${gen}" -in "${ext_root}/extensions.yaml" -stage "${stage}" -major "${major}" -platform "${KINGRES_PLATFORM:-ubuntu2404-amd64}" 2>&1)"
 rc=$?
 set -e
 [ -z "${info}" ] || printf '%s\n' "${out}" >"${info}/ext-check.txt"

@@ -98,7 +98,7 @@ type FileList []extregistry.BundledFile
 
 // ListFiles reads the folder of an extension in the staged tree (stage/extensions/<name>): every file in it is a regular file (a link or a subdirectory is an
 // error) and is listed with its SHA-256 and its registry path.
-func ListFiles(dir, name string, major int) (FileList, error) {
+func ListFiles(dir, name string, major int, platform ...string) (FileList, error) {
 	if !nameRE.MatchString(name) || major < 18 {
 		return nil, errors.New("files needs -name and -major")
 	}
@@ -119,7 +119,11 @@ func ListFiles(dir, name string, major int) (FileList, error) {
 			return nil, err
 		}
 		sum := sha256.Sum256(b)
-		l = append(l, extregistry.BundledFile{Major: major, Path: extregistry.ExtdirPrefix + name + "/" + e.Name(), SHA256: hex.EncodeToString(sum[:])})
+		bf := extregistry.BundledFile{Major: major, Path: extregistry.ExtdirPrefix + name + "/" + e.Name(), SHA256: hex.EncodeToString(sum[:])}
+		if len(platform) > 0 && platform[0] != extregistry.DefaultPlatform {
+			bf.Platform = platform[0] // the default platform is written as no platform
+		}
+		l = append(l, bf)
 	}
 	sortFiles(l)
 	return l, nil
@@ -127,6 +131,9 @@ func ListFiles(dir, name string, major int) (FileList, error) {
 
 func sortFiles(l FileList) {
 	sort.Slice(l, func(i, j int) bool {
+		if l[i].Platform != l[j].Platform {
+			return l[i].Platform < l[j].Platform // the default platform (none) first
+		}
 		if l[i].Major != l[j].Major {
 			return l[i].Major < l[j].Major
 		}
@@ -135,6 +142,9 @@ func sortFiles(l FileList) {
 }
 
 func fileLine(f extregistry.BundledFile) string {
+	if f.Platform != "" {
+		return fmt.Sprintf("      - {major: %d, path: %q, sha256: %q, platform: %q}\n", f.Major, f.Path, f.SHA256, f.Platform)
+	}
 	return fmt.Sprintf("      - {major: %d, path: %q, sha256: %q}\n", f.Major, f.Path, f.SHA256)
 }
 
@@ -168,11 +178,29 @@ func WriteRegistryFiles(registry, name string, digestFiles []string) error {
 		}
 		all = append(all, l...)
 	}
-	sortFiles(all)
 	raw, err := os.ReadFile(registry) //nolint:gosec // a path given on the command line
 	if err != nil {
 		return err
 	}
+	// The sets of the other platforms (and majors) that the entry has stay: only the (major, platform) sets that are given are replaced.
+	var cur extregistry.File
+	if err := yaml.Unmarshal(raw, &cur); err != nil {
+		return err
+	}
+	given := map[[2]string]bool{}
+	for _, g := range all {
+		given[[2]string{fmt.Sprint(g.Major), g.PlatformOf()}] = true
+	}
+	for _, e := range cur.Entries {
+		if e.Name == name {
+			for _, old := range e.Files {
+				if !given[[2]string{fmt.Sprint(old.Major), old.PlatformOf()}] {
+					all = append(all, old)
+				}
+			}
+		}
+	}
+	sortFiles(all)
 	crlf := bytes.Contains(raw, []byte("\r\n"))
 	lines := strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n")
 	start := -1

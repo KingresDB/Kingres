@@ -80,8 +80,12 @@ reg_default() {
     awk -v e="$1" -v m="$2" '$0 == "  - name: " e { inb = 1; next } inb && /^  - name:/ { exit } inb && index($0, "versions: [{major:") > 0 { n = split($0, parts, "major: "); for (i = 2; i <= n; i++) if (parts[i] ~ ("^" m ",")) { sub(/.*default: "/, "", parts[i]); sub(/".*/, "", parts[i]); print parts[i]; exit } }' "${registry}"
 }
 
+platform="$(sed -n 's/^platform: //p' "${prefix}/share/BUILD-INFO" 2>/dev/null | head -1)"
+platform="${platform:-ubuntu2404-amd64}"
+# The registry's lines of this platform: a line without a platform is the default platform (ubuntu2404-amd64), one with platform: "X" is the set of X.
+if [ "${platform}" = ubuntu2404-amd64 ]; then reg_lines() { grep -v 'platform: "'; }; else reg_lines() { grep "platform: \"${platform}\""; }; fi
 # The files of the registry for this major: "<project>/<file> <sha256>"
-mapfile -t listed < <(sed -En 's/^.*major: '"${major}"', path: "\$extdir\/([^"]+)", sha256: "([0-9a-f]{64})".*$/\1 \2/p' "${registry}")
+mapfile -t listed < <(reg_lines <"${registry}" | sed -En 's/^.*major: '"${major}"', path: "\$extdir\/([^"]+)", sha256: "([0-9a-f]{64})".*$/\1 \2/p')
 [ "${#listed[@]}" -gt 0 ] || { echo "check-bundled.sh: the registry lists no bundled file for major ${major}" >&2; exit 2; }
 declare -A want=()
 projects=()

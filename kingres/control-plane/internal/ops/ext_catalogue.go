@@ -343,10 +343,10 @@ func (o *Ops) checkDatabase(ctx context.Context, db string) error {
 // digestStateOf is the state of the files of an entry on one server.
 func digestStateOf(e extregistry.Entry, st extServerState) string {
 	switch {
-	case !st.Reachable || (len(e.FilesFor(st.Major)) > 0 && st.DigestsErr != ""):
+	case !st.Reachable || (len(e.FilesForPlatform(st.Major, st.platform())) > 0 && st.DigestsErr != ""):
 		return "unknown"
 	}
-	s, _ := e.CheckFiles(st.Major, st.Digests)
+	s, _ := e.CheckFilesPlatform(st.Major, st.platform(), st.Digests)
 	return s
 }
 
@@ -434,7 +434,7 @@ func (o *Ops) GetExtensionPackages(ctx context.Context) api.ExtensionPackages {
 			}
 			f.DigestState = digestStateOf(e, st)
 			// libraryPresent: the registry knows the library file of an entry that lists a .so; for an entry without one the answer is null (no library, or not known).
-			for _, fl := range e.FilesFor(st.Major) {
+			for _, fl := range e.FilesForPlatform(st.Major, st.platform()) {
 				if strings.HasSuffix(fl.Path, ".so") && st.DigestsErr == "" {
 					present := st.Digests[fl.Path] != ""
 					f.LibraryPresent = &present
@@ -443,7 +443,7 @@ func (o *Ops) GetExtensionPackages(ctx context.Context) api.ExtensionPackages {
 					}
 				}
 			}
-			if files := e.FilesFor(st.Major); len(files) > 0 {
+			if files := e.FilesForPlatform(st.Major, st.platform()); len(files) > 0 {
 				state := f.DigestState
 				if state == "match" || state == "mismatch" || state == "missing" {
 					m := state == "match"

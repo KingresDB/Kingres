@@ -504,3 +504,29 @@ func TestClusterUnsupported(t *testing.T) {
 		t.Fatalf("on: %v %v", on, why)
 	}
 }
+
+// A server of a platform for which the registry has no set of digests (an RPM before its build has added the set) fails closed: the files are "missing", never a match; a
+// server that does not say its platform is the default one.
+func TestAServerOfAnotherPlatformFailsClosed(t *testing.T) {
+	c := newExtCluster(t, "a", "b")
+	c.cp.states["b"].Platform = "el9-x86_64"
+	cat, err := c.leader().GetDatabaseExtensionCatalogue(context.Background(), "shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range cat.Items {
+		if e.Name != "fx_files" {
+			continue
+		}
+		states := map[string]string{}
+		for _, s := range e.Servers {
+			states[s.ServerID] = s.DigestState
+		}
+		if states["a"] != "match" || states["b"] != "missing" || e.Switch.CanTurnOn {
+			t.Errorf("fx_files on a server of a platform without digests: %v %+v", states, e.Switch)
+		}
+	}
+	if (extServerState{}).platform() != extregistry.DefaultPlatform {
+		t.Error("a server that says no platform is the default platform")
+	}
+}
