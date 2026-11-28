@@ -38,6 +38,8 @@ const (
 	reasonLedgerAdmin = "ledger key, anchor-target and client-key administration: rare, structured, done with 'api call' and --data until a command is wanted"
 	// reasonTable: table partitions, storage and policies.
 	reasonTableAdmin = "partition, storage and policy administration of a table: structured bodies; reachable with 'api call'"
+	// reasonExtensions: the extension management of phase 15 (contract 0.35.0).
+	reasonExtensions = "extension management (phase 15): structured bodies and a plan before every change; reachable with 'api call' until a command is wanted"
 )
 
 // notCovered lists the operations of the contract that no command calls, with
@@ -67,6 +69,11 @@ var notCovered = map[string]string{
 	"attachTablePartition": reasonTableAdmin, "createTablePartition": reasonTableAdmin, "detachTablePartition": reasonTableAdmin, "dropTablePartition": reasonTableAdmin,
 	"deletePartitionPolicy": reasonTableAdmin, "getPartitionPolicy": reasonTableAdmin, "putPartitionPolicy": reasonTableAdmin, "getPartitionPolicyRun": reasonTableAdmin,
 	"listPartitionPolicyRuns": reasonTableAdmin, "planPartitionPolicy": reasonTableAdmin, "runPartitionPolicy": reasonTableAdmin,
+	// Extension management (phase 15).
+	"listExtensionCatalog": reasonExtensions, "getExtensionCatalogEntry": reasonExtensions, "getExtensionPackages": reasonExtensions, "listDatabaseExtensions": reasonExtensions,
+	"installDatabaseExtension": reasonExtensions, "updateDatabaseExtension": reasonExtensions, "removeDatabaseExtension": reasonExtensions,
+	"getDatabaseExtensionCatalogue": reasonExtensions, "planDatabaseExtensionSwitch": reasonExtensions, "getDatabaseFeatureSet": reasonExtensions,
+	"getPreloadLibraries": reasonExtensions, "setPreloadLibraries": reasonExtensions, "checkPreloadLibraries": reasonExtensions, "planPreloadLibraries": reasonExtensions,
 	"setPartitionStorage": reasonTableAdmin, "setTableStorage": reasonTableAdmin, "previewTableChange": reasonTableAdmin, "enableTableLedger": reasonTableAdmin,
 }
 
