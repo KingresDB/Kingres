@@ -17,28 +17,33 @@ The bases are PostgreSQL 18.7 (`kingres-18`, upstream tag `REL_18_7`) and Postgr
 
 ## Download a release
 
-KingresDB 0.1.0 was released on 2026-11-28. Each major has its own release page on GitHub:
+The current release is KingresDB 0.1.1 (2026-11-28), a patch release of 0.1.0. Install 0.1.1, not 0.1.0: 0.1.0 has a wrong answer of the pushdown of some outer joins (see the `[0.1.1]` section of [../../CHANGELOG.md](../../CHANGELOG.md)). Each major has its own release page on GitHub:
 
 | | Release page | Tag |
 |---|---|---|
-| PostgreSQL 18 | [kingres-0.1.0-pg18](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.1.0-pg18) | `kingres-0.1.0-pg18` on `kingres-18` |
-| PostgreSQL 19 | [kingres-0.1.0-pg19](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.1.0-pg19) | `kingres-0.1.0-pg19` on `kingres-19` |
+| PostgreSQL 18 | [kingres-0.1.1-pg18](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.1.1-pg18) | `kingres-0.1.1-pg18` on the maintenance branch `kingres-18-0.1` |
+| PostgreSQL 19 | [kingres-0.1.1-pg19](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.1.1-pg19) | `kingres-0.1.1-pg19` on the maintenance branch `kingres-19-0.1` |
 
-Each page carries the Debian package (`kingres_0.1.0+pg<N>-1_amd64.deb`), the image archive (`kingres-0.1.0-pg<N>-image.tar.gz`, for `docker load`) and `SHA256SUMS`. The page of PostgreSQL 18 also carries the files of the standalone verifier: the binaries for linux-amd64, linux-arm64, darwin-arm64 and windows-amd64, `RELEASE`, and the signed sums of the verifier under the names `kingres-verify-SHA256SUMS` and `kingres-verify-SHA256SUMS.note`.
+Each page carries the Debian package (`kingres_0.1.1+pg<N>-1_amd64.deb`), the image archive (`kingres-0.1.1-pg<N>-image.tar.gz`, for `docker load`), and `kingres-SHA256SUMS` with its signed note `kingres-SHA256SUMS.note`. The sums name the files of both majors by their plain names, without a folder. There is no RPM in 0.1.1 or in 0.1.0. The release pages of 0.1.0 ([kingres-0.1.0-pg18](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.1.0-pg18), [kingres-0.1.0-pg19](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.1.0-pg19)) are marked as superseded by 0.1.1. The files of the standalone verifier were not released again: they stay on the page of `kingres-0.1.0-pg18` (the binaries for linux-amd64, linux-arm64, darwin-arm64 and windows-amd64, `RELEASE`, and the signed sums of the verifier named `kingres-verify-SHA256SUMS` and `kingres-verify-SHA256SUMS.note`).
 
-Check the files before you install anything. The lines of `SHA256SUMS` name the files with the folder of their major (`pg18/...` or `pg19/...`), so put the downloaded files into that folder next to `SHA256SUMS`, and let `sha256sum` skip the files of the other major:
+Check the files before you install anything. Put the downloaded files into one folder, and let `sha256sum` skip the files of the other major:
 
 ```
-mkdir -p kingres-0.1.0/pg18 && cd kingres-0.1.0
-# download SHA256SUMS here, and the .deb and the image archive into pg18/
-sha256sum -c --ignore-missing SHA256SUMS      # every line that is checked must read OK
-sudo apt install ./pg18/kingres_0.1.0+pg18-1_amd64.deb
-# or: gunzip -c pg18/kingres-0.1.0-pg18-image.tar.gz | docker load
+mkdir kingres-0.1.1 && cd kingres-0.1.1
+# download kingres-SHA256SUMS and kingres-SHA256SUMS.note here, and the .deb and the image archive of your major
+sha256sum -c --ignore-missing kingres-SHA256SUMS      # every line that is checked must read OK
+sudo apt install ./kingres_0.1.1+pg18-1_amd64.deb
+# or: gunzip -c kingres-0.1.1-pg18-image.tar.gz | docker load
 ```
 
-`SHA256SUMS` protects against a damaged download. It is not signed in 0.1.0 (later releases sign it), and there is no apt repository, so it does not protect against a release page that someone else controls.
+`kingres-SHA256SUMS` protects against a damaged download. Its note is signed with the release key, which protects against a release page that someone else controls, if you check the note with a verifier you trust and the key from the documentation:
 
-From the release after 0.1.0, the sums of the packages and images are named `kingres-SHA256SUMS`, list the files without a folder, and come with `kingres-SHA256SUMS.note`, a note signed with the same release key as the verifier's files; check them with `kingres-verify release verify` as below ([../../packaging/README.md](../../packaging/README.md#checking-the-files-of-a-release)).
+```
+kingres-verify release verify --sums kingres-SHA256SUMS --note kingres-SHA256SUMS.note \
+    --key <release key> --binary kingres_0.1.1+pg18-1_amd64.deb
+```
+
+Use a `kingres-verify` built from `kingres-18` after 2026-11-28 ([../../verifier/README.md](../../verifier/README.md)). The verifier of 0.1.0 refuses file names with a `+` and files over 256 MiB, so it cannot check the packages and images of 0.1.1. The packages and images themselves are not signed, and there is no apt repository ([../../packaging/README.md](../../packaging/README.md#checking-the-files-of-a-release)). History: the checksums of 0.1.0 (`SHA256SUMS`, with folders) are not signed.
 
 The verifier files are signed. Check them with a verifier you already trust (a build of your own, or one from an earlier release) and with the release key printed in [../../verifier/README.md](../../verifier/README.md) and on the wiki page of the verifier, not with a key from the place you downloaded the files:
 

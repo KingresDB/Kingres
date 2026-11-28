@@ -46,6 +46,16 @@ Before a release is tagged, on each branch:
 
 A cluster runs one major: all its servers are installed from the same branch. Moving a cluster from one major to the next is a separate procedure that is not designed yet.
 
+## The patch release 0.1.1 (2026-11-28)
+
+0.1.1 is the first patch release. It was published on 2026-11-28 as `kingres-0.1.1-pg18` (commit `b70e7d0c90`) and `kingres-0.1.1-pg19` (commit `c796d5f43f`), and fixes one wrong answer of the pushdown of an outer join (the `[0.1.1]` section of [../../CHANGELOG.md](../../CHANGELOG.md)). How it was made, as a record for the next patch release:
+
+- **A maintenance branch per minor line.** A patch release of a minor line is made on a maintenance branch of that line, so that the new work of the product branches stays out of it: `kingres-18-0.1` and `kingres-19-0.1` for the line 0.1.
+- **The tags were made by hand** on the two maintenance commits (`kingres-0.1.1-pg18`, `kingres-0.1.1-pg19`). The release script was not used for the tags.
+- **The sums were signed with tools built from `kingres-18`.** The `release.sh` in the tag predates the signing of the product checksums, so `kingres-SHA256SUMS` and `kingres-SHA256SUMS.note` were made with the script and the verifier of `kingres-18`, and signed with the release key. A verifier of 0.1.0 cannot check them (it refuses a `+` in a name and files over 256 MiB).
+- **A date mistake.** The heading of the `[0.1.1]` section in the CHANGELOG of the tags says 2026-11-29; the release was published on 2026-11-28. The tag is not moved. The CHANGELOG of `kingres-18` has 2026-11-28.
+- **The release pages of 0.1.0** were edited to say "Superseded by 0.1.1". The verifier was not released again; its files stay on the page of `kingres-0.1.0-pg18`.
+
 ## State on 2026-11-22
 
 - Upstream tagged `REL_19_0` (PostgreSQL 19.0) on 2026-11-16, 47 commits after `REL_19_RC2`. `kingres-19` merged it on 2026-11-22. The only file that both upstream and the core patches change is `meson.build` (upstream the version line, KP-0001 the KingresDB version), and the merge had no conflict. Outside `contrib/kingres_*` and `kingres/`, `kingres-19` now differs from `REL_19_0` only by the core patches (`LICENSE`, `README.md`, `contrib/meson.build`, `meson.build`).
