@@ -15,3 +15,9 @@ require (
 	github.com/jackc/puddle/v2 v2.2.3 // indirect
 	golang.org/x/sync v0.22.0 // indirect
 )
+
+require github.com/KingresDB/Kingres/kingres/verifier v0.0.0
+
+// The verifier module is in the same repository; only its public package witness is used (the formats of the cosignatures of a witness are read by one
+// piece of code in kingresd, kingres-witness and kingres-verify).
+replace github.com/KingresDB/Kingres/kingres/verifier => ../verifier

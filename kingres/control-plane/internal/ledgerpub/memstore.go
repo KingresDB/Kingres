@@ -44,6 +44,8 @@ type MemStore struct {
 	BeforeWrite func(kind string, n int) error
 	// Clock is the time of created rows (default time.Now).
 	Clock func() time.Time
+	// Cosignatures is the source of the cosignatures that Object adds to a served checkpoint (as PGStore.Cosignatures).
+	Cosignatures CosignatureSource
 }
 
 // NewMemStore returns an empty store whose stored term is term.
@@ -498,7 +500,13 @@ func (m *MemStore) Object(ctx context.Context, origin, rest string) (Object, err
 		if err != nil {
 			return Object{}, err
 		}
-		return Object{Data: c.Note, Mutable: true, ContentType: "text/plain; charset=utf-8"}, nil
+		data := c.Note
+		if m.Cosignatures != nil {
+			if cs, cerr := m.Cosignatures(ctx, row.ID, c.Size); cerr == nil {
+				data = WithCosignatures(data, cs)
+			}
+		}
+		return Object{Data: data, Mutable: true, ContentType: "text/plain; charset=utf-8"}, nil
 	}
 	d, err := m.Tiles(row.ID, 0).GetTile(ctx, r.Tile)
 	if err != nil {

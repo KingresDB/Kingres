@@ -29,6 +29,9 @@ type PGStore struct {
 	// OnWrite, when set, is called after the guard of every write transaction and before its statements, with the kind of the
 	// write ("tile", "frontier", "pending", "checkpoint", "note", "state", ...). A test uses it to end the process at a write.
 	OnWrite func(kind string)
+	// Cosignatures, when set, gives the cosignatures of witnesses that Object adds to the checkpoint it serves (WithCosignatures). The stored
+	// note is not changed. An error of the source is not an error of the checkpoint: the note is served as it was signed.
+	Cosignatures CosignatureSource
 }
 
 func (s PGStore) write(ctx context.Context, term scheduler.Term, kind string, f func(tx pgx.Tx) error) error {
@@ -559,7 +562,13 @@ func (s PGStore) Object(ctx context.Context, origin, rest string) (Object, error
 		if err != nil {
 			return Object{}, err
 		}
-		return Object{Data: c.Note, Mutable: true, ContentType: "text/plain; charset=utf-8"}, nil
+		data := c.Note
+		if s.Cosignatures != nil {
+			if cs, cerr := s.Cosignatures(ctx, row.ID, c.Size); cerr == nil {
+				data = WithCosignatures(data, cs)
+			}
+		}
+		return Object{Data: data, Mutable: true, ContentType: "text/plain; charset=utf-8"}, nil
 	}
 	d, err := pgTiles{s: s, id: row.ID}.GetTile(ctx, r.Tile)
 	if err != nil {
