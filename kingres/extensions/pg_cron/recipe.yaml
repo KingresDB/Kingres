@@ -7,8 +7,6 @@
 name: pg_cron
 extension: pg_cron
 build: pgxs
-makeVars:
-  PG_LDFLAGS: "-Wl,-rpath,${PREFIX}/lib"    # the Makefile of a release build has no rpath, and the loader does not use the rpath of postgres for a library that the module needs (libpq)
 libraries: [pg_cron]
 files:
   - pg_cron.control
