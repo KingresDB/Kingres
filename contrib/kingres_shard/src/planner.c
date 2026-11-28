@@ -1519,6 +1519,46 @@ check_marker_extensions(const char *marker_ext, const char *used)
 }
 
 /*
+ * The analysis of a fragment that has shipped relations is made with the keys that the marker names (the column that the rows of
+ * each shipped relation were routed by), and only with them: the keys are cleared whatever happens.
+ */
+static bool
+query_fragment_analyze_keys(Query *q, KsQueryFragment *qf, const char **why, const int *keys, int nkeys)
+{
+	bool		ok;
+
+	kingres_shard_pushdown_set_ship_keys(keys, nkeys);
+	PG_TRY();
+	{
+		ok = kingres_shard_query_fragment_analyze(q, qf, why);
+	}
+	PG_FINALLY();
+	{
+		kingres_shard_pushdown_set_ship_keys(NULL, 0);
+	}
+	PG_END_TRY();
+	return ok;
+}
+
+static bool
+partial_fragment_analyze_keys(Query *q, KsQueryFragment *qf, const char **why, const int *keys, int nkeys)
+{
+	bool		ok;
+
+	kingres_shard_pushdown_set_ship_keys(keys, nkeys);
+	PG_TRY();
+	{
+		ok = kingres_shard_partial_fragment_analyze(q, qf, why);
+	}
+	PG_FINALLY();
+	{
+		kingres_shard_pushdown_set_ship_keys(NULL, 0);
+	}
+	PG_END_TRY();
+	return ok;
+}
+
+/*
  * plan_forwarded
  *
  * The statement of a forwarded session (kingres_shard.forwarded is on): the
@@ -1573,13 +1613,15 @@ plan_forwarded(Query *parse, const char *query_string, int cursorOptions,
 
 		int			marker_rp = 0;
 
-		if (kingres_shard_parse_query_marker_rp(query_string, &place, &marker_ext, &marker_rp))
+		int			marker_rk[8];
+
+		if (kingres_shard_parse_query_marker_rk(query_string, &place, &marker_ext, &marker_rp, marker_rk))
 		{
 			KsQueryFragment qf;
 			const char *why = NULL;
 
 			if ((check_marker_installed_versions(marker_ext), true) &&
-				kingres_shard_query_fragment_analyze(parse, &qf, &why) &&
+				query_fragment_analyze_keys(parse, &qf, &why, marker_rk, marker_rp) &&
 				(marker_rp == qf.pd.nshipped || (why = "the shipped relations of the text are not the ones the marker counts", false)) &&
 				(check_marker_extensions(marker_ext, qf.ext), true))
 			{
@@ -1614,13 +1656,15 @@ plan_forwarded(Query *parse, const char *query_string, int cursorOptions,
 		char	   *marker_ext = NULL;
 		int			marker_prp = 0;
 
-		if (kingres_shard_parse_partial_marker(query_string, &place, &marker_ext, &marker_prp))
+		int			marker_prk[8];
+
+		if (kingres_shard_parse_partial_marker_rk(query_string, &place, &marker_ext, &marker_prp, marker_prk))
 		{
 			KsQueryFragment qf;
 			const char *why = NULL;
 
 			if ((check_marker_installed_versions(marker_ext), true) &&
-				kingres_shard_partial_fragment_analyze(parse, &qf, &why) &&
+				partial_fragment_analyze_keys(parse, &qf, &why, marker_prk, marker_prp) &&
 				(marker_prp == qf.pd.nshipped || (why = "the shipped relations of the text are not the ones the marker counts", false)) &&
 				(check_marker_extensions(marker_ext, qf.ext), true))
 			{
@@ -2261,6 +2305,14 @@ can_distributed_scan(Query *parse, const KsCatalog *cat, bool spans)
 bool
 kingres_shard_text_accepted(const char *body, Query *sent, bool partial, const char **why, char **ext)
 {
+	return kingres_shard_text_accepted_rk(body, sent, partial, why, ext, NULL, 0);
+}
+
+/* The same for a text that has shipped relations: keys are the columns that their rows were routed by (the marker has them). */
+bool
+kingres_shard_text_accepted_rk(const char *body, Query *sent, bool partial, const char **why, char **ext,
+							   const int *keys, int nkeys)
+{
 	ParamTypes	pt = {NULL, 0};
 	List	   *raw;
 	List	   *rewritten;
@@ -2294,7 +2346,7 @@ kingres_shard_text_accepted(const char *body, Query *sent, bool partial, const c
 		return false;
 	}
 	rq = linitial_node(Query, rewritten);
-	if (partial ? !kingres_shard_partial_fragment_analyze(rq, &qf, why) : !kingres_shard_query_fragment_analyze(rq, &qf, why))
+	if (partial ? !partial_fragment_analyze_keys(rq, &qf, why, keys, nkeys) : !query_fragment_analyze_keys(rq, &qf, why, keys, nkeys))
 		return false;
 	if (ext != NULL)
 		*ext = qf.ext;
@@ -3956,6 +4008,23 @@ planner_hook_body(Query *parse, const char *query_string,
 			return plan_with_scan(parse, query_string, cursorOptions, boundParams, NULL, NULL);
 	}
 
+	/*
+	 * An UPDATE or DELETE of a local table that reads distributed tables in FROM / USING (0.10): the same as the MERGE above.  The target
+	 * keeps its triggers (a ledger table's capture trigger among them) and runs on this node; each distributed table that is read goes
+	 * through a sub-select with OFFSET 0, so that PostgreSQL does not ask it for a row identifier, and the distributed scan reads it.
+	 */
+	if ((parse->commandType == CMD_UPDATE || parse->commandType == CMD_DELETE) && kingres_shard_enable_write_from &&
+		kingres_shard_enable_distributed_scan && parse->resultRelation > 0)
+	{
+		RangeTblEntry *utrte = rt_fetch(parse->resultRelation, parse->rtable);
+
+		if (utrte->rtekind == RTE_RELATION &&
+			hash_search(cat->dist_tables, &utrte->relid, HASH_FIND, NULL) == NULL &&
+			kingres_shard_lookup_scan_table(cat, utrte->relid) == NULL &&
+			kingres_shard_merge_fence_sources(parse) > 0)
+			return plan_with_scan(parse, query_string, cursorOptions, boundParams, NULL, NULL);
+	}
+
 	/* A row cannot change its key: it might have to move to another shard group. */
 	if (parse->commandType == CMD_UPDATE && parse->resultRelation > 0)
 	{
@@ -4210,6 +4279,15 @@ planner_hook_body(Query *parse, const char *query_string,
 	if ((a.has_nondist || (cursorOptions & CURSOR_OPT_SCROLL)) &&
 		can_distributed_scan(parse, cat, false))
 		return plan_with_scan(parse, query_string, cursorOptions, boundParams, NULL, NULL);
+	if (a.has_nondist && (parse->commandType == CMD_UPDATE || parse->commandType == CMD_DELETE))
+	{
+		/* the rows of the target are in one bucket of another group, and the statement reads a local table: the read side is sent there (write_from.c) */
+		const char *nwhy = NULL;
+		PlannedStmt *nwj = plan_write_from(parse, &nwhy);
+
+		if (nwj != NULL)
+			return nwj;
+	}
 	if (a.has_nondist)
 		ereport(ERROR,
 				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),

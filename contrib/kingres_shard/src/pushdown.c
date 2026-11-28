@@ -220,6 +220,35 @@ count_dist(PdCtx *c, Bitmapset *set)
 	return n;
 }
 
+/* How many classes of key equalities the distributed tables of a set of relations are in so far (a set with none is 0). */
+static int
+count_roots(PdCtx *c, Bitmapset *set)
+{
+	int			roots[64];
+	int			n = 0;
+	int			x = -1;
+
+	while ((x = bms_next_member(set, x)) >= 0)
+	{
+		int			r;
+		int			k;
+
+		if (c->by_rti[x] == NULL || c->by_rti[x]->reference)
+			continue;
+		r = uf_find(c, x);
+		for (k = 0; k < n; k++)
+			if (roots[k] == r)
+				break;
+		if (k == n)
+		{
+			if (n == 64)
+				return 65;
+			roots[n++] = r;
+		}
+	}
+	return n;
+}
+
 /*
  * Walk the join tree of the level.  Returns the set of the relations under the node.  The
  * conjuncts of a WHERE clause and of the ON clause of an inner join unite the key variables
@@ -298,6 +327,18 @@ pd_walk(PdCtx *c, Node *n)
 			return NULL;
 		}
 
+		/*
+		 * The ON clause of an outer join says which rows of the nullable arm match a row of the preserved arm; it does not pair the tables
+		 * inside an arm with each other.  Distributed tables of one arm that are not aligned yet (no equality of their own put them in one
+		 * class) are not made aligned by the equalities of this ON clause: (a CROSS JOIN b) LEFT JOIN c ON c.k = a.k AND c.k = b.k has
+		 * every pair of a row of a with a row of b, and a group only has the pairs of its own rows.
+		 */
+		if (count_roots(c, lset) > 1 || count_roots(c, rset) > 1)
+		{
+			pd_fail(c, "an outer join has an arm with distributed tables that are not joined on their distribution keys inside the arm (its ON clause does not pair them)");
+			return NULL;
+		}
+
 		/* The equalities of the ON clause that join the two arms (6.3). */
 		foreach(lc, conj)
 		{
@@ -361,6 +402,25 @@ pd_walk(PdCtx *c, Node *n)
 
 	pd_fail(c, "it has a join tree of a kind that is not analysed");
 	return NULL;
+}
+
+/*
+ * The keys of the shipped relations of the text being analysed (see kingres_shard_pushdown_set_ship_keys): ship_keys[i] is, for the i-th
+ * sub-select that stands for a shipped relation (range table order), the column that its rows were routed by, 0 for a relation that every
+ * group has whole.  A routed relation takes part in the key class as a distributed table whose distribution column is that column: the
+ * text must equate it with the key of the tables that stay, and then the group that owns the bucket of the key holds its rows too.
+ */
+static int	ship_keys[8];
+static int	nship_keys = 0;
+
+void
+kingres_shard_pushdown_set_ship_keys(const int *keys, int n)
+{
+	int			i;
+
+	nship_keys = (keys == NULL || n < 0) ? 0 : Min(n, 8);
+	for (i = 0; i < 8; i++)
+		ship_keys[i] = (i < nship_keys) ? keys[i] : 0;
 }
 
 bool
@@ -429,6 +489,12 @@ kingres_shard_pushdown_analyze(Query *level, KsPushdown *pd, const char **reason
 					r->reference = true;
 					r->dist_attno = InvalidAttrNumber;
 					r->keyclass = -1;
+					/* routed by a column that the marker names: its rows are where the bucket of the value is, as a distributed table's */
+					if (pd->nshipped < nship_keys && ship_keys[pd->nshipped] > 0)
+					{
+						r->reference = false;
+						r->dist_attno = (AttrNumber) ship_keys[pd->nshipped];
+					}
 					pd->nshipped++;
 					pd->rels = lappend(pd->rels, r);
 					c.by_rti[rti] = r;
@@ -1042,24 +1108,96 @@ kingres_shard_query_marker(int64 place, const char *ext)
 	return psprintf(KS_QUERY_MARKER_PREFIX "place=" INT64_FORMAT " */ ", place);
 }
 
+/*
+ * The keys of the shipped relations as a marker has them: " rk=5,0", one number for each shipped relation in range table order: the
+ * column its rows were routed by, 0 for a relation that every group has whole.  Nothing is written when no relation is routed.
+ */
+static char *
+rk_text(int rp, const int *keys)
+{
+	StringInfoData buf;
+	int			i;
+	bool		any = false;
+
+	initStringInfo(&buf);
+	if (keys == NULL)
+		return buf.data;
+	for (i = 0; i < rp; i++)
+		if (keys[i] > 0)
+			any = true;
+	if (!any)
+		return buf.data;
+	appendStringInfoString(&buf, " rk=");
+	for (i = 0; i < rp; i++)
+		appendStringInfo(&buf, "%s%d", i > 0 ? "," : "", keys[i]);
+	return buf.data;
+}
+
+/* The " rk=" of a marker: the keys of the rp shipped relations (rk, 8 entries, set to 0 first); false when it is malformed. */
+static bool
+parse_rk(const char **pp, int rp, int *rk)
+{
+	const char *p = *pp;
+	int			i;
+
+	if (rk != NULL)
+		memset(rk, 0, sizeof(int) * 8);
+	if (strncmp(p, " rk=", 4) != 0)
+		return true;
+	p += 4;
+	for (i = 0; i < rp; i++)
+	{
+		char	   *e;
+		long		kv = strtol(p, &e, 10);
+
+		if (e == p || kv < 0 || kv > 1600)
+			return false;
+		if (rk != NULL)
+			rk[i] = (int) kv;
+		p = e;
+		if (i + 1 < rp)
+		{
+			if (*p != ',')
+				return false;
+			p++;
+		}
+	}
+	*pp = p;
+	return true;
+}
+
 char *
-kingres_shard_query_marker_rp(int64 place, const char *ext, int rp)
+kingres_shard_query_marker_rk(int64 place, const char *ext, int rp, const int *keys)
 {
 	if (rp <= 0)
 		return kingres_shard_query_marker(place, ext);
 	if (ext != NULL)
-		return psprintf(KS_QUERY_MARKER_PREFIX "place=" INT64_FORMAT " ext=%s rp=%d */ ", place, ext, rp);
-	return psprintf(KS_QUERY_MARKER_PREFIX "place=" INT64_FORMAT " rp=%d */ ", place, rp);
+		return psprintf(KS_QUERY_MARKER_PREFIX "place=" INT64_FORMAT " ext=%s rp=%d%s */ ", place, ext, rp, rk_text(rp, keys));
+	return psprintf(KS_QUERY_MARKER_PREFIX "place=" INT64_FORMAT " rp=%d%s */ ", place, rp, rk_text(rp, keys));
 }
 
-/* The marker of a closed query, with the number of shipped relations when it has one (0 when it has none). */
+char *
+kingres_shard_query_marker_rp(int64 place, const char *ext, int rp)
+{
+	return kingres_shard_query_marker_rk(place, ext, rp, NULL);
+}
+
 bool
 kingres_shard_parse_query_marker_rp(const char *query_string, int64 *place, char **ext, int *rp)
+{
+	return kingres_shard_parse_query_marker_rk(query_string, place, ext, rp, NULL);
+}
+
+/* The marker of a closed query, with the number of shipped relations when it has one (0 when it has none), and the keys they were routed by. */
+bool
+kingres_shard_parse_query_marker_rk(const char *query_string, int64 *place, char **ext, int *rp, int *rk)
 {
 	const char *p;
 	char	   *end;
 
 	*rp = 0;
+	if (rk != NULL)
+		memset(rk, 0, sizeof(int) * 8);
 	if (query_string == NULL ||
 		strncmp(query_string, KS_QUERY_MARKER_PREFIX, strlen(KS_QUERY_MARKER_PREFIX)) != 0)
 		return false;
@@ -1098,6 +1236,13 @@ kingres_shard_parse_query_marker_rp(const char *query_string, int64 *place, char
 			return false;
 		*rp = (int) v;
 		end = e2;
+		{
+			const char *q2 = end;
+
+			if (!parse_rk(&q2, (int) v, rk))
+				return false;
+			end = (char *) q2;
+		}
 	}
 	return strncmp(end, " */ ", 4) == 0;
 }
@@ -1195,11 +1340,17 @@ kingres_shard_partial_marker(int64 place, const char *ext)
 char *
 kingres_shard_partial_marker_rp(int64 place, const char *ext, int rp)
 {
+	return kingres_shard_partial_marker_rk(place, ext, rp, NULL);
+}
+
+char *
+kingres_shard_partial_marker_rk(int64 place, const char *ext, int rp, const int *keys)
+{
 	if (rp > 0)
 	{
 		if (ext != NULL)
-			return psprintf(KS_PARTIAL_MARKER_PREFIX "place=" INT64_FORMAT " ext=%s rp=%d */ ", place, ext, rp);
-		return psprintf(KS_PARTIAL_MARKER_PREFIX "place=" INT64_FORMAT " rp=%d */ ", place, rp);
+			return psprintf(KS_PARTIAL_MARKER_PREFIX "place=" INT64_FORMAT " ext=%s rp=%d%s */ ", place, ext, rp, rk_text(rp, keys));
+		return psprintf(KS_PARTIAL_MARKER_PREFIX "place=" INT64_FORMAT " rp=%d%s */ ", place, rp, rk_text(rp, keys));
 	}
 	if (ext != NULL)
 		return psprintf(KS_PARTIAL_MARKER_PREFIX "place=" INT64_FORMAT " ext=%s */ ", place, ext);
@@ -1209,9 +1360,17 @@ kingres_shard_partial_marker_rp(int64 place, const char *ext, int rp)
 bool
 kingres_shard_parse_partial_marker(const char *query_string, int64 *place, char **ext, int *rp)
 {
+	return kingres_shard_parse_partial_marker_rk(query_string, place, ext, rp, NULL);
+}
+
+bool
+kingres_shard_parse_partial_marker_rk(const char *query_string, int64 *place, char **ext, int *rp, int *rk)
+{
 	const char *p;
 	char	   *end;
 
+	if (rk != NULL)
+		memset(rk, 0, sizeof(int) * 8);
 	if (rp != NULL)
 		*rp = 0;
 	if (query_string == NULL ||
@@ -1253,6 +1412,13 @@ kingres_shard_parse_partial_marker(const char *query_string, int64 *place, char 
 		if (rp != NULL)
 			*rp = (int) v;
 		end = e2;
+		{
+			const char *q2 = end;
+
+			if (!parse_rk(&q2, (int) v, rk))
+				return false;
+			end = (char *) q2;
+		}
 	}
 	return strncmp(end, " */ ", 4) == 0;
 }

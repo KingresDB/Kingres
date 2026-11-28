@@ -189,24 +189,34 @@ for my $q (@data)
 # ---------------------------------------------------------------------------
 my @not = (
 	[ 'a left join whose WHERE names only the nullable side', q{SELECT cu.id, o.id FROM public.cu LEFT JOIN public.o ON o.cust = cu.id WHERE cu.id < 60 AND o.id IS NULL} ],
-	[ 'two left joins', q{SELECT cu.id, o.id, it.id FROM public.cu LEFT JOIN public.o ON o.cust = cu.id LEFT JOIN public.it ON it.id = cu.id WHERE cu.id < 60} ],
-	[ 'a left join whose nullable side is a join', q{SELECT cu.id, o.id FROM public.cu LEFT JOIN (public.o JOIN public.it ON it.id = o.id) ON o.cust = cu.id WHERE cu.id < 60} ],
-	[ 'a full join', q{SELECT o.id, cu.id FROM public.o FULL JOIN public.cu ON cu.id = o.cust WHERE o.id < 100 OR cu.id < 100} ],
-	[ 'two tables that would both have to move (one is for J2)', q{SELECT o.id, cu.id, e.id FROM public.o JOIN public.cu ON cu.id = o.cust JOIN public.e ON e.cust = cu.id WHERE o.id < 200} ],
 	# the ON clause of a LEFT JOIN decides which rows of the nullable table match, not which rows of the preserved side are paired:
 	# o.id = cu.region AND it.id = cu.region does not put o and it on the same group (their cross product is in the result)
 	[ 'a LEFT JOIN whose ON clause equates the nullable table with two preserved tables', q{SELECT o.id, it.id AS iid, cu.id AS cid FROM public.o CROSS JOIN public.it LEFT JOIN public.cu ON cu.region = o.id AND cu.region = it.id WHERE o.id < 12 AND it.id < 12} ],
 	[ 'a LEFT JOIN whose ON clause equates the two preserved tables', q{SELECT o.id, it.id AS iid, cu.id AS cid FROM public.o CROSS JOIN public.it LEFT JOIN public.cu ON o.id = it.id AND cu.region = o.id WHERE o.id < 12 AND it.id < 12} ],
 	# broadcast needs the tables that stay to be aligned with each other: the groups join their own rows of them
 	[ 'a LEFT JOIN whose preserved side is two tables that are not aligned', q{SELECT o.id, it.id AS iid, cu.id AS cid FROM public.o CROSS JOIN public.it LEFT JOIN public.cu ON cu.id = o.cust WHERE o.id < 12 AND it.id < 12} ],
-	[ 'a cross join of two tables with a third: none of the three is aligned', q{SELECT o.id, it.id AS iid, cu.id AS cid FROM public.o, public.it, public.cu WHERE o.id < 6 AND it.id < 6 AND cu.id < 6} ],
-	[ 'a table that is anchored itself is not broadcast (the join of the other two is not aligned)', q{SELECT o.id, cu.id, e.id FROM public.o JOIN public.cu ON cu.id = o.cust JOIN public.e ON e.cust = o.amount WHERE o.id < 200} ],
 );
 for my $q (@not)
 {
 	my ($name, $sql) = @$q;
 	$c->compare("fallback: $name", $sql, ordered => 0, plans => \@PLANS, profiles => 0, normalize => 1);
 	unlike(plan_of($n1, $sql), qr/\Q$RJ\E/, "fallback: $name: no repartitioned join");
+}
+
+# Shapes that 0.9 left to the complete scan and that 0.10 runs as a repartitioned join (t/352 has the outer-join shapes in depth): the
+# answer must be the single node's and the scan's, and the plan is a repartitioned join.
+my @built = (
+	[ 'two left joins', q{SELECT cu.id, o.id, it.id FROM public.cu LEFT JOIN public.o ON o.cust = cu.id LEFT JOIN public.it ON it.id = cu.id WHERE cu.id < 60} ],
+	[ 'a left join whose nullable side is a join', q{SELECT cu.id, o.id FROM public.cu LEFT JOIN (public.o JOIN public.it ON it.id = o.id) ON o.cust = cu.id WHERE cu.id < 60} ],
+	[ 'a full join', q{SELECT o.id, cu.id FROM public.o FULL JOIN public.cu ON cu.id = o.cust WHERE o.id < 100 OR cu.id < 100} ],
+	[ 'two tables that both have to move', q{SELECT o.id, cu.id, e.id FROM public.o JOIN public.cu ON cu.id = o.cust JOIN public.e ON e.cust = cu.id WHERE o.id < 200} ],
+	[ 'a cross join of two tables with a third: none of the three is aligned, two are sent whole', q{SELECT o.id, it.id AS iid, cu.id AS cid FROM public.o, public.it, public.cu WHERE o.id < 6 AND it.id < 6 AND cu.id < 6} ],
+	[ 'a table that is anchored itself is not sent whole when the others can be', q{SELECT o.id, cu.id, e.id FROM public.o JOIN public.cu ON cu.id = o.cust JOIN public.e ON e.cust = o.amount WHERE o.id < 200} ],
+);
+for my $q (@built)
+{
+	my ($name, $sql) = @$q;
+	$c->compare("built in 0.10: $name", $sql, ordered => 0, plans => \@PLANS, profiles => 0, normalize => 1, path => [ $FS, $RJ ]);
 }
 
 # ---------------------------------------------------------------------------
@@ -220,10 +230,10 @@ my @bc = (
 	[ 'a join that is not an equality', q{SELECT o.id, cu.id FROM public.o JOIN public.cu ON cu.region < o.amount % 5 WHERE o.id < 20 AND cu.id < 20}, 0 ],
 	[ 'a join on columns that are not the keys, for two tables of one colocation group', q{SELECT o.id, it.id FROM public.o JOIN public.it ON it.sku = o.amount % 13 WHERE o.id < 50 AND it.id < 50}, 0 ],
 	[ 'an equality of two columns that are not keys', q{SELECT o.id, it.id FROM public.o JOIN public.it ON it.sku = o.amount WHERE o.id < 300 AND it.id < 300}, 0 ],
-	[ 'a LEFT JOIN: the nullable table is sent whole', q{SELECT o.id, cu.name FROM public.o LEFT JOIN public.cu ON cu.id = o.cust WHERE o.id < 200}, 0 ],
-	[ 'a LEFT JOIN: a condition of the ON clause on the nullable table', q{SELECT o.id, cu.name FROM public.o LEFT JOIN public.cu ON cu.id = o.cust AND cu.region = 2 WHERE o.id < 200}, 0 ],
-	[ 'a LEFT JOIN: a condition of the ON clause on the preserved table (it decides the NULLs, not the rows)', q{SELECT o.id, o.amount, cu.name FROM public.o LEFT JOIN public.cu ON cu.id = o.cust AND o.amount > 50 WHERE o.id < 200}, 0 ],
-	[ 'a LEFT JOIN: nothing matches', q{SELECT o.id, cu.name FROM public.o LEFT JOIN public.cu ON cu.id = o.cust AND cu.region = 9 WHERE o.id < 100}, 0 ],
+	[ 'a LEFT JOIN: the nullable table is sent whole', q{SELECT o.id, cu.name FROM public.o LEFT JOIN public.cu ON cu.id = o.cust + 1 WHERE o.id < 200}, 0 ],
+	[ 'a LEFT JOIN: a condition of the ON clause on the nullable table', q{SELECT o.id, cu.name FROM public.o LEFT JOIN public.cu ON cu.id = o.cust + 1 AND cu.region = 2 WHERE o.id < 200}, 0 ],
+	[ 'a LEFT JOIN: a condition of the ON clause on the preserved table (it decides the NULLs, not the rows)', q{SELECT o.id, o.amount, cu.name FROM public.o LEFT JOIN public.cu ON cu.id = o.cust + 1 AND o.amount > 50 WHERE o.id < 200}, 0 ],
+	[ 'a LEFT JOIN: nothing matches', q{SELECT o.id, cu.name FROM public.o LEFT JOIN public.cu ON cu.id = o.cust + 1 AND cu.region = 9 WHERE o.id < 100}, 0 ],
 	[ 'a LEFT JOIN: on an expression, a count of the matches', q{SELECT o.note, count(cu.id) FROM public.o LEFT JOIN public.cu ON cu.id = o.cust + 1 GROUP BY o.note ORDER BY 1}, 1 ],
 	[ 'a LEFT JOIN: on an inequality, the other table is empty', q{SELECT o.id, cu.id FROM public.o LEFT JOIN public.cu ON cu.id < o.amount AND cu.id < 0 WHERE o.id < 50}, 0 ],
 	[ 'a LEFT JOIN: the preserved table has NULL in the column of the condition', q{SELECT o.id, o.cust, cu.id FROM public.o LEFT JOIN public.cu ON cu.region = o.cust % 5 WHERE o.id < 40}, 0 ],
@@ -326,8 +336,8 @@ for my $q (@bc)
 	like(plan_of($n1, $sql), qr/Repartition: o by cust -> placement of colocation \d+ \(12 buckets\)/, 'EXPLAIN: the moved table, its key and the placement');
 	unlike(vplan($n1, $sql), qr/Repartition: not used/, 'EXPLAIN VERBOSE: a repartitioned join has no "not used" line (not on the scan that feeds it either)');
 	like(vplan($n1, $sql, 'SET kingres_shard.enable_repartition_join = off; '), qr/Repartition: not used: switched off by kingres_shard\.enable_repartition_join/, 'EXPLAIN VERBOSE: switched off');
-	like(vplan($n1, q{SELECT o.id, cu.id FROM public.o FULL JOIN public.cu ON cu.id = o.cust}), qr/Repartition: not used: it has an outer join/, 'EXPLAIN VERBOSE: a full join');
-	unlike(plan_of($n1, q{SELECT o.id, cu.id FROM public.o FULL JOIN public.cu ON cu.id = o.cust}), qr/Repartition:/, 'EXPLAIN without VERBOSE: no line for a refusal');
+	like(vplan($n1, q{SELECT o.id, cu.id FROM public.o FULL JOIN public.cu ON cu.id = o.cust + 1}), qr/Repartition: not used: a table that has no column to be routed by/, 'EXPLAIN VERBOSE: a full join on an expression (a table sent whole on the preserved side)');
+	unlike(plan_of($n1, q{SELECT o.id, cu.id FROM public.o FULL JOIN public.cu ON cu.id = o.cust + 1}), qr/Repartition:/, 'EXPLAIN without VERBOSE: no line for a refusal');
 	unlike(vplan($n1, q{SELECT o.id FROM public.o WHERE o.amount > 3}), qr/Repartition:/, 'EXPLAIN VERBOSE: a statement that is not a candidate has no line');
 	($rc, $out, $err) = run_sql($n1, "EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF) $sql");
 	is($rc, 0, 'EXPLAIN ANALYZE runs') or diag($err);
@@ -371,7 +381,9 @@ my @agg = (
 for my $q (@agg)
 {
 	my ($name, $sql, $ordered) = @$q;
-	$c->compare("repartition aggregate: $name", $sql, ordered => $ordered, plans => \@PLANS, profiles => 0, normalize => 1, path => [ $FS, $PA ]);
+	# 0.10: a statement that groups by a key of the tables that stay (or the key a table was routed by) is closed, and the groups run all of it
+	$c->compare("repartition aggregate: $name", $sql, ordered => $ordered, plans => \@PLANS, profiles => 0, normalize => 1, path => [ $FS, $RJ ]);
+	like(plan_of($n1, $sql), qr/repartitioned join, (partial aggregate|closed)/, "repartition aggregate: $name: the groups aggregate (in two steps, or the whole statement when it is closed by a key)");
 }
 # what is not split stays above the join: the same answers, the join's rows come to this node
 for my $q ([ 'count(DISTINCT)', q{SELECT cu.region, count(DISTINCT o.note) FROM public.o JOIN public.cu ON cu.id = o.cust GROUP BY cu.region ORDER BY 1} ],

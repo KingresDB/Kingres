@@ -380,6 +380,10 @@ tests += {
       't/314_review_three_lows.pl',
       't/315_review_four_lows.pl',
       't/350_write_from.pl',
+      't/351_write_from_faults.pl',
+      't/352_repartition_outer.pl',
+      't/353_repartition_keys.pl',
+      't/354_write_local_target.pl',
     ],
   },
 }

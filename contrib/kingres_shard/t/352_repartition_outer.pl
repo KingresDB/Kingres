@@ -1,0 +1,231 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Portions Copyright (c) 2026, RooyeKhat Media Co
+#
+# t/352_repartition_outer.pl
+#
+# The repartitioned join of kingres_shard 0.10 (repartition.c, fragment_scan.c, pushdown.c): a table that an outer join preserves can be the
+# one that is shipped (LEFT, RIGHT and FULL JOIN), and several tables can be shipped in one statement.  The data has NULL keys on both sides,
+# duplicate keys, keys that match nothing on either side, empty sides and skew.  The answer under each plan profile (repartitioned with the
+# switch on "force", without the partial aggregation, without repartitioning, the row-moving scan) must be the single node's.
+#
+#   A. a preserved table is shipped: LEFT, RIGHT and FULL JOIN, conditions in ON and in WHERE, aggregates, three tables, NULL keys
+#   B. several tables are shipped: two sent whole, one routed and one sent whole, three tables
+#   C. what stays on the complete scan, with the reason in EXPLAIN (VERBOSE)
+#   D. (t/353 has the checks that a group makes of the text of such a join)
+#   E. a generated list of statements over the new shapes
+# KS_SEED sets the seed (it is printed); KS_COUNT the number of generated statements (default 120).
+
+use strict;
+use warnings FATAL => 'all';
+use FindBin;
+use lib $FindBin::RealBin;
+use PostgreSQL::Test::Cluster;
+use PostgreSQL::Test::Utils;
+use Test::More;
+use KingresShardTest qw(run_sql);
+use KingresShardCompare;
+
+my $c = KingresShardCompare->new('rou', extra => "kingres_shard.enable_repartition_join = force
+kingres_shard.enable_partial_aggregation = on
+");
+my @nodes = $c->nodes;
+my $FS = 'Kingres Fragment Scan';
+my $RJ = 'Pushed: repartitioned join';
+
+sub table { my ($create, $dist) = @_; $c->on_cluster($create . ($dist // '')); $c->on_single($create); }
+
+sub plan_of
+{
+	my ($node, $sql, $verbose) = @_;
+	my ($rc, $out, $err) = run_sql($node, "EXPLAIN (" . ($verbose ? "VERBOSE, " : "") . "COSTS OFF) $sql");
+	return $rc == 0 ? $out : "ERROR: $err";
+}
+
+table(q{CREATE TABLE public.o (id int PRIMARY KEY, cust int, far int, amount int, note text, f float8)},
+	q{; SELECT kingres.create_distributed_table('public.o', 'id', bucket_count => 12)});
+table(q{CREATE TABLE public.cu (id int PRIMARY KEY, region int, name text)},
+	q{; SELECT kingres.create_distributed_table('public.cu', 'id', colocate_with => 'public.o')});
+table(q{CREATE TABLE public.it (id int PRIMARY KEY, ord int, sku int)},
+	q{; SELECT kingres.create_distributed_table('public.it', 'id', colocate_with => 'public.o')});
+table(q{CREATE TABLE public.fr (id int PRIMARY KEY, w int, label text)},
+	q{; SELECT kingres.create_distributed_table('public.fr', 'id', bucket_count => 7)});
+table(q{CREATE TABLE public.rg (k int PRIMARY KEY, label text)},
+	q{; SELECT kingres.create_reference_table('public.rg')});
+table(q{CREATE TABLE public.em (id int PRIMARY KEY, cust int)},
+	q{; SELECT kingres.create_distributed_table('public.em', 'id', colocate_with => 'public.o')});
+$c->on_both(q{INSERT INTO public.rg VALUES (0, 'R0'), (1, 'R1'), (2, 'R2'), (3, 'R3'), (4, 'R4'), (5, 'R5')});
+# customers 1..240 (some with no region, some with no name); orders point at them: a quarter have no customer (NULL), some name one that
+# does not exist, many share a key (skew: every 7th order is for customer 3)
+$c->on_both(q{INSERT INTO public.cu SELECT g, CASE WHEN g % 31 = 0 THEN NULL ELSE g % 6 END, CASE WHEN g % 29 = 0 THEN NULL ELSE 'c' || g END FROM generate_series(1, 240) g});
+$c->on_both(q{INSERT INTO public.o SELECT g, CASE WHEN g % 4 = 0 THEN NULL WHEN g % 7 = 0 THEN 3 WHEN g % 11 = 0 THEN 1000 + g ELSE 1 + (g * 7) % 240 END,
+	CASE WHEN g % 13 = 0 THEN NULL ELSE 1 + g % 90 END, CASE WHEN g % 17 = 0 THEN NULL ELSE g % 97 END, 'n' || (g % 20), (g % 50) / 4.0 FROM generate_series(1, 600) g});
+$c->on_both(q{INSERT INTO public.it SELECT g, CASE WHEN g % 19 = 0 THEN NULL ELSE 1 + (g * 7) % 600 END, g % 13 FROM generate_series(1, 400) g});
+$c->on_both(q{INSERT INTO public.fr SELECT g, g % 9, 'f' || g FROM generate_series(1, 80) g});
+$c->on_every_node(q{ANALYZE});
+$c->on_single(q{ANALYZE});
+
+my @PLANS = ('pushed',
+	{ name => 'nopartial', settings => [ [ 'kingres_shard.enable_partial_aggregation', 'off' ] ] },
+	{ name => 'norepartition', settings => [ [ 'kingres_shard.enable_repartition_join', 'off' ] ] },
+	'scan');
+
+sub eq_path
+{
+	my ($name, $sql, %opt) = @_;
+	$c->compare($name, $sql, ordered => $opt{ordered} // 0, plans => \@PLANS, profiles => 0, normalize => 1, path => [ $FS, $RJ ]);
+	if ($opt{plan})
+	{
+		like(plan_of($nodes[1], $sql), $opt{plan}, "$name: EXPLAIN says what is shipped");
+	}
+}
+
+# ---------------------------------------------------------------------------
+# A. a preserved table is shipped
+# ---------------------------------------------------------------------------
+my $NULLKEEP = qr/Repartition: o by cust -> placement of colocation \d+ \(\d+ buckets\), NULL keys kept/;
+eq_path('LEFT JOIN, the preserved table is routed',
+	q{SELECT o.id, o.amount, cu.name FROM public.o LEFT JOIN public.cu ON cu.id = o.cust}, plan => $NULLKEEP);
+eq_path('RIGHT JOIN, the preserved table (written second) is routed',
+	q{SELECT cu.id, cu.name, o.id FROM public.cu RIGHT JOIN public.o ON cu.id = o.cust}, plan => $NULLKEEP);
+eq_path('FULL JOIN: unmatched rows of both sides are emitted once',
+	q{SELECT o.id, cu.id, cu.name FROM public.o FULL JOIN public.cu ON cu.id = o.cust}, plan => $NULLKEEP);
+eq_path('FULL JOIN with a condition on the shipped table in ON',
+	q{SELECT o.id, o.amount, cu.id FROM public.o FULL JOIN public.cu ON cu.id = o.cust AND o.amount > 40});
+eq_path('LEFT JOIN with a condition on the preserved table in ON: it decides the NULLs, not the presence of the row',
+	q{SELECT o.id, o.amount, cu.name FROM public.o LEFT JOIN public.cu ON cu.id = o.cust AND o.amount > 40});
+eq_path('LEFT JOIN with a condition on the nullable table in ON and one on the preserved table in WHERE',
+	q{SELECT o.id, cu.name FROM public.o LEFT JOIN public.cu ON cu.id = o.cust AND cu.region = 2 WHERE o.far > 30});
+eq_path('LEFT JOIN, a WHERE that is NULL where the join did not match',
+	q{SELECT o.id, cu.name FROM public.o LEFT JOIN public.cu ON cu.id = o.cust WHERE cu.id IS NULL});
+eq_path('LEFT JOIN, a restriction of the table that stays does not drop the unmatched rows',
+	q{SELECT o.id, cu.name FROM public.o LEFT JOIN public.cu ON cu.id = o.cust AND cu.id = 3});
+eq_path('LEFT JOIN with a restriction on the key of the table that stays',
+	q{SELECT o.id, cu.name FROM public.o LEFT JOIN public.cu ON cu.id = o.cust WHERE cu.id < 20 OR cu.id IS NULL});
+eq_path('an aggregate over the preserved side',
+	q{SELECT cu.region, count(*), count(o.id), sum(o.amount) FROM public.o RIGHT JOIN public.cu ON cu.id = o.cust GROUP BY cu.region});
+eq_path('an aggregate that counts the unmatched rows',
+	q{SELECT count(*), count(cu.id), count(o.id) FROM public.o FULL JOIN public.cu ON cu.id = o.cust});
+eq_path('GROUP BY the key of the shipped table',
+	q{SELECT o.cust, count(*), count(cu.id) FROM public.o LEFT JOIN public.cu ON cu.id = o.cust GROUP BY o.cust});
+eq_path('three tables, the preserved one shipped, a table of the group joined to the one that stays',
+	q{SELECT o.id, cu.name, it.sku FROM public.o LEFT JOIN public.cu ON cu.id = o.cust LEFT JOIN public.it ON it.id = cu.id});
+eq_path('a reference table above the join',
+	q{SELECT o.id, cu.name, rg.label FROM public.o LEFT JOIN public.cu ON cu.id = o.cust LEFT JOIN public.rg ON rg.k = cu.region});
+eq_path('ORDER BY and LIMIT above the join',
+	q{SELECT o.id, cu.name FROM public.o LEFT JOIN public.cu ON cu.id = o.cust ORDER BY o.id LIMIT 25}, ordered => 1);
+eq_path('an empty table that stays: every row of the shipped table is unmatched',
+	q{SELECT o.id, em.id FROM public.o LEFT JOIN public.em ON em.id = o.cust});
+eq_path('an empty table that is shipped: every row of the one that stays is unmatched',
+	q{SELECT em.id, cu.id FROM public.em FULL JOIN public.cu ON cu.id = em.cust});
+
+# ---------------------------------------------------------------------------
+# B. several tables are shipped
+# ---------------------------------------------------------------------------
+eq_path('two tables sent whole: neither has a column to be routed by',
+	q{SELECT o.id, it.id, cu.id FROM public.o JOIN public.it ON it.sku = o.amount % 13 JOIN public.cu ON cu.region = o.far % 6 WHERE o.id < 60 AND it.id < 60}, plan => qr/broadcast.*broadcast/s);
+eq_path('one routed and one sent whole',
+	q{SELECT o.id, fr.w, cu.name FROM public.o JOIN public.fr ON fr.id = o.far JOIN public.cu ON cu.id = o.cust}, plan => qr/Repartition: /);
+eq_path('a table that stays with two shipped by their join columns',
+	q{SELECT o.id, it.sku, cu.name FROM public.o JOIN public.it ON it.ord = o.id JOIN public.cu ON cu.id = o.cust WHERE o.id < 300});
+eq_path('two shipped and a LEFT JOIN: one preserved and routed, one nullable and sent whole',
+	q{SELECT o.id, cu.name, fr.label FROM public.o LEFT JOIN public.cu ON cu.id = o.cust LEFT JOIN public.fr ON fr.w = o.amount % 9 WHERE o.id < 200});
+eq_path('an aggregate over two shipped tables',
+	q{SELECT fr.w, count(*), sum(o.amount), count(cu.id) FROM public.o JOIN public.fr ON fr.id = o.far LEFT JOIN public.cu ON cu.id = o.cust GROUP BY fr.w});
+eq_path('a cross join with the table that stays',
+	q{SELECT o.id, it.id FROM public.o CROSS JOIN public.it WHERE o.id < 12 AND it.id < 7});
+
+# ---------------------------------------------------------------------------
+# B2. the whole statement runs on the groups when it is closed (every group of the result depends on the rows of one shard group):
+#     aggregates that cannot be split (count(DISTINCT)), DISTINCT, GROUP BY the key of a table that stays or the key a table was routed by
+# ---------------------------------------------------------------------------
+my $CLOSED = qr/Pushed: repartitioned join, closed/;
+eq_path('closed: count(DISTINCT) grouped by the key of the table that stays',
+	q{SELECT cu.id, count(DISTINCT o.note), sum(o.amount) FROM public.o JOIN public.cu ON cu.id = o.cust GROUP BY cu.id}, plan => $CLOSED);
+eq_path('closed: grouped by the key a table was routed by, with an aggregate that has no combine function',
+	q{SELECT o.cust, count(DISTINCT o.note), max(cu.name) FROM public.o JOIN public.cu ON cu.id = o.cust GROUP BY o.cust}, plan => $CLOSED);
+eq_path('closed: DISTINCT covering the key',
+	q{SELECT DISTINCT cu.id, cu.region FROM public.o JOIN public.cu ON cu.id = o.cust WHERE o.amount > 10}, plan => $CLOSED);
+eq_path('closed: ORDER BY and LIMIT are applied by this node to the rows of the groups',
+	q{SELECT cu.id, count(DISTINCT o.note) AS n FROM public.o JOIN public.cu ON cu.id = o.cust GROUP BY cu.id ORDER BY n DESC, cu.id LIMIT 12}, ordered => 1, plan => $CLOSED);
+eq_path('closed: with HAVING',
+	q{SELECT cu.id, count(DISTINCT o.note) FROM public.o JOIN public.cu ON cu.id = o.cust GROUP BY cu.id HAVING count(*) > 2}, plan => $CLOSED);
+eq_path('closed: a preserved routed table, NULL keys form their own group',
+	q{SELECT o.cust, count(DISTINCT o.note), count(cu.id) FROM public.o LEFT JOIN public.cu ON cu.id = o.cust GROUP BY o.cust}, plan => $CLOSED);
+eq_path('closed: two shipped tables',
+	q{SELECT cu.id, count(DISTINCT fr.w), count(*) FROM public.o JOIN public.fr ON fr.id = o.far JOIN public.cu ON cu.id = o.cust GROUP BY cu.id});
+{
+	my $sql = q{SELECT cu.region, count(DISTINCT o.note) FROM public.o JOIN public.cu ON cu.id = o.cust GROUP BY cu.region};
+	$c->compare('not closed: the groups of the result span shard groups, so the scan answers', $sql, ordered => 0, plans => \@PLANS, profiles => 0, normalize => 1);
+	unlike(plan_of($nodes[0], $sql), $CLOSED, '... and no closed path is planned');
+}
+# ---------------------------------------------------------------------------
+# C. what stays on the complete scan, with the reason
+# ---------------------------------------------------------------------------
+sub scan_only
+{
+	my ($name, $sql, $why) = @_;
+	my $p = plan_of($nodes[2], $sql, 1);
+	unlike($p, qr/\Q$RJ\E/, "$name: not repartitioned");
+	like($p, $why, "$name: EXPLAIN (VERBOSE) has the reason") if $why;
+	$c->compare("$name: the scan answers", $sql, ordered => 0, plans => ['scan', 'pushed'], profiles => 0, normalize => 1);
+}
+scan_only('a FULL JOIN of tables joined on an expression',
+	q{SELECT o.id, cu.id FROM public.o FULL JOIN public.cu ON cu.id = o.cust + 1}, qr/Repartition: not used.*preserved side/s);
+scan_only('a condition of WHERE that names only a table that would be shipped on the nullable side',
+	q{SELECT cu.id, o.id FROM public.cu LEFT JOIN public.o ON o.cust = cu.id WHERE o.amount IS NULL}, qr/Repartition: not used/);
+
+
+# A found fault of 0.9 that the shipped tables could have hit too: the ON clause of an outer join does not pair the tables inside one arm
+# with each other.  (o CROSS JOIN it) LEFT JOIN cu ON cu.id = o.id AND cu.id = it.id has every pair of an o and an it (36 pairs here), and a
+# group only has the pairs of its own rows: no path may take the two equalities for a join of o and it on their keys.
+{
+	my $sql = q{SELECT count(*), count(cu.id) FROM public.o CROSS JOIN public.it LEFT JOIN public.cu ON cu.id = o.id AND cu.id = it.id WHERE o.id < 7 AND it.id < 7};
+	$c->compare('an outer join does not pair the tables of its preserved arm', $sql, ordered => 0, profiles => 0, normalize => 1,
+		plans => [ 'pushed', 'scan', { name => 'pushjoin', settings => [ [ 'kingres_shard.enable_pushdown_join', 'on' ], [ 'kingres_shard.enable_partial_aggregation', 'on' ] ] },
+				   { name => 'norepartition', settings => [ [ 'kingres_shard.enable_repartition_join', 'off' ], [ 'kingres_shard.enable_pushdown_join', 'on' ], [ 'kingres_shard.enable_partial_aggregation', 'on' ] ] } ]);
+	my $sql2 = q{SELECT o.id, it.id, cu.id FROM public.o CROSS JOIN public.it LEFT JOIN public.cu ON cu.id = o.id AND cu.id = it.id WHERE o.id < 7 AND it.id < 7};
+	$c->compare('... and the rows', $sql2, ordered => 0, profiles => 0, normalize => 1,
+		plans => [ 'pushed', 'scan', { name => 'pushjoin', settings => [ [ 'kingres_shard.enable_pushdown_join', 'on' ] ] } ]);
+	unlike(plan_of($nodes[0], $sql), qr/\Q$RJ\E|Pushed: join rows|Pushed: closed/, '... and none of the paths is chosen');
+}
+# ---------------------------------------------------------------------------
+# E. generated
+# ---------------------------------------------------------------------------
+my @po = ('true', 'o.id <= 300', 'o.amount > 40', 'o.cust IS NULL OR o.amount < 10', 'o.id % 3 = 0', 'o.far BETWEEN 10 AND 60', 'o.amount IS NULL');
+my @pc = ('true', 'cu.id <= 120', 'cu.region = 2', 'cu.name IS NOT NULL', 'cu.region IS NULL', 'cu.id = 17');
+my @jt = ('LEFT JOIN', 'RIGHT JOIN', 'FULL JOIN', 'LEFT JOIN');
+my @agg = ('count(*)', 'count(o.amount), sum(o.amount)', 'min(o.note), max(cu.name)', 'count(cu.id), count(o.id)', 'count(*) FILTER (WHERE o.amount > 30), min(cu.id)');
+my %SLOTS = (po => \@po, pc => \@pc, jt => \@jt, agg => \@agg,
+	tail => [ '', ' ORDER BY 1, 2, 3 LIMIT 40', ' ORDER BY 1, 2, 3' ],
+	tail2 => [ '', ' ORDER BY 1, 2 LIMIT 40', ' ORDER BY 1, 2' ],
+	tailg => [ '', ' ORDER BY 1', ' ORDER BY 1 DESC LIMIT 3' ]);
+my @shapes = (
+	[ 'gen:outer',      "SELECT o.id, cu.id, cu.name FROM public.o {jt} public.cu ON cu.id = o.cust AND ({po}) WHERE ({pc}) OR cu.id IS NULL{tail}" ],
+	[ 'gen:outer_on_c', "SELECT o.id, cu.id FROM public.o {jt} public.cu ON cu.id = o.cust AND ({pc}){tail2}" ],
+	[ 'gen:agg',        "SELECT cu.region, {agg} FROM public.o {jt} public.cu ON cu.id = o.cust AND ({po}) GROUP BY cu.region{tailg}" ],
+	[ 'gen:agg_key',    "SELECT o.cust, count(*), count(cu.id) FROM public.o {jt} public.cu ON cu.id = o.cust AND ({pc}) GROUP BY o.cust{tailg}" ],
+	[ 'gen:three',      "SELECT o.id, cu.id, it.sku FROM public.o {jt} public.cu ON cu.id = o.cust AND ({po}) LEFT JOIN public.it ON it.id = cu.id{tail}" ],
+	[ 'gen:fr',         "SELECT o.id, fr.w, cu.id FROM public.o JOIN public.fr ON fr.id = o.far {jt} public.cu ON cu.id = o.cust AND ({pc}) WHERE ({po}){tail}" ],
+);
+my @templates = map { { name => $_->[0], sql => $_->[1], ordered => 0, slots => \%SLOTS } } @shapes;
+my $g = $c->generator(templates => \@templates);
+my $COUNT = $ENV{KS_COUNT} // 120;
+my (%n, %repartitioned);
+my $i = 0;
+for my $q ($g->queries($COUNT))
+{
+	$i++;
+	my $node = $g->next_int(3);
+	my $sql = $q->{sql};
+	my $text = length($sql) > 110 ? substr($sql, 0, 110) . '...' : $sql;
+	$n{ $q->{name} }++;
+	$repartitioned{ $q->{name} }++ if index(plan_of($nodes[$node], $sql), $RJ) >= 0;
+	$c->compare("generated $i ($q->{name}) from node " . ($node + 1) . ": $text", $sql, ordered => 0, nodes => [$node], profiles => 0,
+		plans => \@PLANS, normalize => 1);
+}
+my ($total, $rep) = (0, 0);
+for my $name (keys %n) { $total += $n{$name}; $rep += $repartitioned{$name} // 0; }
+note(join(', ', map { "$_ " . ($repartitioned{$_} // 0) . "/$n{$_}" } sort keys %n));
+cmp_ok($rep, '>=', int(0.6 * $total), "most of the generated statements were repartitioned ($rep of $total)");
+
+done_testing();
