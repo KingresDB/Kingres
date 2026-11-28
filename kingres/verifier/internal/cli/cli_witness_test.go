@@ -534,3 +534,113 @@ func TestABundleWithAClosedAggregateLogNeedsTheWitnessedLogThatClosedIt(t *testi
 		})
 	}
 }
+
+// N8: the monitor counts a chain log as covered only when a polled aggregate that meets the policy has the chain among its checked members.
+// Polling some aggregate in the run is not enough: a chain that the last leaf does not name fails at the step witnesses.
+func TestMonitorCountsAChainAsCoveredOnlyWhenThePolledAggregateChecksItsMember(t *testing.T) {
+	w, _, st := monitorWorld(t)
+	stranger := makeChain(0xb2, 4, nil)
+	w.addChain(stranger, 3) // published, but no leaf of the aggregate names it
+	ws := newTestWitnesses(4)
+	setPolicy(t, w.trust, ws, 3, 24*time.Hour)
+	now := time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC)
+	aggCP := filepath.Join(w.dir, "a", w.aggID, "checkpoint")
+	raw, err := os.ReadFile(aggCP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(aggCP, []byte(cosign(t, string(raw), ws[:3], same(now, 3))), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	srv := serve(t, w)
+	// the member chain is covered by the cosigned aggregate
+	wantRun(t, 0, w.monitorArgs(srv, st, 1), "VERIFIED:", "witnesses: 4 listed, 3 valid")
+	// a chain that is not a member of the last leaf is not, although the same aggregate is polled in the same run
+	st2 := filepath.Join(testdir.New(t), "state")
+	out := wantRun(t, 1, w.monitorArgs(srv, st2, 1, "--log", "chain:"+stranger.idHex+":e1"), "witnesses")
+	if !strings.Contains(out, "not witnessed") {
+		t.Fatalf("a chain that no checked member of the aggregate names was counted as covered: %s", out)
+	}
+}
+
+// N5: when the bundle holds the signed closing statement of the closed aggregate log (epoch-closing), the verifier checks it: signed under
+// the old origin by a key of the trust file, and naming exactly the head, the successor and the epoch of the cosigned closes line.
+func TestABundleChecksTheSignedClosingStatementOfTheClosedAggregateLog(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mode string // "none", "good", "wrongkey", "othersuccessor", "otherroot", "otherepoch", "garbage"
+		ok   bool
+		want string
+	}{
+		{"no statement in the bundle", "none", true, "holds no signed closing statement"},
+		{"a good statement", "good", true, "(epoch-closing) verifies under a key of the trust file"},
+		{"signed by a key that is not the log's", "wrongkey", false, "not signed under the name of that log by a key of the trust file"},
+		{"names another successor", "othersuccessor", false, "the head the cluster signed is not the head the witnesses recorded"},
+		{"names another root", "otherroot", false, "the head the cluster signed is not the head the witnesses recorded"},
+		{"names another epoch", "otherepoch", false, "the head the cluster signed is not the head the witnesses recorded"},
+		{"is not a note", "garbage", false, "closing statement"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, a, b := stdWorld(t)
+			ws := newTestWitnesses(3)
+			setPolicy(t, w.trust, ws, 3, 24*time.Hour)
+			oldRel := "a/" + w.aggID
+			oldOrigin := w.prefix + "/" + oldRel
+			oldRaw, err := os.ReadFile(w.logDir(oldRel) + "/checkpoint")
+			if err != nil {
+				t.Fatal(err)
+			}
+			oldCP, err := checkpoint.Parse([]byte(strings.SplitN(string(oldRaw), "\n\n", 2)[0] + "\n"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			sum := sha256.Sum256([]byte("the aggregate id of epoch 2"))
+			w.aggID = hex.EncodeToString(sum[:])
+			w.leaves, w.aggEnc = nil, nil
+			w.appendRound(10_000_000, member(a, 3, 0), member(b, 2, 0))
+			w.appendRound(20_000_000, member(a, 5, 0), member(b, 3, 0))
+			rel := "a/" + w.aggID
+			origin := w.prefix + "/" + rel
+			raw, err := os.ReadFile(w.logDir(rel) + "/checkpoint")
+			if err != nil {
+				t.Fatal(err)
+			}
+			text := strings.SplitN(string(raw), "\n\n", 2)[0] + "\n"
+			cl := witness.Closing{Old: oldOrigin, Size: oldCP.Size, Root: oldCP.Root, New: origin, Epoch: 2}
+			text += strings.Join(cl.Extensions(), "\n") + "\n"
+			note := cosign(t, signText(text, origin, w.s1), ws, same(time.Date(2026, 11, 19, 11, 30, 0, 0, time.UTC), 3))
+			w.put(rel+"/checkpoint", []byte(note))
+			// the statement of the old log
+			st, signWith := cl, w.s1
+			switch tc.mode {
+			case "wrongkey":
+				signWith = w.s2
+			case "othersuccessor":
+				st.New = origin + "x"
+			case "otherroot":
+				st.Root[0] ^= 1
+			case "otherepoch":
+				st.Epoch = 3
+			}
+			switch tc.mode {
+			case "none":
+			case "garbage":
+				w.put(oldRel+"/epoch-closing", []byte("this is not a note"))
+			default:
+				w.put(oldRel+"/epoch-closing", []byte(signText(st.Text(), oldOrigin, signWith)))
+			}
+			w.bundleJSON()
+			if tc.ok {
+				out := wantRun(t, 0, w.bundleArgs(), "VERIFIED:")
+				if !strings.Contains(out, tc.want) {
+					t.Fatalf("%s", out)
+				}
+				return
+			}
+			out := wantRun(t, 1, w.bundleArgs(), "witnesses")
+			if !strings.Contains(out, tc.want) {
+				t.Fatalf("%s", out)
+			}
+		})
+	}
+}
