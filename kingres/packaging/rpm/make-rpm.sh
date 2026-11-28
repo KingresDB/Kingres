@@ -199,5 +199,8 @@ if [ "${lint}" -eq 1 ]; then
     command -v rpmlint >/dev/null || die "rpmlint is not installed"
     # rpmlint exits non-zero for errors only; warnings are listed (the accepted ones are
     # filtered in rpmlintrc, each with its reason).
-    rpmlint -f "${here}/rpmlintrc" "${rpm_file}" | tee "${out}/rpmlint.txt" || die "rpmlint reported errors (see ${out}/rpmlint.txt)"
+    # rpmlint 1.x (el9) takes the filter file with -f, rpmlint 2.x (el10, Fedora) with -r.
+    if rpmlint --help 2>&1 | grep -q -- "-r RPMLINTRC"; then rc_opt=-r; else rc_opt=-f; fi
+    rpmlint --version | head -1 | tee "${out}/rpmlint.txt"
+    rpmlint "${rc_opt}" "${here}/rpmlintrc" "${rpm_file}" | tee -a "${out}/rpmlint.txt" || die "rpmlint reported errors (see ${out}/rpmlint.txt)"
 fi
