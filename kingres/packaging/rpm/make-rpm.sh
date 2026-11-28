@@ -224,7 +224,21 @@ if [ "${lint}" -eq 1 ]; then
     # rpmlint 1.x (el9) takes the filter file with -f, rpmlint 2.x (el10, Fedora) with -r.
     # The filters are one list for both: a filter that one version of rpmlint never reports (it has no such
     # check) is not an error (--ignore-unused-rpmlintrc, rpmlint 2 only).
-    if rpmlint --help 2>&1 | grep -q -- "-r RPMLINTRC"; then rc_opt=(-r "${here}/rpmlintrc" --ignore-unused-rpmlintrc); else rc_opt=(-f "${here}/rpmlintrc"); fi
+    # The help text is read into a variable first (a pipe into grep -q under pipefail can fail on SIGPIPE).
+    lint_help="$(rpmlint --help 2>&1 || true)"
+    case "${lint_help}" in
+        *"-r RPMLINTRC"*) rc_opt=(-r "${here}/rpmlintrc" --ignore-unused-rpmlintrc) ;;
+        *)                rc_opt=(-f "${here}/rpmlintrc") ;;
+    esac
+    # rpmlint may come from a repository that is not the distribution's (EPEL on el10): it checks a COPY of
+    # the package, and the package that is delivered must be the same bytes afterwards.
+    sum_before="$(sha256sum "${rpm_file}" | cut -d' ' -f1)"
+    lint_dir="${work}/lint-copy"
+    rm -rf "${lint_dir}"
+    mkdir -p "${lint_dir}"
+    cp "${rpm_file}" "${lint_dir}/"
     rpmlint --version | head -1 | tee "${out}/rpmlint.txt"
-    rpmlint "${rc_opt[@]}" "${rpm_file}" | tee -a "${out}/rpmlint.txt" || die "rpmlint reported errors (see ${out}/rpmlint.txt)"
+    rpmlint "${rc_opt[@]}" "${lint_dir}/$(basename "${rpm_file}")" | tee -a "${out}/rpmlint.txt" || die "rpmlint reported errors (see ${out}/rpmlint.txt)"
+    [ "$(sha256sum "${rpm_file}" | cut -d' ' -f1)" = "${sum_before}" ] || die "the package changed while rpmlint ran"
+    echo "package sha256 before and after rpmlint: ${sum_before}" | tee -a "${out}/rpmlint.txt"
 fi

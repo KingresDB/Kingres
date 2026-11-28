@@ -156,6 +156,11 @@ echo "extension" >"${repo}/contrib/kingres_x/kingres_x.control"
 mkdir -p "${repo}/kingres/packaging/rpm" "${repo}/kingres/packaging/build"
 for f in rpm/Dockerfile rpm/make-rpm.sh rpm/kingres.spec rpm/builder-packages.sh build/man-pages.sh; do echo "stand-in" >"${repo}/kingres/packaging/${f}"; done
 # the targets of the RPM: three, so that a missing one is noticed (the images and the hashes are made up)
+printf '# minimum list of the test repository
+el9
+el10
+fc45
+' >"${repo}/kingres/packaging/rpm/targets-minimum.txt"
 h64="$(printf 'a%.0s' $(seq 1 64))"
 printf '# targets of the test repository
 el9 .el9 almalinux:9@sha256:%s rhel
@@ -202,7 +207,7 @@ checks="${run}/checks.txt"
 write_checks() { # COMMIT18 COMMIT19 [CHECK_TO_LEAVE_OUT]
     {
         echo "# a record written by hand"
-        for k in tree-build core-regress extension-suites integration package-deb package-rpm-el9 package-rpm-el10 package-rpm-fc45 package-image package-compose; do
+        for k in tree-build core-regress extension-suites integration package-deb package-rpm-el9 package-rpm-el10 package-rpm-fc45 package-rpm-selinux-el9 package-rpm-selinux-el10 package-rpm-selinux-fc45 package-image package-compose; do
             [ "${k}" = "${3:-}" ] || echo "$1 18 ${k} pass"
             echo "$2 19 ${k} pass"
         done
@@ -327,6 +332,32 @@ tg checkout -q kingres-18
 write_checks "${c18}" "${c19_otherimg}"
 release --version "${version}" --commit18 "${c18}" --commit19 "${c19_otherimg}" --checks-file "${checks}" --work "${run}/work" --out "${run}/o13e" --dry-run
 if [ "${rc}" -ne 0 ] && has "the target el10 differs from kingres-18 in kingres/packaging/rpm/targets.txt"; then pass "refused: a commit with another pinned image for a target than kingres-18"; else fail "other image in a commit: rc ${rc}"; fi
+# the minimum list of targets: a target that the list names and targets.txt lacks must not be dropped silently
+tg checkout -q kingres-18
+tg reset -q --hard "${c18}"
+printf 'fc46\n' >>"${repo}/kingres/packaging/rpm/targets-minimum.txt"
+tg add -A
+tg commit -q -m "kingres-18: the minimum list names fc46"
+c18_min="$(tg rev-parse HEAD)"
+tg checkout -q kingres-19
+tg reset -q --hard "${c19}"
+printf 'fc46\n' >>"${repo}/kingres/packaging/rpm/targets-minimum.txt"
+tg add -A
+tg commit -q -m "kingres-19: the minimum list names fc46"
+c19_min="$(tg rev-parse HEAD)"
+tg checkout -q kingres-18
+write_checks "${c18_min}" "${c19_min}"
+release --version "${version}" --commit18 "${c18_min}" --commit19 "${c19_min}" --checks-file "${checks}" --work "${run}/work" --out "${run}/o13f" --dry-run
+if [ "${rc}" -ne 0 ] && has "the RPM target fc46 is in kingres/packaging/rpm/targets-minimum.txt but not in targets.txt of kingres-18" && has "--drop-rpm-target fc46"; then pass "refused: a target of the minimum list is missing from targets.txt (no silent drop)"; else fail "minimum list: rc ${rc}"; fi
+release --version "${version}" --commit18 "${c18_min}" --commit19 "${c19_min}" --checks-file "${checks}" --work "${run}/work" --out "${run}/o13g" --dry-run --drop-rpm-target fc46
+if [ "${rc}" -eq 0 ] && has "WARNING  the RPM target fc46 is in targets-minimum.txt but not in targets.txt" && has "NO fc46 RPM is built"; then pass "with --drop-rpm-target fc46 the drop goes on with a loud warning"; else fail "drop flag: rc ${rc}"; fi
+release --version "${version}" --commit18 "${c18_min}" --commit19 "${c19_min}" --checks-file "${checks}" --work "${run}/work" --out "${run}/o13h" --dry-run --drop-rpm-target fc46 --drop-rpm-target el9
+if [ "${rc}" -ne 0 ] && has "--drop-rpm-target el9: el9 is still in targets.txt"; then pass "refused: --drop-rpm-target names a target that is still built"; else fail "drop of a present target: rc ${rc}"; fi
+tg checkout -q kingres-19
+tg reset -q --hard "${c19}"
+tg checkout -q kingres-18
+tg reset -q --hard "${c18}"
+write_checks "${c18}" "${c19}"
 tg checkout -q kingres-19
 tg reset -q --hard "${c19}"
 write_meson 19rc2 "${version}"
@@ -390,6 +421,10 @@ check "the plan names the RPM of every target for both majors" bash -c 'for d in
 { echo "# a failed rpm check"; cat "${checks}"; echo "${c18} 18 package-rpm-el10 fail the upgrade step failed"; } >"${checks}.rpmfail"
 release --version "${version}" --commit18 "${c18}" --commit19 "${c19}" --checks-file "${checks}.rpmfail" --key-file "${keyfile}" --work "${run}/work" --out "${run}/o10g" --dry-run
 if [ "${rc}" -ne 0 ] && has "check package-rpm-el10 on PostgreSQL 18: fail"; then pass "refused: the package-rpm check of one target failed"; else fail "package-rpm failed: rc ${rc}"; fi
+grep -v ' package-rpm-selinux-el9 ' "${checks}" >"${checks}.nosel"
+release --version "${version}" --commit18 "${c18}" --commit19 "${c19}" --checks-file "${checks}.nosel" --key-file "${keyfile}" --work "${run}/work" --out "${run}/o10h" --dry-run
+if [ "${rc}" -ne 0 ] && has "check package-rpm-selinux-el9 on PostgreSQL 18: missing" && ! has "check package-rpm-el9 on PostgreSQL 18: missing"; then pass "refused: the SELinux analysis of one target is not recorded although its life cycle test is"; else fail "selinux check missing: rc ${rc}"; fi
+rm -f "${checks}.nosel"
 rm -f "${checks}.norpm" "${checks}.rpmfail"
 
 note "release with --skip-images --skip-rpm and no docker"

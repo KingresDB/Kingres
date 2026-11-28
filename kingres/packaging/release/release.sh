@@ -47,6 +47,8 @@
 #   --skip-images      do not build the container images (the build machine has no
 #                      Docker); the package-image and package-compose checks are then
 #                      not required, and the notes say the images were not built
+#   --drop-rpm-target NAME  say that a target of rpm/targets-minimum.txt that is missing from targets.txt is dropped on purpose (repeatable);
+#                      without it the release is refused; with it a warning is printed and the notes name the drop
 #   --skip-rpm         do not build the RPMs (the build machine has no Docker, which the RPM
 #                      build needs: it builds in a container of each target); the package-rpm-<target>
 #                      check is then not required, and the notes say the RPMs were not built
@@ -121,6 +123,8 @@ work="${HOME}/kingres-release-work"
 revision=1
 skip_images=0
 skip_rpm=0
+drop_rpm_targets=()
+dropped_notes=""
 sign_tags=0
 dry_run=0
 
@@ -140,6 +144,7 @@ while [ "$#" -gt 0 ]; do
         --revision)    need_value "$1" "$#"; revision="$2"; shift 2 ;;
         --skip-images) skip_images=1; shift ;;
         --skip-rpm)    skip_rpm=1; shift ;;
+        --drop-rpm-target) need_value "$1" "$#"; drop_rpm_targets+=("$2"); shift 2 ;;
         --sign-tags)   sign_tags=1; shift ;;
         --dry-run)     dry_run=1; shift ;;
         *) die "unknown argument '$1' (see the header of this script)" ;;
@@ -358,6 +363,31 @@ if [ "${skip_rpm}" -eq 0 ] && [ -n "${actual18}" ]; then
     else
         gate_pass "the RPM targets of kingres-18: ${rpm_targets[*]}"
     fi
+    # The minimum list of targets (rpm/targets-minimum.txt of kingres-18): a line deleted from targets.txt must not silently drop a
+    # target from the release and from the required checks.  --drop-rpm-target NAME says the drop is meant; it is warned about loudly.
+    min_text="$(g show "${actual18}:kingres/packaging/rpm/targets-minimum.txt" 2>/dev/null || true)"
+    if [ -z "$(printf '%s' "${min_text}" | grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' || true)" ]; then
+        gate_fail "kingres-18 (${actual18:0:12}) has no usable kingres/packaging/rpm/targets-minimum.txt, the list of the targets a release must carry (or give --skip-rpm)"
+    fi
+    while read -r mt _; do
+        [ -n "${mt}" ] || continue
+        found=0
+        for known in "${rpm_targets[@]}"; do [ "${known}" = "${mt}" ] && found=1; done
+        [ "${found}" -eq 0 ] || continue
+        dropped=0
+        for dt in "${drop_rpm_targets[@]}"; do [ "${dt}" = "${mt}" ] && dropped=1; done
+        if [ "${dropped}" -eq 1 ]; then
+            printf 'WARNING  the RPM target %s is in targets-minimum.txt but not in targets.txt; --drop-rpm-target says that is meant: NO %s RPM is built and no %s check is required\n' "${mt}" "${mt}" "${mt}"
+            dropped_notes="${dropped_notes}${mt} "
+        else
+            gate_fail "the RPM target ${mt} is in kingres/packaging/rpm/targets-minimum.txt but not in targets.txt of kingres-18: the release would silently lose it (restore the line, or give --drop-rpm-target ${mt} if dropping it is meant)"
+        fi
+    done < <(printf '%s\n' "${min_text}" | grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' || true)
+    for dt in "${drop_rpm_targets[@]}"; do
+        found=0
+        for known in "${rpm_targets[@]}"; do [ "${known}" = "${dt}" ] && found=1; done
+        [ "${found}" -eq 0 ] || gate_fail "--drop-rpm-target ${dt}: ${dt} is still in targets.txt; remove the line first, or do not drop it"
+    done
 fi
 
 # ---- gate 7: the record of the final checks ---------------------------------
@@ -365,7 +395,7 @@ required18="tree-build core-regress extension-suites integration package-deb"
 if [ "${skip_rpm}" -eq 0 ]; then
     # one check per target: the install, upgrade, conflict, removal and reinstall life cycle (test-rpm.sh) and the SELinux policy
     # analysis (test-rpm-selinux.sh) on that target
-    for t in "${rpm_targets[@]}"; do required18="${required18} package-rpm-${t}"; done
+    for t in "${rpm_targets[@]}"; do required18="${required18} package-rpm-${t} package-rpm-selinux-${t}"; done
 fi
 required19="${required18}"
 if [ "${skip_images}" -eq 0 ]; then
@@ -617,6 +647,13 @@ for m in 18 19; do
         artifact_lines="${artifact_lines}- \`pg${m}/${tarball}\` (\`docker load\`, image \`${!img}\`)"$'\n'
     fi
 done
+if [ -n "${dropped_notes}" ]; then
+    printf '
+WARNING: RPM targets dropped on purpose (--drop-rpm-target): %s
+' "${dropped_notes}"
+    artifact_lines="${artifact_lines}- RPM targets **dropped on purpose** for this release (--drop-rpm-target): ${dropped_notes}"$'
+'
+fi
 if [ "${skip_rpm}" -eq 1 ]; then
     printf '\nSKIPPED: RPMs (--skip-rpm). Nothing in %s is an RPM.\n' "${out}"
     artifact_lines="${artifact_lines}- RPMs: **not built** for this release (the build machine has no Docker)."$'\n'

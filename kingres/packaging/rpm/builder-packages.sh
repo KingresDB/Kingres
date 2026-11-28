@@ -71,8 +71,21 @@ esac
 if [ "${target}" = el10 ]; then
     dnf -y install epel-release
     dnf config-manager --set-disabled epel
+    # What the install of rpmlint adds is logged, and no package that was there before (every build tool is) may
+    # be replaced or removed by it: the list of name-version-release before must be a subset of the list after.
+    rpm -qa --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}\n' | sort >/opt/kingres-build/packages-before-epel.txt
     dnf -y --setopt=install_weak_deps=False --enablerepo=epel install rpmlint
     dnf config-manager --set-disabled epel
+    rpm -qa --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}\n' | sort >/opt/kingres-build/packages-after-epel.txt
+    echo "packages the EPEL step added:"
+    comm -13 /opt/kingres-build/packages-before-epel.txt /opt/kingres-build/packages-after-epel.txt | sed 's/^/  /'
+    replaced="$(comm -23 /opt/kingres-build/packages-before-epel.txt /opt/kingres-build/packages-after-epel.txt)"
+    if [ -n "${replaced}" ]; then
+        echo "builder-packages.sh: the EPEL step replaced or removed builder packages:" >&2
+        printf '  %s\n' ${replaced} >&2
+        exit 1
+    fi
+    echo "no builder package was replaced or removed by the EPEL step"
     dnf -y repolist enabled
 fi
 dnf clean all

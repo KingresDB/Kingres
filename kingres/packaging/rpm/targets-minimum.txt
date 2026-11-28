@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+#
+# The targets a release must carry: one name per line.  release.sh refuses a release whose
+# targets.txt (kingres-18) lacks one of them, unless --drop-rpm-target NAME is given for it (which
+# prints a loud warning and puts the drop into the notes).  A target is added here when the
+# project promises it to users; removing a line is a decision of the same weight and is reviewed.
+# Fedora releases that reach end of life are dropped with --drop-rpm-target in the release that
+# stops building them, and removed from this file in the same commit that drops them from the docs.
+el9
+el10
+fc44
+fc45

@@ -171,7 +171,7 @@ else
     tail -20 "${tmp}/download.log"
 fi
 docker network disconnect bridge "${name}" >/dev/null 2>&1 || true
-check "the container has no network now" sh_ '! curl -sS -m 5 -o /dev/null https://github.com/ 2>/dev/null'
+check "the container has no network now (neither a name nor an address answers)" sh_ '! curl -sS -m 5 -o /dev/null https://github.com/ 2>/dev/null && ! curl -sS -m 5 -o /dev/null https://1.1.1.1/ 2>/dev/null'
 if x dnf -y --cacheonly install /var/tmp/kingres.rpm >"${tmp}/install.log" 2>&1; then
     pass "dnf install of the package (no network)"
 else
@@ -255,6 +255,12 @@ check "no /usr/bin/psql was installed by the package" sh_ "! rpm -ql ${pkg} | gr
 check "no linked name without the prefix (other than kingresd)" \
     sh_ "[ -z \"\$(rpm -ql ${pkg} | grep '^/usr/bin/' | grep -v '^/usr/bin/kingres')\" ]"
 check "man pages are in the package" sh_ "rpm -ql ${pkg} | grep -q man8/kingresd.8.gz && rpm -ql ${pkg} | grep -q man1/kingres-psql.1.gz"
+check "kingres-cli runs" sh_ 'kingres-cli version | grep -q "^kingres-cli "'
+check "kingres-cli is the file of /opt/kingres/bin, linked from /usr/bin, and both belong to the package" sh_ \
+    "[ \"\$(readlink /usr/bin/kingres-cli)\" = /opt/kingres/bin/kingres-cli ] && [ -x /opt/kingres/bin/kingres-cli ] && rpm -qf /usr/bin/kingres-cli | grep -q ^${pkg}-${rpm_vr}\.x86_64 && rpm -qf /opt/kingres/bin/kingres-cli | grep -q ^${pkg}-${rpm_vr}\.x86_64"
+check "every manual page of the commands is installed, has a NAME and a text (kingres-cli(1) included)" sh_ \
+    'for p in "1 kingres-cli" "1 kingres-verify" "8 kingresd" "1 kingres-psql"; do set -- $p; f=/usr/share/man/man$1/$2.$1.gz; zcat "$f" | grep -q "^\.SH NAME" || { echo "no page $f"; exit 1; }; [ "$(zcat "$f" | wc -c)" -gt 200 ] || { echo "short page $f"; exit 1; }; done'
+check "the kingres-cli manual page is owned by the package" sh_ "rpm -qf /usr/share/man/man1/kingres-cli.1.gz | grep -q ^${pkg}-${rpm_vr}\.x86_64"
 check "rpm -V finds nothing changed in the package's files (the data directory and settings aside)" sh_ \
     "! rpm -V ${pkg} | grep -v ' c /etc/kingres/' | grep -q ."
 
