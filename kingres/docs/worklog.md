@@ -8,6 +8,22 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-11-28 (branch p15-merge): phase 15 merged onto the released base
+
+### What was done
+
+- `p15-shard` (which holds `p15-cp` and `p15-web`) and `p15-design` merged into `kingres-18` after release 0.1.0. Conflicts kept both sides: the test list of `kingres_shard`, the task exclusions of the import and of the preload list, the allowed skips, the ADR index, the changelog, the contract changelog and checker.
+- **Renumbering.** REST contract **0.35.0** (192 operations, 153 paths; the placeholders 0.30.0 and 0.33.0 are gone from the files that phase 15 added: openapi, generated Go and console types, the contract checker, the README of the contract and of the control plane, the console, ops.ContractRevision). sysdb migration **0046** (0045 is the import exclusion of the release). `kingres_shard` 0.10 installs from the released 0.9 script, which is byte-identical to the tag (`git diff kingres-0.1.0-pg18 -- contrib/kingres_shard/kingres_shard--0.9.sql` is empty); the 0.10 install script was generated again from it, so every fix that kingres-18 made to the 0.9 pieces is in 0.10 (the old 0.10 script was built from the 0.9 text of the old base and lacked the move-start lock and the orphan blockers).
+- **Security rule.** The tasks, the preload topology and the feature use read the schema `kingres` only after `extguard` has found the extension and its schema trusted.
+- **Small findings.** The comment on `partition_method` is corrected for 0.10 only, by the generator. The two seconds of the confirmation question in `recovery.c` are intended (a no is kept for the next pass); the code says so. The configuration of the cluster refuses `allow_unlisted_extensions` and `fixture_extensions`. The cluster test of the preload order skips while the registry has no library outside the fixed head.
+- ADR 0029 accepted; the open questions of the design answered with the owner's decisions of 2026-11-25; the status of the increments is honest (3, the lock enforcement of the other extensions, 7, 8, 9 and 10 are not built; 11 is not planned).
+
+### How it was verified
+
+`kingres_shard` TAP 259 files (60 636 tests on 18, 60 686 on 19) and regress 26 of 26 on both majors; Go unit tests 72 packages (Windows) and 63 + 9 packages in WSL on both majors; Go integration of the extension, sysdb, task, rebalance, membership, instance, cluster, httpapi and kingresd packages on both majors; the whole clustertest package once per major (219 tests; failures were load and were rerun alone, see the report); console typecheck, lint, api:check, 2254 unit tests, build.
+
+---
+
 ## 2026-11-24 (branch p15-shard): the security review of the extension side of phase 15, fixed
 
 Work after the first release; it is not merged into g2. The review (four medium and seven low findings, none critical or high) was by code reading; each finding has its commit, a test that fails before it and a mutant check.
