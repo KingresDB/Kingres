@@ -1399,6 +1399,47 @@ An aggregate log that an epoch change closed need not be cosigned at its head. `
 copied into its output. A checkpoint that fails the policy does not move the state, and the poll ends at that finding. The state files hold
 the log's own signature lines only, as before: their format did not change, and a state written by an earlier version is read as it was.
 
+## The notary: the notary policy, `notary check` (phase 8, multi-node ledger, layer 2)
+
+The notary (`kingres-notary`, [README](../notary/README.md)) is a BFT network that records the signed checkpoints of ledger logs. `kingres-verify` reads its **registration proofs** with the standard library only: the module has no dependency, imports no CometBFT code, and a test keeps it so. The encodings of CometBFT v0.38 that a light client needs (the header hash, the canonical precommit, the validator set hash, the Ed25519 commit signatures and the RFC 9162 audit path of the registry) are written in `notaryproof/` and tested against what real validators produced (`testdata/notary`, written by the network tests of the notary module) and against CometBFT's own hashes there.
+
+### What a proof shows, and what it does not
+
+A proof says: in the state of the notary after block *H-1*, this log was registered at this size and root. It carries the registry entry and its audit path, the header of block *H*, its commit and the validator set. `kingres-verify` checks, in this order: the chain id is the pinned one; the pin is younger than its trust period; **the validator set is exactly the pinned one** (anything else, a validator added, removed or re-weighted, is refused with the message to refresh the pinned set from a channel you trust, never from the proof: the long-range rule); the header names that set; the commit is for that header and carries valid Ed25519 precommits of validators holding **more than two thirds** of the voting power (a vote for nil, an absent one, a repeated one or one of an unknown address does not count); the entry leads to the application hash of the header; the block is not older than `max_notary_age`.
+
+It does **not** show that the validators are independent of the operator of the log (a four-validator network run by one party tolerates faults, not that party: the output says "no independent validator" unless your trust file says otherwise), that this is the latest registration (it is the state at one block, judged by that block's age), or that the data is right. A registered log whose key signed two checkpoints of one size is **failed** (the notary froze it and kept both notes).
+
+### The notary policy of the trust file
+
+An optional member of the trust file (a verifier older than this release refuses such a file):
+
+```
+"notary_policy": {
+  "chain_id": "kingres-notary",
+  "validators": [ {"pub_key": "<base64 Ed25519 key>", "power": 10, "name": "validator0"}, ... ],
+  "pinned_at": "2026-11-28T12:00:00Z",
+  "trust_period": "720h",
+  "max_notary_age": "24h",
+  "operator": "who runs the validators",
+  "independent_of_log_operator": false
+}
+```
+
+`pinned_at` and `trust_period` are the weak-subjectivity rule: a set pinned longer ago than the trust period is not trusted until you refresh it (status 1, step `notary`). With a notary policy, every **aggregate** log that a command judges (`checkpoint`, `aggregate`, `bundle verify`, `monitor`) must be covered by a proof of exactly that checkpoint (size and root): a missing proof, a proof of another set, a stale block, a registered head that is older, newer or different, and a recorded equivocation are failures at the step `notary`, exit status 1, like a bad signature. A chain log judged on its own fails (`not notarised`); inside a bundle it is covered through its aggregate, as with witnesses. Without a notary policy the output only says "notary: not checked".
+
+The proof is read from `--notary-proof FILE`, or from `notary-proof.json` beside the checkpoint of the log (a bundle carries one beside each aggregate checkpoint; `kingres-notary proof -o` makes the file). `--require-notary` fails a trust file that has no policy. `--as-of TIME` judges the age of the block and the pin at that time (an archive; the output says so), `--as-of cosigned` does not judge the age.
+
+### `notary check`
+
+```
+kingres-verify notary check PROOF --trust FILE [--origin ORIGIN] [--as-of TIME|cosigned] [--now TIME] [--json]
+kingres-verify notary check PROOF --trust FILE --log aggregate:<id> --note NOTE_FILE [...]
+```
+
+Without `--note` it verifies the proof against the policy and prints the registration. With `--note` and `--log` the checkpoint is verified like the `checkpoint` command does and must be the head the proof registers. A trust file without a notary policy fails. Exit status: 0 verified, 1 failed (step `notary`), 2 usage or input error; the same as the other commands.
+
+Not built: a proof for an older checkpoint than the registered head (the notary keeps the head only, so a bundle's checkpoint must be the registered one; a bundle made later needs a newer proof), copying `notary-proof.json` in `bundle fetch`, and following validator-set changes by a chain of proofs (a changed set is a refresh of the pin).
+
 ## Limits and memory
 
 The files the verifier reads come from a database server, a publisher or a directory somebody
