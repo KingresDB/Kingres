@@ -131,7 +131,7 @@ var refusedByPolicy = map[string]instance.Reason{
 	"full_page_writes":                        {Code: instance.ReasonUnsafe, Text: "with it off a crash can corrupt a server that the cluster believes holds acknowledged commits."},
 	"kingres_shard.fault_injection":           {Code: instance.ReasonDeveloper, Text: "a test hook of the sharding extension."},
 	"kingres_shard.fixture_extensions":        {Code: instance.ReasonDeveloper, Text: "a developer setting of the sharding extension, for the tests of the extension registry."},
-	"kingres_shard.allow_unlisted_extensions": {Code: instance.ReasonUnsafe, Text: "it is the escape hatch of the extension registry: it lets a superuser make an extension that nobody tested, on one node only; set it by hand in a configuration file on the server, never from here."},
+	"kingres_shard.allow_unlisted_extensions": {Code: instance.ReasonUnsafe, Text: "it is the escape hatch of the extension registry: it lets a superuser make an extension that nobody tested, on one node only; a superuser sets it in SQL on that node, never from here."},
 	"kingres_shard.forwarded":                 {Code: instance.ReasonSessionInternal, Text: "set by the router on forwarded sessions."},
 	"kingres_shard.forward_token":             {Code: instance.ReasonSessionInternal, Text: "set by the router on forwarded sessions."},
 }
