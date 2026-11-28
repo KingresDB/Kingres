@@ -1,0 +1,79 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!-- Copyright (c) 2026, RooyeKhat Media Co -->
+# kingres-witness
+
+A witness of the multi-node ledger (design `docs/design/phase8-multinode-ledger.md`, ADR 0033). It is a small standalone program that
+follows the checkpoints of one or more KingresDB ledger logs, cosigns a new checkpoint only when it is an extension of the last one it
+cosigned, and refuses a rollback or a fork. It implements C2SP `tlog-witness` (`add-checkpoint`, and the monitoring call) and signs with
+the Ed25519 checkpoint cosignature of C2SP `tlog-cosignature` (signed-note type 0x04). All decisions are made by the library
+`kingres/verifier/witness`, which the verifier and `kingresd` use too. Standard library only.
+
+## Commands
+
+    kingres-witness keygen -name <witness name> -out <key file>   # makes the key (mode 0600, never overwritten); prints the public vkey
+    kingres-witness run -config <file>
+    kingres-witness version
+
+The vkey that `keygen` prints (`<name>+<key id>+<base64>`) is what an auditor puts in a trust file. The key file holds the base64 of the
+32 byte seed; the program refuses to start when group or others can access it (on systems that have modes), when it is a link, or when it
+is not a seed. The seed is never logged or printed.
+
+## Configuration
+
+See `packaging/witness.example.json`. The file is read strictly (unknown member, duplicate origin, a log key that is not a valid
+Ed25519 point, trailing data: an error). Each log lists the origin and the public keys that sign its checkpoints under the name of the
+origin. `epochs: true` lets the witness accept a closing statement (an epoch change) for the log. A log that is not listed answers 404.
+
+| Call | Meaning |
+|---|---|
+| `POST /add-checkpoint` | tlog-witness: old size, proof, checkpoint; 200 cosignature line, 400, 403, 404, 409 (`text/x.tlog.size`), 422 |
+| `POST /kingres-close-log` | the project's call: a closing statement of an epoch (library `epoch.go`); the old log is closed, one successor only |
+| `GET /<sha256 of origin>/checkpoint` | tlog-witness monitoring: the latest cosigned checkpoint with the lines of the log and of this witness |
+| `GET /healthz` | `ok` |
+
+Limits: the body of `add-checkpoint` is at most `MaxRequestSize` of the library, a closing statement 64 KiB; a token bucket per
+source address (`per_ip_per_minute`, from the connection, never from a header) and per log (`per_origin_per_minute`); epoch changes have
+their own limits per address and hour and per log and day (`close_log_per_hour`, `close_log_per_day`; the day counter is kept in memory
+and starts again at a restart; the repeat of an accepted statement is free). Timeouts of the HTTP server are set. TLS is optional
+(`tls_cert`, `tls_key`); without it put the witness behind a TLS terminator.
+
+## State and durability
+
+One file for each log in `state_dir` (`<sha256 of origin>.json`): the size and root of the latest checkpoint it cosigned, the time, the
+note it serves, the epoch records. A state is written to a temporary file, synced, renamed over the old one and the directory is synced
+**before** the answer is sent, under a lock for the log, so two requests for one log never race and a cosignature is never given for a
+position a restart could forget. A state file that does not parse, or does not fit its name, stops the start with a message: the witness
+would otherwise cosign from a forgotten position. `evidence.log` (and one older `evidence.log.1`, rotated at `evidence_max_bytes`) holds,
+as JSON lines, every request that was refused although the log's signature on it was valid (a fork, a rollback, growth of a closed log, a
+second successor), with the note as sent: it can prove that the log misbehaved. A request whose signature does not verify is not kept.
+
+## What it proves, and what it does not
+
+- A cosignature says: at the time in it, this witness had seen this checkpoint and that it extends everything the witness cosigned before
+  for the log. A verifier that requires `k` of `n` witnesses (`2k - n > f`) and checks the age of the cosignatures learns that the
+  history it is shown is the one `k` witnesses saw.
+- It proves nothing about the data, and nothing about independence. **A witness run by the project, or by the operator of the cluster it
+  watches, is in the trust domain of that operator**: it shows that the formats, the quorum and freshness rules, the epoch rules and the
+  failure handling work, not that the operator cannot show two histories. Only witnesses of other organisations constrain the operator.
+  The trust file marks each witness `independent_of_log_operator`; the verifier and the console say how many are.
+- The cosignature time is this machine's clock, the only freshness signal. Keep it right (NTP).
+- **A witness must never be restored from a backup, and its state must not be copied or rolled back.** An old state makes it forget a
+  larger checkpoint it cosigned and lets it cosign a fork. Replace a lost witness by a new one with a new key (and a new entry in the
+  trust files). The key file and the state directory are therefore not part of any backup recipe of the package.
+
+## Packaging notes (deb and rpm, not added to the packaging scripts yet)
+
+- Binary `/usr/bin/kingres-witness`, built as `kingres/verifier/scripts/build-one.sh` builds the verifier (CGO off, `-trimpath`,
+  `-buildvcs=false`, `-ldflags "-s -w -buildid= -X main.version=<version>"`, `GOFLAGS=-mod=readonly`, `GOWORK=off`, `GOENV=off`, the
+  micro-architecture level pinned); the module `kingres/witness` needs `../verifier` (a `replace`), so the build runs in the tree.
+  A `build-one.sh` for this module (a copy with `./cmd/kingres-witness`) and a release file next to the verifier's are the follow-up.
+- A system user and group `kingres-witness` (no login, no home), created by the postinst.
+- Directories: `/etc/kingres-witness` (0750, owner root, group kingres-witness), `/var/lib/kingres-witness` (0700, owner kingres-witness;
+  the unit's `StateDirectory` makes it).
+- `/etc/kingres-witness/witness.json` as a conffile (from `packaging/witness.example.json`, with placeholders that make `run` fail until
+  edited, which is wanted), `witness.key` NOT shipped and NOT a conffile: created by the postinst or by the operator with `keygen`
+  (0600, owner kingres-witness), and not removed by `purge` without a question, since losing it means a new witness.
+- `/lib/systemd/system/kingres-witness.service` from `packaging/kingres-witness.service`; not enabled or started by the postinst (the
+  config must be edited first); `postrm purge` removes the state only when the operator asked.
+- The package must not be in any backup or snapshot rule of the state directory; the README of the package repeats the paragraph above.
+- Lintian/rpmlint: a statically linked Go binary (the same override as `kingres-verify`), a unit with hardening, no setuid.
