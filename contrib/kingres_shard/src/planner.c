@@ -1518,45 +1518,6 @@ check_marker_extensions(const char *marker_ext, const char *used)
 	}
 }
 
-/*
- * The analysis of a fragment that has shipped relations is made with the keys that the marker names (the column that the rows of
- * each shipped relation were routed by), and only with them: the keys are cleared whatever happens.
- */
-static bool
-query_fragment_analyze_keys(Query *q, KsQueryFragment *qf, const char **why, const int *keys, int nkeys)
-{
-	bool		ok;
-
-	kingres_shard_pushdown_set_ship_keys(keys, nkeys);
-	PG_TRY();
-	{
-		ok = kingres_shard_query_fragment_analyze(q, qf, why);
-	}
-	PG_FINALLY();
-	{
-		kingres_shard_pushdown_set_ship_keys(NULL, 0);
-	}
-	PG_END_TRY();
-	return ok;
-}
-
-static bool
-partial_fragment_analyze_keys(Query *q, KsQueryFragment *qf, const char **why, const int *keys, int nkeys)
-{
-	bool		ok;
-
-	kingres_shard_pushdown_set_ship_keys(keys, nkeys);
-	PG_TRY();
-	{
-		ok = kingres_shard_partial_fragment_analyze(q, qf, why);
-	}
-	PG_FINALLY();
-	{
-		kingres_shard_pushdown_set_ship_keys(NULL, 0);
-	}
-	PG_END_TRY();
-	return ok;
-}
 
 /*
  * plan_forwarded
@@ -1621,7 +1582,7 @@ plan_forwarded(Query *parse, const char *query_string, int cursorOptions,
 			const char *why = NULL;
 
 			if ((check_marker_installed_versions(marker_ext), true) &&
-				query_fragment_analyze_keys(parse, &qf, &why, marker_rk, marker_rp) &&
+				kingres_shard_query_fragment_analyze_keys(parse, &qf, &why, marker_rk, marker_rp) &&
 				(marker_rp == qf.pd.nshipped || (why = "the shipped relations of the text are not the ones the marker counts", false)) &&
 				(check_marker_extensions(marker_ext, qf.ext), true))
 			{
@@ -1664,7 +1625,7 @@ plan_forwarded(Query *parse, const char *query_string, int cursorOptions,
 			const char *why = NULL;
 
 			if ((check_marker_installed_versions(marker_ext), true) &&
-				partial_fragment_analyze_keys(parse, &qf, &why, marker_prk, marker_prp) &&
+				kingres_shard_partial_fragment_analyze_keys(parse, &qf, &why, marker_prk, marker_prp) &&
 				(marker_prp == qf.pd.nshipped || (why = "the shipped relations of the text are not the ones the marker counts", false)) &&
 				(check_marker_extensions(marker_ext, qf.ext), true))
 			{
@@ -2346,7 +2307,7 @@ kingres_shard_text_accepted_rk(const char *body, Query *sent, bool partial, cons
 		return false;
 	}
 	rq = linitial_node(Query, rewritten);
-	if (partial ? !partial_fragment_analyze_keys(rq, &qf, why, keys, nkeys) : !query_fragment_analyze_keys(rq, &qf, why, keys, nkeys))
+	if (partial ? !kingres_shard_partial_fragment_analyze_keys(rq, &qf, why, keys, nkeys) : !kingres_shard_query_fragment_analyze_keys(rq, &qf, why, keys, nkeys))
 		return false;
 	if (ext != NULL)
 		*ext = qf.ext;

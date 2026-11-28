@@ -134,7 +134,25 @@ typedef struct PdCtx
 	KsPdRel   **by_rti;			/* the relation of each range table index, or NULL */
 	int			nrtes;
 	int		   *uf;				/* union-find over range table indexes (key variables) */
+	List	   *unions;			/* of PdUnion: every union made, so that the arms of an outer join can be checked when the whole tree is walked */
+	List	   *arms;			/* of PdArms: the two arms of every outer join */
+	int			njoins;			/* the outer joins met so far */
 } PdCtx;
+
+/* one equality that united two range table entries; join is the outer join whose ON clause it came from, or 0 */
+typedef struct PdUnion
+{
+	int			a;
+	int			b;
+	int			join;
+} PdUnion;
+
+typedef struct PdArms
+{
+	Bitmapset  *lset;
+	Bitmapset  *rset;
+	int			join;
+} PdArms;
 
 static bool
 pd_fail(PdCtx *c, const char *reason)
@@ -156,12 +174,25 @@ uf_find(PdCtx *c, int x)
 }
 
 static void
-uf_union(PdCtx *c, int a, int b)
+uf_union_of(PdCtx *c, int a, int b, int join)
 {
+	PdUnion    *u = palloc(sizeof(PdUnion));
+
+	u->a = a;
+	u->b = b;
+	u->join = join;
+	c->unions = lappend(c->unions, u);
 	a = uf_find(c, a);
 	b = uf_find(c, b);
 	if (a != b)
 		c->uf[a] = b;
+}
+
+/* an equality of a WHERE clause or of an inner join */
+static void
+uf_union(PdCtx *c, int a, int b)
+{
+	uf_union_of(c, a, b, 0);
 }
 
 /*
@@ -220,9 +251,9 @@ count_dist(PdCtx *c, Bitmapset *set)
 	return n;
 }
 
-/* How many classes of key equalities the distributed tables of a set of relations are in so far (a set with none is 0). */
+/* How many classes of key equalities the distributed tables of a set of relations are in by the union-find uf (a set with none is 0). */
 static int
-count_roots(PdCtx *c, Bitmapset *set)
+count_roots(PdCtx *c, int *uf, Bitmapset *set)
 {
 	int			roots[64];
 	int			n = 0;
@@ -235,7 +266,8 @@ count_roots(PdCtx *c, Bitmapset *set)
 
 		if (c->by_rti[x] == NULL || c->by_rti[x]->reference)
 			continue;
-		r = uf_find(c, x);
+		for (r = x; uf[r] != r; r = uf[r])
+			;
 		for (k = 0; k < n; k++)
 			if (roots[k] == r)
 				break;
@@ -304,6 +336,7 @@ pd_walk(PdCtx *c, Node *n)
 		List	   *conj = NIL;
 		ListCell   *lc;
 		bool		cross = false;
+		int			jid = 0;
 
 		if (c->reason != NULL)
 			return NULL;
@@ -333,10 +366,14 @@ pd_walk(PdCtx *c, Node *n)
 		 * class) are not made aligned by the equalities of this ON clause: (a CROSS JOIN b) LEFT JOIN c ON c.k = a.k AND c.k = b.k has
 		 * every pair of a row of a with a row of b, and a group only has the pairs of its own rows.
 		 */
-		if (count_roots(c, lset) > 1 || count_roots(c, rset) > 1)
 		{
-			pd_fail(c, "an outer join has an arm with distributed tables that are not joined on their distribution keys inside the arm (its ON clause does not pair them)");
-			return NULL;
+			PdArms	   *arms = palloc(sizeof(PdArms));
+
+			arms->lset = bms_copy(lset);
+			arms->rset = bms_copy(rset);
+			arms->join = ++c->njoins;
+			c->arms = lappend(c->arms, arms);
+			jid = arms->join;
 		}
 
 		/* The equalities of the ON clause that join the two arms (6.3). */
@@ -349,7 +386,7 @@ pd_walk(PdCtx *c, Node *n)
 				((bms_is_member(a, lset) && bms_is_member(b, rset)) ||
 				 (bms_is_member(a, rset) && bms_is_member(b, lset))))
 			{
-				uf_union(c, a, b);
+				uf_union_of(c, a, b, jid);
 				cross = true;
 			}
 		}
@@ -405,26 +442,19 @@ pd_walk(PdCtx *c, Node *n)
 }
 
 /*
- * The keys of the shipped relations of the text being analysed (see kingres_shard_pushdown_set_ship_keys): ship_keys[i] is, for the i-th
- * sub-select that stands for a shipped relation (range table order), the column that its rows were routed by, 0 for a relation that every
- * group has whole.  A routed relation takes part in the key class as a distributed table whose distribution column is that column: the
- * text must equate it with the key of the tables that stay, and then the group that owns the bucket of the key holds its rows too.
+ * The keys of the shipped relations of the text being analysed: ship_keys[i] is, for the i-th sub-select that stands for a shipped relation
+ * (range table order), the column that its rows were routed by, 0 for a relation that every group has whole.  A routed relation takes part
+ * in the key class as a distributed table whose distribution column is that column: the text must equate it with the key of the tables that
+ * stay, and then the group that owns the bucket of the key holds its rows too.  Only the level that is analysed has them.
  */
-static int	ship_keys[8];
-static int	nship_keys = 0;
-
-void
-kingres_shard_pushdown_set_ship_keys(const int *keys, int n)
+bool
+kingres_shard_pushdown_analyze(Query *level, KsPushdown *pd, const char **reason)
 {
-	int			i;
-
-	nship_keys = (keys == NULL || n < 0) ? 0 : Min(n, 8);
-	for (i = 0; i < 8; i++)
-		ship_keys[i] = (i < nship_keys) ? keys[i] : 0;
+	return kingres_shard_pushdown_analyze_keys(level, pd, reason, NULL, 0);
 }
 
 bool
-kingres_shard_pushdown_analyze(Query *level, KsPushdown *pd, const char **reason)
+kingres_shard_pushdown_analyze_keys(Query *level, KsPushdown *pd, const char **reason, const int *ship_keys, int nship_keys)
 {
 	PdCtx		c;
 	ListCell   *lc;
@@ -552,6 +582,37 @@ kingres_shard_pushdown_analyze(Query *level, KsPushdown *pd, const char **reason
 	(void) pd_walk(&c, (Node *) level->jointree);
 	if (c.reason != NULL)
 		PD_NO(c.reason);
+
+	/*
+	 * Now every equality of the statement is known.  An arm of an outer join must have its distributed tables in one class by the
+	 * equalities other than the ON clause of that join (a WHERE clause, an inner join or an outer join inside the arm may pair them).
+	 */
+	foreach(lc, c.arms)
+	{
+		PdArms	   *arms = (PdArms *) lfirst(lc);
+		int		   *uf = palloc(sizeof(int) * nrtes);
+		ListCell   *lu;
+
+		for (i = 0; i < nrtes; i++)
+			uf[i] = i;
+		foreach(lu, c.unions)
+		{
+			PdUnion    *u = (PdUnion *) lfirst(lu);
+			int			x;
+			int			y;
+
+			if (u->join == arms->join)
+				continue;
+			for (x = u->a; uf[x] != x; x = uf[x])
+				;
+			for (y = u->b; uf[y] != y; y = uf[y])
+				;
+			if (x != y)
+				uf[x] = y;
+		}
+		if (count_roots(&c, uf, arms->lset) > 1 || count_roots(&c, uf, arms->rset) > 1)
+			PD_NO("an outer join has an arm with distributed tables that are not joined on their distribution keys inside the arm (its ON clause does not pair them)");
+	}
 
 	{
 		int		   *roots = palloc(sizeof(int) * nrtes);
@@ -1288,8 +1349,14 @@ kingres_shard_parse_query_marker(const char *query_string, int64 *place, char **
 bool
 kingres_shard_query_fragment_analyze(Query *query, KsQueryFragment *qf, const char **reason)
 {
+	return kingres_shard_query_fragment_analyze_keys(query, qf, reason, NULL, 0);
+}
+
+bool
+kingres_shard_query_fragment_analyze_keys(Query *query, KsQueryFragment *qf, const char **reason, const int *ship_keys, int nship_keys)
+{
 	memset(qf, 0, sizeof(*qf));
-	if (!kingres_shard_pushdown_analyze(query, &qf->pd, reason))
+	if (!kingres_shard_pushdown_analyze_keys(query, &qf->pd, reason, ship_keys, nship_keys))
 		return false;
 	if (!kingres_shard_pushdown_closed(&qf->pd, reason))
 		return false;
@@ -1555,8 +1622,14 @@ kingres_shard_partial_shape_ok(Query *query, bool fragment, const char **reason)
 bool
 kingres_shard_partial_fragment_analyze(Query *query, KsQueryFragment *qf, const char **reason)
 {
+	return kingres_shard_partial_fragment_analyze_keys(query, qf, reason, NULL, 0);
+}
+
+bool
+kingres_shard_partial_fragment_analyze_keys(Query *query, KsQueryFragment *qf, const char **reason, const int *ship_keys, int nship_keys)
+{
 	memset(qf, 0, sizeof(*qf));
-	if (!kingres_shard_pushdown_analyze(query, &qf->pd, reason))
+	if (!kingres_shard_pushdown_analyze_keys(query, &qf->pd, reason, ship_keys, nship_keys))
 		return false;
 	if (!kingres_shard_partial_shape_ok(query, true, reason))
 		return false;

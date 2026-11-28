@@ -158,6 +158,13 @@ eq_path('closed: two shipped tables',
 	$c->compare('not closed: the groups of the result span shard groups, so the scan answers', $sql, ordered => 0, plans => \@PLANS, profiles => 0, normalize => 1);
 	unlike(plan_of($nodes[0], $sql), $CLOSED, '... and no closed path is planned');
 }
+# DISTINCT ON is not part of the closed path: the row it keeps of each group depends on the order of the rows, and a group reads its rows in
+# its own order.  The scan answers (the first row of each key by the ORDER BY, which is total here).
+{
+	my $sql = q{SELECT DISTINCT ON (cu.id) cu.id, o.id AS oid, o.amount FROM public.o JOIN public.cu ON cu.id = o.cust ORDER BY cu.id, o.amount, o.id};
+	$c->compare('DISTINCT ON over a repartitioned join: the answers', $sql, ordered => 1, plans => \@PLANS, profiles => 0, normalize => 1);
+	unlike(plan_of($nodes[0], $sql), $CLOSED, 'DISTINCT ON over a repartitioned join: no closed path is planned');
+}
 # ---------------------------------------------------------------------------
 # C. what stays on the complete scan, with the reason
 # ---------------------------------------------------------------------------
@@ -187,6 +194,18 @@ scan_only('a condition of WHERE that names only a table that would be shipped on
 	$c->compare('... and the rows', $sql2, ordered => 0, profiles => 0, normalize => 1,
 		plans => [ 'pushed', 'scan', { name => 'pushjoin', settings => [ [ 'kingres_shard.enable_pushdown_join', 'on' ] ] } ]);
 	unlike(plan_of($nodes[0], $sql), qr/\Q$RJ\E|Pushed: join rows|Pushed: closed/, '... and none of the paths is chosen');
+}
+
+# The same arm, but a WHERE clause pairs its two tables on their keys: then a group has the right pairs and the join is pushed as in 0.9
+# (the check of the arms runs when every equality of the statement is known, not at the outer join).
+{
+	my $sql = q{SELECT o.id, it.id, cu.id FROM public.o CROSS JOIN public.it LEFT JOIN public.cu ON cu.id = o.id WHERE o.id = it.id AND o.id < 40};
+	my $sqla = q{SELECT count(*), count(cu.id) FROM public.o CROSS JOIN public.it LEFT JOIN public.cu ON cu.id = o.id WHERE o.id = it.id};
+	$c->compare('a WHERE clause pairs the tables of the arm: the rows', $sql, ordered => 0, profiles => 0, normalize => 1,
+		plans => [ 'pushed', 'scan', { name => 'pushjoin', settings => [ [ 'kingres_shard.enable_pushdown_join', 'on' ] ] } ]);
+	$c->compare('a WHERE clause pairs the tables of the arm: the count', $sqla, ordered => 0, profiles => 0, normalize => 1,
+		plans => [ 'pushed', 'scan', { name => 'pushjoin', settings => [ [ 'kingres_shard.enable_pushdown_join', 'on' ], [ 'kingres_shard.enable_partial_aggregation', 'on' ] ] } ]);
+	like(plan_of($nodes[0], $sql), qr/Pushed: (closed|join rows)/, '... and it is pushed');
 }
 # ---------------------------------------------------------------------------
 # E. generated

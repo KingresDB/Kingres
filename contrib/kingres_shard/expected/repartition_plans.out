@@ -428,7 +428,7 @@ DEBUG:  kingres_shard: no pushdown: an outer join of distributed tables does not
 \echo -- the tables that stay are not aligned with each other: a broadcast needs them aligned
 -- the tables that stay are not aligned with each other: a broadcast needs them aligned
 SELECT pushed('SELECT o.id, it.id, cu.id FROM o CROSS JOIN it LEFT JOIN cu ON cu.id = o.cust');
-DEBUG:  kingres_shard: no pushdown: an outer join has an arm with distributed tables that are not joined on their distribution keys inside the arm (its ON clause does not pair them)
+DEBUG:  kingres_shard: no pushdown: an outer join of distributed tables does not equate their distribution keys in its ON clause
 DEBUG:  kingres_shard: no repartitioned join: a table that has no column to be routed by would be sent whole to every group, and it is on the preserved side of an outer join (every group would emit its unmatched rows)
  pushed 
 --------
@@ -445,7 +445,7 @@ DEBUG:  kingres_shard: no pushdown: the distributed tables are not all joined on
 \echo -- the ON clause of a LEFT JOIN does not align the tables that stay with each other
 -- the ON clause of a LEFT JOIN does not align the tables that stay with each other
 SELECT pushed('SELECT o.id, it.id, cu.id FROM o CROSS JOIN it LEFT JOIN cu ON cu.region = o.id AND cu.region = it.id');
-DEBUG:  kingres_shard: no pushdown: an outer join has an arm with distributed tables that are not joined on their distribution keys inside the arm (its ON clause does not pair them)
+DEBUG:  kingres_shard: no pushdown: an outer join of distributed tables does not equate their distribution keys in its ON clause
 DEBUG:  kingres_shard: no repartitioned join: an outer join has an arm with distributed tables that are not joined on their distribution keys inside the arm (its ON clause does not pair them)
  pushed 
 --------
@@ -453,7 +453,7 @@ DEBUG:  kingres_shard: no repartitioned join: an outer join has an arm with dist
 (1 row)
 
 SELECT pushed('SELECT o.id, it.id, cu.id FROM o CROSS JOIN it LEFT JOIN cu ON o.id = it.id AND cu.region = o.id');
-DEBUG:  kingres_shard: no pushdown: an outer join has an arm with distributed tables that are not joined on their distribution keys inside the arm (its ON clause does not pair them)
+DEBUG:  kingres_shard: no pushdown: an outer join of distributed tables does not equate their distribution keys in its ON clause
 DEBUG:  kingres_shard: no repartitioned join: an outer join has an arm with distributed tables that are not joined on their distribution keys inside the arm (its ON clause does not pair them)
  pushed 
 --------

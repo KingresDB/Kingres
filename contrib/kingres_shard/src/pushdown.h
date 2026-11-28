@@ -161,8 +161,8 @@ extern char *kingres_shard_query_marker_rk(int64 place, const char *ext, int rp,
 extern bool kingres_shard_parse_query_marker_rk(const char *query_string, int64 *place, char **ext, int *rp, int *rk);
 extern char *kingres_shard_partial_marker_rk(int64 place, const char *ext, int rp, const int *keys);
 extern bool kingres_shard_parse_partial_marker_rk(const char *query_string, int64 *place, char **ext, int *rp, int *rk);
-/* The analysis that follows takes these keys for the shipped relations of the text (n = 0 clears them): a routed relation is one of the key class. */
-extern void kingres_shard_pushdown_set_ship_keys(const int *keys, int n);
+/* The analyses with the keys of the shipped relations of the text (n = 0: none): a routed relation is one of the key class. */
+extern bool kingres_shard_pushdown_analyze_keys(Query *level, KsPushdown *pd, const char **reason, const int *ship_keys, int nship_keys);
 
 /* A partial aggregation (design 7): every group aggregates its own rows and returns the partial states. */
 #define KS_PARTIAL_MARKER_PREFIX "/* kingres:partial-fragment "
@@ -195,5 +195,7 @@ extern bool kingres_shard_partial_fragment_analyze(Query *query, KsQueryFragment
  */
 extern bool kingres_shard_query_fragment_analyze(Query *query, KsQueryFragment *qf,
 												 const char **reason);
+extern bool kingres_shard_query_fragment_analyze_keys(Query *query, KsQueryFragment *qf, const char **reason, const int *ship_keys, int nship_keys);
+extern bool kingres_shard_partial_fragment_analyze_keys(Query *query, KsQueryFragment *qf, const char **reason, const int *ship_keys, int nship_keys);
 
 #endif							/* KINGRES_SHARD_PUSHDOWN_H */
