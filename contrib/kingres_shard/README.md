@@ -1091,7 +1091,7 @@ the files of the extension, because the dump creates the extension.
 | `kingres_shard.enable_distributed_merge` | on | Off: a `MERGE` into a distributed table, a reference table or a local table that reads distributed tables is refused with the messages of phase 2a (see "`MERGE` on distributed tables"). `USERSET`; it chooses among statements that give the same answer, and grants nothing. |
 | `kingres_shard.merge_max_source_bytes` | 64MB | The most that the origin holds of the source rows of a `MERGE` that it routes to the groups (1MB to 512MB, in the unit kB). A `MERGE` whose source is larger fails before any group has run anything, with code `54000`. `USERSET`. |
 | `kingres_shard.enable_write_from` | on | Off: an `UPDATE ... FROM` or `DELETE ... USING` of a distributed table that reads other tables, and of a local table that reads distributed tables, is refused as in 0.9. `USERSET`. |
-| `kingres_shard.write_from_max_source_bytes` | 64MB | The most that the origin holds of the rows that an `UPDATE ... FROM` or `DELETE ... USING` of a distributed table reads (outside the groups) and sends to them (1MB to 512MB, in the unit kB). A statement that needs more fails before any group has run anything. `USERSET`. |
+| `kingres_shard.write_from_max_source_bytes` | 64MB | The most that the origin holds of the rows that an `UPDATE ... FROM` or `DELETE ... USING` of a distributed table reads (outside the groups) and sends to them (1MB to 256MB, in the unit kB; a read side that is sent whole counts once for each group that receives it). A statement that needs more fails before any group has run anything. `USERSET`. |
 | `kingres_shard.enable_copy_routing` | on | Off: `COPY ... FROM` into a distributed table of a cluster with several groups is refused as in 0.5. `USERSET`. |
 | `kingres_shard.insert_batch_rows` | 1000 | Rows per batch that the row router sends to one group (1 to 100000). |
 | `kingres_shard.insert_batch_bytes` | 1MB | Text bytes per batch per group, the sum of the lengths of the values (16kB to 64MB). The memory of a bulk write is about two batches per group, whatever the number of rows. |
@@ -1730,7 +1730,10 @@ each set of tables that can stay and chooses by cost.  Outer joins (`LEFT`, `RIG
 * A distributed table of another colocation group that the statement joins on the distribution keys is routed to the placement of the first (0.9 answered such a join with the scan).
 * The ON clause of an outer join does not pair the tables inside one arm: `(a CROSS JOIN b) LEFT JOIN c ON c.k = a.k AND c.k = b.k`
   is not a join of `a` and `b` on their keys (the analysis of `pushdown.c` refuses it; 0.9 pushed such a statement down and
-  returned too few rows, see the CHANGELOG).
+  returned too few rows, see the CHANGELOG).  Any other equality may pair them: with `WHERE a.k = b.k` the statement is pushed down
+  as before.  The check runs when every equality of the statement is known.
+* When a preserved table and a nullable one could each be shipped, the plan that ships a nullable table (a small dimension sent whole)
+  is tried before the one that routes the preserved table; the cost decides between the paths.
 
 What moves is only the columns that the statement needs.  Aggregates above the join are split in two as for a closed query (the groups
 aggregate the rows of the join they hold, this node combines).  When the statement is **closed** (it groups or removes duplicates by a
