@@ -56,6 +56,12 @@ func TestSeamsDocumentStatesTheStatementsThatAreSent(t *testing.T) {
 			t.Errorf("the seams document states a statement that kingresd does not send:\n%s", sql)
 		}
 	}
+	// The rules that the extension must have and that kingresd relies on are in the document (section 4, rule 7).
+	for _, must := range []string{"Promotion marks the group not ready", "only `kingres.av_set_ready(true)` clears it", "of **every** database that has the extension"} {
+		if !strings.Contains(string(b), must) {
+			t.Errorf("the seams document lacks the rule: %s", must)
+		}
+	}
 	if !strings.Contains(string(b), SettingsHash("0.11", true, 1000_000_000, 500_000_000, 60_000_000_000, ActionRollback)) {
 		t.Errorf("the test vector of the settings hash in the seams document is not the one that SettingsHash gives")
 	}

@@ -160,7 +160,8 @@ own system database (`kingres_cp.av_database`) and reads it back from every node
    without one, so a node that restarted just before the switch gives an unsafe answer only if an overrun happened and was lost with the restart: the extension keeps the last overrun in shared
    memory only, and the recording gap that a restart is for the mode `enforce` (the node is `young`) covers it (design 5, H1).
 6. **Instance settings** (`window_action`, `kill`) are the node's own: they are not replicated, and `kingresd` converges them node by node (the keeper repeats a call that failed).
-7. **No call changes data of the user.** The functions touch only `kingres.av_state`, `kingres.av_cluster`, the settings and the caches of the extension.
+7. **Promotion marks the group not ready (fail closed without kingresd).** When an instance is promoted from a standby (the worker of design 4.2 that watches the recovery state sees it leave recovery), the extension marks **its own group** not ready in `av_state` of **every** database that has the extension, with the note `promoted`, in the first transaction it can write, and **only `kingres.av_set_ready(true)` clears it**: nothing in the extension sets it ready again by itself. So a promotion that kingresd never hears of (the hook failed, kingresd stopped, the control plane is down) still leaves the group not ready, and covered statements that include it fail until kingresd has restored it. kingresd does the same on its side (the keeper notices a changed primary, and the failover runner stores not-ready before a promotion it cannot prove complete), and its restore path **expects** the group to be not ready after a promotion: it marks every group ready itself (`av_set_ready(true)`) only when its conditions hold. A promotion that the failover proved complete is cleared by kingresd at once.
+8. **No call changes data of the user.** The functions touch only `kingres.av_state`, `kingres.av_cluster`, the settings and the caches of the extension.
 
 ## 5. What `kingresd` does with these calls (summary; the rules are in `internal/atomicvis` and its tests)
 
@@ -172,6 +173,7 @@ own system database (`kingres_cp.av_database`) and reads it back from every node
   conditions hold, reads `av_node_status` and `av_metrics`, and raises or clears the alerts of design 8.
 - **Kill switch**: `av_set_kill` on every node; the wanted state is stored first and repeated until every node has it.
 - **Keeper and promotions**: the keeper remembers the primary of every group and enters the same not-ready gap for a group whose primary changed without the hook having said so (the hook failed, or kingresd stopped between the promotion and the hook). Every gap has a number; a restore is decided and applied under the lock of the database after the number was compared, so a gap entered meanwhile is never erased.
+- **Step before a promotion**: for a failover whose verdict is not `none` (a switchover and a verdict `none` skip it) the runner calls kingresd first; it stores not-ready (a new gap number) for every recording database, pushes it to the primaries that answer and waits up to 10 s for the acknowledgements, and the promotion goes on whatever the result (availability first; section 4 rule 7 and the keeper close the rest).
 - **Failover hook**: after a promotion, unless the failover proved the new primary complete (a switchover, or a hard failover whose verdict is `none`), `av_set_ready(false)` on the new primary and a
   not-ready cluster state pushed and acknowledged; the keeper restores it by the rule above.
 

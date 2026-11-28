@@ -62,7 +62,8 @@ func TestPromotionWithProofChangesNothing(t *testing.T) {
 	if err := r.svc.GroupPromoted(context.Background(), Promotion{GroupID: 1, NewPrimary: Node{ID: 4, GroupID: 1, Primary: true}, ProvedComplete: true}); err != nil {
 		t.Fatal(err)
 	}
-	if !r.state(testDB).ClusterReady || r.fake.Count("SetGroupReady")+r.fake.Count("PushCluster") != 0 {
+	// Nothing is made not ready and nothing is pushed; the group that the extension marked not ready is cleared at once, because the failover proved it complete.
+	if !r.state(testDB).ClusterReady || r.fake.Count("PushCluster") != 0 || firstCall(r.fake.Calls(), methodArg("SetGroupReady", "ready=false")) >= 0 || firstCall(r.fake.Calls(), methodArg("SetGroupReady", "ready=true")) < 0 {
 		t.Fatalf("a proved promotion changed the readiness: %v", r.fake.Calls())
 	}
 	if err := r.svc.GroupPromoted(context.Background(), Promotion{GroupID: 1, NewPrimary: Node{ID: 4, GroupID: 1, Primary: true}}); err != nil {

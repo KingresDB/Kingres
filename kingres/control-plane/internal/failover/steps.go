@@ -73,6 +73,11 @@ type Runner struct {
 	// is wired. It must not block for long and its error is only logged: a failover is never failed by it. Atomic visibility (internal/atomicvis) marks the promoted
 	// group not ready unless the promotion was proven complete (design phase8-atomic-visibility.md, 4.1, N5).
 	OnPromoted func(ctx context.Context, p Promoted) error
+	// BeforePromote, when set, is called once before the promotion of a group whose completeness the failover cannot prove (a hard failover whose verdict is not
+	// "none"; a switchover and a verdict none skip it). It stores "not ready" for the group and the cluster and waits for the acknowledgements of the reachable
+	// primaries (atomic visibility, the review H3: store, push, acknowledge, then act). The promotion goes on whatever it returns: availability first; the
+	// extension marks the promoted group not ready itself and the keeper notices the changed primary.
+	BeforePromote func(ctx context.Context, p Promoted) error
 
 	// The bounds. Each is named, none is derived from a hard-coded formula in a step.
 	FreezeTTL          time.Duration // the freeze of a group; renewed by every step that relies on it (default 5 min)
@@ -1245,6 +1250,7 @@ func (r *Runner) promote(ctx context.Context, env *task.Env, sc *stepCtx) error 
 			req.Checkpoint, req.ClusterState = ans.Checkpoint, ans.ClusterState
 		}
 	}
+	sc.notifyBeforePromote(ctx, nw)
 	handedBack := false
 	unavailable := 0
 	for try := 0; ; try++ {
@@ -2048,6 +2054,15 @@ func (sc *stepCtx) notifyPromoted(ctx context.Context, nw StandbyRec) {
 	if sc.r.OnPromoted == nil {
 		return
 	}
+	p := sc.promotedInfo(ctx, nw)
+	if err := sc.r.OnPromoted(ctx, p); err != nil && sc.r.Log != nil {
+		sc.r.Log.Warn("failover: the hook after the promotion failed", "group", sc.group, "error", err)
+	}
+}
+
+// promotedInfo says what the failover proved about the group of the step: a switchover proves completeness, a hard failover only when the verdict recorded for the
+// group is "none"; an unreadable record proves nothing.
+func (sc *stepCtx) promotedInfo(ctx context.Context, nw StandbyRec) Promoted {
 	p := Promoted{Group: sc.group, NodeID: int32(nw.CatalogNode), Server: nw.Server, ProvedComplete: sc.in.graceful()}
 	if !p.ProvedComplete {
 		if g, ok, err := sc.rows.Group(ctx, sc.group); err == nil && ok {
@@ -2057,7 +2072,19 @@ func (sc *stepCtx) notifyPromoted(ctx context.Context, nw StandbyRec) {
 			}
 		}
 	}
-	if err := sc.r.OnPromoted(ctx, p); err != nil && sc.r.Log != nil {
-		sc.r.Log.Warn("failover: the hook after the promotion failed", "group", sc.group, "error", err)
+	return p
+}
+
+// notifyBeforePromote calls BeforePromote when the completeness of the promotion cannot be proved; its error is logged and never stops the promotion.
+func (sc *stepCtx) notifyBeforePromote(ctx context.Context, nw StandbyRec) {
+	if sc.r.BeforePromote == nil {
+		return
+	}
+	p := sc.promotedInfo(ctx, nw)
+	if p.ProvedComplete {
+		return
+	}
+	if err := sc.r.BeforePromote(ctx, p); err != nil && sc.r.Log != nil {
+		sc.r.Log.Warn("failover: the step before the promotion failed; the promotion goes on", "group", sc.group, "error", err)
 	}
 }

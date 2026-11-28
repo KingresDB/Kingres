@@ -410,6 +410,7 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		deps.AtomicVisibility = avs.svc
 		if fos != nil {
 			fos.Runner.OnPromoted = avs.promotedHook
+			fos.Runner.BeforePromote = avs.beforePromoteHook
 		}
 	}
 	// The signing keys of the ledger and the scheduler that runs their jobs on the manager leader.

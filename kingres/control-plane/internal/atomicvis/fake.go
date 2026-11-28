@@ -159,7 +159,8 @@ func (f *Fake) Advance(d time.Duration) {
 	}
 }
 
-// Promote makes the node the primary of its group and the old primary a standby.
+// Promote makes the node the primary of its group and the old primary a standby. Like the extension (the seams document, section 4), the promoted group is
+// marked not ready by the node itself, in every database, and only a call of SetGroupReady(true) clears it.
 func (f *Fake) Promote(id int32) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -172,6 +173,9 @@ func (f *Fake) Promote(id int32) {
 	for _, n := range f.nodes {
 		if n.Node.GroupID == g {
 			n.Node.Primary = n.Node.ID == id
+			for _, d := range n.Dbs {
+				d.GroupReady, d.ReadyAge, d.Note = false, 0, "promoted"
+			}
 		}
 	}
 }

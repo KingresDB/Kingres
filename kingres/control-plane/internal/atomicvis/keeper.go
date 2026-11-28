@@ -140,7 +140,20 @@ func (s *Service) enterGap(ctx context.Context, db, why, actor string, mode Mode
 	if err != nil {
 		return 0, err
 	}
-	st, err := s.bump(ctx, db, func(d *DBState) { d.ClusterReady, d.GapReason, d.ExpectedHash, d.GapGen = false, why, hash, d.GapGen+1 })
+	prim, _ := s.nodes(ctx, true)
+	st, err := s.bump(ctx, db, func(d *DBState) {
+		d.ClusterReady, d.GapReason, d.ExpectedHash, d.GapGen = false, why, hash, d.GapGen+1
+		// The primaries are remembered from the first gap on, so that a promotion during the task is noticed (a primary that is already remembered is left: a
+		// change of it is for notePrimaries to find).
+		if d.Primaries == nil {
+			d.Primaries = map[int32]int32{}
+		}
+		for _, n := range prim {
+			if _, ok := d.Primaries[n.GroupID]; !ok {
+				d.Primaries[n.GroupID] = n.ID
+			}
+		}
+	})
 	if err != nil {
 		return 0, err
 	}
@@ -256,6 +269,10 @@ func (s *Service) tryRestore(ctx context.Context, db, actor string, expectGen in
 	}
 	prim, _ := s.nodes(ctx, true)
 
+	// The groups are marked ready WITHOUT the lock (a call to a node can take NodeTimeout), then the state is read again under the lock and the gap number
+	// compared: if a gap was entered meanwhile, the groups are marked not ready again (fail closed) and nothing is stored (the review H2, L6).
+	errs := s.eachNode(ctx, prim, func(cx context.Context, n Node) error { return s.cfg.Ext.SetGroupReady(cx, n, db, true, "") })
+	ferr := s.firstErr("marking the group ready", prim, errs)
 	l := s.dbLock(db)
 	l.Lock()
 	cur, err := s.cfg.Store.Get(ctx, db)
@@ -263,14 +280,19 @@ func (s *Service) tryRestore(ctx context.Context, db, actor string, expectGen in
 		l.Unlock()
 		return false, "", err
 	}
-	if cur.GapGen != st.GapGen || cur.ClusterReady {
+	if ferr != nil || cur.GapGen != st.GapGen {
 		l.Unlock()
-		return false, "a gap was entered or ended meanwhile; deciding again", nil
+		s.eachNode(ctx, prim, func(cx context.Context, n Node) error {
+			return s.cfg.Ext.SetGroupReady(cx, n, db, false, "a gap was entered while the readiness was restored")
+		})
+		if ferr != nil {
+			return false, "", ferr
+		}
+		return false, "a gap was entered meanwhile; deciding again", nil
 	}
-	errs := s.eachNode(ctx, prim, func(cx context.Context, n Node) error { return s.cfg.Ext.SetGroupReady(cx, n, db, true, "") })
-	if err := s.firstErr("marking the group ready", prim, errs); err != nil {
+	if cur.ClusterReady {
 		l.Unlock()
-		return false, "", err
+		return false, "the readiness was restored meanwhile", nil
 	}
 	cur.ClusterReady, cur.GapReason = true, ""
 	cur.CatalogVersion++
@@ -430,9 +452,11 @@ func (s *Service) Tick(ctx context.Context) ([]monitor.Condition, map[string]boo
 	if err != nil {
 		return nil, nil, err
 	}
+	killDB := s.cfg.InstanceDB
 	if len(states) > 0 {
-		s.convergeKill(ctx, states[0].Database, kill)
+		killDB = states[0].Database
 	}
+	s.convergeKill(ctx, killDB, kill)
 	set, err := s.settings(ctx)
 	if err != nil {
 		return nil, nil, err
@@ -444,19 +468,20 @@ func (s *Service) Tick(ctx context.Context) ([]monitor.Condition, map[string]boo
 			s.dropSample(st.Database)
 			continue
 		}
-		if s.cfg.TaskOf != nil {
-			if _, running, err := s.cfg.TaskOf(ctx, st.Database); err == nil && running {
-				skipped = true
-				continue
-			}
-		}
 		rs, err := s.gather(ctx, st.Database)
 		if err != nil {
 			s.log.Warn("atomic visibility: the nodes could not be read", "database", st.Database, "error", err)
 			skipped = true
 			continue
 		}
+		// A promotion is noticed also while a mode task runs: the task must not hide it (the task compares the gap number and stops).
 		st = s.notePrimaries(ctx, st, rs)
+		if s.cfg.TaskOf != nil {
+			if _, running, err := s.cfg.TaskOf(ctx, st.Database); err == nil && running {
+				skipped = true
+				continue
+			}
+		}
 		s.converge(ctx, st.Database, st, rs)
 		if !st.ClusterReady {
 			if _, why, err := s.tryRestore(ctx, st.Database, "", -1); err != nil {
@@ -519,12 +544,21 @@ type Promotion struct {
 // notices the changed primary at its next pass (notePrimaries) and enters the gap itself.
 func (s *Service) markPromoted(ctx context.Context, db string, n Node, proved bool, why string) error {
 	if proved {
-		return s.update(ctx, db, func(d *DBState) {
+		// The extension marks the group of a promoted node not ready by itself (the seams document, section 4); only kingresd clears it, and here the failover proved
+		// the new primary complete, so it is cleared at once.
+		if err := s.update(ctx, db, func(d *DBState) {
 			if d.Primaries == nil {
 				d.Primaries = map[int32]int32{}
 			}
 			d.Primaries[n.GroupID] = n.ID
-		})
+		}); err != nil {
+			return err
+		}
+		if err := s.cfg.Ext.SetGroupReady(ctx, n, db, true, ""); err != nil {
+			s.log.Warn("atomic visibility: a group that was proved complete could not be marked ready", "node", n.ID, "error", err)
+			return fmt.Errorf("marking group %d ready on node %d failed", n.GroupID, n.ID)
+		}
+		return nil
 	}
 	var nst DBState
 	storeErr := func() error {
@@ -605,4 +639,87 @@ func (s *Service) Job(every time.Duration, reconcile func(ctx context.Context, c
 		}
 		return nil
 	}}
+}
+
+// pushReachable is push for the moment before a promotion: it pushes to the primaries that answer, ignores the ones that do not (the old primary of the group
+// may be dead), and waits at most PrePromoteTimeout for the acknowledgements of those that answered.
+func (s *Service) pushReachable(ctx context.Context, db string, st DBState) error {
+	rs, err := s.gather(ctx, db)
+	if err != nil {
+		return err
+	}
+	var targets []Node
+	for _, r := range primaries(rs) {
+		if r.ok() {
+			targets = append(targets, r.Node)
+		}
+	}
+	if len(targets) == 0 {
+		return coded(CodeNodeUnreachable, "No primary answered.")
+	}
+	c := ClusterState{Ready: st.ClusterReady, SettingsHash: st.ExpectedHash, CatalogVersion: st.CatalogVersion, Note: st.GapReason}
+	errs := s.eachNode(ctx, targets, func(cx context.Context, n Node) error { return s.cfg.Ext.PushCluster(cx, n, db, c) })
+	for i, e := range errs {
+		if e != nil {
+			s.log.Warn("atomic visibility: the not-ready state could not be pushed to a primary before a promotion", "node", targets[i].ID, "error", e)
+		}
+	}
+	deadline := s.now() + s.cfg.PrePromoteTimeout
+	for {
+		now, err := s.gather(ctx, db)
+		if err != nil {
+			return err
+		}
+		var waiting []string
+		for _, r := range primaries(now) {
+			asked := false
+			for _, t := range targets {
+				asked = asked || t.ID == r.Node.ID
+			}
+			if asked && r.ok() && (r.St.CatalogVersion < st.CatalogVersion || r.St.ClusterReady != st.ClusterReady) {
+				waiting = append(waiting, fmt.Sprintf("node %d", r.Node.ID))
+			}
+		}
+		if len(waiting) == 0 {
+			return nil
+		}
+		if s.now() >= deadline {
+			return coded(CodeAckTimeout, "%s did not acknowledge the not-ready state before the promotion.", strings.Join(waiting, ", "))
+		}
+		if err := s.cfg.Sleep(ctx, s.cfg.Poll); err != nil {
+			return err
+		}
+	}
+}
+
+// BeforePromotion is the step before a promotion that the failover cannot prove complete (design 4.1, the review H3): for every database that records, "not ready" is
+// stored (a new gap number) and pushed to the primaries that answer, and the acknowledgements are awaited for PrePromoteTimeout, **then** the failover promotes. If the
+// push fails the state is stored anyway and the promotion goes on: availability first; the extension marks the promoted group not ready itself and the keeper notices
+// the changed primary. The error is for the caller to log.
+func (s *Service) BeforePromotion(ctx context.Context, p Promotion) error {
+	states, err := s.cfg.Store.List(ctx)
+	if err != nil {
+		return err
+	}
+	var first error
+	for _, st := range states {
+		if !st.Mode.Recording() {
+			continue
+		}
+		db := st.Database
+		why := fmt.Sprintf("group %d is about to be promoted (node %d) and the failover cannot prove that the new primary has every committed transaction", p.GroupID, p.NewPrimary.ID)
+		nst, err := s.bump(ctx, db, func(d *DBState) {
+			d.ClusterReady, d.GapReason = false, why
+			d.GapGen++
+		})
+		if err != nil {
+			first = errors.Join(first, err)
+			continue
+		}
+		s.audit(ctx, "", AuditNotReady, db, "success", map[string]any{"reason": why, "catalogVersion": nst.CatalogVersion, "gap": nst.GapGen})
+		if err := s.pushReachable(ctx, db, nst); err != nil {
+			first = errors.Join(first, err)
+		}
+	}
+	return first
 }

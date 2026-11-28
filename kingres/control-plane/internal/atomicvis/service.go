@@ -50,6 +50,10 @@ type Config struct {
 	// without an overrun before enforce (10 min); ReadyTimeout the wait for the prepared transactions older than a gap to end (5 min); NodeTimeout one call
 	// to one node (10 s).
 	Poll, AckTimeout, QuietTimeout, ReadyTimeout, NodeTimeout time.Duration
+	// PrePromoteTimeout bounds the wait for the acknowledgements before a promotion (10 s): the failover must not wait long for a push.
+	PrePromoteTimeout time.Duration
+	// InstanceDB is the database in which the instance-level state (the kill switch) is read when no database has a state row (default: the system database).
+	InstanceDB string
 }
 
 // Service is the control-plane side of atomic visibility.
@@ -82,6 +86,12 @@ func New(cfg Config) *Service {
 	}
 	if cfg.ReadyTimeout <= 0 {
 		cfg.ReadyTimeout = 5 * time.Minute
+	}
+	if cfg.PrePromoteTimeout <= 0 {
+		cfg.PrePromoteTimeout = 10 * time.Second
+	}
+	if cfg.InstanceDB == "" {
+		cfg.InstanceDB = "kingres_system"
 	}
 	if cfg.NodeTimeout <= 0 {
 		cfg.NodeTimeout = 10 * time.Second

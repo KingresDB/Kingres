@@ -91,7 +91,7 @@ func newAtomicVisibility(svc *cluster.Service, self string, log *slog.Logger, me
 	}
 	store := atomicvis.PGStore{Sys: sys}
 	s := atomicvis.New(atomicvis.Config{
-		Ext: ext, Topology: avTopology{sys: sys}, Store: store, StartTask: opsSvc.StartTask, Audit: auditEv, Log: log.With("component", "atomic-visibility"),
+		Ext: ext, Topology: avTopology{sys: sys}, Store: store, InstanceDB: sysdb.Database, StartTask: opsSvc.StartTask, Audit: auditEv, Log: log.With("component", "atomic-visibility"),
 		TaskOf: func(ctx context.Context, db string) (int64, bool, error) {
 			var id int64
 			var found bool
@@ -132,6 +132,14 @@ func (p *avParts) promotedHook(ctx context.Context, pr failover.Promoted) error 
 		GroupID:        pr.Group,
 		NewPrimary:     atomicvis.Node{ID: pr.NodeID, GroupID: pr.Group, Host: pr.Server, Primary: true},
 		ProvedComplete: pr.ProvedComplete,
+	})
+}
+
+// beforePromoteHook is the step before a promotion that the failover cannot prove complete: not ready is stored and pushed first.
+func (p *avParts) beforePromoteHook(ctx context.Context, pr failover.Promoted) error {
+	return p.svc.BeforePromotion(ctx, atomicvis.Promotion{
+		GroupID:    pr.Group,
+		NewPrimary: atomicvis.Node{ID: pr.NodeID, GroupID: pr.Group, Host: pr.Server, Primary: true},
 	})
 }
 
