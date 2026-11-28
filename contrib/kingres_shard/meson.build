@@ -358,6 +358,7 @@ tests += {
       't/281_dist_timepart.pl',
       't/282_move_start_lock.pl',
       't/283_orphan_dependents.pl',
+      't/284_outer_join_arm_pairing.pl',
     ],
   },
 }

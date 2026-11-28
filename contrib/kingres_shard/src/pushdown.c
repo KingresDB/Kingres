@@ -220,6 +220,75 @@ count_dist(PdCtx *c, Bitmapset *set)
 	return n;
 }
 
+/* How many classes of key equalities the distributed tables of a set of relations are in so far (a set with none is 0). */
+static int
+count_roots(PdCtx *c, Bitmapset *set)
+{
+	int			roots[64];
+	int			n = 0;
+	int			x = -1;
+
+	while ((x = bms_next_member(set, x)) >= 0)
+	{
+		int			r;
+		int			k;
+
+		if (c->by_rti[x] == NULL || c->by_rti[x]->reference)
+			continue;
+		r = uf_find(c, x);
+		for (k = 0; k < n; k++)
+			if (roots[k] == r)
+				break;
+		if (k == n)
+		{
+			if (n == 64)
+				return 65;
+			roots[n++] = r;
+		}
+	}
+	return n;
+}
+
+/*
+ * Unite, before the walk, the key variables that the conjuncts of every WHERE clause and of the ON clause of every inner join of the
+ * tree equate.  They align the tables wherever they stand in the tree, so the check of the arms of an outer join (in pd_walk) sees them
+ * whether they are read before or after that join.  The walk unites the same pairs again; the ON clauses of outer joins are left to it.
+ */
+static void
+pd_prepass(PdCtx *c, Node *n)
+{
+	List	   *conj = NIL;
+	ListCell   *lc;
+
+	if (n == NULL)
+		return;
+	if (IsA(n, FromExpr))
+	{
+		FromExpr   *f = (FromExpr *) n;
+
+		foreach(lc, f->fromlist)
+			pd_prepass(c, (Node *) lfirst(lc));
+		flatten_and(f->quals, &conj);
+	}
+	else if (IsA(n, JoinExpr))
+	{
+		JoinExpr   *j = (JoinExpr *) n;
+
+		pd_prepass(c, j->larg);
+		pd_prepass(c, j->rarg);
+		if (j->jointype == JOIN_INNER)
+			flatten_and(j->quals, &conj);
+	}
+	foreach(lc, conj)
+	{
+		int			a;
+		int			b;
+
+		if (key_equality(c, (Node *) lfirst(lc), &a, &b))
+			uf_union(c, a, b);
+	}
+}
+
 /*
  * Walk the join tree of the level.  Returns the set of the relations under the node.  The
  * conjuncts of a WHERE clause and of the ON clause of an inner join unite the key variables
@@ -295,6 +364,18 @@ pd_walk(PdCtx *c, Node *n)
 		if (j->jointype != JOIN_LEFT && j->jointype != JOIN_RIGHT && j->jointype != JOIN_FULL)
 		{
 			pd_fail(c, "it has a join that is neither inner nor outer");
+			return NULL;
+		}
+
+		/*
+		 * The ON clause of an outer join says which rows of the nullable arm match a row of the preserved arm; it does not pair the tables
+		 * inside an arm with each other.  Distributed tables of one arm that no other equality has put in one class are not made aligned by
+		 * this ON clause: (a CROSS JOIN b) LEFT JOIN c ON c.k = a.k AND c.k = b.k has every pair of a row of a with a row of b, and a group
+		 * only has the pairs of its own rows.  The check runs before the equalities of this ON clause are united.
+		 */
+		if (count_roots(c, lset) > 1 || count_roots(c, rset) > 1)
+		{
+			pd_fail(c, "an outer join has an arm with distributed tables that are not joined on their distribution keys inside the arm (its ON clause does not pair them)");
 			return NULL;
 		}
 
@@ -483,6 +564,7 @@ kingres_shard_pushdown_analyze(Query *level, KsPushdown *pd, const char **reason
 	c.hash_opf = tce->hash_opf;
 
 	/* 6.1 rules 4 and 5, 6.3, 9.1 */
+	pd_prepass(&c, (Node *) level->jointree);
 	(void) pd_walk(&c, (Node *) level->jointree);
 	if (c.reason != NULL)
 		PD_NO(c.reason);
