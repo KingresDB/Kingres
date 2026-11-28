@@ -170,7 +170,12 @@ final_prefix="${KINGRES_FINAL_PREFIX:-/opt/kingres}"
 mv_args=()
 for v in "${X_MAKE_VARS[@]}"; do mv_args+=("${v//\$\{PREFIX\}/${final_prefix}}"); done
 make_args=("PG_CONFIG=${pg_config}" "COPT=-ffile-prefix-map=${src}=. -fdebug-prefix-map=${src}=." "${mv_args[@]}")
-# The Makefile of PGXS puts the library directory of pg_config into the run path of the module (rpathdir): in a staged build that is the directory of the stage, a path of the build# area that is wrong in the product and part of the bytes. When the prefix of the product is known (build.sh sets KINGRES_FINAL_PREFIX) the run path is the library directory of that prefix.if [ -n "${KINGRES_FINAL_PREFIX:-}" ]; then make_args+=("rpathdir=${final_prefix}/lib" "rpath=" "enable_rpath=no" "PG_LDFLAGS=-Wl,-rpath,${final_prefix}/lib,--enable-new-dtags"); fi
+# The Makefile of PGXS puts the library directory of pg_config into the run path of the module: in a staged build that is the directory of the stage, a path of the build
+# area that is wrong in the product and part of the bytes.  When the prefix of the product is known (build.sh sets KINGRES_FINAL_PREFIX) the run path is the library directory
+# of that prefix: the rpath of the Makefile is switched off (whatever its variables are called in this build of the PGXS kit) and the module gets its own.
+if [ -n "${KINGRES_FINAL_PREFIX:-}" ]; then
+    make_args+=("rpathdir=${final_prefix}/lib" "rpath=" "enable_rpath=no" "PG_LDFLAGS=-Wl,-rpath,${final_prefix}/lib,--enable-new-dtags")
+fi
 # After the archive nothing is fetched: where the build may enter a network namespace of its own (KINGRES_EXT_OFFLINE=1, an unprivileged user namespace) it does,
 # and says so when it cannot.
 offline() { "$@"; }
