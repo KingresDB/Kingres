@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+#
+# Filters for rpmlint (rpmlint -f rpmlintrc FILE.rpm), one per accepted message, each with
+# its reason.  An error is never filtered here without a reason that is written next to it;
+# the README of this directory ("rpmlint") lists the same decisions.
+
+# The product is one self-contained tree under /opt/kingres, next to and independent of the
+# distribution's PostgreSQL (the same decision as the lintian override dir-or-file-in-opt).
+addFilter("dir-or-file-in-opt")
+# The programs and modules find the private libpq of that tree through their RUNPATH
+# /opt/kingres/lib, so that it never shadows the distribution's libpq (the same decision as
+# the lintian override custom-library-search-path). No other path is in any RUNPATH.
+addFilter("binary-or-shlib-defines-rpath")
+# That library is not on the system's ldconfig path on purpose, so no ldconfig scriptlet.
+addFilter("postin-without-ldconfig")
+addFilter("postun-without-ldconfig")
+# kingresd, kingres-watchdog and kingres-verify are static Go programs, built so on purpose to run
+# on any distribution (lintian: statically-linked-binary, shared-library-lacks-prerequisites).
+addFilter("statically-linked-binary")
+# PostgreSQL loadable modules are not linked against libc or other libraries: the server that
+# loads them provides them (lintian: library-not-linked-against-libc and
+# shared-library-lacks-prerequisites).
+addFilter("shared-lib-without-dependency-information")
+addFilter("library-not-linked-against-libc")
+# The environment file may hold secrets (a metrics token, TLS file names): root only, 0600.
+addFilter("non-readable /etc/kingres/kingresd.env")
+# The data directory holds the setup token, the CA key and the databases: not readable by others.
+addFilter("non-standard-dir-perm /var/lib/kingres")
+# rpmlint 1.11 knows the old license names only; the License tag is an SPDX expression
+# (AGPL-3.0-only AND PostgreSQL), which is what the project states in every other artifact.
+addFilter("invalid-license")
+# "timepart" is the name of the extension kingres_timepart.
+addFilter("spelling-error .* timepart")
+# PostgreSQL's own use of SSL_CTX_set_cipher_list (the ssl_ciphers setting); the system-wide crypto
+# policy is not bypassed, and the setting is the administrator's.
+addFilter("crypto-policy-non-compliance-openssl")
