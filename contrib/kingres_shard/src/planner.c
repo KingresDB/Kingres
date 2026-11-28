@@ -107,6 +107,7 @@
 #include "hashing.h"
 #include "kingres_shard.h"
 #include "merge.h"
+#include "write_from.h"
 #include "node_conn.h"
 #include "pg_compat.h"
 #include "count_distinct.h"
@@ -836,6 +837,55 @@ plan_distributed_write(Query *parse, DistRef *ref, const KsCatalog *cat, List *r
 
 	sql = psprintf("%s%s", KS_WRITE_MARKER, deparse_for_remote(parse));
 	return kingres_shard_make_fanout_plan(parse, sql, targets, true, relids, NIL);
+}
+
+/*
+ * plan_write_from
+ *
+ * An UPDATE or DELETE of a distributed table that reads other tables (write_from.c), when the statement spans shard groups: the
+ * tables of the colocation group that are joined to the target on the distribution keys stay on the groups, the rest of FROM / USING
+ * is read here and sent (routed by the key, or whole), and every group runs the statement over its own buckets in one distributed
+ * transaction.  NULL with *why when the statement is not of a shape that runs; the caller refuses it with the reason.
+ */
+static PlannedStmt *
+plan_write_from(Query *parse, const char **why)
+{
+	KsWriteFrom w;
+	const KsCatalog *cat;
+	const KsColocation *coloc;
+	char	   *sql;
+	int64		place;
+	List	   *mi = NIL;
+	List	   *relids;
+	ListCell   *lc;
+
+	if (!kingres_shard_write_from_build(parse, &w, why))
+		return NULL;
+	if (IsInParallelMode())
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("a statement for several shard groups cannot be run from a parallel worker")));
+	foreach(lc, parse->rtable)
+	{
+		RangeTblEntry *rte = (RangeTblEntry *) lfirst(lc);
+
+		if (rte->rtekind == RTE_RELATION)
+			kingres_shard_refuse_view_owner(parse, rte);
+	}
+	/* the analyses read the catalog cache, which a call of theirs may have reloaded */
+	cat = kingres_shard_catalog();
+	coloc = kingres_shard_lookup_colocation(w.colocation_id);
+	if (coloc == NULL)
+		elog(ERROR, "colocation group %d of an UPDATE ... FROM is not in the catalog", w.colocation_id);
+	place = kingres_shard_placement_hash(coloc);
+	sql = psprintf("%s%s", kingres_shard_write_marker(place, w.rp, w.routed ? 1 : 0), w.text);
+	relids = list_make1_oid(w.target_relid);
+	foreach(lc, w.relids)
+		relids = list_append_unique_oid(relids, lfirst_oid(lc));
+	if (w.rp == 1)
+		mi = list_make5(makeString(w.source_sql), makeInteger(w.ncols), makeInteger(w.first_param),
+						makeInteger(0), makeInteger(w.routed ? 0 : 1));
+	return kingres_shard_make_write_join_plan(parse, sql, fanout_targets(coloc, cat), place, relids, mi);
 }
 
 /* The types of the external parameters of a statement: the groups parse its text with them. */
@@ -1708,6 +1758,43 @@ plan_forwarded(Query *parse, const char *query_string, int cursorOptions,
 		}
 	}
 
+	/*
+	 * An UPDATE ... FROM or DELETE ... USING of a distributed table that another node ships (write_from.c).  This node decides on
+	 * the parse of the text it received, with the function the sender used on the same text, and runs it over its own buckets and,
+	 * for a read side that was sent, the rows that were sent here.  What that function does not recognise is refused, not run.
+	 */
+	if ((parse->commandType == CMD_UPDATE || parse->commandType == CMD_DELETE) && query_string != NULL)
+	{
+		int64		place;
+		int			rp = 0;
+		int			rt = 0;
+
+		if (kingres_shard_parse_write_marker(query_string, &place, &rp, &rt))
+		{
+			KsWriteFrom w;
+			const char *why = NULL;
+
+			if (kingres_shard_write_fragment_analyze(parse, rp, rt, &w, &why))
+			{
+				PlannedStmt *pstmt = plan_locally(parse, query_string, cursorOptions, boundParams, cat,
+												  a->ndist_rtes);
+
+				if (kingres_shard_placement_hash_now(w.colocation_id) != place)
+					ereport(ERROR,
+							(errcode(ERRCODE_KINGRES_STALE_MAP),
+							 errmsg("the bucket map of this node is not the one the statement was shipped with (stale map version " INT64_FORMAT ")",
+									cat->map_version),
+							 errhint("A bucket moved between shard groups, or the primary of a group changed; repeat the statement.")));
+				return pstmt;
+			}
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("this node does not accept the fragment that another node sent it"),
+					 errdetail("The statement is not an UPDATE or DELETE that this node runs: %s.", why),
+					 errhint("This is not a change of the bucket map: repeating the statement does not help.")));
+		}
+	}
+
 	/* The part of an UPDATE or DELETE that another node runs on every group. */
 	if (list_length(a->refs) == 1 && query_string != NULL &&
 		strncmp(query_string, KS_WRITE_MARKER, strlen(KS_WRITE_MARKER)) == 0 &&
@@ -1734,6 +1821,7 @@ plan_forwarded(Query *parse, const char *query_string, int cursorOptions,
 		   strncmp(query_string, KS_INSERT_MARKER_PREFIX, strlen(KS_INSERT_MARKER_PREFIX)) == 0)) ||
 		 strncmp(query_string, KS_INSERT_SELECT_MARKER_PREFIX, strlen(KS_INSERT_SELECT_MARKER_PREFIX)) == 0 ||
 		 strncmp(query_string, KS_MERGE_MARKER_PREFIX, strlen(KS_MERGE_MARKER_PREFIX)) == 0 ||
+		 strncmp(query_string, KS_WRITE_JOIN_MARKER_PREFIX, strlen(KS_WRITE_JOIN_MARKER_PREFIX)) == 0 ||
 		 strncmp(query_string, KS_QUERY_MARKER_PREFIX, strlen(KS_QUERY_MARKER_PREFIX)) == 0 ||
 		 strncmp(query_string, KS_PARTIAL_MARKER_PREFIX, strlen(KS_PARTIAL_MARKER_PREFIX)) == 0))
 		ereport(ERROR,
@@ -4042,10 +4130,47 @@ planner_hook_body(Query *parse, const char *query_string,
 		{
 			if (list_length(a.refs) == 1 && span_ref->query == parse &&
 				span_ref->rti == (Index) parse->resultRelation && span_detail == NULL)
-				return plan_distributed_write(parse, span_ref, cat, relids);
-			error_write_spans_groups(parse, span_ref,
-									 span_detail ? span_detail :
-									 "The statement reads a distributed table other than as its target (a subquery, a join, a self join).");
+			{
+				const char *shipwhy = NULL;
+
+				/*
+				 * One distributed table, written, and nothing else but reference tables: shipped whole, or refused for what the
+				 * statement uses.  A statement that reads a table that is not a reference table (a local table, a sub-select) is not
+				 * shippable as it stands: its read side can be sent instead (write_from.c); when that is refused too, the refusal
+				 * is the one of 0.9.
+				 */
+				if (parse->hasModifyingCTE || parse->rowMarks != NIL ||
+					kingres_shard_stmt_shippable(parse, span_ref->dt->relid, &shipwhy))
+					return plan_distributed_write(parse, span_ref, cat, relids);
+				{
+					const char *wwhy1 = NULL;
+					PlannedStmt *wj1 = plan_write_from(parse, &wwhy1);
+
+					if (wj1 != NULL)
+						return wj1;
+					if (wwhy1 != NULL && kingres_shard_enable_write_from)
+						error_write_spans_groups(parse, span_ref,
+												 psprintf("Its read side cannot be sent to the shard groups: %s.  Run whole, it is not shippable: %s.",
+														  wwhy1, shipwhy ? shipwhy : "it reads a table that is not a reference table"));
+					return plan_distributed_write(parse, span_ref, cat, relids);
+				}
+			}
+			/*
+			 * An UPDATE or DELETE of a distributed table that reads other tables: the tables that are joined to the target on the
+			 * distribution keys stay on the groups and the rest is read here and sent (write_from.c).  The decision reads the
+			 * catalog and may reload this backend's cache: nothing taken from the cache before it is used after it.
+			 */
+			{
+				const char *wwhy = NULL;
+				PlannedStmt *wj = plan_write_from(parse, &wwhy);
+
+				if (wj != NULL)
+					return wj;
+				error_write_spans_groups(parse, span_ref,
+										 wwhy != NULL ? psprintf("The statement cannot be run on the shard groups: %s.", wwhy) :
+										 span_detail ? span_detail :
+										 "The statement reads a distributed table other than as its target (a subquery, a join, a self join).");
+			}
 		}
 		error_spans_groups(span_ref, span_detail);
 	}

@@ -67,6 +67,7 @@
 #include "kingres_shard.h"
 #include "merge.h"
 #include "node_conn.h"
+#include "write_from.h"
 #include "pushdown.h"
 #include "repartition.h"
 #include "shippable.h"
@@ -1312,7 +1313,7 @@ mg_append_element(StringInfo buf, bool first, const char *text)
 
 KsMergeShares *
 kingres_shard_merge_collect(const char *source_sql, ParamListInfo params, int ncols, int colocation_id,
-							List *group_ids, MemoryContext cxt)
+							List *group_ids, MemoryContext cxt, bool for_write)
 {
 	KsMergeShares *sh;
 	MemoryContext old = MemoryContextSwitchTo(cxt);
@@ -1322,7 +1323,7 @@ kingres_shard_merge_collect(const char *source_sql, ParamListInfo params, int nc
 	Oid		   *argtypes = palloc(sizeof(Oid) * Max(n, 1));
 	Datum	   *values = palloc(sizeof(Datum) * Max(n, 1));
 	char	   *nulls = palloc(Max(n, 1));
-	int64		limit = (int64) kingres_shard_merge_max_source_kb * 1024;
+	int64		limit = (int64) (for_write ? kingres_shard_write_from_max_source_kb : kingres_shard_merge_max_source_kb) * 1024;
 	FmgrInfo   *outf = NULL;
 	Oid			route_type = InvalidOid;
 	Portal		portal;
@@ -1424,7 +1425,7 @@ kingres_shard_merge_collect(const char *source_sql, ParamListInfo params, int nc
 				if (!kingres_shard_try_bucket(coloc->dist_type, coloc->collation, coloc, route_type, kd, isnull, &bucket))
 					ereport(ERROR,
 							(errcode(ERRCODE_DATATYPE_MISMATCH),
-							 errmsg("the key expression of a MERGE cannot be placed in the bucket map")));
+							 errmsg("the key expression of %s cannot be placed in the bucket map", for_write ? "an UPDATE ... FROM or DELETE ... USING" : "a MERGE")));
 				g = kingres_shard_bucket_group(coloc, bucket);
 				if (g < 0)
 					ereport(ERROR,
@@ -1465,9 +1466,11 @@ kingres_shard_merge_collect(const char *source_sql, ParamListInfo params, int nc
 				if (sh->bytes > limit)
 					ereport(ERROR,
 							(errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
-							 errmsg("the source of this MERGE needs more than kingres_shard.merge_max_source_bytes (%d kB)",
-									kingres_shard_merge_max_source_kb),
-							 errhint("Split the source by key range (one MERGE for each range), or raise the setting.")));
+							 errmsg(for_write ? "the read side of this statement needs more than kingres_shard.write_from_max_source_bytes (%d kB)" :
+									"the source of this MERGE needs more than kingres_shard.merge_max_source_bytes (%d kB)",
+									for_write ? kingres_shard_write_from_max_source_kb : kingres_shard_merge_max_source_kb),
+							 errhint(for_write ? "Restrict the tables that the statement reads, or raise the setting." :
+									"Split the source by key range (one MERGE for each range), or raise the setting.")));
 			}
 			SPI_freetuptable(SPI_tuptable);
 		}

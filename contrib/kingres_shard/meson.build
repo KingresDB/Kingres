@@ -35,6 +35,7 @@ kingres_shard_sources = files(
   'src/shippable.c',
   'src/term.c',
   'src/utility.c',
+  'src/write_from.c',
 )
 
 if host_system == 'windows'
@@ -378,6 +379,7 @@ tests += {
       't/313_review_two_lows.pl',
       't/314_review_three_lows.pl',
       't/315_review_four_lows.pl',
+      't/350_write_from.pl',
     ],
   },
 }
