@@ -10,20 +10,24 @@
 #
 #   kingres-pg<major>-<version>-<revision>.el9.x86_64.rpm
 #
-# for the RHEL 9 family (AlmaLinux 9, Rocky Linux 9; built on AlmaLinux 9, pinned by digest in
-# rpm/Dockerfile).  It writes the package, dependencies.txt (what rpm computed), rpmlint.txt,
+# for one target of rpm/targets.txt of the commit built (el9, el10 on AlmaLinux, fc44, fc45 on Fedora;
+# each built in a container of that target, the base image pinned by digest in that file; the default
+# is el9).  The dist tag is that of the target (.el9, .el10, .fc45).  It writes the package,
+# dependencies.txt (what rpm computed), rpmlint.txt,
 # BUILD-INFO and SHA256SUMS into the output directory.  The snapshot is the only input: an
 # uncommitted change is never built, and the output does not depend on the machine.
 #
 # Usage:
-#   build-rpm.sh --out DIR [--rev REV | --context DIR] [--revision N] [--tag IMAGE] [--print-name]
+#   build-rpm.sh --out DIR [--target T] [--rev REV | --context DIR] [--revision N] [--tag IMAGE] [--print-name]
 #
 #   --out DIR       where the files are written (must not hold a .rpm already)
+#   --target T      el9 (default), el10, fc44, fc45 ...: a line of rpm/targets.txt of the commit
+#   --list-targets  print the targets of the commit (one per line) and stop
 #   --rev REV       commit or branch to snapshot (default HEAD; kingres-18 and kingres-19 are
 #                   the product branches)
 #   --context DIR   build context: a clean source tree made by build/snapshot.sh (instead of
 #                   --rev)
-#   --revision N    the RPM release number (default 1); the file is ...-<version>-N.el9...
+#   --revision N    the RPM release number (default 1); the file is ...-<version>-N<dist>...
 #   --tag IMAGE     keep the build image under this name (default: it is not kept; the layers
 #                   stay in the build cache)
 #   --print-name    print the file name that would be made and stop
@@ -43,9 +47,13 @@ context=""
 revision=1
 tag=""
 print_name=0
+target=el9
+list_targets=0
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --out)        out="$2"; shift 2 ;;
+        --target)     target="$2"; shift 2 ;;
+        --list-targets) list_targets=1; shift ;;
         --rev)        rev="$2"; shift 2 ;;
         --context)    context="$2"; shift 2 ;;
         --revision)   revision="$2"; shift 2 ;;
@@ -70,7 +78,17 @@ version="$("${src_info}" "${context}" kingres_version)"
 pg_version="$("${src_info}" "${context}" pg_version)"
 pg_major="$("${src_info}" "${context}" pg_major)"
 rpm_version="${version//-/\~}"
-name="kingres-pg${pg_major}-${rpm_version}-${revision}.el9.x86_64.rpm"
+# The target: a line of the commit's own targets.txt (the commit decides what it can be built on).
+targets_file="${context}/kingres/packaging/rpm/targets.txt"
+[ -f "${targets_file}" ] || { echo "build-rpm.sh: ${context} has no kingres/packaging/rpm/targets.txt (a commit from before the other targets were added)" >&2; exit 1; }
+if [ "${list_targets}" -eq 1 ]; then
+    awk '!/^[[:space:]]*(#|$)/ {print $1}' "${targets_file}"
+    exit 0
+fi
+read -r _ dist base_image _ <<<"$(awk -v t="${target}" '$1 == t {print; exit}' "${targets_file}")"
+[ -n "${dist:-}" ] && [ -n "${base_image:-}" ] || { echo "build-rpm.sh: target ${target} is not in ${targets_file} (known: $(awk '!/^[[:space:]]*(#|$)/ {printf "%s ", $1}' "${targets_file}"))" >&2; exit 2; }
+case "${base_image}" in *@sha256:*) ;; *) echo "build-rpm.sh: the base image of ${target} is not pinned by digest: ${base_image}" >&2; exit 1 ;; esac
+name="kingres-pg${pg_major}-${rpm_version}-${revision}${dist}.x86_64.rpm"
 if [ "${print_name}" -eq 1 ]; then
     printf '%s\n' "${name}"
     exit 0
@@ -90,8 +108,9 @@ if [ "${commit}" != unknown ]; then
 fi
 [ -n "${epoch}" ] || { echo "build-rpm.sh: cannot read the time of commit ${commit} (the context must be a snapshot of a commit of this repository)" >&2; exit 1; }
 
-echo "building ${name}: KingresDB ${version} on PostgreSQL ${pg_version} from ${commit_line}"
+echo "building ${name}: KingresDB ${version} on PostgreSQL ${pg_version} from ${commit_line}, on ${target} (${base_image})"
 args=(--file "${context}/kingres/packaging/rpm/Dockerfile" --target out
+    --build-arg "BASE_IMAGE=${base_image}" --build-arg "TARGET=${target}"
     --build-arg "VERSION=${version}" --build-arg "PG_VERSION=${pg_version}" --build-arg "PG_MAJOR=${pg_major}"
     --build-arg "REVISION=${revision}" --build-arg "SOURCE_DATE_EPOCH=${epoch}"
     --output "type=local,dest=${out}")
@@ -100,6 +119,7 @@ docker build "${args[@]}" "${context}"
 [ -f "${out}/${name}" ] || { echo "build-rpm.sh: the build did not make ${out}/${name}" >&2; exit 1; }
 if [ -n "${tag}" ]; then
     docker build --file "${context}/kingres/packaging/rpm/Dockerfile" --target build \
+        --build-arg "BASE_IMAGE=${base_image}" --build-arg "TARGET=${target}" \
         --build-arg "VERSION=${version}" --build-arg "PG_VERSION=${pg_version}" --build-arg "PG_MAJOR=${pg_major}" \
         --build-arg "REVISION=${revision}" --build-arg "SOURCE_DATE_EPOCH=${epoch}" --tag "${tag}" "${context}"
 fi
