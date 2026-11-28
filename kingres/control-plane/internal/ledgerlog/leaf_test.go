@@ -372,3 +372,22 @@ func slicesContain(ms []AggregateMember, m AggregateMember) bool {
 	}
 	return false
 }
+
+func TestAggregateIDEpoch(t *testing.T) {
+	var cid [32]byte
+	cid[0] = 7
+	if AggregateIDEpoch(cid, "db", 1) != AggregateID(cid, "db") {
+		t.Fatal("epoch 1 is the aggregate id")
+	}
+	e2, e3 := AggregateIDEpoch(cid, "db", 2), AggregateIDEpoch(cid, "db", 3)
+	if e2 == AggregateID(cid, "db") || e2 == e3 || e2 != AggregateIDEpoch(cid, "db", 2) {
+		t.Fatal("epochs must differ and be stable")
+	}
+	if AggregateIDEpoch(cid, "db2", 2) == e2 || AggregateIDEpoch([32]byte{}, "db", 2) == e2 {
+		t.Fatal("the database and the cluster are part of the id")
+	}
+	// "db" epoch 12 and "db1" epoch 2 must not collide: the zero byte separates the name from the word
+	if AggregateIDEpoch(cid, "db", 12) == AggregateIDEpoch(cid, "db1", 2) {
+		t.Fatal("collision")
+	}
+}

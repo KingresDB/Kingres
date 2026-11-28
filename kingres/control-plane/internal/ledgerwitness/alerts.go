@@ -67,7 +67,8 @@ func (s *Service) wanted(ctx context.Context) ([]wanted, error) {
 		}
 		out = append(out, wanted{AlertRefused, witnessSubject(db, r.Name), "critical",
 			fmt.Sprintf("The witness %s refused the checkpoint of the aggregate log of database %s: %s This is what a rollback, a restored backup or a fork of the log looks like to a witness. "+
-				"The witness keeps the checkpoint it cosigned; an auditor who requires its cosignature will not accept a history that does not extend it.", r.Name, db, st.Refusal)})
+				"The witness keeps the checkpoint it cosigned; an auditor who requires its cosignature will not accept a history that does not extend it. "+
+				"After a restore of the system database that you accepted: read the new origin (GET /databases/"+db+"/ledger/aggregate-epoch), declare it as a successor of the log in the configuration of every witness, then start the new epoch (POST the same path). The history above what the witnesses cosigned is declared lost.", r.Name, db, st.Refusal)})
 	}
 	if set.Threshold > 0 {
 		pol, perr := policyOf(rows, set)
