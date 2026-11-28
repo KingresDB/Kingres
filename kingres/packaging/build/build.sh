@@ -11,6 +11,9 @@
 #   2. the web panel (npm ci, type-check, vite build);
 #   3. kingresd with the panel embedded, and kingres-verify when its module
 #      exists (static Linux binaries, -trimpath, version embedded);
+#   4. the bundled third-party extensions of kingres/extensions, built against
+#      the staged server before its development files are pruned
+#      (kingres/packaging/extensions/build-all.sh);
 # and stages the installation tree under STAGE/<prefix> (default prefix
 # /opt/kingres).  The staged tree is what the container image and the .deb
 # package are made from.
@@ -52,6 +55,14 @@
 #                                   containers only; the image build uses it)
 #   SOURCE_DATE_EPOCH               timestamp for the staged files (default:
 #                                   the commit time of the snapshot)
+#   KINGRES_EXT_CACHE=DIR           keeps the archives of the bundled third-party
+#                                   extensions (pgvector, pg_cron, pgaudit); an
+#                                   archive from the cache is checked against its
+#                                   pinned SHA-256 like a downloaded one
+#   KINGRES_EXT_UPDATE_DIGESTS=1    a difference between the built extensions and
+#                                   the registry is reported and does not fail the
+#                                   build; for reading the digests of a new version
+#                                   (never a release; docs/dev/building-extensions.md)
 
 set -euo pipefail
 
@@ -231,9 +242,22 @@ ninja -C "${build_dir}" -j "${jobs}"
 log "staging the server into ${stage}"
 DESTDIR="${stage}" meson install -C "${build_dir}" --no-rebuild --strip >"${info}/meson-install.log"
 
+# ----------------------------------------------- bundled third-party extensions
+# The extensions of kingres/extensions (pgvector, pg_cron, pgaudit; phase 15, docs/dev/building-extensions.md) are built from their pinned upstream
+# releases against the server that was just staged, which still has the headers and the PGXS files, and the staged tree is checked against the SHA-256
+# of the registry.  They go to <prefix>/extensions/<project>/ with links where PostgreSQL looks for them; their licence notices and SBOMs are written to
+# WORK/info/doc/extensions, from which the package and the image take them.  KINGRES_EXT_CACHE keeps the downloaded archives (each is checked again before
+# use); KINGRES_EXT_UPDATE_DIGESTS=1 reports a difference from the registry instead of failing (never for a release).
+if ls "${src}"/kingres/extensions/*/source.yaml >/dev/null 2>&1; then
+    log "building the bundled third-party extensions"
+    ext_args=(--pg "${stage}${prefix}" --major "${pg_major}" --work "${work}/extensions" --doc-out "${info}/doc" --info "${info}" --epoch "${SOURCE_DATE_EPOCH}")
+    [ -z "${KINGRES_EXT_CACHE:-}" ] || ext_args+=(--cache "${KINGRES_EXT_CACHE}")
+    bash "${src}/kingres/packaging/extensions/build-all.sh" "${ext_args[@]}" || die "the bundled extensions did not build"
+fi
+
 # Development files are not part of the runtime package: C headers, static
 # libraries, pkg-config files, the PGXS build kit, ecpg and its libraries.
-# (Building third-party extensions needs a future kingres-dev package.)
+# (Building third-party extensions by hand needs a future kingres-dev package.)
 rm -rf "${stage}${prefix}/include" "${stage}${prefix}/lib/pkgconfig" \
        "${stage}${prefix}/lib/postgresql/pgxs"
 rm -f  "${stage}${prefix}"/lib/*.a "${stage}${prefix}"/lib/libpq.so \
@@ -405,6 +429,9 @@ mkdir -p "$(dirname "${bi}")"
     echo "PostgreSQL: ${pg_version} (major ${pg_major})"
     echo "kingres extensions: ${kingres_exts[*]}"
     echo "kingres extension versions: $(printf '%s, ' "${kingres_ext_versions[@]}" | sed 's/, $//')"
+    if [ -s "${info}/bundled-extensions" ]; then
+        echo "bundled third-party extensions: $(awk '{ printf "%s%s %s (%s)", sep, $1, $2, $3; sep = ", " }' "${info}/bundled-extensions")"
+    fi
     echo "source commit: ${commit}"
     echo "prefix: ${prefix}"
     echo "kingres-verify: ${verify_status}"

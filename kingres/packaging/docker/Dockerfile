@@ -42,6 +42,10 @@ ENV PATH=/opt/kingres-toolchain/go/bin:/opt/kingres-toolchain/node/bin:${PATH}
 
 COPY . /src
 ARG SOURCE_DATE_EPOCH
+# The bundled third-party extensions (pgvector, pg_cron, pgaudit) are built inside this recipe, from their pinned sources, and their digests are the ones of
+# the registry; "--build-arg KINGRES_EXT_UPDATE_DIGESTS=1" reads the digests of a new version instead of failing (never an image that is released; see
+# docs/dev/building-extensions.md, "Pinning the digests").
+ARG KINGRES_EXT_UPDATE_DIGESTS=
 RUN KINGRES_BUILD_AS_ROOT=1 bash /src/kingres/packaging/build/build.sh \
         --src /src --work /work --jobs "$(nproc)"
 
