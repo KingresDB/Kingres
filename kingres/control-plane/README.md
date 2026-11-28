@@ -77,7 +77,7 @@ DEPENDENCIES.md          third-party modules, versions, licenses
 
 ## Build, run, test
 
-Go 1.27.3 (see `go.mod`); everything builds natively on Windows and Linux.
+Go 1.27.4 (see `go.mod`); everything builds natively on Windows and Linux.
 
 ```
 go build ./...
