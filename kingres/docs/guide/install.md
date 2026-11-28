@@ -9,6 +9,7 @@ KingresDB is released for two PostgreSQL majors at the same time. Choose one; a 
 | Product branch | `kingres-18` | `kingres-19` |
 | Git tag of a release | `kingres-<version>-pg18` | `kingres-<version>-pg19` |
 | Debian package | `kingres_<version>+pg18-<revision>_amd64.deb` | `kingres_<version>+pg19-<revision>_amd64.deb` |
+| RPM (RHEL 9 family), from the release after 0.1.0 | `kingres-pg18-<version>-<revision>.el9.x86_64.rpm` | `kingres-pg19-<version>-<revision>.el9.x86_64.rpm` |
 | Container image | `kingres:<version>-pg18` | `kingres:<version>-pg19` |
 | What the server reports | `18.x (KingresDB <version>)` | `19.x (KingresDB <version>)` |
 
@@ -88,6 +89,23 @@ All settings of `kingresd` are listed in [../../control-plane/README.md](../../c
 | Stop everything | `sudo systemctl stop kingres` |
 
 **Removing.** `apt remove kingres` stops the node and removes the programs; data, settings and the user stay, and installing again brings the same cluster back. `apt purge kingres` also deletes `/var/lib/kingres` (every database of the node, the certificates, the audit log). Take a backup first.
+
+## From the RPM package (RHEL 9 family)
+
+From the release after 0.1.0. Supported: AlmaLinux 9 on amd64 (the package is built and tested there; Rocky Linux 9 and RHEL 9 are binary compatible but were not run). Install it with dnf so that the run-time libraries of the distribution come along; the installation itself needs no network once they are there:
+
+```
+sudo dnf install ./kingres-pg18-<version>-<revision>.el9.x86_64.rpm
+```
+
+It does what the Debian package does (same layout under `/opt/kingres`, same commands in `/usr/bin`, the service `kingres.service` enabled and started, the node uninitialized with its console on `127.0.0.1:8091`, settings in `/etc/kingres/` that an upgrade does not overwrite, state in `/var/lib/kingres`), with these differences:
+
+- **The major is in the name**: `kingres-pg18` and `kingres-pg19`. The two conflict, so `dnf` refuses one over the other before it changes anything, and the package also refuses a data directory of the other major that stays after a removal. There is no procedure yet to move a cluster between majors ([upgrade.md](upgrade.md)).
+- **Upgrade** is `sudo dnf install ./kingres-pg18-<new>.rpm`; the service restarts, the data is not touched. A settings file you changed is kept; a changed default is written next to it as `*.rpmnew`.
+- **Remove**: `sudo dnf remove kingres-pg18` stops the node and removes the programs; data, user and group stay (a settings file you changed stays as `*.rpmsave`, one you did not change is removed with the package). **RPM has no purge**: to delete everything, after the removal, `sudo rm -rf /var/lib/kingres /etc/kingres && sudo userdel kingres` (every database of the node, the certificates and the audit log go; take a backup first).
+- **Firewall and SELinux**: the package opens no port; open 8091 (console), 8092 (server-to-server API) and 5432 (database) with `firewall-cmd` where other machines must reach them. The service runs under SELinux in enforcing mode without a policy module of its own (this was derived from the distribution's policy, not run with enforcing SELinux). The details are in [../../packaging/rpm/README.md](../../packaging/rpm/README.md).
+
+Check the package with `kingres-verify release verify` and the release key before you install it ([above](#download-a-release)): `--binary kingres-pg18-<version>-<revision>.el9.x86_64.rpm`.
 
 ## From a container image
 
