@@ -12,6 +12,8 @@
 #   A. rows: an UPDATE and a DELETE of a local table that read a distributed table, a reference table, a join of them, an aggregate
 #   B. a trigger on the target fires once for each changed row, in the session that runs the statement
 #   C. a ledger table as the target: the chain rules hold; an append-only ledger table still refuses
+#   D. a concurrent writer of the local target: READ COMMITTED waits for the row lock and the statement (the fenced distributed scan is
+#      re-run under EvalPlanQual) applies to the new version of the row; REPEATABLE READ fails with a serialization error
 
 use strict;
 use warnings FATAL => 'all';
@@ -20,7 +22,7 @@ use lib $FindBin::RealBin;
 use PostgreSQL::Test::Cluster;
 use PostgreSQL::Test::Utils;
 use Test::More;
-use KingresShardTest qw(make_cluster run_sql);
+use KingresShardTest qw(make_cluster run_sql start_psql finish_psql);
 use KingresShardCompare;
 
 my $c = KingresShardCompare->new('wl', extra => "shared_preload_libraries = 'kingres_shard,kingres_ledger'\nkingres_ledger.block_interval = 0\n");
@@ -125,5 +127,78 @@ is(q1($nodes[0], "SELECT count(*) FROM $hist"), q1($single, "SELECT count(*) FRO
 isnt($rd, 0, 'C: an append-only ledger table refuses the update of a statement that reads a distributed table');
 like($ed, qr/./, '... with the message of the block on modification');
 is(q1($nodes[0], q{SELECT count(*) FROM public.la WHERE v LIKE 'x%'}), 0, 'C: nothing was changed');
+
+# ---------------------------------------------------------------------------
+# D. a concurrent writer of the local target (the statement reads a distributed table through the fenced sub-select)
+# ---------------------------------------------------------------------------
+{
+	for my $sql (q{CREATE TABLE public.lc (id int PRIMARY KEY, n int)},
+				 q{INSERT INTO public.lc SELECT g, 0 FROM generate_series(1, 20) g})
+	{
+		q1($nodes[0], $sql);
+		q1($single, $sql);
+	}
+	my $state = sub { return q1($_[0], q{SELECT string_agg(id || ':' || n, ',' ORDER BY id) FROM public.lc WHERE id <= 12}) };
+	my $waiter = sub {
+		my ($timeout, $nd) = @_;
+		for (1 .. $timeout * 10)
+		{
+			return 1 if q1($nd, q{SELECT count(*) FROM pg_locks WHERE NOT granted}) > 0;
+			select(undef, undef, undef, 0.1);
+		}
+		return 0;
+	};
+
+	# D1: READ COMMITTED: the second writer waits for the row lock, then applies its statement to the new version of the row
+	for my $shape (['an UPDATE', q{UPDATE public.lc SET n = lc.n + d.n + 1 FROM public.d WHERE lc.id = d.id AND lc.id <= 12}],
+				   ['a DELETE', q{DELETE FROM public.lc USING public.d WHERE lc.id = d.id AND lc.id <= 12 AND lc.n < 50}])
+	{
+		my ($sname, $stmt) = @$shape;
+		my %st;
+		for my $run ('cluster', 'single')
+		{
+			my $nd = $run eq 'cluster' ? $nodes[0] : $single;
+			q1($nd, q{TRUNCATE public.lc; INSERT INTO public.lc SELECT g, 0 FROM generate_series(1, 20) g});
+			my $holder = $nd->background_psql('postgres', on_error_stop => 0);
+			$holder->query_safe('BEGIN');
+			$holder->query_safe('UPDATE public.lc SET n = n + 100 WHERE id = 5');
+			my $w = start_psql($nd, $stmt);
+			ok($waiter->(60, $nd), "D1 $sname ($run): the writer waits for the row lock");
+			$holder->query_safe('COMMIT');
+			my ($o, $e) = finish_psql($w);
+			is($e, '', "D1 $sname ($run): the writer finishes without an error");
+			$holder->quit;
+			$st{$run} = $state->($nd);
+		}
+		is($st{cluster}, $st{single}, "D1 $sname: READ COMMITTED gives the single node's rows (the statement saw the row that was updated meanwhile)");
+	}
+
+	# D2: REPEATABLE READ: the statement fails when the row it would change was changed after the snapshot
+	for my $shape (['an UPDATE', q{UPDATE public.lc SET n = d.n FROM public.d WHERE lc.id = d.id AND lc.id = 5}],
+				   ['a DELETE', q{DELETE FROM public.lc USING public.d WHERE lc.id = d.id AND lc.id = 5}])
+	{
+		my ($sname, $stmt) = @$shape;
+		my %res;
+		my %st;
+		for my $run ('cluster', 'single')
+		{
+			my $nd = $run eq 'cluster' ? $nodes[0] : $single;
+			q1($nd, q{TRUNCATE public.lc; INSERT INTO public.lc SELECT g, 0 FROM generate_series(1, 20) g});
+			my $s = $nd->background_psql('postgres', on_error_stop => 0);
+			$s->query_safe('BEGIN ISOLATION LEVEL REPEATABLE READ');
+			$s->query_safe('SELECT count(*) FROM public.lc');
+			q1($nd, q{UPDATE public.lc SET n = 55 WHERE id = 5});
+			$s->{stderr} = '';
+			$s->query($stmt);
+			$res{$run} = $s->{stderr};
+			$s->query('ROLLBACK');
+			$s->quit;
+			$st{$run} = $state->($nd);
+		}
+		like($res{single}, qr/could not serialize access due to concurrent update/, "D2 $sname: the single node fails the statement under REPEATABLE READ");
+		like($res{cluster}, qr/could not serialize access due to concurrent update/, "D2 $sname: so does the cluster (a local target keeps the error of its own table)");
+		is($st{cluster}, $st{single}, "D2 $sname: the rows are the single node's afterwards (the concurrent update stays)");
+	}
+}
 
 done_testing();
