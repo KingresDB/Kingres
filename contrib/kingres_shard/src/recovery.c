@@ -628,6 +628,16 @@ participant_confirmed(KsConn *kc, int node_id, int nids, TimestampTz listed_at, 
 	/* A node the catalog does not call the primary (the old primary of a promotion) has no standby to ask. */
 	if (kept > 0 && !demoted)
 	{
+		/*
+		 * The wait is at most two seconds (or node_timeout, if shorter), not the five of the
+		 * commit path (node_conn.c) and of the second phase of recovery below.  Those two
+		 * answer a client or finish a transaction that is waiting, and a "no" there has a
+		 * cost.  This question is asked by the recovery pass for every participant in turn,
+		 * and a "no" costs nothing: the decisions of the participant stay in kingres.dtx_log
+		 * (durable stays false), the shortfall is written to kingres.dtx_unconfirmed, and
+		 * the next pass asks again.  A participant whose standby is far behind must not hold
+		 * up the other participants of the pass for the longer wait.
+		 */
 		char	   *qsql = psprintf("SELECT " KINGRES_SHARD_SCHEMA ".internal_sync_confirm(%d)",
 									Min(kingres_shard_node_timeout, 2) * 1000);
 		PGresult   *qres = kingres_shard_exec_params(kc, qsql, 0, NULL, NULL, false);
