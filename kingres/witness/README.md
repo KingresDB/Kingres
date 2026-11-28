@@ -45,6 +45,16 @@ note it serves, the epoch records. A state is written to a temporary file, synce
 position a restart could forget. A state file that does not parse, or does not fit its name, stops the start with a message: the witness
 `evidence-fork.log` holds, as JSON lines, every request that was refused although the log's signature on it was valid and that needs the holder of the log key to have signed two histories (a fork, a closing statement that names another head, a second successor), with the note as sent: it can prove that the log misbehaved. It is never rotated away (it grows until an operator moves it; at 256 MiB new records are not written and an error is logged). `evidence.log` (rotated at `evidence_max_bytes`, one older file kept) holds the lesser kind (growth of a closed log). A replay of an old public checkpoint is refused and kept nowhere: it proves nothing about the log. A request whose signature does not verify is not kept.
 
+## Successors: following the new epoch of a log
+
+After the operator of a cluster accepted a restore of its system database, the cluster starts a new epoch of its aggregate log under a new origin. The witness follows it only if you declared that origin:
+
+1. Ask the cluster for the origins: `GET /api/v1/databases/<db>/ledger/aggregate-epoch` gives `origin` (the log this witness follows) and `nextOrigin`.
+2. Add `nextOrigin` to `successors` of that log in the configuration (the log needs `"epochs": true`; a successor may not be a log of the same file) and restart the witness. Do this before the cluster starts the epoch; the call `POST /kingres-close-log` of the cluster is answered 403 for an origin that is not declared.
+3. The cluster sends the closing statement. The witness checks that it names exactly the head it cosigned, records "closed, successor = X", refuses anything else for that log from then on, and cosigns the first checkpoint of the new log only if it carries `epoch N` and `closes <old origin> <size> <root>`, and every later one only with the same `epoch N`.
+
+A witness that holds another head than the one the cluster chooses stays on the old log. The successor inherits the keys of the old log and what is left of its `successors`.
+
 ## What it proves, and what it does not
 
 - A cosignature says: at the time in it, this witness had seen this checkpoint and that it extends everything the witness cosigned before

@@ -646,15 +646,24 @@ What was built, and where it differs from the text above. The specifications wer
    epoch number is one more; it records "closed, successor = X", refuses any other successor and any growth of the
    closed log, creates the successor with the inherited keys, and cosigns the successor's first checkpoint only if it
    carries the extension lines `epoch N` and `closes <old> <size> <root>`. A new origin that was never announced by a
-   statement is not followed (404), so an operator cannot open a fresh origin beside a followed one. **Not built:**
-   the publisher does not yet start a new epoch of the aggregate log after an accepted restore of the system database
-   (ADR 0025); the witnesses refuse the forked log and `ledgerWitnessRefused` is raised, which is the detection. Epoch
+   statement is not followed (404), and a closing statement may name only an origin that the operator of the witness
+   declared (`successors` of the log in its configuration), never another configured log. **The publisher starts the
+   new epoch of the aggregate log** (`startLedgerAggregateEpoch`, after an accepted restore of the system database,
+   ADR 0025): the new log has a new origin under the same prefix (`AggregateIDEpoch`, so the lock of the prefix does
+   not stand in the way), the head is chosen from what the witnesses hold (the one held by most, at least k), the
+   statement is signed under the old origin and recorded by the witnesses that hold that head, and only then the old
+   log is closed here and the new one created; every checkpoint of the new log carries `epoch N` and `closes ...`.
+   The record of what the new log closes is kept in the detail of its row (no table of its own). No event is
+   published: the verifier reads events of kind epoch-closed for chains only. The tail of the old log above the head
+   the witnesses hold is declared lost. `kingres-verify bundle verify` under a policy accepts a closed aggregate log
+   that does not meet the policy at its head only when a witnessed aggregate log of the same bundle names it in its
+   `closes` line. Epoch rate limits are in the service (per source per hour, per log per day).
    rate limits are in the service (per source per hour, per log per day).
 5. **Publisher (L-3).** Aggregate logs only. Cosignatures are stored in `ledger_cosignature` and added to the served
    checkpoint object and to bundles as extra lines; the stored note stays as signed (anchors and state files are
    unchanged), and `ledgerlog.ParseNote` still reads only 64 byte signatures, so it must be applied to stored notes,
    never to served ones. The log is not stopped when a witness refuses (7, table): the alert is raised and the
-   operator decides. The trust-file download does not yet include the policy; `getLedgerWitnessPolicy` gives the
+   operator decides (after an accepted restore: the new epoch above). The trust-file download does not yet include the policy; `getLedgerWitnessPolicy` gives the
    member to paste.
 6. **The verifier judges aggregate logs only** (chain logs are covered through the aggregate).
 7. **Tests.** Reference-tree unit tests, adversarial tests (a forked log shown to disjoint witness sets, rollback,
