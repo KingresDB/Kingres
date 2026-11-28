@@ -150,6 +150,10 @@ tg config commit.gpgsign false
 mkdir -p "${repo}/contrib/kingres_x" "${repo}/kingres/docs"
 write_meson 18.7 "${version}"
 echo "extension" >"${repo}/contrib/kingres_x/kingres_x.control"
+# what the RPM build needs in a commit (release.sh checks for it before it builds anything)
+mkdir -p "${repo}/kingres/packaging/rpm" "${repo}/kingres/packaging/build"
+for f in rpm/Dockerfile rpm/make-rpm.sh rpm/kingres.spec build/man-pages.sh; do echo "stand-in" >"${repo}/kingres/packaging/${f}"; done
+echo "# KINGRES_SKIP_SHLIBDEPS is known here" >"${repo}/kingres/packaging/build/build.sh"
 cat >"${repo}/kingres/CHANGELOG.md" <<'CL'
 # Changelog
 
@@ -276,6 +280,21 @@ tg checkout -q kingres-18
 write_checks "${c18}" "${c19_drift}"
 release --version "${version}" --commit18 "${c18}" --commit19 "${c19_drift}" --checks-file "${checks}" --work "${run}/work" --out "${run}/o13" --dry-run
 if [ "${rc}" -ne 0 ] && has "differ between kingres-18 and kingres-19"; then pass "refused: the KingresDB directories differ"; else fail "directories differ: rc ${rc}"; fi
+tg checkout -q kingres-19
+tg reset -q --hard "${c19}"
+# a kingres-19 commit that has no RPM packaging (a sync from before it was added)
+tg rm -q kingres/packaging/rpm/Dockerfile kingres/packaging/build/man-pages.sh
+echo "# an old build.sh" >"${repo}/kingres/packaging/build/build.sh"
+tg add -A
+tg commit -q -m "kingres-19 without the RPM packaging"
+c19_norpm="$(tg rev-parse HEAD)"
+tg checkout -q kingres-18
+write_checks "${c18}" "${c19_norpm}"
+release --version "${version}" --commit18 "${c18}" --commit19 "${c19_norpm}" --checks-file "${checks}" --work "${run}/work" --out "${run}/o13b" --dry-run
+if [ "${rc}" -ne 0 ] && has "kingres-19 (${c19_norpm:0:12}) has no kingres/packaging/rpm/Dockerfile" && has "has no kingres/packaging/build/man-pages.sh" && has "does not know KINGRES_SKIP_SHLIBDEPS"; then pass "refused before any build: a kingres-19 commit without the RPM packaging"; else fail "no rpm packaging in a commit: rc ${rc}"; fi
+check "... and the commit of kingres-18, which has it, is not named" bash -c "! grep -q 'kingres-18 (' <<<\"\$1\"" _ "${text}"
+release --version "${version}" --commit18 "${c18}" --commit19 "${c19_norpm}" --checks-file "${checks}" --work "${run}/work" --out "${run}/o13c" --dry-run --skip-rpm
+if ! has "has no kingres/packaging/rpm/Dockerfile"; then pass "with --skip-rpm the RPM packaging of the commits is not looked for"; else fail "skip-rpm still looks for rpm files"; fi
 tg checkout -q kingres-19
 tg reset -q --hard "${c19}"
 write_meson 19rc2 "${version}"

@@ -407,6 +407,21 @@ for f in "${build_sh}" "${deb_sh}" "${image_sh}"; do
     [ -f "${f}" ] || gate_fail "the build script ${f} does not exist"
 done
 if [ "${skip_rpm}" -eq 0 ] && [ ! -f "${rpm_sh}" ]; then gate_fail "the build script ${rpm_sh} does not exist"; fi
+# The RPM is built from the commit of each branch, with the files of that commit: a commit that does not carry the RPM packaging
+# (a kingres-19 sync made before it was added: it also needs build/man-pages.sh and the KINGRES_SKIP_SHLIBDEPS change of build.sh) would
+# fail after the Debian package was built, so it is found here.
+if [ "${skip_rpm}" -eq 0 ]; then
+    for m in 18 19; do
+        want="actual${m}"
+        [ -n "${!want}" ] || continue
+        for f in kingres/packaging/rpm/Dockerfile kingres/packaging/rpm/make-rpm.sh kingres/packaging/rpm/kingres.spec kingres/packaging/build/man-pages.sh; do
+            if ! g cat-file -e "${!want}:${f}" 2>/dev/null; then gate_fail "kingres-${m} (${!want:0:12}) has no ${f}: the RPM cannot be built from it (sync kingres-19 from kingres-18 first, or give --skip-rpm)"; fi
+        done
+        if ! g show "${!want}:kingres/packaging/build/build.sh" 2>/dev/null | grep -q KINGRES_SKIP_SHLIBDEPS; then
+            gate_fail "kingres-${m} (${!want:0:12}): build.sh does not know KINGRES_SKIP_SHLIBDEPS, which the RPM build needs"
+        fi
+    done
+fi
 
 if [ "${#failures[@]}" -gt 0 ]; then
     printf '\n%s gate(s) failed:\n' "${#failures[@]}"
