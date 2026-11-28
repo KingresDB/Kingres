@@ -5,8 +5,8 @@
 # kingres/packaging/release/release.sh
 #
 # The product release script (docs/dev/releases.md, "What a release is"): from the
-# two product branches it makes, per PostgreSQL major, the Debian package, the RPM for the
-# RHEL 9 family and the container image, the checksums and the release notes, and it prepares
+# two product branches it makes, per PostgreSQL major, the Debian package, one RPM per target of
+# rpm/targets.txt (RHEL 9 and 10 families, Fedora) and the container image, the checksums and the release notes, and it prepares
 # the two tags
 #
 #   kingres-<version>-pg18   on the expected commit of kingres-18
@@ -48,7 +48,7 @@
 #                      Docker); the package-image and package-compose checks are then
 #                      not required, and the notes say the images were not built
 #   --skip-rpm         do not build the RPMs (the build machine has no Docker, which the RPM
-#                      build needs: it builds on AlmaLinux 9 in a container); the package-rpm
+#                      build needs: it builds in a container of each target); the package-rpm-<target>
 #                      check is then not required, and the notes say the RPMs were not built
 #   --sign-tags        make the tags with git tag -s (a signing key is then needed);
 #                      default: annotated, unsigned
@@ -82,7 +82,8 @@
 # <major> is 18 or 19, or "all" for a check that does not depend on the major. A
 # later line for the same major and check replaces an earlier one. Lines that start
 # with # and blank lines are ignored. Required checks, per major: tree-build,
-# core-regress, extension-suites, integration, package-deb, package-rpm (not with
+# core-regress, extension-suites, integration, package-deb, package-rpm-<target> for every target of
+# kingres/packaging/rpm/targets.txt of kingres-18 (el9, el10, fc44, fc45 at the time of writing; not with
 # --skip-rpm), package-image, package-compose (the last two not with --skip-images); for
 # "all": console. The
 # commit must be the expected commit of kingres-18 for "all" and for 18, and of
@@ -326,10 +327,45 @@ if [ -n "${actual18}" ]; then
     fi
 fi
 
+# ---- gate 6b: the targets of the RPM -------------------------------------------
+# The RPMs are built for every line of kingres/packaging/rpm/targets.txt of the commit of kingres-18 (gate 4 makes the file the same on
+# kingres-19): one file per major and target, named with the dist tag of the target (.el9, .el10, .fc45).
+rpm_targets=()
+rpm_dists=()
+if [ "${skip_rpm}" -eq 0 ] && [ -n "${actual18}" ]; then
+    targets_text="$(g show "${actual18}:kingres/packaging/rpm/targets.txt" 2>/dev/null || true)"
+    while read -r t d i _; do
+        [ -n "${t}" ] || continue
+        case "${t}" in
+            *[!0-9a-z]*|'') gate_fail "kingres/packaging/rpm/targets.txt: '${t}' is not a target name"; continue ;;
+        esac
+        case "${d}" in
+            .[a-z]*[0-9]) ;;
+            *) gate_fail "kingres/packaging/rpm/targets.txt: the dist tag of ${t} is '${d}', expected a tag like .el9 or .fc45"; continue ;;
+        esac
+        case "${i}" in
+            *@sha256:????????????????????????????????????????????????????????????????) ;;
+            *) gate_fail "kingres/packaging/rpm/targets.txt: the base image of ${t} is not pinned by a sha256 digest: '${i}'"; continue ;;
+        esac
+        for known in "${rpm_targets[@]}"; do
+            if [ "${known}" = "${t}" ]; then gate_fail "kingres/packaging/rpm/targets.txt names the target ${t} twice"; continue 2; fi
+        done
+        rpm_targets+=("${t}")
+        rpm_dists+=("${d}")
+    done < <(printf '%s\n' "${targets_text}" | grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' || true)
+    if [ "${#rpm_targets[@]}" -eq 0 ]; then
+        gate_fail "kingres-18 (${actual18:0:12}) has no usable kingres/packaging/rpm/targets.txt: the RPMs cannot be built from it (or give --skip-rpm)"
+    else
+        gate_pass "the RPM targets of kingres-18: ${rpm_targets[*]}"
+    fi
+fi
+
 # ---- gate 7: the record of the final checks ---------------------------------
 required18="tree-build core-regress extension-suites integration package-deb"
 if [ "${skip_rpm}" -eq 0 ]; then
-    required18="${required18} package-rpm"
+    # one check per target: the install, upgrade, conflict, removal and reinstall life cycle (test-rpm.sh) and the SELinux policy
+    # analysis (test-rpm-selinux.sh) on that target
+    for t in "${rpm_targets[@]}"; do required18="${required18} package-rpm-${t}"; done
 fi
 required19="${required18}"
 if [ "${skip_images}" -eq 0 ]; then
@@ -414,8 +450,23 @@ if [ "${skip_rpm}" -eq 0 ]; then
     for m in 18 19; do
         want="actual${m}"
         [ -n "${!want}" ] || continue
-        for f in kingres/packaging/rpm/Dockerfile kingres/packaging/rpm/make-rpm.sh kingres/packaging/rpm/kingres.spec kingres/packaging/build/man-pages.sh; do
+        for f in kingres/packaging/rpm/Dockerfile kingres/packaging/rpm/make-rpm.sh kingres/packaging/rpm/kingres.spec kingres/packaging/rpm/builder-packages.sh kingres/packaging/rpm/targets.txt kingres/packaging/build/man-pages.sh; do
             if ! g cat-file -e "${!want}:${f}" 2>/dev/null; then gate_fail "kingres-${m} (${!want:0:12}) has no ${f}: the RPM cannot be built from it (sync kingres-19 from kingres-18 first, or give --skip-rpm)"; fi
+        done
+        # every target is a line of the targets file of THIS commit (build-rpm.sh reads the target from the commit it builds), with the same
+        # dist tag and the same pinned image as on kingres-18: a commit that does not know a target cannot build it
+        g show "${!want}:kingres/packaging/rpm/targets.txt" 2>/dev/null | grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' >"${tmp}/targets-${m}" || : >"${tmp}/targets-${m}"
+        for i in "${!rpm_targets[@]}"; do
+            t="${rpm_targets[$i]}"
+            line="$(awk -v t="${t}" '$1 == t {print $1, $2, $3; exit}' "${tmp}/targets-${m}")"
+            wantline="${t} ${rpm_dists[$i]} $(g show "${actual18}:kingres/packaging/rpm/targets.txt" | awk -v t="${t}" '$1 == t {print $3; exit}')"
+            if [ -z "${line}" ]; then
+                gate_fail "kingres-${m} (${!want:0:12}): kingres/packaging/rpm/targets.txt has no target ${t}: its RPM cannot be built from it (sync kingres-19 from kingres-18 first, or give --skip-rpm)"
+            elif [ "${line}" != "${wantline}" ]; then
+                gate_fail "kingres-${m} (${!want:0:12}): the target ${t} differs from kingres-18 in kingres/packaging/rpm/targets.txt ('${line}' and '${wantline}')"
+            else
+                gate_pass "kingres-${m}: the RPM packaging files of ${t} are in the commit"
+            fi
         done
         g show "${!want}:kingres/packaging/build/build.sh" >"${tmp}/build-sh-${m}" 2>/dev/null || : >"${tmp}/build-sh-${m}"
         if ! grep -q KINGRES_SKIP_SHLIBDEPS "${tmp}/build-sh-${m}"; then
@@ -435,15 +486,22 @@ deb18="kingres_${version}+pg18-${revision}_amd64.deb"
 deb19="kingres_${version}+pg19-${revision}_amd64.deb"
 # An RPM version has no "-": 0.2.0-rc1 is 0.2.0~rc1 (rpm/make-rpm.sh does the same).
 rpm_version="${version//-/\~}"
-rpm18="kingres-pg18-${rpm_version}-${revision}.el9.x86_64.rpm"
-rpm19="kingres-pg19-${rpm_version}-${revision}.el9.x86_64.rpm"
+# the file of major M for target index I: rpm_file M I
+rpm_file() { printf 'kingres-pg%s-%s-%s%s.x86_64.rpm' "$1" "${rpm_version}" "${revision}" "${rpm_dists[$2]}"; }
+# a short description of a target for the notes: el9 is "RHEL 9 family (AlmaLinux 9, Rocky Linux 9, RHEL 9)", fc45 "Fedora 45"
+target_label() {
+    case "$1" in
+        el[0-9]*) printf 'RHEL %s family: AlmaLinux %s, Rocky Linux %s, RHEL %s' "${1#el}" "${1#el}" "${1#el}" "${1#el}" ;;
+        fc[0-9]*) printf 'Fedora %s' "${1#fc}" ;;
+        *) printf '%s' "$1" ;;
+    esac
+}
 img18="kingres:${version}-pg18"
 img19="kingres:${version}-pg19"
 with_image18=""
 with_image19=""
 if [ "${skip_rpm}" -eq 0 ]; then
-    with_image18=", ${rpm18}"
-    with_image19=", ${rpm19}"
+    for i in "${!rpm_targets[@]}"; do with_image18="${with_image18}, $(rpm_file 18 "${i}")"; with_image19="${with_image19}, $(rpm_file 19 "${i}")"; done
 fi
 if [ "${skip_images}" -eq 0 ]; then
     with_image18="${with_image18}, image ${img18}"
@@ -516,7 +574,6 @@ for m in 18 19; do
     want="actual${m}"
     sha="${!want}"
     deb="deb${m}"
-    rpmv="rpm${m}"
     img="img${m}"
     mkdir -p "${out}/pg${m}"
     printf '\n==> PostgreSQL %s: build from %s\n' "${m}" "${sha:0:12}"
@@ -528,16 +585,20 @@ for m in 18 19; do
     sums_files+=("pg${m}/${!deb}")
     artifact_lines="${artifact_lines}- \`pg${m}/${!deb}\`"$'\n'
     if [ "${skip_rpm}" -eq 0 ]; then
-        printf '\n==> PostgreSQL %s: RPM (built on AlmaLinux 9 in a container)\n' "${m}"
-        # The builder writes more than the package (the dependency list, the rpmlint output, its own
-        # checksums): into a work directory of its own, so that only the package reaches the release.
-        rm -rf "${work}/pg${m}-rpm"
-        "${rpm_sh}" --rev "${sha}" --out "${work}/pg${m}-rpm" --revision "${revision}"
-        [ -f "${work}/pg${m}-rpm/${!rpmv}" ] || die "build-rpm.sh did not produce ${work}/pg${m}-rpm/${!rpmv}"
-        cp "${work}/pg${m}-rpm/${!rpmv}" "${out}/pg${m}/${!rpmv}"
-        check_size "${out}/pg${m}/${!rpmv}"
-        sums_files+=("pg${m}/${!rpmv}")
-        artifact_lines="${artifact_lines}- \`pg${m}/${!rpmv}\` (RHEL 9 family: AlmaLinux 9, Rocky Linux 9; \`dnf install ./${!rpmv}\`)"$'\n'
+        for i in "${!rpm_targets[@]}"; do
+            t="${rpm_targets[$i]}"
+            rpmf="$(rpm_file "${m}" "${i}")"
+            printf '\n==> PostgreSQL %s: RPM for %s (%s), built in a container of that target\n' "${m}" "${t}" "${rpm_dists[$i]}"
+            # The builder writes more than the package (the dependency list, the rpmlint output, its own
+            # checksums): into a work directory of its own, so that only the package reaches the release.
+            rm -rf "${work}/pg${m}-rpm-${t}"
+            "${rpm_sh}" --target "${t}" --rev "${sha}" --out "${work}/pg${m}-rpm-${t}" --revision "${revision}"
+            [ -f "${work}/pg${m}-rpm-${t}/${rpmf}" ] || die "build-rpm.sh did not produce ${work}/pg${m}-rpm-${t}/${rpmf}"
+            cp "${work}/pg${m}-rpm-${t}/${rpmf}" "${out}/pg${m}/${rpmf}"
+            check_size "${out}/pg${m}/${rpmf}"
+            sums_files+=("pg${m}/${rpmf}")
+            artifact_lines="${artifact_lines}- \`pg${m}/${rpmf}\` ($(target_label "${t}"); \`dnf install ./${rpmf}\`)"$'\n'
+        done
     fi
     if [ "${skip_images}" -eq 0 ]; then
         printf '\n==> PostgreSQL %s: container image %s\n' "${m}" "${!img}"

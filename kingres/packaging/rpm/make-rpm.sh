@@ -200,7 +200,9 @@ if [ "${lint}" -eq 1 ]; then
     # rpmlint exits non-zero for errors only; warnings are listed (the accepted ones are
     # filtered in rpmlintrc, each with its reason).
     # rpmlint 1.x (el9) takes the filter file with -f, rpmlint 2.x (el10, Fedora) with -r.
-    if rpmlint --help 2>&1 | grep -q -- "-r RPMLINTRC"; then rc_opt=-r; else rc_opt=-f; fi
+    # The filters are one list for both: a filter that one version of rpmlint never reports (it has no such
+    # check) is not an error (--ignore-unused-rpmlintrc, rpmlint 2 only).
+    if rpmlint --help 2>&1 | grep -q -- "-r RPMLINTRC"; then rc_opt=(-r "${here}/rpmlintrc" --ignore-unused-rpmlintrc); else rc_opt=(-f "${here}/rpmlintrc"); fi
     rpmlint --version | head -1 | tee "${out}/rpmlint.txt"
-    rpmlint "${rc_opt}" "${here}/rpmlintrc" "${rpm_file}" | tee -a "${out}/rpmlint.txt" || die "rpmlint reported errors (see ${out}/rpmlint.txt)"
+    rpmlint "${rc_opt[@]}" "${rpm_file}" | tee -a "${out}/rpmlint.txt" || die "rpmlint reported errors (see ${out}/rpmlint.txt)"
 fi
