@@ -239,7 +239,10 @@ for l in "${X_LIBRARIES[@]}"; do
     IFS=: read -r -a rps <<<"${rline}"
     for r in "${rps[@]}"; do
         if [ -n "${KINGRES_FINAL_PREFIX:-}" ]; then allowed_rp=("${final_prefix}/lib"); else allowed_rp=("$("${pg_config}" --libdir)" "${prefix}/lib"); fi
-        [ -z "${r}" ] || in_array "${r}" "${allowed_rp[@]}" || die "${l}.so has a RUNPATH entry (${r}) that is not the library directory of the installation"
+        if [ -n "${r}" ] && ! in_array "${r}" "${allowed_rp[@]}"; then
+            grep -e "-shared" "${wk}/log/build.log" | cut -c1-1500 >&2
+            die "${l}.so has a RUNPATH entry (${r}) that is not the library directory of the installation (the link command is above)"
+        fi
     done
     done <<<"${rp}"
 done
