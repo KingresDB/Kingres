@@ -370,7 +370,7 @@ func writeFixture(t *testing.T, name string, raw []byte, pin notaryproof.Pin) {
 // --- the tests ---
 
 func TestFourValidatorsRegisterAndProve(t *testing.T) {
-	l := newLog("kingres.test/notary-log")
+	l := newLog("kingres.test/a/abababababababababababababababababababababababababababababababab")
 	l.grow(40)
 	c := startCluster(t, 4, baseGenesis(l), nil)
 	c.waitAppHeight(0, 3)
@@ -401,7 +401,7 @@ func TestFourValidatorsRegisterAndProve(t *testing.T) {
 	c.sameState(0, 1, 2, 3)
 
 	// the verifier's own encodings agree with CometBFT's, header by header and vote by vote
-	cli, err := rpchttp.New("http://"+rpcAddr(c.nodes[0]), "/websocket")
+	cli, err := rpchttp.New("http://"+rpcAddr(c.nodes[2]), "/websocket")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -465,7 +465,7 @@ func rpcAddr(n *node.TestnetNode) string {
 }
 
 func TestOneCrashedValidatorAndItsReturn(t *testing.T) {
-	l := newLog("kingres.test/notary-log")
+	l := newLog("kingres.test/a/abababababababababababababababababababababababababababababababab")
 	l.grow(40)
 	c := startCluster(t, 4, baseGenesis(l), nil)
 	c.waitAppHeight(0, 3)
@@ -500,7 +500,7 @@ func TestOneCrashedValidatorAndItsReturn(t *testing.T) {
 }
 
 func TestAByzantineMemberSendsConflictingRegistrations(t *testing.T) {
-	l := newLog("kingres.test/notary-log")
+	l := newLog("kingres.test/a/abababababababababababababababababababababababababababababababab")
 	l.grow(40)
 	c := startCluster(t, 4, baseGenesis(l), nil)
 	c.waitAppHeight(0, 3)
@@ -557,7 +557,7 @@ func TestAByzantineMemberSendsConflictingRegistrations(t *testing.T) {
 }
 
 func TestAByzantineValidatorDoesNotStopTheOthersAndTwoFaultsHaltSafely(t *testing.T) {
-	l := newLog("kingres.test/notary-log")
+	l := newLog("kingres.test/a/abababababababababababababababababababababababababababababababab")
 	l.grow(40)
 	c := startCluster(t, 4, baseGenesis(l), map[int]string{2: "wrong-app-hash"})
 	c.waitAppHeight(0, 2)

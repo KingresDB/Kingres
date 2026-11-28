@@ -78,6 +78,8 @@ type File struct {
 	ClientKeys   []ClientKey
 	// Witness is the witness policy, nil when the file has none (witnesspolicy.go).
 	Witness *WitnessPolicy
+	// Notary is the notary policy, nil when the file has none (notarypolicy.go).
+	Notary *NotaryPolicy
 }
 
 // Fingerprint returns the hex SHA-256 of a public key, the value the console
@@ -167,7 +169,7 @@ func Parse(data []byte) (*File, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := obj.OnlyKeys("format", "origin_prefix", "keys", "tsa_roots", "client_keys", "witnesses", "witness_policy"); err != nil {
+	if err := obj.OnlyKeys("format", "origin_prefix", "keys", "tsa_roots", "client_keys", "witnesses", "witness_policy", "notary_policy"); err != nil {
 		return nil, err
 	}
 	if f, err := obj.Int64("format", 0, 1<<31); err != nil || f != Format {
@@ -230,6 +232,15 @@ func Parse(data []byte) (*File, error) {
 			return nil, err
 		}
 		if out.Witness, err = parseWitnessPolicy(v); err != nil {
+			return nil, err
+		}
+	}
+	if obj.Has("notary_policy") {
+		v, err := obj.Field("notary_policy")
+		if err != nil {
+			return nil, err
+		}
+		if out.Notary, err = parseNotaryPolicy(v); err != nil {
 			return nil, err
 		}
 	}
@@ -589,6 +600,7 @@ type fileJSON struct {
 	ClientKeys    []clientKeyJSON    `json:"client_keys"`
 	Witnesses     []string           `json:"witnesses"`
 	WitnessPolicy *witnessPolicyJSON `json:"witness_policy,omitempty"`
+	NotaryPolicy  *notaryPolicyJSON  `json:"notary_policy,omitempty"`
 }
 
 type keyJSON struct {
@@ -609,7 +621,7 @@ type clientKeyJSON struct {
 
 // Marshal writes the file as indented JSON ending in a newline.
 func (f *File) Marshal() ([]byte, error) {
-	j := fileJSON{Format: Format, OriginPrefix: f.OriginPrefix, Keys: []keyJSON{}, TSARoots: append([]string{}, f.TSARoots...), ClientKeys: []clientKeyJSON{}, Witnesses: []string{}, WitnessPolicy: f.Witness.json()}
+	j := fileJSON{Format: Format, OriginPrefix: f.OriginPrefix, Keys: []keyJSON{}, TSARoots: append([]string{}, f.TSARoots...), ClientKeys: []clientKeyJSON{}, Witnesses: []string{}, WitnessPolicy: f.Witness.json(), NotaryPolicy: f.Notary.json()}
 	ts := func(t *time.Time) *string {
 		if t == nil {
 			return nil

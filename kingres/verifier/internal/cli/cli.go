@@ -78,6 +78,7 @@ Commands:
   attestation   verify a client attestation of a ledger entry
   release       check the signed sums note of a release, and binaries against it
   witness       check a checkpoint against the witness policy of a trust file
+  notary        check a notary proof against the notary policy of a trust file
   trust         create (init), print (show) or follow the key events of (follow) a trust file
   version       print the version
 
@@ -164,6 +165,8 @@ func dispatch(args []string, stdout, stderr io.Writer, version string) int {
 		return e.runAttestation(args[1:])
 	case "witness":
 		return e.runWitness(args[1:])
+	case "notary":
+		return e.runNotary(args[1:])
 	case "release":
 		return e.runRelease(args[1:])
 	}

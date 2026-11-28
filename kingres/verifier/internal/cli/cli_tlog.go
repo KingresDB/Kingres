@@ -327,6 +327,11 @@ func (in *logInputs) verifyNote(note []byte) (*checkpoint.Checkpoint, []signedno
 	}
 	wn, err := in.judgeWitnesses(note, cp)
 	notes = append(notes, wn...)
+	if err != nil {
+		return cp, allowed, notes, err
+	}
+	nn, err := in.judgeNotary(cp)
+	notes = append(notes, nn...)
 	return cp, allowed, notes, err
 }
 

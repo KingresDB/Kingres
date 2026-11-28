@@ -37,6 +37,9 @@ type witOpts struct {
 	asOf        string
 	maxAgeGiven bool
 	asOfGiven   bool
+	// the notary flags (cli_notary.go)
+	notaryProof   string
+	requireNotary bool
 }
 
 // addWitnessFlags registers the three flags on a command.
@@ -44,6 +47,7 @@ func addWitnessFlags(fs *flag.FlagSet) {
 	fs.Bool("require-witnesses", false, "fail unless the trust file has a witness policy (and the checkpoint meets it)")
 	fs.String("max-age", "", "replace max_cosignature_age of the witness policy (a duration such as 24h); the policy is still required to be met")
 	fs.String("as-of", "", "judge the cosignatures as of this time (RFC 3339), for a stored bundle: the age rule applies at that time and no cosignature may be dated later; \"cosigned\": as of the newest cosignature, the age is not judged. The output says that freshness was not checked")
+	addNotaryFlags(fs)
 }
 
 // witOf reads the witness flags of a parsed flag set (zero when the command has none of them).
@@ -58,6 +62,12 @@ func witOf(fs *flag.FlagSet) witOpts {
 	if f := fs.Lookup("as-of"); f != nil {
 		o.asOf = f.Value.String()
 	}
+	if f := fs.Lookup("notary-proof"); f != nil {
+		o.notaryProof = f.Value.String()
+	}
+	if f := fs.Lookup("require-notary"); f != nil {
+		o.requireNotary = f.Value.String() == "true"
+	}
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
 		case "max-age":
@@ -71,14 +81,16 @@ func witOf(fs *flag.FlagSet) witOpts {
 
 // witMode is witOpts parsed.
 type witMode struct {
-	require  bool
-	maxAge   time.Duration // 0: the policy's
-	asOf     *time.Time
-	cosigned bool
+	require       bool
+	notaryProof   string
+	requireNotary bool
+	maxAge        time.Duration // 0: the policy's
+	asOf          *time.Time
+	cosigned      bool
 }
 
 func (o witOpts) parse() (witMode, error) {
-	m := witMode{require: o.require}
+	m := witMode{require: o.require, notaryProof: o.notaryProof, requireNotary: o.requireNotary}
 	if o.maxAgeGiven {
 		d, err := time.ParseDuration(o.maxAge)
 		if err != nil || d <= 0 || d > witness.MaxAgeLimit {
