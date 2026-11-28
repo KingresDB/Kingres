@@ -40,16 +40,27 @@ if [ "$1" = "configure" ] || [ "$1" = "abort-upgrade" ] || [ "$1" = "abort-decon
     fi
     if [ -d /run/systemd/system ]; then
         systemctl --system daemon-reload >/dev/null || true
-        # A restart only for an upgrade that went through (configure with an old
-        # version); an aborted one (the preinst of the new package refused it,
-        # for example because it is the other PostgreSQL major) leaves the old
-        # package as it was, so the running database is not restarted.
-        if [ "$1" = "configure" ] && [ -n "$2" ]; then
-            action=restart
-        else
+        # Only "configure" starts or restarts anything.  A first installation starts the service.
+        # An upgrade that went through (configure with an old version) restarts a service that
+        # was running when it began and leaves a stopped one stopped: the preinst noted which it
+        # was.  Without a note (the reinstall of a package that was removed, whose configuration
+        # files stayed, also comes with an old version) the service is started, as on a first
+        # installation.  An aborted upgrade, removal or deconfigure (abort-upgrade, abort-remove,
+        # abort-deconfigure: for example the preinst of the new package refused it because it is
+        # the other PostgreSQL major) leaves the old package as it was: nothing is started, and a
+        # service that was stopped for maintenance stays stopped.
+        state_file=/run/kingres-upgrade-state
+        action=none
+        if [ "$1" = "configure" ]; then
             action=start
+            if [ -n "$2" ] && [ -f "${state_file}" ]; then
+                if [ "$(cat "${state_file}")" = active ]; then action=restart; else action=none; fi
+            fi
         fi
-        deb-systemd-invoke "$action" 'kingres.service' >/dev/null || true
+        rm -f "${state_file}"
+        if [ "${action}" != none ]; then
+            deb-systemd-invoke "${action}" 'kingres.service' >/dev/null || true
+        fi
     fi
 fi
 

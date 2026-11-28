@@ -19,6 +19,7 @@
 #
 # Usage:
 #   test-modules.sh --deb FILE.deb      the package (needs dpkg-deb)
+#   test-modules.sh --rpm FILE.rpm      the RPM (needs rpm; rpm -qpl)
 #   test-modules.sh --tree DIR          an installation tree (the staged
 #                                       WORK/stage/opt/kingres, or a prefix)
 #   test-modules.sh --list FILE         a file of paths, one per line (for tests of this script)
@@ -32,17 +33,21 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 mode="" arg=""
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        --deb | --tree | --list) mode="${1#--}"; arg="${2:?${1} needs a value}"; shift 2 ;;
+        --deb | --rpm | --tree | --list) mode="${1#--}"; arg="${2:?${1} needs a value}"; shift 2 ;;
         *) echo "test-modules.sh: unknown argument '$1'" >&2; exit 2 ;;
     esac
 done
-[ -n "${mode}" ] || { echo "usage: test-modules.sh --deb FILE | --tree DIR | --list FILE" >&2; exit 2; }
+[ -n "${mode}" ] || { echo "usage: test-modules.sh --deb FILE | --rpm FILE | --tree DIR | --list FILE" >&2; exit 2; }
 
 case "${mode}" in
     deb)
         command -v dpkg-deb >/dev/null || { echo "test-modules.sh: dpkg-deb not found" >&2; exit 2; }
         [ -f "${arg}" ] || { echo "test-modules.sh: ${arg} is not a file" >&2; exit 2; }
         paths="$(dpkg-deb -c "${arg}" | awk '{ print $NF }')" ;;
+    rpm)
+        command -v rpm >/dev/null || { echo "test-modules.sh: rpm not found (run it in the RPM builder or on an RPM system)" >&2; exit 2; }
+        [ -f "${arg}" ] || { echo "test-modules.sh: ${arg} is not a file" >&2; exit 2; }
+        paths="$(rpm -qpl "${arg}")" ;;
     tree)
         [ -d "${arg}" ] || { echo "test-modules.sh: ${arg} is not a directory" >&2; exit 2; }
         paths="$(cd "${arg}" && find . -type f -o -type l)" ;;

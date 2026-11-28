@@ -5,8 +5,9 @@
 # kingres/packaging/release/release.sh
 #
 # The product release script (docs/dev/releases.md, "What a release is"): from the
-# two product branches it makes, per PostgreSQL major, the Debian package and the
-# container image, the checksums and the release notes, and it prepares the two tags
+# two product branches it makes, per PostgreSQL major, the Debian package, the RPM for the
+# RHEL 9 family and the container image, the checksums and the release notes, and it prepares
+# the two tags
 #
 #   kingres-<version>-pg18   on the expected commit of kingres-18
 #   kingres-<version>-pg19   on the expected commit of kingres-19
@@ -19,7 +20,7 @@
 #   release.sh --version V --commit18 SHA --commit19 SHA --out DIR
 #              --key-file FILE [--date YYYY-MM-DD]
 #              [--checks-file FILE] [--work DIR] [--revision N]
-#              [--skip-images] [--sign-tags] [--dry-run]
+#              [--skip-images] [--skip-rpm] [--sign-tags] [--dry-run]
 #
 #   --version V        the release version. It must equal kingres_version in meson.build
 #                      on both branches; it is never guessed (source-info.sh reads it)
@@ -46,6 +47,9 @@
 #   --skip-images      do not build the container images (the build machine has no
 #                      Docker); the package-image and package-compose checks are then
 #                      not required, and the notes say the images were not built
+#   --skip-rpm         do not build the RPMs (the build machine has no Docker, which the RPM
+#                      build needs: it builds on AlmaLinux 9 in a container); the package-rpm
+#                      check is then not required, and the notes say the RPMs were not built
 #   --sign-tags        make the tags with git tag -s (a signing key is then needed);
 #                      default: annotated, unsigned
 #   --dry-run          run every gate and print the plan; build nothing, write nothing,
@@ -78,14 +82,16 @@
 # <major> is 18 or 19, or "all" for a check that does not depend on the major. A
 # later line for the same major and check replaces an earlier one. Lines that start
 # with # and blank lines are ignored. Required checks, per major: tree-build,
-# core-regress, extension-suites, integration, package-deb, package-image,
-# package-compose (the last two not with --skip-images); for "all": console. The
+# core-regress, extension-suites, integration, package-deb, package-rpm (not with
+# --skip-rpm), package-image, package-compose (the last two not with --skip-images); for
+# "all": console. The
 # commit must be the expected commit of kingres-18 for "all" and for 18, and of
 # kingres-19 for 19.
 #
 # Test hooks (environment): KINGRES_REL_REPO (the repository, default: the one that
-# holds this script), KINGRES_REL_BUILD_SH, KINGRES_REL_DEB_SH, KINGRES_REL_IMAGE_SH
-# (replacements of build/build.sh, deb/build-deb.sh, docker/build-image.sh),
+# holds this script), KINGRES_REL_BUILD_SH, KINGRES_REL_DEB_SH, KINGRES_REL_RPM_SH,
+# KINGRES_REL_IMAGE_SH (replacements of build/build.sh, deb/build-deb.sh,
+# rpm/build-rpm.sh, docker/build-image.sh),
 # KINGRES_REL_DOCKER (the docker command, default docker),
 # KINGRES_REL_TOOL and KINGRES_REL_VERIFY (ready-made kingres-release-tool and
 # kingres-verify programs; default: built with go from kingres/verifier of the commit of
@@ -98,6 +104,7 @@ pkg="$(cd "${here}/.." && pwd)"
 repo="${KINGRES_REL_REPO:-$(cd "${pkg}/../.." && pwd)}"
 build_sh="${KINGRES_REL_BUILD_SH:-${pkg}/build/build.sh}"
 deb_sh="${KINGRES_REL_DEB_SH:-${pkg}/deb/build-deb.sh}"
+rpm_sh="${KINGRES_REL_RPM_SH:-${pkg}/rpm/build-rpm.sh}"
 image_sh="${KINGRES_REL_IMAGE_SH:-${pkg}/docker/build-image.sh}"
 docker_cmd="${KINGRES_REL_DOCKER:-docker}"
 source_info="${pkg}/build/source-info.sh"
@@ -112,6 +119,7 @@ release_date=""
 work="${HOME}/kingres-release-work"
 revision=1
 skip_images=0
+skip_rpm=0
 sign_tags=0
 dry_run=0
 
@@ -130,6 +138,7 @@ while [ "$#" -gt 0 ]; do
         --work)        need_value "$1" "$#"; work="$2"; shift 2 ;;
         --revision)    need_value "$1" "$#"; revision="$2"; shift 2 ;;
         --skip-images) skip_images=1; shift ;;
+        --skip-rpm)    skip_rpm=1; shift ;;
         --sign-tags)   sign_tags=1; shift ;;
         --dry-run)     dry_run=1; shift ;;
         *) die "unknown argument '$1' (see the header of this script)" ;;
@@ -319,6 +328,9 @@ fi
 
 # ---- gate 7: the record of the final checks ---------------------------------
 required18="tree-build core-regress extension-suites integration package-deb"
+if [ "${skip_rpm}" -eq 0 ]; then
+    required18="${required18} package-rpm"
+fi
 required19="${required18}"
 if [ "${skip_images}" -eq 0 ]; then
     required18="${required18} package-image package-compose"
@@ -380,14 +392,37 @@ else
 fi
 if [ "${skip_images}" -eq 1 ]; then
     printf 'SKIP  container images: --skip-images given; no image is built or tested, and the notes say so\n'
+fi
+if [ "${skip_rpm}" -eq 1 ]; then
+    printf 'SKIP  RPMs: --skip-rpm given; no RPM is built or tested, and the notes say so\n'
+fi
+if [ "${skip_images}" -eq 1 ] && [ "${skip_rpm}" -eq 1 ]; then
+    :
 elif command -v "${docker_cmd}" >/dev/null 2>&1; then
-    gate_pass "${docker_cmd} is available for the images"
+    gate_pass "${docker_cmd} is available for the images and the RPMs"
 else
-    gate_fail "${docker_cmd} is not on the PATH, so the container images cannot be built; run on a machine with Docker, or give --skip-images to release without images"
+    gate_fail "${docker_cmd} is not on the PATH, so the container images and the RPMs cannot be built; run on a machine with Docker, or give --skip-images to release without images (and --skip-rpm to release without RPMs)"
 fi
 for f in "${build_sh}" "${deb_sh}" "${image_sh}"; do
     [ -f "${f}" ] || gate_fail "the build script ${f} does not exist"
 done
+if [ "${skip_rpm}" -eq 0 ] && [ ! -f "${rpm_sh}" ]; then gate_fail "the build script ${rpm_sh} does not exist"; fi
+# The RPM is built from the commit of each branch, with the files of that commit: a commit that does not carry the RPM packaging
+# (a kingres-19 sync made before it was added: it also needs build/man-pages.sh and the KINGRES_SKIP_SHLIBDEPS change of build.sh) would
+# fail after the Debian package was built, so it is found here.
+if [ "${skip_rpm}" -eq 0 ]; then
+    for m in 18 19; do
+        want="actual${m}"
+        [ -n "${!want}" ] || continue
+        for f in kingres/packaging/rpm/Dockerfile kingres/packaging/rpm/make-rpm.sh kingres/packaging/rpm/kingres.spec kingres/packaging/build/man-pages.sh; do
+            if ! g cat-file -e "${!want}:${f}" 2>/dev/null; then gate_fail "kingres-${m} (${!want:0:12}) has no ${f}: the RPM cannot be built from it (sync kingres-19 from kingres-18 first, or give --skip-rpm)"; fi
+        done
+        g show "${!want}:kingres/packaging/build/build.sh" >"${tmp}/build-sh-${m}" 2>/dev/null || : >"${tmp}/build-sh-${m}"
+        if ! grep -q KINGRES_SKIP_SHLIBDEPS "${tmp}/build-sh-${m}"; then
+            gate_fail "kingres-${m} (${!want:0:12}): build.sh does not know KINGRES_SKIP_SHLIBDEPS, which the RPM build needs"
+        fi
+    done
+fi
 
 if [ "${#failures[@]}" -gt 0 ]; then
     printf '\n%s gate(s) failed:\n' "${#failures[@]}"
@@ -398,13 +433,21 @@ fi
 # ---- the plan -----------------------------------------------------------------
 deb18="kingres_${version}+pg18-${revision}_amd64.deb"
 deb19="kingres_${version}+pg19-${revision}_amd64.deb"
+# An RPM version has no "-": 0.2.0-rc1 is 0.2.0~rc1 (rpm/make-rpm.sh does the same).
+rpm_version="${version//-/\~}"
+rpm18="kingres-pg18-${rpm_version}-${revision}.el9.x86_64.rpm"
+rpm19="kingres-pg19-${rpm_version}-${revision}.el9.x86_64.rpm"
 img18="kingres:${version}-pg18"
 img19="kingres:${version}-pg19"
 with_image18=""
 with_image19=""
+if [ "${skip_rpm}" -eq 0 ]; then
+    with_image18=", ${rpm18}"
+    with_image19=", ${rpm19}"
+fi
 if [ "${skip_images}" -eq 0 ]; then
-    with_image18=", image ${img18}"
-    with_image19=", image ${img19}"
+    with_image18="${with_image18}, image ${img18}"
+    with_image19="${with_image19}, image ${img19}"
 fi
 printf '\nPlan:\n'
 printf '  pg18  commit %s  ->  %s%s\n' "${actual18:0:12}" "${deb18}" "${with_image18}"
@@ -473,6 +516,7 @@ for m in 18 19; do
     want="actual${m}"
     sha="${!want}"
     deb="deb${m}"
+    rpmv="rpm${m}"
     img="img${m}"
     mkdir -p "${out}/pg${m}"
     printf '\n==> PostgreSQL %s: build from %s\n' "${m}" "${sha:0:12}"
@@ -483,6 +527,18 @@ for m in 18 19; do
     check_size "${out}/pg${m}/${!deb}"
     sums_files+=("pg${m}/${!deb}")
     artifact_lines="${artifact_lines}- \`pg${m}/${!deb}\`"$'\n'
+    if [ "${skip_rpm}" -eq 0 ]; then
+        printf '\n==> PostgreSQL %s: RPM (built on AlmaLinux 9 in a container)\n' "${m}"
+        # The builder writes more than the package (the dependency list, the rpmlint output, its own
+        # checksums): into a work directory of its own, so that only the package reaches the release.
+        rm -rf "${work}/pg${m}-rpm"
+        "${rpm_sh}" --rev "${sha}" --out "${work}/pg${m}-rpm" --revision "${revision}"
+        [ -f "${work}/pg${m}-rpm/${!rpmv}" ] || die "build-rpm.sh did not produce ${work}/pg${m}-rpm/${!rpmv}"
+        cp "${work}/pg${m}-rpm/${!rpmv}" "${out}/pg${m}/${!rpmv}"
+        check_size "${out}/pg${m}/${!rpmv}"
+        sums_files+=("pg${m}/${!rpmv}")
+        artifact_lines="${artifact_lines}- \`pg${m}/${!rpmv}\` (RHEL 9 family: AlmaLinux 9, Rocky Linux 9; \`dnf install ./${!rpmv}\`)"$'\n'
+    fi
     if [ "${skip_images}" -eq 0 ]; then
         printf '\n==> PostgreSQL %s: container image %s\n' "${m}" "${!img}"
         "${image_sh}" --rev "${sha}" --tag "${!img}"
@@ -494,6 +550,10 @@ for m in 18 19; do
         artifact_lines="${artifact_lines}- \`pg${m}/${tarball}\` (\`docker load\`, image \`${!img}\`)"$'\n'
     fi
 done
+if [ "${skip_rpm}" -eq 1 ]; then
+    printf '\nSKIPPED: RPMs (--skip-rpm). Nothing in %s is an RPM.\n' "${out}"
+    artifact_lines="${artifact_lines}- RPMs: **not built** for this release (the build machine has no Docker)."$'\n'
+fi
 if [ "${skip_images}" -eq 1 ]; then
     printf '\nSKIPPED: container images (--skip-images). Nothing in %s is an image.\n' "${out}"
     artifact_lines="${artifact_lines}- Container images: **not built** for this release (the build machine has no Docker)."$'\n'
