@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026 RooyeKhat Media Co
+#
+# The pinned upstream source of pgvector (vector types, distance operators, HNSW and IVFFlat indexes). The format is described in
+# docs/dev/building-extensions.md. A change of the version is a change of this file in a reviewed commit: version, url, sha256 and commit
+# together. The archive is the one that GitHub makes from the tag; the build compares its SHA-256 and the commit that it records.
+name: pgvector
+license: PostgreSQL
+homepage: https://github.com/pgvector/pgvector
+sources:
+  - majors: [18, 19]
+    version: 0.8.7
+    controlVersion: 0.8.7
+    url: https://github.com/pgvector/pgvector/archive/refs/tags/v0.8.7.tar.gz
+    sha256: cac0b10c360f05b2d521200105ba3697e773d4cd3731f5a915a7e37ebe0bea85
+    commit: f37c13f68b57d2c3472b2214fbcff699d6d34876
+    strip: 1
+    signature: "none: upstream publishes no signature for its releases; the SHA-256 of the archive and the commit of the tag are pinned"

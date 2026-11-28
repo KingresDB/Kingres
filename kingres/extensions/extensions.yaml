@@ -77,6 +77,89 @@ entries:
     limits:
       - "A fragment that is sent to a group is a statement of its own on that node, so it is counted there."
 
+  # ------------------------------------------------------------------ the first list of third-party extensions (approved 2026-11-25)
+  # Built by kingres/packaging/extensions/build-extension.sh from the pinned source of the folder <name>/ (source.yaml, recipe.yaml, NOTICE). The files
+  # lists are written by "extbuild registry" from the digests of the release build (docs/dev/building-extensions.md, "Pinning the digests").
+  - name: vector
+    summary: Vector types, distance operators and the HNSW and IVFFlat index methods (pgvector).
+    status: supported
+    bundled: true
+    testedVersion: "0.8.7"
+    classes: [pureTypes, indexMethods]
+    placement: everywhere
+    versions: [{major: 18, versions: ["0.8.7"], default: "0.8.7"}, {major: 19, versions: ["0.8.7"], default: "0.8.7"}]
+    limits:
+      - "A statement that orders by a distance operator on a distributed table is answered by the complete scan until the pushdown of pgvector is built: every group sends its rows, and the order and the limit are applied on the node that was asked. The answer is exact, and slow on large tables."
+      - "The HNSW and IVFFlat indexes serve the statements that go to one group (a condition on the distribution column) and the local, reference and schema-distributed tables. Their settings (hnsw.ef_search, ivfflat.probes) are not sent to the groups."
+      - "A bucket move builds the indexes of the leaf again at the destination: moving a table with a large HNSW index takes as long as building it."
+    files:
+      - {major: 18, path: "$extdir/pgvector/vector--0.8.7.sql", sha256: "a4ceca5931cb614b40bec09ce6994a57058513d9af612c15b1458a338134609d"}
+      - {major: 18, path: "$extdir/pgvector/vector.control", sha256: "9f7d0fcada5e68aa41adf9d5b3ab3fd43c83f2edd462c391a0f715d72a9941ec"}
+      - {major: 18, path: "$extdir/pgvector/vector.so", sha256: "2624350c67c89ef910a99291cc870e34e94a242997df27d9de67a68e0ff5efa7"}
+      - {major: 19, path: "$extdir/pgvector/vector--0.8.7.sql", sha256: "a4ceca5931cb614b40bec09ce6994a57058513d9af612c15b1458a338134609d"}
+      - {major: 19, path: "$extdir/pgvector/vector.control", sha256: "9f7d0fcada5e68aa41adf9d5b3ab3fd43c83f2edd462c391a0f715d72a9941ec"}
+      - {major: 19, path: "$extdir/pgvector/vector.so", sha256: "29955845c309bf7db7e89bc401d50f0ffe0b025e1765b1c660d04b3f8635faa6"}
+  - name: pg_cron
+    summary: Job scheduler of PostgreSQL with cron syntax (pg_cron).
+    status: supported
+    bundled: true
+    testedVersion: "1.6"
+    classes: [preload, workers]
+    placement: mapGroup
+    preload: [pg_cron]
+    preloadRank: 30
+    needsPreload: true
+    workerSlots: 1
+    schema: pg_catalog
+    versions: [{major: 18, versions: ["1.5", "1.6"], default: "1.6"}, {major: 19, versions: ["1.5", "1.6"], default: "1.6"}]
+    limits:
+      - "One scheduler for the cluster: the extension exists on the primary of the map group only, the scheduler runs there, and every job runs on that node. After a failover the scheduler runs on the promoted primary of the map group."
+      - "The scheduler works in one database, the one named by cron.database_name (postgres unless it is set; a restart applies it): the extension can be created in that database only."
+      - "A job is a session of the role that scheduled it. A statement of a job that touches a distributed table is routed like the statement of any session; the job itself is not distributed."
+      - "A job does not run while the node is in recovery or while the library is not loaded: the library must be in the preload list of every server, standbys included, before the extension is created."
+    files:
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.0--1.1.sql", sha256: "b6d3be0320445018d9ded3189a15427a9474167c6a3910a35f4ccefb4ff17a87"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.0.sql", sha256: "48528d84b1cf07780207969169397ffbce2a16a3b723f1a4ac6021a2c8236fc5"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.1--1.2.sql", sha256: "9308d2a5676e80f15dc8f7b255bfe022f06555440e7d7ae8c7869ff33266fca1"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.2--1.3.sql", sha256: "0a04001d6aeeb254d6a9a89ed186ed7173b19ff1d806fd55b1f723902d742e73"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.3--1.4.sql", sha256: "20b341896e5b9fb7c339a955c3d6b1803eb461d4f808f9f60cb3df5231f4b210"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.4--1.4-1.sql", sha256: "2cdff5f65840cd535afad4a16d4f6392d3b515376b17e7e94b6a3605250085dd"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.4-1--1.5.sql", sha256: "a30958dc15b57919a63343c4ccc51d26c4df7a2716cc51787811bacd9e5adbaa"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.5--1.6.sql", sha256: "af8553b6dcbaa7de25e340fc6967a1a12ebd910d42874f8e882208a795510bfa"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron.control", sha256: "4f040fceed11594458269d3c0db688fd4164f92bae0455c047323d68a3f71e1b"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron.so", sha256: "0a28365b113ddefa99aab9f1ed7efe341ba2ad654f1f09a8a18ae19fac0f9996"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.0--1.1.sql", sha256: "b6d3be0320445018d9ded3189a15427a9474167c6a3910a35f4ccefb4ff17a87"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.0.sql", sha256: "48528d84b1cf07780207969169397ffbce2a16a3b723f1a4ac6021a2c8236fc5"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.1--1.2.sql", sha256: "9308d2a5676e80f15dc8f7b255bfe022f06555440e7d7ae8c7869ff33266fca1"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.2--1.3.sql", sha256: "0a04001d6aeeb254d6a9a89ed186ed7173b19ff1d806fd55b1f723902d742e73"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.3--1.4.sql", sha256: "20b341896e5b9fb7c339a955c3d6b1803eb461d4f808f9f60cb3df5231f4b210"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.4--1.4-1.sql", sha256: "2cdff5f65840cd535afad4a16d4f6392d3b515376b17e7e94b6a3605250085dd"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.4-1--1.5.sql", sha256: "a30958dc15b57919a63343c4ccc51d26c4df7a2716cc51787811bacd9e5adbaa"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.5--1.6.sql", sha256: "af8553b6dcbaa7de25e340fc6967a1a12ebd910d42874f8e882208a795510bfa"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron.control", sha256: "4f040fceed11594458269d3c0db688fd4164f92bae0455c047323d68a3f71e1b"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron.so", sha256: "10f8e9aef7f890a1f547e63b599d975164352f1768ae5875d0b57558a9bde4b7"}
+  - name: pgaudit
+    summary: Session and object audit logging (pgaudit).
+    status: supported
+    bundled: true
+    testedVersion: "18.1"
+    classes: [preload, hooks]
+    placement: perNode
+    preload: [pgaudit]
+    preloadRank: 20
+    needsPreload: true
+    versions: [{major: 18, versions: ["18.1"], default: "18.1"}, {major: 19, versions: ["19.0"], default: "19.0"}]
+    limits:
+      - "Every node writes the audit lines of the statements it runs, into its own log. A statement that is sent to the groups is audited on each node that runs a part of it, as a statement of that node (the shipped fragment, run by the service role), so the audit of the cluster is the union of the logs of the nodes."
+      - "The audit settings (pgaudit.log and the others) are settings of the nodes; set them for the cluster on the configuration page so that every node audits the same."
+    files:
+      - {major: 18, path: "$extdir/pgaudit/pgaudit--18.1.sql", sha256: "3a8625a1f51de20e43ef8c7bd85bf042d5e41fed1df81b4a89418411a13770f1"}
+      - {major: 18, path: "$extdir/pgaudit/pgaudit.control", sha256: "c2960abbc65ce99cf2d6cdf73815d80108cd48f2a2cd057f35f133caee0a978e"}
+      - {major: 18, path: "$extdir/pgaudit/pgaudit.so", sha256: "1944771cec077416c680816fde8f9abe4b999b25b1e88e5a87c96c6aed35fb72"}
+      - {major: 19, path: "$extdir/pgaudit/pgaudit--19.0.sql", sha256: "3a8625a1f51de20e43ef8c7bd85bf042d5e41fed1df81b4a89418411a13770f1"}
+      - {major: 19, path: "$extdir/pgaudit/pgaudit.control", sha256: "c0bcd05e5565a4844436ed69f49db3a5ccfcf2cc066004d42ff8f616c7a5d63b"}
+      - {major: 19, path: "$extdir/pgaudit/pgaudit.so", sha256: "3ce7e93395a493c5097520b13704d498cb828372d0d06a4fa586b6f493cd2148"}
+
   # ------------------------------------------------------------------ refused: they duplicate a function of KingresDB
   - name: citus
     summary: Distributed PostgreSQL (Citus).

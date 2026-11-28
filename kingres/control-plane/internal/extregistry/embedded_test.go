@@ -9,9 +9,9 @@ import (
 	"testing"
 )
 
-// The registry that kingresd embeds is valid, is the one the file says, and follows the policy of the project owner: until the owner approves a list it
-// holds the entries of the first release and the refused ones, and nothing else. The behaviour of the registry is tested with fixtures (the other test
-// files), never with a curated list.
+// The registry that kingresd embeds is valid, is the one the file says, and follows the policy of the project owner: it holds the entries of the first
+// release, the three extensions that the owner approved on 2026-11-25 (pgvector, pg_cron, pgaudit) and the refused ones, and nothing else. The behaviour of
+// the registry is tested with fixtures (the other test files), never with a curated list.
 func TestEmbeddedRegistry(t *testing.T) {
 	r := Default()
 	if r.Revision() != GeneratedRevision {
@@ -26,8 +26,14 @@ func TestEmbeddedRegistry(t *testing.T) {
 			supported[e.Name] = true
 		}
 	}
-	if len(supported) != 2 || !supported["plpgsql"] || !supported["pg_stat_statements"] {
-		t.Errorf("the entries that are not refused must be plpgsql and pg_stat_statements until the owner approves a list: %v", supported)
+	want := []string{"plpgsql", "pg_stat_statements", "vector", "pg_cron", "pgaudit"}
+	if len(supported) != len(want) {
+		t.Errorf("the entries that are not refused must be %v (the first release and the list the owner approved on 2026-11-25): %v", want, supported)
+	}
+	for _, n := range want {
+		if !supported[n] {
+			t.Errorf("%s is missing", n)
+		}
 	}
 	wantRefused := map[string]string{"citus": "sharding", "citus_columnar": "columnar", "timescaledb": "timePartitioning", "pg_partman": "timePartitioning", "pg_mooncake": "columnar", "pglogical": "failover"}
 	for name, comp := range wantRefused {
@@ -51,8 +57,25 @@ func TestEmbeddedRegistry(t *testing.T) {
 	if e, _ := r.Lookup("pg_stat_statements"); !e.NeedsPreload || e.Placement != PlacementPerNode || e.PreloadRank != 10 {
 		t.Error("pg_stat_statements needs its library and is per node")
 	}
-	if libs := r.PreloadLibraries(); len(libs) != 1 || libs[0] != "pg_stat_statements" {
-		t.Errorf("libraries %v", libs)
+	if libs := r.PreloadLibraries(); strings.Join(libs, ",") != "pg_stat_statements,pgaudit,pg_cron" {
+		t.Errorf("libraries %v, want them in the order of their ranks", libs)
+	}
+	// The three real extensions: bundled, not contrib, with files for both majors, and the placement and preload that the design gives them.
+	for name, w := range map[string]struct {
+		placement string
+		preload   bool
+	}{"vector": {PlacementEverywhere, false}, "pg_cron": {PlacementMapGroup, true}, "pgaudit": {PlacementPerNode, true}} {
+		e, ok := r.Lookup(name)
+		if !ok || !e.Bundled || e.Contrib || e.Placement != w.placement || e.NeedsPreload != w.preload || !e.IsVerified() {
+			t.Errorf("%s: %+v", name, e)
+			continue
+		}
+		for _, m := range []int{18, 19} {
+			v, ok := e.VersionsFor(m)
+			if !ok || len(e.FilesFor(m)) < 3 || !e.HasVersion(m, v.Default) {
+				t.Errorf("%s major %d: files or version missing", name, m)
+			}
+		}
 	}
 }
 
@@ -69,13 +92,26 @@ func TestEverySupportedEntryHasARecipe(t *testing.T) {
 			continue
 		}
 		name := e.Name
-		b, err := os.ReadFile("../../../extensions/" + name + "/recipe.yaml")
-		if err != nil {
-			t.Errorf("%s has no recipe: %v", name, err)
+		if e.Contrib {
+			b, err := os.ReadFile("../../../extensions/" + name + "/recipe.yaml")
+			if err != nil {
+				t.Errorf("%s has no recipe: %v", name, err)
+			} else if !strings.Contains(string(b), "name: "+name) {
+				t.Errorf("the recipe of %s does not name it", name)
+			}
 			continue
 		}
-		if !strings.Contains(string(b), "name: "+name) {
-			t.Errorf("the recipe of %s does not name it", name)
+		// A bundled extension that is not contrib has a folder named after the upstream project, whose recipe.yaml says which extension it builds.
+		found := false
+		dirs, _ := os.ReadDir("../../../extensions")
+		for _, d := range dirs {
+			b, err := os.ReadFile("../../../extensions/" + d.Name() + "/recipe.yaml")
+			if err == nil && strings.Contains(string(b), "\nextension: "+name+"\n") {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("%s has no recipe", name)
 		}
 	}
 }
