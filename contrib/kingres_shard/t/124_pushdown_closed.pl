@@ -170,6 +170,8 @@ for my $q (@almost)
 	my $plan = plan_of($n1, $sql);
 	unlike($plan, qr/Pushed: closed|Pushed: join rows/, 'another colocation group: is not a closed query, whatever else is planned');
 	like($plan, qr/Pushed: repartitioned join|Distributed Scan/, 'another colocation group: the table of the other group is routed to the placement of the first, or the scan answers');
+	my $reason = reason_of($n1, $sql);
+	like($reason // '(none)', qr/colocation/, 'another colocation group: the closed analysis still says why it is not a closed query') or diag('reason: ' . ($reason // '(none)'));
 }
 # the one that is a closed query whose statement has a junk column that DISTINCT would see
 like(plan_of($n1, q{SELECT id, count(*) FROM public.s1 WHERE id = 5 GROUP BY id FOR UPDATE}), qr/./, 'row locking is planned (and never shipped)');

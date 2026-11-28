@@ -218,6 +218,17 @@ for my $q (@built)
 	my ($name, $sql) = @$q;
 	$c->compare("built in 0.10: $name", $sql, ordered => 0, plans => \@PLANS, profiles => 0, normalize => 1, path => [ $FS, $RJ ]);
 }
+# the same shapes with the switch at its default ("on": the planner chooses by cost, not "force"): whatever the plan, the answer is the single node's
+{
+	my @DEFAULT = ({ name => 'default', settings => [ [ 'kingres_shard.enable_repartition_join', 'on' ], [ 'kingres_shard.enable_partial_aggregation', 'on' ] ] }, 'scan');
+	for my $q (@built)
+	{
+		my ($name, $sql) = @$q;
+		$c->compare("built in 0.10, default switch: $name", $sql, ordered => 0, plans => \@DEFAULT, profiles => 0, normalize => 1);
+	}
+	my $bigger = q{SELECT count(*), sum(o.amount), count(DISTINCT cu.region) FROM public.o, public.it, public.cu WHERE o.id < 40 AND it.id < 40 AND cu.id < 40};
+	$c->compare('built in 0.10, default switch: a cross join of three tables, aggregated', $bigger, ordered => 0, plans => \@DEFAULT, profiles => 0, normalize => 1);
+}
 
 # ---------------------------------------------------------------------------
 # F. J2: a table that has no key to be routed by is sent whole to every group (broadcast), design 4.3 rule 3.  Every group joins its

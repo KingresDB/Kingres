@@ -157,6 +157,16 @@ for my $sql (@refused)
 	like($err, qr/does not accept the fragment that another node sent it/, '... and says so');
 }
 
+# A table of another colocation group is routed by the origin since 0.10 (a repartitioned join), but a closed fragment that names it without
+# the marker of a routed table is forged: the group must still refuse it, as it did before (the tables of the text are not one colocation group)
+{
+	my $sql = q{SELECT s.id, a.w FROM public.s JOIN public.away a ON a.id = s.id};
+	my ($rc, $out, $err) = as_node($n2, 2, fragment($PLACE, $sql));
+	isnt($rc, 0, 'a closed fragment over tables of two colocation groups is refused when it is forged');
+	like($err, qr/0A000/, '... with 0A000');
+	like($err, qr/does not accept the fragment that another node sent it/, '... and says so');
+}
+
 # ---------------------------------------------------------------------------
 # B. a forged fragment
 # ---------------------------------------------------------------------------
