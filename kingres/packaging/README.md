@@ -50,7 +50,7 @@ either from **the source it is given**; the major is never typed a second time:
 
 ### Checking the files of a release
 
-From the next release after 0.1.0, `release/release.sh` signs the checksums of the packages and
+Since 0.1.1 (made with the tools of `kingres-18`), `release/release.sh` signs the checksums of the packages and
 images with the release key of the verifier (`kingres/verifier`), in the same signed note format.
 A release page of a tag holds these files, next to the packages and images of its major:
 

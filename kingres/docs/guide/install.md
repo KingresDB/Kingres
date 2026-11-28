@@ -9,7 +9,7 @@ KingresDB is released for two PostgreSQL majors at the same time. Choose one; a 
 | Product branch | `kingres-18` | `kingres-19` |
 | Git tag of a release | `kingres-<version>-pg18` | `kingres-<version>-pg19` |
 | Debian package | `kingres_<version>+pg18-<revision>_amd64.deb` | `kingres_<version>+pg19-<revision>_amd64.deb` |
-| RPM (RHEL 9 family), from the release after 0.1.0 | `kingres-pg18-<version>-<revision>.el9.x86_64.rpm` | `kingres-pg19-<version>-<revision>.el9.x86_64.rpm` |
+| RPM (RHEL 9 family), from the release after 0.1.1 | `kingres-pg18-<version>-<revision>.el9.x86_64.rpm` | `kingres-pg19-<version>-<revision>.el9.x86_64.rpm` |
 | Container image | `kingres:<version>-pg18` | `kingres:<version>-pg19` |
 | What the server reports | `18.x (KingresDB <version>)` | `19.x (KingresDB <version>)` |
 
@@ -97,7 +97,7 @@ All settings of `kingresd` are listed in [../../control-plane/README.md](../../c
 
 ## From the RPM package (RHEL 9 family)
 
-From the release after 0.1.0. Supported: AlmaLinux 9 on amd64 (the package is built and tested there; Rocky Linux 9 and RHEL 9 are binary compatible but were not run). Install it with dnf so that the run-time libraries of the distribution come along; the installation itself needs no network once they are there:
+From the release after 0.1.1. Supported: AlmaLinux 9 on amd64 (the package is built and tested there; Rocky Linux 9 and RHEL 9 are binary compatible but were not run). Install it with dnf so that the run-time libraries of the distribution come along; the installation itself needs no network once they are there:
 
 ```
 sudo dnf install ./kingres-pg18-<version>-<revision>.el9.x86_64.rpm

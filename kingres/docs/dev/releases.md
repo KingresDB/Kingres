@@ -29,7 +29,7 @@ A release is one commit of `kingres-18` and the sync commit of `kingres-19` made
 |---|---|---|
 | Tag | `kingres-<version>-pg18` | `kingres-<version>-pg19` |
 | Debian package | `kingres_<version>+pg18-<revision>_amd64.deb` | `kingres_<version>+pg19-<revision>_amd64.deb` |
-| RPM (RHEL 9 family, from the release after 0.1.0) | `kingres-pg18-<version>-<revision>.el9.x86_64.rpm` | `kingres-pg19-<version>-<revision>.el9.x86_64.rpm` |
+| RPM (RHEL 9 family, from the release after 0.1.1) | `kingres-pg18-<version>-<revision>.el9.x86_64.rpm` | `kingres-pg19-<version>-<revision>.el9.x86_64.rpm` |
 | Image tag | `kingres:<version>-pg18` | `kingres:<version>-pg19` |
 | What the server reports | `18.x (KingresDB <version>)` | `19.x (KingresDB <version>)` |
 
