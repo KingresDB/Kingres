@@ -13,9 +13,10 @@
 #   - every gate refuses: dirty tree, a branch at another commit, a version that
 #     differs, a PostgreSQL pre-release, KingresDB directories that differ, an
 #     existing tag, a missing changelog section, a missing or failed or stale check,
-#     a missing Docker without --skip-images, a non-empty output directory
-#   - a run with --skip-images and a run with a stand-in docker build the packages
-#     (and the image files), write kingres-SHA256SUMS (the plain names of the files) that sha256sum accepts and that
+#     a missing Docker without --skip-images and --skip-rpm, a non-empty output directory,
+#     a missing package-rpm check
+#   - a run with --skip-images --skip-rpm, a run with the RPMs only and a run with a
+#     stand-in docker build the packages (the RPMs, the image files), write kingres-SHA256SUMS (the plain names of the files) that sha256sum accepts and that
 #     the verifier checks against its signed note (a throwaway key made in the test),
 #     write the release notes from the template, prepare both tags on the right commits and
 #     push nothing (a bare repository configured as the remote stays empty)
@@ -80,6 +81,20 @@ echo "deb ${major} ${revision}" >>"${KINGRES_TEST_LOG}"
 printf 'fake package for pg%s\n' "${major}" >"${out}/kingres_${KINGRES_TEST_VERSION}+pg${major}-${revision}_amd64.deb"
 if [ -n "${KINGRES_TEST_BIGDEB:-}" ]; then truncate -s 1073741825 "${out}/kingres_${KINGRES_TEST_VERSION}+pg${major}-${revision}_amd64.deb"; fi
 STUB
+cat >"${stubs}/build-rpm.sh" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+rev=""; out=""; revision=""
+while [ "$#" -gt 0 ]; do case "$1" in --rev) rev="$2"; shift 2 ;; --out) out="$2"; shift 2 ;; --revision) revision="$2"; shift 2 ;; *) exit 2 ;; esac; done
+major="$(git -c safe.directory='*' -C "${KINGRES_REL_REPO}" show "${rev}:meson.build" | sed -n "s/^ *version: '\([0-9]*\).*/\1/p" | head -1)"
+mkdir -p "${out}"
+echo "rpm ${major} ${revision} ${rev} ${out}" >>"${KINGRES_TEST_LOG}"
+name="kingres-pg${major}-${KINGRES_TEST_VERSION}-${revision}.el9.x86_64.rpm"
+printf 'fake rpm for pg%s\n' "${major}" >"${out}/${name}"
+if [ -n "${KINGRES_TEST_BIGRPM:-}" ]; then truncate -s 1073741825 "${out}/${name}"; fi
+# the real builder writes more than the package: none of it may reach the release
+echo "lint" >"${out}/rpmlint.txt"; echo "deps" >"${out}/dependencies.txt"; echo "sums" >"${out}/SHA256SUMS"
+STUB
 cat >"${stubs}/build-image.sh" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -98,6 +113,7 @@ export KINGRES_TEST_VERSION="${version}"
 export KINGRES_REL_REPO="${repo}"
 export KINGRES_REL_BUILD_SH="${stubs}/build.sh"
 export KINGRES_REL_DEB_SH="${stubs}/build-deb.sh"
+export KINGRES_REL_RPM_SH="${stubs}/build-rpm.sh"
 export KINGRES_REL_IMAGE_SH="${stubs}/build-image.sh"
 export KINGRES_REL_DOCKER="${stubs}/docker"
 
@@ -134,6 +150,10 @@ tg config commit.gpgsign false
 mkdir -p "${repo}/contrib/kingres_x" "${repo}/kingres/docs"
 write_meson 18.7 "${version}"
 echo "extension" >"${repo}/contrib/kingres_x/kingres_x.control"
+# what the RPM build needs in a commit (release.sh checks for it before it builds anything)
+mkdir -p "${repo}/kingres/packaging/rpm" "${repo}/kingres/packaging/build"
+for f in rpm/Dockerfile rpm/make-rpm.sh rpm/kingres.spec build/man-pages.sh; do echo "stand-in" >"${repo}/kingres/packaging/${f}"; done
+echo "# KINGRES_SKIP_SHLIBDEPS is known here" >"${repo}/kingres/packaging/build/build.sh"
 cat >"${repo}/kingres/CHANGELOG.md" <<'CL'
 # Changelog
 
@@ -173,7 +193,7 @@ checks="${run}/checks.txt"
 write_checks() { # COMMIT18 COMMIT19 [CHECK_TO_LEAVE_OUT]
     {
         echo "# a record written by hand"
-        for k in tree-build core-regress extension-suites integration package-deb package-image package-compose; do
+        for k in tree-build core-regress extension-suites integration package-deb package-rpm package-image package-compose; do
             [ "${k}" = "${3:-}" ] || echo "$1 18 ${k} pass"
             echo "$2 19 ${k} pass"
         done
@@ -262,6 +282,21 @@ release --version "${version}" --commit18 "${c18}" --commit19 "${c19_drift}" --c
 if [ "${rc}" -ne 0 ] && has "differ between kingres-18 and kingres-19"; then pass "refused: the KingresDB directories differ"; else fail "directories differ: rc ${rc}"; fi
 tg checkout -q kingres-19
 tg reset -q --hard "${c19}"
+# a kingres-19 commit that has no RPM packaging (a sync from before it was added)
+tg rm -q kingres/packaging/rpm/Dockerfile kingres/packaging/build/man-pages.sh
+echo "# an old build.sh" >"${repo}/kingres/packaging/build/build.sh"
+tg add -A
+tg commit -q -m "kingres-19 without the RPM packaging"
+c19_norpm="$(tg rev-parse HEAD)"
+tg checkout -q kingres-18
+write_checks "${c18}" "${c19_norpm}"
+release --version "${version}" --commit18 "${c18}" --commit19 "${c19_norpm}" --checks-file "${checks}" --work "${run}/work" --out "${run}/o13b" --dry-run
+if [ "${rc}" -ne 0 ] && has "kingres-19 (${c19_norpm:0:12}) has no kingres/packaging/rpm/Dockerfile" && has "has no kingres/packaging/build/man-pages.sh" && has "does not know KINGRES_SKIP_SHLIBDEPS"; then pass "refused before any build: a kingres-19 commit without the RPM packaging"; else fail "no rpm packaging in a commit: rc ${rc}"; fi
+check "... and the commit of kingres-18, which has it, is not named" bash -c "! grep -q 'kingres-18 (' <<<\"\$1\"" _ "${text}"
+release --version "${version}" --commit18 "${c18}" --commit19 "${c19_norpm}" --checks-file "${checks}" --work "${run}/work" --out "${run}/o13c" --dry-run --skip-rpm
+if ! has "has no kingres/packaging/rpm/Dockerfile"; then pass "with --skip-rpm the RPM packaging of the commits is not looked for"; else fail "skip-rpm still looks for rpm files"; fi
+tg checkout -q kingres-19
+tg reset -q --hard "${c19}"
 write_meson 19rc2 "${version}"
 tg commit -q -a -m "kingres-19 on a release candidate"
 c19_rc="$(tg rev-parse HEAD)"
@@ -308,9 +343,26 @@ refuses "a date that does not exist" "is not a date" "${good_args[@]}" --date 20
 check "no output directory was made by a refused run" test ! -e "${run}/o1"
 
 # ---- a release without images ---------------------------------------------------
-note "release with --skip-images and no docker"
+note "docker is needed for the RPMs as well as for the images"
+KINGRES_REL_DOCKER="${stubs}/no-such-docker" release "${good_args[@]}" --out "${run}/o10c" --skip-images
+if [ "${rc}" -ne 0 ] && has "container images and the RPMs cannot be built" && has "--skip-rpm to release without RPMs"; then pass "refused: docker is missing, the RPMs need it (only --skip-images given)"; else fail "docker missing, rpm: rc ${rc}"; fi
+check "nothing was built after that refusal" test ! -e "${KINGRES_TEST_LOG}"
+write_checks "${c18}" "${c19}"
+grep -v ' package-rpm ' "${checks}" >"${checks}.norpm"
+release --version "${version}" --commit18 "${c18}" --commit19 "${c19}" --checks-file "${checks}.norpm" --key-file "${keyfile}" --work "${run}/work" --out "${run}/o10d" --dry-run
+if [ "${rc}" -ne 0 ] && has "check package-rpm on PostgreSQL 18: missing" && has "check package-rpm on PostgreSQL 19: missing"; then pass "refused: the package-rpm check is not recorded"; else fail "package-rpm missing: rc ${rc}"; fi
+release --version "${version}" --commit18 "${c18}" --commit19 "${c19}" --checks-file "${checks}.norpm" --key-file "${keyfile}" --work "${run}/work" --out "${run}/o10e" --dry-run --skip-rpm
+if [ "${rc}" -eq 0 ] && has "SKIP  RPMs: --skip-rpm given"; then pass "with --skip-rpm the package-rpm check is not required"; else fail "skip-rpm dry run: rc ${rc}"; fi
+release "${good_args[@]}" --out "${run}/o10f" --dry-run
+check "the plan names both RPMs" bash -c "grep -q 'kingres-pg18-${version}-1.el9.x86_64.rpm' <<<\"\$1\" && grep -q 'kingres-pg19-${version}-1.el9.x86_64.rpm' <<<\"\$1\"" _ "${text}"
+{ echo "# a failed rpm check"; cat "${checks}"; echo "${c18} 18 package-rpm fail the upgrade step failed"; } >"${checks}.rpmfail"
+release --version "${version}" --commit18 "${c18}" --commit19 "${c19}" --checks-file "${checks}.rpmfail" --key-file "${keyfile}" --work "${run}/work" --out "${run}/o10g" --dry-run
+if [ "${rc}" -ne 0 ] && has "check package-rpm on PostgreSQL 18: fail"; then pass "refused: the package-rpm check failed"; else fail "package-rpm failed: rc ${rc}"; fi
+rm -f "${checks}.norpm" "${checks}.rpmfail"
+
+note "release with --skip-images --skip-rpm and no docker"
 out1="${run}/release-noimg"
-KINGRES_REL_DOCKER="${stubs}/no-such-docker" release "${good_args[@]}" --out "${out1}" --skip-images
+KINGRES_REL_DOCKER="${stubs}/no-such-docker" release "${good_args[@]}" --out "${out1}" --skip-images --skip-rpm
 check_eq "the run exits 0" 0 "${rc}"
 check "the skipped images are announced" has "SKIPPED: container images"
 check "the pg18 package exists" test -f "${out1}/pg18/kingres_${version}+pg18-1_amd64.deb"
@@ -328,7 +380,10 @@ check "the manual steps send the sums and the note with each tag" has "kingres-S
 check "the notes carry the version" grep -q "^# KingresDB ${version}\$" "${out1}/RELEASE-NOTES.md"
 check "the notes carry the changelog section" grep -q "first release marker line" "${out1}/RELEASE-NOTES.md"
 check "the notes do not carry an older section" bash -c "! grep -q 'An older line' '${out1}/RELEASE-NOTES.md'"
-check "the notes say the images were not built" grep -q "not built" "${out1}/RELEASE-NOTES.md"
+check "the notes say the images were not built" grep -q "Container images: \*\*not built" "${out1}/RELEASE-NOTES.md"
+check "the notes say the RPMs were not built" grep -q "RPMs: \*\*not built" "${out1}/RELEASE-NOTES.md"
+check "the skipped RPMs are announced" has "SKIPPED: RPMs"
+check "no RPM was built" bash -c "! grep -q '^rpm' '${KINGRES_TEST_LOG}'"
 check "the notes carry both commits" bash -c "grep -q '${c18}' '${out1}/RELEASE-NOTES.md' && grep -q '${c19}' '${out1}/RELEASE-NOTES.md'"
 check "the notes carry both PostgreSQL versions" grep -q "PostgreSQL 18.7 and 19.0" "${out1}/RELEASE-NOTES.md"
 check "no placeholder is left in the notes" bash -c "! grep -q '@[A-Z0-9_]*@' '${out1}/RELEASE-NOTES.md'"
@@ -356,7 +411,13 @@ check_eq "the run exits 0" 0 "${rc}"
 check "the pg18 image file exists and is not empty" test -s "${out2}/pg18/kingres-${version}-pg18-image.tar.gz"
 check "the pg19 image file exists and is not empty" test -s "${out2}/pg19/kingres-${version}-pg19-image.tar.gz"
 check "the revision 2 package exists" test -f "${out2}/pg18/kingres_${version}+pg18-2_amd64.deb"
-check_eq "kingres-SHA256SUMS has four lines" 4 "$(wc -l <"${out2}/kingres-SHA256SUMS" | tr -d ' ')"
+check "the revision 2 RPM of each major exists, next to the package" bash -c "test -f '${out2}/pg18/kingres-pg18-${version}-2.el9.x86_64.rpm' && test -f '${out2}/pg19/kingres-pg19-${version}-2.el9.x86_64.rpm'"
+check "the RPM builder was called with the commit of each branch, a work directory of its own and the revision" bash -c "grep -q 'rpm 18 2 ${c18} ${run}/work/pg18-rpm' '${KINGRES_TEST_LOG}' && grep -q 'rpm 19 2 ${c19} ${run}/work/pg19-rpm' '${KINGRES_TEST_LOG}'"
+check "what the RPM builder writes besides the package does not reach the release" bash -c "! ls '${out2}'/pg*/ | grep -q 'rpmlint.txt\|dependencies.txt\|^SHA256SUMS' && test ! -e '${out2}/pg18/SHA256SUMS'"
+check_eq "kingres-SHA256SUMS has six lines (deb, RPM and image of each major)" 6 "$(wc -l <"${out2}/kingres-SHA256SUMS" | tr -d ' ')"
+check "the sums name the RPMs by their plain names" bash -c "grep -q ' kingres-pg18-${version}-2.el9.x86_64.rpm\$' '${out2}/kingres-SHA256SUMS' && grep -q ' kingres-pg19-${version}-2.el9.x86_64.rpm\$' '${out2}/kingres-SHA256SUMS'"
+check "the verifier accepts an RPM with the public key" "${KINGRES_REL_VERIFY}" release verify --sums "${out2}/kingres-SHA256SUMS" --note "${out2}/kingres-SHA256SUMS.note" --key "${pubkey}" --binary "${out2}/pg18/kingres-pg18-${version}-2.el9.x86_64.rpm"
+check "the notes list the RPMs" grep -q "kingres-pg19-${version}-2.el9.x86_64.rpm" "${out2}/RELEASE-NOTES.md"
 check "the checksums are accepted by sha256sum -c in a folder that holds the files" bash -c "d='${run}/flat2' && mkdir -p \"\$d\" && cp '${out2}'/pg*/* \"\$d\"/ && cd \"\$d\" && sha256sum -c '${out2}/kingres-SHA256SUMS'"
 check "the verifier accepts an image file with the public key" "${KINGRES_REL_VERIFY}" release verify --sums "${out2}/kingres-SHA256SUMS" --note "${out2}/kingres-SHA256SUMS.note" --key "${pubkey}" --binary "${out2}/pg19/kingres-${version}-pg19-image.tar.gz"
 check "the date given with --date is in the notes" grep -q "^Date 2026-11-30\." "${out2}/RELEASE-NOTES.md"
@@ -366,6 +427,18 @@ check "the saved image is the image of that tag" bash -c "gzip -dc '${out2}/pg19
 check "the notes list the image files" grep -q "docker load" "${out2}/RELEASE-NOTES.md"
 check "the notes do not say the images were not built" bash -c "! grep -q 'not built' '${out2}/RELEASE-NOTES.md'"
 check "nothing was pushed" remote_empty
+
+note "release with the RPMs and without images (no docker needed for the images)"
+tg tag -d kingres-0.1.0-pg18 kingres-0.1.0-pg19 >/dev/null
+rm -f "${KINGRES_TEST_LOG}"
+out3="${run}/release-rpm"
+release "${good_args[@]}" --out "${out3}" --skip-images
+check_eq "the run exits 0" 0 "${rc}"
+check "the RPM, the package and no image exist" bash -c "test -f '${out3}/pg18/kingres-pg18-${version}-1.el9.x86_64.rpm' && test -f '${out3}/pg19/kingres_${version}+pg19-1_amd64.deb' && ! ls '${out3}'/pg*/*image* 2>/dev/null"
+check_eq "kingres-SHA256SUMS has four lines (deb and RPM of each major)" 4 "$(wc -l <"${out3}/kingres-SHA256SUMS" | tr -d ' ')"
+check "the checksums are accepted by sha256sum -c in a folder that holds the files" bash -c "d='${run}/flat3' && mkdir -p \"\$d\" && cp '${out3}'/pg*/* \"\$d\"/ && cd \"\$d\" && sha256sum -c '${out3}/kingres-SHA256SUMS'"
+check "the notes say the images were not built, and not that the RPMs were not" bash -c "grep -q 'Container images: \*\*not built' '${out3}/RELEASE-NOTES.md' && ! grep -q 'RPMs: \*\*not built' '${out3}/RELEASE-NOTES.md'"
+tg tag -d kingres-0.1.0-pg18 kingres-0.1.0-pg19 >/dev/null
 
 # ---- the identity of blanks, the date warning, a file that is too large, a late failure -------
 note "blank identity, date warning, size limit, no half set"
@@ -389,6 +462,11 @@ rm -f "${KINGRES_TEST_LOG}"
 KINGRES_TEST_BIGDEB=1 release "${good_args[@]}" --out "${run}/o35" --skip-images
 if [ "${rc}" -ne 0 ] && has "refuses a file above 1073741824 bytes" && no_tags; then pass "refused: a package above the limit of release verify, found right after its build"; else fail "big package: rc ${rc}"; fi
 check "no sums were written for the refused package" test ! -e "${run}/o35/kingres-SHA256SUMS"
+tg tag -d kingres-0.1.0-pg18 kingres-0.1.0-pg19 >/dev/null 2>&1 || true
+rm -f "${KINGRES_TEST_LOG}"
+KINGRES_TEST_BIGRPM=1 release "${good_args[@]}" --out "${run}/o35r" --skip-images
+if [ "${rc}" -ne 0 ] && has "kingres-pg18-${version}-1.el9.x86_64.rpm has 1073741825 bytes" && no_tags; then pass "refused: an RPM above the limit of release verify, found right after its build"; else fail "big rpm: rc ${rc}"; fi
+check "no sums were written for the refused RPM" test ! -e "${run}/o35r/kingres-SHA256SUMS"
 tg tag -d kingres-0.1.0-pg18 kingres-0.1.0-pg19 >/dev/null 2>&1 || true
 printf '#!/bin/sh\nexit 1\n' >"${stubs}/verify-fail"
 chmod +x "${stubs}/verify-fail"

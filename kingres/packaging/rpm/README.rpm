@@ -1,0 +1,176 @@
+KingresDB for the RHEL 9 family (AlmaLinux 9, Rocky Linux 9)
+============================================================
+
+Layout
+------
+  /opt/kingres/            the product: bin/ lib/ share/ (server, clients, kingresd,
+                           the five KingresDB extensions)
+  /etc/kingres/            kingresd.json (settings), kingresd.env (secrets, root only);
+                           both are config files that an upgrade does not overwrite
+  /var/lib/kingres/        node state, setup token, audit log, certificates (pki/),
+                           and the database instance in instances/1/pgdata
+                           (instance logs in instances/1/pgdata/log)
+  /run/kingres/            Unix sockets of the instances (/run/kingres/1)
+  /usr/lib/systemd/system/kingres.service   the one service of the node
+  /usr/bin/kingres-*       client programs (see below)
+
+Client programs are linked into /usr/bin with a "kingres-" prefix so that they
+cannot collide with the files of the distribution's postgresql packages:
+kingres-psql, kingres-pg_dump, kingres-pg_dumpall, kingres-pg_restore,
+kingres-pg_basebackup, kingres-pg_isready, kingres-pg_config.  The server
+programs (postgres, initdb, pg_ctl) are not on the PATH; kingresd uses them
+from /opt/kingres/bin.  Also linked: kingresd and kingres-verify.
+
+One package per PostgreSQL major
+--------------------------------
+KingresDB is released for PostgreSQL 18 and for PostgreSQL 19.  There is one
+package per major, and the major is in the name:
+
+    kingres-pg18-<version>-<revision>.el9.x86_64.rpm
+    kingres-pg19-<version>-<revision>.el9.x86_64.rpm
+
+Only one of them can be installed on a system, and all servers of a cluster
+must run the same major.  The two packages conflict, so dnf and rpm refuse to
+put one over the other before anything is changed.  The package also refuses,
+from its pre-install scriptlet and before anything is unpacked, to be installed
+over a data directory of the other major, which stays after the other package
+was removed: the programs of one major cannot run the data directory of the
+other, and no procedure to move a cluster between majors exists yet.  To move
+to the other major use a system without KingresDB data, or take a logical
+backup (kingres-pg_dump) and remove the data by hand (see "Removing everything").
+
+First run
+---------
+The service is enabled and started when the package is installed.  The node is
+"uninitialized" and listens on 127.0.0.1:8091 only.  A one-time setup token is
+in a file readable only by the service user and root:
+
+    sudo cat /var/lib/kingres/setup-token
+
+Open http://127.0.0.1:8091/ on the server (from another machine use an SSH
+tunnel:  ssh -L 8091:127.0.0.1:8091 server) and enter the token in the setup
+wizard; choose "create cluster" and give the administrator account.  kingresd
+then creates the database instance, the administrator role and the system
+database, and starts the instance.
+
+Firewall.  The package opens nothing: firewalld stays as it is.  The panel and
+the database listen on 127.0.0.1 until you change that (KINGRES_LISTEN in
+/etc/kingres/kingresd.env, pg-listen in /etc/kingres/kingresd.json).  A server
+that other servers or clients must reach needs its ports open, but only to
+those machines: 8091 (the panel and the REST API), 8092 (the server-to-server
+API) and 5432 (the database; use the ports you configured) must not be open to
+every source.  For example, to let the other servers of the cluster (here
+192.0.2.0/24, in the zone "internal") reach them:
+
+    sudo firewall-cmd --permanent --zone=internal --add-source=192.0.2.0/24
+    sudo firewall-cmd --permanent --zone=internal --add-port=8091/tcp --add-port=8092/tcp --add-port=5432/tcp
+    sudo firewall-cmd --reload
+
+The database port is the one that most needs this limit; a client network
+that may use the database but not the panel gets only 5432.
+
+SELinux.  The service runs under SELinux in enforcing mode without a policy
+module of its own.  The programs are in /opt/kingres/bin, which the policy labels
+bin_t, so systemd starts them in the domain unconfined_service_t (the rule
+type_transition init_t bin_t:process unconfined_service_t; the unit's
+NoNewPrivileges=yes needs init_t to have process2 { nnp_transition
+nosuid_transition } on unconfined_service_t, which the policy gives), and the
+postmaster and the other programs that kingresd starts stay in it; that domain
+may bind and connect to any port, so no "semanage port" rule is needed, and
+the data directory /var/lib/kingres is labelled var_lib_t by the policy.  The
+labels are set by rpm when the files are installed (restorecon -R /opt/kingres
+/var/lib/kingres puts them right again).  A policy that confines the service
+more tightly is not shipped; if you write one, the ports are 8091, 8092 and
+5432 (or yours) and the data is under /var/lib/kingres.  This was read from the
+policy of AlmaLinux 9 (selinux-policy-targeted 38.1.86) and was NOT run with
+SELinux enforcing; if the service does not start under enforcing mode, look
+for AVC denials with "ausearch -m avc".
+Connecting to the database
+--------------------------
+The instance listens on 127.0.0.1:5432 (settings pg-port and pg-listen).  Log in
+as the administrator role created in the wizard:
+
+    kingres-psql -h 127.0.0.1 -p 5432 -U ADMIN postgres
+
+The Unix socket is /run/kingres/1/.s.PGSQL.5432, but local connections on it use
+"peer" authentication mapped to the kingresd process only, so use TCP.
+
+Restarting
+----------
+  restart only the manager (the database keeps running):
+      sudo systemctl kill --kill-whom=main --signal=SIGTERM kingres
+  restart everything, the database too:
+      sudo systemctl restart kingres
+  stop everything (the database is shut down with a fast shutdown):
+      sudo systemctl stop kingres
+After a reboot or "systemctl start" the node comes back as a cluster, without
+the wizard.
+
+Upgrading
+---------
+  sudo dnf install ./kingres-pg18-<new version>.el9.x86_64.rpm
+Your changes to kingresd.json and kingresd.env are kept (the new default file, when
+it differs from the old default, is written next to them as *.rpmnew).  The
+service is restarted if it is running (a service that you stopped stays stopped), which restarts the database; the data in /var/lib/kingres
+is not touched.  Going from one major to the other is refused, as above.
+
+Removing and removing everything
+--------------------------------
+  sudo dnf remove kingres-pg18
+stops the service and the database and removes the program files.  The data
+(/var/lib/kingres), the service user and group stay, and so does a settings file
+that you changed (kept as kingresd.json.rpmsave or kingresd.env.rpmsave; a settings
+file that you did not change is removed with the package).  Installing the package
+again brings the same cluster back with the default settings: if you changed a settings file (a listen address, a port), copy the .rpmsave file back over the new default after the reinstall.
+
+RPM has no "purge".  To delete everything the node is, after the removal:
+
+  sudo rm -rf /var/lib/kingres /etc/kingres
+  sudo userdel kingres        # the group goes with it (the user and the group have no fixed id; see below)
+  sudo systemctl daemon-reload
+
+This deletes every database of the node, the certificates and the audit log:
+take a backup first.
+
+Licence
+-------
+The programs and extensions that KingresDB wrote (kingresd and its console,
+kingres-verify, kingres-watchdog, kingres_columnar, kingres_ledger,
+kingres_shard, kingres_sketch, kingres_timepart) are under the GNU Affero
+General Public License, version 3 only.  Its full text is in
+/usr/share/doc/kingres/AGPL-3.0.txt.  PostgreSQL itself keeps the PostgreSQL
+License.  /usr/share/doc/kingres/copyright says which licence covers which
+files.  Section 13 of the AGPL applies to whoever changes KingresDB and lets
+others use it over a network: the source of the changed version must be
+offered to those users.
+
+The ledger verifier on the server
+---------------------------------
+The package puts a copy of kingres-verify in /opt/kingres/bin and links it as
+/usr/bin/kingres-verify, so that an operator can try it on the node.  Do not
+use it as an auditor: a verifier that came from the cluster it is meant to check
+proves nothing about that cluster.  An auditor takes the verifier from the source
+repository at a release tag (and builds it, see scripts/repro-check.sh in the
+verifier directory) or from the release files on another machine, and checks it
+with the release key:
+
+    kingres-verify release verify --sums kingres-verify-SHA256SUMS --note kingres-verify-SHA256SUMS.note \
+        --key <release key> --binary kingres-verify-linux-amd64
+
+The package itself is checked the same way before it is installed, with the
+kingres-SHA256SUMS of the release and its signed note:
+
+    kingres-verify release verify --sums kingres-SHA256SUMS --note kingres-SHA256SUMS.note \
+        --key <release key> --binary kingres-pg18-<version>-<revision>.el9.x86_64.rpm
+
+The service unit sets LimitCORE=0: kingresd can hold the ledger signing key in
+memory, and a core file would write it to disk.  Keep that line in any drop-in
+that changes the unit.
+
+User and group ids
+------------------
+The user and the group kingres are made by the package with the next free system
+id (below 1000); they have no fixed number, as in the Debian package.  Data that
+is copied to another machine (a restored backup, a cold copy of /var/lib/kingres)
+must be given to the kingres user of that machine: chown -R kingres:kingres
+/var/lib/kingres.
