@@ -122,7 +122,7 @@ func cpArgs(p *publication, more ...string) []string {
 func at(t time.Time) string { return t.Format(time.RFC3339) }
 
 func TestWithoutAPolicyWitnessesAreOnlyAWarning(t *testing.T) {
-	p := newPublication(t, 300, 700)
+	p := newPublicationKind(t, true, 300, 700)
 	code, out, errs := run(t, cpArgs(p, "--now", at(t0))...)
 	if code != 0 || !strings.Contains(out, "witnesses: not checked") {
 		t.Fatalf("%d %s %s", code, out, errs)
@@ -141,7 +141,7 @@ func TestWithoutAPolicyWitnessesAreOnlyAWarning(t *testing.T) {
 }
 
 func TestPolicyMetAndItsOutput(t *testing.T) {
-	p := newPublication(t, 300, 700)
+	p := newPublicationKind(t, true, 300, 700)
 	ws := newTestWitnesses(4)
 	ws[0].indep, ws[1].indep = true, true
 	setPolicy(t, p.trust, ws, 3, 24*time.Hour)
@@ -170,7 +170,7 @@ func TestPolicyMetAndItsOutput(t *testing.T) {
 }
 
 func TestPolicyFailures(t *testing.T) {
-	p := newPublication(t, 300, 700)
+	p := newPublicationKind(t, true, 300, 700)
 	ws := newTestWitnesses(4)
 	setPolicy(t, p.trust, ws, 3, 24*time.Hour)
 	base := readCheckpoint(t, p)
@@ -203,7 +203,7 @@ func TestPolicyFailures(t *testing.T) {
 		t.Fatalf("forged: %d %s", code, out)
 	}
 	// cosignatures copied from the checkpoint of another log do not verify here and count for nothing
-	p2 := newPublication(t, 100, 200)
+	p2 := newPublicationKind(t, true, 100, 200)
 	other := cosign(t, p2.signer.note(p2.origin, 200, refMTH(p2.all[:200])), ws[:3], fresh)
 	on, _ := signednote.Parse([]byte(other))
 	bn, _ := signednote.Parse([]byte(base))
@@ -232,7 +232,7 @@ func sigLineOf(s signednote.Signature) string {
 }
 
 func TestMaxAgeOverrideAndAsOf(t *testing.T) {
-	p := newPublication(t, 300, 700)
+	p := newPublicationKind(t, true, 300, 700)
 	orig := readCheckpoint(t, p)
 	ws := newTestWitnesses(4)
 	setPolicy(t, p.trust, ws, 3, 24*time.Hour)
@@ -284,7 +284,7 @@ func TestMaxAgeOverrideAndAsOf(t *testing.T) {
 }
 
 func TestSkewWarning(t *testing.T) {
-	p := newPublication(t, 300, 700)
+	p := newPublicationKind(t, true, 300, 700)
 	ws := newTestWitnesses(4)
 	setPolicy(t, p.trust, ws, 3, 24*time.Hour)
 	p.write(t, "checkpoint", cosign(t, readCheckpoint(t, p), ws[:3], []time.Time{t0, t0.Add(-time.Hour), t0}))
@@ -295,7 +295,7 @@ func TestSkewWarning(t *testing.T) {
 }
 
 func TestEpochNote(t *testing.T) {
-	p := newPublication(t, 300, 700)
+	p := newPublicationKind(t, true, 300, 700)
 	root := refMTH(p.all[:700])
 	cl := witness.Closing{Old: p.origin, Size: 650, Root: root, New: p.origin, Epoch: 3}
 	text := fmt.Sprintf("%s\n700\n%s\n%s\n%s\n", p.origin, base64.StdEncoding.EncodeToString(root[:]), cl.Extensions()[0], cl.Extensions()[1])
@@ -308,7 +308,7 @@ func TestEpochNote(t *testing.T) {
 }
 
 func TestTrustFileWithAPolicyOfTheWrongShapeIsRefused(t *testing.T) {
-	p := newPublication(t, 300, 700)
+	p := newPublicationKind(t, true, 300, 700)
 	ws := newTestWitnesses(4)
 	setPolicy(t, p.trust, ws, 3, 24*time.Hour)
 	data, _ := os.ReadFile(p.trust)
@@ -348,7 +348,7 @@ func TestTrustFileWithAPolicyOfTheWrongShapeIsRefused(t *testing.T) {
 }
 
 func TestWitnessCheckCommand(t *testing.T) {
-	p := newPublication(t, 300, 700)
+	p := newPublicationKind(t, true, 300, 700)
 	ws := newTestWitnesses(4)
 	note := filepath.Join(testdir.New(t), "cp")
 	// no policy: fails, the point of the command
@@ -402,5 +402,17 @@ func TestMonitorAppliesThePolicy(t *testing.T) {
 	// the state files hold the log's lines only and read back: a second run on the same state is fine
 	if code, out, _ := run(t, w.monitorArgs(srv, st, 1)...); code != 0 {
 		t.Fatalf("second run: %d %s", code, out)
+	}
+}
+
+// The publisher asks the witnesses about the aggregate log only, so a chain log under a policy is not judged on cosignatures: the
+// aggregate commits to its head (a bundle holds both kinds of log and must verify).
+func TestAChainLogIsNotJudgedByTheWitnessPolicy(t *testing.T) {
+	p := newPublication(t, 300, 700)
+	ws := newTestWitnesses(3)
+	setPolicy(t, p.trust, ws, 3, 24*time.Hour)
+	code, out, errs := run(t, cpArgs(p, "--now", at(t0))...)
+	if code != 0 || !strings.Contains(out, "not applied to a chain log") {
+		t.Fatalf("%d %s %s", code, out, errs)
 	}
 }

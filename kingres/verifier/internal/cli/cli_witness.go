@@ -126,6 +126,11 @@ func (in *logInputs) judgeWitnesses(note []byte, cp *checkpoint.Checkpoint) ([]s
 		}
 		return append(notes, "witnesses: not checked, the trust file has no witness_policy (without witnesses or a monitor a signer can show different histories to different verifiers, and an older genuine checkpoint verifies)"), nil
 	}
+	if in.spec.kind == "chain" {
+		// The publisher asks the witnesses about the aggregate log only (design 5.1, L-3): the aggregate commits to the head of every chain
+		// log, so a chain log is covered through it, and a chain checkpoint is not expected to carry cosignatures.
+		return append(notes, "witnesses: not applied to a chain log, which witnesses do not follow; the cosigned aggregate log commits to its head"), nil
+	}
 	n, err := signednote.Parse(note)
 	if err != nil {
 		return notes, &checkpoint.Error{Step: "witnesses", Err: err}

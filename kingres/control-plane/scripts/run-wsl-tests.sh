@@ -173,6 +173,7 @@ trap 'exit 130' INT TERM HUP
 export KINGRES_PG_BIN="$INSTALL/bin"
 export KINGRESD_BIN="$BIN/kingresd"
 export KINGRES_VERIFY_BIN="$BIN/kingres-verify"
+[ -x "$BIN/kingres-witness" ] && export KINGRES_WITNESS_BIN="$BIN/kingres-witness"
 [ -x "$BIN/kingres-watchdog" ] && export KINGRES_WATCHDOG_BIN="$BIN/kingres-watchdog"
 export KINGRES_TEST_ROOT="$ROOT"
 export KINGRES_TEST_PORT_BASE=$((PORT_LO + SLICE_N * SLICE_SIZE))
