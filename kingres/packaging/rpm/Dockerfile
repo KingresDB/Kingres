@@ -44,7 +44,9 @@ ENV PATH=/opt/kingres-toolchain/go/bin:/opt/kingres-toolchain/node/bin:${PATH}
 COPY . /src
 ARG SOURCE_DATE_EPOCH
 # KINGRES_SKIP_SHLIBDEPS: there is no dpkg-shlibdeps here; rpmbuild finds the dependencies.
-RUN KINGRES_BUILD_AS_ROOT=1 KINGRES_SKIP_SHLIBDEPS=1 bash /src/kingres/packaging/build/build.sh \
+# compiler-env.sh: the compiler settings of the target (builder-packages.sh says why Fedora needs one).
+RUN . /opt/kingres-build/compiler-env.sh \
+ && KINGRES_BUILD_AS_ROOT=1 KINGRES_SKIP_SHLIBDEPS=1 bash /src/kingres/packaging/build/build.sh \
         --src /src --work /work --jobs "$(nproc)"
 
 # The identity the caller states (build-rpm.sh derives it from the same tree) must be what
