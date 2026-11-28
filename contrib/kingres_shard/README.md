@@ -1727,6 +1727,7 @@ each set of tables that can stay and chooses by cost.  Outer joins (`LEFT`, `RIG
 * A table on the **nullable** arm can be routed or sent whole.  A condition of the ON clause that names only it is applied by its
   scan; a condition of the WHERE that names only it is refused (it applies after the join, to the rows that were filled with NULLs).
 * A table on both arms (a `FULL JOIN`) is routed, and keeps every condition in the text.
+* A distributed table of another colocation group that the statement joins on the distribution keys is routed to the placement of the first (0.9 answered such a join with the scan).
 * The ON clause of an outer join does not pair the tables inside one arm: `(a CROSS JOIN b) LEFT JOIN c ON c.k = a.k AND c.k = b.k`
   is not a join of `a` and `b` on their keys (the analysis of `pushdown.c` refuses it; 0.9 pushed such a statement down and
   returned too few rows, see the CHANGELOG).
