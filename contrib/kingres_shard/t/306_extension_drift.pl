@@ -16,7 +16,8 @@ use Test::More;
 use KingresShardTest qw(run_sql make_node);
 use KingresExtTest qw(ext_cluster err_of ext_at reg_row fixtures_conf);
 
-my @nodes = ext_cluster('dr', 3);
+my @nodes = ext_cluster('dr', 3, extra => "shared_preload_libraries = 'kingres_shard,pg_stat_statements'
+");
 my ($n1, $n2, $n3) = @nodes;
 my $AT = chr(64);
 
