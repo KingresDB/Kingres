@@ -90,3 +90,17 @@ func TestSuccessorsAndProxies(t *testing.T) {
 		t.Error("a trusted proxy that is not an address")
 	}
 }
+
+// N8: a successor belongs to one log.
+func TestTwoLogsMayNotDeclareTheSameSuccessor(t *testing.T) {
+	two := `{"name":"w.example/w1","listen":"127.0.0.1:8443","key_file":"/k","state_dir":"/s","logs":[` +
+		`{"origin":"o.example/a","keys":["` + key(1) + `"],"epochs":true,"successors":["o.example/x"]},` +
+		`{"origin":"o.example/b","keys":["` + key(2) + `"],"epochs":true,"successors":["o.example/x"]}]}`
+	if _, err := Parse([]byte(two)); err == nil || !strings.Contains(err.Error(), "belongs to one log") {
+		t.Fatalf("%v", err)
+	}
+	ok := strings.Replace(two, `"successors":["o.example/x"]}]}`, `"successors":["o.example/y"]}]}`, 1)
+	if _, err := Parse([]byte(ok)); err != nil {
+		t.Fatal(err)
+	}
+}

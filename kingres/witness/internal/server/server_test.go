@@ -621,3 +621,70 @@ func TestAClosingStatementDoesNotOverwriteALogThatCosignedMeanwhile(t *testing.T
 }
 
 func b64h(h testutil.Hash) string { return base64.StdEncoding.EncodeToString(h[:]) }
+
+// N6: unsigned closing statements make no lock for their successor name.
+func TestUnsignedClosingStatementsDoNotGrowTheLockTable(t *testing.T) {
+	e := newEnv(t, t.TempDir(), true, nil)
+	defer e.stop()
+	tr := testutil.NewTree(40, "x")
+	e.add(tr, 0, 20)
+	before := e.st.LockCount()
+	for i := 0; i < 50; i++ {
+		c := witness.Closing{Old: origin, Size: 20, Root: tr.Root(20), New: origin + "/n" + string(rune('a'+i%26)) + string(rune('a'+i/26)), Epoch: 2}
+		if st, _, _ := e.post(witness.PathCloseLog, witness.SignNote(testutil.Key(9), origin, []byte(c.Text()))); st != 403 {
+			t.Fatalf("%d: %d", i, st)
+		}
+	}
+	if got := e.st.LockCount(); got != before {
+		t.Fatalf("the lock table grew from %d to %d", before, got)
+	}
+}
+
+// N7: the head again inside the refresh interval writes nothing and answers with the stored cosignature; junk lines of the requester are
+// not stored; after the interval the witness cosigns again with a new time.
+func TestTheHeadAgainWritesNothingAndJunkLinesAreNotStored(t *testing.T) {
+	writes := 0
+	e := newEnv(t, t.TempDir(), false, nil)
+	defer e.stop()
+	e.after = func() { writes++ }
+	tr := testutil.NewTree(40, "x")
+	st, first, _ := e.add(tr, 0, 20)
+	if st != 200 || writes != 1 {
+		t.Fatalf("%d %d", st, writes)
+	}
+	// junk lines added by the requester
+	junk, _ := witness.Sign(testutil.Key(77), "junk.example/j", []byte("x\n1\nAAAA\n"), 5)
+	noteWithJunk, _ := witness.Attach(testutil.Note(e.logKey, origin, 20, tr.Root(20)), []witness.Cosignature{junk})
+	b, _ := witness.EncodeAddRequest(20, nil, noteWithJunk)
+	st, again, _ := e.post(witness.PathAddCheckpoint, b)
+	if st != 200 || writes != 1 || again != first {
+		t.Fatalf("the head again: %d writes %d answer %q first %q", st, writes, again, first)
+	}
+	if n := e.st.Get(origin).Note; strings.Contains(n, "junk.example") {
+		t.Fatalf("a junk line was stored: %q", n)
+	}
+	e.now.Add(int64(witness.RefreshInterval/time.Second) + 1)
+	st, later, _ := e.add(tr, 20, 20)
+	if st != 200 || writes != 2 || later == first {
+		t.Fatalf("after the interval: %d writes %d", st, writes)
+	}
+}
+
+// N7: the same refused fork is recorded once.
+func TestTheSameForkIsRecordedOnce(t *testing.T) {
+	dir := t.TempDir()
+	e := newEnv(t, dir, false, nil)
+	defer e.stop()
+	tr := testutil.NewTree(40, "x")
+	e.add(tr, 0, 20)
+	other := testutil.NewTree(40, "y")
+	for i := 0; i < 5; i++ {
+		if st, _, _ := e.add(other, 20, 20); st != 422 {
+			t.Fatal(st)
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "evidence-fork.log"))
+	if err != nil || strings.Count(string(data), "\n") != 1 {
+		t.Fatalf("%q %v", data, err)
+	}
+}

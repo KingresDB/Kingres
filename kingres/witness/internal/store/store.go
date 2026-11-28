@@ -307,3 +307,10 @@ func (s *Store) PutNew(st *witness.State) error {
 	}
 	return s.Put(st)
 }
+
+// LockCount is the number of per-origin locks made so far (tests: it must not grow with names that came from unsigned requests).
+func (s *Store) LockCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.locks)
+}

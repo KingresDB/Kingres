@@ -55,3 +55,47 @@ func VerifyLogNote(lg *Log, note []byte) error {
 	_, err = signednote.Verify(n, keys)
 	return err
 }
+
+// KeepLogLines returns the note with only the lines of the log's own keys (name and key id), so that what a witness stores and serves does
+// not hold the junk lines a requester added (finding N7). The text is unchanged.
+func KeepLogLines(lg *Log, note []byte) ([]byte, error) {
+	n, err := signednote.Parse(note)
+	if err != nil {
+		return nil, err
+	}
+	keys, err := lg.SignedKeys()
+	if err != nil {
+		return nil, err
+	}
+	var sigs []signednote.Signature
+	for _, s := range n.Signatures {
+		for _, k := range keys {
+			if s.Name == k.Name && s.ID == k.ID() {
+				sigs = append(sigs, s)
+				break
+			}
+		}
+	}
+	out := append([]byte(nil), n.Text...)
+	out = append(out, '\n')
+	for _, s := range sigs {
+		out = append(out, sigLine(s)...)
+	}
+	return out, nil
+}
+
+// CosignatureLine returns the signature line (with its newline) of the cosigner (name and key id) in a note.
+func CosignatureLine(note []byte, name string, id uint32) (string, bool) {
+	n, err := signednote.Parse(note)
+	if err != nil {
+		return "", false
+	}
+	for _, s := range n.Signatures {
+		if s.Name == name && s.ID == id {
+			if _, ok := FromSignature(s); ok {
+				return sigLine(s), true
+			}
+		}
+	}
+	return "", false
+}

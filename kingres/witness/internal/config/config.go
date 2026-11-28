@@ -119,6 +119,7 @@ func Parse(data []byte) (*Config, error) {
 			return nil, fmt.Errorf("logs[%d] (%s): %w", i, l.Origin, err)
 		}
 	}
+	declaredBy := map[string]int{}
 	for i, l := range c.Logs {
 		if len(l.Successors) > 0 && !l.Epochs {
 			return nil, fmt.Errorf("logs[%d]: successors need epochs", i)
@@ -127,6 +128,12 @@ func Parse(data []byte) (*Config, error) {
 			return nil, fmt.Errorf("logs[%d]: %d successors, expected at most 8", i, len(l.Successors))
 		}
 		dup := map[string]bool{}
+		for _, s := range l.Successors {
+			if by, taken := declaredBy[s]; taken {
+				return nil, fmt.Errorf("logs[%d]: the successor %q is also declared by logs[%d]: a successor belongs to one log (N8)", i, s, by)
+			}
+			declaredBy[s] = i
+		}
 		for _, s := range l.Successors {
 			if !witness.ValidName(s) || s == l.Origin || seen[s] || dup[s] {
 				return nil, fmt.Errorf("logs[%d]: the successor %q is not valid, is the log itself, is listed twice, or is a log of this file", i, s)

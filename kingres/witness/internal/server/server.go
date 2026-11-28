@@ -9,6 +9,7 @@ package server
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"io"
@@ -53,6 +54,8 @@ type Service struct {
 	ipCls   *limit.Buckets
 	dayCls  *limit.Daily
 	proxies []netip.Prefix
+	evMu    sync.Mutex
+	evSeen  map[string]bool
 	// closeMu serialises the closing statements: one creates a second log, and two at once must not race for the same successor.
 	closeMu sync.Mutex
 }
@@ -62,7 +65,7 @@ func New(o Options) (*Service, error) {
 	if o.Config == nil || o.Key == nil || o.Store == nil {
 		return nil, errors.New("server: Config, Key and Store are required")
 	}
-	s := &Service{cfg: o.Config, key: o.Key, st: o.Store, log: o.Log, now: o.Now, after: o.AfterPersist, logs: map[string]*witness.Log{}}
+	s := &Service{cfg: o.Config, key: o.Key, st: o.Store, log: o.Log, now: o.Now, after: o.AfterPersist, logs: map[string]*witness.Log{}, evSeen: map[string]bool{}}
 	if s.log == nil {
 		s.log = slog.New(slog.DiscardHandler)
 	}
@@ -191,6 +194,19 @@ func readBody(w http.ResponseWriter, r *http.Request, max int) ([]byte, bool) {
 }
 
 func (s *Service) evidence(r *http.Request, kind, origin, reason string, note []byte) {
+	// the same request again is the same evidence: one record for each (kind, origin, note), however often the publisher asks again (finding N7)
+	sum := sha256.Sum256(append([]byte(kind+"|"+origin+"|"), note...))
+	key := string(sum[:])
+	s.evMu.Lock()
+	if s.evSeen[key] {
+		s.evMu.Unlock()
+		return
+	}
+	if len(s.evSeen) >= 4096 {
+		s.evSeen = map[string]bool{} // bounded; after a restart or a reset the same request is recorded once more
+	}
+	s.evSeen[key] = true
+	s.evMu.Unlock()
 	err := s.st.AppendEvidence(store.Evidence{Time: s.now().UTC(), Kind: kind, Origin: origin, Reason: reason, Remote: s.remoteIP(r), Note: base64.StdEncoding.EncodeToString(note)})
 	if err != nil {
 		s.log.Error("the evidence log could not be written", "kind", kind, "origin", origin, "error", err.Error())
@@ -235,6 +251,15 @@ func (s *Service) addCheckpoint(w http.ResponseWriter, r *http.Request) {
 	if dec.Evidence != "" {
 		s.evidence(r, dec.Evidence, origin, dec.Reason, req.Raw)
 	}
+	if dec.Reuse {
+		// the head again, inside the refresh interval: the stored cosignature is the answer and nothing is written (finding N7)
+		pub := s.key.Public().(ed25519.PublicKey)
+		if line, ok := witness.CosignatureLine([]byte(st.Note), s.cfg.Name, witness.KeyID(s.cfg.Name, pub)); ok {
+			reply(w, http.StatusOK, "", []byte(line))
+			return
+		}
+		dec.Cosign = true // the stored note has no line of this witness (it should): cosign again
+	}
 	if !dec.Cosign {
 		if dec.Status != http.StatusConflict {
 			s.log.Info("add-checkpoint refused", "origin", origin, "status", dec.Status)
@@ -252,7 +277,12 @@ func (s *Service) addCheckpoint(w http.ResponseWriter, r *http.Request) {
 		text(w, http.StatusInternalServerError, "the witness could not sign")
 		return
 	}
-	full, err := witness.Attach(req.Raw, []witness.Cosignature{c})
+	kept, err := witness.KeepLogLines(lg, req.Raw)
+	if err != nil {
+		text(w, http.StatusBadRequest, "the checkpoint is not valid")
+		return
+	}
+	full, err := witness.Attach(kept, []witness.Cosignature{c})
 	if err != nil {
 		text(w, http.StatusUnprocessableEntity, "the checkpoint has too many signatures to add a cosignature")
 		return
@@ -297,16 +327,17 @@ func (s *Service) closeLog(w http.ResponseWriter, r *http.Request) {
 	defer s.closeMu.Unlock()
 	unlock := s.st.Lock(cl.Old)
 	defer unlock()
-	// the successor is locked too (always after the old log, and only here, so no order can cross): its first checkpoint cannot be
-	// cosigned between the read below and the write of its state (finding L1)
-	unlockNew := s.st.Lock(cl.New)
-	defer unlockNew()
 	lg, st := s.logFor(cl.Old), s.st.Get(cl.Old)
-	// the signature first: an unsigned statement spends nothing of the log's (finding M1)
+	// the signature first: an unsigned statement spends nothing of the log's (finding M1) and makes no lock (finding N6: the name of the
+	// successor comes from unsigned text, and the table of locks must not grow with it)
 	if err := witness.VerifyLogNote(lg, body); err != nil {
 		text(w, http.StatusForbidden, "no valid signature of a key for the old origin")
 		return
 	}
+	// the successor is locked too (always after the old log, and only here, so no order can cross): its first checkpoint cannot be
+	// cosigned between the read below and the write of its state (finding L1)
+	unlockNew := s.st.Lock(cl.New)
+	defer unlockNew()
 	if st != nil && st.Closed != nil && st.Closed.Successor == cl.New {
 		// a repeat of an accepted statement does not count against the cap, and may complete a successor lost in a crash
 		dec := witness.CloseLog(lg, st, s.st.Get(cl.New), body, s.now())

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/KingresDB/Kingres/kingres/verifier/internal/checkpoint"
@@ -99,6 +100,9 @@ type Decision struct {
 	Cosign bool
 	Text   []byte
 	Next   *State
+	// Reuse: the request repeats the head the witness cosigned a moment ago (the same text); the answer is the stored cosignature and nothing
+	// is written.
+	Reuse bool
 	// Also is a second state to persist in the same step (the successor created by a closing statement).
 	Also *State
 	// Evidence: the request was refused although its signature was valid; keep it (tlog-witness: "MAY log"), it can prove that the
@@ -203,6 +207,9 @@ func AddCheckpoint(lg *Log, st *State, req *AddRequest, now time.Time) Decision 
 		}
 	} else if info.Epoch > 1 || info.Closes != nil {
 		return refuse(http.StatusUnprocessableEntity, "the checkpoint carries epoch or closes lines and this witness recorded no closing statement for %q", lg.Origin)
+	}
+	if st != nil && st.Note != "" && cp.Size == st.Size && cp.Root == st.RootHash() && strings.HasPrefix(st.Note, string(req.Note.Text)+"\n") && now.Unix()-st.CosignedAt < int64(RefreshInterval/time.Second) {
+		return Decision{Status: http.StatusOK, Reuse: true}
 	}
 	return Decision{Status: http.StatusOK, Cosign: true, Text: req.Note.Text, Next: next}
 }
@@ -319,3 +326,8 @@ func LogOf(st *State) (*Log, error) {
 	}
 	return lg, nil
 }
+
+// RefreshInterval is how long the stored cosignature of an unchanged head is answered again as it is: a request that repeats the head
+// (the same text) inside it moves nothing and writes nothing (finding N7). After it the witness cosigns again with a new time, which is
+// how a log that does not grow keeps a recent cosignature.
+const RefreshInterval = 5 * time.Minute
