@@ -26,7 +26,8 @@ func TestIntegrationClusterExtAgainstTheShardingExtension(t *testing.T) {
 	if err := c.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_available_extension_versions WHERE name = 'kingres_shard' AND version = '0.10')`).Scan(&have); err != nil || !have {
 		t.Skip("the installation has no kingres_shard 0.10")
 	}
-	if _, err := c.Exec(ctx, `CREATE EXTENSION kingres_shard`); err != nil {
+	// The sharding extension is made in pg_catalog, as kingresd makes it: extguard finds the schema of any other place untrusted.
+	if _, err := c.Exec(ctx, `CREATE EXTENSION kingres_shard SCHEMA pg_catalog`); err != nil {
 		t.Skipf("kingres_shard cannot be made on this instance: %v", err)
 	}
 	ce := o.clusterExt()
