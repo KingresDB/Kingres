@@ -598,7 +598,7 @@ kingres-verify release verify --sums kingres-SHA256SUMS --note kingres-SHA256SUM
 
 `rpmlint` runs in the build and reports no error on any target; the accepted messages are filtered in `rpm/rpmlintrc` with their reasons (the
 same decisions as the lintian overrides). Run on 2026-11-28 on the four targets of `rpm/targets.txt` (AlmaLinux 9 and 10.3, Fedora 44 and 45, the pinned
-images named there), for both majors of each: `test/test-rpm.sh` 375 passed, 0 failed on each of the eight packages (the other major's package of the
+images named there), for both majors of each: `test/test-rpm.sh` 375 passed, 0 failed on each of the eight packages (377 on the final PostgreSQL 18 packages of el10, fc44 and fc45, after two README checks were added) (the other major's package of the
 same target as `--other-rpm`, a second release as `--upgrade-rpm`), `test/test-rpm-selinux.sh` 27 passed, 0 failed on each of them, and
 `check-reproducible.sh` identical twice on el10 and fc45 (PostgreSQL 18). One check is not run on any target, SELinux enforcing (the kernel has none).
 The per-target record is in [rpm/README.md](rpm/README.md), "Tests".

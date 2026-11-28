@@ -119,7 +119,12 @@ is passed into the build, `source_date_epoch_from_changelog` is 0 so the date of
 name, owners are root, the payload compression is fixed and the paths of the build are fixed (`/src`, `/work`). Two builds of the
 same commit on the same target, with the same builder image and the same dnf packages (gcc, glibc-devel, binutils, rpm-build, xz) give the same package:
 `check-reproducible.sh --target T` builds twice without the Docker cache and compares the files with `cmp`.
-REPRODUCIBLE_RESULTS
+Results, 2026-11-28, PostgreSQL 18, commit `edafc69585` of the branch `rpm-more` (before the README of the targets was added; nothing that makes the programs changed since): **el10** identical, SHA-256
+`efa924d25ba5c2d74eb6f347d5f1dfbd1e87cb004df901df7c11ca44aed73cb0`; **fc45** identical, SHA-256
+`96f6351abba2cb615f667f286415588c42804dab6f72ea56fbe56631ef0133aa`; in both runs the build time in the package was the commit time. fc44 and, on
+the new targets, PostgreSQL 19 were not checked twice. el9, before the other targets were added (PG18, commit `34ef8d574e` of branch `rpm`: identical, SHA-256
+`4015c517550ce76e6d92b1e55a0df10a57777a1e6e74183d71fcbb972563f672`; PG19, the `kingres-19` tree with that packaging: identical, SHA-256 `89c2b40acdf453db90f9ccd3c705d07cda82cedcd816e8c53cc98139fef15aa2`);
+it was not checked twice again.
 The dnf packages are the updates of the target at the time of the build and are **not pinned** (an exact-version
 list would stop working when the mirrors drop those versions), so the same commit built a month later may give a different `postgres`
 or a different package; the proof is for one state of the builder, not for all time.
@@ -238,7 +243,7 @@ release (`--revision 2`, built the same way) as `--upgrade-rpm`:
 | fc44 (Fedora 44) | 375 passed, 0 failed | 375 passed, 0 failed | 27/0, 27/0 | 0 errors, 0 warnings / the same |
 | fc45 (Fedora 45) | 375 passed, 0 failed | 375 passed, 0 failed | 27/0, 27/0 | 0 errors, 0 warnings / the same |
 
-(The package of PostgreSQL 18 has 476 files, that of 19 has 484.) The one check that is **not run** on any target is "SELinux enforcing"
+(The package of PostgreSQL 18 has 476 files, that of 19 has 484.) After that run `README.rpm` was made to name the target (the el9 file is copied unchanged); the el10, fc44 and fc45 packages were rebuilt from the final commit of the branch and `test-rpm.sh`, which now also checks the README, was run again on PostgreSQL 18 of each: 377 passed, 0 failed (the README of all eight packages was read back from the package: title, dist tag and policy line name the right target, and the el9 one is byte-identical to the source file); the other results above are those of the packages before that change, which differ from the final ones in `README.rpm` only. The one check that is **not run** on any target is "SELinux enforcing"
 (the kernel has none). The el9 package was built and tested as before the other targets were added, with the same checks; its content
 was compared with the package that the old packaging makes from the same tree: the 476 files, the scriptlets, the requires and the
 changelog are identical, only `kingresd`, `kingres-watchdog` (the commit is stamped into them) and `BUILD-INFO` differ, because the commit differs.
