@@ -862,7 +862,7 @@ with the files of the package, and the flow test of this directory expects the n
 
 - **No Patroni, no etcd, no metrics store** (decided: `kingresd` does the failover itself
   ([ADR 0021](../docs/adr/0021-failover-in-kingresd.md)) and exposes Prometheus-format metrics itself).
-- `kingres-cli` (not in this package yet: see rpm/README.md, "Other packages of the product"); removing or leaving servers, standbys and rebalancing in the compose test
+- `kingres-cli` is in the package and the image, but the compose test does not run it; removing or leaving servers, standbys and rebalancing in the compose test
   (the test does not exercise them, nor failover or switchover, which `kingresd` has; the cluster tests of the control plane cover those).
 - RPM for other distributions than the RHEL 9 family (see rpm/README.md), arm64, Windows; package signing and an apt or dnf repository; image signing and
   publishing; SBOM; debug symbols package (`-dbgsym`); a `kingres-dev` package;

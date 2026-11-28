@@ -51,6 +51,26 @@ Everything the console does is an API call; the contract is `kingres/api/openapi
 
 The table page (`/databases/<name>/tables/<schema>/<table>`) has the dialogs that distribute a table, turn it back into an ordinary one, alter its distribution, and create, attach, detach and drop partitions (phase 9, increment 9.7). Each dialog shows a preview of what the change would do before it starts ([section 5](#5-table-lifecycle)). The Distribute dialog lists the related tables that foreign keys link to the table, and a badge on a row of the tables list, and a line on the table page, say which long operation runs on the table ([section 5](#5-table-lifecycle)).
 
+## 2a. The command line, `kingres-cli`
+
+`kingres-cli` is the command-line client of the same REST API: it is in the package as `/usr/bin/kingres-cli`, in the image, and builds on its own for Linux, macOS and Windows. It does what an operator does every day (look at the cluster, servers, databases and tables, drain a server, fail over, follow tasks, change the configuration, read the ledger, export and import) and fits scripts: `--json`, stable exit codes, a password never on the command line. The reference is [../../control-plane/cmd/kingres-cli/README.md](../../control-plane/cmd/kingres-cli/README.md).
+
+```
+kingres-cli login --url https://db1.example.com:8091 --ca-file /etc/kingres/ca.pem --user root_admin
+kingres-cli cluster status
+kingres-cli server drain-preview 10.0.0.3
+kingres-cli server drain 10.0.0.3 --remove-when-done --wait --wait-timeout 2h
+```
+
+- **Sign in.** `login` reads the password from a prompt, from `--password-file` (`-` is the standard input) or from `KINGRES_PASSWORD`, and keeps the bearer token, the address and the TLS settings in `kingres/cli.json` of the user config directory (mode 0600 on Linux and macOS, an access list for you alone on Windows; a file that others can use is refused). The token belongs to the server that issued it: after that server is lost, sign in again with `--url` of another one. `logout` ends the session. For a job, `KINGRES_URL`, `KINGRES_CA_FILE` and `KINGRES_TOKEN` (or `--token-file`) replace the file.
+- **TLS.** `http://` is accepted only for the local machine; any other address must be `https://`, and no option allows the other. The certificate is always checked: give the CA with `--ca-file`, and `--server-name` if the address is not a name in the certificate. A certificate that is not trusted is exit code 3.
+- **Long operations.** A command that starts a task prints it; `--wait` follows it (progress on the standard error) and exits 0, 10 (failed or paused) or 11 (`--wait-timeout`, default 30 minutes, which never cancels the task). `task wait ID` follows an earlier task. `--retry N` repeats a call that got 503 or 429 with `Retry-After`, for example while the map group fails over.
+- **Exit codes.** 0 success, 2 usage, 3 cannot connect, 4 not signed in, 5 not allowed, 6 not found, 7 conflict, 8 rejected, 9 unavailable, 10 task failed, 11 wait timeout, 12 interrupted, 1 anything else.
+- **Failover and switchover.** `server failover SERVER --mode graceful` is the switchover of every group the server leads, `--mode hard` the failover of a dead server; `--dry-run` shows the plan. `failover status`, `failover reports`, `failover restore-primaries` and `failover abandon --reason ...` are the rest of section 6.
+- **Transfers.** `table export --out FILE` and `database export --out FILE` wait for the task, download the file and check its SHA-256; a broken download continues when you run the same command again. `table import --file`, `database import --file` and `database validate-archive --file` upload the file in chunks (continued with `--resume-upload ID`) and then start the task (sections 12 and 13). The cluster setting `dataTransfer.enabled` must be on, and the server must serve HTTPS.
+- **Every other operation.** `kingres-cli api list` shows all operations of the contract the binary was built from and the command that calls each; `kingres-cli api call OPERATION --path NAME=VALUE --data JSON` calls any of them. The operations that have no command of their own (first-run setup of a node, local pages of a server, ledger key and anchor-target administration, partition policies) are listed with the reason in `internal/cli/coverage.go`.
+
+
 ## 3. Adding and removing servers
 
 **Add.** From a server of the cluster: `POST /api/v1/servers` with `{"address": "<host>:8091", "setupToken": "<token of the new server>"}` (`kingres_admin`), or the Servers page. The new server must be installed from the same major and the same version, configured as in [quickstart.md](quickstart.md) (`server-host`, `internal-listen`, `pg-listen`) and uninitialized. The task `server.add` makes the server trust the cluster, creates its instance, copies the roles and the databases with their extensions, registers the server with the sharding extension and records it. Or let the new server join: its setup wizard, or `POST /api/v1/setup/join-cluster` on it. Pin the certificate of the other side with `X-Kingres-Pin-Sha256` when the network is not trusted.

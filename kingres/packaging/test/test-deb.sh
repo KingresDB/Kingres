@@ -189,6 +189,13 @@ note "command-line names and the distribution's names"
 check_eq "kingres-psql reports PostgreSQL ${pg_version}" "psql (PostgreSQL) ${pg_version}" "$(x kingres-psql --version)"
 check "kingres-pg_dump runs" x kingres-pg_dump --version
 check "kingres-pg_isready runs" sh_ 'kingres-pg_isready -p 1; [ $? -ne 127 ]'
+check "kingres-cli runs" sh_ 'kingres-cli version | grep -q "^kingres-cli "'
+check "kingres-cli is the file of /opt/kingres/bin, linked from /usr/bin" sh_ \
+    '[ "$(readlink /usr/bin/kingres-cli)" = /opt/kingres/bin/kingres-cli ] && [ -x /opt/kingres/bin/kingres-cli ]'
+check "every manual page of the commands is installed, has a NAME and a text" sh_ \
+    'for p in "1 kingres-cli" "1 kingres-verify" "8 kingresd" "1 kingres-psql"; do set -- $p; f=/usr/share/man/man$1/$2.$1.gz; zcat "$f" | grep -q "^\.SH NAME" || { echo "no page $f"; exit 1; }; [ "$(zcat "$f" | wc -c)" -gt 200 ] || { echo "short page $f"; exit 1; }; done'
+check "no manual page went to a wrongly named path" sh_ \
+    '[ -z "$(dpkg -L kingres | grep "^/usr/share/man/" | grep -vE "^/usr/share/man(/man[0-9](/[^/ ]+\.gz)?)?$")" ]'
 check "kingres-verify runs" x kingres-verify --help
 check "kingres-verify has the release subcommand" sh_ 'kingres-verify release --help | grep -q "release verify"'
 check "kingres-verify is the file of /opt/kingres/bin, linked from /usr/bin" sh_ \

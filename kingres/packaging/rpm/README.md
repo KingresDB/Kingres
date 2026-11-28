@@ -160,13 +160,12 @@ stand-ins.
 
 ## Other packages of the product
 
-The spec and `make-rpm.sh` leave two places for work that others are doing.
+The spec and `make-rpm.sh` take in two further parts of the product.
 
-- **`kingres-cli`** (a program that is not tied to a major). When `build.sh` stages `bin/kingres-cli`, `make-rpm.sh` links it into
-  `/usr/bin` and lists it ("HOOK: kingres-cli" in `make-rpm.sh`), and lists its manual page when `build/man-pages.sh` wrote one
-  (the `man_page kingres-cli 1 ...` call of the CLI branch belongs in `write_man_pages` there, not in `deb/build-deb.sh`, which no longer has the page code). So the CLI
-  needs, from its owner: the staged binary at `/opt/kingres/bin/kingres-cli` (a line next to the `kingresd` build in `build.sh`),
-  and its manual page. If the project prefers a package of its own, the same two places say how to take it out.
+- **`kingres-cli`** (a program that is not tied to a major). `build.sh` stages it at `/opt/kingres/bin/kingres-cli` and
+  `build/man-pages.sh` writes its manual page `kingres-cli(1)`; `make-rpm.sh` links the binary into `/usr/bin` and lists the binary
+  and the page ("HOOK: kingres-cli" in `make-rpm.sh`), as the Debian package does. If the project prefers a package of its own,
+  the same place says how to take it out.
 - **Third-party extensions** (pgvector, pg_cron, pgaudit, ...) are separate packages of a major, `kingres-pg<major>-<name>`
   (`kingres-pg18-pgvector`), with `Requires: kingres-pg-major = <major>` and files only under `/opt/kingres/lib/postgresql` and
   `/opt/kingres/share/postgresql/extension`, never a file of this package. They are built against the same
