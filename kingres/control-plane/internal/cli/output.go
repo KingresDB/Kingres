@@ -99,16 +99,24 @@ func (c *Ctx) followPages(s Spec, req Request, first *Response) (*Response, erro
 	if err != nil {
 		return first, nil //nolint:nilerr // not a page: the answer stands as it is
 	}
-	m, ok := v.(map[string]any)
+	result, ok := v.(map[string]any)
 	if !ok {
 		return first, nil
 	}
-	items, _ := m[firstNonEmpty(s.Items, "items")].([]any)
-	for pages := 0; pages < 10000; pages++ {
-		nc, _ := m["nextCursor"].(string)
+	key := firstNonEmpty(s.Items, "items")
+	items, _ := result[key].([]any)
+	page := result
+	seen := map[string]bool{}
+	for {
+		nc, _ := page["nextCursor"].(string)
 		if nc == "" {
 			break
 		}
+		// A server that repeats a cursor, or never ends, does not make the command loop for ever.
+		if seen[nc] || len(seen) >= 10000 {
+			return nil, exitf(ExitFailure, "the server's pages do not end (cursor %q came again); use --limit and --cursor to read them by hand", nc)
+		}
+		seen[nc] = true
 		q := url.Values{}
 		for k, vv := range req.Query {
 			q[k] = vv
@@ -121,16 +129,17 @@ func (c *Ctx) followPages(s Spec, req Request, first *Response) (*Response, erro
 			return nil, err
 		}
 		v, err := decode(resp.Body)
-		if err != nil {
-			return nil, err
+		pm, isObj := v.(map[string]any)
+		if err != nil || !isObj {
+			return nil, exitf(ExitFailure, "a page of the list is not a JSON object")
 		}
-		m, _ = v.(map[string]any)
-		more, _ := m[firstNonEmpty(s.Items, "items")].([]any)
+		page = pm
+		more, _ := page[key].([]any)
 		items = append(items, more...)
 	}
-	m["nextCursor"] = nil
-	m[firstNonEmpty(s.Items, "items")] = items
-	b, err := marshalJSON(m)
+	result["nextCursor"] = nil
+	result[key] = items
+	b, err := marshalJSON(result)
 	if err != nil {
 		return nil, err
 	}

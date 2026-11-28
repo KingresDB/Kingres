@@ -27,7 +27,7 @@ embedding, TLS) is the standard library.
 | Module | Version | License | Why the standard library is not enough |
 |---|---|---|---|
 | `golang.org/x/term` | v0.38.0 | BSD-3-Clause | Reads the password from the terminal without echo (`term.ReadPassword`) on Linux, macOS and Windows; the standard library has no way to switch the echo off. It is also used to tell a terminal from a pipe, so that a question is asked only where someone can answer. Added 2026-11-28 with `kingres-cli`; the hashes in `go.sum` were taken from the module cache (no network), so run `go mod verify` once with network access. |
-| `golang.org/x/sys` | v0.39.0 | BSD-3-Clause | Dependency of `x/term` (the system calls). |
+| `golang.org/x/sys` | v0.39.0 | BSD-3-Clause | Dependency of `x/term` (the system calls); `kingres-cli` also imports `x/sys/windows` on Windows to write the access list of its config file (a file with only the current user in it) and to check it. |
 
 ## Build and test only (not linked into the binary)
 

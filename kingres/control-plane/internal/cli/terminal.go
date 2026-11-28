@@ -7,9 +7,9 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"os/signal"
+	"syscall"
 
 	"golang.org/x/term"
 )
@@ -24,21 +24,44 @@ func NewProcessApp() *App {
 		IsTerminal: func() bool {
 			return term.IsTerminal(int(os.Stdin.Fd())) //nolint:gosec // a file descriptor fits an int
 		},
-		ReadPassword: func(prompt string, stderr io.Writer) (string, error) {
-			fmt.Fprint(stderr, prompt)
-			b, err := term.ReadPassword(int(os.Stdin.Fd())) //nolint:gosec // a file descriptor fits an int
-			fmt.Fprintln(stderr)
-			return string(b), err
-		},
+		ReadPassword: readPassword,
 	}
 }
 
-// RunProcess runs the CLI for the process: Ctrl-C cancels the context, which
-// stops a wait or a transfer (a task that was started goes on).
-func RunProcess(args []string) int {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer stop()
-	return Main(ctx, NewProcessApp(), args)
+// readPassword reads a line without echo. An interrupt (Ctrl-C, which the process catches to
+// end its waits) ends the prompt and puts the terminal back as it was.
+func readPassword(ctx context.Context, prompt string, stderr io.Writer) (string, error) {
+	fd := int(os.Stdin.Fd()) //nolint:gosec // a file descriptor fits an int
+	fmt.Fprint(stderr, prompt)
+	saved, _ := term.GetState(fd)
+	type res struct {
+		s   string
+		err error
+	}
+	ch := make(chan res, 1)
+	go func() {
+		b, err := term.ReadPassword(fd)
+		ch <- res{string(b), err}
+	}()
+	select {
+	case r := <-ch:
+		fmt.Fprintln(stderr)
+		return r.s, r.err
+	case <-ctx.Done():
+		if saved != nil {
+			_ = term.Restore(fd, saved)
+		}
+		fmt.Fprintln(stderr)
+		return "", ctx.Err()
+	}
 }
 
-var _ http.RoundTripper
+// RunProcess runs the CLI for the process. The first Ctrl-C or SIGTERM cancels the context, which
+// ends a wait, a transfer or a prompt (a task that was started goes on); after it the default
+// action of the signal is back, so a second one ends the process at once.
+func RunProcess(args []string) int {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	go func() { <-ctx.Done(); stop() }()
+	return Main(ctx, NewProcessApp(), args)
+}

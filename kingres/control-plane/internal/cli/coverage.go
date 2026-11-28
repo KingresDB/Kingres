@@ -26,7 +26,7 @@ func CoveredBy() map[string][]string {
 const (
 	// reasonSetup: the operation belongs to the first-run wizard of a node that is not
 	// part of a cluster yet; it is served on the node's local address with the setup
-	// token, and it is done once per node (console wizard or 'api call' with a header).
+	// token, and it is done once per node (console wizard, or 'api call' with --secret-header X-Setup-Token=FILE).
 	reasonSetup = "first-run setup of a node: done once in the setup wizard, authenticated by the setup token, not by a sign-in"
 	// reasonLocal: a node-local page of the console (this server only).
 	reasonLocal = "node-local page of the console (this server only); the CLI works on the cluster"

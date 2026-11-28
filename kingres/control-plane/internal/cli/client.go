@@ -18,7 +18,9 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/contract"
 )
@@ -42,6 +44,8 @@ type Conn struct {
 	Retries int
 	// Timeout limits one request that is not a stream; zero means 60 seconds.
 	Timeout time.Duration
+	// StallTimeout ends a transfer that moves no byte for this long (default 60 s).
+	StallTimeout time.Duration
 	// UserAgent is sent with every request.
 	UserAgent string
 	// Transport replaces the HTTP transport (tests).
@@ -63,7 +67,13 @@ type Client struct {
 func NewClient(c Conn) (*Client, error) {
 	u, err := url.Parse(c.URL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return nil, usagef("the server address %q is not a URL like https://host:8091", c.URL)
+		return nil, usagef("the server address is not a URL like https://host:8091")
+	}
+	if u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+		return nil, usagef("the server address must be only scheme, host and port (no user name, path, query or fragment): https://host:8091")
+	}
+	if u.Scheme == "http" && !isLoopback(c.URL) {
+		return nil, usagef("refusing http:// to %s: the password and the token would cross the network in clear text; use https:// (and --ca-file for a private CA)", u.Host)
 	}
 	c.URL = strings.TrimRight(u.String(), "/")
 	rt := c.Transport
@@ -85,6 +95,14 @@ func NewClient(c Conn) (*Client, error) {
 		}
 		tr := http.DefaultTransport.(*http.Transport).Clone()
 		tr.TLSClientConfig = cfg
+		// A proxy from the environment is used for https (it sees only the host, through CONNECT)
+		// and never for plain http, which is only allowed to this machine.
+		tr.Proxy = func(r *http.Request) (*url.URL, error) {
+			if r.URL.Scheme != "https" {
+				return nil, nil
+			}
+			return http.ProxyFromEnvironment(r)
+		}
 		rt = tr
 	}
 	ops := map[string]contract.Operation{}
@@ -151,6 +169,9 @@ func (c *Client) build(ctx context.Context, id string, r Request) (*http.Request
 		if !ok || v == "" {
 			return nil, op, fmt.Errorf("%s: path parameter %q is missing", id, p)
 		}
+		if v == "." || v == ".." || strings.ContainsFunc(v, unicode.IsControl) {
+			return nil, op, usagef("%q is not a valid value for %s", v, p)
+		}
 		path = strings.ReplaceAll(path, "{"+p+"}", url.PathEscape(v))
 	}
 	for p := range r.Path {
@@ -197,7 +218,7 @@ func (c *Client) build(ctx context.Context, id string, r Request) (*http.Request
 	if c.conn.UserAgent != "" {
 		req.Header.Set("User-Agent", c.conn.UserAgent)
 	}
-	if c.conn.Token != "" && !r.NoAuth && !op.Public() {
+	if c.conn.Token != "" && !r.NoAuth && op.Accepts(contract.SchemeBearer) {
 		req.Header.Set("Authorization", "Bearer "+c.conn.Token)
 	}
 	for k, v := range r.Header {
@@ -234,28 +255,59 @@ func (c *Client) Do(ctx context.Context, id string, r Request) (*http.Response, 
 		if timeout == 0 {
 			timeout = 60 * time.Second
 		}
-		rctx, cancel := ctx, context.CancelFunc(func() {})
+		var rctx context.Context
+		var cancel context.CancelFunc
 		op, _ := c.Operation(id)
+		var guard *stallGuard
+		rr := r
 		if op.Streams == "" && r.Stream == nil {
 			rctx, cancel = context.WithTimeout(ctx, timeout)
+		} else {
+			// A transfer has no limit of total time, but it must move: no byte in either direction
+			// for the stall timeout ends it.
+			var cc context.CancelFunc
+			rctx, cc = context.WithCancel(ctx)
+			cancel = cc
+			stall := c.conn.StallTimeout
+			if stall <= 0 {
+				stall = DefaultStallTimeout
+			}
+			guard = newStallGuard(stall, cc)
+			if r.Stream != nil {
+				rr.Stream = &guardReader{r: r.Stream, g: guard, size: r.ContentLength}
+			}
 		}
-		req, _, err := c.build(rctx, id, r)
+		req, _, err := c.build(rctx, id, rr)
 		if err != nil {
 			cancel()
+			guard.stop()
 			return nil, err
 		}
 		resp, err := c.http.Do(req)
 		if err != nil {
 			cancel()
+			guard.stop()
 			if ctx.Err() != nil {
 				return nil, exitf(ExitCanceled, "interrupted: %v", ctx.Err())
+			}
+			if guard.stalled() {
+				return nil, exitf(ExitConnect, "%s: no data moved for %s (--stall-timeout)", id, guard.d)
 			}
 			return nil, exitf(ExitConnect, "%v", unwrapURLError(err))
 		}
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-			resp.Body = &cancelBody{ReadCloser: resp.Body, cancel: cancel}
+			if guard != nil && r.Stream != nil {
+				guard.stop() // the request is sent; the answer of an upload is small
+			}
+			body := resp.Body
+			if guard != nil && r.Stream == nil {
+				guard.touch()
+				body = &guardBody{ReadCloser: resp.Body, g: guard}
+			}
+			resp.Body = &cancelBody{ReadCloser: body, cancel: cancel}
 			return resp, nil
 		}
+		guard.stop()
 		ae := readProblem(resp)
 		cancel()
 		if (ae.Status == 503 || ae.Status == 429) && ae.RetryAfter > 0 && attempt < c.conn.Retries && r.Stream == nil {
@@ -270,6 +322,79 @@ func (c *Client) Do(ctx context.Context, id string, r Request) (*http.Response, 
 		return nil, ae
 	}
 }
+
+// DefaultStallTimeout is how long a transfer may move no byte before it is ended.
+const DefaultStallTimeout = 60 * time.Second
+
+// stallGuard ends a request whose bytes stop moving.
+type stallGuard struct {
+	t     *time.Timer
+	d     time.Duration
+	fired atomic.Bool
+}
+
+func newStallGuard(d time.Duration, cancel context.CancelFunc) *stallGuard {
+	g := &stallGuard{d: d}
+	g.t = time.AfterFunc(d, func() { g.fired.Store(true); cancel() })
+	return g
+}
+
+func (g *stallGuard) touch() {
+	if g != nil {
+		g.t.Reset(g.d)
+	}
+}
+
+func (g *stallGuard) stop() {
+	if g != nil {
+		g.t.Stop()
+	}
+}
+
+func (g *stallGuard) stalled() bool { return g != nil && g.fired.Load() }
+
+type guardReader struct {
+	r    io.Reader
+	g    *stallGuard
+	size int64
+	read int64
+}
+
+func (r *guardReader) Read(p []byte) (int, error) {
+	n, err := r.r.Read(p)
+	r.read += int64(n)
+	if r.size > 0 && r.read >= r.size {
+		// Everything is sent: the server may work on the chunk (it hashes the file after the last one).
+		r.g.t.Reset(answerTimeout)
+	} else {
+		r.g.touch()
+	}
+	return n, err
+}
+
+// answerTimeout is how long the server may take to answer after the last byte of a chunk.
+const answerTimeout = 10 * time.Minute
+
+type guardBody struct {
+	io.ReadCloser
+	g *stallGuard
+}
+
+func (b *guardBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if n > 0 {
+		b.g.touch()
+	}
+	if err != nil {
+		b.g.stop()
+		if b.g.stalled() {
+			return n, fmt.Errorf("no data for %s (--stall-timeout)", b.g.d)
+		}
+	}
+	return n, err
+}
+
+func (b *guardBody) Close() error { b.g.stop(); return b.ReadCloser.Close() }
 
 type cancelBody struct {
 	io.ReadCloser
@@ -330,7 +455,7 @@ func (e *APIError) Error() string {
 		sb.WriteString(": " + e.Detail)
 	}
 	for _, f := range e.Fields {
-		fmt.Fprintf(&sb, "\n  %s: %s", f.Field, firstNonEmpty(f.Message, f.Code))
+		fmt.Fprintf(&sb, "\n  %s: %s", sanitize(f.Field), sanitize(firstNonEmpty(f.Message, f.Code)))
 	}
 	sb.WriteString(e.extraLines())
 	if e.RetryAfter > 0 {
@@ -385,7 +510,7 @@ func readProblem(resp *http.Response) *APIError {
 		str := func(k string) string {
 			var s string
 			_ = json.Unmarshal(m[k], &s)
-			return s
+			return sanitize(s)
 		}
 		ae.Code, ae.Title, ae.Detail = str("code"), str("title"), str("detail")
 		if id := str("requestId"); id != "" {
@@ -401,7 +526,7 @@ func readProblem(resp *http.Response) *APIError {
 			}
 		}
 	} else if len(raw) > 0 {
-		ae.Detail = strings.TrimSpace(string(raw))
+		ae.Detail = sanitize(strings.TrimSpace(string(raw)))
 		if len(ae.Detail) > 300 {
 			ae.Detail = ae.Detail[:300] + "..."
 		}
@@ -417,6 +542,9 @@ func readProblem(resp *http.Response) *APIError {
 func parseRetryAfter(v string, now time.Time) time.Duration {
 	var d time.Duration
 	if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n >= 0 {
+		if n > 300 {
+			n = 300
+		}
 		d = time.Duration(n) * time.Second
 	} else if t, err := http.ParseTime(v); err == nil {
 		d = t.Sub(now)

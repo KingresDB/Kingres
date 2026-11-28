@@ -142,7 +142,7 @@ func (f *fval) Set(s string) error {
 }
 
 // value converts the flag to its JSON value.
-func (f *fval) value() (any, error) {
+func (f *fval) value(stdin io.Reader) (any, error) {
 	s := strings.Join(f.raw, ",")
 	switch f.kind {
 	case "int":
@@ -172,7 +172,7 @@ func (f *fval) value() (any, error) {
 		}
 		return out, nil
 	case "json":
-		raw, err := readAtFile(s)
+		raw, err := readAtFile(s, stdin)
 		if err != nil {
 			return nil, err
 		}
@@ -195,12 +195,12 @@ func (f *fval) queryString() string {
 
 // readAtFile returns the text, or the content of the file when it starts with @
 // ("@-" is the standard input of the process).
-func readAtFile(s string) ([]byte, error) {
+func readAtFile(s string, stdin io.Reader) ([]byte, error) {
 	if !strings.HasPrefix(s, "@") {
 		return []byte(s), nil
 	}
 	if s == "@-" {
-		return io.ReadAll(io.LimitReader(os.Stdin, 16<<20))
+		return io.ReadAll(io.LimitReader(stdin, 16<<20))
 	}
 	b, err := os.ReadFile(s[1:])
 	if err != nil {
@@ -231,7 +231,7 @@ func firstArg(args []string) string {
 }
 
 // request builds the request of a spec from the arguments and the flags.
-func (s Spec) request(args []string, vals map[string]*fval, data string) (Request, error) {
+func (s Spec) request(args []string, vals map[string]*fval, data string, stdin io.Reader) (Request, error) {
 	req := Request{Path: map[string]string{}, Query: url.Values{}}
 	min, max := 0, len(s.Args)
 	for _, a := range s.Args {
@@ -248,7 +248,7 @@ func (s Spec) request(args []string, vals map[string]*fval, data string) (Reques
 	}
 	body := map[string]any{}
 	if data != "" {
-		raw, err := readAtFile(data)
+		raw, err := readAtFile(data, stdin)
 		if err != nil {
 			return req, err
 		}
@@ -300,7 +300,7 @@ func (s Spec) request(args []string, vals map[string]*fval, data string) (Reques
 		case f.Query != "":
 			req.Query.Set(f.Query, v.queryString())
 		case f.Body != "":
-			jv, err := v.value()
+			jv, err := v.value(stdin)
 			if err != nil {
 				return req, err
 			}

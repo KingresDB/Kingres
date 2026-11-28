@@ -36,17 +36,28 @@ an argument**, so it is not in the process list or in the shell history. The ans
 (`issueToken`), which is stored in the config file together with the address and the TLS settings.
 
 - **Config file**: `kingres/cli.json` in the user config directory (`~/.config` on Linux, `%AppData%` on Windows),
-  or the path in `--config` or `KINGRES_CONFIG`. It is written with mode 0600 through a temporary file, and read
-  only when no other user can read it (on Unix a looser mode is refused). It holds the token, never the password.
+  or the path in `--config` or `KINGRES_CONFIG`. It holds the token, never the password. It is written through a
+  temporary file in the same folder, flushed to disk, and then renamed over the old file, so it is never half
+  written and never readable by others, not even for a moment. What protects it depends on the system:
+  **Linux and macOS**: mode 0600, and a file with any group or other bit is refused when it is read.
+  **Windows**: Windows has no modes, so the file gets an access list that lets in the current user alone and
+  inherits nothing from the folder (`icacls FILE` shows one entry); when the file is read, an access list that
+  lets in anyone but you, SYSTEM and the administrators is refused, with the `icacls` command to repair it. The
+  folder under `%AppData%` already has that form; for `--config` in a shared folder the file protects itself.
+  Two logins at the same moment can overwrite each other's profile (there is no lock); the file is never corrupted.
   `logout` ends the session on the server and removes the token. `--profile NAME` (or `KINGRES_PROFILE`) keeps
   several clusters side by side; the last login becomes the current profile.
 - **A session belongs to the server that issued it.** The stored token is sent only to the address it was issued
   for. If that server is down, give `--url` of another server and sign in again.
 - **TLS**: `--ca-file` (PEM file of the CA that signed the certificate of the server, added to the system roots)
   and `--server-name` (the name to check the certificate against, when the address differs). There is no flag that
-  turns the check off. A certificate that is not trusted is exit code 3. Plain `http://` works for a loopback
-  address; for another address `login` warns that the password and the token cross the network in clear text. The
-  table and database transfers need HTTPS (the server refuses them otherwise).
+  turns the check off. A certificate that is not trusted is exit code 3. Plain `http://` works only for a loopback
+  address (`localhost`, `127.0.0.1`, `::1`); for any other address every command refuses before it sends anything,
+  because the password and the token would cross the network in clear text, and there is no option to allow it. A
+  proxy from the environment (`HTTPS_PROXY`) is used for `https://` addresses only, where it sees the host of the
+  CONNECT and nothing of the content; `HTTP_PROXY` is ignored. The address is only scheme, host and port: a user
+  name, a path, a query or a fragment in it is refused. The table and database transfers need HTTPS (the server
+  refuses them otherwise). The CA file and the server name of a profile are used only for the server of that profile.
 - **For a script**: `KINGRES_URL`, `KINGRES_CA_FILE`, `KINGRES_SERVER_NAME` and `KINGRES_TOKEN` (or
   `--token-file`) replace the config file. `KINGRES_TOKEN=$(kingres-cli login --no-save --print-token ...)` makes a
   token for a CI job.
@@ -87,13 +98,18 @@ The codes are stable: a value is never reused for another meaning.
 
 An operation that cannot finish within a request answers 202 with a task. The command prints the task and how to
 follow it. `--wait` follows the task until it is done, failed or paused (polling at 1 s growing to 5 s; progress
-lines on the standard error), prints the final task and exits 0, 10 or 11. `--wait-timeout` (default 30 minutes)
-limits the wait; it never cancels the task. Ctrl-C ends the wait (exit 12), not the task. `task wait ID` does the
+lines on the standard error), prints the final task and exits 0, 10 or 11. `--wait-timeout` (default 30 minutes,
+must be longer than zero; use `24h` for a long wait) limits the wait; it never cancels the task. Ctrl-C ends the wait (exit 12), not the task. `task wait ID` does the
 same for a task that was started earlier; `task cancel ID` asks it to stop.
 
 `--retry N` repeats a call up to N times when the server answers 503 or 429 **with** `Retry-After` (a map group
 that is failing over, a leader that cannot be reached), waiting as long as the header says (at most 5 minutes
-each). Other answers are never repeated, and a chunk of an upload is not repeated this way.
+each). Other answers are never repeated, and a chunk of an upload is not repeated this way (the upload has its own
+rule below). A transfer that moves no byte for `--stall-timeout` (default 1 minute) is ended; an upload or a download
+then continues from where it was when you run the command again.
+
+Ctrl-C (or SIGTERM) ends a wait, a transfer or a question at a prompt, puts the terminal back as it was and exits with
+12; a second Ctrl-C ends the process at once.
 
 Commands that destroy data (`database drop`, `server remove`, `table undistribute`, `failover abandon`, ...) ask
 `[y/N]` on a terminal and refuse without one; `--yes` answers for you.
@@ -140,17 +156,28 @@ kingres-cli --json task list --state failed | jq '.items[].id'
 `server` and `database`.
 
 **Transfers.** `table export --out FILE` starts the export, waits for it, downloads the file and compares its
-SHA-256 with the one the server recorded. A download that breaks is continued by running the command again (the
-partial file `FILE.part` is extended with a range request; `export download ID --out FILE`). An upload (`table
+SHA-256 with the one the server recorded. The whole download happens in `FILE.part`; the name `FILE` appears only
+after the size and the SHA-256 were checked, and never replaces a file that is there already. A download that
+breaks is continued by running the command again (the partial file is extended with a range request, whose answer
+must start where the file ends and name the size of the export; `export download ID --out FILE`). An export whose
+record has no SHA-256 cannot be verified: it is refused unless you say `--allow-unverified`, which checks the size
+only and says so. With `--out -` the file goes to the standard output while it is hashed; a short body or a wrong
+hash is a non-zero exit, but the bytes already written cannot be taken back, so a script must not use the output
+of a failed command. An upload (`table
 import`, `database import`, `database validate-archive`) hashes the file, sends it in chunks of 64 MiB (a multiple of
 65536 bytes, at most the `chunkBytesMax` of the server) without holding the file in memory, sends a chunk that broke
-again from the offset the server reports (up to three times in a row), and can be continued with `--resume-upload ID`.
+again from the offset the server reports (up to three times in a row without progress; an answer whose offset does
+not move forward counts as a failure), and can be continued with `--resume-upload ID`.
 The cluster setting `dataTransfer.enabled` must be on.
 
 **Every other operation.** `kingres-cli api list [FILTER]` lists all operations of the contract this binary was
 built from, with the command that calls each. `kingres-cli api call OPERATION --path NAME=VALUE --query NAME=VALUE
---data JSON|@file [--out FILE]` calls any of them (method, path and allowed query parameters come from the
-contract; `--wait` follows a task).
+--data JSON|@file [--header NAME=VALUE] [--secret-header NAME=FILE] [--out FILE]` calls any of them (method, path and
+allowed query parameters come from the contract; `--wait` follows a task). The first-run setup operations are done
+this way: `kingres-cli api call initCluster --data @init.json --secret-header X-Setup-Token=token.txt` (the setup token is read
+from a file or `-`; the sign-in token is never sent to an operation that does not take it). Text in an answer that
+is not JSON is printed without control characters; `--out FILE` saves the bytes as they are. Do not write a secret
+into `--data` on the command line: use `@file` or `@-`, which reads the standard input.
 
 ## Keeping the CLI in step with the REST API
 

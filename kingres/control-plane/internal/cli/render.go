@@ -10,6 +10,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -62,7 +63,7 @@ func cell(v any, f string) string {
 		if x == "" {
 			return "-"
 		}
-		return strings.Join(strings.Fields(strings.ReplaceAll(x, "\n", " ")), " ")
+		return strings.Join(strings.Fields(sanitize(strings.ReplaceAll(x, "\n", " "))), " ")
 	case json.Number:
 		return x.String()
 	case bool:
@@ -233,3 +234,18 @@ func decode(body []byte) (any, error) {
 
 // marshalJSON encodes a decoded value (numbers stay as they were read).
 func marshalJSON(v any) ([]byte, error) { return json.Marshal(v) }
+
+// sanitize removes the control characters of a text that came from the server (the escape
+// sequences of a terminal among them), except the new line and the tab: a hostile or broken
+// server must not be able to write to the operator's terminal.
+func sanitize(s string) string {
+	if !strings.ContainsFunc(s, func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\t' }) {
+		return s
+	}
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) && r != '\n' && r != '\t' {
+			return -1
+		}
+		return r
+	}, s)
+}

@@ -35,26 +35,27 @@ type App struct {
 	// IsTerminal says whether the input is a terminal (the prompts need one).
 	IsTerminal func() bool
 	// ReadPassword reads a line without echo from the terminal.
-	ReadPassword func(prompt string, stderr io.Writer) (string, error)
+	ReadPassword func(ctx context.Context, prompt string, stderr io.Writer) (string, error)
 	// Now is the clock.
 	Now func() time.Time
 }
 
 // Globals are the flags every command accepts, before or after its words.
 type Globals struct {
-	Config      string
-	Profile     string
-	URL         string
-	CAFile      string
-	ServerName  string
-	TokenFile   string
-	JSON        bool
-	Wait        bool
-	WaitTimeout time.Duration
-	Retry       int
-	Timeout     time.Duration
-	Yes         bool
-	Quiet       bool
+	Config       string
+	Profile      string
+	URL          string
+	CAFile       string
+	ServerName   string
+	TokenFile    string
+	JSON         bool
+	Wait         bool
+	WaitTimeout  time.Duration
+	StallTimeout time.Duration
+	Retry        int
+	Timeout      time.Duration
+	Yes          bool
+	Quiet        bool
 }
 
 func (g *Globals) register(fs *flag.FlagSet) {
@@ -67,6 +68,7 @@ func (g *Globals) register(fs *flag.FlagSet) {
 	fs.BoolVar(&g.JSON, "json", g.JSON, "print the answer of the server as JSON")
 	fs.BoolVar(&g.Wait, "wait", g.Wait, "for a long operation: follow its task until it ends")
 	fs.DurationVar(&g.WaitTimeout, "wait-timeout", g.WaitTimeout, "longest time --wait follows a task (the task goes on after it)")
+	fs.DurationVar(&g.StallTimeout, "stall-timeout", g.StallTimeout, "end a transfer that moves no byte for this long (default 1m)")
 	fs.IntVar(&g.Retry, "retry", g.Retry, "repeat a call this many times when the server answers 503 or 429 with Retry-After")
 	fs.DurationVar(&g.Timeout, "request-timeout", g.Timeout, "longest time of one request (transfers are not limited)")
 	fs.BoolVar(&g.Yes, "yes", g.Yes, "do not ask before an operation that destroys data")
@@ -196,6 +198,12 @@ func (a *App) run(ctx context.Context, args []string) error {
 			return helpRequested{}
 		}
 		return usagef("%s: %v", cmd.Name, err)
+	}
+	if g.WaitTimeout <= 0 {
+		return usagef("--wait-timeout must be longer than zero (there is no wait without a limit; use a long one such as 24h)")
+	}
+	if g.Retry < 0 || g.StallTimeout < 0 || g.Timeout < 0 {
+		return usagef("--retry, --stall-timeout and --request-timeout cannot be negative")
 	}
 	c := &Ctx{App: a, G: g, Ctx: ctx, Cmd: cmd}
 	return cmd.Run(c, pos)

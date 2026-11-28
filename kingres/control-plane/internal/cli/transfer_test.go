@@ -30,6 +30,12 @@ type transferFake struct {
 	sha       string
 	imports   []map[string]any
 	rangeSeen []string
+	// Faults of the export download.
+	noSHA      bool   // the record has no sha256
+	rangeHdr   string // Content-Range to send instead of the right one
+	cutBy      int    // send this many bytes less than announced (a clean close)
+	noOffset   bool   // answer a chunk without Upload-Offset
+	sameOffset bool   // answer a chunk with the offset it started at
 }
 
 func newTransferFake(t *testing.T, export []byte) (*fake, *transferFake) {
@@ -65,8 +71,15 @@ func newTransferFake(t *testing.T, export []byte) (*fake, *transferFake) {
 				return
 			}
 			tf.offsets = append(tf.offsets, off)
-			tf.uploaded.Write(body)
-			w.Header().Set("Upload-Offset", strconv.Itoa(tf.uploaded.Len()))
+			if !tf.sameOffset && !tf.noOffset { // a faulty server that ignores the chunk
+				tf.uploaded.Write(body)
+			}
+			switch {
+			case tf.sameOffset:
+				w.Header().Set("Upload-Offset", strconv.FormatInt(off, 10))
+			case !tf.noOffset:
+				w.Header().Set("Upload-Offset", strconv.Itoa(tf.uploaded.Len()))
+			}
 			w.WriteHeader(204)
 		case r.Method == "POST" && (strings.HasSuffix(p, "/export")):
 			w.Header().Set("Location", "/api/v1/tasks/5")
@@ -74,7 +87,11 @@ func newTransferFake(t *testing.T, export []byte) (*fake, *transferFake) {
 		case r.Method == "GET" && p == "/tasks/5":
 			writeJSONBody(w, 200, `{"id":5,"kind":"table.export","state":"done","progress":{"percent":100},"error":null,"subject":null,"detail":"transfer 11","cancellable":false,"createdAt":"x","updatedAt":"x","createdBy":"a"}`)
 		case r.Method == "GET" && p == "/data-exports/11":
-			writeJSONBody(w, 200, `{"exportId":"11","kind":"table","state":"ready","sizeBytes":`+strconv.Itoa(len(tf.export))+`,"sha256":"`+tf.sha+`","createdAt":"x","expiresAt":"x"}`)
+			sha := `"` + tf.sha + `"`
+			if tf.noSHA {
+				sha = `null`
+			}
+			writeJSONBody(w, 200, `{"exportId":"11","kind":"table","state":"ready","sizeBytes":`+strconv.Itoa(len(tf.export))+`,"sha256":`+sha+`,"createdAt":"x","expiresAt":"x"}`)
 		case r.Method == "GET" && p == "/data-exports/11/content":
 			rg := r.Header.Get("Range")
 			tf.rangeSeen = append(tf.rangeSeen, rg)
@@ -85,10 +102,18 @@ func newTransferFake(t *testing.T, export []byte) (*fake, *transferFake) {
 				fmt.Sscanf(rg, "bytes=%d-", &from)
 				data = data[from:]
 				status = 206
+				cr := fmt.Sprintf("bytes %d-%d/%d", from, len(tf.export)-1, len(tf.export))
+				if tf.rangeHdr != "" {
+					cr = tf.rangeHdr
+				}
+				w.Header().Set("Content-Range", cr)
 			}
 			w.Header().Set("Content-Type", "text/csv")
+			if tf.cutBy == 0 {
+				w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+			}
 			w.WriteHeader(status)
-			w.Write(data)
+			w.Write(data[:len(data)-tf.cutBy])
 		case r.Method == "POST" && (p == "/database-imports" || strings.HasSuffix(p, "/import")):
 			tf.imports = append(tf.imports, jsonOf(t, body))
 			w.Header().Set("Location", "/api/v1/tasks/6")

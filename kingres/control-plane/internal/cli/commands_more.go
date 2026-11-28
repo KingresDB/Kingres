@@ -82,7 +82,7 @@ func configCommands() []*Command {
 				}
 				body := map[string]any{}
 				if data != "" {
-					raw, err := readAtFile(data)
+					raw, err := readAtFile(data, c.App.Stdin)
 					if err != nil {
 						return err
 					}

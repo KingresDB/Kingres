@@ -10,7 +10,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -47,7 +46,7 @@ func fileSHA256(f *os.File) (string, error) {
 // server reports, up to three times in a row; resume continues an upload
 // that was made before.
 func (c *Ctx) uploadFile(path, purpose, resume string) (string, error) {
-	f, err := os.Open(path)
+	f, err := os.Open(path) //nolint:gosec // the operator names the file
 	if err != nil {
 		return "", exitf(ExitFailure, "%v", err)
 	}
@@ -101,6 +100,9 @@ func (c *Ctx) uploadFile(path, purpose, resume string) (string, error) {
 	}
 	failures := 0
 	offset := up.Offset
+	if offset < 0 || offset > st.Size() {
+		return up.UploadID, exitf(ExitFailure, "the server reports the offset %d for a file of %d bytes", offset, st.Size())
+	}
 	for offset < st.Size() {
 		n := chunk
 		if st.Size()-offset < n {
@@ -113,42 +115,48 @@ func (c *Ctx) uploadFile(path, purpose, resume string) (string, error) {
 			ContentType:   "application/octet-stream",
 			Header:        map[string]string{"Upload-Offset": strconv.FormatInt(offset, 10)},
 		})
-		if err != nil {
-			var ae *APIError
-			if errors.As(err, &ae) && ae.Status != 409 {
-				return up.UploadID, c.problem(err)
+		if err == nil {
+			resp.Body.Close()
+			// The new offset must lie after the chunk's start and not beyond its end: an answer that
+			// does not move forward is a failure, never a reason to send the same bytes for ever.
+			v, perr := strconv.ParseInt(resp.Header.Get("Upload-Offset"), 10, 64)
+			if perr == nil && v > offset && v <= offset+n {
+				offset = v
+				failures = 0
+				c.Infof("uploaded %s of %s", humanBytes(offset), humanBytes(st.Size()))
+				continue
 			}
-			var ee *ExitError
-			if errors.As(err, &ee) && ee.Code == ExitCanceled {
-				return up.UploadID, err
-			}
-			failures++
-			if failures > 3 {
-				return up.UploadID, fmt.Errorf("%w\nthe upload %s keeps what arrived; continue it with --resume-upload %s", err, up.UploadID, up.UploadID)
-			}
-			// Ask the server where it is and go on from there.
-			r2, gerr := cl.Call(c.Ctx, "getDataUpload", Request{Path: map[string]string{"uploadId": up.UploadID}})
-			if gerr != nil {
-				return up.UploadID, c.problem(gerr)
-			}
-			var cur dataUpload
-			if r2.JSON(&cur) != nil {
-				return up.UploadID, err
-			}
-			offset = cur.Offset
-			continue
+			err = fmt.Errorf("the server answered the offset %q after a chunk of %d bytes at %d", resp.Header.Get("Upload-Offset"), n, offset)
 		}
-		resp.Body.Close()
-		failures = 0
-		if v, err := strconv.ParseInt(resp.Header.Get("Upload-Offset"), 10, 64); err == nil {
-			offset = v
-		} else {
-			offset += n
+		var ae *APIError
+		if errors.As(err, &ae) && ae.Status != 409 {
+			return up.UploadID, c.problem(err)
 		}
-		c.Infof("uploaded %s of %s", humanBytes(offset), humanBytes(st.Size()))
+		var ee *ExitError
+		if errors.As(err, &ee) && ee.Code == ExitCanceled {
+			return up.UploadID, err
+		}
+		failures++
+		if failures > maxChunkFailures {
+			return up.UploadID, fmt.Errorf("%w\nthe upload %s keeps what arrived; continue it with --resume-upload %s", err, up.UploadID, up.UploadID)
+		}
+		c.Infof("chunk at %d failed (%v); asking the server where it is (%d of %d)", offset, err, failures, maxChunkFailures)
+		// Ask the server where it is and go on from there.
+		r2, gerr := cl.Call(c.Ctx, "getDataUpload", Request{Path: map[string]string{"uploadId": up.UploadID}})
+		if gerr != nil {
+			return up.UploadID, c.problem(gerr)
+		}
+		var cur dataUpload
+		if r2.JSON(&cur) != nil || cur.Offset < 0 || cur.Offset > st.Size() {
+			return up.UploadID, err
+		}
+		offset = cur.Offset
 	}
 	return up.UploadID, nil
 }
+
+// maxChunkFailures is how many failures in a row the upload takes, with no byte of progress between them.
+const maxChunkFailures = 3
 
 // exportIDOf reads the id of the export file from the detail of a finished
 // export task ("transfer <id>").
@@ -164,94 +172,9 @@ func exportIDOf(taskBody []byte) (string, error) {
 	return "", fmt.Errorf("the finished task names no export file (detail %q)", d)
 }
 
-// downloadExport streams an export file to a local path. A partial file
-// "<out>.part" is continued with a range request; at the end the SHA-256 of
-// the file is compared with the one the server recorded.
-func (c *Ctx) downloadExport(id, out string) error {
-	cl, err := c.Client()
-	if err != nil {
-		return err
-	}
-	meta, err := cl.Call(c.Ctx, "getDataExport", Request{Path: map[string]string{"exportId": id}})
-	if err != nil {
-		return c.problem(err)
-	}
-	var info struct {
-		SHA256    string `json:"sha256"`
-		SizeBytes int64  `json:"sizeBytes"`
-	}
-	if err := meta.JSON(&info); err != nil {
-		return exitf(ExitFailure, "the export answer is not JSON: %v", err)
-	}
-	if out == "-" {
-		resp, err := cl.Do(c.Ctx, "downloadDataExport", Request{Path: map[string]string{"exportId": id}})
-		if err != nil {
-			return c.problem(err)
-		}
-		defer resp.Body.Close()
-		if _, err := io.Copy(c.Out(), resp.Body); err != nil {
-			return exitf(ExitConnect, "download: %v", err)
-		}
-		return nil
-	}
-	if _, err := os.Stat(out); err == nil {
-		return usagef("%s exists already; choose another name or remove it", out)
-	}
-	part := out + ".part"
-	var have int64
-	if st, err := os.Stat(part); err == nil {
-		have = st.Size()
-	}
-	hdr := map[string]string{}
-	if have > 0 && have < info.SizeBytes {
-		hdr["Range"] = fmt.Sprintf("bytes=%d-", have)
-	} else {
-		have = 0
-	}
-	resp, err := cl.Do(c.Ctx, "downloadDataExport", Request{Path: map[string]string{"exportId": id}, Header: hdr})
-	if err != nil {
-		return c.problem(err)
-	}
-	defer resp.Body.Close()
-	flags := os.O_WRONLY | os.O_CREATE
-	if resp.StatusCode == http.StatusPartialContent && have > 0 {
-		flags |= os.O_APPEND
-	} else {
-		flags |= os.O_TRUNC
-		have = 0
-	}
-	f, err := os.OpenFile(part, flags, 0o600)
-	if err != nil {
-		return exitf(ExitFailure, "%v", err)
-	}
-	n, err := io.Copy(f, resp.Body)
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		return exitf(ExitConnect, "download interrupted after %s: %v\nrun the same command again to continue (the partial file is %s)", humanBytes(have+n), err, part)
-	}
-	rf, err := os.Open(part)
-	if err != nil {
-		return exitf(ExitFailure, "%v", err)
-	}
-	sum, err := fileSHA256(rf)
-	rf.Close()
-	if err != nil {
-		return exitf(ExitFailure, "%v", err)
-	}
-	if info.SHA256 != "" && !strings.EqualFold(sum, info.SHA256) {
-		return exitf(ExitFailure, "the SHA-256 of %s (%s) is not the one of the export (%s); it was left as %s", out, sum, info.SHA256, part)
-	}
-	if err := os.Rename(part, out); err != nil {
-		return exitf(ExitFailure, "%v", err)
-	}
-	c.Infof("saved %s (%s, sha256 %s)", out, humanBytes(have+n), sum)
-	return nil
-}
-
 func exportDownloadCommand() *Command {
 	var out string
+	var unverified bool
 	return &Command{
 		Name:  "export download",
 		Short: "download an export file (a table CSV or a database archive) and check its SHA-256",
@@ -260,12 +183,13 @@ func exportDownloadCommand() *Command {
 		Long:  "A broken download is continued by running the same command again: the partial file FILE.part is extended with a range request.",
 		Flags: func(fs *flag.FlagSet) {
 			fs.StringVar(&out, "out", "", "file to write ('-' is the standard output; required)")
+			fs.BoolVar(&unverified, "allow-unverified", false, "download an export whose record has no SHA-256 (only its size is checked)")
 		},
 		Run: func(c *Ctx, args []string) error {
 			if len(args) != 1 || out == "" {
 				return usagef("export download takes an export id and --out FILE")
 			}
-			return c.downloadExport(args[0], out)
+			return c.downloadExport(args[0], out, unverified)
 		},
 	}
 }
@@ -342,9 +266,10 @@ func transferCommands() []*Command {
 	validate := Spec{Name: "database validate-archive", Op: "validateDatabaseArchive"}
 
 	var (
-		tout, tfile, tresume string
-		dout, dfile, dresume string
-		vfile, vresume       string
+		tout, tfile, tresume     string
+		dout, dfile, dresume     string
+		tunverified, dunverified bool
+		vfile, vresume           string
 	)
 	mk := func(name, short, op string, s Spec, kind string) *Command {
 		_ = kind
@@ -358,9 +283,10 @@ func transferCommands() []*Command {
 	tableExport.Flags = func(fs *flag.FlagSet) {
 		teb = exportT.bind(fs)
 		fs.StringVar(&tout, "out", "", "wait for the export and save the file here")
+		fs.BoolVar(&tunverified, "allow-unverified", false, "accept an export whose record has no SHA-256 (only its size is checked)")
 	}
 	tableExport.Run = func(c *Ctx, args []string) error {
-		req, err := teb.request(args)
+		req, err := teb.request(c, args)
 		if err != nil {
 			return err
 		}
@@ -379,7 +305,7 @@ func transferCommands() []*Command {
 		if err != nil {
 			return exitf(ExitFailure, "%v", err)
 		}
-		return c.downloadExport(id, tout)
+		return c.downloadExport(id, tout, tunverified)
 	}
 
 	tableImport := &Command{Name: "table import", Short: "upload a CSV file and import it into a table", Usage: "DB/SCHEMA.TABLE --file FILE [flags]",
@@ -394,7 +320,7 @@ func transferCommands() []*Command {
 		if tfile == "" {
 			return usagef("table import needs --file")
 		}
-		req, err := tib.request(args)
+		req, err := tib.request(c, args)
 		if err != nil {
 			return err
 		}
@@ -417,9 +343,10 @@ func transferCommands() []*Command {
 	databaseExport.Flags = func(fs *flag.FlagSet) {
 		deb = dbExport.bind(fs)
 		fs.StringVar(&dout, "out", "", "wait for the export and save the archive here")
+		fs.BoolVar(&dunverified, "allow-unverified", false, "accept an export whose record has no SHA-256 (only its size is checked)")
 	}
 	databaseExport.Run = func(c *Ctx, args []string) error {
-		req, err := deb.request(args)
+		req, err := deb.request(c, args)
 		if err != nil {
 			return err
 		}
@@ -438,7 +365,7 @@ func transferCommands() []*Command {
 		if err != nil {
 			return exitf(ExitFailure, "%v", err)
 		}
-		return c.downloadExport(id, dout)
+		return c.downloadExport(id, dout, dunverified)
 	}
 
 	databaseImport := &Command{Name: "database import", Short: "upload a database archive and import it as a new database", Usage: "--file ARCHIVE [flags]",
@@ -453,7 +380,7 @@ func transferCommands() []*Command {
 		if dfile == "" {
 			return usagef("database import needs --file")
 		}
-		req, err := dib.request(args)
+		req, err := dib.request(c, args)
 		if err != nil {
 			return err
 		}

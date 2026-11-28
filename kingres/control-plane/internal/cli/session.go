@@ -53,16 +53,23 @@ func (c *Ctx) connection(needToken bool) (Conn, error) {
 	}
 	name := cf.ProfileName(c.G.Profile, c.App.env)
 	p := cf.Profiles[name]
+	url := c.pick(c.G.URL, "KINGRES_URL", p.URL)
+	// The CA and the server name of a profile belong to its server: another address gets none of them.
+	var storedCA, storedName string
+	if p.URL != "" && sameServer(p.URL, url) {
+		storedCA, storedName = p.CAFile, p.ServerName
+	}
 	conn := Conn{
-		URL:        c.pick(c.G.URL, "KINGRES_URL", p.URL),
-		CAFile:     c.pick(c.G.CAFile, "KINGRES_CA_FILE", p.CAFile),
-		ServerName: c.pick(c.G.ServerName, "KINGRES_SERVER_NAME", p.ServerName),
-		Retries:    c.G.Retry,
-		Timeout:    c.G.Timeout,
-		UserAgent:  "kingres-cli/" + Version,
-		Transport:  c.App.Transport,
-		Sleep:      c.App.Sleep,
-		Log:        func(format string, a ...any) { c.Infof(format, a...) },
+		URL:          url,
+		CAFile:       c.pick(c.G.CAFile, "KINGRES_CA_FILE", storedCA),
+		ServerName:   c.pick(c.G.ServerName, "KINGRES_SERVER_NAME", storedName),
+		Retries:      c.G.Retry,
+		Timeout:      c.G.Timeout,
+		StallTimeout: c.G.StallTimeout,
+		UserAgent:    "kingres-cli/" + Version,
+		Transport:    c.App.Transport,
+		Sleep:        c.App.Sleep,
+		Log:          func(format string, a ...any) { c.Infof(format, a...) },
 	}
 	if conn.URL == "" {
 		return Conn{}, usagef("no server: give --url (or KINGRES_URL), or sign in once with 'kingres-cli login --url https://host:8091'")
@@ -144,7 +151,7 @@ func (c *Ctx) readSecret(file, envName, prompt string) (string, error) {
 		if file == "-" {
 			r = c.App.Stdin
 		} else {
-			f, err := os.Open(file)
+			f, err := os.Open(file) //nolint:gosec // the operator names the file
 			if err != nil {
 				return "", exitf(ExitFailure, "%v", err)
 			}
@@ -167,7 +174,7 @@ func (c *Ctx) readSecret(file, envName, prompt string) (string, error) {
 	if !c.App.terminal() || c.App.ReadPassword == nil {
 		return "", usagef("no %s: use a file (--...-file, '-' for standard input), the environment variable %s, or run in a terminal to be asked", prompt, envName)
 	}
-	v, err := c.App.ReadPassword(prompt+": ", c.App.Stderr)
+	v, err := c.App.ReadPassword(c.Ctx, prompt+": ", c.App.Stderr)
 	if err != nil {
 		return "", exitf(ExitCanceled, "reading the %s: %v", prompt, err)
 	}
@@ -187,11 +194,36 @@ func (c *Ctx) confirm(what string) error {
 		return usagef("this will %s; repeat it with --yes to confirm", what)
 	}
 	fmt.Fprintf(c.App.Stderr, "This will %s. Continue? [y/N] ", what)
-	line, _ := bufio.NewReader(c.App.Stdin).ReadString('\n')
+	line, err := c.readLine()
+	if err != nil {
+		return exitf(ExitCanceled, "interrupted")
+	}
 	if a := strings.ToLower(strings.TrimSpace(line)); a == "y" || a == "yes" {
 		return nil
 	}
 	return exitf(ExitCanceled, "not confirmed")
+}
+
+// readLine reads one line of the standard input; an interrupt (Ctrl-C) ends the wait for it.
+func (c *Ctx) readLine() (string, error) {
+	type res struct {
+		s   string
+		err error
+	}
+	ch := make(chan res, 1)
+	go func() {
+		s, err := bufio.NewReader(c.App.Stdin).ReadString('\n')
+		if err == io.EOF {
+			err = nil
+		}
+		ch <- res{s, err}
+	}()
+	select {
+	case r := <-ch:
+		return r.s, r.err
+	case <-c.Ctx.Done():
+		return "", c.Ctx.Err()
+	}
 }
 
 func isLoopback(u string) bool {

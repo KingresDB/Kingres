@@ -63,8 +63,8 @@ func (s Spec) bind(fs *flag.FlagSet) *bound {
 }
 
 // request builds the request from the positional arguments and the flags.
-func (b *bound) request(args []string) (Request, error) {
-	req, err := b.s.request(args, b.vals, b.data)
+func (b *bound) request(c *Ctx, args []string) (Request, error) {
+	req, err := b.s.request(args, b.vals, b.data, c.App.Stdin)
 	if err != nil {
 		return req, err
 	}
@@ -108,7 +108,7 @@ func (s Spec) Command() *Command {
 	var b *bound
 	cmd.Flags = func(fs *flag.FlagSet) { b = s.bind(fs) }
 	cmd.Run = func(c *Ctx, args []string) error {
-		req, err := b.request(args)
+		req, err := b.request(c, args)
 		if err != nil {
 			return err
 		}

@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 )
 
 // Profile is what the CLI remembers about one cluster: where it is, how to
@@ -61,8 +60,8 @@ func LoadConfig(path string) (*ConfigFile, error) {
 	if err != nil {
 		return nil, exitf(ExitFailure, "config file: %v", err)
 	}
-	if runtime.GOOS != "windows" && st.Mode().Perm()&0o077 != 0 {
-		return nil, exitf(ExitFailure, "the config file %s has mode %04o: it holds a token, so it must be 0600 (chmod 600 %s)", path, st.Mode().Perm(), path)
+	if err := checkConfigAccess(path, st); err != nil {
+		return nil, err
 	}
 	b, err := os.ReadFile(path) //nolint:gosec // the path of the config file is the operator's
 	if err != nil {
@@ -94,12 +93,17 @@ func (c *ConfigFile) Save(path string) error {
 	}
 	name := tmp.Name()
 	cleanup := func() { _ = os.Remove(name) }
-	if err := tmp.Chmod(0o600); err != nil && runtime.GOOS != "windows" {
+	if err := protectConfigFile(tmp); err != nil {
 		_ = tmp.Close()
 		cleanup()
 		return exitf(ExitFailure, "config file: %v", err)
 	}
 	if _, err := tmp.Write(append(b, '\n')); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return exitf(ExitFailure, "config file: %v", err)
+	}
+	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
 		cleanup()
 		return exitf(ExitFailure, "config file: %v", err)

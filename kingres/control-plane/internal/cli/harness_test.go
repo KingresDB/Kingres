@@ -116,8 +116,11 @@ func (e *env) run(args ...string) (int, string, string) {
 		},
 		PollInterval: time.Second,
 		IsTerminal:   func() bool { return e.tty },
-		ReadPassword: func(prompt string, w io.Writer) (string, error) { io.WriteString(w, prompt); return e.pass, nil },
-		Now:          func() time.Time { return e.clock },
+		ReadPassword: func(_ context.Context, prompt string, w io.Writer) (string, error) {
+			io.WriteString(w, prompt)
+			return e.pass, nil
+		},
+		Now: func() time.Time { return e.clock },
 	}
 	code := Main(context.Background(), app, args)
 	return code, out.String(), errb.String()

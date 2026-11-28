@@ -4,7 +4,6 @@
 package cli
 
 import (
-	"bufio"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -55,7 +54,10 @@ func loginCommand() *Command {
 					return usagef("no user name: use --user or KINGRES_USER")
 				}
 				fmt.Fprint(c.App.Stderr, "User: ")
-				line, _ := bufio.NewReader(c.App.Stdin).ReadString('\n')
+				line, lerr := c.readLine()
+				if lerr != nil {
+					return exitf(ExitCanceled, "interrupted")
+				}
 				name = strings.TrimSpace(line)
 			}
 			if name == "" {

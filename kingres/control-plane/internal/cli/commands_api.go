@@ -79,6 +79,8 @@ func apiListCommand() *Command {
 func apiCallCommand() *Command {
 	var (
 		path, query = kvFlag{}, kvFlag{}
+		hdr         = kvFlag{}
+		secretHdr   = kvFlag{}
 		data, out   string
 	)
 	return &Command{
@@ -93,7 +95,10 @@ func apiCallCommand() *Command {
 			path, query = kvFlag{}, kvFlag{}
 			fs.Var(path, "path", "value of a path parameter, NAME=VALUE (repeat)")
 			fs.Var(query, "query", "value of a query parameter, NAME=VALUE (repeat)")
-			fs.StringVar(&data, "data", "", "JSON request body, or @file ('@-' is the standard input)")
+			hdr, secretHdr = kvFlag{}, kvFlag{}
+			fs.Var(hdr, "header", "a request header that is not a secret, NAME=VALUE (repeat)")
+			fs.Var(secretHdr, "secret-header", "a request header whose value is a secret, NAME=FILE ('-' is the standard input), for example X-Setup-Token=token.txt")
+			fs.StringVar(&data, "data", "", "JSON request body, or @file ('@-' is the standard input); never type a secret into it")
 			fs.StringVar(&out, "out", "", "write the answer body to this file ('-' is the standard output) instead of printing it")
 		},
 		Run: func(c *Ctx, args []string) error {
@@ -107,7 +112,23 @@ func apiCallCommand() *Command {
 			if _, err := cl.Operation(args[0]); err != nil {
 				return usagef("%v", err)
 			}
-			req := Request{Path: path}
+			req := Request{Path: path, Header: map[string]string{}}
+			for k, v := range hdr {
+				if err := checkHeaderName(k); err != nil {
+					return err
+				}
+				req.Header[k] = v
+			}
+			for k, file := range secretHdr {
+				if err := checkHeaderName(k); err != nil {
+					return err
+				}
+				v, err := c.readSecret(file, "", "value of the header "+k)
+				if err != nil {
+					return err
+				}
+				req.Header[k] = v
+			}
 			if len(query) > 0 {
 				req.Query = url.Values{}
 				for k, v := range query {
@@ -115,7 +136,7 @@ func apiCallCommand() *Command {
 				}
 			}
 			if data != "" {
-				raw, err := readAtFile(data)
+				raw, err := readAtFile(data, c.App.Stdin)
 				if err != nil {
 					return err
 				}
@@ -142,7 +163,7 @@ func apiCallCommand() *Command {
 				return c.showTask(r)
 			}
 			if !strings.Contains(resp.Header.Get("Content-Type"), "json") && len(b) > 0 {
-				c.Out().Write(b) //nolint:errcheck
+				io.WriteString(c.Out(), sanitize(string(b))) //nolint:errcheck // text from the server never carries control characters to the terminal; use --out for bytes
 				return nil
 			}
 			if len(bytes.TrimSpace(b)) == 0 {
@@ -155,6 +176,18 @@ func apiCallCommand() *Command {
 			return nil
 		},
 	}
+}
+
+// checkHeaderName refuses the headers that the client sets itself or that would change what is sent.
+func checkHeaderName(k string) error {
+	switch strings.ToLower(k) {
+	case "authorization", "host", "content-length", "transfer-encoding", "cookie", "connection", "":
+		return usagef("the header %q cannot be set (the sign-in decides who calls)", k)
+	}
+	if strings.ContainsAny(k, " :\r\n") {
+		return usagef("%q is not a header name", k)
+	}
+	return nil
 }
 
 func copyOut(c *Ctx, r io.Reader, out string) error {
