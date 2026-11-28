@@ -8,6 +8,14 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-11-29 (branch p8-ledger): phase 8 ledger, layer 1 (witnesses), increments L-1 to L-4
+
+**Done.** The witness protocol library `kingres/verifier/witness` (C2SP tlog-cosignature Ed25519, tlog-witness add-checkpoint, the witness decision, epoch closing statements, the policy rule `2k - n > f`); the service `kingres-witness` (`kingres/witness`); the publisher in `kingresd` (migration 0046, package `ledgerwitness`, contract 0.35.0 with six operations, three alerts, cosignatures served with the checkpoint and in bundles) and the Witnesses tab of the console; the verifier's trust-file `witness_policy`, `--require-witnesses`, `--max-age`, `--as-of`, `witness check`. Details and deviations: [design section 19](design/phase8-multinode-ledger.md).
+
+**Verified.** Unit, adversarial and fuzz tests of the library (forked log to disjoint witness sets, rollback, stripped, stale, future and forged cosignatures, a second successor; mutants of the quorum rule and of the consistency check fail), the service (restart keeps state, concurrency under the race detector, rate limits, three real instances), the verifier (all packages), the publisher with fakes (20 tests in `ledgerwitness`, 247 in `httpapi`), the console (2123 tests). Not run: anything that needs PostgreSQL (the store, migration 0046, bundles) and the end-to-end test with a real kingresd publication, because the phase 15 gate was running; the unix-only key-file mode checks of the service did not run on Windows.
+
+**Open.** The e2e test and the PostgreSQL-backed store tests on both majors; a new epoch of the aggregate log after an accepted restore; ML-DSA-44; chain logs; the trust-file download with the policy; packaging of `kingres-witness` (deb, rpm, reproducible build script); `kingres-cli` witness commands; the notary (layer 2: L-5 to L-9). Migration 0046 and contract 0.35.0 collide with `p15-merge` and must be renumbered at the merge. **What this proves:** every witness is project-run for now, one trust domain with the operator; the guarantee table's "agreement among organisations" needs real independent members.
+
 ## 2026-11-28 (branch p8-design): phase 8 re-planned without core patches
 
 ### What was done

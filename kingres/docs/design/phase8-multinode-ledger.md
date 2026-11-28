@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # Phase 8, part 2: a multi-node ledger with consensus (design)
 
-Status: Proposed design, 2026-11-28, revised the same day after an independent review (section 17); not implemented. Where this document says "exists" it
+Status: Proposed design, 2026-11-28, revised the same day after an independent review (section 17). Layer 1 (witnesses) is built, see section 19; layer 2 (the notary) is not. Where this document says "exists" it
 describes `kingres-18` at d1344c1aa9 and names the file.
 
 Builds on [ledger-phase7.md](ledger-phase7.md) (chains per shard group, the aggregate digest,
@@ -613,3 +613,51 @@ So:
 - **Validator-set change between a notary proof and the trust file:** the verifier **rejects** the proof
   (a different set is not the pinned one) and prints how to refresh the pinned set from another channel
   (the light-client rule with the trust period of section 15).
+
+## 19. Layer 1 as built (increments L-1 to L-4), 2026-11-29
+
+What was built, and where it differs from the text above. The specifications were read at commit
+`d35150e795e178b7ad26cdff0ec1877bcc9e9723` of github.com/C2SP/C2SP (`tlog-cosignature.md`, `tlog-witness.md`,
+`signed-note.md`, `tlog-checkpoint.md`); this answers the **[Needs verification]** items of 5.1.
+
+1. **Cosignature format.** Ed25519 only, signed-note signature type `0x04`; the line value is the key id, an eight
+   byte big-endian POSIX time and the 64 byte signature; the key id is `SHA-256(name || 0x0A || 0x04 || key)[:4]`;
+   the signed message is `cosignature/v1`, `time <decimal>` and then the checkpoint text including its extension
+   lines. The spec's own example gives the message bytes (a test pins them); it has no Ed25519 test vector, so the
+   cross-check against another implementation is still open. The spec now recommends ML-DSA-44 (type `0x06`) for new
+   deployments; the Go standard library of the release in `go.mod` has `crypto/mldsa`, so it can be added without a
+   dependency (not done; a key of another type is refused with its type named). The timestamp matches the way phase 7's
+   notes are laid out: cosignature lines are ordinary signature lines of the same note, and a verifier that knows no
+   witness ignores them.
+2. **Where the code is.** `kingres/verifier/witness` (public package, standard library plus the verifier's internal
+   packages) is shared by `kingres/witness` (the service) and by `kingresd` (the publisher). `kingresd` therefore
+   depends on the verifier module by a `replace` to the same repository; the packaging builds inside the full tree.
+   The reading of the formats is thus one piece of code, which is a loss of independence between the publisher and the
+   verifier for the witness formats only; the log and signing code of phase 7 stays separate.
+3. **Policy.** `k <= n/2` is refused; an optional `assumed_colluding` f makes `2k - n > f` a requirement; `k` below
+   `floor(2n/3) + 1` is a warning. A cosignature counts if its time is not later than the reference time plus ten
+   minutes and not older than `max_cosignature_age`; each counted cosignature must be fresh, not only the newest.
+   With `--as-of T` the age is judged at `T` and a cosignature dated after `T` fails; `--as-of cosigned` judges no age.
+   Each witness entry has `operator` and `independent_of_log_operator`; the output states how many counted witnesses
+   are independent and says "no independent witness" when none is (section 18). The shipped trust file has no policy.
+4. **Epochs.** The closing statement is a note signed under the old origin, text `kingres-epoch-closed/v1`, old origin,
+   size, root, new origin, epoch number. A witness accepts it (a project call `POST <submission>/kingres-close-log`)
+   only if the log is configured with epochs, the statement names exactly the head the witness cosigned, and the
+   epoch number is one more; it records "closed, successor = X", refuses any other successor and any growth of the
+   closed log, creates the successor with the inherited keys, and cosigns the successor's first checkpoint only if it
+   carries the extension lines `epoch N` and `closes <old> <size> <root>`. A new origin that was never announced by a
+   statement is not followed (404), so an operator cannot open a fresh origin beside a followed one. **Not built:**
+   the publisher does not yet start a new epoch of the aggregate log after an accepted restore of the system database
+   (ADR 0025); the witnesses refuse the forked log and `ledgerWitnessRefused` is raised, which is the detection. Epoch
+   rate limits are in the service (per source per hour, per log per day).
+5. **Publisher (L-3).** Aggregate logs only. Cosignatures are stored in `ledger_cosignature` and added to the served
+   checkpoint object and to bundles as extra lines; the stored note stays as signed (anchors and state files are
+   unchanged), and `ledgerlog.ParseNote` still reads only 64 byte signatures, so it must be applied to stored notes,
+   never to served ones. The log is not stopped when a witness refuses (7, table): the alert is raised and the
+   operator decides. The trust-file download does not yet include the policy; `getLedgerWitnessPolicy` gives the
+   member to paste.
+6. **The verifier judges aggregate logs only** (chain logs are covered through the aggregate).
+7. **Tests.** Reference-tree unit tests, adversarial tests (a forked log shown to disjoint witness sets, rollback,
+   stripped, stale, future and forged cosignatures, a second successor), fuzz of the parsers, three real witness
+   processes against a fake publisher, and an end-to-end test with a real kingresd publication that is written and
+   has not been run yet (the phase 15 gate was running).

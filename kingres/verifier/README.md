@@ -1387,6 +1387,10 @@ kingres-verify witness check NOTE_FILE --trust T --log chain:<id>:e<N>|aggregate
 Verifies the checkpoint note in a file (its log signature and the cosignatures) against the policy and prints the outcome. It is
 `checkpoint --note NOTE_FILE --require-witnesses`, so a trust file without a policy fails here (exit status 1). Exit statuses 0, 1, 2.
 
+### Which logs are judged
+
+The policy is applied to the aggregate logs, which the publisher asks the witnesses to cosign. A chain log is not judged by it (a note says so): the aggregate commits to every chain head, so a chain checked through `aggregate`, `bundle verify` or `proof --log-leg aggregate` is covered by the cosigned aggregate.
+
 ### `monitor`
 
 `monitor` runs `checkpoint --state` for every log, so the policy applies to every poll and the notes (`witnesses: ...`, the epoch) are
