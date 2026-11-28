@@ -29,7 +29,7 @@
 # The file is kingres-pg18-<version>-<revision><dist>.x86_64.rpm, the dist tag (.el9, .el10,
 # .fc45) coming from the builder, which is a container of the target.
 #
-# Where the targets differ the spec says so with %if on %{?fedora} / %{?rhel}; the kinds of
+# Where the targets differ the spec says so with %%if on %%{?fedora} / %%{?rhel}; the kinds of
 # difference are:
 #   - library package names: none here (rpm finds the run-time dependencies itself from the
 #     programs; the -devel names of the build are in builder-packages.sh)

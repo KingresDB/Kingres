@@ -22,7 +22,9 @@
 # The base image is pinned by digest: it is the line of the target in rpm/targets.txt, which
 # build-rpm.sh passes in as BASE_IMAGE, as for the container image of the product.  The dnf
 # packages are not pinned: they are that release's updates.
-ARG BASE_IMAGE
+# build-rpm.sh always passes the image of the target; "scratch" makes a forgotten one fail
+# in builder-packages.sh instead of building on something else.
+ARG BASE_IMAGE=scratch
 ARG TARGET
 
 # ------------------------------------------------------------------ build
