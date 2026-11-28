@@ -90,20 +90,20 @@ func TestRelationsFollowTheWindow(t *testing.T) {
 
 // The settings hash has a fixed text (the extension computes the same); this vector must not change without a new SettingsHashVersion.
 func TestSettingsHashVector(t *testing.T) {
-	got := SettingsHash("0.11", true, time.Second, ActionRollback)
-	const want = "c4ed697e1eb8204b65f8e80cebde1ed5" // sha256 of the text of the seams document 2.3, first 32 hex digits
+	got := SettingsHash("0.11", true, time.Second, 500_000_000, 60_000_000_000, ActionRollback)
+	const want = "d627df59eaf0a22807aee10a46838db4" // sha256 of the text of the seams document 2.3, first 32 hex digits
 	if got != want {
 		t.Fatalf("hash = %s", got)
 	}
 }
 
 func TestSettingsHashCoversEveryField(t *testing.T) {
-	base := SettingsHash("0.11", true, time.Second, ActionRollback)
+	base := SettingsHash("0.11", true, time.Second, 500_000_000, 60_000_000_000, ActionRollback)
 	for name, other := range map[string]string{
-		"version": SettingsHash("0.12", true, time.Second, ActionRollback),
-		"record":  SettingsHash("0.11", false, time.Second, ActionRollback),
-		"window":  SettingsHash("0.11", true, 2*time.Second, ActionRollback),
-		"action":  SettingsHash("0.11", true, time.Second, ActionCount),
+		"version": SettingsHash("0.12", true, time.Second, 500_000_000, 60_000_000_000, ActionRollback),
+		"record":  SettingsHash("0.11", false, time.Second, 500_000_000, 60_000_000_000, ActionRollback),
+		"window":  SettingsHash("0.11", true, 2*time.Second, 500_000_000, 60_000_000_000, ActionRollback),
+		"action":  SettingsHash("0.11", true, time.Second, 500_000_000, 60_000_000_000, ActionCount),
 	} {
 		if other == base {
 			t.Errorf("the hash does not change with the %s", name)

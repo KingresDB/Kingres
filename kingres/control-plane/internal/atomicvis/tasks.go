@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
@@ -99,7 +101,7 @@ func (s *Service) stepCheck(ctx context.Context, env *task.Env) error {
 	if err != nil {
 		return err
 	}
-	if m, err := env.ReadMark(ctx); err == nil && m == "checked" {
+	if _, ok := s.taskGen(ctx, env); ok {
 		return nil
 	}
 	st, err := s.cfg.Store.Get(ctx, in.Database)
@@ -116,10 +118,26 @@ func (s *Service) stepCheck(ctx context.Context, env *task.Env) error {
 	if err := refusalOf(rs); err != nil {
 		return err
 	}
-	if err := env.SetMark(ctx, "checked"); err != nil && !errors.Is(err, task.ErrNoMarks) {
+	return s.setTaskGen(ctx, env, st.GapGen)
+}
+
+// The mark of the task is "gen:<n>": the gap number at the time of the check, and after the gap that the task enters itself. A step that decides to restore or to
+// enforce compares the stored number with it, so that a gap that a promotion entered meanwhile is not erased or overtaken (the review M5). A store that cannot
+// keep marks gives no number and no comparison.
+func (s *Service) setTaskGen(ctx context.Context, env *task.Env, gen int64) error {
+	if err := env.SetMark(ctx, fmt.Sprintf("gen:%d", gen)); err != nil && !errors.Is(err, task.ErrNoMarks) {
 		return err
 	}
 	return nil
+}
+
+func (s *Service) taskGen(ctx context.Context, env *task.Env) (int64, bool) {
+	m, err := env.ReadMark(ctx)
+	if err != nil || !strings.HasPrefix(m, "gen:") {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(strings.TrimPrefix(m, "gen:"), 10, 64)
+	return n, err == nil
 }
 
 func (s *Service) stepGap(ctx context.Context, env *task.Env, why string) error {
@@ -132,7 +150,11 @@ func (s *Service) stepGap(ctx context.Context, env *task.Env, why string) error 
 		return err
 	}
 	// The expected hash of the gap is that of the settings that hold until the action: the mode as it is, with the action of that mode.
-	return s.enterGap(ctx, in.Database, why, in.Actor, st.Mode, actionFor(st.Mode))
+	gen, err := s.enterGap(ctx, in.Database, why, in.Actor, st.Mode, actionFor(st.Mode))
+	if err != nil {
+		return err
+	}
+	return s.setTaskGen(ctx, env, gen)
 }
 
 // stepSetMode sets the mode at the primary of every group (a database setting that the write-ahead log carries to the standbys), reads it back, and stores it.
@@ -150,7 +172,7 @@ func (s *Service) stepSetMode(ctx context.Context, env *task.Env, m Mode) error 
 		scope = in.Scope
 	}
 	errs := s.eachNode(ctx, nodes, func(cx context.Context, n Node) error { return s.cfg.Ext.SetMode(cx, n, in.Database, m, scope) })
-	if err := firstErr("setting the mode "+string(m), nodes, errs); err != nil {
+	if err := s.firstErr("setting the mode "+string(m), nodes, errs); err != nil {
 		return err
 	}
 	rs, err := s.gather(ctx, in.Database)
@@ -159,7 +181,7 @@ func (s *Service) stepSetMode(ctx context.Context, env *task.Env, m Mode) error 
 	}
 	for _, r := range primaries(rs) {
 		if !r.ok() {
-			return coded(CodeNodeUnreachable, "%s did not answer after the mode was set: %v", r.Node, r.Err)
+			return coded(CodeNodeUnreachable, "%s did not answer after the mode was set.", r.Node)
 		}
 		if r.St.Mode != m {
 			return coded(CodeSettingsDiffer, "%s reports the mode %q after it was set to %q.", r.Node, string(r.St.Mode), string(m))
@@ -195,7 +217,7 @@ func (s *Service) stepSetAction(ctx context.Context, env *task.Env, a Action, st
 			continue
 		}
 		if strict || nodes[i].Primary {
-			return coded(CodeNodeUnreachable, "setting dtx_window_action to %s failed on %s: %v", string(a), nodes[i], e)
+			return s.failedOn("setting dtx_window_action to "+string(a), nodes[i], e)
 		}
 		s.log.Warn("atomic visibility: dtx_window_action could not be set on a standby; the keeper will", "node", nodes[i].ID, "error", e)
 	}
@@ -212,7 +234,17 @@ func (s *Service) stepPushExpected(ctx context.Context, env *task.Env, m Mode, a
 		return err
 	}
 	// The stored mode is what the nodes run now; the hash is computed for the mode and action of the step.
-	return s.pushExpected(ctx, in.Database, m, a, st.Scope, in.Actor)
+	if err := s.pushExpected(ctx, in.Database, m, a, st.Scope, in.Actor); err != nil {
+		return err
+	}
+	if in.From == ModeOff && in.To == ModeRecord {
+		// Recording is on at every primary and the state is acknowledged: the gap ends here. Wt and "prepared before the gap" count from this instant, not from
+		// the moment "not ready" was stored (the review H1; the model's GapEnd is the instant recording turns on).
+		if now, gerr := s.cfg.Store.Get(ctx, in.Database); gerr == nil {
+			s.markGap(in.Database, now.GapGen)
+		}
+	}
+	return nil
 }
 
 // stepRestore waits until recording is continuous and marks the groups and then the cluster ready (tryRestore).
@@ -221,7 +253,11 @@ func (s *Service) stepRestore(ctx context.Context, env *task.Env) error {
 	if err != nil {
 		return err
 	}
-	return s.waitRestore(ctx, in.Database, in.Actor)
+	gen, ok := s.taskGen(ctx, env)
+	if !ok {
+		gen = -1
+	}
+	return s.waitRestore(ctx, in.Database, in.Actor, gen)
 }
 
 // quietReasons are the reasons that the prepare phases are not yet quiet: an overrun counted in the last Wt + dtx_window at some origin, or a kingres prepared
@@ -266,7 +302,7 @@ func (s *Service) stepQuiet(ctx context.Context, env *task.Env) error {
 		if err != nil {
 			return err
 		}
-		last = append(s.baseReasons(set, rs, false), s.quietReasons(set, rs)...)
+		last = append(s.baseReasons(set, rs, false), s.quietReasons(effective(set, rs), rs)...)
 		if len(last) == 0 {
 			return nil
 		}
@@ -301,7 +337,10 @@ func (s *Service) stepEnable(ctx context.Context, env *task.Env) error {
 	if err != nil {
 		return err
 	}
-	reasons := append(s.baseReasons(set, rs, false), s.quietReasons(set, rs)...)
+	if gen, ok := s.taskGen(ctx, env); ok && gen != st.GapGen {
+		return coded(CodeClusterNotReady, "A gap was entered while the task ran (%s); enforce is not set.", st.GapReason)
+	}
+	reasons := append(s.baseReasons(set, rs, false), s.quietReasons(effective(set, rs), rs)...)
 	reasons = append(reasons, s.readyReasons(set, st, rs, ActionRollback, 0)...)
 	if err := refusalOf(reasons); err != nil {
 		return err
@@ -330,6 +369,20 @@ func (s *Service) onFail(ctx context.Context, t task.Task) {
 	st, err := s.cfg.Store.Get(c, in.Database)
 	if err != nil || st.Mode != ModeObserve {
 		return
+	}
+	// A node that runs enforce because the switch reached it before it failed is put back to the stored mode first; the action is lowered only when no node is
+	// left in enforce (the review M1: never enforce with the action count).
+	rs, err := s.gather(c, in.Database)
+	if err != nil {
+		return
+	}
+	for _, r := range primaries(rs) {
+		if r.ok() && r.St.Mode != st.Mode {
+			if err := s.cfg.Ext.SetMode(c, r.Node, in.Database, st.Mode, st.Scope); err != nil {
+				s.log.Warn("atomic visibility: a node could not be put back to the stored mode; the action stays rollback and the keeper repeats it", "node", r.Node.ID, "error", err)
+				return
+			}
+		}
 	}
 	nodes, err := s.nodes(c, false)
 	if err != nil {

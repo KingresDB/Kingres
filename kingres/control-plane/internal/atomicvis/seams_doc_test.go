@@ -56,7 +56,7 @@ func TestSeamsDocumentStatesTheStatementsThatAreSent(t *testing.T) {
 			t.Errorf("the seams document states a statement that kingresd does not send:\n%s", sql)
 		}
 	}
-	if !strings.Contains(string(b), SettingsHash("0.11", true, 1000_000_000, ActionRollback)) {
+	if !strings.Contains(string(b), SettingsHash("0.11", true, 1000_000_000, 500_000_000, 60_000_000_000, ActionRollback)) {
 		t.Errorf("the test vector of the settings hash in the seams document is not the one that SettingsHash gives")
 	}
 }

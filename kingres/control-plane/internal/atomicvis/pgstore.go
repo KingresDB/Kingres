@@ -5,7 +5,9 @@ package atomicvis
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -18,13 +20,28 @@ type SysFunc func(ctx context.Context, f func(c *pgx.Conn) error) error
 // lock per database (Service.dbLock) orders the changes of a process, and the engine's one-task-per-subject rule orders a task against another task.
 type PGStore struct{ Sys SysFunc }
 
-const dbCols = `database_name, mode, scope, cluster_ready, gap_reason, catalog_version, expected_hash, updated_at, updated_by`
+const dbCols = `database_name, mode, scope, cluster_ready, gap_reason, catalog_version, expected_hash, gap_gen, primaries, updated_at, updated_by`
 
 func scanState(r pgx.Row) (DBState, error) {
 	var s DBState
 	var mode, scope string
-	if err := r.Scan(&s.Database, &mode, &scope, &s.ClusterReady, &s.GapReason, &s.CatalogVersion, &s.ExpectedHash, &s.UpdatedAt, &s.UpdatedBy); err != nil {
+	var prim []byte
+	if err := r.Scan(&s.Database, &mode, &scope, &s.ClusterReady, &s.GapReason, &s.CatalogVersion, &s.ExpectedHash, &s.GapGen, &prim, &s.UpdatedAt, &s.UpdatedBy); err != nil {
 		return s, err
+	}
+	if len(prim) > 0 {
+		var m map[string]int32
+		if err := json.Unmarshal(prim, &m); err != nil {
+			return s, err
+		}
+		s.Primaries = make(map[int32]int32, len(m))
+		for k, v := range m {
+			n, err := strconv.ParseInt(k, 10, 32)
+			if err != nil {
+				return s, err
+			}
+			s.Primaries[int32(n)] = v
+		}
 	}
 	s.Mode, s.Scope = Mode(mode), Scope(scope)
 	return s, nil
@@ -50,13 +67,22 @@ func (p PGStore) Get(ctx context.Context, db string) (DBState, error) {
 // Put implements Store.
 func (p PGStore) Put(ctx context.Context, s DBState) error {
 	return p.Sys(ctx, func(c *pgx.Conn) error {
-		_, err := c.Exec(ctx, `INSERT INTO kingres_cp.av_database (`+dbCols+`) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		_, err := c.Exec(ctx, `INSERT INTO kingres_cp.av_database (`+dbCols+`) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 			ON CONFLICT (database_name) DO UPDATE SET mode = EXCLUDED.mode, scope = EXCLUDED.scope, cluster_ready = EXCLUDED.cluster_ready,
 				gap_reason = EXCLUDED.gap_reason, catalog_version = EXCLUDED.catalog_version, expected_hash = EXCLUDED.expected_hash,
-				updated_at = EXCLUDED.updated_at, updated_by = EXCLUDED.updated_by`,
-			s.Database, string(s.Mode), string(s.Scope), s.ClusterReady, s.GapReason, s.CatalogVersion, s.ExpectedHash, orNow(s.UpdatedAt), s.UpdatedBy)
+				gap_gen = EXCLUDED.gap_gen, primaries = EXCLUDED.primaries, updated_at = EXCLUDED.updated_at, updated_by = EXCLUDED.updated_by`,
+			s.Database, string(s.Mode), string(s.Scope), s.ClusterReady, s.GapReason, s.CatalogVersion, s.ExpectedHash, s.GapGen, primariesJSON(s.Primaries), orNow(s.UpdatedAt), s.UpdatedBy)
 		return err
 	})
+}
+
+func primariesJSON(m map[int32]int32) []byte {
+	out := make(map[string]int32, len(m))
+	for k, v := range m {
+		out[strconv.Itoa(int(k))] = v
+	}
+	b, _ := json.Marshal(out)
+	return b
 }
 
 func orNow(t time.Time) time.Time {

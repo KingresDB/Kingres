@@ -109,6 +109,10 @@ func TestBodiesAndQueries(t *testing.T) {
 	cases := []tc{
 		{"database create", []string{"database", "create", "sales", "--sharded", "--buckets", "256", "--durability", "syncApply", "--ledger-mode", "appendOnly", "--owner", "app"},
 			"/api/v1/databases", `{"name":"sales","sharding":{"enabled":true,"bucketCount":256},"replication":{"durability":"syncApply"},"ledger":{"mode":"appendOnly"},"general":{"owner":"app"}}`, ""},
+		{"atomic-visibility set", []string{"atomic-visibility", "set", "sales", "--mode", "enforce", "--scope", "statements"}, "/api/v1/databases/sales/atomic-visibility", `{"mode":"enforce","scope":"statements"}`, ""},
+		{"atomic-visibility status", []string{"atomic-visibility", "status", "sales"}, "/api/v1/databases/sales/atomic-visibility", "", ""},
+		{"atomic-visibility kill", []string{"atomic-visibility", "kill"}, "/api/v1/atomic-visibility/kill", "", ""},
+		{"atomic-visibility unkill", []string{"atomic-visibility", "unkill"}, "/api/v1/atomic-visibility/kill", "", ""},
 		{"database drop", []string{"database", "drop", "sales", "--yes"}, "/api/v1/databases/sales?confirm=sales", "", ""},
 		{"table distribute", []string{"table", "distribute", "sales/public.orders", "--column", "customer_id", "--buckets", "64", "--mode", "online"},
 			"/api/v1/databases/sales/schemas/public/tables/orders/distribution", `{"method":"hash","distributionColumn":"customer_id","bucketCount":64,"mode":"online"}`, ""},

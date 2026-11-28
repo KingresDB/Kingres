@@ -51,7 +51,7 @@ type PGExt struct {
 
 // The SQL of the seam. They are the contract with the extension; kingres/docs/design/phase8-av-seams.md lists the same statements.
 const (
-	sqlStatus = `SELECT version, mode, scope, recording, kill, window_action, dtx_window_ms, settings_hash,
+	sqlStatus = `SELECT version, mode, scope, recording, kill, window_action, dtx_window_ms, av_slop_ms, dtx_member_retention_ms, settings_hash,
 	group_ready, ready_age_ms, group_note, cluster_ready, expected_hash, catalog_version,
 	young, clock_anomaly, last_overrun_age_ms, oldest_prepared_age_ms, member_rows, decided_pending_age_ms, incident_rows
 	FROM kingres.av_node_status()`
@@ -121,9 +121,9 @@ func (p *PGExt) Status(ctx context.Context, n Node, db string) (NodeStatus, erro
 	}
 	var s NodeStatus
 	var mode, scope, action string
-	var window, readyAge int64
+	var window, slopMs, retMs, readyAge int64
 	var overrun, oldest, pending *int64
-	err = c.QueryRow(ctx, sqlStatus).Scan(&s.Version, &mode, &scope, &s.Recording, &s.Kill, &action, &window, &s.SettingsHash,
+	err = c.QueryRow(ctx, sqlStatus).Scan(&s.Version, &mode, &scope, &s.Recording, &s.Kill, &action, &window, &slopMs, &retMs, &s.SettingsHash,
 		&s.GroupReady, &readyAge, &s.GroupNote, &s.ClusterReady, &s.ExpectedHash, &s.CatalogVersion,
 		&s.Young, &s.ClockAnomaly, &overrun, &oldest, &s.MemberRows, &pending, &s.IncidentRows)
 	if err != nil {
@@ -131,6 +131,7 @@ func (p *PGExt) Status(ctx context.Context, n Node, db string) (NodeStatus, erro
 	}
 	s.Mode, s.Scope, s.Action = Mode(mode), Scope(scope), Action(action)
 	s.DtxWindow = time.Duration(window) * time.Millisecond
+	s.Slop, s.Retention = time.Duration(slopMs)*time.Millisecond, time.Duration(retMs)*time.Millisecond
 	s.ReadyAge = time.Duration(readyAge) * time.Millisecond
 	s.LastOverrunAge, s.OldestPreparedAge, s.DecidedPendingAge = msDur(overrun), msDur(oldest), msDur(pending)
 	return s, nil

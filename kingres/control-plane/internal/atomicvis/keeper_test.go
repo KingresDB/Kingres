@@ -208,8 +208,11 @@ func TestKeeperIgnoresDatabasesThatDoNotRecord(t *testing.T) {
 	if err != nil || len(conds) != 0 || len(ev) == 0 {
 		t.Fatal(conds, ev, err)
 	}
-	if len(r.fake.Calls()) != 0 {
-		t.Fatalf("calls: %v", r.fake.Calls())
+	// Only the status is read (the kill switch is converged for every database); nothing is written.
+	for _, c := range r.fake.Calls() {
+		if c.Method != "Status" {
+			t.Fatalf("a database that does not record was changed: %v", r.fake.Calls())
+		}
 	}
 }
 

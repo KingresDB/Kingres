@@ -23,6 +23,12 @@ type DBState struct {
 	// CatalogVersion grows with every cluster state that is pushed; ExpectedHash is the settings hash pushed with it.
 	CatalogVersion int64
 	ExpectedHash   string
+	// GapGen is the number of the present gap: it grows every time a gap is entered (a task, the hook after a promotion, the keeper that noticed a promotion).
+	// What was decided about one gap (the age of it, the restore) is dropped when the number differs (review H2, M4, M5).
+	GapGen int64
+	// Primaries is the node that was the primary of each group when the state was last looked at; the keeper compares it with the catalog and enters a
+	// gap for a group whose primary changed without the failover hook having said so (review H3).
+	Primaries map[int32]int32
 	// UpdatedAt and UpdatedBy are for display (the wall clock is never used for a decision).
 	UpdatedAt time.Time
 	UpdatedBy string
@@ -50,6 +56,17 @@ type Store interface {
 	PutKill(ctx context.Context, k KillState) error
 }
 
+func copyState(s DBState) DBState {
+	if s.Primaries != nil {
+		m := make(map[int32]int32, len(s.Primaries))
+		for k, v := range s.Primaries {
+			m[k] = v
+		}
+		s.Primaries = m
+	}
+	return s
+}
+
 func zeroState(db string) DBState {
 	return DBState{Database: db, Mode: ModeOff, Scope: ScopeAutocommit}
 }
@@ -71,7 +88,7 @@ func (m *MemStore) Get(_ context.Context, db string) (DBState, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if s, ok := m.dbs[db]; ok {
-		return s, nil
+		return copyState(s), nil
 	}
 	return zeroState(db), nil
 }
@@ -85,7 +102,7 @@ func (m *MemStore) Put(_ context.Context, s DBState) error {
 			return err
 		}
 	}
-	m.dbs[s.Database] = s
+	m.dbs[s.Database] = copyState(s)
 	return nil
 }
 
@@ -95,7 +112,7 @@ func (m *MemStore) List(context.Context) ([]DBState, error) {
 	defer m.mu.Unlock()
 	out := make([]DBState, 0, len(m.dbs))
 	for _, s := range m.dbs {
-		out = append(out, s)
+		out = append(out, copyState(s))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Database < out[j].Database })
 	return out, nil

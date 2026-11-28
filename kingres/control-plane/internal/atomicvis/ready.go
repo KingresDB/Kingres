@@ -36,10 +36,16 @@ func (s *Service) settingsReasons(set Settings, st DBState, rs []reading, wantAc
 		if r.St.Action != wantAction {
 			out = append(out, reason(CodeSettingsDiffer, obj, "%s has dtx_window_action %q, it must be %q.", r.Node, r.St.Action, wantAction))
 		}
+		if r.St.Slop != set.Slop {
+			out = append(out, reason(CodeSettingsDiffer, obj, "%s has av_slop %s, the cluster setting is %s: the manager does not read changed values yet, so a stage above record is refused.", r.Node, r.St.Slop, set.Slop))
+		}
+		if r.St.Retention != set.MemberRetention {
+			out = append(out, reason(CodeSettingsDiffer, obj, "%s has dtx_member_retention %s, the cluster setting is %s: the manager does not read changed values yet, so a stage above record is refused.", r.Node, r.St.Retention, set.MemberRetention))
+		}
 		if r.St.DtxWindow != set.DtxWindow {
 			out = append(out, reason(CodeSettingsDiffer, obj, "%s has dtx_window %s, the cluster setting is %s.", r.Node, r.St.DtxWindow, set.DtxWindow))
 		}
-		if want != "" && r.St.SettingsHash != want && r.St.Action == wantAction && r.St.DtxWindow == set.DtxWindow && r.St.Mode == st.Mode {
+		if want != "" && r.St.SettingsHash != want && r.St.Action == wantAction && r.St.DtxWindow == set.DtxWindow && r.St.Slop == set.Slop && r.St.Retention == set.MemberRetention && r.St.Mode == st.Mode {
 			out = append(out, reason(CodeSettingsDiffer, obj, "The settings hash of %s differs from the expected one.", r.Node))
 		}
 	}

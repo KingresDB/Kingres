@@ -250,7 +250,7 @@ func TestPGExtOldOrAbsentExtension(t *testing.T) {
 // The columns of av_node_status are read in the order of the contract, with the optional ages null.
 func TestPGExtReadsTheStatusRow(t *testing.T) {
 	p, d := newPG(present("0.11"))
-	d.row = []any{"0.11", "enforce", "statements", true, false, "rollback", int64(1000), "hash1",
+	d.row = []any{"0.11", "enforce", "statements", true, false, "rollback", int64(1000), int64(500), int64(60000), "hash1",
 		true, int64(63000), "", true, "hash1", int64(9),
 		false, true, nil, int64(5000), int64(12), nil, int64(2)}
 	st, err := p.Status(context.Background(), nodeX, "shop")

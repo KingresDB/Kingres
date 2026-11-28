@@ -36,7 +36,7 @@ func nodeView(r reading, st DBState, set Settings) api.AtomicVisibilityNode {
 	}
 	n := api.AtomicVisibilityNode{NodeID: r.Node.ID, ShardGroupID: r.Node.GroupID, ServerID: r.Node.Host, Role: role, Reachable: r.ok()}
 	if !r.ok() {
-		n.Detail = ptr(r.Err.Error())
+		n.Detail = ptr("The node did not answer.")
 		return n
 	}
 	s := r.St

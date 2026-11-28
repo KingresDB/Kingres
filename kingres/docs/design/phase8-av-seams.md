@@ -20,7 +20,7 @@ and a test keeps this table equal to it).
 
 | Method of `Ext` | Statement | Made on | In database |
 |---|---|---|---|
-| `Status` | `SELECT version, mode, scope, recording, kill, window_action, dtx_window_ms, settings_hash, group_ready, ready_age_ms, group_note, cluster_ready, expected_hash, catalog_version, young, clock_anomaly, last_overrun_age_ms, oldest_prepared_age_ms, member_rows, decided_pending_age_ms, incident_rows FROM kingres.av_node_status()` | every node, standbys too | the database |
+| `Status` | `SELECT version, mode, scope, recording, kill, window_action, dtx_window_ms, av_slop_ms, dtx_member_retention_ms, settings_hash, group_ready, ready_age_ms, group_note, cluster_ready, expected_hash, catalog_version, young, clock_anomaly, last_overrun_age_ms, oldest_prepared_age_ms, member_rows, decided_pending_age_ms, incident_rows FROM kingres.av_node_status()` | every node, standbys too | the database |
 | `Metrics` | `SELECT name, labels, value FROM kingres.av_metrics()` | every node | the database |
 | `Prepared` | `SELECT gid, age_ms FROM kingres.av_prepared($1::bigint)` | every primary | the database |
 | `SetMode` | `SELECT kingres.av_set_mode($1::text, $2::text)` (mode, scope) | the primary of every group | the database |
@@ -48,6 +48,8 @@ One row. Columns, in this order and with these types:
 | `kill` | `boolean` | the instance's kill switch (`kingres_shard.atomic_visibility_kill`) |
 | `window_action` | `text` | `count` or `rollback` (`kingres_shard.dtx_window_action`, an instance setting) |
 | `dtx_window_ms` | `bigint` | `kingres_shard.dtx_window` in milliseconds |
+| `av_slop_ms` | `bigint` | `kingres_shard.av_slop` in milliseconds (the window of the report is `2 * (dtx_window + av_slop)`, so a node with a larger slop has a larger `Wt`) |
+| `dtx_member_retention_ms` | `bigint` | `kingres_shard.dtx_member_retention` in milliseconds |
 | `settings_hash` | `text` | the hash of this node's own settings, section 3 |
 | `group_ready` | `boolean` | the row of `kingres.av_state` of this node's group, read with the latest snapshot |
 | `ready_age_ms` | `bigint` | how long the group has been ready, **measured on this node with `CLOCK_BOOTTIME`** (0 when not ready) |
@@ -124,16 +126,18 @@ is an ordinary table row, so the write-ahead log carries it to the standbys; the
 The expected settings of the nodes are named by a hash that the extension and `kingresd` compute the same way (design 4.1, N1: version, `record`, `dtx_window`, `dtx_window_action`):
 
 ```
-text  = "kingres-av-settings/1\n"
+text  = "kingres-av-settings/2\n"
       + "version=" + extversion + "\n"
       + "record=" + ("on" if the database records, else "off") + "\n"
       + "dtx_window_ms=" + decimal milliseconds + "\n"
+      + "av_slop_ms=" + decimal milliseconds + "\n"
+      + "dtx_member_retention_ms=" + decimal milliseconds + "\n"
       + "dtx_window_action=" + ("count" | "rollback") + "\n"
 hash  = the first 32 hexadecimal digits (lower case) of SHA-256(text)
 ```
 
-Test vector: version `0.11`, record on, window 1000 ms, action `rollback` gives `c4ed697e1eb8204b65f8e80cebde1ed5` (`printf 'kingres-av-settings/1\nversion=0.11\nrecord=on\ndtx_window_ms=1000\ndtx_window_action=rollback\n' | sha256sum | cut -c1-32`).
-`kingresd` tests it (`TestSettingsHashVector`); the extension's test must give the same value. A change of the rule changes the first line (`/2`).
+Test vector: version `0.11`, record on, window 1000 ms, slop 500 ms, retention 60000 ms, action `rollback` gives `d627df59eaf0a22807aee10a46838db4` (`printf 'kingres-av-settings/2\nversion=0.11\nrecord=on\ndtx_window_ms=1000\nav_slop_ms=500\ndtx_member_retention_ms=60000\ndtx_window_action=rollback\n' | sha256sum | cut -c1-32`).
+`kingresd` tests it (`TestSettingsHashVector`); the extension's test must give the same value. A change of the rule changes the first line (`/3`). Slop and retention are in the hash since `/2` (review M3): the manager does not read changed settings yet, so a node that reports other values than the defaults makes the settings differ and every stage above `record` is refused; for the waits it uses the largest value any node reports.
 
 The rule for what an origin does with it is the design's (4.1): in `observe` and `enforce` an origin whose `settings_hash` differs from `expected_hash` of `av_cluster` **refuses to start a distributed
 transaction**, and a report carries both hashes so that a covered statement fails as `evidence_missing` unless every node of the statement agrees.
@@ -167,6 +171,7 @@ own system database (`kingres_cp.av_database`) and reads it back from every node
 - **Keeper** (every 10 s, on the manager leader): pushes the stored cluster state to a primary that lacks it, sets `window_action` and `kill` on a node that disagrees, restores readiness when its
   conditions hold, reads `av_node_status` and `av_metrics`, and raises or clears the alerts of design 8.
 - **Kill switch**: `av_set_kill` on every node; the wanted state is stored first and repeated until every node has it.
+- **Keeper and promotions**: the keeper remembers the primary of every group and enters the same not-ready gap for a group whose primary changed without the hook having said so (the hook failed, or kingresd stopped between the promotion and the hook). Every gap has a number; a restore is decided and applied under the lock of the database after the number was compared, so a gap entered meanwhile is never erased.
 - **Failover hook**: after a promotion, unless the failover proved the new primary complete (a switchover, or a hard failover whose verdict is `none`), `av_set_ready(false)` on the new primary and a
   not-ready cluster state pushed and acknowledged; the keeper restores it by the rule above.
 

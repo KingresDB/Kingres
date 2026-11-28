@@ -59,7 +59,7 @@ type Service struct {
 
 	mu       sync.Mutex
 	locks    map[string]*sync.Mutex
-	gapStart map[string]time.Duration // database -> Mono at which the present gap began on this server
+	gapStart map[gapKey]time.Duration // (database, gap number) -> Mono at which the gap ended on this server
 	last     map[string]*sample       // database -> the latest reading of the keeper (alerts, metrics deltas)
 }
 
@@ -98,7 +98,7 @@ func New(cfg Config) *Service {
 			}
 		}
 	}
-	return &Service{cfg: cfg, log: cfg.Log, locks: map[string]*sync.Mutex{}, gapStart: map[string]time.Duration{}, last: map[string]*sample{}}
+	return &Service{cfg: cfg, log: cfg.Log, locks: map[string]*sync.Mutex{}, gapStart: map[gapKey]time.Duration{}, last: map[string]*sample{}}
 }
 
 func (s *Service) now() time.Duration { return s.cfg.Clock.Mono() }
@@ -188,6 +188,9 @@ func (s *Service) gather(ctx context.Context, db string) ([]reading, error) {
 			c, cancel := context.WithTimeout(ctx, s.cfg.NodeTimeout)
 			defer cancel()
 			out[i].St, out[i].Err = s.cfg.Ext.Status(c, n, db)
+			if out[i].Err != nil {
+				s.log.Warn("atomic visibility: a node did not answer", "node", n.ID, "error", out[i].Err)
+			}
 		}()
 	}
 	wg.Wait()
@@ -236,14 +239,21 @@ func (s *Service) nodes(ctx context.Context, primariesOnly bool) ([]Node, error)
 	return out, nil
 }
 
-// firstErr returns an error that names the first node that failed, nil when none did.
-func firstErr(what string, nodes []Node, errs []error) error {
+// firstErr returns an error that names the first node that failed, nil when none did. The error of the driver (a socket path, a role, a database) is logged,
+// never put into the error: the text reaches reasons, task messages and the audit log that readers with a low role see (the review L2).
+func (s *Service) firstErr(what string, nodes []Node, errs []error) error {
 	for i, e := range errs {
 		if e != nil {
-			return coded(CodeNodeUnreachable, "%s failed on %s: %v", what, nodes[i], e)
+			return s.failedOn(what, nodes[i], e)
 		}
 	}
 	return nil
+}
+
+// failedOn logs the error of a call to a node and returns the error that is safe to show.
+func (s *Service) failedOn(what string, n Node, err error) error {
+	s.log.Warn("atomic visibility: a call to a node failed", "what", what, "node", n.ID, "error", err)
+	return coded(CodeNodeUnreachable, "%s failed on %s.", what, n)
 }
 
 // commonVersion is the version that every reachable node reports, "" when they differ or none answered.
@@ -265,7 +275,7 @@ func commonVersion(rs []reading) string {
 // expectedHash is the settings hash every node must report when the database is in mode (its recording part) with the action: version from the nodes,
 // the window from the settings.
 func expectedHash(version string, mode Mode, set Settings, action Action) string {
-	return SettingsHash(version, mode.Recording(), set.DtxWindow, action)
+	return SettingsHash(version, mode.Recording(), set.DtxWindow, set.Slop, set.MemberRetention, action)
 }
 
 // actionFor is the action of the stable state of a mode: rollback in enforce, count below it.
@@ -290,7 +300,7 @@ func (s *Service) baseReasons(set Settings, rs []reading, primariesOnly bool) []
 		obj := fmt.Sprintf("node %d", r.Node.ID)
 		switch {
 		case !r.ok():
-			out = append(out, reason(CodeNodeUnreachable, obj, "%s did not answer: %v.", r.Node, r.Err))
+			out = append(out, reason(CodeNodeUnreachable, obj, "%s did not answer.", r.Node))
 		case !VersionAtLeast(r.St.Version, MinVersion):
 			out = append(out, reason(CodeVersionUnsupported, obj, "%s has kingres_shard %q; atomic visibility needs %s or later on every node.", r.Node, r.St.Version, MinVersion))
 		}
@@ -340,7 +350,8 @@ func (s *Service) stageReasons(set Settings, st DBState, rs []reading, to Mode, 
 	}
 	switch {
 	case from == ModeRecord && to == ModeObserve:
-		out = s.readyReasons(set, st, rs, ActionCount, set.MemberRetention+set.Wt())
+		eff := effective(set, rs)
+		out = s.readyReasons(set, st, rs, ActionCount, eff.MemberRetention+eff.Wt())
 	case from == ModeObserve && to == ModeEnforce:
 		out = s.readyReasons(set, st, rs, ActionCount, 0)
 	case from == ModeEnforce && to == ModeEnforce:

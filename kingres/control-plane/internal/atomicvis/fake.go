@@ -20,6 +20,8 @@ type Fake struct {
 	calls []Call
 	// Err, when set, is asked before every call with the method name and the node; a non-nil answer is the error of the call.
 	Err func(method string, n Node) error
+	// BeforeSetMode, when set, runs before every SetMode call without the lock of the fake held, so that a test can let time pass or change the cluster at that instant.
+	BeforeSetMode func(n Node)
 }
 
 // Call is one call that reached the fake, in order.
@@ -41,6 +43,8 @@ type FakeNode struct {
 	Kill      bool
 	Action    Action
 	DtxWindow time.Duration
+	Slop      time.Duration
+	Retention time.Duration
 	// Events of the node.
 	Young          bool
 	ClockAnomaly   bool
@@ -70,7 +74,7 @@ type FakeDB struct {
 func NewFake(nodes ...Node) *Fake {
 	f := &Fake{}
 	for _, n := range nodes {
-		f.nodes = append(f.nodes, &FakeNode{Node: n, Reachable: true, Version: MinVersion, Action: ActionCount, DtxWindow: Defaults().DtxWindow, Dbs: map[string]*FakeDB{}, Rows: map[string][]MetricRow{}})
+		f.nodes = append(f.nodes, &FakeNode{Node: n, Reachable: true, Version: MinVersion, Action: ActionCount, DtxWindow: Defaults().DtxWindow, Slop: Defaults().Slop, Retention: Defaults().MemberRetention, Dbs: map[string]*FakeDB{}, Rows: map[string][]MetricRow{}})
 	}
 	return f
 }
@@ -224,8 +228,8 @@ func (f *Fake) Status(_ context.Context, n Node, db string) (NodeStatus, error) 
 	}
 	d := x.db(db)
 	st := NodeStatus{
-		Version: x.Version, Mode: d.Mode, Scope: d.Scope, Recording: d.Mode.Recording(), Kill: x.Kill, Action: x.Action, DtxWindow: x.DtxWindow,
-		SettingsHash: SettingsHash(x.Version, d.Mode.Recording(), x.DtxWindow, x.Action),
+		Version: x.Version, Mode: d.Mode, Scope: d.Scope, Recording: d.Mode.Recording(), Kill: x.Kill, Action: x.Action, DtxWindow: x.DtxWindow, Slop: x.Slop, Retention: x.Retention,
+		SettingsHash: SettingsHash(x.Version, d.Mode.Recording(), x.DtxWindow, x.Slop, x.Retention, x.Action),
 		GroupReady:   d.GroupReady, ReadyAge: d.ReadyAge, GroupNote: d.Note,
 		ClusterReady: d.ClusterReady, ExpectedHash: d.ExpectedHash, CatalogVersion: d.CatalogVersion,
 		Young: x.Young, ClockAnomaly: x.ClockAnomaly, MemberRows: x.MemberRows, IncidentRows: x.Incidents,
@@ -281,6 +285,9 @@ func (f *Fake) Prepared(_ context.Context, n Node, db string, minAge time.Durati
 // SetMode implements Ext. The mode of a group follows to its standbys (it is a database setting, which the write-ahead log carries). Switching recording
 // on or off is a gap: the group is not ready afterwards, as the extension records it.
 func (f *Fake) SetMode(_ context.Context, n Node, db string, mode Mode, scope Scope) error {
+	if f.BeforeSetMode != nil {
+		f.BeforeSetMode(n)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if !n.Primary {

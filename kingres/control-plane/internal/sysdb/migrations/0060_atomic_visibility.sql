@@ -14,6 +14,8 @@ CREATE TABLE kingres_cp.av_database (
     gap_reason      text        NOT NULL DEFAULT '',
     catalog_version bigint      NOT NULL CHECK (catalog_version >= 0),
     expected_hash   text        NOT NULL DEFAULT '',
+    gap_gen         bigint      NOT NULL DEFAULT 0 CHECK (gap_gen >= 0),
+    primaries       jsonb       NOT NULL DEFAULT '{}',
     updated_at      timestamptz NOT NULL DEFAULT now(),
     updated_by      text        NOT NULL DEFAULT ''
 );

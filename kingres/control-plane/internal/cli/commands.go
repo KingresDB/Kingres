@@ -77,6 +77,14 @@ var specs = []Spec{
 	{Name: "database list", Short: "databases with their status and sharding", Op: "listDatabases",
 		Cols: []Col{{Head: "name", Path: "name"}, {Head: "status", Path: "status"}, {Head: "sharded", Path: "sharding.enabled"}, {Head: "buckets", Path: "sharding.bucketCount"},
 			{Head: "durability", Path: "replication.durability"}, {Head: "ledger", Path: "ledger.mode"}, {Head: "size", Path: "stats.sizeBytes", Fmt: "bytes"}, {Head: "created", Path: "createdAt"}}},
+	// Atomic visibility of distributed transactions (phase 8, not released; contract 0.36.0, a placeholder).
+	{Name: "atomic-visibility status", Short: "atomic visibility of a database: stage, readiness per node, what blocks, the next stage (phase 8, not released)", Op: "getAtomicVisibility", Args: []ArgSpec{dbArg}},
+	{Name: "atomic-visibility set", Short: "change the stage of atomic visibility of a database, one stage up at a time (phase 8, not released)", Op: "setAtomicVisibility", Async: true, Args: []ArgSpec{dbArg},
+		Long: "The stages are off, record, observe and enforce. Going up is one stage at a time; going down may skip. A refusal lists every reason.\n" +
+			"--scope statements (the read-only part of explicit transactions too) is for enforce only.",
+		Flags: []FlagSpec{{Name: "mode", Body: "mode", Kind: "string", Help: "off, record, observe or enforce", Required: true}, bf("scope", "scope", "string", "autocommit (default) or statements")}},
+	{Name: "atomic-visibility kill", Short: "switch atomic visibility off on every node at once; recording goes on (phase 8, not released)", Op: "killAtomicVisibility"},
+	{Name: "atomic-visibility unkill", Short: "take the kill switch of atomic visibility off (phase 8, not released)", Op: "unkillAtomicVisibility"},
 	{Name: "database show", Short: "one database with its settings, health and statistics", Op: "getDatabase", Args: []ArgSpec{dbArg}},
 	{Name: "database create", Short: "create a database", Op: "createDatabase", Async: true, Args: []ArgSpec{{Name: "NAME", Body: "name"}},
 		Flags: []FlagSpec{bf("owner", "general.owner", "string", "owning role"), bf("encoding", "general.encoding", "string", "encoding (default UTF8)"), bf("connection-limit", "general.connectionLimit", "int", "connection limit, -1 for none"),

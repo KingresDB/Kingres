@@ -72,8 +72,12 @@ type NodeStatus struct {
 	Kill bool
 	// Action and DtxWindow are the node's instance settings; SettingsHash is the hash the node computes from its own settings
 	// (SettingsHash with its version, Recording, DtxWindow and Action).
-	Action       Action
-	DtxWindow    time.Duration
+	Action    Action
+	DtxWindow time.Duration
+	// Slop (kingres_shard.av_slop) and Retention (dtx_member_retention) are the node's own: the window of the report is 2 * (DtxWindow + Slop), so a
+	// node with a larger slop has a larger Wt; they are part of the settings hash.
+	Slop         time.Duration
+	Retention    time.Duration
 	SettingsHash string
 	// GroupReady, ReadyAge and GroupNote are the node's group's row of av_state; ReadyAge is measured by the node (a boot clock).
 	GroupReady bool

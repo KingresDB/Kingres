@@ -363,7 +363,7 @@ dialog lists every reason (a node that does not answer, an old extension, a grou
 
 **After a failover.** A promoted group is **not ready** unless the failover proved that its new primary held every commit (a switchover, or a failover of a group that ran with a synchronous standby and lost nothing). Covered statements that include a not-ready group fail with "evidence missing" until the
 manager has restored readiness, which takes `Wt` and a look for prepared transactions older than the gap, about 3 to 4 seconds by default; a node that was just promoted or started is *young* for `Wt + dtx_window` and covered statements wait for it up to `av_young_wait` (6 s). The alert
-`atomicVisibilityGroupNotReady` names the group and the node that block.
+`atomicVisibilityGroupNotReady` names the group and the node that block. If the failover could not tell the manager (it stopped between the promotion and its notice), the manager notices the changed primary at its next pass, within about 10 seconds, and enters the same gap.
 
 **The kill switch.** One cluster-wide switch (the console, `kingres-cli atomic-visibility kill`): every statement that starts after the reload runs as without the feature, running statements finish, **recording goes on**, so taking the switch off again is safe. It is not per database and not a task: the
 answer lists the servers that have not applied it yet, and the manager tells them again until they have. Use it when covered statements fail or wait more than you can accept.
@@ -375,4 +375,6 @@ answer lists the servers that have not applied it yet, and the manager tells the
 `av_max_parts` 16. The page shows the effective values and refuses a stage while they are not valid together. Change them on the Configuration page. **Limit of this increment:** the manager compares the nodes with these defaults, not with values an operator changed; a changed value shows as "settings differ"
 and the stage is refused until the control plane reads the configuration (a later increment).
 
-**Commands (planned with the CLI).** `kingres-cli atomic-visibility status [--database d]`, `set --database d --mode <mode> [--scope autocommit|statements]`, `kill`, `unkill`.
+**Commands.** `kingres-cli atomic-visibility status DATABASE`, `set DATABASE --mode <mode> [--scope autocommit|statements]`, `kill`, `unkill`.
+
+**Gaps the manager does not enter yet (owed).** A readiness gap is entered by the mode task, after a promotion (also when the failover hook did not run: the keeper notices a changed primary), and by nothing else. A node added to the cluster, a change of the version of the extension (the settings hash catches it) and a restore or point-in-time recovery of a group (design 4.1) are to be wired; until then do them with the stage lowered to `record` or `off`.

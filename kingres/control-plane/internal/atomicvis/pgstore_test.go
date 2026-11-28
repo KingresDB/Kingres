@@ -44,11 +44,11 @@ func TestPGStore(t *testing.T) {
 		t.Fatalf("%+v %v", got, err)
 	}
 	want := atomicvis.DBState{Database: "shop", Mode: atomicvis.ModeObserve, Scope: atomicvis.ScopeAutocommit, ClusterReady: false, GapReason: "group 1 was promoted", CatalogVersion: 7,
-		ExpectedHash: "abc", UpdatedAt: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC), UpdatedBy: "alice"}
+		ExpectedHash: "abc", GapGen: 3, Primaries: map[int32]int32{0: 1, 2: 5}, UpdatedAt: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC), UpdatedBy: "alice"}
 	if err := st.Put(ctx, want); err != nil {
 		t.Fatal(err)
 	}
-	if got, err = st.Get(ctx, "shop"); err != nil || got.Mode != want.Mode || got.GapReason != want.GapReason || got.CatalogVersion != 7 || got.ExpectedHash != "abc" || got.UpdatedBy != "alice" || !got.UpdatedAt.Equal(want.UpdatedAt) {
+	if got, err = st.Get(ctx, "shop"); err != nil || got.Mode != want.Mode || got.GapReason != want.GapReason || got.CatalogVersion != 7 || got.ExpectedHash != "abc" || got.GapGen != 3 || len(got.Primaries) != 2 || got.Primaries[2] != 5 || got.UpdatedBy != "alice" || !got.UpdatedAt.Equal(want.UpdatedAt) {
 		t.Fatalf("%+v %v", got, err)
 	}
 	want.Mode, want.Scope, want.ClusterReady, want.GapReason = atomicvis.ModeEnforce, atomicvis.ScopeStatements, true, ""

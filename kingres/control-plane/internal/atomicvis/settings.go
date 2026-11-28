@@ -121,20 +121,20 @@ func (s Settings) Validate() []Problem {
 }
 
 // SettingsHashVersion starts the text that is hashed; a change of the rule changes it.
-const SettingsHashVersion = "kingres-av-settings/1"
+const SettingsHashVersion = "kingres-av-settings/2"
 
 // SettingsHash is the hash that every node reports as its own and that the cluster state carries as the expected one (design 4.1: version,
-// record, dtx_window, dtx_window_action; N1). The text is
+// record, dtx_window, av_slop, dtx_member_retention, dtx_window_action; N1 and the review M3: a node with another slop or retention has another Wt). The text is
 //
-//	kingres-av-settings/1\nversion=<extversion>\nrecord=<on|off>\ndtx_window_ms=<n>\ndtx_window_action=<count|rollback>\n
+//	kingres-av-settings/2\nversion=<extversion>\nrecord=<on|off>\ndtx_window_ms=<n>\nav_slop_ms=<n>\ndtx_member_retention_ms=<n>\ndtx_window_action=<count|rollback>\n
 //
 // and the hash is the first 32 hexadecimal digits of its SHA-256. The extension computes the same (the seams document has a test vector).
-func SettingsHash(version string, record bool, window time.Duration, action Action) string {
+func SettingsHash(version string, record bool, window, slop, retention time.Duration, action Action) string {
 	rec := "off"
 	if record {
 		rec = "on"
 	}
-	text := fmt.Sprintf("%s\nversion=%s\nrecord=%s\ndtx_window_ms=%d\ndtx_window_action=%s\n", SettingsHashVersion, version, rec, window.Milliseconds(), string(action))
+	text := fmt.Sprintf("%s\nversion=%s\nrecord=%s\ndtx_window_ms=%d\nav_slop_ms=%d\ndtx_member_retention_ms=%d\ndtx_window_action=%s\n", SettingsHashVersion, version, rec, window.Milliseconds(), slop.Milliseconds(), retention.Milliseconds(), string(action))
 	sum := sha256.Sum256([]byte(text))
 	return hex.EncodeToString(sum[:16])
 }

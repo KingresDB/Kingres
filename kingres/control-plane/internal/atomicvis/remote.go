@@ -72,7 +72,10 @@ func (a *Agent) Handle(ctx context.Context, body []byte) (any, error) {
 	if err := json.Unmarshal(body, &req); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrBadCall, err)
 	}
-	if a.Self != "" && req.Node.Host != a.Self {
+	if a.Self == "" {
+		return nil, fmt.Errorf("%w: this server has no name to check the node against", ErrBadCall)
+	}
+	if req.Node.Host != a.Self {
 		return nil, fmt.Errorf("%w: the node is not run by this server", ErrBadCall)
 	}
 	n := req.Node
