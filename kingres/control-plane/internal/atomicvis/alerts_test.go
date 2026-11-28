@@ -259,3 +259,35 @@ func TestAggregateMetrics(t *testing.T) {
 		}
 	}
 }
+
+// The titles of the alert kinds are the ones the alert table shows (the monitor keeps the table).
+func TestAlertTitlesAreTheMonitorsAndKindsAreManaged(t *testing.T) {
+	for k, title := range AlertTitles {
+		got, ok := monitor.Title(k)
+		if !ok || got != title {
+			t.Errorf("%s: the monitor says %q (%t), the keeper %q", k, got, ok, title)
+		}
+	}
+	if len(AlertTitles) != 8 {
+		t.Fatalf("%d kinds", len(AlertTitles))
+	}
+}
+
+// The keeper is a job of the manager leader's scheduler and hands each pass to the reconciliation.
+func TestJobRunsTheKeeper(t *testing.T) {
+	r := newRig(t)
+	r.steady(testDB, ModeEnforce, time.Hour)
+	r.fake.With(3, func(n *FakeNode) { n.db(testDB).GroupReady = false })
+	var got []monitor.Condition
+	var ev map[string]bool
+	j := r.svc.Job(10*time.Second, func(_ context.Context, c []monitor.Condition, e map[string]bool) error { got, ev = c, e; return nil })
+	if j.Name != "atomicvis.keeper" || j.Every != 10*time.Second || j.Run == nil {
+		t.Fatalf("%+v", j)
+	}
+	if err := j.Run(context.Background(), 1); err != nil {
+		t.Fatal(err)
+	}
+	if len(findCond(got, AlertGroupNotReady)) == 0 || !ev[AlertGroupNotReady] {
+		t.Fatalf("%+v %v", got, ev)
+	}
+}

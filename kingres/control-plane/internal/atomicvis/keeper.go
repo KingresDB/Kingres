@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/monitor"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/scheduler"
 )
 
 // The cluster readiness keeper (design 4.1, N1).
@@ -394,4 +395,19 @@ func (s *Service) GroupPromoted(ctx context.Context, p Promotion) error {
 		}
 	}
 	return first
+}
+
+// Job is the job of the manager leader's scheduler that runs the keeper; reconcile, when set, receives the alert conditions of each pass (the caller writes them to
+// the alert table).
+func (s *Service) Job(every time.Duration, reconcile func(ctx context.Context, conds []monitor.Condition, evaluated map[string]bool) error) scheduler.Job {
+	return scheduler.Job{Name: "atomicvis.keeper", Every: every, Jitter: 0.1, Run: func(ctx context.Context, _ scheduler.Term) error {
+		conds, ev, err := s.Tick(ctx)
+		if err != nil {
+			return err
+		}
+		if reconcile != nil {
+			return reconcile(ctx, conds, ev)
+		}
+		return nil
+	}}
 }
