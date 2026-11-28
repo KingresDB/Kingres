@@ -6,7 +6,7 @@
 package extregistry
 
 // GeneratedRevision is the revision of the file the registry was generated from.
-const GeneratedRevision = "497a2e9353fdb71e"
+const GeneratedRevision = "f40ebd85a2eeb723"
 
 // generated is the content of extensions.yaml.
 var generated = File{Revision: 1, Entries: []Entry{
@@ -45,7 +45,7 @@ var generated = File{Revision: 1, Entries: []Entry{
 			{Major: 18, Versions: []string{"0.8.7"}, Default: "0.8.7"},
 			{Major: 19, Versions: []string{"0.8.7"}, Default: "0.8.7"},
 		},
-		Limits:        []string{"A statement that orders by a distance operator on a distributed table is answered by the complete scan until the pushdown of pgvector is built: every group sends its rows, and the order and the limit are applied on the node that was asked. The answer is exact, and slow on large tables.", "The HNSW and IVFFlat indexes serve the statements that go to one group (a condition on the distribution column) and the local, reference and schema-distributed tables. Their settings (hnsw.ef_search, ivfflat.probes) are not sent to the groups.", "A bucket move builds the indexes of the leaf again at the destination: moving a table with a large HNSW index takes as long as building it."},
+		Limits:        []string{"A statement that orders by a distance operator on a distributed table is answered by the complete scan until the pushdown of pgvector is built: every group sends its rows, and the order and the limit are applied on the node that was asked. The answer is exact, and slow on large tables.", "The HNSW and IVFFlat indexes serve the statements that go to one group (a condition on the distribution column) and the local, reference and schema-distributed tables, and their answers can be approximate; their settings (hnsw.ef_search, ivfflat.probes) are the settings of the node that runs the statement and are not sent to other groups.", "A write to a reference table that uses the vector type (a literal cast to it, a function of the extension) is refused as not shippable until the pushdown of pgvector is built.", "A bucket move builds the indexes of the leaf again at the destination: moving a table with a large HNSW index takes as long as building it. The group that gave the bucket away keeps an orphan table, and so keeps the type in use, until the cleanup of the move has run."},
 		Bundled:       true,
 		TestedVersion: "0.8.7",
 		Files: []BundledFile{
@@ -69,7 +69,7 @@ var generated = File{Revision: 1, Entries: []Entry{
 		PreloadRank:   30,
 		NeedsPreload:  true,
 		WorkerSlots:   1,
-		Limits:        []string{"One scheduler for the cluster: the extension exists on the primary of the map group only, the scheduler runs there, and every job runs on that node. After a failover the scheduler runs on the promoted primary of the map group.", "The scheduler works in one database, the one named by cron.database_name (postgres unless it is set; a restart applies it): the extension can be created in that database only.", "A job is a session of the role that scheduled it. A statement of a job that touches a distributed table is routed like the statement of any session; the job itself is not distributed.", "A job does not run while the node is in recovery or while the library is not loaded: the library must be in the preload list of every server, standbys included, before the extension is created."},
+		Limits:        []string{"One scheduler for the cluster: the extension exists on the primary of the map group only, the scheduler runs there, and every job runs on that node. After a failover the scheduler runs on the promoted primary of the map group.", "The scheduler works in one database, the one named by cron.database_name (postgres unless it is set; a restart applies it): the extension can be created in that database only.", "A job is a session of the role that scheduled it. A statement of a job that touches a distributed table is routed like the statement of any session; the job itself is not distributed.", "With the managed pg_hba.conf a job that connects over TCP as its role is refused (only the service role is admitted on localhost): set cron.use_background_workers = on, and raise max_worker_processes by the number of jobs that may run at once (cron.max_running_jobs).", "A job does not run while the node is in recovery or while the library is not loaded: the library must be in the preload list of every server, standbys included, before the extension is created."},
 		Bundled:       true,
 		TestedVersion: "1.6",
 		Files: []BundledFile{

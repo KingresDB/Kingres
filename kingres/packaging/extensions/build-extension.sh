@@ -124,7 +124,15 @@ mkdir -p "${wk}/log" "${wk}/inst" "${wk}/src" "${wk}/sock"
 
 # ------------------------------------------------------------------- ABI guard
 log "ABI guard against ${pg}"
-"${here}/abi-digest.sh" --extbuild "${extbuild}" --check "${pg}" | tee "${wk}/abi.txt" | sed 's/^/    /'
+abi_rc=0
+"${here}/abi-digest.sh" --extbuild "${extbuild}" --check "${pg}" >"${wk}/abi.txt" 2>"${wk}/abi.err" || abi_rc=$?
+sed 's/^/    /' "${wk}/abi.txt"
+if [ "${abi_rc}" -ne 0 ]; then
+    cat "${wk}/abi.err" >&2
+    # The digests of a new profile are read from a build that is not pinned yet (docs/dev/building-extensions.md, "Pinning the digests").
+    [ "${KINGRES_EXT_UPDATE_DIGESTS:-}" = 1 ] || die "the ABI guard failed"
+    echo "build-extension.sh: WARNING: the ABI guard failed; KINGRES_EXT_UPDATE_DIGESTS=1 is set, so this build is not a release" >&2
+fi
 abi_combined="$(sed -n 's/^combined //p' "${wk}/abi.txt")"
 [ -n "${abi_combined}" ] || die "the ABI guard printed no digest"
 
