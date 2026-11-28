@@ -1,0 +1,330 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package cli
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+)
+
+// ArgKind says what a positional argument fills.
+type ArgKind string
+
+const (
+	// ArgDatabase is a database name (path parameter databaseName).
+	ArgDatabase ArgKind = "database"
+	// ArgSchema is "database/schema".
+	ArgSchema ArgKind = "schema"
+	// ArgTable is "database/schema.table", the form task subjects use.
+	ArgTable ArgKind = "table"
+)
+
+// ArgSpec is a positional argument.
+type ArgSpec struct {
+	// Name is shown in the usage line.
+	Name string
+	// Path is the path parameter it fills, for a plain argument.
+	Path string
+	// Body is the dotted body member it fills (instead of a path parameter).
+	Body string
+	// Query is the query parameter it fills.
+	Query string
+	// AlsoQuery repeats the value as this query parameter (the confirmation of a drop).
+	AlsoQuery string
+	// Kind is set for the compound references.
+	Kind ArgKind
+	// Optional arguments may be left out.
+	Optional bool
+}
+
+// FlagSpec is a flag of a command that fills a query parameter or a body member.
+type FlagSpec struct {
+	Name string
+	// Query is the query parameter the flag fills, or Body the dotted body member.
+	Query, Body string
+	// Kind is "string", "int", "float", "bool", "list" (comma separated or repeated),
+	// "intlist" or "json" (the value is a JSON document or @file).
+	Kind string
+	Help string
+	// Required flags must be given.
+	Required bool
+}
+
+// Spec describes a command that calls one operation.
+type Spec struct {
+	Name  string
+	Short string
+	Long  string
+	Op    string
+	Args  []ArgSpec
+	Flags []FlagSpec
+	// Fixed members of the body (a method name that the command stands for).
+	Fixed map[string]any
+	// SendBody sends a body (an empty object) even when no member is given.
+	SendBody bool
+	// Confirm, when set, is the phrase of the question before a destroying call
+	// ("drop the database %s", filled with the first argument).
+	Confirm string
+	// Cols are the columns of a list or the rows of a detail view.
+	Cols []Col
+	// Items is the member that holds the list in the answer: "items" for a list answer.
+	Items string
+	// Paged adds --limit, --cursor and --all.
+	Paged bool
+	// Async marks an operation that answers 202 with a task (every operation does that
+	// by itself, the mark only adds the --wait text to the help).
+	Async bool
+	// Done is printed when the call succeeds without a body (default "done").
+	Done string
+	// Secret is a body member that is read from a file, an environment variable or a prompt, never from an argument.
+	Secret *SecretSpec
+}
+
+// SecretSpec describes a secret member of the request body.
+type SecretSpec struct {
+	// Flag is the name of the flag that names the file ('-' is the standard input).
+	Flag string
+	// Env is the environment variable that holds the secret when no file is given.
+	Env string
+	// Body is the dotted body member.
+	Body string
+	// What names the secret in messages ("setup token").
+	What string
+	// Optional: no file and no variable means no member (no prompt is made).
+	Optional bool
+}
+
+// fval is a flag value that remembers whether it was set.
+type fval struct {
+	kind string
+	set  bool
+	raw  []string
+}
+
+func (f *fval) String() string { return strings.Join(f.raw, ",") }
+func (f *fval) IsBoolFlag() bool {
+	return f.kind == "bool"
+}
+func (f *fval) Set(s string) error {
+	switch f.kind {
+	case "int":
+		if _, err := strconv.ParseInt(s, 10, 64); err != nil {
+			return fmt.Errorf("%q is not an integer", s)
+		}
+	case "float":
+		if _, err := strconv.ParseFloat(s, 64); err != nil {
+			return fmt.Errorf("%q is not a number", s)
+		}
+	case "bool":
+		if _, err := strconv.ParseBool(s); err != nil {
+			return fmt.Errorf("%q is not true or false", s)
+		}
+	case "intlist":
+		for _, p := range strings.Split(s, ",") {
+			if _, err := strconv.ParseInt(strings.TrimSpace(p), 10, 64); err != nil {
+				return fmt.Errorf("%q is not a list of integers", s)
+			}
+		}
+	}
+	f.set = true
+	if f.kind == "list" || f.kind == "intlist" {
+		f.raw = append(f.raw, s)
+	} else {
+		f.raw = []string{s}
+	}
+	return nil
+}
+
+// value converts the flag to its JSON value.
+func (f *fval) value() (any, error) {
+	s := strings.Join(f.raw, ",")
+	switch f.kind {
+	case "int":
+		n, _ := strconv.ParseInt(s, 10, 64)
+		return n, nil
+	case "float":
+		n, _ := strconv.ParseFloat(s, 64)
+		return n, nil
+	case "bool":
+		b, _ := strconv.ParseBool(s)
+		return b, nil
+	case "list":
+		out := []string{}
+		for _, p := range strings.Split(s, ",") {
+			if p = strings.TrimSpace(p); p != "" {
+				out = append(out, p)
+			}
+		}
+		return out, nil
+	case "intlist":
+		out := []int64{}
+		for _, p := range strings.Split(s, ",") {
+			if p = strings.TrimSpace(p); p != "" {
+				n, _ := strconv.ParseInt(p, 10, 64)
+				out = append(out, n)
+			}
+		}
+		return out, nil
+	case "json":
+		raw, err := readAtFile(s)
+		if err != nil {
+			return nil, err
+		}
+		var v any
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return nil, usagef("not valid JSON: %v", err)
+		}
+		return v, nil
+	}
+	return s, nil
+}
+
+// queryString is the flag as a query value.
+func (f *fval) queryString() string {
+	if f.kind == "list" || f.kind == "intlist" {
+		return strings.Join(f.raw, ",")
+	}
+	return strings.Join(f.raw, "")
+}
+
+// readAtFile returns the text, or the content of the file when it starts with @
+// ("@-" is the standard input of the process).
+func readAtFile(s string) ([]byte, error) {
+	if !strings.HasPrefix(s, "@") {
+		return []byte(s), nil
+	}
+	if s == "@-" {
+		return io.ReadAll(io.LimitReader(os.Stdin, 16<<20))
+	}
+	b, err := os.ReadFile(s[1:])
+	if err != nil {
+		return nil, exitf(ExitFailure, "%v", err)
+	}
+	return b, nil
+}
+
+// setPath sets a dotted member of a JSON object, making the objects on the way.
+func setPath(m map[string]any, path string, v any) {
+	parts := strings.Split(path, ".")
+	for _, p := range parts[:len(parts)-1] {
+		next, ok := m[p].(map[string]any)
+		if !ok {
+			next = map[string]any{}
+			m[p] = next
+		}
+		m = next
+	}
+	m[parts[len(parts)-1]] = v
+}
+
+func firstArg(args []string) string {
+	if len(args) > 0 {
+		return args[0]
+	}
+	return ""
+}
+
+// request builds the request of a spec from the arguments and the flags.
+func (s Spec) request(args []string, vals map[string]*fval, data string) (Request, error) {
+	req := Request{Path: map[string]string{}, Query: url.Values{}}
+	min, max := 0, len(s.Args)
+	for _, a := range s.Args {
+		if !a.Optional {
+			min++
+		}
+	}
+	if len(args) < min || len(args) > max {
+		var names []string
+		for _, a := range s.Args {
+			names = append(names, a.Name)
+		}
+		return req, usagef("%s takes %s (got %d argument(s))", s.Name, argCount(names, min), len(args))
+	}
+	body := map[string]any{}
+	if data != "" {
+		raw, err := readAtFile(data)
+		if err != nil {
+			return req, err
+		}
+		if err := json.Unmarshal(raw, &body); err != nil {
+			return req, usagef("--data is not a JSON object: %v", err)
+		}
+	}
+	for i, a := range s.Args {
+		if i >= len(args) {
+			break
+		}
+		v := args[i]
+		if a.AlsoQuery != "" {
+			req.Query.Set(a.AlsoQuery, v)
+		}
+		switch {
+		case a.Kind == ArgDatabase:
+			req.Path["databaseName"] = v
+		case a.Kind == ArgSchema:
+			db, sch, ok := strings.Cut(v, "/")
+			if !ok || db == "" || sch == "" {
+				return req, usagef("%q is not database/schema", v)
+			}
+			req.Path["databaseName"], req.Path["schemaName"] = db, sch
+		case a.Kind == ArgTable:
+			db, rest, ok := strings.Cut(v, "/")
+			sch, tbl, ok2 := strings.Cut(rest, ".")
+			if !ok || !ok2 || db == "" || sch == "" || tbl == "" {
+				return req, usagef("%q is not database/schema.table", v)
+			}
+			req.Path["databaseName"], req.Path["schemaName"], req.Path["tableName"] = db, sch, tbl
+		case a.Path != "":
+			req.Path[a.Path] = v
+		case a.Body != "":
+			setPath(body, a.Body, v)
+		case a.Query != "":
+			req.Query.Set(a.Query, v)
+		}
+	}
+	for _, f := range s.Flags {
+		v := vals[f.Name]
+		if v == nil || !v.set {
+			if f.Required {
+				return req, usagef("%s: --%s is required", s.Name, f.Name)
+			}
+			continue
+		}
+		switch {
+		case f.Query != "":
+			req.Query.Set(f.Query, v.queryString())
+		case f.Body != "":
+			jv, err := v.value()
+			if err != nil {
+				return req, err
+			}
+			setPath(body, f.Body, jv)
+		}
+	}
+	for k, v := range s.Fixed {
+		setPath(body, k, v)
+	}
+	if len(body) > 0 || s.SendBody {
+		req.Body = body
+	}
+	if len(req.Query) == 0 {
+		req.Query = nil
+	}
+	return req, nil
+}
+
+func argCount(names []string, min int) string {
+	if len(names) == 0 {
+		return "no arguments"
+	}
+	if min == len(names) {
+		return strings.Join(names, " ")
+	}
+	return strings.Join(names, " ") + " (some optional)"
+}

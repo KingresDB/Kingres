@@ -1,0 +1,193 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!-- Copyright (c) 2026, RooyeKhat Media Co -->
+# kingres-cli
+
+`kingres-cli` is the command-line client of the KingresDB REST API (`kingres/api/openapi.yaml`). It calls only that
+API, the same one the console uses, so everything it does is subject to the cluster roles of the signed-in
+PostgreSQL role and is written to the audit log. One static binary, standard library only (plus `golang.org/x/term`
+for the password prompt). It is in the package as `/usr/bin/kingres-cli` and in the image; it also builds for
+Windows and macOS (`go build ./cmd/kingres-cli` in `kingres/control-plane`).
+
+The operator guide ([../../../docs/guide/operator-guide.md](../../../docs/guide/operator-guide.md), section 2a) shows it
+in use. This file is the reference and the guide for whoever changes the REST API.
+
+## Where it lives and why
+
+The code is `kingres/control-plane/internal/cli` and the entry point `cmd/kingres-cli`, in the module of the control
+plane, not in a module of its own. The CLI uses the generated operation table `internal/contract` (an internal
+package: only this module can import it). So the CLI never copies a method or a path: it names an operation by its
+`operationId`, and a request is built from the table that `go generate ./internal/contract` made from the contract.
+The checks that keep the CLI in step with the contract (below) need the contract tests of the same module. The
+binary imports no YAML parser; only the tests do.
+
+## First steps
+
+```
+kingres-cli login --url https://db1.example.com:8091 --ca-file /etc/kingres/ca.pem --user root_admin
+kingres-cli cluster status
+kingres-cli server list
+kingres-cli database create sales --sharded --buckets 64 --wait
+kingres-cli table distribute sales/public.orders --column customer_id --wait
+```
+
+`login` asks for the password on the terminal, or reads it from `--password-file FILE` (`-` is the standard input) or
+from the environment variable `KINGRES_PASSWORD`. **A password, a setup token or any other secret is never taken from
+an argument**, so it is not in the process list or in the shell history. The answer holds a bearer token
+(`issueToken`), which is stored in the config file together with the address and the TLS settings.
+
+- **Config file**: `kingres/cli.json` in the user config directory (`~/.config` on Linux, `%AppData%` on Windows),
+  or the path in `--config` or `KINGRES_CONFIG`. It is written with mode 0600 through a temporary file, and read
+  only when no other user can read it (on Unix a looser mode is refused). It holds the token, never the password.
+  `logout` ends the session on the server and removes the token. `--profile NAME` (or `KINGRES_PROFILE`) keeps
+  several clusters side by side; the last login becomes the current profile.
+- **A session belongs to the server that issued it.** The stored token is sent only to the address it was issued
+  for. If that server is down, give `--url` of another server and sign in again.
+- **TLS**: `--ca-file` (PEM file of the CA that signed the certificate of the server, added to the system roots)
+  and `--server-name` (the name to check the certificate against, when the address differs). There is no flag that
+  turns the check off. A certificate that is not trusted is exit code 3. Plain `http://` works for a loopback
+  address; for another address `login` warns that the password and the token cross the network in clear text. The
+  table and database transfers need HTTPS (the server refuses them otherwise).
+- **For a script**: `KINGRES_URL`, `KINGRES_CA_FILE`, `KINGRES_SERVER_NAME` and `KINGRES_TOKEN` (or
+  `--token-file`) replace the config file. `KINGRES_TOKEN=$(kingres-cli login --no-save --print-token ...)` makes a
+  token for a CI job.
+
+## Output
+
+By default a table (a list) or a list of fields (one object); a value that the server does not know (`null`) is
+shown as `-`, never as 0. `--json` prints the answer of the server as it came, indented, and nothing else on the
+standard output, so `kingres-cli server list --json | jq` works. Progress lines and warnings go to the standard
+error (`--quiet` hides them). A problem answer (RFC 9457) is printed to the standard error: the code, the detail,
+the field errors, the blockers, `Retry-After` and the request id; with `--json` the standard error holds the problem
+document alone.
+
+Lists that have pages take `--limit`, `--cursor` and `--all` (follow every page; with `--json` the pages are joined
+into one document).
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | success |
+| 1 | other failure (an unexpected answer, a local file that cannot be read) |
+| 2 | usage error: unknown command, missing argument, bad flag |
+| 3 | cannot connect, or the TLS certificate is not trusted |
+| 4 | not signed in, bad credentials, expired session (HTTP 401) |
+| 5 | not allowed for the role (HTTP 403) |
+| 6 | not found (HTTP 404, 410) |
+| 7 | conflict with the current state (HTTP 409) |
+| 8 | request rejected as wrong or impossible (HTTP 400, 413, 416, 422) |
+| 9 | server unavailable or rate limited (HTTP 429, 503, 5xx) |
+| 10 | the task ended failed, or is paused and waits for an operator (`--wait`) |
+| 11 | the `--wait-timeout` ran out; the task goes on |
+| 12 | interrupted (Ctrl-C), or the question "continue?" was answered no |
+
+The codes are stable: a value is never reused for another meaning.
+
+## Long operations
+
+An operation that cannot finish within a request answers 202 with a task. The command prints the task and how to
+follow it. `--wait` follows the task until it is done, failed or paused (polling at 1 s growing to 5 s; progress
+lines on the standard error), prints the final task and exits 0, 10 or 11. `--wait-timeout` (default 30 minutes)
+limits the wait; it never cancels the task. Ctrl-C ends the wait (exit 12), not the task. `task wait ID` does the
+same for a task that was started earlier; `task cancel ID` asks it to stop.
+
+`--retry N` repeats a call up to N times when the server answers 503 or 429 **with** `Retry-After` (a map group
+that is failing over, a leader that cannot be reached), waiting as long as the header says (at most 5 minutes
+each). Other answers are never repeated, and a chunk of an upload is not repeated this way.
+
+Commands that destroy data (`database drop`, `server remove`, `table undistribute`, `failover abandon`, ...) ask
+`[y/N]` on a terminal and refuse without one; `--yes` answers for you.
+
+## Commands
+
+`kingres-cli help` lists the groups, `kingres-cli help GROUP` the commands of a group, `kingres-cli help COMMAND` the
+arguments and flags of one. A table is written `DATABASE/SCHEMA.TABLE`, a schema `DATABASE/SCHEMA`.
+
+| Group | Commands |
+|---|---|
+| session | `login`, `logout`, `whoami`, `version` |
+| cluster | `cluster status`, `cluster summary`, `cluster topology`, `cluster settings`, `health live`, `health ready`, `node state` |
+| servers | `server list`, `show`, `add`, `update`, `drain-preview`, `drain`, `remove`, `failover` (graceful is the switchover), `server-group list`, `create`, `delete` |
+| databases | `database list`, `show`, `create`, `drop`, `export`, `import`, `validate-archive` |
+| schemas, tables | `schema list`, `show`, `distribute`, `undistribute`, `move`; `table list`, `show`, `related`, `partitions`, `distribute`, `reference`, `undistribute`, `alter`, `export`, `import` |
+| rebalance, buckets | `rebalance status`, `plan`, `start`, `stop`, `reports`, `report`; `bucket list`, `distribution`, `split-preview`, `split`; `colocation list` |
+| standbys, failover | `cluster topology`, `failover status`, `reports`, `report`, `restore-primaries`, `abandon`, `reset-counter` |
+| tasks | `task list`, `show`, `wait`, `cancel` |
+| alerts, audit | `alert list`, `ack`; `audit list` |
+| configuration | `config summary`, `params`, `param`, `changes`, `servers`, `time`, `time-zones`, `preview`, `apply`, `revert`, `restart` |
+| ledger | `ledger status`, `overview`, `digests`, `digest`, `checkpoints`, `blocks`, `verify`, `verifications`, `verification show`, `proof`, `anchors`, `anchor-now`, `anchor-retry`, `anchor-targets`, `anchor-target-test`, `client-keys`, `settings`, `signing`, `trust-file`, `publication` |
+| transfers | `table export`, `table import`, `database export`, `database import`, `database validate-archive`, `export list`, `show`, `download`, `delete`, `upload show`, `upload delete` |
+| roles | `role list`, `show`, `create`, `delete`, `set-cluster-roles`, `set-members`, `grant list`, `cluster-roles`, `network show` |
+| this server | `instance list`, `show`, `start`, `stop`, `restart` (the server the CLI talks to) |
+| SQL | `query` (runs as the signed-in role) |
+| any operation | `api list`, `api call OPERATION` |
+
+Examples:
+
+```
+kingres-cli server drain-preview 10.0.0.3
+kingres-cli server drain 10.0.0.3 --remove-when-done --wait --wait-timeout 2h
+kingres-cli server failover 10.0.0.2 --mode graceful --dry-run
+kingres-cli config apply --set cluster:max_connections=300 --set server@10.0.0.2:work_mem=64MB --wait
+kingres-cli table export sales/public.orders --out orders.csv
+kingres-cli table import sales/public.orders2 --file orders.csv --header skip --wait
+kingres-cli database export sales --out sales.kdb && kingres-cli database validate-archive --file sales.kdb --wait
+kingres-cli ledger proof sales --schema public --table acc --key id=1 --out proof.json
+kingres-cli --json task list --state failed | jq '.items[].id'
+```
+
+`config apply` and `config preview` take changes as `LEVEL[@SCOPE]:NAME=VALUE`; levels are `cluster`, `serverGroup`,
+`server` and `database`.
+
+**Transfers.** `table export --out FILE` starts the export, waits for it, downloads the file and compares its
+SHA-256 with the one the server recorded. A download that breaks is continued by running the command again (the
+partial file `FILE.part` is extended with a range request; `export download ID --out FILE`). An upload (`table
+import`, `database import`, `database validate-archive`) hashes the file, sends it in chunks of 64 MiB (a multiple of
+65536 bytes, at most the `chunkBytesMax` of the server) without holding the file in memory, sends a chunk that broke
+again from the offset the server reports (up to three times in a row), and can be continued with `--resume-upload ID`.
+The cluster setting `dataTransfer.enabled` must be on.
+
+**Every other operation.** `kingres-cli api list [FILTER]` lists all operations of the contract this binary was
+built from, with the command that calls each. `kingres-cli api call OPERATION --path NAME=VALUE --query NAME=VALUE
+--data JSON|@file [--out FILE]` calls any of them (method, path and allowed query parameters come from the
+contract; `--wait` follows a task).
+
+## Keeping the CLI in step with the REST API
+
+The rule of the project: **every change of the REST API goes through the contract and also gets its command in the
+CLI.** The tests make a forgotten step fail.
+
+When you add, rename or change an operation in `kingres/api/openapi.yaml`:
+
+1. Bump the contract version and run `go generate ./internal/contract` (the table of operations).
+2. Run `go test ./internal/cli`. `TestEveryOperationIsCoveredOrListed` fails for each new operation until it is
+   handled in step 3.
+3. Add the command in `internal/cli/commands.go`: a `Spec` with the operation id, the positional arguments (path
+   parameters; `ArgDatabase`, `ArgSchema`, `ArgTable` for the common forms), the flags (`Query` fills a query
+   parameter, `Body` a member of the request, with a dotted path for nested members), the columns of the table
+   (`Cols`) and `Async`/`Confirm`/`Paged`/`Secret` as needed. A secret member (a password, a token) is a `Secret`:
+   read from a file, from an environment variable or from a prompt, never from a flag. Code that does more than
+   one call goes in `commands_*.go` or `transfer.go`, with `Ops` naming every operation it calls.
+   If the operation deliberately has no command, add it to `notCovered` in `internal/cli/coverage.go` with one of
+   the reasons (or a new one); `kingres-cli api call` still reaches it.
+4. `TestSpecsMatchTheContract` checks every `Spec` against the contract: that the arguments fill exactly the path
+   parameters of the operation, that the query parameters, the request members and the table columns exist in the
+   schemas. A renamed member, a removed query parameter or a column that no longer exists fails there.
+5. Add the case to `TestBodiesAndQueries` (the request the command makes) and, for a new table or a new way of
+   showing an answer, a golden file (`go test ./internal/cli -run TestGoldenOutputs -update`, then read the diff).
+6. For a change of behaviour that an operator sees (a new task kind, a new refusal), the operator guide and the
+   CHANGELOG say it as for any change; the CLI shows the problem `code` and the `detail` of the server as they are.
+7. Check the new or changed flag appears in `kingres-cli help COMMAND`, and that a secret never does.
+
+A change of the **shape of an answer** (a renamed member shown in a table) is a change of the contract and shows up
+in step 4. A change of an **exit code** is a change of the interface: it needs a new value, never a reused one.
+
+## Tests
+
+`go test ./internal/cli` runs against a fake server (`httptest`): every command makes the request of its operation,
+bodies and queries of the flags, golden files of the tables and JSON (`internal/cli/testdata/golden`), problem
+answers and exit codes, retries, `--wait` (done, failed, paused, timeout, interrupt), login and the config file
+(mode 0600, no password, a token is never sent to another server), TLS trust with a CA file and a server name,
+uploads in chunks with a break, downloads that continue and checksum errors. The integration test
+`internal/clustertest/cli_test.go` (`TestCLIEndToEnd`) runs the main commands against a real cluster of three
+servers over HTTPS, through a follower.

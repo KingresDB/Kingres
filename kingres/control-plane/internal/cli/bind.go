@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package cli
+
+import (
+	"flag"
+	"fmt"
+	"strconv"
+	"strings"
+)
+
+// bound is a spec whose flags were registered on a flag set.
+type bound struct {
+	s          Spec
+	vals       map[string]*fval
+	secretFile string
+	data       string
+	limit      int
+	cursor     string
+	all        bool
+}
+
+func (s Spec) hasBody() bool {
+	if s.Secret != nil {
+		return true
+	}
+	if len(s.Fixed) > 0 || s.SendBody {
+		return true
+	}
+	for _, f := range s.Flags {
+		if f.Body != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// bind registers the flags of the spec.
+func (s Spec) bind(fs *flag.FlagSet) *bound {
+	b := &bound{s: s, vals: map[string]*fval{}}
+	for _, f := range s.Flags {
+		v := &fval{kind: f.Kind}
+		b.vals[f.Name] = v
+		help := f.Help
+		if f.Required {
+			help += " (required)"
+		}
+		fs.Var(v, f.Name, help)
+	}
+	if s.Secret != nil {
+		fs.StringVar(&b.secretFile, s.Secret.Flag, "", "file with the "+s.Secret.What+" ('-' is the standard input; or the environment variable "+s.Secret.Env+")")
+	}
+	if s.hasBody() {
+		fs.StringVar(&b.data, "data", "", "JSON document for the request body, or @file ('@-' for standard input); the flags override its members")
+	}
+	if s.Paged {
+		fs.IntVar(&b.limit, "limit", 0, "page size (1 to 500)")
+		fs.StringVar(&b.cursor, "cursor", "", "continue after this cursor (the nextCursor of the last page)")
+		fs.BoolVar(&b.all, "all", false, "follow every page")
+	}
+	return b
+}
+
+// request builds the request from the positional arguments and the flags.
+func (b *bound) request(args []string) (Request, error) {
+	req, err := b.s.request(args, b.vals, b.data)
+	if err != nil {
+		return req, err
+	}
+	if b.s.Paged {
+		if b.limit != 0 {
+			if req.Query == nil {
+				req.Query = map[string][]string{}
+			}
+			req.Query.Set("limit", strconv.Itoa(b.limit))
+		}
+		if b.cursor != "" {
+			if req.Query == nil {
+				req.Query = map[string][]string{}
+			}
+			req.Query.Set("cursor", b.cursor)
+		}
+	}
+	return req, nil
+}
+
+// Command makes the command of a spec.
+func (s Spec) Command() *Command {
+	var usage []string
+	for _, a := range s.Args {
+		if a.Optional {
+			usage = append(usage, "["+a.Name+"]")
+		} else {
+			usage = append(usage, a.Name)
+		}
+	}
+	usage = append(usage, "[flags]")
+	cmd := &Command{Name: s.Name, Short: s.Short, Long: s.Long, Usage: strings.Join(usage, " "), Ops: []string{s.Op}}
+	var b *bound
+	cmd.Flags = func(fs *flag.FlagSet) { b = s.bind(fs) }
+	cmd.Run = func(c *Ctx, args []string) error {
+		req, err := b.request(args)
+		if err != nil {
+			return err
+		}
+		if sc := s.Secret; sc != nil && (!sc.Optional || b.secretFile != "" || c.App.env(sc.Env) != "") {
+			v, err := c.readSecret(b.secretFile, sc.Env, sc.What)
+			if err != nil {
+				return err
+			}
+			if req.Body == nil {
+				req.Body = map[string]any{}
+			}
+			setPath(req.Body.(map[string]any), sc.Body, v)
+		}
+		if s.Confirm != "" {
+			if err := c.confirm(fmt.Sprintf(s.Confirm, firstArg(args))); err != nil {
+				return err
+			}
+		}
+		resp, err := c.Call(s.Op, req)
+		if err != nil {
+			return c.problem(err)
+		}
+		if b.all && s.Paged {
+			if resp, err = c.followPages(s, req, resp); err != nil {
+				return c.problem(err)
+			}
+		}
+		return c.show(s, resp)
+	}
+	return cmd
+}
