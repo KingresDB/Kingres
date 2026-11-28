@@ -87,15 +87,8 @@ func safeEntry(h *tar.Header) error {
 	case tar.TypeReg, tar.TypeDir, tar.TypeXHeader:
 		return nil
 	case tar.TypeSymlink, tar.TypeLink:
-		target := h.Linkname
-		if h.Typeflag == tar.TypeSymlink {
-			target = path.Join(path.Dir(name), target)
-		}
-		target = path.Clean(target)
-		if path.IsAbs(h.Linkname) || target == ".." || strings.HasPrefix(target, "../") {
-			return fmt.Errorf("the archive has a link that leaves the directory: %q -> %q", h.Name, h.Linkname)
-		}
-		return nil
+		// No link at all: a name check of a link target is lexical, and a link that was made earlier in the archive can lead a later entry out of the tree.
+		return fmt.Errorf("the archive has a link (%q -> %q): the archives of the bundled extensions have none, and a link is refused", h.Name, h.Linkname)
 	}
 	return fmt.Errorf("the archive has an entry of a type that is not allowed (%q, type %q)", h.Name, string(h.Typeflag))
 }

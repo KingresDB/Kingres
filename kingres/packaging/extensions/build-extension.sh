@@ -128,10 +128,9 @@ abi_rc=0
 "${here}/abi-digest.sh" --extbuild "${extbuild}" --check "${pg}" >"${wk}/abi.txt" 2>"${wk}/abi.err" || abi_rc=$?
 sed 's/^/    /' "${wk}/abi.txt"
 if [ "${abi_rc}" -ne 0 ]; then
+    # No variable skips this: the pin of a new profile is written by "abi-digest.sh --pin" on an installation of that profile, in a reviewed commit.
     cat "${wk}/abi.err" >&2
-    # The digests of a new profile are read from a build that is not pinned yet (docs/dev/building-extensions.md, "Pinning the digests").
-    [ "${KINGRES_EXT_UPDATE_DIGESTS:-}" = 1 ] || die "the ABI guard failed"
-    echo "build-extension.sh: WARNING: the ABI guard failed; KINGRES_EXT_UPDATE_DIGESTS=1 is set, so this build is not a release" >&2
+    die "the ABI guard failed"
 fi
 abi_combined="$(sed -n 's/^combined //p' "${wk}/abi.txt")"
 [ -n "${abi_combined}" ] || die "the ABI guard printed no digest"
@@ -149,25 +148,41 @@ else
         --max-filesize 209715200 --output "${dl}/archive.tar.gz" "${X_URL}" || die "the download failed"
     archive="${dl}/archive.tar.gz"
 fi
-"${extbuild}" checksrc -dir "${recipe_dir}" -major "${major}" -file "${archive}" || die "the archive does not match the recipe (not extracted, not built)"
+# The archive is copied once into a private file, read-only; that copy is hashed, checked and extracted, so nothing can change it in between (a writable cache
+# included).  The check refuses every link in it.
+priv="${wk}/archive.tar.gz"
+cp "${archive}" "${priv}"
+chmod 0400 "${priv}"
+"${extbuild}" checksrc -dir "${recipe_dir}" -major "${major}" -file "${priv}" || die "the archive does not match the recipe (not extracted, not built)"
 log "the archive matches: sha256 ${X_SHA256}, commit ${X_COMMIT}; signature: ${X_SIGNATURE}"
 if [ -n "${cache}" ] && [ ! -f "${cache}/${X_SHA256}.tar.gz" ]; then
     mkdir -p "${cache}"
-    cp "${archive}" "${cache}/${X_SHA256}.tar.gz.tmp.$$" && mv -f "${cache}/${X_SHA256}.tar.gz.tmp.$$" "${cache}/${X_SHA256}.tar.gz"
+    cp "${priv}" "${cache}/${X_SHA256}.tar.gz.tmp.$$" && mv -f "${cache}/${X_SHA256}.tar.gz.tmp.$$" "${cache}/${X_SHA256}.tar.gz"
 fi
 src="${wk}/src"
-tar -xzf "${archive}" -C "${src}" --strip-components="${X_STRIP}" --no-same-owner --no-same-permissions
+tar -xzf "${priv}" -C "${src}" --strip-components="${X_STRIP}" --no-same-owner --no-same-permissions
 for f in "${X_LICENSE_FILES[@]}"; do [ -f "${src}/${f}" ] || die "the source has no ${f}: the licence text must travel with the binaries"; done
 
 # ------------------------------------------------------------------------ build
 export LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH="${epoch}"
-make_args=("PG_CONFIG=${pg_config}" "COPT=-ffile-prefix-map=${src}=. -fdebug-prefix-map=${src}=." "${X_MAKE_VARS[@]}")
+# ${PREFIX} in a make variable of the recipe is the prefix the product is installed under (a run path that the Makefile of a release build does not have).
+final_prefix="${KINGRES_FINAL_PREFIX:-/opt/kingres}"
+mv_args=()
+for v in "${X_MAKE_VARS[@]}"; do mv_args+=("${v//\$\{PREFIX\}/${final_prefix}}"); done
+make_args=("PG_CONFIG=${pg_config}" "COPT=-ffile-prefix-map=${src}=. -fdebug-prefix-map=${src}=." "${mv_args[@]}")
+# After the archive nothing is fetched: where the build may enter a network namespace of its own (KINGRES_EXT_OFFLINE=1, an unprivileged user namespace) it does,
+# and says so when it cannot.
+offline() { "$@"; }
+if [ "${KINGRES_EXT_OFFLINE:-}" = 1 ]; then
+    if unshare -rn true 2>/dev/null; then offline() { unshare -rn "$@"; }; log "the build runs without a network"
+    else echo "build-extension.sh: WARNING: no network namespace here (unshare -rn fails): the build is not cut off from the network" >&2; fi
+fi
 log "building with ${jobs} jobs against ${pg_version}"
-( cd "${src}" && make -j "${jobs}" "${make_args[@]}" ) >"${wk}/log/build.log" 2>&1 || { tail -40 "${wk}/log/build.log" >&2; die "the build failed (${wk}/log/build.log)"; }
+( cd "${src}" && offline make -j "${jobs}" "${make_args[@]}" ) >"${wk}/log/build.log" 2>&1 || { tail -40 "${wk}/log/build.log" >&2; die "the build failed (${wk}/log/build.log)"; }
 if grep -E 'warning:' "${wk}/log/build.log" >"${wk}/log/warnings.txt"; then
     log "the compiler said $(wc -l <"${wk}/log/warnings.txt") warning line(s) (${wk}/log/warnings.txt)"
 fi
-( cd "${src}" && make install "${make_args[@]}" "DESTDIR=${wk}/inst" ) >"${wk}/log/install.log" 2>&1 || { tail -40 "${wk}/log/install.log" >&2; die "make install failed"; }
+( cd "${src}" && offline make install "${make_args[@]}" "DESTDIR=${wk}/inst" ) >"${wk}/log/install.log" 2>&1 || { tail -40 "${wk}/log/install.log" >&2; die "make install failed"; }
 
 # ------------------------------------------------- sort the installed files
 inst="${wk}/inst"
@@ -219,10 +234,12 @@ for l in "${X_LIBRARIES[@]}"; do
     rp="$(readelf -d -W "${so}" | sed -n 's/.*(\(RUNPATH\|RPATH\)).*\[\(.*\)\]/\2/p')"
     # The run-time search path of a library is the library directory of the installation (the one pg_config says, or the final prefix of the
     # product, /opt/kingres/lib, that the Makefile of a staged build has baked in): nothing that names the work area of this build.
-    IFS=: read -r -a rps <<<"${rp}"
+    while IFS= read -r rline; do
+    IFS=: read -r -a rps <<<"${rline}"
     for r in "${rps[@]}"; do
-        [ -z "${r}" ] || in_array "${r}" "$("${pg_config}" --libdir)" "${prefix}/lib" /opt/kingres/lib || die "${l}.so has a RUNPATH entry (${r}) that is not the library directory of the installation"
+        [ -z "${r}" ] || in_array "${r}" "$("${pg_config}" --libdir)" "${prefix}/lib" "${final_prefix}/lib" || die "${l}.so has a RUNPATH entry (${r}) that is not the library directory of the installation"
     done
+    done <<<"${rp}"
 done
 
 # ------------------------------------------- tests, in a private copy of the installation
@@ -265,7 +282,7 @@ if [ "${run_tests}" = 1 ]; then
     # pg_regress puts the socket of its temporary instance below PG_REGRESS_SOCK_DIR, never in /tmp.
     set +e
     ( cd "${src}" &&
-      PG_REGRESS_SOCK_DIR="${sd}" PGTZ=UTC make installcheck "PG_CONFIG=${pgcopy}/bin/pg_config" "${X_MAKE_VARS[@]}" \
+      PG_REGRESS_SOCK_DIR="${sd}" PGTZ=UTC make installcheck "PG_CONFIG=${pgcopy}/bin/pg_config" "${mv_args[@]}" \
           "REGRESS_OPTS=${ro} --temp-instance=${wk}/tmp_check ${regress_opts[*]:-} ${skip_opts[*]:-}" ) >"${wk}/log/installcheck.log" 2>&1
     rc=$?
     set -e
@@ -291,7 +308,7 @@ if [ -n "${doc_out}" ]; then
     cp "${wk}/abi.txt" "${d}/abi.txt"
     compiler="$(cc --version | head -1)"
     "${extbuild}" sbom -dir "${recipe_dir}" -major "${major}" -stage "${stage}/extensions/${X_NAME}" -abi "${abi_combined}" \
-        -compiler "${compiler}" -pg-version "${pg_version}" -epoch "${epoch}" "${needed_args[@]}" -out "${d}/sbom.cdx.json"
+        -compiler "${compiler}" -pg-version "${pg_version}" -epoch "${epoch}" $([ "${KINGRES_EXT_ALLOW_UNPINNED:-}" = 1 ] && echo -unpinned) "${needed_args[@]}" -out "${d}/sbom.cdx.json"
     find "${d}" -exec touch -h -d "@${epoch}" {} +
 fi
 log "done: ${name} ${X_VERSION} for ${pg_version}"

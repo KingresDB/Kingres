@@ -224,6 +224,7 @@ func TestTheRecipeRefusesWhatItMustRefuse(t *testing.T) {
 		"a config line with a semicolon":     func(r *Recipe) { r.Tests.Config = []string{"a = b; c"} },
 		"a skipped test without a reason":    func(r *Recipe) { r.Tests.Skip = []Skip{{Test: "hnsw"}} },
 		"a bad matrix id":                    func(r *Recipe) { r.Matrix = "demo" },
+		"a shell expansion in a variable":    func(r *Recipe) { r.MakeVars = map[string]string{"X": "${HOME}"} },
 	}
 	for name, mut := range cases {
 		r := goodRecipe()
@@ -315,9 +316,17 @@ func TestCheckArchive(t *testing.T) {
 			t.Errorf("%s: the archive was accepted", name)
 		}
 	}
-	ok, s := archive(t, commit, tar.Header{Typeflag: tar.TypeSymlink, Name: "demo-1/l", Linkname: "file.c"})
-	if err := CheckArchive(ok, Source{SHA256: s, Commit: commit}); err != nil {
-		t.Errorf("a link inside the tree: %v", err)
+	// every link is refused, also one that stays in the tree by its name: "k -> ." and "M -> k/.." lead out of it when the archive is extracted in order
+	for name, hs := range map[string][]tar.Header{
+		"a link inside the tree":  {{Typeflag: tar.TypeSymlink, Name: "demo-1/l", Linkname: "file.c"}},
+		"a link to the directory": {{Typeflag: tar.TypeSymlink, Name: "demo-1/k", Linkname: "."}},
+		"a chain of links":        {{Typeflag: tar.TypeSymlink, Name: "demo-1/k", Linkname: "."}, {Typeflag: tar.TypeSymlink, Name: "demo-1/M", Linkname: "k/.."}},
+		"a hard link inside":      {{Typeflag: tar.TypeLink, Name: "demo-1/h", Linkname: "demo-1/file.c"}},
+	} {
+		p, s := archive(t, commit, hs...)
+		if err := CheckArchive(p, Source{SHA256: s, Commit: commit}); err == nil || !strings.Contains(err.Error(), "link") {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 	nocommit, s2 := archive(t, "", reg)
 	if err := CheckArchive(nocommit, Source{SHA256: s2, Commit: commit}); err == nil {
@@ -377,6 +386,15 @@ func TestListFilesAndTheSBOM(t *testing.T) {
 			t.Errorf("the SBOM lacks %q", want)
 		}
 	}
+	if strings.Contains(string(a), "kingres:unpinned") {
+		t.Error("a pinned build says it is unpinned")
+	}
+	in.Unpinned = true
+	u, _ := SBOM(goodSource(), goodRecipe(), 18, in)
+	if !strings.Contains(string(u), `"kingres:unpinned"`) {
+		t.Error("an unpinned build does not say so in its SBOM")
+	}
+	in.Unpinned = false
 	in.Needed = []string{"libc.so.6"}
 	c, _ := SBOM(goodSource(), goodRecipe(), 18, in)
 	if bytes.Equal(a, c) {
@@ -521,5 +539,17 @@ func TestTheABIDigestOfAnInstallation(t *testing.T) {
 		if err := ABICommand(&out, pg, "gcc", pins); err != nil {
 			t.Errorf("the installation differs from its pin: %v", err)
 		}
+	}
+}
+
+func TestAPrefixInAMakeVariableIsExpandedOnlyByTheBuild(t *testing.T) {
+	r := goodRecipe()
+	r.MakeVars = map[string]string{"PG_LDFLAGS": "-Wl,-rpath,${PREFIX}/lib"}
+	if err := r.Validate(); err != nil {
+		t.Fatalf("${PREFIX} was refused: %v", err)
+	}
+	v, err := Vars(goodSource(), r, 18)
+	if err != nil || !strings.Contains(v, "X_MAKE_VARS=('PG_LDFLAGS=-Wl,-rpath,${PREFIX}/lib')") {
+		t.Fatalf("%v\n%s", err, v)
 	}
 }

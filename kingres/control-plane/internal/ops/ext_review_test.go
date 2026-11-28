@@ -254,13 +254,19 @@ func TestC8ALibraryWithAnotherDigestIsRefused(t *testing.T) {
 			t.Fatalf("a list was written after a failed check: %v", c.log)
 		}
 	}
-	// The library file of the extensions directory with the digest is accepted too, and so is a library with the digest in its own directory.
-	c = preloadCluster(t, "a", "b")
-	c.backends["b"].libSHA = dBad
-	c.backends["b"].extFiles["fx_signed/fxsig.so"] = dGood
-	in, _ = c.preloadIn(t, []string{"fxlib", "fxsig"}, false)
-	if got := c.run(t, KindPreloadUpdate, "cluster", "preload", in); got.State != task.Done {
-		t.Fatalf("%s %+v", got.State, got.Error)
+	// Both files must have the digest: the library that PostgreSQL loads and the verified copy in the extensions directory that it links to. Either one with another digest
+	// is refused (the library of the directory with the right digest is not enough when the copy differs, and the other way round).
+	for _, ext := range []string{dGood, dBad} {
+		for _, lib := range []string{dGood, dBad} {
+			c = preloadCluster(t, "a", "b")
+			c.backends["b"].libSHA = lib
+			c.backends["b"].extFiles["fx_signed/fxsig.so"] = ext
+			in, _ = c.preloadIn(t, []string{"fxlib", "fxsig"}, false)
+			got := c.run(t, KindPreloadUpdate, "cluster", "preload", in)
+			if want := ext == dGood && lib == dGood; (got.State == task.Done) != want {
+				t.Fatalf("the library %s, the copy %s: %s %+v", lib, ext, got.State, got.Error)
+			}
+		}
 	}
 	c = preloadCluster(t, "a", "b")
 	in, _ = c.preloadIn(t, []string{"fxlib", "fxsig"}, false)

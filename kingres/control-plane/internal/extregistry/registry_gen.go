@@ -6,7 +6,7 @@
 package extregistry
 
 // GeneratedRevision is the revision of the file the registry was generated from.
-const GeneratedRevision = "06152eb49ece5a6d"
+const GeneratedRevision = "5831d9c9e3203534"
 
 // generated is the content of extensions.yaml.
 var generated = File{Revision: 1, Entries: []Entry{
@@ -64,12 +64,16 @@ var generated = File{Revision: 1, Entries: []Entry{
 			{Major: 18, Versions: []string{"1.5", "1.6"}, Default: "1.6"},
 			{Major: 19, Versions: []string{"1.5", "1.6"}, Default: "1.6"},
 		},
-		Schema:        "pg_catalog",
-		Preload:       []string{"pg_cron"},
-		PreloadRank:   30,
-		NeedsPreload:  true,
-		WorkerSlots:   1,
-		Limits:        []string{"One scheduler for the cluster: the extension exists on the primary of the map group only, the scheduler runs there, and every job runs on that node. After a failover the scheduler runs on the promoted primary of the map group.", "The scheduler works in one database, the one named by cron.database_name (postgres unless it is set; a restart applies it): the extension can be created in that database only.", "A job is a session of the role that scheduled it. A statement of a job that touches a distributed table is routed like the statement of any session; the job itself is not distributed.", "With the managed pg_hba.conf a job that connects over TCP as its role is refused (only the service role is admitted on localhost): set cron.use_background_workers = on, and raise max_worker_processes by the number of jobs that may run at once (cron.max_running_jobs).", "A job does not run while the node is in recovery or while the library is not loaded: the library must be in the preload list of every server, standbys included, before the extension is created."},
+		Schema:       "pg_catalog",
+		Preload:      []string{"pg_cron"},
+		PreloadRank:  30,
+		NeedsPreload: true,
+		WorkerSlots:  5,
+		Limits:       []string{"One scheduler for the cluster: the extension exists on the primary of the map group only, the scheduler runs there, and every job runs on that node. After a failover the scheduler runs on the promoted primary of the map group.", "The scheduler works in one database, the one named by cron.database_name (postgres unless it is set; a restart applies it): the extension can be created in that database only.", "A job is a session of the role that scheduled it. A statement of a job that touches a distributed table is routed like the statement of any session; the job itself is not distributed.", "A job runs as a background worker, as the role that scheduled it (cron.use_background_workers = on is required before the extension is switched on): the rules of pg_hba.conf do not apply to it (pg_cron itself refuses to schedule a job for a role that cannot log in). A role that has USAGE on the schema cron can schedule jobs as itself only. The launcher and up to four jobs at once use five slots of max_worker_processes.", "A job does not run while the node is in recovery or while the library is not loaded: the library must be in the preload list of every server, standbys included, before the extension is created."},
+		Settings: []RequiredSetting{
+			{Name: "cron.use_background_workers", Value: "on", NotValue: "", Why: "With the managed pg_hba.conf a job that connects over TCP as its role is refused (only the service role is admitted on localhost); as background workers the jobs need no login."},
+			{Name: "cron.max_running_jobs", Value: "", NotValue: "", AtMost: intPtr(4), Why: "Each running job is a background worker: the launcher and four jobs at once are the five slots of this entry; raise the setting only together with max_worker_processes."},
+		},
 		Bundled:       true,
 		TestedVersion: "1.6",
 		Files: []BundledFile{
@@ -102,10 +106,13 @@ var generated = File{Revision: 1, Entries: []Entry{
 			{Major: 18, Versions: []string{"18.1"}, Default: "18.1"},
 			{Major: 19, Versions: []string{"19.0"}, Default: "19.0"},
 		},
-		Preload:       []string{"pgaudit"},
-		PreloadRank:   20,
-		NeedsPreload:  true,
-		Limits:        []string{"Every node writes the audit lines of the statements it runs, into its own log. A statement that is sent to the groups is audited on each node that runs a part of it, as a statement of that node (the shipped fragment, run by the service role), so the audit of the cluster is the union of the logs of the nodes.", "The audit settings (pgaudit.log and the others) are settings of the nodes; set them for the cluster on the configuration page so that every node audits the same."},
+		Preload:      []string{"pgaudit"},
+		PreloadRank:  20,
+		NeedsPreload: true,
+		Limits:       []string{"Every node writes the audit lines of the statements it runs, into its own log. A statement that is sent to the groups is audited on each node that runs a part of it, but there it is the statement that the sharding extension sent (the shipped fragment, with the application name kingres_shard): the user and the text of the client appear only in the log of the node that received the statement. The logs of the nodes together are an audit trail of what ran where, not of who asked for it.", "The audit settings (pgaudit.log and the others) are settings of the nodes; set them for the cluster on the configuration page so that every node audits the same."},
+		Settings: []RequiredSetting{
+			{Name: "pgaudit.log", Value: "", NotValue: "none", Why: "With the default pgaudit.log = none the extension audits nothing; set the classes to audit (write, ddl, role, ...) on the configuration page before it is switched on."},
+		},
 		Bundled:       true,
 		TestedVersion: "18.1",
 		Files: []BundledFile{
@@ -183,3 +190,5 @@ var generated = File{Revision: 1, Entries: []Entry{
 }}
 
 func boolPtr(v bool) *bool { return &v }
+
+func intPtr(v int) *int { return &v }

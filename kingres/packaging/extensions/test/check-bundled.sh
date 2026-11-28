@@ -130,6 +130,10 @@ if [ -d "${doc}/extensions" ] || [ "${mode}" != "--tree" ] || [ -n "${doc}" ]; t
         if grep -A1 '"kingres:postgresql-major"' "${doc}/extensions/${p}/sbom.cdx.json" 2>/dev/null | grep -q "\"${major}\""; then ok "${p}: the SBOM is the one of PostgreSQL ${major}"; else bad "${p}: the SBOM is not the one of PostgreSQL ${major}"; fi
     done
 fi
+if grep -q '^UNPINNED extensions:' "${prefix}/share/BUILD-INFO" 2>/dev/null; then bad "BUILD-INFO says the extensions are unpinned (built with KINGRES_EXT_ALLOW_UNPINNED): not a release"; else ok "BUILD-INFO does not say the extensions are unpinned"; fi
+for p in "${projects[@]}"; do
+    if grep -q '"kingres:unpinned"' "${doc}/extensions/${p}/sbom.cdx.json" 2>/dev/null; then bad "${p}: the SBOM says the build was unpinned"; fi
+done
 bi="$(grep '^bundled third-party extensions:' "${prefix}/share/BUILD-INFO" 2>/dev/null || true)"
 if [ ! -f "${prefix}/share/BUILD-INFO" ]; then echo "(no BUILD-INFO: a developer installation)"; elif [ -n "${bi}" ]; then ok "BUILD-INFO says: ${bi#bundled third-party extensions: }"; else bad "BUILD-INFO has no line about the bundled third-party extensions"; fi
 

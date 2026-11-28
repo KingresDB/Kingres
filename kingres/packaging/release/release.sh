@@ -132,6 +132,21 @@ failures=()
 gate_pass() { printf 'PASS  %s\n' "$1"; }
 gate_fail() { printf 'FAIL  %s\n' "$1"; failures+=("$1"); }
 
+# ---- bundled extensions: no unpinned build (begin; docs/dev/building-extensions.md, "Pinning the digests") ----
+# KINGRES_EXT_ALLOW_UNPINNED lets a build differ from the digests of the registry; it is for reading the digests of a new version, never for a release.
+if [ -n "${KINGRES_EXT_ALLOW_UNPINNED:-}" ]; then
+    gate_fail "KINGRES_EXT_ALLOW_UNPINNED is set in the environment: a release never builds its extensions unpinned (unset it)"
+else
+    gate_pass "KINGRES_EXT_ALLOW_UNPINNED is not set"
+fi
+# After a build: its BUILD-INFO must not say that the extensions are unpinned.
+refuse_unpinned() { # refuse_unpinned WORKDIR
+    if grep -qs '^UNPINNED extensions:' "$1/stage/opt/kingres/share/BUILD-INFO"; then
+        die "the build in $1 has unpinned extensions (BUILD-INFO): this is not a release"
+    fi
+}
+# ---- bundled extensions: no unpinned build (end) ----
+
 # A full commit id, or a prefix of at least 12 hex digits, matches the commit.
 same_commit() { # WANTED ACTUAL
     case "$1" in ''|*[!0-9a-f]*) return 1 ;; esac
@@ -379,6 +394,7 @@ for m in 18 19; do
     mkdir -p "${out}/pg${m}"
     printf '\n==> PostgreSQL %s: build from %s\n' "${m}" "${sha:0:12}"
     "${build_sh}" --rev "${sha}" --work "${work}/pg${m}"
+    refuse_unpinned "${work}/pg${m}"
     printf '\n==> PostgreSQL %s: Debian package\n' "${m}"
     "${deb_sh}" --work "${work}/pg${m}" --out "${out}/pg${m}" --revision "${revision}"
     [ -f "${out}/pg${m}/${!deb}" ] || die "build-deb.sh did not produce ${out}/pg${m}/${!deb}"

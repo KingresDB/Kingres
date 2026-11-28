@@ -162,7 +162,7 @@ It compares the SHA-256 of every listed file with the registry for the major of 
 
 Pin from the release build, in the release environment:
 
-1. Build with the digests not yet pinned: `docker build --build-arg KINGRES_EXT_UPDATE_DIGESTS=1 ...` (or `KINGRES_EXT_UPDATE_DIGESTS=1 build/build.sh`). The build does not fail on a digest that differs; it writes `info/ext-digests-<project>-pg<major>.yaml`.
+1. Build with the digests not yet pinned: `docker build --build-arg KINGRES_EXT_ALLOW_UNPINNED=1 ...` (or `KINGRES_EXT_ALLOW_UNPINNED=1 build/build.sh`). The build does not fail on a digest that differs; it writes `info/ext-digests-<project>-pg<major>.yaml`.
 2. Write them into the registry and regenerate:
    `extbuild registry -registry kingres/extensions/extensions.yaml -name vector -digests ext-digests-pgvector-pg18.yaml -digests ext-digests-pgvector-pg19.yaml`, then `go generate ./internal/extregistry` in `kingres/control-plane`.
 3. Pin the ABI digests of the release profile (`abi-digest.sh --pin`) when they are new.

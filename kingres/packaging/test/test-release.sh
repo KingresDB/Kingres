@@ -257,6 +257,8 @@ write_checks "${c18}" "${c19}"
 tg tag -a kingres-0.1.0-pg18 -m existing "${c18}"
 release "${good_args[@]}" --out "${run}/o15" --dry-run
 if [ "${rc}" -ne 0 ] && has "the tag kingres-0.1.0-pg18 exists already"; then pass "refused: the tag exists"; else fail "tag exists: rc ${rc}"; fi
+KINGRES_EXT_ALLOW_UNPINNED=1 release "${good_args[@]}" --out "${run}/o15u" --dry-run
+if [ "${rc}" -ne 0 ] && has "KINGRES_EXT_ALLOW_UNPINNED is set"; then pass "refused: the environment lets the extensions be built unpinned"; else fail "unpinned extensions allowed: rc ${rc}"; fi
 tg tag -d kingres-0.1.0-pg18 >/dev/null
 sed -i 's/^- The first release marker line\.$/&\n\n### Pending\n\n- a draft line/' "${repo}/kingres/CHANGELOG.md"
 tg commit -q -a -m "kingres-18 with a draft changelog"

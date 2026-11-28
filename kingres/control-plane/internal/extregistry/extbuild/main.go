@@ -55,6 +55,7 @@ func run(cmd string, args []string, out io.Writer) error {
 	compiler := fs.String("compiler", "", "")
 	pgVersion := fs.String("pg-version", "", "")
 	epoch := fs.Int64("epoch", 0, "")
+	unpinned := fs.Bool("unpinned", false, "")
 	var digests, needed multi
 	fs.Var(&digests, "digests", "")
 	fs.Var(&needed, "needed", "")
@@ -110,7 +111,7 @@ func run(cmd string, args []string, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		b, err := SBOM(s, r, *major, SBOMInput{Stage: *stage, ABI: *abiDigest, Compiler: *compiler, PGVersion: *pgVersion, Needed: needed, Epoch: *epoch})
+		b, err := SBOM(s, r, *major, SBOMInput{Stage: *stage, ABI: *abiDigest, Compiler: *compiler, PGVersion: *pgVersion, Needed: needed, Epoch: *epoch, Unpinned: *unpinned})
 		if err != nil {
 			return err
 		}

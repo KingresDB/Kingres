@@ -455,7 +455,7 @@ func (o *Ops) preloadCheckLocal(ctx context.Context, p preloadOp) error {
 			return extErr(problem.ServerRequirementMissing, "the library %s is not in the library directory of this server (SQLSTATE KE004, missing)", l)
 		}
 		// The digest of the registry: PostgreSQL loads the library from the package library directory, the registry lists the files of the extensions
-		// directory, so the file of either place may have the digest. A library that the registry lists with no digest is accepted by the scratch start alone.
+		// directory: BOTH files must have the digest (the file that is loaded and the verified copy that it links to). A library that the registry lists with no digest is accepted by the scratch start alone.
 		e, ok := o.registry().PreloadEntry(l)
 		if !ok {
 			continue
@@ -470,7 +470,7 @@ func (o *Ops) preloadCheckLocal(ctx context.Context, p preloadOp) error {
 				continue
 			}
 			extSHA, _ := b.ExtensionFile(strings.TrimPrefix(fl.Path, extregistry.ExtdirPrefix))
-			if lf.SHA256 != fl.SHA256 && extSHA != fl.SHA256 {
+			if lf.SHA256 != fl.SHA256 || extSHA != fl.SHA256 {
 				return extErr(problem.ExtensionVersionMismatch, "the library %s on server %s does not have the digest of the registry (SQLSTATE KE003)", l, o.ServerHost)
 			}
 		}

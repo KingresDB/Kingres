@@ -106,7 +106,7 @@ var (
 	libRE    = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
 	soRE     = regexp.MustCompile(`^lib[A-Za-z0-9_+.-]{1,60}\.so(\.[0-9]+)*$`)
 	makeKey  = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,30}$`)
-	makeVal  = regexp.MustCompile(`^[A-Za-z0-9_=./+, -]{0,100}$`)
+	makeVal  = regexp.MustCompile(`^[A-Za-z0-9_=./+, ${}-]{0,100}$`)
 	confRE   = regexp.MustCompile(`^[a-z_][a-z0-9_.]{0,63} = [A-Za-z0-9_.,'/ -]{0,100}$`)
 	urlRE    = regexp.MustCompile(`^https://([a-z0-9.-]+)/[A-Za-z0-9._~/+-]{1,200}$`)
 	reasonRE = regexp.MustCompile(`^[ -~]{8,300}$`)
@@ -253,7 +253,7 @@ func (r Recipe) Validate() error {
 		add("build %q is not supported (pgxs)", r.Build)
 	}
 	for k, v := range r.MakeVars {
-		if !makeKey.MatchString(k) || !makeVal.MatchString(v) {
+		if !makeKey.MatchString(k) || !makeVal.MatchString(v) || strings.ContainsAny(strings.ReplaceAll(v, "${PREFIX}", ""), "${}") {
 			add("makeVars %q=%q has a character that is not allowed", k, v)
 		}
 	}

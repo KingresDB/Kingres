@@ -19,6 +19,11 @@ import (
 // and has the digest of the registry. The answers are the entries that fail, one line each; none means that the staged tree is what the registry says.
 // A file that is staged and that no entry lists is a problem too: only the files of the registry ship.
 func CheckStage(f extregistry.File, stage string, major int) []string {
+	return CheckStagePlatform(f, stage, major, extregistry.DefaultPlatform)
+}
+
+// CheckStagePlatform is CheckStage for the digests of a platform.
+func CheckStagePlatform(f extregistry.File, stage string, major int, platform string) []string {
 	var problems []string
 	dir := filepath.Join(stage, "extensions")
 	listed := map[string]bool{}
@@ -27,7 +32,8 @@ func CheckStage(f extregistry.File, stage string, major int) []string {
 			continue
 		}
 		found := map[string]string{}
-		for _, p := range e.FilePaths() {
+		for _, fl := range e.FilesForPlatform(major, platform) {
+			p := fl.Path
 			listed[strings.TrimPrefix(p, extregistry.ExtdirPrefix)] = true
 			b, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(strings.TrimPrefix(p, extregistry.ExtdirPrefix)))) //nolint:gosec // a path of the registry below the staging directory
 			if err != nil {

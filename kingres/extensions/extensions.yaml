@@ -110,14 +110,17 @@ entries:
     preload: [pg_cron]
     preloadRank: 30
     needsPreload: true
-    workerSlots: 1
+    workerSlots: 5
+    settings:
+      - {name: cron.use_background_workers, value: "on", why: "With the managed pg_hba.conf a job that connects over TCP as its role is refused (only the service role is admitted on localhost); as background workers the jobs need no login."}
+      - {name: cron.max_running_jobs, atMost: 4, why: "Each running job is a background worker: the launcher and four jobs at once are the five slots of this entry; raise the setting only together with max_worker_processes."}
     schema: pg_catalog
     versions: [{major: 18, versions: ["1.5", "1.6"], default: "1.6"}, {major: 19, versions: ["1.5", "1.6"], default: "1.6"}]
     limits:
       - "One scheduler for the cluster: the extension exists on the primary of the map group only, the scheduler runs there, and every job runs on that node. After a failover the scheduler runs on the promoted primary of the map group."
       - "The scheduler works in one database, the one named by cron.database_name (postgres unless it is set; a restart applies it): the extension can be created in that database only."
       - "A job is a session of the role that scheduled it. A statement of a job that touches a distributed table is routed like the statement of any session; the job itself is not distributed."
-      - "With the managed pg_hba.conf a job that connects over TCP as its role is refused (only the service role is admitted on localhost): set cron.use_background_workers = on, and raise max_worker_processes by the number of jobs that may run at once (cron.max_running_jobs)."
+      - "A job runs as a background worker, as the role that scheduled it (cron.use_background_workers = on is required before the extension is switched on): the rules of pg_hba.conf do not apply to it (pg_cron itself refuses to schedule a job for a role that cannot log in). A role that has USAGE on the schema cron can schedule jobs as itself only. The launcher and up to four jobs at once use five slots of max_worker_processes."
       - "A job does not run while the node is in recovery or while the library is not loaded: the library must be in the preload list of every server, standbys included, before the extension is created."
     files:
       - {major: 18, path: "$extdir/pg_cron/pg_cron--1.0--1.1.sql", sha256: "b6d3be0320445018d9ded3189a15427a9474167c6a3910a35f4ccefb4ff17a87"}
@@ -150,9 +153,11 @@ entries:
     preload: [pgaudit]
     preloadRank: 20
     needsPreload: true
+    settings:
+      - {name: pgaudit.log, notValue: none, why: "With the default pgaudit.log = none the extension audits nothing; set the classes to audit (write, ddl, role, ...) on the configuration page before it is switched on."}
     versions: [{major: 18, versions: ["18.1"], default: "18.1"}, {major: 19, versions: ["19.0"], default: "19.0"}]
     limits:
-      - "Every node writes the audit lines of the statements it runs, into its own log. A statement that is sent to the groups is audited on each node that runs a part of it, as a statement of that node (the shipped fragment, run by the service role), so the audit of the cluster is the union of the logs of the nodes."
+      - "Every node writes the audit lines of the statements it runs, into its own log. A statement that is sent to the groups is audited on each node that runs a part of it, but there it is the statement that the sharding extension sent (the shipped fragment, with the application name kingres_shard): the user and the text of the client appear only in the log of the node that received the statement. The logs of the nodes together are an audit trail of what ran where, not of who asked for it."
       - "The audit settings (pgaudit.log and the others) are settings of the nodes; set them for the cluster on the configuration page so that every node audits the same."
     files:
       - {major: 18, path: "$extdir/pgaudit/pgaudit--18.1.sql", sha256: "3a8625a1f51de20e43ef8c7bd85bf042d5e41fed1df81b4a89418411a13770f1"}

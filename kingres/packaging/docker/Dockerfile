@@ -26,6 +26,12 @@ ARG UBUNTU_IMAGE=ubuntu:24.04@sha256:2198e4c65076e9cb0b3d695219df667c0e3b0072da6
 # ------------------------------------------------------------------ build
 FROM ${UBUNTU_IMAGE} AS build
 ENV DEBIAN_FRONTEND=noninteractive
+# The packages of the build stage come from a dated snapshot of the Ubuntu archive (snapshot.ubuntu.com), not from the archive of the day, so that the compiler, the linker
+# and the libraries that make the bytes of the server and of the bundled extensions are the same in every build of one recipe.  Moving to a newer snapshot is a reviewed
+# change of this date, followed by a new run of the tests and, for the extensions, new digests in the registry (docs/dev/building-extensions.md).
+ARG UBUNTU_SNAPSHOT=20261128T000000Z
+RUN printf 'Types: deb\nURIs: http://snapshot.ubuntu.com/ubuntu/%s\nSuites: noble noble-updates noble-security\nComponents: main universe\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' "${UBUNTU_SNAPSHOT}" >/etc/apt/sources.list.d/ubuntu.sources \
+ && echo 'Acquire::Check-Valid-Until "false";' >/etc/apt/apt.conf.d/99snapshot
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
         build-essential meson ninja-build pkg-config bison flex perl python3 \
@@ -43,10 +49,13 @@ ENV PATH=/opt/kingres-toolchain/go/bin:/opt/kingres-toolchain/node/bin:${PATH}
 COPY . /src
 ARG SOURCE_DATE_EPOCH
 # The bundled third-party extensions (pgvector, pg_cron, pgaudit) are built inside this recipe, from their pinned sources, and their digests are the ones of
-# the registry; "--build-arg KINGRES_EXT_UPDATE_DIGESTS=1" reads the digests of a new version instead of failing (never an image that is released; see
+# the registry; "--build-arg KINGRES_EXT_ALLOW_UNPINNED=1" reads the digests of a new version instead of failing (never an image that is released; see
 # docs/dev/building-extensions.md, "Pinning the digests").
-ARG KINGRES_EXT_UPDATE_DIGESTS=
-RUN KINGRES_BUILD_AS_ROOT=1 bash /src/kingres/packaging/build/build.sh \
+ARG KINGRES_EXT_ALLOW_UNPINNED=
+# The unprivileged user that builds and tests the bundled extensions (build.sh runs that step as this user when it is root; KINGRES_EXT_OFFLINE cuts the build from the network where
+# the kernel allows a user namespace).
+RUN useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin kingres-ext
+RUN KINGRES_EXT_BUILD_USER=kingres-ext KINGRES_EXT_OFFLINE=1 KINGRES_BUILD_AS_ROOT=1 bash /src/kingres/packaging/build/build.sh \
         --src /src --work /work --jobs "$(nproc)"
 
 # The identity the caller states (build-image.sh derives it from the same
@@ -124,6 +133,7 @@ ARG VERSION
 ARG PG_VERSION
 ARG PG_MAJOR
 ARG REVISION=unknown
+ARG KINGRES_EXT_ALLOW_UNPINNED=
 LABEL org.opencontainers.image.title="KingresDB" \
       org.opencontainers.image.description="KingresDB node with the management panel, on PostgreSQL ${PG_MAJOR}" \
       org.opencontainers.image.version="${VERSION}-pg${PG_MAJOR}" \
@@ -132,7 +142,8 @@ LABEL org.opencontainers.image.title="KingresDB" \
       org.opencontainers.image.licenses="AGPL-3.0-only AND PostgreSQL" \
       org.kingres.version="${VERSION}" \
       org.kingres.postgresql.version="${PG_VERSION}" \
-      org.kingres.postgresql.major="${PG_MAJOR}"
+      org.kingres.postgresql.major="${PG_MAJOR}" \
+      org.kingres.extensions.unpinned="${KINGRES_EXT_ALLOW_UNPINNED:+true}"
 
 USER kingres:kingres
 WORKDIR /var/lib/kingres

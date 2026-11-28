@@ -20,7 +20,7 @@
 #   the other options are those of build-extension.sh
 #
 # Environment:
-#   KINGRES_EXT_UPDATE_DIGESTS=1   the check against the registry reports and does not fail: this is how the digests of a new
+#   KINGRES_EXT_ALLOW_UNPINNED=1   the check against the registry reports and does not fail: this is how the digests of a new
 #                                  version are read from the release build (docs/dev/building-extensions.md, "Pinning the
 #                                  digests").  A build with it set is never a release.
 #
@@ -61,7 +61,6 @@ if [ -z "${extbuild}" ]; then
     command -v go >/dev/null || die "no extbuild program: pass --extbuild, set KINGRES_EXTBUILD, or put go on the PATH"
     mkdir -p "${work}/bin"
     ( cd "${kingres_dir}/control-plane" &&
-      GOTOOLCHAIN=local GOFLAGS=-mod=readonly go mod download &&
       GOTOOLCHAIN=local GOFLAGS=-mod=readonly go build -trimpath -o "${work}/bin/extbuild" ./internal/extregistry/extbuild &&
       GOTOOLCHAIN=local GOFLAGS=-mod=readonly go build -trimpath -o "${work}/bin/extregistry-gen" ./internal/extregistry/gen ) ||
         die "cannot build the helper programs"
@@ -89,6 +88,12 @@ for p in "${projects[@]}"; do
     fi
 done
 
+# A build that was allowed to differ from the registry says so, in BUILD-INFO (build.sh), in the SBOM of each extension and in the image label; check-bundled.sh and
+# release.sh refuse such a build.
+if [ "${KINGRES_EXT_ALLOW_UNPINNED:-}" = 1 ] && [ -n "${info}" ]; then
+    cut -d' ' -f1 "${info}/bundled-extensions" | tr '\n' ' ' >"${info}/unpinned-extensions"
+fi
+
 # The whole staged tree against the registry.
 printf '\n==> checking the staged extensions against the registry\n'
 set +e
@@ -98,8 +103,8 @@ set -e
 [ -z "${info}" ] || printf '%s\n' "${out}" >"${info}/ext-check.txt"
 if [ "${rc}" -ne 0 ]; then
     printf '%s\n' "${out}" >&2
-    if [ "${KINGRES_EXT_UPDATE_DIGESTS:-}" = 1 ]; then
-        printf 'build-all.sh: WARNING: the staged extensions differ from the registry; KINGRES_EXT_UPDATE_DIGESTS=1 is set, so this build is not a release\n' >&2
+    if [ "${KINGRES_EXT_ALLOW_UNPINNED:-}" = 1 ]; then
+        printf 'build-all.sh: WARNING: the staged extensions differ from the registry; KINGRES_EXT_ALLOW_UNPINNED=1 is set, so this build is not a release\n' >&2
         printf 'the digests of this build are in %s\n' "${info:-the files printed above}" >&2
     else
         die "the staged extensions are not what the registry says (a new compiler or library changes the bytes: see docs/dev/building-extensions.md, \"Pinning the digests\")"

@@ -27,6 +27,8 @@ type SBOMInput struct {
 	Needed []string
 	// Epoch is SOURCE_DATE_EPOCH; 0 leaves the timestamp out, so that the SBOM of a build is the same bytes as the SBOM of another build of the same inputs.
 	Epoch int64
+	// Unpinned: the build was allowed to differ from the registry (KINGRES_EXT_ALLOW_UNPINNED); the SBOM says so and the check of an artifact refuses it.
+	Unpinned bool
 }
 
 type bomHash struct {
@@ -110,6 +112,9 @@ func SBOM(s SourceFile, r Recipe, major int, in SBOMInput) ([]byte, error) {
 			{Name: "kingres:source-signature", Value: src.Signature},
 			{Name: "kingres:matrix", Value: r.Matrix},
 		},
+	}
+	if in.Unpinned {
+		c.Properties = append(c.Properties, bomProp{Name: "kingres:unpinned", Value: "true"})
 	}
 	var lic bomLicense
 	lic.License.ID = s.License

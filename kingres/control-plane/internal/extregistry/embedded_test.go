@@ -177,3 +177,91 @@ func TestTheBundledEntriesOfTheEmbeddedRegistryCanBeChecked(t *testing.T) {
 		t.Errorf("%d bundled third-party entries, want vector, pg_cron and pgaudit", n)
 	}
 }
+
+func TestRequiredSettingsOfTheBundledEntries(t *testing.T) {
+	r := Default()
+	cron, _ := r.Lookup("pg_cron")
+	audit, _ := r.Lookup("pgaudit")
+	if len(cron.Settings) != 2 || len(audit.Settings) != 1 || cron.WorkerSlots != 5 {
+		t.Fatalf("settings of pg_cron %+v (slots %d), pgaudit %+v", cron.Settings, cron.WorkerSlots, audit.Settings)
+	}
+	bg, jobs, log := cron.Settings[0], cron.Settings[1], audit.Settings[0]
+	for _, c := range []struct {
+		s    RequiredSetting
+		have string
+		ok   bool
+	}{
+		{bg, "on", true}, {bg, "off", false}, {bg, "", false},
+		{jobs, "4", true}, {jobs, "1", true}, {jobs, "32", false}, {jobs, "many", false},
+		{log, "write, ddl", true}, {log, "none", false},
+	} {
+		if got := c.s.Holds(c.have); got != c.ok {
+			t.Errorf("%s with %q: %v", c.s.Name, c.have, got)
+		}
+	}
+	if jobs.Want() != "at most 4" || log.Want() != "not none" || bg.Want() != "= on" {
+		t.Errorf("%s %s %s", jobs.Want(), log.Want(), bg.Want())
+	}
+	// the slots are the launcher and the jobs that may run at once
+	if *jobs.AtMost+1 != cron.WorkerSlots {
+		t.Errorf("worker slots %d for %d jobs", cron.WorkerSlots, *jobs.AtMost)
+	}
+}
+
+func TestARequiredSettingIsChecked(t *testing.T) {
+	four := 4
+	base := func() File {
+		return File{Revision: 1, Entries: []Entry{{Name: "x", Summary: "s", Status: StatusSupported, Classes: []string{"preload"}, Placement: PlacementPerNode,
+			Versions: []MajorVersions{{Major: 18, Versions: []string{"1"}, Default: "1"}}, Preload: []string{"x"}, PreloadRank: 1, NeedsPreload: true}}}
+	}
+	ok := base()
+	ok.Entries[0].Settings = []RequiredSetting{{Name: "x.mode", Value: "on", Why: "it needs it"}}
+	if p := Validate(ok); len(p) != 0 {
+		t.Fatalf("%v", p)
+	}
+	for name, s := range map[string]RequiredSetting{
+		"no name":         {Value: "on", Why: "w"},
+		"no dot":          {Name: "mode", Value: "on", Why: "w"},
+		"two conditions":  {Name: "x.m", Value: "on", NotValue: "off", Why: "w"},
+		"no condition":    {Name: "x.m", Why: "w"},
+		"no reason":       {Name: "x.m", Value: "on"},
+		"a value and max": {Name: "x.m", Value: "on", AtMost: &four, Why: "w"},
+	} {
+		f := base()
+		f.Entries[0].Settings = []RequiredSetting{s}
+		if p := Validate(f); len(p) == 0 {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+// A platform has its own digests: the default platform's files are what FilesFor returns, an RPM adds a second set for el9, and a platform that is not of the form os-arch is refused.
+func TestDigestsPerPlatform(t *testing.T) {
+	h := func(c string) string { return strings.Repeat(c, 64) }
+	f := File{Revision: 1, Entries: []Entry{{Name: "x", Summary: "s", Status: StatusSupported, Classes: []string{"pureTypes"}, Placement: PlacementEverywhere, Bundled: true, TestedVersion: "1",
+		Versions: []MajorVersions{{Major: 18, Versions: []string{"1"}, Default: "1"}},
+		Files:    []BundledFile{{Major: 18, Path: "$extdir/x/x.so", SHA256: h("a")}, {Major: 18, Path: "$extdir/x/x.so", SHA256: h("b"), Platform: "el9-x86_64"}}}}}
+	if p := Validate(f); len(p) != 0 {
+		t.Fatalf("%v", p)
+	}
+	e := f.Entries[0]
+	if g := e.FilesFor(18); len(g) != 1 || g[0].SHA256 != h("a") {
+		t.Errorf("default platform: %+v", g)
+	}
+	if g := e.FilesForPlatform(18, "el9-x86_64"); len(g) != 1 || g[0].SHA256 != h("b") {
+		t.Errorf("el9: %+v", g)
+	}
+	if st, _ := e.CheckFiles(18, map[string]string{"$extdir/x/x.so": h("b")}); st != DigestMismatch {
+		t.Errorf("the digest of another platform is not a match: %s", st)
+	}
+	f.Entries[0].Files[1].Platform = "EL 9"
+	if p := Validate(f); len(p) == 0 {
+		t.Error("a platform that is not os-arch was accepted")
+	}
+	only := f
+	only.Entries = []Entry{f.Entries[0]}
+	only.Entries[0].Files = []BundledFile{{Major: 18, Path: "$extdir/x/x.so", SHA256: h("b"), Platform: "el9-x86_64"}}
+	if p := Validate(only); len(p) == 0 {
+		t.Error("an entry with files for another platform only has none for the default platform and must be refused")
+	}
+}

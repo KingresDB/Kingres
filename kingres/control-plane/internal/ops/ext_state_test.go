@@ -46,7 +46,7 @@ func TestDigestSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"jsonb_build_object('$extdir/a/a.so'", "'$extdir/b.control'", "'/extensions/a/a.so'", "'/extensions/b.control'", "pg_config", "BINDIR", "sha256(", "pg_stat_file("} {
+	for _, want := range []string{"PKGLIBDIR", "SHAREDIR", "/extension/b.control", "/a.so", "jsonb_build_object('$extdir/a/a.so'", "'$extdir/b.control'", "'/extensions/a/a.so'", "'/extensions/b.control'", "pg_config", "BINDIR", "sha256(", "pg_stat_file("} {
 		if !strings.Contains(q, want) {
 			t.Errorf("the query lacks %s: %s", want, q)
 		}

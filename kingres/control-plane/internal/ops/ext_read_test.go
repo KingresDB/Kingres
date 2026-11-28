@@ -96,6 +96,11 @@ func TestPlanBlockers(t *testing.T) {
 		{"servers have different versions", func(c *extCluster) { c.cp.states["b"].Available["fx_pure"] = "2.0" }, "fx_pure", "on", blkVersionDiffer, "KE003", false, false},
 		{"library not loaded", func(c *extCluster) { c.cp.states["b"].Preload = []string{"kingres_shard"} }, "fx_preload", "on", blkLibrary, "KE004", false, false},
 		{"requirement missing", nil, "fx_req", "on", blkRequirement, "KE004", false, false},
+		{"a setting that the extension needs has another value", func(c *extCluster) { c.cp.states["b"].Settings["fxlib.mode"] = "off" }, "fx_preload", "on", blkRequirement, "KE004", false, false},
+		{"the setting is not known where the library is not loaded: the library is the blocker", func(c *extCluster) {
+			c.cp.states["b"].Preload = []string{"kingres_shard"}
+			delete(c.cp.states["b"].Settings, "fxlib.mode")
+		}, "fx_preload", "on", blkLibrary, "KE004", false, false},
 		{"feature in use", func(c *extCluster) {
 			c.cp.features["sharding"] = featureUse{Known: true, Count: 12, Objects: []string{"public.orders"}}
 		}, "fx_free", "on", blkFeatureInUse, "KE006", false, false},

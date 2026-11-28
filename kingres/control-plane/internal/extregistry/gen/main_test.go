@@ -164,7 +164,30 @@ func TestCheckStage(t *testing.T) {
 	if p := CheckStage(f, stage, 19); len(p) == 0 {
 		t.Errorf("a major that the entry has no files for is not silently fine: %v", p)
 	}
-	if err := runStage(yamlPath, stage, 0); err == nil {
+	if err := runStage(yamlPath, stage, 0, extregistry.DefaultPlatform); err == nil {
 		t.Error("-stage needs -major")
+	}
+}
+
+// A file that only another major lists is not listed for this one: a stale file of the 18 build in the tree of the 19 build is found.
+func TestCheckStageListsTheFilesOfTheMajorOnly(t *testing.T) {
+	c18, c19 := []byte("script of 18\n"), []byte("script of 19\n")
+	s18, s19 := sha256.Sum256(c18), sha256.Sum256(c19)
+	f := extregistry.File{Revision: 1, Entries: []extregistry.Entry{{Name: "fx", Status: "supported", Bundled: true, TestedVersion: "18.1",
+		Versions: []extregistry.MajorVersions{{Major: 18, Versions: []string{"18.1"}, Default: "18.1"}, {Major: 19, Versions: []string{"19.0"}, Default: "19.0"}},
+		Files: []extregistry.BundledFile{
+			{Major: 18, Path: "$extdir/fx/fx--18.1.sql", SHA256: hex.EncodeToString(s18[:])},
+			{Major: 19, Path: "$extdir/fx/fx--19.0.sql", SHA256: hex.EncodeToString(s19[:])}}}}}
+	stage := t.TempDir()
+	for name, b := range map[string][]byte{"fx--18.1.sql": c18, "fx--19.0.sql": c19} {
+		p := filepath.Join(stage, "extensions", "fx", name)
+		_ = os.MkdirAll(filepath.Dir(p), 0o755)           //nolint:gosec // a test directory
+		if err := os.WriteFile(p, b, 0o644); err != nil { //nolint:gosec // a test file
+			t.Fatal(err)
+		}
+	}
+	p := CheckStage(f, stage, 19)
+	if len(p) != 1 || !strings.Contains(p[0], "fx/fx--18.1.sql is staged and no entry of the registry lists it") {
+		t.Errorf("a file of the other major: %v", p)
 	}
 }

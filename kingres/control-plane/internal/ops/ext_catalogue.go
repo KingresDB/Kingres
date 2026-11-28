@@ -569,6 +569,29 @@ func (o *Ops) onBlockers(name string, e extregistry.Entry, listed bool, f switch
 			}
 		}
 	}
+	// The settings that the extension needs, on every server where its libraries are loaded (where they are not, the blocker above says it).
+	var badSettings []string
+	why := ""
+	for _, s := range f.g.reachable() {
+		loaded := true
+		for _, l := range e.Preload {
+			loaded = loaded && hasLib(s.Preload, l)
+		}
+		if !loaded {
+			continue
+		}
+		for _, rs := range e.Settings {
+			if have, ok := s.Settings[rs.Name]; !ok || !rs.Holds(have) {
+				badSettings = append(badSettings, fmt.Sprintf("%s: %s must be %s (is %q)", s.Server, rs.Name, rs.Want(), have))
+				if why == "" {
+					why = rs.Why
+				}
+			}
+		}
+	}
+	if len(badSettings) > 0 {
+		out = append(out, mkBlocker(blkRequirement, "A setting that the extension needs does not have the required value. "+why, "Set it for the cluster on the Configuration page (a restart applies a setting that needs one), then try again.", ke004, "servers", badSettings...))
+	}
 	if len(missingPkg) > 0 {
 		out = append(out, mkBlocker(blkPackage, name+" is not in the package of a server.", "Install the KingresDB package that contains the extension on that server.", ke004, "servers", missingPkg...))
 	}

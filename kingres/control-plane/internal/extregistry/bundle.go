@@ -5,6 +5,7 @@ package extregistry
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -62,13 +63,18 @@ func validBundle(e Entry, w string, add func(string, ...any)) {
 			strings.Contains(f.Path, "..") || len(f.Path) <= len(ExtdirPrefix) {
 			add("%s: file path %q must start with $extdir/ and name a file below it", w, f.Path)
 		}
+		if f.Platform != "" && !platformRE.MatchString(f.Platform) {
+			add("%s: the platform %q of %q is not of the form os-arch", w, f.Platform, f.Path)
+		}
 		if !hex64(f.SHA256) {
 			add("%s: the sha256 of %q must be 64 lower-case hexadecimal characters", w, f.Path)
 		}
 		if _, ok := e.VersionsFor(f.Major); !ok {
 			add("%s: file %q is for major %d, which the entry does not list", w, f.Path, f.Major)
 		}
-		byMajor[f.Major] = true
+		if f.PlatformOf() == DefaultPlatform {
+			byMajor[f.Major] = true
+		}
 	}
 	if e.Bundled && !e.Contrib {
 		for _, v := range e.Versions {
@@ -104,11 +110,27 @@ func (e Entry) FilePaths() []string {
 	return out
 }
 
-// FilesFor returns the files the entry lists for a PostgreSQL major.
-func (e Entry) FilesFor(major int) []BundledFile {
+// DefaultPlatform is the platform of the files that name none: the Debian package and the image, built on Ubuntu 24.04 for amd64.
+const DefaultPlatform = "ubuntu24-amd64"
+
+var platformRE = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9_]+)+$`)
+
+// PlatformOf is the platform of a file.
+func (f BundledFile) PlatformOf() string {
+	if f.Platform == "" {
+		return DefaultPlatform
+	}
+	return f.Platform
+}
+
+// FilesFor returns the files the entry lists for a PostgreSQL major on the default platform (the one of the Debian package and the image).
+func (e Entry) FilesFor(major int) []BundledFile { return e.FilesForPlatform(major, DefaultPlatform) }
+
+// FilesForPlatform returns the files the entry lists for a major on a platform.
+func (e Entry) FilesForPlatform(major int, platform string) []BundledFile {
 	var out []BundledFile
 	for _, f := range e.Files {
-		if f.Major == major {
+		if f.Major == major && f.PlatformOf() == platform {
 			out = append(out, f)
 		}
 	}

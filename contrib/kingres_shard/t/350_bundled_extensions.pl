@@ -267,6 +267,27 @@ ok($n1->poll_query_until('postgres', q{SELECT count(*) >= 3 FROM public.cron_dis
 $n1->safe_psql('postgres', q{SELECT cron.unschedule('dist')});
 is($n2->safe_psql('postgres', q{SELECT count(*) = (SELECT count(*) FROM public.cron_dist) FROM public.cron_dist}), 't', '... and seen the same from another node');
 $n1->safe_psql('postgres', q{SELECT cron.unschedule('tick')});
+# the roles: a job is a way to run as a role without a login, so who may schedule and as whom is tested
+$n1->safe_psql('postgres', q{CREATE ROLE cron_user LOGIN; CREATE ROLE cron_nologin NOLOGIN; CREATE TABLE public.cron_who (who text, at timestamptz DEFAULT now()); GRANT INSERT ON public.cron_who TO cron_user, cron_nologin});
+sub as_role
+{
+	my ($role, $sql) = @_;
+	my ($rc, $out, $e) = run_sql($n1, $sql, extra_params => [ '-U', $role ]);
+	return ($rc, $out, $e);
+}
+my ($rrc, $rout, $rerr) = as_role('cron_user', q{SELECT cron.schedule('mine', '1 seconds', 'SELECT 1')});
+like($rerr, qr/permission denied for schema cron/, 'a role without USAGE on the schema cron cannot schedule');
+$n1->safe_psql('postgres', q{GRANT USAGE ON SCHEMA cron TO cron_user});
+($rrc, $rout, $rerr) = as_role('cron_user', q{SELECT cron.schedule('mine', '1 seconds', $$INSERT INTO public.cron_who (who) VALUES (current_user)$$)});
+is($rrc, 0, 'a role with USAGE on the schema cron can schedule');
+is($n1->safe_psql('postgres', q{SELECT username FROM cron.job WHERE jobname = 'mine'}), 'cron_user', '... as itself');
+($rrc, $rout, $rerr) = as_role('cron_user', q{SELECT cron.schedule_in_database('other_user', '1 seconds', 'SELECT 1', 'postgres', 'kingres')});
+is($n1->safe_psql('postgres', q{SELECT count(*) FROM cron.job WHERE jobname = 'other_user'}), '0', 'it cannot schedule a job for another role');
+ok($n1->poll_query_until('postgres', q{SELECT count(*) >= 1 FROM public.cron_who WHERE who = 'cron_user'}), 'its job runs as that role');
+$rerr = err_of($n1, q{SELECT cron.schedule_in_database('nologin', '1 seconds', 'SELECT 1', 'postgres', 'cron_nologin')});
+like($rerr, qr/role "cron_nologin" can not log in/, 'pg_cron refuses to schedule a job for a role that cannot log in; the pg_hba.conf rules do not apply to its jobs otherwise (background workers)');
+$n1->safe_psql('postgres', q{SELECT cron.unschedule(jobid) FROM cron.job WHERE jobname = 'mine'});
+$n1->safe_psql('postgres', q{REVOKE USAGE ON SCHEMA cron FROM cron_user; DROP TABLE public.cron_who; DROP ROLE cron_user; DROP ROLE cron_nologin});
 # one database only
 $n1->safe_psql('postgres', q{CREATE DATABASE other});
 my ($rc, $out);

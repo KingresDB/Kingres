@@ -127,7 +127,7 @@ second package that is pinned to the exact KingresDB version. The first list, ap
   fail the build. Network access is needed once per archive, to the official release URL; `KINGRES_EXT_CACHE=DIR` keeps the archives (each is checked again against its pinned SHA-256).
 - **Reproducibility and the compiler.** The files do not depend on the work directory (tested: three work directories of different length, same SHA-256), only on the pinned source, the headers
   of the build and the compiler and linker. The image is built in `ubuntu:24.04` pinned by digest with unpinned apt packages, so a new `gcc` or `binutils` of that release can change the bytes; the
-  build then fails the check against the registry, and the digests are pinned again from a new, tested release build (`KINGRES_EXT_UPDATE_DIGESTS=1` reads them; see the guide).
+  build then fails the check against the registry, and the digests are pinned again from a new, tested release build (`KINGRES_EXT_ALLOW_UNPINNED=1` reads them; see the guide).
   **The package and the image must carry the same bytes**, because one registry checks both: build both with the same compiler (the release script's builds on the host and in the container must agree).
 - **Tests as root.** `initdb` refuses to run as root, so the regression tests of an extension run in the build only when it is not root (the package build on the host runs them; the image build, which is
   root in a container, relies on the digests of the registry being those of the tested build).
@@ -840,7 +840,7 @@ extension versions and counts of those days. The current state is described abov
 pgvector 0.8.7, pg_cron 1.6.8, pgaudit 18.1 (PostgreSQL 18.7) and 19.0 (PostgreSQL 19.0), from the pinned archives:
 
 - Build on a developer installation of both majors: the regression tests of each extension pass (pgvector 14 of 14, pg_cron 1 of 1, pgaudit 1 of 1; the TAP tests of pgvector and pgaudit are not run: the installation has no TAP kit); rebuilt in other work directories, the files have the same SHA-256.
-- Release build (`docker build` of `docker/Dockerfile`, both majors, `ubuntu:24.04` pinned by digest): a first build with `KINGRES_EXT_UPDATE_DIGESTS=1` read the digests, a second without it passed the check against the registry; the ABI digests of the release profile are pinned and equal those of the assertion profile.
+- Release build (`docker build` of `docker/Dockerfile`, both majors, `ubuntu:24.04` pinned by digest): a first build with `KINGRES_EXT_ALLOW_UNPINNED=1` read the digests, a second without it passed the check against the registry; the ABI digests of the release profile are pinned and equal those of the assertion profile.
 - `extensions/test/check-bundled.sh --image` on both images: 63 checks, 0 failed (digests, links, documents, a server with the three libraries preloaded, an HNSW index scan, a pg_cron job, an audit line). It found that `pg_cron.so` did not find `libpq.so.5` in the image (fixed: a run path in the recipe).
 - `t/350_bundled_extensions.pl`: 116 tests on each major, passing (and `t/300` to `t/315` of the same suite on both majors). One test is a TODO: `check_cluster` reports a `mapGroup` extension as missing on the other nodes.
 - Not run: the Debian package of the extensions (`build-deb.sh` and `test-deb.sh` were not run with them), the compose test, and any cluster test of `kingresd` with the real files.
