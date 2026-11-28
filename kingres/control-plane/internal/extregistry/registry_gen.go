@@ -6,7 +6,7 @@
 package extregistry
 
 // GeneratedRevision is the revision of the file the registry was generated from.
-const GeneratedRevision = "1475445afeb32377"
+const GeneratedRevision = "06152eb49ece5a6d"
 
 // generated is the content of extensions.yaml.
 var generated = File{Revision: 1, Entries: []Entry{
@@ -82,7 +82,7 @@ var generated = File{Revision: 1, Entries: []Entry{
 			{Major: 18, Path: "$extdir/pg_cron/pg_cron--1.4-1--1.5.sql", SHA256: "a30958dc15b57919a63343c4ccc51d26c4df7a2716cc51787811bacd9e5adbaa"},
 			{Major: 18, Path: "$extdir/pg_cron/pg_cron--1.5--1.6.sql", SHA256: "af8553b6dcbaa7de25e340fc6967a1a12ebd910d42874f8e882208a795510bfa"},
 			{Major: 18, Path: "$extdir/pg_cron/pg_cron.control", SHA256: "4f040fceed11594458269d3c0db688fd4164f92bae0455c047323d68a3f71e1b"},
-			{Major: 18, Path: "$extdir/pg_cron/pg_cron.so", SHA256: "692159a6c630b6fb2813d7f69522b176b9c69130a8a88f5bb1cc29e9c463afb8"},
+			{Major: 18, Path: "$extdir/pg_cron/pg_cron.so", SHA256: "e709b964d60c37ba3a89d2daf47172865d055c36f53e9968461f48491fd3e1eb"},
 			{Major: 19, Path: "$extdir/pg_cron/pg_cron--1.0--1.1.sql", SHA256: "b6d3be0320445018d9ded3189a15427a9474167c6a3910a35f4ccefb4ff17a87"},
 			{Major: 19, Path: "$extdir/pg_cron/pg_cron--1.0.sql", SHA256: "48528d84b1cf07780207969169397ffbce2a16a3b723f1a4ac6021a2c8236fc5"},
 			{Major: 19, Path: "$extdir/pg_cron/pg_cron--1.1--1.2.sql", SHA256: "9308d2a5676e80f15dc8f7b255bfe022f06555440e7d7ae8c7869ff33266fca1"},
@@ -92,7 +92,7 @@ var generated = File{Revision: 1, Entries: []Entry{
 			{Major: 19, Path: "$extdir/pg_cron/pg_cron--1.4-1--1.5.sql", SHA256: "a30958dc15b57919a63343c4ccc51d26c4df7a2716cc51787811bacd9e5adbaa"},
 			{Major: 19, Path: "$extdir/pg_cron/pg_cron--1.5--1.6.sql", SHA256: "af8553b6dcbaa7de25e340fc6967a1a12ebd910d42874f8e882208a795510bfa"},
 			{Major: 19, Path: "$extdir/pg_cron/pg_cron.control", SHA256: "4f040fceed11594458269d3c0db688fd4164f92bae0455c047323d68a3f71e1b"},
-			{Major: 19, Path: "$extdir/pg_cron/pg_cron.so", SHA256: "8c622216eb031953414802bca1b47946c3d84234944a803edf64c8415b110559"},
+			{Major: 19, Path: "$extdir/pg_cron/pg_cron.so", SHA256: "7929eee2e26dae6ac3897736a7f8af241e73b04213d2c902ac7f448a5a34e551"},
 		},
 	},
 	{
