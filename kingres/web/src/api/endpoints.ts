@@ -838,6 +838,16 @@ export const endpoints = {
         body: {},
       }),
     ),
+  /** 0.35.0: the witnesses, the settings of their policy and the summary. */
+  listLedgerWitnesses: () => j(api.GET('/ledger/witnesses')),
+  addLedgerWitness: (body: S['LedgerWitnessCreate']) => j(api.POST('/ledger/witnesses', { body })),
+  updateLedgerWitness: (witnessId: number, body: S['LedgerWitnessUpdate']) =>
+    j(api.PATCH('/ledger/witnesses/{witnessId}', { params: { path: { witnessId } }, body })),
+  removeLedgerWitness: (witnessId: number) =>
+    j(api.DELETE('/ledger/witnesses/{witnessId}', { params: { path: { witnessId } } })),
+  updateLedgerWitnessSettings: (body: S['LedgerWitnessSettingsUpdate']) =>
+    j(api.PUT('/ledger/witness-settings', { body })),
+  getLedgerWitnessPolicy: () => j(api.GET('/ledger/witness-policy')),
   getLedgerAggregate: (databaseName: string, size?: number) =>
     j(
       api.GET('/databases/{databaseName}/ledger/aggregate', {

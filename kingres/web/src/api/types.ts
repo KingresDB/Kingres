@@ -172,3 +172,13 @@ export type DataTransferSettingsUpdate = S['DataTransferSettingsUpdate']
 export type ImportDatabaseRequest = S['ImportDatabaseRequest']
 export type CaEscrowStatus = S['CaEscrowStatus']
 export type CaEscrowRecipient = S['CaEscrowRecipient']
+
+// 0.35.0: the witnesses of the ledger.
+export type LedgerWitness = S['LedgerWitness']
+export type LedgerWitnessCreate = S['LedgerWitnessCreate']
+export type LedgerWitnessUpdate = S['LedgerWitnessUpdate']
+export type LedgerWitnessSettings = S['LedgerWitnessSettings']
+export type LedgerWitnessSettingsUpdate = S['LedgerWitnessSettingsUpdate']
+export type LedgerWitnessSummary = S['LedgerWitnessSummary']
+export type LedgerWitnessList = S['LedgerWitnessList']
+export type LedgerWitnessPolicy = S['LedgerWitnessPolicy']

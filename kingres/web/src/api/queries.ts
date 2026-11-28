@@ -138,6 +138,7 @@ export const keys = {
   ledgerSigning: ['ledgerSigning'] as const,
   ledgerPublication: ['ledgerPublication'] as const,
   ledgerAnchorTargets: ['ledgerAnchorTargets'] as const,
+  ledgerWitnesses: ['ledgerWitnesses'] as const,
   ledgerClientKeys: (name: string) => ['ledger', name, 'clientKeys'] as const,
   alerts: ['alerts'] as const,
   logs: ['logs'] as const,
@@ -703,6 +704,15 @@ export const useLedgerAnchorTargets = (enabled: MaybeRefOrGetter<boolean> = true
   useQuery({
     queryKey: keys.ledgerAnchorTargets,
     queryFn: endpoints.listLedgerAnchorTargets,
+    refetchInterval: every(POLL.normal),
+    enabled: computed(() => toValue(enabled)),
+  })
+
+/** 0.35.0: the witnesses of the ledger with the settings of their policy. */
+export const useLedgerWitnesses = (enabled: MaybeRefOrGetter<boolean> = true) =>
+  useQuery({
+    queryKey: keys.ledgerWitnesses,
+    queryFn: endpoints.listLedgerWitnesses,
     refetchInterval: every(POLL.normal),
     enabled: computed(() => toValue(enabled)),
   })

@@ -65,6 +65,9 @@ const LEDGER_TAB: Record<string, string | undefined> = {
   ledgerAnchorBehind: 'anchoring',
   ledgerAnchorFailed: 'anchoring',
   ledgerAnchorConflict: 'anchoring',
+  ledgerWitnessRefused: 'witnesses',
+  ledgerWitnessBelowThreshold: 'witnesses',
+  ledgerWitnessStale: 'witnesses',
   ledgerPublicationBehind: 'publication',
   ledgerChainDiverged: 'overview',
   ledgerGroupUnread: 'publication',
@@ -91,9 +94,11 @@ const ledgerLinkText = computed(() => {
     ? 'Signing keys of the ledger'
     : tab === 'anchoring'
       ? 'Anchoring of the ledger'
-      : tab === 'publication'
-        ? 'Publication of the ledger'
-        : 'Ledger page'
+      : tab === 'witnesses'
+        ? 'Witnesses of the ledger'
+        : tab === 'publication'
+          ? 'Publication of the ledger'
+          : 'Ledger page'
 })
 // 0.18.0: an alert about a time-partitioning policy names its table in the typed members `tableSchema` and `tableName` of the
 // subject and links to the partitions panel of that table. The names are used as they are: a name with a dot is unambiguous.

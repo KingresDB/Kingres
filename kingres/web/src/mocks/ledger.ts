@@ -13,7 +13,7 @@ import type { Ctx, Handler } from './http'
 import { createTask, mockConfig, nowIso } from './state'
 import type { DbRec, MockState } from './state'
 import { hex64, NOT_BUILT_YET, prefixLocked, signingKey, type Ledger7State } from './ledger-data'
-import { witnessHandlers } from './ledger-witness'
+import { aggregateWitnesses, witnessHandlers } from './ledger-witness'
 import {
   aggregateMembers,
   aggregateSummary,
@@ -970,8 +970,9 @@ export function ledgerHandlers(): Partial<Record<OperationId, Handler>> {
       const size = raw === null ? AGGREGATE_SIZE : Number(raw)
       if (!Number.isInteger(size) || size < 1 || size > AGGREGATE_SIZE)
         throw problem('not_found', 'No aggregate of this size was published.')
+      const summary = aggregateSummary(c.s, rec, size)
       return ok({
-        ...aggregateSummary(c.s, rec, size),
+        ...summary,
         members: aggregateMembers(c.s, rec, size),
         anchors: l7(c.s)
           .anchors.filter((a) => a.databaseName === rec.info.name && a.aggregateSize === size)
@@ -980,6 +981,7 @@ export function ledgerHandlers(): Partial<Record<OperationId, Handler>> {
             return a
           }),
         statement: l7(c.s).hostileText ?? STATEMENT,
+        ...aggregateWitnesses(c, summary.generatedAt),
       } satisfies S['LedgerAggregate'])
     },
     listLedgerAggregates: (c) => {

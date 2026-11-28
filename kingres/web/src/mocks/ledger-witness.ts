@@ -171,3 +171,33 @@ export function witnessHandlers(): Partial<Record<OperationId, Handler>> {
     },
   }
 }
+
+/**
+ * The members of an aggregate view that the witnesses add (contract 0.35.0). The mock has no checkpoint to cosign: every enabled witness
+ * counts as having cosigned the one it shows, which is enough to draw the section; nothing is added while no witness is enabled.
+ */
+export function aggregateWitnesses(
+  c: Ctx,
+  at: string,
+): Pick<S['LedgerAggregate'], 'witnessCosignatures' | 'witnessSummary'> {
+  const w = stateOf(c)
+  const enabled = w.items.filter((x) => x.enabled)
+  if (enabled.length === 0) return {}
+  const k = w.settings.threshold
+  return {
+    witnessCosignatures: enabled.map((x) => ({
+      witness: x.name,
+      time: at,
+      independent: x.independentOfLogOperator,
+      valid: true,
+    })),
+    witnessSummary: {
+      listed: enabled.length,
+      cosigned: enabled.length,
+      counted: k === 0 ? 0 : enabled.length,
+      threshold: k,
+      independent: enabled.filter((x) => x.independentOfLogOperator).length,
+      newest: at,
+    },
+  }
+}
