@@ -40,10 +40,10 @@ like(err_of($n1, q{ALTER EXTENSION pg_stat_statements ADD TABLE public.dr_t}), q
 like(err_of($n1, q{ALTER EXTENSION pg_stat_statements DROP VIEW pg_stat_statements_info}), qr/ERROR:  0A000: ALTER EXTENSION pg_stat_statements DROP is not allowed/, 'DROP of a member is refused');
 is($n1->safe_psql('postgres', q{SELECT count(*) FROM pg_depend d WHERE d.deptype = 'e' AND d.refobjid = (SELECT oid FROM pg_extension WHERE extname = 'pg_stat_statements') AND d.objid = 'public.dr_t'::regclass}), '0', '... the table is not a member');
 # an extension that the registry does not list is node-local and may be changed here
-$n2->safe_psql('postgres', "SET kingres_shard.allow_unlisted_extensions = on;\nCREATE EXTENSION pg_trgm");
-$n2->safe_psql('postgres', q{CREATE SCHEMA dr_s; ALTER EXTENSION pg_trgm SET SCHEMA dr_s});
-like(ext_at($n2, 'pg_trgm'), qr/\@dr_s$/, 'an unmanaged extension may be moved on its node');
-$n2->safe_psql('postgres', q{DROP EXTENSION pg_trgm; DROP SCHEMA dr_s});
+$n2->safe_psql('postgres', "SET kingres_shard.allow_unlisted_extensions = on;\nCREATE EXTENSION tcn");
+$n2->safe_psql('postgres', q{CREATE SCHEMA dr_s; ALTER EXTENSION tcn SET SCHEMA dr_s});
+like(ext_at($n2, 'tcn'), qr/\@dr_s$/, 'an unmanaged extension may be moved on its node');
+$n2->safe_psql('postgres', q{DROP EXTENSION tcn; DROP SCHEMA dr_s});
 $n1->safe_psql('postgres', q{SELECT kingres.switch_extension_off('pg_stat_statements'); DROP TABLE public.dr_t});
 
 # --- 2. DROP SCHEMA ... CASCADE and DROP OWNED take a managed extension: refused, the extension and its dependents stay on every node
@@ -68,15 +68,15 @@ is(err_of($n1, q{DROP OWNED BY dr_maker}), '', 'with the extension gone it goes 
 
 # --- 3. CREATE EXTENSION ... CASCADE makes what the registry does not list, or refuses
 $err = err_of($n1, q{CREATE EXTENSION kingres_fx_cascade CASCADE});
-like($err, qr/ERROR:  KE001: extension "pg_trgm" is not in the list of supported extensions/, 'a CASCADE that would make an unlisted extension is KE001');
-is(ext_at($n1, 'pg_trgm') . ext_at($n1, 'kingres_fx_cascade'), '', '... and neither was made (the statement rolled back)');
+like($err, qr/ERROR:  KE001: extension "tcn" is not in the list of supported extensions/, 'a CASCADE that would make an unlisted extension is KE001');
+is(ext_at($n1, 'tcn') . ext_at($n1, 'kingres_fx_cascade'), '', '... and neither was made (the statement rolled back)');
 $err = err_of($n1, q{CREATE EXTENSION kingres_fx_cascade2 CASCADE});
 like($err, qr/ERROR:  KE002: extension "kingres_fx_refused" is not supported: Fixture of the tests/, 'a CASCADE that would make a refused extension is KE002, not KE001');
 is(ext_at($n1, 'kingres_fx_refused') . ext_at($n1, 'kingres_fx_cascade2'), '', '... and neither was made');
 # one that is installed (the escape hatch, or there before the registry) is still updated on its node
-$n1->safe_psql('postgres', "SET kingres_shard.allow_unlisted_extensions = on;\nCREATE EXTENSION pg_trgm");
-unlike(err_of($n1, q{ALTER EXTENSION pg_trgm UPDATE}), qr/ERROR/, 'ALTER EXTENSION UPDATE of an unmanaged extension that is installed is not refused');
-$n1->safe_psql('postgres', q{DROP EXTENSION pg_trgm});
+$n1->safe_psql('postgres', "SET kingres_shard.allow_unlisted_extensions = on;\nCREATE EXTENSION tcn");
+unlike(err_of($n1, q{ALTER EXTENSION tcn UPDATE}), qr/ERROR/, 'ALTER EXTENSION UPDATE of an unmanaged extension that is installed is not refused');
+$n1->safe_psql('postgres', q{DROP EXTENSION tcn});
 
 # --- 4. add_node: a node that belongs to another cluster is refused before it is changed
 $n1->safe_psql('postgres', q{SELECT kingres.switch_extension_on('kingres_fx_pure')});

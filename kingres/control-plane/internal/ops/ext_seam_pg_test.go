@@ -72,7 +72,7 @@ func TestIntegrationClusterExtAgainstTheShardingExtension(t *testing.T) {
 		want problem.Code
 		run  func() error
 	}{
-		{"unlisted", problem.ExtensionNotListed, func() error { return ce.SwitchOn(ctx, "postgres", "pg_trgm", "", "") }},
+		{"unlisted", problem.ExtensionNotListed, func() error { return ce.SwitchOn(ctx, "postgres", "tcn", "", "") }},
 		{"refused", problem.ExtensionRefused, func() error { return ce.SwitchOn(ctx, "postgres", "citus", "", "") }},
 		{"a version that is not listed", problem.ExtensionNotListed, func() error { return ce.SwitchOn(ctx, "postgres", "plpgsql", "9.9", "") }},
 		{"an extension of KingresDB", problem.ExtensionRefused, func() error { return ce.SwitchOff(ctx, "postgres", "kingres_columnar") }},
