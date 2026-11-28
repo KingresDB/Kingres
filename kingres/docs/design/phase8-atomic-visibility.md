@@ -789,6 +789,16 @@ conditions of 7.1. Every public statement of the guarantee is the sentence of se
 3. **Harness P8-T** (9.1) on the cluster tests: nemeses as listed; checker; each negative control is a
    build flag that breaks one assumption and must make the harness fail. Includes the wall clock step,
    the process suspend, the failover-in-the-prepare-window, and the **evidence missing** cases of 7.
+   **Built (branch `p8-harness`, `kingres/control-plane/internal/avharness`, README there):** the history format and the checker
+   (fractured read, torn group, aborted, unknown, future and duplicate values, stale and regressed reads, resurrected rows,
+   lost write, lost delete, partial final state; causal inversion as information only), the workload (unique-key inserts that
+   span two to four groups, distributed deletes, four read shapes and four write shapes), the nemeses (kill of kingresd and of
+   the instance, process pause, VM pause with a jump of the wall and boot clocks and not of the monotonic clock, wall clock
+   step, kingresd partition, hold and kill at every commit fault point, failover) and the negative controls: seeded histories,
+   a fake store with switchable bugs, and the real cluster, which must report fractures on a build without atomic visibility
+   (`KINGRES_AV_EXPECT`). Not possible here without root: a packet-filter cut between PostgreSQL ports (the instance pause is
+   the data-plane cut) and a step of the host clock (the clock shim moves one instance's clocks). Still to build with P8-1 and
+   later: the gap nemeses, the mutant builds as build flags, the enforce switch in the scenarios, expectations on the error codes.
 4. **Spike P8-S** (before the protocol is built into `kingres_shard`): the snapshot swap in
    `ExecutorStart_hook` on PG18 and PG19, with cassert; the candidate **registered**; parallel query under
    the swapped snapshot (the assert of `execParallel.c`); the helper session; the report function; the
@@ -831,7 +841,7 @@ an independent review** (9.1).
 | # | Increment | Size | Depends on | Touches `kingres_shard` files used by other lines? |
 |---|---|---|---|---|
 | P8-M | The model with its mutants m1 to m30 (11.1): **done** (`p8-impl`, `kingres/research/phase8-model`), its findings F1 to F5 are taken in this revision | S to M | none | no |
-| P8-T | The harness: nemeses, twin-row detector, negative controls, wall-clock step, process suspend, gap nemeses | L | P8-M (a fake store at first) | no (cluster test code) |
+| P8-T | The harness: nemeses, fracture detector (unique-key inserts instead of twin rows), negative controls, wall-clock step, process suspend: **built** (`p8-harness`, section 11.3); gap nemeses and mutant builds follow with P8-1 | L | P8-M (a fake store at first) | no (cluster test code) |
 | P8-S | **Spike** on stock PG18 and PG19 in a scratch extension (11.4): **done** (`p8-impl`, `kingres/research/phase8-spike`), with the correction F-S1 and the registry of 4.4; decision gate below | M | P8-M | no |
 | P8-1 | `kingres_shard` 0.11 SQL: `dtx_member`, `av_state`, `av_report`, `mono_us`, garbage with participant confirmation; **record mode** in the prepare batch and the origin; `dtx_window` and its action; recovery interval | M | the model and the spike (done) and this revision (F1 to F5, F-S1) | small commits in `node_conn.c`, `recovery.c` and the 0.11 SQL: after the phase 15 and joins merges |
 | P8-2 | Reader: rounds, report, validate, retake-all, helper sessions with the session role and guard, snapshot swap, **observe (shadow)** mode, metrics, EXPLAIN (new files `atomic_read.c`, `atomic_report.c`) with small hook-ins at the fragment start (`fragment_scan.c`) and in `node_conn.c` | L | P8-1 | yes, small: after the merges |
