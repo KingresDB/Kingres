@@ -85,6 +85,7 @@ SELECT proname FROM members
  timepart__dist_kinds
  timepart__eff
  timepart__exec_direct
+ timepart__feature_guard
  timepart__is_sealed
  timepart__key_info
  timepart__lock_timeout
@@ -118,7 +119,7 @@ SELECT proname FROM members
  timepart_interval_parts
  timepart_part_name
  timepart_retire_one
-(52 rows)
+(53 rows)
 
 -- The policy and the history are shown to a role through security_barrier
 -- views (the rows of the tables it owns); the base tables and the lock table

@@ -5,7 +5,7 @@
 
 Time partitioning of ordinary and of distributed tables for KingresDB (a thin
 fork of PostgreSQL; one install script serves PostgreSQL 18.7 and 19.0),
-extension version 0.3 (`default_version` in `kingres_timepart.control`). For a
+extension version 0.4 (`default_version` in `kingres_timepart.control`). For a
 table partitioned by `RANGE` on a time column it:
 
 - creates the partitions for a period ahead (`create_ahead`);
@@ -1230,10 +1230,14 @@ no distributed table and the functions below see none.
 ## Upgrade path
 
 The scripts of the directory are `kingres_timepart--0.1.sql`,
-`kingres_timepart--0.2.sql` and `kingres_timepart--0.3.sql` (install scripts) and
-`kingres_timepart--0.1--0.2.sql` and `kingres_timepart--0.2--0.3.sql` (upgrade
-scripts). The default version is 0.3, and `ALTER EXTENSION kingres_timepart
-UPDATE` from 0.1 goes through 0.2 to 0.3. There is no direct `0.1--0.3` script.
+`kingres_timepart--0.2.sql`, `kingres_timepart--0.3.sql` and `kingres_timepart--0.4.sql` (install scripts) and
+`kingres_timepart--0.1--0.2.sql`, `kingres_timepart--0.2--0.3.sql` and `kingres_timepart--0.3--0.4.sql` (upgrade
+scripts). The default version is 0.4, and `ALTER EXTENSION kingres_timepart
+UPDATE` from 0.1 goes through 0.2 and 0.3 to 0.4. There is no direct `0.1--0.3` script.
+
+Version 0.4 adds the feature lock of phase 15: `kingres_timepart--0.3--0.4.sql` and the install script
+`kingres_timepart--0.4.sql` (made by `mk-install-script.sh` from the 0.3 install script and the 0.3--0.4 script;
+`kingres_timepart--0.3.sql` is released and no longer generated) add `kingres.timepart__feature_guard()`. See "The feature lock".
 
 Version 0.3 adds the distributed tables: `ALTER EXTENSION kingres_timepart
 UPDATE` runs `kingres_timepart--0.2--0.3.sql` and a new installation runs
@@ -1282,6 +1286,17 @@ a development build made before those fixes needs `DROP EXTENSION` and
 `CREATE EXTENSION` (the policies are in the extension's own tables: dump them
 first). Once a version is released, a change to its script is a new version with
 an upgrade script.
+
+## The feature lock
+
+When `kingres_shard` 0.10 is installed in the database and an extension that it manages locks the feature `timepart`
+(`kingres.feature_locked('timepart')` names it; design/extension-management-phase15.md, "Feature sets and mutual locks"),
+the entry points that make or run a policy refuse with SQLSTATE `KE007`, the extension named in the message, its reason in the
+DETAIL and the remedy in the HINT: `timepart_set_policy`, `create_time_partitions`, `drop_old_time_partitions`, `timepart_adopt`
+and `timepart_begin_run`. Reading, `timepart_unset_policy` and the functions of a run that has begun stay open, so a lock never
+stops the clean-up of what exists. Without `kingres_shard` (or before its 0.10) nothing is locked and the functions behave as in 0.3.
+The guard (`kingres.timepart__feature_guard()`) reads the lock without the shared feature lock of `kingres_shard`: an action that
+starts while an extension is being switched on may still see the state before the switch.
 
 ## Limits
 
@@ -1466,7 +1481,7 @@ schema; a name of multibyte letters with two indexes; another table access
 method; a partition off the grid in the convert phase of a run; a superuser
 that switched to the owner; the helper that knows the ledger and distributed
 tables, and that it answers only about the table and its own partitions; a `NOT ENFORCED` check carried both ways; a default partition that is itself partitioned; a partition dropped between the plan and the block), `timepart_drop` (`DROP EXTENSION` and `CREATE EXTENSION`, also where
-the user has objects of the same names), and `upgrade` (0.1 and 0.2 to 0.3 against a new installation of 0.3)).
+the user has objects of the same names), and `upgrade` (0.1, 0.2 and 0.3 to 0.4 against a new installation of 0.4)).
 `timepart_convert` needs `kingres_columnar` in the installation and preloaded
 (`kingres_timepart.conf` does it; for a build outside the tree, install
 `kingres_columnar` 0.2 first). Every one passes an `as_of` time; none reads the clock. `t/` holds the TAP tests:
