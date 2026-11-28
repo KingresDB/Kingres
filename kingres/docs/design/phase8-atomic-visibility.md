@@ -332,10 +332,21 @@ start, so a value is only compared within one boot.
 
 **Garbage (M1, M8).** A row is deleted only when **all** hold: it is older than
 `kingres_shard.dtx_member_retention` (default **60 s**, never less than `2 * Wt`); its transaction is not
-prepared on this node; **its xid is below the oldest xmin of every open snapshot of the node (F1:
-`GetOldestNonRemovableTransactionId`, the horizon vacuum uses), because a reader's snapshot can still have
-the transaction in progress and the gap lookup by xid with a fresh snapshot would no longer find the row;**
-and every other participant group (from `parts`) confirms, in the same pass of the
+prepared on this node; **its xid is below the oldest xmin of the open snapshots at EVERY participant group, not only at this
+node (F1, repaired after the model's `-text-horizon` trace: `GetOldestNonRemovableTransactionId`, the horizon
+vacuum uses)**. Reason: a reader's snapshot taken at one group can still have the transaction in progress
+while another group's own horizon has passed it; if that other group deletes its row, the reader's later
+snapshot of it sees D committed with no row, the lookup misses, and the group shows D while the first does
+not (19 steps in the model). **How the horizons are gathered:** in the same confirmation round trip of the
+garbage pass below, each participant answers for D one of: *prepared* (do not delete); *row present, its xid
+of D is below my current horizon* (a value read at the time of the answer; horizons only advance, so the
+answer stays true); *row present, xid not yet below my horizon* (do not delete); or *no row* (it already
+passed this test, because it deleted only after all answered; a missing row at a participant that was never
+ready is excluded by the readiness rule). **A node deletes its own row only when every participant, itself
+included, answered one of the two "passed" answers**; the deletion waits otherwise, so a long open snapshot
+at any group delays the deletion at all of them. A participant that does not answer (dead) is handled below
+(the cap and the removal task). Also
+every other participant group (from `parts`) confirms, in the same pass of the
 recovery worker, that it has no prepared transaction with that `dtx_id` (recovery already connects to
 every primary). A row is therefore never removed while its transaction is in doubt at any participant.
 Size: at 5 000 distributed transactions per second, 3 participants, 60 s, about 300 000 rows per node
@@ -765,7 +776,7 @@ conditions of 7.1. Every public statement of the guarantee is the sentence of se
    old version) with a lookup miss read as "invisible" (H3); (m18) a snapshot of level 3 older than the
    statement start (H4); (m19) retention deleting a row while the transaction is in doubt at another
    participant (M1); (m20) a clock freeze or suspend between acquisitions with `CLOCK_MONOTONIC` (M6);
-   (m21) the origin not updating `last_prepare_mono` (M7); (m22) a gap or a different setting (version, `record`, `dtx_window`, `dtx_window_action`) at a node that is not in the statement (N1); (m23) an overrun transaction decided before the switch to `enforce` (N2); (m24) a sticky clock anomaly never recovering, and the opposite, an anomaly ignored (N3); (m25) a row cap that removes evidence without making the cluster not ready (N4); (m26) a stale ready after a promotion to a lagging standby (N5); and the four findings of the model (named in its README F1 to F4; here as mutants of the repaired protocol) (m27) retention deleting a row while an open snapshot still has the transaction in progress (F1); (m28) a group counted ready for exactly `slop` or less (F2); (m29) `ready` read only under the snapshot, and a row cap that removes before it marks not ready (F3); (m30) pending taken from `xip` (F4).** F5 is not a mutant but a specification (the gid).
+   (m21) the origin not updating `last_prepare_mono` (M7); (m22) a gap or a different setting (version, `record`, `dtx_window`, `dtx_window_action`) at a node that is not in the statement (N1); (m23) an overrun transaction decided before the switch to `enforce` (N2); (m24) a sticky clock anomaly never recovering, and the opposite, an anomaly ignored (N3); (m25) a row cap that removes evidence without making the cluster not ready (N4); (m26) a stale ready after a promotion to a lagging standby (N5); and the four findings of the model (named in its README F1 to F4; here as mutants of the repaired protocol) (m27) retention deleting a row while an open snapshot **at any participant group** still has the transaction in progress (F1, the horizon of one group only is the mutant `-text-horizon` of the model, a fracture in 19 steps); (m28) a group counted ready for exactly `slop` or less (F2); (m29) `ready` read only under the snapshot, and a row cap that removes before it marks not ready (F3); (m30) pending taken from `xip` (F4).** F5 is not a mutant but a specification (the gid).
    **Notes from the model (branch `p8-impl`, `kingres/research/phase8-model`):** the protocol has no violation in any scenario
    and 23 of the 26 mutants are caught alone. **m7, m11 and m16 are masked by redundant rules** (the
    invisibility rule of F4 hides m7; `young` hides m11; readiness after a promotion hides m16) and are caught only together with the removal of the
@@ -981,7 +992,7 @@ The model passes only with repairs; the spike corrects the hook. Each finding an
 | Finding | Answer | Where |
 |---|---|---|
 | F4 / F-S2 pending from `xip` is unsound (a prepared transaction at or above `xmax` is invisible and not in `xip`) | Pending is every prepared transaction invisible in the snapshot (`pg_visible_in_snapshot`) plus every member row visible with the latest snapshot and invisible in this one; 1.2 item 5, 4.6 case 1 and 9.3 row 8 corrected; mutant m30 | 1.2, 4.2, 4.6, 9.3 |
-| F1 retention vs open snapshots | A row is deleted only when its xid is below the oldest xmin of every open snapshot (`GetOldestNonRemovableTransactionId`); mutant m27 | 4.1 Garbage, 9.3 |
+| F1 retention vs open snapshots | A row is deleted only when D's xid is below the oldest xmin of the open snapshots **at every participant group** (`GetOldestNonRemovableTransactionId` of each, gathered in the confirmation round trip; the deletion waits for all, with the dead-participant handling and the cap of 4.1); the first text (this node's horizon only) fractured in 19 steps in the model (`-text-horizon`, `p8-impl` 5484320f70); mutant m27 | 4.1 Garbage, 9.3 |
 | F2 a group re-marked ready inside a round that began before the flip | A group counts only when ready for **more than** `slop` at the snapshot (`ready_age`, strictly); mutant m28 | 4.2, 4.3 step 2 |
 | F3 the row cap removes a row after a snapshot while `ready` under the snapshot is still true | The report reads `ready` also at the call, both must be true; the cap marks not ready before it removes; mutant m29 | 4.1, 4.2 |
 | F5 where `parts` of a prepared transaction come from | The origin writes the participant group ids into the gid (a component before the target, covered by the tag, up to `av_max_parts` = 16, more is rolled back with an error); the dirty-read alternative is rejected with reasons; the real gid format is stated in 1.1 | 4.1, 1.1 |
