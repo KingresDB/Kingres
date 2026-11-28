@@ -73,7 +73,7 @@ is passed into the build, `source_date_epoch_from_changelog` is 0 so the date of
 name, owners are root, the payload compression is fixed and the paths of the build are fixed (`/src`, `/work`). Two builds of the
 same commit with the same builder image and the same dnf packages (gcc, glibc-devel, binutils, rpm-build, xz) gave the same package:
 `check-reproducible.sh` builds twice without the Docker cache and compares the files with `cmp` (PG18, 2026-11-28, commit `34ef8d574e` of branch `rpm`: identical, SHA-256
-`4015c517...f672`). The dnf packages are the updates of AlmaLinux 9 at the time of the build and are **not pinned** (an exact-version
+`4015c517550ce76e6d92b1e55a0df10a57777a1e6e74183d71fcbb972563f672`; PG19, 2026-11-28, the `kingres-19` tree with this packaging: identical, SHA-256 `89c2b40acdf453db90f9ccd3c705d07cda82cedcd816e8c53cc98139fef15aa2`). In both runs the build time in the package was the commit time. The dnf packages are the updates of AlmaLinux 9 at the time of the build and are **not pinned** (an exact-version
 list would stop working when the mirrors drop those versions), so the same commit built a month later may give a different `postgres`
 or a different package; the proof is for one state of the builder, not for all time.
 
