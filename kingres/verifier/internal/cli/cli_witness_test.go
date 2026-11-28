@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/KingresDB/Kingres/kingres/verifier/internal/checkpoint"
 	"github.com/KingresDB/Kingres/kingres/verifier/internal/signednote"
 	"github.com/KingresDB/Kingres/kingres/verifier/internal/testdir"
 	"github.com/KingresDB/Kingres/kingres/verifier/internal/trust"
@@ -463,41 +464,73 @@ func TestBundleUnderAPolicyNeedsAWitnessedAggregateThatCoversTheChains(t *testin
 // An aggregate log that an epoch change closed need not be cosigned at its head (after a restore the witnesses hold a larger tree than the
 // log has): the bundle verifies when a witnessed aggregate log of the same bundle says it closed it, and fails when none does.
 func TestABundleWithAClosedAggregateLogNeedsTheWitnessedLogThatClosedIt(t *testing.T) {
-	for _, names := range []bool{true, false} {
-		w, a, b := stdWorld(t)
-		ws := newTestWitnesses(3)
-		setPolicy(t, w.trust, ws, 3, 24*time.Hour)
-		oldOrigin := w.prefix + "/a/" + w.aggID
-		// the new epoch: another aggregate log, its checkpoint carries the lines of the closing statement and the cosignatures
-		sum := sha256.Sum256([]byte("the aggregate id of epoch 2"))
-		w.aggID = hex.EncodeToString(sum[:])
-		w.leaves, w.aggEnc = nil, nil
-		w.appendRound(10_000_000, member(a, 3, 0), member(b, 2, 0))
-		w.appendRound(20_000_000, member(a, 5, 0), member(b, 3, 0))
-		rel := "a/" + w.aggID
-		origin := w.prefix + "/" + rel
-		raw, err := os.ReadFile(w.logDir(rel) + "/checkpoint")
-		if err != nil {
-			t.Fatal(err)
-		}
-		text := strings.SplitN(string(raw), "\n\n", 2)[0] + "\n"
-		if names {
-			cl := witness.Closing{Old: oldOrigin, Size: 7, Root: refMTH(a.leaves[:3]), New: origin, Epoch: 2}
-			text += strings.Join(cl.Extensions(), "\n") + "\n"
-		} else {
-			text += "epoch 2\n"
-		}
-		note := signText(text, origin, w.s1)
-		note = cosign(t, note, ws, same(time.Date(2026, 11, 19, 11, 30, 0, 0, time.UTC), 3))
-		w.put(rel+"/checkpoint", []byte(note))
-		w.bundleJSON()
-		if names {
-			out := wantRun(t, 0, w.bundleArgs(), "VERIFIED:")
-			if !strings.Contains(out, "accepted because a witnessed aggregate log of this run says it closed it") {
+	// what the closes line says about the old log: its exact head (accepted), or anything else (refused: the witnesses recorded one head)
+	for _, tc := range []struct {
+		name string
+		mode string // "exact", "names" (the epoch line only), "root" (another root), "larger" (the old log is shorter than the closed head), "smaller" (the old log is longer)
+		ok   bool
+	}{
+		{"the exact head", "exact", true},
+		{"no closes line", "names", false},
+		{"another root at the size", "root", false},
+		{"the old log is shorter than the closed head", "larger", false},
+		{"the old log is longer than the closed head", "smaller", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, a, b := stdWorld(t)
+			ws := newTestWitnesses(3)
+			setPolicy(t, w.trust, ws, 3, 24*time.Hour)
+			oldOrigin := w.prefix + "/a/" + w.aggID
+			oldRaw, err := os.ReadFile(w.logDir("a/"+w.aggID) + "/checkpoint")
+			if err != nil {
+				t.Fatal(err)
+			}
+			oldCP, err := checkpoint.Parse([]byte(strings.SplitN(string(oldRaw), "\n\n", 2)[0] + "\n"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			// the new epoch: another aggregate log, its checkpoint carries the lines of the closing statement and the cosignatures
+			sum := sha256.Sum256([]byte("the aggregate id of epoch 2"))
+			w.aggID = hex.EncodeToString(sum[:])
+			w.leaves, w.aggEnc = nil, nil
+			w.appendRound(10_000_000, member(a, 3, 0), member(b, 2, 0))
+			w.appendRound(20_000_000, member(a, 5, 0), member(b, 3, 0))
+			rel := "a/" + w.aggID
+			origin := w.prefix + "/" + rel
+			raw, err := os.ReadFile(w.logDir(rel) + "/checkpoint")
+			if err != nil {
+				t.Fatal(err)
+			}
+			text := strings.SplitN(string(raw), "\n\n", 2)[0] + "\n"
+			cl := witness.Closing{Old: oldOrigin, Size: oldCP.Size, Root: oldCP.Root, New: origin, Epoch: 2}
+			switch tc.mode {
+			case "root":
+				cl.Root[0] ^= 1
+			case "larger":
+				cl.Size++
+			case "smaller":
+				cl.Size--
+			}
+			if tc.mode == "names" {
+				text += "epoch 2\n"
+			} else {
+				text += strings.Join(cl.Extensions(), "\n") + "\n"
+			}
+			note := signText(text, origin, w.s1)
+			note = cosign(t, note, ws, same(time.Date(2026, 11, 19, 11, 30, 0, 0, time.UTC), 3))
+			w.put(rel+"/checkpoint", []byte(note))
+			w.bundleJSON()
+			if tc.ok {
+				out := wantRun(t, 0, w.bundleArgs(), "VERIFIED:")
+				if !strings.Contains(out, "at exactly this size and root") {
+					t.Fatalf("%s", out)
+				}
+				return
+			}
+			out := wantRun(t, 1, w.bundleArgs(), "witnesses")
+			if tc.mode != "names" && !strings.Contains(out, "the witnesses did not record it") {
 				t.Fatalf("%s", out)
 			}
-		} else {
-			wantRun(t, 1, w.bundleArgs(), "witnesses")
-		}
+		})
 	}
 }

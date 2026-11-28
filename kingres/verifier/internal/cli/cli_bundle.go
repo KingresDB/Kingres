@@ -183,6 +183,7 @@ func (e *env) bundleVerifyRun(r *result, a bundleVerifyArgs) outcome {
 	var inc []string
 	addInc := func(o outcome) { inc = append(inc, o.missing...) }
 	aggMembers := map[string]map[string]uint32{} // aggregate id -> chain id -> epoch of a member of its last leaf
+	aggChecked := map[string]map[string]bool{}   // aggregate id -> "chain:epoch" of the members that were checked against their chain log
 	aggOrigin := map[string]string{}
 	nChains, nAggs := 0, 0
 	bc := newBundleChains()
@@ -268,6 +269,14 @@ func (e *env) bundleVerifyRun(r *result, a bundleVerifyArgs) outcome {
 				m[hex.EncodeToString(mb.ChainID[:])] = mb.Epoch
 			}
 			aggMembers[fl.spec.id] = m
+			// coverage counts only the members that verifyAggregate checked against the signed chain log (rep.checked), not every name in the leaf
+			ck := map[string]bool{}
+			for mk, ok := range rep.checked {
+				if ok {
+					ck[hex.EncodeToString(mk.chain[:])+":"+strconv.FormatUint(uint64(mk.epoch), 10)] = true
+				}
+			}
+			aggChecked[fl.spec.id] = ck
 			aggOrigin[fl.spec.id] = rep.log.cp.Origin
 		}
 		aggLogs = append(aggLogs, rep.log)
@@ -289,11 +298,11 @@ func (e *env) bundleVerifyRun(r *result, a bundleVerifyArgs) outcome {
 				continue
 			}
 			covered := false
-			for aid, m := range aggMembers {
+			for aid := range aggMembers {
 				if _, deferred := p.deferred[aggOrigin[aid]]; deferred {
 					continue // a log that does not meet the policy covers nothing
 				}
-				if _, ok := m[fl.spec.id]; ok {
+				if aggChecked[aid][fl.spec.id+":"+strconv.FormatUint(fl.spec.epoch, 10)] {
 					covered = true
 				}
 			}

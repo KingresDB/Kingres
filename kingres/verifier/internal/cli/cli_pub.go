@@ -16,6 +16,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/verifier/internal/signednote"
 	"github.com/KingresDB/Kingres/kingres/verifier/internal/tlog"
 	"github.com/KingresDB/Kingres/kingres/verifier/internal/trust"
+	"github.com/KingresDB/Kingres/kingres/verifier/witness"
 )
 
 // The commands of phase 7 step 7 (aggregate, bundle, monitor, trust follow, proof with a log leg)
@@ -100,8 +101,8 @@ type pubInputs struct {
 	// change closed need not be cosigned at its head; deferred holds those logs and closedOrigins the origins that witnessed aggregate logs of
 	// the run name in a closes line. The run decides at its end.
 	deferWitness  bool
-	deferred      map[string]error
-	closedOrigins map[string]bool
+	deferred      map[string]deferredLog
+	closedOrigins map[string]witness.Closing
 }
 
 // loadPubInputs reads --trust and --now and opens the source. A problem is an input error.

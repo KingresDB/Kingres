@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/KingresDB/Kingres/kingres/verifier/internal/checkpoint"
+	"github.com/KingresDB/Kingres/kingres/verifier/internal/merkle"
 	"github.com/KingresDB/Kingres/kingres/verifier/internal/signednote"
 	"github.com/KingresDB/Kingres/kingres/verifier/witness"
 )
@@ -182,9 +183,9 @@ func (in *logInputs) judgeWitnesses(note []byte, cp *checkpoint.Checkpoint) ([]s
 		err := &checkpoint.Error{Step: "witnesses", Err: errors.New(o.Reason())}
 		if in.spec.kind == "aggregate" && in.pub != nil && in.pub.deferWitness {
 			if in.pub.deferred == nil {
-				in.pub.deferred = map[string]error{}
+				in.pub.deferred = map[string]deferredLog{}
 			}
-			in.pub.deferred[cp.Origin] = err
+			in.pub.deferred[cp.Origin] = deferredLog{err: err, size: cp.Size, root: cp.Root}
 			return append(notes, "witnesses: this aggregate log does not meet the policy ("+o.Reason()+"); it is accepted only if a witnessed aggregate log of this run names it as closed by an epoch change, which is decided at the end of the run"), nil
 		}
 		return notes, err
@@ -259,12 +260,12 @@ func (p *pubInputs) noteClosedOrigins(cp *checkpoint.Checkpoint) {
 		return
 	}
 	if p.closedOrigins == nil {
-		p.closedOrigins = map[string]bool{}
+		p.closedOrigins = map[string]witness.Closing{}
 	}
-	p.closedOrigins[info.Closes.Old] = true
+	p.closedOrigins[info.Closes.Old] = *info.Closes
 }
 
-// settleDeferred is the end of a run that deferred aggregate logs: each one that does not meet the policy must be named as closed by a
+// settleDeferred is the end of a run that deferred aggregate logs: each one that does not meet the policy must be named, with its exact size and root, as closed by a
 // witnessed aggregate log of the run, else the run fails at the step witnesses with the reason the policy gave.
 func (p *pubInputs) settleDeferred() (notes []string, err error) {
 	origins := make([]string, 0, len(p.deferred))
@@ -273,10 +274,25 @@ func (p *pubInputs) settleDeferred() (notes []string, err error) {
 	}
 	sort.Strings(origins)
 	for _, o := range origins {
-		if !p.closedOrigins[o] {
-			return notes, &checkpoint.Error{Step: "witnesses", Err: fmt.Errorf("%s: %w", o, p.deferred[o])}
+		c, named := p.closedOrigins[o]
+		d := p.deferred[o]
+		if !named {
+			return notes, &checkpoint.Error{Step: "witnesses", Err: fmt.Errorf("%s: %w", o, d.err)}
 		}
-		notes = append(notes, "witnesses: the aggregate log "+o+" does not meet the policy at its head and is accepted because a witnessed aggregate log of this run says it closed it by an epoch change; what it holds above the size the witnesses cosigned is declared lost, and this run did not check that")
+		// Naming the origin is not enough: the witnesses recorded the closing statement for ONE head, and only a checkpoint equal to it
+		// is covered by that record. A fork, a rewrite, a shorter log (this run carries no consistency proof to the closed head) and a
+		// longer one (the tail the epoch change declared lost) are the old log the witnesses exist to stop.
+		if d.size != c.Size || d.root != c.Root {
+			return notes, &checkpoint.Error{Step: "witnesses", Err: fmt.Errorf("%s: a witnessed aggregate log of this run says it closed this origin at size %d with root %x, and the checkpoint of the bundle has size %d and root %x, so the witnesses did not record it: %w", o, c.Size, c.Root[:8], d.size, d.root[:8], d.err)}
+		}
+		notes = append(notes, "witnesses: the aggregate log "+o+" does not meet the policy at its head and is accepted because a witnessed aggregate log of this run says it closed it by an epoch change at exactly this size and root (the head the witnesses recorded); the tail above it that the epoch change declared lost is not in this log")
 	}
 	return notes, nil
+}
+
+// deferredLog is an aggregate log that did not meet the policy at its head: the error, and the checkpoint that was judged.
+type deferredLog struct {
+	err  error
+	size uint64
+	root merkle.Hash
 }
