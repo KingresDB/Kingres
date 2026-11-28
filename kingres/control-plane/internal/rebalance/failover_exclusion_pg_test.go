@@ -394,3 +394,58 @@ func TestSchemaMovesAndServerChangesExcludeEachOtherInTheDatabase(t *testing.T) 
 		e.setState(t, sid, "done")
 	}
 }
+
+// Migration 0046: the tasks of the preload list (preload.update, preload.check) and the tasks that change the servers or the configuration exclude each other
+// (KX008 for the preload task, KX009 for the other); an ended task frees the way.
+func TestPreloadTasksExcludeServerAndConfigTasksInTheDatabase(t *testing.T) {
+	e := newEnvNoTask(t)
+	ctx := context.Background()
+	insert := func(kind, subject, state string) (int64, error) {
+		var id int64
+		err := e.sys.QueryRow(ctx, `INSERT INTO kingres_cp.task (kind, state, subject_type, subject_id, created_by) VALUES ($1, $2, 'x', $3, 'test') RETURNING id`, kind, state, subject).Scan(&id)
+		return id, err
+	}
+	code := func(err error) string {
+		var pe *pgconn.PgError
+		if errors.As(err, &pe) {
+			return pe.Code
+		}
+		return "none"
+	}
+	others := []string{"server.add", "server.remove", "server.leave", kindFailover, kindRestore, "config.restart", "config.apply"}
+	for _, p := range []string{"preload.update", "preload.check"} {
+		for _, o := range others {
+			oid, err := insert(o, o, "running")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := insert(p, p, "pending"); code(err) != "KX008" {
+				t.Fatalf("%s while %s runs: %v", p, o, err)
+			}
+			e.setState(t, oid, "paused")
+			if _, err := insert(p, p, "pending"); code(err) != "KX008" {
+				t.Fatalf("%s while a paused %s: %v", p, o, err)
+			}
+			e.setState(t, oid, "done")
+			pid, err := insert(p, p, "running")
+			if err != nil {
+				t.Fatalf("%s after %s ended: %v", p, o, err)
+			}
+			if _, err := insert(o, o, "pending"); code(err) != "KX009" {
+				t.Fatalf("%s while %s runs: %v", o, p, err)
+			}
+			e.setState(t, pid, "done")
+		}
+		// a task that has nothing to do with them lives beside a preload task
+		pid, err := insert(p, p, "running")
+		if err != nil {
+			t.Fatal(err)
+		}
+		did, err := insert("database.create", "db", "running")
+		if err != nil {
+			t.Fatalf("a database task beside %s: %v", p, err)
+		}
+		e.setState(t, pid, "done")
+		e.setState(t, did, "done")
+	}
+}

@@ -2057,6 +2057,115 @@ the elements of an array.
 Switch: `kingres_shard.enable_partial_aggregation` (on; `enable_pushdown` is the master switch).  `DEBUG1` says why a
 statement is not split.
 
+## Extension management (phase 15, version 0.10)
+
+The design is [extension-management-phase15.md](../../kingres/docs/design/extension-management-phase15.md) and [ADR 0029](../../kingres/docs/adr/0029-third-party-extensions-come-from-a-registry-and-are-installed-cluster-wide.md)
+(the ADR is still Proposed). Version 0.10 is the extension side of that design: increments 1, 2, 3b and the `add_node` part of the design. The control plane
+(`kingresd`, contract 0.35.0) calls it; a person with `psql` gets the same answers.
+
+**The registry** is compiled into the library (`src/ext_registry.h`, generated from `kingres/extensions/extensions.yaml` together with the Go copy that `kingresd` embeds;
+`kingres.extension_registry_version()` is its revision and `check_cluster` reports `registry_differs` when two nodes run another build). `kingres.supported_extensions`
+shows it: name, status (`supported`, `localOnly`, `refused`), placement, the versions of this major, the reason and the component a refused entry overlaps, the features it locks and
+the features it needs free. The registry that is shipped has `plpgsql`, `pg_stat_statements` and the refused entries only; the owner approves every other entry.
+
+**The check at `CREATE EXTENSION`** is made in the ProcessUtility hook before any script runs, in a database where `kingres_shard` is installed, for every role and not in a session
+of another node (the origin has checked): `KE001` for an extension or a version that the registry does not list, `KE002` for a refused one (Citus, TimescaleDB, `pg_partman`, `pglogical`,
+a second columnar engine), also for the names that a refused entry refuses with `*` (`citus_*`). `ALTER EXTENSION ... UPDATE TO` checks the version the same way (an extension that was
+there before the registry may still be updated on its node), and `DROP EXTENSION ... CASCADE` of a listed extension is `KE008` (no cascade). The five extensions of KingresDB itself are not checked.
+`SET kingres_shard.allow_unlisted_extensions = on` (`SUSET`, off, never set by `kingresd`) lets a superuser make an **unlisted** extension on this node only: it is `unmanaged`, not copied, upgraded
+or shipped, and `check_cluster` reports `extension_unmanaged` for it. It never lets a refused extension through. The SQLSTATEs of the class `KE` are never to be repeated: the same statement gives the same answer
+until the cluster or the registry changes.
+
+| SQLSTATE | Meaning |
+|---|---|
+| `KE001` | not in the registry, or a version that is not listed for this major |
+| `KE002` | refused (the reason and the component it overlaps are in the message and the detail) |
+| `KE003` | a node lacks the version or has another one; nothing was changed on any node |
+| `KE004` | a prerequisite of a node is missing |
+| `KE005` | a use that its class refuses (reserved: the table-level rules are not built) |
+| `KE006` | the extension cannot be switched on: the database uses a feature that it needs free |
+| `KE007` | a KingresDB action is refused: an extension locks the feature |
+| `KE008` | the extension is used by objects (never a cascade) |
+
+**On every node, in one transaction.** `CREATE EXTENSION`, `ALTER EXTENSION ... UPDATE` and `DROP EXTENSION` of a listed extension, typed or sent by `kingres.switch_extension_on(name, version, schema)`,
+`kingres.update_extension(name, version)` and `kingres.switch_extension_off(name)` (the three functions that `kingresd` calls; each answers one `jsonb` row), are made on the map group primary and then
+on every other active primary in the same two-phase transaction as the other DDL of the extension (`kingres.internal_ext_apply`, `src/ext_manage.c`). Every node is asked first whether the version
+is available there and what it has now (`KE003`), and for a drop whether anything depends on the extension there (`KE008`); only then is a statement sent, so a refusal leaves every node as it was. `KE003` and `KE008` name the node by its id; the address of the node is in the DETAIL for a superuser and in the server log for everybody (`t/311`). An
+extension that another one requires is made first (a cascade makes both). A node that cannot make it fails the whole statement and nothing is left behind (`t/301`). Placement `mapGroup` makes it on the map
+group primary only. The statement runs on the map group primary, like the other DDL; elsewhere it is refused with the hint that names the primary. A role that is not a superuser (a trusted extension) works the same:
+the registry row is written by `kingres.internal_ext_sync(name)`, which is `SECURITY DEFINER` and only mirrors `pg_extension` and the compiled registry into `kingres.extension_registry`.
+Who may make the other nodes follow: `kingres.internal_ext_apply` answers a superuser and the event triggers of an extension statement of the same transaction (for a create or an update the extension row must
+have been made or changed in that transaction; for a drop the statement is the proof), and nobody else (`42501`, `t/304`). A call of `switch_extension_on` or `switch_extension_off` that only repeats what this node
+has already done (the nodes that still lack the extension follow) is for superusers.
+
+**`kingres.extension_registry`** has one row per extension of the database that is not one of KingresDB's own: `name`, `version`, `schema_name`, `state` (`managed`, `unmanaged`; `partial` and
+`pending-removal` are reserved for the recovery of a commit that did not finish; `kingres.internal_ext_sync` does not overwrite or remove such a row for a login that is not a superuser, `t/310`), the features it locks and the reason. Every node has its own copy, written in the transaction of the DDL.
+`ALTER EXTENSION kingres_shard UPDATE TO '0.10'` records what is installed: listed extensions of a listed version as managed, the rest as unmanaged; nothing is refused or dropped.
+
+**`add_node`** of a primary makes every managed extension of the registry (placement other than `mapGroup`) on the new node first, in the order they were installed here, at the version and in the schema
+of this node, in one transaction of the new node, before any schema or table is staged (a column of a distributed table may use their types). A node that lacks the files or has another version is `KE003`
+and has changed nothing but its own list of extensions. A standby gets the extensions by physical replication; its package check belongs to the control plane.
+
+**Trusted entries do not lock.** An entry that a database owner may install (`trustedOk`) cannot have `locks`: a role that is not a superuser would lock features of the whole cluster. The registry generator
+refuses such a file (`internal/extregistry`, `TestValidateRules`).
+
+**Feature sets and locks.** `kingres.feature_set` has one row per feature (`sharding`, `moves`, `timepart`, `columnar`, `ledger`, `sketch`, `pushdown`): `free`, `in_use` (the count and at most 20 names, read from
+the catalogues each time) or `locked` (by which extension and why); `kingres.feature_in_use(feature)` and `kingres.feature_locked(feature)` are the same for a program. The registry entry says which features an
+extension `locks` while it is installed in a database and which it `needsFree` before it may be switched on (`KE006`, with the objects in the detail and the remedy in the hint). The entry points of
+`kingres_shard` that use a feature ask `kingres.internal_feature_guard(feature)` first (`create_distributed_table`, `create_reference_table` and their `_concurrently` forms, `distribute_schema` for `sharding`;
+`move_bucket` and `split_bucket` for `moves`) and are refused with `KE007` while an extension locks it. The guard takes the share side of a lock that a switch-on takes exclusively (`kingres.internal_feature_lock`: a lock on an object of the extension, not an advisory lock, so no login can take it with
+`pg_advisory_lock`; the exclusive side is for the event triggers of the extension statements and for a superuser), so a distribution that runs while an extension is being switched on waits for it and then finds
+the lock (`t/302`). The wait is bounded: `kingres_shard.feature_lock_timeout` (`SUSET`, 30 s by default; a smaller `lock_timeout` of the session applies too) and the call then fails with `55P03` and the message
+"could not get the feature lock of this database within N ms" (`t/303`). A session that holds the lock for long (a transaction that called an action and stays open) holds the waiters up to that limit.
+**The check does not open.** When `kingres_shard` is installed and its schema is not closed any more (a superuser made `kingres` writable by others), `CREATE EXTENSION` and `ALTER EXTENSION` of an extension that is
+not KingresDB's own are refused (`55000`) instead of being let through as if there were no registry; `DROP EXTENSION` still works. The claim "this session was opened by another node" exempts a session from the check only when it
+is proved, or, on a node that is not part of a cluster and so has no secret to prove it with, when the session is a superuser's (`t/307`).
+
+**Getting rid of a refused extension.** A refused extension that is installed (it was made before the registry existed) can be dropped on every node: `kingres.switch_extension_off(name)` and a plain `DROP EXTENSION`
+both do it (with the dependents check of every node, never a cascade), although it can never be made or changed (`t/308`).
+
+**The proof and the shared lock (second review).** `kingres.internal_feature_lock`, `kingres.internal_ext_apply` and the guard are the hooks of the event triggers and the entry points, so they check who calls them.
+The exclusive lock and `internal_ext_apply` need a superuser or the proof that an extension statement has passed the hook and is about to have an effect: the hook sets it after every check (a `DROP EXTENSION IF EXISTS` of a
+name that is not there, a `CREATE EXTENSION IF NOT EXISTS` of one that is, a refused statement sets nothing), the event trigger of the statement clears it when it is done, and a sub-transaction that aborts clears it. The
+shared lock is taken only inside an entry point (or by a superuser); `kingres.internal_feature_guard` is not executable by PUBLIC (the entry points call it without a privilege). A role that makes an entry that locks
+features or needs a feature free (`locks`, `needsFree`) is refused unless it is a superuser, whatever the control file says about `trusted`. `DROP EXTENSION` of an unlisted extension with `CASCADE` does not take a managed
+extension that requires it (`KE008`). The untrusted-schema refusal covers `SET SCHEMA`, `ADD`, `DROP` and `DROP ... CASCADE` too. `add_node` makes the checks that need nothing of `kingres_shard` on the new node (major, collation,
+version where installed, roles) before it commits the managed extensions there. The messages of the node sessions of an extension operation name a node by its id for a role that is not a superuser, also when a connection fails.
+`check_cluster` reports `extension_check_failed` for a node that answered the base check and then failed the extension probes (`t/312`, `t/313`).
+
+**Residual (fourth review).** The proof is live from the check of the hook to the end of the statement, so an event trigger that an administrator created on `ddl_command_start`, `ddl_command_end` or `sql_drop`
+runs as the role of the statement while it is live; such a trigger that builds dynamic SQL from the names of objects would run that SQL as the role with the proof. Keep those triggers static. The proof is not for a
+script: an extension whose script runs as the role (`superuser = false`) cannot use it, because it is refused while an extension script runs; a nested extension statement does not take over the level of the
+outer proof (`t/315`).
+
+**The proof ends with its statement (third review).** The proof belongs to the sub-transaction level in which the statement runs: a caught error in an install script, which is a deeper sub-transaction that aborts,
+does not take it (a role that may make a trusted extension makes one whose script has a `DO ... EXCEPTION` block); the abort of its own level does. The ProcessUtility hook clears it when the statement has run or failed,
+whatever the event triggers did. An extension with `locks` or `needsFree` that a `CASCADE` makes for another one is for a superuser too. The messages about the major or the version of a node carry its id, not its
+address, for a role that is not a superuser. The share lock that a role holds after one call of an entry point lasts to the end of its transaction, as for every lock; a role that was granted an entry is trusted with that
+(`t/314`).
+
+**What is refused so that the nodes stay the same.** `ALTER EXTENSION ... SET SCHEMA` and `ALTER EXTENSION ... ADD` / `DROP` of a member on a listed extension would change this node only, so they are refused
+(`0A000`, hint: drop the extension and make it again); an extension that the registry does not list and that was made on one node only may still be changed there. `DROP SCHEMA ... CASCADE` and `DROP OWNED`
+drop an extension past the rule that nothing may depend on it, so they are refused when they would take a managed extension (`KE008`; the `sql_drop` trigger now fires for those tags), and the same goes for a refused one that
+is installed. `CREATE EXTENSION a CASCADE` that would make an extension that the registry does not list is `KE001` (with `kingres_shard.allow_unlisted_extensions` on it is made here as unmanaged) and one that it refuses
+is `KE002` (not `KE001`). `add_node` asks whether the new node already belongs to a cluster before it makes the managed extensions there (`t/306`).
+
+**Isolation.** The guard works because the statement after the lock wait reads what other sessions committed meanwhile. A `REPEATABLE READ` or `SERIALIZABLE` transaction reads from its old snapshot, so the entry points
+that are guarded (`create_distributed_table`, `create_reference_table`, their `_concurrently` forms, `distribute_schema`, `move_bucket`, `split_bucket`) and `CREATE EXTENSION` of an extension that has features it
+`needsFree` are refused in such a transaction with `25001` ("must run in a READ COMMITTED transaction") instead of running on a stale registry or a stale count (`t/305`). The other extension operations (an extension that
+needs nothing free, `DROP EXTENSION`, `ALTER EXTENSION ... UPDATE`) work at every level. The other features' entry points are in other extensions (`kingres_timepart`, `kingres_columnar`,
+`kingres_ledger`, `kingres_sketch`); they call `kingres.feature_locked(feature)` when their own change is made. The functions that are guarded are kept under another name (`internal_<name>_body`) and the old name
+is an entry point (`kingres_guarded_entry`, in `src/ext_manage.c`) with the same privileges: it asks the guard and then calls the body through the function manager, which does not test the privilege on the body.
+The bodies are closed to every role but the owner (the update revokes PUBLIC and every grantee of the old function from them), so a role that was granted EXECUTE on the old function cannot call the body and skip
+the guard, while a role that may call the entry point still gets through it and from it what it got before (`t/309`).
+
+`check_cluster` adds `extension_version_differs`, `extension_missing`, `extension_unmanaged`, `extension_partial` and `registry_differs` to its findings.
+
+**Tests.** The registry that is shipped has no extension that the seam could be shown with, so the tests use pure SQL fixtures (`t/fixtures/extension/kingres_fx_*`, found through `extension_control_path`) that the
+developer setting `kingres_shard.fixture_extensions` (postmaster level, empty by default, like `fault_injection`) makes part of the registry of a test node. `t/300_extension_registry.pl` (the view, `KE001`, `KE002`,
+the escape hatch, the exemptions, the record, `check_cluster`), `t/301_extension_cluster.pl` (create, update and drop everywhere, a cascade, placement, `KE003`, the roll back, `KE008`, a trusted role, `add_node`,
+the findings of `check_cluster`), `t/302_feature_locks.pl` (the feature set, `KE006`, `KE007` at every entry point, the release, the race), and the regression tests `catalog`, `security` and `upgrade`.
+
 ## Objects of extensions (phase 2b, step 8)
 
 The functions, operators, types and aggregates of an extension are shipped to the groups when the extension is on a list that is

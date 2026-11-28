@@ -28,3 +28,8 @@ TestGoldenNormalisation/pg18 the golden files of the dump normaliser are not bes
 TestGoldenNormalisation/pg19 the golden files of the dump normaliser are not beside a test binary that runs outside the source tree
 TestMajorsAgree the golden files of the dump normaliser are not beside a test binary that runs outside the source tree
 TestDistPartitionStorageIsReadAfterTheTrustCheck the sources of the ops package are not beside a test binary that runs outside the source tree
+TestGeneratedFilesAreCurrent the registry files of kingres/extensions are not beside a test binary that runs outside the source tree
+TestBothSidesCarryTheSameData the registry files of kingres/extensions are not beside a test binary that runs outside the source tree
+TestRunCheckFailsOnAStaleFile the registry files of kingres/extensions are not beside a test binary that runs outside the source tree
+TestEverySupportedEntryHasARecipe the registry files of kingres/extensions are not beside a test binary that runs outside the source tree
+TestIntegrationClusterExtAgainstTheShardingExtension the installation has no kingres_shard 0.10 (an installation made before phase 15 has no extension seam to test)

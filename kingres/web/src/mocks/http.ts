@@ -138,6 +138,12 @@ const STATUS: Record<ProblemCode, number> = {
   extension_missing: 409,
   conversion_refused: 409,
   partition_policy_conflict: 409,
+  extension_not_listed: 422,
+  extension_refused: 422,
+  server_requirement_missing: 409,
+  extension_has_dependents: 409,
+  feature_locked: 409,
+  preload_rolled_back: 409,
   data_transfer_disabled: 403,
   insecure_transport: 403,
   transfer_quota_exceeded: 409,
@@ -329,7 +335,13 @@ export function register(operationId: OperationId, handler: Handler): HttpHandle
       const reply = await handler({ s, params: flat, url: new URL(request.url), request, body })
       // A dry run changes nothing and writes no audit event.
       if (MUTATING.has(request.method) && operationId !== 'login' && !dryRun)
-        audit(s, operationId, flat, reply.status)
+        audit(
+          s,
+          operationId,
+          flat,
+          reply.status,
+          reply.status === 202 ? ((reply.body as Task | undefined)?.id ?? null) : null,
+        )
       const headers = { 'X-Request-Id': requestId, ...reply.headers }
       if (reply.networkError) return HttpResponse.error()
       if (reply.stream !== undefined)
@@ -441,6 +453,7 @@ function audit(
   operationId: OperationId,
   params: Record<string, string>,
   status: number,
+  taskId: number | null = null,
 ): void {
   // Only operations in the closed AuditAction enum are audited (not plans, proofs or token checks).
   if (!AUDIT_ACTIONS.includes(operationId)) return
@@ -455,6 +468,7 @@ function audit(
     resourceType: resourceType?.replace(/(Id|Name)$/, ''),
     resourceId,
     outcome: status < 400 ? 'success' : 'failure',
+    taskId,
   })
 }
 

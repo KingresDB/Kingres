@@ -358,6 +358,11 @@ var databaseOps = map[string]bool{"database.create": true, "database.drop": true
 // move it first): a rebalance and they exclude each other (migration 0041, KX001 and KX002).
 var schemaMoves = map[string]bool{"schema.move": true, "schema.undistribute": true}
 
+// preloadOps are the tasks of the preload list; preloadExcluded are the kinds that exclude them and are excluded by them (migration 0046, KX008 and KX009).
+var preloadOps = map[string]bool{"preload.update": true, "preload.check": true}
+var preloadExcluded = map[string]bool{"server.add": true, "server.remove": true, "server.leave": true, "server.failover": true, "replication.restorePreferredPrimaries": true,
+	"config.restart": true, "config.apply": true}
+
 // membershipOps change which servers hold shards: a schema task that moves a bucket and they exclude each other (migration 0041, KX006 and KX007).
 var membershipOps = map[string]bool{"server.add": true, "server.remove": true, "server.leave": true}
 
@@ -384,6 +389,11 @@ func (m *MemStore) excludedLocked(kind string) error {
 		case schemaMoves[kind] && membershipOps[o.Kind] && o.State.Active():
 			return &ExcludedError{Kind: kind, Other: o.Kind}
 		case membershipOps[kind] && schemaMoves[o.Kind] && o.State.Active():
+			return &ExcludedError{Kind: kind, Other: o.Kind}
+		// Migration 0046: a preload task and a change of the servers or of the configuration exclude each other.
+		case preloadOps[kind] && preloadExcluded[o.Kind] && o.State.Active():
+			return &ExcludedError{Kind: kind, Other: o.Kind}
+		case preloadExcluded[kind] && preloadOps[o.Kind] && o.State.Active():
 			return &ExcludedError{Kind: kind, Other: o.Kind}
 		// Migration 0045: a database import and a rebalance (a drain is one), or the addition or the removal of a server, exclude each other.
 		case kind == "database.import" && o.Kind == "rebalance" && (o.State == Pending || o.State == Running):

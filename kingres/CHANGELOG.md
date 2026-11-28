@@ -8,7 +8,29 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ## [Unreleased]
 
-Nothing yet.
+Work after the first release (not part of it until it is merged):
+
+- **Extension management** (phase 15, `kingres_shard` 0.10, contract 0.35.0). An extension that the registry does not list is refused at `CREATE EXTENSION` (`KE001`), a refused one (Citus, TimescaleDB, `pg_partman`, ...)
+  always (`KE002`); a listed one is created, updated and dropped on every node in one transaction, after every node has been asked (`KE003`), with the same safety from `psql` and from the console; `kingres.extension_registry`
+  records what is installed; `add_node` makes the managed extensions on the new node first; an extension can lock features (`kingres.feature_set`, `KE006`, `KE007`); `check_cluster` reports differences in extensions.
+  An existing database keeps its extensions: the update records them and refuses nothing. A cluster that creates extensions that are not listed (for example `pg_trgm`) needs them listed, or
+  `kingres_shard.allow_unlisted_extensions` set by a superuser, once it is updated to 0.10.
+- **Extension management, hardening** (review of phase 15). The lock that orders feature actions against extension operations is a lock on an object of the extension and not the advisory key `(1263353936, 1)` that any login
+  could take; its wait is bounded by `kingres_shard.feature_lock_timeout` (30 s) and fails with `55P03` and a clear message.
+  `kingres.internal_ext_apply` is refused (`42501`) to a role that is not a superuser and has made no extension statement in the transaction.
+  The guards of the feature locks (`KE006`, `KE007`) are refused in `REPEATABLE READ` and `SERIALIZABLE` (`25001`) where they would read a stale snapshot.
+  `ALTER EXTENSION ... SET SCHEMA / ADD / DROP` of a managed extension, and `DROP SCHEMA ... CASCADE` or `DROP OWNED` that would take one, are refused; a `CASCADE` that would make an unlisted or refused extension is `KE001`
+  or `KE002`; `add_node` refuses a node that belongs to a cluster before it changes it.
+  The registry check fails closed when the schema `kingres` is not closed, and the unproved claim "forwarded" of a node outside a cluster exempts superusers only.
+  A refused extension that is installed can be switched off and dropped on every node.
+  The functions that are guarded by the feature locks are entry points that call a body closed to every role but the owner: no role that was granted the old function can skip the guard.
+  `kingres.internal_ext_sync` does not overwrite a `partial` or `pending-removal` row for a login that is not a superuser; `installed_by` is that login.
+  `KE003` and `KE008` name a node by its id; its host and port are in the DETAIL for a superuser and in the server log.
+  The registry generator refuses an entry that is `trustedOk` and has `locks`.
+  Second review: a login can no longer forge the proof that lets it hold the exclusive feature lock or call `internal_ext_apply` (the proof is set after the hook's checks and cleared by the event trigger and by a
+  sub-transaction abort), nor take the shared lock outside an entry point; an entry with `locks` or `needsFree` is for superusers at run time too.
+  Third review: the proof survives a caught error in the script of an extension, ends with the statement in the hook, and the superuser rule for `locks` / `needsFree` covers extensions made by `CASCADE`.
+  Fourth review: the proof is not usable by an extension script that runs as the role, a nested statement keeps the outer level, and the remote-error context carries no address for a role that is not a superuser.
 
 ## [0.1.0] - 2026-11-28
 

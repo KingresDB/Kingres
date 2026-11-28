@@ -36,4 +36,13 @@ is(compare($out9, "$dir/kingres_shard--0.9.sql"), 0,
 	'kingres_shard--0.9.sql is what mk-install-script.sh generates (run it in contrib/kingres_shard and commit the result)')
   or diag("diff -u $dir/kingres_shard--0.9.sql $out9");
 
+# the install script of 0.10 is the 0.9 install script with the 0.9--0.10 upgrade script appended
+my $out10 = "$tmp/kingres_shard--0.10.sql";
+local $ENV{KS_INSTALL_SCRIPT_OUT_010} = $out10;
+$rc = system('sh', "$dir/mk-install-script.sh");
+is($rc, 0, 'mk-install-script.sh runs again for 0.10');
+is(compare($out10, "$dir/kingres_shard--0.10.sql"), 0,
+	'kingres_shard--0.10.sql is what mk-install-script.sh generates (run it in contrib/kingres_shard and commit the result)')
+  or diag("diff -u $dir/kingres_shard--0.10.sql $out10");
+
 done_testing();

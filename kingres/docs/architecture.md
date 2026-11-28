@@ -452,6 +452,20 @@ Not requested and therefore not scheduled: isolating one tenant on a bucket of i
 
 **Phase 15 (management of third-party extensions).** Install and manage extensions that are not part of KingresDB from the console, on every server. It is designed and is not part of the first release: it is merged after 0.1.0, and nothing in this document or in the guide describes it as shipped. Extensions that duplicate a function of KingresDB, such as sharding, are refused.
 
+### Phase 15: extension management (added 2026-11-23, after the first release)
+
+Third-party PostgreSQL extensions (pgvector, PostGIS, pg_cron, pgaudit and the like) on a cluster. It is **not** part of the first release: the scope of 2026-11-15 stays as decided, and the work starts after the first release. The design is [design/extension-management-phase15.md](design/extension-management-phase15.md) and the decision is [ADR 0029](adr/0029-third-party-extensions-come-from-a-registry-and-are-installed-cluster-wide.md).
+
+| Part | What it adds | In the web console |
+|---|---|---|
+| Registry and refusals | A reviewed allowlist with a test matrix per extension and major; every other extension is refused at `CREATE EXTENSION` with SQLSTATE class `KE` | Extensions page: catalogue with status and reason |
+| Cluster-wide install | Install, upgrade and removal on every node in one transaction, version agreement, `add_node` and standbys, restore point before an upgrade | Database page: Extensions tab, tasks with a step per server |
+| Preload allowlist | An ordered cluster-wide list of libraries, checked on every server with a scratch start, restarted standbys first | Extensions page: Preload tab |
+| Pushdown | Curated function lists for pgvector (with top-k merge) and PostGIS, proved equal to the complete scan | Workbench shows the extensions of a shipped fragment |
+| Packaging | Curated extension packages built against KingresDB's `pg_config` for both majors, and a documented way to build others | Package status per server |
+
+Depends on the first release (phases 0 to 7, 2b and 9 to 14) and on the version handshake and restore points of phase 5.
+
 ### Risks
 
 | Risk | Evidence | Mitigation (recommendation) |
