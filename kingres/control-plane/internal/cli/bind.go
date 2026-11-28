@@ -85,6 +85,14 @@ func (b *bound) request(args []string) (Request, error) {
 	return req, nil
 }
 
+// confirmText fills the first argument into the question when it has a place for it.
+func confirmText(format string, args []string) string {
+	if strings.Contains(format, "%s") {
+		return fmt.Sprintf(format, firstArg(args))
+	}
+	return format
+}
+
 // Command makes the command of a spec.
 func (s Spec) Command() *Command {
 	var usage []string
@@ -115,7 +123,7 @@ func (s Spec) Command() *Command {
 			setPath(req.Body.(map[string]any), sc.Body, v)
 		}
 		if s.Confirm != "" {
-			if err := c.confirm(fmt.Sprintf(s.Confirm, firstArg(args))); err != nil {
+			if err := c.confirm(confirmText(s.Confirm, args)); err != nil {
 				return err
 			}
 		}

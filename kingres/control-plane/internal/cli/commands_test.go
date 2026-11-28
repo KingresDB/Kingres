@@ -226,6 +226,12 @@ func TestConfirmationNeedsYes(t *testing.T) {
 	if code != ExitCanceled || f.count() != 0 {
 		t.Fatalf("declined: exit %d requests %d %q", code, f.count(), errs)
 	}
+	// A question without a place for the argument has no leftovers of the format.
+	e.stdin = "n\n"
+	code, _, errs = e.run("failover", "abandon", "--reason", "x")
+	if code != ExitCanceled || strings.Contains(errs, "%!") || !strings.Contains(errs, "abandon the failover of the map group") || f.count() != 0 {
+		t.Fatalf("question: exit %d %q", code, errs)
+	}
 	e.stdin = "y\n"
 	code, _, _ = e.run("database", "drop", "sales")
 	if code != ExitOK || f.count() != 1 {
