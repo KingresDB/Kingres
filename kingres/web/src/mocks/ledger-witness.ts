@@ -142,6 +142,38 @@ export function witnessHandlers(): Partial<Record<OperationId, Handler>> {
       w.settings = next
       return ok(structuredClone(next))
     },
+    getLedgerAggregateEpoch: (c) => {
+      const db = c.params.databaseName ?? ''
+      const w = stateOf(c)
+      return ok(
+        epochView(
+          db,
+          w.items.some((x) => x.enabled),
+        ),
+      )
+    },
+    startLedgerAggregateEpoch: (c) => {
+      const db = c.params.databaseName ?? ''
+      const w = stateOf(c)
+      const b = (c.body ?? {}) as S['LedgerAggregateEpochRequest']
+      if (b.confirm !== db)
+        throw problem('validation_failed', 'confirm must equal the database name.')
+      const enabled = w.items.filter((x) => x.enabled)
+      if (enabled.length === 0)
+        throw problem(
+          'ledger_epoch_refused',
+          'no enabled witness is configured. Nothing was changed.',
+        )
+      const view = epochView(db, true)
+      return ok({
+        ...view,
+        epoch: view.nextEpoch,
+        closingSize: 7,
+        closingRoot: 'ab'.repeat(32),
+        accepted: enabled.map((x) => x.name),
+        behind: [],
+      })
+    },
     getLedgerWitnessPolicy: (c) => {
       const w = stateOf(c)
       if (w.settings.threshold === 0)
@@ -199,5 +231,19 @@ export function aggregateWitnesses(
       independent: enabled.filter((x) => x.independentOfLogOperator).length,
       newest: at,
     },
+  }
+}
+
+function epochView(db: string, witnessed: boolean): S['LedgerAggregateEpoch'] {
+  return {
+    database: db,
+    epoch: 1,
+    origin: `ledger.example.test/kingres/a/${'ab'.repeat(32)}`,
+    nextEpoch: 2,
+    nextOrigin: `ledger.example.test/kingres/a/${'cd'.repeat(32)}`,
+    witnessed,
+    waiting: false,
+    closingSize: null,
+    closingRoot: null,
   }
 }

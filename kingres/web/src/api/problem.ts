@@ -572,6 +572,13 @@ const entries: Record<ProblemCode, Entry> = {
     message:
       'The archive has ledger tables, and an import starts a new chain for them. Tick the acknowledgement and try again.',
   },
+  ledger_epoch_refused: {
+    tone: 'warning',
+    heading: 'A new epoch of the aggregate log was not started',
+    message:
+      'Nothing was changed. Check that at least one witness is enabled, that every witness lists the new origin as a successor of the log, and that the witnesses hold the same checkpoint.',
+    withDetail: true,
+  },
   ledger_witness_policy_invalid: {
     tone: 'warning',
     heading: 'The witness policy would not be valid',

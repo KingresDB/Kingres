@@ -501,6 +501,7 @@ export const AUDIT_ACTION_LABEL: Record<AuditAction, string> = {
   updateLedgerWitness: 'Change a ledger witness',
   removeLedgerWitness: 'Remove a ledger witness',
   updateLedgerWitnessSettings: 'Change the ledger witness policy settings',
+  startLedgerAggregateEpoch: 'Start a new epoch of the aggregate log',
   testLedgerAnchorTarget: 'Test a ledger anchor target',
   anchorLedgerNow: 'Anchor the ledger now',
   retryLedgerAnchor: 'Retry a ledger anchor',
