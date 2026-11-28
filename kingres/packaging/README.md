@@ -100,8 +100,40 @@ Target: Ubuntu 24.04, amd64. Everything below was run on Windows 11 with WSL2
 - The systemd unit `kingres.service` and default configuration (package only). The unit sets
   `LimitCORE=0`: `kingresd` can hold the ledger signing key in memory, and a core file would
   write it to disk. `build-deb.sh` refuses a unit without that line, and the tests check it.
+- The bundled third-party extensions **pgvector** (the extension `vector`), **pg_cron** and **pgaudit**, in the same package and image: see
+  [Bundled third-party extensions](#bundled-third-party-extensions).
 
 Not included: see [What is not included](#what-is-not-included).
+
+## Bundled third-party extensions
+
+Phase 15 ([design](../docs/design/extension-management-phase15.md), [ADR 0029](../docs/adr/0029-third-party-extensions-come-from-a-registry-and-are-installed-cluster-wide.md)):
+the extensions that the registry lists as `bundled` ship **inside the main package and the image**, and `kingresd` only checks their files against the SHA-256 of the registry
+before it switches one on (`KE009`). There is **no separate package and no separate image** for them, and no overlay file (the design dropped it); PostGIS, when it comes, is a
+second package that is pinned to the exact KingresDB version. The first list, approved by the owner on 2026-11-25, is **pgvector 0.8.7**, **pg_cron 1.6.8** and **pgaudit**
+(18.1 for PostgreSQL 18, 19.0 for PostgreSQL 19); all three are under the PostgreSQL License. How they are built, how a version changes and what the registry says is in
+[../docs/dev/building-extensions.md](../docs/dev/building-extensions.md); the scripts are in `extensions/`.
+
+| What | Where in the package and the image |
+|---|---|
+| the library, the control file, the install and update scripts | `/opt/kingres/extensions/<project>/<file>` (`<project>` is `pgvector`, `pg_cron`, `pgaudit`): the one copy, root-owned, read-only. This is the folder whose files `kingresd` hashes (`$extdir` of the registry) |
+| where PostgreSQL finds them | links `lib/postgresql/<library>.so` and `share/postgresql/extension/<file>` to the files above |
+| licence notice, licence text, SBOM (CycloneDX 1.5), ABI digests | `/usr/share/doc/kingres/extensions/<project>/{NOTICE,LICENSE,sbom.cdx.json,abi.txt}`; the Debian `copyright` file has a stanza for each extension |
+| what `BUILD-INFO` says | the line `bundled third-party extensions: pg_cron 1.6.8 (PostgreSQL), pgaudit 18.1 (PostgreSQL), pgvector 0.8.7 (PostgreSQL)` |
+
+- **The build** (`build/build.sh`, step "bundled third-party extensions") calls `extensions/build-all.sh` after it has staged the server and **before** it prunes the headers and the PGXS kit
+  (which the build of an extension needs), builds each recipe of `kingres/extensions/<project>/` from its pinned upstream release against the staged `pg_config` (the ABI of KingresDB, not of
+  stock PostgreSQL; an ABI guard pins the struct layouts), and then checks the staged tree against the registry: a file with another digest, a missing file and a file that no entry lists each
+  fail the build. Network access is needed once per archive, to the official release URL; `KINGRES_EXT_CACHE=DIR` keeps the archives (each is checked again against its pinned SHA-256).
+- **Reproducibility and the compiler.** The files do not depend on the work directory (tested: three work directories of different length, same SHA-256), only on the pinned source, the headers
+  of the build and the compiler and linker. The image is built in `ubuntu:24.04` pinned by digest with unpinned apt packages, so a new `gcc` or `binutils` of that release can change the bytes; the
+  build then fails the check against the registry, and the digests are pinned again from a new, tested release build (`KINGRES_EXT_UPDATE_DIGESTS=1` reads them; see the guide).
+  **The package and the image must carry the same bytes**, because one registry checks both: build both with the same compiler (the release script's builds on the host and in the container must agree).
+- **Tests as root.** `initdb` refuses to run as root, so the regression tests of an extension run in the build only when it is not root (the package build on the host runs them; the image build, which is
+  root in a container, relies on the digests of the registry being those of the tested build).
+- **Check of an artifact**: `extensions/test/check-bundled.sh --tree DIR | --deb FILE | --image IMAGE` compares every listed file with the registry, checks the links, the documents and the SBOMs, and
+  (tree and image) starts a throw-away server with the libraries preloaded and uses the three extensions (an HNSW index scan, a pg_cron job, an audit line).
+- **Runs.** Under [What was run](#what-was-run): the build of the three extensions on both majors, the image checks and the matrix.
 
 ## Build
 

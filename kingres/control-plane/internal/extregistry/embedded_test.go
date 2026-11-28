@@ -115,3 +115,65 @@ func TestEverySupportedEntryHasARecipe(t *testing.T) {
 		}
 	}
 }
+
+// The files that the embedded registry lists for the bundled third-party extensions are what the checks of kingresd can use: every one is below its project's folder of
+// $extdir, a file that differs or is missing is found, and a preload library has a library file in its folder (the preload check looks for "/<library>.so").
+func TestTheBundledEntriesOfTheEmbeddedRegistryCanBeChecked(t *testing.T) {
+	r := Default()
+	n := 0
+	for _, e := range r.Entries() {
+		if !e.Bundled || e.Contrib {
+			continue
+		}
+		n++
+		for _, v := range e.Versions {
+			files := e.FilesFor(v.Major)
+			if len(files) == 0 {
+				t.Errorf("%s major %d lists no file", e.Name, v.Major)
+				continue
+			}
+			found := map[string]string{}
+			var control bool
+			for _, f := range files {
+				rest := strings.TrimPrefix(f.Path, ExtdirPrefix)
+				if parts := strings.Split(rest, "/"); len(parts) != 2 {
+					t.Errorf("%s: %s must be <project>/<file> below $extdir", e.Name, f.Path)
+				}
+				found[f.Path] = f.SHA256
+				control = control || strings.HasSuffix(f.Path, "/"+e.Name+".control")
+			}
+			if !control {
+				t.Errorf("%s major %d: its control file is not listed", e.Name, v.Major)
+			}
+			if st, d := e.CheckFiles(v.Major, found); st != DigestMatch {
+				t.Errorf("%s: the registry's own digests are %s: %s", e.Name, st, d)
+			}
+			for _, f := range files {
+				bad := map[string]string{}
+				for k, x := range found {
+					bad[k] = x
+				}
+				bad[f.Path] = strings.Repeat("0", 64)
+				if st, _ := e.CheckFiles(v.Major, bad); st != DigestMismatch {
+					t.Errorf("%s: another digest of %s is %s", e.Name, f.Path, st)
+				}
+				delete(bad, f.Path)
+				if st, _ := e.CheckFiles(v.Major, bad); st != DigestMissing {
+					t.Errorf("%s: a missing %s is %s", e.Name, f.Path, st)
+				}
+			}
+			for _, lib := range e.Preload {
+				ok := false
+				for _, f := range files {
+					ok = ok || strings.HasSuffix(f.Path, "/"+lib+".so")
+				}
+				if !ok {
+					t.Errorf("%s major %d: the preload library %s has no file %s.so in the registry", e.Name, v.Major, lib, lib)
+				}
+			}
+		}
+	}
+	if n != 3 {
+		t.Errorf("%d bundled third-party entries, want vector, pg_cron and pgaudit", n)
+	}
+}
