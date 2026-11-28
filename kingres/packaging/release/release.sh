@@ -44,6 +44,8 @@
 #   --work DIR         work area of the builds (default: $HOME/kingres-release-work);
 #                      holds pg18/ and pg19/, each the work area of build/build.sh
 #   --revision N       Debian revision (default 1)
+# The extension files: with images, each image is built FIRST and the Debian package is staged from the extension tree taken out of it (build.sh --prebuilt-extensions), so that
+# the package and the image carry the same bytes; an image labelled org.kingres.extensions.unpinned, or marked in its BUILD-INFO or SBOMs, is refused.
 #   --skip-images      do not build the container images (the build machine has no
 #                      Docker); the package-image and package-compose checks are then
 #                      not required, and the notes say the images were not built
@@ -106,6 +108,7 @@ build_sh="${KINGRES_REL_BUILD_SH:-${pkg}/build/build.sh}"
 deb_sh="${KINGRES_REL_DEB_SH:-${pkg}/deb/build-deb.sh}"
 rpm_sh="${KINGRES_REL_RPM_SH:-${pkg}/rpm/build-rpm.sh}"
 image_sh="${KINGRES_REL_IMAGE_SH:-${pkg}/docker/build-image.sh}"
+extract_sh="${KINGRES_REL_EXTRACT_SH:-${pkg}/extensions/extract-from-image.sh}"
 docker_cmd="${KINGRES_REL_DOCKER:-docker}"
 source_info="${pkg}/build/source-info.sh"
 
@@ -534,8 +537,25 @@ for m in 18 19; do
     rpmv="rpm${m}"
     img="img${m}"
     mkdir -p "${out}/pg${m}"
+    # The bundled third-party extensions are built ONCE, in the image (the pinned builder: dated Ubuntu snapshot, unprivileged user, registry digests), and the Debian package
+    # carries those same files. So with images the image is built first, its extension tree is taken out of it, and build.sh stages that tree (--prebuilt-extensions) instead of
+    # building the extensions on this machine, whose compiler could differ. An image that says it is unpinned (the label, or the marker in its BUILD-INFO or SBOMs) is refused.
+    ext_args=()
+    if [ "${skip_images}" -eq 0 ]; then
+        printf '\n==> PostgreSQL %s: container image %s (first: its extension files go into the other packages)\n' "${m}" "${!img}"
+        "${image_sh}" --rev "${sha}" --tag "${!img}"
+        label="$("${docker_cmd}" inspect --format '{{ index .Config.Labels "org.kingres.extensions.unpinned" }}' "${!img}")" || die "cannot read the labels of ${!img}"
+        [ -z "${label}" ] || die "the image ${!img} says its extensions are unpinned (label org.kingres.extensions.unpinned=${label}): it is not a release (nothing was tagged)"
+        rm -rf "${work}/pg${m}-ext"
+        "${extract_sh}" "${!img}" "${work}/pg${m}-ext" || die "the extension files cannot be taken out of ${!img} (nothing was tagged)"
+        ext_args=(--prebuilt-extensions "${work}/pg${m}-ext")
+    else
+        printf '\nNOTE: without images the extensions are built on this machine and must match the digests of the registry (a different compiler than the image'"'"'s fails the check).\n'
+    fi
+    # HOOK for the RPM: it needs its own build of the extensions on EL9 (KINGRES_PLATFORM=el9-x86_64) and its own digest set in the registry (docs/dev/building-extensions.md,
+    # "One set of digests per platform"); the files of the image cannot be copied into it (another glibc). rpm/build-rpm.sh does that build; nothing here changes for it.
     printf '\n==> PostgreSQL %s: build from %s\n' "${m}" "${sha:0:12}"
-    "${build_sh}" --rev "${sha}" --work "${work}/pg${m}"
+    "${build_sh}" --rev "${sha}" --work "${work}/pg${m}" "${ext_args[@]}"
     refuse_unpinned "${work}/pg${m}"
     printf '\n==> PostgreSQL %s: Debian package\n' "${m}"
     "${deb_sh}" --work "${work}/pg${m}" --out "${out}/pg${m}" --revision "${revision}"
@@ -556,8 +576,6 @@ for m in 18 19; do
         artifact_lines="${artifact_lines}- \`pg${m}/${!rpmv}\` (RHEL 9 family: AlmaLinux 9, Rocky Linux 9; \`dnf install ./${!rpmv}\`)"$'\n'
     fi
     if [ "${skip_images}" -eq 0 ]; then
-        printf '\n==> PostgreSQL %s: container image %s\n' "${m}" "${!img}"
-        "${image_sh}" --rev "${sha}" --tag "${!img}"
         tarball="kingres-${version}-pg${m}-image.tar.gz"
         "${docker_cmd}" save "${!img}" | gzip -n >"${out}/pg${m}/${tarball}"
         [ -s "${out}/pg${m}/${tarball}" ] || die "docker save wrote nothing for ${!img}"

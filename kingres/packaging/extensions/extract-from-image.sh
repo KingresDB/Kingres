@@ -25,6 +25,7 @@ docker cp "${c}:/opt/kingres/extensions" "${out}/extensions"
 docker cp "${c}:/usr/share/doc/kingres/extensions" "${out}/doc/extensions"
 docker cp "${c}:/opt/kingres/share/BUILD-INFO" "${out}/BUILD-INFO"
 grep -q '^UNPINNED extensions:' "${out}/BUILD-INFO" && die "the image has unpinned extensions: it is not a source of extension files"
+if grep -rq "kingres:unpinned" "${out}/doc/extensions"; then die "the SBOM of an extension in the image says it was built unpinned: it is not a source of extension files"; fi
 # "pgvector 0.8.7 PostgreSQL" per line, from the BUILD-INFO line "bundled third-party extensions: a 1 (L), b 2 (L)"
 sed -n 's/^bundled third-party extensions: //p' "${out}/BUILD-INFO" | tr ',' '\n' | sed -E 's/^ *([^ ]+) ([^ ]+) \(([^)]*)\)$/\1 \2 \3/' >"${out}/bundled-extensions"
 [ -s "${out}/bundled-extensions" ] || die "the image says nothing about bundled extensions"
