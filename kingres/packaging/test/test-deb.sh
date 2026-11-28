@@ -86,7 +86,7 @@ if [ "${no_other}" -eq 0 ]; then
 fi
 
 name=kingres-deb-test
-image=kingres-systemd-test
+image="${KINGRES_TEST_IMAGE:-kingres-systemd-test}"
 tmp="$(mktemp -d)"
 x() { docker exec "${name}" "$@"; }
 sh_() { docker exec "${name}" bash -c "$1" "${@:2}"; }
