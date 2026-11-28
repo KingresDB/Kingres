@@ -193,7 +193,7 @@ func TestRequiredSettingsOfTheBundledEntries(t *testing.T) {
 	}{
 		{bg, "on", true}, {bg, "off", false}, {bg, "", false},
 		{jobs, "4", true}, {jobs, "1", true}, {jobs, "32", false}, {jobs, "many", false},
-		{log, "write, ddl", true}, {log, "none", false}, {log, "", false}, {log, "NONE", false}, {log, "READ", true}, {log, "all", true}, {log, "all, -read, -write, -function, -role, -ddl, -misc, -misc_set", false}, {log, "all, -misc", true}, {log, "none, write", true}, {log, "write, none", false}, {log, "-write", false}, {log, "bogus", false}, {log, " Ddl ,  role", true},
+		{log, "write, ddl", true}, {log, "none", false}, {log, "", false}, {log, "NONE", false}, {log, "READ", true}, {log, "all", true}, {log, "all, -read, -write, -function, -role, -ddl, -misc, -misc_set", false}, {log, "all, -misc", true}, {log, "none, write", true}, {log, "write, none", false}, {log, "-write", false}, {log, "write, -all", false}, {log, "write, -all, ddl", true}, {log, "all, -ALL", false}, {log, "bogus", false}, {log, " Ddl ,  role", true},
 	} {
 		if got := c.s.Holds(c.have); got != c.ok {
 			t.Errorf("%s with %q: %v", c.s.Name, c.have, got)

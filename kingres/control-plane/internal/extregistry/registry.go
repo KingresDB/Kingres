@@ -136,7 +136,11 @@ func AuditClasses(v string) []string {
 				on[c] = true
 			}
 		case strings.HasPrefix(item, "-"):
-			delete(on, strings.TrimSpace(item[1:]))
+			if strings.TrimSpace(item[1:]) == "all" {
+				on = map[string]bool{} // "-all" takes every class out, as "none" does
+			} else {
+				delete(on, strings.TrimSpace(item[1:]))
+			}
 		default:
 			for _, c := range auditClassNames {
 				if c == item {

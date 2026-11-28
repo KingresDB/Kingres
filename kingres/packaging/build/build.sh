@@ -295,14 +295,24 @@ elif ls "${src}"/kingres/extensions/*/source.yaml >/dev/null 2>&1; then
         # Back as root: what the user made is read, checked against the registry and copied; the user's tree is not used afterwards.
         mkdir -p "${work}/extfrom/doc"
         cp -a "${work}/extstage/extensions" "${work}/extfrom/extensions"
-        cp -a "${work}/extout/doc/extensions" "${work}/extfrom/doc/extensions"
-        cp "${work}/extout/info/bundled-extensions" "${work}/extfrom/bundled-extensions"
+        # The documents (licences, SBOMs) the user wrote are taken as regular files only, owned by root: a link, a device or anything else is refused.
+        doc_in="${work}/extout/doc/extensions"
+        if [ -n "$(find "${doc_in}" ! -type d ! -type f -print -quit)" ]; then die "${doc_in} has an entry that is not a regular file or a directory"; fi
+        while IFS= read -r -d '' d; do mkdir -p "${work}/extfrom/doc/extensions/${d#"${doc_in}"/}"; done < <(find "${doc_in}" -mindepth 1 -type d -print0)
+        mkdir -p "${work}/extfrom/doc/extensions"
+        while IFS= read -r -d '' f; do install -m 0644 -o root -g root "${f}" "${work}/extfrom/doc/extensions/${f#"${doc_in}"/}"; done < <(find "${doc_in}" -type f -print0)
+        install -m 0644 -o root -g root "${work}/extout/info/bundled-extensions" "${work}/extfrom/bundled-extensions"
         chown -R root:root "${work}/extfrom"
-        bash "${src}/kingres/packaging/extensions/stage-prebuilt.sh" --from "${work}/extfrom" --stage "${stage}${prefix}" --major "${pg_major}" --doc-out "${info}/doc" --info "${info}" \
-            --gen "${ext_bin}/extregistry-gen" --platform "${KINGRES_PLATFORM:-ubuntu2404-amd64}" || die "the extensions built by ${ext_user} are not what the registry says"
+        # The digest files and the check result of the user's build are copied BEFORE the check of root, so that a build that is allowed to differ (KINGRES_EXT_ALLOW_UNPINNED,
+        # the way the digests of a new version are read) still leaves them in info/.
         for f in "${work}"/extout/info/ext-digests-*.yaml "${work}/extout/info/ext-check.txt" "${work}/extout/info/unpinned-extensions"; do
-            [ ! -f "${f}" ] || cp "${f}" "${info}/$(basename "${f}")"
+            [ ! -f "${f}" ] || install -m 0644 -o root -g root "${f}" "${info}/$(basename "${f}")"
         done
+        if ! bash "${src}/kingres/packaging/extensions/stage-prebuilt.sh" --from "${work}/extfrom" --stage "${stage}${prefix}" --major "${pg_major}" --doc-out "${info}/doc" --info "${info}" \
+            --gen "${ext_bin}/extregistry-gen" --platform "${KINGRES_PLATFORM:-ubuntu2404-amd64}"; then
+            [ "${KINGRES_EXT_ALLOW_UNPINNED:-}" = 1 ] || die "the extensions built by ${ext_user} are not what the registry says"
+            echo "build.sh: WARNING: the extensions differ from the registry; KINGRES_EXT_ALLOW_UNPINNED=1 is set, so this build is not a release" >&2
+        fi
     else
         bash "${src}/kingres/packaging/extensions/build-all.sh" "${ext_args[@]}" || die "the bundled extensions did not build"
     fi
