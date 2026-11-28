@@ -49,3 +49,7 @@ addFilter("position-independent-executable-suggested")
 # package cannot name an id from the static range.
 addFilter("non-standard-uid")
 addFilter("non-standard-gid")
+# The Fedora dictionary of rpmlint 2 does not know the possessive "distribution's" of the description
+# ("does not interfere with the distribution's PostgreSQL packages"); the text is the same on every
+# target and is not reworded for one checker.
+addFilter("spelling-error .* distribution's")
