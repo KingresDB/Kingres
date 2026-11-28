@@ -5,6 +5,7 @@ package node
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -14,7 +15,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	dbm "github.com/cometbft/cometbft-db"
 	cfg "github.com/cometbft/cometbft/config"
@@ -117,7 +120,7 @@ func TestCheckTrustRefusesAnotherBlockAtTheTrustedHeight(t *testing.T) {
 	wrong[0] ^= 1
 	c.StateSync.TrustHash = hex.EncodeToString(wrong)
 	err := CheckTrust(c, bs)
-	if err == nil || !strings.Contains(err.Error(), "do not start it") {
+	if err == nil || !strings.Contains(err.Error(), "do not run it") {
 		t.Fatalf("another block at the trusted height was accepted: %v", err)
 	}
 	// a trusted height above the store: the later sync checks it
@@ -389,5 +392,75 @@ func TestConcurrentRequestsAreBounded(t *testing.T) {
 	<-in.txSem
 	if !in.acquire(in.txSem, httptest.NewRecorder()) {
 		t.Fatal("a free place was refused")
+	}
+}
+
+// fakeStore grows by one block each time it is asked its height.
+type fakeStore struct {
+	mu     sync.Mutex
+	height int64
+	hashes map[int64][]byte
+}
+
+func (f *fakeStore) Height() int64 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.height++
+	return f.height
+}
+func (f *fakeStore) Base() int64 { return 1 }
+func (f *fakeStore) LoadBlockMeta(h int64) *cmttypes.BlockMeta {
+	return &cmttypes.BlockMeta{BlockID: cmttypes.BlockID{Hash: f.hashes[h]}}
+}
+
+func TestTheTrustPointIsCheckedWhenTheStoreReachesItNotOnlyAtStart(t *testing.T) {
+	good := bytes.Repeat([]byte{7}, 32)
+	c := DefaultConfig(t.TempDir())
+	c.StateSync.TrustHeight, c.StateSync.TrustHash = 5, hex.EncodeToString(good)
+	// the node starts below the trusted height; at height 5 it holds another block
+	st := &fakeStore{hashes: map[int64][]byte{5: bytes.Repeat([]byte{8}, 32)}}
+	if err := CheckTrust(c, st); err != nil {
+		t.Fatalf("below the trusted height there is nothing to compare yet: %v", err)
+	}
+	st = &fakeStore{hashes: map[int64][]byte{5: bytes.Repeat([]byte{8}, 32)}}
+	err := awaitTrust(context.Background(), c, st, time.Millisecond)
+	if err == nil || !strings.Contains(err.Error(), "do not run it") {
+		t.Fatalf("a history that differs at the trusted height passed while running: %v", err)
+	}
+	// the right block passes; a cancelled context ends the wait without an error
+	st = &fakeStore{hashes: map[int64][]byte{5: good}}
+	if err := awaitTrust(context.Background(), c, st, time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	slow := &fakeStore{height: -1 << 40, hashes: nil}
+	if err := awaitTrust(ctx, c, slow, time.Millisecond); err != nil {
+		t.Fatalf("cancelled: %v", err)
+	}
+}
+
+func TestATrustPointIsRequiredUnlessTheGenesisIsTheAnchor(t *testing.T) {
+	c := DefaultConfig(t.TempDir())
+	if err := RequireTrust(c, RunOptions{}); err == nil || !strings.Contains(err.Error(), "no trust point") {
+		t.Fatalf("no trust point: %v", err)
+	}
+	if err := RequireTrust(c, RunOptions{NoTrustPoint: true}); err != nil {
+		t.Fatal(err)
+	}
+	c.StateSync.TrustHeight, c.StateSync.TrustHash = 9, strings.Repeat("ab", 32)
+	if err := RequireTrust(c, RunOptions{}); err != nil {
+		t.Fatalf("with a trust point: %v", err)
+	}
+	// state sync cannot run on the genesis alone
+	s := DefaultConfig(t.TempDir())
+	s.StateSync.Enable = true
+	if err := RequireTrust(s, RunOptions{NoTrustPoint: true}); err == nil || !strings.Contains(err.Error(), "state sync") {
+		t.Fatalf("state sync without a trust point: %v", err)
+	}
+	h := DefaultConfig(t.TempDir())
+	h.StateSync.TrustHeight = 3
+	if err := RequireTrust(h, RunOptions{NoTrustPoint: true}); err == nil {
+		t.Fatal("half a trust point")
 	}
 }

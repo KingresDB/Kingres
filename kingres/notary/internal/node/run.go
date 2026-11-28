@@ -24,7 +24,7 @@ import (
 	"github.com/cometbft/cometbft/p2p"
 	"github.com/cometbft/cometbft/proxy"
 	rpclocal "github.com/cometbft/cometbft/rpc/client/local"
-	"github.com/cometbft/cometbft/store"
+	cmttypes "github.com/cometbft/cometbft/types"
 
 	"github.com/KingresDB/Kingres/kingres/notary/internal/app"
 )
@@ -37,6 +37,8 @@ type RunOptions struct {
 	Log io.Writer
 	// SnapshotInterval is the number of blocks between state-sync snapshots (0: none).
 	SnapshotInterval int64
+	// NoTrustPoint allows a start without statesync.trust_height and trust_hash: the genesis document is then the only anchor.
+	NoTrustPoint bool
 	// AllowRemote lets the RPC and the API listen on another interface than the loopback one (the operator's access control).
 	AllowRemote bool
 	// AllowOpenP2P allows peer exchange.
@@ -47,14 +49,17 @@ type RunOptions struct {
 
 // Instance is a running node.
 type Instance struct {
-	Config   *cfg.Config
-	Node     *cmtnode.Node
-	App      *app.App
-	Client   *rpclocal.Local
-	api      *http.Server
-	txSem    chan struct{}
-	proofSem chan struct{}
-	APIAddr  net.Addr
+	Config    *cfg.Config
+	Node      *cmtnode.Node
+	App       *app.App
+	Client    *rpclocal.Local
+	api       *http.Server
+	txSem     chan struct{}
+	proofSem  chan struct{}
+	failed    chan struct{} // closed when the node stopped itself (its history is not the trusted one)
+	failErr   error
+	stopTrust context.CancelFunc
+	APIAddr   net.Addr
 }
 
 // CheckKeyFile refuses a key file that other users can read (not checked on Windows, whose file modes mean nothing).
@@ -72,29 +77,86 @@ func CheckKeyFile(path string) error {
 // CheckTrust is the weak-subjectivity check of the start: with a trusted height and hash in the configuration (statesync.trust_height and
 // trust_hash), a block store that has that height must hold the trusted block. A node whose history differs from the one the operator trusts
 // does not start.
-func CheckTrust(c *cfg.Config, bs *store.BlockStore) error {
+// blockSource is the part of the block store the trust check reads.
+type blockSource interface {
+	Height() int64
+	Base() int64
+	LoadBlockMeta(height int64) *cmttypes.BlockMeta
+}
+
+// trustPoint reads the trusted height and hash of the configuration: ok is false when there is none; an error when it is half set or malformed.
+func trustPoint(c *cfg.Config) (height int64, hash []byte, ok bool, err error) {
 	th, hs := c.StateSync.TrustHeight, strings.TrimSpace(c.StateSync.TrustHash)
 	if th <= 0 && hs == "" {
-		return nil
+		return 0, nil, false, nil
 	}
 	if th <= 0 || hs == "" {
-		return errors.New("trust_height and trust_hash must be set together")
+		return 0, nil, false, errors.New("trust_height and trust_hash must be set together")
 	}
 	want, err := hex.DecodeString(hs)
 	if err != nil || len(want) != 32 {
-		return errors.New("trust_hash is not 32 bytes of hex")
+		return 0, nil, false, errors.New("trust_hash is not 32 bytes of hex")
+	}
+	return th, want, true, nil
+}
+
+// checkTrust compares the block store with the trust point. done says that the store reached the trusted height (or has no use for the check), so
+// the check need not be repeated.
+func checkTrust(c *cfg.Config, bs blockSource) (done bool, err error) {
+	th, want, ok, err := trustPoint(c)
+	if err != nil || !ok {
+		return true, err
 	}
 	if bs.Height() < th {
-		return nil // the node has not reached the trusted height; state sync or block sync will check it against the same root
+		return false, nil // not reached yet: checked again when the store gets there (awaitTrust)
 	}
 	if bs.Base() > th {
-		return nil // pruned below the trusted height: the root is not in this store any more
+		return true, nil // pruned below the trusted height: the block is not in this store any more
 	}
 	meta := bs.LoadBlockMeta(th)
 	if meta == nil || !bytes.Equal(meta.BlockID.Hash, want) {
-		return fmt.Errorf("the block store holds another block at the trusted height %d than the trusted hash %s: this node's history is not the one you trust; do not start it", th, hs)
+		return true, fmt.Errorf("the block store holds another block at the trusted height %d than the trusted hash %s: this node's history is not the one you trust; do not run it", th, c.StateSync.TrustHash)
+	}
+	return true, nil
+}
+
+// CheckTrust is the weak-subjectivity check at start: with a trusted height and hash in the configuration (statesync.trust_height and
+// trust_hash), a block store that has that height must hold the trusted block.
+func CheckTrust(c *cfg.Config, bs blockSource) error {
+	_, err := checkTrust(c, bs)
+	return err
+}
+
+// RequireTrust refuses to run without a trust point (the hash of a block that the operator got from a channel they trust), unless NoTrustPoint
+// says that the genesis document is the only anchor: a validator that starts from the genesis has it. State sync cannot run without one.
+func RequireTrust(c *cfg.Config, o RunOptions) error {
+	_, _, ok, err := trustPoint(c)
+	if err != nil {
+		return err
+	}
+	if !ok && c.StateSync.Enable {
+		return errors.New("statesync.enable is true and there is no trust_height and trust_hash: state sync trusts a snapshot only against a trusted block")
+	}
+	if !ok && !o.NoTrustPoint {
+		return errors.New("no trust point: set statesync.trust_height and statesync.trust_hash (a block of the network from a channel you trust; `init -trust-height H -trust-hash HEX`), or give -no-trust-point to rely on the genesis document alone (a validator that starts from the genesis)")
 	}
 	return nil
+}
+
+// awaitTrust repeats the check until the store reaches the trusted height (a node that syncs past it while running is checked then, not only at
+// the next start). It returns nil when the check passed or the context ended, and the error of a mismatch.
+func awaitTrust(ctx context.Context, c *cfg.Config, bs blockSource, poll time.Duration) error {
+	for {
+		done, err := checkTrust(c, bs)
+		if done || err != nil {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(poll):
+		}
+	}
 }
 
 // Run starts the node of a configuration.
@@ -117,6 +179,9 @@ func Run(c *cfg.Config, o RunOptions) (*Instance, error) {
 	}
 	nk, err := p2p.LoadNodeKey(c.NodeKeyFile())
 	if err != nil {
+		return nil, err
+	}
+	if err := RequireTrust(c, o); err != nil {
 		return nil, err
 	}
 	a, err := app.New(app.Options{Dir: filepath.Join(c.RootDir, "data", "app"), SnapshotInterval: o.SnapshotInterval})
@@ -149,6 +214,10 @@ func Run(c *cfg.Config, o RunOptions) (*Instance, error) {
 		return nil, err
 	}
 	in := &Instance{Config: c, Node: n, App: a, Client: rpclocal.New(n), txSem: make(chan struct{}, maxConcurrent), proofSem: make(chan struct{}, maxConcurrent)}
+	in.failed = make(chan struct{})
+	var tctx context.Context
+	tctx, in.stopTrust = context.WithCancel(context.Background())
+	go in.watchTrust(tctx, logger)
 	if o.APIAddr != "" {
 		if err := in.startAPI(o.APIAddr); err != nil {
 			_ = n.Stop()
@@ -160,6 +229,9 @@ func Run(c *cfg.Config, o RunOptions) (*Instance, error) {
 
 // Stop stops the API and the node.
 func (i *Instance) Stop() {
+	if i.stopTrust != nil {
+		i.stopTrust()
+	}
 	if i.api != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		_ = i.api.Shutdown(ctx)
@@ -204,4 +276,23 @@ func CheckExposure(c *cfg.Config, apiAddr string, o RunOptions) error {
 		return errors.New("p2p.pex is true: peer exchange lets strangers into the network; the validators are the persistent peers of a closed network (give -allow-open-p2p to run an open one)")
 	}
 	return nil
+}
+
+// Failed is closed when the node stopped itself because its block store holds another block at the trusted height than the trusted hash; Err says why.
+func (i *Instance) Failed() <-chan struct{} { return i.failed }
+
+// Err is the reason of a stop by the node itself.
+func (i *Instance) Err() error { return i.failErr }
+
+func (i *Instance) watchTrust(ctx context.Context, logger cmtlog.Logger) {
+	if err := awaitTrust(ctx, i.Config, i.Node.BlockStore(), 500*time.Millisecond); err != nil {
+		logger.Error("weak subjectivity check failed: the node stops", "err", err)
+		i.failErr = err
+		go func() {
+			if i.Node.IsRunning() {
+				_ = i.Node.Stop()
+			}
+		}()
+		close(i.failed)
+	}
 }

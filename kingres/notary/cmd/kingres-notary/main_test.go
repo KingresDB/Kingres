@@ -133,3 +133,23 @@ func TestShowNeverCreatesKeys(t *testing.T) {
 		t.Fatal("a show command created a directory")
 	}
 }
+
+func TestInitWritesTheTrustPointForAJoiningNode(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "j")
+	hash := strings.Repeat("ab", 32)
+	if code, _, e := runCmd(t, "init", "-home", home, "-trust-height", "42"); code == 0 || !strings.Contains(e, "together") {
+		t.Fatalf("a height without a hash: %q", e)
+	}
+	if code, _, e := runCmd(t, "init", "-home", home, "-state-sync-rpc", "a:1,b:2"); code == 0 || !strings.Contains(e, "trusted block") {
+		t.Fatalf("state sync without a trust point: %q", e)
+	}
+	if code, _, e := runCmd(t, "init", "-home", home, "-trust-height", "42", "-trust-hash", hash, "-state-sync-rpc", "http://a:1,http://b:2", "-p2p-listen", "tcp://127.0.0.1:30000"); code != 0 {
+		t.Fatalf("init: %q", e)
+	}
+	b, _ := os.ReadFile(filepath.Join(home, "config", "config.toml"))
+	for _, want := range []string{"trust_height = 42", `trust_hash = "` + hash + `"`, "enable = true", "tcp://127.0.0.1:30000"} {
+		if !strings.Contains(string(b), want) {
+			t.Fatalf("config.toml lacks %q", want)
+		}
+	}
+}

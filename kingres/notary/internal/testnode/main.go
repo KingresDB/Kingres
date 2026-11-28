@@ -46,7 +46,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	o := node.RunOptions{APIAddr: *api, Log: io.Discard, SnapshotInterval: *snap}
+	o := node.RunOptions{APIAddr: *api, Log: io.Discard, SnapshotInterval: *snap, NoTrustPoint: true}
 	if *fault == "wrong-app-hash" {
 		o.WrapApp = func(a *app.App) proxy.ClientCreator { return proxy.NewLocalClientCreator(faulty{a}) }
 	}

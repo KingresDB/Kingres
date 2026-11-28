@@ -34,6 +34,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -111,13 +112,37 @@ func cmdInit(args []string, out io.Writer) error {
 	home := fs.String("home", "", "home directory")
 	chain := fs.String("chain-id", "kingres-notary", "chain id")
 	reg := fs.String("registry", "", "registry genesis (JSON: members and logs)")
+	trustH := fs.Int64("trust-height", 0, "a trusted height of the network (with -trust-hash), for a node that joins: it is checked against the block store while the node runs")
+	trustHash := fs.String("trust-hash", "", "the hash of the block at -trust-height, 32 bytes of hex, from a channel you trust")
+	syncRPC := fs.String("state-sync-rpc", "", "turn state sync on: two RPC servers of the network, comma separated (needs -trust-height and -trust-hash)")
+	p2pListen := fs.String("p2p-listen", "", "the p2p listen address (default: the loopback interface; set the address your peers reach, and close the port to all but the validators)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *home == "" {
 		return errors.New("-home is required")
 	}
-	id, err := node.InitHome(*home, nil)
+	ic := node.DefaultConfig(*home)
+	if (*trustH > 0) != (*trustHash != "") {
+		return errors.New("-trust-height and -trust-hash are given together")
+	}
+	if *trustH > 0 {
+		ic.StateSync.TrustHeight, ic.StateSync.TrustHash = *trustH, *trustHash
+	}
+	if *syncRPC != "" {
+		if *trustH == 0 {
+			return errors.New("-state-sync-rpc needs -trust-height and -trust-hash: state sync trusts a snapshot only against a trusted block")
+		}
+		ic.StateSync.Enable = true
+		ic.StateSync.RPCServers = strings.Split(*syncRPC, ",")
+	}
+	if *p2pListen != "" {
+		ic.P2P.ListenAddress = *p2pListen
+	}
+	if err := ic.ValidateBasic(); err != nil {
+		return err
+	}
+	id, err := node.InitHome(*home, ic)
 	if err != nil {
 		return err
 	}
@@ -170,6 +195,7 @@ func cmdStart(args []string, out, errw io.Writer) error {
 	home := fs.String("home", "", "home directory")
 	api := fs.String("api", "127.0.0.1:26680", "local API address (loopback only; empty: off)")
 	snap := fs.Int64("snapshot-interval", 1000, "blocks between state-sync snapshots (0: none)")
+	noTrust := fs.Bool("no-trust-point", false, "start without statesync.trust_height and trust_hash: the genesis document is the only anchor (a validator that starts from the genesis)")
 	remote := fs.Bool("allow-remote-api", false, "let the RPC and the API listen beyond the loopback interface (they have no authentication: only behind your own access control)")
 	openP2P := fs.Bool("allow-open-p2p", false, "allow peer exchange (an open network); the default is a closed network of the validators")
 	if err := fs.Parse(args); err != nil {
@@ -182,7 +208,7 @@ func cmdStart(args []string, out, errw io.Writer) error {
 	if err != nil {
 		return err
 	}
-	in, err := node.Run(c, node.RunOptions{APIAddr: *api, Log: errw, SnapshotInterval: *snap, AllowRemote: *remote, AllowOpenP2P: *openP2P})
+	in, err := node.Run(c, node.RunOptions{APIAddr: *api, Log: errw, SnapshotInterval: *snap, AllowRemote: *remote, AllowOpenP2P: *openP2P, NoTrustPoint: *noTrust})
 	if err != nil {
 		return err
 	}
@@ -191,7 +217,12 @@ func cmdStart(args []string, out, errw io.Writer) error {
 	}
 	ch := make(chan os.Signal, 1)
 	signal.Notify(ch, os.Interrupt, syscall.SIGTERM)
-	<-ch
+	select {
+	case <-ch:
+	case <-in.Failed():
+		in.Stop()
+		return in.Err()
+	}
 	in.Stop()
 	return nil
 }
