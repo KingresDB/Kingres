@@ -8,6 +8,37 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-11-28 (branch docs-011): the patch release 0.1.1 is published
+
+### What was done
+
+- **Release.** KingresDB 0.1.1 was published on two GitHub releases, `kingres-0.1.1-pg18` (commit `b70e7d0c90` on the maintenance branch `kingres-18-0.1`) and `kingres-0.1.1-pg19` (commit `c796d5f43f` on `kingres-19-0.1`). It fixes one wrong answer of the pushdown of an outer join with two distributed tables in one arm and changes nothing else (no SQL script, `kingres_shard` stays 0.9, the REST contract stays 0.34.0); the fault, who is affected and the workaround (`kingres_shard.enable_pushdown = off`) are in the `[0.1.1]` section of the CHANGELOG. Each page carries the Debian package, the image archive, and `kingres-SHA256SUMS` with `kingres-SHA256SUMS.note`, signed with the release key (the first release whose product sums are signed). The release pages of 0.1.0 say that they are superseded by 0.1.1. The verifier was not released again.
+- **How it was made** (record in [dev/releases.md](dev/releases.md)): a maintenance branch per minor line, the tags made by hand, the sums signed with tools built from `kingres-18`, and a date mistake in the CHANGELOG of the tag.
+- **Documentation.** The CHANGELOG got the `[0.1.1]` section (dated 2026-11-28), the READMEs, the install guide, the quickstart and the guide name 0.1.1 as the current release, and the wiki follows.
+
+### How it was verified
+
+The facts were taken from the release as the project owner described it and from the CHANGELOG of `kingres-18-0.1`. The links of the changed files resolve. No code was changed in this entry and no test was run for it.
+
+### Needs-verification items
+
+None.
+
+### Decisions and deviations
+
+- The CHANGELOG of the tag `kingres-0.1.1-pg18` dates the section 2026-11-29; the release was published on 2026-11-28. The tag is not moved; the CHANGELOG of `kingres-18` has the right date.
+
+### Still open
+
+- Phase 15 and phase 8 are not part of 0.1.0 or 0.1.1; phase 8 is in design and nothing of it is built.
+- The verifier files stay on the 0.1.0 release page; a verifier built from `kingres-18` is needed to check the packages and images of 0.1.1.
+
+### Core patches
+
+None.
+
+---
+
 ## 2026-11-28 (branch p8-design): phase 8 re-planned without core patches
 
 ### What was done

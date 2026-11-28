@@ -29,7 +29,7 @@ A release is one commit of `kingres-18` and the sync commit of `kingres-19` made
 |---|---|---|
 | Tag | `kingres-<version>-pg18` | `kingres-<version>-pg19` |
 | Debian package | `kingres_<version>+pg18-<revision>_amd64.deb` | `kingres_<version>+pg19-<revision>_amd64.deb` |
-| RPM (RHEL 9 family, from the release after 0.1.0) | `kingres-pg18-<version>-<revision>.el9.x86_64.rpm` | `kingres-pg19-<version>-<revision>.el9.x86_64.rpm` |
+| RPM (RHEL 9 family, from the release after 0.1.1) | `kingres-pg18-<version>-<revision>.el9.x86_64.rpm` | `kingres-pg19-<version>-<revision>.el9.x86_64.rpm` |
 | Image tag | `kingres:<version>-pg18` | `kingres:<version>-pg19` |
 | What the server reports | `18.x (KingresDB <version>)` | `19.x (KingresDB <version>)` |
 
@@ -45,6 +45,16 @@ Before a release is tagged, on each branch:
 - the heading of the release in `kingres/CHANGELOG.md` carries its date, set by hand in the commit that is tagged (for example `## [0.1.0] - 2026-11-28` in place of `## [0.1.0] - not released`). The release script reads the changelog from the commit `--commit18` and never edits it, so a heading left as it is would be tagged as it stands. The heading must still start with `## [<version>]`, which is what the script matches, and the section must have no `### Pending` part.
 
 A cluster runs one major: all its servers are installed from the same branch. Moving a cluster from one major to the next is a separate procedure that is not designed yet.
+
+## The patch release 0.1.1 (2026-11-28)
+
+0.1.1 is the first patch release. It was published on 2026-11-28 as `kingres-0.1.1-pg18` (commit `b70e7d0c90`) and `kingres-0.1.1-pg19` (commit `c796d5f43f`), and fixes one wrong answer of the pushdown of an outer join (the `[0.1.1]` section of [../../CHANGELOG.md](../../CHANGELOG.md)). How it was made, as a record for the next patch release:
+
+- **A maintenance branch per minor line.** A patch release of a minor line is made on a maintenance branch of that line, so that the new work of the product branches stays out of it: `kingres-18-0.1` and `kingres-19-0.1` for the line 0.1.
+- **The tags were made by hand** on the two maintenance commits (`kingres-0.1.1-pg18`, `kingres-0.1.1-pg19`). The release script was not used for the tags.
+- **The sums were signed with tools built from `kingres-18`.** The `release.sh` in the tag predates the signing of the product checksums, so `kingres-SHA256SUMS` and `kingres-SHA256SUMS.note` were made with the script and the verifier of `kingres-18`, and signed with the release key. A verifier of 0.1.0 cannot check them (it refuses a `+` in a name and files over 256 MiB).
+- **A date mistake.** The heading of the `[0.1.1]` section in the CHANGELOG of the tags says 2026-11-29; the release was published on 2026-11-28. The tag is not moved. The CHANGELOG of `kingres-18` has 2026-11-28.
+- **The release pages of 0.1.0** were edited to say "Superseded by 0.1.1". The verifier was not released again; its files stay on the page of `kingres-0.1.0-pg18`.
 
 ## State on 2026-11-22
 

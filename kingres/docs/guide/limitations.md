@@ -74,13 +74,13 @@ Read this before you decide what to run on KingresDB. Each item is a boundary th
 
 ## Packaging and distribution
 
-- Debian package and container image, amd64, Ubuntu 24.04 only; from the release after 0.1.0 also an RPM per major for the RHEL 9 family, amd64 ([../../packaging/rpm/README.md](../../packaging/rpm/README.md)). The RPM was built and tested on AlmaLinux 9 only (not on Rocky Linux 9 or RHEL 9, not RHEL 8 or 10), and not with SELinux enforcing: the kernel the tests ran on has no SELinux, so "no policy module is needed" is derived from the distribution's policy and not run. No arm64, no Windows server. No `-dbgsym` package, no `kingres-dev` package, no source RPM. RPM has no purge: deleting the data of a removed node is a manual step (documented).
-- The packages and images are not signed, there is no apt or dnf repository, no SBOM, and no published image registry. The checksums of the packages and images (`kingres-SHA256SUMS`) are signed with the release key from the release after 0.1.0 on; 0.1.0 has an unsigned `SHA256SUMS`.
+- Debian package and container image, amd64, Ubuntu 24.04 only; from the release after 0.1.1 also an RPM per major for the RHEL 9 family, amd64 ([../../packaging/rpm/README.md](../../packaging/rpm/README.md)). The RPM was built and tested on AlmaLinux 9 only (not on Rocky Linux 9 or RHEL 9, not RHEL 8 or 10), and not with SELinux enforcing: the kernel the tests ran on has no SELinux, so "no policy module is needed" is derived from the distribution's policy and not run. No arm64, no Windows server. No `-dbgsym` package, no `kingres-dev` package, no source RPM. RPM has no purge: deleting the data of a removed node is a manual step (documented).
+- The packages and images are not signed, there is no apt or dnf repository, no SBOM, and no published image registry. The checksums of the packages and images (`kingres-SHA256SUMS`) are signed with the release key since 0.1.1; 0.1.0 has an unsigned `SHA256SUMS`.
 - No Patroni, no etcd and no bundled metrics store (by design: [../adr/0021-failover-in-kingresd.md](../adr/0021-failover-in-kingresd.md), [../adr/0020-no-bundled-metrics-store.md](../adr/0020-no-bundled-metrics-store.md)).
 - No automated backup, no point-in-time recovery archive configuration, and no backup of the certificate authority key ([operator-guide.md](operator-guide.md), section 7).
 - The compose cluster is for development; its test does not exercise removing a server, failover, switchover or rebalance.
 - No NLS, GSSAPI, LDAP, PAM, JIT or procedural languages other than PL/pgSQL are built in.
-- The bases are PostgreSQL 18.7 and PostgreSQL 19.0 ([install.md](install.md)). The first release, 0.1.0, is tagged `kingres-0.1.0-pg18` and `kingres-0.1.0-pg19`.
+- The bases are PostgreSQL 18.7 and PostgreSQL 19.0 ([install.md](install.md)). The first release, 0.1.0, is tagged `kingres-0.1.0-pg18` and `kingres-0.1.0-pg19`; its patch release 0.1.1 (the current one) is tagged `kingres-0.1.1-pg18` and `kingres-0.1.1-pg19`.
 
 ## Outside the code
 
