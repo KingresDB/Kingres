@@ -205,6 +205,7 @@ func (w *fakeWitness) serve(rw http.ResponseWriter, r *http.Request) {
 	}
 	if w.status != 0 {
 		rw.WriteHeader(w.status)
+		rw.Write([]byte("SECRET-INTERNAL-SERVICE-BANNER"))
 		return
 	}
 	if r.URL.Path != witness.PathAddCheckpoint {
@@ -285,7 +286,7 @@ func newEnv(t *testing.T) *env {
 
 func (e *env) service(term scheduler.Term) *Service {
 	e.store.SetTerm(term)
-	svc, err := New(Config{Store: e.store, Pub: e.pub.store, Term: func() (scheduler.Term, bool) { return term, true }, Clock: e.clk.Now,
+	svc, err := New(Config{Store: e.store, Pub: e.pub.store, Term: func() (scheduler.Term, bool) { return term, true }, Clock: e.clk.Now, AllowPrivate: true,
 		Alert: e.al.alert, OpenAlerts: e.al.list, Hook: func(p string) error {
 			if e.hook != nil {
 				return e.hook(p)

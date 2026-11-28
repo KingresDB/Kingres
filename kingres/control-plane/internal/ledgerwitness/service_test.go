@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -452,5 +453,88 @@ func TestACosignatureOlderThanTheMaximumAgeDoesNotCount(t *testing.T) {
 	list, sum, err := e.svc.ForAggregate(bg, e.pub.log.ID, 3, latestNote(t, e))
 	if err != nil || len(list) != 1 || sum.Cosigned != 1 || sum.Counted != 0 {
 		t.Fatalf("%+v %+v %v", list, sum, err)
+	}
+}
+
+// L4: without the daemon's permission a witness URL cannot point at the inside of the network, and the answer of whatever is there is not shown.
+func TestPrivateAddressesAreRefusedUnlessTheDaemonAllowsThem(t *testing.T) {
+	e := newEnv(t)
+	w := newFakeWitness(t, "w1", 21, e.clk, e.pub.signer.Public(), e.pub.log.Origin)
+	strict, err := New(Config{Store: e.store, Pub: e.pub.store, Term: func() (scheduler.Term, bool) { return 1, true }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.store.SetTerm(1)
+	for _, u := range []string{"https://127.0.0.1:8443", "https://10.1.2.3", "https://192.168.0.7", "https://172.16.0.1", "https://100.64.1.1", "https://169.254.169.254", "https://[fd00:ec2::254]", "https://[::1]", "https://0.0.0.0", "http://127.0.0.1:9999"} {
+		_, err := strict.Add(bg, "admin", api.LedgerWitnessCreate{Name: "p", SubmissionURL: u, VKey: w.vkey()})
+		if err == nil {
+			t.Errorf("%s accepted", u)
+		}
+	}
+	if _, err := strict.Add(bg, "admin", api.LedgerWitnessCreate{Name: "p", SubmissionURL: "https://8.8.8.8:443", VKey: w.vkey()}); err != nil {
+		t.Errorf("a public address: %v", err)
+	}
+	// a name that resolves to a private address is refused at the dial
+	r2 := Row{SubmissionURL: "https://witness.example.test:8443"}
+	strict.cfg.Resolve = func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("10.0.0.5")}, nil
+	}
+	strict.cfg.Dial = func(context.Context, string, string) (net.Conn, error) {
+		t.Error("dialed a private address")
+		return nil, errors.New("no")
+	}
+	doer, err := strict.doerFor(r2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, _ := http.NewRequest(http.MethodGet, r2.SubmissionURL+"/x", nil)
+	if _, err := doer.Do(req); err == nil {
+		t.Error("a name that resolves to a private address was reached")
+	}
+}
+
+// L4 and L3: the text of an answer of a witness is not shown to the users of the console.
+func TestTheTextOfAWitnessAnswerIsNotShown(t *testing.T) {
+	e := newEnv(t)
+	w, _ := e.add("w1", 21, true)
+	w.status = 500
+	e.pub.publish(3, e.clk.Now())
+	_ = e.pass()
+	sts, _ := e.store.States(bg)
+	if len(sts) != 1 || strings.Contains(sts[0].LastError, "SECRET") || sts[0].LastError == "" {
+		t.Fatalf("%+v", sts)
+	}
+}
+
+// L8: the number of witnesses is bounded while the threshold is 0.
+func TestTheNumberOfWitnessesIsBounded(t *testing.T) {
+	e := newEnv(t)
+	for i := 0; i < witness.MaxWitnesses; i++ {
+		e.add(fmt.Sprintf("w%d", i), byte(60+i), false)
+	}
+	w := newFakeWitness(t, "extra", 200, e.clk, e.pub.signer.Public(), e.pub.log.Origin)
+	if _, err := e.svc.Add(bg, "admin", api.LedgerWitnessCreate{Name: "extra", SubmissionURL: w.srv.URL, VKey: w.vkey()}); !isProblem(err, "validation_failed") {
+		t.Fatalf("%v", err)
+	}
+}
+
+// L2: a witness that forgot what it cosigned (its state was lost or restored) is shown as such, though it cosigns again.
+func TestAWitnessThatForgotItsPositionIsShown(t *testing.T) {
+	e := newEnv(t)
+	w, _ := e.add("w1", 21, true)
+	e.pub.publish(3, e.clk.Now())
+	if err := e.pass(); err != nil {
+		t.Fatal(err)
+	}
+	w.mu.Lock()
+	w.states = map[string]*witness.State{} // the witness lost its state
+	w.mu.Unlock()
+	e.pub.publish(5, e.clk.Now())
+	if err := e.pass(); err != nil {
+		t.Fatal(err)
+	}
+	sts, _ := e.store.States(bg)
+	if len(sts) != 1 || sts[0].CosignedSize != 8 || !strings.Contains(sts[0].LastError, "smaller tree than it cosigned before") {
+		t.Fatalf("%+v", sts)
 	}
 }

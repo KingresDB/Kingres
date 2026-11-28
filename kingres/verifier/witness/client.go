@@ -27,6 +27,8 @@ type Client struct {
 	// prefix.
 	Submission, Monitoring string
 	HTTP                   Doer
+	// OnSize, when set, is called with the size a witness reports in a 409 answer.
+	OnSize func(size uint64)
 }
 
 // Refused is the error of an answer other than 200: the witness looked at the request and said no.
@@ -106,6 +108,9 @@ func (c *Client) AddCheckpoint(ctx context.Context, note []byte, old uint64, pro
 			size, err := ParseSize(ans)
 			if err != nil {
 				return nil, fmt.Errorf("the size in the 409 answer: %w", err)
+			}
+			if c.OnSize != nil {
+				c.OnSize(size)
 			}
 			if attempt == 1 || size == old {
 				return nil, &Refused{Status: status, Text: fmt.Sprintf("the witness holds size %d", size), Size: size}

@@ -46,6 +46,8 @@ func witnessBinary(t *testing.T) string {
 	if bin == "" {
 		t.Skip("KINGRES_WITNESS_BIN does not name a built kingres-witness")
 	}
+	// the witnesses of the test listen on loopback, which the daemon refuses for a witness unless it is told otherwise
+	t.Setenv("KINGRES_LEDGER_WITNESS_ALLOW_PRIVATE", "1")
 	return bin
 }
 

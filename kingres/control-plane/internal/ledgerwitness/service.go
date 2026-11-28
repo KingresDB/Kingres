@@ -68,6 +68,9 @@ type Config struct {
 	// Resolve and Dial replace the lookup and the connection of the egress rule (tests).
 	Resolve func(context.Context, string) ([]netip.Addr, error)
 	Dial    func(ctx context.Context, network, addr string) (net.Conn, error)
+	// AllowPrivate lets a witness URL name a loopback, private or link-local address and use http for a loopback one (the environment
+	// variable KINGRES_LEDGER_WITNESS_ALLOW_PRIVATE of the daemon; tests). Off, an admin cannot point the leader at services inside the network.
+	AllowPrivate bool
 	// Interval replaces Every for the "recent" rules of the alerts (tests).
 	Interval time.Duration
 	// Hook is called at named points of a pass ("before-store", "after-store"); an error it returns ends the step as a crash would (tests).
@@ -310,7 +313,7 @@ func (s *Service) needs(st State, w logWork, set Settings) bool {
 }
 
 // errRollback is the error of the proof function when the witness holds a larger tree than the checkpoint: nothing can prove consistency.
-var errRollback = errors.New("the witness holds a larger tree than this checkpoint")
+var errRollback = errors.New("the witness says it holds a larger tree than this checkpoint")
 
 func (s *Service) askOne(ctx context.Context, term scheduler.Term, r Row, cs witness.Cosigner, cl *witness.Client, w logWork, st State) error {
 	now := s.now()
@@ -321,6 +324,7 @@ func (s *Service) askOne(ctx context.Context, term scheduler.Term, r Row, cs wit
 	if err != nil {
 		return err
 	}
+	goneBack := false // the witness reported a size below the one it cosigned before (L2)
 	proof := func(old, size uint64) ([][32]byte, error) {
 		if old > size {
 			return nil, errRollback
@@ -337,6 +341,11 @@ func (s *Service) askOne(ctx context.Context, term scheduler.Term, r Row, cs wit
 	}
 	callCtx, cancel := context.WithTimeout(ctx, CallTimeout)
 	defer cancel()
+	cl.OnSize = func(size uint64) {
+		if size < uint64(st.CosignedSize) { //nolint:gosec // not negative
+			goneBack = true
+		}
+	}
 	sigs, err := cl.AddCheckpoint(callCtx, w.cp.Note, uint64(st.CosignedSize), proof) //nolint:gosec // not negative
 	if err != nil {
 		return s.recordFailure(ctx, term, r, st, w, err)
@@ -368,6 +377,11 @@ func (s *Service) askOne(ctx context.Context, term scheduler.Term, r Row, cs wit
 	c := Cosignature{WitnessID: r.ID, LogID: w.log.ID, Size: w.cp.Size, Name: keep.Name, KeyID: keep.ID, Time: keep.Time, Sig: keep.Sig}
 	st.CosignedSize, st.CosignedAt = w.cp.Size, keep.Time
 	st.LastError, st.Refused, st.Refusal, st.Evidence = "", false, "", ""
+	if goneBack {
+		// not a refusal and not an alert of its own (the contract has no kind for it): it is shown as the last problem of the witness and logged
+		st.LastError = "the witness reported a smaller tree than it cosigned before: its state may have been lost or restored, and such a witness can cosign a fork from before that point; replace it with a new key"
+		s.log.Warn("a witness holds a smaller tree than it cosigned before", "witness", r.Name, "origin", w.log.Origin)
+	}
 	if err := s.cfg.Store.PutCosignature(ctx, term, c, st, r.Revision); err != nil {
 		if errors.Is(err, ErrConflict) || errors.Is(err, ErrNotFound) {
 			return err // the witness was changed or removed while it was asked: the next pass decides again
@@ -386,7 +400,7 @@ func (s *Service) recordFailure(ctx context.Context, term scheduler.Term, r Row,
 	switch {
 	case errors.Is(cause, errRollback):
 		st.Refused, st.Evidence = true, "rollback"
-		st.Refusal = fmt.Sprintf("the witness holds a larger tree than the checkpoint of size %d: the log published here is smaller than what the witness cosigned", w.cp.Size)
+		st.Refusal = fmt.Sprintf("the witness says it holds a larger tree than the checkpoint of size %d: if that is true, the log published here is smaller than what the witness cosigned (the witness is believed here, not proved)", w.cp.Size)
 		st.LastError = ""
 		wait = RefusedBackoff
 	case errors.As(cause, &ref) && (ref.Status == http.StatusUnprocessableEntity || ref.Status == http.StatusBadRequest):
@@ -395,11 +409,18 @@ func (s *Service) recordFailure(ctx context.Context, term scheduler.Term, r Row,
 		if ref.Status == http.StatusBadRequest {
 			st.Evidence = "rollback"
 		}
-		st.Refusal = clip("the witness refused the checkpoint of size "+fmt.Sprint(w.cp.Size)+": "+ref.Text, 300)
+		// the text of the answer is the witness's (or of whatever answers at the address) and is not shown to the users of the console: it is in the log of the daemon only
+		s.log.Info("the answer of a witness that refused", "witness", r.Name, "status", ref.Status, "text", ref.Text)
+		st.Refusal = fmt.Sprintf("the witness answered %d to the checkpoint of size %d: it says the checkpoint does not extend what it holds", ref.Status, w.cp.Size)
 		st.LastError = ""
 		wait = RefusedBackoff
 	default:
-		st.LastError = clip(cause.Error(), 300)
+		if errors.As(cause, &ref) {
+			s.log.Info("the answer of a witness", "witness", r.Name, "status", ref.Status, "text", ref.Text)
+			st.LastError = fmt.Sprintf("the witness answered %d (the text of the answer is in the log of the daemon)", ref.Status)
+		} else {
+			st.LastError = clip(cause.Error(), 300)
+		}
 		// a transient failure does not clear a refusal that an earlier request got
 	}
 	if err := s.cfg.Store.PutState(ctx, term, st, r.Revision); err != nil && !errors.Is(err, ErrConflict) && !errors.Is(err, ErrNotFound) {
@@ -441,6 +462,9 @@ func (s *Service) doerFor(r Row) (witness.Doer, error) {
 		return nil, err
 	}
 	eg.Resolve, eg.Dial = s.cfg.Resolve, s.cfg.Dial
+	if !s.cfg.AllowPrivate {
+		eg.AlsoBad = PrivateAddr
+	}
 	tr := &http.Transport{DialContext: eg.DialContext, TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: CallTimeout, MaxIdleConns: 2, IdleConnTimeout: time.Minute}
 	return &http.Client{Transport: tr, Timeout: CallTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, nil
 }

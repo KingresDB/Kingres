@@ -49,7 +49,7 @@ func fieldErr(field, msg, code string) error {
 
 // checkURL validates the URL of a witness: https, or http for a loopback address written as an IP (a witness on the same host or a test); a host
 // name, a port, a path prefix; no user, query or fragment. It returns the URL without a trailing slash.
-func checkURL(field, raw string) (string, error) {
+func checkURL(field, raw string, allowPrivate bool) (string, error) {
 	if len(raw) > 512 {
 		return "", fieldErr(field, "at most 512 characters", "too_long")
 	}
@@ -60,12 +60,15 @@ func checkURL(field, raw string) (string, error) {
 	if u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" {
 		return "", fieldErr(field, "no user, query or fragment is allowed", "invalid_url")
 	}
+	if a, perr := netip.ParseAddr(u.Hostname()); perr == nil && !allowPrivate && PrivateAddr(a) {
+		return "", fieldErr(field, "a loopback, private, link-local or unspecified address is not allowed (KINGRES_LEDGER_WITNESS_ALLOW_PRIVATE lets the daemon allow them)", "private_address")
+	}
 	switch u.Scheme {
 	case "https":
 	case "http":
 		a, perr := netip.ParseAddr(u.Hostname())
-		if perr != nil || !a.IsLoopback() {
-			return "", fieldErr(field, "http is allowed only for a loopback IP address; use https", "insecure_url")
+		if perr != nil || !a.IsLoopback() || !allowPrivate {
+			return "", fieldErr(field, "http is allowed only for a loopback IP address and only where the daemon allows private addresses (KINGRES_LEDGER_WITNESS_ALLOW_PRIVATE); use https", "insecure_url")
 		}
 	default:
 		return "", fieldErr(field, "the scheme is https", "invalid_url")
@@ -227,13 +230,13 @@ func (s *Service) shape(in api.LedgerWitnessCreate) (Row, witness.Cosigner, erro
 	if err := checkLabel("/name", in.Name, 1); err != nil {
 		return r, witness.Cosigner{}, err
 	}
-	sub, err := checkURL("/submissionUrl", in.SubmissionURL)
+	sub, err := checkURL("/submissionUrl", in.SubmissionURL, s.cfg.AllowPrivate)
 	if err != nil {
 		return r, witness.Cosigner{}, err
 	}
 	var mon *string
 	if in.MonitorURL != nil && *in.MonitorURL != "" {
-		m, err := checkURL("/monitorUrl", *in.MonitorURL)
+		m, err := checkURL("/monitorUrl", *in.MonitorURL, s.cfg.AllowPrivate)
 		if err != nil {
 			return r, witness.Cosigner{}, err
 		}
@@ -264,6 +267,9 @@ func (s *Service) Add(ctx context.Context, actor string, in api.LedgerWitnessCre
 	rows, err := s.cfg.Store.Witnesses(ctx)
 	if err != nil {
 		return api.LedgerWitness{}, storeErr(err)
+	}
+	if len(rows) >= witness.MaxWitnesses {
+		return api.LedgerWitness{}, fieldErr("/name", fmt.Sprintf("at most %d witnesses can be listed", witness.MaxWitnesses), "too_many")
 	}
 	set, err := s.cfg.Store.Settings(ctx)
 	if err != nil {
@@ -299,7 +305,7 @@ func (s *Service) Update(ctx context.Context, id int64, in api.LedgerWitnessUpda
 		n.Name = *in.Name
 	}
 	if in.SubmissionURL != nil {
-		u, err := checkURL("/submissionUrl", *in.SubmissionURL)
+		u, err := checkURL("/submissionUrl", *in.SubmissionURL, s.cfg.AllowPrivate)
 		if err != nil {
 			return api.LedgerWitness{}, err
 		}
@@ -309,7 +315,7 @@ func (s *Service) Update(ctx context.Context, id int64, in api.LedgerWitnessUpda
 		if *in.MonitorURL == "" {
 			n.MonitorURL = nil
 		} else {
-			m, err := checkURL("/monitorUrl", *in.MonitorURL)
+			m, err := checkURL("/monitorUrl", *in.MonitorURL, s.cfg.AllowPrivate)
 			if err != nil {
 				return api.LedgerWitness{}, err
 			}
@@ -534,4 +540,14 @@ func SourceOf(st Store) func(ctx context.Context, logID, size int64) ([]witness.
 		}
 		return out, nil
 	}
+}
+
+// PrivateAddr reports whether an address is one that a witness URL may not name unless the daemon allows it: loopback, private (RFC 1918,
+// unique local), carrier-grade NAT, link-local, unspecified or multicast.
+func PrivateAddr(a netip.Addr) bool {
+	a = a.Unmap()
+	if a.IsLoopback() || a.IsPrivate() || a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() || a.IsUnspecified() || a.IsMulticast() {
+		return true
+	}
+	return a.Is4() && netip.MustParsePrefix("100.64.0.0/10").Contains(a)
 }
