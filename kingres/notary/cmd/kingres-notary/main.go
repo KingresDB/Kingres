@@ -200,7 +200,7 @@ func cmdShow(what string, args []string, out io.Writer) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	id, err := node.InitHome(*home, nil) // existing keys are kept
+	id, err := node.ReadIdentity(*home) // reads only: it never creates keys
 	if err != nil {
 		return err
 	}
@@ -348,11 +348,15 @@ func cmdRestore(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("restore", flag.ContinueOnError)
 	from := fs.String("from", "", "backup directory")
 	home := fs.String("home", "", "new home directory (must be empty or absent)")
+	lastHeight := fs.Int64("last-height", 0, "REQUIRED: a height above anything this validator could have signed (the latest height of the chain plus a margin of several blocks); it signs nothing at or below it")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *from == "" || *home == "" {
 		return errors.New("-from and -home are required")
+	}
+	if *lastHeight < 1 {
+		return errors.New("-last-height is required: a restored validator needs the signing state to start above the heights it may already have signed (never zero)")
 	}
 	if ents, err := os.ReadDir(*home); err == nil && len(ents) > 0 {
 		return errors.New("the home directory is not empty: restore into a new one, so that no state file of an older run is mixed in")
@@ -373,6 +377,13 @@ func cmdRestore(args []string, out io.Writer) error {
 	if err := os.MkdirAll(filepath.Join(*home, "data"), 0o700); err != nil {
 		return err
 	}
-	fmt.Fprintln(out, "restored the keys and the configuration. The node starts with an empty validator state and an empty chain: it syncs from its peers (set the trusted height and hash of the configuration first). Do not start it before the other validators have stopped expecting its old votes: wait at least two blocks after the last block it could have signed.")
+	c, err := node.Load(*home)
+	if err != nil {
+		return err
+	}
+	if err := node.RestoreSignState(c, *lastHeight); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "restored the keys and the configuration, and wrote a signing state at height %d: the validator signs nothing at or below it. It starts with an empty chain and syncs from its peers (set the trusted height and hash of the configuration first). Keep the height above the latest height of the chain at the moment of the restore.\n", *lastHeight)
 	return nil
 }

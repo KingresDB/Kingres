@@ -102,7 +102,7 @@ func Run(c *cfg.Config, o RunOptions) (*Instance, error) {
 	if err := CheckKeyFile(c.NodeKeyFile()); err != nil {
 		return nil, err
 	}
-	pv, err := loadOrGenPV(c)
+	pv, err := loadPV(c)
 	if err != nil {
 		return nil, err
 	}

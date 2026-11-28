@@ -6,6 +6,8 @@ package node
 import (
 	"bytes"
 	"encoding/hex"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -213,4 +215,75 @@ func TestTestnetGeneratesOneGenesisAndPeers(t *testing.T) {
 		t.Fatal("no validators")
 	}
 	_ = cfg.DefaultConfig
+}
+
+func TestAKeyWithoutASigningStateIsRefusedAtStartAndNeverReplaced(t *testing.T) {
+	home := t.TempDir()
+	if _, err := InitHome(home, nil); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadPV(c); err != nil {
+		t.Fatalf("a key with its state: %v", err)
+	}
+	// the data directory is lost
+	if err := os.Remove(c.PrivValidatorStateFile()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadPV(c); !errors.Is(err, ErrNoSignState) {
+		t.Fatalf("a key without a state file was loaded: %v", err)
+	}
+	if _, err := Run(c, RunOptions{Log: io.Discard}); !errors.Is(err, ErrNoSignState) {
+		t.Fatalf("Run: %v", err)
+	}
+	if _, err := os.Stat(c.PrivValidatorStateFile()); err == nil {
+		t.Fatal("a refused start created a signing state")
+	}
+	// init and ReadIdentity do not repair it either
+	if _, err := InitHome(home, nil); !errors.Is(err, ErrNoSignState) {
+		t.Fatalf("InitHome: %v", err)
+	}
+	if _, err := ReadIdentity(home); err != nil {
+		t.Fatalf("reading the public identity needs no state: %v", err)
+	}
+	if _, err := os.Stat(c.PrivValidatorStateFile()); err == nil {
+		t.Fatal("reading the identity created a signing state")
+	}
+}
+
+func TestRestoredSigningStateBlocksSigningAtOrBelowTheHeight(t *testing.T) {
+	home := t.TempDir()
+	if _, err := InitHome(home, nil); err != nil {
+		t.Fatal(err)
+	}
+	c, _ := Load(home)
+	if err := os.Remove(c.PrivValidatorStateFile()); err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range []int64{0, -3} {
+		if err := RestoreSignState(c, h); err == nil {
+			t.Fatalf("height %d accepted", h)
+		}
+	}
+	if err := RestoreSignState(c, 500); err != nil {
+		t.Fatal(err)
+	}
+	if err := RestoreSignState(c, 600); err == nil {
+		t.Fatal("an existing state file was replaced")
+	}
+	pv, err := loadPV(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, hrs := range [][3]int64{{1, 0, 1}, {499, 7, 3}, {500, 0, 1}, {500, 99999, 3}, {500, 1 << 30, 3}} {
+		if same, err := pv.LastSignState.CheckHRS(hrs[0], int32(hrs[1]), int8(hrs[2])); err == nil {
+			t.Fatalf("the validator may sign at height %d round %d step %d (same=%v)", hrs[0], hrs[1], hrs[2], same)
+		}
+	}
+	if _, err := pv.LastSignState.CheckHRS(501, 0, 1); err != nil {
+		t.Fatalf("the validator cannot sign above the height: %v", err)
+	}
 }

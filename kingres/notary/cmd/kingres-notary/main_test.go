@@ -87,18 +87,25 @@ func TestInitShowBackupRestore(t *testing.T) {
 	}
 	// restore into a new directory gives the same identity and no state file; into a used one it refuses
 	nh := filepath.Join(t.TempDir(), "r")
-	if code, _, e := runCmd(t, "restore", "-from", bk, "-home", nh); code != 0 {
+	if code, _, e := runCmd(t, "restore", "-from", bk, "-home", nh); code == 0 || !strings.Contains(e, "-last-height is required") {
+		t.Fatalf("restore without -last-height: %q", e)
+	}
+	if code, _, e := runCmd(t, "restore", "-from", bk, "-home", nh, "-last-height", "0"); code == 0 {
+		t.Fatalf("restore with a zero height: %q", e)
+	}
+	if code, _, e := runCmd(t, "restore", "-from", bk, "-home", nh, "-last-height", "500"); code != 0 {
 		t.Fatalf("restore: %q", e)
 	}
-	if _, err := os.Stat(filepath.Join(nh, "data", "priv_validator_state.json")); err == nil {
-		t.Fatal("a validator state file was restored")
+	st, err := os.ReadFile(filepath.Join(nh, "data", "priv_validator_state.json"))
+	if err != nil || !strings.Contains(string(st), `"height": "500"`) {
+		t.Fatalf("the restored signing state must start at the operator height: %v %s", err, st)
 	}
 	_, id1, _ := runCmd(t, "show-node-id", "-home", home)
 	_, id2, _ := runCmd(t, "show-node-id", "-home", nh)
 	if id1 != id2 {
 		t.Fatal("the restored node has another id")
 	}
-	if code, _, e := runCmd(t, "restore", "-from", bk, "-home", nh); code == 0 || !strings.Contains(e, "not empty") {
+	if code, _, e := runCmd(t, "restore", "-from", bk, "-home", nh, "-last-height", "500"); code == 0 || !strings.Contains(e, "not empty") {
 		t.Fatal("restore into a used directory")
 	}
 }
@@ -111,5 +118,18 @@ func TestTestnetCommand(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "node3", "config", "genesis.json")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestShowNeverCreatesKeys(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "wrong")
+	if code, _, _ := runCmd(t, "show-validator", "-home", home); code == 0 {
+		t.Fatal("show-validator of a directory with no node")
+	}
+	if code, _, _ := runCmd(t, "show-node-id", "-home", home); code == 0 {
+		t.Fatal("show-node-id of a directory with no node")
+	}
+	if _, err := os.Stat(home); err == nil {
+		t.Fatal("a show command created a directory")
 	}
 }

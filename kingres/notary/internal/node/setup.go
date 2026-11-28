@@ -86,7 +86,7 @@ func InitHome(home string, c *cfg.Config) (*Identity, error) {
 	if err != nil {
 		return nil, err
 	}
-	pv, err := loadOrGenPV(c)
+	pv, err := genPV(c)
 	if err != nil {
 		return nil, err
 	}
@@ -102,22 +102,84 @@ func InitHome(home string, c *cfg.Config) (*Identity, error) {
 		PubKey: cmttypes.GenesisValidator{Address: pub.Address(), PubKey: pub, Power: 10, Name: c.Moniker}}, nil
 }
 
-func loadOrGenPV(c *cfg.Config) (pv *privval.FilePV, err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			err = fmt.Errorf("the validator key file is not usable: %v", r)
-		}
-	}()
-	keyFile, stateFile := c.PrivValidatorKeyFile(), c.PrivValidatorStateFile()
-	if _, kerr := os.Stat(keyFile); kerr == nil {
-		if _, serr := os.Stat(stateFile); errors.Is(serr, os.ErrNotExist) {
-			// a key with no state file (a restored backup): the state starts empty, as a backup never holds one
-			pv := privval.LoadFilePVEmptyState(keyFile, stateFile)
-			pv.Save()
-			return pv, nil
-		}
+// ErrNoSignState is returned when the validator key exists and its signing state file does not.
+var ErrNoSignState = errors.New("the validator key exists but its signing state file (data/priv_validator_state.json) does not: starting would let the validator sign again at a height it may already have signed, which is double signing; if the data directory was lost, restore with `kingres-notary restore -last-height H` (a height above anything the validator could have signed), never by creating an empty state")
+
+// recoverTo turns a panic of the CometBFT key loaders (they panic on a bad file) into an error.
+func recoverTo(err *error) {
+	if r := recover(); r != nil {
+		*err = fmt.Errorf("the validator key file is not usable: %v", r)
 	}
-	return privval.LoadOrGenFilePV(keyFile, stateFile), nil
+}
+
+// loadPV loads the validator key and its signing state. It never creates or replaces anything: a key without a state file is refused.
+func loadPV(c *cfg.Config) (pv *privval.FilePV, err error) {
+	defer recoverTo(&err)
+	keyFile, stateFile := c.PrivValidatorKeyFile(), c.PrivValidatorStateFile()
+	if _, kerr := os.Stat(keyFile); kerr != nil {
+		return nil, fmt.Errorf("the validator key file: %w", kerr)
+	}
+	if _, serr := os.Stat(stateFile); errors.Is(serr, os.ErrNotExist) {
+		return nil, ErrNoSignState
+	}
+	return privval.LoadFilePV(keyFile, stateFile), nil
+}
+
+// genPV is for `init` and the test networks: it creates the key and its state file together when there is no key, and refuses a key without a
+// state file like loadPV does.
+func genPV(c *cfg.Config) (pv *privval.FilePV, err error) {
+	defer recoverTo(&err)
+	if _, kerr := os.Stat(c.PrivValidatorKeyFile()); errors.Is(kerr, os.ErrNotExist) {
+		if _, serr := os.Stat(c.PrivValidatorStateFile()); serr == nil {
+			return nil, errors.New("a signing state file exists without a validator key: refusing to create a key beside it; move the state file away")
+		}
+		pv := privval.GenFilePV(c.PrivValidatorKeyFile(), c.PrivValidatorStateFile())
+		pv.Save()
+		return pv, nil
+	}
+	return loadPV(c)
+}
+
+// RestoreSignState writes the signing state of a restored validator: the last height is the one the operator names, with the highest round and
+// step, so the validator signs nothing at or below that height. The height must be above anything the validator could have signed (the latest
+// height of the chain plus a margin of several blocks). It refuses to replace an existing state file.
+func RestoreSignState(c *cfg.Config, lastHeight int64) (err error) {
+	defer recoverTo(&err)
+	if lastHeight < 1 {
+		return errors.New("-last-height must be a height of the chain, at least 1: a validator restored with a zero state can sign again at heights it already signed")
+	}
+	if _, serr := os.Stat(c.PrivValidatorStateFile()); serr == nil {
+		return errors.New("a signing state file exists already: it is not replaced")
+	}
+	pv := privval.LoadFilePVEmptyState(c.PrivValidatorKeyFile(), c.PrivValidatorStateFile())
+	pv.LastSignState.Height = lastHeight
+	pv.LastSignState.Round = 1<<31 - 1
+	pv.LastSignState.Step = 3
+	pv.LastSignState.Save()
+	return nil
+}
+
+// ReadIdentity reads the public identity of an existing home without creating or changing anything.
+func ReadIdentity(home string) (id *Identity, err error) {
+	defer recoverTo(&err)
+	c, err := Load(home)
+	if err != nil {
+		return nil, err
+	}
+	nk, err := p2p.LoadNodeKey(c.NodeKeyFile())
+	if err != nil {
+		return nil, err
+	}
+	if _, kerr := os.Stat(c.PrivValidatorKeyFile()); kerr != nil {
+		return nil, fmt.Errorf("the validator key file: %w", kerr)
+	}
+	pv := privval.LoadFilePVEmptyState(c.PrivValidatorKeyFile(), c.PrivValidatorStateFile()) // reads the key; writes nothing
+	pub, err := pv.GetPubKey()
+	if err != nil {
+		return nil, err
+	}
+	return &Identity{NodeID: string(nk.ID()), Address: pub.Address().String(), Home: home, P2PListen: c.P2P.ListenAddress,
+		PubKey: cmttypes.GenesisValidator{Address: pub.Address(), PubKey: pub, Power: 10, Name: c.Moniker}}, nil
 }
 
 // WriteGenesis writes <home>/config/genesis.json with the validators and the registry genesis as application state.
