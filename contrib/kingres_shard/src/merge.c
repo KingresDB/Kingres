@@ -1887,7 +1887,9 @@ fence_level(Query *q, Index skip)
 int
 kingres_shard_merge_fence_sources(Query *parse)
 {
-	if (parse->commandType != CMD_MERGE || parse->resultRelation <= 0)
+	/* a MERGE, and (0.10) an UPDATE or DELETE of a local table that reads distributed tables in FROM / USING: the same row-identifier request */
+	if ((parse->commandType != CMD_MERGE && parse->commandType != CMD_UPDATE && parse->commandType != CMD_DELETE) ||
+		parse->resultRelation <= 0)
 		return 0;
 	return fence_level(parse, (Index) parse->resultRelation);
 }

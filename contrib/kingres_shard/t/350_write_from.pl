@@ -223,6 +223,18 @@ wr_count('DELETE ... USING in a function',
 	$c->compare_tables('public.t', order_by => 'id', name => 'a variable of a function');
 }
 
+
+# a trigger on the target fires on the group that owns the row, once for each changed row, whatever path the statement took (CREATE TRIGGER on a distributed table is refused; a superuser makes it by hand on every node)
+$c->on_every_node(q{CREATE FUNCTION public.wf_bump() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.n := coalesce(NEW.n, 0) + 1000; RETURN NEW; END $$});
+$c->on_single(q{CREATE FUNCTION public.wf_bump() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.n := coalesce(NEW.n, 0) + 1000; RETURN NEW; END $$});
+$c->on_every_node(q{SET kingres_shard.enable_routing = off; CREATE TRIGGER wf_bump BEFORE UPDATE ON public.t FOR EACH ROW EXECUTE FUNCTION public.wf_bump()});
+$c->on_single(q{CREATE TRIGGER wf_bump BEFORE UPDATE ON public.t FOR EACH ROW EXECUTE FUNCTION public.wf_bump()});
+wr('a BEFORE trigger of the target changes the new row, colocated',
+	q{UPDATE public.t SET v = s.w FROM public.s WHERE t.id = s.id AND s.h = 5 RETURNING t.id, t.n}, $COLOC, 'public.t');
+wr('... and with a read side that is sent',
+	q{UPDATE public.t SET v = loc.y FROM public.loc WHERE t.id = loc.x - 60 AND loc.z = 2 RETURNING t.id, t.n}, $ROUTED, 'public.t');
+$c->on_every_node(q{SET kingres_shard.enable_routing = off; DROP TRIGGER wf_bump ON public.t});
+$c->on_single(q{DROP TRIGGER wf_bump ON public.t});
 # ---------------------------------------------------------------------------
 # D. refused, with the reason; the switch
 # ---------------------------------------------------------------------------
