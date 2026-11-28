@@ -32,6 +32,7 @@
 
 #include "access/genam.h"
 #include "access/xact.h"
+#include "access/xlog.h"
 #include "catalog/pg_class.h"
 #include "catalog/pg_extension.h"
 #include "catalog/pg_namespace.h"
@@ -175,7 +176,8 @@ kingres_feature_share_lock(void)
 	Oid			ext;
 	int			saved = LockTimeout;
 
-	if (!IsTransactionState())
+	/* a server in recovery refuses this lock mode, and a standby switches no feature on: nothing to order against */
+	if (!IsTransactionState() || RecoveryInProgress())
 		return;
 	ext = get_extension_oid("kingres_shard", true);
 	if (!OidIsValid(ext))

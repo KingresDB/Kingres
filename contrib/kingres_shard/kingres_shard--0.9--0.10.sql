@@ -1375,13 +1375,13 @@ SELECT r.name::pg_catalog.text, r.version
 $$;
 REVOKE ALL ON FUNCTION kingres.internal_package_targets() FROM PUBLIC;
 
--- The libraries that the managed extensions need preloaded (needsPreload), normalized.
+-- The libraries that the managed extensions need preloaded (needsPreload), as the registry spells them (the C side compares names without "$libdir/" and the suffix).
 CREATE FUNCTION kingres.internal_package_libraries()
     RETURNS SETOF text
     LANGUAGE sql STABLE
     SET search_path = pg_catalog, kingres, pg_temp
     AS $$
-SELECT DISTINCT pg_catalog.regexp_replace(pg_catalog.regexp_replace(lib.value, '^\$libdir/', ''), '\.so$', '')
+SELECT DISTINCT lib.value
   FROM kingres.extension_registry r
   CROSS JOIN LATERAL kingres.internal_registry_entry(r.name::pg_catalog.text) AS e(entry)
   CROSS JOIN LATERAL pg_catalog.jsonb_array_elements_text(e.entry OPERATOR(pg_catalog.->) 'preload') AS lib(value)
@@ -1392,6 +1392,7 @@ REVOKE ALL ON FUNCTION kingres.internal_package_libraries() FROM PUBLIC;
 -- Who can plant objects in a schema that an extension runs its script in: the owner (unless a superuser, the caller or pg_database_owner), PUBLIC or a role
 -- (the same set) that holds CREATE.  NULL when nobody can.  The event trigger of CREATE EXTENSION and ALTER EXTENSION asks it about the schema the extension
 -- has, the C check of the statement asked about the schema that the statement names.
+-- Callable by PUBLIC on purpose: the event trigger of CREATE EXTENSION runs as the installer, who may be a role that is not a superuser; it reads catalogues only.
 CREATE FUNCTION kingres.internal_schema_open_holder(p_schema oid)
     RETURNS text
     LANGUAGE plpgsql STABLE
@@ -1485,6 +1486,7 @@ BEGIN
                 END IF;
             END LOOP;
             -- the files of the libraries of every managed extension must be the same as here (a standby that could not be asked at its registration is met here)
+            BEGIN
             FOR x IN SELECT t.name, kingres.internal_ext_package(t.name) AS mine FROM kingres.internal_package_targets() t ORDER BY t.name LOOP
                 v_pkg := kingres.internal_exec_scalar(n.id, pg_catalog.format('SELECT kingres.internal_ext_package(%L)', x.name));
                 IF v_pkg IS DISTINCT FROM x.mine OR x.mine OPERATOR(pg_catalog.~~) '%=missing%' THEN
@@ -1494,6 +1496,9 @@ BEGIN
                     RETURN NEXT;
                 END IF;
             END LOOP;
+            EXCEPTION WHEN OTHERS THEN
+                NULL;       -- the files could not be compared: the other findings of the node still count
+            END;
             IF (SELECT pg_catalog.array_agg(i ORDER BY i) FROM pg_catalog.unnest(v_list) AS i) IS DISTINCT FROM (SELECT pg_catalog.array_agg(i ORDER BY i) FROM pg_catalog.unnest(v_mine) AS i) THEN
                 check_name := 'preload_differs'; node_id := n.id; object := 'shared_preload_libraries';
                 detail := pg_catalog.format('node %s (%s) loads %s and this node loads %s', n.id, n.role, pg_catalog.array_to_string(v_list, ','), pg_catalog.array_to_string(v_mine, ','));

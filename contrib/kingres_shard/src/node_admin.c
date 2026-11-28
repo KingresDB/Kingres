@@ -1488,11 +1488,19 @@ check_standby_packages(const char *host, int port, const KsNode *primary)
 
 		spi_run("SELECT COALESCE(pg_catalog.string_agg(l, ','), '') FROM " KINGRES_SHARD_SCHEMA ".internal_package_libraries() AS l", SPI_OK_SELECT, 0, NULL, NULL);
 		mlibs = pstrdup(SPI_getvalue(SPI_tuptable->vals[0], SPI_tuptable->tupdesc, 1));
-		if (plist != NULL && slist != NULL)
+		/* an answer that is not there, or a list that cannot be read, is not "nothing to require": the standby is refused */
+		if (plist == NULL || slist == NULL)
+			ereport(ERROR,
+					(errcode(ERRCODE_KINGRES_EXT_PREREQUISITE),
+					 errmsg("the shared_preload_libraries of %s could not be read, so standby %s:%d is not registered", plist == NULL ? "the primary of its group" : "the standby", host, port),
+					 errhint("Register the standby again when both servers answer.")));
 		{
 			pcopy = pstrdup(plist);
 			mcopy = pstrdup(mlibs);
-			if (SplitIdentifierString(pcopy, ',', &want) && SplitIdentifierString(mcopy, ',', &managed))
+			if (!SplitIdentifierString(pcopy, ',', &want) || !SplitIdentifierString(mcopy, ',', &managed))
+				ereport(ERROR,
+						(errcode(ERRCODE_KINGRES_EXT_PREREQUISITE),
+						 errmsg("the shared_preload_libraries of the primary of group could not be parsed, so standby %s:%d is not registered", host, port)));
 			{
 				foreach(l1, want)
 				{

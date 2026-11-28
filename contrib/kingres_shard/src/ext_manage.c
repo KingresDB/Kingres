@@ -110,6 +110,9 @@ static SubTransactionId ext_proof_subid = InvalidSubTransactionId;	/* the sub-tr
 /* > 0 while kingres_guarded_entry asks the guard: the shared feature lock is taken only there (or by a superuser) */
 static int	guarded_entry_depth = 0;
 
+/* the longest wait of an operation on an extension for the actions that use a feature, in ms */
+#define KS_FEATURE_LOCK_EXCLUSIVE_WAIT 5000
+
 bool
 kingres_shard_ext_proof_active(void)
 {
@@ -1015,6 +1018,12 @@ kingres_internal_feature_lock(PG_FUNCTION_ARGS)
 				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
 				 errmsg("the extension kingres_shard is not installed in this database")));
 
+	/*
+	 * The exclusive side (the switch-on of an extension) waits for the actions that use a feature for a few seconds only: while it waits, every new action
+	 * that uses a feature queues behind it, so a long wait would stop the database.  It fails with the error below and the caller repeats it.
+	 */
+	if (exclusive && wait > KS_FEATURE_LOCK_EXCLUSIVE_WAIT)
+		wait = KS_FEATURE_LOCK_EXCLUSIVE_WAIT;
 	if (saved > 0 && saved < wait)
 		wait = saved;
 	LockTimeout = wait;
@@ -1036,7 +1045,7 @@ kingres_internal_feature_lock(PG_FUNCTION_ARGS)
 			ereport(ERROR,
 					(errcode(ERRCODE_LOCK_NOT_AVAILABLE),
 					 errmsg("could not get the feature lock of this database within %d ms", wait),
-					 errdetail("An extension is being switched on or off, or an action that uses a feature of KingresDB is running and holds the lock."),
+					 errdetail("An extension is being switched on or off, or an action that uses a feature of KingresDB (a table made with sharding, a columnar relation, a sketch, a ledger table) is running in a transaction that has not ended and holds the lock; an operation on an extension waits at most %d ms, so that the new actions do not queue behind it.", KS_FEATURE_LOCK_EXCLUSIVE_WAIT),
 					 errhint("Try again later; kingres_shard.feature_lock_timeout sets how long a call waits.")));
 		}
 		ReThrowError(edata);
@@ -1370,8 +1379,16 @@ ext_apply_body(PG_FUNCTION_ARGS)
 			PGresult   *pl = kingres_shard_exec_params(t->kc, "SELECT pg_catalog.current_setting('shared_preload_libraries')", 0, NULL, NULL, true);
 			const char *lib = NULL;
 
-			if (PQntuples(pl) == 1)
-				lib = missing_preload_library(e, PQgetvalue(pl, 0, 0));
+			if (PQntuples(pl) != 1)
+			{
+				PQclear(pl);
+				PQclear(res);
+				ereport(ERROR,
+						(errcode(ERRCODE_KINGRES_EXT_PREREQUISITE),
+						 errmsg("node %d did not tell its shared_preload_libraries, so extension \"%s\" is not made", t->node_id, name),
+						 node_address_detail(t)));
+			}
+			lib = missing_preload_library(e, PQgetvalue(pl, 0, 0));
 			if (lib != NULL)
 			{
 				char	   *missing = pstrdup(lib);
