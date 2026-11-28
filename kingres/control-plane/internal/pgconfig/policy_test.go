@@ -155,3 +155,14 @@ func TestStatStatementsSettingsAreSettable(t *testing.T) {
 		t.Errorf("shared_preload_libraries: %+v", c)
 	}
 }
+
+// The escape hatch of the extension registry is never set from the configuration of the cluster: it is visible to every user and a superuser may set it, so only the
+// policy keeps it out.
+func TestTheEscapeHatchOfTheExtensionRegistryIsRefused(t *testing.T) {
+	for _, name := range []string{"kingres_shard.allow_unlisted_extensions", "kingres_shard.fixture_extensions"} {
+		c := Classify(Setting{Name: name, VarType: "bool", Context: "superuser"}, false)
+		if c.Kind != KindRefused {
+			t.Errorf("%s: %+v", name, c)
+		}
+	}
+}
