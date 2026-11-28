@@ -185,4 +185,84 @@ for my $q (@pushed)
 	}
 }
 
+
+# ---------------------------------------------------------------------------
+# C. nested outer joins whose ON clauses repeat each other's equalities.  A second outer join above the arm must not cover for the first:
+#    (a CROSS JOIN b) LEFT JOIN e ON e.k = a.k AND e.k = b.k LEFT JOIN g ON g.k = a.k AND g.k = b.k is wrong when either ON clause is taken
+#    to pair a with b.  Generated families (two joins above a cross join, an inner join inside an arm or above, three levels, with and
+#    without WHERE a.k = b.k), row by row against the single node, under the plan profiles that push the join down and under the scan; keys
+#    fall on different groups (14 consecutive keys in 12 buckets).
+# ---------------------------------------------------------------------------
+for my $t (qw(ka kb ke kg ki))
+{
+	table(qq{CREATE TABLE public.$t (id int PRIMARY KEY, v int)}, q{; SELECT kingres.create_distributed_table('public.} . $t . q{', 'id', colocate_with => 'public.a')});
+}
+$c->on_both(q{INSERT INTO public.ka SELECT g, g % 4 FROM generate_series(1, 14) g});
+$c->on_both(q{INSERT INTO public.kb SELECT g, g % 3 FROM generate_series(1, 14) g});
+$c->on_both(q{INSERT INTO public.ke SELECT g, g % 5 FROM generate_series(1, 14) g});
+$c->on_both(q{INSERT INTO public.kg SELECT g, g % 2 FROM generate_series(3, 16) g});
+$c->on_both(q{INSERT INTO public.ki SELECT g, g % 6 FROM generate_series(2, 12) g});
+$c->on_every_node(q{ANALYZE});
+$c->on_single(q{ANALYZE});
+{
+	my @NP = ('pushed', 'scan',
+		{ name => 'pushjoin', settings => [ [ 'kingres_shard.enable_pushdown_join', 'on' ], [ 'kingres_shard.enable_partial_aggregation', 'on' ] ] });
+	my $review = q{SELECT ka.id, kb.id, ke.id, kg.id FROM public.ka CROSS JOIN public.kb LEFT JOIN public.ke ON ke.id = ka.id AND ke.id = kb.id LEFT JOIN public.kg ON kg.id = ka.id AND kg.id = kb.id};
+	$c->compare('two enclosing joins that repeat each other: the rows', $review, ordered => 0, profiles => 0, normalize => 1, plans => \@NP);
+	$c->compare('... and the count', q{SELECT count(*), count(ke.id), count(kg.id) FROM public.ka CROSS JOIN public.kb LEFT JOIN public.ke ON ke.id = ka.id AND ke.id = kb.id LEFT JOIN public.kg ON kg.id = ka.id AND kg.id = kb.id},
+		ordered => 0, profiles => 0, normalize => 1, plans => \@NP);
+	unlike(plan_of($nodes[0], $review), qr/Pushed: /, '... and no path is chosen for it');
+
+	my @J = ('LEFT JOIN', 'RIGHT JOIN', 'FULL JOIN');
+	my @sql;
+	# A: two joins above a cross join
+	my @on1 = ('ke.id = ka.id AND ke.id = kb.id', 'ke.id = ka.id', 'ke.id = kb.id');
+	my @on2 = ('kg.id = ka.id AND kg.id = kb.id', 'kg.id = ka.id', 'kg.id = ke.id', 'kg.id = ka.id AND kg.id = ke.id');
+	for my $j1 (@J) { for my $j2 (@J) { for my $o1 (@on1) { for my $o2 (@on2) { for my $w ('', ' WHERE ka.id = kb.id') {
+		push @sql, [ 'A', "SELECT ka.id, kb.id, ke.id, kg.id FROM public.ka CROSS JOIN public.kb $j1 public.ke ON $o1 $j2 public.kg ON $o2$w" ];
+	} } } } }
+	# B: an inner join inside an arm, or above
+	for my $j1 (@J) { for my $o1 ('ke.id = ka.id AND ke.id = kb.id', 'ke.id = ka.id', 'ki.id = ka.id AND ki.id = kb.id') { for my $w ('', ' WHERE ka.id = kb.id') {
+		push @sql, [ 'B', "SELECT ka.id, kb.id, ke.id, ki.id FROM public.ka CROSS JOIN public.kb $j1 (public.ke JOIN public.ki ON ki.id = ke.id) ON $o1$w" ];
+	} } }
+	for my $j1 (@J) {
+		push @sql, [ 'B', "SELECT ka.id, kb.id, ke.id, kg.id FROM public.ka CROSS JOIN public.kb $j1 public.ke ON ke.id = ka.id AND ke.id = kb.id JOIN public.kg ON kg.id = ka.id AND kg.id = kb.id" ];
+		push @sql, [ 'B', "SELECT ka.id, kb.id, ke.id, kg.id FROM (public.ka JOIN public.ki ON ki.id = ka.id) CROSS JOIN public.kb $j1 public.ke ON ke.id = ki.id AND ke.id = kb.id LEFT JOIN public.kg ON kg.id = ka.id AND kg.id = kb.id" ];
+	}
+	# C: three levels
+	for my $j1 ('LEFT JOIN', 'FULL JOIN') { for my $j2 ('LEFT JOIN', 'FULL JOIN') { for my $j3 ('LEFT JOIN', 'FULL JOIN') {
+		for my $o1 ('ke.id = ka.id AND ke.id = kb.id', 'ke.id = ka.id') { for my $o2 ('kg.id = ka.id AND kg.id = kb.id', 'kg.id = ke.id') { for my $o3 ('ki.id = ka.id AND ki.id = kb.id', 'ki.id = kg.id') {
+			push @sql, [ 'C', "SELECT ka.id, kb.id, ke.id, kg.id, ki.id FROM public.ka CROSS JOIN public.kb $j1 public.ke ON $o1 $j2 public.kg ON $o2 $j3 public.ki ON $o3" ];
+	} } } } } }
+	# D: well-formed shapes (the arm is paired by an equality that holds for its rows): they are pushed, and agree
+	my @good = (
+		q{SELECT ka.id, kb.id, ke.id, kg.id FROM public.ka JOIN public.kb ON kb.id = ka.id LEFT JOIN public.ke ON ke.id = ka.id AND ke.id = kb.id LEFT JOIN public.kg ON kg.id = ka.id AND kg.id = kb.id},
+		q{SELECT ka.id, kb.id, ke.id, kg.id FROM public.ka CROSS JOIN public.kb LEFT JOIN public.ke ON ke.id = ka.id AND ke.id = kb.id LEFT JOIN public.kg ON kg.id = ka.id AND kg.id = kb.id WHERE ka.id = kb.id},
+		q{SELECT ka.id, kb.id, ke.id, kg.id FROM public.ka LEFT JOIN public.kb ON kb.id = ka.id LEFT JOIN public.ke ON ke.id = ka.id AND ke.id = kb.id LEFT JOIN public.kg ON kg.id = ka.id},
+		q{SELECT ka.id, ke.id, kg.id FROM public.ka LEFT JOIN public.ke ON ke.id = ka.id LEFT JOIN public.kg ON kg.id = ke.id},
+		q{SELECT ka.id, ke.id, ki.id FROM public.ka LEFT JOIN (public.ke JOIN public.ki ON ki.id = ke.id) ON ke.id = ka.id},
+	);
+	my $n = 0;
+	for my $g (@good)
+	{
+		$n++;
+		$c->compare("well-formed nested outer join $n", $g, ordered => 0, profiles => 0, normalize => 1, plans => \@NP);
+		my $p = plan_of($nodes[0], $g);
+		like($p, qr/Pushed: (closed|join rows)/, "well-formed nested outer join $n: it is pushed") or diag($p);
+	}
+	my $i = 0;
+	for my $q (@sql)
+	{
+		my ($kind, $s) = @$q;
+		$i++;
+		$c->compare("nested outer joins $kind$i", $s, ordered => 0, nodes => [ $i % 3 ], profiles => 0, normalize => 1, plans => \@NP);
+	}
+	# the aggregate over the family: a partial aggregation on the groups would count the pairs of its own groups only
+	for my $j1 (@J)
+	{
+		my $a = "SELECT count(*), count(ke.id), count(kg.id), sum(ka.v) FROM public.ka CROSS JOIN public.kb $j1 public.ke ON ke.id = ka.id AND ke.id = kb.id LEFT JOIN public.kg ON kg.id = ka.id AND kg.id = kb.id";
+		$c->compare("nested outer joins, aggregate, $j1", $a, ordered => 0, profiles => 0, normalize => 1, plans => \@NP);
+	}
+}
+
 done_testing();
