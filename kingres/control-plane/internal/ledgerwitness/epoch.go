@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgerlog"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgerround"
@@ -69,7 +70,13 @@ func (s *Service) EpochHeads(ctx context.Context, origin string, keys []ed25519.
 		case err != nil:
 			h.Err = "the witness did not answer: " + s.answerText(r, err)
 		default:
-			h.Size, h.Root, h.Err = headOf(lg, cs, note)
+			var at int64
+			h.Size, h.Root, at, h.Err = headOf(lg, cs, note)
+			// a head that no witness cosigned recently says nothing about what the witness holds now: it does not count (finding N4); after a
+			// restore nothing refreshes it, so the epoch is started within the maximum age of the last cosignature, or the maximum age is raised
+			if age := time.Duration(set.MaxAgeSeconds) * time.Second; h.Err == "" && age > 0 && s.now().Sub(time.Unix(at, 0)) > age {
+				h.Err = "the checkpoint it serves was cosigned more than the maximum age of a cosignature ago"
+			}
 		}
 		out = append(out, h)
 	}
@@ -77,23 +84,23 @@ func (s *Service) EpochHeads(ctx context.Context, origin string, keys []ed25519.
 }
 
 // headOf verifies a note served by a witness and returns the size and root it holds.
-func headOf(lg *witness.Log, cs witness.Cosigner, note []byte) (int64, []byte, string) {
+func headOf(lg *witness.Log, cs witness.Cosigner, note []byte) (int64, []byte, int64, string) {
 	if err := witness.VerifyLogNote(lg, note); err != nil {
-		return 0, nil, "the checkpoint the witness serves is not signed by a key of the log"
+		return 0, nil, 0, "the checkpoint the witness serves is not signed by a key of the log"
 	}
 	valid, _, err := witness.VerifyNote(note, []witness.Cosigner{cs})
 	if err != nil || len(valid) != 1 {
-		return 0, nil, "the checkpoint the witness serves carries no cosignature of the witness that verifies"
+		return 0, nil, 0, "the checkpoint the witness serves carries no cosignature of the witness that verifies"
 	}
 	text, err := witness.NoteText(note)
 	if err != nil {
-		return 0, nil, "the checkpoint the witness serves does not parse"
+		return 0, nil, 0, "the checkpoint the witness serves does not parse"
 	}
 	cp, err := ledgerlog.ParseCheckpoint(text)
 	if err != nil || cp.Origin != lg.Origin {
-		return 0, nil, "the checkpoint the witness serves is of another log"
+		return 0, nil, 0, "the checkpoint the witness serves is of another log"
 	}
-	return int64(cp.Size), append([]byte(nil), cp.Root[:]...), "" //nolint:gosec // below 2^62
+	return int64(cp.Size), append([]byte(nil), cp.Root[:]...), valid[0].Time, "" //nolint:gosec // below 2^62
 }
 
 // answerText says what a refusal means without repeating the text the answer carried (it is the witness's, or of whatever answers at the

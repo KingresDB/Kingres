@@ -34,8 +34,11 @@ const (
 	MaxParallel = 8
 	// BackoffMax is the longest wait after a witness failed to answer.
 	BackoffMax = 10 * time.Minute
-	// RefusedBackoff is how long a witness that refused a checkpoint is left alone before the next try.
-	RefusedBackoff = time.Minute
+	// RefusedBackoff is how long a witness that refused a checkpoint is left alone before the next try; the second refusal waits
+	// RefusedBackoffSlow and every later one RefusedBackoffMax, so that a witness is not flooded with the same fork (each one is evidence it keeps).
+	RefusedBackoff     = time.Minute
+	RefusedBackoffSlow = 10 * time.Minute
+	RefusedBackoffMax  = time.Hour
 )
 
 // Alert kinds of this package (contract 0.35.0).
@@ -89,7 +92,9 @@ type Service struct {
 
 type backoffState struct {
 	fails int
-	until time.Time
+	// refusals counts the checkpoints this witness refused since it last accepted one: each refusal waits longer (finding N7)
+	refusals int
+	until    time.Time
 }
 
 // New builds a Service.
@@ -402,7 +407,7 @@ func (s *Service) recordFailure(ctx context.Context, term scheduler.Term, r Row,
 		st.Refused, st.Evidence = true, "rollback"
 		st.Refusal = fmt.Sprintf("the witness says it holds a larger tree than the checkpoint of size %d: if that is true, the log published here is smaller than what the witness cosigned (the witness is believed here, not proved)", w.cp.Size)
 		st.LastError = ""
-		wait = RefusedBackoff
+		wait = s.refusedWait(r)
 	case errors.As(cause, &ref) && (ref.Status == http.StatusUnprocessableEntity || ref.Status == http.StatusBadRequest):
 		st.Refused = true
 		st.Evidence = "fork"
@@ -413,7 +418,7 @@ func (s *Service) recordFailure(ctx context.Context, term scheduler.Term, r Row,
 		s.log.Info("the answer of a witness that refused", "witness", r.Name, "status", ref.Status, "text", ref.Text)
 		st.Refusal = fmt.Sprintf("the witness answered %d to the checkpoint of size %d: it says the checkpoint does not extend what it holds", ref.Status, w.cp.Size)
 		st.LastError = ""
-		wait = RefusedBackoff
+		wait = s.refusedWait(r)
 	default:
 		if errors.As(cause, &ref) {
 			s.log.Info("the answer of a witness", "witness", r.Name, "status", ref.Status, "text", ref.Text)
@@ -484,4 +489,22 @@ func policyOf(rows []Row, set Settings) (witness.Policy, error) {
 	}
 	sort.Slice(p.Witnesses, func(i, j int) bool { return p.Witnesses[i].Name < p.Witnesses[j].Name })
 	return p, nil
+}
+
+// refusedWait is how long to leave a witness alone after it refused a checkpoint: a minute, then ten minutes, then an hour. The count is in
+// memory and is cleared by an acceptance (succeeded); a restart or a change of leader begins again at a minute.
+func (s *Service) refusedWait(r Row) time.Duration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b := s.backoff[r.ID]
+	n := b.refusals
+	b.refusals++
+	s.backoff[r.ID] = b
+	switch n {
+	case 0:
+		return RefusedBackoff
+	case 1:
+		return RefusedBackoffSlow
+	}
+	return RefusedBackoffMax
 }

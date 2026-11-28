@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgerlog"
@@ -88,5 +89,56 @@ func TestEpochHeadsAreVerifiedAndTheStatementIsRecordedOnlyForADeclaredSuccessor
 	}
 	if h, _, _ := e.svc.EpochHeads(bg, origin, keys); len(h) != 1 {
 		t.Fatalf("%d heads", len(h))
+	}
+}
+
+// N4: a head that no witness cosigned within the maximum age does not count (nothing refreshes it after a restore).
+func TestAStaleHeadIsNotAHead(t *testing.T) {
+	e := newEnv(t)
+	e.add("w1", 21, true)
+	if _, err := e.svc.UpdateSettings(bg, api.LedgerWitnessSettingsUpdate{MaxCosignatureAgeSeconds: ptr(3600)}); err != nil {
+		t.Fatal(err)
+	}
+	e.pub.publish(3, e.clk.Now())
+	if err := e.pass(); err != nil {
+		t.Fatal(err)
+	}
+	keys := []ed25519.PublicKey{e.pub.signer.Public()}
+	heads, _, _ := e.svc.EpochHeads(bg, e.pub.log.Origin, keys)
+	if len(heads) != 1 || heads[0].Err != "" {
+		t.Fatalf("%+v", heads)
+	}
+	e.clk.Add(2 * time.Hour)
+	heads, _, _ = e.svc.EpochHeads(bg, e.pub.log.Origin, keys)
+	if len(heads) != 1 || !strings.Contains(heads[0].Err, "maximum age") {
+		t.Fatalf("a head cosigned two hours ago was accepted with a maximum age of one: %+v", heads)
+	}
+}
+
+// N7: a witness that keeps refusing is left alone for longer each time (a minute, ten minutes, an hour), and an acceptance starts over.
+func TestARefusingWitnessIsAskedLessAndLessOften(t *testing.T) {
+	e := newEnv(t)
+	w, r := e.add("w1", 21, true)
+	e.pub.publish(3, e.clk.Now())
+	w.status = 422
+	wait := func() time.Duration {
+		e.svc.mu.Lock()
+		defer e.svc.mu.Unlock()
+		return e.svc.backoff[r.ID].until.Sub(e.clk.Now())
+	}
+	for i, want := range []time.Duration{RefusedBackoff, RefusedBackoffSlow, RefusedBackoffMax, RefusedBackoffMax} {
+		_ = e.pass()
+		if got := wait(); got != want {
+			t.Fatalf("refusal %d: the next try is in %s, expected %s", i+1, got, want)
+		}
+		e.clk.Add(want + time.Second)
+	}
+	w.status = 0
+	_ = e.pass()
+	e.svc.mu.Lock()
+	_, left := e.svc.backoff[r.ID]
+	e.svc.mu.Unlock()
+	if left {
+		t.Fatal("an acceptance did not clear the backoff")
 	}
 }
