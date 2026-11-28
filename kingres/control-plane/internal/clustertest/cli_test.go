@@ -128,6 +128,17 @@ func TestCLIEndToEnd(t *testing.T) {
 		r.ok("cluster-roles")
 	})
 
+	// A table that SQL creates exists on the server that ran the statement, and the manager works on its
+	// own catalog: from here on the CLI talks to the manager leader (the follower was used for the reads above).
+	r = &cliRun{t: t, home: home, vars: map[string]string{
+		"KINGRES_CONFIG":   filepath.Join(home, "leader.json"),
+		"KINGRES_URL":      "https://" + leader.RestAddr(),
+		"KINGRES_CA_FILE":  filepath.Join(leader.Dir, "public.crt"),
+		"KINGRES_PASSWORD": clustertest.AdminPass,
+	}}
+	r.ok("login", "--user", clustertest.AdminUser)
+	delete(r.vars, "KINGRES_PASSWORD")
+
 	t.Run("database and tables", func(t *testing.T) {
 		out := r.ok("database", "create", "clidb", "--sharded", "--buckets", "12", "--ledger-mode", "optIn", "--wait")
 		if !strings.Contains(out, "done") {
@@ -216,10 +227,24 @@ func TestCLIEndToEnd(t *testing.T) {
 			t.Fatal("test setup: the victim must be neither the leader nor the front")
 		}
 		r.ok("server", "drain-preview", victim.Host)
-		r.ok("server", "drain", victim.Host, "--remove-when-done", "--wait", "--wait-timeout", "25m")
-		servers := r.json("server", "list")["items"].([]any)
-		if len(servers) != 2 {
-			t.Fatalf("servers after the drain and removal: %v", servers)
+		r.ok("server", "drain", victim.Host, "--remove-when-done", "--acknowledge-local-data", "--wait", "--wait-timeout", "25m")
+		// The removal is the task that --remove-when-done makes after the drain task has ended: wait for the server
+		// to go, and ask for the removal with the CLI if it has not started.
+		var servers []any
+		for end, asked := time.Now().Add(3*time.Minute), false; ; time.Sleep(2 * time.Second) {
+			servers = r.json("server", "list")["items"].([]any)
+			if len(servers) == 2 {
+				break
+			}
+			if !asked && time.Now().After(end.Add(-2*time.Minute)) {
+				asked = true
+				if code, out, errs := r.do("server", "remove", victim.Host, "--yes", "--wait"); code != 0 && code != cli.ExitConflict {
+					t.Fatalf("server remove: exit %d %s %s", code, out, errs)
+				}
+			}
+			if time.Now().After(end) {
+				t.Fatalf("servers after the drain and removal: %v", servers)
+			}
 		}
 		// The data survived.
 		if out := r.ok("query", "--database", "clidb", "select count(*) as n from public.orders"); !strings.Contains(out, "200") {

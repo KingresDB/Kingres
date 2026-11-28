@@ -53,6 +53,9 @@ func cell(v any, f string) string {
 		}
 	case "pct":
 		if n, ok := v.(json.Number); ok {
+			if f, err := n.Float64(); err == nil {
+				return strconv.FormatFloat(f, 'f', 0, 64) + "%"
+			}
 			return n.String() + "%"
 		}
 	}
