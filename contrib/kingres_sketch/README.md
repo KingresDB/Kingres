@@ -807,3 +807,15 @@ followed by the next session of the role, on a server that preloads the library
 and on one that does not, and `010_schema_spoof.pl`: the refusal of a schema that
 another role owns or can create in).  The regression tests pass with and without the
 library in `shared_preload_libraries`.
+
+## The feature lock
+
+When `kingres_shard` 0.10 is installed in the database and an extension that it manages locks the feature `sketch`
+(`kingres.feature_locked('sketch')` names it; design/extension-management-phase15.md, "Feature sets and mutual locks"), the functions that start a sketch (\`hll_empty\`, \`tdigest_empty\`, \`topn_empty\`, and the first call of every sketch aggregate of a group: \`hll_add_agg\`, \`approx_count_distinct\`, \`tdigest_agg\`, \`approx_percentile\`, \`topn_add_agg\` and the union aggregates) and, in \`kingres_shard\`, \`SET kingres_shard.count_distinct_mode = approximate\` (a \`SET\` of a session in a transaction; a value from a configuration file or \`ALTER DATABASE\` is not checked)
+refuse with SQLSTATE `KE007` (the extension named in the message, its reason in the DETAIL, the remedy in the HINT). Without
+`kingres_shard`, or before its 0.10, nothing is locked. The check (`src/feature_guard.h`, the same file in `kingres_columnar`,
+`kingres_ledger`, `kingres_sketch` and `kingres_shard`) reads `kingres.extension_registry` directly: it needs no SQL function, no
+privilege on the schema and no new version of the extension, and it does not take the shared feature lock of `kingres_shard`, so an
+action that starts while an extension is being switched on may still see the state before the switch.
+
+Functions that read or change a sketch that exists are not locked. The feature \`pushdown\` is the same for \`SET kingres_shard.shippable_extensions\` to anything but \`none\`; the default (\`all\`) is not changed by a lock.

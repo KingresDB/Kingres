@@ -45,6 +45,7 @@
 #include "utils/syscache.h"
 #include "utils/snapmgr.h"
 
+#include "feature_guard.h"
 #include "kingres_columnar.h"
 
 void
@@ -686,6 +687,13 @@ kc_relation_set_new_filelocator(Relation rel, const RelFileLocator *newrlocator,
 
 		kc_catalog_delete_uid(kc_rel_ident(rel)->uid);
 	}
+
+	/*
+	 * A new columnar relation (CREATE TABLE ... USING kingres_columnar, SET ACCESS METHOD, the copy of a rewrite) is an action of the feature
+	 * "columnar", which a third-party extension can lock in this database (KE007).  A truncate of a table that exists is not.
+	 */
+	if (!truncating)
+		kingres_feature_guard("columnar");
 
 	/* a table with a relfrozenxid has a relminmxid; it holds no multixact */
 	*minmulti = GetOldestMultiXactId();

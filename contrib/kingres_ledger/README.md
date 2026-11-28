@@ -3000,3 +3000,15 @@ it has been looked at, not by how likely it is to be wrong.
   digest (the headers are listed one by one).
 - EXEC_BACKEND builds (Windows) were not tested: the library is detected as
   preloaded only in the postmaster.
+
+## The feature lock
+
+When `kingres_shard` 0.10 is installed in the database and an extension that it manages locks the feature `ledger`
+(`kingres.feature_locked('ledger')` names it; design/extension-management-phase15.md, "Feature sets and mutual locks"), the entry point that puts a table under the ledger (\`kingres.ledger_enable\`, through \`ledger_register_table\`) and
+refuse with SQLSTATE `KE007` (the extension named in the message, its reason in the DETAIL, the remedy in the HINT). Without
+`kingres_shard`, or before its 0.10, nothing is locked. The check (`src/feature_guard.h`, the same file in `kingres_columnar`,
+`kingres_ledger`, `kingres_sketch` and `kingres_shard`) reads `kingres.extension_registry` directly: it needs no SQL function, no
+privilege on the schema and no new version of the extension, and it does not take the shared feature lock of `kingres_shard`, so an
+action that starts while an extension is being switched on may still see the state before the switch.
+
+A ledger table that exists keeps its chain, its capture and its verification while the feature is locked.

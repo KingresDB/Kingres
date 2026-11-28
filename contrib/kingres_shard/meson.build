@@ -10,6 +10,7 @@ kingres_shard_sources = files(
   'src/dist_scan.c',
   'src/dist_table.c',
   'src/ext_manage.c',
+  'src/feature_guard.c',
   'src/fanout.c',
   'src/failover.c',
   'src/fault.c',
