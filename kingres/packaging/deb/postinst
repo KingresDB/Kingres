@@ -40,17 +40,22 @@ if [ "$1" = "configure" ] || [ "$1" = "abort-upgrade" ] || [ "$1" = "abort-decon
     fi
     if [ -d /run/systemd/system ]; then
         systemctl --system daemon-reload >/dev/null || true
-        # A try-restart only for an upgrade that went through (configure with an old
-        # version); an aborted one (the preinst of the new package refused it,
-        # for example because it is the other PostgreSQL major) leaves the old
-        # package as it was, so the running database is not restarted.  A service that
-        # was stopped on purpose stays stopped over an upgrade (try-restart).
-        if [ "$1" = "configure" ] && [ -n "$2" ]; then
-            action=try-restart
-        else
-            action=start
+        # An upgrade that went through (configure with an old version) restarts a service that
+        # was running when it began and leaves a stopped one stopped: the preinst noted which it
+        # was.  Without a note (the reinstall of a package that was removed, whose configuration
+        # files stayed, also comes with an old version) the service is started, as on a first
+        # installation.  An aborted upgrade (the preinst of the new package refused it, for
+        # example because it is the other PostgreSQL major) leaves the old package as it was,
+        # so the running database is not restarted.
+        state_file=/run/kingres-upgrade-state
+        action=start
+        if [ "$1" = "configure" ] && [ -n "$2" ] && [ -f "${state_file}" ]; then
+            if [ "$(cat "${state_file}")" = active ]; then action=restart; else action=none; fi
         fi
-        deb-systemd-invoke "$action" 'kingres.service' >/dev/null || true
+        rm -f "${state_file}"
+        if [ "${action}" != none ]; then
+            deb-systemd-invoke "${action}" 'kingres.service' >/dev/null || true
+        fi
     fi
 fi
 
