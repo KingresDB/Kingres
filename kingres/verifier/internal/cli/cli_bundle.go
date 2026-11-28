@@ -123,6 +123,7 @@ func (e *env) bundleVerifyRun(r *result, a bundleVerifyArgs) outcome {
 	}
 	r.notes = append(r.notes, p.notes...)
 	p.chainsCovered = true // checked after the aggregates: with a witness policy an aggregate of the bundle must name every chain log of it
+	p.deferWitness = p.trust.Witness != nil
 	raw, err := p.src.ReadFile("bundle.json", bundleidx.MaxSize)
 	if err != nil {
 		if absent(err) {
@@ -182,6 +183,7 @@ func (e *env) bundleVerifyRun(r *result, a bundleVerifyArgs) outcome {
 	var inc []string
 	addInc := func(o outcome) { inc = append(inc, o.missing...) }
 	aggMembers := map[string]map[string]uint32{} // aggregate id -> chain id -> epoch of a member of its last leaf
+	aggOrigin := map[string]string{}
 	nChains, nAggs := 0, 0
 	bc := newBundleChains()
 	var aggLogs []*openedLog
@@ -266,9 +268,17 @@ func (e *env) bundleVerifyRun(r *result, a bundleVerifyArgs) outcome {
 				m[hex.EncodeToString(mb.ChainID[:])] = mb.Epoch
 			}
 			aggMembers[fl.spec.id] = m
+			aggOrigin[fl.spec.id] = rep.log.cp.Origin
 		}
 		aggLogs = append(aggLogs, rep.log)
 		nAggs++
+	}
+	if p.trust.Witness != nil {
+		dn, derr := p.settleDeferred()
+		r.notes = appendNew(r.notes, dn)
+		if derr != nil {
+			return failedOut("witnesses", derr)
+		}
 	}
 	// A witness policy judges the aggregate logs (the witnesses follow nothing else), so a chain log of the bundle counts only when an
 	// aggregate that passed the policy names it as a member.
@@ -279,7 +289,10 @@ func (e *env) bundleVerifyRun(r *result, a bundleVerifyArgs) outcome {
 				continue
 			}
 			covered := false
-			for _, m := range aggMembers {
+			for aid, m := range aggMembers {
+				if _, deferred := p.deferred[aggOrigin[aid]]; deferred {
+					continue // a log that does not meet the policy covers nothing
+				}
 				if _, ok := m[fl.spec.id]; ok {
 					covered = true
 				}

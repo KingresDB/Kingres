@@ -96,6 +96,12 @@ type pubInputs struct {
 	wit     witMode
 	// chainsCovered: this run also judges the aggregate that commits to the chain logs it opens (aggregate, bundle verify).
 	chainsCovered bool
+	// deferWitness (bundle verify): an aggregate log that does not meet the witness policy is not a failure yet, because a log that an epoch
+	// change closed need not be cosigned at its head; deferred holds those logs and closedOrigins the origins that witnessed aggregate logs of
+	// the run name in a closes line. The run decides at its end.
+	deferWitness  bool
+	deferred      map[string]error
+	closedOrigins map[string]bool
 }
 
 // loadPubInputs reads --trust and --now and opens the source. A problem is an input error.
@@ -162,7 +168,7 @@ func (p *pubInputs) logIn(spec logSpec, src pubsrc.Source) *logInputs {
 	if src == nil {
 		src = p.src
 	}
-	return &logInputs{trust: p.trust, spec: spec, source: p.spec, dir: src, shared: true, now: p.now, wit: p.wit, covered: p.chainsCovered}
+	return &logInputs{trust: p.trust, spec: spec, source: p.spec, dir: src, shared: true, now: p.now, wit: p.wit, covered: p.chainsCovered, pub: p}
 }
 
 // openLog is a log of the publication whose checkpoint was read and verified.
@@ -205,6 +211,11 @@ func (p *pubInputs) openLog(spec logSpec, src pubsrc.Source) (*openedLog, []stri
 			step = ce.Step
 		}
 		return nil, notes, failedOut(step, fmt.Errorf("%s: %w", spec.rel(), verr))
+	}
+	if spec.kind == "aggregate" && in.trust.Witness != nil {
+		if _, wasDeferred := p.deferred[cp.Origin]; !wasDeferred {
+			p.noteClosedOrigins(cp)
+		}
 	}
 	d, err := in.openSource()
 	if err != nil {

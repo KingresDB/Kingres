@@ -5,7 +5,9 @@ package cli
 
 import (
 	"crypto/ed25519"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -455,5 +457,47 @@ func TestBundleUnderAPolicyNeedsAWitnessedAggregateThatCoversTheChains(t *testin
 	out := wantRun(t, 1, w.bundleArgs(), "witnesses")
 	if !strings.Contains(out, "not witnessed") {
 		t.Fatalf("%s", out)
+	}
+}
+
+// An aggregate log that an epoch change closed need not be cosigned at its head (after a restore the witnesses hold a larger tree than the
+// log has): the bundle verifies when a witnessed aggregate log of the same bundle says it closed it, and fails when none does.
+func TestABundleWithAClosedAggregateLogNeedsTheWitnessedLogThatClosedIt(t *testing.T) {
+	for _, names := range []bool{true, false} {
+		w, a, b := stdWorld(t)
+		ws := newTestWitnesses(3)
+		setPolicy(t, w.trust, ws, 3, 24*time.Hour)
+		oldOrigin := w.prefix + "/a/" + w.aggID
+		// the new epoch: another aggregate log, its checkpoint carries the lines of the closing statement and the cosignatures
+		sum := sha256.Sum256([]byte("the aggregate id of epoch 2"))
+		w.aggID = hex.EncodeToString(sum[:])
+		w.leaves, w.aggEnc = nil, nil
+		w.appendRound(10_000_000, member(a, 3, 0), member(b, 2, 0))
+		w.appendRound(20_000_000, member(a, 5, 0), member(b, 3, 0))
+		rel := "a/" + w.aggID
+		origin := w.prefix + "/" + rel
+		raw, err := os.ReadFile(w.logDir(rel) + "/checkpoint")
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := strings.SplitN(string(raw), "\n\n", 2)[0] + "\n"
+		if names {
+			cl := witness.Closing{Old: oldOrigin, Size: 7, Root: refMTH(a.leaves[:3]), New: origin, Epoch: 2}
+			text += strings.Join(cl.Extensions(), "\n") + "\n"
+		} else {
+			text += "epoch 2\n"
+		}
+		note := signText(text, origin, w.s1)
+		note = cosign(t, note, ws, same(time.Date(2026, 11, 19, 11, 30, 0, 0, time.UTC), 3))
+		w.put(rel+"/checkpoint", []byte(note))
+		w.bundleJSON()
+		if names {
+			out := wantRun(t, 0, w.bundleArgs(), "VERIFIED:")
+			if !strings.Contains(out, "accepted because a witnessed aggregate log of this run says it closed it") {
+				t.Fatalf("%s", out)
+			}
+		} else {
+			wantRun(t, 1, w.bundleArgs(), "witnesses")
+		}
 	}
 }

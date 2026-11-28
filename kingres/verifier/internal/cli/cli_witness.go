@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -178,7 +179,15 @@ func (in *logInputs) judgeWitnesses(note []byte, cp *checkpoint.Checkpoint) ([]s
 		notes = append(notes, fmt.Sprintf("the cosignature times of the witnesses differ by %s, more than max_cosignature_skew: a witness may have a wrong clock (the time is the only freshness signal)", o.Spread))
 	}
 	if !o.Met {
-		return notes, &checkpoint.Error{Step: "witnesses", Err: errors.New(o.Reason())}
+		err := &checkpoint.Error{Step: "witnesses", Err: errors.New(o.Reason())}
+		if in.spec.kind == "aggregate" && in.pub != nil && in.pub.deferWitness {
+			if in.pub.deferred == nil {
+				in.pub.deferred = map[string]error{}
+			}
+			in.pub.deferred[cp.Origin] = err
+			return append(notes, "witnesses: this aggregate log does not meet the policy ("+o.Reason()+"); it is accepted only if a witnessed aggregate log of this run names it as closed by an epoch change, which is decided at the end of the run"), nil
+		}
+		return notes, err
 	}
 	return notes, nil
 }
@@ -239,4 +248,35 @@ func (e *env) nowOfEnv(fs *flag.FlagSet, val *string) nowArg {
 	a := nowOf(fs, val)
 	a.chainCovered = e.chainCovered
 	return a
+}
+
+// noteClosedOrigins remembers the origin that a checkpoint of an aggregate log that passed the witness policy says it closes (the line
+// closes of an epoch change). Only checkpoints that passed are asked: the witnesses cosign epoch lines only for a successor whose closing
+// statement they recorded, so a claim that k witnesses cosigned is not the operator's alone.
+func (p *pubInputs) noteClosedOrigins(cp *checkpoint.Checkpoint) {
+	info, err := witness.ParseExtensions(cp.Extensions)
+	if err != nil || info.Closes == nil {
+		return
+	}
+	if p.closedOrigins == nil {
+		p.closedOrigins = map[string]bool{}
+	}
+	p.closedOrigins[info.Closes.Old] = true
+}
+
+// settleDeferred is the end of a run that deferred aggregate logs: each one that does not meet the policy must be named as closed by a
+// witnessed aggregate log of the run, else the run fails at the step witnesses with the reason the policy gave.
+func (p *pubInputs) settleDeferred() (notes []string, err error) {
+	origins := make([]string, 0, len(p.deferred))
+	for o := range p.deferred {
+		origins = append(origins, o)
+	}
+	sort.Strings(origins)
+	for _, o := range origins {
+		if !p.closedOrigins[o] {
+			return notes, &checkpoint.Error{Step: "witnesses", Err: fmt.Errorf("%s: %w", o, p.deferred[o])}
+		}
+		notes = append(notes, "witnesses: the aggregate log "+o+" does not meet the policy at its head and is accepted because a witnessed aggregate log of this run says it closed it by an epoch change; what it holds above the size the witnesses cosigned is declared lost, and this run did not check that")
+	}
+	return notes, nil
 }

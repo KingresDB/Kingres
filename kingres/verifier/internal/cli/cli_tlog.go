@@ -192,6 +192,7 @@ type logInputs struct {
 	// covered is set when the log is opened as a part of a publication check (aggregate, bundle, proof): the aggregate that commits to a chain
 	// log is checked in the same run, so a chain checkpoint is not judged on its own.
 	covered bool
+	pub     *pubInputs // the publication this log is opened in, when it is (nil for a log judged on its own)
 }
 
 // close releases the source directory.
