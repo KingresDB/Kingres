@@ -4,7 +4,7 @@
 
 - Status: Accepted
 - Date: 2026-11-29
-- Source in architecture.md: "Phase 19: upgrade of a cluster from the console", tasks 2, 4 and 5, decision U7 (and the open decision U8); decided by the project owner on 2026-11-29 ("standard practice" and "added by an administrator"); the details below are the design to be confirmed in the review
+- Source in architecture.md: "Phase 19: upgrade of a cluster from the console", tasks 2, 4 and 5, decisions U7 and U8; decided by the project owner on 2026-11-29 ("standard practice" and "added by an administrator"); the details below are the design to be confirmed in the review
 
 ## Context
 
@@ -24,7 +24,7 @@ The release signs `kingres-SHA256SUMS` into `kingres-SHA256SUMS.note` with one E
 - The package must ship the public key (a root-owned file); this is the first key of the set. Today it is not shipped.
 - The release process must produce the endorsement and, in an overlap period, two signatures; the verifier and the release script follow.
 - Tests: a rotation through a transition release; an added and endorsed key; an added key without endorsement; a retired key; a release signed by an unknown key; a forged endorsement.
-- **Open for the owner:** whether an administrator's addition of a key that is not endorsed may take effect from the console alone. It is convenient, and it makes an administrator session equivalent to root on every server. The recommendation is the local root step. The owner's decision that an administrator adds keys holds in both cases.
+- **A key that is not endorsed does not take effect from the console alone (decided by the project owner on 2026-11-29, U8).** It is recorded as pending and needs a local step run as root on each server: a command that shows the fingerprint, asks for confirmation, installs the key into the root-owned key set of that server and writes an audit record that the console shows. The reason: if the console alone could make a key trusted, an administrator session would be equivalent to root on every server. An endorsed key is added from the console and takes effect through the helper without a local step.
 
 ## Alternatives considered
 

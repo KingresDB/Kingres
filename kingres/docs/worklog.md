@@ -8,6 +8,22 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-11-29 (branch kingres-18): the last open point of phase 19 is decided
+
+### What was done
+
+- The project owner decided U8 on 2026-11-29: a release key that is not endorsed by a key the cluster already trusts does not take effect from the console alone; it needs a local step run as root on each server, and the console says so. An endorsed key is added from the console and takes effect through the helper. The reason is that otherwise an administrator session would be equivalent to root on every server. Phase 19 (task 4: the pending state and the local command; task 14: the tests) and [ADR 0037](adr/0037-the-cluster-trusts-a-set-of-release-keys-rotated-in-the-standard-way-and-added-by-an-administrator.md) are updated. Phase 19 has no open decision of the owner left; the length of the overlap of two release keys is a point of the release process, and the design and the review of the helper come before code.
+
+### How it was verified
+
+- Nothing was built or run.
+
+### Core patches
+
+None.
+
+---
+
 ## 2026-11-29 (branch kingres-18): the owner decides phase 19; ADRs 0035 to 0037
 
 ### What was done
