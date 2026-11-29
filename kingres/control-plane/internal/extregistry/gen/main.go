@@ -25,9 +25,10 @@ func main() {
 	check := flag.Bool("check", false, "write nothing, fail when a file differs")
 	stage := flag.String("stage", "", "check the staged extensions folder of a package build (the directory that holds extensions/) against the digests of the registry, for -major")
 	major := flag.Int("major", 0, "the PostgreSQL major of -stage")
+	platform := flag.String("platform", extregistry.DefaultPlatform, "the platform whose digests -stage checks (an RPM build says el9-x86_64)")
 	flag.Parse()
 	if *stage != "" {
-		if err := runStage(*in, *stage, *major); err != nil {
+		if err := runStage(*in, *stage, *major, *platform); err != nil {
 			fmt.Fprintln(os.Stderr, "gen:", err)
 			os.Exit(1)
 		}
@@ -40,7 +41,7 @@ func main() {
 }
 
 // runStage reads the registry and checks a staged tree against it.
-func runStage(in, stage string, major int) error {
+func runStage(in, stage string, major int, platform string) error {
 	raw, err := os.ReadFile(in) //nolint:gosec // a path given on the command line
 	if err != nil {
 		return err
@@ -52,7 +53,7 @@ func runStage(in, stage string, major int) error {
 	if major < 1 {
 		return fmt.Errorf("-stage needs -major")
 	}
-	if p := CheckStage(f, stage, major); len(p) > 0 {
+	if p := CheckStagePlatform(f, stage, major, platform); len(p) > 0 {
 		return fmt.Errorf("the staged extensions do not match the registry:\n  %s", strings.Join(p, "\n  "))
 	}
 	return nil
@@ -158,6 +159,15 @@ func GoSource(f extregistry.File) []byte {
 		if len(e.NeedsFree) > 0 {
 			field("NeedsFree", strs(e.NeedsFree))
 		}
+		if len(e.AccessMethods) > 0 {
+			field("AccessMethods", strs(e.AccessMethods))
+		}
+		if len(e.DistributionKeys) > 0 {
+			field("DistributionKeys", strs(e.DistributionKeys))
+		}
+		if len(e.ForwardedSettings) > 0 {
+			field("ForwardedSettings", strs(e.ForwardedSettings))
+		}
 		if len(e.Conflicts) > 0 {
 			b.WriteString("\t\tConflicts: []Conflict{\n")
 			for _, c := range e.Conflicts {
@@ -167,6 +177,20 @@ func GoSource(f extregistry.File) []byte {
 		}
 		if len(e.Limits) > 0 {
 			field("Limits", strs(e.Limits))
+		}
+		if len(e.Settings) > 0 {
+			b.WriteString("\t\tSettings: []RequiredSetting{\n")
+			for _, s := range e.Settings {
+				at := ""
+				if s.AtMost != nil {
+					at = fmt.Sprintf(", AtMost: intPtr(%d)", *s.AtMost)
+				}
+				if s.AuditList {
+					at += ", AuditList: true"
+				}
+				fmt.Fprintf(&b, "\t\t\t{Name: %s, Value: %s, NotValue: %s%s, Why: %s},\n", q(s.Name), q(s.Value), q(s.NotValue), at, q(s.Why))
+			}
+			b.WriteString("\t\t},\n")
 		}
 		if e.Reason != "" {
 			field("Reason", q(e.Reason))
@@ -198,13 +222,17 @@ func GoSource(f extregistry.File) []byte {
 		if len(e.Files) > 0 {
 			b.WriteString("\t\tFiles: []BundledFile{\n")
 			for _, f := range e.Files {
-				fmt.Fprintf(&b, "\t\t\t{Major: %d, Path: %s, SHA256: %s},\n", f.Major, q(f.Path), q(f.SHA256))
+				pl := ""
+				if f.Platform != "" {
+					pl = ", Platform: " + q(f.Platform)
+				}
+				fmt.Fprintf(&b, "\t\t\t{Major: %d, Path: %s, SHA256: %s%s},\n", f.Major, q(f.Path), q(f.SHA256), pl)
 			}
 			b.WriteString("\t\t},\n")
 		}
 		b.WriteString("\t},\n")
 	}
-	b.WriteString("}}\n\nfunc boolPtr(v bool) *bool { return &v }\n")
+	b.WriteString("}}\n\nfunc boolPtr(v bool) *bool { return &v }\n\nfunc intPtr(v int) *int { return &v }\n")
 	src, err := format.Source(b.Bytes())
 	if err != nil {
 		panic(err) // the generator writes the source itself
@@ -239,6 +267,7 @@ func CHeader(f extregistry.File) []byte {
 	b.WriteString("typedef struct KsExtEntry\n{\n\tconst char *name;\n\tKsExtStatus status;\n\tKsExtPlacement placement;\n\tunsigned\tclasses;\n")
 	b.WriteString("\tbool\t\tbundled;\t\t/* ships in the KingresDB package */\n\tconst char *tested_version;\n\tbool\t\tneeds_preload;\n\tconst char *preload;\t/* comma separated libraries */\n\tconst char *sqlstate;\t/* KE code of a refusal, or \"\" */\n")
 	b.WriteString("\tconst char *reason;\n\tconst char *overlaps;\t/* component of KingresDB that a refused entry duplicates */\n\tconst char *also_refuses;\t/* comma separated names and prefixes (a trailing *) that a refused entry refuses too */\n\tconst char *locks;\t\t/* comma separated features */\n\tconst char *needs_free;\n")
+	b.WriteString("\tconst char *access_methods;\t/* comma separated index access methods that a distributed or reference table may use */\n\tconst char *distribution_keys;\t/* comma separated types that may be the distribution column */\n\tconst char *forwarded_settings;\t/* comma separated settings that the sender applies on the remote session */\n")
 	b.WriteString("\tint\t\t\tn_versions;\n\tconst KsExtVersions *versions;\n} KsExtEntry;\n\n")
 	for i, e := range f.Entries {
 		if len(e.Versions) == 0 {
@@ -260,9 +289,10 @@ func CHeader(f extregistry.File) []byte {
 		if len(e.Versions) > 0 {
 			vers, n = fmt.Sprintf("ks_ext_versions_%d", i), len(e.Versions)
 		}
-		fmt.Fprintf(&b, "\t{%s, %s, %s, %s, %t, %s, %t, %s, %s, %s, %s, %s, %s, %s, %d, %s},\n", cstr(e.Name), cEnum("KS_EXT_", map[string]string{"supported": "supported", "local-only": "local_only", "refused": "refused"}[e.Status]),
+		fmt.Fprintf(&b, "\t{%s, %s, %s, %s, %t, %s, %t, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %d, %s},\n", cstr(e.Name), cEnum("KS_EXT_", map[string]string{"supported": "supported", "local-only": "local_only", "refused": "refused"}[e.Status]),
 			cEnum("KS_EXT_PLACEMENT_", e.Placement), strings.Join(bits, " | "), e.Bundled, cstr(e.TestedVersion), e.NeedsPreload, cstr(strings.Join(e.Preload, ",")), cstr(e.SQLState), cstr(e.Reason), cstr(e.Overlaps), cstr(strings.Join(e.AlsoRefuses, ",")),
-			cstr(strings.Join(e.Locks, ",")), cstr(strings.Join(e.NeedsFree, ",")), n, vers)
+			cstr(strings.Join(e.Locks, ",")), cstr(strings.Join(e.NeedsFree, ",")),
+			cstr(strings.Join(e.AccessMethods, ",")), cstr(strings.Join(e.DistributionKeys, ",")), cstr(strings.Join(e.ForwardedSettings, ",")), n, vers)
 	}
 	b.WriteString("};\n\n#define KS_EXT_REGISTRY_COUNT (sizeof(ks_ext_registry) / sizeof(ks_ext_registry[0]))\n\n#endif\t\t\t\t\t\t\t/* KINGRES_EXT_REGISTRY_H */\n")
 	return b.Bytes()

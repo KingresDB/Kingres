@@ -1,0 +1,9 @@
+pgaudit 18.1 (PostgreSQL 18) and 19.0 (PostgreSQL 19), extension "pgaudit"
+
+Session and object audit logging for PostgreSQL.
+Upstream: https://github.com/pgaudit/pgaudit
+Licence: PostgreSQL License (SPDX: PostgreSQL); the copyright is novated to the PostgreSQL Global Development Group.
+
+The files in /opt/kingres/extensions/pgaudit were built by the KingresDB project from the release above against KingresDB
+(docs/dev/building-extensions.md); they are not the files of another distribution of pgaudit. The licence text of the release,
+which must appear in all copies, is installed beside this notice (LICENSE).

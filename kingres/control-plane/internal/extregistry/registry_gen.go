@@ -6,7 +6,7 @@
 package extregistry
 
 // GeneratedRevision is the revision of the file the registry was generated from.
-const GeneratedRevision = "3cb5c0a569310c76"
+const GeneratedRevision = "21b87e75d238f4e2"
 
 // generated is the content of extensions.yaml.
 var generated = File{Revision: 1, Entries: []Entry{
@@ -37,6 +37,94 @@ var generated = File{Revision: 1, Entries: []Entry{
 		Bundled:       true,
 		Contrib:       true,
 		TestedVersion: "1.12",
+	},
+	{
+		Name: "vector", Summary: "Vector types, distance operators and the HNSW and IVFFlat index methods (pgvector).", Status: "supported", Placement: "everywhere",
+		Classes: []string{"pureTypes", "indexMethods"},
+		Versions: []MajorVersions{
+			{Major: 18, Versions: []string{"0.8.7"}, Default: "0.8.7"},
+			{Major: 19, Versions: []string{"0.8.7"}, Default: "0.8.7"},
+		},
+		AccessMethods:     []string{"hnsw", "ivfflat"},
+		ForwardedSettings: []string{"hnsw.ef_search", "hnsw.iterative_scan", "hnsw.max_scan_tuples", "hnsw.scan_mem_multiplier", "ivfflat.probes", "ivfflat.iterative_scan", "ivfflat.max_probes"},
+		Limits:            []string{"A statement that orders by a distance operator on a distributed table is answered by the complete scan until the pushdown of pgvector is built: every group sends its rows, and the order and the limit are applied on the node that was asked. The answer is exact, and slow on large tables.", "The HNSW and IVFFlat indexes serve the statements that go to one group (a condition on the distribution column) and the local, reference and schema-distributed tables, and their answers can be approximate; their recall settings (hnsw.ef_search, hnsw.iterative_scan, ivfflat.probes and the others of the extension) are the settings of the session that sends the statement, and the sender applies them on the session of the group that runs it.", "A write to a reference table that uses the vector type (a literal cast to it, a function of the extension) is refused as not shippable until the pushdown of pgvector is built.", "A bucket move builds the indexes of the leaf again at the destination: moving a table with a large HNSW index takes as long as building it. The group that gave the bucket away keeps an orphan table, and so keeps the type in use, until the cleanup of the move has run."},
+		Bundled:           true,
+		TestedVersion:     "0.8.7",
+		Files: []BundledFile{
+			{Major: 18, Path: "$extdir/pgvector/vector--0.8.7.sql", SHA256: "a4ceca5931cb614b40bec09ce6994a57058513d9af612c15b1458a338134609d"},
+			{Major: 18, Path: "$extdir/pgvector/vector.control", SHA256: "9f7d0fcada5e68aa41adf9d5b3ab3fd43c83f2edd462c391a0f715d72a9941ec"},
+			{Major: 18, Path: "$extdir/pgvector/vector.so", SHA256: "7c0fdbeaa68846bef087738966cac846a2d52ba5447dee259bb94d19c5603613"},
+			{Major: 19, Path: "$extdir/pgvector/vector--0.8.7.sql", SHA256: "a4ceca5931cb614b40bec09ce6994a57058513d9af612c15b1458a338134609d"},
+			{Major: 19, Path: "$extdir/pgvector/vector.control", SHA256: "9f7d0fcada5e68aa41adf9d5b3ab3fd43c83f2edd462c391a0f715d72a9941ec"},
+			{Major: 19, Path: "$extdir/pgvector/vector.so", SHA256: "47e9b6b026aaaed0d28b9bcc9d28073b94da319d21c3390eaf9f714678754585"},
+		},
+	},
+	{
+		Name: "pg_cron", Summary: "Job scheduler of PostgreSQL with cron syntax (pg_cron).", Status: "supported", Placement: "mapGroup",
+		Classes: []string{"preload", "workers"},
+		Versions: []MajorVersions{
+			{Major: 18, Versions: []string{"1.5", "1.6"}, Default: "1.6"},
+			{Major: 19, Versions: []string{"1.5", "1.6"}, Default: "1.6"},
+		},
+		Schema:       "pg_catalog",
+		Preload:      []string{"pg_cron"},
+		PreloadRank:  30,
+		NeedsPreload: true,
+		WorkerSlots:  5,
+		Limits:       []string{"One scheduler for the cluster: the extension exists on the primary of the map group only, the scheduler runs there, and every job runs on that node. After a failover the scheduler runs on the promoted primary of the map group.", "The scheduler works in one database, the one named by cron.database_name (postgres unless it is set; a restart applies it): the extension can be created in that database only.", "A job is a session of the role that scheduled it. A statement of a job that touches a distributed table is routed like the statement of any session; the job itself is not distributed.", "A job runs as a background worker, as the role that scheduled it (cron.use_background_workers = on is required before the extension is switched on): the rules of pg_hba.conf do not apply to it (pg_cron itself refuses to schedule a job for a role that cannot log in). A role that has USAGE on the schema cron can schedule jobs as itself only. The launcher and up to four jobs at once use five slots of max_worker_processes.", "A job does not run while the node is in recovery or while the library is not loaded: the library must be in the preload list of every server, standbys included, before the extension is created."},
+		Settings: []RequiredSetting{
+			{Name: "cron.use_background_workers", Value: "on", NotValue: "", Why: "With the managed pg_hba.conf a job that connects over TCP as its role is refused (only the service role is admitted on localhost); as background workers the jobs need no login."},
+			{Name: "cron.max_running_jobs", Value: "", NotValue: "", AtMost: intPtr(4), Why: "Each running job is a background worker: the launcher and four jobs at once are the five slots of this entry; raise the setting only together with max_worker_processes."},
+		},
+		Bundled:       true,
+		TestedVersion: "1.6",
+		Files: []BundledFile{
+			{Major: 18, Path: "$extdir/pg_cron/pg_cron--1.0--1.1.sql", SHA256: "b6d3be0320445018d9ded3189a15427a9474167c6a3910a35f4ccefb4ff17a87"},
+			{Major: 18, Path: "$extdir/pg_cron/pg_cron--1.0.sql", SHA256: "48528d84b1cf07780207969169397ffbce2a16a3b723f1a4ac6021a2c8236fc5"},
+			{Major: 18, Path: "$extdir/pg_cron/pg_cron--1.1--1.2.sql", SHA256: "9308d2a5676e80f15dc8f7b255bfe022f06555440e7d7ae8c7869ff33266fca1"},
+			{Major: 18, Path: "$extdir/pg_cron/pg_cron--1.2--1.3.sql", SHA256: "0a04001d6aeeb254d6a9a89ed186ed7173b19ff1d806fd55b1f723902d742e73"},
+			{Major: 18, Path: "$extdir/pg_cron/pg_cron--1.3--1.4.sql", SHA256: "20b341896e5b9fb7c339a955c3d6b1803eb461d4f808f9f60cb3df5231f4b210"},
+			{Major: 18, Path: "$extdir/pg_cron/pg_cron--1.4--1.4-1.sql", SHA256: "2cdff5f65840cd535afad4a16d4f6392d3b515376b17e7e94b6a3605250085dd"},
+			{Major: 18, Path: "$extdir/pg_cron/pg_cron--1.4-1--1.5.sql", SHA256: "a30958dc15b57919a63343c4ccc51d26c4df7a2716cc51787811bacd9e5adbaa"},
+			{Major: 18, Path: "$extdir/pg_cron/pg_cron--1.5--1.6.sql", SHA256: "af8553b6dcbaa7de25e340fc6967a1a12ebd910d42874f8e882208a795510bfa"},
+			{Major: 18, Path: "$extdir/pg_cron/pg_cron.control", SHA256: "4f040fceed11594458269d3c0db688fd4164f92bae0455c047323d68a3f71e1b"},
+			{Major: 18, Path: "$extdir/pg_cron/pg_cron.so", SHA256: "d05883af75738dbc506de8fa42c33a06fe6cbe003fbfa523bcd1cb0e813f4743"},
+			{Major: 19, Path: "$extdir/pg_cron/pg_cron--1.0--1.1.sql", SHA256: "b6d3be0320445018d9ded3189a15427a9474167c6a3910a35f4ccefb4ff17a87"},
+			{Major: 19, Path: "$extdir/pg_cron/pg_cron--1.0.sql", SHA256: "48528d84b1cf07780207969169397ffbce2a16a3b723f1a4ac6021a2c8236fc5"},
+			{Major: 19, Path: "$extdir/pg_cron/pg_cron--1.1--1.2.sql", SHA256: "9308d2a5676e80f15dc8f7b255bfe022f06555440e7d7ae8c7869ff33266fca1"},
+			{Major: 19, Path: "$extdir/pg_cron/pg_cron--1.2--1.3.sql", SHA256: "0a04001d6aeeb254d6a9a89ed186ed7173b19ff1d806fd55b1f723902d742e73"},
+			{Major: 19, Path: "$extdir/pg_cron/pg_cron--1.3--1.4.sql", SHA256: "20b341896e5b9fb7c339a955c3d6b1803eb461d4f808f9f60cb3df5231f4b210"},
+			{Major: 19, Path: "$extdir/pg_cron/pg_cron--1.4--1.4-1.sql", SHA256: "2cdff5f65840cd535afad4a16d4f6392d3b515376b17e7e94b6a3605250085dd"},
+			{Major: 19, Path: "$extdir/pg_cron/pg_cron--1.4-1--1.5.sql", SHA256: "a30958dc15b57919a63343c4ccc51d26c4df7a2716cc51787811bacd9e5adbaa"},
+			{Major: 19, Path: "$extdir/pg_cron/pg_cron--1.5--1.6.sql", SHA256: "af8553b6dcbaa7de25e340fc6967a1a12ebd910d42874f8e882208a795510bfa"},
+			{Major: 19, Path: "$extdir/pg_cron/pg_cron.control", SHA256: "4f040fceed11594458269d3c0db688fd4164f92bae0455c047323d68a3f71e1b"},
+			{Major: 19, Path: "$extdir/pg_cron/pg_cron.so", SHA256: "392c159d9ec72162caee3c6f5148fedbf446d701ef71c764aab0de00edc9c389"},
+		},
+	},
+	{
+		Name: "pgaudit", Summary: "Session and object audit logging (pgaudit).", Status: "supported", Placement: "perNode",
+		Classes: []string{"preload", "hooks"},
+		Versions: []MajorVersions{
+			{Major: 18, Versions: []string{"18.1"}, Default: "18.1"},
+			{Major: 19, Versions: []string{"19.0"}, Default: "19.0"},
+		},
+		Preload:      []string{"pgaudit"},
+		PreloadRank:  20,
+		NeedsPreload: true,
+		Limits:       []string{"Every node writes the audit lines of the statements it runs, into its own log. A statement that is sent to the groups is audited on each node that runs a part of it, but there it is the statement that the sharding extension sent (the shipped fragment, with the application name kingres_shard): the user and the text of the client appear only in the log of the node that received the statement. The logs of the nodes together are an audit trail of what ran where, not of who asked for it.", "The audit settings (pgaudit.log and the others) are settings of the nodes; set them for the cluster on the configuration page so that every node audits the same."},
+		Settings: []RequiredSetting{
+			{Name: "pgaudit.log", Value: "", NotValue: "", AuditList: true, Why: "With pgaudit.log = none (the default), or a list that resolves to no class (none, or -x subtractions of all), the extension audits nothing; set the classes to audit (write, ddl, role, ...) on the configuration page before it is switched on. Settings of a role or a database (ALTER ROLE ... SET pgaudit.log) are not seen by this check, and the check is made when the extension is switched on only."},
+		},
+		Bundled:       true,
+		TestedVersion: "18.1",
+		Files: []BundledFile{
+			{Major: 18, Path: "$extdir/pgaudit/pgaudit--18.1.sql", SHA256: "3a8625a1f51de20e43ef8c7bd85bf042d5e41fed1df81b4a89418411a13770f1"},
+			{Major: 18, Path: "$extdir/pgaudit/pgaudit.control", SHA256: "c2960abbc65ce99cf2d6cdf73815d80108cd48f2a2cd057f35f133caee0a978e"},
+			{Major: 18, Path: "$extdir/pgaudit/pgaudit.so", SHA256: "970323e72614f2ab7d18015614442524cfb3e06d165970f636187f95efc31c7b"},
+			{Major: 19, Path: "$extdir/pgaudit/pgaudit--19.0.sql", SHA256: "3a8625a1f51de20e43ef8c7bd85bf042d5e41fed1df81b4a89418411a13770f1"},
+			{Major: 19, Path: "$extdir/pgaudit/pgaudit.control", SHA256: "c0bcd05e5565a4844436ed69f49db3a5ccfcf2cc066004d42ff8f616c7a5d63b"},
+			{Major: 19, Path: "$extdir/pgaudit/pgaudit.so", SHA256: "02c31f999b7b25e14ad04bcce2f843db46b17f2ea3f4a483bd740c9f0f1aa1a3"},
+		},
 	},
 	{
 		Name: "citus", Summary: "Distributed PostgreSQL (Citus).", Status: "refused", Placement: "everywhere",
@@ -302,6 +390,7 @@ var generated = File{Revision: 1, Entries: []Entry{
 			{Major: 18, Versions: []string{"1.0"}, Default: "1.0"},
 			{Major: 19, Versions: []string{"1.0"}, Default: "1.0"},
 		},
+		AccessMethods: []string{"bloom"},
 		Bundled:       true,
 		Contrib:       true,
 		TestedVersion: "1.0",
@@ -463,3 +552,5 @@ var generated = File{Revision: 1, Entries: []Entry{
 }}
 
 func boolPtr(v bool) *bool { return &v }
+
+func intPtr(v int) *int { return &v }

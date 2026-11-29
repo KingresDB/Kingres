@@ -373,7 +373,7 @@ extern void kc_stripe_write(Relation rel, uint64 stripe_id, const char *blob,
 							uint32 *block_count);
 extern void kc_stripe_read(Relation rel, const KcStripeInfo *si, uint64 off,
 						   uint64 len, char *dst);
-extern pg_noreturn void kc_corrupt(Relation rel, uint64 stripe_id, const char *fmt,...) pg_attribute_printf(3, 4);
+pg_noreturn extern void kc_corrupt(Relation rel, uint64 stripe_id, const char *fmt,...) pg_attribute_printf(3, 4);
 extern uint64 kc_crc32c(const char *data, uint64 len);
 
 /* ------------------------------------------------------------------------

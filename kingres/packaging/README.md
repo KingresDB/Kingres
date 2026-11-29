@@ -129,8 +129,41 @@ Target: Ubuntu 24.04, amd64. Everything below was run on Windows 11 with WSL2
 - The systemd unit `kingres.service` and default configuration (package only). The unit sets
   `LimitCORE=0`: `kingresd` can hold the ledger signing key in memory, and a core file would
   write it to disk. `build-deb.sh` refuses a unit without that line, and the tests check it.
+- The bundled third-party extensions **pgvector** (the extension `vector`), **pg_cron** and **pgaudit**, in the same package and image: see
+  [Bundled third-party extensions](#bundled-third-party-extensions).
 
 Not included: see [What is not included](#what-is-not-included).
+
+## Bundled third-party extensions
+
+Phase 15 ([design](../docs/design/extension-management-phase15.md), [ADR 0029](../docs/adr/0029-third-party-extensions-come-from-a-registry-and-are-installed-cluster-wide.md)):
+the extensions that the registry lists as `bundled` ship **inside the main package and the image**, and `kingresd` only checks their files against the SHA-256 of the registry
+before it switches one on (`KE009`). There is **no separate package and no separate image** for them, and no overlay file (the design dropped it); PostGIS, when it comes, is a
+second package that is pinned to the exact KingresDB version. The first list, approved by the owner on 2026-11-25, is **pgvector 0.8.7**, **pg_cron 1.6.8** and **pgaudit**
+(18.1 for PostgreSQL 18, 19.0 for PostgreSQL 19); all three are under the PostgreSQL License. How they are built, how a version changes and what the registry says is in
+[../docs/dev/building-extensions.md](../docs/dev/building-extensions.md); the scripts are in `extensions/`.
+
+| What | Where in the package and the image |
+|---|---|
+| the library, the control file, the install and update scripts | `/opt/kingres/extensions/<project>/<file>` (`<project>` is `pgvector`, `pg_cron`, `pgaudit`): the one copy, root-owned, read-only. This is the folder whose files `kingresd` hashes (`$extdir` of the registry) |
+| where PostgreSQL finds them | links `lib/postgresql/<library>.so` and `share/postgresql/extension/<file>` to the files above |
+| licence notice, licence text, SBOM (CycloneDX 1.5), ABI digests | `/usr/share/doc/kingres/extensions/<project>/{NOTICE,LICENSE,sbom.cdx.json,abi.txt}`; the Debian `copyright` file has a stanza for each extension |
+| what `BUILD-INFO` says | the line `bundled third-party extensions: pg_cron 1.6.8 (PostgreSQL), pgaudit 18.1 (PostgreSQL), pgvector 0.8.7 (PostgreSQL)` |
+
+- **The build** (`build/build.sh`, step "bundled third-party extensions") calls `extensions/build-all.sh` after it has staged the server and **before** it prunes the headers and the PGXS kit
+  (which the build of an extension needs), builds each recipe of `kingres/extensions/<project>/` from its pinned upstream release against the staged `pg_config` (the ABI of KingresDB, not of
+  stock PostgreSQL; an ABI guard pins the struct layouts), and then checks the staged tree against the registry: a file with another digest, a missing file and a file that no entry lists each
+  fail the build. Network access is needed once per archive, to the official release URL; `KINGRES_EXT_CACHE=DIR` keeps the archives (each is checked again against its pinned SHA-256).
+- **Reproducibility, the compiler and one build.** The files do not depend on the work directory (tested: three work directories of different length, same SHA-256), only on the pinned source, the headers
+  of the build and the compiler and linker. The builder stage of the image takes its packages from a **dated snapshot** of the Ubuntu archive (`UBUNTU_SNAPSHOT`), next to the base image digest; moving the date is a
+  reviewed change followed by new digests. The image build is **the** build of the extension files, and the Debian package is made from the same files (`extensions/extract-from-image.sh`, then
+  `build/build.sh --prebuilt-extensions DIR`, which stages them and still checks them against the registry), so the package and the image carry the same bytes. The registry keeps its digests per platform
+  (`ubuntu2404-amd64` by default; an RPM adds `el9`; a server checks the set of the platform line of its BUILD-INFO, and an empty set fails closed).
+- **Who builds, and tests.** In the image build the extension step runs as the unprivileged user `kingres-ext` (not root), without a network where the kernel allows a user namespace, and the regression tests of
+  each extension run in that step as that user. `KINGRES_EXT_ALLOW_UNPINNED` (the only way to build when the digests differ) is marked in BUILD-INFO, in the SBOM and in the image label, and refused by `check-bundled.sh` and `release.sh`.
+- **Check of an artifact**: `extensions/test/check-bundled.sh --tree DIR | --deb FILE | --image IMAGE` compares every listed file with the registry, checks the links, the documents and the SBOMs, and
+  (tree and image) starts a throw-away server with the libraries preloaded and uses the three extensions (an HNSW index scan, a pg_cron job, an audit line).
+- **Runs.** Under [What was run](#what-was-run): the build of the three extensions on both majors, the image checks and the matrix.
 
 ## Build
 
@@ -885,6 +918,22 @@ This section is the record of the runs, in the wording of their time, with the
 extension versions and counts of those days. The current state is described above and in the
 [guide](../docs/guide/README.md).
 
+### The run of 2026-11-28 (bundled third-party extensions)
+
+pgvector 0.8.7, pg_cron 1.6.8, pgaudit 18.1 (PostgreSQL 18.7) and 19.0 (PostgreSQL 19.0), from the pinned archives:
+
+- Build on a developer installation of both majors: the regression tests of each extension pass (pgvector 14 of 14, pg_cron 1 of 1, pgaudit 1 of 1; the TAP tests of pgvector and pgaudit are not run: the installation has no TAP kit); rebuilt in other work directories, the files have the same SHA-256.
+- Release build (`docker build` of `docker/Dockerfile`, both majors, `ubuntu:24.04` pinned by digest): a first build with `KINGRES_EXT_ALLOW_UNPINNED=1` read the digests, a second without it passed the check against the registry; the ABI digests of the release profile are pinned and equal those of the assertion profile.
+- `extensions/test/check-bundled.sh --image` on both images: 63 checks, 0 failed (digests, links, documents, a server with the three libraries preloaded, an HNSW index scan, a pg_cron job, an audit line). It found that `pg_cron.so` did not find `libpq.so.5` in the image (fixed: a run path in the recipe).
+- `t/350_bundled_extensions.pl`: 116 tests on each major, passing (and `t/300` to `t/315` of the same suite on both majors). One test is a TODO: `check_cluster` reports a `mapGroup` extension as missing on the other nodes.
+- Not run: the Debian package of the extensions (`build-deb.sh` and `test-deb.sh` were not run with them), the compose test, and any cluster test of `kingresd` with the real files.
+
+### The run of 2026-11-28, second part (review fixes of the extension packaging)
+
+- Image builds of both majors from the dated Ubuntu snapshot, the extension step run as the unprivileged user `kingres-ext` with the regression tests in it (the sandbox of the build does not allow a network namespace: the warning appears, the network is not cut off there); the files pass the check against the registry without `KINGRES_EXT_ALLOW_UNPINNED`. Found and fixed on the way: the run path of every library was `/work/stage/opt/kingres/lib` (lintian `custom-library-search-path`), now `/opt/kingres/lib`; the tests of the build did not find libpq of the private copy when the prefix is not installed.
+- `check-bundled.sh --image` on both images: 64 checks, 0 failed. The Debian packages were made from the `/work` tree of the image build (the same bytes), lintian reports no error, `check-bundled.sh --deb` 53 checks, 0 failed, and `test-deb.sh` (install, cluster, restarts, upgrade, other major, remove, reinstall, purge) passes with 343 checks on each major. `test-release.sh` 70 checks, 0 failed (with the new refusal of KINGRES_EXT_ALLOW_UNPINNED). `stage-prebuilt.sh` staged the files of the image into a copy of the package tree: the same extension tree, and a file that was changed is refused.
+- `t/300` and `t/350` (122 tests) pass on both majors, with the role tests of pg_cron.
+- Not run: the compose test, a cluster test of `kingresd` with the real files, an RPM.
 ### The run of 2026-11-19 (kingres_shard 0.7, kingres_timepart 0.2, kingres_columnar 0.2)
 
 Same machine, one major at a time, one docker build at a time. PostgreSQL 18 from

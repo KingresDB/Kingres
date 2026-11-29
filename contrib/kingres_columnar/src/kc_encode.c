@@ -622,7 +622,7 @@ kc_encode_chunk(const KcColInfo *ci, const Datum *vals, const bool *nulls,
  * ------------------------------------------------------------------------
  */
 
-static pg_noreturn void
+pg_noreturn static void
 kc_chunk_corrupt(const char *relname, uint64 stripe_id, const char *what)
 {
 	ereport(ERROR,

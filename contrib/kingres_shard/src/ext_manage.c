@@ -42,9 +42,14 @@
 #include "access/htup_details.h"
 #include "access/xact.h"
 #include "catalog/namespace.h"
+#include "catalog/pg_authid_d.h"
 #include "catalog/pg_extension.h"
+#include "catalog/pg_namespace.h"
+#include "utils/varlena.h"
 #include "catalog/pg_type_d.h"
 #include "commands/extension.h"
+#include "common/cryptohash.h"
+#include "common/sha2.h"
 #include "executor/spi.h"
 #include "fmgr.h"
 #include "lib/stringinfo.h"
@@ -52,7 +57,9 @@
 #include "nodes/parsenodes.h"
 #include "nodes/value.h"
 #include "parser/parse_func.h"
+#include "storage/fd.h"
 #include "storage/lmgr.h"
+#include "storage/lock.h"
 #include "storage/proc.h"
 #include "utils/acl.h"
 #include "utils/builtins.h"
@@ -60,7 +67,9 @@
 #include "utils/jsonb.h"
 #include "utils/json.h"
 #include "utils/lsyscache.h"
+#include "utils/memutils.h"
 #include "utils/syscache.h"
+#include "utils/varlena.h"
 
 #include "catalog.h"
 #include "ext_manage.h"
@@ -73,6 +82,7 @@
 PG_FUNCTION_INFO_V1(kingres_extension_registry_version);
 PG_FUNCTION_INFO_V1(kingres_internal_registry);
 PG_FUNCTION_INFO_V1(kingres_internal_session_forwarded);
+PG_FUNCTION_INFO_V1(kingres_internal_file_digest);
 PG_FUNCTION_INFO_V1(kingres_internal_ext_apply);
 PG_FUNCTION_INFO_V1(kingres_internal_feature_lock);
 PG_FUNCTION_INFO_V1(kingres_guarded_entry);
@@ -99,6 +109,9 @@ static SubTransactionId ext_proof_subid = InvalidSubTransactionId;	/* the sub-tr
 
 /* > 0 while kingres_guarded_entry asks the guard: the shared feature lock is taken only there (or by a superuser) */
 static int	guarded_entry_depth = 0;
+
+/* the longest wait of an operation on an extension for the actions that use a feature, in ms */
+#define KS_FEATURE_LOCK_EXCLUSIVE_WAIT 5000
 
 bool
 kingres_shard_ext_proof_active(void)
@@ -161,16 +174,20 @@ static const KsExtVersions fx_versions[] = {
 };
 
 static const KsExtEntry ks_ext_fixtures[] = {
-	{"kingres_fx_pure", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, false, "1.0", false, "", "", "", "", "", "", "", 2, fx_versions},
-	{"kingres_fx_dep", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, false, "1.0", false, "", "", "", "", "", "", "", 2, fx_versions},
-	{"kingres_fx_lock", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_CONFLICTING, false, "1.0", false, "", "", "", "", "", "sharding,moves", "sharding", 2, fx_versions},
-	{"kingres_fx_mapgroup", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_MAP_GROUP, KS_EXT_CLASS_PURETYPES, false, "1.0", false, "", "", "", "", "", "", "", 2, fx_versions},
-	{"kingres_fx_cascade", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, false, "1.0", false, "", "", "", "", "", "", "", 2, fx_versions},
-	{"kingres_fx_cascade2", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, false, "1.0", false, "", "", "", "", "", "", "", 2, fx_versions},
-	{"kingres_fx_catch", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, false, "1.0", false, "", "", "", "", "", "", "", 2, fx_versions},
-	{"kingres_fx_lockreq", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, false, "1.0", false, "", "", "", "", "", "", "", 2, fx_versions},
-	{"kingres_fx_nosu", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, false, "1.0", false, "", "", "", "", "", "", "", 2, fx_versions},
-	{"kingres_fx_refused", KS_EXT_REFUSED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_REFUSED, false, "", false, "", "KE002", "Fixture of the tests: a refused entry.", "sharding", "kingres_fx_refused_*", "", "", 0, NULL},
+	{"kingres_fx_pure", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, false, "1.0", false, "", "", "", "", "", "", "", "", "", "", 2, fx_versions},
+	{"kingres_fx_dep", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, false, "1.0", false, "", "", "", "", "", "", "", "", "", "", 2, fx_versions},
+	{"kingres_fx_lock", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_CONFLICTING, false, "1.0", false, "", "", "", "", "", "sharding,moves", "sharding", "", "", "", 2, fx_versions},
+	{"kingres_fx_lockcol", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_CONFLICTING, false, "1.0", false, "", "", "", "", "", "columnar", "columnar", "", "", "", 2, fx_versions},
+	{"kingres_fx_mapgroup", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_MAP_GROUP, KS_EXT_CLASS_PURETYPES, false, "1.0", false, "", "", "", "", "", "", "", "", "", "", 2, fx_versions},
+	{"kingres_fx_cascade", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, false, "1.0", false, "", "", "", "", "", "", "", "", "", "", 2, fx_versions},
+	{"kingres_fx_cascade2", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, false, "1.0", false, "", "", "", "", "", "", "", "", "", "", 2, fx_versions},
+	{"kingres_fx_catch", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, false, "1.0", false, "", "", "", "", "", "", "", "", "", "", 2, fx_versions},
+	{"kingres_fx_lockreq", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, false, "1.0", false, "", "", "", "", "", "", "", "", "", "", 2, fx_versions},
+	{"kingres_fx_nosu", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, false, "1.0", false, "", "", "", "", "", "", "", "", "", "", 2, fx_versions},
+	{"kingres_fx_am", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES | KS_EXT_CLASS_INDEXMETHODS, false, "1.0", false, "", "", "", "", "", "", "", "kingres_fx_btree", "kingres_fx_mood", "kingres_fx.knob,kingres_fx.other_knob", 2, fx_versions},
+	{"kingres_fx_node", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_PER_NODE, KS_EXT_CLASS_PURETYPES | KS_EXT_CLASS_INDEXMETHODS, false, "1.0", false, "", "", "", "", "", "", "", "", "", "", 2, fx_versions},
+	{"kingres_fx_hook", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES | KS_EXT_CLASS_PRELOAD, false, "1.0", true, "kingres_columnar", "", "", "", "", "", "", "", "", "", 2, fx_versions},
+	{"kingres_fx_refused", KS_EXT_REFUSED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_REFUSED, false, "", false, "", "KE002", "Fixture of the tests: a refused entry.", "sharding", "kingres_fx_refused_*", "", "", "", "", "", 0, NULL},
 };
 
 #define KS_EXT_FIXTURE_COUNT (sizeof(ks_ext_fixtures) / sizeof(ks_ext_fixtures[0]))
@@ -357,6 +374,197 @@ refuse_if_untrusted(const char *name)
 				 errhint("A superuser has to give the schema to a superuser and REVOKE CREATE ON SCHEMA " KINGRES_SHARD_SCHEMA " FROM PUBLIC before an extension is made, changed or updated.")));
 }
 
+/*
+ * The name of a library as shared_preload_libraries and pg_proc.probin may spell it: without "$libdir/" and without the suffix of shared libraries, so that
+ * "$libdir/pgaudit", "pgaudit" and "pgaudit.so" are one library.
+ */
+char *
+kingres_shard_normalize_library(const char *lib)
+{
+	const char *p = lib;
+	char	   *s;
+	size_t		n;
+	size_t		sl = strlen(DLSUFFIX);
+
+	if (strncmp(p, "$libdir/", 8) == 0)
+		p += 8;
+	s = pstrdup(p);
+	n = strlen(s);
+	if (n > sl && strcmp(s + n - sl, DLSUFFIX) == 0)
+		s[n - sl] = '\0';
+	return s;
+}
+
+/* Is the library in a shared_preload_libraries value (names compared as kingres_shard_normalize_library spells them)? */
+bool
+kingres_shard_preload_has(const char *list, const char *lib)
+{
+	char	   *copy = pstrdup(list != NULL ? list : "");
+	List	   *items = NIL;
+	ListCell   *lc;
+	char	   *want = kingres_shard_normalize_library(lib);
+
+	if (!SplitIdentifierString(copy, ',', &items))
+		return false;
+	foreach(lc, items)
+	{
+		if (strcmp(kingres_shard_normalize_library((const char *) lfirst(lc)), want) == 0)
+			return true;
+	}
+	return false;
+}
+
+/* The first library of the entry that a shared_preload_libraries value lacks, or NULL. */
+static const char *
+missing_preload_library(const KsExtEntry *e, const char *list)
+{
+	char	   *want;
+	char	   *tok;
+
+	if (!e->needs_preload || e->preload[0] == '\0')
+		return NULL;
+	want = pstrdup(e->preload);
+	for (tok = strtok(want, ","); tok != NULL; tok = strtok(NULL, ","))
+		if (!kingres_shard_preload_has(list, tok))
+			return tok;
+	return NULL;
+}
+
+/*
+ * KE004: an extension that needs a preloaded library is not made on a server that has not loaded it: a promoted standby or a restarted node would run without
+ * the hook or the worker.  This node is asked here, before anything runs; every other primary is asked by kingres.internal_ext_apply before it sends a
+ * statement (ext_apply_body), and the standbys are checked at their registration and by check_cluster (extension_library_not_loaded).
+ */
+static void
+refuse_if_library_not_preloaded(const KsExtEntry *e, const char *name)
+{
+	const char *cur = GetConfigOption("shared_preload_libraries", true, false);
+	const char *lib = missing_preload_library(e, cur);
+
+	if (lib != NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_KINGRES_EXT_PREREQUISITE),
+				 errmsg("extension \"%s\" needs the library \"%s\" in shared_preload_libraries, and this server has not loaded it", name, lib),
+				 errhint("Add the library on the Preload page (or kingres setPreloadLibraries) and restart the servers, then make the extension.")));
+}
+
+/*
+ * The schema of an extension must not be one that a role other than the installer and the superusers can create objects in, or own: the script of the
+ * extension runs with that schema first in its search_path, and code that calls an unqualified function or operator would find what such a role planted
+ * (design, "Security", item 4; the reviews of the sharding extension S-A and S-B are the same problem).  The roles that count are the owner of the schema,
+ * unless it is a superuser, the installer or pg_database_owner (a role that owns a schema can plant objects in it and then revoke its own CREATE, so the
+ * ACL alone is not enough), and the holders of CREATE in its ACL: PUBLIC, and every role that is not a superuser, is not the installer and is not
+ * pg_database_owner (the ACL of the schema public of PostgreSQL 15 and later gives CREATE to that role, and a role that is its member is the owner of the
+ * database, which can already do what any superuser does in it).  The schema is held with a share lock while the check is made and until the end of the
+ * transaction, so that it is not given away between the check and the statement; the event trigger of the extension statements asks the same question
+ * again about the schema the extension really has (kingres.internal_schema_open_holder: a schema fixed by the control file, one made by CASCADE).
+ * A schema that does not exist is made by the statement for the installer and has no other holder.
+ */
+static void
+refuse_schema_open(Oid nspoid, const char *extname)
+{
+	HeapTuple	tup;
+	Form_pg_namespace nsp;
+	Datum		aclDatum;
+	bool		isNull;
+	Acl		   *acl;
+	AclItem    *aip;
+	int			i;
+	char	   *sname;
+	char	   *who = NULL;
+
+	if (!OidIsValid(nspoid))
+		return;
+	LockDatabaseObject(NamespaceRelationId, nspoid, 0, ShareLock);
+	tup = SearchSysCache1(NAMESPACEOID, ObjectIdGetDatum(nspoid));
+	if (!HeapTupleIsValid(tup))
+		return;
+	nsp = (Form_pg_namespace) GETSTRUCT(tup);
+	sname = pstrdup(NameStr(nsp->nspname));
+	if (!(nsp->nspowner == GetUserId() || nsp->nspowner == ROLE_PG_DATABASE_OWNER || superuser_arg(nsp->nspowner)))
+		who = psprintf("%s owns it and", GetUserNameFromId(nsp->nspowner, true));
+	if (who == NULL)
+	{
+		aclDatum = SysCacheGetAttr(NAMESPACEOID, tup, Anum_pg_namespace_nspacl, &isNull);
+		if (isNull)
+			acl = acldefault(OBJECT_SCHEMA, nsp->nspowner);
+		else
+			acl = DatumGetAclPCopy(aclDatum);
+		aip = ACL_DAT(acl);
+		for (i = 0; i < ACL_NUM(acl) && who == NULL; i++)
+		{
+			Oid			grantee = aip[i].ai_grantee;
+
+			if ((ACLITEM_GET_PRIVS(aip[i]) & ACL_CREATE) == 0)
+				continue;
+			if (grantee != ACL_ID_PUBLIC && (grantee == GetUserId() || grantee == ROLE_PG_DATABASE_OWNER || superuser_arg(grantee)))
+				continue;
+			who = grantee == ACL_ID_PUBLIC ? pstrdup("PUBLIC") : psprintf("%s", GetUserNameFromId(grantee, true));
+		}
+	}
+	ReleaseSysCache(tup);
+	if (who != NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_KINGRES_EXT_USE_REFUSED),
+				 errmsg("extension \"%s\" cannot be made in schema \"%s\": %s can create objects in it", extname, sname, who),
+				 errdetail("The script of the extension runs with this schema first in its search_path, so what that role creates there could be called with the privileges of the installer."),
+				 errhint("Give the schema to a superuser and REVOKE CREATE ON SCHEMA %s FROM PUBLIC (and from the other roles), or make the extension in a schema that only superusers can create in.", quote_identifier(sname))));
+}
+
+/* CREATE EXTENSION ... SCHEMA s: a statement without SCHEMA is looked at by the event trigger, which knows the schema that the extension has. */
+static void
+refuse_schema_open_to_others(const CreateExtensionStmt *ce)
+{
+	const char *schema = option_string(ce->options, "schema");
+
+	if (schema != NULL)
+		refuse_schema_open(get_namespace_oid(schema, true), ce->extname);
+}
+
+/*
+ * The settings that the registry says to forward (the entries and the enabled fixtures), as a list of names; built once for the backend.
+ */
+const List *
+kingres_shard_ext_forwarded_settings(void)
+{
+	static List *names = NIL;
+	static bool built = false;
+	size_t		i;
+
+	if (built)
+		return names;
+	for (i = 0; i < KS_EXT_REGISTRY_COUNT + KS_EXT_FIXTURE_COUNT; i++)
+	{
+		const KsExtEntry *e = i < KS_EXT_REGISTRY_COUNT ? &ks_ext_registry[i] : &ks_ext_fixtures[i - KS_EXT_REGISTRY_COUNT];
+		char	   *copy;
+		char	   *tok;
+
+		if (i >= KS_EXT_REGISTRY_COUNT && !fixture_enabled(e->name))
+			continue;
+		if (e->status == KS_EXT_REFUSED || e->forwarded_settings[0] == '\0')
+			continue;
+		copy = pstrdup(e->forwarded_settings);
+		for (tok = strtok(copy, ","); tok != NULL; tok = strtok(NULL, ","))
+		{
+			ListCell   *lc;
+			bool		have = false;
+
+			foreach(lc, names)
+				have = have || strcmp((const char *) lfirst(lc), tok) == 0;
+			if (!have)
+			{
+				MemoryContext old = MemoryContextSwitchTo(TopMemoryContext);
+
+				names = lappend(names, pstrdup(tok));
+				MemoryContextSwitchTo(old);
+			}
+		}
+		pfree(copy);
+	}
+	built = true;
+	return names;
+}
+
 void
 kingres_shard_ext_precheck(Node *parsetree)
 {
@@ -477,6 +685,7 @@ kingres_shard_ext_precheck(Node *parsetree)
 		{
 			if (!kingres_shard_allow_unlisted_extensions)
 				refuse_unlisted(ce->extname);
+			refuse_schema_open_to_others(ce);
 			ereport(WARNING,
 					(errmsg("extension \"%s\" is not in the list of supported extensions: it is made on this node only and is unmanaged", ce->extname)));
 			return;
@@ -491,6 +700,8 @@ kingres_shard_ext_precheck(Node *parsetree)
 					(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
 					 errmsg("extension \"%s\" locks or needs free features of the database: only a superuser may make it", ce->extname),
 					 errhint("Ask an administrator, or use kingres.switch_extension_on() as a superuser.")));
+		refuse_if_library_not_preloaded(e, ce->extname);
+		refuse_schema_open_to_others(ce);
 		EXT_PROOF_SET();
 	}
 	else
@@ -507,6 +718,12 @@ kingres_shard_ext_precheck(Node *parsetree)
 			refuse_entry(e, ae->extname);
 		if (version != NULL && !version_listed(e, kingres_shard_server_major(), version))
 			refuse_version(e, ae->extname, version);
+		{
+			Oid			extoid = get_extension_oid(ae->extname, true);
+
+			if (OidIsValid(extoid))
+				refuse_schema_open(get_extension_schema(extoid), ae->extname);
+		}
 		EXT_PROOF_SET();
 	}
 }
@@ -592,6 +809,63 @@ kingres_internal_session_forwarded(PG_FUNCTION_ARGS)
 	PG_RETURN_BOOL(ext_session_exempt());
 }
 
+/*
+ * kingres.internal_file_digest(library text) returns text
+ *
+ * The SHA-256 (hexadecimal) of the file of a library in the library directory of this server, or NULL when the file is not there.  The name is the one that
+ * pg_proc.probin has: "$libdir/name" or "name", with or without the suffix of shared libraries.  Only the directory of the server's own libraries is read, and
+ * only a name of letters, digits, underscore, dash and dot, so the function is no way to read another file.  Superusers only (the package check of a standby
+ * at its registration, and check_cluster).
+ */
+Datum
+kingres_internal_file_digest(PG_FUNCTION_ARGS)
+{
+	char	   *lib = text_to_cstring(PG_GETARG_TEXT_PP(0));
+	const char *name = lib;
+	char		path[MAXPGPATH];
+	unsigned char buf[8192];
+	unsigned char sum[PG_SHA256_DIGEST_LENGTH];
+	char		hex[PG_SHA256_DIGEST_LENGTH * 2 + 1];
+	pg_cryptohash_ctx *ctx;
+	FILE	   *fp;
+	size_t		n;
+	size_t		i;
+	const char *p;
+
+	if (!superuser())
+		ereport(ERROR,
+				(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
+				 errmsg("permission denied for function internal_file_digest")));
+	if (strncmp(name, "$libdir/", 8) == 0)
+		name += 8;
+	if (*name == '\0' || strlen(name) > 100)
+		PG_RETURN_NULL();
+	for (p = name; *p != '\0'; p++)
+		if (!(isalnum((unsigned char) *p) || *p == '_' || *p == '-' || *p == '.'))
+			PG_RETURN_NULL();
+	if (strstr(name, "..") != NULL || name[0] == '.')
+		PG_RETURN_NULL();
+	snprintf(path, sizeof(path), "%s/%s%s", pkglib_path, name, (strlen(name) > strlen(DLSUFFIX) && strcmp(name + strlen(name) - strlen(DLSUFFIX), DLSUFFIX) == 0) ? "" : DLSUFFIX);
+	fp = AllocateFile(path, "rb");
+	if (fp == NULL)
+		PG_RETURN_NULL();
+	ctx = pg_cryptohash_create(PG_SHA256);
+	if (ctx == NULL || pg_cryptohash_init(ctx) < 0)
+		elog(ERROR, "could not start the SHA-256 of a library");
+	while ((n = fread(buf, 1, sizeof(buf), fp)) > 0)
+	{
+		if (pg_cryptohash_update(ctx, buf, n) < 0)
+			elog(ERROR, "could not hash a library");
+	}
+	FreeFile(fp);
+	if (pg_cryptohash_final(ctx, sum, sizeof(sum)) < 0)
+		elog(ERROR, "could not finish the SHA-256 of a library");
+	pg_cryptohash_free(ctx);
+	for (i = 0; i < sizeof(sum); i++)
+		snprintf(hex + 2 * i, 3, "%02x", sum[i]);
+	PG_RETURN_TEXT_P(cstring_to_text(hex));
+}
+
 static void
 json_string_array(StringInfo buf, const char *list)
 {
@@ -643,6 +917,12 @@ json_entry(StringInfo buf, const KsExtEntry *e)
 	json_string_array(buf, e->locks);
 	appendStringInfoString(buf, ",\"needsFree\":");
 	json_string_array(buf, e->needs_free);
+	appendStringInfoString(buf, ",\"accessMethods\":");
+	json_string_array(buf, e->access_methods);
+	appendStringInfoString(buf, ",\"distributionKeys\":");
+	json_string_array(buf, e->distribution_keys);
+	appendStringInfoString(buf, ",\"forwardedSettings\":");
+	json_string_array(buf, e->forwarded_settings);
 	appendStringInfoString(buf, ",\"versions\":[");
 	for (i = 0; i < e->n_versions; i++)
 	{
@@ -738,6 +1018,12 @@ kingres_internal_feature_lock(PG_FUNCTION_ARGS)
 				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
 				 errmsg("the extension kingres_shard is not installed in this database")));
 
+	/*
+	 * The exclusive side (the switch-on of an extension) waits for the actions that use a feature for a few seconds only: while it waits, every new action
+	 * that uses a feature queues behind it, so a long wait would stop the database.  It fails with the error below and the caller repeats it.
+	 */
+	if (exclusive && wait > KS_FEATURE_LOCK_EXCLUSIVE_WAIT)
+		wait = KS_FEATURE_LOCK_EXCLUSIVE_WAIT;
 	if (saved > 0 && saved < wait)
 		wait = saved;
 	LockTimeout = wait;
@@ -759,7 +1045,7 @@ kingres_internal_feature_lock(PG_FUNCTION_ARGS)
 			ereport(ERROR,
 					(errcode(ERRCODE_LOCK_NOT_AVAILABLE),
 					 errmsg("could not get the feature lock of this database within %d ms", wait),
-					 errdetail("An extension is being switched on or off, or an action that uses a feature of KingresDB is running and holds the lock."),
+					 errdetail("An extension is being switched on or off, or an action that uses a feature of KingresDB (a table made with sharding, a columnar relation, a sketch, a ledger table) is running in a transaction that has not ended and holds the lock; an operation on an extension waits at most %d ms, so that the new actions do not queue behind it.", KS_FEATURE_LOCK_EXCLUSIVE_WAIT),
 					 errhint("Try again later; kingres_shard.feature_lock_timeout sets how long a call waits.")));
 		}
 		ReThrowError(edata);
@@ -1088,6 +1374,35 @@ ext_apply_body(PG_FUNCTION_ARGS)
 						 node_address_detail(t),
 					 errhint("Bring the nodes to one version first. Nothing was changed on any node.")));
 		}
+		if (do_create && e->needs_preload)
+		{
+			PGresult   *pl = kingres_shard_exec_params(t->kc, "SELECT pg_catalog.current_setting('shared_preload_libraries')", 0, NULL, NULL, true);
+			const char *lib = NULL;
+
+			if (PQntuples(pl) != 1)
+			{
+				PQclear(pl);
+				PQclear(res);
+				ereport(ERROR,
+						(errcode(ERRCODE_KINGRES_EXT_PREREQUISITE),
+						 errmsg("node %d did not tell its shared_preload_libraries, so extension \"%s\" is not made", t->node_id, name),
+						 node_address_detail(t)));
+			}
+			lib = missing_preload_library(e, PQgetvalue(pl, 0, 0));
+			if (lib != NULL)
+			{
+				char	   *missing = pstrdup(lib);
+
+				PQclear(pl);
+				PQclear(res);
+				ereport(ERROR,
+						(errcode(ERRCODE_KINGRES_EXT_PREREQUISITE),
+						 errmsg("extension \"%s\" needs the library \"%s\" in shared_preload_libraries, and node %d has not loaded it", name, missing, t->node_id),
+						 node_address_detail(t),
+						 errhint("Add the library on the Preload page and restart the servers, then make the extension. Nothing was changed on any node.")));
+			}
+			PQclear(pl);
+		}
 		if (do_drop && have_version != NULL)
 		{
 			PGresult   *dep;
@@ -1365,7 +1680,7 @@ kingres_shard_ext_new_node_install(const char *host, int port)
 			}
 			if (avail == 0)
 				ereport(ERROR,
-						(errcode(ERRCODE_KINGRES_EXT_NODES_DIFFER),
+						(errcode(ERRCODE_KINGRES_EXT_PREREQUISITE),
 						 errmsg("the new node %s:%d does not have version %s of extension \"%s\"", host, port, version, name),
 						 errhint("Install the package of the extension on the new node first (the same files as on the other servers).")));
 			if (relocatable)

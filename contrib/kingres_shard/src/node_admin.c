@@ -40,6 +40,7 @@
 #include "utils/builtins.h"
 #include "utils/guc.h"
 #include "utils/lsyscache.h"
+#include "utils/varlena.h"
 #include "utils/memutils.h"
 
 #include "catalog.h"
@@ -1408,6 +1409,119 @@ ask_node(const char *host, int port, const char *sql, char **err_out)
 }
 
 /*
+ * check_standby_packages
+ *
+ * The package check of a standby at its registration (design, "add_node and standbys"): a standby gets the extensions by physical replication, so what it can
+ * lack is the files and the libraries.  For every managed extension that is not placed on the map group only, the standby must offer the version that the
+ * cluster has (pg_available_extension_versions, so the control and script files are there) and its libraries must be the same files as those of this node
+ * (kingres.internal_ext_package: the SHA-256 of each library that a function of the extension names).  Every library that the primary of its group preloads must be
+ * in its shared_preload_libraries: a promoted standby that lacks one runs without the hook or the worker.  KE003 for files, KE004 for the preload list.
+ * A standby that cannot be asked was registered with a warning already and is not asked here.
+ */
+static void
+check_standby_packages(const char *host, int port, const KsNode *primary)
+{
+	List	   *names = NIL;
+	List	   *versions = NIL;
+	ListCell   *l1;
+	ListCell   *l2;
+	uint64		i;
+	char	   *ans;
+	char	   *err = NULL;
+
+	spi_run("SELECT name, version FROM " KINGRES_SHARD_SCHEMA ".internal_package_targets()", SPI_OK_SELECT, 0, NULL, NULL);
+	for (i = 0; i < SPI_processed; i++)
+	{
+		names = lappend(names, pstrdup(SPI_getvalue(SPI_tuptable->vals[i], SPI_tuptable->tupdesc, 1)));
+		versions = lappend(versions, pstrdup(SPI_getvalue(SPI_tuptable->vals[i], SPI_tuptable->tupdesc, 2)));
+	}
+	forboth(l1, names, l2, versions)
+	{
+		const char *name = (const char *) lfirst(l1);
+		const char *version = (const char *) lfirst(l2);
+		Oid			argtypes[1] = {TEXTOID};
+		Datum		values[1];
+		char	   *mine;
+		char	   *theirs;
+
+		ans = ask_node(host, port,
+					   psprintf("SELECT count(*) FROM pg_catalog.pg_available_extension_versions WHERE name OPERATOR(pg_catalog.=) %s AND version OPERATOR(pg_catalog.=) %s",
+								quote_literal_cstr(name), quote_literal_cstr(version)), &err);
+		if (ans == NULL)
+			ereport(ERROR,
+					(errcode(ERRCODE_KINGRES_EXT_NODES_DIFFER),
+					 errmsg("standby %s:%d could not be asked about extension \"%s\"", host, port, name),
+					 errdetail_internal("%s", err ? err : ""),
+					 errhint("Finish the package upgrade of the standby (the same KingresDB version as the primary) and register it again.")));
+		if (atoi(ans) == 0)
+			ereport(ERROR,
+					(errcode(ERRCODE_KINGRES_EXT_PREREQUISITE),
+					 errmsg("standby %s:%d does not have version %s of extension \"%s\"", host, port, version, name),
+					 errdetail("A promoted standby would hold the extension without its files."),
+					 errhint("Install the same KingresDB package on the standby as on the other servers, then register it again.")));
+		values[0] = CStringGetTextDatum(name);
+		spi_run("SELECT " KINGRES_SHARD_SCHEMA ".internal_ext_package($1)", SPI_OK_SELECT, 1, argtypes, values);
+		mine = pstrdup(SPI_getvalue(SPI_tuptable->vals[0], SPI_tuptable->tupdesc, 1));
+		theirs = ask_node(host, port, psprintf("SELECT " KINGRES_SHARD_SCHEMA ".internal_ext_package(%s)", quote_literal_cstr(name)), &err);
+		/* a library that is missing on both sides is not the same file, it is no file */
+		if (theirs == NULL || strcmp(mine, theirs) != 0 || strstr(mine, "=missing") != NULL)
+			ereport(ERROR,
+					(errcode(ERRCODE_KINGRES_EXT_NODES_DIFFER),
+					 errmsg("the libraries of extension \"%s\" on standby %s:%d are not those of this node", name, host, port),
+					 errdetail_internal("this node: %s; the standby: %s", mine[0] != '\0' ? mine : "(no library)", theirs != NULL ? (theirs[0] != '\0' ? theirs : "(no library)") : (err ? err : "no answer")),
+					 errhint("Install the same KingresDB package on the standby as on the other servers, then register it again.")));
+	}
+	if (primary != NULL)
+	{
+		/*
+		 * The libraries that the standby must preload: those of the primary of its group that belong to KingresDB (kingres_*), and those that a managed
+		 * extension needs (needsPreload in the registry).  Other libraries of the primary (auto_explain, a hook of the site) are its own business: a
+		 * standby of a cluster that was registered before phase 15 keeps working.  Names are compared without "$libdir/" and the suffix.
+		 */
+		char	   *plist = ask_node(primary->host, primary->port, "SELECT pg_catalog.current_setting('shared_preload_libraries')", NULL);
+		char	   *slist = ask_node(host, port, "SELECT pg_catalog.current_setting('shared_preload_libraries')", NULL);
+		List	   *want = NIL;
+		List	   *managed = NIL;
+		char	   *pcopy;
+		char	   *mcopy;
+		char	   *mlibs;
+
+		spi_run("SELECT COALESCE(pg_catalog.string_agg(l, ','), '') FROM " KINGRES_SHARD_SCHEMA ".internal_package_libraries() AS l", SPI_OK_SELECT, 0, NULL, NULL);
+		mlibs = pstrdup(SPI_getvalue(SPI_tuptable->vals[0], SPI_tuptable->tupdesc, 1));
+		/* an answer that is not there, or a list that cannot be read, is not "nothing to require": the standby is refused */
+		if (plist == NULL || slist == NULL)
+			ereport(ERROR,
+					(errcode(ERRCODE_KINGRES_EXT_PREREQUISITE),
+					 errmsg("the shared_preload_libraries of %s could not be read, so standby %s:%d is not registered", plist == NULL ? "the primary of its group" : "the standby", host, port),
+					 errhint("Register the standby again when both servers answer.")));
+		{
+			pcopy = pstrdup(plist);
+			mcopy = pstrdup(mlibs);
+			if (!SplitIdentifierString(pcopy, ',', &want) || !SplitIdentifierString(mcopy, ',', &managed))
+				ereport(ERROR,
+						(errcode(ERRCODE_KINGRES_EXT_PREREQUISITE),
+						 errmsg("the shared_preload_libraries of the primary of group could not be parsed, so standby %s:%d is not registered", host, port)));
+			{
+				foreach(l1, want)
+				{
+					char	   *lib = kingres_shard_normalize_library((const char *) lfirst(l1));
+					bool		needed = strncmp(lib, "kingres_", 8) == 0;
+
+					foreach(l2, managed)
+						needed = needed || strcmp(kingres_shard_normalize_library((const char *) lfirst(l2)), lib) == 0;
+					if (needed && !kingres_shard_preload_has(slist, lib))
+						ereport(ERROR,
+								(errcode(ERRCODE_KINGRES_EXT_PREREQUISITE),
+								 errmsg("standby %s:%d does not preload the library \"%s\", which the primary of its group does", host, port, lib),
+								 errdetail("The standby loads: %s.", slist[0] != '\0' ? slist : "(nothing)"),
+								 errhint("Set shared_preload_libraries on the standby to the list of its primary and restart it, then register it again.")));
+				}
+			}
+		}
+	}
+}
+
+/*
  * check_standby_node
  *
  * A standby is registered as a node that owns nothing and is skipped by
@@ -1474,6 +1588,7 @@ check_standby_node(const char *host, int port, int group_id)
 					 errdetail("The system identifier of the node is %s, that of the primary %s.",
 							   sysid_sb, sysid_pr)));
 	}
+	check_standby_packages(host, port, primary);
 }
 
 /*
