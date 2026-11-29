@@ -3,7 +3,7 @@
 #
 # t/319_standby_package_check.pl: the package check of a standby at its registration (design/extension-management-phase15.md, "add_node and standbys").
 #
-#   A. a standby that does not have the files of a managed extension (its version is not available there): KE003, nothing registered
+#   A. a standby that does not have the files of a managed extension (its version is not available there): KE004, nothing registered
 #   B. a standby that does not preload a library that the primary of its group preloads: KE004, nothing registered
 #   C. a standby that has both is registered, and the libraries of an extension are the same files (internal_ext_package)
 
