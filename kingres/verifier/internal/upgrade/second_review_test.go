@@ -363,3 +363,21 @@ func TestRootCanAddAKeyWhenNoneIsTrusted(t *testing.T) {
 		t.Fatal(trusted, err)
 	}
 }
+
+// A link in the path of the key directory (as /var or /lib is on some systems) is followed, and a good target is accepted.
+func TestSymlinkInTheKeyPathIsFollowed(t *testing.T) {
+	dir := testdir.New(t)
+	real := filepath.Join(dir, "other", "shipped")
+	if err := os.MkdirAll(real, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	putShippedKey(t, real, 1)
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(filepath.Join(dir, "other"), link); err != nil {
+		t.Skip("symbolic links cannot be made here:", err)
+	}
+	s := &KeyStore{ShippedDir: filepath.Join(link, "shipped"), AddedDir: filepath.Join(dir, "keys"), CheckOwner: func(fs.FileInfo) error { return nil }}
+	if _, err := s.Trusted(); err != nil {
+		t.Fatalf("a key directory behind a link was refused: %v", err)
+	}
+}

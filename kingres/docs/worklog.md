@@ -8,6 +8,37 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-11-29 (branch p19-upgrade), third part: the second round of reviews
+
+### What was done
+
+- **Helper:** N1 one request copies at a time (a lock of its own, the space checked inside the slot and before each file); N2 every refusal limited per code, an `install.log` that refusals never rotate, single-flight rotation; R1 on Debian the helper reads `Depends` and `Pre-Depends` of the set itself (`dpkg-deb --field`, `dpkg-query`, `dpkg --compare-versions`) and keeps the dry run as the second line; N3 the cleaner of leftovers skips a directory whose run lock is held; N4 the real path of a link in a key path is checked; N5 root may add a key that was shipped once; N6 shipped keys are recorded at every start; N7 `recover` takes the lock, root can add a key when none is trusted; N9 a retirement of an unknown key is kept; N10 the marker names the process and a question about a request does not take the lock. N8 is the design question Q20.
+- **Design:** N1 (high) the allow-list of the state `mixed` and the forced `declareUpgradeConsistent` for a server that never returns; N2 phase 8 modes are confirmed, lowered, recorded and restored through phase 8's own readiness check (Q19 is now "confirm"); N3 the restore of the preferred primaries after a cancel; M3 which installed packages can trigger `E_UNKNOWN_INSTALLED` today; the H2 notes (step 9, idempotent restore, a superuser's direct change is overwritten); the lows (manifest version and a second hash, a missing manifest blocks, the offline procedure is tested, the clock). ADR 0038, 0039 and the helper README follow.
+- Merged `kingres-18` (0.2.0, Go 1.27.4) first.
+
+### How it was verified
+
+- Go 1.27.4 on Windows and in WSL; `gofmt` and `go vet ./...` clean. `go test -p 4 ./internal/upgrade ./cmd/kingres-upgrade-helper`: **Windows 70 tests and 69 subtests (2 skipped: the symbolic-link tests, which cannot make a link there), Linux 84 tests and 69 subtests, all pass**; `go test -race` on Linux passes. Unit tests only, no Docker, no cluster. The Windows run fails now and then on the cleanup of a temporary directory (a scanner holds an entry); the tests use the verifier's `testdir` helper, which retries.
+- **Mutants** for N1, N2, R1 and the lows (a check broken, the tests fail, the file restored from git): 17 mutants, all killed after three tests were added or strengthened (the failure of an install is never limited; the size is read again under the rotation lock; a good link in a key path is accepted).
+
+### Needs-verification items
+
+As before. The dependency check against the real output of `dpkg-deb --field` and `dpkg-query`, and a package with a missing dependency refused on a real Debian, are a gate of increment H1.
+
+### Decisions and deviations
+
+Q19 changed from "refuse" to "confirm" (phase 8's own design treats an upgrade as a recording gap that the task restores). Q20 is new (a retirement needs one other trusted key).
+
+### Still open
+
+The questions of section 16 of the design; the increments of section 15; the next independent review of the helper (third version).
+
+### Core patches
+
+None.
+
+---
+
 ## 2026-11-29 (branch p19-upgrade), second part: the helper after its security review, the package set, and the design after its review
 
 ### What was done
