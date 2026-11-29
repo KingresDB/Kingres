@@ -42,7 +42,7 @@ func CheckStagePlatform(f extregistry.File, stage string, major int, platform st
 			sum := sha256.Sum256(b)
 			found[p] = hex.EncodeToString(sum[:])
 		}
-		if state, detail := e.CheckFiles(major, found); state != extregistry.DigestMatch && state != extregistry.DigestNotApplicable {
+		if state, detail := e.CheckFilesPlatform(major, platform, found); state != extregistry.DigestMatch && state != extregistry.DigestNotApplicable {
 			problems = append(problems, fmt.Sprintf("%s: %s: %s", e.Name, state, detail))
 		}
 	}

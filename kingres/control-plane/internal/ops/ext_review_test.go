@@ -661,3 +661,30 @@ func TestN1TheRollbackAlsoStopsForAFailover(t *testing.T) {
 		t.Errorf("the record is %v: the lists are written back before the restarts", c.store.libs)
 	}
 }
+
+// A library of a bundled entry that has no digests for the platform of the server is not accepted: the loop over the digests would be empty and pass it.
+func TestAPreloadLibraryWithoutDigestsForThePlatformIsRefused(t *testing.T) {
+	c := preloadCluster(t, "a", "b")
+	for _, s := range c.cp.states {
+		s.Platform = "el9" // the fixture registry has digests of the default platform only
+	}
+	in, err := c.preloadIn(t, []string{"fxlib", "fxsig"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := c.run(t, KindPreloadUpdate, "cluster", "preload", in)
+	if got.State != task.Failed || got.Error == nil || got.Error.Code != string(problem.ServerRequirementMissing) || !strings.Contains(got.Error.Message, "no digests") {
+		t.Fatalf("%s %+v", got.State, got.Error)
+	}
+	for _, l := range c.log {
+		if strings.HasPrefix(l, "write") {
+			t.Fatalf("a list was written: %v", c.log)
+		}
+	}
+	// the default platform passes, as before
+	c = preloadCluster(t, "a", "b")
+	in, _ = c.preloadIn(t, []string{"fxlib", "fxsig"}, false)
+	if got := c.run(t, KindPreloadUpdate, "cluster", "preload", in); got.State != task.Done {
+		t.Fatalf("%s %+v", got.State, got.Error)
+	}
+}
