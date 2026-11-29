@@ -188,7 +188,7 @@ export interface ExtensionsState {
     configured: Record<string, string[]>
   }
   knobs: {
-    /** The sharding extension has no cluster-wide install yet: 422 unsupported_operation, blocker unsupportedHere. */
+    /** The database cannot take a cluster-wide install (sharding is off in it, or the sharding extension is too old): 422 unsupported_operation, blocker unsupportedHere. */
     old: boolean
     /** The features operation answers 422 unsupported_operation (an older server). */
     noFeatures: boolean
