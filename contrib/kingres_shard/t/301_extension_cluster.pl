@@ -166,7 +166,7 @@ is(problems(), '', 'check_cluster has nothing to say about four nodes');
 my $n5 = make_node('ec5');
 $n5->safe_psql('postgres', q{CREATE EXTENSION kingres_shard});
 $err = err_of($n1, sprintf("SELECT kingres.add_node('%s', %d)", $n5->host, $n5->port));
-like($err, qr/ERROR:  KE003: the new node .* does not have version 1\.1 of extension "kingres_fx_pure"/, 'add_node of a node without the extension files is KE003');
+like($err, qr/ERROR:  KE004: the new node .* does not have version 1\.1 of extension "kingres_fx_pure"/, 'add_node of a node without the extension files is KE003');
 is(ext_at($n5, 'kingres_fx_pure'), '', '... and it has not been changed');
 is($n1->safe_psql('postgres', q{SELECT count(*) FROM kingres.node}), '4', '... nor registered');
 

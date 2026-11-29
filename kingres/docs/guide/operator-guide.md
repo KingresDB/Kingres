@@ -337,14 +337,16 @@ This chapter is for the release that follows 0.1.0 (REST contract 0.35.0, `kingr
 
 **The registry.** `SELECT * FROM kingres.supported_extensions` lists every entry: its status (`supported`, `local-only`, `refused`), its versions for your PostgreSQL major, and for a refused entry the reason. The same list is the catalogue on **Settings, Extensions** in the console. Only tested versions ship, inside the KingresDB package or image; nothing is downloaded. An extension that duplicates a KingresDB component (Citus, TimescaleDB, pg_partman, other storage engines, other sketch types, other failover tools) is refused for good, whatever its quality.
 
+The standard contrib modules (the list is in the catalogue) are in the registry, installed with the server package; `postgres_fdw`, `dblink`, `pg_repack` and `pg_ivm` are refused. A module of placement `per-node` (for example `lo`) is made on every server, but a distributed or reference table cannot use its types, defaults or access methods (`KE005`, below). The same operations are in the command line (`kingres-cli extension ...` and `kingres-cli database extension ...`, section 2a).
+
 **Switching an extension on or off.** From the console (Databases, Extensions tab), from the REST API (`installDatabaseExtension`, `updateDatabaseExtension`, `removeDatabaseExtension`) or in SQL (`CREATE EXTENSION`, `ALTER EXTENSION ... UPDATE`, `DROP EXTENSION`, or `kingres.switch_extension_on/off` and `kingres.update_extension`). All of them go through the same check and make the change on **every server of the database in one transaction**: either all servers have it or none. A refusal carries a SQLSTATE of class `KE`:
 
 | SQLSTATE | Meaning |
 |---|---|
 | `KE001` | The extension, or that version, is not in the registry |
 | `KE002` | The extension is refused (it overlaps a KingresDB component, or conflicts with failover and moves) |
-| `KE003` | The servers do not agree on the version or the files (a server has other library files; a standby lacks the package) |
-| `KE004` | A requirement of a server is missing: the preload library is not loaded, a standby does not preload what its primary does |
+| `KE003` | The servers do not agree on the version or the files (a server has other library files than the others) |
+| `KE004` | A requirement of a server is missing: the preload library is not loaded, a standby does not preload what its primary does, or the files of an extension are not there on a new server or a standby (`add_node`) |
 | `KE005` | A use is refused: a table uses an extension in a way its class does not allow (see below), or the schema is open to roles that are not superusers |
 | `KE006` | Switching on is refused: the database uses a feature the extension locks (for example distributed tables) |
 | `KE007` | A KingresDB action is refused because an extension locks its feature in this database |

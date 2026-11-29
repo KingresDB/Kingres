@@ -1680,7 +1680,7 @@ kingres_shard_ext_new_node_install(const char *host, int port)
 			}
 			if (avail == 0)
 				ereport(ERROR,
-						(errcode(ERRCODE_KINGRES_EXT_NODES_DIFFER),
+						(errcode(ERRCODE_KINGRES_EXT_PREREQUISITE),
 						 errmsg("the new node %s:%d does not have version %s of extension \"%s\"", host, port, version, name),
 						 errhint("Install the package of the extension on the new node first (the same files as on the other servers).")));
 			if (relocatable)

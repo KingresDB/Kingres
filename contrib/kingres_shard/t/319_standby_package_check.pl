@@ -28,7 +28,7 @@ my $dir = fixture_dir();
 $sb->append_conf('postgresql.conf', "extension_control_path = '\$system'\n");
 $sb->restart;
 my $err = err_of($n1, sprintf("SELECT kingres.add_node('%s', %d, 1, 'standby')", $sb->host, $sb->port));
-like($err, qr/KE003.*standby .* does not have version 1\.0 of extension "kingres_fx_pure"/s, 'A: a standby without the files of a managed extension is refused with KE003');
+like($err, qr/KE004.*standby .* does not have version 1\.0 of extension "kingres_fx_pure"/s, 'A: a standby without the files of a managed extension is refused with KE004');
 is($n1->safe_psql('postgres', q{SELECT count(*) FROM kingres.node WHERE role = 'standby'}), '0', 'A: nothing was registered');
 
 # B

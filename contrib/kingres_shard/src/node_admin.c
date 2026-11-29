@@ -1455,7 +1455,7 @@ check_standby_packages(const char *host, int port, const KsNode *primary)
 					 errhint("Finish the package upgrade of the standby (the same KingresDB version as the primary) and register it again.")));
 		if (atoi(ans) == 0)
 			ereport(ERROR,
-					(errcode(ERRCODE_KINGRES_EXT_NODES_DIFFER),
+					(errcode(ERRCODE_KINGRES_EXT_PREREQUISITE),
 					 errmsg("standby %s:%d does not have version %s of extension \"%s\"", host, port, version, name),
 					 errdetail("A promoted standby would hold the extension without its files."),
 					 errhint("Install the same KingresDB package on the standby as on the other servers, then register it again.")));
