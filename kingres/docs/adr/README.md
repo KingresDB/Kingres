@@ -52,6 +52,7 @@ An ADR records one decision: the context, the decision, its consequences and the
 | [0045](0045-every-server-of-a-cluster-has-the-same-package-set-and-a-difference-is-an-alert.md) | Every server of a cluster has the same set of optional packages, and a difference is reported by `kingresd` | Proposed | 2026-11-29 | - |
 | [0046](0046-the-unit-of-a-package-installation-is-a-set-and-phase-19s-helper-must-take-one.md) | The unit of a package installation is a set, and the upgrade helper of phase 19 must take one | Proposed | 2026-11-29 | - |
 | [0047](0047-tables-are-kept-in-memory-by-warming-them-and-the-feature-is-off-until-an-administrator-switches-it-on.md) | Tables are kept in memory by warming them, and the feature is off until an administrator switches it on | Accepted | 2026-11-29 | - |
+| [0048](0048-the-mark-of-a-warm-table-is-a-policy-in-the-system-database-of-the-control-plane.md) | The mark of a warm table is a policy in the system database of the control plane | Accepted | 2026-11-29 | - |
 "Open decision #" refers to the table "Open decisions" in architecture.md.
 
 ## Statuses
