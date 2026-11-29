@@ -157,6 +157,10 @@ func (m *Manager) InitStandby(ctx context.Context, s StandbySpec) (err error) {
 			return err
 		}
 	}
+	// The preload list is read now, after the copy that took the time, and not before it: a change of the list (the preload task writes it on this
+	// server) during the copy would otherwise leave the standby with the old list, and the restart order of that task, made before the standby was in
+	// the catalog, does not name it, so nothing would load the library there (and a promoted standby without it refuses every DDL statement of pgaudit).
+	s.Settings.Preload = m.preloadListFor(s.ID)
 	managed, err := RenderManaged(s.Settings)
 	if err != nil {
 		return err
@@ -352,9 +356,8 @@ func (m *Manager) RebaseStandby(ctx context.Context, id int, s StandbySpec) erro
 	if s.Settings.Port == 0 {
 		s.Settings.Port = mk.Port
 	}
-	s.Settings.Preload = m.preloadListFor(id)
-	managed, err := RenderManaged(s.Settings)
-	if err != nil {
+	s.Settings.Preload = m.preloadListFor(id) // read again after the copy, below
+	if _, err := RenderManaged(s.Settings); err != nil {
 		return err
 	}
 	data, err := m.DataDir(id)
@@ -368,6 +371,12 @@ func (m *Manager) RebaseStandby(ctx context.Context, id int, s StandbySpec) erro
 		"--checkpoint=fast", "-w", "--no-password")
 	if runErr != nil {
 		return fmt.Errorf("instance: pg_basebackup: %w: %s", runErr, out)
+	}
+	// The list is read after the copy (see InitStandby): a change during the copy must reach the standby.
+	s.Settings.Preload = m.preloadListFor(id)
+	managed, err := RenderManaged(s.Settings)
+	if err != nil {
+		return err
 	}
 	if err := os.WriteFile(filepath.Join(data, "kingres-managed.conf"), []byte(managed), 0o600); err != nil {
 		return err
