@@ -382,6 +382,14 @@ func (b managerBackend) Restart(ctx context.Context, id int) (err error) {
 		return err
 	}
 	defer func() { end(context.WithoutCancel(ctx), err) }()
+	if d := b.o.Fault.PreloadRestartSlowStopFor(); d > 0 {
+		// Tests only (fault-dir): the instance is down for d, as for a stop with a long shutdown checkpoint, before the restart goes on.
+		_ = b.m.Stop(ctx, id)
+		select {
+		case <-time.After(d):
+		case <-ctx.Done():
+		}
+	}
 	if err = b.m.Restart(ctx, id); err != nil {
 		return err
 	}
@@ -814,13 +822,44 @@ func (o *Ops) stepPreloadRestart(ctx context.Context, env *task.Env, idx int, st
 		return o.rollbackRestart(ctx, env, p, idx, st, prog, err)
 	}
 	if err := o.restartStep(ctx, env, st); err != nil {
+		if ctx.Err() != nil {
+			// The lease was not confirmed in time (or the server is shutting down): this run no longer acts for the task, so it writes nothing (a deposed run
+			// must not roll back). The manager has started the instance again; the next holder of the task runs this step again.
+			return err
+		}
 		return o.rollbackRestart(ctx, env, p, idx, st, prog, err)
 	}
 	prog.Restarted = append(prog.Restarted, st.Instance)
 	return store.SetProgress(ctx, prog)
 }
 
+// preloadRestartCover is how long the lease of the task is lengthened for the restart of the instance that holds the system database (the primary of the
+// map group): the task lease is a row of that very database, so no renewal can reach it from the stop until the start has finished. It is the longest that
+// a stop (pg_ctl -t 60 by default) and a start (90 s by default) may take, with room. A restart that takes longer loses the lease anyway and is then handled
+// as a lost lease: the manager starts the instance again, the step ends without a rollback and the next holder of the task runs it again.
+const preloadRestartCover = 4 * time.Minute
+
 func (o *Ops) restartStep(ctx context.Context, env *task.Env, x preloadStep) error {
+	return o.restartStepCovered(ctx, env, x, true)
+}
+
+// restartStepCovered restarts an instance of the order. strict says that a lease that cannot be lengthened stops the restart before anything is stopped (the
+// rollback is not strict: it must try to bring the instances back whatever the store says).
+func (o *Ops) restartStepCovered(ctx context.Context, env *task.Env, x preloadStep, strict bool) error {
+	if x.Group == 0 && x.Role == "primary" {
+		cover := o.Fault.PreloadRestartCover()
+		if cover == 0 {
+			cover = preloadRestartCover
+		}
+		restore, err := env.ExtendLease(ctx, cover)
+		if err != nil {
+			if strict || errors.Is(err, task.ErrLeaseLost) {
+				return err
+			}
+		} else {
+			defer restore()
+		}
+	}
 	op := preloadOp{Instance: x.Instance, Port: x.Port}
 	return o.onEveryServer(ctx, env, []string{x.Server}, "restart an instance",
 		func() error { return o.restartLocal(ctx, x.Instance, x.Port) },
@@ -894,7 +933,7 @@ func (o *Ops) rollbackRestart(ctx context.Context, env *task.Env, p preloadParam
 			return perr
 		}
 		x := preloadStep{Server: in.Server, Instance: in.ID, Role: in.Role, Group: in.Group, Port: in.Port}
-		if e := o.restartStep(rctx, env, x); e != nil {
+		if e := o.restartStepCovered(rctx, env, x, false); e != nil {
 			notBack = append(notBack, fmt.Sprintf("instance %d on server %s", in.ID, in.Server))
 			continue
 		}
@@ -993,6 +1032,15 @@ func (o *Ops) PreparePreloadUpdate(ctx context.Context, actor string, req api.Pr
 		return nil, problem.Validation("The list of libraries is invalid.", field("/libraries", err.Error(), "conflict"))
 	}
 	_ = added
+	if dir == extregistry.DirectionNone && req.Restart {
+		// The record already holds this list (an earlier task wrote it and did not finish the restarts): what has to change is what the servers run. A
+		// repeated request, or the undo of it, then restarts what runs another list, instead of finding nothing to do and failing at the read back for ever.
+		d, derr := o.directionFromServers(ctx, p)
+		if derr != nil {
+			return nil, problem.Validation("The list of libraries is invalid.", field("/libraries", derr.Error(), "conflict"))
+		}
+		dir = d
+	}
 	if len(removed) > 0 {
 		installed, ierr := o.installedAcrossDatabases(ctx)
 		if ierr != nil {
@@ -1184,4 +1232,38 @@ func (o *Ops) PlanPreload(ctx context.Context, req api.PreloadCheckRequest) (api
 	}
 	out.Allowed = len(out.Blockers) == 0
 	return out, nil
+}
+
+// directionFromServers is the direction of a change whose record already holds the wanted list: it compares the extra libraries that each server runs with the
+// wanted ones. A server that cannot be read is left out (nothing is known about it, so it asks for nothing).
+func (o *Ops) directionFromServers(ctx context.Context, p preloadParams) (string, error) {
+	fixed := map[string]bool{}
+	for _, l := range o.fixedPreload() {
+		fixed[l] = true
+	}
+	dir := extregistry.DirectionNone
+	for _, s := range p.Servers {
+		st, err := o.extReaderOrDefault().ServerState(ctx, s, "postgres", nil)
+		if err != nil || len(st.Preload) == 0 {
+			continue
+		}
+		var running []string
+		for _, l := range st.Preload {
+			if !fixed[l] {
+				running = append(running, l)
+			}
+		}
+		d, _, _, derr := extregistry.PreloadDirection(running, p.Extra)
+		if derr != nil {
+			return dir, derr
+		}
+		switch {
+		case d == extregistry.DirectionNone:
+		case dir == extregistry.DirectionNone:
+			dir = d
+		case dir != d:
+			return dir, errors.New("the servers run lists that differ in both directions from the wanted one; bring them to one list with a change that only adds or only removes")
+		}
+	}
+	return dir, nil
 }

@@ -541,3 +541,36 @@ func TestOnEveryServerWithoutFanoutReturnsAnError(t *testing.T) {
 		t.Error("the remote call was made")
 	}
 }
+
+// A task that wrote the record and did not finish the restarts leaves servers that run another list than the record holds. A repeated request of the same
+// list (and the undo) must restart what runs the other list, not find "nothing to change" and fail at the read back for ever.
+func TestPreloadRequestWhoseRecordIsAlreadyThereRestartsWhatRunsAnotherList(t *testing.T) {
+	c := preloadCluster(t, "a", "b")
+	fixed := c.leader().fixedPreload()
+	c.cp.mu.Lock()
+	for _, s := range []string{"a", "b"} {
+		c.cp.states[s].Preload = append([]string(nil), fixed...) // runs the fixed head only; the record holds fxlib
+	}
+	c.cp.mu.Unlock()
+	in, err := c.preloadIn(t, []string{"fxlib"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := in.(preloadParams)
+	if p.Direction != "add" || len(p.Order) == 0 {
+		t.Fatalf("direction %q, %d restart steps: a record that is already there must still restart what runs another list", p.Direction, len(p.Order))
+	}
+	// When every server runs the list there is nothing to restart.
+	c.cp.mu.Lock()
+	for _, s := range []string{"a", "b"} {
+		c.cp.states[s].Preload = append(append([]string(nil), fixed...), "fxlib")
+	}
+	c.cp.mu.Unlock()
+	in, err = c.preloadIn(t, []string{"fxlib"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p = in.(preloadParams); len(p.Order) != 0 {
+		t.Fatalf("%d restart steps although every server runs the list", len(p.Order))
+	}
+}

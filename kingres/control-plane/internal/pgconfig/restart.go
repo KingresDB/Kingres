@@ -9,11 +9,15 @@ import (
 	"fmt"
 	"math/big"
 	"sort"
+	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
+
+// restartLeaseCover is how long the lease of a restart task is lengthened for the restart of a primary (a stop of 60 s and a start of 90 s may take, with room).
+const restartLeaseCover = 4 * time.Minute
 
 type restartInput struct {
 	Actor string         `json:"actor"`
@@ -125,6 +129,15 @@ func (l *Leader) restartSteps(input json.RawMessage) ([]task.Step, error) {
 				// Not idempotent in effect but safe to repeat: an instance that restarted already has nothing pending.
 				if !l.pendingNow(ctx, e.Server, e.Instance) {
 					return nil
+				}
+				if e.Role == "primary" {
+					// The lease of this task is a row of the system database, which a primary of the map group holds: a stop with a long shutdown checkpoint
+					// would lose it. It is lengthened while the database still answers, for the longest that a stop and a start may take.
+					restore, lerr := env.ExtendLease(ctx, restartLeaseCover)
+					if lerr != nil {
+						return fmt.Errorf("instance %d on server %s: the lease of the task could not be lengthened, nothing was restarted: %w", e.Instance, e.Server, lerr)
+					}
+					defer restore()
 				}
 				if err := l.callServer(ctx, e.Server, CallRestart, RestartRequest{Instance: e.Instance, IfPending: true}, nil); err != nil {
 					return fmt.Errorf("instance %d on server %s: %w", e.Instance, e.Server, err)

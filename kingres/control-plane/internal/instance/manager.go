@@ -475,16 +475,32 @@ func (m *Manager) stop(ctx context.Context, id int) error {
 }
 
 // Restart stops (if running) and starts the instance.
+//
+// Once the stop was begun the instance is always started again: a step whose context ends in the middle of the stop (the lease of its task was not
+// confirmed in time, a shutdown) would otherwise leave an instance that finishes shutting down and stays down, with nobody to start it. The start then runs
+// under a context of its own, which the caller cannot cancel; it first waits for a postmaster that is still shutting down (a shutdown checkpoint of a
+// large instance takes minutes, and `pg_ctl stop -t` gives up long before that although the postmaster goes on), for at most restartShutdownBound. The error of the stop is returned, also when the start made the instance run again.
 func (m *Manager) Restart(ctx context.Context, id int) error {
 	unlock, err := m.lifecycle(ctx, id)
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	if err := m.stop(ctx, id); err != nil {
-		return err
+	stopErr := m.stop(ctx, id)
+	startCtx := ctx
+	if ctx.Err() != nil || stopErr != nil {
+		var cancel context.CancelFunc
+		startCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), restartShutdownBound+m.startTO+30*time.Second)
+		defer cancel()
+		m.waitWhileStopping(startCtx, id)
 	}
-	return m.start(ctx, id)
+	if stopErr != nil {
+		if serr := m.start(startCtx, id); serr != nil {
+			return errors.Join(stopErr, fmt.Errorf("instance: starting it again after the failed stop: %w", serr))
+		}
+		return stopErr
+	}
+	return m.start(startCtx, id)
 }
 
 // lifecycleLocks serializes the starts and stops of one instance, by its data directory. `pg_ctl stop -w` waits until the
@@ -928,6 +944,23 @@ func (m *Manager) waitShutdown(ctx context.Context, id int) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-time.After(200 * time.Millisecond):
+		}
+	}
+}
+
+// restartShutdownBound is the longest that Restart waits, after a stop that did not finish in its own time or whose caller went away, for the postmaster to end
+// its shutdown before it starts the instance again.
+const restartShutdownBound = 30 * time.Minute
+
+// waitWhileStopping waits until a postmaster that is shutting down (its pid file says "stopping") is gone, for at most the time that startCtx allows. An instance
+// that runs and is not stopping is not waited for.
+func (m *Manager) waitWhileStopping(ctx context.Context, id int) {
+	data := m.dataDirOf(id)
+	for postmasterStopping(data) {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(250 * time.Millisecond):
 		}
 	}
 }
