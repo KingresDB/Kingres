@@ -470,7 +470,7 @@ Depends on the first release (phases 0 to 7, 2b and 9 to 14) and on the version 
 
 ### Phase 16: build options of the released packages and extension packages (added 2026-11-29)
 
-Requested by the project owner after an outside objection that an enterprise customer cannot be sure every PostgreSQL extension and tool works unchanged. The core is not the cause: no file under `src/` is changed (the register in [dev/core-patches.md](dev/core-patches.md) has four entries). Two causes come from packaging, and this phase is about those two only: the options the released packages are built with, and the extensions that are not packaged. It is planned. It is not designed in detail, nothing of it is built, and it decides nothing yet: every choice below is a **[Recommendation]** until the owner decides it and an ADR records it. Figures for size and dependencies are **[Needs verification]** until a build measures them.
+Requested by the project owner after an outside objection that an enterprise customer cannot be sure every PostgreSQL extension and tool works unchanged. The core is not the cause: no file under `src/` is changed (the register in [dev/core-patches.md](dev/core-patches.md) has four entries). Two causes come from packaging, and this phase is about those two only: the options the released packages are built with, and the extensions that are not packaged. It is **designed, not built** (2026-11-29): the owner decided D1 to D3 the same day and the design is [design/build-options-phase16.md](design/build-options-phase16.md). The decisions are recorded in [ADR 0041](adr/0041-the-released-packages-switch-on-gssapi-ldap-pam-pl-python-pl-perl-and-jit.md), [ADR 0042](adr/0042-authentication-in-the-main-package-languages-and-jit-as-optional-packages-and-kingres-dev-separate.md) and [ADR 0043](adr/0043-the-authentication-libraries-become-hard-dependencies-after-their-size-and-dependencies-are-measured.md); what the design adds beyond them is **Proposed** ([ADR 0044](adr/0044-untrusted-languages-are-registry-entries-that-need-their-package-and-are-audited.md), [ADR 0045](adr/0045-every-server-of-a-cluster-has-the-same-package-set-and-a-difference-is-an-alert.md)). Nothing of it is built. The text below is the original statement of the phase; where it says "recommendation" for D1 to D3 the owner has decided as recommended. Figures for size and dependencies are **[Needs verification]** until a build measures them (the plan is section 6 of the design).
 
 Out of scope, on purpose: the rules of distributed tables (they are properties of sharding, listed in [guide/limitations.md](guide/limitations.md) and the `kingres_shard` README) and backup tooling.
 
@@ -489,18 +489,18 @@ Out of scope, on purpose: the rules of distributed tables (they are properties o
 1. **Extension packages for the RPM targets.** The design and its recipes do not mention an RPM. An extension compiled in the container of a target is a different binary from every other target's, so each target needs its own digest set in the registry ([packaging/rpm/README.md](../packaging/rpm/README.md); the hook is in `make-rpm.sh`). Nothing of it is built. Verified by the install test of each RPM target with the extension created in a database.
 2. **A `kingres-dev` package.** `build.sh` removes headers, `pkgconfig`, the PGXS kit and `ecpg` from the runtime package, and no package carries them ([guide/limitations.md](guide/limitations.md)). The phase 15 text says a `kingres-dev` package is "a later step" and today means building KingresDB from source. This phase makes it a package for the Debian and RPM targets with `pg_config`, the headers and `pgxs.mk`, and a test that builds a small extension against it with `make PG_CONFIG=... && make install` and loads it. Whether it is one package per major is part of D2.
 
-Open decisions for the owner (each with its recommendation):
+Decisions (D1 to D3 decided by the project owner on 2026-11-29; D4 to D6 keep their recommendations until the owner says otherwise):
 
-| Id | Decision | Recommendation |
-|---|---|---|
-| D1 | Which options are switched on at all | GSSAPI, LDAP, PAM, PL/Python, PL/Perl, JIT; PL/Tcl and NLS only on request |
-| D2 | One package or several | Authentication in the main package, each language and JIT as an optional package with the same version, `kingres-dev` separate |
-| D3 | Whether the authentication libraries become hard dependencies of the main package | Yes for the libraries, once their size and the dependency lists of the four RPM targets are measured |
-| D4 | Whether the untrusted languages are allowed in a cluster managed from the console | Allowed only when the package is installed, and listed in the audit of the console; to be designed with the extension registry of phase 15 |
-| D5 | Whether SELinux, libcurl and libxslt are in this phase | No, until a customer needs `sepgsql`, OAuth or XSLT |
-| D6 | The release in which it ships | After phase 15, since the optional packages use its registry |
+| Id | Decision | Status | Record |
+|---|---|---|---|
+| D1 | Which options are switched on at all | **Decided:** GSSAPI, LDAP, PAM, PL/Python, PL/Perl, JIT; PL/Tcl and NLS only on request (not built now) | [ADR 0041](adr/0041-the-released-packages-switch-on-gssapi-ldap-pam-pl-python-pl-perl-and-jit.md) |
+| D2 | One package or several | **Decided:** several. Authentication (GSSAPI, LDAP, PAM) in the main package; each language and JIT as an optional package of the same version; `kingres-dev` separate | [ADR 0042](adr/0042-authentication-in-the-main-package-languages-and-jit-as-optional-packages-and-kingres-dev-separate.md) |
+| D3 | Whether the authentication libraries become hard dependencies of the main package | **Decided:** yes, after their size and the dependency lists are measured on the deb and the four RPM targets; an unusual figure goes back to the owner | [ADR 0043](adr/0043-the-authentication-libraries-become-hard-dependencies-after-their-size-and-dependencies-are-measured.md) |
+| D4 | Whether the untrusted languages are allowed in a cluster managed from the console | Recommendation kept (the code gave no reason to ask again): allowed only when the package is installed, and listed in the audit of the console; designed with the extension registry of phase 15 in section 4.4 of the design | [ADR 0044](adr/0044-untrusted-languages-are-registry-entries-that-need-their-package-and-are-audited.md) (Proposed) |
+| D5 | Whether SELinux, libcurl and libxslt are in this phase | Recommendation kept: no, until a customer needs `sepgsql`, OAuth or XSLT | - |
+| D6 | The release in which it ships | Recommendation kept: after phase 15, since the optional packages use its registry (the registry is merged) | - |
 
-The design is written when the owner has answered D1 to D3.
+The design ([design/build-options-phase16.md](design/build-options-phase16.md)) covers each option (meson option, build and run-time dependencies, what it changes, what the control plane must do), the package split, the measurement plan and the rule for "unusual", the effects on the release script, the upgrade and phase 19's helper, the tests, the security review points, the increments with relative sizes, and eight open questions for the owner with recommended defaults. The first increment is the measurement; every increment that needs a Docker build waits until the 0.2.0 release gate is over.
 
 ### Phase 17: benchmarking, chaos testing and performance (added 2026-11-29)
 

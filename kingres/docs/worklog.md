@@ -8,6 +8,35 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-11-29 (branch p16-design): design of phase 16, build options of the released packages
+
+### What was done
+
+- Wrote [design/build-options-phase16.md](design/build-options-phase16.md) after the owner decided D1 to D3 of phase 16 on 2026-11-29: the six options (GSSAPI, LDAP, PAM, PL/Python, PL/Perl, JIT) per option with the meson option on both majors, the build and run-time libraries per platform, what each changes in the server and libpq and what the control plane must do (new `pg_hba.conf` methods and options, the keytab, LDAP secrets, the PAM service file, `jit` settings, languages as registry entries); the package split (one build, a manifest, five packages per platform, exact-version dependencies, the RPM subpackages, the image tags); the D3 measurement plan and the rule for an unusual figure; the effects on `release.sh`, the signed sums, reproducibility, the upgrade, phase 19 (a set of packages in one transaction) and the extension digest sets; the tests per option; the security review points; eleven increments with relative sizes; eight open questions with defaults.
+- ADRs [0041](adr/0041-the-released-packages-switch-on-gssapi-ldap-pam-pl-python-pl-perl-and-jit.md), [0042](adr/0042-authentication-in-the-main-package-languages-and-jit-as-optional-packages-and-kingres-dev-separate.md) and [0043](adr/0043-the-authentication-libraries-become-hard-dependencies-after-their-size-and-dependencies-are-measured.md) (Accepted, the owner's decisions), [0044](adr/0044-untrusted-languages-are-registry-entries-that-need-their-package-and-are-audited.md) and [0045](adr/0045-every-server-of-a-cluster-has-the-same-package-set-and-a-difference-is-an-alert.md) (Proposed). The numbers 0038 to 0040 belong to other lines of work. Index, `README.md` row 16, the roadmap section of `architecture.md` (D1 to D3 recorded, "designed, not built") and the changelog were updated.
+
+### How it was verified
+
+- Nothing was built or run; this is documentation. Read: `packaging/build/build.sh`, `versions.env`, `deb/build-deb.sh`, `deb/lintian-overrides`, `deb/kingres.service`, `rpm/kingres.spec`, `make-rpm.sh`, `builder-packages.sh`, `targets.txt`, `targets-minimum.txt`, `docker/Dockerfile`, `release/release.sh`, `docs/dev/releases.md`, `extensions/extensions.yaml`, the phase 15 design, `instance/render.go`, `instance/managed.go`, `pgconfig/policy.go`, `ops/network.go`, `api/network.go`, `auth/postgres.go`, `openapi.yaml` (rules and roles), `meson_options.txt` and `meson.build` of the tree and of the read-only worktree of `kingres-19` (the option names are identical), `src/backend/jit/jit.c`, `src/backend/libpq/hba.c`, `src/include/libpq/libpq-be.h`, `src/makefiles/pgxs.mk`.
+
+### Needs-verification items
+
+- Every package name, size and dependency count is marked and settled by the measurement of increment 1 (section 6 of the design). Two findings of the reading that matter: a `pg_hba.conf` line for a method the server was built without stops the server from starting, so rules are never written to a server that lacks the method; and `jit.c` disables JIT silently when the provider file is absent, which is what makes the optional JIT package safe.
+
+### Decisions and deviations
+
+- D4 to D6 keep their recommendations; the reading of the code gave no reason to ask again, except one condition recorded in section 4.4 of the design (if the console can create a superuser, D4 is reopened). The deb and the RPM names follow each family's convention (Q4). No numbers of the "unusual" rule are decided: they are Proposed (Q1).
+
+### Still open
+
+- The eight questions of section 11 of the design, with defaults. Increments 1 to 9 that need Docker wait until the 0.2.0 release gate is over. Phase 19's design has to take the package-set rule of section 7.2 into account.
+
+### Core patches
+
+None.
+
+---
+
 ## 2026-11-28 (branch p15-merge): phase 15 merged onto the released base
 
 ### What was done

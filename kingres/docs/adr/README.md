@@ -45,6 +45,11 @@ An ADR records one decision: the context, the decision, its consequences and the
 | [0035](0035-a-cluster-upgrade-takes-its-package-from-github-releases-or-an-upload-and-starts-only-at-an-administrators-request.md) | A cluster upgrade takes its package from the GitHub releases of the project, or from an upload, and starts only at an administrator's request | Accepted | 2026-11-29 | - |
 | [0036](0036-a-root-owned-helper-installs-only-packages-signed-by-a-trusted-release-key.md) | A small root-owned helper installs packages, and only packages signed by a trusted release key | Accepted | 2026-11-29 | - |
 | [0037](0037-the-cluster-trusts-a-set-of-release-keys-rotated-in-the-standard-way-and-added-by-an-administrator.md) | The cluster trusts a set of release keys, rotated in the standard way and added by an administrator | Accepted | 2026-11-29 | - |
+| [0041](0041-the-released-packages-switch-on-gssapi-ldap-pam-pl-python-pl-perl-and-jit.md) | The released packages switch on GSSAPI, LDAP, PAM, PL/Python, PL/Perl and JIT; PL/Tcl and NLS only on request | Accepted | 2026-11-29 | - |
+| [0042](0042-authentication-in-the-main-package-languages-and-jit-as-optional-packages-and-kingres-dev-separate.md) | Authentication is in the main package; each language and JIT are optional packages of the same version; `kingres-dev` is separate | Accepted | 2026-11-29 | - |
+| [0043](0043-the-authentication-libraries-become-hard-dependencies-after-their-size-and-dependencies-are-measured.md) | The authentication libraries become hard dependencies of the main package after their size and dependencies are measured; an unusual figure goes back to the owner | Accepted | 2026-11-29 | - |
+| [0044](0044-untrusted-languages-are-registry-entries-that-need-their-package-and-are-audited.md) | Untrusted languages are registry entries that need their package and are audited | Proposed | 2026-11-29 | - |
+| [0045](0045-every-server-of-a-cluster-has-the-same-package-set-and-a-difference-is-an-alert.md) | Every server of a cluster has the same set of optional packages, and a difference is reported by `kingresd` | Proposed | 2026-11-29 | - |
 "Open decision #" refers to the table "Open decisions" in architecture.md.
 
 ## Statuses

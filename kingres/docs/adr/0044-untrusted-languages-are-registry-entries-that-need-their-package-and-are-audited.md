@@ -1,0 +1,38 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!-- Copyright (c) 2026, RooyeKhat Media Co -->
+# ADR 0044: Untrusted languages are registry entries that need their package and are audited
+
+- Status: Proposed
+- Date: 2026-11-29
+- Source in architecture.md: "Phase 16: build options of the released packages and extension packages", decision D4 (the recommendation, which the owner has not decided)
+
+## Context
+
+The first revision of the extension registry refuses `plpython3u`, `plperlu` and `pltclu` ([../design/extension-management-phase15.md](../design/extension-management-phase15.md),
+"Refused list"). With PL/Python and PL/Perl built (ADR 0041) and delivered as optional packages (ADR 0042), the refusal must become a rule that
+depends on the package. An untrusted language runs code with the operating-system rights of the database user, inside the backend. Creating a function
+in it needs a superuser in stock PostgreSQL, which can already run programs with `COPY ... PROGRAM`.
+
+## Decision (proposed)
+
+1. `plpython3u`, `plperlu` and `plperl` become registry entries (status supported, placement everywhere, `trustedOk` false, a new field `package` naming the
+   optional package that carries the files). `pltcl`, `pltclu` and `plsh` stay refused.
+2. An entry with a `package` can be switched on only when every server of its placement has the package at the same version; the check is the existing
+   `extension.package-check` (KE004 for a missing file, KE003 for another digest). The console shows the state "needs package" on a server without it.
+3. Only `kingres_admin` may switch on such an entry in the console, after a confirmation that names the risk, with a reason that goes into the audit.
+4. The audit gets additive actions `language.untrusted.enable`, `language.untrusted.disable` and `package.set.changed`, written in addition to the
+   existing `extension.install` and `extension.remove`; the console lists the untrusted languages that are installed per database.
+
+## Consequences
+
+- The registry schema, its generator and the console change by one field and two states; the audit action enum and the REST contract grow additively.
+- The security review (the design, section 8) must check that the console cannot create a superuser, because the argument that an untrusted language
+  adds no privilege rests on it; if it can, the owner is asked again.
+- Phase 15's text that refuses these languages is superseded in that one part when this ADR is accepted.
+
+## Alternatives considered
+
+- **Keep refusing the untrusted languages:** it makes the packages of ADR 0042 useless for PL/Python and PL/Perl.
+- **Let a superuser create them in SQL without the registry:** the escape hatch exists for that and never overrides a refusal; the registry route keeps
+  the audit and the package check.
+- **No separate audit action:** the existing `extension.install` is enough to record it but cannot be filtered on risk.
