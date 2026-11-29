@@ -8,6 +8,38 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-11-29 (branch kingres-18): phases 21 to 24 added to the roadmap
+
+### What was done
+
+- The project owner asked on 2026-11-29 for six features, each usable from the console and from `kingres-cli`: a Helm chart for Kubernetes, an operator "like CloudNativePG", a clone of a database (as a template or with its data), incremental backup and restore (to S3, NFS, a disk or another PostgreSQL, "like pgBackRest", per database and per table), a live transfer of a database in both directions (from another PostgreSQL into KingresDB and from KingresDB into another PostgreSQL), and snapshots of a database or a table with a way back. The owner asked for wishes that are close to each other to be one phase.
+- `architecture.md` has a common section "Phases 21 to 24" (the grouping, the rules common to the four) and one section per phase: **21** KingresDB on Kubernetes (a Helm chart and an operator); **22** backup and restore; **23** clone and snapshot of a database and of a table; **24** live transfer of a database, in and out. Each states what exists today, the facts that shape it, its tasks and its open decisions (K-a to K-g, B-a to B-f, C-a to C-f, T-a to T-f).
+- The status table of `kingres/README.md` has rows 21 to 24, and `guide/limitations.md` points at phases 21 and 22 from the line on backups.
+
+### How it was verified
+
+Documents only; no code was changed and no test was run. The present state was read in the repository at `13f1769255`: the image and the compose file (`kingres/packaging/docker`), the setup and join operations and the readiness call (`kingres/api/openapi.yaml`), the instance manager (several instances per server, `-stop-instances`), the refusals of the archive parameters (`internal/pgconfig/policy.go`, `internal/instance/render.go`), `kingres.create_restore_point` (`contrib/kingres_shard`), the export and import of phase 14, the S3 code of the ledger anchoring (`internal/anchor`), `database.create` and `database.drop` (`internal/ops/databases.go`), the refused entries `postgres_fdw` and `dblink`, the logical replication of bucket moves, and in the PostgreSQL tree `pg_basebackup --incremental`, `pg_combinebackup`, `summarize_wal`, `file_copy_method` and `CREATE DATABASE ... STRATEGY` (present on both majors). The relative links of the changed files were checked and the added lines hold only ASCII.
+
+### Needs-verification items
+
+Named in the sections and not checked here: what `kingresd` reads as physical memory in a container; which file systems share blocks for `file_copy_method = clone` on the supported platforms; whether a subscription's apply worker passes the router of `kingres_shard`; whether replication slots follow a failover on 18 and 19.
+
+### Decisions and deviations
+
+- The grouping is a proposal of the roadmap: the chart and the operator are one phase because both deploy on Kubernetes; clone and snapshot are one because both copy a database or a table inside the cluster; the transfer is its own because it crosses to another server. "Another PostgreSQL as a backup target" is answered by the outgoing transfer of phase 24, an open decision of phase 22 (B-d).
+- The operator does not fail over or fence: `kingresd` is the authority (ADR 0021), and the project adds nothing that does a job KingresDB already does.
+
+### Still open
+
+- The designs of the four phases, which are being written, and the owner's decisions of each.
+- The order among the four phases (recommended: 22 first).
+
+### Core patches
+
+None.
+
+---
+
 ## 2026-11-29 (branch p20-design): the design of phase 20 revised a third time: a check of the second revision, M14 replaced, and the owner's decisions M16 to M18
 
 ### What was done
