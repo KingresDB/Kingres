@@ -2,6 +2,8 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # Memory warm-up of tables from the console: design of phase 20
 
+*Note of 2026-11-29: the mentions of `pg_cron` below (its five worker slots and the default of 8 workers) were written while pg_cron was bundled. pg_cron was taken out of release 0.2.0 on 2026-11-29 and is a refused entry of that release (planned to return), so no entry sets `workerSlots` in 0.2.0 and the example of "adding `pg_cron`" applies only after it returns; the argument about the slots is unchanged.*
+
 Status: written 2026-11-29 and revised twice the same day: after three reviews (one of the facts against the code, two of safety and operability), and
 after a re-check of that revision together with the owner's decisions M10 to M15; **awaiting the owner's review**; nothing of it is built. The work log
 of 2026-11-29 lists each change. It implements the decisions M1 to M15 of
