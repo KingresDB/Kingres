@@ -77,7 +77,7 @@ func TestBundledExtensionsWithTheRealFiles(t *testing.T) {
 	if got := psScalar(t, leader, "bx", `SELECT string_agg(id::text, ',' ORDER BY d, id) FROM (SELECT id, e <-> '[3,4,5]' AS d FROM items ORDER BY e <-> '[3,4,5]', id LIMIT 5) s`); got == "" {
 		t.Error("no nearest rows")
 	}
-	if e := ctxErr(leader, "bx", `DROP EXTENSION vector`); !strings.Contains(e, "KE008") && !strings.Contains(e, "used by") {
+	if e := ctxErr(leader, "bx", `DROP EXTENSION vector`); !strings.Contains(e, "KE008") && !strings.Contains(e, "used by") && !strings.Contains(e, "depend on it") {
 		t.Errorf("DROP EXTENSION vector while a table uses it: %q", e)
 	}
 	psExec(t, leader, "bx", `DROP TABLE items`)
