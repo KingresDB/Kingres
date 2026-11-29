@@ -8,6 +8,41 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-11-29 (branch kingres-18): phase 20 added to the roadmap, memory warm-up of tables from the console
+
+Written after the release commit of 0.2.0 (the entry below), which the project owner dated 2026-11-30.
+
+### What was done
+
+- **Phase 20 in `architecture.md`**: "memory warm-up of tables from the console". The project owner asked how a table can be kept in memory so that reading it does not wait for the disk, and asked for a phase of its own. The section says what PostgreSQL can and cannot do (no in-memory table, no pinning; warming, keeping warm, room, restoring after a restart), what exists in 0.2.0, what the phase does not do (unlogged tables, a tablespace on a memory file system, an in-memory access method, a core patch), the owner's decisions M1 to M5, ten rules that keep the feature from disturbing the use of the system, 24 tasks in four parts (the warm-up from the console, the automatic prewarm, warm tables, the memory architecture) and the common tasks, the table of settings with starting values, and four open decisions (M-a to M-d).
+- **ADR 0047**, Accepted: tables are kept in memory by warming them, and the feature is off until an administrator switches it on.
+- The status table of `kingres/README.md` has a row for phase 20, the index of the ADRs has 0047, and `guide/limitations.md` says what is missing today and points at the phase.
+
+### How it was verified
+
+Documents only; no code was changed and no test was run. The facts about the present state were read in the code and the documents at `3579c69081`: the derivation of the memory settings (`internal/instance/localsettings.go`, and the copies in `internal/cluster/init.go` and `member.go`), the local settings call (`internal/localsettings`), the registry entries of `pg_prewarm` and `pg_buffercache` (`kingres/extensions/extensions.yaml`), the preload list and its restart order (`internal/extregistry/preload.go`, `internal/ops/ext_preload.go`), the refusal of `huge_pages` (`internal/pgconfig/policy.go`), the refusal of `walDirectory` (`internal/cluster/init.go`, `join.go`), the layout of a distributed table on a node (`contrib/kingres_shard/README.md`), the task engine and the scheduler (`internal/task`, `internal/scheduler`). The relative links of the changed files were checked, and the added lines hold only ASCII.
+
+### Needs-verification items
+
+Named in the phase and not checked here: that `pg_prewarm` and the automatic prewarm work on a standby and after a promotion on PostgreSQL 18 and 19 (task 10); that `pg_prewarm` of a columnar table reads what the columnar scan then uses (task 15); every number of the table of settings (task 21).
+
+### Decisions and deviations
+
+- The owner's decisions M1 to M5 of 2026-11-29 are recorded in ADR 0047. The recommendations of the section are not decisions: where the mark of a warm table lives (the control plane), the profiles and their ratios, how huge pages are reserved, the roles.
+- The phase is not scheduled. The owner named no release for it.
+- The ADR number is 0047: 0038 to 0040 are taken on the branches of phases 18 and 19, and 0046 is the highest number on `kingres-18`.
+
+### Still open
+
+- The open decisions M-a to M-d of the phase.
+- The design document and the REST contract (task 1) come before any code.
+
+### Core patches
+
+None.
+
+---
+
 ## 2026-11-30 (branch rel-020): the release commit of 0.2.0
 
 ### What was done
