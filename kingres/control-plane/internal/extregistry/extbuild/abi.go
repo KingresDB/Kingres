@@ -115,7 +115,10 @@ func ComputeABI(pgConfig, cc string) (ABIDigests, error) {
 		return a, err
 	}
 	obj := filepath.Join(dir, "probe.o")
-	cmd := exec.Command(cc, "-g", "-gdwarf-4", "-fno-eliminate-unused-debug-types", "-O0", "-c", "-I", incl, "-o", obj, filepath.Join(dir, "probe.c")) //nolint:gosec // the compiler the caller names
+	// The language standard is fixed: GCC 15 and later default to C23, in which "bool" is a keyword and the debug information names the type
+	// differently from C17 ("_Bool"), so the digests of one layout would depend on the default of the compiler (a Fedora builder gave other
+	// digests for the same structs).  The layout does not depend on the standard; the names in the digest do.
+	cmd := exec.Command(cc, "-std=gnu17", "-g", "-gdwarf-4", "-fno-eliminate-unused-debug-types", "-O0", "-c", "-I", incl, "-o", obj, filepath.Join(dir, "probe.c")) //nolint:gosec // the compiler the caller names
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
