@@ -87,7 +87,7 @@ func TestEmbeddedRegistry(t *testing.T) {
 	if e, _ := r.Lookup("earthdistance"); len(e.Requires) != 1 || e.Requires[0] != "cube" {
 		t.Error("earthdistance needs cube")
 	}
-	// The three real extensions: bundled, not contrib, with files for both majors, and the placement and preload that the design gives them.
+	// The two real extensions: bundled, not contrib, with files for both majors, and the placement and preload that the design gives them.
 	for name, w := range map[string]struct {
 		placement string
 		preload   bool
