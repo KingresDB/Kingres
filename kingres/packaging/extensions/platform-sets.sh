@@ -22,6 +22,7 @@ cmd="${1:?has or missing}"; registry="${2:?registry}"; platform="${3:?platform}"
 # name of the entry, major and platform of every file line: "<entry> <major> <platform>" (platform "-" for the default one)
 lines="$(awk '
     BEGIN { name = "(unnamed)" }
+    /^[[:space:]]*#/ { next }
     /^  - name: / { name = $3; next }
     /\{major: [0-9]+,.*sha256:/ {
         m = $0; sub(/.*\{major: /, "", m); sub(/[,}].*/, "", m)

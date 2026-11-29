@@ -54,6 +54,8 @@ ARG JOBS=
 # KINGRES_SKIP_SHLIBDEPS: there is no dpkg-shlibdeps here; rpmbuild finds the dependencies.
 # compiler-env.sh: the compiler settings of the target (builder-packages.sh says why Fedora needs one).
 # KINGRES_PLATFORM: the target is the platform key of the extension digest sets.
+# KINGRES_EXT_OFFLINE=1 asks the extension build to cut the network; inside `docker build` it cannot (unshare is denied there), so here
+# it changes nothing: the sources are pinned by SHA-256 and checked before they are extracted (building-extensions.md).
 RUN . /opt/kingres-build/compiler-env.sh \
  && KINGRES_PLATFORM="${TARGET}" KINGRES_EXT_BUILD_USER=kingres-ext KINGRES_EXT_OFFLINE=1 \
     KINGRES_BUILD_AS_ROOT=1 KINGRES_SKIP_SHLIBDEPS=1 bash /src/kingres/packaging/build/build.sh \
