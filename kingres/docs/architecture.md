@@ -467,6 +467,7 @@ Third-party PostgreSQL extensions (pgvector, PostGIS, pg_cron, pgaudit and the l
 | Packaging | Curated extension packages built against KingresDB's `pg_config` for both majors, and a documented way to build others | Package status per server |
 
 Depends on the first release (phases 0 to 7, 2b and 9 to 14) and on the version handshake and restore points of phase 5.
+
 ### Phase 16: build options of the released packages and extension packages (added 2026-11-29)
 
 Requested by the project owner after an outside objection that an enterprise customer cannot be sure every PostgreSQL extension and tool works unchanged. The core is not the cause: no file under `src/` is changed (the register in [dev/core-patches.md](dev/core-patches.md) has four entries). Two causes come from packaging, and this phase is about those two only: the options the released packages are built with, and the extensions that are not packaged. It is planned. It is not designed in detail, nothing of it is built, and it decides nothing yet: every choice below is a **[Recommendation]** until the owner decides it and an ADR records it. Figures for size and dependencies are **[Needs verification]** until a build measures them.
