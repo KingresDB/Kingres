@@ -233,3 +233,25 @@ func TestLockDirIsExclusive(t *testing.T) {
 		t.Fatal(n, err)
 	}
 }
+
+// A named pipe or a pipe is not a package: reading it would block for ever. It is refused from its mode, before anything is read.
+func TestPipeIsNotAPackage(t *testing.T) {
+	e := newEnv(t)
+	r := e.goodRelease()
+	rd, wr, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rd.Close()
+	defer wr.Close()
+	done := make(chan *Response, 1)
+	go func() {
+		done <- e.h.Handle(context.Background(), Peer{UID: serviceUID}, &Request{Op: OpVerify, FileName: debName, Sums: r.sums, Note: r.note}, rd)
+	}()
+	select {
+	case resp := <-done:
+		mustCode(t, resp, CodeFile)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the helper blocked on a pipe")
+	}
+}
