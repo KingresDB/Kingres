@@ -16,7 +16,7 @@ import (
 
 // The preload list on a ONE-server install, which is what the packages and the Docker quick start give: kingresd runs without its internal API
 // (no "internal-listen" in the settings of a package), so there is no peer, no membership and no fan-out. The change of the list must still run on
-// this server's own instance: the task used to fail at its first step with "this server has no managed instance", so pgaudit and pg_cron could not
+// this server's own instance: the task used to fail at its first step with "this server has no managed instance", so pgaudit could not
 // be switched on through the API on such an install.
 
 // singleServerPreload makes a one-server cluster without the internal API; restartFirst restarts kingresd between the setup and the first call.
