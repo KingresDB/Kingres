@@ -66,7 +66,11 @@ $n1->safe_psql('postgres', 'SELECT kingres.recover_prepared_transactions()');
 {
 	$n1->safe_psql('postgres', "INSERT INTO public.lw VALUES (3, 'x'); INSERT INTO public.d VALUES (3, 'd')");
 	my ($rc, $out, $err) = run_sql($n1, q{UPDATE public.lw SET lab = d.v FROM public.d d WHERE d.id = lw.k});
-	isnt($rc, 0, 'S2-18: UPDATE of a local table FROM a distributed table is refused');
+	# 0.10 runs it (the target is a local table, each distributed table of FROM goes through a sub-select); the switch gives the message of 0.9
+	is($rc, 0, 'S2-18: UPDATE of a local table FROM a distributed table runs since 0.10') or diag($err);
+	is($n1->safe_psql('postgres', q{SELECT lab FROM public.lw WHERE k = 3}), 'd', 'S2-18: and sets the column');
+	($rc, $out, $err) = run_sql($n1, q{SET kingres_shard.enable_write_from = off; UPDATE public.lw SET lab = d.v FROM public.d d WHERE d.id = lw.k});
+	isnt($rc, 0, 'S2-18: with kingres_shard.enable_write_from off it is refused');
 	like($err, qr/UPDATE, DELETE and MERGE that read distributed table "d"/, 'S2-18: the message says what is unsupported');
 	unlike($err, qr/system columns/, 'S2-18: and does not talk about system columns');
 }

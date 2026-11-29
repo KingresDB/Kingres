@@ -36,6 +36,7 @@ kingres_shard_sources = files(
   'src/shippable.c',
   'src/term.c',
   'src/utility.c',
+  'src/write_from.c',
 )
 
 if host_system == 'windows'
@@ -379,6 +380,7 @@ tests += {
       't/313_review_two_lows.pl',
       't/314_review_three_lows.pl',
       't/315_review_four_lows.pl',
+      't/350_bundled_extensions.pl',
       't/316_feature_locks_other_extensions.pl',
       't/317_extension_table_rules.pl',
       't/318_extension_preload_checks.pl',
@@ -387,6 +389,13 @@ tests += {
       't/321_extension_hardening.pl',
       't/322_standby_feature_guards.pl',
       't/316_contrib_set.pl',
+      't/360_write_from.pl',
+      't/361_write_from_faults.pl',
+      't/362_repartition_outer.pl',
+      't/363_repartition_keys.pl',
+      't/364_write_local_target.pl',
+      't/365_repartition_choice.pl',
+      't/366_routing_types.pl',
     ],
   },
 }

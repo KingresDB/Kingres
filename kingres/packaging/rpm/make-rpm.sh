@@ -96,16 +96,16 @@ if [ -x "${root}${prefix}/bin/kingres-verify" ]; then
     ln -s "${prefix}/bin/kingres-verify" "${root}/usr/bin/kingres-verify"
     printf '%s\n' '/usr/bin/kingres-verify' '/usr/share/man/man1/kingres-verify.1*' >>"${optional}"
 fi
-# HOOK: extension packages and their digest sets, per platform.  The ABI of a third-party
-# extension (pgvector, pg_cron, pgaudit; branch p15-pkg) is compiled against the staged
-# pg_config of THIS build, with this target's compiler, so its binary differs from the one of
-# the Debian package and from every other target's: the registry of the extensions needs one
-# digest set per platform, keyed by the target of rpm/targets.txt (el9, el10, fc44, fc45; the
-# key is in $KINGRES_PLATFORM in the builder and is the dist tag without its dot).  When the
-# extension packaging is merged: build each extension here, for the target, with
-# ${KINGRES_PLATFORM}, compare it with the digests of that platform, and make the package
-# kingres-pg<major>-<extension> with the same dist tag.  A target that has no digest set yet
-# builds no extension package and says so; no extension is built by this script today.
+# HOOK: extension packages and their digest sets, per platform.  A third-party extension
+# (pgvector, pg_cron, pgaudit; branch p15-pkg) is compiled against the staged pg_config of THIS
+# build, with this target's compiler, so its binary differs from the Debian package's and from
+# every other target's: the registry has one digest set per platform (files[].platform),
+# keyed by the target of rpm/targets.txt (el9, el10, fc44, fc45: $KINGRES_PLATFORM in the
+# builder).  build/build.sh already does the work for a target that HAS a set: it builds the
+# extensions into the staged tree, checks them against that set and the package carries them.
+# A target that has no set yet builds none (BUILD-INFO says so) and kingresd refuses to switch
+# them on there.  To give a target its set: docs/dev/building-extensions.md, "One set of
+# digests per platform".  Nothing in this script builds an extension.
 
 # HOOK: kingres-cli.  A program of the product that is not tied to a PostgreSQL major.  When
 # build.sh stages it as bin/kingres-cli it is linked into /usr/bin like kingresd, and its

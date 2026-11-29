@@ -50,6 +50,10 @@ type extServerState struct {
 	// when the files could not be read at all (the digest state is then unknown).
 	Digests    map[string]string
 	DigestsErr string
+	// Settings maps the settings that an entry of the registry requires to their value on the server (a setting of a library that is not loaded is not there).
+	Settings map[string]string
+	// Platform is the platform line of share/BUILD-INFO of the server's installation ("" when there is none: the default platform).
+	Platform string
 }
 
 // featureUse is the use of one KingresDB feature in one database, as the catalogues say.
@@ -89,6 +93,7 @@ const stateSQL = `SELECT jsonb_build_object(
                FROM pg_catalog.pg_extension e JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace),
  'preload', current_setting('shared_preload_libraries'),
  'configured', (SELECT setting FROM pg_catalog.pg_file_settings WHERE name = 'shared_preload_libraries' ORDER BY seqno DESC LIMIT 1),
+ 'platform', (SELECT substring(pg_catalog.pg_read_file(regexp_replace(setting, '/[^/]*$', '') || '/share/BUILD-INFO', true) from '(?n)^platform: ([A-Za-z0-9_-]+)$') FROM pg_catalog.pg_config WHERE name = 'BINDIR'),
  'pending', coalesce((SELECT pending_restart FROM pg_catalog.pg_settings WHERE name = 'shared_preload_libraries'), false))::text`
 
 // digestSQL builds the query that reads the digests of the files of the registry. The extensions directory is the directory "extensions" next to the
@@ -101,7 +106,18 @@ func digestSQL(paths []string) (string, error) {
 		}
 		rel := strings.TrimPrefix(p, extregistry.ExtdirPrefix)
 		f := "(SELECT regexp_replace(setting, '/[^/]*$', '') FROM pg_catalog.pg_config WHERE name = 'BINDIR') || '/extensions/" + rel + "'"
-		parts = append(parts, "'"+p+"', (SELECT CASE WHEN (pg_catalog.pg_stat_file(f, true)).size IS NULL THEN NULL ELSE encode(sha256(pg_catalog.pg_read_binary_file(f)), 'hex') END FROM (SELECT "+f+" AS f) q)")
+		// The file that PostgreSQL loads or reads is another path (a library from the library directory, the control file and the scripts from the share directory), reached
+		// by a link to the file above. The digest of the entry is the one of the file above only when the file at the loaded path has the same bytes: a copy that was put
+		// there by hand, or a link that points elsewhere, gives "<copy digest>!=<loaded digest>", which is never the registry's: both digests are visible, and a wrong copy under a right loaded file is a mismatch too.
+		base := rel[strings.LastIndex(rel, "/")+1:]
+		loaded := "(SELECT setting FROM pg_catalog.pg_config WHERE name = 'SHAREDIR') || '/extension/" + base + "'"
+		if strings.HasSuffix(base, ".so") {
+			loaded = "(SELECT setting FROM pg_catalog.pg_config WHERE name = 'PKGLIBDIR') || '/" + base + "'"
+		}
+		dig := func(expr string) string {
+			return "(SELECT CASE WHEN (pg_catalog.pg_stat_file(f, true)).size IS NULL THEN NULL ELSE encode(sha256(pg_catalog.pg_read_binary_file(f)), 'hex') END FROM (SELECT " + expr + " AS f) q)"
+		}
+		parts = append(parts, "'"+p+"', (SELECT CASE WHEN c IS NULL OR l IS NULL THEN NULL WHEN c = l THEN c ELSE c || '!=' || l END FROM (SELECT "+dig(f)+" AS c, "+dig(loaded)+" AS l) d)")
 	}
 	if len(parts) == 0 {
 		return "", nil
@@ -152,6 +168,7 @@ func (p pgExtReader) ServerState(ctx context.Context, server, db string, paths [
 		Preload    string                  `json:"preload"`
 		Configured *string                 `json:"configured"`
 		Pending    bool                    `json:"pending"`
+		Platform   *string                 `json:"platform"`
 	}
 	if err := json.Unmarshal([]byte(raw), &v); err != nil {
 		return st, fmt.Errorf("the state of server %s is not valid: %w", server, err)
@@ -159,15 +176,42 @@ func (p pgExtReader) ServerState(ctx context.Context, server, db string, paths [
 	st.Reachable, st.Major, st.Available, st.Installed = true, v.Major, v.Available, v.Installed
 	st.Preload = splitLibraries(v.Preload)
 	st.PreloadPending = v.Pending
+	if v.Platform != nil {
+		st.Platform = *v.Platform
+	}
 	if v.Configured != nil {
 		st.PreloadConfigured = splitLibraries(*v.Configured)
 	}
+	st.Settings = p.settings(ctx, server, db)
 	st.Digests = map[string]string{}
 	if len(paths) > 0 {
 		st.Digests, st.DigestsErr = p.digests(ctx, server, db, paths)
 	}
 	return st, nil
 }
+
+// settings reads the settings that the registry requires of an extension (the names are checked against a pattern before they are put into the query).
+func (p pgExtReader) settings(ctx context.Context, server, db string) map[string]string {
+	names := p.o.registry().SettingNames()
+	out := map[string]string{}
+	var quoted []string
+	for _, n := range names {
+		if settingNameRE.MatchString(n) {
+			quoted = append(quoted, "'"+n+"'")
+		}
+	}
+	if len(quoted) == 0 {
+		return out
+	}
+	raw, err := p.one(ctx, server, db, "SELECT coalesce(jsonb_object_agg(name, setting), '{}'::jsonb)::text FROM pg_catalog.pg_settings WHERE name IN ("+strings.Join(quoted, ", ")+")")
+	if err != nil {
+		return out
+	}
+	_ = json.Unmarshal([]byte(raw), &out)
+	return out
+}
+
+var settingNameRE = regexp.MustCompile(`^[a-z][a-z0-9_]*[.][a-z][a-z0-9_]*$`)
 
 // extDigestTTL is how long the digests of the files of a server are kept: reading and hashing the files is the costly part of every read of the catalogue, and
 // the files change when a package is installed, not between two clicks of a console.
@@ -422,3 +466,11 @@ func majorOf(states []extServerState) int {
 }
 
 var _ = strconv.Itoa
+
+// platform is the platform whose digests of the registry apply to the server: the one its installation says, the default one when it says none.
+func (s extServerState) platform() string {
+	if s.Platform == "" {
+		return extregistry.DefaultPlatform
+	}
+	return s.Platform
+}

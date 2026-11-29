@@ -87,8 +87,8 @@ for my $f (@fixed)
 my @fixed_bc = (
 	[ 'an expression', q{SELECT o.id, cu.name FROM public.o JOIN public.cu ON cu.id = o.cust + 1} ],
 	[ 'an inequality', q{SELECT o.id, cu.id FROM public.o JOIN public.cu ON cu.region < o.amount % 5 WHERE o.id < 200} ],
-	[ 'a LEFT JOIN, the nullable table sent whole', q{SELECT o.id, cu.name FROM public.o LEFT JOIN public.cu ON cu.id = o.cust} ],
-	[ 'a LEFT JOIN with a condition on the preserved table', q{SELECT o.id, o.amount, cu.name FROM public.o LEFT JOIN public.cu ON cu.id = o.cust AND o.amount > 40} ],
+	[ 'a LEFT JOIN, the nullable table sent whole', q{SELECT o.id, cu.name FROM public.o LEFT JOIN public.cu ON cu.id = o.cust + 1} ],
+	[ 'a LEFT JOIN with a condition on the preserved table', q{SELECT o.id, o.amount, cu.name FROM public.o LEFT JOIN public.cu ON cu.id = o.cust + 1 AND o.amount > 40} ],
 	[ 'two tables of one colocation group on other columns', q{SELECT o.id, it.id FROM public.o JOIN public.it ON it.sku = o.amount % 13 WHERE o.id < 200} ],
 	[ 'three tables, one sent whole', q{SELECT o.id, it.sku, cu.name FROM public.o JOIN public.it ON it.id = o.id JOIN public.cu ON cu.id = o.cust + 1} ],
 	[ 'an aggregate', q{SELECT cu.region, count(*), sum(o.amount) FROM public.o JOIN public.cu ON cu.id = o.cust + 1 GROUP BY cu.region} ],
@@ -141,7 +141,7 @@ my @shapes = (
 	[ 'rep:by_other',   "SELECT it.id, o.id, o.amount FROM public.it JOIN public.o ON o.id = it.ord WHERE ({po}) AND ({pi}){tail3}", 1, 1 ],
 	[ 'rep:by_other_agg', "SELECT it.sku, {agg_oc} FROM public.it JOIN public.o ON o.id = it.ord, public.cu WHERE cu.id = o.cust AND ({po}) AND ({pi}) GROUP BY it.sku {having}{tailg}", 1, 0 ],
 	# ---- the complete scan answers these: a repartitioned join must not change their answers
-	[ 'fall:full',      "SELECT o.id, cu.id FROM public.o FULL JOIN public.cu ON cu.id = o.cust WHERE ({po}) OR ({pc}){tail2}", 1, 0 ],
+	[ 'rep:full',       "SELECT o.id, cu.id FROM public.o FULL JOIN public.cu ON cu.id = o.cust WHERE ({po}) OR ({pc}){tail2}", 1, 1 ],
 	# ---- a table with no key to be routed by is sent whole to every group (broadcast)
 	[ 'bc:expr',        "SELECT o.id, cu.name, o.amount FROM public.o JOIN public.cu ON cu.id = o.cust + 1 WHERE ({po}) AND ({pc}){tail2}", 1, 1 ],
 	[ 'bc:theta',       "SELECT o.id, cu.id FROM public.o JOIN public.cu ON cu.region < o.amount % 5 WHERE ({po}) AND ({pc}) AND o.id < 120{tail2}", 1, 1 ],

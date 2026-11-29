@@ -4,7 +4,7 @@
 
 - Status: Proposed
 - Date: 2026-11-29 (revised 2026-11-29 after the security review and for the package set of phase 16)
-- Source in architecture.md: "Phase 19: upgrade of a cluster from the console", task 5; detail of [ADR 0036](0036-a-root-owned-helper-installs-only-packages-signed-by-a-trusted-release-key.md), which fixed the direction and left the design to a document and a review; design in [../design/cluster-upgrade-phase19.md](../design/cluster-upgrade-phase19.md), code in [../../verifier/cmd/kingres-upgrade-helper](../../verifier/cmd/kingres-upgrade-helper/README.md). The unit of an installation is a **set** by ADR 0046 of the phase 16 line (branch `p16-design`, proposed, not merged yet), which this ADR takes over.
+- Source in architecture.md: "Phase 19: upgrade of a cluster from the console", task 5; detail of [ADR 0036](0036-a-root-owned-helper-installs-only-packages-signed-by-a-trusted-release-key.md), which fixed the direction and left the design to a document and a review; design in [../design/cluster-upgrade-phase19.md](../design/cluster-upgrade-phase19.md), code in [../../verifier/cmd/kingres-upgrade-helper](../../verifier/cmd/kingres-upgrade-helper/README.md). The unit of an installation is a **set** by [ADR 0046](0046-the-unit-of-a-package-installation-is-a-set-and-phase-19s-helper-must-take-one.md) (phase 16, proposed), which this ADR takes over.
 
 ## Context
 

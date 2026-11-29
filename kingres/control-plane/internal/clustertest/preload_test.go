@@ -165,13 +165,19 @@ func putPreload(t *testing.T, leader *clustertest.Node, libs []string, restart b
 func TestPreloadChangeOrderAndRollbackOnACluster(t *testing.T) {
 	// The test adds a library that the registry lists and that is not in the fixed head. Since 0.1.0 the head holds pg_stat_statements, the only library
 	// that the registry has, so there is nothing to add until the first extension that needs its library (pgaudit, pg_cron) is in the registry.
+	hook := os.Getenv("KINGRES_TEST_PRELOAD_LIBRARY") != ""
+	if !hook && os.Getenv("KINGRES_TEST_REAL_EXTENSIONS") == "" {
+		t.Skip("REAL-EXTENSION TESTS SKIPPED: no test hook library and no files of the bundled extensions (KINGRES_TEST_REAL_EXTENSIONS=1 with the files of a release build); the release gate runs this test with it, and then the library of the registry, pgaudit, is the one that the test adds")
+	}
 	if extraLibrary() == "" {
 		t.Skip("no entry of the registry has a library outside the fixed head of the preload list and the test hook of kingresd is not set (KINGRES_TEST_PRELOAD_LIBRARY)")
 	}
 	c := sharedCluster(t)
 	leader := c.Nodes[0]
 	// The hook is in a kingresd that was built with the tag kingres_testhooks, and that kingresd says so in the overview of the cluster.
-	if ov := leader.Expect(200, "GET", "/cluster", nil); ov["unsupported"] != true || !strings.Contains(fmt.Sprint(ov["unsupportedReasons"]), "built for the tests") {
+	// With the real library (pgaudit of the registry, its files of a release build in the installation) no hook is needed and the cluster is not "unsupported"; with the hook the
+	// kingresd must be one that was built with the tag and says so.
+	if ov := leader.Expect(200, "GET", "/cluster", nil); hook && (ov["unsupported"] != true || !strings.Contains(fmt.Sprint(ov["unsupportedReasons"]), "built for the tests")) {
 		t.Skip("the kingresd of this run was not built with the tag kingres_testhooks (run-integration.ps1 does): it has no library for the preload test")
 	}
 	nodes := readNodes(t, leader)
@@ -196,6 +202,11 @@ func TestPreloadChangeOrderAndRollbackOnACluster(t *testing.T) {
 		t.Fatalf("the fixed head %q", fixed)
 	}
 	lib := extraLibrary()
+	if hook {
+		t.Logf("PRELOAD TEST RUNS with the test hook library %s", lib)
+	} else {
+		t.Logf("REAL-EXTENSION TESTS RUN: the preload test adds the real library %s", lib)
+	}
 	check := func(what, wantExtra string) {
 		t.Helper()
 		extra, servers := preloadLists(t, leader)

@@ -300,8 +300,8 @@ func (o *Ops) packagesLocal(ctx context.Context, p extCheckOp) error {
 	if p.Version != "" && !e.HasVersion(st.Major, p.Version) {
 		return extErr(problem.ExtensionNotListed, "version %s of %s is not tested for PostgreSQL %d (SQLSTATE KE001)", p.Version, p.Name, st.Major)
 	}
-	switch state, detail := e.CheckFiles(st.Major, st.Digests); {
-	case len(e.FilesFor(st.Major)) > 0 && st.DigestsErr != "":
+	switch state, detail := e.CheckFilesPlatform(st.Major, st.platform(), st.Digests); {
+	case len(e.FilesForPlatform(st.Major, st.platform())) > 0 && st.DigestsErr != "":
 		return extErr(problem.ServerRequirementMissing, "the files of %s on server %s could not be read (SQLSTATE KE004)", p.Name, o.ServerHost)
 	case state == extregistry.DigestMissing:
 		return extErr(problem.ServerRequirementMissing, "server %s: %s (SQLSTATE KE004)", o.ServerHost, detail)
