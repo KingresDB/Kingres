@@ -5,6 +5,7 @@ package extregistry
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -62,13 +63,18 @@ func validBundle(e Entry, w string, add func(string, ...any)) {
 			strings.Contains(f.Path, "..") || len(f.Path) <= len(ExtdirPrefix) {
 			add("%s: file path %q must start with $extdir/ and name a file below it", w, f.Path)
 		}
+		if f.Platform != "" && !platformRE.MatchString(f.Platform) {
+			add("%s: the platform %q of %q is not a platform key (ubuntu2404-amd64, el9, fc44)", w, f.Platform, f.Path)
+		}
 		if !hex64(f.SHA256) {
 			add("%s: the sha256 of %q must be 64 lower-case hexadecimal characters", w, f.Path)
 		}
 		if _, ok := e.VersionsFor(f.Major); !ok {
 			add("%s: file %q is for major %d, which the entry does not list", w, f.Path, f.Major)
 		}
-		byMajor[f.Major] = true
+		if f.PlatformOf() == DefaultPlatform {
+			byMajor[f.Major] = true
+		}
 	}
 	if e.Bundled && !e.Contrib {
 		for _, v := range e.Versions {
@@ -104,22 +110,46 @@ func (e Entry) FilePaths() []string {
 	return out
 }
 
-// FilesFor returns the files the entry lists for a PostgreSQL major.
-func (e Entry) FilesFor(major int) []BundledFile {
+// DefaultPlatform is the platform of the files that name none: the Debian package and the image, built on Ubuntu 24.04 for amd64.
+const DefaultPlatform = "ubuntu2404-amd64"
+
+var platformRE = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9_]+)*$`)
+
+// PlatformOf is the platform of a file.
+func (f BundledFile) PlatformOf() string {
+	if f.Platform == "" {
+		return DefaultPlatform
+	}
+	return f.Platform
+}
+
+// FilesFor returns the files the entry lists for a PostgreSQL major on the default platform (the one of the Debian package and the image).
+func (e Entry) FilesFor(major int) []BundledFile { return e.FilesForPlatform(major, DefaultPlatform) }
+
+// FilesForPlatform returns the files the entry lists for a major on a platform.
+func (e Entry) FilesForPlatform(major int, platform string) []BundledFile {
 	var out []BundledFile
 	for _, f := range e.Files {
-		if f.Major == major {
+		if f.Major == major && f.PlatformOf() == platform {
 			out = append(out, f)
 		}
 	}
 	return out
 }
 
-// CheckFiles compares the SHA-256 digests found on one server with the registry. found maps a path of the entry to the digest of the file on the server,
-// and has "" (or no key) for a file that is not there. The state is DigestMissing before DigestMismatch when both occur; the detail names the files.
+// CheckFiles is CheckFilesPlatform for the default platform.
 func (e Entry) CheckFiles(major int, found map[string]string) (state, detail string) {
-	files := e.FilesFor(major)
+	return e.CheckFilesPlatform(major, DefaultPlatform, found)
+}
+
+// CheckFilesPlatform compares the SHA-256 digests found on one server with the registry's set for the platform that the server runs (the platform line of its BUILD-INFO).
+// An entry that ships files and has no set for that platform (the RPM build has not added its set yet) is DigestMissing: it fails closed and never passes.
+func (e Entry) CheckFilesPlatform(major int, platform string, found map[string]string) (state, detail string) {
+	files := e.FilesForPlatform(major, platform)
 	if len(files) == 0 {
+		if e.Bundled && !e.Contrib {
+			return DigestMissing, "the registry has no digests of this entry for the platform " + platform
+		}
 		return DigestNotApplicable, ""
 	}
 	var missing, differ []string
@@ -128,7 +158,7 @@ func (e Entry) CheckFiles(major int, found map[string]string) (state, detail str
 		case have == "":
 			missing = append(missing, f.Path)
 		case have != f.SHA256:
-			differ = append(differ, f.Path)
+			differ = append(differ, f.Path+" (found "+have+")")
 		}
 	}
 	switch {

@@ -46,6 +46,7 @@ func fixtureRegistry(t *testing.T) *extregistry.Registry {
 	unb.Bundled, unb.Contrib = false, false
 	pre := base("fx_preload")
 	pre.Classes, pre.Preload, pre.PreloadRank, pre.NeedsPreload = []string{"preload"}, []string{"fxlib"}, 5, true
+	pre.Settings = []extregistry.RequiredSetting{{Name: "fxlib.mode", Value: "on", Why: "the library needs its mode on"}}
 	pre2 := base("fx_second")
 	pre2.Classes, pre2.Preload, pre2.PreloadRank = []string{"preload"}, []string{"fxlib2"}, 7
 	free := base("fx_free")
@@ -93,6 +94,7 @@ func newFakeCP(servers ...string) *fakeCP {
 		f.states[s] = &extServerState{Server: s, Reachable: true, Major: 18, Available: map[string]string{"fx_pure": "1.0", "fx_files": "1.0", "fx_preload": "1.0", "fx_second": "1.0", "fx_free": "1.0", "fx_locker": "1.0", "fx_req": "1.0"},
 			Installed: map[string]extInstalled{"kingres_shard": {Version: "0.8", Schema: "kingres"}}, Preload: []string{"kingres_shard", "kingres_ledger", "kingres_columnar", "pg_stat_statements", "fxlib"},
 			PreloadConfigured: []string{"kingres_shard", "kingres_ledger", "kingres_columnar", "pg_stat_statements", "fxlib"},
+			Settings:          map[string]string{"fxlib.mode": "on"},
 			Digests:           map[string]string{"$extdir/fx_files/fx_files.so": dGood, "$extdir/fx_files/fx_files.control": dGood}}
 	}
 	for _, f2 := range extregistry.Features {
@@ -358,7 +360,7 @@ func newExtCluster(t *testing.T, ids ...string) *extCluster {
 			extregistry.Instance{Server: id, ID: 10 + i, Role: "standby", Group: (i + 1) % len(ids)})
 	}
 	for _, id := range ids {
-		be := &fakePreloadBackend{f: c.cp, server: id, libs: map[string]bool{"fxlib": true, "fxlib2": true, "fxsig": true}, failWith: map[int]string{}, failOld: map[int]bool{}, extra: []string{"fxlib"}, extFiles: map[string]string{}, log: &c.log}
+		be := &fakePreloadBackend{f: c.cp, server: id, libs: map[string]bool{"fxlib": true, "fxlib2": true, "fxsig": true}, failWith: map[int]string{}, failOld: map[int]bool{}, extra: []string{"fxlib"}, extFiles: map[string]string{"fx_signed/fxsig.so": dGood}, log: &c.log}
 		c.backends[id] = be
 		o := &Ops{ServerHost: id, Log: slog.New(slog.DiscardHandler), ExtRegistry: reg, extReaderOverride: c.cp, clusterExtOverride: c.ext,
 			extDatabaseExistsOverride: func(_ context.Context, db string) error {

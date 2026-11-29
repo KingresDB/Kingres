@@ -25,9 +25,10 @@ func main() {
 	check := flag.Bool("check", false, "write nothing, fail when a file differs")
 	stage := flag.String("stage", "", "check the staged extensions folder of a package build (the directory that holds extensions/) against the digests of the registry, for -major")
 	major := flag.Int("major", 0, "the PostgreSQL major of -stage")
+	platform := flag.String("platform", extregistry.DefaultPlatform, "the platform whose digests -stage checks (an RPM build says el9-x86_64)")
 	flag.Parse()
 	if *stage != "" {
-		if err := runStage(*in, *stage, *major); err != nil {
+		if err := runStage(*in, *stage, *major, *platform); err != nil {
 			fmt.Fprintln(os.Stderr, "gen:", err)
 			os.Exit(1)
 		}
@@ -40,7 +41,7 @@ func main() {
 }
 
 // runStage reads the registry and checks a staged tree against it.
-func runStage(in, stage string, major int) error {
+func runStage(in, stage string, major int, platform string) error {
 	raw, err := os.ReadFile(in) //nolint:gosec // a path given on the command line
 	if err != nil {
 		return err
@@ -52,7 +53,7 @@ func runStage(in, stage string, major int) error {
 	if major < 1 {
 		return fmt.Errorf("-stage needs -major")
 	}
-	if p := CheckStage(f, stage, major); len(p) > 0 {
+	if p := CheckStagePlatform(f, stage, major, platform); len(p) > 0 {
 		return fmt.Errorf("the staged extensions do not match the registry:\n  %s", strings.Join(p, "\n  "))
 	}
 	return nil
@@ -177,6 +178,20 @@ func GoSource(f extregistry.File) []byte {
 		if len(e.Limits) > 0 {
 			field("Limits", strs(e.Limits))
 		}
+		if len(e.Settings) > 0 {
+			b.WriteString("\t\tSettings: []RequiredSetting{\n")
+			for _, s := range e.Settings {
+				at := ""
+				if s.AtMost != nil {
+					at = fmt.Sprintf(", AtMost: intPtr(%d)", *s.AtMost)
+				}
+				if s.AuditList {
+					at += ", AuditList: true"
+				}
+				fmt.Fprintf(&b, "\t\t\t{Name: %s, Value: %s, NotValue: %s%s, Why: %s},\n", q(s.Name), q(s.Value), q(s.NotValue), at, q(s.Why))
+			}
+			b.WriteString("\t\t},\n")
+		}
 		if e.Reason != "" {
 			field("Reason", q(e.Reason))
 		}
@@ -207,13 +222,17 @@ func GoSource(f extregistry.File) []byte {
 		if len(e.Files) > 0 {
 			b.WriteString("\t\tFiles: []BundledFile{\n")
 			for _, f := range e.Files {
-				fmt.Fprintf(&b, "\t\t\t{Major: %d, Path: %s, SHA256: %s},\n", f.Major, q(f.Path), q(f.SHA256))
+				pl := ""
+				if f.Platform != "" {
+					pl = ", Platform: " + q(f.Platform)
+				}
+				fmt.Fprintf(&b, "\t\t\t{Major: %d, Path: %s, SHA256: %s%s},\n", f.Major, q(f.Path), q(f.SHA256), pl)
 			}
 			b.WriteString("\t\t},\n")
 		}
 		b.WriteString("\t},\n")
 	}
-	b.WriteString("}}\n\nfunc boolPtr(v bool) *bool { return &v }\n")
+	b.WriteString("}}\n\nfunc boolPtr(v bool) *bool { return &v }\n\nfunc intPtr(v int) *int { return &v }\n")
 	src, err := format.Source(b.Bytes())
 	if err != nil {
 		panic(err) // the generator writes the source itself

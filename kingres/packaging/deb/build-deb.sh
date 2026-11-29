@@ -119,6 +119,19 @@ for f in AGPL-3.0.txt DEPENDENCIES.control-plane.md DEPENDENCIES.web.md; do
 done
 # BUILD-INFO also lives with the documentation.
 ln -s "${prefix}/share/BUILD-INFO" "${doc}/BUILD-INFO"
+# The bundled third-party extensions: the licence notice and the licence text of each, its SBOM and the ABI digests it was built against (build.sh took them
+# from the recipes, kingres/extensions).  The package check of the extensions needs them to be there when the tree has extensions.
+if [ -d "${stage}${prefix}/extensions" ]; then
+    [ -d "${info}/doc/extensions" ] || die "the staged tree has extensions and ${info}/doc/extensions is missing; run build/build.sh again"
+    for d in "${info}/doc/extensions"/*/; do
+        for f in NOTICE sbom.cdx.json abi.txt; do
+            [ -f "${d}${f}" ] || die "${d}${f} is missing; run build/build.sh again"
+        done
+        for f in "${d}"*; do
+            install -D -m 0644 "${f}" "${doc}/extensions/$(basename "${d}")/$(basename "${f}")"
+        done
+    done
+fi
 
 # ---- manual pages ------------------------------------------------------------
 # One short page per command on the PATH (build/man-pages.sh, shared with the RPM).

@@ -479,6 +479,7 @@ func (o *Ops) preloadCheckLocal(ctx context.Context, p preloadOp) error {
 		fixed[f] = true
 	}
 	major := 0
+	platform := extregistry.DefaultPlatform
 	for _, l := range p.Effective {
 		if !instance.ValidLibraryName(l) {
 			return errors.New("the library name is not valid")
@@ -494,22 +495,26 @@ func (o *Ops) preloadCheckLocal(ctx context.Context, p preloadOp) error {
 			return extErr(problem.ServerRequirementMissing, "the library %s is not in the library directory of this server (SQLSTATE KE004, missing)", l)
 		}
 		// The digest of the registry: PostgreSQL loads the library from the package library directory, the registry lists the files of the extensions
-		// directory, so the file of either place may have the digest. A library that the registry lists with no digest is accepted by the scratch start alone.
+		// directory: BOTH files must have the digest (the file that is loaded and the verified copy that it links to). A library that the registry lists with no digest is accepted by the scratch start alone.
 		e, ok := o.registry().PreloadEntry(l)
 		if !ok {
 			continue
 		}
 		if major == 0 {
 			if st, err := o.extReaderOrDefault().ServerState(ctx, o.ServerHost, "postgres", nil); err == nil {
-				major = st.Major
+				major, platform = st.Major, st.platform()
 			}
 		}
-		for _, fl := range e.FilesFor(major) {
+		if e.Bundled && !e.Contrib && len(e.FilesForPlatform(major, platform)) == 0 {
+			// No digest of this platform: nothing can be compared, so the library is not accepted (an empty loop below would pass it).
+			return extErr(problem.ServerRequirementMissing, "the registry has no digests of %s for the platform %s of server %s (SQLSTATE KE004)", e.Name, platform, o.ServerHost)
+		}
+		for _, fl := range e.FilesForPlatform(major, platform) {
 			if !strings.HasSuffix(fl.Path, "/"+l+".so") {
 				continue
 			}
 			extSHA, _ := b.ExtensionFile(strings.TrimPrefix(fl.Path, extregistry.ExtdirPrefix))
-			if lf.SHA256 != fl.SHA256 && extSHA != fl.SHA256 {
+			if lf.SHA256 != fl.SHA256 || extSHA != fl.SHA256 {
 				return extErr(problem.ExtensionVersionMismatch, "the library %s on server %s does not have the digest of the registry (SQLSTATE KE003)", l, o.ServerHost)
 			}
 		}
