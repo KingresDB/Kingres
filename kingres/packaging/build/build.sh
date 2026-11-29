@@ -262,7 +262,7 @@ if [ -n "${prebuilt_ext}" ]; then
     log "taking the bundled third-party extensions from ${prebuilt_ext}"
     ( cd "${src}/kingres/control-plane" && GOTOOLCHAIN=local GOFLAGS=-mod=readonly go mod download && GOTOOLCHAIN=local GOFLAGS=-mod=readonly CGO_ENABLED=0 go build -trimpath -o "${work}/extregistry-gen" ./internal/extregistry/gen ) || die "cannot build the check of the extensions"
     bash "${src}/kingres/packaging/extensions/stage-prebuilt.sh" --from "${prebuilt_ext}" --stage "${stage}${prefix}" --major "${pg_major}" --doc-out "${info}/doc" --info "${info}" --gen "${work}/extregistry-gen" || die "the prebuilt extensions were not staged"
-elif [ "${KINGRES_PLATFORM:-ubuntu2404-amd64}" != ubuntu2404-amd64 ] && ! grep -q "platform: \"${KINGRES_PLATFORM}\"" "${src}/kingres/extensions/extensions.yaml"; then
+elif bash "${src}/kingres/packaging/extensions/skip-platform.sh" "${KINGRES_PLATFORM:-ubuntu2404-amd64}" "${src}/kingres/extensions/extensions.yaml"; then
     # A platform whose digests the registry does not have yet (an RPM target before its extension build has added the set: docs/dev/building-extensions.md, "One set of
     # digests per platform") builds no third-party extension: the files of another platform cannot be used, and a build would fail the registry check. The package says so, and
     # kingresd refuses to switch these extensions on there (an empty set fails closed).

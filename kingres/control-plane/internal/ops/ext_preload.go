@@ -505,6 +505,10 @@ func (o *Ops) preloadCheckLocal(ctx context.Context, p preloadOp) error {
 				major, platform = st.Major, st.platform()
 			}
 		}
+		if e.Bundled && !e.Contrib && len(e.FilesForPlatform(major, platform)) == 0 {
+			// No digest of this platform: nothing can be compared, so the library is not accepted (an empty loop below would pass it).
+			return extErr(problem.ServerRequirementMissing, "the registry has no digests of %s for the platform %s of server %s (SQLSTATE KE004)", e.Name, platform, o.ServerHost)
+		}
 		for _, fl := range e.FilesForPlatform(major, platform) {
 			if !strings.HasSuffix(fl.Path, "/"+l+".so") {
 				continue

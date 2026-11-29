@@ -191,3 +191,39 @@ func TestCheckStageListsTheFilesOfTheMajorOnly(t *testing.T) {
 		t.Errorf("a file of the other major: %v", p)
 	}
 }
+
+// The stage check of a platform compares with the digests of that platform: the default platform's set is not accepted for it, its own set is.
+func TestCheckStageUsesTheDigestsOfThePlatform(t *testing.T) {
+	deb, el9 := []byte("built on ubuntu\n"), []byte("built on el9\n")
+	sd, se := sha256.Sum256(deb), sha256.Sum256(el9)
+	f := extregistry.File{Revision: 1, Entries: []extregistry.Entry{{Name: "fx", Status: "supported", Bundled: true, TestedVersion: "1",
+		Versions: []extregistry.MajorVersions{{Major: 18, Versions: []string{"1"}, Default: "1"}},
+		Files: []extregistry.BundledFile{
+			{Major: 18, Path: "$extdir/fx/fx.so", SHA256: hex.EncodeToString(sd[:])},
+			{Major: 18, Path: "$extdir/fx/fx.so", SHA256: hex.EncodeToString(se[:]), Platform: "el9"}}}}}
+	stage := t.TempDir()
+	put := func(b []byte) {
+		p := filepath.Join(stage, "extensions", "fx", "fx.so")
+		_ = os.MkdirAll(filepath.Dir(p), 0o755)           //nolint:gosec // a test directory
+		if err := os.WriteFile(p, b, 0o644); err != nil { //nolint:gosec // a test file
+			t.Fatal(err)
+		}
+	}
+	put(deb)
+	if p := CheckStagePlatform(f, stage, 18, extregistry.DefaultPlatform); len(p) != 0 {
+		t.Errorf("the default set for the default platform: %v", p)
+	}
+	if p := CheckStagePlatform(f, stage, 18, "el9"); len(p) != 1 || !strings.Contains(p[0], "mismatch") {
+		t.Errorf("the default set must not be accepted for el9: %v", p)
+	}
+	put(el9)
+	if p := CheckStagePlatform(f, stage, 18, "el9"); len(p) != 0 {
+		t.Errorf("its own set for el9: %v", p)
+	}
+	if p := CheckStagePlatform(f, stage, 18, extregistry.DefaultPlatform); len(p) != 1 {
+		t.Errorf("the el9 build is not the default platform's: %v", p)
+	}
+	if p := CheckStagePlatform(f, stage, 18, "el10"); len(p) == 0 || !strings.Contains(p[0], "no digests") {
+		t.Errorf("a platform without a set fails closed: %v", p)
+	}
+}

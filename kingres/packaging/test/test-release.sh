@@ -576,4 +576,15 @@ rm -f "${KINGRES_TEST_LOG}"
 KINGRES_REL_DOCKER="${stubs}/no-such-docker" release "${good_args[@]}" --out "${run}/o-noimg" --revision 3 --skip-images --skip-rpm --date 2026-11-30
 check_eq "the run without images exits 0" 0 "${rc}"
 check "without images the build gets no extension tree" bash -c "grep -q '^build ' '${KINGRES_TEST_LOG}' && ! grep -q 'prebuilt\|^extract' '${KINGRES_TEST_LOG}'"
+
+# ---- the platform rule of build.sh for the bundled extensions (skip-platform.sh) -----------------------------
+note "which platforms build the third-party extensions"
+skip="${pkg}/extensions/skip-platform.sh"
+reg="${run}/skip-registry.yaml"
+printf '    files:\n      - {major: 18, path: "$extdir/x/x.so", sha256: "%064d"}\n      - {major: 18, path: "$extdir/x/x.so", sha256: "%064d", platform: "el9"}\n' 0 1 >"${reg}"
+check "the default platform builds them" bash -c "! '${skip}' ubuntu2404-amd64 '${reg}'"
+check "a platform that has a set builds them" bash -c "! '${skip}' el9 '${reg}'"
+check "a platform without a set builds none" "${skip}" el10 "${reg}"
+check "a discovery build (KINGRES_EXT_ALLOW_UNPINNED=1) of a platform without a set builds them" bash -c "! KINGRES_EXT_ALLOW_UNPINNED=1 '${skip}' el10 '${reg}'"
+check "the bypass does not matter for a platform that has a set" bash -c "! KINGRES_EXT_ALLOW_UNPINNED=1 '${skip}' el9 '${reg}'"
 summary
