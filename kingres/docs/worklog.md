@@ -8,6 +8,35 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-11-29 (branch kingres-18): the owner decides phase 19; ADRs 0035 to 0037
+
+### What was done
+
+- The project owner decided on 2026-11-29: the package comes from the GitHub releases of the project (U1); a small root-owned helper installs only packages signed by a trusted release key (U2); the pause of writes is measured first and a switchover between versions waits for a test (U3); the stop state is defined and tested first and no rollback is promised in 0.3.0 (U4); an upgrade starts only at an administrator's request (U5); a cluster without outbound access is upgraded by upload of the same signed files (U6); the release key is rotated in the standard way and added by an administrator (U7). Phase 19 in [architecture.md](architecture.md) is rewritten (15 tasks) and the status row of `kingres/README.md` says what is decided.
+- ADRs written now, because [dev/documentation.md](dev/documentation.md) says that a recommendation becomes a decision when an ADR records it: [0035](adr/0035-a-cluster-upgrade-takes-its-package-from-github-releases-or-an-upload-and-starts-only-at-an-administrators-request.md) (source, no automatic start, upload), [0036](adr/0036-a-root-owned-helper-installs-only-packages-signed-by-a-trusted-release-key.md) (the helper; the detailed design and an independent review come before code) and [0037](adr/0037-the-cluster-trusts-a-set-of-release-keys-rotated-in-the-standard-way-and-added-by-an-administrator.md) (the key set, rotation, endorsement). The numbers 0035 to 0037 are free on every branch (the highest number on any branch is 0034; 0029 is on the unmerged `p15-*` branches and is not reused).
+
+### How it was verified
+
+- Nothing was built or run. Read: the Debian unit (`kingres/packaging/deb/kingres.service`, `User=kingres`) and `make-rpm.sh`, which copies that unit into the RPM; `kingres/docs/dev/releases.md` and `kingres/packaging/README.md` for the asset names and the signed `kingres-SHA256SUMS` and its note; `kingres/verifier/README.md` for the release key. The release key that signs the sums note is the release key of the verifier, `kingres-verify-release`. Its public key is published in the verifier README and the wiki and is not shipped in the installed product; the package ships only the verifier binary.
+
+### Needs-verification items
+
+- The details of the key rotation (the overlap, the endorsement statement) are a design to be confirmed in the review.
+
+### Decisions and deviations
+
+- The decisions U1 to U7 above. Open: U8, whether a key that is not endorsed may be added from the console alone (recommended: no, a local root step).
+
+### Still open
+
+- U8; the length of the overlap of two release keys (a point of the release process); the design and the review of the helper.
+
+### Core patches
+
+None.
+
+---
+
 ## 2026-11-29 (branch kingres-18): phase 19 in the roadmap, upgrade of a cluster from the console
 
 ### What was done
