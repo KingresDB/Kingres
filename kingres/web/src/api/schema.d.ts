@@ -2883,7 +2883,7 @@ export interface paths {
          *     `validation_failed` (a value that is not valid for its parameter; `errors[]` names the change) and 422
          *     `config_parameter_managed`, `config_parameter_refused`, `config_level_not_allowed` and `config_value_below_floor`;
          *     404 `not_found` for an unknown server group, server or database; 409 `config_change_superseded` when `expectedRevision` is older than a change of a value the request changes (0.16.0); 409 `operation_in_progress` while another
-         *     configuration task runs. Nothing is written before every change has passed. A stored value can always be removed (`value: null`), also when its parameter has become managed or refused since it was set (0.16.0). The audit event has the checked changes with the old and the normalized new value, the servers and the task id; a refused request is audited with the names and levels only, never a value.
+         *     configuration task runs. **Settings of an extension that PostgreSQL hides from ordinary users** (pg_cron marks `cron.use_background_workers`, `cron.max_running_jobs` and `cron.database_name` superuser-only) are refused (`config_parameter_refused`) like every hidden parameter, except those that a supported, bundled entry of the extension registry names in its required settings (`listExtensionCatalog`): those can be set at the cluster level only (any other level is `config_level_not_allowed`), only to a value that the rule of the entry accepts (`validation_failed` otherwise: `cron.use_background_workers` on, `cron.max_running_jobs` at most 4, `cron.database_name` a user database that has sharding on), and they need a restart (`pendingRestart`). A parameter of a library exists only after the library is preloaded and the servers were restarted for it (404 `config_parameter_unknown` before). Nothing is written before every change has passed. A stored value can always be removed (`value: null`), also when its parameter has become managed or refused since it was set (0.16.0). The audit event has the checked changes with the old and the normalized new value, the servers and the task id; a refused request is audited with the names and levels only, never a value.
          */
         post: operations["applyConfigChange"];
         delete?: never;
@@ -7699,7 +7699,7 @@ export interface components {
          * @description Added in 0.35.0. Why a switch cannot be turned on or off now. `code` is one of `extensionNotListed`, `extensionRefused`, `featureInUse`, `featureLocked`,
          *     `libraryNotPreloaded`, `packageMissing`, `notBundled`, `filesMissing`, `filesDiffer`, `versionDiffers`, `requirementMissing`, `hasDependents`, `alreadyInstalled`, `notInstalled`, `serverUnreachable`,
          *     `notChecked` (a check could not be made: a server or a catalogue could not be read; it blocks, nothing is allowed that was not checked),
-         *     `unsupportedHere` (the sharding extension of this cluster has no cluster-wide install yet); clients tolerate codes they do not know.
+         *     `unsupportedHere` (the database cannot take a cluster-wide install: the install, update and removal of an extension are made through the sharding extension of the database on every node, so a database with sharding off has none; the request is then 422 `unsupported_operation`); clients tolerate codes they do not know.
          */
         SwitchBlocker: {
             code: string;
@@ -7823,7 +7823,7 @@ export interface components {
         };
         /** @description Added in 0.35.0. One check of a plan. */
         PlanCheck: {
-            /** @description `registry`, `packages`, `version`, `preload`, `requirements`, `features`, `dependents`. */
+            /** @description `registry`, `packages`, `version`, `preload`, `requirements`, `sharding` (the database takes a cluster-wide install), `features`, `dependents`. */
             name: string;
             /** @enum {string} */
             state: "ok" | "failed" | "notChecked";

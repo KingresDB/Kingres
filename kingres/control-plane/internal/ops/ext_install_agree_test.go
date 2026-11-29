@@ -11,6 +11,7 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extregistry"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
 
 // The plan and the install agree (the finding of the release check of 0.2.0): a database that cannot take a cluster-wide install (sharding off) is a blocker of
@@ -200,5 +201,64 @@ func TestSettingBlockerRemedyIsTheRealProcedure(t *testing.T) {
 	r := p.Blockers[0].Remedy
 	if !strings.Contains(r, "Configuration page") || !strings.Contains(r, "cluster level") || !strings.Contains(r, "restart") {
 		t.Errorf("remedy %q", r)
+	}
+}
+
+// mapOnlyExt installs on the first server only, as the sharding extension does for the placement map group.
+type mapOnlyExt struct {
+	*fakeExtSide
+	first string
+}
+
+func (x mapOnlyExt) SwitchOn(_ context.Context, _, name, version, _ string) error {
+	x.f.mu.Lock()
+	defer x.f.mu.Unlock()
+	x.f.states[x.first].Installed[name] = extInstalled{Version: version, Schema: "cron"}
+	return nil
+}
+
+func (x mapOnlyExt) SwitchOff(_ context.Context, _, name string) error {
+	x.f.mu.Lock()
+	defer x.f.mu.Unlock()
+	delete(x.f.states[x.first].Installed, name)
+	return nil
+}
+
+// An extension with the placement map group is on one server only; the install and the removal end done, and the list does not call it partial.
+func TestMapGroupExtensionIsOnOneServerOnly(t *testing.T) {
+	c := cronLikeCluster(t, "shop")
+	c.leader().clusterExtOverride = mapOnlyExt{c.ext, "a"}
+	in, err := c.install1(t, "fx_cron", "1.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.run(t, KindExtensionInstall, "extension", "shop/fx_cron", in); got.State != task.Done {
+		t.Fatalf("install: %s %+v", got.State, got.Error)
+	}
+	if _, ok := c.cp.states["b"].Installed["fx_cron"]; ok {
+		t.Fatal("the fake put the extension on b")
+	}
+	list, err := c.leader().ListDatabaseExtensions(context.Background(), "shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, it := range list.Items {
+		if it.Name == "fx_cron" {
+			found = true
+			if it.State != "managed" {
+				t.Errorf("state %q, want managed", it.State)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("fx_cron is not listed")
+	}
+	in, err = c.leader().PrepareRemoveExtension(context.Background(), "admin", "shop", "fx_cron")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.run(t, KindExtensionRemove, "extension", "shop/fx_cron", in); got.State != task.Done {
+		t.Fatalf("remove: %s %+v", got.State, got.Error)
 	}
 }

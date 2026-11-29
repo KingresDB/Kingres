@@ -398,6 +398,9 @@ func (o *Ops) ListDatabaseExtensions(ctx context.Context, db string) (api.Databa
 			}
 		}
 		e, listed := reg.Lookup(n)
+		if listed && e.Placement == extregistry.PlacementMapGroup {
+			missingSomewhere = false // it is on the primary of the map group only: a server without it is not a partial install
+		}
 		switch {
 		case len(versions) > 1 || len(schemas) > 1 || missingSomewhere:
 			d.State = "partial"

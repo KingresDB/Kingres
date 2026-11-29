@@ -166,8 +166,45 @@ func (p pgClusterExt) Available(ctx context.Context, db string) (bool, error) {
 	return ok, err
 }
 
+// postInstallGrants are the statements that follow the creation of an extension, in the same transaction, because the extension makes a schema that no role but
+// its owner (the service role, a superuser) can use: pg_cron makes the schema cron and gives USAGE on it to nobody, so without this the cluster administrator
+// role could not schedule a job. They are fixed text, one entry for each extension, and they are undone by dropping the extension (the schema goes with its grants),
+// so switching off needs nothing. What the grant lets a member of kingres_admin do is in the limits of the registry entry and in the guide.
+var postInstallGrants = map[string][]string{
+	"pg_cron": {"GRANT USAGE ON SCHEMA cron TO kingres_admin"},
+}
+
 func (p pgClusterExt) SwitchOn(ctx context.Context, db, name, version, schema string) error {
-	return p.run(ctx, db, `SELECT kingres.switch_extension_on($1, NULLIF($2, ''), NULLIF($3, ''))`, name, version, schema)
+	const call = `SELECT kingres.switch_extension_on($1, NULLIF($2, ''), NULLIF($3, ''))`
+	grants := postInstallGrants[name]
+	if len(grants) == 0 {
+		return p.run(ctx, db, call, name, version, schema)
+	}
+	if p.o.Service == nil {
+		return problem.New(problem.UnsupportedOp, "This server has no managed instance.")
+	}
+	c, err := p.o.Service.ServiceConn(ctx, db)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+	if _, err := needExt(ctx, c, extguard.Shard, "The sharding extension is not installed in the database "+db+"; the extension functions of phase 15 are not there."); err != nil {
+		return err
+	}
+	tx, err := c.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := tx.Exec(ctx, call, name, version, schema); err != nil {
+		return keProblem(err)
+	}
+	for _, g := range grants {
+		if _, err := tx.Exec(ctx, g); err != nil {
+			return keProblem(err)
+		}
+	}
+	return keProblem(tx.Commit(ctx))
 }
 
 func (p pgClusterExt) Update(ctx context.Context, db, name, version string) error {
@@ -514,6 +551,12 @@ func (o *Ops) stepExtReadBack(ctx context.Context, env *task.Env, server string)
 		return err
 	}
 	present := env.Task.Kind != KindExtensionRemove
+	// An extension with the placement map group exists on the primary of the map group only (the other servers get it through the replication of the map group
+	// itself, when they hold a standby of it): the server that ran the change is the one that is read back, the others are not asked to hold it or to lack it.
+	if e, listed := o.registry().Lookup(p.Name); listed && e.Placement == extregistry.PlacementMapGroup && server != o.ServerHost {
+		_ = env.SetDetail(ctx, "placement map group: the extension is on the primary of the map group only, read back on server "+o.ServerHost)
+		return nil
+	}
 	op := o.extCheckOpOf(p, present)
 	if present && p.Version == "" {
 		op.Version = ""
