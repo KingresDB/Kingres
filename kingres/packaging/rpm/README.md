@@ -270,17 +270,22 @@ The spec and `make-rpm.sh` take in two further parts of the product.
   `build/man-pages.sh` writes its manual page `kingres-cli(1)`; `make-rpm.sh` links the binary into `/usr/bin` and lists the binary
   and the page ("HOOK: kingres-cli" in `make-rpm.sh`), as the Debian package does. If the project prefers a package of its own,
   the same place says how to take it out.
-- **Third-party extensions** (pgvector, pg_cron, pgaudit, ...) are separate packages of a major, `kingres-pg<major>-<name>`
-  (`kingres-pg18-pgvector`), with `Requires: kingres-pg-major = <major>` and files only under `/opt/kingres/lib/postgresql` and
-  `/opt/kingres/share/postgresql/extension`, never a file of this package. They are built in the builder of their target (the staged
-  `pg_config`) so that the ABI matches; the builder image of `Dockerfile` is the place to take the build tools from. The preload list is
-  written by `kingresd` (the extension registry), not by a package scriptlet.
-  **Per-platform digests.** An extension compiled in the container of a target is a different binary from the one of the Debian package and
-  from every other target's (another compiler, another glibc), so its registry entry needs **one digest set per platform**, keyed by the
-  target name of `targets.txt` (`el9`, `el10`, `fc44`, `fc45`; the builder has it as `KINGRES_PLATFORM`; the Debian package and the image are
-  their own platforms). The hook is in `make-rpm.sh` ("HOOK: extension packages and their digest sets, per platform"). No extension is built
-  for any target yet; a target without a digest set must build no extension package and say so, and `release.sh` (when the extension
-  packaging is merged) must compare each target's files with that platform's digests, not with another platform's.
+- **Third-party extensions** (pgvector, pg_cron, pgaudit) are part of this package, not packages of their own (ADR 0029; the Debian
+  package and the image carry them the same way). `build.sh` builds them against the staged `pg_config` of the target, in the builder
+  of that target, as the unprivileged user `kingres-ext`; the files are in `/opt/kingres/extensions/<project>/` with links in
+  `/opt/kingres/lib/postgresql` and `/opt/kingres/share/postgresql/extension`, and `/usr/share/doc/kingres/extensions/<project>/` has
+  the licence notice and text, the SBOM and the ABI digests. The preload list is written by `kingresd` (the extension registry), not by a
+  package scriptlet. The licence tag of the package is unchanged: the three are under the PostgreSQL License.
+  **Per-platform digests.** An extension compiled in the container of a target is a different binary from the one of the Debian package
+  and from every other target's (another compiler, another glibc), so the registry (`kingres/extensions/extensions.yaml`) has **one digest
+  set per platform and major**, keyed by the target name of `targets.txt` (`el9`, `el10`, `fc44`, `fc45`; `KINGRES_PLATFORM` in the builder).
+  A target whose set is missing builds no extension, the package says so in `BUILD-INFO`, and `kingresd` refuses to switch the
+  extensions on there (an empty set fails closed). To give a target its set, run the discovery build and pin the digests
+  (`docs/dev/building-extensions.md`, "Pinning the digests"; for an RPM target the discovery build is
+  `KINGRES_EXT_ALLOW_UNPINNED=1 build-rpm.sh --target T`, which writes `ext-digests-<project>-pg<major>.yaml` next to the package),
+  then build again without the variable: the second build must pass the registry check. A package of a discovery build is marked and
+  `make-rpm.sh` refuses to make one without `KINGRES_EXT_ALLOW_UNPINNED=1`. `release.sh` refuses a target whose set is missing (see
+  `docs/dev/releases.md`).
 
 ## What is not included
 

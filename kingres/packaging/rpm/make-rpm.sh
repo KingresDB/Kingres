@@ -169,6 +169,34 @@ for f in AGPL-3.0.txt DEPENDENCIES.control-plane.md DEPENDENCIES.web.md; do
 done
 ln -s "${prefix}/share/BUILD-INFO" "${doc}/BUILD-INFO"
 
+# ---- the bundled third-party extensions ------------------------------------------
+# pgvector, pg_cron and pgaudit are part of THIS package, as in the Debian package and the image (ADR 0029; not separate kingres-pg<major>-<name>
+# packages).  build.sh staged the files below ${prefix}/extensions/<project>/ with links in lib/postgresql and share/postgresql/extension (the cp of the
+# staged tree above carried both), and wrote the licence notice, the licence text, the SBOM and the ABI digests of each to ${info}/doc/extensions.
+# A platform whose digests the registry does not have gets no extension (BUILD-INFO says so); the package is then what it was.  The spec lists the files
+# through the optional file list; the licence of each extension is %license.
+if [ -d "${root}${prefix}/extensions" ]; then
+    [ -d "${info}/doc/extensions" ] || die "the staged tree has extensions and ${info}/doc/extensions is missing; run build/build.sh again"
+    if [ -e "${info}/unpinned-extensions" ] && [ "${KINGRES_EXT_ALLOW_UNPINNED:-}" != 1 ]; then
+        die "the extensions of this build are not pinned (${info}/unpinned-extensions): not a package for a release"
+    fi
+    for d in "${info}/doc/extensions"/*/; do
+        p="$(basename "${d}")"
+        for f in NOTICE sbom.cdx.json abi.txt; do
+            [ -f "${d}${f}" ] || die "${d}${f} is missing; run build/build.sh again"
+        done
+        for f in "${d}"*; do
+            install -D -m 0644 "${f}" "${doc}/extensions/${p}/$(basename "${f}")"
+            case "$(basename "${f}")" in
+                LICENSE*|NOTICE) printf '%%license /usr/share/doc/kingres/extensions/%s/%s\n' "${p}" "$(basename "${f}")" >>"${optional}" ;;
+                *)               printf '%s\n' "/usr/share/doc/kingres/extensions/${p}/$(basename "${f}")" >>"${optional}" ;;
+            esac
+        done
+    done
+    printf '%s\n' '%dir /usr/share/doc/kingres/extensions' >>"${optional}"
+    for d in "${info}/doc/extensions"/*/; do printf '%%dir /usr/share/doc/kingres/extensions/%s\n' "$(basename "${d}")" >>"${optional}"; done
+fi
+
 # ---- manual pages ------------------------------------------------------------
 # shellcheck source=../build/man-pages.sh
 . "${here}/../build/man-pages.sh"
