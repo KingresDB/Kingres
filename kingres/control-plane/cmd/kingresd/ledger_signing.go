@@ -48,7 +48,7 @@ type ledgerParts struct {
 	anchor *ledgeranchor.Service
 	// audit is the scheduled audit of the publication (phase 18).
 	audit *ledgeraudit.Service
-	log    *slog.Logger
+	log   *slog.Logger
 }
 
 // defaultOriginPrefix is the origin prefix used until the operator sets one: the address of this server and

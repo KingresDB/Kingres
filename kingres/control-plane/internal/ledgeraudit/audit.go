@@ -325,7 +325,9 @@ func (w *logWork) note(finding, code, detail string) {
 	}
 }
 
-func (w *logWork) checked(format string, a ...any) { w.doc.Checked = append(w.doc.Checked, fmt.Sprintf(format, a...)) }
+func (w *logWork) checked(format string, a ...any) {
+	w.doc.Checked = append(w.doc.Checked, fmt.Sprintf(format, a...))
+}
 func (w *logWork) notChecked(format string, a ...any) {
 	w.doc.NotChecked = append(w.doc.NotChecked, fmt.Sprintf(format, a...))
 }
@@ -654,7 +656,7 @@ func clean(s string) string {
 
 // subject is the subject of the alert of a log: a chain log of a group, or the aggregate of a database.
 func subject(st LogState) string {
-	sub := "database:" + st.Database
+	sub := "database:" + api.SubjectEscape(st.Database)
 	if st.Kind == ledgerpub.KindChain && st.Group != nil {
 		sub += "|group:" + strconv.Itoa(int(*st.Group))
 	}
@@ -683,7 +685,9 @@ func Wanted(states []LogState) []wanted {
 	return out
 }
 
-func ours(kind string) bool { return kind == AlertAltered || kind == AlertBehind || kind == AlertUnreadable }
+func ours(kind string) bool {
+	return kind == AlertAltered || kind == AlertBehind || kind == AlertUnreadable
+}
 
 // reconcile raises, changes and clears the alerts so that the open ones are Wanted of the stored findings of the logs that still exist.
 func (s *Service) reconcile(ctx context.Context, dbs []string, logs []ledgerpub.LogRow) error {

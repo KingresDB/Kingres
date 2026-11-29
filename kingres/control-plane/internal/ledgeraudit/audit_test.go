@@ -207,8 +207,8 @@ type pubView struct {
 type failingTiles struct{ err error }
 
 func (f failingTiles) GetTile(context.Context, ledgerlog.TileKey) ([]byte, error) { return nil, f.err }
-func (f failingTiles) PutTile(context.Context, ledgerlog.TileKey, []byte) error  { return f.err }
-func (f failingTiles) Widths(context.Context, int, uint64) ([]int, error)        { return nil, f.err }
+func (f failingTiles) PutTile(context.Context, ledgerlog.TileKey, []byte) error   { return f.err }
+func (f failingTiles) Widths(context.Context, int, uint64) ([]int, error)         { return nil, f.err }
 
 func (p *pubView) Tiles(id int64, t scheduler.Term) ledgerlog.Store {
 	if p.tilesErr != nil {

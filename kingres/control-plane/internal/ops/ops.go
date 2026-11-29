@@ -116,7 +116,7 @@ type Ops struct {
 	// aggregate size that an earlier complete check covered) and returns the document with its evidence (nil: not supported). LedgerReports stores the result.
 	LedgerAnchors func(ctx context.Context, db, scope string, sinceSize int64) (api.LedgerAnchorsCheck, error)
 	LedgerReports ledgerreport.Store
-	BundleDir   string
+	BundleDir     string
 	// Transfer configures the data transfer (contract 0.19.0); nil: this server does not offer it.
 	Transfer *TransferConfig
 	// DiskFree, when set, tells the free space of the disk of a server (the table lifecycle checks the destinations before it copies); nil skips the check.

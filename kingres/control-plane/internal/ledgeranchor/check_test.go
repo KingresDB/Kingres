@@ -307,7 +307,9 @@ func TestCheckTSAToken(t *testing.T) {
 	wantItem(t, e.check(CheckOptions{}), api.CheckFailed, CodeTSAToken)
 	// no roots at all: incomplete
 	e.withSources(func(c *CheckSources) {
-		c.TSARoots = func(TargetRow) (*x509.CertPool, *x509.CertPool, []byte, error) { return nil, nil, nil, errors.New("no bundle") }
+		c.TSARoots = func(TargetRow) (*x509.CertPool, *x509.CertPool, []byte, error) {
+			return nil, nil, nil, errors.New("no bundle")
+		}
 	})
 	wantItem(t, e.check(CheckOptions{}), api.CheckIncomplete, CodeTSARoots)
 	// a pinned signer that is not the signer of the token
@@ -381,7 +383,9 @@ func TestCheckOpenTimestamps(t *testing.T) {
 	}
 	// a proof that does not parse against the digest fails
 	e.withSources(func(c *CheckSources) {
-		c.OTSCheck = func(anchor.OTSEvidence, time.Time) (*ots.EvidenceCheck, error) { return nil, errors.New("ots: fragment of x: bad") }
+		c.OTSCheck = func(anchor.OTSEvidence, time.Time) (*ots.EvidenceCheck, error) {
+			return nil, errors.New("ots: fragment of x: bad")
+		}
 	})
 	wantItem(t, e.check(CheckOptions{}), api.CheckFailed, CodeOTSProof)
 	// evidence of another digest fails

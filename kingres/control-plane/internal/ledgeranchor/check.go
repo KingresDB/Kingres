@@ -89,7 +89,9 @@ func (s *Service) sources() CheckSources {
 		c.TSARoots = s.tsaRoots
 	}
 	if c.OTSCheck == nil {
-		c.OTSCheck = func(ev anchor.OTSEvidence, now time.Time) (*ots.EvidenceCheck, error) { return ots.CheckEvidence(ev, now, nil) }
+		c.OTSCheck = func(ev anchor.OTSEvidence, now time.Time) (*ots.EvidenceCheck, error) {
+			return ots.CheckEvidence(ev, now, nil)
+		}
 	}
 	return c
 }
