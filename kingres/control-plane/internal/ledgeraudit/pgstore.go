@@ -125,7 +125,8 @@ func (s PGStore) FinishCycle(ctx context.Context, term scheduler.Term, db string
 func (s PGStore) LogStates(ctx context.Context, db string) ([]LogState, error) {
 	var out []LogState
 	err := s.Sys(ctx, func(c *pgx.Conn) error {
-		rows, err := c.Query(ctx, `SELECT log_id, database_name, origin, kind, shard_group, cycle, stage_a_done, next_height, compared, done, finding, detail, document, unreadable_cycles, checked_at
+		rows, err := c.Query(ctx, `SELECT log_id, database_name, origin, kind, shard_group, cycle, stage_a_done, next_height, compared, done, finding, detail, document, unreadable_cycles, checked_at,
+				audit_size, audit_root, audit_pos, audit_frontier, high_size, high_root, altered_detail, altered_at
 			FROM kingres_cp.ledger_audit_log WHERE $1 = '' OR database_name = $1 ORDER BY log_id`, db)
 		if err != nil {
 			return err
@@ -134,7 +135,8 @@ func (s PGStore) LogStates(ctx context.Context, db string) ([]LogState, error) {
 		for rows.Next() {
 			var l LogState
 			var g *int32
-			if err := rows.Scan(&l.LogID, &l.Database, &l.Origin, &l.Kind, &g, &l.Cycle, &l.StageADone, &l.NextHeight, &l.Compared, &l.Done, &l.Finding, &l.Detail, &l.Document, &l.UnreadableCycles, &l.CheckedAt); err != nil {
+			if err := rows.Scan(&l.LogID, &l.Database, &l.Origin, &l.Kind, &g, &l.Cycle, &l.StageADone, &l.NextHeight, &l.Compared, &l.Done, &l.Finding, &l.Detail, &l.Document, &l.UnreadableCycles, &l.CheckedAt,
+				&l.AuditSize, &l.AuditRoot, &l.AuditPos, &l.AuditFrontier, &l.HighSize, &l.HighRoot, &l.AlteredDetail, &l.AlteredAt); err != nil {
 				return err
 			}
 			l.Group = g
@@ -148,11 +150,14 @@ func (s PGStore) LogStates(ctx context.Context, db string) ([]LogState, error) {
 // SaveLog implements Store.
 func (s PGStore) SaveLog(ctx context.Context, term scheduler.Term, l LogState) error {
 	return s.write(ctx, term, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `INSERT INTO kingres_cp.ledger_audit_log (log_id, database_name, origin, kind, shard_group, cycle, stage_a_done, next_height, compared, done, finding, detail, document, unreadable_cycles, checked_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+		_, err := tx.Exec(ctx, `INSERT INTO kingres_cp.ledger_audit_log (log_id, database_name, origin, kind, shard_group, cycle, stage_a_done, next_height, compared, done, finding, detail, document, unreadable_cycles, checked_at,
+			audit_size, audit_root, audit_pos, audit_frontier, high_size, high_root, altered_detail, altered_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)
 			ON CONFLICT (log_id) DO UPDATE SET database_name = $2, origin = $3, kind = $4, shard_group = $5, cycle = $6, stage_a_done = $7, next_height = $8, compared = $9, done = $10,
-				finding = $11, detail = $12, document = $13, unreadable_cycles = $14, checked_at = $15`,
-			l.LogID, l.Database, l.Origin, l.Kind, l.Group, l.Cycle, l.StageADone, l.NextHeight, l.Compared, l.Done, l.Finding, l.Detail, nilIfEmpty(l.Document), l.UnreadableCycles, l.CheckedAt)
+				finding = $11, detail = $12, document = $13, unreadable_cycles = $14, checked_at = $15,
+				audit_size = $16, audit_root = $17, audit_pos = $18, audit_frontier = $19, high_size = $20, high_root = $21, altered_detail = $22, altered_at = $23`,
+			l.LogID, l.Database, l.Origin, l.Kind, l.Group, l.Cycle, l.StageADone, l.NextHeight, l.Compared, l.Done, l.Finding, l.Detail, nilIfEmpty(l.Document), l.UnreadableCycles, l.CheckedAt,
+			l.AuditSize, nilIfEmpty(l.AuditRoot), l.AuditPos, nilIfEmpty(l.AuditFrontier), l.HighSize, nilIfEmpty(l.HighRoot), l.AlteredDetail, l.AlteredAt)
 		return err
 	})
 }
@@ -162,4 +167,38 @@ func nilIfEmpty(b []byte) any {
 		return nil
 	}
 	return b
+}
+
+// Acknowledge implements Store.
+func (s PGStore) Acknowledge(ctx context.Context, term scheduler.Term, db string) (int, error) {
+	n := 0
+	err := s.write(ctx, term, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE kingres_cp.ledger_audit_log SET altered_detail = '', altered_at = NULL, high_size = 0, high_root = NULL
+			WHERE database_name = $1 AND altered_detail <> ''`, db)
+		n = int(tag.RowsAffected())
+		return err
+	})
+	if err == nil && n == 0 {
+		err = ErrNotFound
+	}
+	return n, err
+}
+
+// DeleteLogs implements Store.
+func (s PGStore) DeleteLogs(ctx context.Context, term scheduler.Term, ids []int64) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	return s.write(ctx, term, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `DELETE FROM kingres_cp.ledger_audit_log WHERE log_id = ANY($1)`, ids)
+		return err
+	})
+}
+
+// ClearRequest implements Store.
+func (s PGStore) ClearRequest(ctx context.Context, term scheduler.Term, at time.Time) error {
+	return s.write(ctx, term, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE kingres_cp.ledger_audit_setting SET run_requested_at = NULL WHERE run_requested_at <= $1`, at)
+		return err
+	})
 }

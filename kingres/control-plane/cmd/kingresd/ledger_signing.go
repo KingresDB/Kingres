@@ -361,7 +361,7 @@ func newLedgerParts(cfg config.Config, svc *cluster.Service, self string, log *s
 	if err != nil {
 		return nil, err
 	}
-	opsSvc.LedgerAnchors, opsSvc.LedgerReports = anchorsCheck(anch), reports
+	opsSvc.LedgerAnchors, opsSvc.LedgerReports, opsSvc.LedgerTerm = anchorsCheck(anch), reports, sched.Term
 	if err := addPartitionJobs(sched, opsSvc, sys, cfg.PartitionSchedulerInterval, log); err != nil {
 		return nil, err
 	}

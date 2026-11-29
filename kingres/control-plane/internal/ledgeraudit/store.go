@@ -73,6 +73,18 @@ type LogState struct {
 	Document         []byte
 	UnreadableCycles int
 	CheckedAt        *time.Time
+	// AuditSize and AuditRoot name the checkpoint that stage A audits in this cycle, AuditPos is how many of its leaves are audited and AuditFrontier the
+	// frontier of those leaves (ledgerlog.AuditResume).
+	AuditSize     int64
+	AuditRoot     []byte
+	AuditPos      int64
+	AuditFrontier []byte
+	// HighSize and HighRoot are the largest checkpoint of the log that an audit verified. They are never lowered; only an acknowledgement resets them.
+	HighSize int64
+	HighRoot []byte
+	// AlteredDetail is the first altered finding that nobody has acknowledged (empty: none). It keeps the critical alert whatever a later audit finds.
+	AlteredDetail string
+	AlteredAt     *time.Time
 }
 
 // Store keeps the state of the audit. Every write names the term and begins with its guard.
@@ -82,6 +94,8 @@ type Store interface {
 	UpdateSetting(ctx context.Context, term scheduler.Term, enabled *bool, interval *time.Duration) (Setting, error)
 	// RequestRun records that a run is wanted at now.
 	RequestRun(ctx context.Context, term scheduler.Term, now time.Time) error
+	// ClearRequest clears the request of a run that is not newer than at (the cycles it asked for have started).
+	ClearRequest(ctx context.Context, term scheduler.Term, at time.Time) error
 	Cycles(ctx context.Context) ([]Cycle, error)
 	// StartCycle starts the next cycle of a database.
 	StartCycle(ctx context.Context, term scheduler.Term, db, source string, now time.Time) (Cycle, error)
@@ -90,6 +104,11 @@ type Store interface {
 	// LogStates lists the states of the logs of one database ("" for all), ordered by log id.
 	LogStates(ctx context.Context, db string) ([]LogState, error)
 	SaveLog(ctx context.Context, term scheduler.Term, s LogState) error
+	// Acknowledge clears the unacknowledged altered findings of the logs of a database and resets their high-water marks (the current publication becomes the
+	// baseline). It returns how many logs had one; ErrNotFound when none had.
+	Acknowledge(ctx context.Context, term scheduler.Term, db string) (int, error)
+	// DeleteLogs removes the states of logs that no longer exist.
+	DeleteLogs(ctx context.Context, term scheduler.Term, ids []int64) error
 }
 
 // ErrNotFound: no such state.
@@ -211,5 +230,53 @@ func (m *Mem) SaveLog(_ context.Context, _ scheduler.Term, s LogState) error {
 		return m.Fail
 	}
 	m.logs[s.LogID] = s
+	return nil
+}
+
+// Acknowledge implements Store.
+func (m *Mem) Acknowledge(_ context.Context, _ scheduler.Term, db string) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.Fail != nil {
+		return 0, m.Fail
+	}
+	n := 0
+	for id, s := range m.logs {
+		if s.Database != db || s.AlteredDetail == "" {
+			continue
+		}
+		s.AlteredDetail, s.AlteredAt, s.HighSize, s.HighRoot = "", nil, 0, nil
+		m.logs[id] = s
+		n++
+	}
+	if n == 0 {
+		return 0, ErrNotFound
+	}
+	return n, nil
+}
+
+// DeleteLogs implements Store.
+func (m *Mem) DeleteLogs(_ context.Context, _ scheduler.Term, ids []int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.Fail != nil {
+		return m.Fail
+	}
+	for _, id := range ids {
+		delete(m.logs, id)
+	}
+	return nil
+}
+
+// ClearRequest implements Store.
+func (m *Mem) ClearRequest(_ context.Context, _ scheduler.Term, at time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.Fail != nil {
+		return m.Fail
+	}
+	if m.set.RunRequestedAt != nil && !m.set.RunRequestedAt.After(at) {
+		m.set.RunRequestedAt = nil
+	}
 	return nil
 }

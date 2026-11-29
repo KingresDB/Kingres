@@ -37,6 +37,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fault"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgerreport"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/scheduler"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlx"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/store"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
@@ -114,7 +115,9 @@ type Ops struct {
 	LedgerAudit func(ctx context.Context, db string) ([]string, error)
 	// LedgerAnchors is the check "anchors" of a verification: it verifies the anchors of a database (scope full or sinceLastVerified; sinceSize is the largest
 	// aggregate size that an earlier complete check covered) and returns the document with its evidence (nil: not supported). LedgerReports stores the result.
-	LedgerAnchors func(ctx context.Context, db, scope string, sinceSize int64) (api.LedgerAnchorsCheck, error)
+	LedgerAnchors func(ctx context.Context, db, scope string, sinceSize int64, previous map[int64]int64) (api.LedgerAnchorsCheck, error)
+	// LedgerTerm returns the term of the scheduler of this server; the report of a check is written under it, so that a deposed leader writes nothing (nil: no guard).
+	LedgerTerm func() (scheduler.Term, bool)
 	LedgerReports ledgerreport.Store
 	BundleDir     string
 	// Transfer configures the data transfer (contract 0.19.0); nil: this server does not offer it.

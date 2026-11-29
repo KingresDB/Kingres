@@ -42,6 +42,12 @@ func (t *Target) ReadBack(ctx context.Context, ev anchor.WORMEvidence) (ReadBack
 	if err != nil {
 		return out, err
 	}
+	if h.status == http.StatusNotFound {
+		// a HEAD has no body, so it cannot say what is missing (the version, the key or the bucket): a GET of the same version answers with the code
+		if g, gerr := t.get(ctx, "check-get", ev.Key, ev.VersionID); gerr == nil && g.status == http.StatusNotFound {
+			return out, t.s.statusError("check-get", g)
+		}
+	}
 	if h.status != http.StatusOK {
 		return out, t.s.statusError("check-head", h)
 	}

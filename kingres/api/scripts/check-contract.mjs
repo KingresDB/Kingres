@@ -388,7 +388,7 @@ const MUST_MENTION = {
   '0.13.0': ['certificateAuthorityUnavailable', 'failoverServer', 'taskId', 'additive'],
   '0.15.0': ['byDiskSize', 'RebalanceOptions', 'weight', 'RebalanceSettingsUpdate', 'excludeServerIds', 'drainServer', 'previewServerDrain', 'replicas_cannot_be_kept', 'RebalanceAutomaticSettings', 'rebalanceFailed', 'previewBucketSplit', 'splitBucket', 'bucket.split', 'splitting', 'listSchemas', 'distributeSchema', 'moveSchema', 'schema_pinned', 'ShardingMode', 'additive'],
   '0.17.0': ['getApproximateAggregates', 'configureApproximateAggregates', 'setTableStorage', 'setPartitionStorage', 'putPartitionPolicy', 'runPartitionPolicy', 'planPartitionPolicy', 'database.approximateAggregates', 'table.setStorage', 'partition.maintain', 'extension_missing', 'conversion_refused', 'partition_policy_conflict', 'partitionsAheadLow', 'additive'],
-  '0.37.0': ['getLedgerPublicationAudit', 'updateLedgerPublicationAudit', 'runLedgerPublicationAudit', 'listLedgerCheckReports', 'getLedgerCheckReport', 'ledgerPublicationAltered', 'ledgerPublicationUnreadable', 'anchors', 'incomplete', 'additive'],
+  '0.37.0': ['getLedgerPublicationAudit', 'updateLedgerPublicationAudit', 'runLedgerPublicationAudit', 'acknowledgeLedgerPublicationAlteration', 'listLedgerCheckReports', 'getLedgerCheckReport', 'ledgerPublicationAltered', 'ledgerPublicationUnreadable', 'anchors', 'incomplete', 'additive'],
   '0.35.0': ['getDatabaseExtensionCatalogue', 'planDatabaseExtensionSwitch', 'getDatabaseFeatureSet', 'installDatabaseExtension', 'setPreloadLibraries', 'checkPreloadLibraries', 'extension.install', 'preload.update', 'feature_locked', 'extension_not_listed', 'unsupported_operation', 'additive'],
   '0.18.0': ['abandonMapGroupBootstrap', 'skipped', 'mapGroup', 'additive'],
   '0.26.0': ['getCaEscrow', 'setCaEscrow', 'rotateCaEscrow', 'additive'],
@@ -777,6 +777,7 @@ for (const [name, props] of [['PlannedMove', schemas.PlannedMove?.properties], [
   const ADDED = {
     getLedgerPublicationAudit: ['get', 'kingres_readonly'], updateLedgerPublicationAudit: ['patch', 'kingres_admin'], runLedgerPublicationAudit: ['post', 'kingres_ops'],
     listLedgerCheckReports: ['get', 'kingres_readonly'], getLedgerCheckReport: ['get', 'kingres_readonly'],
+    acknowledgeLedgerPublicationAlteration: ['post', 'kingres_admin'],
   };
   for (const [id, [method, role]] of Object.entries(ADDED)) {
     const o = opById.get(id);
@@ -786,7 +787,7 @@ for (const [name, props] of [['PlannedMove', schemas.PlannedMove?.properties], [
     if (!opDesc(id).includes('0.37.0')) fail(id, 'the description must say "Added in 0.37.0"');
   }
   for (const k of ['ledgerPublicationAltered', 'ledgerPublicationUnreadable']) if (!(schemas.AlertKind?.enum ?? []).includes(k)) fail('AlertKind', 'missing ' + k);
-  for (const a of ['updateLedgerPublicationAudit', 'runLedgerPublicationAudit']) if (!(schemas.AuditAction?.enum ?? []).includes(a)) fail('AuditAction', 'missing ' + a);
+  for (const a of ['updateLedgerPublicationAudit', 'runLedgerPublicationAudit', 'acknowledgeLedgerPublicationAlteration']) if (!(schemas.AuditAction?.enum ?? []).includes(a)) fail('AuditAction', 'missing ' + a);
   if (JSON.stringify(schemas.LedgerAnchorCheckItem?.properties?.result?.enum) !== '["ok","failed","incomplete"]') fail('LedgerAnchorCheckItem', 'result must be ok, failed or incomplete');
   for (const n of ['checked', 'notChecked', 'problems']) if (!(schemas.LedgerAnchorCheckItem?.required ?? []).includes(n)) fail('LedgerAnchorCheckItem', n + ' must be required: every item says what it compared and what it did not');
   if (schemas.LedgerPublicationAuditUpdate?.additionalProperties !== false) fail('LedgerPublicationAuditUpdate', 'must be closed (additionalProperties: false)');

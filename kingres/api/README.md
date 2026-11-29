@@ -418,7 +418,7 @@ Tag `Extensions`: fourteen operations for phase 15 (`kingres/docs/design/extensi
 ### 0.37.0
 
 Revision (a placeholder number; renumbered when the line of work is merged) for phase 18 task 1: the check `anchors` of a ledger verification and the scheduled audit of the ledger publication. Summary for the panel:
-5 operations added (197 operations, 157 paths); two alert kinds and two audit actions added; **no change that is not additive**.
+6 operations added (198 operations, 158 paths); two alert kinds and three audit actions added; **no change that is not additive**.
 
 #### Breaking
 
@@ -426,13 +426,13 @@ None.
 
 #### Additive
 
-- Tag `Ledger` with `getLedgerPublicationAudit`, `updateLedgerPublicationAudit`, `runLedgerPublicationAudit`, `listLedgerCheckReports` and `getLedgerCheckReport`.
+- Tag `Ledger` with `getLedgerPublicationAudit`, `updateLedgerPublicationAudit`, `runLedgerPublicationAudit`, `acknowledgeLedgerPublicationAlteration`, `listLedgerCheckReports` and `getLedgerCheckReport`. An altered finding of the audit is sticky until the acknowledgement.
 - `LedgerVerifyRequest.checks` `anchors` is implemented: the task verifies the anchors of the database on the server and stores a report with its evidence (`listLedgerCheckReports` with the `taskId`). It no longer answers 422
   `unsupported_operation` on a server that anchors.
 - `AlertKind` has `ledgerPublicationAltered` and `ledgerPublicationUnreadable`; `ledgerPublicationBehind`, which was in the enum since 0.11.0 and never raised, is raised by the audit. `AuditAction` has the operation ids
-  `updateLedgerPublicationAudit` and `runLedgerPublicationAudit`.
+  `updateLedgerPublicationAudit`, `runLedgerPublicationAudit` and `acknowledgeLedgerPublicationAlteration`.
 - Schemas: `LedgerCheckProblem`, `LedgerAnchorCheckItem`, `LedgerAnchorsCheck`, `LedgerPublicationLogCheck`, `LedgerPublicationCheck`, `LedgerCheckReport`, `LedgerCheckReportPage`, `LedgerAuditDatabase`,
-  `LedgerPublicationAudit` and `LedgerPublicationAuditUpdate` (closed).
+  `LedgerPublicationAudit`, `LedgerPublicationAuditUpdate` and `LedgerPublicationAcknowledge` (closed).
 
 #### Documentation
 

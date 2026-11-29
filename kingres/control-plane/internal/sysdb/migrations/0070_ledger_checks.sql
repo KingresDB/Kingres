@@ -60,6 +60,19 @@ CREATE TABLE kingres_cp.ledger_audit_log (
     detail        text        NOT NULL DEFAULT '',
     document      jsonb,
     unreadable_cycles integer NOT NULL DEFAULT 0,
-    checked_at    timestamptz
+    checked_at    timestamptz,
+    -- the stage A audit of this cycle: the checkpoint being audited (size and root), the leaves audited so far and the frontier of those leaves, so that a
+    -- pass that is cut resumes where it stopped
+    audit_size     bigint      NOT NULL DEFAULT 0,
+    audit_root     bytea,
+    audit_pos      bigint      NOT NULL DEFAULT 0,
+    audit_frontier bytea,
+    -- the high-water mark: the largest checkpoint of the log that an audit verified (size and root); it is never lowered, so a publication that shrinks, is
+    -- emptied or is rolled back to an older state is found, and an acknowledgement is the only thing that resets it
+    high_size      bigint      NOT NULL DEFAULT 0,
+    high_root      bytea,
+    -- the first altered finding that nobody has acknowledged; it keeps the critical alert whatever a later audit finds
+    altered_detail text        NOT NULL DEFAULT '',
+    altered_at     timestamptz
 );
 CREATE INDEX ledger_audit_log_database ON kingres_cp.ledger_audit_log (database_name, log_id);

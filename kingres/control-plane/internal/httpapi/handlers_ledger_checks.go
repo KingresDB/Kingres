@@ -17,15 +17,17 @@ type LedgerAuditor interface {
 	Status(ctx context.Context) (api.LedgerPublicationAudit, error)
 	Update(ctx context.Context, in api.LedgerPublicationAuditUpdate) (api.LedgerPublicationAudit, error)
 	RunNow(ctx context.Context) (api.LedgerPublicationAudit, error)
+	Acknowledge(ctx context.Context, db, reason string) (api.LedgerPublicationAudit, error)
 }
 
 func (s *Server) ledgerCheckHandlers() map[string]handlerFunc {
 	return map[string]handlerFunc{
-		"getLedgerPublicationAudit":    s.getLedgerPublicationAudit,
-		"updateLedgerPublicationAudit": s.updateLedgerPublicationAudit,
-		"runLedgerPublicationAudit":    s.runLedgerPublicationAudit,
-		"listLedgerCheckReports":       s.listLedgerCheckReports,
-		"getLedgerCheckReport":         s.getLedgerCheckReport,
+		"getLedgerPublicationAudit":              s.getLedgerPublicationAudit,
+		"updateLedgerPublicationAudit":           s.updateLedgerPublicationAudit,
+		"runLedgerPublicationAudit":              s.runLedgerPublicationAudit,
+		"acknowledgeLedgerPublicationAlteration": s.acknowledgeLedgerPublicationAlteration,
+		"listLedgerCheckReports":                 s.listLedgerCheckReports,
+		"getLedgerCheckReport":                   s.getLedgerCheckReport,
 	}
 }
 
@@ -49,15 +51,39 @@ func (s *Server) getLedgerPublicationAudit(_ *call, w http.ResponseWriter, r *ht
 	return nil
 }
 
-func (s *Server) updateLedgerPublicationAudit(_ *call, w http.ResponseWriter, r *http.Request) error {
+func (s *Server) acknowledgeLedgerPublicationAlteration(c *call, w http.ResponseWriter, r *http.Request) error {
+	a, err := s.needLedgerAuditor()
+	if err != nil {
+		return err
+	}
+	pp := newParams(r)
+	db := pp.pathName("databaseName")
+	if p := pp.err(); p != nil {
+		return p
+	}
+	var req api.LedgerPublicationAcknowledge
+	if err := s.bodyClosed(w, r, &req); err != nil {
+		return err
+	}
+	c.addDetails(map[string]any{"databaseName": db, "reason": req.Reason})
+	out, err := a.Acknowledge(r.Context(), db, req.Reason)
+	if err != nil {
+		return s.publicationProblem(r, err)
+	}
+	s.writeJSON(w, r, http.StatusOK, out)
+	return nil
+}
+
+func (s *Server) updateLedgerPublicationAudit(c *call, w http.ResponseWriter, r *http.Request) error {
 	a, err := s.needLedgerAuditor()
 	if err != nil {
 		return err
 	}
 	var req api.LedgerPublicationAuditUpdate
-	if err := s.body(w, r, &req); err != nil {
+	if err := s.bodyClosed(w, r, &req); err != nil {
 		return err
 	}
+	c.addDetails(map[string]any{"enabled": req.Enabled, "intervalSeconds": req.IntervalSeconds})
 	out, err := a.Update(r.Context(), req)
 	if err != nil {
 		return s.publicationProblem(r, err)
@@ -66,11 +92,12 @@ func (s *Server) updateLedgerPublicationAudit(_ *call, w http.ResponseWriter, r 
 	return nil
 }
 
-func (s *Server) runLedgerPublicationAudit(_ *call, w http.ResponseWriter, r *http.Request) error {
+func (s *Server) runLedgerPublicationAudit(c *call, w http.ResponseWriter, r *http.Request) error {
 	a, err := s.needLedgerAuditor()
 	if err != nil {
 		return err
 	}
+	c.addDetails(map[string]any{"requested": true})
 	out, err := a.RunNow(r.Context())
 	if err != nil {
 		return s.publicationProblem(r, err)

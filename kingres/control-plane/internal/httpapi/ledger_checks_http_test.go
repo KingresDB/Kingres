@@ -22,6 +22,7 @@ import (
 type fakeAuditor struct {
 	update api.LedgerPublicationAuditUpdate
 	runs   int
+	acked  string
 	fail   error
 }
 
@@ -38,6 +39,11 @@ func (f *fakeAuditor) Status(context.Context) (api.LedgerPublicationAudit, error
 
 func (f *fakeAuditor) Update(_ context.Context, in api.LedgerPublicationAuditUpdate) (api.LedgerPublicationAudit, error) {
 	f.update = in
+	return f.state(), f.fail
+}
+
+func (f *fakeAuditor) Acknowledge(_ context.Context, db, reason string) (api.LedgerPublicationAudit, error) {
+	f.acked = db + ":" + reason
 	return f.state(), f.fail
 }
 
@@ -105,6 +111,17 @@ func TestLedgerAuditOperationsMatchTheContractAndAreAnsweredByTheLeader(t *testi
 	if fake.update.Enabled == nil || *fake.update.Enabled || fake.update.IntervalSeconds == nil || *fake.update.IntervalSeconds != 600 || fake.runs != 1 {
 		t.Errorf("what reached the service: %+v runs %d", fake.update, fake.runs)
 	}
+	w = e.do(req{method: "POST", path: "/api/v1/databases/shop/ledger/publication/audit/acknowledge", bearer: admin, body: map[string]any{"reason": "restored from the backup of Monday"}})
+	if w.Code != 200 || fake.acked != "shop:restored from the backup of Monday" {
+		t.Fatalf("acknowledge: %d %s %q", w.Code, w.Body.String(), fake.acked)
+	}
+	if err := chk.validateResponse("acknowledgeLedgerPublicationAlteration", "200", w.Body.Bytes()); err != nil {
+		t.Errorf("acknowledge does not match the contract: %v", err)
+	}
+	// the bodies are closed: an unknown member is a 400, not a silent no-op
+	wantProblem(t, e.do(req{method: "POST", path: "/api/v1/databases/shop/ledger/publication/audit/acknowledge", bearer: admin, body: map[string]any{"reason": "x", "extra": 1}}), 400, "validation_failed")
+	wantProblem(t, e.do(req{method: "PATCH", path: "/api/v1/ledger/publication/audit", bearer: admin, body: map[string]any{"intervalSecond": 600}}), 400, "validation_failed")
+	wantProblem(t, e.do(req{method: "POST", path: "/api/v1/databases/shop/ledger/publication/audit/acknowledge", bearer: opsTok, body: map[string]any{"reason": "x"}}), 403, "forbidden")
 	// the filters and the cursor
 	w = e.do(req{method: "GET", path: "/api/v1/databases/shop/ledger/check-reports?kind=publication", bearer: ro})
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"kind":"publication"`) || strings.Contains(w.Body.String(), `"kind":"anchors"`) {

@@ -165,14 +165,15 @@ func TestCheckPublicationThatChangedSinceTheAnchorFails(t *testing.T) {
 	wantItem(t, e.check(CheckOptions{}), api.CheckFailed, CodeCheckpointChanged)
 }
 
-func TestCheckCheckpointThatIsNotStoredAnyMoreIsIncomplete(t *testing.T) {
+// M1: the thinning rule keeps the checkpoints that an anchor names, so one that is missing is missing, not thinned.
+func TestCheckCheckpointOfAnAnchorThatIsNotStoredIsFailedNotThinned(t *testing.T) {
 	e := newEnv(t)
 	e.anchoredWorm()
 	e.withSources(func(c *CheckSources) {
 		c.Checkpoint = func(context.Context, string, int64) ([]byte, bool, error) { return nil, false, nil }
 	})
-	it := wantItem(t, e.check(CheckOptions{}), api.CheckIncomplete, CodeCheckpointGone)
-	if !strings.Contains(strings.Join(it.NotChecked, " "), "no longer stored") {
+	it := wantItem(t, e.check(CheckOptions{}), api.CheckFailed, CodeCheckpointGone)
+	if !strings.Contains(strings.Join(it.NotChecked, " "), "is not stored") || strings.Contains(it.Problems[0].Detail, "thinned after") {
 		t.Errorf("the item does not say what was not compared: %v", it.NotChecked)
 	}
 }

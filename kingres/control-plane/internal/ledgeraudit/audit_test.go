@@ -94,6 +94,8 @@ type source struct {
 	chains map[int32]*chain
 	err    error
 	reads  int
+	// extra makes an answer to a read of blocks longer than what was asked for.
+	extra int
 }
 
 func (s *source) Groups(context.Context, string) ([]ledgerround.Group, error) {
@@ -116,7 +118,7 @@ func (s *source) Read(_ context.Context, g ledgerround.Group, req ledgerround.Re
 	c := s.chains[g.ID]
 	if req.Op == ledgerround.OpEntries {
 		var out ledgerround.ReadResponse
-		for i := int(req.From); i < len(c.blocks) && i < int(req.From)+req.Max; i++ {
+		for i := int(req.From); i < len(c.blocks) && i < int(req.From)+req.Max+s.extra; i++ {
 			out.Entries = append(out.Entries, ledgerround.EntryRow{Height: int64(i), Entry: c.entry(i)})
 		}
 		return out, nil
@@ -191,7 +193,8 @@ type env struct {
 	clock   *clock
 	svc     *Service
 	signer  ledgerkeys.Signer
-	pubs    []ed25519.PublicKey
+	keys    []ledgerkeys.TrustKey
+	keysErr error
 	dbs     []string
 	chains  map[string]*chain
 	logs    map[string]ledgerpub.LogRow
@@ -202,6 +205,9 @@ type env struct {
 type pubView struct {
 	*ledgerpub.MemStore
 	tilesErr error
+	// logsHook and cpHook change what the audit is told about the publication (a wiped or rolled back one) without touching the stored tiles.
+	logsHook func([]ledgerpub.LogRow) []ledgerpub.LogRow
+	cpHook   func(ledgerpub.Checkpoint, error) (ledgerpub.Checkpoint, error)
 }
 
 type failingTiles struct{ err error }
@@ -228,7 +234,7 @@ func newEnv(t *testing.T, budget int64) *env {
 		t.Fatal(err)
 	}
 	e := &env{t: t, pub: ledgerpub.NewMemStore(term), src: &source{chains: map[int32]*chain{}}, store: NewMem(), reports: &ledgerreport.Mem{},
-		alerts: &alerts{open: map[[2]string]string{}}, clock: &clock{t: time.Unix(1_800_000_000, 0).UTC()}, signer: sg, pubs: []ed25519.PublicKey{sg.Public()},
+		alerts: &alerts{open: map[[2]string]string{}}, clock: &clock{t: time.Unix(1_800_000_000, 0).UTC()}, signer: sg, keys: []ledgerkeys.TrustKey{{Name: "k1", Public: sg.Public(), NotBefore: ptr(time.Unix(1_800_000_000, 0).UTC().Add(-24 * time.Hour))}},
 		dbs: []string{"shop"}, chains: map[string]*chain{}, logs: map[string]ledgerpub.LogRow{}, budget: budget}
 	e.pub.Clock = e.clock.Now
 	e.pubView = pubView{MemStore: e.pub}
@@ -241,7 +247,7 @@ func (e *env) build() {
 	cfg := Config{
 		Store: e.store, Pub: &e.pubView, Source: e.src, Reports: e.reports,
 		Databases: func(context.Context) ([]string, error) { return e.dbs, nil },
-		Pubs:      func(context.Context) ([]ed25519.PublicKey, error) { return e.pubs, nil },
+		Keys:      func(context.Context) ([]ledgerkeys.TrustKey, error) { return e.keys, e.keysErr },
 		Term:      func() (scheduler.Term, bool) { return term, true },
 		Clock:     e.clock.Now, Alert: e.alerts.Alert, OpenAlerts: e.alerts.Open, Budget: e.budget,
 		PublishInterval: func(context.Context) (time.Duration, error) { return time.Minute, nil },
@@ -426,11 +432,31 @@ func TestAlteredTileRaisesACriticalAlertAndFailsTheReport(t *testing.T) {
 	if got := e.alerts.sev(AlertAltered, "database:shop|group:0"); got != "critical" {
 		t.Fatalf("alert severity %q, open %v", got, e.alerts.open)
 	}
-	// the tile is back: the next audit clears the alert
+	// the tile is back: the finding is sticky, the alert stays critical and the report says why, until an administrator acknowledges it (H2)
 	raw.Corrupt(key, good)
 	e.nextCycle("shop")
-	if r := e.lastReport(); r.Result != api.CheckOK || e.alerts.count() != 0 {
-		t.Errorf("%+v %v", r, e.alerts.open)
+	r = e.lastReport()
+	if r.Result != api.CheckFailed || !strings.Contains(codesOf(r.Publication.Logs[0]), "altered_unacknowledged") || e.alerts.sev(AlertAltered, "database:shop|group:0") != "critical" {
+		t.Fatalf("a clean audit after an altered one cleared it: %+v %v", r, e.alerts.open)
+	}
+	st, _ := e.svc.Status(bg)
+	if st.Databases[0].Altered != 1 {
+		t.Errorf("the status: %+v", st.Databases[0])
+	}
+	if _, err := e.svc.Acknowledge(bg, "shop", " "); err == nil {
+		t.Error("an acknowledgement without a reason was accepted")
+	}
+	e.clock.Add(time.Second)
+	if _, err := e.svc.Acknowledge(bg, "shop", "the tile was restored from the backup of Monday"); err != nil {
+		t.Fatal(err)
+	}
+	e.clock.Add(time.Second)
+	e.cycle("shop")
+	if r := e.lastReport(); r.Result != api.CheckOK || r.Source != api.CheckSourceRequested || e.alerts.count() != 0 {
+		t.Errorf("after the acknowledgement: %+v %v", r, e.alerts.open)
+	}
+	if _, err := e.svc.Acknowledge(bg, "shop", "again"); err == nil {
+		t.Error("an acknowledgement with nothing to acknowledge was accepted")
 	}
 }
 
@@ -564,40 +590,76 @@ func TestACheckpointSignedByAKeyOfNoOneIsAltered(t *testing.T) {
 	e := newEnv(t, 0)
 	e.publish("shop", 0, newChain(1, 10))
 	pub, _, _ := ed25519.GenerateKey(nil)
-	e.pubs = []ed25519.PublicKey{pub}
+	e.keys = []ledgerkeys.TrustKey{{Name: "other", Public: pub}}
 	e.cycle("shop")
 	if l := e.logCheck(e.lastReport(), FindingAltered); !strings.Contains(codesOf(l), "checkpoint_signature_invalid") {
 		t.Errorf("%+v", l)
 	}
-	// without a key set the signature is said to be unchecked, never ok
-	e2 := newEnv(t, 0)
-	e2.publish("shop", 0, newChain(1, 10))
-	e2.pubs = nil
-	e2.cycle("shop")
-	l := e2.lastReport().Publication.Logs[0]
-	if !strings.Contains(strings.Join(l.NotChecked, " "), "signature of the checkpoint") {
-		t.Errorf("%+v", l.NotChecked)
+}
+
+// M5: no key set, an unreadable one or a missing one is never a pass; a signature counts only for a key that was not revoked, was active when it was signed
+// and is not retired below the size.
+func TestAKeySetThatCannotBeReadIsNotAPassAndOnlyAKeyThatCountsVouches(t *testing.T) {
+	for name, set := range map[string]func(e *env){
+		"empty":   func(e *env) { e.keys = nil },
+		"error":   func(e *env) { e.keysErr = errors.New("the system database is down") },
+		"nilconf": func(e *env) { e.svc.cfg.Keys = nil },
+	} {
+		e := newEnv(t, 0)
+		e.publish("shop", 0, newChain(1, 10))
+		set(e)
+		e.cycle("shop")
+		r := e.lastReport()
+		l := e.logCheck(r, FindingUnreadable)
+		if r.Result != api.CheckIncomplete || !strings.Contains(codesOf(l), "keys_unreadable") {
+			t.Errorf("%s: %s %+v", name, r.Result, l)
+		}
+		if got := e.alerts.sev(AlertUnreadable, "database:shop|group:0"); got != "warning" {
+			t.Errorf("%s: alert %q", name, got)
+		}
+	}
+	notYet := time.Unix(1_800_000_000, 0).UTC().Add(48 * time.Hour)
+	small := uint64(3)
+	for name, mut := range map[string]func(k *ledgerkeys.TrustKey){
+		"revoked":     func(k *ledgerkeys.TrustKey) { k.Revoked = true },
+		"not yet":     func(k *ledgerkeys.TrustKey) { k.NotBefore = &notYet },
+		"retired low": func(k *ledgerkeys.TrustKey) { k.MaxTreeSize = &small },
+	} {
+		e := newEnv(t, 0)
+		e.publish("shop", 0, newChain(1, 10))
+		mut(&e.keys[0])
+		e.cycle("shop")
+		l := e.logCheck(e.lastReport(), FindingBehind)
+		if !strings.Contains(codesOf(l), "checkpoint_signature_not_trusted") {
+			t.Errorf("%s: %+v", name, l)
+		}
 	}
 }
 
 func TestWorkIsBoundedPerPassAndAnotherLeaderContinues(t *testing.T) {
 	e := newEnv(t, 100)
 	e.publish("shop", 0, newChain(1, 450))
-	passes := 0
-	for i := 0; i < 3; i++ {
+	// stage A audits 100 leaves a pass and keeps the frontier; stage B starts after it, so the first passes read nothing of the database
+	for i := 0; i < 5; i++ {
 		if err := e.svc.Pass(bg, term); err != nil {
 			t.Fatal(err)
 		}
-		passes++
-		if reads := e.src.reads; i == 0 && reads > 6 {
-			t.Errorf("the first pass read %d times: the work is not bounded", reads)
-		}
+	}
+	if e.src.reads > 3 {
+		t.Errorf("the first passes read the database %d times: the work is not bounded", e.src.reads)
+	}
+	st, _ := e.store.LogStates(bg, "shop")
+	if st[0].AuditPos != 450 || !st[0].StageADone {
+		t.Fatalf("stage A after five passes of 100: %+v", st[0])
+	}
+	if err := e.svc.Pass(bg, term); err != nil {
+		t.Fatal(err)
 	}
 	cs, _ := e.store.Cycles(bg)
 	if len(cs) != 1 || !cs[0].Running() {
-		t.Fatalf("the cycle should still run after %d bounded passes: %+v", passes, cs)
+		t.Fatalf("the cycle should still run: %+v", cs)
 	}
-	st, _ := e.store.LogStates(bg, "shop")
+	st, _ = e.store.LogStates(bg, "shop")
 	if st[0].Compared == 0 || st[0].Compared >= 450 {
 		t.Fatalf("progress %d of 450", st[0].Compared)
 	}
@@ -728,11 +790,11 @@ func TestADatabaseWithoutPublishedLogsIsSkippedAndAGoneDatabaseClearsItsAlerts(t
 			t.Error("a cycle for a database with no log")
 		}
 	}
-	// the database no longer has a ledger: its alert goes
+	// the database no longer has the ledger on: an altered finding is not cleared by that (L8), and a finding that is not sticky would go with the log
 	e.dbs = []string{"empty"}
 	_ = e.svc.Pass(bg, term)
-	if e.alerts.count() != 0 {
-		t.Errorf("%v", e.alerts.open)
+	if e.alerts.count() != 1 {
+		t.Errorf("switching the ledger off cleared the alert: %v", e.alerts.open)
 	}
 }
 

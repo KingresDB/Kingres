@@ -41,6 +41,8 @@ type Store interface {
 	Put(ctx context.Context, term scheduler.Term, r api.LedgerCheckReport) (api.LedgerCheckReport, error)
 	Get(ctx context.Context, database string, id int64) (api.LedgerCheckReport, error)
 	List(ctx context.Context, f Filter) ([]api.LedgerCheckReport, error)
+	// Prune keeps the newest keep reports of each kind of a database and deletes the others (under the term when it is not zero).
+	Prune(ctx context.Context, term scheduler.Term, database string, keep int) error
 }
 
 // SysFunc runs f with a service connection to the system database.
@@ -157,13 +159,15 @@ func (s PG) List(ctx context.Context, f Filter) ([]api.LedgerCheckReport, error)
 type Mem struct {
 	mu   sync.Mutex
 	rows []api.LedgerCheckReport
+	next int64
 }
 
 // Put implements Store.
 func (m *Mem) Put(_ context.Context, _ scheduler.Term, r api.LedgerCheckReport) (api.LedgerCheckReport, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	r.ID = int64(len(m.rows) + 1)
+	m.next++
+	r.ID = m.next
 	if r.StartedAt.IsZero() {
 		r.StartedAt = time.Now().UTC()
 	}
@@ -200,4 +204,45 @@ func (m *Mem) List(_ context.Context, f Filter) ([]api.LedgerCheckReport, error)
 		}
 	}
 	return out, nil
+}
+
+// Prune implements Store.
+func (s PG) Prune(ctx context.Context, term scheduler.Term, database string, keep int) error {
+	return s.Sys(ctx, func(c *pgx.Conn) error {
+		tx, err := c.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+		if term != 0 {
+			if err := term.Guard(ctx, tx); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM kingres_cp.ledger_check_report WHERE database_name = $1 AND id IN (
+			SELECT id FROM (SELECT id, row_number() OVER (PARTITION BY kind ORDER BY id DESC) AS n FROM kingres_cp.ledger_check_report WHERE database_name = $1) x WHERE n > $2)`, database, keep); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	})
+}
+
+// Prune implements Store.
+func (m *Mem) Prune(_ context.Context, _ scheduler.Term, database string, keep int) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	seen := map[string]int{}
+	var kept []api.LedgerCheckReport
+	for i := len(m.rows) - 1; i >= 0; i-- {
+		r := m.rows[i]
+		if r.DatabaseName == database {
+			seen[r.Kind]++
+			if seen[r.Kind] > keep {
+				continue
+			}
+		}
+		kept = append([]api.LedgerCheckReport{r}, kept...)
+	}
+	m.rows = kept
+	return nil
 }

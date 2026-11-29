@@ -12,6 +12,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgerreport"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/scheduler"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/store"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
@@ -46,31 +47,41 @@ func anchorsSummary(c api.LedgerAnchorsCheck, result string) string {
 			incomplete++
 		}
 	}
-	return fmt.Sprintf("%s: %d anchor(s) verified, %d failed, %d incomplete (not ok: an input was missing), %d checkpoint(s) covered", result, ok, failed, incomplete, c.CheckpointsChecked)
+	s := fmt.Sprintf("%s: %d anchor(s) verified, %d failed, %d incomplete (not ok: an input was missing), %d checkpoint(s) covered", result, ok, failed, incomplete, c.CheckpointsChecked)
+	if c.Truncated {
+		s += "; more anchor records exist than one run reads: only the newest were checked, the older ones were not"
+	}
+	return s
 }
 
 // stepAnchorsCheck runs the check "anchors" for a verification task, stores its report and returns the findings that fail the task (a failed item;
 // an incomplete item does not fail the task, and is never reported as ok: the report and the detail of the task say so).
 func (o *Ops) stepAnchorsCheck(ctx context.Context, env *task.Env, p verifyParams) ([]string, error) {
 	started := time.Now().UTC()
+	// what the last check with the result ok saw: the largest size it covered, and the largest anchored size of each target (a lower one now is a finding)
 	var since int64
-	if p.Scope == "sinceLastVerified" {
-		prev, err := o.LedgerReports.List(ctx, ledgerreport.Filter{Database: p.Database, Kind: api.CheckKindAnchors, Limit: 20})
-		if err != nil {
-			return nil, err
-		}
-		for _, r := range prev {
-			if r.Result == api.CheckOK && r.Anchors != nil {
-				for _, it := range r.Anchors.Items {
-					if it.AggregateSize > since {
-						since = it.AggregateSize
-					}
+	previous := map[int64]int64{}
+	prev, err := o.LedgerReports.List(ctx, ledgerreport.Filter{Database: p.Database, Kind: api.CheckKindAnchors, Limit: 20})
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range prev {
+		if r.Result == api.CheckOK && r.Anchors != nil {
+			for _, it := range r.Anchors.Items {
+				if it.AggregateSize > since {
+					since = it.AggregateSize
 				}
-				break
+				if it.TargetID != nil && it.AnchorID != nil && it.AggregateSize > previous[*it.TargetID] {
+					previous[*it.TargetID] = it.AggregateSize
+				}
 			}
+			break
 		}
 	}
-	doc, err := o.LedgerAnchors(ctx, p.Database, p.Scope, since)
+	if p.Scope != "sinceLastVerified" {
+		since = 0
+	}
+	doc, err := o.LedgerAnchors(ctx, p.Database, p.Scope, since, previous)
 	if err != nil {
 		return nil, err
 	}
@@ -78,10 +89,19 @@ func (o *Ops) stepAnchorsCheck(ctx context.Context, env *task.Env, p verifyParam
 	tid := env.Task.ID
 	rep := api.LedgerCheckReport{DatabaseName: p.Database, Kind: api.CheckKindAnchors, Source: api.CheckSourceTask, TaskID: &tid, Result: res,
 		Summary: anchorsSummary(doc, res), StartedAt: started, FinishedAt: time.Now().UTC(), Anchors: &doc}
-	stored, err := o.LedgerReports.Put(ctx, 0, rep)
+	var term scheduler.Term
+	if o.LedgerTerm != nil {
+		t, ok := o.LedgerTerm()
+		if !ok {
+			return nil, errors.New("this server no longer holds the term of the manager leader, so the report is not written; start the verification again")
+		}
+		term = t
+	}
+	stored, err := o.LedgerReports.Put(ctx, term, rep)
 	if err != nil {
 		return nil, err
 	}
+	_ = o.LedgerReports.Prune(ctx, term, p.Database, 200)
 	_ = env.SetDetail(ctx, fmt.Sprintf("Anchors check report %d: %s", stored.ID, rep.Summary))
 	var findings []string
 	for _, it := range doc.Items {

@@ -5253,7 +5253,7 @@ paths:
         Added in 0.37.0 (phase 18). The manager leader re-reads the published logs of every database with a ledger on a schedule (tiles, entry bundles, stored checkpoints and their signatures) and
         compares them with the database's own chain, block by block from block 0, in passes of bounded work. This answer says whether the audit is on, its interval, whether a run was requested, when the
         next one is due, and for every database the state of its cycle, the result of the last complete cycle (`lastReportId` names its report, see `getLedgerCheckReport`) and how many logs are
-        altered, behind or unreadable now. The alerts `ledgerPublicationAltered` (`critical`), `ledgerPublicationBehind` (`warning`) and `ledgerPublicationUnreadable` (`warning`, `critical` after three
+        altered (unacknowledged), behind or unreadable now. The alerts `ledgerPublicationAltered` (`critical`, sticky until acknowledged), `ledgerPublicationBehind` (`warning`) and `ledgerPublicationUnreadable` (`warning`, `critical` after three
         cycles in a row) follow these findings. The state is the leader's, so a request to another server is answered by the leader.
       tags: [Ledger]
       x-required-role: kingres_readonly
@@ -5318,6 +5318,39 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /databases/{databaseName}/ledger/publication/audit/acknowledge:
+    parameters:
+      - $ref: '#/components/parameters/DatabaseName'
+    post:
+      operationId: acknowledgeLedgerPublicationAlteration
+      summary: Acknowledge an altered finding of the audit of the publication
+      description: |
+        Added in 0.37.0. An `altered` finding of the audit (`ledgerPublicationAltered`, critical) is sticky: it stays, and so does the alert, whatever a later audit finds (clean,
+        unreadable or behind), until an administrator acknowledges it here. The acknowledgement clears the unacknowledged findings of the logs of the database and resets their
+        high-water marks, so the next audit (asked for at once) takes the publication as it is now for the baseline; it repairs nothing and hides nothing: the operation is audited by
+        its id with the reason, and the earlier reports stay. Use it after the cause is known (a restore, a repair), never to silence an alert whose cause is not. 409 `conflict`
+        when no log of the database has such a finding; 404 for an unknown database; 400 `validation_failed` for a reason that is empty or longer than 200 characters.
+      tags: [Ledger]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LedgerPublicationAcknowledge' }
+      responses:
+        '200':
+          description: The audit after the acknowledgement.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LedgerPublicationAudit' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
   /databases/{databaseName}/ledger/check-reports:
@@ -12942,6 +12975,7 @@ components:
         - generateLedgerDigest
         - startLedgerVerification
         - updateLedgerPublicationAudit
+        - acknowledgeLedgerPublicationAlteration
         - runLedgerPublicationAudit
         - executeQuery
         - acknowledgeAlert
@@ -15026,7 +15060,7 @@ components:
         altered:
           type: integer
           format: int32
-          description: Logs altered now.
+          description: Logs with an altered finding that nobody has acknowledged (it stays until `acknowledgeLedgerPublicationAlteration`, whatever a later audit finds).
         behind: { type: integer, format: int32 }
         unreadable: { type: integer, format: int32 }
     LedgerPublicationAudit:
@@ -15044,6 +15078,16 @@ components:
         databases:
           type: array
           items: { $ref: '#/components/schemas/LedgerAuditDatabase' }
+    LedgerPublicationAcknowledge:
+      type: object
+      additionalProperties: false
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: Why the finding is accepted (what happened); it is part of the audit entry.
     LedgerPublicationAuditUpdate:
       type: object
       additionalProperties: false

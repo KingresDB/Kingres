@@ -140,3 +140,8 @@ type LedgerPublicationAuditUpdate struct {
 	Enabled         *bool `json:"enabled"`
 	IntervalSeconds *int  `json:"intervalSeconds"`
 }
+
+// LedgerPublicationAcknowledge is the body of acknowledgeLedgerPublicationAlteration.
+type LedgerPublicationAcknowledge struct {
+	Reason string `json:"reason"`
+}

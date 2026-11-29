@@ -5,7 +5,7 @@ package main
 
 import (
 	"context"
-	"crypto/ed25519"
+
 	"errors"
 	"log/slog"
 	"time"
@@ -15,6 +15,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgeranchor"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgeraudit"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgerkeys"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgerpub"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgerreport"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgerround"
@@ -49,16 +50,16 @@ func newLedgerChecks(sys func(ctx context.Context, f func(c *pgx.Conn) error) er
 	})
 	a, err := ledgeraudit.New(ledgeraudit.Config{
 		Store: ledgeraudit.PGStore{Sys: sys}, Pub: pub, Source: src, Reports: reports, Databases: dbs, Term: sched.Term, Log: log.With("component", "ledger-audit"),
-		Pubs: func(ctx context.Context) ([]ed25519.PublicKey, error) {
+		Keys: func(ctx context.Context) ([]ledgerkeys.TrustKey, error) {
 			pc, err := keys.Publication(ctx)
 			if err != nil {
 				return nil, err
 			}
-			var out []ed25519.PublicKey
-			for _, k := range pc.Set {
-				out = append(out, k.Public)
+			if len(pc.Set) == 0 {
+				return nil, nil
 			}
-			return out, nil
+			// the keys as the trust file lists them: with their standing (revoked, not before, the bound of a retired key)
+			return ledgerkeys.TrustEntries(pc.Set, ledgerkeys.TrustOptions{})
 		},
 		PublishInterval: func(ctx context.Context) (time.Duration, error) {
 			pc, err := keys.Publication(ctx)
@@ -100,8 +101,8 @@ func newLedgerChecks(sys func(ctx context.Context, f func(c *pgx.Conn) error) er
 func isNotFound(err error) bool { return errors.Is(err, ledgerpub.ErrNotFound) }
 
 // anchorsCheck adapts the check of the anchoring service to the operation of ops.
-func anchorsCheck(a *ledgeranchor.Service) func(ctx context.Context, db, scope string, sinceSize int64) (api.LedgerAnchorsCheck, error) {
-	return func(ctx context.Context, db, scope string, sinceSize int64) (api.LedgerAnchorsCheck, error) {
-		return a.CheckAnchors(ctx, db, ledgeranchor.CheckOptions{Scope: scope, SinceSize: sinceSize})
+func anchorsCheck(a *ledgeranchor.Service) func(ctx context.Context, db, scope string, sinceSize int64, previous map[int64]int64) (api.LedgerAnchorsCheck, error) {
+	return func(ctx context.Context, db, scope string, sinceSize int64, previous map[int64]int64) (api.LedgerAnchorsCheck, error) {
+		return a.CheckAnchors(ctx, db, ledgeranchor.CheckOptions{Scope: scope, SinceSize: sinceSize, Previous: previous})
 	}
 }
