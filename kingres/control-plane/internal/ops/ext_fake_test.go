@@ -209,7 +209,9 @@ type fakePreloadBackend struct {
 	restarts   []int
 	failOld    map[int]bool   // instance -> it does not come back with a list that lacks fxlib2 (the old list)
 	failWith   map[int]string // instance -> a library that keeps it from coming back; "*" for always
-	log        *[]string
+	// onRestartFail is called when a restart fails (a test starts its failover there).
+	onRestartFail func()
+	log           *[]string
 }
 
 func (b *fakePreloadBackend) Library(_ context.Context, n string) (instance.LibraryFile, error) {
@@ -261,6 +263,9 @@ func (b *fakePreloadBackend) Restart(_ context.Context, id int) error {
 		return errors.New("the instance did not come back with the old list")
 	}
 	if lib := b.failWith[id]; lib == "*" || (lib != "" && containsLib(b.extra, lib)) {
+		if b.onRestartFail != nil {
+			b.onRestartFail()
+		}
 		return errors.New("the instance did not come back")
 	}
 	b.f.mu.Lock()
@@ -363,7 +368,8 @@ func newExtCluster(t *testing.T, ids ...string) *extCluster {
 				return nil
 			},
 			preloadStoreOverride: c.store, preloadTopologyOverride: fakeTopology{ins: topo}, preloadBackendOverride: be,
-			databaseNamesOverride: func(context.Context) ([]string, error) { return []string{"postgres", "shop"}, nil }}
+			preloadFailoverOverride: func(context.Context) (string, error) { return "", nil },
+			databaseNamesOverride:   func(context.Context) ([]string, error) { return []string{"postgres", "shop"}, nil }}
 		o.Fanout = extFanout{c: c, self: id}
 		c.ops[id] = o
 	}
