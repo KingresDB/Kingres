@@ -82,7 +82,7 @@ Target: Ubuntu 24.04, amd64. Everything below was run on Windows 11 with WSL2
 ## What the package contains
 
 - The PostgreSQL based server of the major that was built (18.7 or 19.0: `postgres`,
-  `initdb`, `pg_ctl`, ...), its client programs, all contrib modules, and the five
+  `initdb`, `pg_ctl`, ...), its client programs, the contrib modules whose build options are on (not `sepgsql`, which needs `-Dselinux`; `xml2` is built without libxslt, so its XSLT function is compiled out), and the five
   KingresDB extensions: `kingres_columnar`, `kingres_ledger`, `kingres_shard`,
   `kingres_sketch` and `kingres_timepart` (`share/BUILD-INFO` lists them and
   their versions; the build stops when an extension of the source tree is not
@@ -105,9 +105,9 @@ Target: Ubuntu 24.04, amd64. Everything below was run on Windows 11 with WSL2
   that names `shared_preload_libraries`. `kingres_shard` and `kingres_ledger`
   are preloaded too; `kingres_sketch` and `kingres_timepart` need no preload.
 - Two modules of PostgreSQL that the product relies on, `pg_stat_statements` and
-  `plpgsql`, are part of "all contrib modules" and of the server and are shipped
+  `plpgsql`, are part of the contrib modules that are built and of the server and are shipped
   for both majors without any extra step: `build.sh` builds with meson, which builds
-  every contrib module and PL/pgSQL (nothing in `meson_opts` leaves one out), and the
+  every contrib module whose build option is on and PL/pgSQL (`-Dselinux=disabled` leaves out `sepgsql` and `-Dlibxslt=disabled` the XSLT function of `xml2`; read from `contrib/sepgsql/meson.build` and `contrib/xml2/xslt_proc.c`, not from a package listing), and the
   deb and the image take the whole staged tree. `build.sh` also **stops** when the
   control file, an install script or the library (`pg_stat_statements.so`,
   `plpgsql.so`) of either is missing from the staged tree. `test/lib.sh`

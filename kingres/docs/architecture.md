@@ -488,6 +488,114 @@ Open decisions for the owner (each with its recommendation):
 
 The design is written when the owner has answered D1 to D3.
 
+### Phase 17: benchmarking, chaos testing and performance (added 2026-11-29)
+
+Requested by the project owner after outside critiques that a sharded product has to show real benchmarks, and that a failover mechanism written for this project has to be proven under faults and not only by unit tests. **Schedule: after release 0.3.0.** The repository defines no content for 0.2.0 or 0.3.0 (the changelog has `[Unreleased]`, 0.1.1 and 0.1.0; [dev/releases.md](dev/releases.md) says how a release is made, not what it contains), so the schedule is stated as "after release 0.3.0" and the content of that release is a question for the owner. The phase is planned. It is not designed in detail, nothing of it is built, and it decides nothing yet: every choice below is a **[Recommendation]** until the owner decides it. Nothing in it changes ADR 0021 (failover in `kingresd`, no Patroni shipped) or ADR 0022 (the complete scan stays).
+
+What exists today. There is no cluster benchmark. The only performance script is [contrib/kingres_columnar/perf/perf.sh](../../contrib/kingres_columnar/perf/perf.sh) (columnar storage against heap). The cluster tests in `kingres/control-plane/internal/clustertest` and the TAP tests of `kingres_shard` compare the answers of a cluster with those of a single node and inject faults at named points, so they show correctness and not throughput or latency. `pgbench` is in the tree (`src/bin/pgbench`) and is used by TAP tests of `kingres_columnar`; whether the packages ship it was not checked. The phase has three parts that share one cluster rig: benchmarking, performance improvement and chaos testing.
+
+**Part 1: benchmarking.**
+
+1. **A harness in the repository.** **[Recommendation]** `kingres/bench/` (a directory under `kingres/`, as [dev/repository-layout.md](dev/repository-layout.md) requires: no new directory in the repository root; the layout file is updated when the directory is created). It builds the systems under test, loads data, runs a workload, and writes the raw results plus the exact configuration (versions, commit, settings, hardware description, seed), so that somebody else can repeat the run.
+2. **Systems under test**, on the same hardware, the same PostgreSQL major and the same durability settings.
+
+| Id | System | Why it is in |
+|---|---|---|
+| S1 | One plain PostgreSQL server | The floor: what one server does with no layer on top |
+| S2 | A plain PostgreSQL cluster with Patroni: one primary and standbys, synchronous and asynchronous | The baseline of the objection. Patroni and its store are installed in the benchmark rig only |
+| S3 | One KingresDB server | The cost of routing, the extensions and two-phase commit with no scale-out |
+| S4 | A KingresDB cluster of three or more servers | Scale-out, rebalance and failover |
+
+What the comparison with Patroni can and cannot show. Patroni does not shard. S2 is therefore the baseline for workloads that fit one primary (what do the routing and the two-phase commit of KingresDB cost there?) and for availability (time to fail over, what is lost). For workloads that outgrow one primary it is the line that answers "does scaling out pay?", and it cannot show a sharded result of its own. It says nothing about the ledger, which plain PostgreSQL does not have.
+
+3. **Workloads**, each with what it measures. The wording is "in the shape of TPC-C" and "in the shape of TPC-H"; no result is claimed as a TPC result.
+
+| Id | Workload | What it measures |
+|---|---|---|
+| W1 | Single-key reads and writes | The overhead of routing |
+| W2 | A multi-table transactional workload in the shape of TPC-C, with colocated tables and reference tables | A realistic transactional mix; the share of transactions that stay in one group |
+| W3 | Transactions that write in several groups | The cost of two-phase commit |
+| W4 | Joins in each path of `kingres_shard` (the names are those of its README: colocated join, join with a reference table, repartitioned join routed and broadcast, the complete scan) | What each path costs and where the planner changes path |
+| W5 | Aggregation, ordering and limit over all groups (a subset in the shape of TPC-H) | Partial aggregation, sorted streams, the complete scan |
+| W6 | Bulk load: `COPY` and multi-row `INSERT` | The row router |
+| W7 | A workload while a rebalance runs | The cost of a bucket move to the foreground load |
+| W8 | A workload through a failover | Time to recover and what is lost, on S2 and on S4 |
+| W9 | Scaling from one server to N | Whether throughput grows with servers, and where it stops |
+
+4. **What is reported for each run:** throughput, latency percentiles, for W8 the time to recover and what was lost, the raw files, the configuration, and the limits of the run (what the run does not show).
+5. **Publication.** Results live in the repository under `kingres/bench/results/` (one directory per run) and on the wiki. A number is published only with its configuration and method; a number without them is not published.
+
+**Part 2: performance improvement**, driven by part 1.
+
+1. Profile the slowest results. Record each finding with its measurement, fix, and measure again with the same run.
+2. Candidate areas, taken from what the documents already say is slow and marked as **candidates until measured:** the complete scan that moves rows ([ADR 0022](adr/0022-the-complete-scan-stays.md), [guide/limitations.md](guide/limitations.md)); statements that are not pushed down; the limits of the repartitioned join (two moved tables at once, a broadcast table of which no column is needed, the 64 MB default of `kingres_shard.repartition_max_bytes`: the README of `kingres_shard`, "The repartitioned join").
+3. **The complete scan stays as the fallback of every query.** An improvement only adds a faster path.
+4. **Regression rule.** A subset of the benchmarks is rerun before a release and compared with the last release; a result that is worse beyond a stated bound is a finding.
+
+**Part 3: chaos testing.** Chaos testing sits in this phase because it needs the same cluster rig. The failover, the leases and the fencing of `kingresd` are new code written for this project (ADR 0021 names that as the main cost), and the critique is that a failure of one server must be shown to leave the ledger, the replication, the shard ownership, the pending transactions and the sequences consistent.
+
+What exists. Deterministic cluster tests inject faults at chosen moments: 92 files in `clustertest`, 26 of them by file name on failover, leases, fencing, standbys and faults; 22 of the 247 TAP tests of `kingres_shard` are on standbys, promotion, failover and switchover. The fault hook of `kingresd` ([internal/fault](../control-plane/internal/fault/fault.go)) blocks calls between servers in both directions (`Isolate`), steps the clock (`ClockOffsetMs`), delays named steps, and stops a process (`Pause`, SIGSTOP). `Isolate` cuts the calls of `kingresd` to other servers and from them (in `peerclient` and `internalapi`); from the code, it does not cut PostgreSQL replication or client connections, which is not tested as a network fault. What is missing: random and combined fault schedules over long runs, a recorded client history with a checker, faults at the network level (delay, loss, one link, an asymmetric cut), two failures at once, and a failure during a whole rebalance (a failover, a switchover and a map group failover during one bucket move are tested: `rebalance_failover_test.go`, `t/054_failover_move.pl`).
+
+1. **One harness, not two.** The design of phase 8 ([phase8-atomic-visibility.md](design/phase8-atomic-visibility.md), section 9.1) plans a Jepsen-style harness, P8-T, on the cluster tests, with nemeses and a checker. This part builds the general cluster harness; the atomic-visibility checks of phase 8 run on it. If P8-T is built first, this part extends it and does not start another. Placement follows the phase 8 design: next to the cluster tests.
+2. **Nemeses.** "Exists" means a deterministic test exists today.
+
+| Nemesis | State |
+|---|---|
+| Kill and restart of a PostgreSQL instance and of `kingresd` | Exists (failover, watchdog and ledger tests); new: random timing |
+| A server powered off | New (a kill of the instance and of `kingresd` exists) |
+| Network partition: majority side and minority side, the map group cut off, one link | Exists at the level of `kingresd` calls (`Isolate`; `lease_test.go`, `failover_f3_test.go`); new at the network level, with PostgreSQL replication and client connections cut too |
+| Delay and packet loss | New in general (delays of named steps exist) |
+| A full disk | New (none found) |
+| A stepped clock; a suspended process | Exist (`TestWallClockStepChangesNothingForLeases`, `liveness_test.go`, `TestPausedKingresdNeverActsOnALeaseItLost`, `fencing_stall_test.go`); new: a suspended machine |
+| Two failures at once | New (guide/limitations.md says it is not tested) |
+| A failure during a bucket move | Exists (`rebalance_failover_test.go`, `t/054`); new: during a whole rebalance |
+| A failure during a map group switchover | Partly (the map group failover tests); new: random timing |
+| A failure during an export or an import | New (the failover of the manager leader during a transfer is not tested, CHANGELOG, known limitations) |
+
+3. **Checks during and after every run**, one per question of the critique.
+
+| Id | Question | Check |
+|---|---|---|
+| C1 | Shard ownership | One primary per group at any moment; the bucket map and the catalog term agree on every server |
+| C2 | Pending transactions | Every two-phase transaction ends committed on all participants or on none; a half-committed one with an asynchronous standby is reported, as the README of `kingres_shard` says |
+| C3 | Replication | No acknowledged write is lost with a synchronous standby; the loss with an asynchronous one is what the dry run of the failover announced |
+| C4 | Ledger | The chain of every group verifies against the digests exported before the fault; a chain shorter than what was published stops the publication with the alert `ledgerChainDiverged` |
+| C5 | Sequences | No duplicate value after a failover. The repository does not document what a sequence does across a failover (it says only that sequences are node-local and that values after a restore point are handed out again), so this task is to define the behaviour and then test it |
+
+4. **A recorded history of client operations and a checker.** The limit is stated: until phase 8 there is no global snapshot ([ADR 0009](adr/0009-two-phase-commit-no-global-snapshot.md)), so the checker checks the guarantees KingresDB makes, not serializability across groups.
+5. **Runs are long and random.** They are recorded runs, with their seed, schedule and result in the work log, and are not part of the local suite. Every failure found becomes a deterministic test with a named fault point in the existing suites.
+
+**Open decisions for the owner** (each with a recommendation).
+
+| Id | Decision | Recommendation |
+|---|---|---|
+| B1 | The hardware. A developer machine under WSL2 gives no publishable numbers, and the project runs no build service by decision | Rent or borrow identical machines for the length of the runs, publish their description with the numbers |
+| B2 | The tools. `pgbench` is in the tree. HammerDB, sysbench and BenchBase need a licence check and the owner's approval | `pgbench` with own scripts first; another tool only after the licence is checked |
+| B3 | Whether Citus is also a system under test. The owner named Patroni and KingresDB only | Decide it explicitly; recommend yes for W2 to W5 as the sharded comparison, with the licence of Citus checked first |
+| B4 | The scale of the data | One size that fits memory and one that does not |
+| C-a | The chaos tool: an own harness in Go next to the cluster tests, or Jepsen (Clojure; needs a licence check and approval) | An own harness in Go, because the fault hook and the cluster tests are Go |
+| C-b | The rig for chaos runs | The same as B1 |
+| C-c | Whether S2 (PostgreSQL with Patroni) runs through the same nemeses | Yes; the rig has it anyway |
+| C-d | The exit criterion: what must pass before automatic failover is recommended as on by default | A named number of long runs with the full nemesis list and zero violations of C1 to C5, and the repeated runs of the switchover tests at 100 of 100 on both majors |
+
+### Phase 18: ledger trust anchors completed (added 2026-11-29)
+
+Requested by the project owner after the critique that "tamper-evident is not tamper-proof": the root of trust must be outside the control of the database. The project agrees ([contrib/kingres_ledger/README.md](../../contrib/kingres_ledger/README.md): the digest kept outside the database is the root of trust and the ledger does not prevent a change), and phase 7 built signing, publication and anchoring. Four gaps remain. This section gives each one a single home. Planned; not scheduled; nothing of it is built.
+
+| Gap | Where it is tracked |
+|---|---|
+| 1. Anchoring to RFC 3161 authorities and to OpenTimestamps was tested against local fakes only | **Here**, task 2 |
+| 2. The check `anchors` inside `startLedgerVerification` and the scheduled audit of the publication are not built | **Here**, task 1. The design of phase 7 lists them in step 20 (`checks` of `startLedgerVerification`, "publication audit and anchor checks", and the `publication` audit job); the server answers 422 `unsupported_operation` for both. The status row of phase 7 in `README.md` said "done, except step 24", which was not exact for them, and is corrected |
+| 3. An external signer command is not built, so the signing key is on the server | **Not copied.** Phase 7, step 24 (external signer `command`, publication mirrors, `ledger/anchor/probe`), an optional step of [design/ledger-phase7.md](design/ledger-phase7.md) |
+| 4. A third-party witness | **Not copied.** Phase 8, in design: [design/phase8-multinode-ledger.md](design/phase8-multinode-ledger.md) and [ADR 0033](adr/0033-multi-node-ledger-witnesses-then-a-bft-notary-of-checkpoints.md) (witnesses, then a notary of checkpoints) |
+
+Tasks.
+
+1. Build the check `anchors` of `startLedgerVerification` and the scheduled audit of the publication (step 20 of the phase 7 design). The standalone verifier already checks anchors offline; this task is the server side and the console. Verified by the cluster tests of the ledger with a published log that is altered, and by the check answering with evidence instead of `unsupported_operation`.
+2. Runs against real authorities: an RFC 3161 time-stamp authority and the OpenTimestamps calendars. A run needs network access and possibly an account, so it is a manual, recorded run (the date, the authority, the evidence files, the verifier's result) in the work log, and not part of a local suite. The local fakes stay as the suite.
+
+Open decisions: **L1**, which authorities (**[Recommendation]** one RFC 3161 authority run by a third party that publishes its terms of use, and the public OpenTimestamps calendars, whose list the design says must be confirmed at build time); **L2**, the release in which task 1 ships (**[Recommendation]** the next release, because it is small and closes a statement the documents have to qualify).
+
 ### Risks
 
 | Risk | Evidence | Mitigation (recommendation) |
