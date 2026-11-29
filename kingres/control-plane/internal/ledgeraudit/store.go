@@ -85,6 +85,10 @@ type LogState struct {
 	// AlteredDetail is the first altered finding that nobody has acknowledged (empty: none). It keeps the critical alert whatever a later audit finds.
 	AlteredDetail string
 	AlteredAt     *time.Time
+	// AuditSigned says that a signature that counts was verified on the checkpoint under audit; the mark is raised only then.
+	AuditSigned bool
+	// AckEpoch is raised by every acknowledgement of the log. A pass writes the finding and the mark only while the epoch is the one it read.
+	AckEpoch int64
 }
 
 // Store keeps the state of the audit. Every write names the term and begins with its guard.
@@ -103,11 +107,18 @@ type Store interface {
 	FinishCycle(ctx context.Context, term scheduler.Term, db string, cycle int64, now time.Time, result string, report int64) error
 	// LogStates lists the states of the logs of one database ("" for all), ordered by log id.
 	LogStates(ctx context.Context, db string) ([]LogState, error)
+	// SaveLog writes the progress and the result of a pass: not the finding (AlteredDetail), the mark (HighSize, HighRoot) or the epoch, which only
+	// RaiseAltered, RaiseHigh and Acknowledge write, so that a pass that began before an acknowledgement cannot undo it.
 	SaveLog(ctx context.Context, term scheduler.Term, s LogState) error
-	// Acknowledge clears the unacknowledged altered findings of the logs of a database and resets their high-water marks (the current publication becomes the
-	// baseline). It returns how many logs had one; ErrNotFound when none had.
-	Acknowledge(ctx context.Context, term scheduler.Term, db string) (int, error)
-	// DeleteLogs removes the states of logs that no longer exist.
+	// RaiseAltered records the first unacknowledged altered finding of a log, and RaiseHigh raises its mark; both only while the epoch of the log is epoch.
+	// They return false when the epoch changed (an acknowledgement came after the pass read the state) or, for the finding, when one is recorded already.
+	RaiseAltered(ctx context.Context, term scheduler.Term, logID, epoch int64, detail string, at time.Time) (bool, error)
+	RaiseHigh(ctx context.Context, term scheduler.Term, logID, epoch, size int64, root []byte) (bool, error)
+	// Acknowledge clears the unacknowledged altered findings of the logs of a database (of the chain log of one shard group when group is not nil), resets
+	// their marks, raises their epochs and records who, when, why, the finding and the old mark. It returns the records; ErrNotFound when no log had a finding.
+	Acknowledge(ctx context.Context, term scheduler.Term, db string, group *int32, by, reason string, at time.Time) ([]AckRecord, error)
+	// Acks lists the newest acknowledgements first.
+	Acks(ctx context.Context, limit int) ([]AckRecord, error)
 	DeleteLogs(ctx context.Context, term scheduler.Term, ids []int64) error
 }
 
@@ -116,10 +127,12 @@ var ErrNotFound = errors.New("ledgeraudit: not found")
 
 // Mem is a Store in memory (tests). A term is not checked.
 type Mem struct {
-	mu     sync.Mutex
-	set    Setting
-	cycles map[string]Cycle
-	logs   map[int64]LogState
+	mu      sync.Mutex
+	set     Setting
+	cycles  map[string]Cycle
+	logs    map[int64]LogState
+	acks    []AckRecord
+	nextAck int64
 	// Fail, when set, is returned by every write (a deposed term).
 	Fail error
 }
@@ -222,39 +235,6 @@ func (m *Mem) LogStates(_ context.Context, db string) ([]LogState, error) {
 	return out, nil
 }
 
-// SaveLog implements Store.
-func (m *Mem) SaveLog(_ context.Context, _ scheduler.Term, s LogState) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.Fail != nil {
-		return m.Fail
-	}
-	m.logs[s.LogID] = s
-	return nil
-}
-
-// Acknowledge implements Store.
-func (m *Mem) Acknowledge(_ context.Context, _ scheduler.Term, db string) (int, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.Fail != nil {
-		return 0, m.Fail
-	}
-	n := 0
-	for id, s := range m.logs {
-		if s.Database != db || s.AlteredDetail == "" {
-			continue
-		}
-		s.AlteredDetail, s.AlteredAt, s.HighSize, s.HighRoot = "", nil, 0, nil
-		m.logs[id] = s
-		n++
-	}
-	if n == 0 {
-		return 0, ErrNotFound
-	}
-	return n, nil
-}
-
 // DeleteLogs implements Store.
 func (m *Mem) DeleteLogs(_ context.Context, _ scheduler.Term, ids []int64) error {
 	m.mu.Lock()
@@ -279,4 +259,108 @@ func (m *Mem) ClearRequest(_ context.Context, _ scheduler.Term, at time.Time) er
 		m.set.RunRequestedAt = nil
 	}
 	return nil
+}
+
+// AckRecord is one acknowledgement of one log: who, when, why, the finding that was accepted and the mark that was reset.
+type AckRecord struct {
+	ID          int64
+	Database    string
+	LogID       int64
+	Origin      string
+	Group       *int32
+	At          time.Time
+	By          string
+	Reason      string
+	Finding     string
+	OldHighSize int64
+	OldHighRoot []byte
+}
+
+// SaveLog implements Store.
+func (m *Mem) SaveLog(_ context.Context, _ scheduler.Term, s LogState) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.Fail != nil {
+		return m.Fail
+	}
+	if old, ok := m.logs[s.LogID]; ok {
+		s.AlteredDetail, s.AlteredAt, s.HighSize, s.HighRoot, s.AckEpoch = old.AlteredDetail, old.AlteredAt, old.HighSize, old.HighRoot, old.AckEpoch
+	} else {
+		s.AlteredDetail, s.AlteredAt, s.HighSize, s.HighRoot, s.AckEpoch = "", nil, 0, nil, 0
+	}
+	m.logs[s.LogID] = s
+	return nil
+}
+
+// RaiseAltered implements Store.
+func (m *Mem) RaiseAltered(_ context.Context, _ scheduler.Term, logID, epoch int64, detail string, at time.Time) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.Fail != nil {
+		return false, m.Fail
+	}
+	s, ok := m.logs[logID]
+	if !ok || s.AckEpoch != epoch || s.AlteredDetail != "" {
+		return false, nil
+	}
+	s.AlteredDetail, s.AlteredAt = detail, &at
+	m.logs[logID] = s
+	return true, nil
+}
+
+// RaiseHigh implements Store.
+func (m *Mem) RaiseHigh(_ context.Context, _ scheduler.Term, logID, epoch, size int64, root []byte) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.Fail != nil {
+		return false, m.Fail
+	}
+	s, ok := m.logs[logID]
+	if !ok || s.AckEpoch != epoch || s.HighSize > size {
+		return false, nil
+	}
+	s.HighSize, s.HighRoot = size, append([]byte(nil), root...)
+	m.logs[logID] = s
+	return true, nil
+}
+
+// Acknowledge implements Store.
+func (m *Mem) Acknowledge(_ context.Context, _ scheduler.Term, db string, group *int32, by, reason string, at time.Time) ([]AckRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.Fail != nil {
+		return nil, m.Fail
+	}
+	var ids []int64
+	for id, s := range m.logs {
+		if s.Database == db && s.AlteredDetail != "" && (group == nil || (s.Group != nil && *s.Group == *group)) {
+			ids = append(ids, id)
+		}
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	var out []AckRecord
+	for _, id := range ids {
+		s := m.logs[id]
+		m.nextAck++
+		a := AckRecord{ID: m.nextAck, Database: db, LogID: id, Origin: s.Origin, Group: s.Group, At: at, By: by, Reason: reason, Finding: s.AlteredDetail, OldHighSize: s.HighSize, OldHighRoot: s.HighRoot}
+		s.AlteredDetail, s.AlteredAt, s.HighSize, s.HighRoot, s.AckEpoch = "", nil, 0, nil, s.AckEpoch+1
+		m.logs[id] = s
+		m.acks = append(m.acks, a)
+		out = append(out, a)
+	}
+	if len(out) == 0 {
+		return nil, ErrNotFound
+	}
+	return out, nil
+}
+
+// Acks implements Store.
+func (m *Mem) Acks(_ context.Context, limit int) ([]AckRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []AckRecord
+	for i := len(m.acks) - 1; i >= 0 && len(out) < limit; i-- {
+		out = append(out, m.acks[i])
+	}
+	return out, nil
 }

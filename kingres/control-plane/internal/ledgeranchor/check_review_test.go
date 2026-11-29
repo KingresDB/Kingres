@@ -227,3 +227,46 @@ func allDetails(c api.LedgerAnchorsCheck) []string {
 	}
 	return out
 }
+
+// N6: two spellings of one endpoint are the same endpoint.
+func TestEndpointsAreComparedNormalised(t *testing.T) {
+	same := [][2]string{
+		{"https://S3.Example.com/", "https://s3.example.com"},
+		{"https://s3.example.com:443", "https://s3.example.com"},
+		{"http://store:80/base/", "http://store/base"},
+		{"", ""},
+		{"http://127.0.0.1:9000", "http://127.0.0.1:9000/"},
+	}
+	for _, c := range same {
+		if normEndpoint(c[0]) != normEndpoint(c[1]) {
+			t.Errorf("%q and %q differ: %q %q", c[0], c[1], normEndpoint(c[0]), normEndpoint(c[1]))
+		}
+	}
+	differ := [][2]string{
+		{"https://s3.example.com", "http://s3.example.com"},
+		{"https://s3.example.com:8443", "https://s3.example.com"},
+		{"https://s3.example.com/a", "https://s3.example.com/b"},
+		{"https://one.example.com", "https://two.example.com"},
+		{"", "https://s3.example.com"},
+	}
+	for _, c := range differ {
+		if normEndpoint(c[0]) == normEndpoint(c[1]) {
+			t.Errorf("%q and %q are the same: %q", c[0], c[1], normEndpoint(c[0]))
+		}
+	}
+}
+
+// N6: a cosmetic change of the endpoint of the target does not make the record unreadable.
+func TestCheckACosmeticChangeOfTheEndpointStillReadsBack(t *testing.T) {
+	e := newEnv(t)
+	e.anchoredWorm()
+	e.withSources(func(c *CheckSources) {
+		real := c.WORMPlace
+		c.WORMPlace = func(t TargetRow) (string, string, error) {
+			ep, b, err := wormPlace(t)
+			_ = real
+			return strings.ToUpper(ep[:7]) + ep[7:] + "/", b, err
+		}
+	})
+	wantItem(t, e.check(CheckOptions{}), api.CheckOK, "")
+}

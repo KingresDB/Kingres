@@ -178,6 +178,15 @@ const ackOf = ref<string | null>(null)
                     >{{ auditFindings(d) }}</span
                   >
                   <span v-else class="muted">None</span>
+                  <p
+                    v-if="d.lastAcknowledgedAt"
+                    class="muted"
+                    :data-testid="`audit-lastack-${d.databaseName}`"
+                  >
+                    Last acknowledged {{ formatAgo(d.lastAcknowledgedAt) }} by
+                    <SafeName :value="d.lastAcknowledgedBy ?? ''" :max="60" />:
+                    <SafeName :value="d.lastAcknowledgedReason ?? ''" :max="200" />
+                  </p>
                 </td>
                 <td>
                   <button

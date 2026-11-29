@@ -431,6 +431,7 @@ None.
   `unsupported_operation` on a server that anchors.
 - `AlertKind` has `ledgerPublicationAltered` and `ledgerPublicationUnreadable`; `ledgerPublicationBehind`, which was in the enum since 0.11.0 and never raised, is raised by the audit. `AuditAction` has the operation ids
   `updateLedgerPublicationAudit`, `runLedgerPublicationAudit` and `acknowledgeLedgerPublicationAlteration`.
+- `LedgerCheckReport.source` has `acknowledged` (the report that an acknowledgement writes, with `publication.acknowledgements`), `acknowledgeLedgerPublicationAlteration` takes an optional `shardGroupId`, and every database of `LedgerPublicationAudit` says its newest acknowledgement (`lastAcknowledgedAt`, `lastAcknowledgedBy`, `lastAcknowledgedReason`).
 - Schemas: `LedgerCheckProblem`, `LedgerAnchorCheckItem`, `LedgerAnchorsCheck`, `LedgerPublicationLogCheck`, `LedgerPublicationCheck`, `LedgerCheckReport`, `LedgerCheckReportPage`, `LedgerAuditDatabase`,
   `LedgerPublicationAudit`, `LedgerPublicationAuditUpdate` and `LedgerPublicationAcknowledge` (closed).
 

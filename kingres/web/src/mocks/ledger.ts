@@ -904,6 +904,9 @@ function auditView(s: MockState): S['LedgerPublicationAudit'] {
         altered: logs.filter((x) => x.finding === 'altered').length,
         behind: logs.filter((x) => x.finding === 'behind').length,
         unreadable: logs.filter((x) => x.finding === 'unreadable').length,
+        lastAcknowledgedAt: a.acks.find((k) => k.databaseName === d.info.name)?.at ?? null,
+        lastAcknowledgedBy: a.acks.find((k) => k.databaseName === d.info.name)?.by ?? null,
+        lastAcknowledgedReason: a.acks.find((k) => k.databaseName === d.info.name)?.reason ?? null,
       }
     }),
   }
@@ -956,6 +959,12 @@ export function ledgerHandlers(): Partial<Record<OperationId, Handler>> {
           'No log of this database has an altered finding that waits for an acknowledgement.',
         )
       for (const x of altered) x.finding = ''
+      l7(c.s).audit.acks.unshift({
+        databaseName: c.params.databaseName ?? '',
+        at: nowIso(),
+        by: 'admin',
+        reason,
+      })
       return ok(auditView(c.s))
     },
     runLedgerPublicationAudit: (c) => {

@@ -34,6 +34,7 @@ The standalone verifier is a separate module whose packages are `internal` and s
 | Import the verifier's packages | They are `internal` to another module and standard library only on purpose; making them importable would couple the independent implementation to the server's, which is what the design avoids |
 | Copy the verifier's logic into the control plane | Two copies drift; the control plane already has a tested library for each kind |
 | Report `ok` for an OpenTimestamps claim that no header checked | A claim is not an anchor; the library itself keeps such a record in `claimed` |
+| Delete the audit state of any log that is missing from the publication tables | Deleting a log row would then wipe the mark and the alert; the state is deleted only for a database that is gone from the catalogue |
 | Let the alert of an altered log clear when a later audit is clean | A restore of the old bytes after a tamper would erase the evidence that the publication was changed; the one alert that means "the published ledger was altered" must need a person to end it |
 | Let an `incomplete` check fail the task | A ledger with no anchor target, or a calendar that has not confirmed yet, is not a defect of the ledger; failing would train operators to ignore failures. The report and the console say incomplete in the same words as a failure is said |
 | Audit the whole publication in one pass | Unbounded work on the leader; a leader change would restart it |

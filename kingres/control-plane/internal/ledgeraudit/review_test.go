@@ -74,6 +74,9 @@ func TestAnEmptiedLogAfterANonEmptyOneIsAlteredAndAMissingCheckpointToo(t *testi
 		}
 		return rows
 	}
+	e.pubView.cpHook = func(ledgerpub.Checkpoint, error) (ledgerpub.Checkpoint, error) {
+		return ledgerpub.Checkpoint{}, ledgerpub.ErrNotFound
+	}
 	e.nextCycle("shop")
 	l := e.findingOf("publication_emptied")
 	if l.Finding != FindingAltered || e.lastReport().Result != api.CheckFailed || e.alerts.sev(AlertAltered, "database:shop|group:0") != "critical" {
@@ -141,9 +144,12 @@ func TestAnotherRootAtAVerifiedSizeAndARewrittenHistoryAreAltered(t *testing.T) 
 
 	e2, _, c := baseline(t, 100)
 	// what an earlier audit verified at size 100 is not what the tiles give now: the history under it was rewritten
-	st, _ := e2.store.LogStates(bg, "shop")
-	st[0].HighRoot = bytes.Repeat([]byte{7}, 32)
-	_ = e2.store.SaveLog(bg, 1, st[0])
+	e2.store.mu.Lock()
+	for id, s := range e2.store.logs {
+		s.HighRoot = bytes.Repeat([]byte{7}, 32)
+		e2.store.logs[id] = s
+	}
+	e2.store.mu.Unlock()
 	c.add(100)
 	cur, _ := e2.pub.LogByOrigin(bg, mustOrigin(t, c))
 	e2.extend(cur, c)
@@ -214,7 +220,7 @@ func TestAnAlteredFindingStaysThroughUnreadableAndCleanCyclesUntilItIsAcknowledg
 	}
 	// the acknowledgement is the only way out, and the next audit is a baseline
 	e.clock.Add(time.Second)
-	if _, err := e.svc.Acknowledge(bg, "shop", "the tile was repaired"); err != nil {
+	if _, err := e.svc.Acknowledge(bg, "shop", nil, "the tile was repaired", "admin"); err != nil {
 		t.Fatal(err)
 	}
 	e.cycle("shop")
@@ -373,6 +379,7 @@ func TestOldReportsArePrunedAndTheStateOfADroppedLogGoes(t *testing.T) {
 	e.publish("shop", 0, newChain(1, 5))
 	e.cycle("shop")
 	e.pubView.logsHook = func([]ledgerpub.LogRow) []ledgerpub.LogRow { return nil }
+	e.gone = map[string]bool{"shop": true} // the database is dropped: that, not a missing log row, is what ends its state
 	_ = e.svc.Pass(bg, term)
 	if st, _ := e.store.LogStates(bg, ""); len(st) != 0 {
 		t.Errorf("the state of a log that no longer exists stays: %d", len(st))

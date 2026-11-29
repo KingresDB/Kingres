@@ -195,6 +195,7 @@ type env struct {
 	signer  ledgerkeys.Signer
 	keys    []ledgerkeys.TrustKey
 	keysErr error
+	gone    map[string]bool
 	dbs     []string
 	chains  map[string]*chain
 	logs    map[string]ledgerpub.LogRow
@@ -246,10 +247,11 @@ func newEnv(t *testing.T, budget int64) *env {
 func (e *env) build() {
 	cfg := Config{
 		Store: e.store, Pub: &e.pubView, Source: e.src, Reports: e.reports,
-		Databases: func(context.Context) ([]string, error) { return e.dbs, nil },
-		Keys:      func(context.Context) ([]ledgerkeys.TrustKey, error) { return e.keys, e.keysErr },
-		Term:      func() (scheduler.Term, bool) { return term, true },
-		Clock:     e.clock.Now, Alert: e.alerts.Alert, OpenAlerts: e.alerts.Open, Budget: e.budget,
+		Databases:      func(context.Context) ([]string, error) { return e.dbs, nil },
+		DatabaseExists: func(_ context.Context, db string) (bool, error) { return !e.gone[db], nil },
+		Keys:           func(context.Context) ([]ledgerkeys.TrustKey, error) { return e.keys, e.keysErr },
+		Term:           func() (scheduler.Term, bool) { return term, true },
+		Clock:          e.clock.Now, Alert: e.alerts.Alert, OpenAlerts: e.alerts.Open, Budget: e.budget,
 		PublishInterval: func(context.Context) (time.Duration, error) { return time.Minute, nil },
 	}
 	svc, err := New(cfg)
@@ -443,11 +445,11 @@ func TestAlteredTileRaisesACriticalAlertAndFailsTheReport(t *testing.T) {
 	if st.Databases[0].Altered != 1 {
 		t.Errorf("the status: %+v", st.Databases[0])
 	}
-	if _, err := e.svc.Acknowledge(bg, "shop", " "); err == nil {
+	if _, err := e.svc.Acknowledge(bg, "shop", nil, " ", "admin"); err == nil {
 		t.Error("an acknowledgement without a reason was accepted")
 	}
 	e.clock.Add(time.Second)
-	if _, err := e.svc.Acknowledge(bg, "shop", "the tile was restored from the backup of Monday"); err != nil {
+	if _, err := e.svc.Acknowledge(bg, "shop", nil, "the tile was restored from the backup of Monday", "admin"); err != nil {
 		t.Fatal(err)
 	}
 	e.clock.Add(time.Second)
@@ -455,7 +457,7 @@ func TestAlteredTileRaisesACriticalAlertAndFailsTheReport(t *testing.T) {
 	if r := e.lastReport(); r.Result != api.CheckOK || r.Source != api.CheckSourceRequested || e.alerts.count() != 0 {
 		t.Errorf("after the acknowledgement: %+v %v", r, e.alerts.open)
 	}
-	if _, err := e.svc.Acknowledge(bg, "shop", "again"); err == nil {
+	if _, err := e.svc.Acknowledge(bg, "shop", nil, "again", "admin"); err == nil {
 		t.Error("an acknowledgement with nothing to acknowledge was accepted")
 	}
 }

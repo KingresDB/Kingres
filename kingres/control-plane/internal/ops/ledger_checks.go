@@ -58,7 +58,8 @@ func anchorsSummary(c api.LedgerAnchorsCheck, result string) string {
 // an incomplete item does not fail the task, and is never reported as ok: the report and the detail of the task say so).
 func (o *Ops) stepAnchorsCheck(ctx context.Context, env *task.Env, p verifyParams) ([]string, error) {
 	started := time.Now().UTC()
-	// what the last check with the result ok saw: the largest size it covered, and the largest anchored size of each target (a lower one now is a finding)
+	// what the last check without a failed item verified: the largest size below the first record it could not verify (what it left incomplete is read
+	// again), and the largest anchored size of each target that it verified (a lower one now is a finding)
 	var since int64
 	previous := map[int64]int64{}
 	prev, err := o.LedgerReports.List(ctx, ledgerreport.Filter{Database: p.Database, Kind: api.CheckKindAnchors, Limit: 20})
@@ -66,17 +67,11 @@ func (o *Ops) stepAnchorsCheck(ctx context.Context, env *task.Env, p verifyParam
 		return nil, err
 	}
 	for _, r := range prev {
-		if r.Result == api.CheckOK && r.Anchors != nil {
-			for _, it := range r.Anchors.Items {
-				if it.AggregateSize > since {
-					since = it.AggregateSize
-				}
-				if it.TargetID != nil && it.AnchorID != nil && it.AggregateSize > previous[*it.TargetID] {
-					previous[*it.TargetID] = it.AggregateSize
-				}
-			}
-			break
+		if r.Anchors == nil || r.Result == api.CheckFailed {
+			continue
 		}
+		since, previous = verifiedPart(r.Anchors.Items)
+		break
 	}
 	if p.Scope != "sinceLastVerified" {
 		since = 0
@@ -156,4 +151,33 @@ func (o *Ops) GetCheckReport(ctx context.Context, db string, id int64) (api.Ledg
 		return r, problem.New(problem.NotFound, "No such report.")
 	}
 	return r, err
+}
+
+// verifiedPart is what a check verified: since is the largest size such that every record of that size or below was ok (the first record that was not ok
+// ends it), and previous is the largest ok anchored size of each target.
+func verifiedPart(items []api.LedgerAnchorCheckItem) (since int64, previous map[int64]int64) {
+	previous = map[int64]int64{}
+	firstBad := int64(-1)
+	var top int64
+	for _, it := range items {
+		if it.AnchorID == nil {
+			continue
+		}
+		if it.AggregateSize > top {
+			top = it.AggregateSize
+		}
+		if it.Result != api.CheckOK {
+			if firstBad < 0 || it.AggregateSize < firstBad {
+				firstBad = it.AggregateSize
+			}
+			continue
+		}
+		if it.TargetID != nil && it.AggregateSize > previous[*it.TargetID] {
+			previous[*it.TargetID] = it.AggregateSize
+		}
+	}
+	if firstBad >= 0 {
+		return firstBad - 1, previous
+	}
+	return top, previous
 }

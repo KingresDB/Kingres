@@ -15011,6 +15011,22 @@ components:
         notProved:
           type: array
           items: { type: string }
+        acknowledgements:
+          type: array
+          description: Only on the report of an acknowledgement.
+          items: { $ref: '#/components/schemas/LedgerAuditAcknowledgement' }
+    LedgerAuditAcknowledgement:
+      type: object
+      description: One log whose altered finding an administrator accepted.
+      required: [origin, shardGroupId, by, at, reason, finding, oldHighSize]
+      properties:
+        origin: { type: string }
+        shardGroupId: { type: [integer, 'null'], format: int32 }
+        by: { type: string }
+        at: { type: string, format: date-time }
+        reason: { type: string }
+        finding: { type: string, description: What was accepted (the text of the finding). }
+        oldHighSize: { type: integer, format: int64, description: The high-water mark that was reset. }
     LedgerCheckReport:
       type: object
       description: One stored result of a check. Exactly one of `anchors` and `publication` is present, by `kind`.
@@ -15019,7 +15035,7 @@ components:
         id: { type: integer, format: int64 }
         databaseName: { type: string }
         kind: { type: string, enum: [anchors, publication] }
-        source: { type: string, enum: [task, scheduled, requested] }
+        source: { type: string, enum: [task, scheduled, requested, acknowledged], description: "`acknowledged` is the report that an acknowledgement writes (it is not an audit result; `publication.acknowledgements` says who accepted what)." }
         taskId:
           type: [integer, 'null']
           format: int64
@@ -15041,7 +15057,7 @@ components:
     LedgerAuditDatabase:
       type: object
       description: The state of the audit for one database.
-      required: [databaseName, state, lastStartedAt, lastFinishedAt, lastResult, lastReportId, logsChecked, logsTotal, altered, behind, unreadable]
+      required: [databaseName, state, lastStartedAt, lastFinishedAt, lastResult, lastReportId, logsChecked, logsTotal, altered, behind, unreadable, lastAcknowledgedAt, lastAcknowledgedBy, lastAcknowledgedReason]
       properties:
         databaseName: { type: string }
         state: { type: string, enum: [idle, running, disabled] }
@@ -15052,6 +15068,9 @@ components:
           enum: ['', ok, failed, incomplete]
           description: The result of the last complete cycle; empty before the first.
         lastReportId: { type: [integer, 'null'], format: int64 }
+        lastAcknowledgedAt: { type: [string, 'null'], format: date-time, description: When the newest acknowledgement of a finding of this database was made. }
+        lastAcknowledgedBy: { type: [string, 'null'] }
+        lastAcknowledgedReason: { type: [string, 'null'] }
         logsChecked:
           type: integer
           format: int32
@@ -15083,6 +15102,11 @@ components:
       additionalProperties: false
       required: [reason]
       properties:
+        shardGroupId:
+          type: integer
+          format: int32
+          minimum: 0
+          description: Acknowledge the chain log of this shard group only; absent, every log of the database that has an unacknowledged finding.
         reason:
           type: string
           minLength: 1

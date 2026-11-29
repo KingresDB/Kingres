@@ -144,6 +144,9 @@ describe('the words of a result', () => {
       altered: 0,
       behind: 0,
       unreadable: 0,
+      lastAcknowledgedAt: null,
+      lastAcknowledgedBy: null,
+      lastAcknowledgedReason: null,
       ...o,
     })
     expect(auditStateText(d({}))).toBe('Not run yet')
@@ -314,5 +317,56 @@ describe('the acknowledgement of an altered finding (the finding is sticky)', ()
     const b = await screen.findByTestId('audit-ack-shop')
     expect(b).toHaveAttribute('aria-disabled', 'true')
     expect(b).toHaveTextContent(/kingres_admin/)
+  })
+})
+
+describe('what was acknowledged stays visible', () => {
+  it('the dialog says how a restore or an import is settled, and the state and the report show the acknowledgement', async () => {
+    const user = userEvent.setup()
+    const rep = publicationReport(true)
+    getState().ledger7.reports = [rep]
+    await renderApp('/ledger?tab=publication&db=shop')
+    const card = within(await screen.findByTestId('scheduled-audit'))
+    await user.click(await card.findByTestId('audit-ack-shop'))
+    const d = within(await screen.findByRole('dialog'))
+    expect(d.getByTestId('audit-ack-restore')).toHaveTextContent(
+      /restore.*import.*new epoch|new epoch/s,
+    )
+    await user.type(d.getByTestId('audit-ack-reason'), 'restored from the backup of Monday')
+    await user.click(d.getByTestId('audit-ack-submit'))
+    expect(await card.findByTestId('audit-lastack-shop')).toHaveTextContent(
+      /by\s+admin.*restored from the backup of Monday/s,
+    )
+    // the report that an acknowledgement writes lists who accepted what
+    getState().ledger7.reports = [
+      {
+        ...rep,
+        id: 9,
+        source: 'acknowledged',
+        result: 'incomplete',
+        summary: '1 altered finding(s) acknowledged by alice: why',
+        publication: {
+          logs: [],
+          notProved: ['x'],
+          acknowledgements: [
+            {
+              origin: 'ledger.example.com/c/ab/e1',
+              shardGroupId: 0,
+              by: 'alice',
+              at: NOW,
+              reason: 'why',
+              finding: 'the stored tiles do not give the root',
+              oldHighSize: 300,
+            },
+          ],
+        },
+      },
+    ]
+    await renderApp('/ledger?db=shop')
+    await user.click(await screen.findByRole('button', { name: /Details of check report 9/ }))
+    const r = within(await screen.findByRole('dialog'))
+    expect(await r.findByTestId('report-acks')).toHaveTextContent(
+      /alice.*why.*the stored tiles.*reset: 300/s,
+    )
   })
 })

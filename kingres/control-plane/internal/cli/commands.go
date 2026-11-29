@@ -184,7 +184,7 @@ var specs = []Spec{
 	{Name: "ledger audit-now", Short: "audit the ledger publication now", Op: "runLedgerPublicationAudit", SendBody: true},
 	{Name: "ledger audit-ack", Short: "accept the published ledger of a database as it is now, after an altered finding of the audit (the finding and its critical alert stay until then)", Op: "acknowledgeLedgerPublicationAlteration", Args: []ArgSpec{dbArg}, SendBody: true,
 		Confirm: "accept the publication of %s as it is now as the new baseline of the audit",
-		Flags:   []FlagSpec{{Name: "reason", Body: "reason", Kind: "string", Help: "why the finding is accepted (1 to 200 characters)", Required: true}}},
+		Flags:   []FlagSpec{{Name: "reason", Body: "reason", Kind: "string", Help: "why the finding is accepted (1 to 200 characters)", Required: true}, bf("shard-group", "shardGroupId", "int", "only the chain log of this shard group")}},
 	{Name: "ledger verifications", Short: "earlier verifications", Op: "listLedgerVerifications", Args: []ArgSpec{dbArg}, Paged: true},
 	{Name: "ledger anchors", Short: "anchoring status: where digests were published", Op: "listLedgerAnchors", Args: []ArgSpec{dbArg}, Paged: true,
 		Cols:  []Col{{Head: "id", Path: "id"}, {Head: "target", Path: "targetName"}, {Head: "kind", Path: "kind"}, {Head: "state", Path: "state"}, {Head: "size", Path: "aggregateSize"}, {Head: "anchored", Path: "anchoredAt"}, {Head: "attempts", Path: "attempts"}, {Head: "error", Path: "lastError"}},

@@ -135,6 +135,7 @@ func TestBodiesAndQueries(t *testing.T) {
 		{"ledger verify", []string{"ledger", "verify", "sales", "--scope", "full"}, "/api/v1/databases/sales/ledger/verifications", `{"scope":"full"}`, ""},
 		{"ledger verify with checks", []string{"ledger", "verify", "sales", "--checks", "chain,anchors"}, "/api/v1/databases/sales/ledger/verifications", `{"checks":["chain","anchors"]}`, ""},
 		{"ledger audit-ack", []string{"ledger", "audit-ack", "sales", "--reason", "restored", "--yes"}, "/api/v1/databases/sales/ledger/publication/audit/acknowledge", `{"reason":"restored"}`, ""},
+		{"ledger audit-ack one group", []string{"ledger", "audit-ack", "sales", "--reason", "restored", "--shard-group", "1", "--yes"}, "/api/v1/databases/sales/ledger/publication/audit/acknowledge", `{"reason":"restored","shardGroupId":1}`, ""},
 		{"ledger audit-ack needs a reason", []string{"ledger", "audit-ack", "sales", "--yes"}, "", "", ""},
 		{"ledger audit-set", []string{"ledger", "audit-set", "--enabled=false", "--interval-seconds", "600"}, "/api/v1/ledger/publication/audit", `{"enabled":false,"intervalSeconds":600}`, ""},
 		{"ledger check-reports", []string{"ledger", "check-reports", "sales", "--kind", "anchors", "--task", "41"}, "/api/v1/databases/sales/ledger/check-reports?kind=anchors&taskId=41", "", ""},

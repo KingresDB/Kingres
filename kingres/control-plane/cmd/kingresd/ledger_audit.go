@@ -61,6 +61,13 @@ func newLedgerChecks(sys func(ctx context.Context, f func(c *pgx.Conn) error) er
 			// the keys as the trust file lists them: with their standing (revoked, not before, the bound of a retired key)
 			return ledgerkeys.TrustEntries(pc.Set, ledgerkeys.TrustOptions{})
 		},
+		DatabaseExists: func(ctx context.Context, db string) (bool, error) {
+			var ok bool
+			err := sys(ctx, func(c *pgx.Conn) error {
+				return c.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_database WHERE datname = $1)`, db).Scan(&ok)
+			})
+			return ok, err
+		},
 		PublishInterval: func(ctx context.Context) (time.Duration, error) {
 			pc, err := keys.Publication(ctx)
 			return pc.Interval, err

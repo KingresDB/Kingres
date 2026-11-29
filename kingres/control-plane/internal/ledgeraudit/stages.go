@@ -51,7 +51,7 @@ func (s *Service) auditLog(ctx context.Context, term scheduler.Term, l ledgerpub
 		return s.cfg.Store.SaveLog(ctx, term, st)
 	}
 	if !st.StageADone {
-		if err := s.stageA(ctx, l, &st, w, budget, save); err != nil {
+		if err := s.stageA(ctx, term, &l, &st, w, budget, save); err != nil {
 			return st, err
 		}
 		if !st.StageADone {
@@ -71,7 +71,7 @@ func (s *Service) auditLog(ctx context.Context, term scheduler.Term, l ledgerpub
 		return st, nil
 	}
 	// stage B: the database's own chain, block by block from block 0
-	if err := s.stageB(ctx, l, &st, w, budget, save); err != nil {
+	if err := s.stageB(ctx, &l, &st, w, budget, save); err != nil {
 		return st, err
 	}
 	if st.NextHeight >= l.Size || w.stop || w.finding == FindingAltered || w.finding == FindingUnreadable {
@@ -85,7 +85,24 @@ func (s *Service) auditLog(ctx context.Context, term scheduler.Term, l ledgerpub
 func (s *Service) finish(ctx context.Context, term scheduler.Term, st LogState, w *logWork) (LogState, error) {
 	now := s.now()
 	if w.finding == FindingAltered && st.AlteredDetail == "" {
-		st.AlteredDetail, st.AlteredAt = w.detail, &now
+		// the finding is written by a statement of its own that applies only while no acknowledgement came after this pass read the state
+		ok, err := s.cfg.Store.RaiseAltered(ctx, term, st.LogID, st.AckEpoch, w.detail, now)
+		if err != nil {
+			return st, err
+		}
+		if ok {
+			st.AlteredDetail, st.AlteredAt = w.detail, &now
+		} else if cur, err := s.cfg.Store.LogStates(ctx, st.Database); err == nil && sameEpoch(cur, st) {
+			// not an acknowledgement: a finding is recorded already (a pass that read the state before it was written)
+			for _, c := range cur {
+				if c.LogID == st.LogID {
+					st.AlteredDetail, st.AlteredAt = c.AlteredDetail, c.AlteredAt
+				}
+			}
+		} else {
+			w.doc.Problems = append(w.doc.Problems, api.LedgerCheckProblem{Code: "acknowledged_meanwhile", Result: api.CheckIncomplete,
+				Detail: "an administrator acknowledged this log while it was being audited, so this finding was not recorded; the next audit starts from the new baseline"})
+		}
 	}
 	switch w.finding {
 	case FindingNone:
@@ -121,7 +138,7 @@ func (s *Service) finish(ctx context.Context, term scheduler.Term, st LogState, 
 
 // stageA audits the stored publication of a log by itself: the newest checkpoint (its note, its signature, the high-water mark of earlier audits, the older
 // stored checkpoints) and then, in chunks that resume where a cut pass stopped, every tile and entry bundle against the root of that checkpoint.
-func (s *Service) stageA(ctx context.Context, l ledgerpub.LogRow, st *LogState, w *logWork, budget *int64, save func() error) error {
+func (s *Service) stageA(ctx context.Context, term scheduler.Term, l *ledgerpub.LogRow, st *LogState, w *logWork, budget *int64, save func() error) error {
 	if st.AuditSize == 0 {
 		if done, err := s.stageA0(ctx, l, st, w); err != nil || done {
 			return err
@@ -173,8 +190,18 @@ func (s *Service) stageA(ctx context.Context, l ledgerpub.LogRow, st *LogState, 
 		return nil
 	}
 	w.checked("every tile and entry bundle up to size %d was re-read: each entry has the leaf hash of its tile, each tile above hashes the tiles below it, and the root is the root of the checkpoint", st.AuditSize)
-	if st.AuditSize >= st.HighSize {
-		st.HighSize, st.HighRoot = st.AuditSize, st.AuditRoot
+	switch {
+	case !st.AuditSigned:
+		// a checkpoint whose signature does not count must not move the mark: a forged one would make the real publication look rolled back
+		w.notChecked("the high-water mark was not raised: no signature that counts was verified on this checkpoint")
+	case st.AuditSize >= st.HighSize:
+		ok, err := s.cfg.Store.RaiseHigh(ctx, term, st.LogID, st.AckEpoch, st.AuditSize, st.AuditRoot)
+		if err != nil {
+			return err
+		}
+		if ok {
+			st.HighSize, st.HighRoot = st.AuditSize, st.AuditRoot
+		}
 	}
 	st.AuditFrontier = nil
 	st.StageADone = true
@@ -183,38 +210,40 @@ func (s *Service) stageA(ctx context.Context, l ledgerpub.LogRow, st *LogState, 
 
 // stageA0 is the part of stage A that is not chunked: it fixes the checkpoint that the chunks audit and makes every check that needs no read of the whole
 // tree. It returns done true when stage A has nothing more to do (an empty log, a missing checkpoint, a finding).
-func (s *Service) stageA0(ctx context.Context, l ledgerpub.LogRow, st *LogState, w *logWork) (bool, error) {
-	if l.Size == 0 {
-		if st.HighSize > 0 {
-			w.note(FindingAltered, "publication_emptied", fmt.Sprintf("the log %s holds no leaves, and an earlier audit verified a checkpoint of size %d", l.Origin, st.HighSize))
-		} else {
-			w.checked("the log is empty (size 0): there is nothing stored to re-read")
-		}
-		st.StageADone = true
-		return true, nil
-	}
-	cp, err := s.cfg.Pub.LatestCheckpoint(ctx, l.ID)
-	switch {
-	case errors.Is(err, ledgerpub.ErrNotFound):
-		if st.HighSize > 0 {
-			w.note(FindingAltered, "checkpoint_missing", fmt.Sprintf("no checkpoint of %s is stored, and an earlier audit verified one of size %d", l.Origin, st.HighSize))
-		} else {
-			w.note(FindingBehind, "no_checkpoint", fmt.Sprintf("the log %s has %d leaves and no signed checkpoint yet", l.Origin, l.Size))
-		}
-		st.StageADone = true
-		return true, nil
-	case err != nil:
+func (s *Service) stageA0(ctx context.Context, l *ledgerpub.LogRow, st *LogState, w *logWork) (bool, error) {
+	// the checkpoint is read first and the log row after it: the collector appends leaves before the signer stores a checkpoint of them, so a row read
+	// after the checkpoint is at least as large as it unless something was deleted. The row of the start of the pass can be older than the checkpoint.
+	cp, cperr := s.cfg.Pub.LatestCheckpoint(ctx, l.ID)
+	if cperr != nil && !errors.Is(cperr, ledgerpub.ErrNotFound) {
 		if ctx.Err() != nil {
 			return true, ctx.Err()
 		}
-		w.note(FindingUnreadable, "checkpoint_unreadable", "the newest checkpoint of the log could not be read: "+clean(err.Error()))
+		w.note(FindingUnreadable, "checkpoint_unreadable", "the newest checkpoint of the log could not be read: "+clean(cperr.Error()))
+		st.StageADone = true
+		return true, nil
+	}
+	if done, err := s.refresh(ctx, l, w); err != nil || done {
+		st.StageADone = true
+		return true, err
+	}
+	if errors.Is(cperr, ledgerpub.ErrNotFound) {
+		switch {
+		case l.Size == 0 && st.HighSize > 0:
+			w.note(FindingAltered, "publication_emptied", fmt.Sprintf("the log %s holds no leaves, and an earlier audit verified a checkpoint of size %d", l.Origin, st.HighSize))
+		case l.Size == 0:
+			w.checked("the log is empty (size 0): there is nothing stored to re-read")
+		case st.HighSize > 0:
+			w.note(FindingAltered, "checkpoint_missing", fmt.Sprintf("no checkpoint of %s is stored, and an earlier audit verified one of size %d", l.Origin, st.HighSize))
+		default:
+			w.note(FindingBehind, "no_checkpoint", fmt.Sprintf("the log %s has %d leaves and no signed checkpoint yet", l.Origin, l.Size))
+		}
 		st.StageADone = true
 		return true, nil
 	}
 	w.doc.CheckedSize = cp.Size
 	switch {
 	case cp.Size > l.Size:
-		w.note(FindingAltered, "checkpoint_ahead", fmt.Sprintf("the checkpoint of %s has size %d and the log has %d leaves", l.Origin, cp.Size, l.Size))
+		w.note(FindingAltered, "checkpoint_ahead", fmt.Sprintf("the checkpoint of %s has size %d and the log has %d leaves (read after the checkpoint)", l.Origin, cp.Size, l.Size))
 	case cp.Size < st.HighSize:
 		w.note(FindingAltered, "publication_rolled_back", fmt.Sprintf("the newest checkpoint of %s has size %d, and an earlier audit verified one of size %d: the publication was rolled back", l.Origin, cp.Size, st.HighSize))
 	case cp.Size == st.HighSize && st.HighSize > 0 && !bytes.Equal(cp.Root, st.HighRoot):
@@ -235,12 +264,12 @@ func (s *Service) stageA0(ctx context.Context, l ledgerpub.LogRow, st *LogState,
 		return true, nil
 	}
 	w.checked("the stored note of the checkpoint of size %d says the origin, the size and the root that are stored", cp.Size)
-	s.signature(ctx, l, cp, w)
+	st.AuditSigned = s.signature(ctx, *l, cp, w)
 	if w.finding == FindingAltered || w.finding == FindingUnreadable {
 		st.StageADone = true
 		return true, nil
 	}
-	if done, err := s.olderCheckpoints(ctx, l, cp, st, w); err != nil || done {
+	if done, err := s.olderCheckpoints(ctx, *l, cp, st, w); err != nil || done {
 		st.StageADone = true
 		return true, err
 	}
@@ -310,15 +339,15 @@ func counts(k ledgerkeys.TrustKey, size int64, signedAt time.Time) bool {
 }
 
 // signature checks the signature of the newest checkpoint under the keys of the cluster. No key set, or no key that counts, is never a pass.
-func (s *Service) signature(ctx context.Context, l ledgerpub.LogRow, cp ledgerpub.Checkpoint, w *logWork) {
+func (s *Service) signature(ctx context.Context, l ledgerpub.LogRow, cp ledgerpub.Checkpoint, w *logWork) bool {
 	if s.cfg.Keys == nil {
 		w.note(FindingUnreadable, "keys_unreadable", "the signature of the checkpoint was not verified: no key set is available to this audit")
-		return
+		return false
 	}
 	keys, err := s.cfg.Keys(ctx)
 	if err != nil || len(keys) == 0 {
 		w.note(FindingUnreadable, "keys_unreadable", "the signature of the checkpoint was not verified: the key set could not be read")
-		return
+		return false
 	}
 	pubs := make([]ed25519.PublicKey, 0, len(keys))
 	for _, k := range keys {
@@ -327,21 +356,27 @@ func (s *Service) signature(ctx context.Context, l ledgerpub.LogRow, cp ledgerpu
 	_, signers, err := ledgerlog.VerifyCheckpoint(cp.Note, l.Origin, pubs...)
 	if err != nil {
 		w.note(FindingAltered, "checkpoint_signature_invalid", fmt.Sprintf("the note of the checkpoint of size %d of %s is not signed by a key of the cluster's key set: %s", cp.Size, l.Origin, clean(err.Error())))
-		return
+		return false
 	}
 	for _, sg := range signers {
 		for _, k := range keys {
 			if bytes.Equal(k.Public, sg) && counts(k, cp.Size, cp.SignedAt) {
 				w.checked("the checkpoint of size %d is signed by a key of the cluster's key set that was not revoked and was active when it was signed", cp.Size)
-				return
+				return true
 			}
 		}
 	}
 	w.note(FindingBehind, "checkpoint_signature_not_trusted", fmt.Sprintf("the checkpoint of size %d of %s is signed only by keys that do not count for it (revoked, not yet active when it was signed, or retired below its size): it has to be signed again by a key that counts", cp.Size, l.Origin))
+	return false
 }
 
 // stageB compares the blocks of the database's own chain with the published leaves, from where the last pass stopped.
-func (s *Service) stageB(ctx context.Context, l ledgerpub.LogRow, st *LogState, w *logWork, budget *int64, save func() error) error {
+func (s *Service) stageB(ctx context.Context, l *ledgerpub.LogRow, st *LogState, w *logWork, budget *int64, save func() error) error {
+	// the size and the state of the log are read again here, at the time of the comparisons: the row of the start of the pass may be older than the leaves
+	// that the collector has appended since
+	if done, err := s.refresh(ctx, l, w); err != nil || done {
+		return err
+	}
 	if l.State != ledgerpub.StateActive {
 		w.notChecked("the blocks of the database: the log is %s, and a stopped log is reported by its own alert (ledgerChainDiverged)", l.State)
 		w.stop = true
@@ -357,7 +392,7 @@ func (s *Service) stageB(ctx context.Context, l ledgerpub.LogRow, st *LogState, 
 		w.note(FindingAltered, "publication_shrunk", fmt.Sprintf("the log %s has %d leaves; an audit has already compared %d blocks of it and verified a checkpoint of size %d", l.Origin, published, st.NextHeight, st.HighSize))
 		return nil
 	}
-	group, err := s.groupOf(ctx, l)
+	group, err := s.groupOf(ctx, *l)
 	if err != nil {
 		w.note(FindingUnreadable, "group_unreadable", clean(err.Error()))
 		return nil
@@ -386,7 +421,7 @@ func (s *Service) stageB(ctx context.Context, l ledgerpub.LogRow, st *LogState, 
 		return nil
 	}
 	if headLen > published && st.NextHeight == 0 {
-		s.behindCheck(ctx, l, headLen, w)
+		s.behindCheck(ctx, *l, headLen, w)
 	}
 	r, err := ledgerlog.NewReader(ctx, s.cfg.Pub.Tiles(l.ID, 0), uint64(published)) //nolint:gosec // a stored size
 	if err != nil {
@@ -469,4 +504,35 @@ func (s *Service) behindCheck(ctx context.Context, l ledgerpub.LogRow, headLen i
 	if age := s.now().Sub(cp.SignedAt); age > BehindFactor*iv {
 		w.note(FindingBehind, "publication_behind", fmt.Sprintf("the database has %d blocks and %d are published; the newest checkpoint was signed %s ago", headLen, l.Size, age.Round(time.Second)))
 	}
+}
+
+// refresh reads the row of the log again and replaces l by it: the comparisons of sizes are made against a row read after the checkpoint (or at the time of
+// the comparison), never against the one read at the start of the pass, which the collector may have outgrown since.
+func (s *Service) refresh(ctx context.Context, l *ledgerpub.LogRow, w *logWork) (bool, error) {
+	rows, err := s.cfg.Pub.Logs(ctx)
+	if err != nil {
+		if ctx.Err() != nil {
+			return true, ctx.Err()
+		}
+		w.note(FindingUnreadable, "log_unreadable", "the row of the log could not be read again: "+clean(err.Error()))
+		return true, nil
+	}
+	for _, r := range rows {
+		if r.ID == l.ID {
+			*l = r
+			return false, nil
+		}
+	}
+	w.note(FindingUnreadable, "log_unreadable", "the row of the log is gone while it is being audited; the next pass decides whether that is an alteration")
+	return true, nil
+}
+
+// sameEpoch tells whether the stored state of the log of st has the epoch that st was read with (no acknowledgement came since).
+func sameEpoch(stored []LogState, st LogState) bool {
+	for _, c := range stored {
+		if c.LogID == st.LogID {
+			return c.AckEpoch == st.AckEpoch
+		}
+	}
+	return false
 }

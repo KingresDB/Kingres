@@ -71,6 +71,9 @@ type Config struct {
 	Reports ledgerreport.Store
 	// Databases lists the databases that have ledger tables.
 	Databases func(ctx context.Context) ([]string, error)
+	// DatabaseExists tells whether a database exists in the catalogue of the cluster (nil: every database exists). The state of the logs of a database that does
+	// not is deleted; that of a log that vanished from a database that does is kept and reported.
+	DatabaseExists func(ctx context.Context, db string) (bool, error)
 	// Keys returns the keys of the cluster as the trust file lists them (with their state: revoked, activation, bound). An error or an empty list means the
 	// signatures cannot be verified, which is not a pass: the log is reported unreadable.
 	Keys func(ctx context.Context) ([]ledgerkeys.TrustKey, error)
@@ -184,7 +187,7 @@ func (s *Service) pass(ctx context.Context, term scheduler.Term) error {
 	if err != nil {
 		return err
 	}
-	if err := s.dropVanished(ctx, term, logs); err != nil {
+	if err := s.handleVanished(ctx, term, logs); err != nil {
 		return err
 	}
 	now := s.now()
@@ -262,25 +265,6 @@ func (s *Service) pass(ctx context.Context, term scheduler.Term) error {
 		}
 	}
 	return s.reconcile(ctx, dbs, logs)
-}
-
-// dropVanished removes the state of the logs that no longer exist.
-func (s *Service) dropVanished(ctx context.Context, term scheduler.Term, logs []ledgerpub.LogRow) error {
-	live := map[int64]bool{}
-	for _, l := range logs {
-		live[l.ID] = true
-	}
-	states, err := s.cfg.Store.LogStates(ctx, "")
-	if err != nil {
-		return err
-	}
-	var gone []int64
-	for _, st := range states {
-		if !live[st.LogID] {
-			gone = append(gone, st.LogID)
-		}
-	}
-	return s.cfg.Store.DeleteLogs(ctx, term, gone)
 }
 
 // runCycle works on a cycle of one database within the budget of the pass; the cycle ends with its report when every log has been audited.
@@ -484,8 +468,9 @@ func (s *Service) reconcile(ctx context.Context, _ []string, logs []ledgerpub.Lo
 	}
 	var cur []LogState
 	for _, st := range states {
-		// the alerts follow the logs that exist, not the databases that have the ledger on now: switching the ledger off does not clear an altered finding
-		if live[st.LogID] {
+		// the alerts follow the logs that exist (and a log that vanished with a finding), not the databases that have the ledger on now: switching the ledger
+		// off does not clear an altered finding
+		if live[st.LogID] || st.AlteredDetail != "" {
 			cur = append(cur, st)
 		}
 	}
@@ -542,6 +527,16 @@ func (s *Service) Status(ctx context.Context) (api.LedgerPublicationAudit, error
 	if err != nil {
 		return out, err
 	}
+	acks, err := s.cfg.Store.Acks(ctx, 200)
+	if err != nil {
+		return out, err
+	}
+	lastAck := map[string]AckRecord{}
+	for _, a := range acks {
+		if _, ok := lastAck[a.Database]; !ok {
+			lastAck[a.Database] = a
+		}
+	}
 	by := map[string]Cycle{}
 	for _, c := range cycles {
 		by[c.Database] = c
@@ -561,6 +556,10 @@ func (s *Service) Status(ctx context.Context) (api.LedgerPublicationAudit, error
 		if c.LastReport != 0 {
 			id := c.LastReport
 			d.LastReportID = &id
+		}
+		if a, ok := lastAck[db]; ok {
+			at, by, why := a.At, a.By, a.Reason
+			d.LastAcknowledgedAt, d.LastAcknowledgedBy, d.LastAcknowledgedReason = &at, &by, &why
 		}
 		if !set.Enabled {
 			d.State = "disabled"
@@ -644,10 +643,12 @@ func deposedProblem(err error) error {
 	return err
 }
 
-// Acknowledge is acknowledgeLedgerPublicationAlteration: an administrator accepts the publication of a database as it is now. The unacknowledged altered
-// findings of its logs are cleared, so their critical alerts end, and the high-water marks are reset, so the next audit takes the publication as it is now
-// for the baseline. It asks for an audit at once. The operation is audited by its id with the reason; it does not repair anything.
-func (s *Service) Acknowledge(ctx context.Context, db, reason string) (api.LedgerPublicationAudit, error) {
+// Acknowledge is acknowledgeLedgerPublicationAlteration: an administrator accepts the publication of a database (of one chain log when group is given) as
+// it is now. The unacknowledged altered findings are cleared, so their critical alerts end, and the high-water marks are reset, so the next audit takes the
+// publication as it is then for the baseline. What was acknowledged (who, when, why, the finding and the old mark) is stored and written as a report, and the
+// state shows the newest. It asks for an audit at once. It repairs nothing. For a database that was restored or whose chain was replaced it is the second
+// step, after the new epoch (acknowledgeLedgerDivergence) closed the old log: the audit does not compare a stopped log with the database.
+func (s *Service) Acknowledge(ctx context.Context, db string, group *int32, reason, by string) (api.LedgerPublicationAudit, error) {
 	reason = strings.TrimSpace(reason)
 	if n := utf8.RuneCountInString(reason); n < 1 || n > 200 {
 		return api.LedgerPublicationAudit{}, problem.Validation("The request is invalid.", problem.FieldError{Field: "/reason", Message: "give a reason of 1 to 200 characters", Code: "range"})
@@ -656,14 +657,88 @@ func (s *Service) Acknowledge(ctx context.Context, db, reason string) (api.Ledge
 	if !ok {
 		return api.LedgerPublicationAudit{}, problem.New(problem.ServiceUnavailable, "This server holds no term as the manager leader now; try again.").WithRetryAfter(5)
 	}
-	if _, err := s.cfg.Store.Acknowledge(ctx, term, db); err != nil {
+	now := s.now()
+	acks, err := s.cfg.Store.Acknowledge(ctx, term, db, group, by, reason, now)
+	if err != nil {
 		if errors.Is(err, ErrNotFound) {
 			return api.LedgerPublicationAudit{}, problem.New(problem.Conflict, "No log of this database has an altered finding that waits for an acknowledgement.")
 		}
+		return api.LedgerPublicationAudit{}, deposedProblem(err)
+	}
+	// a log that vanished from the publication has nothing left to audit once its finding is accepted
+	logs, err := s.cfg.Pub.Logs(ctx)
+	if err != nil {
+		return api.LedgerPublicationAudit{}, err
+	}
+	live := map[int64]bool{}
+	for _, l := range logs {
+		live[l.ID] = true
+	}
+	var gone []int64
+	rep := api.LedgerCheckReport{DatabaseName: db, Kind: api.CheckKindPublication, Source: api.CheckSourceAcknowledged, Result: api.CheckIncomplete, StartedAt: now, FinishedAt: now,
+		Summary:     fmt.Sprintf("%d altered finding(s) acknowledged by %s: %s (this is not an audit result; the next audit takes the publication as it is now for the baseline)", len(acks), clean(by), clean(reason)),
+		Publication: &api.LedgerPublicationCheck{Logs: []api.LedgerPublicationLogCheck{}, NotProved: NotProvedByAudit}}
+	for _, a := range acks {
+		if !live[a.LogID] {
+			gone = append(gone, a.LogID)
+		}
+		rep.Publication.Acknowledgements = append(rep.Publication.Acknowledgements, api.LedgerAuditAcknowledgement{Origin: a.Origin, ShardGroupID: a.Group, By: a.By, At: a.At, Reason: a.Reason, Finding: a.Finding, OldHighSize: a.OldHighSize})
+	}
+	if err := s.cfg.Store.DeleteLogs(ctx, term, gone); err != nil {
+		return api.LedgerPublicationAudit{}, deposedProblem(err)
+	}
+	if _, err := s.cfg.Reports.Put(ctx, term, rep); err != nil {
 		return api.LedgerPublicationAudit{}, deposedProblem(err)
 	}
 	if err := s.cfg.Store.RequestRun(ctx, term, s.now()); err != nil {
 		return api.LedgerPublicationAudit{}, deposedProblem(err)
 	}
 	return s.Status(ctx)
+}
+
+// handleVanished deals with the states of logs that are no longer in the publication. When the database itself is gone (it is not in the catalogue of
+// databases, which is not a table of the publication), its state, its mark and its reports go with it. When the database still exists, a log that vanished
+// is the wipe that the mark is there to catch: the state stays, with a sticky altered finding and the critical alert, until an administrator acknowledges it.
+func (s *Service) handleVanished(ctx context.Context, term scheduler.Term, logs []ledgerpub.LogRow) error {
+	live := map[int64]bool{}
+	for _, l := range logs {
+		live[l.ID] = true
+	}
+	states, err := s.cfg.Store.LogStates(ctx, "")
+	if err != nil {
+		return err
+	}
+	var gone []int64
+	dropped := map[string]bool{}
+	now := s.now()
+	for _, st := range states {
+		if live[st.LogID] {
+			continue
+		}
+		exists := true
+		if s.cfg.DatabaseExists != nil {
+			if exists, err = s.cfg.DatabaseExists(ctx, st.Database); err != nil {
+				return err
+			}
+		}
+		if !exists {
+			gone = append(gone, st.LogID)
+			dropped[st.Database] = true
+			continue
+		}
+		if st.AlteredDetail == "" {
+			if _, err := s.cfg.Store.RaiseAltered(ctx, term, st.LogID, st.AckEpoch, fmt.Sprintf("the log %s is no longer in the publication: its row was deleted from kingres_cp, and an earlier audit had verified %d leaves of it (publication_log_missing)", st.Origin, st.HighSize), now); err != nil {
+				return err
+			}
+		}
+	}
+	if err := s.cfg.Store.DeleteLogs(ctx, term, gone); err != nil {
+		return err
+	}
+	for db := range dropped {
+		if err := s.cfg.Reports.Prune(ctx, term, db, 0); err != nil {
+			s.log.Warn("removing the reports of a dropped database failed", "database", db, "error", err)
+		}
+	}
+	return nil
 }

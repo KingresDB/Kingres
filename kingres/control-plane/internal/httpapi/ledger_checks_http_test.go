@@ -42,8 +42,11 @@ func (f *fakeAuditor) Update(_ context.Context, in api.LedgerPublicationAuditUpd
 	return f.state(), f.fail
 }
 
-func (f *fakeAuditor) Acknowledge(_ context.Context, db, reason string) (api.LedgerPublicationAudit, error) {
-	f.acked = db + ":" + reason
+func (f *fakeAuditor) Acknowledge(_ context.Context, db string, group *int32, reason, by string) (api.LedgerPublicationAudit, error) {
+	f.acked = db + ":" + reason + ":" + by
+	if group != nil {
+		f.acked += ":" + string(rune('0'+*group))
+	}
 	return f.state(), f.fail
 }
 
@@ -112,7 +115,7 @@ func TestLedgerAuditOperationsMatchTheContractAndAreAnsweredByTheLeader(t *testi
 		t.Errorf("what reached the service: %+v runs %d", fake.update, fake.runs)
 	}
 	w = e.do(req{method: "POST", path: "/api/v1/databases/shop/ledger/publication/audit/acknowledge", bearer: admin, body: map[string]any{"reason": "restored from the backup of Monday"}})
-	if w.Code != 200 || fake.acked != "shop:restored from the backup of Monday" {
+	if w.Code != 200 || !strings.HasPrefix(fake.acked, "shop:restored from the backup of Monday:") {
 		t.Fatalf("acknowledge: %d %s %q", w.Code, w.Body.String(), fake.acked)
 	}
 	if err := chk.validateResponse("acknowledgeLedgerPublicationAlteration", "200", w.Body.Bytes()); err != nil {

@@ -9799,6 +9799,25 @@ export interface components {
         LedgerPublicationCheck: {
             logs: components["schemas"]["LedgerPublicationLogCheck"][];
             notProved: string[];
+            /** @description Only on the report of an acknowledgement. */
+            acknowledgements?: components["schemas"]["LedgerAuditAcknowledgement"][];
+        };
+        /** @description One log whose altered finding an administrator accepted. */
+        LedgerAuditAcknowledgement: {
+            origin: string;
+            /** Format: int32 */
+            shardGroupId: number | null;
+            by: string;
+            /** Format: date-time */
+            at: string;
+            reason: string;
+            /** @description What was accepted (the text of the finding). */
+            finding: string;
+            /**
+             * Format: int64
+             * @description The high-water mark that was reset.
+             */
+            oldHighSize: number;
         };
         /** @description One stored result of a check. Exactly one of `anchors` and `publication` is present, by `kind`. */
         LedgerCheckReport: {
@@ -9807,8 +9826,11 @@ export interface components {
             databaseName: string;
             /** @enum {string} */
             kind: "anchors" | "publication";
-            /** @enum {string} */
-            source: "task" | "scheduled" | "requested";
+            /**
+             * @description `acknowledged` is the report that an acknowledgement writes (it is not an audit result; `publication.acknowledgements` says who accepted what).
+             * @enum {string}
+             */
+            source: "task" | "scheduled" | "requested" | "acknowledged";
             /**
              * Format: int64
              * @description The task of the verification that made it; null for the audit.
@@ -9845,6 +9867,13 @@ export interface components {
             /** Format: int64 */
             lastReportId: number | null;
             /**
+             * Format: date-time
+             * @description When the newest acknowledgement of a finding of this database was made.
+             */
+            lastAcknowledgedAt: string | null;
+            lastAcknowledgedBy: string | null;
+            lastAcknowledgedReason: string | null;
+            /**
              * Format: int32
              * @description The logs already audited in the cycle in progress.
              */
@@ -9876,6 +9905,11 @@ export interface components {
             databases: components["schemas"]["LedgerAuditDatabase"][];
         };
         LedgerPublicationAcknowledge: {
+            /**
+             * Format: int32
+             * @description Acknowledge the chain log of this shard group only; absent, every log of the database that has an unacknowledged finding.
+             */
+            shardGroupId?: number;
             /** @description Why the finding is accepted (what happened); it is part of the audit entry. */
             reason: string;
         };

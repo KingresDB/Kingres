@@ -8,6 +8,29 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-11-29 (branch p18-anchors): the second review of phase 18 task 1, findings fixed
+
+### What was done
+
+Each finding of the re-review of 4fad03f529 was checked against the code first; none was disputed (the answer to my doubt about the repair path, that retention is applied only inside `Submit` before the evidence is built, is taken as stated).
+
+- **N1 (high).** `dropVanished` is replaced by `handleVanished`. The state of a log that is not in the publication is deleted only when its database is not in the catalogue of the cluster (`Config.DatabaseExists`, a query of `pg_database`, not a table of the publication); the reports of that database go too. A log that vanishes from a database that exists keeps its state and its mark and gets a sticky altered finding `publication_log_missing`; the alert follows it. Acknowledging it deletes the state of a log that is gone.
+- **N2.** The size of the log is read again where it is compared: in stage A the checkpoint is read first and the row after it (the collector appends before the signer checkpoints, so an honest row is at least as large), and stage B reads the row again at its start. A test appends between the start of the pass and the comparison, with a small and an unlimited budget.
+- **N3.** `SaveLog` no longer writes the finding, the mark or the epoch. They have statements of their own (`RaiseAltered`, `RaiseHigh`) that apply only while the `ack_epoch` of the log is the one the pass read; every acknowledgement raises the epoch, so a pass that began before it cannot write the old state back. The acknowledgement is per log (`shardGroupId`, `--shard-group`), is stored (`ledger_audit_ack`: who, when, why, the finding, the old mark), is written as a report with the source `acknowledged` (`publication.acknowledgements`), and the newest is in the state of each database (`lastAcknowledged*`), the console and the CLI JSON. The audit-log entry has the group.
+- **N4.** The mark is raised only after a signature that counts was verified on the checkpoint under audit (`audit_signed`). A forged checkpoint signed with a revoked key is `checkpoint_signature_not_trusted` and leaves the mark where it was. Not done: calling it altered when it is newer than the revocation, because the key set the audit reads does not carry the time of a revocation.
+- **Restore and import.** Read ADR 0028 and the collector: a restore from an older backup gives `chain_rolled_back` while the log is active, the round then stops the log, and the new epoch closes it; a dump and restore or an import gives `chain_replaced`, the round retires the old log and opens a log for the new chain (a new log id, so a new mark). The audit does not compare a stopped or closed log with the database, so one acknowledgement after the epoch settles it, and an acknowledgement before it is raised again (a test for each, and for the order). The dialog, the guide and the limitations say so.
+- **N5.** The previous sizes and the since-last-verified shortcut come from the newest report without a failed item and keep what verified: since is the largest size below the first record that did not verify. **N6.** Endpoints are compared normalised (scheme and host in lower case, default port, trailing slash); the detail says what to do after a legitimate move. **N7.** The unreadable stored result is shown as incomplete; the reports of a dropped database are removed; the staleness of the cursor and the time to detection are in the limitations. L1 and L8 as before (L8 is closed by N1's rule).
+
+### How it was verified
+
+- `ledgeraudit`: the tests of N1 (a vanished log, a dropped database), N2, N3 (an acknowledgement in a running cycle, per log, the record, the epoch guards), N4, a restore and a replaced chain; mutants killed for N1 (the existence test), N2 (the refresh), N3 (the preservation in `SaveLog`, the epoch of `RaiseAltered`), N4 (the signed condition). `ledgeranchor`: the normalisation and a cosmetic change of the endpoint; `ops`: the verified part. The HTTP and CLI tests for the group and the actor; the console tests for the display of the acknowledgement and of the restore text.
+
+### Open
+
+- Task 2 is not done. The revocation time of a key is not read by the audit.
+
+---
+
 ## 2026-11-29 (branch p18-anchors): the review of phase 18 task 1, findings fixed
 
 ### What was done

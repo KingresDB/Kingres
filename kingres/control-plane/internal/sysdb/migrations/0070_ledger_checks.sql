@@ -10,7 +10,7 @@ CREATE TABLE kingres_cp.ledger_check_report (
     id            bigserial   PRIMARY KEY,
     database_name text        NOT NULL,
     kind          text        NOT NULL CHECK (kind IN ('anchors', 'publication')),
-    source        text        NOT NULL CHECK (source IN ('task', 'scheduled', 'requested')),
+    source        text        NOT NULL CHECK (source IN ('task', 'scheduled', 'requested', 'acknowledged')),
     task_id       bigint,
     result        text        NOT NULL CHECK (result IN ('ok', 'failed', 'incomplete')),
     summary       text        NOT NULL DEFAULT '',
@@ -73,6 +73,28 @@ CREATE TABLE kingres_cp.ledger_audit_log (
     high_root      bytea,
     -- the first altered finding that nobody has acknowledged; it keeps the critical alert whatever a later audit finds
     altered_detail text        NOT NULL DEFAULT '',
-    altered_at     timestamptz
+    altered_at     timestamptz,
+    -- whether a signature that counts (a key not revoked, active when it signed, not retired below the size) was verified on the checkpoint under audit
+    audit_signed   boolean     NOT NULL DEFAULT false,
+    -- raised by every acknowledgement of the log; a pass writes the finding and the mark only if the epoch is still the one it read, so an acknowledgement is
+    -- never overwritten by a pass that started before it
+    ack_epoch      bigint      NOT NULL DEFAULT 0
 );
 CREATE INDEX ledger_audit_log_database ON kingres_cp.ledger_audit_log (database_name, log_id);
+
+-- What an administrator acknowledged: who, when, why, the finding and the high-water mark that was reset. One row for each log of each acknowledgement.
+CREATE TABLE kingres_cp.ledger_audit_ack (
+    id            bigserial   PRIMARY KEY,
+    database_name text        NOT NULL,
+    log_id        bigint      NOT NULL,
+    origin        text        NOT NULL,
+    shard_group   integer,
+    acked_at      timestamptz NOT NULL,
+    acked_by      text        NOT NULL,
+    reason        text        NOT NULL,
+    finding       text        NOT NULL,
+    old_high_size bigint      NOT NULL,
+    old_high_root bytea,
+    report_id     bigint
+);
+CREATE INDEX ledger_audit_ack_database ON kingres_cp.ledger_audit_ack (database_name, id DESC);

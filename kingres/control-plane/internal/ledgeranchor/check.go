@@ -9,7 +9,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -421,8 +423,8 @@ func (s *Service) checkWORM(ctx context.Context, src CheckSources, st *runState,
 	if endpoint, bucket, cerr := src.WORMPlace(*tr); cerr != nil {
 		b.incomplete(CodeWormNotFetched, "the configuration of the target cannot be read, so the object cannot be read back: %s", clean(cerr.Error()))
 		return
-	} else if endpoint != ev.Endpoint || bucket != ev.Bucket {
-		b.incomplete(CodeWormTargetChanged, "the target is configured for bucket %q at endpoint %q now, and the evidence names bucket %q at endpoint %q: the object the evidence names was not read back (a target that was repointed proves nothing about the object that was anchored)", clean(bucket), clean(endpoint), clean(ev.Bucket), clean(ev.Endpoint))
+	} else if normEndpoint(endpoint) != normEndpoint(ev.Endpoint) || bucket != ev.Bucket {
+		b.incomplete(CodeWormTargetChanged, "the target is configured for bucket %q at endpoint %q now, and the evidence names bucket %q at endpoint %q: the object the evidence names was not read back (a target that was repointed proves nothing about the object that was anchored). If the store was moved on purpose, the records cannot be read back from the new place: point the target at the old place to check them, or give the version to kingres-verify anchors (--worm-url)", clean(bucket), clean(endpoint), clean(ev.Bucket), clean(ev.Endpoint))
 		return
 	}
 	rb, err := src.ReadWORM(ctx, *tr, ev)
@@ -600,4 +602,27 @@ func wormPlace(t TargetRow) (string, string, error) {
 		return "", "", err
 	}
 	return c.Endpoint, c.Bucket, nil
+}
+
+// normEndpoint makes two spellings of the same endpoint equal: the scheme and the host in lower case, the default port dropped, no trailing slash.
+func normEndpoint(e string) string {
+	e = strings.TrimSpace(e)
+	if e == "" {
+		return ""
+	}
+	u, err := url.Parse(e)
+	if err != nil || u.Host == "" {
+		return strings.TrimRight(e, "/")
+	}
+	host := strings.ToLower(u.Hostname())
+	port := u.Port()
+	if (u.Scheme == "https" && port == "443") || (u.Scheme == "http" && port == "80") {
+		port = ""
+	}
+	if port != "" {
+		host = net.JoinHostPort(host, port)
+	} else if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	return strings.ToLower(u.Scheme) + "://" + host + strings.TrimRight(u.EscapedPath(), "/")
 }

@@ -17,7 +17,7 @@ type LedgerAuditor interface {
 	Status(ctx context.Context) (api.LedgerPublicationAudit, error)
 	Update(ctx context.Context, in api.LedgerPublicationAuditUpdate) (api.LedgerPublicationAudit, error)
 	RunNow(ctx context.Context) (api.LedgerPublicationAudit, error)
-	Acknowledge(ctx context.Context, db, reason string) (api.LedgerPublicationAudit, error)
+	Acknowledge(ctx context.Context, db string, group *int32, reason, by string) (api.LedgerPublicationAudit, error)
 }
 
 func (s *Server) ledgerCheckHandlers() map[string]handlerFunc {
@@ -65,8 +65,8 @@ func (s *Server) acknowledgeLedgerPublicationAlteration(c *call, w http.Response
 	if err := s.bodyClosed(w, r, &req); err != nil {
 		return err
 	}
-	c.addDetails(map[string]any{"databaseName": db, "reason": req.Reason})
-	out, err := a.Acknowledge(r.Context(), db, req.Reason)
+	c.addDetails(map[string]any{"databaseName": db, "reason": req.Reason, "shardGroupId": req.ShardGroupID})
+	out, err := a.Acknowledge(r.Context(), db, req.ShardGroupID, req.Reason, c.session.Username)
 	if err != nil {
 		return s.publicationProblem(r, err)
 	}

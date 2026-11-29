@@ -56,6 +56,25 @@ const r = computed(() => query.data.value)
         </dd>
       </dl>
       <p data-testid="report-summary"><SafeName :value="r.summary" :max="400" /></p>
+      <ul
+        v-if="r.publication?.acknowledgements?.length"
+        class="plain stack"
+        data-testid="report-acks"
+      >
+        <li v-for="(a, i) in r.publication.acknowledgements" :key="i" class="card stack">
+          <strong>{{
+            a.shardGroupId === null ? 'Aggregate log' : `Chain log of shard group ${a.shardGroupId}`
+          }}</strong>
+          <span>
+            Accepted by <SafeName :value="a.by" :max="60" /> on {{ formatDateTime(a.at) }}:
+            <SafeName :value="a.reason" :max="200" />
+          </span>
+          <span class="muted"
+            >The finding: <SafeName :value="a.finding" :max="400" />. The high-water mark that was
+            reset: {{ formatNumber(a.oldHighSize) }}.</span
+          >
+        </li>
+      </ul>
 
       <template v-if="r.anchors">
         <p v-if="r.anchors.truncated" class="notice tone-warn" role="status">

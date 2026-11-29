@@ -19,9 +19,10 @@ const (
 	CheckKindAnchors     = "anchors"
 	CheckKindPublication = "publication"
 
-	CheckSourceTask      = "task"
-	CheckSourceScheduled = "scheduled"
-	CheckSourceRequested = "requested"
+	CheckSourceTask         = "task"
+	CheckSourceScheduled    = "scheduled"
+	CheckSourceRequested    = "requested"
+	CheckSourceAcknowledged = "acknowledged"
 )
 
 // LedgerCheckProblem is one finding of a check, with a stable code.
@@ -83,6 +84,20 @@ type LedgerPublicationLogCheck struct {
 type LedgerPublicationCheck struct {
 	Logs      []LedgerPublicationLogCheck `json:"logs"`
 	NotProved []string                    `json:"notProved"`
+	// Acknowledgements is set on the report that an acknowledgement writes: who accepted which finding, when, why, and the mark that was reset.
+	Acknowledgements []LedgerAuditAcknowledgement `json:"acknowledgements,omitempty"`
+}
+
+// LedgerAuditAcknowledgement is one acknowledged log.
+type LedgerAuditAcknowledgement struct {
+	Origin       string    `json:"origin"`
+	ShardGroupID *int32    `json:"shardGroupId"`
+	By           string    `json:"by"`
+	At           time.Time `json:"at"`
+	Reason       string    `json:"reason"`
+	Finding      string    `json:"finding"`
+	// OldHighSize is the high-water mark that was reset.
+	OldHighSize int64 `json:"oldHighSize"`
 }
 
 // LedgerCheckReport is one stored result of a check: of the task of a verification, or of the scheduled audit.
@@ -119,6 +134,10 @@ type LedgerAuditDatabase struct {
 	// LogsChecked and LogsTotal show the progress of a cycle in progress.
 	LogsChecked int `json:"logsChecked"`
 	LogsTotal   int `json:"logsTotal"`
+	// LastAcknowledged* say what the newest acknowledgement of a finding of this database was (null: none).
+	LastAcknowledgedAt     *time.Time `json:"lastAcknowledgedAt"`
+	LastAcknowledgedBy     *string    `json:"lastAcknowledgedBy"`
+	LastAcknowledgedReason *string    `json:"lastAcknowledgedReason"`
 	// Open findings: the logs that are altered, behind or unreadable now.
 	Altered    int `json:"altered"`
 	Behind     int `json:"behind"`
@@ -144,4 +163,6 @@ type LedgerPublicationAuditUpdate struct {
 // LedgerPublicationAcknowledge is the body of acknowledgeLedgerPublicationAlteration.
 type LedgerPublicationAcknowledge struct {
 	Reason string `json:"reason"`
+	// ShardGroupID, when set, acknowledges the chain log of that group only (absent: every log of the database that has a finding).
+	ShardGroupID *int32 `json:"shardGroupId,omitempty"`
 }

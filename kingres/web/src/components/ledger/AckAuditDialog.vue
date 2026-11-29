@@ -12,7 +12,7 @@ import ProblemNotice from '@/components/ProblemNotice.vue'
 import SafeName from '@/components/SafeName.vue'
 import { endpoints } from '@/api/endpoints'
 import { keys } from '@/api/queries'
-import { AUDIT_ACK_TEXT } from '@/lib/ledger-checks'
+import { AUDIT_ACK_RESTORE_TEXT, AUDIT_ACK_TEXT } from '@/lib/ledger-checks'
 
 const props = defineProps<{ databaseName: string }>()
 const emit = defineEmits<{ close: [] }>()
@@ -56,6 +56,7 @@ function submit(): void {
       <ul class="stack" data-testid="audit-ack-text">
         <li v-for="t in AUDIT_ACK_TEXT" :key="t">{{ t }}</li>
       </ul>
+      <p class="muted" data-testid="audit-ack-restore">{{ AUDIT_ACK_RESTORE_TEXT }}</p>
       <FormField
         v-slot="slot"
         label="Reason"

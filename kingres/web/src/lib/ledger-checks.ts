@@ -34,6 +34,7 @@ export const CHECK_SOURCE_LABEL: Record<string, string> = {
   task: 'Verification task',
   scheduled: 'Scheduled audit',
   requested: 'Audit requested now',
+  acknowledged: 'Acknowledgement of a finding',
 }
 
 /** What the finding of a log means, in one sentence. */
@@ -74,3 +75,7 @@ export const AUDIT_ACK_TEXT: readonly string[] = [
   'Acknowledging accepts the publication as it is now. The earlier reports stay, the finding is cleared, and the next audit (started at once) takes the publication as it is now for its baseline: a later shrink, wipe or rollback is measured from there.',
   'It repairs nothing and hides nothing; the reason you give is part of the audit entry. Acknowledge only when the cause is known (a restore, a repair), never to silence an alert whose cause is not.',
 ]
+
+/** How to settle a finding about a restore or an import: the order matters, because the audit raises a difference with the database again while the log is active. */
+export const AUDIT_ACK_RESTORE_TEXT =
+  'After a restore from an older backup, or when the database was replaced by a dump or an import (a new chain), the log is stopped by the publisher and the shard group is acknowledged under "Overview" (a new epoch). Acknowledge the finding of the audit after that, once: while the old log is still active the audit finds the same difference again and the finding returns.'
