@@ -8,6 +8,36 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-11-29 (branch kingres-18): phase 16 in the roadmap, build options and extension packages
+
+### What was done
+
+- A new roadmap phase, 16, in [architecture.md](architecture.md) ("Phase 16: build options of the released packages and extension packages"), and a row in the status table of `kingres/README.md`. The pointer was added to the build-options sentence of [guide/limitations.md](guide/limitations.md). Phase 16 takes two causes of ecosystem incompatibility that come from packaging: the options the packages are built with (JIT, LDAP, GSSAPI, PAM, NLS, PL/Python, PL/Perl, PL/Tcl; each with the reason it is off, the cost, the package it would live in, the test, an order) and what phase 15 leaves open (extension packages for the RPM targets, a `kingres-dev` package). Six open decisions for the owner (D1 to D6) are listed with a recommendation each.
+- Out of scope, as the owner asked: the rules of distributed tables and backup tooling.
+- The number 16 is free: no document of `kingres-18` and no local or remote branch uses "phase 16".
+
+### How it was verified
+
+- The reasons for each option were read in `kingres/packaging/build/build.sh` (`meson_opts` and the comment above it) and `kingres/packaging/README.md` ("What is not included"). What is on `kingres-18` of phase 15 was read from the roadmap paragraph, this log and the file tree; the design and the packaging of phase 15 were read in the local branches `p15-design` and `p15-pkg`, which are not merged. Nothing was built or run; sizes and dependency lists are not measured.
+
+### Needs-verification items
+
+- Size and dependencies of each option are not measured. `kingres/packaging/README.md` says "all contrib modules" are built and that nothing in `meson_opts` leaves one out; `contrib/sepgsql/meson.build` builds nothing without SELinux, and `-Dselinux=disabled`, so `sepgsql` is not in the package. This was read from the build files, not from a package listing.
+
+### Decisions and deviations
+
+- None. The phase is a plan; D1 to D6 are the owner's.
+
+### Still open
+
+- D1 to D6 of the phase. The text of `packaging/README.md` on "all contrib modules" should be corrected when the package contents are listed.
+
+### Core patches
+
+None.
+
+---
+
 ## 2026-11-28 (branch rpm-more): the RPM for the RHEL 10 family and Fedora
 
 ### What was done

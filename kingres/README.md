@@ -45,6 +45,7 @@ There is one product branch per PostgreSQL major, with the same KingresDB code o
 | 14b, 14c Database export and import | Done; the archive is checked as hostile input | [data-export-import](docs/design/data-export-import.md) |
 | Security hardening of the extensions, `pg_stat_statements` and PL/pgSQL | Done: the extensions do not trust a schema that another role can write to; `pg_stat_statements` is preloaded and created in every database made by `kingresd`; `plpgsql` is in every such database | [operator guide](docs/guide/operator-guide.md#14-query-statistics-pg_stat_statements-and-plpgsql) |
 | 15 Management of third-party extensions | Designed; it comes after the first release and is not part of it | - |
+| 16 Build options of the released packages (JIT, LDAP, GSSAPI, PAM, NLS, PL/Python, PL/Perl, PL/Tcl) and extension packages (RPM targets, a `kingres-dev` package) | Planned; not designed in detail, not built, no decision taken; comes after phase 15 | [architecture.md](docs/architecture.md#phase-16-build-options-of-the-released-packages-and-extension-packages-added-2026-11-29) |
 
 The detail of each phase, with every review and what it found, is in the [work log](docs/worklog.md) and in [docs/reviews/](docs/reviews/); the extension READMEs list the limits of each extension.
 
