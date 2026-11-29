@@ -16,6 +16,7 @@ OBJS = \
 	src/dist_scan.o \
 	src/dist_table.o \
 	src/ext_manage.o \
+	src/feature_guard.o \
 	src/fanout.o \
 	src/failover.o \
 	src/fault.o \

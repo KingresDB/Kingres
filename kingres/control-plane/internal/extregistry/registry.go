@@ -108,6 +108,12 @@ type Entry struct {
 	SQLState      string          `yaml:"sqlState" json:"sqlState"`
 	Verified      *bool           `yaml:"verified" json:"verified"`
 	Network       bool            `yaml:"network" json:"network"`
+	// AccessMethods are the index access methods that the extension provides and that a distributed or reference table may use (design, class B);
+	// DistributionKeys are the types of the extension that may be the distribution column (class A, "distributionKey"); ForwardedSettings are the settings
+	// (hnsw.ef_search and the like) that change the answer of a statement and that the sender applies on the remote session for the statement.
+	AccessMethods     []string `yaml:"accessMethods" json:"accessMethods"`
+	DistributionKeys  []string `yaml:"distributionKeys" json:"distributionKeys"`
+	ForwardedSettings []string `yaml:"forwardedSettings" json:"forwardedSettings"`
 	// AlsoRefuses are further names that a refused entry refuses: an exact name, or a prefix with a trailing * (citus_*). The escape hatch for unlisted
 	// extensions never lets such a name through, so a part of a refused extension (pg_partman_bgw) is refused with it.
 	AlsoRefuses []string `yaml:"alsoRefuses" json:"alsoRefuses"`
@@ -265,6 +271,7 @@ func Validate(f File) []string {
 			}
 		}
 		validBundle(e, w, add)
+		validTableRules(e, w, add)
 		validText(e, w, add)
 		validAlsoRefuses(e, f.Entries, w, add)
 		validRefusedClass(e, w, add)
@@ -466,4 +473,49 @@ func matchesAny(patterns []string, name string) bool {
 		}
 	}
 	return false
+}
+
+// identRE accepts a lower-case SQL identifier: the names of access methods and types that the registry puts into SQL text and into a C string.
+func identRE(s string) bool {
+	if s == "" || len(s) > 63 || !(s[0] >= 'a' && s[0] <= 'z' || s[0] == '_') {
+		return false
+	}
+	for _, c := range s {
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+// settingRE accepts the name of a setting that an extension defines: prefix.name, both lower-case identifiers.
+func settingRE(s string) bool {
+	i := strings.IndexByte(s, '.')
+	return i > 0 && identRE(s[:i]) && identRE(s[i+1:])
+}
+
+// validTableRules checks the data of the table-level rules of the compatibility classes: a refused entry has none, the names are plain identifiers, and a
+// placement that is not "everywhere" cannot own a distribution column type or an access method of a table (design, "Placement").
+func validTableRules(e Entry, w string, add func(string, ...any)) {
+	if e.Status == StatusRefused && (len(e.AccessMethods) > 0 || len(e.DistributionKeys) > 0 || len(e.ForwardedSettings) > 0) {
+		add("%s: a refused entry has no table rules", w)
+	}
+	if e.Placement != "" && e.Placement != PlacementEverywhere && (len(e.AccessMethods) > 0 || len(e.DistributionKeys) > 0) {
+		add("%s: only an everywhere extension can own a distribution column type or an access method of a table", w)
+	}
+	for _, x := range e.AccessMethods {
+		if !identRE(x) {
+			add("%s: access method %q is not a plain lower-case identifier", w, x)
+		}
+	}
+	for _, x := range e.DistributionKeys {
+		if !identRE(x) {
+			add("%s: distribution key type %q is not a plain lower-case identifier", w, x)
+		}
+	}
+	for _, x := range e.ForwardedSettings {
+		if !settingRE(x) {
+			add("%s: forwarded setting %q is not of the form prefix.name", w, x)
+		}
+	}
 }

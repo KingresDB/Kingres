@@ -1819,7 +1819,7 @@ kc_catalog_count_orphans(const char **why)
  * ------------------------------------------------------------------------
  */
 
-static pg_noreturn void
+pg_noreturn static void
 kc_stats_corrupt(uint64 stripe_id, const char *what)
 {
 	ereport(ERROR,

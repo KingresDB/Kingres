@@ -83,6 +83,7 @@
 #include "utils/wait_classes.h"
 
 #include "catalog.h"
+#include "ext_manage.h"
 #include "forward_auth.h"
 #include "ha.h"
 #include "kingres_shard.h"
@@ -138,6 +139,7 @@ static void append_timezone_setting(StringInfo buf);
 static void append_dtx_label(StringInfo buf);
 static void remember_timezone(KsConn *kc);
 static void sync_timezone(KsConn *kc);
+static void sync_forwarded_settings(KsConn *kc);
 static void discard_connection(KsConn *kc);
 static void end_of_xact(void);
 static int64 control_time_left_ms(void);
@@ -1041,6 +1043,7 @@ kingres_shard_get_conn(const char *host, int port, bool missing_ok,
 		kc->in_query = false;
 		kc->have_error = false;
 		kc->tz_applied[0] = '\0';
+		kc->fwd_applied[0] = '\0';
 		kc->wrote = false;
 		kc->prepared = false;
 		kc->sync_forced = false;
@@ -1191,6 +1194,7 @@ discard_connection(KsConn *kc)
 	kc->xact_depth = 0;
 	kc->nstatements = 0;
 	kc->tz_applied[0] = '\0';
+	kc->fwd_applied[0] = '\0';
 	kc->in_query = false;
 	kc->have_error = false;
 	kc->wrote = false;
@@ -1231,6 +1235,7 @@ kingres_shard_forget_xact(KsConn *kc)
 	kc->xact_depth = 0;
 	kc->nstatements = 0;
 	kc->tz_applied[0] = '\0';
+	kc->fwd_applied[0] = '\0';
 	kc->wrote = false;
 	kc->wrote_user = false;
 	kc->control_work = false;
@@ -1487,6 +1492,7 @@ kingres_shard_begin_xact(KsConn *kc)
 						 kc->sync_forced ? "RESET synchronous_commit; " : "",
 						 KS_FIXED_SETTINGS_SQL);
 		kc->tz_applied[0] = '\0';
+		kc->fwd_applied[0] = '\0';
 		append_timezone_setting(&sql);
 		append_dtx_label(&sql);
 		kingres_shard_append_term_claim(&sql);
@@ -1509,6 +1515,7 @@ kingres_shard_begin_xact(KsConn *kc)
 
 	/* The local TimeZone may have changed since the last statement. */
 	sync_timezone(kc);
+	sync_forwarded_settings(kc);
 }
 
 /*
@@ -1584,6 +1591,48 @@ sync_timezone(KsConn *kc)
 	exec_internal(kc, sql.data);
 	pfree(sql.data);
 	remember_timezone(kc);
+}
+
+/*
+ * sync_forwarded_settings
+ *
+ * The settings that registry entries name in forwardedSettings (hnsw.ef_search, ivfflat.probes and the like: a recall setting changes what an index scan
+ * answers) are applied on the remote transaction the way TimeZone is: the value of the local session, with SET LOCAL, again when the local session
+ * changes it.  A setting that the local session does not have (its library is not loaded in this backend) is not sent, and nothing is sent when no registry
+ * entry forwards a setting.  Design, class B rule 5.
+ */
+static void
+sync_forwarded_settings(KsConn *kc)
+{
+	const List *names = kingres_shard_ext_forwarded_settings();
+	ListCell   *lc;
+	StringInfoData want;
+	StringInfoData sql;
+
+	if (names == NIL)
+		return;
+	initStringInfo(&want);
+	initStringInfo(&sql);
+	foreach(lc, names)
+	{
+		const char *name = (const char *) lfirst(lc);
+		const char *val = GetConfigOption(name, true, false);
+
+		if (val == NULL)
+			continue;
+		appendStringInfo(&want, "%s=%s\n", name, val);
+		appendStringInfo(&sql, "SET LOCAL %s = %s; ", name, quote_literal_cstr(val));
+	}
+	if (want.len > 0 && (want.len >= KS_FWD_LEN || strcmp(want.data, kc->fwd_applied) != 0))
+	{
+		exec_internal(kc, sql.data);
+		if (want.len < KS_FWD_LEN)
+			strlcpy(kc->fwd_applied, want.data, sizeof(kc->fwd_applied));
+		else
+			kc->fwd_applied[0] = '\0';
+	}
+	pfree(want.data);
+	pfree(sql.data);
 }
 
 /*
@@ -2708,6 +2757,7 @@ reset_xact_state(KsConn *kc)
 	kc->sync_exempt = false;
 	kc->nstatements = 0;
 	kc->tz_applied[0] = '\0';
+	kc->fwd_applied[0] = '\0';
 	kc->wrote = false;
 	kc->wrote_user = false;
 	kc->control_work = false;
@@ -3600,6 +3650,7 @@ conn_subxact_callback(SubXactEvent event, SubTransactionId mySubid,
 
 			/* A SET LOCAL made after the savepoint is undone with it. */
 			kc->tz_applied[0] = '\0';
+			kc->fwd_applied[0] = '\0';
 
 			/*
 			 * An error ended the statement of this subtransaction while a
@@ -3697,10 +3748,12 @@ kingres_shard_exec_ddl(KsConn *kc, const char *stmt)
 									 7, NULL, params, true);
 	PQclear(res);
 	kc->tz_applied[0] = '\0';
+	kc->fwd_applied[0] = '\0';
 	res = kingres_shard_exec(kc, stmt);
 	PQclear(res);
 	exec_internal(kc, KS_FIXED_SETTINGS_SQL "SELECT 1");
 	kc->tz_applied[0] = '\0';
+	kc->fwd_applied[0] = '\0';
 	sync_timezone(kc);
 }
 

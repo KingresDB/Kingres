@@ -2180,12 +2180,30 @@ until the cluster or the registry changes.
 |---|---|
 | `KE001` | not in the registry, or a version that is not listed for this major |
 | `KE002` | refused (the reason and the component it overlaps are in the message and the detail) |
-| `KE003` | a node lacks the version or has another one; nothing was changed on any node |
-| `KE004` | a prerequisite of a node is missing |
-| `KE005` | a use that its class refuses (reserved: the table-level rules are not built) |
+| `KE003` | the nodes do not agree: at `CREATE EXTENSION` or `ALTER EXTENSION ... UPDATE` a node lacks the version or has another one, a new node has the extension at another version, or the library files of a standby differ; nothing was changed on any node |
+| `KE004` | a prerequisite of a node is missing: a preload library that is not loaded, or the files of a managed extension on a new node or a standby (`add_node`) |
+| `KE005` | a use that its class refuses: the table-level rules below, and a schema (named by SCHEMA) in which a role other than the installer and the superusers can create objects |
 | `KE006` | the extension cannot be switched on: the database uses a feature that it needs free |
 | `KE007` | a KingresDB action is refused: an extension locks the feature |
 | `KE008` | the extension is used by objects (never a cascade) |
+
+### The table-level rules of the classes (increment 3)
+
+`create_distributed_table` and `create_reference_table` (and their concurrent forms) refuse with `KE005`, before anything is changed, a table that uses an extension against the rules of its class.
+The checks are the rows `distribution_column_type`, `extension_placement`, `access_method`, `unique_through_access_method`, `table_access_method` and `partman_parent` of
+`kingres.table_change_report('distribute' | 'distribute_reference', ...)`; `internal_raise_blockers` raises them first, as one `KE005` that counts and lists them.
+
+- A distribution column whose type belongs to an extension needs the type in the registry's `distributionKeys`; other columns may have such types (an array, a domain, a range is resolved to the type of the extension).
+- A column type, a default that calls a function, or an index access method of an extension of placement `per-node` or `map-group` is refused (every node must have what the table names).
+- An index access method of an extension must be in the entry's `accessMethods`; a unique index or an exclusion constraint through it is refused (only btree and hash enforce uniqueness across buckets).
+- A table access method other than `heap` and `columnar` is refused, for the table and for each partition; the parent of a pg_partman set is refused.
+- Not looked at: tables of a distributed schema, the extensions of KingresDB itself, and expression indexes, partial-index predicates, CHECK constraints and triggers that call a function of an extension installed on one node only.  The pg_partman probe looks in the schema of the extension (or, without it, in a table `partman.part_config` that a superuser made) and refuses the table when the caller cannot read it.
+- `forwardedSettings` of an entry (for example `hnsw.ef_search`) are applied on the remote transaction with `SET LOCAL` whenever the local session has the setting, in the same place as the `TimeZone` (`sync_forwarded_settings` in `node_conn.c`), and again when the value changes.
+- `CREATE EXTENSION ... SCHEMA s` of a listed extension is refused (`KE005`) when `PUBLIC`, or a role other than the installer, the superusers and `pg_database_owner`, holds `CREATE` on `s`. The owner of the schema counts too (a role that owns it can plant objects and then revoke its own CREATE), `ALTER EXTENSION ... UPDATE` and unlisted extensions are looked at, and the event trigger asks again about the schema that the extension really has (one that the control file fixes, one made by CASCADE): `KE005`, nothing made.  The schema is held with a share lock while the statement checks it.  A schema that the installer found with such an owner or grant is refused for `ALTER EXTENSION ... UPDATE` too, which hits a `public` that came from PostgreSQL 14 or older and application-owned schemas; the guide (chapter 15) has the commands that fix them, and says that a `GRANT` between the check and the creation is met only by the event trigger, after the script has run. t/320 is the variant of t/252 for the statements that name an extension's functions: the shipped text is schema qualified and runs under `search_path = pg_catalog`.
+- `CREATE EXTENSION` of an extension that needs a preload library is refused with `KE004` on a server that has not loaded it (this server is asked first, every other primary before a statement is sent to it: nothing is changed on any node; standbys are met at their registration and by `check_cluster`).
+- A standby is checked at its registration (`add_node(..., 'standby')`): the version of every managed extension that is not placed on the map group only must be available there (`KE004`), the libraries (`kingres.internal_ext_package`, the SHA-256 of each library file that the extension's functions name) must be the same files as on the registering node (`KE003`), and every library that the primary of its group preloads must be in its `shared_preload_libraries` (`KE004`). A standby that cannot be reached is registered with a warning, as before; `check_cluster` reports `extension_package_differs` for it later. A library that the primary preloads is required of the standby only when it is `kingres_*` or needed by a managed extension; names are compared without `$libdir/` and the suffix.
+- `check_cluster()` adds `extension_library_not_loaded`, `preload_differs` and `hook_order_differs`; an extension of placement `map-group` is no longer reported as missing on the other nodes.
+- A lock of the feature `pushdown` turns the shipping of extension functions off (as `shippable_extensions = none`); the locks of the other features are checked inside their own extensions (see the READMEs of `kingres_timepart`, `kingres_columnar`, `kingres_ledger` and `kingres_sketch`).
 
 **On every node, in one transaction.** `CREATE EXTENSION`, `ALTER EXTENSION ... UPDATE` and `DROP EXTENSION` of a listed extension, typed or sent by `kingres.switch_extension_on(name, version, schema)`,
 `kingres.update_extension(name, version)` and `kingres.switch_extension_off(name)` (the three functions that `kingresd` calls; each answers one `jsonb` row), are made on the map group primary and then
@@ -2203,8 +2221,8 @@ has already done (the nodes that still lack the extension follow) is for superus
 `ALTER EXTENSION kingres_shard UPDATE TO '0.10'` records what is installed: listed extensions of a listed version as managed, the rest as unmanaged; nothing is refused or dropped.
 
 **`add_node`** of a primary makes every managed extension of the registry (placement other than `mapGroup`) on the new node first, in the order they were installed here, at the version and in the schema
-of this node, in one transaction of the new node, before any schema or table is staged (a column of a distributed table may use their types). A node that lacks the files or has another version is `KE003`
-and has changed nothing but its own list of extensions. A standby gets the extensions by physical replication; its package check belongs to the control plane.
+of this node, in one transaction of the new node, before any schema or table is staged (a column of a distributed table may use their types). A node that lacks the files is `KE004`, one that has the extension at another version is `KE003`;
+either has changed nothing but its own list of extensions. A standby gets the extensions by physical replication; its package check belongs to the control plane.
 
 **Trusted entries do not lock.** An entry that a database owner may install (`trustedOk`) cannot have `locks`: a role that is not a superuser would lock features of the whole cluster. The registry generator
 refuses such a file (`internal/extregistry`, `TestValidateRules`).

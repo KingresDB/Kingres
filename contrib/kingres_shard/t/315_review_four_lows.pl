@@ -72,6 +72,8 @@ $n1->safe_psql('postgres', q{DROP EVENT TRIGGER a_f4_nested; DROP EXTENSION king
 
 # --- L3: a node whose own CREATE EXTENSION fails
 $n3->safe_psql('postgres', q{CREATE SCHEMA IF NOT EXISTS kingres_fx_pure; CREATE TABLE kingres_fx_pure.marker (id int)});
+# the schema that the extension of the maker left behind is the maker's (it stays when the extension goes): a superuser does not make an extension in it, so it goes first
+$_->safe_psql('postgres', 'DROP SCHEMA IF EXISTS kingres_fx_pure CASCADE') for ($n1, $n2);
 $err = as_login($n1, 'f4_maker', q{CREATE EXTENSION kingres_fx_pure});
 like($err, qr/ERROR:/, 'L3: a node that cannot make the extension fails the statement');
 unlike($err, qr/\Q$host3\E|\b\Q$port3\E\b/, '... and the role is not told where that node is, in the message or the context');

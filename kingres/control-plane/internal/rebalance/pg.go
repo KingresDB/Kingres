@@ -40,6 +40,9 @@ var forbidding = map[string]bool{
 	"bucket_map_incomplete": true, "group_without_primary": true, "bucket_moving_without_move": true,
 	"move_without_moving_bucket": true, "node_unreachable": true, "bucket_layout": true, "split_stalled": true, "extension_version_differs": true,
 	"server_major_differs": true, "secret_missing": true, "stalled_move": true,
+	// phase 15: a node that lacks the preload library of a managed extension would run a moved bucket without its hook or worker (preload_differs and hook_order_differs
+	// only warn: the alert preloadDiffers carries them)
+	"extension_library_not_loaded": true,
 }
 
 // PG is the cluster side of the loop, on the extension's functions.
