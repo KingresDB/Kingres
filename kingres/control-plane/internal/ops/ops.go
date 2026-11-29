@@ -117,7 +117,7 @@ type Ops struct {
 	// aggregate size that an earlier complete check covered) and returns the document with its evidence (nil: not supported). LedgerReports stores the result.
 	LedgerAnchors func(ctx context.Context, db, scope string, sinceSize int64, previous map[int64]int64) (api.LedgerAnchorsCheck, error)
 	// LedgerTerm returns the term of the scheduler of this server; the report of a check is written under it, so that a deposed leader writes nothing (nil: no guard).
-	LedgerTerm func() (scheduler.Term, bool)
+	LedgerTerm    func() (scheduler.Term, bool)
 	LedgerReports ledgerreport.Store
 	BundleDir     string
 	// Transfer configures the data transfer (contract 0.19.0); nil: this server does not offer it.

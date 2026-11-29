@@ -471,6 +471,7 @@ export const AUDIT_ACTION_LABEL: Record<AuditAction, string> = {
   startLedgerVerification: 'Start a ledger verification',
   updateLedgerPublicationAudit: 'Change the audit of the ledger publication',
   runLedgerPublicationAudit: 'Audit the ledger publication now',
+  acknowledgeLedgerPublicationAlteration: 'Acknowledge an altered finding of the ledger audit',
   executeQuery: 'Run a workbench statement',
   acknowledgeAlert: 'Acknowledge an alert',
   renewServerCertificates: 'Renew server certificates',

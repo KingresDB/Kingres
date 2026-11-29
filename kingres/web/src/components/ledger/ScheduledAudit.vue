@@ -6,6 +6,7 @@
 // unreadable now. The audit reads the published logs again and compares them with the database's own chain, in passes of bounded work.
 import { computed, ref, watch } from 'vue'
 import { useMutation, useQueryClient } from '@tanstack/vue-query'
+import AckAuditDialog from '@/components/ledger/AckAuditDialog.vue'
 import CheckReportDialog from '@/components/ledger/CheckReportDialog.vue'
 import FormField from '@/components/FormField.vue'
 import GateButton from '@/components/GateButton.vue'
@@ -64,6 +65,7 @@ function saveInterval(): void {
   update.mutate({ intervalSeconds: n })
 }
 const reportOf = ref<{ db: string; id: number } | null>(null)
+const ackOf = ref<string | null>(null)
 </script>
 
 <template>
@@ -187,6 +189,16 @@ const reportOf = ref<{ db: string; id: number } | null>(null)
                   >
                     Report
                   </button>
+                  <GateButton
+                    v-if="d.altered > 0"
+                    op="acknowledgeLedgerPublicationAlteration"
+                    small
+                    variant="danger"
+                    :aria-label="`Acknowledge the altered finding of ${d.databaseName}`"
+                    :data-testid="`audit-ack-${d.databaseName}`"
+                    @click="ackOf = d.databaseName"
+                    >Acknowledge...</GateButton
+                  >
                 </td>
               </tr>
             </tbody>
@@ -195,6 +207,7 @@ const reportOf = ref<{ db: string; id: number } | null>(null)
         <p class="muted" data-testid="audit-not-proved">{{ AUDIT_NOT_PROVED }}</p>
       </template>
     </QueryBoundary>
+    <AckAuditDialog v-if="ackOf" :database-name="ackOf" @close="ackOf = null" />
     <CheckReportDialog
       v-if="reportOf"
       :database-name="reportOf.db"

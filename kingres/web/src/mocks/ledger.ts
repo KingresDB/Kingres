@@ -938,6 +938,26 @@ export function ledgerHandlers(): Partial<Record<OperationId, Handler>> {
       if (b.intervalSeconds !== undefined) a.intervalSeconds = b.intervalSeconds
       return ok(auditView(c.s))
     },
+    acknowledgeLedgerPublicationAlteration: (c) => {
+      const b = body<S['LedgerPublicationAcknowledge']>(c)
+      const reason = (b.reason ?? '').trim()
+      if (reason.length < 1 || reason.length > 200)
+        throw validationFailed([
+          { field: 'reason', message: 'Give a reason of 1 to 200 characters.' },
+        ])
+      db(c.s, c.params.databaseName ?? '')
+      const last = l7(c.s).reports.find(
+        (r) => r.databaseName === c.params.databaseName && r.kind === 'publication',
+      )
+      const altered = (last?.publication?.logs ?? []).filter((x) => x.finding === 'altered')
+      if (altered.length === 0)
+        throw problem(
+          'conflict',
+          'No log of this database has an altered finding that waits for an acknowledgement.',
+        )
+      for (const x of altered) x.finding = ''
+      return ok(auditView(c.s))
+    },
     runLedgerPublicationAudit: (c) => {
       l7(c.s).audit.runRequestedAt = nowIso()
       return ok(auditView(c.s))

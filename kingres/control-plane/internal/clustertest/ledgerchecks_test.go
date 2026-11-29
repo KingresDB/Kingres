@@ -261,11 +261,58 @@ func TestLedgerPublicationAuditRaisesTheAlertWhenThePublicationIsAltered(t *test
 		t.Errorf("the state: %v", s)
 	}
 
-	// put back: the next audit finds it intact and the alert is resolved
+	// put back: the audit finds the log intact, and the finding stays (it is sticky), with its critical alert, until an administrator acknowledges it
 	restore()
+	prevStart := fmt.Sprint(state()["lastStartedAt"])
 	leader.Expect(200, "POST", "/ledger/publication/audit/runs", map[string]any{})
-	until(t, 4*time.Minute, "the audit to find the log intact again", func() bool { s := state(); return s != nil && s["lastResult"] == "ok" && s["altered"].(float64) == 0 })
+	until(t, 4*time.Minute, "the audit after the restore to end", func() bool {
+		s := state()
+		return s != nil && fmt.Sprint(s["lastStartedAt"]) != prevStart && s["state"] == "idle"
+	})
+	if s := state(); s["lastResult"] != "failed" || s["altered"].(float64) != 1 || openAlert("ledgerPublicationAltered") == nil {
+		t.Fatalf("a clean audit cleared an altered finding: %v", s)
+	}
+	rep = leader.Expect(200, "GET", fmt.Sprintf("/databases/aud_db/ledger/check-reports/%v", int64(state()["lastReportId"].(float64))), nil)
+	if !strings.Contains(fmt.Sprint(rep["publication"]), "altered_unacknowledged") {
+		t.Errorf("the report does not say why it is still failed: %v", rep)
+	}
+	if st, _ := leader.Do("POST", "/databases/aud_db/ledger/publication/audit/acknowledge", map[string]any{"reason": ""}, nil); st != 400 {
+		t.Errorf("an acknowledgement without a reason: %d", st)
+	}
+	leader.Expect(200, "POST", "/databases/aud_db/ledger/publication/audit/acknowledge", map[string]any{"reason": "the tile was put back from the backup"})
+	until(t, 4*time.Minute, "the audit after the acknowledgement to find the log intact", func() bool {
+		s := state()
+		return s != nil && s["lastResult"] == "ok" && s["altered"].(float64) == 0 && s["state"] == "idle"
+	})
 	until(t, time.Minute, "the alert to be resolved", func() bool { return openAlert("ledgerPublicationAltered") == nil })
+	if st, _ := leader.Do("POST", "/databases/aud_db/ledger/publication/audit/acknowledge", map[string]any{"reason": "again"}, nil); st != 409 {
+		t.Errorf("an acknowledgement with nothing to acknowledge: %d", st)
+	}
+
+	// the checkpoints of a chain log are deleted behind the guard (a wiped publication): an earlier audit verified them, so this is altered, not "empty"
+	ctx := context.Background()
+	c := leader.ServicePG("kingres_system")
+	defer func() { _ = c.Close(ctx) }()
+	for _, q := range []string{`ALTER TABLE kingres_cp.ledger_checkpoint DISABLE TRIGGER USER`,
+		`DELETE FROM kingres_cp.ledger_checkpoint WHERE log_id = (SELECT min(log_id) FROM kingres_cp.ledger_log WHERE database_name = 'aud_db' AND kind = 'chain')`,
+		`ALTER TABLE kingres_cp.ledger_checkpoint ENABLE TRIGGER USER`} {
+		if _, err := c.Exec(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	prevStart = fmt.Sprint(state()["lastStartedAt"])
+	leader.Expect(200, "POST", "/ledger/publication/audit/runs", map[string]any{})
+	until(t, 4*time.Minute, "the audit to find the wiped checkpoints", func() bool {
+		s := state()
+		return s != nil && fmt.Sprint(s["lastStartedAt"]) != prevStart && s["state"] == "idle"
+	})
+	if s := state(); s["lastResult"] != "failed" || s["altered"].(float64) != 1 || openAlert("ledgerPublicationAltered") == nil {
+		t.Fatalf("a wiped publication is not altered: %v", s)
+	}
+	rep = leader.Expect(200, "GET", fmt.Sprintf("/databases/aud_db/ledger/check-reports/%v", int64(state()["lastReportId"].(float64))), nil)
+	if !strings.Contains(fmt.Sprint(rep["publication"]), "checkpoint_missing") {
+		t.Errorf("the report: %v", rep)
+	}
 
 	// the settings and the audit of the requests
 	if st, _ := leader.Do("PATCH", "/ledger/publication/audit", map[string]any{"intervalSeconds": 10}, nil); st != 400 {
@@ -275,8 +322,8 @@ func TestLedgerPublicationAuditRaisesTheAlertWhenThePublicationIsAltered(t *test
 	if au["intervalSeconds"].(float64) != 600 || au["enabled"] != false {
 		t.Errorf("the settings: %v", au)
 	}
-	ev := leader.Expect(200, "GET", "/audit?action=runLedgerPublicationAudit&limit=10", nil)
-	if len(items(t, ev)) < 2 {
+	ev := leader.Expect(200, "GET", "/audit?action=acknowledgeLedgerPublicationAlteration&limit=10", nil)
+	if len(items(t, ev)) < 1 {
 		t.Errorf("the requests of an audit are not in the audit log: %v", ev)
 	}
 }

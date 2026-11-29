@@ -282,3 +282,37 @@ describe('the check reports on the Overview tab', () => {
     expect(await screen.findByText('No check reports yet')).toBeInTheDocument()
   })
 })
+
+describe('the acknowledgement of an altered finding (the finding is sticky)', () => {
+  it('is offered only where something is altered, says what it means, needs a reason, and clears the finding', async () => {
+    const user = userEvent.setup()
+    getState().ledger7.reports = [publicationReport(true)]
+    await renderApp('/ledger?tab=publication&db=shop')
+    const card = within(await screen.findByTestId('scheduled-audit'))
+    await user.click(await card.findByTestId('audit-ack-shop'))
+    const d = within(await screen.findByRole('dialog'))
+    expect(d.getByTestId('audit-ack-text')).toHaveTextContent(/does not clear it/)
+    expect(d.getByTestId('audit-ack-text')).toHaveTextContent(/repairs nothing and hides nothing/)
+    await user.click(d.getByTestId('audit-ack-submit'))
+    expect(await d.findByText('Give a reason of 1 to 200 characters.')).toBeInTheDocument()
+    await user.type(d.getByTestId('audit-ack-reason'), 'restored from the backup of Monday')
+    await user.click(d.getByTestId('audit-ack-submit'))
+    await waitFor(() =>
+      expect(getState().ledger7.reports[0]!.publication!.logs[0]!.finding).toBe(''),
+    )
+    await waitFor(() => expect(card.queryByTestId('audit-ack-shop')).not.toBeInTheDocument())
+  })
+
+  it('is not offered for an intact publication, and a reader sees it disabled with the role named', async () => {
+    getState().ledger7.reports = [publicationReport(false)]
+    await renderApp('/ledger?tab=publication&db=shop')
+    const card = within(await screen.findByTestId('scheduled-audit'))
+    await card.findByTestId('audit-db-shop')
+    expect(card.queryByTestId('audit-ack-shop')).not.toBeInTheDocument()
+    getState().ledger7.reports = [publicationReport(true)]
+    await renderApp('/ledger?tab=publication&db=shop', { user: 'viewer' })
+    const b = await screen.findByTestId('audit-ack-shop')
+    expect(b).toHaveAttribute('aria-disabled', 'true')
+    expect(b).toHaveTextContent(/kingres_admin/)
+  })
+})

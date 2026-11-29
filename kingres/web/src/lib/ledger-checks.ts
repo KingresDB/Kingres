@@ -67,3 +67,10 @@ export function auditFindings(d: LedgerAuditDatabase): string | null {
 }
 
 export const INTERVAL_RANGE = { min: 300, max: 604800 } as const
+
+/** What an acknowledgement of an altered finding means (the dialog says it before anything is typed). */
+export const AUDIT_ACK_TEXT: readonly string[] = [
+  'The audit found that what is published for this database is not what its checkpoint, its signature or the database itself says. That finding is kept, and so is the critical alert, whatever a later audit finds: a clean audit does not clear it, because putting the old bytes back does not undo that they were changed.',
+  'Acknowledging accepts the publication as it is now. The earlier reports stay, the finding is cleared, and the next audit (started at once) takes the publication as it is now for its baseline: a later shrink, wipe or rollback is measured from there.',
+  'It repairs nothing and hides nothing; the reason you give is part of the audit entry. Acknowledge only when the cause is known (a restore, a repair), never to silence an alert whose cause is not.',
+]

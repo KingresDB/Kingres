@@ -827,6 +827,16 @@ export const endpoints = {
   updateLedgerPublicationAudit: (body: S['LedgerPublicationAuditUpdate']) =>
     j(api.PATCH('/ledger/publication/audit', { body })),
   runLedgerPublicationAudit: () => j(api.POST('/ledger/publication/audit/runs', { body: {} })),
+  acknowledgeLedgerPublicationAlteration: (
+    databaseName: string,
+    body: S['LedgerPublicationAcknowledge'],
+  ) =>
+    j(
+      api.POST('/databases/{databaseName}/ledger/publication/audit/acknowledge', {
+        params: { path: { databaseName } },
+        body,
+      }),
+    ),
   listLedgerCheckReports: (
     databaseName: string,
     q: Page & { kind?: 'anchors' | 'publication'; taskId?: number } = {},
