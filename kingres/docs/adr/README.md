@@ -53,6 +53,8 @@ An ADR records one decision: the context, the decision, its consequences and the
 | [0046](0046-the-unit-of-a-package-installation-is-a-set-and-phase-19s-helper-must-take-one.md) | The unit of a package installation is a set, and the upgrade helper of phase 19 must take one | Proposed | 2026-11-29 | - |
 | [0047](0047-tables-are-kept-in-memory-by-warming-them-and-the-feature-is-off-until-an-administrator-switches-it-on.md) | Tables are kept in memory by warming them, and the feature is off until an administrator switches it on | Accepted | 2026-11-29 | - |
 | [0048](0048-the-mark-of-a-warm-table-is-a-policy-in-the-system-database-of-the-control-plane.md) | The mark of a warm table is a policy in the system database of the control plane | Accepted | 2026-11-29 | - |
+| [0049](0049-a-memory-calculator-bounds-the-shared-buffers-of-a-server-by-a-ceiling-of-its-physical-memory.md) | A memory calculator bounds the shared buffers of a server by a ceiling of its physical memory | Accepted | 2026-11-29 | - |
+| [0050](0050-kingresd-prepares-the-wal-directory-itself-with-cap-chown-below-a-fixed-list-of-mount-roots.md) | kingresd prepares the WAL directory itself, with `CAP_CHOWN`, below a fixed list of mount roots | Accepted | 2026-11-29 | - |
 "Open decision #" refers to the table "Open decisions" in architecture.md.
 
 ## Statuses
