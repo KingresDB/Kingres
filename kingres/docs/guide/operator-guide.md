@@ -333,7 +333,7 @@ A failed import is read from its task: the steps say where it stopped and the co
 
 ## 15. Extensions
 
-This chapter is for the release that follows 0.1.0 (REST contract 0.35.0, `kingres_shard` 0.10). KingresDB runs third-party PostgreSQL extensions from a **reviewed registry**; anything else is refused with a reason before a line of its script runs. The design is [extension-management-phase15.md](../design/extension-management-phase15.md) and [ADR 0029](../adr/0029-third-party-extensions-come-from-a-registry-and-are-installed-cluster-wide.md).
+This chapter is for release 0.2.0 (REST contract 0.35.0, `kingres_shard` 0.10). KingresDB runs third-party PostgreSQL extensions from a **reviewed registry**; anything else is refused with a reason before a line of its script runs. The design is [extension-management-phase15.md](../design/extension-management-phase15.md) and [ADR 0029](../adr/0029-third-party-extensions-come-from-a-registry-and-are-installed-cluster-wide.md).
 
 **The registry.** `SELECT * FROM kingres.supported_extensions` lists every entry: its status (`supported`, `local-only`, `refused`), its versions for your PostgreSQL major, and for a refused entry the reason. The same list is the catalogue on **Settings, Extensions** in the console. Only tested versions ship, inside the KingresDB package or image; nothing is downloaded. An extension that duplicates a KingresDB component (Citus, TimescaleDB, pg_partman, other storage engines, other sketch types, other failover tools) is refused for good, whatever its quality.
 

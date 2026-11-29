@@ -29,7 +29,7 @@ A release is one commit of `kingres-18` and the sync commit of `kingres-19` made
 |---|---|---|
 | Tag | `kingres-<version>-pg18` | `kingres-<version>-pg19` |
 | Debian package | `kingres_<version>+pg18-<revision>_amd64.deb` | `kingres_<version>+pg19-<revision>_amd64.deb` |
-| RPM, one per target (RHEL 9 and 10 families, Fedora 44 and 45; from the release after 0.1.1) | `kingres-pg18-<version>-<revision>.el9.x86_64.rpm`, `.el10`, `.fc44`, `.fc45` | `kingres-pg19-<version>-<revision>.el9.x86_64.rpm`, `.el10`, `.fc44`, `.fc45` |
+| RPM, one per target (RHEL 9 and 10 families, Fedora 44 and 45; since 0.2.0) | `kingres-pg18-<version>-<revision>.el9.x86_64.rpm`, `.el10`, `.fc44`, `.fc45` | `kingres-pg19-<version>-<revision>.el9.x86_64.rpm`, `.el10`, `.fc44`, `.fc45` |
 | Image tag | `kingres:<version>-pg18` | `kingres:<version>-pg19` |
 | What the server reports | `18.x (KingresDB <version>)` | `19.x (KingresDB <version>)` |
 
@@ -55,6 +55,15 @@ A cluster runs one major: all its servers are installed from the same branch. Mo
 - **The sums were signed with tools built from `kingres-18`.** The `release.sh` in the tag predates the signing of the product checksums, so `kingres-SHA256SUMS` and `kingres-SHA256SUMS.note` were made with the script and the verifier of `kingres-18`, and signed with the release key. A verifier of 0.1.0 cannot check them (it refuses a `+` in a name and files over 256 MiB).
 - **A date mistake.** The heading of the `[0.1.1]` section in the CHANGELOG of the tags says 2026-11-29; the release was published on 2026-11-28. The tag is not moved. The CHANGELOG of `kingres-18` has 2026-11-28.
 - **The release pages of 0.1.0** were edited to say "Superseded by 0.1.1". The verifier was not released again; its files stay on the page of `kingres-0.1.0-pg18`.
+
+## The release 0.2.0 (2026-11-30)
+
+0.2.0 is the second release, made for both majors by the release script from the commits of `kingres-18` and `kingres-19` (the tags `kingres-0.2.0-pg18` and `kingres-0.2.0-pg19`). It carries the section `## [0.2.0] - 2026-11-30` of [../../CHANGELOG.md](../../CHANGELOG.md): the management of third-party extensions with pgvector, pg_cron and pgaudit bundled, `kingres_shard` 0.10, `kingres_timepart` 0.4, `kingres-cli`, the RPM packages, Go 1.27.4 and REST contract 0.35.0. The date of the heading was set by hand in the commit that is tagged, as the rule above says.
+
+- **The product checksums are signed.** The release page of each tag carries `kingres-SHA256SUMS` (the plain names of the files of both majors) and the signed note `kingres-SHA256SUMS.note`, made by `release.sh` with the release key; 0.1.1 had them made by hand, 0.1.0 had no signed sums.
+- **The RPM packages are part of the release.** One file per target (`el9`, `el10`, `fc44`, `fc45`) and major, built from the same commit as the Debian package and listed in the signed sums; the required checks `package-rpm-<target>` and `package-rpm-selinux-<target>` are in the record of the final checks of the release.
+- **The images are on Docker Hub.** After the release pages exist, the images are pushed as `kingres/kingres:0.2.0-pg18` and `kingres/kingres:0.2.0-pg19`, and `latest-pg18` and `latest-pg19` are moved to them (the steps are under "Push the images to Docker Hub" below).
+- The verifier was not released again; its files stay on the page of `kingres-0.1.0-pg18`.
 
 ## State on 2026-11-22
 
