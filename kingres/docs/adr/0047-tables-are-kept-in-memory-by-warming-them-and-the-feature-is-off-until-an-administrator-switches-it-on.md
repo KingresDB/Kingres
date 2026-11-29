@@ -41,3 +41,29 @@ The owner asked for this work to be done by the cluster, from the console, and s
 - **An in-memory table access method**, own or third party. It would have to solve WAL, crash recovery, replication, failover and bucket moves again, or it needs core patches, which ADR 0001 and ADR 0032 exclude.
 - **A guide page only**, leaving the work to the operator. This is today's state; it does not survive a restart, a failover or a bucket move without the operator, and the owner asked for the cluster to do it.
 - **On by default.** Refused by the owner's condition: a cluster that did not ask for the feature must behave as before.
+
+## Note of 2026-11-29: the true wording of four rules
+
+Points 6 and 7 of the decision use words that the design of the phase showed not to hold literally: point 6 says that while the feature is off the
+control plane does "no statement" and "no change of a setting"; point 7 says that a change that needs a restart "is written", and that warming "never makes
+another statement wait behind it" and "never evicts anything on purpose". The rules of the phase in architecture.md now say what is true; the decision
+itself stands, and so do the owner's later decisions M10 to M15 recorded there and in ADR 0049 and ADR 0050.
+
+- **Rule 1, off means nothing.** While the feature is off the control plane runs no statement for it on any instance and changes no setting and no
+  preload list; it does read its own switch from the system database (at the start of a leader term and when a request of the feature asks), and a few
+  things of the release change whatever the switch says, each listed in the design with a test: the empty tables of the migration, the installation
+  options of a server, the start check of an instance that has a separate WAL directory, the worker-slot warning of a preload change, a best-effort step at
+  the end of the table operations of the console, and the packaged unit of M14 (the mount roots and the capability `CAP_CHOWN`, which `kingresd` keeps out
+  of every process it starts). A switch stops starting and reading; it never stops finishing an operation that was started.
+- **Rule 3, nothing restarts by itself.** A change that needs a restart is not "written" into the configuration of a running instance: it is staged, no
+  instance reads it and none is reloaded, and only a restart that an administrator starts takes it up; any other start uses the values in force, and a
+  staged change can be reverted.
+- **Rule 5, a bounded wait.** PostgreSQL cannot read a relation into the shared buffers without a relation lock. A statement that needs an exclusive lock
+  on a table that is being warmed waits, on each node, for at most one chunk (the ceiling of a chunk, one second by default, plus a write to storage that is
+  in flight), and the statements queued behind it wait with it for that time; the warm-up's own lock request never queues longer than its lock timeout. On a
+  standby the same wait delays replay. The automatic prewarm of PostgreSQL is not chunked.
+- **Rule 7, no eviction by a call.** No call of the feature evicts a page; but reading into a full pool displaces other pages by PostgreSQL's ordinary
+  replacement, which no call can prevent, and warming a page again makes it harder to evict. The budget bounds how much of the pool the warm set may take,
+  not which pages are displaced; the automatic prewarm is not bounded by it.
+
+The mechanism, the conditions of each bound and their tests are in [design/memory-warmup-phase20.md](../design/memory-warmup-phase20.md), section 3.

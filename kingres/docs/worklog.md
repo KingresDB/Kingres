@@ -20,6 +20,118 @@ in [dev/documentation.md](dev/documentation.md).
 
 - The release gate rebuilds and retests the package matrix on the final commit. pg_cron returns with the branch `cron-enable`.
 
+## 2026-11-29 (branch p20-design): the design of phase 20 revised a second time: a re-check of the first revision and the owner's decisions M10 to M15
+
+### What was done
+
+- **The owner's decisions M10 to M15** are recorded in the table "Decided" of the phase 20 section of `architecture.md`, its tasks 3, 5, 6, 12, 18 and 20, its settings table and its open decisions, and in the design: **M10** the WAL move ships with 0.3.0 without a condition (a failing fault test of it holds the release back; the cost is stated in the build order); **M11** all four profiles, three labelled "provisional until measured"; **M12** the extensions installed automatically when Warm-up is switched on for a database (a per-database switch, the task `warmup.install`, never half on, visible and audited, nothing removed at switch-off); **M13** a manual run that loses its leader stays paused until one click, the engine unchanged; **M14** `kingresd` prepares the WAL directory itself with `CAP_CHOWN` only, below the mount roots `/var/lib/kingres`, `/mnt`, `/srv`, `/data` of the packaged unit, `ProtectSystem=strict` unchanged (the root script's `wal-path` subcommand and "layout 2" are removed); **M15** a memory calculator with a ceiling per server of its physical memory (default 50 percent, at most 60), which every memory path of the phase passes and which never refuses or changes the existing state.
+- **Two new ADRs, Accepted:** [ADR 0049](adr/0049-a-memory-calculator-bounds-the-shared-buffers-of-a-server-by-a-ceiling-of-its-physical-memory.md) (M15) and [ADR 0050](adr/0050-kingresd-prepares-the-wal-directory-itself-with-cap-chown-below-a-fixed-list-of-mount-roots.md) (M14), with their rows in the ADR index. The numbers were checked free on every local and remote branch.
+- **The note of ADR 0047** now covers the words of rules 1 and 3 that its decision also holds, besides rules 5 and 7.
+- **[design/memory-warmup-phase20.md](design/memory-warmup-phase20.md)**, the corrections of the re-check: the start guard no longer refuses on a changed device number (the marker and its token are the identity); the markers live beside `pg_wal`, never in it (`<root>/<instance>/pg_wal`), so `pg_rewind` and `--waldir` never see them; a read of the switch has three answers (on, off, unreadable), and an unreadable one stops and closes nothing; tasks start with `SubmitHeld`, a step that the poll loop claims pauses itself without claiming a change of leader, a paused move is resumed by a term hook without a click, and the resume race is retried and is open point O26; the failover exclusion of a move is narrowed to the groups of its server and to `pending`/`running` (K21 corrected: today's rule does not count `paused`); every operation of the manager and the standby agent on an instance under a move is refused, and the tasks that would reach it are excluded (KX010) or skip it; the holes of the move's state machine are closed (a link is removed only with the renamed directory present, the control-file check comes first, the token is written at `swapped`); a rebuilt standby keeps its share and a new instance gets the calculator's share; a request with a profile is staged whole; the order of the two rollbacks of a preload restart is stated; the reading database is `postgres` with a private schema; rule 5 adds a lock probe of the root before each relation; the give-way reads stay inside the session cap and the statement list; `default_transaction_read_only` is no longer called a guard; the paused run's items become `interrupted`; contract and data-model leftovers (`wal_move_slot_risk` as a task code, `passId`, the per-instance re-warm allowance in `warm_instance`, `memory_change_rolled_back`); P14, the status line, a build-step test name and the architecture tasks 3, 6 and 12 brought up to date; rules 6 and 9 aligned between the design and the architecture section.
+- **Open points:** O3, O5, O14, O20, O21, O22, O25 settled and removed; O24 now recommends the service role for 0.3.0; added O26 (a held resume in the engine), O27 to O31 (the narrowings of M8, M3 and M4 that safety needs: the WAL of the server that holds the system database, the switchover before a primary's move, the file system allowlist, the standbys of `syncApply` groups, the slot risk) and O32 (the list of mount roots).
+- `kingres/README.md`: the status row of phase 20.
+
+### How it was verified
+
+Documents only; no code was changed and no test was run. Each finding of the re-check was checked against the file it cites: `internal/sysdb/migrations/0016_failover_excludes_database_changes.sql` (KX005 counts `pending` and `running`), `internal/failover/service.go:836`, `internal/task/pgstore.go` (`claimSQL`, `GuardKey`), `internal/task/task.go` (`SubmitHeld`, `Resume`, `RunNow`), `src/bin/pg_rewind/filemap.c` and `libpq_source.c`, `src/bin/initdb/initdb.c`, `src/backend/utils/misc/guc_tables.c`, `internal/instance/manager.go` (`WriteIdent`), `internal/instance/standby.go:274`, `internal/cluster/init.go` (`HardenSystemDatabase`), `kingres/packaging/deb/kingres.service`. The relative links of the changed files were checked, the files hold only ASCII and LF line endings, and no machine-local path.
+
+### Needs-verification items
+
+None of the architecture section was settled by a test. New in the design, each with its test: the capability granted by the unit with `NoNewPrivileges` (W-C1), the per-thread raise and drop in Go (W-C2), the empty capability sets of every child (W-C3), `openat2` on the targets (W-C4), a device mounted below an allowed root after the service started (W-C5), the local recovery's start of a primary under the lease's start gate (W-R1), the retried resume (T-E2), the paths of a rebuild that clone the settings (13.3), `CREATE EXTENSION` in the schema `kingres_warmup` under the hook of `kingres_shard` and in `postgres` (T-X3), the SELinux type below an allowed root (T-W9), the calculator's estimate against real memory (E11).
+
+### Decisions and deviations
+
+- **Points of the re-check that were rejected or narrowed:** its correction "the engine needs a held resume" was not taken as a change: the race was confirmed in the code, it cannot be closed without touching the engine (a task's guard keeps every claimer away, the resume's own one included), and the owner chose "engine unchanged" (M13), so the design makes it harmless by retries and puts the held resume to the owner as O26. Its "resume a move automatically at the next term" was taken; its "make the narrowing of O20 the design" was taken. Its point on the root script's `wal-path` subcommand falls away with M14.
+- **Narrowings of owner decisions that safety needs**, each an open point with what the owner gains and loses: O27 to O32.
+
+### Still open
+
+- The owner's review of the design and the decisions O1, O2, O4, O6 to O13, O15 to O19, O23, O24 and O26 to O32.
+- M-d, the ratios of the memory profiles, after the measurements of task 21.
+- Building: nothing is built; step 1 of the build order is the contract.
+
+### Core patches
+
+None.
+
+---
+
+## 2026-11-29 (branch p20-design): the design of phase 20 revised after three reviews; the rules of the phase reworded to what is true
+
+### What was done
+
+- **[design/memory-warmup-phase20.md](design/memory-warmup-phase20.md)** revised after three reviews (one of the facts against the code, two of safety and operability). Every finding was checked against the code or the PostgreSQL source it cited before the design was changed. The changes, by part:
+  - **Facts.** P6 split into what both majors share, 18 (P6a: the load stops when no buffer is free) and 19 (P6b: no free-buffer test; the list is sorted, cut to `NBuffers` records and read to its end, displacing pages); P12 corrected (`shared_memory_size_in_huge_pages` is runtime-computed, so `postgres -C` takes the lock file and cannot run beside an instance); new P15 (`pg_get_expr` with a relation locks it; `inhdetachpending`), P16 (PostgreSQL never creates `pg_wal`), K18 to K25 (the project's trust check of an extension's schema and the forced search path; alert subjects; internal-call limits and timeouts; the exclusion triggers of the kinds that stop an instance; slots, the paths that start a stopped instance by themselves, the synchronous grace; how the other cluster settings are read; the sandbox of the packaged unit; what PostgreSQL grants on `pg_prewarm` and `pg_buffercache`), and K9 extended with the single poll loop of the leader's engine.
+  - **Switches.** No process-wide copy: every decision reads the switch from the system database, a scheduler gate is evaluated at every term start, a failed read is off. A switch stops starting and reading, never finishing: a submitted `memory.apply` or `wal.move` reads it only before it is submitted, and its way out stays reachable while the feature is off. A sixth switch, `walMove`, separate from the master. `pauseAllWarming` as the operator's "stop reading now". The list of what is not behind the switch.
+  - **Tasks.** The engine is not changed. A manual run is one task (`memory.run`) started by `RunNow` in its own goroutine, its servers in goroutines of one step; a keeper pass is a goroutine of the leader's term, not a task; a run claimed by a new leader's poll loop pauses itself and is resumed from the page; every kind has a `Cancellable`. The child kind `memory.warm` is gone.
+  - **Memory apply.** Staged, no reload: nothing the apply writes changes a running instance; the staged values are taken up only at a restart an administrator starts, with a rollback when the instance does not start; any other start uses the values in force; `revertStagedMemory`; `work_mem` in `DerivedDefaults`; an instance made later takes no share and the server is marked `adviceStale`; the local profile change stages for every instance of the server.
+  - **Sessions in user databases.** `extguard.Verify` on both extensions before anything of them is used; every statement schema-qualified and typed under the forced search path; a chunk session and a reading session with its own time limit; at most two sessions per instance; the plan and the list of relations stay on the server (a cursor over the wire); the install revokes the functions of `pg_prewarm` from PUBLIC and puts `pg_buffercache` in one database per instance, never in a user database; a dedicated role without `SUPERUSER` recommended (O24).
+  - **Rules 5 to 9.** A refused lock parks the whole table; the ceiling of a chunk plus a write in flight; the default chunk target 100 ms; give-way evaluated uncached before every slice of 1 s, also from the catalog of `kingres_shard`, failing closed; the standbys of a `syncApply` group not warmed by default and a replay-delay limit; one-off runs under the budget; a re-warm allowance per hour; no estimated figure (the `pg_statio_*` detection left out, O9b); the exact reading's temporary file, its single flight and an interval that grows with the pool; `GET` operations that never read a server; the preview for administrators.
+  - **The automatic prewarm.** Its behaviour per major, its costs stated where it is switched on (no budget, no rate, no chunk, a lock per whole relation, the dump, no off without a restart), the limit texts of both registry entries, test 14.3 per major; the worker-slot rule refuses only the addition of `pg_prewarm`.
+  - **Huge pages.** The planned figure from a scratch data directory; the root script owned by root, reading its own need, a 50 percent ceiling, a read-back, `HugePages_Rsvd`, and a `wal-path` subcommand.
+  - **The WAL directory and its move.** The two layouts the packaged unit allows; the file system type; a size computed from the server's instances and slots; resolved paths; a marker checked at every start of an instance; the move refused for the instance of the system database and for a primary with a ready standby; the synchronous set and the slot risk handled; no pre-copy; an intent-first state file, every step re-checking that the instance is stopped and holding its lifecycle lock; a point of no return at the start on the new directory; a local recovery by `kingresd` at its start without the system database, and after `orphanMinutes` without a leader; no base backup from an instance during a move; the exclusion triggers as for `instance.stop`, plus rebalance; `walMoveIncomplete` and `walDirectoryUnrecognised` raised by the monitor's runner from local state.
+  - The data model, the settings (tested ranges), the contract draft, the internal calls, the console, the CLI, the alerts, the failure table (each row with its test), the test plan, the measurements, the build order (the WAL move ships only with every fault test green), the open points (O3 settled and removed; O5, O14, O17 rewritten; O9b and O20 to O25 added) and the differences from the architecture section were brought into agreement.
+- **`architecture.md`, phase 20 section:** rules 1 to 9 reworded to what the design can deliver (rule 5 is now "a bounded wait", rule 7 says what a full pool displaces), task 10 corrected (the automatic prewarm differs between 18 and 19 when the pool is full), two sentences of task 23 corrected, the status line.
+- **ADR 0047:** a dated note at the end (the procedure of `adr/README.md` for a later detail of an accepted ADR) with the true wording of rules 5 and 7; the decision is unchanged.
+- **`kingres/README.md`:** the status row of phase 20.
+
+### How it was verified
+
+Documents only; no code was changed and no test was run. Each finding of the reviews was checked against the file it cited before the design was changed: `cmd/kingresd/internal.go` (`runEngineOnLeader`), `internal/task/task.go` (`RunOnce`, `RunNow`, `SubmitHeld`, `Resume`, `watchCancel`, `Env`, the derivation of the step context), `internal/extguard/extguard.go`, `internal/cluster/cluster.go` (`safeServiceSession`), `internal/ops/extensions.go`, `ext_tasks.go`, `ext_preload.go`, `internal/monitor/alerts.go` (`parseSubject`), `internal/instance/managed.go` and `render.go`, `internal/standby/agent_ops.go` and `syncnames.go`, `internal/lease/manager.go`, `internal/instance/manager.go`, `internal/sysdb/migrations/0014`, `0016`, `0046`, `internal/config/ha.go`, `internal/internalapi/internalapi.go`, `internal/peerclient/peerclient.go`, `internal/scheduler/scheduler.go`, `internal/localsettings/localsettings.go`, `kingres/packaging/deb/kingres.service`, `kingres/extensions/extensions.yaml`, `src/backend/postmaster/postmaster.c`, `src/backend/utils/adt/ruleutils.c`, `src/backend/access/transam/xlog.c`, `contrib/pg_prewarm/autoprewarm.c`, `pg_prewarm.c` and `pg_prewarm--1.1--1.2.sql` of 18, `autoprewarm.c` and `pg_prewarm.c` of 19 (`git show origin/kingres-19:...`), and `contrib/kingres_shard/src/kingres_shard.c` with the extension script (`kingres.table_operation`). The relative links of the changed files were checked, the files hold only ASCII and LF line endings, and no machine-local path.
+
+### Needs-verification items
+
+None of the architecture section was settled by a test. Settled by reading: the automatic prewarm differs between the majors (now P6a and P6b); `postgres -C` cannot run beside an instance for the huge-page figure (P12). New items in the design, each with its test: `pg_get_expr(bound, 0)` (R-2), `autoprewarm_start_worker()` without the preloaded library (T-A6), what the autoprewarm leader does when its worker is ended (T-A7), the context value through `RunNow` (T-E1), the paths that start an instance and which adopt a staged change (13.1), that no tenant role connects to the database `postgres` (O21), the synchronous set during a move (T-W5), the scratch-directory figure of huge pages (T-P12). T-P14 is not needed in this release (O9b).
+
+### Decisions and deviations
+
+- **Corrections to the architecture section:** the wordings of rules 1 to 9, task 10, and two sentences of task 23; each states what the design delivers instead of what it cannot.
+- **Points of the reviews that were rejected or narrowed** (the evidence is in the code): that a standby stopped for 30 minutes is replaced (`StandbyReplaceAfter` applies to an old primary whose server does not answer; the real risk is the slot limit, which the design handles); that PostgreSQL creates a missing `pg_wal` (it creates only `archive_status` and `summaries` inside an existing one); that 19 loads the first `NBuffers` lines of the file in dump order (the list is sorted first and then cut); a submit hook in the task engine (the design keeps the engine unchanged and bounds the window by a one-second slice instead); a request field that allows the move of a primary that has a ready standby (refused: a completed switchover is required).
+- **Differences of the design, for the owner:** O5 (the task shape, and one click after a change of the leader), O9b (no cheap loss detection), O14 and O21 (where the extensions live, the revoke), O20 (narrowing the failover exclusion of a move), O22 (the WAL move ships only with its fault tests green), O23 (no console stop of a running automatic prewarm), O24 (a dedicated role for the sessions), O25 (two profiles until the measurements).
+
+### Still open
+
+- The owner's review of the design and the decisions O1, O2, O4 to O25.
+- M-d, the ratios of the memory profiles, after the measurements of task 21.
+- Building: nothing is built; step 1 of the build order is the contract.
+
+### Core patches
+
+None.
+
+---
+
+## 2026-11-29 (branch p20-design): the design of phase 20, memory warm-up of tables
+
+### What was done
+
+- **[design/memory-warmup-phase20.md](design/memory-warmup-phase20.md)**, one document for all four parts of phase 20 (M9): the scope and the decisions it implements; the facts read in PostgreSQL 18.7 and 19 and in this repository (P1 to P14, K1 to K17); the ten rules with the mechanism and the test of each (rule 1 by the exact code paths that read the switch, rule 5 by the exact statement, its timeouts and what a concurrent `ALTER`, `DROP`, bucket move, shadow swap or detach does to it); the migration of the system database (policies with the identity of the table they were made for, the last observed state, the runs); every setting with range, default, level and effect; the REST contract draft; the internal calls; the tasks; the chunk and the catalog queries that resolve the relations of a table on an instance without a relation lock; the keeper; the size report and the memory advice with the arithmetic; the automatic prewarm; the profiles; huge pages and the root script; the WAL directory at setup and join and the task that moves an existing one; the console, the CLI, alerts, metrics, audit and roles; upgrade and mixed versions; the failure modes; the test plan; the measurement plan; the build order with the turns taken with phase 19; the open points.
+- `architecture.md`, section of phase 20: the design is linked and three statements that the code does not support are corrected (the quota gives each instance of a server its quarter, the registry's worker slots are not counted by any code, the log directory is not checked for being empty). The status row of `kingres/README.md` says that the design is written and awaits review.
+
+### How it was verified
+
+Documents only; no code was changed and no test was run (the design says which tests settle each open fact). Every statement about the present code was read in the file it cites: `pg_prewarm.c`, `autoprewarm.c`, `pg_buffercache_pages.c` and the SQL scripts of both majors, `bufmgr.c` `PinBuffer`, `partitionfuncs.c`, `regproc.c`, `sysv_shmem.c`, `ipci.c`, `postmaster.c`, `initdb.c`, `pg_basebackup.c`, `basebackup.c`, the control plane's instance, cluster, localsettings, extregistry, ops, pgconfig, task, scheduler, internalapi and sysdb files, `extensions.yaml`, the shard and columnar READMEs and sources, the contract, the console and the CLI. The relative links of the changed files were checked, the files hold only ASCII and LF line endings, and no machine-local path.
+
+### Needs-verification items
+
+The design lists them in section 26; the ones that change a decision if they fail are: P3 (usage count of a resident block), P4 (replay conflict on a standby), P7 (the base backup copies the list of the automatic prewarm), P12 (`postgres -C` beside a running instance), P14 (whether our own reads count in the statistics), K13 (the columnar scan after a warm-up), the oid of a table across the operations of `kingres_shard` (the identity of a policy), T-W5 (the stall of a synchronous group when its standby stops for a WAL move) and U-1 (a 0.2.0 `kingresd` reading new optional fields).
+
+### Decisions and deviations
+
+- **Corrections to the architecture section:** the quota is in effect per instance (a standby instance copies the settings of the server's own instance); the registry records `workerSlots` and no code reads it; the log directory's check does not test emptiness.
+- **Differences of the design, for the owner (open points O1 to O19):** a dormant job in the scheduler so that "no job" is literal; a parent task with a child per server so that servers warm in parallel; a reload after an applied advice so that the existing restart task finds the instances; the division of a server's memory among its instances (`MemoryShareMB`), with `balanced` unchanged for a server that does not use it; `pg_buffercache` read once per instance and not installed per database on its own; eleven settings beyond the architecture table; four alert kinds.
+- **What the requirements cannot give in their literal words** (section 26): rule 5 (a bounded, measured and small wait instead of none), rule 7 (a full pool displaces other pages), rule 1 (the scheduler cannot start a job after `Run` without the small change of O1), rule 3 (an instance shows "restart pending" only after a reload, which applies part of a memory change early).
+
+### Still open
+
+- The owner's review of the design and the decisions O1 to O19.
+- M-d, the ratios of the memory profiles, after the measurements of task 21.
+- Building: nothing is built; step 1 of the build order is the contract.
+
+### Core patches
+
+None.
+
 ---
 
 ## 2026-11-29 (branch p20-design): the owner's decisions M6 to M9 of phase 20
