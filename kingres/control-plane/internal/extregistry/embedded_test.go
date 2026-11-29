@@ -294,3 +294,23 @@ func TestDigestsPerPlatform(t *testing.T) {
 		t.Error("an entry with files for another platform only has none for the default platform and must be refused")
 	}
 }
+
+// The index access methods of the bundled entries are listed for tables, so that a table that already has such an index can be distributed (the table rule of
+// kingres_shard refuses an access method that the registry does not list), and the recall settings of pgvector are forwarded to the groups.
+func TestAccessMethodsOfTheEntriesThatBringOne(t *testing.T) {
+	r := Default()
+	vec, _ := r.Lookup("vector")
+	bloom, _ := r.Lookup("bloom")
+	if strings.Join(vec.AccessMethods, ",") != "hnsw,ivfflat" || strings.Join(bloom.AccessMethods, ",") != "bloom" {
+		t.Errorf("access methods: vector %v, bloom %v", vec.AccessMethods, bloom.AccessMethods)
+	}
+	for _, want := range []string{"hnsw.ef_search", "hnsw.iterative_scan", "ivfflat.probes", "ivfflat.iterative_scan"} {
+		found := false
+		for _, s := range vec.ForwardedSettings {
+			found = found || s == want
+		}
+		if !found {
+			t.Errorf("vector does not forward %s", want)
+		}
+	}
+}

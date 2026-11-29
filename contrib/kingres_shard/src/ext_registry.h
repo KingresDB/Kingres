@@ -12,7 +12,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-#define KINGRES_EXT_REGISTRY_REVISION "ecca7698d3dd02dc"
+#define KINGRES_EXT_REGISTRY_REVISION "21b87e75d238f4e2"
 #define KINGRES_EXT_REGISTRY_FILE_REVISION 1
 
 typedef enum KsExtStatus
@@ -197,7 +197,7 @@ static const KsExtVersions ks_ext_versions_36[] = {
 static const KsExtEntry ks_ext_registry[] = {
 	{"plpgsql", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, true, "1.0", false, "", "", "", "", "", "", "", "", "", "", 2, ks_ext_versions_0},
 	{"pg_stat_statements", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_PER_NODE, KS_EXT_CLASS_PRELOAD | KS_EXT_CLASS_HOOKS, true, "1.12", true, "pg_stat_statements", "", "", "", "", "", "", "", "", "", 2, ks_ext_versions_1},
-	{"vector", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES | KS_EXT_CLASS_INDEXMETHODS, true, "0.8.7", false, "", "", "", "", "", "", "", "", "", "", 2, ks_ext_versions_2},
+	{"vector", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES | KS_EXT_CLASS_INDEXMETHODS, true, "0.8.7", false, "", "", "", "", "", "", "", "hnsw,ivfflat", "", "hnsw.ef_search,hnsw.iterative_scan,hnsw.max_scan_tuples,hnsw.scan_mem_multiplier,ivfflat.probes,ivfflat.iterative_scan,ivfflat.max_probes", 2, ks_ext_versions_2},
 	{"pg_cron", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_MAP_GROUP, KS_EXT_CLASS_PRELOAD | KS_EXT_CLASS_WORKERS, true, "1.6", true, "pg_cron", "", "", "", "", "", "", "", "", "", 2, ks_ext_versions_3},
 	{"pgaudit", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_PER_NODE, KS_EXT_CLASS_PRELOAD | KS_EXT_CLASS_HOOKS, true, "18.1", true, "pgaudit", "", "", "", "", "", "", "", "", "", 2, ks_ext_versions_4},
 	{"citus", KS_EXT_REFUSED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_REFUSED, false, "", false, "", "KE002", "Duplicates KingresDB sharding: same hooks, same catalog idea and same job as kingres_shard.", "sharding", "citus_*", "", "", "", "", "", 0, NULL},
@@ -222,7 +222,7 @@ static const KsExtEntry ks_ext_registry[] = {
 	{"isn", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, true, "1.3", false, "", "", "", "", "", "", "", "", "", "", 2, ks_ext_versions_24},
 	{"seg", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES | KS_EXT_CLASS_INDEXMETHODS, true, "1.4", false, "", "", "", "", "", "", "", "", "", "", 2, ks_ext_versions_25},
 	{"tablefunc", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, true, "1.0", false, "", "", "", "", "", "", "", "", "", "", 2, ks_ext_versions_26},
-	{"bloom", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_INDEXMETHODS, true, "1.0", false, "", "", "", "", "", "", "", "", "", "", 2, ks_ext_versions_27},
+	{"bloom", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_INDEXMETHODS, true, "1.0", false, "", "", "", "", "", "", "", "bloom", "", "", 2, ks_ext_versions_27},
 	{"lo", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_PER_NODE, KS_EXT_CLASS_PURETYPES, true, "1.2", false, "", "", "", "", "", "", "", "", "", "", 2, ks_ext_versions_28},
 	{"tsm_system_rows", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, true, "1.0", false, "", "", "", "", "", "", "", "", "", "", 2, ks_ext_versions_29},
 	{"tsm_system_time", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, true, "1.0", false, "", "", "", "", "", "", "", "", "", "", 2, ks_ext_versions_30},

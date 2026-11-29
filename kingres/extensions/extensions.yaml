@@ -25,6 +25,10 @@
 #   overlaps     for a refused entry: the component of KingresDB it duplicates (sharding timePartitioning ledger columnar sketches failover); the
 #                reason must name it
 #   placement    everywhere | mapGroup | perNode
+#   accessMethods  index access methods that the extension provides and that a distributed or reference table may use (hnsw, ivfflat, bloom); an index
+#                through any other access method of an extension is refused (KE005), and so is a unique index or an exclusion constraint through any of them
+#   forwardedSettings  settings of the extension that change what a statement answers (hnsw.ef_search); the sender applies them on the session of the group
+#   distributionKeys   types of the extension that may be the distribution column
 #   versions     per PostgreSQL major: major, versions (tested, oldest first), default
 #   schema       fixed schema, or omitted for any
 #   trustedOk    true when a database owner may install it (reviewed pure types and functions); an entry that has locks cannot be trustedOk (the generator refuses it)
@@ -87,10 +91,12 @@ entries:
     testedVersion: "0.8.7"
     classes: [pureTypes, indexMethods]
     placement: everywhere
+    accessMethods: [hnsw, ivfflat]
+    forwardedSettings: [hnsw.ef_search, hnsw.iterative_scan, hnsw.max_scan_tuples, hnsw.scan_mem_multiplier, ivfflat.probes, ivfflat.iterative_scan, ivfflat.max_probes]
     versions: [{major: 18, versions: ["0.8.7"], default: "0.8.7"}, {major: 19, versions: ["0.8.7"], default: "0.8.7"}]
     limits:
       - "A statement that orders by a distance operator on a distributed table is answered by the complete scan until the pushdown of pgvector is built: every group sends its rows, and the order and the limit are applied on the node that was asked. The answer is exact, and slow on large tables."
-      - "The HNSW and IVFFlat indexes serve the statements that go to one group (a condition on the distribution column) and the local, reference and schema-distributed tables, and their answers can be approximate; their settings (hnsw.ef_search, ivfflat.probes) are the settings of the node that runs the statement and are not sent to other groups."
+      - "The HNSW and IVFFlat indexes serve the statements that go to one group (a condition on the distribution column) and the local, reference and schema-distributed tables, and their answers can be approximate; their recall settings (hnsw.ef_search, hnsw.iterative_scan, ivfflat.probes and the others of the extension) are the settings of the session that sends the statement, and the sender applies them on the session of the group that runs it."
       - "A write to a reference table that uses the vector type (a literal cast to it, a function of the extension) is refused as not shippable until the pushdown of pgvector is built."
       - "A bucket move builds the indexes of the leaf again at the destination: moving a table with a large HNSW index takes as long as building it. The group that gave the bucket away keeps an orphan table, and so keeps the type in use, until the cleanup of the move has run."
     files:
@@ -407,6 +413,7 @@ entries:
     testedVersion: "1.0"
     classes: [indexMethods]
     placement: everywhere
+    accessMethods: [bloom]
     versions: [{major: 18, versions: ["1.0"], default: "1.0"}, {major: 19, versions: ["1.0"], default: "1.0"}]
   - name: lo
     summary: Large-object maintenance trigger and type.

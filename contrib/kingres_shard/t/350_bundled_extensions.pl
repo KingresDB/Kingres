@@ -190,6 +190,43 @@ is(join(' ', map { $_->safe_psql('postgres', q{SELECT count(*) FROM public.refv}
 	is($n1->safe_psql('postgres', q{SELECT count(*) FROM public.items}), '300', '... and no row was lost');
 }
 
+# a table that already has the HNSW and IVFFlat indexes when it is made distributed or reference: the registry lists both access methods for tables (accessMethods),
+# so the table rule of the report does not refuse them (KE005 "does not list for distributed and reference tables"); the leaves get the indexes on every node
+$n1->safe_psql('postgres', q{
+	CREATE TABLE public.pre (id int PRIMARY KEY, embedding vector(3));
+	INSERT INTO public.pre SELECT i, ('[' || (i % 7) || ',' || (i % 11) || ',' || (i % 13) || ']')::vector FROM generate_series(1, 300) i;
+	CREATE TABLE public.pre_plain AS SELECT * FROM public.pre;
+	CREATE INDEX pre_hnsw ON public.pre USING hnsw (embedding vector_l2_ops);
+	CREATE INDEX pre_ivf ON public.pre USING ivfflat (embedding vector_cosine_ops) WITH (lists = 3);
+	CREATE TABLE public.pre_ref (id int PRIMARY KEY, e vector(3));
+	INSERT INTO public.pre_ref SELECT id, embedding FROM public.pre WHERE id <= 40;
+	CREATE INDEX pre_ref_hnsw ON public.pre_ref USING hnsw (e vector_l2_ops);
+	CREATE INDEX pre_ref_ivf ON public.pre_ref USING ivfflat (e vector_l2_ops) WITH (lists = 2);
+});
+is($n1->safe_psql('postgres', q{SELECT count(*) FROM kingres.table_change_report('distribute', 'public.pre', '{"column": "id"}') WHERE severity = 'blocker'}), '0', 'the report has no blocker for a table that has an HNSW and an IVFFlat index');
+$err = err_of($n1, q{SELECT kingres.create_distributed_table('public.pre', 'id', bucket_count => 6)});
+unlike($err, qr/ERROR/, 'create_distributed_table of a table that already has an HNSW and an IVFFlat index works');
+is(eval { my $s = 0; $s += $_ for map { $_->safe_psql('postgres', q{SELECT count(*) FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_am am ON am.oid = c.relam WHERE am.amname IN ('hnsw', 'ivfflat') AND i.indrelid::regclass::text ~ '^(public\.)?pre_b[0-9]+$'}) } @nodes; $s }, '12', 'both indexes exist on the 6 leaves of the table (12 indexes over the groups)');
+is($n1->safe_psql('postgres', q{SELECT count(*) FROM public.pre}), '300', '... and the rows are all there');
+is(ordered($n1, 'pre', '<->', '[3,4,5]', 10), ordered($n1, 'pre_plain', '<->', '[3,4,5]', 10), 'a query answers as the exact local twin does');
+is(ordered($n3, 'pre', '<=>', '[1,2,3]', 8), ordered($n1, 'pre_plain', '<=>', '[1,2,3]', 8), '... from another node');
+$err = err_of($n1, q{SELECT kingres.create_reference_table('public.pre_ref')});
+unlike($err, qr/ERROR/, 'create_reference_table of a table that already has an HNSW and an IVFFlat index works');
+is(join(' ', map { $_->safe_psql('postgres', q{SELECT count(*) FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_am am ON am.oid = c.relam WHERE am.amname IN ('hnsw', 'ivfflat') AND i.indrelid = 'public.pre_ref'::regclass}) } @nodes), '2 2 2', 'a reference table has both indexes on every node');
+{
+	my $want = $n1->safe_psql('postgres', q{SELECT string_agg(id::text, ',' ORDER BY d, id) FROM (SELECT id, embedding <-> '[3,4,5]' AS d FROM public.pre_plain WHERE id <= 40 ORDER BY embedding <-> '[3,4,5]', id LIMIT 5) s});
+	is(join(' ', map { $_->safe_psql('postgres', q{SELECT string_agg(id::text, ',' ORDER BY d, id) FROM (SELECT id, e <-> '[3,4,5]' AS d FROM public.pre_ref ORDER BY e <-> '[3,4,5]', id LIMIT 5) s}) } @nodes), join(' ', ($want) x 3), 'a reference table answers as the exact local twin does, on every node');
+}
+# a unique index or an exclusion constraint through these access methods: pgvector's methods cannot enforce either (PostgreSQL itself refuses them), so the rule of
+# the report (unique_through_access_method) has nothing to refuse for them; the refusal comes before any distributed table is involved
+like(err_of($n1, q{CREATE UNIQUE INDEX pre_u ON public.pre_plain USING hnsw (embedding vector_l2_ops)}), qr/access method "hnsw" does not support unique indexes/, 'a unique index through hnsw does not exist in PostgreSQL');
+like(err_of($n1, q{ALTER TABLE public.pre_plain ADD CONSTRAINT pre_x EXCLUDE USING hnsw (embedding vector_l2_ops WITH =)}), qr/ERROR:  /, 'nor does an exclusion constraint through hnsw');
+# the recall settings of the extension are forwarded to the group that runs a single-group statement
+is($n1->safe_psql('postgres', q{SET hnsw.ef_search = 7; SET ivfflat.probes = 2; SELECT current_setting('hnsw.ef_search') || ' ' || current_setting('ivfflat.probes') FROM public.pre WHERE id = 5}), '7 2', 'a statement that goes to one group sees hnsw.ef_search and ivfflat.probes of the sending session');
+is($n1->safe_psql('postgres', q{SELECT '[1]'::vector; SELECT string_agg(s, ',' ORDER BY s) FROM jsonb_array_elements_text(kingres.internal_registry_entry('vector') -> 'forwardedSettings') s}) =~ s/^.*\n//sr,
+   $n1->safe_psql('postgres', q{SELECT '[1]'::vector; SELECT string_agg(name, ',' ORDER BY name) FROM pg_settings WHERE name ~ '^(hnsw|ivfflat)[.]'}) =~ s/^.*\n//sr, 'the registry forwards exactly the settings that pgvector 0.8.7 defines');
+$n1->safe_psql('postgres', q{DROP TABLE public.pre; DROP TABLE public.pre_ref; DROP TABLE public.pre_plain});
+
 # drop: refused while something depends on it, on this node or another; allowed after, on every node
 $err = err_of($n1, q{SELECT kingres.switch_extension_off('vector')});
 like($err, qr/ERROR:  KE008: extension vector is used by \d+ objects/, 'KE008 while tables use the type and the indexes');
@@ -293,13 +330,8 @@ $n1->safe_psql('postgres', q{CREATE DATABASE other});
 my ($rc, $out);
 ($rc, $out, $err) = run_one($n1, q{CREATE EXTENSION pg_cron}, 'other');
 like($err, qr/can only create extension in database postgres/, 'pg_cron can be created in the database of cron.database_name only');
-# the check of the cluster does not know the placement yet: it reports the extension as missing on the nodes that are not meant to have it
-TODO:
-{
-	local $TODO = 'check_cluster ignores the placement mapGroup: it reports pg_cron as missing on the other nodes (found by this test; the check is part of the phase 15 line that owns check_cluster)';
-	is(problems($n1), '', 'check_cluster has nothing to say about an extension that lives on the map group primary only');
-}
-like(problems($n1), qr/^(extension_missing:\d+ ?)*$/, 'what it says now is extension_missing, and nothing else');
+# the check of the cluster knows the placement (mapGroup): nothing is reported for an extension that lives on the map group primary only
+is(problems($n1), '', 'check_cluster has nothing to say about an extension that lives on the map group primary only');
 $n1->safe_psql('postgres', q{SELECT kingres.switch_extension_off('pg_cron')});
 is(everywhere(\@nodes, 'pg_cron'), '- - - -', 'switch_extension_off removes it');
 is(join('', map { reg_row($_, 'pg_cron') } @nodes), '', '... with its row');

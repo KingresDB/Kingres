@@ -367,7 +367,7 @@ func Validate(f File) []string {
 				}
 			}
 			if !requiredSettingRE.MatchString(s.Name) || n != 1 || s.Why == "" || !printable(s.Why+s.Value+s.NotValue) {
-				add("%s: the required setting %q needs a name of the form library.name, exactly one of value, notValue and atMost, and a reason", w, s.Name)
+				add("%s: the required setting %q needs a name of the form library.name, exactly one of value, notValue, atMost and auditList, and a reason", w, s.Name)
 			}
 		}
 		validBundle(e, w, add)

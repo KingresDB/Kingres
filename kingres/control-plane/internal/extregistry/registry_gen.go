@@ -6,7 +6,7 @@
 package extregistry
 
 // GeneratedRevision is the revision of the file the registry was generated from.
-const GeneratedRevision = "ecca7698d3dd02dc"
+const GeneratedRevision = "21b87e75d238f4e2"
 
 // generated is the content of extensions.yaml.
 var generated = File{Revision: 1, Entries: []Entry{
@@ -45,9 +45,11 @@ var generated = File{Revision: 1, Entries: []Entry{
 			{Major: 18, Versions: []string{"0.8.7"}, Default: "0.8.7"},
 			{Major: 19, Versions: []string{"0.8.7"}, Default: "0.8.7"},
 		},
-		Limits:        []string{"A statement that orders by a distance operator on a distributed table is answered by the complete scan until the pushdown of pgvector is built: every group sends its rows, and the order and the limit are applied on the node that was asked. The answer is exact, and slow on large tables.", "The HNSW and IVFFlat indexes serve the statements that go to one group (a condition on the distribution column) and the local, reference and schema-distributed tables, and their answers can be approximate; their settings (hnsw.ef_search, ivfflat.probes) are the settings of the node that runs the statement and are not sent to other groups.", "A write to a reference table that uses the vector type (a literal cast to it, a function of the extension) is refused as not shippable until the pushdown of pgvector is built.", "A bucket move builds the indexes of the leaf again at the destination: moving a table with a large HNSW index takes as long as building it. The group that gave the bucket away keeps an orphan table, and so keeps the type in use, until the cleanup of the move has run."},
-		Bundled:       true,
-		TestedVersion: "0.8.7",
+		AccessMethods:     []string{"hnsw", "ivfflat"},
+		ForwardedSettings: []string{"hnsw.ef_search", "hnsw.iterative_scan", "hnsw.max_scan_tuples", "hnsw.scan_mem_multiplier", "ivfflat.probes", "ivfflat.iterative_scan", "ivfflat.max_probes"},
+		Limits:            []string{"A statement that orders by a distance operator on a distributed table is answered by the complete scan until the pushdown of pgvector is built: every group sends its rows, and the order and the limit are applied on the node that was asked. The answer is exact, and slow on large tables.", "The HNSW and IVFFlat indexes serve the statements that go to one group (a condition on the distribution column) and the local, reference and schema-distributed tables, and their answers can be approximate; their recall settings (hnsw.ef_search, hnsw.iterative_scan, ivfflat.probes and the others of the extension) are the settings of the session that sends the statement, and the sender applies them on the session of the group that runs it.", "A write to a reference table that uses the vector type (a literal cast to it, a function of the extension) is refused as not shippable until the pushdown of pgvector is built.", "A bucket move builds the indexes of the leaf again at the destination: moving a table with a large HNSW index takes as long as building it. The group that gave the bucket away keeps an orphan table, and so keeps the type in use, until the cleanup of the move has run."},
+		Bundled:           true,
+		TestedVersion:     "0.8.7",
 		Files: []BundledFile{
 			{Major: 18, Path: "$extdir/pgvector/vector--0.8.7.sql", SHA256: "a4ceca5931cb614b40bec09ce6994a57058513d9af612c15b1458a338134609d"},
 			{Major: 18, Path: "$extdir/pgvector/vector.control", SHA256: "9f7d0fcada5e68aa41adf9d5b3ab3fd43c83f2edd462c391a0f715d72a9941ec"},
@@ -388,6 +390,7 @@ var generated = File{Revision: 1, Entries: []Entry{
 			{Major: 18, Versions: []string{"1.0"}, Default: "1.0"},
 			{Major: 19, Versions: []string{"1.0"}, Default: "1.0"},
 		},
+		AccessMethods: []string{"bloom"},
 		Bundled:       true,
 		Contrib:       true,
 		TestedVersion: "1.0",
