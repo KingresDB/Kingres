@@ -220,13 +220,16 @@ transaction**. This is the unit everywhere: by hand, in the guide, in the releas
 
 What stops a single-file upgrade from breaking an installed optional package, and what cannot be stopped:
 
-1. **Debian.** The main package has `Breaks: kingres-plpython (<< <v>+pg<M>-<rev>)` and the same for `kingres-plperl`, `kingres-jit` and
-   `kingres-dev`, so that dpkg does not leave a configured optional package under a replaced main package. A `preinst` check of the main package
+1. **Debian.** The main package has `Breaks: kingres-plpython (<< <v>+pg<M>-<rev>), kingres-plpython (>> <v>+pg<M>-<rev>)` and the same for
+   `kingres-plperl`, `kingres-jit` and `kingres-dev`, so that dpkg does not leave a configured optional package under a replaced main package in
+   **either direction**: `<<` catches an older optional package under a newer main, `>>` catches an older main (a downgrade, or the wrong file of
+   a set) over a newer optional package. A `preinst` check of the main package
    cannot do the job alone: when apt resolves the `Breaks` by removing the old optional package, it does so **before** the main package's `preinst`
    runs, so the `preinst` sees nothing installed; when the set is complete apt unpacks the new optional package first and the check would pass. This is
    reasoned from how apt and dpkg order a transaction and is **[Needs verification]** by the package test below. What does protect: `--no-remove` in
    every command of the guide, the release notes and the helper; the `Breaks`; and detection after the fact (the critical alert `packageSetDiffers`,
-   section 4.5, when an installed extension lost its package).2. **RPM.** The exact `Requires` already makes dnf and rpm refuse by default; nothing more is needed.
+   section 4.5, when an installed extension lost its package).
+2. **RPM.** The exact `Requires` already makes dnf and rpm refuse by default; nothing more is needed.
 3. **An optional package alone.** One of another version than the installed main package cannot be installed (the exact dependency), and installing
    or removing one never touches the service.
 4. `docs/guide/upgrade.md` is rewritten for this in increment 11: the set command for each system, how to list the installed optional packages
@@ -234,7 +237,7 @@ What stops a single-file upgrade from breaking an installed optional package, an
    package".
 5. **Tests** (`test-deb.sh`, `test-rpm.sh`, increment 3): an upgrade with one optional package installed, by the full set (passes, the language still
    works), by the main file alone (with `--no-remove` it fails and nothing changes; without it the optional package is removed and `packageSetDiffers` is
-   critical; on RPM it fails), by `dpkg -i` in both file orders, and an optional package of the other major or revision (refused; the exact version
+   critical; on RPM it fails), by `dpkg -i` in both file orders, an **older main package over a newer optional package** (the `>>` direction of the `Breaks`: dpkg refuses), and an optional package of the other major or revision (refused; the exact version
    already contains `+pg<M>`, so no extra `Conflicts` is added, and the test proves it).
 6. **From a release without the split.** The first release with the split is upgraded from one that has only the main package: no optional package is
    installed, so the main file alone works, and optional packages are added afterwards by choice. From then on the set rule applies. The test installs
@@ -248,13 +251,15 @@ installation from an upgrade, or a running service from one stopped on purpose (
 `try-restart`). **[Recommendation]** a marker file, as the Debian side has:
 
 - `%pre` of the **main** package writes `/run/kingres-rpm-state` with one word: `install` (`$1` is 1), `active` (`$1` is 2 and
-  `systemctl is-active kingres.service` succeeds) or `stopped` (`$1` is 2 and it does not).
+  `systemctl is-active kingres.service` succeeds) or `stopped` (`$1` is 2 and it does not). The probe and the write are **gated on
+  `[ -d /run/systemd/system ]`**: in a container build or an `--installroot` there is no systemd, no marker is written, and nothing is started.
 - `%post` keeps what it does today except the start: `enable` on a first install and `daemon-reload`.
-- `%posttrans` reads the marker and **removes it**; it starts the service on `install`, runs `try-restart` on `active`, and does nothing on `stopped`.
+- `%posttrans` reads the marker and **removes it, also when systemd is absent**; it starts the service on `install`, runs `try-restart` on `active`, and does nothing on `stopped`.
   No marker (a transaction of optional packages only) means it does nothing: **an optional package alone never touches the service**, on install,
   upgrade or erase. A reinstall after an erase has `$1` equal to 1 in `%pre`, so it is `install`, as today.
 - `test-rpm.sh` gets the cases: first install, upgrade of a running service, upgrade of a stopped one (stays stopped), reinstall after erase, an
-  optional package installed and erased alone (the service is not restarted), and a failed transaction (the next `%pre` rewrites the marker).
+  optional package installed and erased alone (the service is not restarted), a failed transaction (the next `%pre` rewrites the marker), **a failed transaction followed by an optional-only transaction** (a stale marker must not
+  start or restart the service: the optional-only transaction removes or ignores it), and a build root without systemd.
 
 ### 3.4 Cluster rule: the same set on every server
 
@@ -333,9 +338,15 @@ Today (`render.go`, `api/network.go`): the method of a rule is one of `scram-sha
    1. `RenderHBA` takes the **capability set of the instance it renders for** (read from that install's `share/BUILD-OPTIONS` at the time of the call) and,
       for a rule whose method the build lacks, writes a **`reject` line for the same type, databases, users and address** instead (fail closed: the
       users of that rule are refused on that server, and do not fall through to a weaker later rule), never the method. The call reports that it did so.
-      The instance start re-renders the file with the same function **[Needs verification: whether the start path of an instance renders the file or
-      only the rule change does; if only the latter, increment 4 adds the render at start]**, so a package downgrade or a reinstall of an older package
-      is covered at the next start.
+      **Requirement of increment 4:** every start of an instance renders the file with the same function (if the start path only reads the file today,
+      increment 4 adds the render), so a package downgrade or a reinstall of an older package is covered at the next start.
+   1a. **Where the capability set comes from.** From `share/BUILD-OPTIONS` of that install (section 1.1) and not from `pg_config --configure`: the
+      meson build records the options in `BUILD-OPTIONS` and `BUILD-INFO` but the `CONFIGURE` value of `pg_config` is the autoconf command line, which a
+      meson build does not fill **[Needs verification]**, and a file of the package is something the build can check. A **missing or unparsable file
+      means no external methods** (the safe answer for a hand-built or repackaged install). `build.sh` compares the file with the binary: the `NEEDED`
+      entries of `postgres` must contain `libgssapi_krb5`, `libldap` and `libpam` exactly when `BUILD-OPTIONS` says the method is on (the same check as
+      the one that keeps interpreter libraries out of the main package), and the build fails otherwise. A package replaced while the old postmaster
+      runs is a start-time matter: the next start reads the new file.
    2. A rule set that **uses** a method is refused at the request when a server of the cluster lacks it (a validation problem that names the server);
       the per-server `applyStatus` carries the "rendered as reject" case, and the alert `authMethodUnavailable` (additive) names the server and the rules.
    3. `add_node`, standby registration, a restore onto a server and the promotion of a standby on another host run the same comparison first
@@ -343,7 +354,13 @@ Today (`render.go`, `api/network.go`): the method of a rule is one of `scram-sha
       rejected), unless the administrator confirms; an existing member whose package is replaced by an older one keeps running with the rules rendered as
       `reject` and the alert is raised.
    4. **What the cluster does with an existing rule when such a server appears:** nothing is written that the server cannot read; the rule is `reject` on
-      that server only; the other servers are unchanged; the alert says which server and which rule.
+      that server only; the other servers are unchanged; the alert says which server and which rule. The alert `authMethodUnavailable` is
+      **critical**, because the users of the rule are refused on that server with no change of the rules.
+      **After a failover or promotion onto such a server** the users of that rule are locked out on the new primary with no rule change at all, and
+      the sign-in of console roles that match a broad rule is refused there too. So: the preflight of a **planned switchover** refuses a target whose
+      build lacks a method that a rule uses; **automatic failover** prefers a candidate that has every method in use where one exists, and otherwise
+      proceeds (an unavailable database is worse than a refused login) and raises the alert at once. The candidate choice is the existing failover
+      code's, which gains one ordering key; the plan is in increment 4.
    5. Test: write an `ldap` rule to a server of the old build (a 0.1.x package or an instance started with the options off): the instance starts, the
       file has the `reject` line, the alert is raised; the keytab test (section 7.3) is separate.
 3. **Types.** The password reaches the server in clear for `ldap` and `pam`, so they need `hostssl`. `gss` may use `hostssl` **or `hostgssenc`**
@@ -411,7 +428,16 @@ section 10.
   copy, in standby copies and in base backups, and a superuser reads it through `pg_hba_file_rules`; the guide says so, and that the bind account must
   be able to read the user entries and nothing else. The anchor-credentials file (`internal/ledgeranchor/creds.go`) is a per-node file and does not
   say how a secret reaches every server, so it is not the model for delivery. This is a Recommendation and does not need the owner unless the owner
-  wants search and bind in the first release.
+  wants search and bind in the first release. **Increment 9b does not start until these are decided**, each as its own decision in its design:
+  1. **The key that seals the record, and how each server gets it.** Nothing above names it; it must not travel with the record, and a new server
+     must be able to obtain it (the cluster CA key, a per-cluster key distributed at `add_node`, or the operator's own file as for the ledger
+     anchors).
+  2. **Availability at instance start.** The renderer needs the password when it renders the file at every start (4.1 item 2), but the record lives
+     in the system database, which may be unreachable on a server whose map group is down. Either the rendered file is kept and reused (the secret
+     stays in the file between starts), or the secret is also sealed in a local file; the choice decides what a restart with the database down does.
+  3. **The request path.** The REST handler, the task engine (input and step records) and the failover journal must never carry the password: it
+     enters through a write-only call that stores the record and returns a reference, and a test greps the task tables, the journal and the logs
+     after a rule with a reference is applied.
 - **LDAP TLS trust.** `ldaps` and `ldaptls` use the trust settings of the operating system's `ldap.conf`, not the cluster's CA. `TLS_REQCERT never` or
   `allow` (or `LDAPTLS_REQCERT` in the environment of the service, or `~/.ldaprc` of the user `kingres`, whose home is `/var/lib/kingres`) turns a rule
   that "requires TLS" into an unauthenticated channel. **[Recommendation]** `kingresd` reads the effective files read-only (`/etc/ldap/ldap.conf` on
@@ -617,7 +643,7 @@ The raw outputs go under `kingres/packaging/measure/results/<date>/` (text files
      0035 to 0037 are Accepted and speak of "a package file". Phase 19 is built in parallel and may ship first. **Whichever ships second must
      already work with the set**: the helper's design takes a set from the start, so that a release with optional packages never meets a
      helper that installs one file; if the helper ships first and is not set-aware, no release carries optional packages until it is. The helper
-     uses `apt-get install --no-remove` / `dnf upgrade` of the set (section 3.3), never `dpkg -i` of one file.
+     uses `apt-get install --no-remove` / `dnf upgrade` of the set (section 3.3), never `dpkg -i` of one file. **Phase 16 increment 3 does not start until the helper on the phase 19 branch takes a set**; ADR 0046 lists what the helper must do for a set.
 - **The extension digest sets.** Do the options change the ABI of an extension? The facts: (a) `ENABLE_GSS` changes `libpq-be.h`, but upstream keeps
   `Port` the same size "to keep struct offsets the same (for extension ABI compatibility)"; (b) `USE_LLVM` guards only the JIT headers, which no
   extension includes; (c) the language and the authentication options change no other header-visible struct (**[Needs verification]** by the ABI guard).
@@ -712,7 +738,7 @@ tested before.
 | 7 | **`kingres-dev` and the ABI guard.** The package, its test, `Port` in the ABI digest, `with_llvm=no` in the extension recipes, `building-extensions.md` | M | 3 | yes |
 | 8 | **Extension packages for the RPM targets** (part B.1): the hook of `make-rpm.sh`, per-platform digest sets, the install test per target | M | 3 and the extension packaging line of phase 15 | yes |
 | 9 | **The images.** `Dockerfile` for the two tags per major, `build-image.sh`, `test-image.sh`, `release.sh` and `test-release.sh` for the new files and gates, the release notes template, the Docker Hub steps | M | 3 | yes |
-| 9b | **LDAP search and bind** (a later increment with its own decision): the secret record, `bindPasswordRef`, per-server delivery, rotation, the review of the other copies of `pg_hba.conf` (4.3) | M | 4 and a decision of the owner or the integrator | partly |
+| 9b | **LDAP search and bind** (a later increment with its own decision): the secret record, `bindPasswordRef`, per-server delivery, rotation, the review of the other copies of `pg_hba.conf` (4.3) | M | 4, and the three open decisions of 4.3 (the sealing key, availability at start, the request path), which must be made before it starts | partly |
 | 10 | **JIT in the console and the config policy** (`jit_*` notes, developer-option refusals) | S | 6 | no |
 | 11 | **Documentation and the review.** The operator guide chapters (authentication, languages, JIT, package sets), `guide/limitations.md`, `packaging/README.md` ("What is not included"), the wiki, the independent security review of section 8 and its fixes | M | all | no |
 
@@ -763,7 +789,6 @@ Each has a recommended default; the work proceeds with the default unless the ow
 | That the console cannot create a superuser, and what `COPY ... PROGRAM` allows today (4.4) | A test on a role the console makes (increment 6) |
 | Delivery of an LDAP bind password (4.3) | Not needed in the first increment (simple bind); increment 9b |
 | Whether apt resolves the `Breaks` by removing the old optional package before the main `preinst` (3.3) | The upgrade tests of increment 3, with `apt` and with `dpkg -i` in both orders |
-| Whether the instance start re-renders `pg_hba.conf` (4.1 item 2) | Increment 4 reads `instance/manager.go`; if it does not, it adds the render at start |
 | What libpq 18 and 19 do after a rejected GSS-encrypted attempt (4.1 item 3) | The `gss` type tests |
 | Whether the export archive lists extensions (3.6) | `internal/importdb` reading, increment 6 |
 | Whether `ca-certificates` must be a `Depends` (1.2) | The `ldaps` test on a minimal image |

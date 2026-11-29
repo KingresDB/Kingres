@@ -19,10 +19,17 @@ ship first.
 1. The unit of installation, by hand and by the helper, is the **set** of the main package and every optional package installed on that server, all at
    the new version, installed in one transaction (`apt-get install --no-remove` of the files, `dnf upgrade` of the files). The helper never installs one
    file of a set alone and never removes an optional package as a side effect.
-2. The helper's request names the files of the set; the helper verifies every file against the signed sums before it installs any, refuses a set that
-   adds or removes an optional package that the administrator did not ask for, and refuses a set with a file that is not in the signed sums.
+2. **What the helper must do for a set** (the contract phase 19's design takes over):
+   1. The request **carries a list of files**, not one.
+   2. The helper **copies all of them into its own root-owned directory first**, and only then verifies them against the signed sums (no file is
+      verified in a place that another user can still change), and installs from that directory.
+   3. **Every file must be in the signed sums**, and the files of the set must **agree** in version, PostgreSQL major, revision and platform.
+   4. **No installed optional package may be missing from the set**, `kingres-dev` included: the helper reads the installed `kingres*` packages and
+      refuses a set that would leave one behind. It also refuses a set that adds or removes an optional package that the administrator did not ask for.
+   5. **The helper itself passes the no-removal option** to the package manager (`apt-get install --no-remove`; for RPM a `dnf upgrade` without
+      `--allowerasing`); the caller cannot turn it off.
 3. **Ordering:** whichever of phase 16's packages and phase 19's helper ships second must already work with the set. No release carries an optional
-   package before the helper takes a set; a helper that ships first is designed for the set from the start.
+   package before the helper takes a set, and phase 16 increment 3 does not start until the helper on the phase 19 branch takes a set; a helper that ships first is designed for the set from the start.
 4. ADRs 0035 to 0037 are not rewritten. This ADR states what a "package file" in them means once there are optional packages; phase 19's design cites it.
 
 ## Consequences
