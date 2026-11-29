@@ -4,12 +4,8 @@
 package upgrade
 
 import (
-	"bytes"
-	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
-	"encoding/base64"
-	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -29,15 +25,20 @@ import (
 
 // The set of trusted release keys (ADR 0037, ADR 0039).
 //
-//	shipped  ShippedDir/<fingerprint>.key   put there by the package; a package that is installed replaces them
-//	added    AddedDir/<fingerprint>.key     put there by this program: an endorsed key, or a key the local step accepted
-//	retired  AddedDir/<fingerprint>.retired a marker; a retired key verifies nothing and endorses nothing
+//	shipped  ShippedDir/<fingerprint>.key      put there by the package; a package that is installed replaces them
+//	         ShippedDir/<fingerprint>.retired  a retirement that the package ships (a signed release can retire a key for every server that installs it)
+//	added    AddedDir/<fingerprint>.key        put there by this program: an endorsed key, or a key the local step accepted
+//	retired  AddedDir/<fingerprint>.retired    a marker; a retired key verifies nothing and endorses nothing
+//	seen     SeenDir/<fingerprint>             a record that a package shipped the key once (append only)
 //
 // trusted = (shipped + added) - retired. Everything is read only if it is a regular file owned by root that no other user can write, in
-// a directory with the same property; a file name that is not the fingerprint of the key in it is refused.
+// a directory with the same property, and so are the parents of the directory; a file name that is not the fingerprint of the key in it is refused
+// when it looks like a key file, and any other name is ignored and reported (Strays). A key that was retired, or that a package ever shipped, is not
+// added again over the socket (review M3).
 type KeyStore struct {
 	ShippedDir string
 	AddedDir   string
+	SeenDir    string
 	// CheckOwner refuses a file or directory that a user other than root could have written. The production value is OwnerRootOnly; a test sets its own.
 	CheckOwner func(fs.FileInfo) error
 	Now        func() time.Time
@@ -65,15 +66,13 @@ type KeyInfo struct {
 
 // Errors of the key set; the helper maps them to the codes of the wire.
 var (
-	ErrKeyFile        = errors.New("a key file is malformed or not owned by root")
-	ErrKeyInvalid     = errors.New("the key is not a release key (Ed25519, canonical, not of small order)")
-	ErrNoEndorsement  = errors.New("the endorsement is not signed by a trusted key that is not retired")
-	ErrEndorsementFor = errors.New("the endorsement is not for this key")
-	ErrKeyUnknown     = errors.New("no such key")
-	ErrKeyExists      = errors.New("the key is in the set already")
-	ErrKeyCollision   = errors.New("another key of the set has the same key id")
-	ErrLastKey        = errors.New("this would leave no trusted key")
-	ErrFingerprint    = errors.New("the fingerprint is not the fingerprint of the key")
+	ErrKeyFile      = errors.New("a key file is malformed or not owned by root")
+	ErrKeyInvalid   = errors.New("the key is not a release key (Ed25519, canonical, not of small order)")
+	ErrKeyUnknown   = errors.New("no such key")
+	ErrKeyExists    = errors.New("the key is in the set already")
+	ErrKeyCollision = errors.New("another key of the set has the same key id")
+	ErrLastKey      = errors.New("this would leave no trusted key")
+	ErrFingerprint  = errors.New("the fingerprint is not the fingerprint of the key")
 )
 
 var (
@@ -120,11 +119,37 @@ func (s *KeyStore) checkOwner(fi fs.FileInfo) error {
 	return s.CheckOwner(fi)
 }
 
-// readDir lists the key files of dir. A directory that does not exist is an empty one (nothing was added yet).
-func (s *KeyStore) readDir(dir string) ([]string, error) {
+// checkChain refuses a directory whose parents are not directories of root that nobody else can write: a user who can rename a parent can take the
+// key directory away (review L7). It walks from the directory up to the root.
+func (s *KeyStore) checkChain(dir string) error {
+	for d := filepath.Clean(dir); ; d = filepath.Dir(d) {
+		fi, err := os.Lstat(d)
+		if err != nil {
+			return fmt.Errorf("%w: %s: %v", ErrKeyFile, d, err)
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			continue // a link in the path is the system's own (a link of /var or /lib); the target is checked as the walk goes up from it
+		}
+		if !fi.IsDir() {
+			return fmt.Errorf("%w: %s is not a directory", ErrKeyFile, d)
+		}
+		if err := s.checkOwner(fi); err != nil {
+			return fmt.Errorf("%w: %s: %v", ErrKeyFile, d, err)
+		}
+		if p := filepath.Dir(d); p == d {
+			return nil
+		}
+	}
+}
+
+// readDir lists the key files of dir. The directory of the added keys that does not exist is an empty one (nothing was added yet); the directory of the shipped keys must exist: a package that is installed has it, and a set that silently shrinks is not accepted (review L7).
+func (s *KeyStore) readDir(dir string, mustExist bool) ([]string, error) {
 	fi, err := os.Lstat(dir)
-	if errors.Is(err, fs.ErrNotExist) {
+	if errors.Is(err, fs.ErrNotExist) && !mustExist {
 		return nil, nil
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("%w: %s does not exist", ErrKeyFile, dir)
 	}
 	if err != nil {
 		return nil, err
@@ -132,8 +157,8 @@ func (s *KeyStore) readDir(dir string) ([]string, error) {
 	if !fi.IsDir() {
 		return nil, fmt.Errorf("%w: %s is not a directory", ErrKeyFile, dir)
 	}
-	if err := s.checkOwner(fi); err != nil {
-		return nil, fmt.Errorf("%w: %s: %v", ErrKeyFile, dir, err)
+	if err := s.checkChain(dir); err != nil {
+		return nil, err
 	}
 	ents, err := os.ReadDir(dir)
 	if err != nil {
@@ -200,10 +225,22 @@ func fields(b []byte, names ...string) (map[string]string, error) {
 
 // Load reads the whole set, retired keys included, and checks it as a set: no two keys with the same key id.
 func (s *KeyStore) Load() ([]KeyInfo, error) {
+	keys, _, err := s.loadAll()
+	return keys, err
+}
+
+// Strays lists the names in the key directories that are not key files; they are ignored (one stray file must not make the set unreadable, review L8).
+func (s *KeyStore) Strays() []string {
+	_, strays, _ := s.loadAll()
+	return strays
+}
+
+func (s *KeyStore) loadAll() ([]KeyInfo, []string, error) {
+	var strays []string
 	byFP := map[string]*KeyInfo{}
 	var order []string
 	load := func(dir, source string) error {
-		names, err := s.readDir(dir)
+		names, err := s.readDir(dir, source == SourceShipped)
 		if err != nil {
 			return err
 		}
@@ -213,7 +250,8 @@ func (s *KeyStore) Load() ([]KeyInfo, error) {
 			}
 			m := keyFileRE.FindStringSubmatch(n)
 			if m == nil {
-				return fmt.Errorf("%w: %s has the file %q, which is not <fingerprint>.key or .retired", ErrKeyFile, dir, n)
+				strays = append(strays, filepath.Base(dir)+"/"+cleanLine(n))
+				continue
 			}
 			fp, kind := m[1], m[2]
 			b, err := s.readFile(filepath.Join(dir, n))
@@ -223,9 +261,6 @@ func (s *KeyStore) Load() ([]KeyInfo, error) {
 			if kind == "retired" {
 				if _, err := fields(b, "retired", "by"); err != nil {
 					return fmt.Errorf("%w: %s: %v", ErrKeyFile, n, err)
-				}
-				if source == SourceShipped {
-					return fmt.Errorf("%w: %s: a package does not ship a retirement", ErrKeyFile, n)
 				}
 				if byFP[fp] == nil {
 					byFP[fp] = &KeyInfo{Fingerprint: fp}
@@ -271,10 +306,10 @@ func (s *KeyStore) Load() ([]KeyInfo, error) {
 		return nil
 	}
 	if err := load(s.ShippedDir, SourceShipped); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := load(s.AddedDir, SourceAdded); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var out []KeyInfo
 	seen := map[uint32]string{}
@@ -284,12 +319,12 @@ func (s *KeyStore) Load() ([]KeyInfo, error) {
 			continue // a marker of a key that is not (or no longer) in the set
 		}
 		if other, dup := seen[info.Key.ID()]; dup && other != fp {
-			return nil, fmt.Errorf("%w: %s and %s", ErrKeyCollision, other, fp)
+			return nil, nil, fmt.Errorf("%w: %s and %s", ErrKeyCollision, other, fp)
 		}
 		seen[info.Key.ID()] = fp
 		out = append(out, *info)
 	}
-	return out, nil
+	return out, strays, nil
 }
 
 // Trusted returns the keys that are not retired. An empty set is an error: nothing can be verified.
@@ -308,35 +343,6 @@ func (s *KeyStore) Trusted() ([]signednote.Key, error) {
 		return nil, errors.New("no trusted release key")
 	}
 	return keys, nil
-}
-
-// The endorsement of a key (a key transition statement): a signed note whose text is these three lines, signed by a key that is trusted now.
-const endorsementHeader = "kingres-release-key-endorsement/1"
-
-// EndorsementText is the text that the endorsing key signs for key k.
-func EndorsementText(k signednote.Key) []byte {
-	return []byte(endorsementHeader + "\nkey: " + release.VKey(k.Public) + "\nfingerprint: " + Fingerprint(k) + "\n")
-}
-
-// checkEndorsement verifies that note endorses key and returns the fingerprints of the trusted keys that signed it.
-func checkEndorsement(note []byte, key signednote.Key, trusted []signednote.Key) ([]string, error) {
-	n, err := signednote.Parse(note)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrNoEndorsement, err)
-	}
-	signers, err := signednote.Verify(n, trusted)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrNoEndorsement, err)
-	}
-	if !bytes.Equal(n.Text, EndorsementText(key)) {
-		return nil, ErrEndorsementFor
-	}
-	var fps []string
-	for _, k := range signers {
-		fps = append(fps, Fingerprint(k))
-	}
-	sort.Strings(fps)
-	return fps, nil
 }
 
 func (s *KeyStore) find(all []KeyInfo, fp string) (KeyInfo, bool) {
@@ -358,6 +364,9 @@ func (s *KeyStore) checkAddable(all []KeyInfo, k signednote.Key) error {
 			return ErrKeyCollision
 		}
 	}
+	if s.withdrawn(Fingerprint(k)) {
+		return ErrKeyWithdrawn
+	}
 	return nil
 }
 
@@ -378,7 +387,7 @@ func (s *KeyStore) AddEndorsed(keyString string, endorsement []byte) (KeyInfo, e
 	if err != nil {
 		return KeyInfo{}, err
 	}
-	by, err := checkEndorsement(endorsement, k, trusted)
+	by, err := checkEndorsement(endorsement, k, trusted, s.now())
 	if err != nil {
 		return KeyInfo{}, err
 	}
@@ -499,19 +508,4 @@ func (s *KeyStore) writeNew(name string, data []byte) error {
 		d.Close()
 	}
 	return nil
-}
-
-// SignEndorsement makes the signed note by which the key of priv endorses the key next: the text of EndorsementText, a blank line and one signature
-// line, in the format of the release's own notes. It is for the release tool and for tests; the helper only verifies.
-func SignEndorsement(priv ed25519.PrivateKey, next signednote.Key) ([]byte, error) {
-	if len(priv) != ed25519.PrivateKeySize {
-		return nil, errors.New("the private key is not an Ed25519 key")
-	}
-	text := EndorsementText(next)
-	pub := priv.Public().(ed25519.PublicKey)
-	sig := ed25519.Sign(priv, text)
-	line := make([]byte, 4, 4+len(sig))
-	binary.BigEndian.PutUint32(line, signednote.KeyID(release.KeyName, pub))
-	line = append(line, sig...)
-	return append(append([]byte{}, text...), []byte("\n— "+release.KeyName+" "+base64.StdEncoding.EncodeToString(line)+"\n")...), nil
 }

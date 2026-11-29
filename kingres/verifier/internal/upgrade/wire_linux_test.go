@@ -94,12 +94,12 @@ func wireEnv(t *testing.T, uid int) (*env, string) {
 func TestWireVerifyWithDescriptor(t *testing.T) {
 	e, sock := wireEnv(t, os.Getuid())
 	r := e.goodRelease()
-	f, _ := e.open(r.files[debName])
-	resp := call(t, sock, frameOf(t, Request{Op: OpVerify, FileName: debName, Sums: r.sums, Note: r.note}), f)
+	f := e.open(r.files[debName])
+	resp := call(t, sock, frameOf(t, Request{Op: OpVerify, Files: []string{debName}, Sums: r.sums, Note: r.note}), f)
 	mustCode(t, resp, CodeOK)
 	// the same, with a file that is not the listed one
-	f2, _ := e.open([]byte("another file"))
-	mustCode(t, call(t, sock, frameOf(t, Request{Op: OpVerify, FileName: debName, Sums: r.sums, Note: r.note}), f2), CodeHash)
+	f2 := e.open([]byte("another file"))
+	mustCode(t, call(t, sock, frameOf(t, Request{Op: OpVerify, Files: []string{debName}, Sums: r.sums, Note: r.note}), f2), CodeHash)
 }
 
 func TestWireStatusWithoutDescriptor(t *testing.T) {
@@ -128,8 +128,8 @@ func TestWireRefusesBadFrames(t *testing.T) {
 	junk := []byte("hello")
 	mustCode(t, call(t, sock, append(binary.BigEndian.AppendUint32(nil, uint32(len(junk))), junk...)), CodeRequest)
 	// two descriptors
-	f1, _ := e.open([]byte("one one"))
-	f2, _ := e.open([]byte("two two"))
+	f1 := e.open([]byte("one one"))
+	f2 := e.open([]byte("two two"))
 	mustCode(t, call(t, sock, frameOf(t, Request{Op: OpStatus}), f1, f2), CodeRequest)
 	// a descriptor on a request that takes none
 	mustCode(t, call(t, sock, frameOf(t, Request{Op: OpStatus}), f1), CodeRequest)
@@ -141,8 +141,8 @@ func TestWireRefusesBadFrames(t *testing.T) {
 func TestWireInstallEndToEnd(t *testing.T) {
 	e, sock := wireEnv(t, os.Getuid())
 	r := e.goodRelease()
-	f, _ := e.open(r.files[debName])
-	resp := call(t, sock, frameOf(t, Request{Op: OpInstall, RequestKey: "task-1-server-b", FileName: debName, Sums: r.sums, Note: r.note}), f)
+	f := e.open(r.files[debName])
+	resp := call(t, sock, frameOf(t, Request{Op: OpInstall, RequestKey: "task-1-server-b", Files: []string{debName}, Sums: r.sums, Note: r.note}), f)
 	mustCode(t, resp, CodeOK)
 	if e.run.installCalls() != 1 {
 		t.Fatal(e.run.commands())
@@ -246,12 +246,42 @@ func TestPipeIsNotAPackage(t *testing.T) {
 	defer wr.Close()
 	done := make(chan *Response, 1)
 	go func() {
-		done <- e.h.Handle(context.Background(), Peer{UID: serviceUID}, &Request{Op: OpVerify, FileName: debName, Sums: r.sums, Note: r.note}, rd)
+		done <- e.h.Handle(context.Background(), Peer{UID: serviceUID}, &Request{Op: OpVerify, Files: []string{debName}, Sums: r.sums, Note: r.note}, []*os.File{rd})
 	}()
 	select {
 	case resp := <-done:
 		mustCode(t, resp, CodeFile)
 	case <-time.After(5 * time.Second):
 		t.Fatal("the helper blocked on a pipe")
+	}
+}
+
+// A set of two files comes as two descriptors in one message.
+func TestWireVerifyOfASet(t *testing.T) {
+	e, sock := wireEnv(t, os.Getuid())
+	e.run.pkgs["kingres-plpython"] = "0.1.0+pg18-1"
+	r := e.goodRelease()
+	f1, f2 := e.open(r.files[debName]), e.open(r.files[plpythonName])
+	resp := call(t, sock, frameOf(t, Request{Op: OpVerify, Files: []string{debName, plpythonName}, Sums: r.sums, Note: r.note}), f1, f2)
+	mustCode(t, resp, CodeOK)
+	// the descriptors are in the order of the names: swapped, the hashes do not match
+	f1, f2 = e.open(r.files[debName]), e.open(r.files[plpythonName])
+	mustCode(t, call(t, sock, frameOf(t, Request{Op: OpVerify, Files: []string{debName, plpythonName}, Sums: r.sums, Note: r.note}), f2, f1), CodeHash)
+}
+
+// A peer that connects and sends nothing holds a slot for the first-byte timeout and no longer (review M6).
+func TestWireSilentPeerIsDroppedQuickly(t *testing.T) {
+	_, sock := wireEnv(t, os.Getuid())
+	c, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: sock, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	start := time.Now()
+	_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
+	buf := make([]byte, 1)
+	_, _ = c.Read(buf) // the answer to a request that never came, or the end of the connection
+	if d := time.Since(start); d < FirstByteTimeout-500*time.Millisecond || d > FirstByteTimeout+3*time.Second {
+		t.Fatalf("the silent connection lasted %v", d)
 	}
 }

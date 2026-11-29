@@ -6,7 +6,6 @@
 package upgrade
 
 import (
-	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -27,6 +26,11 @@ const (
 	MaxFrame = 256 << 10
 	// ReadTimeout bounds the time to receive a request.
 	ReadTimeout = 30 * time.Second
+	// FirstByteTimeout is how long a connection may stay silent before its first byte: a peer that connects and sends nothing holds a slot for this
+	// long and no longer (review M6).
+	FirstByteTimeout = 3 * time.Second
+	// maxFDs is the most descriptors that come with a request: one for each file of the largest set.
+	maxFDs = MaxSetFiles
 )
 
 // listenFD is the descriptor that systemd passes (LISTEN_FDS=1); for a socket unit with Accept=yes it is the connection.
@@ -74,12 +78,12 @@ func PeerOf(c *net.UnixConn) (Peer, error) {
 	return Peer{UID: int(cred.Uid), PID: int(cred.Pid)}, nil
 }
 
-// ReadRequest reads one frame and the descriptor that came with it. Every descriptor that arrives is closed except the one that is returned, and
-// more than one is a refusal. The returned file is nil when none came.
-func ReadRequest(c *net.UnixConn) (*Request, *os.File, error) {
-	_ = c.SetReadDeadline(time.Now().Add(ReadTimeout))
+// ReadRequest reads one frame and the descriptors that came with it. Every descriptor is closed when the request is refused, and more than MaxSetFiles is a
+// refusal. The files are in the order they were sent.
+func ReadRequest(c *net.UnixConn) (*Request, []*os.File, error) {
+	_ = c.SetReadDeadline(time.Now().Add(FirstByteTimeout))
 	buf := make([]byte, 64<<10)
-	oob := make([]byte, syscall.CmsgSpace(4*4))
+	oob := make([]byte, syscall.CmsgSpace(4*maxFDs))
 	n, oobn, flags, _, err := c.ReadMsgUnix(buf, oob)
 	var files []*os.File
 	if oobn > 0 {
@@ -103,10 +107,11 @@ func ReadRequest(c *net.UnixConn) (*Request, *os.File, error) {
 		closeAll()
 		return nil, nil, fmt.Errorf("the request could not be read: %w", err)
 	}
-	if flags&syscall.MSG_CTRUNC != 0 || len(files) > 1 {
+	if flags&syscall.MSG_CTRUNC != 0 || len(files) > maxFDs {
 		closeAll()
-		return nil, nil, errors.New("more than one file descriptor came with the request")
+		return nil, nil, errors.New("more file descriptors than a set can have came with the request")
 	}
+	_ = c.SetReadDeadline(time.Now().Add(ReadTimeout))
 	if n < 4 {
 		closeAll()
 		return nil, nil, errors.New("the request is shorter than its length field")
@@ -124,21 +129,12 @@ func ReadRequest(c *net.UnixConn) (*Request, *os.File, error) {
 			return nil, nil, fmt.Errorf("the request is cut short: %w", err)
 		}
 	}
-	var req Request
-	dec := json.NewDecoder(bytes.NewReader(body))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil {
+	req, err := DecodeRequest(body)
+	if err != nil {
 		closeAll()
-		return nil, nil, fmt.Errorf("the request is not the JSON of a request: %w", err)
+		return nil, nil, err
 	}
-	if dec.More() {
-		closeAll()
-		return nil, nil, errors.New("there is more than one value in the request")
-	}
-	if len(files) == 1 {
-		return &req, files[0], nil
-	}
-	return &req, nil, nil
+	return req, files, nil
 }
 
 // WriteResponse writes the answer. A caller that went away (the service restarted during the install) is not an error of the helper.
@@ -158,15 +154,19 @@ func (h *Helper) ServeConn(ctx context.Context, c *net.UnixConn) {
 		WriteResponse(c, refuse(CodePeer, "the caller cannot be identified"))
 		return
 	}
-	req, file, err := ReadRequest(c)
+	req, files, err := ReadRequest(c)
 	if err != nil {
 		resp := refuse(CodeRequest, "the request is not well formed")
-		h.audit(auditLine{Time: h.c.Now().UTC().Format(time.RFC3339), Op: "unreadable", PeerUID: peer.UID, PeerPID: peer.PID, Code: resp.Code, Message: cleanLine(err.Error())})
+		if !h.limited("unreadable") {
+			h.audit(auditLine{Time: h.c.Now().UTC().Format(time.RFC3339), Op: "unreadable", PeerUID: peer.UID, PeerPID: peer.PID, Code: resp.Code, Message: cleanLine(err.Error())})
+		}
 		WriteResponse(c, resp)
 		return
 	}
-	if file != nil {
-		defer file.Close()
-	}
-	WriteResponse(c, h.Handle(ctx, peer, req, file))
+	defer func() {
+		for _, f := range files {
+			f.Close()
+		}
+	}()
+	WriteResponse(c, h.Handle(ctx, peer, req, files))
 }

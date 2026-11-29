@@ -46,12 +46,20 @@ func TestRPMNames(t *testing.T) {
 }
 
 func TestInstalledVersions(t *testing.T) {
-	p, err := ParseDebInstalled("0.2.0-rc1+pg18-2")
+	p, err := ParseDebInstalled("kingres", "0.2.0~rc1+pg18-2")
 	if err != nil || p.Version != (Version{0, 2, 0, "rc1"}) || p.Revision != 2 || p.Major != 18 {
 		t.Fatalf("%+v %v", p, err)
 	}
-	if _, err := ParseDebInstalled("1:0.2.0+pg18-1"); err == nil {
-		t.Fatal("an epoch was accepted")
+	for _, v := range []string{"1:0.2.0+pg18-1", "0.2.0-rc1+pg18-1"} {
+		if _, err := ParseDebInstalled("kingres", v); err == nil {
+			t.Fatalf("%q was accepted", v)
+		}
+	}
+	if pp, err := ParseDebInstalled("kingres-plpython", "0.2.0+pg18-1"); err != nil || pp.Part != "plpython" {
+		t.Fatal(pp, err)
+	}
+	if _, err := ParseDebInstalled("kingres-foo", "0.2.0+pg18-1"); err == nil {
+		t.Fatal("an unknown package was accepted")
 	}
 	r, err := ParseRPMInstalled("kingres-pg18", "0.2.0~rc1", "1.el9")
 	if err != nil || r.Version.Pre != "rc1" || r.Dist != ".el9" {
@@ -85,6 +93,24 @@ func TestNewer(t *testing.T) {
 	for i, c := range cases {
 		if got := Newer(c.inst, c.cand); got != c.want {
 			t.Errorf("case %d: %+v -> %+v: %v", i, c.inst, c.cand, got)
+		}
+	}
+}
+
+func TestOptionalPackageNames(t *testing.T) {
+	d, err := ParseDebName("kingres-plpython_0.2.0+pg18-1_amd64.deb")
+	if err != nil || d.Name != "kingres-plpython" || d.Part != "plpython" {
+		t.Fatalf("%+v %v", d, err)
+	}
+	r, err := ParseRPMName("kingres-pg18-devel-0.2.0-1.el9.x86_64.rpm")
+	if err != nil || r.Name != "kingres-pg18-devel" || r.Part != "devel" {
+		t.Fatalf("%+v %v", r, err)
+	}
+	for _, n := range []string{"kingres-foo_0.2.0+pg18-1_amd64.deb", "kingres-dev-plpython_0.2.0+pg18-1_amd64.deb", "kingres-pg18-pgvector-0.8.7-1.el9.x86_64.rpm", "kingres-pg18-dev-0.2.0-1.el9.x86_64.rpm"} {
+		if _, e1 := ParseDebName(n); e1 == nil {
+			if _, e2 := ParseRPMName(n); e2 == nil {
+				t.Errorf("%q was accepted", n)
+			}
 		}
 	}
 }

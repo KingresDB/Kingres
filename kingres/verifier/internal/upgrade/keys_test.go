@@ -22,7 +22,7 @@ func newStore(t *testing.T) (*KeyStore, string) {
 	if err := os.MkdirAll(ship, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	s := &KeyStore{ShippedDir: ship, AddedDir: filepath.Join(dir, "keys"), CheckOwner: func(fs.FileInfo) error { return nil },
+	s := &KeyStore{ShippedDir: ship, AddedDir: filepath.Join(dir, "keys"), SeenDir: filepath.Join(dir, "seen"), CheckOwner: func(fs.FileInfo) error { return nil },
 		Now: func() time.Time { return time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC) }}
 	return s, ship
 }
@@ -61,15 +61,11 @@ func TestKeyFilesAreChecked(t *testing.T) {
 		"the name is not the fingerprint": func(t *testing.T, ship string) {
 			os.WriteFile(filepath.Join(ship, strings.Repeat("a", 64)+".key"), []byte(vkey(testPriv(1))+"\n"), 0o644)
 		},
-		"another kind of file": func(t *testing.T, ship string) { os.WriteFile(filepath.Join(ship, "notes.txt"), []byte("x"), 0o644) },
 		"two lines": func(t *testing.T, ship string) {
 			os.WriteFile(filepath.Join(ship, fpOf(t, testPriv(1))+".key"), []byte(vkey(testPriv(1))+"\nsecond\n"), 0o644)
 		},
 		"not a key": func(t *testing.T, ship string) {
 			os.WriteFile(filepath.Join(ship, strings.Repeat("b", 64)+".key"), []byte("kingres-verify-release+00000000+AAAA\n"), 0o644)
-		},
-		"a retirement shipped by a package": func(t *testing.T, ship string) {
-			os.WriteFile(filepath.Join(ship, fpOf(t, testPriv(1))+".retired"), []byte("retired: x\nby: y\n"), 0o644)
 		},
 	}
 	for name, mk := range cases {
@@ -109,8 +105,7 @@ func TestSmallOrderKeyIsRefused(t *testing.T) {
 func TestEndorsedKeyIsAdded(t *testing.T) {
 	s, ship := newStore(t)
 	putShippedKey(t, ship, 1)
-	next, _ := ParseKeyString(vkey(testPriv(2)))
-	note, _ := SignEndorsement(testPriv(1), next)
+	note := endorse(t, testPriv(1), testPriv(2))
 	info, err := s.AddEndorsed(vkey(testPriv(2)), note)
 	if err != nil || info.How != HowEndorsed || info.EndorsedBy != fpOf(t, testPriv(1)) {
 		t.Fatalf("%+v %v", info, err)
@@ -130,14 +125,12 @@ func TestEndorsedKeyIsAdded(t *testing.T) {
 }
 
 func TestKeyWithoutAValidEndorsementIsRefused(t *testing.T) {
-	next, _ := ParseKeyString(vkey(testPriv(2)))
-	other, _ := ParseKeyString(vkey(testPriv(4)))
-	good, _ := SignEndorsement(testPriv(1), next)
+	good := endorse(t, testPriv(1), testPriv(2))
 	cases := map[string]func() []byte{
 		"no endorsement":                                      func() []byte { return []byte("x\n") },
-		"an endorsement by an unknown key":                    func() []byte { n, _ := SignEndorsement(testPriv(9), next); return n },
-		"a forged endorsement (signed by the new key itself)": func() []byte { n, _ := SignEndorsement(testPriv(2), next); return n },
-		"the endorsement of another key":                      func() []byte { n, _ := SignEndorsement(testPriv(1), other); return n },
+		"an endorsement by an unknown key":                    func() []byte { return endorse(t, testPriv(9), testPriv(2)) },
+		"a forged endorsement (signed by the new key itself)": func() []byte { return endorse(t, testPriv(2), testPriv(2)) },
+		"the endorsement of another key":                      func() []byte { return endorse(t, testPriv(1), testPriv(4)) },
 		"the signature bytes of a good one on other text": func() []byte {
 			// the text is changed after signing
 			return []byte(strings.Replace(string(good), "key: ", "key:  ", 1))
@@ -148,7 +141,7 @@ func TestKeyWithoutAValidEndorsementIsRefused(t *testing.T) {
 			s, ship := newStore(t)
 			putShippedKey(t, ship, 1)
 			_, err := s.AddEndorsed(vkey(testPriv(2)), mk())
-			if !errors.Is(err, ErrNoEndorsement) && !errors.Is(err, ErrEndorsementFor) {
+			if !errors.Is(err, ErrNoStatement) && !errors.Is(err, ErrStatementFor) {
 				t.Fatalf("err %v", err)
 			}
 			if trusted, _ := s.Trusted(); len(trusted) != 1 {
@@ -162,12 +155,11 @@ func TestRetiredKeyCannotEndorse(t *testing.T) {
 	s, ship := newStore(t)
 	putShippedKey(t, ship, 1)
 	putShippedKey(t, ship, 3)
-	next, _ := ParseKeyString(vkey(testPriv(2)))
-	note, _ := SignEndorsement(testPriv(1), next)
+	note := endorse(t, testPriv(1), testPriv(2))
 	if err := s.Retire(fpOf(t, testPriv(1)), "test"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.AddEndorsed(vkey(testPriv(2)), note); !errors.Is(err, ErrNoEndorsement) {
+	if _, err := s.AddEndorsed(vkey(testPriv(2)), note); !errors.Is(err, ErrNoStatement) {
 		t.Fatalf("a retired key endorsed: %v", err)
 	}
 }
@@ -229,3 +221,102 @@ func TestKeyIDCollisionIsRefused(t *testing.T) {
 }
 
 func b64(b []byte) string { return base64.StdEncoding.EncodeToString(b) }
+
+// A package can retire a key for every server that installs it (review M3).
+func TestShippedRetirementRetiresTheKey(t *testing.T) {
+	s, ship := newStore(t)
+	a := putShippedKey(t, ship, 1)
+	putShippedKey(t, ship, 2)
+	if err := os.WriteFile(filepath.Join(ship, a+".retired"), []byte("retired: 2026-12-01\nby: project\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	trusted, err := s.Trusted()
+	if err != nil || len(trusted) != 1 {
+		t.Fatalf("%d %v", len(trusted), err)
+	}
+	if err := s.Unretire(a); !errors.Is(err, ErrKeyFile) {
+		t.Fatalf("a retirement that a package ships was undone: %v", err)
+	}
+}
+
+// The shipped directory must exist: a set that shrinks silently because a parent was renamed is not accepted (review L7).
+func TestMissingShippedDirectoryIsAnError(t *testing.T) {
+	s, _ := newStore(t)
+	os.RemoveAll(s.ShippedDir)
+	if _, err := s.Trusted(); !errors.Is(err, ErrKeyFile) {
+		t.Fatalf("err %v", err)
+	}
+}
+
+func TestParentsOfTheKeyDirectoryAreChecked(t *testing.T) {
+	dir := t.TempDir()
+	ship := filepath.Join(dir, "parent", "shipped")
+	if err := os.MkdirAll(ship, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	putShippedKey(t, ship, 1)
+	s := &KeyStore{ShippedDir: ship, AddedDir: filepath.Join(dir, "keys"), CheckOwner: func(fi fs.FileInfo) error {
+		if fi.Name() == "parent" {
+			return errors.New("a user other than root can write it")
+		}
+		return nil
+	}}
+	if _, err := s.Load(); !errors.Is(err, ErrKeyFile) {
+		t.Fatalf("a parent that anybody can write was accepted: %v", err)
+	}
+}
+
+func TestStraysAreIgnoredAndReported(t *testing.T) {
+	s, ship := newStore(t)
+	putShippedKey(t, ship, 1)
+	os.WriteFile(filepath.Join(ship, "x.rpmnew"), []byte("x"), 0o644)
+	if _, err := s.Trusted(); err != nil {
+		t.Fatal(err)
+	}
+	if st := s.Strays(); len(st) != 1 || !strings.Contains(st[0], "rpmnew") {
+		t.Fatalf("%q", st)
+	}
+	// a name that looks like a key file but is not the fingerprint of its key is still an error
+	os.WriteFile(filepath.Join(ship, strings.Repeat("a", 64)+".key"), []byte(vkey(testPriv(1))+"\n"), 0o644)
+	if _, err := s.Load(); !errors.Is(err, ErrKeyFile) {
+		t.Fatalf("err %v", err)
+	}
+}
+
+func TestRetirementStatementRules(t *testing.T) {
+	s, ship := newStore(t)
+	a := putShippedKey(t, ship, 1)
+	b := putShippedKey(t, ship, 2)
+	// signed by the key itself, for another key, signed by an unknown key
+	if err := s.RetireSigned(a, retirement(t, testPriv(1), a)); !errors.Is(err, ErrNoStatement) {
+		t.Fatalf("a key retired itself: %v", err)
+	}
+	if err := s.RetireSigned(a, retirement(t, testPriv(2), b)); !errors.Is(err, ErrStatementFor) {
+		t.Fatalf("a statement for another key: %v", err)
+	}
+	if err := s.RetireSigned(a, retirement(t, testPriv(9), a)); !errors.Is(err, ErrNoStatement) {
+		t.Fatalf("an unknown signer: %v", err)
+	}
+	// an endorsement is not a retirement
+	if err := s.RetireSigned(a, endorse(t, testPriv(2), testPriv(1))); !errors.Is(err, ErrStatementFor) {
+		t.Fatalf("an endorsement retired a key: %v", err)
+	}
+	// an old statement
+	old, _ := SignRetirement(testPriv(2), a, testNow.AddDate(-2, 0, 0), testNow.AddDate(-1, 0, 0))
+	if err := s.RetireSigned(a, old); !errors.Is(err, ErrStatementExpired) {
+		t.Fatalf("an expired statement: %v", err)
+	}
+	if err := s.RetireSigned(a, retirement(t, testPriv(2), a)); err != nil {
+		t.Fatal(err)
+	}
+	// retired for good: not added again, and root can undo it
+	if _, err := s.AddEndorsed(vkey(testPriv(1)), endorse(t, testPriv(2), testPriv(1))); !errors.Is(err, ErrKeyExists) {
+		t.Fatalf("err %v", err)
+	}
+	if err := s.Unretire(a); err != nil {
+		t.Fatal(err)
+	}
+	if trusted, _ := s.Trusted(); len(trusted) != 2 {
+		t.Fatal("not unretired")
+	}
+}

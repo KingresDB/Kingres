@@ -6,15 +6,17 @@ package upgrade
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -26,22 +28,27 @@ import (
 const (
 	OpVerify    = "verify"     // the checks of an install, without installing: what the console shows as "verified on this server"
 	OpInstall   = "install"    // the checks, then the one install action
-	OpStatus    = "status"     // read only: the installed package, the key set, the state of a request
+	OpStatus    = "status"     // read only: the installed packages, the key set, the state of a request
 	OpKeyAdd    = "key-add"    // add a key that a trusted key endorsed
-	OpKeyRetire = "key-retire" // retire a key
+	OpKeyRetire = "key-retire" // retire a key on the strength of a retirement statement of the project
 )
 
-// Request is what the unprivileged service sends. Every field is checked; there is no field that names a path, a program or an argument of the
-// package manager. The package file itself is not in the request: it is a file descriptor that comes with it (wire_linux.go).
+// MaxSetFiles is the most files in one request: the main package and the optional packages (kingres-plpython, -plperl, -jit, -dev: four).
+const MaxSetFiles = 8
+
+// Request is what the unprivileged service sends. Every field is checked; there is no field that names a path, a program or an argument of a package
+// manager. The package files themselves are not in the request: they are file descriptors that come with it, one for each name of Files, in the
+// same order (wire_linux.go).
 type Request struct {
-	Op          string `json:"op"`
-	RequestKey  string `json:"request_key,omitempty"` // install: the caller's name for this request; the same key is the same request
-	FileName    string `json:"file_name,omitempty"`   // verify, install: the plain name of the package, as the sums file lists it
-	Sums        []byte `json:"sums,omitempty"`        // verify, install: the sums file
-	Note        []byte `json:"note,omitempty"`        // verify, install: its signed note
-	Key         string `json:"key,omitempty"`         // key-add: the key string of the key
-	Endorsement []byte `json:"endorsement,omitempty"` // key-add: the signed endorsement
-	Fingerprint string `json:"fingerprint,omitempty"` // key-retire
+	Op          string   `json:"op"`
+	RequestKey  string   `json:"request_key,omitempty"` // install: the caller's name for this request; the same key is the same request
+	Files       []string `json:"files,omitempty"`       // verify, install: the plain names of the packages of the set, as the sums file lists them
+	Sums        []byte   `json:"sums,omitempty"`        // verify, install: the sums file
+	Note        []byte   `json:"note,omitempty"`        // verify, install: its signed note
+	Key         string   `json:"key,omitempty"`         // key-add: the key string of the key
+	Endorsement []byte   `json:"endorsement,omitempty"` // key-add: the signed endorsement
+	Statement   []byte   `json:"statement,omitempty"`   // key-retire: the signed retirement statement
+	Fingerprint string   `json:"fingerprint,omitempty"` // key-retire
 }
 
 // Response is the answer. Message is a fixed text of the helper; names that were checked may be in it, text of a request is not.
@@ -54,42 +61,52 @@ type Response struct {
 	Candidate string    `json:"candidate,omitempty"`
 	State     string    `json:"state,omitempty"`
 	Keys      []KeyInfo `json:"keys,omitempty"`
+	Strays    []string  `json:"strays,omitempty"` // names in the key directories that are not key files; they are ignored
 	Output    string    `json:"output,omitempty"`
 	SignedBy  []string  `json:"signed_by,omitempty"` // verify, install: the fingerprints of the trusted keys that signed the note
 }
 
 // The codes. A refusal never changes the system.
 const (
-	CodeOK            = "ok"
-	CodePeer          = "E_PEER"    // the caller is not the service user
-	CodeRequest       = "E_REQUEST" // the request is not well formed
-	CodeName          = "E_NAME"    // the file name is not a package name of this system
-	CodeKeys          = "E_KEYS"    // the key set cannot be read or is empty
-	CodeNoteMalformed = "E_NOTE_MALFORMED"
-	CodeNoteSignature = "E_NOTE_SIGNATURE" // no trusted, not retired key signed the note, or a signature does not verify
-	CodeNoteText      = "E_NOTE_TEXT"      // the note signs other text than the sums
-	CodeSums          = "E_SUMS"
-	CodeNotListed     = "E_NOT_LISTED"
-	CodeNotInstalled  = "E_NOT_INSTALLED"
-	CodeMajor         = "E_MAJOR"
-	CodePlatform      = "E_PLATFORM"
-	CodeNotNewer      = "E_NOT_NEWER"
-	CodeFile          = "E_FILE"
-	CodeTooLarge      = "E_TOO_LARGE"
-	CodeSpace         = "E_SPACE"
-	CodeBusy          = "E_BUSY"
-	CodeHash          = "E_HASH"
-	CodeMetadata      = "E_METADATA"
-	CodeRequestKey    = "E_REQUEST_KEY"
-	CodeInterrupted   = "E_INTERRUPTED"
-	CodeInstall       = "E_INSTALL"
-	CodePostcheck     = "E_POSTCHECK"
-	CodeKeyInvalid    = "E_KEY_INVALID"
-	CodeKeyNoEndorse  = "E_KEY_NOT_ENDORSED"
-	CodeKeyExists     = "E_KEY_EXISTS"
-	CodeKeyUnknown    = "E_KEY_UNKNOWN"
-	CodeLastKey       = "E_LAST_KEY"
-	CodeInternal      = "E_INTERNAL"
+	CodeOK               = "ok"
+	CodePeer             = "E_PEER"    // the caller is not the service user
+	CodeRequest          = "E_REQUEST" // the request is not well formed
+	CodeName             = "E_NAME"    // a file name is not the name of a package of this system
+	CodeSet              = "E_SET"     // the files are not one set: two main packages, a name twice, another version, major, revision or platform
+	CodeSetMissing       = "E_SET_MISSING"
+	CodeSetExtra         = "E_SET_EXTRA"
+	CodeKeys             = "E_KEYS" // the key set cannot be read or is empty
+	CodeNoteMalformed    = "E_NOTE_MALFORMED"
+	CodeNoteSignature    = "E_NOTE_SIGNATURE" // no trusted, not retired key signed the note, or a signature does not verify
+	CodeNoteText         = "E_NOTE_TEXT"      // the note signs other text than the sums
+	CodeSums             = "E_SUMS"
+	CodeNotListed        = "E_NOT_LISTED"
+	CodeNotInstalled     = "E_NOT_INSTALLED"
+	CodeHalfInstalled    = "E_HALF_INSTALLED"    // a package is unpacked, half configured, held or installed twice; the operator completes or undoes it
+	CodeUnknownInstalled = "E_UNKNOWN_INSTALLED" // an installed package of the family that this program does not upgrade
+	CodeMajor            = "E_MAJOR"
+	CodePlatform         = "E_PLATFORM"
+	CodeNotNewer         = "E_NOT_NEWER"
+	CodeFile             = "E_FILE"
+	CodeTooLarge         = "E_TOO_LARGE"
+	CodeSpace            = "E_SPACE"
+	CodeBusy             = "E_BUSY"
+	CodeTimeout          = "E_TIMEOUT" // the copy of a file took longer than its deadline
+	CodeHash             = "E_HASH"
+	CodeMetadata         = "E_METADATA"
+	CodeDependencies     = "E_DEPENDENCIES" // the package manager's dry run refused the set
+	CodeRequestKey       = "E_REQUEST_KEY"
+	CodeInterrupted      = "E_INTERRUPTED"
+	CodeInstall          = "E_INSTALL"
+	CodePostcheck        = "E_POSTCHECK"
+	CodeKeyInvalid       = "E_KEY_INVALID"
+	CodeKeyNoEndorse     = "E_KEY_NOT_ENDORSED"
+	CodeKeyWithdrawn     = "E_KEY_WITHDRAWN"
+	CodeKeyExists        = "E_KEY_EXISTS"
+	CodeKeyUnknown       = "E_KEY_UNKNOWN"
+	CodeLastKey          = "E_LAST_KEY"
+	CodeStatement        = "E_STATEMENT" // a retirement statement that is not valid
+	CodeInternal         = "E_INTERNAL"
 )
 
 // Peer is who is on the other end of the socket, as the kernel says it (SO_PEERCRED).
@@ -98,20 +115,27 @@ type Peer struct{ UID, PID int }
 // ErrBusy is what Config.Lock returns when another request holds the lock.
 var ErrBusy = errors.New("another request is running")
 
-// Config is everything the helper depends on. The operating system parts are fields, so that a test can replace them; NewHelper fills the
+// Config is everything the helper depends on. The operating system parts are fields, so that a test can replace them; the command fills the
 // production values.
 type Config struct {
 	StateDir string // requests, incoming files, the audit log, the added keys
 	Keys     *KeyStore
 	Mgr      Manager
-	// MaxFile is the size limit of a package: release.MaxFile.
-	MaxFile int64
+	// MaxFile is the size limit of one package: release.MaxFile. MaxSet is the limit of all the files of a request. MaxIncoming is the most that the
+	// private copies of all running requests may hold together.
+	MaxFile, MaxSet, MaxIncoming int64
 	// ExpectedUID is the uid of the service user. A request from any other uid is refused.
 	ExpectedUID func() (int, error)
 	// Lock takes the one lock that serialises installs and key changes; ErrBusy when it is held.
 	Lock func(dir string) (unlock func(), err error)
 	// FreeBytes is the free space of the file system of dir.
 	FreeBytes func(dir string) (uint64, error)
+	// Stat is the status of an open file; os.File.Stat when nil.
+	Stat func(*os.File) (fs.FileInfo, error)
+	// CopyTimeout is how long reading and copying total bytes may take, a floor on the rate. The default is a minute and two MiB a second.
+	CopyTimeout func(total int64) time.Duration
+	// LogInterval is the least time between two audit lines of refused or unreadable requests of one kind; install lines are never dropped.
+	LogInterval time.Duration
 	// Audit receives one JSON object per line; nil discards.
 	Audit io.Writer
 	Now   func() time.Time
@@ -125,13 +149,28 @@ type Helper struct {
 	mu sync.Mutex // serialises the audit writes of one process (the production helper handles one connection per process)
 }
 
-// New returns a Helper. MaxFile defaults to release.MaxFile.
+// New returns a Helper with the defaults filled in.
 func New(c Config) *Helper {
 	if c.MaxFile == 0 {
 		c.MaxFile = release.MaxFile
 	}
+	if c.MaxSet == 0 {
+		c.MaxSet = 4 << 30
+	}
+	if c.MaxIncoming == 0 {
+		c.MaxIncoming = 6 << 30
+	}
 	if c.Now == nil {
 		c.Now = time.Now
+	}
+	if c.Stat == nil {
+		c.Stat = func(f *os.File) (fs.FileInfo, error) { return f.Stat() }
+	}
+	if c.CopyTimeout == nil {
+		c.CopyTimeout = func(total int64) time.Duration { return time.Minute + time.Duration(total/(2<<20))*time.Second }
+	}
+	if c.LogInterval == 0 {
+		c.LogInterval = 10 * time.Second
 	}
 	return &Helper{c: c}
 }
@@ -144,29 +183,42 @@ var (
 	maxExcerpt = 2048
 	// keepRecords is how many finished request records stay.
 	keepRecords = 64
+	// staleIncoming is the age after which a directory of incoming/ is a leftover of a run that died.
+	staleIncoming = time.Hour
 )
 
-// Handle checks one request and does what it says. file is the descriptor that came with the request, or nil; the caller closes it.
-func (h *Helper) Handle(ctx context.Context, peer Peer, req *Request, file *os.File) *Response {
+// Handle checks one request and does what it says. files are the descriptors that came with the request, in the order of req.Files; the caller closes
+// them.
+func (h *Helper) Handle(ctx context.Context, peer Peer, req *Request, files []*os.File) *Response {
 	started := h.c.Now()
 	a := auditLine{Time: started.UTC().Format(time.RFC3339), PeerUID: peer.UID, PeerPID: peer.PID}
 	var resp *Response
 	if req == nil {
 		resp = refuse(CodeRequest, "there is no request")
 	} else {
-		a.Op, a.RequestKey, a.File = cleanLine(req.Op), cleanLine(req.RequestKey), cleanLine(req.FileName)
-		resp = h.handle(ctx, peer, req, file, &a)
+		a.Op, a.RequestKey = cleanLine(req.Op), cleanLine(req.RequestKey)
+		var names []string
+		for _, f := range req.Files {
+			names = append(names, cleanLine(f))
+		}
+		a.File = strings.Join(names, ",")
+		resp = h.handle(ctx, peer, req, files, &a)
 	}
 	a.Code = resp.Code
 	a.Message = resp.Message
 	a.Millis = h.c.Now().Sub(started).Milliseconds()
+	if resp.Code == CodePeer || resp.Code == CodeRequest {
+		if h.limited("refused") {
+			return resp
+		}
+	}
 	h.audit(a)
 	return resp
 }
 
 func refuse(code, msg string) *Response { return &Response{Code: code, Message: msg} }
 
-func (h *Helper) handle(ctx context.Context, peer Peer, req *Request, file *os.File, a *auditLine) *Response {
+func (h *Helper) handle(ctx context.Context, peer Peer, req *Request, files []*os.File, a *auditLine) *Response {
 	if h.c.ExpectedUID == nil {
 		return refuse(CodeInternal, "the service user is not configured")
 	}
@@ -179,22 +231,24 @@ func (h *Helper) handle(ctx context.Context, peer Peer, req *Request, file *os.F
 	}
 	switch req.Op {
 	case OpStatus:
-		if file != nil {
+		if len(files) != 0 {
 			return refuse(CodeRequest, "status takes no file")
 		}
 		return h.status(ctx, req)
 	case OpKeyAdd:
-		if file != nil || req.Key == "" || len(req.Key) > 256 || len(req.Endorsement) == 0 || len(req.Endorsement) > signednote.MaxNoteSize {
+		if len(files) != 0 || len(req.Files) != 0 || req.Key == "" || len(req.Key) > 256 || len(req.Endorsement) == 0 || len(req.Endorsement) > signednote.MaxNoteSize ||
+			len(req.Statement) != 0 || req.Fingerprint != "" || len(req.Sums) != 0 || len(req.Note) != 0 || req.RequestKey != "" {
 			return refuse(CodeRequest, "key-add takes a key and an endorsement, and no file")
 		}
 		return h.keyAdd(req, a)
 	case OpKeyRetire:
-		if file != nil || !fingerprintRE.MatchString(req.Fingerprint) {
-			return refuse(CodeRequest, "key-retire takes a fingerprint, and no file")
+		if len(files) != 0 || len(req.Files) != 0 || !fingerprintRE.MatchString(req.Fingerprint) || len(req.Statement) == 0 || len(req.Statement) > signednote.MaxNoteSize ||
+			req.Key != "" || len(req.Endorsement) != 0 || len(req.Sums) != 0 || len(req.Note) != 0 || req.RequestKey != "" {
+			return refuse(CodeRequest, "key-retire takes a fingerprint and the retirement statement of the project, and no file")
 		}
 		return h.keyRetire(req, a)
 	case OpVerify, OpInstall:
-		return h.pkg(ctx, req, file, a)
+		return h.pkg(ctx, req, files, a)
 	}
 	return refuse(CodeRequest, "the operation is not one of verify, install, status, key-add and key-retire")
 }
@@ -203,117 +257,377 @@ func pkgText(p Pkg) string {
 	if p.Name == "" {
 		return ""
 	}
-	s := fmt.Sprintf("%s %s-%d pg%d", p.Name, p.Version, p.Revision, p.Major)
+	s := p.Name + " " + p.Version.String() + "-" + itoa(p.Revision) + " pg" + itoa(p.Major)
 	if p.Dist != "" {
 		s += " " + p.Dist
 	}
 	return s
 }
 
+func itoa(n int) string {
+	b, _ := json.Marshal(n)
+	return string(b)
+}
+
 // ---- verify and install ----
 
-func (h *Helper) pkg(ctx context.Context, req *Request, file *os.File, a *auditLine) *Response {
-	install := req.Op == OpInstall
-	if file == nil || req.FileName == "" || len(req.FileName) > 255 || len(req.Sums) == 0 || len(req.Sums) > release.MaxSums ||
-		len(req.Note) == 0 || len(req.Note) > signednote.MaxNoteSize || req.Key != "" || len(req.Endorsement) != 0 || req.Fingerprint != "" {
-		return refuse(CodeRequest, "verify and install take a file, its name, the sums and the note, and nothing else")
+// plan is what the checks that do not need the files decided: the set, the signed sums, the installed packages.
+type plan struct {
+	cands    []Pkg           // in the order of the request
+	entries  []release.Entry // the signed line of each file
+	main     Pkg
+	inv      Inventory
+	signedBy []string
+}
+
+func (h *Helper) inventoryCode(err error) *Response {
+	switch {
+	case errors.Is(err, ErrNotInstalled):
+		return refuse(CodeNotInstalled, "no KingresDB package is installed: a first installation is not done by this program")
+	case errors.Is(err, ErrHalfInstalled):
+		return refuse(CodeHalfInstalled, "a KingresDB package is not completely installed (unpacked, half configured, held or installed twice): finish or undo that with the system's package tools first (dpkg --configure -a, or complete the rpm transaction), then ask again")
+	case errors.Is(err, ErrUnknownInstalled):
+		return refuse(CodeUnknownInstalled, "a KingresDB package is installed that this program does not upgrade: install the upgrade by hand")
 	}
-	if install && !requestKeyRE.MatchString(req.RequestKey) || !install && req.RequestKey != "" {
-		return refuse(CodeRequest, "an install takes a request key of 8 to 96 characters (a to z, 0 to 9, dot, dash, underscore, plus); verify takes none")
+	return refuse(CodeInternal, "the installed packages could not be read")
+}
+
+// prepare runs the checks that need the request and the system but not the files. It is run twice for an install: before the copy, and again under
+// the lock, when the set of keys and the installed packages are read afresh (review L2).
+func (h *Helper) prepare(ctx context.Context, req *Request, afterSums func(*plan) *Response) (*plan, *Response) {
+	if len(req.Files) == 0 || len(req.Files) > MaxSetFiles {
+		return nil, refuse(CodeRequest, "a request names one to eight files")
 	}
-	// 1. what the file is called: a plain name of a package of this system
-	cand, err := h.c.Mgr.ParseFileName(req.FileName)
-	if err != nil {
-		return refuse(CodeName, "the file name is not the name of a KingresDB package for this system")
+	p := &plan{}
+	seenName, seenPart := map[string]bool{}, map[string]bool{}
+	mains := 0
+	for _, n := range req.Files {
+		if len(n) > 255 {
+			return nil, refuse(CodeName, "a file name is not the name of a KingresDB package for this system")
+		}
+		c, err := h.c.Mgr.ParseFileName(n)
+		if err != nil {
+			return nil, refuse(CodeName, "a file name is not the name of a KingresDB package for this system")
+		}
+		if seenName[n] || seenPart[c.Part] {
+			return nil, refuse(CodeSet, "a package is named twice in the set")
+		}
+		seenName[n], seenPart[c.Part] = true, true
+		if c.Part == "" {
+			mains++
+			p.main = c
+		}
+		p.cands = append(p.cands, c)
 	}
-	// 2. the signed note, with the keys that are trusted now, and the sums
+	if mains != 1 {
+		return nil, refuse(CodeSet, "a set has exactly one main package")
+	}
+	for _, c := range p.cands {
+		m := p.main
+		if c.Major != m.Major || c.Version != m.Version || c.Revision != m.Revision || c.Dist != m.Dist {
+			return nil, refuse(CodeSet, "the packages of a set differ in version, revision, PostgreSQL major or platform")
+		}
+	}
+	if len(req.Sums) == 0 || len(req.Sums) > release.MaxSums || len(req.Note) == 0 || len(req.Note) > signednote.MaxNoteSize {
+		return nil, refuse(CodeRequest, "verify and install take the sums and the note")
+	}
 	keys, err := h.c.Keys.Trusted()
 	if err != nil {
-		return refuse(CodeKeys, "the set of release keys cannot be read or is empty")
+		return nil, refuse(CodeKeys, "the set of release keys cannot be read or is empty")
 	}
 	entries, signers, err := VerifySums(req.Sums, req.Note, keys)
 	switch {
 	case errors.Is(err, release.ErrNoteMalformed):
-		return refuse(CodeNoteMalformed, "the note is not a well formed signed note")
+		return nil, refuse(CodeNoteMalformed, "the note is not a well formed signed note")
 	case errors.Is(err, release.ErrNoteSignature):
-		return refuse(CodeNoteSignature, "no trusted release key signed the note")
+		return nil, refuse(CodeNoteSignature, "no trusted release key signed the note")
 	case errors.Is(err, release.ErrNoteText):
-		return refuse(CodeNoteText, "the note does not sign the sums")
+		return nil, refuse(CodeNoteText, "the note does not sign the sums")
 	case err != nil:
-		return refuse(CodeSums, "the sums file is not well formed")
+		return nil, refuse(CodeSums, "the sums file is not well formed")
 	}
-	entry, ok := release.Find(entries, req.FileName)
-	if !ok {
-		return refuse(CodeNotListed, "the file is not listed in the signed sums")
-	}
-	a.SHA256 = hex.EncodeToString(entry.Hash[:])
-	var signedBy []string
 	for _, k := range signers {
-		signedBy = append(signedBy, Fingerprint(k))
+		p.signedBy = append(p.signedBy, Fingerprint(k))
 	}
-	sort.Strings(signedBy)
-	a.SignedBy = signedBy
-	// 3. a request that is done already is answered from its record, whatever the installed version is now
-	if install {
-		if rec, ok := h.readRecord(req.RequestKey); ok && rec.State == "done" {
-			if rec.File != req.FileName || rec.SHA256 != a.SHA256 {
-				return refuse(CodeRequestKey, "the request key was used for another file")
+	sort.Strings(p.signedBy)
+	for _, n := range req.Files {
+		e, ok := release.Find(entries, n)
+		if !ok {
+			return nil, refuse(CodeNotListed, "a file is not listed in the signed sums")
+		}
+		p.entries = append(p.entries, e)
+	}
+	if afterSums != nil {
+		if r := afterSums(p); r != nil {
+			return nil, r
+		}
+	}
+	inv, err := h.c.Mgr.Installed(ctx)
+	if err != nil {
+		return nil, h.inventoryCode(err)
+	}
+	p.inv = inv
+	if p.main.Major != inv.Main.Major {
+		return nil, refuse(CodeMajor, "the package is for another PostgreSQL major than the installed one")
+	}
+	if p.main.Dist != inv.Main.Dist {
+		return nil, refuse(CodePlatform, "the package is for another distribution release than the installed one")
+	}
+	if !Newer(inv.Main, p.main) {
+		return nil, refuse(CodeNotNewer, "the package is not newer than the installed one")
+	}
+	// an upgrade replaces what is installed and adds and removes nothing: the optional packages of the set are exactly the installed ones
+	for part := range inv.Parts {
+		if !seenPart[part] {
+			return nil, refuse(CodeSetMissing, "an installed optional package is not in the set: it would be left behind or removed")
+		}
+	}
+	for _, c := range p.cands {
+		if c.Part == "" {
+			continue
+		}
+		if _, ok := inv.Parts[c.Part]; !ok {
+			return nil, refuse(CodeSetExtra, "the set adds an optional package that is not installed: an optional package is installed by the administrator")
+		}
+	}
+	return p, nil
+}
+
+func (p *plan) hashes() string {
+	var s []string
+	for _, e := range p.entries {
+		s = append(s, hex.EncodeToString(e.Hash[:]))
+	}
+	return strings.Join(s, ",")
+}
+
+func (h *Helper) pkg(ctx context.Context, req *Request, files []*os.File, a *auditLine) *Response {
+	install := req.Op == OpInstall
+	if len(req.Files) == 0 || len(files) != len(req.Files) || req.Key != "" || len(req.Endorsement) != 0 || len(req.Statement) != 0 || req.Fingerprint != "" {
+		return refuse(CodeRequest, "verify and install take one file descriptor for each name of the set, the sums and the note, and nothing else")
+	}
+	if install && !requestKeyRE.MatchString(req.RequestKey) || !install && req.RequestKey != "" {
+		return refuse(CodeRequest, "an install takes a request key of 8 to 96 characters (a to z, 0 to 9, dot, dash, underscore, plus); verify takes none")
+	}
+	// a request that is done is answered from its record, whatever is installed now: the sums are checked first, the installed packages are not
+	p, resp := h.prepare(ctx, req, func(p *plan) *Response {
+		a.SHA256 = p.hashes()
+		a.SignedBy = p.signedBy
+		a.To = setText(p.cands)
+		if !install {
+			return nil
+		}
+		rec, ok := h.readRecord(req.RequestKey)
+		if !ok {
+			return nil
+		}
+		switch rec.State {
+		case "done":
+			if rec.File != strings.Join(req.Files, ",") || rec.SHA256 != a.SHA256 {
+				return refuse(CodeRequestKey, "the request key was used for another set of files")
 			}
 			return &Response{OK: true, Code: CodeOK, Message: "this request was done before", State: rec.State, Installed: rec.To}
+		case "running":
+			if h.stillRunning() {
+				return refuse(CodeBusy, "this request is running: wait and ask for its status")
+			}
 		}
-	}
-	// 4. what is installed: the same major, the same platform, an older version
-	inst, err := h.c.Mgr.Installed(ctx)
-	if errors.Is(err, ErrNotInstalled) {
-		return refuse(CodeNotInstalled, "no KingresDB package is installed: a first installation is not done by this program")
-	}
-	if err != nil {
-		return refuse(CodeInternal, "the installed package could not be read")
-	}
-	a.From, a.To = pkgText(inst), pkgText(cand)
-	if cand.Major != inst.Major {
-		return refuse(CodeMajor, "the package is for another PostgreSQL major than the installed one")
-	}
-	if cand.Dist != inst.Dist {
-		return refuse(CodePlatform, "the package is for another distribution release than the installed one")
-	}
-	if !Newer(inst, cand) {
-		return refuse(CodeNotNewer, "the package is not newer than the installed one")
-	}
-	// 5. the file that came with the request: a regular file, not empty, not too large
-	fi, err := file.Stat()
-	if err != nil || !fi.Mode().IsRegular() {
-		return refuse(CodeFile, "the file is not a regular file")
-	}
-	if fi.Size() == 0 {
-		return refuse(CodeFile, "the file is empty")
-	}
-	if fi.Size() > h.c.MaxFile {
-		return refuse(CodeTooLarge, "the file is larger than 1 GiB")
-	}
-	resp := &Response{Installed: pkgText(inst), Candidate: pkgText(cand), SignedBy: signedBy}
-	if !install {
-		sum, _, err := CopyHash(io.Discard, file, h.c.MaxFile)
-		if err != nil {
-			return h.copyFailure(err)
-		}
-		if sum != entry.Hash {
-			return refuse(CodeHash, "the SHA-256 of the file is not the one in the signed sums")
-		}
-		resp.OK, resp.Code, resp.Message = true, CodeOK, "the file is the one the signed sums list; nothing was installed"
+		return nil
+	})
+	if resp != nil {
 		return resp
 	}
-	return h.install(ctx, req, file, fi.Size(), entry, cand, resp, a)
-}
-
-func (h *Helper) copyFailure(err error) *Response {
-	if errors.Is(err, ErrFileTooLarge) {
-		return refuse(CodeTooLarge, "the file is larger than 1 GiB")
+	a.From = p.inv.Text()
+	// the files that came with the request: regular, not empty, not too large, and a lawful total
+	var sizes []int64
+	var total int64
+	for _, f := range files {
+		fi, err := h.c.Stat(f)
+		if err != nil || !fi.Mode().IsRegular() {
+			return refuse(CodeFile, "a file is not a regular file")
+		}
+		if fi.Size() == 0 {
+			return refuse(CodeFile, "a file is empty")
+		}
+		if fi.Size() > h.c.MaxFile {
+			return refuse(CodeTooLarge, "a file is larger than 1 GiB")
+		}
+		sizes = append(sizes, fi.Size())
+		total += fi.Size()
 	}
-	return refuse(CodeFile, "the file could not be read")
+	if total > h.c.MaxSet {
+		return refuse(CodeTooLarge, "the files of the set are together larger than the limit")
+	}
+	resp = &Response{Installed: p.inv.Text(), Candidate: setText(p.cands), SignedBy: p.signedBy}
+	if !install {
+		err := withDeadline(h.c.CopyTimeout(total), func() error {
+			for i, f := range files {
+				sum, _, err := CopyHash(io.Discard, f, h.c.MaxFile)
+				if err != nil {
+					return err
+				}
+				if sum != p.entries[i].Hash {
+					return errHash
+				}
+			}
+			return nil
+		}, func() {
+			for _, f := range files {
+				f.Close()
+			}
+		})
+		if r := h.copyFailure(err); r != nil {
+			return r
+		}
+		resp.OK, resp.Code, resp.Message = true, CodeOK, "the files are the ones the signed sums list; nothing was installed"
+		return resp
+	}
+	return h.install(ctx, req, files, total, p, resp, a)
 }
 
-func (h *Helper) install(ctx context.Context, req *Request, file *os.File, size int64, entry release.Entry, cand Pkg, resp *Response, a *auditLine) *Response {
+func setText(c []Pkg) string {
+	var s []string
+	for _, p := range c {
+		s = append(s, pkgText(p))
+	}
+	return strings.Join(s, "; ")
+}
+
+var (
+	errHash    = errors.New("the hash of a file is not the listed one")
+	errTimeout = errors.New("the copy took too long")
+)
+
+// withDeadline runs f and gives up after d: onTimeout closes what f reads, and the answer is errTimeout. A regular file ignores deadlines, so a read
+// that is stuck can only be abandoned; the helper process exits after the answer, which ends it.
+func withDeadline(d time.Duration, f func() error, onTimeout func()) error {
+	done := make(chan error, 1)
+	go func() { done <- f() }()
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case err := <-done:
+		return err
+	case <-t.C:
+		onTimeout()
+		return errTimeout
+	}
+}
+
+// copyFailure turns the error of a copy into a refusal; nil for nil.
+func (h *Helper) copyFailure(err error) *Response {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, errHash):
+		return refuse(CodeHash, "the SHA-256 of a file is not the one in the signed sums")
+	case errors.Is(err, errTimeout):
+		return refuse(CodeTimeout, "reading a file took longer than its deadline")
+	case errors.Is(err, ErrFileTooLarge):
+		return refuse(CodeTooLarge, "a file is larger than 1 GiB")
+	}
+	return refuse(CodeFile, "a file could not be read")
+}
+
+// checkState refuses a state directory that somebody other than root could have changed, and makes the directories of the run (review L7).
+func (h *Helper) checkState() error {
+	if err := os.MkdirAll(h.c.StateDir, 0o755); err != nil {
+		return err
+	}
+	for _, d := range []string{"incoming", "requests"} {
+		if err := os.MkdirAll(filepath.Join(h.c.StateDir, d), 0o700); err != nil {
+			return err
+		}
+	}
+	return h.c.Keys.checkChain(h.c.StateDir)
+}
+
+// dirSize is the number of bytes of the regular files under dir.
+func dirSize(dir string) int64 {
+	var n int64
+	_ = filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
+		if err == nil && d.Type().IsRegular() {
+			if fi, e := d.Info(); e == nil {
+				n += fi.Size()
+			}
+		}
+		return nil
+	})
+	return n
+}
+
+// cleanIncoming removes the directories of runs that died long ago (review L6). A directory that is young may belong to a run that is copying now.
+func (h *Helper) cleanIncoming() {
+	dir := filepath.Join(h.c.StateDir, "incoming")
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range ents {
+		if fi, err := e.Info(); err == nil && h.c.Now().Sub(fi.ModTime()) > staleIncoming && strings.HasPrefix(e.Name(), "r-") {
+			os.RemoveAll(filepath.Join(dir, e.Name()))
+		}
+	}
+}
+
+func (h *Helper) install(ctx context.Context, req *Request, files []*os.File, total int64, p *plan, resp *Response, a *auditLine) *Response {
+	if err := h.checkState(); err != nil {
+		return refuse(CodeInternal, "the state directory of the helper is not safe")
+	}
+	h.cleanIncoming()
+	incoming := filepath.Join(h.c.StateDir, "incoming")
+	if dirSize(incoming)+total > h.c.MaxIncoming {
+		return refuse(CodeSpace, "the copies of other requests already use the space the helper allows")
+	}
+	if free, err := h.c.FreeBytes(h.c.StateDir); err != nil || free < uint64(total)+reserve {
+		return refuse(CodeSpace, "there is not enough free space for the files")
+	}
+	// the private copy, made before the lock is taken so that a slow or stuck source cannot hold the lock: a directory of root, a file in it with each
+	// plain name; what is hashed is what is installed
+	work, err := os.MkdirTemp(incoming, "r-")
+	if err != nil {
+		return refuse(CodeInternal, "the directory for the files cannot be made")
+	}
+	defer os.RemoveAll(work)
+	var paths []string
+	err = withDeadline(h.c.CopyTimeout(total), func() error {
+		for i, f := range files {
+			path := filepath.Join(work, req.Files[i])
+			out, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+			if err != nil {
+				return err
+			}
+			sum, _, err := CopyHash(out, f, h.c.MaxFile)
+			if cerr := out.Sync(); err == nil {
+				err = cerr
+			}
+			if cerr := out.Close(); err == nil {
+				err = cerr
+			}
+			if err != nil {
+				return err
+			}
+			if sum != p.entries[i].Hash {
+				return errHash
+			}
+			paths = append(paths, path)
+		}
+		return nil
+	}, func() {
+		for _, f := range files {
+			f.Close()
+		}
+	})
+	if r := h.copyFailure(err); r != nil {
+		return r
+	}
+	for i, path := range paths {
+		desc, err := h.c.Mgr.Describe(ctx, path)
+		if err != nil || desc != p.cands[i] {
+			return refuse(CodeMetadata, "a package says another name, version, architecture or release than its file name")
+		}
+	}
+	// the lock covers what changes the system; the keys and the installed packages are read again under it
 	unlock, err := h.c.Lock(h.c.StateDir)
 	if errors.Is(err, ErrBusy) {
 		return refuse(CodeBusy, "another request is running")
@@ -322,78 +636,76 @@ func (h *Helper) install(ctx context.Context, req *Request, file *os.File, size 
 		return refuse(CodeInternal, "the lock could not be taken")
 	}
 	defer unlock()
-
-	// a record of this request that is not finished means an earlier run died in the middle: nothing is repeated on top of it
-	if rec, ok := h.readRecord(req.RequestKey); ok && (rec.State == "running" || rec.State == "interrupted") {
-		rec.State = "interrupted"
-		h.writeRecord(rec)
-		return refuse(CodeInterrupted, "an earlier run of this request stopped in the middle; look at the package manager before another request")
+	if err := h.c.Keys.RecordShipped(); err != nil {
+		return refuse(CodeKeys, "the set of release keys cannot be read")
 	}
-	free, err := h.c.FreeBytes(h.c.StateDir)
-	if err != nil || free < uint64(size)+reserve {
-		return refuse(CodeSpace, "there is not enough free space for the package")
+	p2, r := h.prepare(ctx, req, nil)
+	if r != nil {
+		return r
 	}
-	// the private copy: a directory of root, a file in it with the plain name; what is hashed is what is installed
-	dir := filepath.Join(h.c.StateDir, "incoming")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return refuse(CodeInternal, "the directory for the package cannot be made")
+	if p2.hashes() != p.hashes() {
+		return refuse(CodeInternal, "the sums changed between two readings")
 	}
-	work, err := os.MkdirTemp(dir, "r-")
-	if err != nil {
-		return refuse(CodeInternal, "the directory for the package cannot be made")
+	if _, err := os.Lstat(h.markerPath()); err == nil {
+		return refuse(CodeInterrupted, "an earlier install did not finish: look at the package manager, then root runs \"kingres-upgrade-helper recover\"")
 	}
-	defer os.RemoveAll(work)
-	path := filepath.Join(work, req.FileName)
-	out, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return refuse(CodeInternal, "the copy of the package cannot be made")
+	if out, err := h.c.Mgr.Check(ctx, paths); err != nil {
+		r := refuse(CodeDependencies, "the package manager would not install the set (a dependency that is not met, or a conflict); nothing was changed")
+		r.Output = excerpt(out)
+		return r
 	}
-	sum, _, err := CopyHash(out, file, h.c.MaxFile)
-	if cerr := out.Sync(); err == nil {
-		err = cerr
-	}
-	if cerr := out.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		return h.copyFailure(err)
-	}
-	if sum != entry.Hash {
-		return refuse(CodeHash, "the SHA-256 of the file is not the one in the signed sums")
-	}
-	// the package says the same as its name
-	desc, err := h.c.Mgr.Describe(ctx, path)
-	if err != nil || desc != cand {
-		return refuse(CodeMetadata, "the package says another name, version, architecture or release than its file name")
-	}
-	rec := Record{Key: req.RequestKey, File: req.FileName, SHA256: a.SHA256, State: "running", From: a.From, To: a.To, Started: h.c.Now().UTC().Format(time.RFC3339)}
+	rec := Record{Key: req.RequestKey, File: strings.Join(req.Files, ","), SHA256: p.hashes(), State: "running", From: a.From, To: a.To, Started: h.c.Now().UTC().Format(time.RFC3339)}
 	if err := h.writeRecord(rec); err != nil {
 		return refuse(CodeInternal, "the record of the request cannot be written")
 	}
-	h.audit(auditLine{Time: rec.Started, Op: "install-start", RequestKey: cleanLine(req.RequestKey), File: cleanLine(req.FileName), SHA256: a.SHA256, From: a.From, To: a.To, Code: "started"})
+	if err := os.WriteFile(h.markerPath(), []byte(req.RequestKey+"\n"), 0o600); err != nil {
+		return refuse(CodeInternal, "the marker of the install cannot be written")
+	}
+	h.audit(auditLine{Time: rec.Started, Op: "install-start", RequestKey: cleanLine(req.RequestKey), File: a.File, SHA256: a.SHA256, SignedBy: a.SignedBy, From: a.From, To: a.To, Code: "started"})
 	// the one action that changes the system
-	output, err := h.c.Mgr.Install(ctx, path)
+	output, err := h.c.Mgr.Install(ctx, paths)
 	rec.Ended = h.c.Now().UTC().Format(time.RFC3339)
+	os.Remove(h.markerPath()) // the run ended; only a run that died leaves the marker
+	inv, ierr := h.c.Mgr.Installed(ctx)
 	if err != nil {
 		rec.State, rec.Code = "failed", CodeInstall
 		h.writeRecord(rec)
 		r := refuse(CodeInstall, "the package manager failed")
+		if errors.Is(ierr, ErrHalfInstalled) {
+			r.Message = "the package manager failed and left a package not completely installed: finish or undo that with the system's package tools (dpkg --configure -a, or complete the rpm transaction)"
+		}
 		r.State, r.Output = rec.State, excerpt(output)
 		return r
 	}
-	now, err := h.c.Mgr.Installed(ctx)
-	if err != nil || now != cand {
+	if ierr != nil || !sameSet(inv, p.cands) {
 		rec.State, rec.Code = "failed", CodePostcheck
 		h.writeRecord(rec)
-		r := refuse(CodePostcheck, "the package manager reported success, but the installed package is not the one that was installed")
+		r := refuse(CodePostcheck, "the package manager reported success, but what is installed is not exactly the set that was installed")
 		r.State = rec.State
 		return r
 	}
-	rec.State, rec.Code, rec.To = "done", CodeOK, pkgText(now)
+	rec.State, rec.Code, rec.To = "done", CodeOK, inv.Text()
 	h.writeRecord(rec)
 	h.prune()
-	resp.OK, resp.Code, resp.Message, resp.State, resp.Installed = true, CodeOK, "the package is installed", rec.State, pkgText(now)
+	resp.OK, resp.Code, resp.Message, resp.State, resp.Installed = true, CodeOK, "the packages are installed", rec.State, inv.Text()
 	return resp
+}
+
+// sameSet reports whether the installed packages are exactly the candidates: the same main package and the same optional packages, nothing more.
+func sameSet(inv Inventory, cands []Pkg) bool {
+	if len(inv.Parts)+1 != len(cands) {
+		return false
+	}
+	for _, c := range cands {
+		if c.Part == "" {
+			if inv.Main != c {
+				return false
+			}
+		} else if inv.Parts[c.Part] != c {
+			return false
+		}
+	}
+	return true
 }
 
 // excerpt is the end of the output of a failed install as printable ASCII, for the answer to the operator.
@@ -412,14 +724,14 @@ func excerpt(b []byte) string {
 	return string(out)
 }
 
-// ---- the record of a request ----
+// ---- the record of a request, and the marker of an install in progress ----
 
-// Record is what is kept of an install request, in StateDir/requests/<key>.json. A request with the same key and the same file is the same request.
+// Record is what is kept of an install request, in StateDir/requests/<key>.json. A request with the same key and the same files is the same request.
 type Record struct {
 	Key     string `json:"key"`
 	File    string `json:"file"`
 	SHA256  string `json:"sha256"`
-	State   string `json:"state"` // running, done, failed, interrupted
+	State   string `json:"state"` // running, done, failed
 	Code    string `json:"code,omitempty"`
 	From    string `json:"from,omitempty"`
 	To      string `json:"to,omitempty"`
@@ -429,6 +741,31 @@ type Record struct {
 
 func (h *Helper) recordPath(key string) string {
 	return filepath.Join(h.c.StateDir, "requests", key+".json")
+}
+
+// markerPath is the file that exists while an install runs and is left by an install that died. It does not depend on a key that the peer chooses: a
+// new request key does not clear it (review L9).
+func (h *Helper) markerPath() string { return filepath.Join(h.c.StateDir, "install.marker") }
+
+// stillRunning says that another process holds the lock, so a record in the state "running" is alive and not a leftover.
+func (h *Helper) stillRunning() bool {
+	unlock, err := h.c.Lock(h.c.StateDir)
+	if errors.Is(err, ErrBusy) {
+		return true
+	}
+	if err == nil {
+		unlock()
+	}
+	return false
+}
+
+// ClearMarker removes the marker of an install that died. It is the root command "recover"; the operator has looked at the package manager first.
+func ClearMarker(stateDir string) error {
+	err := os.Remove(filepath.Join(stateDir, "install.marker"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
 }
 
 func (h *Helper) readRecord(key string) (Record, bool) {
@@ -473,7 +810,8 @@ func (h *Helper) writeRecord(r Record) error {
 	return os.Rename(tmp, h.recordPath(r.Key))
 }
 
-// prune keeps the newest keepRecords records and never removes one that is not finished.
+// prune keeps the newest keepRecords records. A record that is "running" is kept only when it belongs to the install in progress (the marker); an
+// old one of a run that died is removed with the rest by age (review L9).
 func (h *Helper) prune() {
 	dir := filepath.Join(h.c.StateDir, "requests")
 	ents, err := os.ReadDir(dir)
@@ -491,9 +829,13 @@ func (h *Helper) prune() {
 		}
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].mod.After(items[j].mod) })
+	marked := ""
+	if b, err := os.ReadFile(h.markerPath()); err == nil {
+		marked = strings.TrimSpace(string(b))
+	}
 	for i := keepRecords; i < len(items); i++ {
 		key := items[i].name[:len(items[i].name)-len(".json")]
-		if rec, ok := h.readRecord(key); ok && (rec.State == "running" || rec.State == "interrupted") {
+		if key == marked {
 			continue
 		}
 		os.Remove(filepath.Join(dir, items[i].name))
@@ -503,27 +845,34 @@ func (h *Helper) prune() {
 // ---- status and the keys ----
 
 func (h *Helper) status(ctx context.Context, req *Request) *Response {
-	if req.FileName != "" || len(req.Sums) != 0 || len(req.Note) != 0 || req.Key != "" || len(req.Endorsement) != 0 || req.Fingerprint != "" ||
+	if len(req.Files) != 0 || len(req.Sums) != 0 || len(req.Note) != 0 || req.Key != "" || len(req.Endorsement) != 0 || len(req.Statement) != 0 || req.Fingerprint != "" ||
 		(req.RequestKey != "" && !requestKeyRE.MatchString(req.RequestKey)) {
 		return refuse(CodeRequest, "status takes at most a request key")
 	}
 	resp := &Response{OK: true, Code: CodeOK, Message: "status", Helper: h.c.Version}
-	inst, err := h.c.Mgr.Installed(ctx)
+	if keys, strays, err := h.c.Keys.loadAll(); err == nil {
+		resp.Keys, resp.Strays = keys, strays
+	}
+	inv, err := h.c.Mgr.Installed(ctx)
 	switch {
 	case err == nil:
-		resp.Installed = pkgText(inst)
+		resp.Installed = inv.Text()
 	case errors.Is(err, ErrNotInstalled):
 	default:
-		return refuse(CodeInternal, "the installed package could not be read")
+		r := h.inventoryCode(err)
+		r.Helper, r.Keys, r.Strays = resp.Helper, resp.Keys, resp.Strays
+		return r
 	}
-	keys, err := h.c.Keys.Load()
-	if err != nil {
-		return refuse(CodeKeys, "the set of release keys cannot be read")
+	if _, err := os.Lstat(h.markerPath()); err == nil {
+		resp.State = "install-interrupted"
+		resp.Message = "an earlier install did not finish; after the package manager was looked at, root runs \"kingres-upgrade-helper recover\""
 	}
-	resp.Keys = keys
 	if req.RequestKey != "" {
 		if rec, ok := h.readRecord(req.RequestKey); ok {
 			resp.State = rec.State
+			if rec.State == "running" && !h.stillRunning() {
+				resp.State = "interrupted"
+			}
 			resp.Candidate = rec.To
 		} else {
 			resp.State = "unknown"
@@ -541,8 +890,10 @@ func (h *Helper) keyAdd(req *Request, a *auditLine) *Response {
 		return refuse(CodeInternal, "the lock could not be taken")
 	}
 	defer unlock()
+	if err := h.c.Keys.RecordShipped(); err != nil {
+		return refuse(CodeKeys, "the set of release keys cannot be read")
+	}
 	info, err := h.c.Keys.AddEndorsed(req.Key, req.Endorsement)
-	a.File = ""
 	if info.Fingerprint != "" {
 		a.SHA256 = info.Fingerprint
 	}
@@ -551,8 +902,10 @@ func (h *Helper) keyAdd(req *Request, a *auditLine) *Response {
 		return &Response{OK: true, Code: CodeOK, Message: "the key is added", Keys: []KeyInfo{info}}
 	case errors.Is(err, ErrKeyInvalid):
 		return refuse(CodeKeyInvalid, "the key is not a release key")
-	case errors.Is(err, ErrNoEndorsement), errors.Is(err, ErrEndorsementFor):
-		return refuse(CodeKeyNoEndorse, "the key is not endorsed by a trusted key that is not retired; a key without an endorsement is added on the server by root")
+	case errors.Is(err, ErrNoStatement), errors.Is(err, ErrStatementFor), errors.Is(err, ErrStatementExpired):
+		return refuse(CodeKeyNoEndorse, "the key is not endorsed by a trusted key that is not retired, or the endorsement is not valid today; a key without an endorsement is added on the server by root")
+	case errors.Is(err, ErrKeyWithdrawn):
+		return refuse(CodeKeyWithdrawn, "the key was retired or was shipped by a package once; root adds it on the server if that is meant")
 	case errors.Is(err, ErrKeyExists):
 		return refuse(CodeKeyExists, "the key is in the set already")
 	case errors.Is(err, ErrKeyCollision):
@@ -571,7 +924,7 @@ func (h *Helper) keyRetire(req *Request, a *auditLine) *Response {
 	}
 	defer unlock()
 	a.SHA256 = req.Fingerprint
-	err = h.c.Keys.Retire(req.Fingerprint, "service")
+	err = h.c.Keys.RetireSigned(req.Fingerprint, req.Statement)
 	switch {
 	case err == nil:
 		return &Response{OK: true, Code: CodeOK, Message: "the key is retired"}
@@ -579,6 +932,8 @@ func (h *Helper) keyRetire(req *Request, a *auditLine) *Response {
 		return refuse(CodeKeyUnknown, "there is no such key")
 	case errors.Is(err, ErrLastKey):
 		return refuse(CodeLastKey, "this would leave no trusted key")
+	case errors.Is(err, ErrNoStatement), errors.Is(err, ErrStatementFor), errors.Is(err, ErrStatementExpired):
+		return refuse(CodeStatement, "the retirement statement is not signed by another trusted key, or is not about this key, or is not valid today; root retires a key on the server without one")
 	}
 	return refuse(CodeInternal, "the key could not be retired")
 }
@@ -593,7 +948,7 @@ type auditLine struct {
 	RequestKey string   `json:"request_key,omitempty"`
 	PeerUID    int      `json:"peer_uid"`
 	PeerPID    int      `json:"peer_pid"`
-	File       string   `json:"file,omitempty"`
+	File       string   `json:"files,omitempty"`
 	SHA256     string   `json:"sha256,omitempty"`
 	SignedBy   []string `json:"signed_by,omitempty"`
 	From       string   `json:"from,omitempty"`
@@ -615,3 +970,23 @@ func (h *Helper) audit(a auditLine) {
 	defer h.mu.Unlock()
 	_, _ = h.c.Audit.Write(append(b, '\n'))
 }
+
+// limited reports whether a line of this kind was written less than LogInterval ago, and if it was not, notes that one is written now. The helper is
+// one process per connection, so the time is kept in the mtime of a file of the state directory. Only the lines of refused and unreadable requests
+// are limited; the line of an install never is (review M5).
+func (h *Helper) limited(kind string) bool {
+	p := filepath.Join(h.c.StateDir, ".rate-"+kind)
+	now := h.c.Now()
+	if fi, err := os.Stat(p); err == nil && now.Sub(fi.ModTime()) < h.c.LogInterval && now.Sub(fi.ModTime()) >= 0 {
+		return true
+	}
+	if err := os.MkdirAll(h.c.StateDir, 0o755); err == nil {
+		if os.WriteFile(p, nil, 0o600) == nil {
+			_ = os.Chtimes(p, now, now)
+		}
+	}
+	return false
+}
+
+// Hash is a helper of the tests and the command: the SHA-256 of b in hex.
+func Hash(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }

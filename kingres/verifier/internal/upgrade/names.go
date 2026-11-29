@@ -4,9 +4,9 @@
 // Package upgrade is the code of the root-owned upgrade helper of KingresDB
 // (phase 19, ADR 0036, ADR 0038 and ADR 0039; design/cluster-upgrade-phase19.md).
 //
-// The helper installs one package file, and only a file whose SHA-256 is in a sums
-// file whose signed note verifies with a trusted release key. It takes nothing
-// else: no path, no program name, no package manager argument comes from a request.
+// The helper installs a set of package files (one main package and the optional packages that are installed with it, ADR 0046), and only files
+// whose checksums are in a sums file whose signed note verifies with a trusted release key. It takes nothing else: no path, no program name, no
+// package manager argument comes from a request.
 //
 // The package is standard library plus the verifier's own packages that read the
 // release (internal/release, internal/signednote, internal/edkey, internal/safefile),
@@ -14,11 +14,12 @@
 // signs it with. The files of the package:
 //
 //	names.go    the file names and versions that are accepted, and the order of versions
-//	keys.go     the set of trusted release keys, the endorsement of a key, retirement
+//	keys.go     the set of trusted release keys, the endorsement and retirement statements
 //	verify.go   the signed note and the sums
 //	manager.go  dpkg and rpm behind a Runner: the only commands that are ever run
 //	helper.go   what a request is, the checks in their order, the audit line
-//	wire_*.go   the Unix socket, the peer's credentials, the passed file descriptor (Linux)
+//	strict.go   the strict decoding of a request
+//	wire_*.go   the Unix socket, the peer's credentials, the passed file descriptors (Linux)
 package upgrade
 
 import (
@@ -26,11 +27,13 @@ import (
 	"fmt"
 	"regexp"
 	"strconv"
+	"strings"
 )
 
 // Pkg is a KingresDB package, as a file name says it or as the package manager reports it.
 type Pkg struct {
-	Name     string // the package name: kingres (deb) or kingres-pg<major> (rpm)
+	Name     string // the package name: kingres or kingres-<part> (deb), kingres-pg<major> or kingres-pg<major>-<part> (rpm)
+	Part     string // "" for the main package, else plpython, plperl, jit, dev (the RPM names the last one devel)
 	Major    int    // the PostgreSQL major, 18 or 19
 	Version  Version
 	Revision int
@@ -40,31 +43,30 @@ type Pkg struct {
 // Version is a KingresDB version: three numbers and, for a version that is not a release, a suffix.
 type Version struct {
 	Major, Minor, Patch int
-	Pre                 string // "" for a release; for example "rc1" or "dev"
+	Pre                 string // "" for a release; for example "rc1" (written with a tilde in a package version)
 }
 
 func (v Version) String() string {
 	s := fmt.Sprintf("%d.%d.%d", v.Major, v.Minor, v.Patch)
 	if v.Pre != "" {
-		s += "-" + v.Pre
+		s += "~" + v.Pre
 	}
 	return s
 }
 
-// MaxNumber bounds every number of a version, a revision and a major, so that a name cannot overflow anything.
-const MaxNumber = 9999
-
 var (
-	// A name that the helper accepts for a Debian package: kingres_<X.Y.Z>+pg<NN>-<revision>_amd64.deb. A pre-release is not accepted:
+	// A name that the helper accepts for a Debian package: kingres[-<part>]_<X.Y.Z>+pg<NN>-<revision>_amd64.deb. A pre-release is not accepted:
 	// the releases that GitHub offers are not pre-releases (ADR 0035), and an upload is held to the same rule.
-	debNameRE = regexp.MustCompile(`^kingres_([0-9]{1,4})\.([0-9]{1,4})\.([0-9]{1,4})\+pg([0-9]{2})-([0-9]{1,4})_amd64\.deb$`)
-	// kingres-pg<NN>-<X.Y.Z>-<revision>.<el|fc><N>.x86_64.rpm
-	rpmNameRE = regexp.MustCompile(`^kingres-pg([0-9]{2})-([0-9]{1,4})\.([0-9]{1,4})\.([0-9]{1,4})-([0-9]{1,4})\.((?:el|fc)[0-9]{1,3})\.x86_64\.rpm$`)
-	// What dpkg-query reports for the installed package: 0.2.0+pg18-1, or 0.2.0-rc1+pg18-1 for a build that is not a release.
-	debInstalledRE = regexp.MustCompile(`^([0-9]{1,4})\.([0-9]{1,4})\.([0-9]{1,4})(?:[-~]([0-9A-Za-z.]{1,16}))?\+pg([0-9]{2})-([0-9]{1,4})$`)
+	debNameRE = regexp.MustCompile(`^kingres(?:-(plpython|plperl|jit|dev))?_([0-9]{1,4})\.([0-9]{1,4})\.([0-9]{1,4})\+pg([0-9]{2})-([0-9]{1,4})_amd64\.deb$`)
+	// kingres-pg<NN>[-<part>]-<X.Y.Z>-<revision>.<el|fc><N>.x86_64.rpm
+	rpmNameRE = regexp.MustCompile(`^kingres-pg([0-9]{2})(?:-(plpython|plperl|jit|devel))?-([0-9]{1,4})\.([0-9]{1,4})\.([0-9]{1,4})-([0-9]{1,4})\.((?:el|fc)[0-9]{1,3})\.x86_64\.rpm$`)
+	// What dpkg reports for an installed or described package: 0.2.0+pg18-1, or 0.2.0~rc1+pg18-1 for a build that is not a release. A "-rc1" suffix
+	// is not accepted: dpkg orders "-" after "+", so the order of such a version is not the order that Newer gives (review L3).
+	debInstalledRE = regexp.MustCompile(`^([0-9]{1,4})\.([0-9]{1,4})\.([0-9]{1,4})(?:~([0-9A-Za-z.]{1,16}))?\+pg([0-9]{2})-([0-9]{1,4})$`)
 	// The version and the release fields of the installed RPM: 0.2.0 or 0.2.0~rc1, and 1.el9.
-	rpmInstalledVersionRE = regexp.MustCompile(`^([0-9]{1,4})\.([0-9]{1,4})\.([0-9]{1,4})(?:[-~]([0-9A-Za-z.]{1,16}))?$`)
+	rpmInstalledVersionRE = regexp.MustCompile(`^([0-9]{1,4})\.([0-9]{1,4})\.([0-9]{1,4})(?:~([0-9A-Za-z.]{1,16}))?$`)
 	rpmInstalledReleaseRE = regexp.MustCompile(`^([0-9]{1,4})\.((?:el|fc)[0-9]{1,3})$`)
+	rpmInstalledNameRE    = regexp.MustCompile(`^kingres-pg(18|19)(?:-(plpython|plperl|jit|devel))?$`)
 )
 
 // Errors of the names.
@@ -87,54 +89,72 @@ func noLeadingZero(texts ...string) bool {
 	return true
 }
 
+func debPkgName(part string) string {
+	if part == "" {
+		return "kingres"
+	}
+	return "kingres-" + part
+}
+
+func rpmPkgName(major int, part string) string {
+	if part == "" {
+		return fmt.Sprintf("kingres-pg%d", major)
+	}
+	return fmt.Sprintf("kingres-pg%d-%s", major, part)
+}
+
 // ParseDebName reads the name of a Debian package file.
 func ParseDebName(name string) (Pkg, error) {
 	m := debNameRE.FindStringSubmatch(name)
-	if m == nil || !noLeadingZero(m[1], m[2], m[3], m[5]) || m[5] == "0" {
+	if m == nil || !noLeadingZero(m[2], m[3], m[4], m[6]) || m[6] == "0" {
 		return Pkg{}, ErrName
 	}
-	return Pkg{Name: "kingres", Major: atoi(m[4]),
-		Version: Version{Major: atoi(m[1]), Minor: atoi(m[2]), Patch: atoi(m[3])}, Revision: atoi(m[5])}, nil
+	return Pkg{Name: debPkgName(m[1]), Part: m[1], Major: atoi(m[5]),
+		Version: Version{Major: atoi(m[2]), Minor: atoi(m[3]), Patch: atoi(m[4])}, Revision: atoi(m[6])}, nil
 }
 
 // ParseRPMName reads the name of an RPM file.
 func ParseRPMName(name string) (Pkg, error) {
 	m := rpmNameRE.FindStringSubmatch(name)
-	if m == nil || !noLeadingZero(m[2], m[3], m[4], m[5]) || m[5] == "0" {
+	if m == nil || !noLeadingZero(m[3], m[4], m[5], m[6]) || m[6] == "0" {
 		return Pkg{}, ErrName
 	}
-	return Pkg{Name: "kingres-pg" + m[1], Major: atoi(m[1]),
-		Version:  Version{Major: atoi(m[2]), Minor: atoi(m[3]), Patch: atoi(m[4])},
-		Revision: atoi(m[5]), Dist: "." + m[6]}, nil
+	major := atoi(m[1])
+	return Pkg{Name: rpmPkgName(major, m[2]), Part: m[2], Major: major,
+		Version:  Version{Major: atoi(m[3]), Minor: atoi(m[4]), Patch: atoi(m[5])},
+		Revision: atoi(m[6]), Dist: "." + m[7]}, nil
 }
 
-// ParseDebInstalled reads the version that dpkg reports for the installed (or the described) package.
-func ParseDebInstalled(version string) (Pkg, error) {
+// ParseDebInstalled reads the package name and the version that dpkg reports for the installed (or the described) package.
+func ParseDebInstalled(name, version string) (Pkg, error) {
+	part := ""
+	switch name {
+	case "kingres":
+	case "kingres-plpython", "kingres-plperl", "kingres-jit", "kingres-dev":
+		part = strings.TrimPrefix(name, "kingres-")
+	default:
+		return Pkg{}, fmt.Errorf("the package %q is not a KingresDB package", cleanLine(name))
+	}
 	m := debInstalledRE.FindStringSubmatch(version)
 	if m == nil || !noLeadingZero(m[1], m[2], m[3], m[6]) {
-		return Pkg{}, fmt.Errorf("the version %q is not of the form X.Y.Z+pgNN-REVISION", version)
+		return Pkg{}, fmt.Errorf("the version %q is not of the form X.Y.Z+pgNN-REVISION", cleanLine(version))
 	}
-	return Pkg{Name: "kingres", Major: atoi(m[5]),
+	return Pkg{Name: name, Part: part, Major: atoi(m[5]),
 		Version: Version{Major: atoi(m[1]), Minor: atoi(m[2]), Patch: atoi(m[3]), Pre: m[4]}, Revision: atoi(m[6])}, nil
 }
 
 // ParseRPMInstalled reads the name, the version and the release that rpm reports.
 func ParseRPMInstalled(name, version, release string) (Pkg, error) {
-	var major int
-	switch name {
-	case "kingres-pg18":
-		major = 18
-	case "kingres-pg19":
-		major = 19
-	default:
-		return Pkg{}, fmt.Errorf("the package %q is not a KingresDB package", name)
+	n := rpmInstalledNameRE.FindStringSubmatch(name)
+	if n == nil {
+		return Pkg{}, fmt.Errorf("the package %q is not a KingresDB package", cleanLine(name))
 	}
 	v := rpmInstalledVersionRE.FindStringSubmatch(version)
 	r := rpmInstalledReleaseRE.FindStringSubmatch(release)
 	if v == nil || r == nil || !noLeadingZero(v[1], v[2], v[3], r[1]) {
-		return Pkg{}, fmt.Errorf("the version %q and release %q are not of the form X.Y.Z and REVISION.distNN", version, release)
+		return Pkg{}, fmt.Errorf("the version %q and release %q are not of the form X.Y.Z and REVISION.distNN", cleanLine(version), cleanLine(release))
 	}
-	return Pkg{Name: name, Major: major,
+	return Pkg{Name: name, Part: n[2], Major: atoi(n[1]),
 		Version:  Version{Major: atoi(v[1]), Minor: atoi(v[2]), Patch: atoi(v[3]), Pre: v[4]},
 		Revision: atoi(r[1]), Dist: "." + r[2]}, nil
 }

@@ -9,6 +9,8 @@
 //	kingres-upgrade-helper keys list
 //	kingres-upgrade-helper keys add-local (--key-string K | --key-file F) [--fingerprint HEX]
 //	kingres-upgrade-helper keys retire FINGERPRINT
+//	kingres-upgrade-helper keys unretire FINGERPRINT
+//	kingres-upgrade-helper recover
 //	    The local commands, run by root on one server. add-local is the step of decision U8 for a release key that no trusted key endorsed.
 //
 // The program that installs packages is built twice from this source, with -ldflags "-X main.packageManager=dpkg" for the Debian package and
@@ -56,12 +58,12 @@ func manager() (upgrade.Manager, error) {
 }
 
 func keyStore() *upgrade.KeyStore {
-	return &upgrade.KeyStore{ShippedDir: shippedDir, AddedDir: filepath.Join(stateDir, "keys")}
+	return &upgrade.KeyStore{ShippedDir: shippedDir, AddedDir: filepath.Join(stateDir, "keys"), SeenDir: filepath.Join(stateDir, "seen")}
 }
 
 func run(args []string, in io.Reader, out, errw io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(errw, "usage: kingres-upgrade-helper serve | keys list | keys add-local ... | keys retire FINGERPRINT | version")
+		fmt.Fprintln(errw, "usage: kingres-upgrade-helper serve | keys list | keys add-local ... | keys retire FINGERPRINT | keys unretire FINGERPRINT | recover | version")
 		return 2
 	}
 	switch args[0] {
@@ -75,7 +77,18 @@ func run(args []string, in io.Reader, out, errw io.Writer) int {
 			fmt.Fprintln(errw, "kingres-upgrade-helper keys: run it as root, on the server whose keys it changes")
 			return 2
 		}
-		return runKeys(keyStore(), args[1:], in, out, errw, audit(errw))
+		return runKeys(keyStore(), args[1:], in, out, errw, audit(errw), func() (func(), error) { return upgrade.LockDir(stateDir) })
+	case "recover":
+		if os.Geteuid() != 0 {
+			fmt.Fprintln(errw, "kingres-upgrade-helper recover: run it as root")
+			return 2
+		}
+		if err := upgrade.ClearMarker(stateDir); err != nil {
+			fmt.Fprintln(errw, "kingres-upgrade-helper recover:", err)
+			return 1
+		}
+		fmt.Fprintln(out, "the marker of the interrupted install is removed; look at the package manager state first (dpkg --audit, rpm -qa), and ask for the upgrade again")
+		return 0
 	}
 	fmt.Fprintf(errw, "kingres-upgrade-helper: unknown command %q\n", args[0])
 	return 2
@@ -86,7 +99,7 @@ func audit(errw io.Writer) io.Writer {
 	if err := os.MkdirAll(stateDir, 0o755); err != nil {
 		return errw
 	}
-	f, err := os.OpenFile(filepath.Join(stateDir, "audit.log"), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
+	f, err := upgrade.OpenAudit(filepath.Join(stateDir, "audit.log"), 1<<20, 4)
 	if err != nil {
 		return errw
 	}
@@ -111,20 +124,29 @@ func serve(errw io.Writer) int {
 	h := upgrade.New(upgrade.Config{
 		StateDir: stateDir, Keys: keyStore(), Mgr: mgr,
 		ExpectedUID: upgrade.ServiceUID, Lock: upgrade.LockDir, FreeBytes: upgrade.FreeBytes,
-		Audit: audit(errw), Version: version,
+		Audit: audit(errw), Version: version, LogInterval: 10 * time.Second,
 	})
 	h.ServeConn(context.Background(), conn)
 	return 0
 }
 
 // runKeys is the local key commands. It is separate from run so that a test gives it a key store of its own.
-func runKeys(store *upgrade.KeyStore, args []string, in io.Reader, out, errw, auditw io.Writer) int {
+func runKeys(store *upgrade.KeyStore, args []string, in io.Reader, out, errw, auditw io.Writer, lock func() (func(), error)) int {
 	if len(args) == 0 {
 		fmt.Fprintln(errw, "usage: kingres-upgrade-helper keys list | add-local ... | retire FINGERPRINT")
 		return 2
 	}
 	logf := func(op, fp, code string) {
 		fmt.Fprintf(auditw, `{"time":%q,"op":%q,"local":true,"sha256":%q,"code":%q}`+"\n", time.Now().UTC().Format(time.RFC3339), op, fp, code)
+	}
+	// every command that changes the set takes the lock that the socket path takes, so that two changes cannot both pass the rule about the last key
+	if args[0] != "list" && lock != nil {
+		unlock, err := lock()
+		if err != nil {
+			fmt.Fprintln(errw, "kingres-upgrade-helper keys: another request is running (or the lock cannot be taken):", err)
+			return 1
+		}
+		defer unlock()
 	}
 	switch args[0] {
 	case "list":
@@ -158,6 +180,19 @@ func runKeys(store *upgrade.KeyStore, args []string, in io.Reader, out, errw, au
 		}
 		logf("key-retire", args[1], "ok")
 		fmt.Fprintln(out, "retired", args[1])
+		return 0
+	case "unretire":
+		if len(args) != 2 {
+			fmt.Fprintln(errw, "usage: kingres-upgrade-helper keys unretire FINGERPRINT")
+			return 2
+		}
+		if err := store.Unretire(args[1]); err != nil {
+			logf("key-unretire", cleanFP(args[1]), "refused")
+			fmt.Fprintln(errw, "kingres-upgrade-helper keys unretire:", err)
+			return 1
+		}
+		logf("key-unretire", args[1], "ok")
+		fmt.Fprintln(out, "unretired", args[1])
 		return 0
 	case "add-local":
 		return addLocal(store, args[1:], in, out, errw, logf)

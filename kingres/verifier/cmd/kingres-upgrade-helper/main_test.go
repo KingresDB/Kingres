@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"crypto/ed25519"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -42,7 +43,7 @@ func TestKeysAddLocalNeedsTheRightFingerprint(t *testing.T) {
 	var out, errw, aud bytes.Buffer
 	// the wrong fingerprint, typed at the prompt: nothing is added
 	_, wrong := keyOf(3)
-	if code := runKeys(s, []string{"add-local", "--key-string", ks}, strings.NewReader(wrong+"\n"), &out, &errw, &aud); code != 1 {
+	if code := runKeys(s, []string{"add-local", "--key-string", ks}, strings.NewReader(wrong+"\n"), &out, &errw, &aud, nil); code != 1 {
 		t.Fatalf("code %d, %s", code, errw.String())
 	}
 	if trusted, _ := s.Trusted(); len(trusted) != 1 {
@@ -54,7 +55,7 @@ func TestKeysAddLocalNeedsTheRightFingerprint(t *testing.T) {
 	// the right one by the flag
 	out.Reset()
 	errw.Reset()
-	if code := runKeys(s, []string{"add-local", "--key-string", ks, "--fingerprint", fp}, strings.NewReader(""), &out, &errw, &aud); code != 0 {
+	if code := runKeys(s, []string{"add-local", "--key-string", ks, "--fingerprint", fp}, strings.NewReader(""), &out, &errw, &aud, nil); code != 0 {
 		t.Fatalf("code %d, %s", code, errw.String())
 	}
 	if trusted, _ := s.Trusted(); len(trusted) != 2 {
@@ -64,7 +65,7 @@ func TestKeysAddLocalNeedsTheRightFingerprint(t *testing.T) {
 	ks3, fp3 := keyOf(4)
 	f := filepath.Join(t.TempDir(), "k")
 	os.WriteFile(f, []byte(ks3+"\n"), 0o600)
-	if code := runKeys(s, []string{"add-local", "--key-file", f}, strings.NewReader(fp3+"\n"), &out, &errw, &aud); code != 0 {
+	if code := runKeys(s, []string{"add-local", "--key-file", f}, strings.NewReader(fp3+"\n"), &out, &errw, &aud, nil); code != 0 {
 		t.Fatalf("code %d, %s", code, errw.String())
 	}
 	if n := strings.Count(aud.String(), "\n"); n != 3 || !strings.Contains(aud.String(), `"local":true`) {
@@ -79,13 +80,13 @@ func TestKeysRefusals(t *testing.T) {
 		{}, {"nothing"}, {"add-local"}, {"add-local", "--key-string", "x", "--key-file", "y"}, {"add-local", "--key-string", "kingres-verify-release+00000000+AAAA", "--fingerprint", strings.Repeat("0", 64)},
 		{"retire"}, {"retire", strings.Repeat("0", 64)},
 	} {
-		if code := runKeys(s, args, strings.NewReader(""), &out, &errw, &aud); code == 0 {
+		if code := runKeys(s, args, strings.NewReader(""), &out, &errw, &aud, nil); code == 0 {
 			t.Errorf("%v succeeded", args)
 		}
 	}
 	// the last key is not retired
 	_, fp := keyOf(1)
-	if code := runKeys(s, []string{"retire", fp}, strings.NewReader(""), &out, &errw, &aud); code != 1 {
+	if code := runKeys(s, []string{"retire", fp}, strings.NewReader(""), &out, &errw, &aud, nil); code != 1 {
 		t.Fatalf("code %d", code)
 	}
 }
@@ -93,7 +94,7 @@ func TestKeysRefusals(t *testing.T) {
 func TestKeysList(t *testing.T) {
 	s := store(t)
 	var out, errw bytes.Buffer
-	if code := runKeys(s, []string{"list"}, nil, &out, &errw, &errw); code != 0 || !strings.Contains(out.String(), "trusted") || !strings.Contains(out.String(), "shipped") {
+	if code := runKeys(s, []string{"list"}, nil, &out, &errw, &errw, nil); code != 0 || !strings.Contains(out.String(), "trusted") || !strings.Contains(out.String(), "shipped") {
 		t.Fatalf("%d %q %q", code, out.String(), errw.String())
 	}
 }
@@ -118,5 +119,56 @@ func TestRunRefusesWithoutRootOrManager(t *testing.T) {
 	defer func() { packageManager = "" }()
 	if m, err := manager(); err != nil || m.Kind() != "dpkg" {
 		t.Fatal(err)
+	}
+}
+
+// A local change takes the same lock as the socket path, and refuses when another request holds it (review M2).
+func TestKeysChangesTakeTheLock(t *testing.T) {
+	s := store(t)
+	ks, fp := keyOf(2)
+	var out, errw, aud bytes.Buffer
+	busy := func() (func(), error) { return nil, errors.New("busy") }
+	if code := runKeys(s, []string{"add-local", "--key-string", ks, "--fingerprint", fp}, strings.NewReader(""), &out, &errw, &aud, busy); code != 1 {
+		t.Fatalf("code %d", code)
+	}
+	if trusted, _ := s.Trusted(); len(trusted) != 1 {
+		t.Fatal("a key was added without the lock")
+	}
+	taken := 0
+	free := func() (func(), error) { taken++; return func() { taken-- }, nil }
+	if code := runKeys(s, []string{"add-local", "--key-string", ks, "--fingerprint", fp}, strings.NewReader(""), &out, &errw, &aud, free); code != 0 || taken != 0 {
+		t.Fatalf("code %d, lock count %d", code, taken)
+	}
+	// list needs no lock
+	if code := runKeys(s, []string{"list"}, nil, &out, &errw, &aud, busy); code != 0 {
+		t.Fatal(code)
+	}
+}
+
+// retire and unretire: root can undo a retirement that the socket or root made (review M2).
+func TestKeysUnretire(t *testing.T) {
+	s := store(t)
+	ks, fp := keyOf(2)
+	var out, errw, aud bytes.Buffer
+	if code := runKeys(s, []string{"add-local", "--key-string", ks, "--fingerprint", fp}, nil, &out, &errw, &aud, nil); code != 0 {
+		t.Fatal(errw.String())
+	}
+	if code := runKeys(s, []string{"retire", fp}, nil, &out, &errw, &aud, nil); code != 0 {
+		t.Fatal(errw.String())
+	}
+	if trusted, _ := s.Trusted(); len(trusted) != 1 {
+		t.Fatal("not retired")
+	}
+	if code := runKeys(s, []string{"unretire", fp}, nil, &out, &errw, &aud, nil); code != 0 {
+		t.Fatal(errw.String())
+	}
+	if trusted, _ := s.Trusted(); len(trusted) != 2 {
+		t.Fatal("not unretired")
+	}
+	if code := runKeys(s, []string{"unretire", fp}, nil, &out, &errw, &aud, nil); code == 0 {
+		t.Fatal("unretired twice")
+	}
+	if code := runKeys(s, []string{"unretire"}, nil, &out, &errw, &aud, nil); code != 2 {
+		t.Fatal(code)
 	}
 }
