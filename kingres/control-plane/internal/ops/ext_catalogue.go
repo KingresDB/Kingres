@@ -43,6 +43,8 @@ const (
 	blkNotInstalled  = "notInstalled"
 	blkUnreachable   = "serverUnreachable"
 	blkNotChecked    = "notChecked"
+	// blkUnsupported: the database cannot take a cluster-wide install of an extension (sharding is off in it, or the sharding extension is too old).
+	blkUnsupported = "unsupportedHere"
 )
 
 // SQLSTATEs of the sharding extension that a blocker corresponds to.
@@ -486,6 +488,10 @@ type switchFacts struct {
 	// dependents of the extension in the database (for turning off).
 	dependents      int
 	dependentObject []string
+	// noInstall says that the database cannot take a cluster-wide install (the install, update and removal of an extension are made through the
+	// sharding extension of the database: with sharding off there is none), installErr that this could not be read.
+	noInstall  bool
+	installErr error
 	// featuresErr and dependentsErr say that the use of the features or the dependents could not be read on every server: nothing is allowed on that evidence.
 	featuresErr, dependentsErr error
 	version                    string // the requested version, "" for the default
@@ -530,6 +536,7 @@ func (o *Ops) onBlockers(name string, e extregistry.Entry, listed bool, f switch
 	if f.featuresErr != nil {
 		out = append(out, mkBlocker(blkNotChecked, "The use of the features of this database could not be read on every server, so nothing is known about what the extension needs free.", "Bring every server back, then try again.", ke004, "servers"))
 	}
+	out = append(out, installBlockers(f)...)
 	if installedAnywhere(f.g, name) {
 		out = append(out, mkBlocker(blkInstalled, "The extension is installed in this database.", "Nothing to do.", "", "servers"))
 	}
@@ -590,7 +597,7 @@ func (o *Ops) onBlockers(name string, e extregistry.Entry, listed bool, f switch
 		}
 	}
 	if len(badSettings) > 0 {
-		out = append(out, mkBlocker(blkRequirement, "A setting that the extension needs does not have the required value. "+why, "Set it for the cluster on the Configuration page (a restart applies a setting that needs one), then try again.", ke004, "servers", badSettings...))
+		out = append(out, mkBlocker(blkRequirement, "A setting that the extension needs does not have the required value. "+why, settingRemedy, ke004, "servers", badSettings...))
 	}
 	if len(missingPkg) > 0 {
 		out = append(out, mkBlocker(blkPackage, name+" is not in the package of a server.", "Install the KingresDB package that contains the extension on that server.", ke004, "servers", missingPkg...))
@@ -610,7 +617,7 @@ func (o *Ops) onBlockers(name string, e extregistry.Entry, listed bool, f switch
 		out = append(out, mkBlocker(blkVersionDiffer, "The servers have different versions of the extension: "+strings.Join(vs, ", ")+".", "Finish the package upgrade on every server.", ke003, "servers", vs...))
 	}
 	if len(noLib) > 0 {
-		out = append(out, mkBlocker(blkLibrary, "A library the extension needs is not loaded on a server.", "Add it on the Preload page and restart the servers.", ke004, "servers", noLib...))
+		out = append(out, mkBlocker(blkLibrary, "A library the extension needs is not loaded on a server.", libraryRemedy(e), ke004, "servers", noLib...))
 	}
 	for _, r := range e.Requires {
 		if !installedAnywhere(f.g, r) {
@@ -699,12 +706,50 @@ func (o *Ops) offBlockers(name string, f switchFacts) []api.SwitchBlocker {
 	if f.dependentsErr != nil {
 		out = append(out, mkBlocker(blkNotChecked, "The dependents of the extension could not be read on every server, so it is not known whether it can be removed.", "Bring every server back, then try again.", ke004, "servers"))
 	}
+	out = append(out, installBlockers(f)...)
 	if f.dependents > 0 {
 		b := mkBlocker(blkDependents, fmt.Sprintf("The extension is used by %d objects.", f.dependents), "Drop or change the objects that use it; there is no cascade.", ke008, "catalogues", firstN(f.dependentObject, 50)...)
 		b.Count = f.dependents
 		out = append(out, b)
 	}
 	return out
+}
+
+// settingRemedy is the procedure for a setting that the extension needs and a server does not have: the setting exists only once the library is loaded, so this is
+// the step after the Preload page and its restart.
+const settingRemedy = "Set it for the cluster on the Configuration page (the cluster level), restart the servers that wait for it when the setting needs a restart (the restart of the Configuration page), then try again."
+
+// libraryRemedy is the procedure when a library is not preloaded: the settings that the extension needs (if it names any) do not exist before the library is loaded,
+// so they are set after the restart that loads it.
+func libraryRemedy(e extregistry.Entry) string {
+	r := "Add it on the Preload page and restart the servers."
+	if len(e.Settings) > 0 {
+		names := make([]string, 0, len(e.Settings))
+		for _, s := range e.Settings {
+			names = append(names, s.Name)
+		}
+		r += " The settings that the extension needs (" + strings.Join(names, ", ") + ") exist only after that restart: then set them for the cluster on the Configuration page, restart the servers that wait for them if a setting needs it, and switch the extension on."
+	}
+	return r
+}
+
+// installBlockers says why the database cannot take a cluster-wide install (every extension is switched on, updated and off through the sharding extension of the
+// database, on every node): the same test that the install makes (pgClusterExt.Available), so that the plan and the request agree.
+func installBlockers(f switchFacts) []api.SwitchBlocker {
+	switch {
+	case f.installErr != nil:
+		return []api.SwitchBlocker{mkBlocker(blkNotChecked, "It could not be read whether this database has the sharding extension that installs extensions on every node.", "Bring the server back, then try again.", ke004, "servers")}
+	case f.noInstall:
+		return []api.SwitchBlocker{mkBlocker(blkUnsupported, "This database has no cluster-wide install of extensions: an extension is switched on, updated and off through the sharding extension of the database, on every node, and sharding is off in this database.",
+			"Switch sharding on for the database (the sharding setting of the database), or use a database that has it on; then try again.", "", "servers")}
+	}
+	return nil
+}
+
+// installAvailable reads whether the database can take a cluster-wide install, into the facts of a switch.
+func (o *Ops) installAvailable(ctx context.Context, db string, f *switchFacts) {
+	ok, err := o.clusterExt().Available(ctx, db)
+	f.installErr, f.noInstall = err, err == nil && !ok
 }
 
 // restartPlanFor is the restart plan of a preload library the extension needs and no server loads; nil when the libraries are loaded everywhere.
@@ -727,6 +772,7 @@ func (o *Ops) restartPlanFor(ctx context.Context, e extregistry.Entry, g gathere
 // facts reads what the decision needs.
 func (o *Ops) facts(ctx context.Context, db, name string, e extregistry.Entry, listed bool, wantOn bool, version string) (switchFacts, error) {
 	f := switchFacts{version: version}
+	o.installAvailable(ctx, db, &f)
 	f.g = o.gather(ctx, db, e.FilePaths())
 	f.major = majorOf(f.g.states)
 	if fu, err := o.featureUseAll(ctx, db, f.g); err == nil {
@@ -819,7 +865,8 @@ func planChecks(o *Ops, name string, e extregistry.Entry, listed, on bool, f swi
 		return api.PlanCheck{Name: n, State: "ok", Detail: okText}
 	}
 	if !on {
-		return []api.PlanCheck{chk("dependents", has(blkDependents, blkNotInstalled, blkUnreachable, blkRefused, blkNotChecked), "nothing depends on the extension")}
+		return []api.PlanCheck{chk("dependents", has(blkDependents, blkNotInstalled, blkUnreachable, blkRefused, blkNotChecked), "nothing depends on the extension"),
+			chk("sharding", has(blkUnsupported), "the database takes a cluster-wide removal")}
 	}
 	reg := chk("registry", has(blkNotListed, blkRefused, blkNotBundled), "listed and bundled")
 	if !listed && o.ExtAllowUnlisted && reg.State == "ok" {
@@ -834,6 +881,7 @@ func planChecks(o *Ops, name string, e extregistry.Entry, listed, on bool, f swi
 		chk("version", has(blkVersionDiffer), "every server has one version"),
 		chk("preload", has(blkLibrary), "the libraries are loaded"),
 		chk("requirements", has(blkRequirement, blkInstalled), "the requirements are met"),
+		chk("sharding", has(blkUnsupported), "the database takes a cluster-wide install"),
 	)
 	if f.featuresKnow {
 		checks = append(checks, chk("features", has(blkFeatureInUse, blkFeatureLocked, blkNotChecked), "no feature the extension needs is in use or locked"))
@@ -856,6 +904,8 @@ func (o *Ops) GetDatabaseExtensionCatalogue(ctx context.Context, db string) (api
 	out.Partial, out.MissingServers = len(g.missing) > 0, g.missing
 	major := majorOf(g.states)
 	features, featuresErr := o.featureUseAll(ctx, db, g)
+	var install switchFacts
+	o.installAvailable(ctx, db, &install)
 	for _, e := range r.Entries() {
 		item := api.DatabaseExtensionCatalogueEntry{
 			Name: e.Name, Summary: e.Summary, Status: apiStatus(e.Status), Bundled: e.Bundled, Servers: []api.ExtensionServerState{}, PreloadLibraries: nzs(e.Preload),
@@ -904,7 +954,7 @@ func (o *Ops) GetDatabaseExtensionCatalogue(ctx context.Context, db string) (api
 				item.Version = strp(v)
 			}
 		}
-		f := switchFacts{g: g, major: major, features: features, featuresKnow: featuresErr == nil, featuresErr: featuresErr}
+		f := switchFacts{g: g, major: major, features: features, featuresKnow: featuresErr == nil, featuresErr: featuresErr, noInstall: install.noInstall, installErr: install.installErr}
 		if item.Installed {
 			if e.Installable() {
 				n, items, err := o.dependentsAll(ctx, db, e.Name, g)
