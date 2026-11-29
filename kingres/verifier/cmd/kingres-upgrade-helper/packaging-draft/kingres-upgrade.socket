@@ -23,8 +23,12 @@ SocketGroup=kingres
 SocketMode=0660
 DirectoryMode=0755
 Accept=yes
-# an upgrade is one request at a time (the helper takes a lock as well); a few waiting connections are enough
-MaxConnections=4
+# A connection is one process. A peer that connects and sends nothing is dropped by the helper after 3 seconds, and a refused connection (the limit is
+# reached) is an error at connect that the caller retries with a pause: it is not queued. An install holds its slot for the whole run of the package
+# manager. The limit is 16, so that the legitimate calls (status, verify, key operations, the request in progress) are not shut out by a few idle
+# connections (review M6). [Needs the container test: MaxConnectionsPerSource for a Unix socket counts the peer's uid; if it does not, drop the line.]
+MaxConnections=16
+MaxConnectionsPerSource=8
 
 [Install]
 WantedBy=sockets.target

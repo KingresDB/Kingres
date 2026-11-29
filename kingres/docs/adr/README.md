@@ -45,8 +45,8 @@ An ADR records one decision: the context, the decision, its consequences and the
 | [0035](0035-a-cluster-upgrade-takes-its-package-from-github-releases-or-an-upload-and-starts-only-at-an-administrators-request.md) | A cluster upgrade takes its package from the GitHub releases of the project, or from an upload, and starts only at an administrator's request | Accepted | 2026-11-29 | - |
 | [0036](0036-a-root-owned-helper-installs-only-packages-signed-by-a-trusted-release-key.md) | A small root-owned helper installs packages, and only packages signed by a trusted release key | Accepted | 2026-11-29 | - |
 | [0037](0037-the-cluster-trusts-a-set-of-release-keys-rotated-in-the-standard-way-and-added-by-an-administrator.md) | The cluster trusts a set of release keys, rotated in the standard way and added by an administrator | Accepted | 2026-11-29 | - |
-| [0038](0038-the-upgrade-helper-takes-the-package-as-a-file-descriptor-on-a-unix-socket-and-installs-its-own-copy.md) | The upgrade helper is reached over a Unix socket, takes the package as a file descriptor, and installs a copy that it made and hashed itself | Proposed | 2026-11-29 | - |
-| [0039](0039-the-key-set-is-files-owned-by-root-and-a-key-is-endorsed-by-a-signed-statement.md) | The key set is files owned by root, and a key is endorsed by a signed statement that names it | Proposed | 2026-11-29 | - |
+| [0038](0038-the-upgrade-helper-takes-the-package-as-a-file-descriptor-on-a-unix-socket-and-installs-its-own-copy.md) | The upgrade helper is reached over a Unix socket, takes the packages of a set as file descriptors, and installs copies that it made and hashed itself | Proposed | 2026-11-29 | - |
+| [0039](0039-the-key-set-is-files-owned-by-root-and-a-key-is-endorsed-by-a-signed-statement.md) | The key set is files owned by root, and a key is endorsed or retired by a signed statement that names it and expires | Proposed | 2026-11-29 | - |
 "Open decision #" refers to the table "Open decisions" in architecture.md.
 
 ## Statuses

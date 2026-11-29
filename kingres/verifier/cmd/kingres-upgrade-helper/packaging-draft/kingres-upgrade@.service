@@ -12,6 +12,14 @@
 #   2. The scripts never stop or restart kingres-upgrade.socket or an instance of
 #      kingres-upgrade@.service; they only run daemon-reload.
 #
+# Options that can break a maintainer script and that only the container tests can settle (review L10): NoNewPrivileges (blocks a SELinux transition on
+# exec unless the policy allows nnp_transition; matters for scripts that run su or runuser to the postgres user on the RPM targets), RestrictNamespaces
+# (a script that uses unshare or systemd-run), RestrictAddressFamilies=AF_UNIX (a script that uses netlink), PrivateNetwork, ProtectKernelModules,
+# ProtectClock, ProtectHostname, ProtectControlGroups (a script that loads a module or sets the clock, the host name or a control group), the capability
+# list (CAP_AUDIT_WRITE, CAP_SYS_ADMIN, CAP_LINUX_IMMUTABLE, CAP_MAC_ADMIN and CAP_SYS_RESOURCE are not in it; rpm with immutable files or SELinux
+# relabelling may need some), and UMask=0077 (files that the scripts create must get the modes that a direct dpkg -i gives). RestrictSUIDSGID is not set
+# because a package may ship a set-uid file. No TasksMax or MemoryMax: a limit that stops dpkg in the middle is worse than none.
+#
 # Hardening.  The helper runs dpkg or rpm, which write to /usr, /opt, /etc and /var and
 # run the maintainer scripts of the package as root, so the file system cannot be made
 # read only here.  What can be taken away is taken away.  The capability set is the one
@@ -35,6 +43,9 @@ StandardInput=null
 StandardOutput=journal
 StandardError=journal
 UMask=0077
+# systemd makes /var/lib/kingres-upgrade as root (the helper checks its owner and mode, and the owner and mode of every parent, at every install)
+StateDirectory=kingres-upgrade
+StateDirectoryMode=0755
 LimitCORE=0
 # no limit of time for the install itself: a package manager that is stopped in the middle leaves the system worse than a slow one
 TimeoutStopSec=30min

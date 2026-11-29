@@ -8,6 +8,37 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-11-29 (branch p19-upgrade), second part: the helper after its security review, the package set, and the design after its review
+
+### What was done
+
+- **Helper (code):** the request takes a **set** of files (one descriptor for each name, at most eight; the main package and the installed optional packages; ADR 0046 of the phase 16 line) in one `dpkg --install` or `rpm --upgrade` transaction, and refuses a set that leaves an installed optional package behind, adds one that is not installed, mixes versions, majors, revisions or platforms, or whose result is not exactly the set. Review findings closed: M1 a dry run before the install (`dpkg` unpacks before it checks `Depends`), the half-installed state reported by `status` with its own code, the README corrected; M2 retirement over the socket only with a retirement statement of the project signed by another trusted key, `keys unretire`, the lock in the local commands; M3 dated statements (created, not-after, at most 400 days), retirements shipped by a package, a record of keys once shipped, a retired or once shipped key is not added again; M4 the copy before the lock with a deadline and a bound on all copies, the keys and the installed packages read again under the lock (L2), leftovers cleaned (L6); M5 audit rotation and a rate limit for refused lines; M6 a 3 second first-byte timeout and 16 connections; L1 strict decoding; L3 only `~` pre-release suffixes; L7 the owner of every parent directory, a missing shipped directory is an error; L8 stray files ignored and reported; L9 a marker that no request key clears and `recover`; L10 notes in the unit drafts; L11 the missing tests and a pipe test that fails without the regular-file check.
+- **Design, ADR 0038 and 0039 revised** for both reviews and the set: a durable cluster state `mixed` that guards until the versions agree, a restricted `cancelUpgrade`, an explicit migration step of the system database, the routing settings recorded once outside the run, the internal API compatibility rule, the wait that includes the synchronous state, the stall of group 0, a hard failover across versions, phase 15 packages, phase 8 modes, the point of no return in one step, the manifest fields and their release-time test, the synthetic release, role and typed confirmation. Section 18 says where the design disagrees with a finding.
+
+### How it was verified
+
+- `gofmt`, `go vet ./...` in `kingres/verifier`: clean. `go test ./internal/upgrade ./cmd/kingres-upgrade-helper`: **Windows 57 tests and 55 subtests, Linux (WSL) 69 tests and 55 subtests, all pass**; `go test -race ./internal/upgrade` on Linux passes. Fake package manager; no Docker, no real `dpkg` or `rpm`, no root.
+- **Mutants** of the new checks (a check broken, the tests fail, the file restored from git): 23 mutants, 22 killed; one is equivalent by design (the check that a set has exactly one main package is also made by the checks of a name or part twice and of a set that agrees in version, so no input reaches it alone). Of the first version's mutants the two that survived are now killed (a size pre-check test with a descriptor that claims 2 GiB, and a regular-file test with a fake status of a pipe that has a size).
+- The reviewers' evidence was checked in the code: `MigrateSystem` only at the start and after a join; the strict equality of the internal version; `cancelTask` needs `kingres_ops`; `StandbySyncGrace` is 30 seconds.
+
+### Needs-verification items
+
+As in the first part, and: the dry run of `dpkg` for an unmet `Depends` of a set; `MaxConnectionsPerSource` for a Unix socket; the asset hosts of GitHub; physical replication across two minors of one major; the hard failover across versions.
+
+### Decisions and deviations
+
+Retirement over the socket needs the project's statement (narrows ADR 0037; question Q17). A release that bumps the internal API version is not upgraded rolling (Q18). Atomic visibility above `off` makes the run refuse (Q19). Q13 is answered by the set rule.
+
+### Still open
+
+The questions of section 16; H1 (container tests), H2 (review of the second version), R1, M0, P1, C1 to C3, W1, L1, T1, T2, D1, V1; the Debian platform and the freshness of a release (stated, not closed).
+
+### Core patches
+
+None.
+
+---
+
 ## 2026-11-29 (branch p19-upgrade): phase 19, the detailed design and the root-owned upgrade helper
 
 ### What was done
