@@ -2,12 +2,13 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # Memory warm-up of tables from the console: design of phase 20
 
-Status: written 2026-11-29 and revised the same day after two reviews (one of the facts against the code, one of safety), **awaiting the owner's
-review**; nothing of it is built. The revision changed the shape of the warm-up task, the reading of the switches, the apply of a memory change (staged,
-no reload), the sessions in user databases, the facts of the automatic prewarm on 19, the huge-page figure and the move of the WAL; the work log of
-2026-11-29 lists each change. It implements the decisions M1 to M9 of
+Status: written 2026-11-29 and revised twice the same day: after three reviews (one of the facts against the code, two of safety and operability), and
+after a re-check of that revision together with the owner's decisions M10 to M15; **awaiting the owner's review**; nothing of it is built. The work log
+of 2026-11-29 lists each change. It implements the decisions M1 to M15 of
 [architecture.md](../architecture.md) ("Phase 20: memory warm-up of tables from the console"), [ADR 0047](../adr/0047-tables-are-kept-in-memory-by-warming-them-and-the-feature-is-off-until-an-administrator-switches-it-on.md)
-and [ADR 0048](../adr/0048-the-mark-of-a-warm-table-is-a-policy-in-the-system-database-of-the-control-plane.md). The whole phase ships with
+[ADR 0048](../adr/0048-the-mark-of-a-warm-table-is-a-policy-in-the-system-database-of-the-control-plane.md),
+[ADR 0049](../adr/0049-a-memory-calculator-bounds-the-shared-buffers-of-a-server-by-a-ceiling-of-its-physical-memory.md) (M15) and
+[ADR 0050](../adr/0050-kingresd-prepares-the-wal-directory-itself-with-cap-chown-below-a-fixed-list-of-mount-roots.md) (M14). The whole phase ships with
 release 0.3.0 (M6), all four parts, after phase 19, which another session builds for the same release. The contract revision is written here as
 **0.NN.0** and the migration as **00NN**: the numbers are taken at the merge (section "Build order", "Taking turns with phase 19"). What is marked
 **[Recommendation]** is a proposal of this document that needs the owner's decision (collected in "Open points"); what is marked
@@ -22,7 +23,8 @@ and the scheduler of the manager leader, and on the sharding layout of [`contrib
 
 | Source | What it settled |
 |---|---|
-| `kingres/docs/architecture.md` "Phase 20", ADR 0047, ADR 0048 | The decisions M1 to M9, the ten rules, the 24 tasks and the table of settings that this design must cover without contradicting |
+| `kingres/docs/architecture.md` "Phase 20", ADR 0047, ADR 0048 | The decisions M1 to M15, the ten rules, the 24 tasks and the table of settings that this design must cover without contradicting |
+| `src/bin/pg_rewind/filemap.c`, `libpq_source.c`, `src/bin/initdb/initdb.c` (`pg_check_dir` results), `src/backend/utils/misc/guc_tables.c` (`default_transaction_read_only`), `internal/instance/manager.go` (`WriteIdent`), `internal/failover/service.go` (the automatic failover's submit) | What a rewind does to a file inside `pg_wal`; that `--waldir` refuses a non-empty directory; that a session can switch read-only off; that a new peer-map entry needs a reload; that the automatic failover passes the exclusion triggers |
 | `contrib/pg_prewarm/pg_prewarm.c`, `autoprewarm.c`, `pg_prewarm--*.sql` (and the 19 variant by `git show origin/kingres-19:...`) | The lock and its length, the arguments and modes, the usage count, recovery, the autoprewarm workers, file, contexts and stop conditions |
 | `contrib/pg_buffercache/pg_buffercache_pages.c`, `pg_buffercache--*.sql`, `pg_buffercache.control` (18 and 19) | What reading the view costs, the lock-free summary functions, what differs between the majors |
 | `src/backend/storage/buffer/bufmgr.c` (`PinBuffer`), `freelist.c` (`have_free_buffer`), `src/backend/utils/adt/partitionfuncs.c`, `regproc.c`, `src/backend/storage/lmgr/proc.c` | Usage count on a hit, the free-list test of the autoprewarm, that `pg_partition_tree` takes a lock on every partition, that `to_regclass` takes none, that `lock_timeout` covers a lock taken inside a function |
@@ -94,13 +96,21 @@ all four is this one document (M9). Everything is off until an administrator swi
 | M7 | Section 5 (`kingres_cp.warm_policy`; no SQL object, no new version of `kingres_shard` for warm tables) |
 | M8 | Section 17 (the move is the last task of the build order) |
 | M9 | This document |
+| M10 | Section 25 (the WAL move ships with 0.3.0 without a condition; a failing fault test of it holds the release back) |
+| M11 | Section 15 (all four profiles, three of them labelled "provisional until measured"; bounded by the calculator of M15) |
+| M12 | Sections 5, 7, 9, 14 (the switch of Warm-up per database installs the two extensions automatically, visibly and audited, never half on) |
+| M13 | Section 9 (a manual run that loses its leader stays paused until one click; the engine unchanged) |
+| M14 | Section 17 (`kingresd` prepares the WAL directory itself, with `CAP_CHOWN` only, below a fixed list of mount roots; `ProtectSystem=strict` stays); [ADR 0050](../adr/0050-kingresd-prepares-the-wal-directory-itself-with-cap-chown-below-a-fixed-list-of-mount-roots.md) |
+| M15 | Section 13 "The memory calculator" (one ceiling per server of its physical memory, default 50 percent, that every memory-changing path of the phase passes and that never refuses the existing state); [ADR 0049](../adr/0049-a-memory-calculator-bounds-the-shared-buffers-of-a-server-by-a-ceiling-of-its-physical-memory.md) |
 
 **What the phase does not do** (ADR 0047, repeated only as far as the design depends on it). No unlogged table, no tablespace on a memory file
 system, no in-memory access method, no core patch; "warm" is a tendency and not a guarantee (a page can be evicted whenever another page needs the
 buffer, `src/backend/storage/buffer/bufmgr.c`); writes still reach the disk through the WAL and the durability level of the database is not changed;
-no function of `pg_buffercache` that evicts or dirties a buffer is ever called (rule 7: it never evicts on purpose); no new SQL object in any user
-database beyond the two approved extensions `pg_prewarm` and `pg_buffercache`; `huge_pages` stays refused on the Configuration page and the helper of
-phase 19 is not widened. The documents and the console say "warm" and never "pinned" or "in-memory table".
+no function of `pg_buffercache` that evicts or dirties a buffer is ever called (rule 7: no call evicts a page); no new SQL object in any user
+database beyond the extension `pg_prewarm` and the schema `kingres_warmup` that holds it (and `pg_buffercache` with its own `kingres_warmup` schema in the
+one reading database of each instance, never in a user database; section 14), all created only when an administrator switches Warm-up on for that
+database (M12); `huge_pages` stays refused on the Configuration page and the helper of phase 19 is not widened (M14 gives `kingresd` itself one bounded
+capability instead, section 17). The documents and the console say "warm" and never "pinned" or "in-memory table".
 
 ## 2. Facts checked in this repository
 
@@ -123,7 +133,7 @@ phase 19 is not widened. The documents and the console say "warm" and never "pin
 | P11 | `lock_timeout` covers a lock taken inside a function such as `relation_open` in `pg_prewarm()`: the wait is armed in `ProcSleep` (`LockTimeout`, `proc.c`) and the statement ends with "canceling statement due to lock timeout" (SQLSTATE 55P03) after `lock_timeout`. | `src/backend/storage/lmgr/proc.c` (lines 1382-1399, 1708); `src/backend/tcop/postgres.c:3443` |
 | P12 | `huge_pages` is `PGC_POSTMASTER`, values `try` (default), `on`, `off`; with `try` a failed huge mapping falls back to ordinary pages, with `on` the server does not start (`sysv_shmem.c` lines 636-640, 722-730). `huge_pages_status` is `PGC_INTERNAL` (`on`, `off`, `unknown`), set when the shared memory is created. `shared_memory_size_in_huge_pages` is `PGC_INTERNAL` with `GUC_RUNTIME_COMPUTED`, computed in `ipci.c` as `size / huge page size + 1`, `-1` when huge pages are not supported. Because it is runtime-computed, `postgres -D <dir> -C shared_memory_size_in_huge_pages` does **not** print it before the lock: the early exit of `-C` is only for parameters without `GUC_RUNTIME_COMPUTED` (`postmaster.c:790-814`, "We won't be able to use -C on running servers for those GUCs"); this one is printed after `CreateDataDirLockFile(true)` (`postmaster.c:910`, printed at 987-995). So `-C` for it fails with the lock-file error beside a running instance, and on a stopped instance it takes the instance's lock for a moment (a start at the same moment would fail). The design therefore never runs `-C` on an instance's own directory: a running instance is asked with `SHOW`, a planned value is computed on a scratch data directory (section 16). The same in 19. | `src/backend/port/sysv_shmem.c`, `src/backend/storage/ipc/ipci.c:365-385`, `src/backend/postmaster/postmaster.c:790-814, 910, 987-995`, `src/backend/utils/misc/guc_tables.c:2420-2430, 5350-5358`, `doc/src/sgml/runtime.sgml:1441-1465`; 19: `guc_parameters.dat` |
 | P13 | `initdb --waldir=DIR` (`-X`) requires an absolute path; a missing directory is created, an existing one must be empty (`pg_check_dir`), and `pg_wal` of the new cluster becomes a symbolic link to it. `pg_basebackup --waldir=DIR` exists in both majors with the same rules. Moving `pg_wal` of an existing cluster is the documented procedure "move the directory while the server is shut down and make a symbolic link at the old place". | `src/bin/initdb/initdb.c:2955-3014`; `src/bin/pg_basebackup/pg_basebackup.c:2386, 2753-2790`; `doc/src/sgml/wal.sgml:893-899` |
-| P14 | `pg_statio_all_tables.heap_blks_read` / `pg_statio_all_indexes.idx_blks_read` and the per-instance statistics are kept per instance, reset by a crash and by `pg_stat_reset`, and flushed with a delay of about a second. The `_user_` variants of these views leave out the schemas `pg_toast`, so a TOAST relation is found only in the `_all_` views (by `relid`). **[Needs verification]** whether the reads of `pg_prewarm` itself are counted in them (test T-P14); if they are, the keeper subtracts its own reads. | not read in this task; PostgreSQL's documented statistics views |
+| P14 | `pg_statio_all_tables.heap_blks_read` / `pg_statio_all_indexes.idx_blks_read` and the per-instance statistics are kept per instance, reset by a crash and by `pg_stat_reset`, and flushed with a delay of about a second. The `_user_` variants of these views leave out the schemas `pg_toast`, so a TOAST relation is found only in the `_all_` views (by `relid`). Whether the reads of `pg_prewarm` itself are counted in them is not settled; the design no longer uses these counters (O9b), so it does not depend on it. | not read in this task; PostgreSQL's documented statistics views |
 | P15 | `pg_get_expr(expr, relid)` with a valid `relid` opens the relation with `try_relation_open(relid, AccessShareLock)` and closes it at the end (`ruleutils.c:2786-2799`): one lock per row of a query that calls it over the partitions. With `relid = 0` it opens nothing; a partition bound has no column reference, so it can be deparsed that way. **[Needs verification]** (test R-2) that `pg_get_expr(c.relpartbound, 0)` gives the same text as with the relation, on both majors. `pg_inherits.inhdetachpending` is true for a partition whose `DETACH ... CONCURRENTLY` has not finished: it is still a row of `pg_inherits`. | `src/backend/utils/adt/ruleutils.c` (`pg_get_expr_worker`); `src/include/catalog/pg_inherits.h:37` |
 | P16 | At start PostgreSQL requires `pg_wal` to exist and be a directory (`stat`, so a symbolic link is followed): when it is missing or a dangling link the start ends with FATAL "required WAL directory ... does not exist"; PostgreSQL never creates `pg_wal` itself. Inside an existing `pg_wal` it creates `archive_status` and `summaries` when they are missing ("creating missing WAL directory"). So a link to an empty directory (an unmounted device whose mount point is empty) gets those two subdirectories and then fails to find its checkpoint record. | `src/backend/access/transam/xlog.c` (`ValidateXLOGDirectoryStructure`, lines 4091-4145) |
 
@@ -139,7 +149,7 @@ phase 19 is not widened. The documents and the console say "warm" and never "pin
 | K6 | The registry entry `pg_prewarm` is `supported`, `bundled`, `contrib`, class `pureTypes`, placement `perNode`, no `preload`; its limit text says "(the library is not preloaded)". The models of preload entries are `pgaudit` (rank 20, class `[preload, hooks]`, `needsPreload`, a required setting) and `pg_cron` (rank 30, `[preload, workers]`, `workerSlots: 5`); ranks must be unique and at least 1; `needsPreload` is optional (`registry.go` 378-410). The generator writes `internal/extregistry/registry_gen.go` and `contrib/kingres_shard/src/ext_registry.h` (the entry is line 234 there) and a test fails when they differ from the YAML. | `kingres/extensions/extensions.yaml`; `internal/extregistry/registry.go`; `ext_registry.h` |
 | K7 | The preload task: `PUT /cluster/preload` starts `preload.update` (subject `cluster/preload`): per-server check (the file, a scratch instance), per-server write, record, then with `restart: true` and `acknowledgeDowntime` the restarts in the order of `RestartOrder` (standbys first, then primaries, the map group last when a library is added), then a read back; a server that does not come back gets the previous list (`preload_rolled_back`). `restart: false` writes the lists and leaves the restart to `config.restart`. Hazard kinds: `server.failover`, `replication.restorePreferredPrimaries`, `instance.stop`, `instance.restart`. | `internal/ops/ext_preload.go`; `internal/extregistry/preload.go`; `openapi.yaml` `setPreloadLibraries` |
 | K8 | `POST /apply` carries `kind` and a structured body; `ApplyLocal` (`ops/fanout.go:90`) is a closed `switch` of kinds, each with `strictJSON` input; the peer call `Apply(ctx, server, kind, params) error` returns **an error and no result**. Calls that return data have their own entries in the call table (for example `POST /config/state`, `GET /time`), each with a policy (`LeaderOnly`, `AnyPeer`, ...); the internal protocol version stays 1 when a call is added. | `internal/ops/fanout.go`; `internal/internalapi/internalapi.go:95-260` |
-| K9 | Tasks: a step is idempotent; `Dynamic` builds the steps of a task from its input and must give the same answer each time; `Interruptible` lets a cancel end a running step; `PauseError`/`Pause()` pauses, `Skip()` skips; at most one unfinished task per `(subject type, subject id)` (`ErrSubjectBusy`); `Engine.ActiveFor(kind, type, id)` asks whether one is active; `Committed`/`Cancellable`/`OnFail`/`CanceledNote` exist; the sysdb has exclusion triggers `KX001`-`KX009` between some kinds (migrations 0009, 0011, 0013, 0014, 0016, 0041, 0045, 0046). A task survives a change of the leader: the next leader claims it by lease and runs the step again. **How tasks run on the leader:** one sequential poll loop (`runEngineOnLeader`, `cmd/kingresd/internal.go:272-290`) calls `Engine.RunOnce`, which claims one task and runs it to its end before it claims the next (`task.go:654-665`). A task started by a REST handler runs in parallel only because the handler calls `RunNow` in a goroutine of its own (`ops/databases.go:172`, `failover/service.go:382`, `rebalance/service.go:444`); a paused task is resumed the same way (`Resume`, then `RunNowID` in a goroutine, `ops/dbimport_service.go:1909-1922`). A task that the next leader takes over after a change of the leader is claimed by the poll loop and runs **inside** it: a long step then holds every other task of the cluster. `Interruptible` takes effect only when the kind has a `Cancellable` (`watchCancel`, `task.go:966`); otherwise a cancel acts at the next step boundary. The context of a step is derived from the context given to `RunNow` (`run`: `runCtx := context.WithCancel(ctx)`), so a value that the caller put into it reaches the step; `Env.Task.Epoch` grows with every claim. | `internal/task/task.go`, `internal/task/pgstore.go`, `cmd/kingresd/internal.go` |
+| K9 | Tasks: a step is idempotent; `Dynamic` builds the steps of a task from its input and must give the same answer each time; `Interruptible` lets a cancel end a running step; `PauseError`/`Pause()` pauses, `Skip()` skips; at most one unfinished task per `(subject type, subject id)` (`ErrSubjectBusy`); `Engine.ActiveFor(kind, type, id)` asks whether one is active; `Committed`/`Cancellable`/`OnFail`/`CanceledNote` exist; the sysdb has exclusion triggers `KX001`-`KX009` between some kinds (migrations 0009, 0011, 0013, 0014, 0016, 0041, 0045, 0046). A task survives a change of the leader: the next leader claims it by lease and runs the step again. **How tasks run on the leader:** one sequential poll loop (`runEngineOnLeader`, `cmd/kingresd/internal.go:272-290`) calls `Engine.RunOnce`, which claims one task and runs it to its end before it claims the next (`task.go:654-665`). A task started by a REST handler runs in parallel only because the handler calls `RunNow` in a goroutine of its own (`ops/databases.go:172`, `failover/service.go:382`, `rebalance/service.go:444`); a paused task is resumed the same way (`Resume`, then `RunNowID` in a goroutine, `ops/dbimport_service.go:1909-1922`). A task that the next leader takes over after a change of the leader is claimed by the poll loop and runs **inside** it: a long step then holds every other task of the cluster. `Interruptible` takes effect only when the kind has a `Cancellable` (`watchCancel`, `task.go:966`); otherwise a cancel acts at the next step boundary. The context of a step is derived from the context given to `RunNow` (`run`: `runCtx := context.WithCancel(ctx)`), so a value that the caller put into it reaches the step; `Env.Task.Epoch` grows with every claim. **The poll loop claims any `pending` task** (`pgstore.go:106-112`, every 2 s): between the commit of `Submit` (or of `Resume`, which makes a paused task `pending`) and the `ClaimID` of a goroutine's `RunNow`, the loop can take the task, and `RunNow` then returns nil ("somebody else runs it", `task.go:646-648`); `RunNow` also leaves the task to the loop while the engine's gate is closed (`task.go:639-641`). `SubmitHeld` creates a task and claims it under the engine's `claimMu`, so no poller can take it in between (`task.go:1378-1400`); there is no such method for a resume. A task whose guard is held (`GuardKey`, a shared advisory lock) is claimed by nobody, neither by the loop nor by `ClaimID` (`pgstore.go:104-121`). | `internal/task/task.go`, `internal/task/pgstore.go`, `cmd/kingresd/internal.go` |
 | K10 | The scheduler runs on the manager leader only. `Job{Name, Every, Jitter, Run}`; `Add` "must be called before `Run`" (a job is registered at the start of `kingresd`) and fixes `Every` (`scheduler.go:141-150`); `lead1` copies the job list when a term starts and starts one loop per job. A pass that returns an error is logged and tried again at the next time. The per-table precedent `partsched` registers its jobs at start, keeps its policy in the user database (`kingres_timepart`), and starts a task per due run. | `internal/scheduler/scheduler.go:57, 141-160, 197-255`; `cmd/kingresd/partition_sched.go` |
 | K11 | A service session to a local instance is `Service.ServiceConnAt(ctx, id, port, db)`: the unix socket of that instance (peer authentication for a copy, the service password for the server's own), `application_name = kingresd`, `search_path = pg_catalog` forced in the startup parameters (`safeServiceSession`). A standby instance is reached the same way. The leader reaches other servers with `peerclient.Do(ctx, server, method, path, in, out)`. | `internal/cluster/instances.go`; `cluster.go:447` |
 | K12 | A distributed table is, on every node, a table partitioned by hash with one partition `<table>_bNNNN` per bucket the node's group owns; a user-partitioned one has below each of these a leaf `<partition>_bNNNN` per user partition; a reference table is whole on every node; a distributed schema holds rows on one group and empty shells elsewhere; a move builds the target as an unattached copy and the source becomes `kingres.orphan_*`; an online table operation builds `kingres_shadow_<oid>` and swaps by rename. All of these are ordinary PostgreSQL tables and partitions on the node, so the node's own `pg_inherits` says what is attached **now**. | `contrib/kingres_shard/README.md` ("Tables of the schema", "User-partitioned tables", "Moving a bucket", online operations) |
@@ -151,9 +161,10 @@ phase 19 is not widened. The documents and the console say "warm" and never "pin
 | K18 | **Sessions in a database whose owner is not trusted.** The service role is a superuser and opens sessions in user databases. `safeServiceSession` forces `search_path = pg_catalog` in the startup parameters (`cluster.go:443-452`), so an unqualified name of an extension's object is not found. `extguard.Verify(ctx, conn, ext)` decides in one query that an extension can be trusted before the service role reads or calls anything in its schema: the extension's owner and its schema's owner are superusers, no role that is not a superuser (nor PUBLIC) has CREATE on the schema, and every object of the schema is a member of an extension owned by a superuser; the answer is Installed, Absent or Untrusted; a `Guard` caches it for one transaction or one pass. It is applied today to the five KingresDB extensions (`extguard.All`), not to contrib entries; the entries `pg_prewarm` and `pg_buffercache` have no `schema:` in the registry. An extension in `public` fails the check whenever `public` holds anything of the users or is owned by the database owner. | `internal/extguard/extguard.go`, `internal/cluster/cluster.go`, `internal/ops/extensions.go:225-236`, `kingres/extensions/extensions.yaml` |
 | K19 | **Alert subjects.** The stored subject is segments separated by `\|`; `parseSubject` knows `server:`, `behind:`, `group:`, `tableschema:`, `tablename:`, `database:` and `task:`; any other segment is the `aspect`; names are escaped with `api.SubjectEscape`. | `internal/monitor/alerts.go:339-380`, `internal/api/analytics.go:199-206` |
 | K20 | **Internal calls.** A new call needs an entry in `Calls` and in `handled` (`internalapi.go:75, 218`). The request body limit is 1 MiB, 16 MiB only for `ToLeader` calls and a few named ones (`internalapi.go:598-605`). `peerclient` has a client timeout (default 30 s) and does not retry a timeout. | `internal/internalapi/internalapi.go`, `internal/peerclient/peerclient.go:83-100, 244` |
-| K21 | **Exclusion of the kinds that stop an instance.** `instance.stop` and `instance.restart` (subject `instance`) and `config.restart` are refused while their group is being failed over (KX004), and a failover or a restore of the preferred primaries is refused, **anywhere in the cluster**, while one of them is pending, running or paused (KX005; migration 0016 is the current text). `config.restart` and `config.apply` also exclude the preload tasks both ways (KX008/KX009, 0046), and the preload task treats `instance.stop` and `instance.restart` as hazards in Go (`preloadHazardKinds`). Nothing in the triggers excludes `instance.stop` and a rebalance. | `internal/sysdb/migrations/0016_failover_excludes_database_changes.sql`, `0046_preload_task_exclusion.sql`, `internal/ops/ext_preload.go:199-220` |
+| K21 | **Exclusion of the kinds that stop an instance.** `instance.stop` and `instance.restart` (subject `instance`) and `config.restart` are refused while their group is being failed over (KX004), and a failover or a restore of the preferred primaries is refused, **anywhere in the cluster**, while one of them is `pending` or `running` (KX005; migration 0016 is the current text: `state IN ('pending', 'running')`, so a paused one does not refuse a failover). The automatic failover passes the same trigger (it submits `server.failover` with `eng.Submit`, `failover/service.go:836`). `config.restart` and `config.apply` also exclude the preload tasks both ways (KX008/KX009, 0046), and the preload task treats `instance.stop` and `instance.restart` as hazards in Go (`preloadHazardKinds`). Nothing in the triggers excludes `instance.stop` and a rebalance. | `internal/sysdb/migrations/0016_failover_excludes_database_changes.sql`, `0046_preload_task_exclusion.sql`, `internal/ops/ext_preload.go:199-220` |
 | K22 | **Replication slots and old primaries.** `kingresd` drops a physical slot that retains more than `SlotLimitBytes` (default 4 GiB) after an alert at `SlotWarnBytes` (1 GiB); a standby whose slot was dropped cannot stream again and is rebuilt. `StandbyReplaceAfter` (30 min) applies to the record of an old primary whose server does not answer, not to a stopped standby of a server that answers. `instance.Manager` serialises the start and stop of one instance with a lifecycle lock (`lifecycle`); its stop is `pg_ctl stop -m fast -w` with a timeout of 60 s (`stopTO`). **Two paths start a stopped instance by themselves:** the standby agent starts every standby instance that is not up (`standby/agent_ops.go:295-303`), and the lease manager starts a primary that `kingresd` found stopped at its start (`lease/manager.go:503-516`). The primary of a synchronous group stops waiting for a standby that is gone after `StandbySyncGrace` (30 s, `standby/syncnames.go:112-124`); until then every `sync` and `syncApply` commit of the group waits. An automatic failover acts on a dead server, not on a stopped instance. `wal_level = logical` is fixed (`render.go:265`) and `max_slot_wal_keep_size` is refused on the Configuration page (`pgconfig/policy.go:129`). | `internal/config/ha.go:39-48, 89-90`; `internal/instance/manager.go:136-139, 349-380`; as cited |
-| K24 | **Where the packaged service may write.** The unit runs with `ProtectSystem=strict` and `ReadWritePaths=/var/lib/kingres`, "the only other place the service may write"; `kingresd` and everything it starts (`initdb`, `pg_basebackup`, the instances) see every other path read-only, and `kingresd` is not root. | `kingres/packaging/deb/kingres.service:68-89` |
+| K24 | **Where the packaged service may write, today.** The unit runs as the user `kingres` with `ProtectSystem=strict`, `ReadWritePaths=/var/lib/kingres` ("the only other place the service may write"), `NoNewPrivileges=yes`, an empty `CapabilityBoundingSet=` and an empty `AmbientCapabilities=`; `kingresd` and everything it starts (`initdb`, `pg_basebackup`, the instances) see every other path read-only, and `kingresd` is not root. M14 changes this (section 17); the unit is not changed by this document. | `kingres/packaging/deb/kingres.service:68-89` |
+| K26 | **What PostgreSQL's tools do with a file inside `pg_wal`.** `pg_rewind` treats `pg_wal` as a directory also through a link (`filemap.c:286-330`), lists the source with `pg_ls_dir(..., true, false)`, which returns dot files (`libpq_source.c:252-259`), copies a regular non-relation file "in toto" (`filemap.c:801-808`) and removes a file that only the target has (`filemap.c:749-759`); `kingresd` rewinds an old primary after a failover (`instance/standby.go:274`). `initdb --waldir` and `pg_basebackup --waldir` refuse a directory that is not empty, a dot file included (`initdb.c:2990-3000`, the results 2 to 4 of `pg_check_dir`). So a marker file must never be inside the directory that `pg_wal` points at. `default_transaction_read_only` is `PGC_USERSET` (`guc_tables.c:1666`): any session can switch it off, so it is no guard against the session itself. `WriteIdent` replaces `pg_ident.conf` and "the caller reloads the instance" (`instance/manager.go:705-722`): a new peer-map entry needs a reload of every instance. | as cited |
 | K25 | **What PostgreSQL grants on the two extensions.** `pg_prewarm()` is executable by PUBLIC and checks only `SELECT` on the relation (`pg_prewarm.c:149`); `autoprewarm_start_worker()` and `autoprewarm_dump_now()` are created with no `REVOKE` (`pg_prewarm--1.1--1.2.sql`) and test no privilege (`autoprewarm.c:825`); `pg_buffercache` is granted to `pg_monitor`. The online operations of `kingres_shard` ask for their locks with 200 ms and retry (`kingres_shard.rebuild_lock_timeout`, `kingres_shard.c:107, 444`), and the extension records them in `kingres.table_operation`. | as cited |
 | K23 | **How the other cluster settings are read.** The jobs and tasks that depend on a cluster setting read `kingres_cp.cluster_setting` when they need it, on the leader (`rebalance/automatic.go:119` at every round, `ops/ext_preload.go:88`, `cmd/kingresd/autofailover.go:45`); none keeps a process-wide copy that a follower would hold stale. | as cited |
 
@@ -172,47 +183,58 @@ upgraded from 0.2.0, which reads as false. Every part has its own switch (`manua
 `kingres_cp.cluster_setting` from the system database at the moment it decides, on the manager leader, as the other cluster settings are read (K23):
 `warmup.Settings.Read(ctx)` returns the switches with the `generation` that every write of the document increments. A follower never decides anything
 for the phase (it has no job, no task and no internal call of its own; a REST request of the phase is answered by the leader), so a value it could hold
-stale does not exist. A read that fails (the system database cannot be reached) is **off**: the caller does nothing and says why. The only reuse of a
-value is inside one running slice loop of one task, for at most two seconds (so a step does not read the system database before every chunk); the switch
-that a REST handler, a task preparation, a step start, a keeper tick and a scheduler gate see is always read fresh. The read is one primary-key read of the
-system database and nothing on any instance of the users.
+stale does not exist. The only reuse of a value is inside one running slice loop, for at most two seconds (so the loop does not read the system database
+before every chunk); the switch that a REST handler, a task preparation, a step start, a keeper tick and a scheduler gate see is always read fresh. The
+read is one primary-key read of the system database and nothing on any instance of the users.
 
-1. **REST.** Every handler of the new operations except `getWarmup`, `getWarmupSettings` and `updateWarmupSettings` calls `requirePart(ctx, part)` as its
-   first line (a fresh read) and answers 409 `warmup_disabled` (problem code, section 7) before it reads a table, resolves a name or opens a session. The
-   three exceptions read the settings only. `updateWarmupSettings` is the only way to switch something on.
-2. **The scheduler.** The job `warmup.keeper` is **dormant** while `enabled && keeper.enabled` is false: the scheduler gets one small addition, a job with
-   `Gate func(ctx) bool` that is not started by `lead1` when the gate is false and is started or stopped by `Scheduler.Reconcile()`. The gate reads the
-   setting fresh. `lead1` evaluates every gate **when a term starts, before it starts any job loop**, so a server that becomes the leader later starts the
-   keeper only if the setting says on at that moment, whatever it saw before. `Reconcile` is called by the handler of `updateWarmupSettings` on the leader
-   and by the keeper's own tick (below). A dormant job has no goroutine, no timer and no pass. The test reads the list of running loops (a method
-   `Scheduler.Running() []string`, also used by the test of rule 8).
-3. **The keeper's tick re-reads.** Each tick of a running keeper reads the setting first; when it says off, the tick returns at once and calls
-   `Reconcile`, which stops the loop. So a keeper that was started under a value that was later changed through a path that did not reach this leader's
-   `Reconcile` (a write and a leader change at the same moment) runs at most one empty tick.
-4. **Task preparation and steps.** `PrepareWarmupRun`, `PrepareMemoryApply` and `PrepareWalMove` read the setting and refuse a switch that is off with
-   the same code, so a task of the kinds `memory.run`, `memory.apply`, `wal.move` is never created while off. A run (`memory.run`) and a keeper pass read
-   the setting again at the start of every step and in the slice loop at least every two seconds (rule 2), so a run that a new leader takes over meets the
-   value of the moment. **`memory.apply` and `wal.move` do not read it after their `Prepare*`**: a switch stops starting, never finishing (section 9, point
-   4), because a move that stopped an instance or an apply that staged half of the servers must be brought to an end, and an off switch must not lengthen
-   an outage or hide the way out.
+**A read has three answers, not two.** **On**: the work goes on. **Off** (a read that succeeded and says off): the work stops, the scheduler is reconciled,
+and the open alerts of that part are closed with the reason "switched off". **Unreadable** (the system database cannot be reached, a timeout, a full
+pool): nothing new is started in this tick, request or slice, but nothing is stopped or closed either: a running run or pass gives way and waits, as for
+any state that cannot be read (rule 6), up to `maxWaitMinutes`; a keeper tick does nothing and the loop stays; the alerts stay; a REST request answers 503
+with the reason. A gate that cannot be read at a term start starts the keeper's loop, whose ticks then do nothing until a read says on; so one failed read
+never makes the keeper dormant for a term while the setting says on (test 3.22 checks the comeback).
+
+1. **REST.** Every handler of the new operations calls `requirePart(ctx, part)` as its first line (a fresh read) and answers 409 `warmup_disabled` (problem
+   code, section 7) before it reads a table, resolves a name or opens a session, **except**: `getWarmup`, `getWarmupSettings` and `updateWarmupSettings`
+   (they read the settings only; `updateWarmupSettings` is the only way to switch something on); the ways out of what was started before, which stay
+   reachable while off (point 9): `getWalDirectory`, `revertStagedMemory` (the revert mode of `memory.apply` does not read the switch, so a staged change can
+   always be taken back), the resume and cancel of an unfinished `wal.move` or `memory.apply`, and `setWarmupDatabase` with `enabled: false`; and
+   `checkSetupMemory` and `calculateMemory`, which read figures and start nothing.
+2. **The scheduler.** The job `warmup.keeper` is **dormant** while `enabled && keeper.enabled` reads off: the scheduler gets one small addition, a job with
+   `Gate func(ctx) (bool, error)` that is not started by `lead1` when the gate reads off and is started or stopped by `Scheduler.Reconcile()`. The gate
+   reads the setting fresh. `lead1` evaluates every gate **when a term starts, before it starts any job loop**, so a server that becomes the leader later
+   starts the keeper only if the setting says on (or cannot be read) at that moment, whatever it saw before. `Reconcile` is called by the handler of
+   `updateWarmupSettings` on the leader and by the keeper's own tick (below). A dormant job has no goroutine, no timer and no pass. The test reads the list
+   of running loops (a method `Scheduler.Running() []string`, also used by the test of rule 8).
+3. **The keeper's tick re-reads.** Each tick of a running keeper reads the setting first; when it reads off, the tick returns at once and calls
+   `Reconcile`, which stops the loop; when it cannot read, the tick does nothing and the loop stays. So a keeper that was started under a value that was
+   later changed through a path that did not reach this leader's `Reconcile` (a write and a leader change at the same moment) runs at most one empty tick.
+4. **Task preparation and steps.** `PrepareWarmupRun`, `PrepareMemoryApply` (in its stage mode), `PrepareWarmupInstall` and `PrepareWalMove` read the
+   setting and refuse a switch that is off with the same code, so a task of the kinds `memory.run`, `memory.apply` (stage), `warmup.install`, `wal.move` is
+   never created while off. A run (`memory.run`) and a keeper pass read the setting again at the start of every step and in the slice loop at least every
+   two seconds (rule 2), so a run that a new leader takes over meets the value of the moment. **`memory.apply`, `warmup.install` and `wal.move` do not read
+   it after their `Prepare*`**: a switch stops starting, never finishing (section 9, point 5), because a move that stopped an instance, an install that
+   created objects on half of the nodes or an apply that staged half of the servers must be brought to an end, and an off switch must not lengthen an
+   outage or hide the way out.
 5. **The internal API.** The new calls (section 8) are answered by a server only for the leader's term (policy `LeaderOnly`); a server never starts warming
-   by itself. With the feature off the leader makes none of these calls: there is no code path from a timer or an event to them that does not pass 1 to 4.
-   (The local recovery of a WAL move at the start of `kingresd`, section 17, is not work of the feature but the end of an operation that an administrator
-   started; it needs no switch and no system database.)
-6. **Sessions.** The only function that opens a session for the phase is `warmup.Dialer.Dial(ctx, instance)`, and it reads the setting first and returns
-   `ErrOff` when the part is off. There is no other `ServiceConnAt` call in the package. The test replaces the dialer with a counting one.
+   by itself. With the feature off the leader makes none of these calls except those of an operation that is finishing (point 4) and of a way out (point
+   1): there is no code path from a timer or an event to them that does not pass 1 to 4. (The local recovery of a WAL move at the start of `kingresd`,
+   section 17, is not work of the feature but the end of an operation that an administrator started; it needs no switch and no system database.)
+6. **Sessions.** A session of the phase is opened only inside the handler of a `LeaderOnly` call on the server that holds the instance (`warmup/local`),
+   and the leader read the switch before it made the call; the server does not read the switch itself (a follower holds no copy of it). There is no other
+   `ServiceConnAt` call in the package. The test replaces the session opener of `warmup/local` with a counting one and the leader's caller with a recording
+   one.
 7. **Settings and preload.** Nothing in the phase writes `kingres-managed.conf`, the override file or the preload list. The task `memory.apply` writes only
    a **staged** record in the local settings of each instance, which no running instance reads (section 13); `preload.update` is the existing task that an
    administrator starts. The profile function (`instance.MemoryPlan`, section 15) is pure and runs at instance creation and rendering only, as
    `MemorySettings` does today; for a server whose stored profile is `balanced` (every server of an upgraded cluster) it returns today's bytes (test 15.1).
 8. **Metrics and alerts.** The warm-up counters and the alert checks are registered by `warmup.Service.Start()`, which the keeper's reconcile calls when
-   the setting says enabled, and `Stop()` when it says off. The existing sampler of the monitor is not changed and never reads `pg_buffercache`.
+   the setting says enabled, and `Stop()` when it reads off. The existing sampler of the monitor is not changed and never reads `pg_buffercache`.
 9. **What stays reachable while off, and why.** `GET /warmup` (one object: `enabled: false`, the switches, and the unfinished operations of the phase:
-   moves, applies, staged memory), `GET /warmup/settings`, the setup field `dataPaths.walDirectory` (there is no cluster yet; it is an installation option
-   and does nothing unless the administrator fills it), the read-only fields that already exist, and **every way out of something already started**: the
-   WAL card (`getWalDirectory`), the resume and the cancel of an unfinished `wal.move` or `memory.apply` (the existing task operations), and
-   `revertStagedMemory`. Everything else, including the host report and the start of a WAL move, answers 409 `warmup_disabled` **[Recommendation, open
-   point O2]**.
+   moves, installs, applies, staged memory), `GET /warmup/settings`, the setup field `dataPaths.walDirectory` (there is no cluster yet; it is an
+   installation option and does nothing unless the administrator fills it), the read-only fields that already exist, the memory calculator (it computes
+   from stored figures), and **every way out of something already started** (point 1). Everything else, including the host report and the start of a
+   WAL move, answers 409 `warmup_disabled` **[Recommendation, open point O2]**.
 
 **Not behind the switch** (the honest list of what changes for a cluster that never switches the feature on, each with a test that shows it unchanged in
 effect or documents the difference; test 3.21):
@@ -228,6 +250,15 @@ effect or documents the difference; test 3.21):
 - `MemoryPlan` in place of the three literal lines of the setup, byte for byte the same for `balanced` (test 15.1);
 - `work_mem` added to `DerivedDefaults`, which changes nothing while no profile derives a `work_mem`;
 - the second source of pending settings in the configuration state (staged memory), empty while nothing is staged;
+- the memory calculator (M15, section 13): it guards only the new inputs of the phase (a profile other than `balanced`, the shares of an advice, a staged
+  value). A change of the quota alone through `PATCH /this-server/settings` on a server without shares, without a staged change and with `balanced`, and the
+  quota at the setup and the join, are answered as in 0.2.0 (the calculator shows the result as a figure and a warning, it does not refuse), so no existing
+  operation starts to refuse what 0.2.0 accepts;
+- **the packaged unit (M14, section 17)**: every server of 0.3.0 runs `kingresd` with `CAP_CHOWN` in its bounding and ambient sets and with the mount roots
+  in `ReadWritePaths`, whatever the switch says; `kingresd` clears the ambient and inheritable sets and the effective set at its start, before it starts
+  anything, so nothing it runs holds the capability, and only the WAL preparation of section 17 raises it;
+- the guard of the instances under a WAL move (section 17): every operation of the manager and of the standby agent on an instance that has a move's state
+  file is refused; it acts only where a move exists;
 - and what an administrator started before switching off: a library already in the preload list (the automatic prewarm runs, section 14), a staged
   memory change (it stays staged until a restart or a revert), extensions that were created, and a submitted `memory.apply` or `wal.move` (they finish).
 
@@ -245,9 +276,12 @@ once (before its next tick), B becomes the leader: no keeper loop starts on B (`
 appears on any instance for ten minutes. (b) The same with a fault point that kills A between the write of the setting and its `Reconcile`. (c) The
 reverse: switched on through A, A killed before `Reconcile`: B starts the keeper at its term start. (d) A run is going when the master is switched off and
 the leader changes: the new leader's poll loop claims the task, which pauses itself (section 9); its resume reads off and ends it canceled; no slice is
-sent. (e) **Off during a committed move and apply:** at every committed phase of `wal.move` (fault points) and between two stage steps of `memory.apply`,
-the master and `walMove` are switched off: the move goes on to `done` or to its rollback and the instance is running at the end; the apply finishes; the
-WAL card, the task's resume and cancel and `revertStagedMemory` answer while off; `walMoveIncomplete` is raised while the instance is down. **3.21
+sent. (e) **Off during a committed move, an install and an apply:** at every committed phase of `wal.move` (fault points), between two nodes of
+`warmup.install` and between two stage steps of `memory.apply`, the master and `walMove` are switched off: the move goes on to `done` or to its rollback
+and the instance is running at the end; the install finishes or is undone (never half on); the apply finishes; the WAL card, the tasks' resume and cancel
+and `revertStagedMemory` answer while off; `walMoveIncomplete` is raised while the instance is down. (f) **A failed read is not off:** the system
+database is made unreachable for one tick and for one term start: the keeper's loop stays (or is started), its alerts stay, a run gives way and goes on
+when the read succeeds again; only a read that says off stops anything. **3.21
 (cluster, both majors): what is not behind the switch.** The whole statement and connection log (`log_statement = 'all'`, `log_connections`) of ten
 minutes on every server, across a leader change, compared with the same run of the 0.2.0 build: the same statements except the reads of the `warmup`
 setting in the system database; no new process, no new file under the data root, no alert row; `checkPreloadLibraries` answers as in 0.2.0 for `pg_cron`
@@ -263,8 +297,8 @@ in flight** when the ceiling is reached), and the statements queued behind it wa
 longer than `limits.lockTimeoutMs`** (default 100 ms) and blocks nobody while it waits. The bound holds under these conditions: the statements of the
 warm-up are only the ones of the allowed list (rule 4), every one of them runs under the `lock_timeout` and a `statement_timeout` of its session (the chunk
 session or the reading session, section 10); the bound is per statement and node: a statement that arrives while a chunk runs meets that one chunk, and
-because a refused lock parks the **whole table** on that instance (point 4), a DDL statement that walks the leaves of a partitioned table meets one chunk
-and not one per leaf; a DDL statement through the router meets at most one chunk on each node, in parallel. A chunk that reads into a full pool can have
+because a refused lock parks the **whole table** on that instance and every relation is preceded by a lock probe of the root of its table (point 4), a
+DDL statement that walks the leaves of a partitioned table meets one chunk and not one per leaf; a DDL statement through the router meets at most one chunk on each node, in parallel. A chunk that reads into a full pool can have
 to write a dirty victim page itself, and that write is not interrupted (section 10, "What the ceiling of a chunk is"): on a stalling device the bound is
 the device's time. On a standby, the replay of a conflicting lock waits the same bound (P4), and with it the commits of a database with durability
 `syncApply` of that group; that is why the standbys of such a group are not warmed unless a setting says so (section 12). It does **not** cover the
@@ -280,8 +314,9 @@ SELECT <schema>.pg_prewarm($1::pg_catalog.oid::pg_catalog.regclass, 'buffer'::pg
 `<schema>` is the schema of the extension as `extguard.Verify` returned it for this session (section 10: the extension and its schema are checked before
 the first call, K18), quoted as an identifier; every argument is typed, so no overload that another role could make in that schema can be chosen instead
 of the extension's function; `$1` is the identifier (OID) of a relation that the keeper resolved moments earlier, never a name typed by a user; `$2` and
-`$3` are the first and last block. The session is opened as the role of open point O24 with these start-up parameters: `application_name = kingres-warmup`, `lock_timeout = <lockTimeoutMs>` (default 100 ms),
-`statement_timeout = <chunkStatementTimeoutMs>` (default 1000 ms), `default_transaction_read_only = on` (rule 4 as a guard: nothing that writes can run),
+`$3` are the first and last block. The session is opened as the service role (open point O24) with these start-up parameters: `application_name = kingres-warmup`, `lock_timeout = <lockTimeoutMs>` (default 100 ms),
+`statement_timeout = <chunkStatementTimeoutMs>` (default 1000 ms), `default_transaction_read_only = on` (a default, not a guard: it is `PGC_USERSET`, K26,
+so the guard that nothing writes is that only the statements of the allowed list are ever sent, `sqlcheck`, rule 4),
 `idle_in_transaction_session_timeout = 5s`, `search_path = pg_catalog`. The statement is sent alone (extended protocol), so it is its own transaction: no
 snapshot and no lock is held between two chunks, and nothing keeps `xmin` back for the vacuum.
 
@@ -300,9 +335,12 @@ one waits with it. The design therefore bounds the chunk and states the wait ins
    `ACCESS SHARE` request waits at most that long and then fails with 55P03. A request of ours that waits behind another does not block anyone (a waiting
    share request blocks nothing).
 4. **A lock that is not granted** ends the chunk with outcome `locked`: **the whole table** (every relation of the policy) is parked on that instance for
-   `min(1 s x 2^n, 60 s)` after its n-th consecutive refusal, and the loop goes on with another policy only. So a DDL statement that takes `ACCESS
-   EXCLUSIVE` on the root and then on each leaf (in the order of `find_all_inheritors`) does not meet a fresh chunk on the next leaf after it got the one it
-   waited for; one busy table does not stop the instance; after five consecutive refusals in one pass the table is `skipped_locked` for the rest of the
+   `min(1 s x 2^n, 60 s)` after its n-th consecutive refusal, and the loop goes on with another policy only. **Before each relation** the server also probes
+   the root of its table: `pg_catalog.pg_relation_size(<root>::pg_catalog.regclass)` takes `ACCESS SHARE` on the root for a moment under the same
+   `lock_timeout` (a partitioned root has no storage and answers 0); when a DDL statement holds or waits for `ACCESS EXCLUSIVE` on the root, the probe is
+   refused and the table is parked before any chunk. So a DDL statement that takes `ACCESS EXCLUSIVE` on the root and then on each leaf (in the order of
+   `find_all_inheritors`) meets at most the one chunk that was running when it began, also when the relation it waited for ended with that chunk or when
+   a user's session holds it up on another leaf; one busy table does not stop the instance; after five consecutive refusals in one pass the table is `skipped_locked` for the rest of the
    pass and counted.
 5. **No pre-check of `pg_locks`.** Reading `pg_locks` takes every lock-manager partition lock for the time of the scan; on a busy node this would be a cost
    to everybody, so the design relies on `lock_timeout` and does not look.
@@ -347,14 +385,14 @@ operations of `kingres_shard` started by SQL (their 200 ms lock tries) while a r
 
 | Rule | Mechanism | Test |
 |---|---|---|
-| **2. Every part has its own switch.** | Six switches in the setting `warmup` (section 6). `updateWarmupSettings` with a part switched off, or the master switched off: (a) increments the `generation` of the document, which every slice loop reads at least every two seconds, and on the leader tells the running slices of that part to stop (`POST /warmup/stop`, read by the server before every chunk), so the runs end `canceled` with the detail "switched off" and the keeper's passes end at the next chunk, and at the latest within one slice (`limits.sliceMillis`, default 1 s, plus the two seconds); (b) reconciles the scheduler (the keeper loop stops) and closes the open alerts of that part with the reason "switched off"; (c) does not touch a submitted `memory.apply` or `wal.move`, which finish (section 9, point 4); (d) writes nothing else: no setting of PostgreSQL, no preload change, no policy, no row is removed. Taking the library off the preload list, reverting a staged memory change and changing a quota back are separate actions of the administrator (REST `setPreloadLibraries`, `revertStagedMemory`, `applyMemoryAdvice`). **What a switch cannot stop:** the automatic prewarm, once its library is in the preload list, is PostgreSQL's own worker and runs whatever the switches say (section 14); a WAL move that has passed its point of no return is finished, not abandoned (section 17). | 3.7: switch off during a run: the run ends within one slice (measured; normally at the next chunk), the policies and the settings are unchanged, `preload` and the managed files are byte-identical. 3.8: each switch alone: a part that is off refuses its actions and leaves the others working. 3.20 (rule 1). |
+| **2. Every part has its own switch.** | Six switches in the setting `warmup` (section 6). `updateWarmupSettings` with a part switched off, or the master switched off: (a) increments the `generation` of the document, which every slice loop reads at least every two seconds, and on the leader tells the running slices of that part to stop (`POST /warmup/stop`, read by the server before every chunk), so the runs end `canceled` with the detail "switched off" and the keeper's passes end at the next chunk, and at the latest within one slice (`limits.sliceMillis`, default 1 s; the two seconds for which a slice loop may reuse a read are inside it, because the leader's stop call reaches the server before its next chunk); (b) reconciles the scheduler (the keeper loop stops) and closes the open alerts of that part with the reason "switched off"; (c) does not touch a submitted `memory.apply`, `warmup.install` or `wal.move`, which finish (section 9, point 5), and does not remove the extensions installed for a database (M12); (d) writes nothing else: no setting of PostgreSQL, no preload change, no policy, no row is removed. Taking the library off the preload list, reverting a staged memory change and changing a quota back are separate actions of the administrator (REST `setPreloadLibraries`, `revertStagedMemory`, `applyMemoryAdvice`). **What a switch cannot stop:** the automatic prewarm, once its library is in the preload list, is PostgreSQL's own worker and runs whatever the switches say (section 14); a WAL move that has passed its point of no return is finished, not abandoned (section 17). | 3.7: switch off during a run: the run ends within one slice (measured; normally at the next chunk), the policies and the settings are unchanged, `preload` and the managed files are byte-identical. 3.8: each switch alone: a part that is off refuses its actions and leaves the others working. 3.20 (rule 1). |
 | **3. Nothing restarts by itself.** | No code of the phase calls the restart function of an instance, and **nothing that the phase writes changes a running instance**: `memory.apply` writes a staged record that no running instance reads, with no reload (section 13); the staged values are taken up only by a start that an administrator asked for (`POST /config/restarts`, the restart of an instance, the restart of a preload change, all with `acknowledgeDowntime` and their order); a start that nobody asked for (a reboot, a crash, a rebuild) starts with the values in force. The move of the WAL stops instances and is an explicit task with its own switch and acknowledgement. A CI check (a Go test with `go/ast`) fails when a package of the phase imports the restart methods of `instance.Manager` or the task kinds `instance.restart`/`config.restart` other than through the tasks of those names, or calls a reload. The console shows "restart required" per setting and per instance with a button that opens the existing restart dialog. | 3.9: apply an advice, wait 10 minutes: every instance has the same postmaster start time and the same `pg_settings` (no value changed, no `pending_restart`); the restart list has the instances with the staged values; `POST /config/restarts` restarts them in order and they run the new values; a reboot of one server before that starts it with the old values. 3.10: the AST check. |
-| **4. Warming only reads.** **True wording:** it issues only reading statements and writes no row, no statistic that the planner uses and no setting. What it does cause, and the rule now says: its backend may write out dirty pages of other relations when it takes their buffers (section 10), it raises the usage count of pages it reads again (P3) and the cumulative I/O statistics, and an exact reading writes a temporary file (R5). | The session is `default_transaction_read_only = on` (a write would be refused by PostgreSQL itself, and with the role of O24, which is not a superuser, the session cannot switch it off); the only functions called are `pg_prewarm` with mode `'buffer'`, the catalog reads of section 11, `pg_buffercache` (view and the two summary functions), `pg_relation_size`, `pg_settings`, `pg_stat_activity`, `pg_is_in_recovery`; no `ANALYZE`, `VACUUM`, `CREATE` and no function of `pg_buffercache` that evicts or dirties; a list of the allowed statements is a constant and the dialer refuses any other text (`sqlcheck`). | 3.11: with `log_statement = 'all'` a run issues only statements of the allowed list; `pg_stat_user_tables.n_tup_*`, `last_analyze`, `last_autovacuum` and the planner statistics (`pg_stats`) of the warmed table are unchanged; the plan of a fixed query is identical before and after; the writes and the temporary bytes of the feature's backends (`pg_stat_io`, `pg_stat_database.temp_bytes`) over a run into a dirty, full pool and over a reading are measured and shown, not asserted zero. |
-| **6. It gives way.** **True wording:** one relation at a time per instance, one instance at a time per server, all servers at the same time, under a limit of megabytes read per second; warming stops within one slice (1 s by default) and one chunk when a listed operation starts on its table or group, or the standbys of its group lag; operations started by SQL are seen when the catalog of `kingres_shard` records them (bucket moves, online table operations) and are otherwise met by rule 5's bound only. | A token bucket limits the bytes per second (`readLimitMegabytesPerSecond`, default 64). Before each slice the leader evaluates `GiveWay(scope)` (section 12), uncached, so warming stops **within one slice** (`limits.sliceMillis`, default 1 s) and the chunk in flight after a reason appears: an unfinished task whose kind is in `giveWayKinds` and that touches the table (or any table, for the kinds that are cluster-wide) or the group, an unfinished bucket move or online table operation of the table in the catalog of `kingres_shard` (started by a task or by SQL), an unfinished failover or switchover of the group, a standby of the group that lags by more than `maxStandbyLagBytes` or whose replay is behind by more than `maxReplayDelayMillis`, the hours window, the manual pause, `pauseAllWarming`; a state that cannot be read is a reason to give way. While one holds, the instance waits (detail text names it) and sends no chunk; after `maxWaitMinutes` (default 30) it is skipped. The run's subject `warmup/run` and the keeper (not a task) are used by no operation of an administrator (section 9). A unit test makes `giveWayKinds` exhaustive: it fails when a task kind is registered that is in neither the list nor the list of kinds that are known not to matter. | 3.12: start a bucket move, a rebalance, a failover, a table operation, an export and an import in turn while a run is going: the time from the start of each operation to the last chunk of the run is measured and is at most one slice plus one chunk (the bound, not "zero"), the operation is not delayed beyond its own time, the run continues afterwards; the same with the task table made unreadable (no chunk: fail closed) and with an online table operation started by SQL. 3.13: a standby made to lag, and one whose replay is held back, stop the chunks of its group. 3.14: the exhaustive-kinds test, also over the kinds of phase 19 once merged. |
+| **4. Warming only reads.** **True wording:** it issues only reading statements and writes no row, no statistic that the planner uses and no setting. What it does cause, and the rule now says: its backend may write out dirty pages of other relations when it takes their buffers (section 10), it raises the usage count of pages it reads again (P3) and the cumulative I/O statistics, and an exact reading writes a temporary file (R5). | The guard is the closed list of statements: a list of the allowed statements is a constant and the session opener refuses any other text (`sqlcheck`). `default_transaction_read_only = on` is set as a default only: it is `PGC_USERSET` (K26), so it guards against a mistake in the list, not against the session itself; with the dedicated role of O24 the guard would also be that the role has no privilege to write. The only functions and relations used are `pg_prewarm` with mode `'buffer'`, the catalog reads of section 11, `pg_buffercache` (view and the two summary functions), `pg_relation_size`, `pg_settings`, `pg_stat_activity`, `pg_last_wal_receive_lsn`, `pg_last_wal_replay_lsn`, `pg_last_xact_replay_timestamp`, `pg_postmaster_start_time`, `pg_is_in_recovery`, and the two catalog tables of `kingres_shard` that rule 6 reads (`kingres.bucket_move_status`, `kingres.table_operation`, after `extguard.Verify` of `kingres_shard`); no `ANALYZE`, `VACUUM`, `CREATE` and no function of `pg_buffercache` that evicts or dirties (the install of `warmup.install`, section 14, is an administrator's operation with its own statements, not warming). | 3.11: with `log_statement = 'all'` a run issues only statements of the allowed list; `pg_stat_user_tables.n_tup_*`, `last_analyze`, `last_autovacuum` and the planner statistics (`pg_stats`) of the warmed table are unchanged; the plan of a fixed query is identical before and after; the writes and the temporary bytes of the feature's backends (`pg_stat_io`, `pg_stat_database.temp_bytes`) over a run into a dirty, full pool and over a reading are measured and shown, not asserted zero. |
+| **6. It gives way.** **True wording:** one relation at a time per instance, one instance at a time per server, all servers at the same time, under a limit of megabytes read per second; warming stops within one slice (1 s by default) and one chunk when a listed operation starts on its table or group, or the standbys of its group lag; operations started by SQL are seen when the catalog of `kingres_shard` records them (bucket moves, online table operations) and are otherwise met by rule 5's bound only. | A token bucket limits the bytes per second (`readLimitMegabytesPerSecond`, default 64). Before each slice the leader evaluates `GiveWay(scope)` (section 12), uncached, so warming stops **within one slice** (`limits.sliceMillis`, default 1 s) and the chunk in flight after a reason appears: an unfinished task whose kind is in `giveWayKinds` and that touches the table (or any table, for the kinds that are cluster-wide) or the group, an unfinished bucket move or online table operation of the table in the catalog of `kingres_shard` (started by a task or by SQL), an unfinished failover or switchover of the group, a standby of the group that lags by more than `maxStandbyLagBytes` or whose replay is behind by more than `maxReplayDelayMillis` (the replay delay matters only where a chunk can cause it, on a standby being warmed, so the server reads it there at the start of each slice: `pg_last_wal_receive_lsn()`, `pg_last_wal_replay_lsn()` and `pg_last_xact_replay_timestamp()`; it is seen within one slice. The byte lag of the group's standbys comes from the monitor's sample and is up to one sampling period old), the hours window, the manual pause, `pauseAllWarming`; a state that cannot be read is a reason to give way. While one holds, the instance waits (detail text names it) and sends no chunk; after `maxWaitMinutes` (default 30) it is skipped. The run's subject `warmup/run` and the keeper (not a task) are used by no operation of an administrator (section 9). A unit test makes `giveWayKinds` exhaustive: it fails when a task kind is registered that is in neither the list nor the list of kinds that are known not to matter. | 3.12: start a bucket move, a rebalance, a failover, a table operation, an export and an import in turn while a run is going: the time from the start of each operation to the last chunk of the run is measured and is at most one slice plus one chunk (the bound, not "zero"), the operation is not delayed beyond its own time, the run continues afterwards; the same with the task table made unreadable (no chunk: fail closed) and with an online table operation started by SQL. 3.13: a standby made to lag, and one whose replay is held back, stop the chunks of its group. 3.14: the exhaustive-kinds test, also over the kinds of phase 19 once merged. |
 | **7. A budget.** **True wording:** the policies and the one-off runs of an instance may claim at most the budget of its running pool; a selection that does not fit is refused with the figures; no call of the feature evicts a page, but reading into a full pool displaces other pages, re-warming makes warm pages harder to evict than others, and the automatic prewarm is not bounded by the budget. | Section 13: the budget of an instance (of the **running** pool, never a staged one), the same arithmetic for a one-off run (section 7), the re-warm allowance per hour (section 12), the refusal of a policy that does not fit with the figures of every instance (409 `warm_budget_exceeded`), the state `overBudget` for a policy that no longer fits after a growth, the alert `warmBudgetExceeded`; **no call of the feature evicts a page** (no function that evicts or dirties is ever called; a policy over budget is not warmed at all, a whole policy is in or out). **What the rule does not promise, and the rule's wording now says so** (architecture section, ADR 0047 note): reading into a full pool displaces other pages by PostgreSQL's ordinary replacement, which no call can prevent; the budget bounds how much of the pool the warm set may take, not which pages are displaced (section 22). The automatic prewarm of part 2 is not bounded by the budget and on 19 also displaces pages (P6b, section 14). | 3.15: a selection above the budget is refused with the figures, and so is a one-off run above it; a bucket that arrives on a full node gives `overBudget` and the alert and no warming of the part that does not fit; the sum of warmed bytes of an instance never exceeds the budget (measured through `pg_buffercache` by relation); a table at its target for an hour costs zero blocks read by the keeper; under a workload larger than the rest of the pool the bytes re-read per hour stay under the allowance and the reason `evictedFasterThanWarmed` appears. |
 | **8. A failure stays inside the feature.** **True wording:** a failed warm-up fails no statement of a user and changes nothing; the feature uses connections, I/O and memory of the instance and of `kingresd` within stated caps. | A failure on an instance ends that instance's part of the run or pass with a recorded failure and the work goes on with the next instance (a run's task fails only when its own steps cannot read or write the system database); it sends nothing to a user session, changes nothing, raises `warmupFailing` after three consecutive failed passes of an instance, and the keeper waits `min(interval x 2^n, maxFailureBackoffMinutes)` after n consecutive failures. **The caps:** at most two sessions per instance (section 10); one inspect per server and one exact reading per instance and per server at a time (sections 8, 12); no list of relations in the leader's memory (section 10); a policy of more than `maxRelationsPerPolicy` relations is refused; the chunk session is renewed every 1000 relations; the re-warm allowance per hour (section 12). | 3.16: a refused connection, a killed session, an instance that restarts during a pass, a table with a broken index: user sessions are unaffected, the alert is raised, the back-off grows, a later success clears both. 3.16b: an instance at `max_connections` while a run goes: users lose no slot they had, and the monitor keeps its connection. 3.16c: a table with 50 000 relations on an instance: the memory of `kingresd` and of the sessions, and the lease renewals of the leader's primary during the pass, stay within their bounds. 3.16d: an administrator's task submitted during a run and during a keeper pass starts within seconds (the engine's loop is free, section 9). 3.16e: two exact readings asked at once: one runs. |
 | **9. Honest figures.** **True wording:** the share shown was read from the buffers at the time shown; nothing is estimated. | The console shows `residentBytes / expectedBytes`, both read (R5, and R4 or `relpages` for the expected size, marked when it is not exact), with `observedAt` and its age; "stale" when the keeper is dormant, paused or giving way and the reading is older than its interval; the intention (`targetPercent`) is shown next to it, never in its place; a policy below its target for longer than `alerts.belowTargetMinutes` raises `warmTableBelowTarget`. No figure is computed from what the keeper did (blocks it read) or estimated from statistics counters. | 3.17: evict a table by reading a larger one, the page shows the new share within one reading interval, `below target` and the alert follow; the figure of the page equals a direct query of the view; after the keeper stops the page shows the age and "stale"; a `VACUUM FULL` between the plan and the reading raises no false alert. |
-| **10. Roles and audit.** | `kingres_admin`: switches, settings, policies, the preview, advice apply and revert, WAL move; `kingres_ops`: start, pause, resume and stop a run, `pauseAllWarming`, refresh the report and the host report, compute an advice; `kingres_readonly`: every `GET`, which never reads a server (section 7). Every role of the contract's role list (`kingres_stats` too) is in the matrix. Every changing or running operation is in the audit log by its operation id (the closed enum `AuditAction`); the keeper's passes are audited by the non-operation event `warmupKeeperPass` once per pass that read at least one block (so an idle keeper writes nothing). | 3.18: a role matrix over every operation and every role (a table-driven test of the REST layer, as for the other tags); 3.19: every operation leaves one audit row with the actor, and a keeper pass leaves one row only when it worked; 3.18b: a reader that calls every `GET` in a loop causes no server call and no session. |
+| **10. Roles and audit.** | `kingres_admin`: switches, settings, the switch of Warm-up per database (which installs the extensions, M12), policies, the preview, advice apply and revert, WAL move; `kingres_ops`: start, pause, resume and stop a run, `pauseAllWarming`, refresh the report and the host report, compute an advice, the memory calculator with fresh figures; `kingres_readonly`: every `GET`, which never reads a server (section 7), and the memory calculator on stored figures. Every role of the contract's role list (`kingres_stats` too) is in the matrix. Every changing or running operation is in the audit log by its operation id (the closed enum `AuditAction`); the keeper's passes are audited by the non-operation event `warmupKeeperPass` once per pass that read at least one block (so an idle keeper writes nothing). | 3.18: a role matrix over every operation and every role (a table-driven test of the REST layer, as for the other tags); 3.19: every operation leaves one audit row with the actor, and a keeper pass leaves one row only when it worked; 3.18b: a reader that calls every `GET` in a loop causes no server call and no session. |
 
 ## 4. Pieces and where they live
 
@@ -364,8 +402,10 @@ New code is kept in new packages and new files; edits to files that phase 19 als
 |---|---|---|
 | `internal/warmup` | new package | Settings reader (`Settings.Read`, no process-wide copy), policy store (system database), the planner (queries R1 to R5), the supervisor (`GiveWay`, token bucket, slice controller), the keeper job, the report and the advice arithmetic, the dialer, alert checks, metrics |
 | `internal/warmup/local` | new package, runs on every server | The server side of the internal calls: opens sessions to its own instances through `Service.ServiceConnAt`, checks the two extensions with `extguard.Verify`, runs the catalog queries and the chunks, reads host files, never decides anything |
-| `internal/ops/memory.go`, `memory_tasks.go`, `walmove.go` | new files | The task definitions `memory.run`, `memory.apply`, `wal.move` (each with `Cancellable`), the `Prepare*` functions, the REST-facing methods that start a task with `RunNow` in a goroutine of their own |
-| `internal/instance/memory.go`, `walmove.go` | new files; `localsettings.go`, `managed.go`, `manager.go` edited | `MemoryPlan(share, profile, maxConnections)` (the one formula), `Profile`, `MemoryShare` and `Staged` fields of `ManagedSettings`; `work_mem` added to `DerivedDefaults`; `MemorySettings` becomes a wrapper for `balanced`; the adoption of a staged change at a requested restart; the WAL marker check in `Start` and the local recovery of a WAL move at the start of `kingresd` (section 17) |
+| `internal/ops/memory.go`, `memory_tasks.go`, `warmup_install.go`, `walmove.go` | new files | The task definitions `memory.run`, `memory.apply`, `warmup.install`, `wal.move` (each with `Cancellable`), the `Prepare*` functions, the REST-facing methods that start a task with `SubmitHeld` in a goroutine of their own, the term hook that resumes a move paused by the poll loop (section 9) |
+| `internal/instance/memory.go`, `memcalc.go`, `walmove.go` | new files; `localsettings.go`, `managed.go`, `manager.go` edited | `MemoryPlan(share, profile, maxConnections)` (the one formula) and `MemoryCalc` (the calculator of M15); `Profile`, `MemoryShare` and `Staged` fields of `ManagedSettings`; `work_mem` added to `DerivedDefaults`; `MemorySettings` becomes a wrapper for `balanced`; the adoption of a staged change at a requested restart; the WAL marker check in `Start`, the guard of the instances under a move, the retry of a refused start, and the local recovery of a WAL move at the start of `kingresd` (section 17) |
+| `internal/walprep` | new package | The checks of a WAL directory through one handle and `TakeOwnership`, the only code that raises `CAP_CHOWN` (section 17); the start-up code of `kingresd` that clears the ambient, inheritable and effective sets on every thread |
+| `internal/standby` | edited | The agent refuses to start, rebuild or remove an instance under a move; a rebuild keeps the instance's memory fields; a new instance on a server with shares gets the share of the calculator (section 13) |
 | `internal/pgconfig` | edited | The state of an instance lists its staged memory settings as pending, and the restart of `config.restart` asks the manager to adopt them (section 13) |
 | `internal/hostcheck` | new package | Reads `/proc/meminfo`, `/proc/sys/vm/*`, `/sys/kernel/mm/transparent_hugepage/*` and runs `postgres -C` on a scratch data directory for the planned huge page count |
 | `internal/internalapi`, `internal/wire` | edited | New calls in the call table (`Calls`, `handled`) and their types (section 8) |
@@ -376,7 +416,8 @@ New code is kept in new packages and new files; edits to files that phase 19 als
 | `kingres/api/openapi.yaml`, `internal/api` | edited | The contract of section 7 |
 | `web/src/pages/WarmupPage.vue`, `web/src/components/warmup/*`, `web/src/composables/useWarmup.ts` | new files | The page of section 18; edits to `TableDetailPage`, `ServerDetailPage`, `ThisServerPage`, `SetupPage`, the router and the navigation |
 | `internal/cli/commands_warmup.go` | new file | The commands of section 19 |
-| `kingres/packaging/host/kingres-memory-host.sh` | new file, installed owned by root, mode 0755, in a root-owned directory | The root script of section 16 (huge pages, and the `wal-path` drop-in of section 17); a packaging test runs the WAL setup and move under the real unit |
+| `kingres/packaging/host/kingres-memory-host.sh` | new file, installed owned by root, mode 0755, in a root-owned directory | The root script of section 16 (huge pages only) |
+| `kingres/packaging/deb/kingres.service` and the RPM unit | edited when step 13 is built (M14) | `ReadWritePaths=/var/lib/kingres -/mnt -/srv -/data`, `CapabilityBoundingSet=CAP_CHOWN`, `AmbientCapabilities=CAP_CHOWN`, `ProtectSystem=strict` unchanged; a packaging test runs the WAL setup and move under the real unit on both targets |
 | `internal/monitor` | edited | The runner on every server raises `walMoveIncomplete` and `walDirectoryUnrecognised` from local state, independent of every switch (section 20) |
 
 ## 5. Data model (system database)
@@ -445,16 +486,37 @@ CREATE TABLE kingres_cp.warm_observed (
     next_pass_not_before timestamptz,                        -- the back-off
     plan_signature   text,                                   -- md5 of the sorted OIDs of the plan, from the server: a change is a new plan
     cursor           jsonb,                                  -- {planSignature, ordinal, block} of an unfinished pass, kept on the leader's side; the list stays on the server
-    rewarm_hour      timestamptz,                            -- the hour of the re-warm allowance (section 12)
-    rewarm_bytes     bigint  NOT NULL DEFAULT 0,             -- bytes re-read in that hour
     PRIMARY KEY (policy_id, server_id, instance_id)
 );
 
--- Per-server overrides (budget, read limit). A row exists only for a server that has an override.
+-- What the keeper keeps per instance (not per policy): the re-warm allowance of the hour (section 12).
+CREATE TABLE kingres_cp.warm_instance (
+    server_id        text    NOT NULL,
+    instance_id      integer NOT NULL,
+    rewarm_hour      timestamptz,                            -- the hour of the re-warm allowance
+    rewarm_bytes     bigint  NOT NULL DEFAULT 0,             -- bytes re-read in that hour, over every policy of the instance
+    PRIMARY KEY (server_id, instance_id)
+);
+
+-- The databases for which an administrator switched Warm-up on (M12), and what the switch installed (section 14). A policy or a run of a database
+-- that has no row here, or a row with enabled false, is refused with warmup_database_off.
+CREATE TABLE kingres_cp.warm_database (
+    database_name    text    PRIMARY KEY,
+    enabled          boolean NOT NULL DEFAULT false,
+    state            text    NOT NULL CHECK (state IN ('installing', 'on', 'off', 'failed')),
+    reason           text,                                   -- for failed: a fixed key and the node it names
+    install_task_id  bigint,                                 -- kingres_cp.task.id of the last warmup.install
+    installed        jsonb   NOT NULL DEFAULT '[]',          -- [{server, instance, database, extension, schema, version, created: bool}]: what is there and what this switch created
+    changed_at       timestamptz NOT NULL DEFAULT now(),
+    changed_by       text    NOT NULL
+);
+
+-- Per-server overrides (budget, read limit, memory ceiling). A row exists only for a server that has an override.
 CREATE TABLE kingres_cp.warm_server_setting (
     server_id        text    PRIMARY KEY,
     budget_percent   integer CHECK (budget_percent IS NULL OR budget_percent BETWEEN 5 AND 90),
     read_limit_mb_s  integer CHECK (read_limit_mb_s IS NULL OR read_limit_mb_s BETWEEN 1 AND 1024),
+    ceiling_percent  integer CHECK (ceiling_percent IS NULL OR ceiling_percent BETWEEN 10 AND 60),   -- the memory ceiling of M15 for this server
     updated_at       timestamptz NOT NULL DEFAULT now(),
     updated_by       text    NOT NULL
 );
@@ -468,7 +530,7 @@ CREATE TABLE kingres_cp.warm_run (
     state            text    NOT NULL CHECK (state IN ('pending', 'running', 'paused', 'succeeded', 'partial', 'failed', 'canceled')),
     paused           boolean NOT NULL DEFAULT false,         -- the manual pause (not the task state)
     paused_at        timestamptz,                            -- a pause ends the run after limits.maxPauseMinutes (section 9)
-    pause_reason     text,                                   -- null, or leaderChanged when the task paused itself after a change of the leader (section 9)
+    pause_reason     text,                                   -- null, or claimedByLoop when the task paused itself after the poll loop claimed it (section 9)
     started_by       text    NOT NULL,                       -- a role
     started_at       timestamptz NOT NULL DEFAULT now(),
     finished_at      timestamptz,
@@ -517,15 +579,23 @@ CREATE TABLE kingres_cp.warm_run_relation (
 );
 ```
 
-**The exclusion triggers.** `memory.run` takes part in none of them: it only reads, and it gives way by its own rule 6, checked per table and per group.
-The same migration replaces the trigger functions `kingres_cp.task_exclusion()` (current text: 0016) and `kingres_cp.task_exclusion_preload()` (0046)
-with copies that also name the two kinds that touch instances (K21):
+**The exclusion triggers.** `memory.run` and `warmup.install` take part in none of them: a run only reads and gives way by its own rule 6, and an install
+is excluded from the extension tasks of its database by `ActiveFor`. The same migration replaces the trigger functions `kingres_cp.task_exclusion()`
+(current text: 0016) and `kingres_cp.task_exclusion_preload()` (0046) with copies that also name the two kinds that touch instances (K21):
 
-- `wal.move` is treated as `instance.stop` is today: it is refused while its instance's group is being failed over (KX004; its subject is the server, so
-  the function looks up the groups of the instances on that server), and a failover or a restore of the preferred primaries is refused while a `wal.move` is
-  pending, running or paused (KX005); it is treated as `config.restart` against the preload tasks (KX008/KX009); and, beyond what `instance.stop` has, it
-  excludes `rebalance`, `bucket.split` and `schema.move` both ways (codes KX001/KX002 with `wal.move` as the other kind), because a cut-over to or from a
-  stopped instance would hold the locks of distributed tables until it timed out. The cost of KX005 is stated in section 17 and is open point O20.
+- **`wal.move` and failover, narrowed to the groups of the server.** A `wal.move` is refused while a group that has an instance on its server is being
+  failed over (KX004, as for `instance.stop`; the function looks up the groups of the instances on that server). A failover or a restore of the preferred
+  primaries **of a group that has an instance on the server of a `wal.move`** is refused while that move is `pending` or `running` (KX005, with the same
+  states as today's rule for `instance.stop`, K21: a **paused** move refuses no failover); a failover of any other group is never refused by a move. This
+  is narrower than the cluster-wide rule of `instance.stop`, on purpose: a move lasts minutes, not seconds, and the automatic failover of a dead server
+  must not wait for it. A move that pauses itself after a change of the leader is resumed by the term hook without a person (section 9).
+- **`wal.move` and the operations on the same instances.** `instance.stop`, `instance.restart`, `instance.start` of an instance on the server of an
+  unfinished `wal.move` (any state, paused included), and `server.remove` and `server.leave` of that server, are refused (a new code, KX010), and
+  `wal.move` is refused while one of them is pending or running on that server. `config.restart` and `standby.reconcile` are not refused (they are
+  cluster-wide): their plans skip an instance that has a move's state file and say so (section 17, "The guard of the instances under a move").
+- `wal.move` is treated as `config.restart` against the preload tasks (KX008/KX009), and, beyond what `instance.stop` has, it excludes `rebalance`,
+  `bucket.split` and `schema.move` both ways (codes KX001/KX002 with `wal.move` as the other kind), because a cut-over to or from a stopped instance would
+  hold the locks of distributed tables until it timed out.
 - `memory.apply` is treated as `config.apply` against the preload tasks (KX008/KX009): both write the local settings of every instance.
 
 The table of the engine needs no change (section 9).
@@ -576,13 +646,13 @@ PostgreSQL**; the things that do (the memory of an instance, the preload list, t
 
 | Name | Type | Default | Level | Takes effect |
 |---|---|---|---|---|
-| `enabled` | bool | false | cluster | at once; off stops the reads of running runs and passes within one slice (normally at the next chunk) and makes the keeper dormant; it does not stop a submitted `memory.apply` or `wal.move` (section 9, point 4) |
+| `enabled` | bool | false | cluster | at once; off stops the reads of running runs and passes within one slice (normally at the next chunk) and makes the keeper dormant; it does not stop a submitted `memory.apply` or `wal.move` (section 9, point 5) |
 | `manual.enabled` | bool | false | cluster | at once. Manual runs, the size report, the table list |
 | `autoPrewarm.enabled` | bool | false | cluster | at once. Offers the preload change and the settings of the library on the page (section 14); it starts nothing |
 | `keeper.enabled` | bool | false | cluster | at once. The policies and the keeper |
 | `advice.enabled` | bool | false | cluster | at once. The advice and its apply |
 | `profiles.enabled` | bool | false | cluster | at once. Offers the profile choice on the server page and in the setup form; a profile that is stored stays in force when this is switched off |
-| `walMove.enabled` | bool | false | cluster | at once. The move of the WAL of an existing server (section 17). Separate from the master: switching `enabled` on never switches it on, and a move needs both. Switching either off refuses a new move; it does not stop a submitted one (section 9, point 4: a move that has stopped its instance is brought to its end or rolled back by the rules of section 17, never left half-done) |
+| `walMove.enabled` | bool | false | cluster | at once. The move of the WAL of an existing server (section 17). Separate from the master: switching `enabled` on never switches it on, and a move needs both. Switching either off refuses a new move; it does not stop a submitted one (section 9, point 5: a move that has stopped its instance is brought to its end or rolled back by the rules of section 17, never left half-done) |
 
 A part works only when `enabled` and its own switch are true. The host report has no switch of its own: it is under `enabled` (section 3, rule 1, point 9;
 open point O2).
@@ -614,8 +684,10 @@ settings under "Advanced". The ceiling of a chunk cannot be set above 5 s at all
 | Name | Type, range | Default | Level | Takes effect |
 |---|---|---|---|---|
 | `budget.budgetPercent` | int 5..90 (5..60) | 50 | cluster, override per server | at the next plan; a policy that no longer fits becomes `overBudget`; the budget is always of the **running** pool, a staged value is not counted |
-| `budget.maxSharedFractionOfPhysical` | int 10..90 percent | 40 | cluster | at the next advice (the guidance of the PostgreSQL documentation, section 13; new) |
-| `budget.osReservePercent` | int 0..50 | 10 | cluster | at the next advice: the part of the physical memory left to the operating system and the connections (new) |
+| `budget.serverMemoryCeilingPercent` | int 10..60 (10..50) | 50 | cluster, override per server (`warm_server_setting.ceiling_percent`) | at the next calculation: **the memory ceiling of M15**, the largest share of a server's physical memory that the shared buffers of all its instances together may take (section 13, "The memory calculator"); it cannot be set above 60 at all; an administrator may lower it freely; provisional until task 21. It replaces the earlier `maxSharedFractionOfPhysical` |
+| `budget.osReservePercent` | int 5..50 | 10 | cluster | at the next calculation: the part of the physical memory kept for the operating system and `kingresd` (the "reserve" of the calculator; at least 1 GiB whatever the percentage) |
+| `budget.backendWorkMemFactor` | int 1..8 | 2 | cluster | at the next calculation: how many `work_mem` one connection is counted for in the calculator's worst case (a statement with a sort and a hash); provisional |
+| `budget.backendBaseMegabytes` | int 1..64 | 8 | cluster | at the next calculation: the private memory counted for each connection besides its `work_mem`; provisional |
 
 ### Keeper (tasks 12 to 17)
 
@@ -660,7 +732,7 @@ the cluster). They take effect at the next plan.
 
 | Name | Type | Default | Where | Takes effect |
 |---|---|---|---|---|
-| `dataPaths.walDirectory` | absolute path or null | null | at the setup and the join (a contract field that exists); later the task `wal.move` | at the creation of the instance; for an existing server by the task |
+| `dataPaths.walDirectory` | absolute path of an existing directory below an allowed mount root (section 17), or null | null | at the setup and the join (a contract field that exists); later the task `wal.move` | at the creation of the instance; for an existing server by the task |
 | `walMove.stopWaitMinutes` | int 5..240 | 30 | cluster (`warmup`) | next move: how long the stop step waits for a requested shutdown to end before the task pauses (section 17; a shutdown is never reported as "not stopped" while it runs) |
 | `walMove.orphanMinutes` | int 2..120 | 10 | cluster (`warmup`), copied into the state file of a move at its start | next move: how long a server waits for the leader's next call after a phase of a move before it brings the move to a safe end by itself (section 17) |
 
@@ -679,50 +751,56 @@ with `items` and `nextCursor`; errors are `application/problem+json` with `Probl
 |---|---|---|---|---|
 | `GET /warmup` | `getWarmup` | readonly | 200 `WarmupOverview` | Works while off: `{enabled: false, parts, unfinished: {walMoves, memoryApplies, stagedMemory}}` and nothing is read from a server (the unfinished operations come from the system database, so that the page can show them while off) |
 | `GET /warmup/settings` | `getWarmupSettings` | readonly | 200 `WarmupSettings` | The document of section 6 with the per-server overrides |
-| `PATCH /warmup/settings` | `updateWarmupSettings` | admin | 200 `WarmupSettings` | Partial; nested objects merge; 400 `validation_failed` with the pointer; 422 `warmup_setting_conflict` (for example `chunkStatementTimeoutMs` below `chunkTargetMillis`); switching a part or the master off cancels the running runs and stops the keeper's passes of that part (their `detail` says "switched off"), closes the open alerts of that part with the reason "switched off" (except `walMoveIncomplete` and `walDirectoryUnrecognised`, section 20), and reconciles the scheduler; it does not touch a submitted `memory.apply` or `wal.move` (section 9, point 4); a value outside the tested range is accepted with a warning (section 6) |
+| `PATCH /warmup/settings` | `updateWarmupSettings` | admin | 200 `WarmupSettings` | Partial; nested objects merge; 400 `validation_failed` with the pointer; 422 `warmup_setting_conflict` (for example `chunkStatementTimeoutMs` below `chunkTargetMillis`); switching a part or the master off cancels the running runs and stops the keeper's passes of that part (their `detail` says "switched off"), closes the open alerts of that part with the reason "switched off" (except `walMoveIncomplete` and `walDirectoryUnrecognised`, section 20), and reconciles the scheduler; it does not touch a submitted `memory.apply` or `wal.move` (section 9, point 5); a value outside the tested range is accepted with a warning (section 6) |
 | `POST /warmup/pause-all` | `pauseAllWarming` | ops | 200 `WarmupOverview` | Body `{minutes}` (at most `limits.maxPauseMinutes`): stops every read of the feature at its next slice (the keeper's passes and every run) for that time, and nothing else: the page, the figures, the alerts and an unfinished WAL move or apply stay visible and reachable; `{minutes: 0}` ends it. The operator's "stop reading now", which the master switch is not |
 | `PUT /warmup/servers/{serverId}/settings` | `setServerWarmupSettings` | admin | 200 `ServerWarmupSettings` | `budgetPercent`, `readLimitMegabytesPerSecond`; `null` removes an override; 404 `not_found` |
 | `GET /warmup/report` | `getWarmupReport` | readonly | 200 `WarmupReport` | The last stored report, per server, per instance (section 13), with its time; **a `GET` never reads a server** |
 | `POST /warmup/report` | `refreshWarmupReport` | ops | 200 `WarmupReport` | Reads the servers now (the inspect call of section 8), with an exact reading of `pg_buffercache` when `exact` is true (default false); single flight (a second request while one runs gets its result); bounded by `timeoutSeconds` (default 30, at most 120) and by the session cap of section 10 (503 `warmup_busy` with `Retry-After`); an unreachable server is listed with `reachable: false`; part `manual` |
+| `GET /warmup/databases` | `listWarmupDatabases` | readonly | 200 `WarmupDatabasePage` | Per database: the switch, its state (`installing`, `on`, `off`, `failed` with the reason), and **what was installed**: per instance the extension, its schema and version, and whether this switch created it (M12); from the system database, no server is read |
+| `PUT /warmup/databases/{databaseName}` | `setWarmupDatabase` | admin | 202 `Task` or 200 `WarmupDatabase` | Body `{enabled}`. `true`: the task `warmup.install` (section 14), which installs the two extensions on every node where they are missing (**automatic, M12**: the switch is the administrator's consent) and switches the database on only when every node succeeded; 409 `extension_untrusted` (an existing installation fails the trust check: it is not taken over), 409 `operation_in_progress` (an extension task of the database runs); part `manual` or `keeper`. `false`: 200; the database is off for the phase, **nothing is removed**; reachable while the feature is off |
 | `GET /warmup/tables` | `listWarmTables` | readonly | 200 `WarmTablePage` | All policies with their state per instance; filters `database`, `state`, `binding`; `Limit`, `Cursor` |
 | `GET /databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/warm-policy` | `getWarmPolicy` | readonly | 200 `WarmPolicy` | 404 `not_found` when the table has no policy (and when the table does not exist: the `detail` says which) |
-| `PUT .../warm-policy` | `putWarmPolicy` | admin | 200 `WarmPolicy` | Creates or replaces; `revision` in the body for a replace (409 `revision_conflict`); 409 `warm_budget_exceeded` with `instances` (the figures) when the policy does not fit; 409 `table_not_warmable`; 409 `newest_not_supported` (the table is not range-partitioned on one column); 404 `not_found`; part `keeper` |
+| `PUT .../warm-policy` | `putWarmPolicy` | admin | 200 `WarmPolicy` | Creates or replaces; `revision` in the body for a replace (409 `revision_conflict`); 409 `warm_budget_exceeded` with `instances` (the figures) when the policy does not fit; 409 `table_not_warmable`; 409 `newest_not_supported` (the table is not range-partitioned on one column); 409 `warmup_database_off` (Warm-up is not switched on for the database: the page offers the switch); 404 `not_found`; part `keeper` |
 | `DELETE .../warm-policy` | `deleteWarmPolicy` | admin | 204 | Nothing is evicted; 404 `not_found` |
 | `POST .../warm-policy/preview` | `previewWarmPolicy` | admin | 200 `WarmPolicyPreview` | The relations (counts) and sizes per instance, the budget check, the room the budget leaves; writes nothing; reads the servers (inspect, no exact reading), single flight per table, under the session cap (503 `warmup_busy`); `kingres_admin` because it makes every server work and only an administrator can save a policy; part `keeper` |
 | `POST .../warm-policy/adopt` | `adoptWarmPolicy` | admin | 200 `WarmPolicy` | Re-binds a policy in state `tableChanged` or `tableMissing` to the table now at the name; 409 `policy_binding_ok` when there is nothing to adopt; 404 `not_found` |
-| `POST /warmup/runs` | `startWarmupRun` | ops | 202 `Task` | Body `WarmupRunRequest`; the task `memory.run`; 409 `warmup_run_in_progress` (the `detail` names it); 409 `warmup_no_target`; 409 `extension_missing` (a database in the scope lacks `pg_prewarm`, or an instance has no reading database with `pg_buffercache`: the `reasons` name the database and the install of the page, section 14); 409 `extension_untrusted` (the extension or its schema fails the trust check of K18: the `reasons` name the database, the extension and the failed check); part `manual` |
+| `POST /warmup/runs` | `startWarmupRun` | ops | 202 `Task` | Body `WarmupRunRequest`; the task `memory.run`; 409 `warmup_run_in_progress` (the `detail` names it); 409 `warmup_no_target`; 409 `warmup_database_off` (a database in the scope does not have Warm-up switched on); 409 `extension_missing` (an extension was removed by hand after the switch: the `reasons` name the database and node, and switching the database off and on again reinstalls it); 409 `extension_untrusted` (the extension or its schema fails the trust check of K18: the `reasons` name the database, the extension and the failed check); part `manual` |
 | `GET /warmup/runs` | `listWarmupRuns` | readonly | 200 `WarmupRunPage` | Newest first; filter `state` |
 | `GET /warmup/runs/{runId}` | `getWarmupRun` | readonly | 200 `WarmupRun` | With the items per instance and the first relations of the run (at most 2000); 404 |
 | `POST /warmup/runs/{runId}/pause` | `pauseWarmupRun` | ops | 200 `WarmupRun` | Sets `paused`; every instance waits at its next slice; the run ends canceled after `limits.maxPauseMinutes`; 409 `warmup_run_finished` |
-| `POST /warmup/runs/{runId}/resume` | `resumeWarmupRun` | ops | 200 `WarmupRun` | Clears `paused`; for a run whose task paused itself after a change of the leader (`pauseReason: leaderChanged`) it resumes the task and runs it in a goroutine of the handler (section 9) |
+| `POST /warmup/runs/{runId}/resume` | `resumeWarmupRun` | ops | 200 `WarmupRun` | Clears `paused`; for a run whose task paused itself after the poll loop claimed it (`pauseReason: claimedByLoop`, M13) it resumes the task and runs it in a goroutine of the handler, and resumes it again up to three times if the loop takes it once more (section 9, point 3) |
 | (cancel) | existing `POST /tasks/{taskId}/cancel` | as now | | The kind's `Cancellable` accepts it and the step is `Interruptible`, so the run ends within one slice; nothing new is needed |
 | `POST /warmup/advice` | `computeMemoryAdvice` | ops | 200 `MemoryAdvice` | Body `MemoryAdviceRequest` (`profile`, `budgetPercent`, `servers`, `reset`: propose the removal of the instance shares and keep the quota); a read: it asks every server and changes nothing; single flight, under the session cap (503 `warmup_busy`); part `advice` |
-| `POST /warmup/advice/apply` | `applyMemoryAdvice` | admin | 202 `Task` | Body `{adviceId, servers}`; the task `memory.apply`, which **stages** the values (section 13: nothing in a running instance changes, no reload); 409 `advice_stale` when an input changed since the advice (the advice carries a `revision` of every input); 409 `advice_cannot_fit` for a server the advice marked `cannotFit`; 409 `memory_override_present` (the Configuration page holds an override of `shared_buffers`, `effective_cache_size`, `maintenance_work_mem` or `work_mem`: `reasons` lists them); 422 with a field error of code `exceeds_memory` per server (the check of K3, run on the server) before anything is written |
+| `POST /warmup/memory/calculate` | `calculateMemory` | readonly; ops with `fresh` | 200 `MemoryCalculation` | **The memory calculator (M15)**: body `{servers|null, changes: {quotaMegabytes|null, profile|null, custom|null, shares|null, policies: [{database, schema, table, options}]|null}, fresh: bool}`; computes, per server and instance, `taken`, `backends`, `reserve`, `left` against the ceiling and the physical memory, and what would be refused and why (section 13), **from the figures already collected** (the last report; nothing is read from a server and nothing is written). `fresh: true` first refreshes the report (the same single-flight read as `refreshWarmupReport`, so it needs `kingres_ops`, 503 `warmup_busy` under the cap). Reachable while the feature is off (it starts nothing) |
+| `POST /warmup/advice/apply` | `applyMemoryAdvice` | admin | 202 `Task` | Body `{adviceId, servers}`; the task `memory.apply`, which **stages** the values (section 13: nothing in a running instance changes, no reload) after the calculator of M15 accepted them for every server concerned (409 `memory_ceiling_exceeded` or `memory_overcommitted` with the figures of every server); 409 `advice_stale` when an input changed since the advice (the advice carries a `revision` of every input); 409 `advice_cannot_fit` for a server the advice marked `cannotFit`; 409 `memory_override_present` (the Configuration page holds an override of `shared_buffers`, `effective_cache_size`, `maintenance_work_mem` or `work_mem`: `reasons` lists them); 422 with a field error of code `exceeds_memory` per server (the check of K3, run on the server) before anything is written |
 | `POST /warmup/memory/revert` | `revertStagedMemory` | admin | 202 `Task` | Body `{servers}` (null: every server); the task `memory.apply` in its revert mode: removes the staged record of each instance, so the instance keeps the values it runs; 409 `nothing_staged`; an instance that was restarted meanwhile has no staged record (its values were taken up) and is listed as such |
 | `GET /warmup/autoprewarm` | `getAutoPrewarm` | readonly | 200 `AutoPrewarmState` | `libraryInList`, `loaded` per server, the worker slots needed and available, the two settings and their values per server, the cost of a dump, `restartPending`; from what the last light probe and report stored, with its time (no server is read); part `autoPrewarm` |
 | `GET /warmup/hosts` | `getHostReport` | readonly | 200 `HostReport` | Per server: huge pages and host memory settings (section 16); the stored report with its time (no server is read) |
 | `POST /warmup/hosts` | `refreshHostReport` | ops | 200 `HostReport` | Reads now; single flight; the planned figures start a scratch `postgres -C` on each server (section 16) |
-| `POST /servers/{serverId}/wal-directory/move` | `moveWalDirectory` | admin | 202 `Task` | Body `{directory, acknowledgeDowntime, acknowledgePrimaryOutage}` (the last required only for a primary without a ready standby, section 17); task `wal.move`, subject `server/<id>`; parts `enabled` and `walMove` (409 `warmup_disabled` naming the part); 400 `validation_failed` (a path, `acknowledgeDowntime` false); 409 `operation_in_progress` (also the exclusions of section 5); 409 `wal_directory_unusable` (the checks of section 17, with `reasons`: `outside_service_paths`, `filesystem_not_supported`, `wal_device_too_small`, `wal_move_slot_risk`, `selinux_context` and the path reasons); 409 `wal_move_system_database` (an instance of the server holds the system database of the control plane: hand that role over first); 409 `wal_move_switchover_required` (an instance of the server is the primary of a group that has a ready standby: switch over first); 422 `unsupported_operation` on a server that has no instance |
+| `POST /servers/{serverId}/wal-directory/move` | `moveWalDirectory` | admin | 202 `Task` | Body `{directory, acknowledgeDowntime, acknowledgePrimaryOutage}` (the last required only for a primary without a ready standby, section 17); task `wal.move`, subject `server/<id>`; parts `enabled` and `walMove` (409 `warmup_disabled` naming the part); 400 `validation_failed` (a path, `acknowledgeDowntime` false); 409 `operation_in_progress` (also the exclusions of section 5); 409 `wal_directory_unusable` (the checks of section 17, with `reasons`: `outside_allowed_roots`, `not_empty`, `cannot_list`, `same_device_as_data`, `filesystem_not_supported`, `wal_device_too_small`, `capability_missing`, `selinux_context` and the path reasons; the slot risk is measured by the step `Check the plan` and is a failure of the task with the code `wal_move_slot_risk`, not an answer of this call); 409 `wal_move_system_database` (an instance of the server holds the system database of the control plane: hand that role over first); 409 `wal_move_switchover_required` (an instance of the server is the primary of a group that has a ready standby: switch over first); 422 `unsupported_operation` on a server that has no instance |
 | `POST /setup/memory-check` | `checkSetupMemory` | setup token (as `checkSetupToken`; lists 429) | 200 `SetupMemoryCheck` | Body `{memoryQuota, walDirectory}`: the WAL check of section 17 (`reasons`, `warnings`) and the huge-page figures of section 16 for this machine; local, reads only, no cluster needed |
 | `GET /servers/{serverId}/wal-directory` | `getWalDirectory` | readonly | 200 `WalDirectoryState` | The WAL directory of each instance of the server, its file system type and marker state, free space against the computed need, size of the WAL, the state of an unfinished move. The one `GET` that asks a server: that one server, file metadata only (no session), single flight per server and cached 10 s. **Reachable while the feature is off** (no part required), like the resume and the cancel of a move |
 
 Changed operations (additive): `updateThisServerSettings` accepts `memoryQuota.profile` and `memoryQuota.custom` (staged for every instance of the server,
-section 13); `getThisServerSettings` returns them, the staged values with `restartRequired` per setting, and `dataPaths.walDirectory`; the two setup
+section 13; a request that carries a profile is staged **whole**, its quota included, so that no start takes half of it; a request with a quota alone
+behaves as in 0.2.0; the calculator's refusals apply only to a request that carries a profile or touches a server with shares or a staged change); `getThisServerSettings` returns them, the staged values with `restartRequired` per setting, and `dataPaths.walDirectory`; the two setup
 operations accept `memoryQuota.profile` and `dataPaths.walDirectory` (no longer 422 `unsupported`). The description of `MemoryQuota.totalMegabytes`,
 which says "divided among its instances", is corrected: today every instance of the server derives its memory from the whole quota (K2), and the division
 is made only by the shares of section 13.
 
 ### Schemas (in brief)
 
-- `WarmupSettings`: `{enabled, generation (read-only), manual: {enabled}, autoPrewarm: {enabled}, keeper: {enabled, intervalSeconds, probeSeconds, maxPassMinutes, afterStartDelaySeconds, bufferReadIntervalSeconds, bufferReadSecondsPerGiB, bufferReadTimeoutSeconds, maxRewarmMegabytesPerHour, events: {start, promotion, moveEnd, newPartition}, warmStandbys, warmSyncApplyStandbys, hysteresisPercent, maxFailureBackoffMinutes}, advice: {enabled}, profiles: {enabled}, walMove: {enabled, stopWaitMinutes, orphanMinutes}, limits: {readLimitMegabytesPerSecond, chunkBlocks, chunkTargetMillis, chunkStatementTimeoutMs, lockTimeoutMs, sliceMillis, maxStandbyLagBytes|null, maxReplayDelayMillis, maxRelationsPerPolicy, hours: [RebalanceWindow], maxWaitMinutes, maxPauseMinutes}, budget: {budgetPercent, maxSharedFractionOfPhysical, osReservePercent}, alerts: {belowTargetMinutes}, runRetentionDays, pausedUntil|null (read-only, `pauseAllWarming`), servers: [ServerWarmupSettings]}`; every member has the range of section 6; the update schema has every member optional and `additionalProperties: false`; an answer lists `warnings` for values outside the tested ranges.
+- `WarmupSettings`: `{enabled, generation (read-only), manual: {enabled}, autoPrewarm: {enabled}, keeper: {enabled, intervalSeconds, probeSeconds, maxPassMinutes, afterStartDelaySeconds, bufferReadIntervalSeconds, bufferReadSecondsPerGiB, bufferReadTimeoutSeconds, maxRewarmMegabytesPerHour, events: {start, promotion, moveEnd, newPartition}, warmStandbys, warmSyncApplyStandbys, hysteresisPercent, maxFailureBackoffMinutes}, advice: {enabled}, profiles: {enabled}, walMove: {enabled, stopWaitMinutes, orphanMinutes}, limits: {readLimitMegabytesPerSecond, chunkBlocks, chunkTargetMillis, chunkStatementTimeoutMs, lockTimeoutMs, sliceMillis, maxStandbyLagBytes|null, maxReplayDelayMillis, maxRelationsPerPolicy, hours: [RebalanceWindow], maxWaitMinutes, maxPauseMinutes}, budget: {budgetPercent, serverMemoryCeilingPercent, osReservePercent, backendWorkMemFactor, backendBaseMegabytes}, alerts: {belowTargetMinutes}, runRetentionDays, pausedUntil|null (read-only, `pauseAllWarming`), servers: [ServerWarmupSettings]}`; every member has the range of section 6; the update schema has every member optional and `additionalProperties: false`; an answer lists `warnings` for values outside the tested ranges.
 - `WarmPolicy`: `{id, database, schema, table, options: {enabled, indexes, toast, newestPartitions|null, priority, targetPercent, standbys|null}, binding: {state: ok|tableMissing|tableChanged, boundOid, boundSignature, nowOid|null, nowSignature|null, sameColumns|null, checkedAt}, state (the worst over the instances), instances: [WarmInstanceState], revision, createdAt, createdBy, updatedAt, updatedBy}`.
 - `WarmInstanceState`: `{serverId, instanceId, role, state: unknown|off|absent|warming|warm|belowTarget|overBudget|waiting|tableMissing|tableChanged|failed, reason|null, relations, expectedBytes, expectedExact, residentBytes|null (always read from the buffers), observedAt|null, stale (true when the keeper is dormant, paused or giving way and the reading is older than its interval), targetPercent, lastPassAt|null, lastPassReason|null, nextPassNotBefore|null}`. `state` is `warm` when the share is at least `targetPercent`, `belowTarget` below it.
 - `WarmupRunRequest`: `{policyIds: [int]|null, tables: [{database, schema, table}]|null, serverIds: [string]|null, force: bool}`; both lists null means every enabled policy; `tables` without a policy warms that table once with the default options (a one-off run), **after the same checks as a policy**: the refused kinds of tables (`table_not_warmable`), the relation cap, and the budget arithmetic of section 13 with the one-off table counted as a policy of the lowest priority on every instance (`D_i + size <= Budget_i` of the running pool, the same 409 `warm_budget_exceeded` with the figures); `force` only skips the hours window and the hysteresis, never a safety rule.
 - `WarmupRun`: `{id, taskId, state, paused, pauseReason|null, startedBy, startedAt, finishedAt|null, totals: {relations, blocksRead, secondsReading, chunks, chunksLocked, chunksTimeout, secondsGaveWay}, items: [{serverId, instanceId, role, state, relations, blocksRead, millis, skippedLocked, waitingReason|null, errorCode|null}], relations: [{serverId, instanceId, relation, kind, blocksTotal, blocksRead, millis, outcome}]|null}`.
 - `WarmupReport`: `{generatedAt, exact, servers: [{serverId, name, reachable, physicalMemoryMegabytes, quotaMegabytes, profile, memoryOverrides: [string], restartPending, adviceStale, instances: [InstanceMemory], hugePages: HugePagesInfo}], warmSet: {bytes, fits}}`; `InstanceMemory`: `{instanceId, role, shardGroupId, sharedBuffersBytes, effectiveCacheSizeBytes, maintenanceWorkMemBytes, workMemBytes, shareMegabytes|null, staged: [{setting, current, staged, restartRequired: true}]|null, budgetBytes, warmSetBytes, warmSetExact, fits, buffers: {used, unused, dirty, pinned, averageUsage}|null, residentWarmBytes|null, observedAt|null, postmasterStartedAt, autoPrewarm: {loaded, workerRunning}}`.
-- `MemoryAdvice`: `{adviceId, revision, generatedAt, assumptions: {budgetPercent, maxSharedFractionOfPhysical, profile}, servers: [{serverId, current: {quotaMegabytes, profile}, proposed: {quotaMegabytes, profile, instances: [{instanceId, shareMegabytes, sharedBuffersBytes, effectiveCacheSizeBytes, maintenanceWorkMemBytes}]}, canFit, cannotFit: [{reason, detail}], needsRestart, changes}], summary}`. `cannotFit.reason` is one of `exceeds_physical_memory`, `exceeds_shared_fraction`, `single_instance_too_large`, `unreachable`, `override_present`, `quota_range`.
+- `MemoryAdvice`: `{adviceId, revision, generatedAt, assumptions: {budgetPercent, serverMemoryCeilingPercent, profile}, servers: [{serverId, current: {quotaMegabytes, profile}, proposed: {quotaMegabytes, profile, instances: [{instanceId, shareMegabytes, sharedBuffersBytes, effectiveCacheSizeBytes, maintenanceWorkMemBytes, workMemBytes}]}, calculation: ServerMemoryCalculation, canFit, cannotFit: [{reason, detail}], needsRestart, changes}], summary}`. `cannotFit.reason` is one of `exceeds_physical_memory`, `exceeds_ceiling`, `overcommitted`, `single_instance_too_large`, `unreachable`, `override_present`, `quota_range`.
+- `MemoryCalculation`: `{generatedAt, figuresObservedAt, servers: [ServerMemoryCalculation]}`; `ServerMemoryCalculation`: `{serverId, physicalBytes, ceilingPercent, ceilingBytes, now: MemoryFigures, after: MemoryFigures, aboveCeilingNow, refused: [{reason: memory_ceiling_exceeded|memory_overcommitted, detail}], instances: [{instanceId, role, sharedBuffersBytes, backendsBytes, workMemBytes, maxConnections, after: {sharedBuffersBytes, backendsBytes}}]}`; `MemoryFigures`: `{takenBytes, backendsBytes, reserveBytes, leftBytes}`.
+- `WarmupDatabase`: `{database, enabled, state, reason|null, installed: [{serverId, instanceId, extension, schema, version, createdBySwitch}], changedAt, changedBy, taskId|null}`.
 - `HugePagesInfo`: `{hugePagesSetting, status: on|off|unknown, instances: [{instanceId, neededPages|null, plannedPages|null, plannedSource: scratch|none}], host: {pageSizeKiB, total, free, reserved, surplus}|null, thp: {enabled, defrag}|null, swappiness|null, overcommitMemory|null, overcommitRatio|null, recommendations: [{key, current, recommended, text}], script: {present}}`.
-- `WalDirectoryState`: `{serverId, directory|null, filesystemType|null, instances: [{instanceId, walPath, walBytes, linkTarget|null, marker: ok|missing|mismatch|null}], freeBytes|null, sameDeviceAsData|null, move: {taskId, phase, instanceId|null, state, pointOfNoReturnPassed}|null}`.
+- `WalDirectoryState`: `{serverId, directory|null, allowedRoots: [string], filesystemType|null, deviceChanged (a warning: the device number differs from the one recorded, which can happen at a reboot and refuses nothing), capabilityAvailable, instances: [{instanceId, walPath, walBytes, linkTarget|null, marker: ok|missing|mismatch|null}], freeBytes|null, neededBytes|null, sameDeviceAsData|null, move: {taskId, phase, instanceId|null, state, pointOfNoReturnPassed}|null}`.
 
 ### Problem codes added (all additive)
 
@@ -731,14 +809,20 @@ is made only by the shares of section 13.
 `extension_untrusted` (409), `warmup_busy` (503 with `Retry-After`: the session cap of an instance or a single-flight reading), `advice_stale` (409), `advice_cannot_fit` (409), `memory_override_present` (409), `memory_shares_present` (409, from
 `updateThisServerSettings`), `memory_change_staged` (409, from `updateThisServerSettings` when a quota change meets a staged change: revert or restart
 first), `nothing_staged` (409), `preload_worker_slots` (409, from `setPreloadLibraries` and `checkPreloadLibraries`), `wal_directory_unusable` (409),
-`wal_move_system_database` (409), `wal_move_switchover_required` (409). Existing codes reused: `not_found`, `operation_in_progress`, `extension_missing`,
-`validation_failed`, `unsupported_operation`, `server_requirement_missing`. `exceeds_memory` stays what it is, the code of a field error inside a 422 (K17).
+`wal_move_system_database` (409), `wal_move_switchover_required` (409), `warmup_database_off` (409), `memory_ceiling_exceeded` (409: the change would
+raise the shared buffers of a server above its ceiling; with the figures), `memory_overcommitted` (409: after the change, taken + backends + reserve would
+exceed the physical memory of a server and the change raises that sum; with the figures). Existing codes reused: `not_found`, `operation_in_progress`,
+`extension_missing`, `validation_failed`, `unsupported_operation`, `server_requirement_missing`. `exceeds_memory` stays what it is, the code of a field
+error inside a 422 (K17). Codes of a task's result (`Task.error.code` or a warning of the task, not problem codes): `wal_move_slot_risk`,
+`wal_move_rolled_back`, `memory_change_rolled_back` (section 13, step 5), `warmup_install_failed` (with the node).
 
-New members. `TaskKind`: `memory.run`, `memory.apply`, `wal.move`. `AlertKind`: `warmTableBelowTarget`, `warmBudgetExceeded`, `warmupFailing`,
-`walMoveIncomplete`, `walDirectoryUnrecognised` (section 20). `AuditAction`: the operation ids above that change or run something (`updateWarmupSettings`,
-`setServerWarmupSettings`, `putWarmPolicy`, `deleteWarmPolicy`, `adoptWarmPolicy`, `startWarmupRun`, `pauseWarmupRun`, `resumeWarmupRun`,
-`applyMemoryAdvice`, `revertStagedMemory`, `pauseAllWarming`, `moveWalDirectory`, `refreshWarmupReport`, `refreshHostReport`) and the non-operation events
-`warmupKeeperPass` and `walMoveLocalRecovery` (a server ended a move by itself, section 17). `AlertSubject` is unchanged: the subjects of section 20 use
+New members. `TaskKind`: `memory.run`, `memory.apply`, `warmup.install`, `wal.move`. `AlertKind`: `warmTableBelowTarget`, `warmBudgetExceeded`,
+`warmupFailing`, `walMoveIncomplete`, `walDirectoryUnrecognised` (section 20). `AuditAction`: the operation ids above that change or run something
+(`updateWarmupSettings`, `setServerWarmupSettings`, `setWarmupDatabase`, `putWarmPolicy`, `deleteWarmPolicy`, `adoptWarmPolicy`, `startWarmupRun`,
+`pauseWarmupRun`, `resumeWarmupRun`, `applyMemoryAdvice`, `revertStagedMemory`, `pauseAllWarming`, `moveWalDirectory`, `refreshWarmupReport`,
+`refreshHostReport`) and the non-operation events `warmupKeeperPass`, `walMoveLocalRecovery` (a server ended a move by itself, section 17),
+`warmupExtensionInstalled` and `warmupExtensionRemoved` (one per extension and node that `warmup.install` created or undid, with the database, the schema
+and the instance, M12) and `walDirectoryTakenOver` (the path, the device and the previous owner of a directory whose owner `kingresd` changed, M14). `AlertSubject` is unchanged: the subjects of section 20 use
 its existing segments and put the instance in `aspect`.
 
 **Which tables a policy refuses (`table_not_warmable`).** A view, a foreign table, a sequence, a temporary table, a table of the schemas `kingres`, `kingres_cp`,
@@ -752,7 +836,7 @@ it and the policy would warm nothing: **[Recommendation]** O8). A distributed ta
 **Why not only `ApplyLocal`.** `POST /apply` (K8) carries a kind and returns an error and nothing else, which suits writes (a list, a file) and not the
 reads that this phase is mostly made of (what exists on the instance, how much of it is in the buffers, what a slice read). The calls below are new entries of
 the call table with policy `LeaderOnly`, their own request and response types in `internal/wire`, `strictJSON` input, and no field that carries SQL text or a program
-name, and no path except the WAL directory of section 17 (checked by `validateDirectoryPath`). The internal protocol version stays 1 (new calls only, as
+name, and no path except the WAL directory of section 17 (checked by `validateDirectoryPath` and below an allowed mount root). The internal protocol version stays 1 (new calls only, as
 phase 13 did). The set stays closed because each call has a fixed purpose and a fixed list of statements inside `warmup/local` (the allowed statements of rule 4, a
 constant checked by `sqlcheck`); an instance is named by its port and checked against the instances of the server; a table is named by a policy id and its name, the relations are resolved by the server itself, and the server
 verifies each relation with R3 before it uses it. `memory.apply` is not a new kind of `ApplyLocal` because it has to return what it staged.
@@ -767,11 +851,13 @@ of its own whose `Timeout` is the request's bound plus 10 s (at most 130 s), bec
 | Call | Policy | Input | Output | Idempotent |
 |---|---|---|---|---|
 | `POST /warmup/inspect` | `LeaderOnly` | `{databases: [{name, policies: [{policyId, schema, table, options}]}], exact, readBuffers}` | per instance of the server: `{instanceId, port, role, group, inRecovery, postmasterStartedAt, settings: {shared_buffers, effective_cache_size, maintenance_work_mem, work_mem, max_connections, max_worker_processes, huge_pages, huge_pages_status, shared_memory_size_in_huge_pages, block_size} (from pg_settings: setting and unit, never the text of SHOW), staged, extensions: [{database, name, state: installed\|absent\|untrusted, schema\|null, reason\|null, publicExecute}], buffers: summary or null, autoPrewarm: {loaded, workerRunning}, policies: [{policyId, root: {oid, dboid, relkind, signature}\|null, relations, bytes, bytesExact, planSignature, residentBytes\|null, refused: code\|null}]}` | Yes: reads only |
-| `POST /warmup/slice` | `LeaderOnly` | `{runId or passId, instanceId, port, deadlineMillis (at most 5000), limits: {readLimit, chunkBlocks, chunkTargetMillis, statementTimeoutMs, lockTimeoutMs}, policies: [{policyId, database, schema, table, options}] (in the order of priority, only those in budget), cursor: {policyId, planSignature, ordinal, block}\|null}` | `{cursor\|null (null: the plan is done), blocksRead, millis, chunks, chunksLocked, chunksTimeout, parked: [policyId], outcomes: [{policyId, ordinal, relation, kind, blocksTotal, blocksRead, outcome}] (at most 64, for the display of a run), stop: reason or null}` | Yes: a slice that is repeated reads the same blocks again (a cost, no harm) |
+| `POST /warmup/slice` | `LeaderOnly` | `{runId or passId (a pass of the keeper is named by a random 64-bit id that the leader makes when it starts the pass and keeps in memory; it lives only as long as the pass), instanceId, port, deadlineMillis (at most 5000), limits: {readLimit, chunkBlocks, chunkTargetMillis, statementTimeoutMs, lockTimeoutMs}, policies: [{policyId, database, schema, table, options}] (in the order of priority, only those in budget), cursor: {policyId, planSignature, ordinal, block}\|null}` | `{cursor\|null (null: the plan is done), blocksRead, millis, chunks, chunksLocked, chunksTimeout, parked: [policyId], outcomes: [{policyId, ordinal, relation, kind, blocksTotal, blocksRead, outcome}] (at most 64, for the display of a run), stop: reason or null}` | Yes: a slice that is repeated reads the same blocks again (a cost, no harm) |
 | `POST /warmup/stop` | `LeaderOnly` | `{runId or passId, or all: true}` | `{}` | Yes: sets a flag that the slice reads before each chunk; the flag is forgotten when the slice ends (`all` is used by `pauseAllWarming` and by a switch going off) |
 | `POST /memory/stage` | `LeaderOnly` | `{mode: stage\|revert, instances: [{instanceId, port, quotaMegabytes, shareMegabytes or null, profile, custom or null}]}` | `{instances: [{instanceId, staged: [{setting, current, staged}], restartRequired}]}`; errors: 422 with a field error `exceeds_memory` and the memory of the machine (K3), `invalid_value` | Yes: writes the same staged record (or removes it); **writes no configuration file and sends no signal to the instance** |
 | `POST /host/report` | `LeaderOnly` | `{plannedSharedBuffers: [{instanceId, bytes}]}` | the server's part of `HugePagesInfo` (reads `/proc` and `/sys`; `pg_settings` of the running instances; `postgres -C` only on a scratch data directory for the planned numbers, section 16) | Yes: reads only (the scratch directory is its own and is removed) |
-| `POST /wal/check` | `LeaderOnly` | `{directory}` | `{ok, reasons: [{code, text}], warnings, freeBytes, neededBytes, sameDevice, existsEmpty, filesystemType, insideServicePaths}` | Yes: reads only (creates and removes one test file in an existing directory, as `checkDirectory` does) |
+| `POST /warmup/install` | `LeaderOnly`, and in `fenceRequired` | `{database, phase: check\|create\|undo, extensions: [pg_prewarm\|pg_buffercache], instanceId, port}` | `{installed: [{extension, schema, version, created}], reason\|null}` | Yes: `check` reads only; `create` creates only what is missing (the schema, the extension, the revoke and grant) and reports what it created; `undo` drops only what this install created (section 14) |
+| `POST /wal/check` | `LeaderOnly` | `{directory}` | `{ok, reasons: [{code, text}], warnings, freeBytes, neededBytes, sameDevice, existsEmpty, filesystemType, allowedRoot\|null, owner, capabilityAvailable}` | Yes: reads only (it opens the directory without following links and lists it; it creates nothing and changes no owner) |
+| `POST /wal/prepare` | `LeaderOnly`, and in `fenceRequired`; sent only by the step of an operation an administrator started (the setup or join of a server, `wal.move`) | `{directory}` | `{ok, reasons, previousOwner, device, filesystemType, rootMarker}` | Yes: runs the checks of `wal/check` again on one handle of the directory and, when they pass and the directory is not yet owned by `kingres`, takes ownership of that one directory (the only use of `CAP_CHOWN`, section 17), then writes the root marker; a second call finds it prepared and changes nothing |
 | `POST /wal/move` | `LeaderOnly`, and in `fenceRequired` (every phase that changes something carries the fence header of the task run, as the failover calls do) | `{phase: prepare, stop, copy, swap, start, verify, cleanup, rollback or status; instanceId, port, run}`; **only `prepare` carries `directory`**: every later phase reads the target from the state file and accepts no path | `{phase, state, detail, pointOfNoReturnPassed}` at once; a phase that takes time (stop, copy, start) runs in a goroutine of the server's `kingresd` and the leader polls with `status` every 2 s | Yes, by the state file of section 17: every phase inspects what exists and does only what the state says is missing |
 
 The tasks and the keeper use these calls through `peerclient.Do` from the leader. The leader reaches its own server in-process, as `ApplyLocal` does for the
@@ -779,50 +865,73 @@ leader's own part.
 
 ## 9. Tasks
 
-Three new members of `TaskKind`: `memory.run` (a run that an administrator or an operator starts), `memory.apply` and `wal.move`. **A pass of the keeper
-is not a task** (section 12): it is work of the keeper's scheduler job on the leader, bounded by the leader's term, with its progress in `warm_observed`.
-That keeps the task list and the audit free of a row per pass, keeps the keeper independent of a paused or running manual run, and keeps the engine's poll
-loop out of it. `memory.run` takes part in no exclusion trigger; `wal.move` and `memory.apply` do (section 5, K21). No existing task kind is changed except
-that the `ActiveFor` lists of `preload.update`, `config.apply` and `config.restart` (`ext_preload.go` `PreparePreloadUpdate`) gain `memory.apply`, and
-`preloadHazardKinds` gains `wal.move`. **The engine is not changed.**
+Four new members of `TaskKind`: `memory.run` (a run that an administrator or an operator starts), `memory.apply`, `warmup.install` (the install of
+the two extensions when Warm-up is switched on for a database, M12, section 14) and `wal.move`. **A pass of the keeper is not a task** (section 12): it
+is work of the keeper's scheduler job on the leader, bounded by the leader's term, with its progress in `warm_observed`. That keeps the task list and the
+audit free of a row per pass, keeps the keeper independent of a paused or running manual run, and keeps the engine's poll loop out of it. `memory.run`
+and `warmup.install` take part in no exclusion trigger; `wal.move` and `memory.apply` do (section 5, K21). No existing task kind is changed except that
+the `ActiveFor` lists of `preload.update`, `config.apply` and `config.restart` (`ext_preload.go` `PreparePreloadUpdate`) gain `memory.apply`, and
+`preloadHazardKinds` gains `wal.move`. **The engine is not changed (M13).**
 
 **How the tasks run, and why they cannot hold up the cluster (K9).** The leader's engine has one poll loop that runs one claimed task to its end before it
-claims the next. So:
+claims the next, and it claims any `pending` task. So:
 
-1. **Every task of the phase is started by `RunNow` in a goroutine of its own** (the pattern of `ops/databases.go:172`): the handler of the REST operation
-   submits the task and runs it in a new goroutine, never through the poll loop. A run of an hour does not hold any other task.
-2. **A task that a new leader takes over is claimed by the poll loop and must not run long there.** The phase's goroutine passes a marker in the context it
-   gives to `RunNow` (`warmup.detached`; the step's context is derived from it, K9). A long step that finds no marker was claimed by the poll loop and does
-   only a short thing: `memory.run` and `wal.move` **pause themselves** (`task.Pause` with the note "the manager leader changed; resume to continue",
-   `warm_run.pause_reason = leaderChanged`) within one second; the running work on the servers stops by itself (a slice ends by its deadline; a WAL phase
-   ends at its boundary and then follows the server's own rules, section 17). The resume (`resumeWarmupRun`, the resume of the task page for `wal.move`)
-   runs `Resume` and then `RunNowID` in a goroutine with the marker (the pattern of `ops/dbimport_service.go:1909-1922`), and the task continues where it
-   stopped: a run at the cursor of each instance (`warm_run_item.cursor`), a move at the phase its state file names. `memory.apply` has only short steps and
-   runs to its end wherever it is claimed. **[Needs verification]** by a unit test of the engine (T-E1): a value in the context given to `RunNow` reaches
-   `Step.Run`, and a task claimed by `RunOnce` has none.
-3. **Cancel works inside a step.** Each kind has a `Cancellable` (without it the engine ignores `Interruptible`, K9): `memory.run` always; `memory.apply`
-   before its first stage step; `wal.move` until the stop of its first instance has been requested. Every waiting or slicing step is `Interruptible`.
-4. **A switch stops starting, never finishing** (rules 1 and 2). `memory.run` reads the switch at its start and in every slice and ends canceled when it
-   is off (a run only reads; ending it leaves nothing half-done). `memory.apply` and `wal.move` read the switch **only in their `Prepare*`**; once
-   submitted, no step of theirs tests it, and switching off neither cancels nor pauses them: `memory.apply` finishes staging (or is reverted by an
-   administrator), and `wal.move` is brought to its end or to its rollback by the rules of section 17. Their pages, their resume and their cancel stay
-   reachable while the feature is off (section 18).
+1. **Every task of the phase is started by `SubmitHeld`** (which creates the task and claims it under the engine's `claimMu`, so the poll loop cannot take
+   it in between, K9) and run with the returned function in a goroutine of its own, never through the poll loop. A run of an hour does not hold any other
+   task, and a start never races the loop.
+2. **A task that the poll loop claims must not run long there.** The phase's goroutine passes a marker in the context it gives to the run function
+   (`warmup.detached`; the step's context is derived from it, K9). A long step that finds no marker was claimed by the poll loop (after a change of the
+   leader, after a restart of the leader's `kingresd`, or by the race of point 3) and does only a short thing, within one second:
+   - **`memory.run` pauses itself** (M13): `task.Pause` with the note "taken over by the task engine's poll loop; resume to continue" (it does not claim a
+     change of the leader, which may not be the cause), `warm_run.pause_reason = claimedByLoop`, and every item that was `running` becomes `interrupted`
+     (so the keeper does not skip those instances, section 12). The work on the servers stops by itself (a slice ends by its deadline). The run stays
+     paused until an operator clicks **Resume** (`resumeWarmupRun`), and continues at the cursor of each instance (`warm_run_item.cursor`); a paused run
+     ends canceled after `limits.maxPauseMinutes`, ended by the keeper's tick or, when the keeper is dormant, by the term hook below.
+   - **`wal.move` is not left waiting for a person**, because a move that waits is an instance that may be down (M13 is about the manual run only; the
+     move is settled by what is safe). Its step, claimed by the loop, pauses itself with `pause_reason = claimedByLoop` exactly as above, and the phase's
+     **term hook** (a goroutine that the warm-up wiring starts at every term of the leader, not a scheduler job and not gated by a switch, because it only
+     finishes what an administrator started) resumes every move paused for that reason: `Resume`, then `RunNowID` in a goroutine with the marker, every 10
+     seconds until the move runs in a goroutine of its own. Meanwhile the server keeps its instance safe by itself (section 17: a phase ends at its
+     boundary, and after `orphanMinutes` without a call the server brings the move to a safe end), and a paused move does not hold a failover (section 5).
+   - `memory.apply` and `warmup.install` have only short steps and run to their end wherever they are claimed.
+   **[Needs verification]** by a unit test of the engine (T-E1): a value in the context given to the run function of `SubmitHeld` and to `RunNow`
+   reaches `Step.Run`, and a task claimed by `RunOnce` has none.
+3. **The resume races the poll loop, and the engine has no held resume.** `Resume` makes the task `pending`; between that commit and the `ClaimID` of
+   `RunNowID` the loop can take it (K9). The window is one round trip to the system database against a loop that claims every 2 seconds, so it is rare,
+   but it is real, and nothing in the engine closes it without a change: the guard of a task (`GuardKey`) keeps every claimer away, `ClaimID` included.
+   Without an engine change the design makes the loss harmless and visible: the step that the loop took pauses again (point 2) with the note above;
+   `resumeWarmupRun` checks the task ten seconds after its resume and, when it was paused again for that reason, resumes it once more (at most three times,
+   then the page says so); the term hook does the same for a move. **Open point O26** asks the owner whether to add a held resume to the engine instead
+   (one method, `ResumeHeld`, the twin of `SubmitHeld`: `Resume` and `ClaimID` under `claimMu`); it would change nothing for the existing kinds, which
+   keep calling `Resume` and `RunNowID`, and `database.import`, the one existing caller of that pattern, could adopt it.
+4. **Cancel works inside a step.** Each kind has a `Cancellable` (without it the engine ignores `Interruptible`, K9): `memory.run` always; `memory.apply`
+   before its first stage step; `warmup.install` before its first create step; `wal.move` until the stop of its first instance has been requested. Every
+   waiting or slicing step is `Interruptible`.
+5. **A switch stops starting, never finishing** (rules 1 and 2). `memory.run` reads the switch at its start and in every slice and ends canceled when it
+   reads off (a run only reads; ending it leaves nothing half-done); a read that fails makes it give way and wait. `memory.apply`, `warmup.install` and
+   `wal.move` read the switch **only in their `Prepare*`**; once submitted, no step of theirs tests it, and switching off neither cancels nor pauses them:
+   `memory.apply` finishes staging (or is reverted by an administrator), `warmup.install` finishes or is undone (never half on), and `wal.move` is brought
+   to its end or to its rollback by the rules of section 17. Their pages, their resume and their cancel stay reachable while the feature is off (section
+   18).
 
-| Kind | Subject (type, id) | Started by | Steps | Interruptible | Cancel | After a change of the leader |
+| Kind | Subject (type, id) | Started by | Steps | Interruptible | Cancel | Claimed by the poll loop |
 |---|---|---|---|---|---|---|
-| `memory.run` (one run) | `warmup`, `run` | `startWarmupRun` | `Plan the run`; `Warm` (one step: every server of the scope at once, each in a goroutine of the step, and inside a server its instances one after the other in the order standbys first, then primaries, the map group last; the progress of each instance is its `warm_run_item` with a cursor); `Record the run` | `Warm` | accepted at any time; ends within one slice; nothing to undo | pauses itself (above) and is resumed from the page |
-| `memory.apply` | `memory`, `apply` | `applyMemoryAdvice`, `revertStagedMemory` | `Check the plan on server <id>` per server; `Stage the memory settings on server <id>` per server (`POST /memory/stage`); `Record` | the check steps | accepted before the first stage step; after it the task rolls forward (a stage is idempotent) | the steps are short and idempotent and run again |
-| `wal.move` | `server`, `<serverId>` | `moveWalDirectory` | section 17 | the waits | accepted until the stop of the first instance is requested; after it the task is `Committed` (a cancel pauses it and the move is brought to a safe end, section 17) | pauses itself (above); the server's own rules keep the instance safe meanwhile (section 17) |
+| `memory.run` (one run) | `warmup`, `run` | `startWarmupRun` | `Plan the run`; `Warm` (one step: every server of the scope at once, each in a goroutine of the step, and inside a server its instances one after the other in the order standbys first, then primaries, the map group last; the progress of each instance is its `warm_run_item` with a cursor); `Record the run` | `Warm` | accepted at any time; ends within one slice; nothing to undo | pauses itself; resumed by one click (M13) |
+| `memory.apply` | `memory`, `apply` | `applyMemoryAdvice`, `revertStagedMemory` | `Check the plan on server <id>` per server (with the calculator, section 13); `Stage the memory settings on server <id>` per server (`POST /memory/stage`); `Record` | the check steps | accepted before the first stage step; after it the task rolls forward (a stage is idempotent) | runs to its end (short steps) |
+| `warmup.install` | `warmup`, `database:<name>` | `setWarmupDatabase` with `enabled: true` | section 14, "Switching Warm-up on for a database" | the check steps | accepted before the first create step; after it a failure or a cancel undoes what this task created (`OnFail`) and the database stays off | runs to its end (short steps) |
+| `wal.move` | `server`, `<serverId>` | `moveWalDirectory` | section 17 | the waits | accepted until the stop of the first instance is requested; after it the task is `Committed` (a cancel pauses it and the move is brought to a safe end, section 17) | pauses itself; resumed by the term hook, no click needed |
 
 **The subjects.** A subject of type `warmup` is used by no operation of an administrator (they use `server`, `cluster`, `database`, `table`, `config`,
 `extension`, ...), so a run never makes an operation of an administrator wait or be refused with `ErrSubjectBusy`. The subject `warmup/run` allows one
 manual run at a time; a second start is refused with `warmup_run_in_progress`. A manual run and the keeper do not meet: the keeper does not start a pass on
-an instance that has a `running` item of an unfinished run, and a run that starts stops the keeper's passes on the instances of its scope at their next
-slice (an in-memory signal on the leader). A paused run holds only its own instances, and only for `limits.maxPauseMinutes` (default 240): after that it
-ends `canceled` with the detail "paused for too long", and the Overview shows every paused run with its age. `memory.apply` has its own subject and is
-refused beside `preload.update`, `config.apply` and `config.restart`, which write the same local settings. `wal.move` uses the subject `server/<id>`; the
-subject only keeps two moves of one server apart. What keeps a move apart from a failover, a rebalance, an instance stop and a preload change is the
-exclusion triggers of section 5 (the database's own check, under `lock_operations`) and, in Go, `preloadHazardKinds`.
+an instance that has a `running` item of an unfinished run (an `interrupted` item does not hold it), and a run that starts stops the keeper's passes on the
+instances of its scope at their next slice (an in-memory signal on the leader). A paused run holds no instance, and lasts at most
+`limits.maxPauseMinutes` (default 240): after that it ends `canceled` with the detail "paused for too long", and the Overview shows every paused run with
+its age. `memory.apply` has its own subject and is refused beside `preload.update`, `config.apply` and `config.restart`, which write the same local
+settings. `warmup.install` is refused beside an `extension.*` task of the same database (`ActiveFor`). `wal.move` uses the subject `server/<id>`; the
+subject only keeps two moves of one server apart. What keeps a move apart from a failover, a rebalance, an instance operation, a removal of the server
+and a preload change is the exclusion triggers of section 5 (the database's own check, under `lock_operations`), the guard of the instances under a move
+(section 17) and, in Go, `preloadHazardKinds`.
 
 **What the steps do when a reason to give way holds** (rule 6, detail text for the operator): the step does not fail and does not pause the task; the
 goroutine of that server sets the `waiting_reason` of its item and sleeps one second at a time (the step is `Interruptible`, so a cancel ends it); after
@@ -832,8 +941,8 @@ silently: it records `partial` and the page says which instances were skipped an
 **What a failed step leaves behind.** Warming has no effect to undo: pages that were read stay in the buffers and are evicted by the normal rules. A failed
 instance leaves its item `failed` with the error code (a fixed key, never the text of PostgreSQL: the rule of `api/README.md` for texts), and nothing else.
 `memory.apply` after a failed stage step leaves the servers it did stage with the staged records (each is valid on its own and changes nothing until a
-restart) and the others without; the page shows both, and the task can be run again (idempotent) or the staged records reverted. `wal.move` is the only
-task with a state that needs recovery (section 17).
+restart) and the others without; the page shows both, and the task can be run again (idempotent) or the staged records reverted. `warmup.install` undoes
+what it created. `wal.move` is the only task with a state that needs recovery (section 17).
 
 ## 10. The chunk: how a relation is warmed on an instance
 
@@ -870,8 +979,8 @@ The server-side loop (`warmup/local`, answering `POST /warmup/slice`) is deliber
    `extension_missing`; `Untrusted` is `extension_untrusted` (the reason names the failed check) and **nothing of that extension is read or called** in
    that database: the table is `failed` with that code for the pass and the page says what the administrator can do. `Installed` gives the schema, which
    is the only schema the statements of the phase name for that extension. The rule that follows: an installation in a schema that users can write (for
-   example `public`, which the database owner owns) is refused by the check; the console's install of the two (open point O14) creates them in a schema of
-   their own that passes it, and revokes from PUBLIC the functions that a user could otherwise call (section 14, "Who may call what"; open point O21).
+   example `public`, which the database owner owns) is refused by the check; the automatic install when Warm-up is switched on for a database (M12,
+   section 14) creates them in the schema `kingres_warmup`, which passes it, and revokes from PUBLIC the functions that a user could otherwise call.
    Every statement of the phase names every object with its schema (`pg_catalog.` for the catalogs and functions of PostgreSQL, the verified schema for the
    two extensions) and casts every argument to its type, so it runs the same under the forced search path; the temporary schema is never searched for a
    function, and the sessions are read-only and create no temporary table, so it holds no relation either.
@@ -1060,8 +1169,10 @@ its context to every call it makes and returns `ErrDeposed` only from the term's
 
 **A tick** (in the order of cost):
 
-1. Read the settings (fresh, rule 1: when they say off the tick returns, calls `Reconcile`, and the passes of the term are stopped), the policies and
-   `warm_observed` from the system database (one statement each). With no enabled policy the tick returns.
+1. Read the settings (fresh, rule 1: when they say off the tick returns, calls `Reconcile`, and the passes of the term are stopped; when they cannot be
+   read the tick does nothing else and the loop, the passes and the alerts stay), the policies, the databases that have Warm-up switched on (M12) and
+   `warm_observed` from the system database (one statement each). With no enabled policy the tick returns. The tick also ends the manual runs whose pause
+   is older than `limits.maxPauseMinutes` (section 9), so that a run that paused itself is not left for ever.
 2. **Events.** For each instance of a policy's scope, the **light probe** (`POST /warmup/inspect` with `readBuffers: false` and no tables:
    `pg_catalog.pg_is_in_recovery()`, `pg_catalog.pg_postmaster_start_time()`, R6 where `pg_buffercache` passed the trust check, and the autoprewarm worker
    test) is compared with the last probe kept in memory of the leader:
@@ -1134,12 +1245,14 @@ is due again; a success clears `n`. An instance that is unreachable is not a fai
 `start`); the pass starts after `afterStartDelaySeconds` and not while an autoprewarm worker is running (section 14); a pass that is running when the
 instance goes down sets `waiting: instance restarting` and continues from its cursor when the connection is back, up to `maxWaitMinutes`.
 
-**The give-way function** (rule 6), evaluated by the leader **before every slice**, uncached (one indexed read of `kingres_cp.task` for the unfinished
-tasks of the kinds below, and, through the table service, `kingres.bucket_move_status` and `kingres.table_operation` for the tables of the plan, so that a
-bucket move or an online table operation started by SQL, which has no task, is seen too); a read that fails is a reason to give way (fail closed). Returns
-the first of
+**The give-way function** (rule 6), evaluated **before every slice**, uncached: the leader reads `kingres_cp.task` for the unfinished tasks of the kinds
+below (one indexed read of the system database); the server, inside the slice call and in **its own chunk session** of that database (so within the cap
+of two sessions, with `application_name = kingres-warmup`, after `extguard.Verify` of `kingres_shard`), reads `kingres.bucket_move_status` and
+`kingres.table_operation` for the tables of the slice before its first chunk, so that a bucket move or an online table operation started by SQL, which
+has no task, is seen too, and answers `stop` with the reason. A read that fails is a reason to give way (fail closed). Returns the first of
 
-1. the switch, read at most two seconds ago (a part or the master off, or the read failed: the run ends canceled, the pass ends);
+1. the switch, read at most two seconds ago (a part or the master off: the run ends canceled, the pass ends; the read failed: the instance gives way, as
+   for any state that cannot be read, rule 1 "three answers");
 2. the manual pause (`warm_run.paused`);
 3. the hours window is closed;
 4. an unfinished task of a kind in `giveWayKinds` whose scope covers the instance's group or the table of the plan: `rebalance` and `bucket.split`
@@ -1149,9 +1262,11 @@ the first of
    `instance.stop`, `instance.restart`, `instance.start`, `wal.move`, `memory.apply`, `ledger.upgrade`, and the kinds of phase 19 when they are merged;
    the unit test of rule 6 makes the list exhaustive over the registered kinds;
 5. an unfinished bucket move or online table operation of the table in the catalog of `kingres_shard` (started by a task or by SQL);
-6. a standby of the instance's group lags by more than `limits.maxStandbyLagBytes`, or its replay is behind by more than `limits.maxReplayDelayMillis`
-   (default 200 ms; `pg_stat_replication.replay_lag`), the lag the monitor already reads (`replication.go`); a lag that cannot be read counts as lagging, so
-   a group whose only standby is down is not warmed (the state says `waiting: standby lag unknown`);
+6. a standby of the instance's group lags by more than `limits.maxStandbyLagBytes` (the byte lag that the monitor's sampler reads, `monitor/runner.go`,
+   so up to one sampling period old); or, when the instance being warmed is a standby, its own replay is behind by more than
+   `limits.maxReplayDelayMillis` (default 200 ms), read by the server at the start of each slice (WAL received and not replayed, and the age of the last
+   replayed commit); a lag that cannot be read counts as lagging, so a group whose only standby is down is not warmed (the state says
+   `waiting: standby lag unknown`);
 7. the instance is in recovery after a promotion has begun but not finished (the group's failover state, `GET /failover/state`), or is not reachable.
 
 What this bounds: a task of a listed kind that starts while a slice runs meets at most the rest of that slice (`limits.sliceMillis`, default 1000 ms) and
@@ -1162,7 +1277,7 @@ one chunk; an operation started by SQL that is not in the catalog of `kingres_sh
 ### What the report reads, per server and per instance
 
 `POST /warmup/inspect` on each server (in parallel, bounded by the timeout of the request). For **each instance** the server reads, from `pg_catalog.pg_settings` (`setting` and `unit`, not the text of `SHOW`), `shared_buffers`, `effective_cache_size`, `maintenance_work_mem`, `work_mem`, `max_connections`,
-`max_worker_processes`, `huge_pages`, `huge_pages_status`, `shared_memory_size_in_huge_pages`, `block_size`; the role and the group (the role file of the instance, `instance.Role`); the staged record (section "The apply"); R6; and for the tables of the policies R1 to R4 and, when `exact`,
+`max_worker_processes`, `autovacuum_max_workers`, `autovacuum_work_mem`, `huge_pages`, `huge_pages_status`, `shared_memory_size_in_huge_pages`, `block_size`; the role and the group (the role file of the instance, `instance.Role`); the staged record (section "The apply"); R6; and for the tables of the policies R1 to R4 and, when `exact`,
 R5. A server also reports its physical memory (`serverinfo`, K16), its quota (the managed settings of its own instance), the profile, the overrides of the four memory settings (`shared_buffers`, `effective_cache_size`, `maintenance_work_mem`, `work_mem`) found in the override file, `adviceStale` (below), and `restartPending` (the
 `pending_restart` count and the staged settings). Instances are the server's own primary instance, the standby instances it runs and a standby that was promoted (the primary of another group): **the report treats every running instance alike**.
 
@@ -1200,16 +1315,18 @@ explicit and keeps `balanced` unchanged for a server that is not given an advice
   When it is set, the instance derives its values from `m_i = MemoryShareMB` instead. The quota `Q_s` stays the number of the server: the memory that KingresDB may use on that server in total, the same on every instance of the server.
 - The ratios are those of the **profile** `pi` of the server (`r_sb`, `r_ecs`, `r_mwm` of section 15).
 
-**The computation for server `s` with instances `I_s`**, `f = budgetPercent_s / 100`, `P_s` the physical memory, `rho = osReservePercent / 100` (**new setting** `budget.osReservePercent`, 0..50, default 10: memory left to the operating system and to the connections), `c = budget.maxSharedFractionOfPhysical / 100`:
+**The computation for server `s` with instances `I_s`**, `f = budgetPercent_s / 100`, `P_s` the physical memory, `rho = osReservePercent / 100` (`budget.osReservePercent`, default 10: memory kept for the operating system and `kingresd`), `c` the memory ceiling of the server (M15, `budget.serverMemoryCeilingPercent` or its override, default 50 percent):
 
 1. `Need_i = ceil(D_i / f)`: the `shared_buffers` with which the demand is `budgetPercent` of the pool.
 2. `Base_i = r_sb(pi) x m_i(current)` (what the profile gives the instance now). **For an advice with the profile unchanged, `Target_i = max(Base_i, Need_i)`**: the advice never lowers a value. When the profile changes,
    `Base_i` is the new profile's value and `Target_i = max(Base_i, Need_i)` too (a change of profile does what the profile says).
 3. `m_i* = ceil(Target_i / r_sb(pi))` in MiB (rounded up to a whole MiB): the share that gives that pool.
 4. `M_s = sum over i of m_i*`; `S_s = sum over i of Target_i`.
-5. **Fits** iff `M_s <= P_s x (1 - rho)` **and** `S_s <= c x P_s` **and** `M_s` is within the quota range (512..16777216). The proposed quota is `Q_s' = max(M_s, 512)` (a quota is never lowered below what the instances' shares need).
-6. A server that does not fit is reported with `cannotFit` reasons and the figures (`needed`, `available`): `exceeds_physical_memory` (`M_s` over `P_s (1 - rho)`: the cases "more memory on this server"), `exceeds_shared_fraction`
-   (`S_s` over `c P_s`: choose another profile or fewer tables), `single_instance_too_large` (`Target_i` of one instance over `c P_s`: **no profile helps; fewer tables, more memory, or more servers and a rebalance**), `unreachable`,
+5. **Fits** iff `M_s <= P_s x (1 - rho)` **and** the calculator of M15 accepts the planned values of every instance of the server (below: `S_s <= c x P_s`, the
+   ceiling, unless the server is already above it and the advice does not raise it; and taken + backends + reserve `<= P_s`) **and** `M_s` is within the quota range (512..16777216). The proposed quota is `Q_s' = max(M_s, 512)` (a quota is never lowered below what the instances' shares need).
+6. A server that does not fit is reported with `cannotFit` reasons and the figures (`needed`, `available`): `exceeds_physical_memory` (`M_s` over `P_s (1 - rho)`: the cases "more memory on this server"), `exceeds_ceiling`
+   (`S_s` over `c P_s`: choose another profile or fewer tables, or raise the ceiling of the server up to its hard limit), `overcommitted` (the backends of
+   the planned values do not fit beside the pools: a smaller `work_mem` or fewer connections), `single_instance_too_large` (`Target_i` of one instance over `c P_s`: **no profile helps; fewer tables, more memory, or more servers and a rebalance**), `unreachable`,
    `override_present` (an override of one of the four settings wins over the derived value, K5: the advice would change nothing; the page links to the parameter), `quota_range`.
 7. For **the cluster** the summary says how much demand cannot fit in total and, when it is a matter of balance (some servers have room), that a rebalance would help (the existing `rebalance` plan is not computed here).
 
@@ -1247,20 +1364,98 @@ administrator asked for.
    instance (the pattern of the rollback of a preload restart, K7). Every other start (a reboot, `kingresd`'s own start of its instances, a crash
    restart of the postmaster, the rebuild of a standby, a failover, the start step of a WAL move) starts with the values in force and leaves the staged
    record pending, so an instance never takes up half of a change or a change nobody restarted for. **[Needs verification]** (test 13.1) the list of the
-   paths that start an instance, and that only the three named pass `adoptStaged`.
+   paths that start an instance, and that only the three named pass `adoptStaged`. **When a preload restart also adopts a staged memory change and the
+   instance does not start**, the memory change is rolled back first (it is the newer change and the likelier cause): the manager restores `Previous`
+   and starts with the new preload list; only if that start fails too does the existing rollback of the preload list run (K7), and the task reports both.
 
-**Instances created after an advice.** A standby instance is a copy of the settings of the server's own instance (K2). The copy **does not take**
-`MemoryShareMB` or a staged record (they are cleared in the clone); it takes the profile and the quota. A server with shares that gets a new instance (a
-`server.add`, a rebuilt standby, a repair after a failover) is therefore marked `adviceStale` in the report: its new instance derives its memory from
-the whole quota, so the server may hold more than `M_s`, and the page says so and offers the advice again. The arithmetic of the report always uses
-what each instance runs, never the assumption of the advice.
+**Instances created or rebuilt after an advice.** A standby instance is a copy of the settings of the server's own instance (K2), which would copy the
+whole quota `Q_s' = M_s` as the share of the new instance. So:
+
+- **A rebuild keeps the share of that instance.** A standby that is rebuilt (after a lost slot, a repair after a failover, a `pg_rewind` that failed)
+  keeps the `MemoryShareMB`, `Profile` and staged record of the instance it replaces; it is the same instance id. **[Needs verification]** (13.3) which
+  paths of a rebuild go through the clone of the own instance's settings; each of them keeps the instance's own memory fields.
+- **A new instance on a server with shares** (a `server.add` that places a standby there, the repair of a group) gets a share computed by the calculator
+  of M15: the smallest share of that server's instances, lowered until the server stays under its ceiling with it, never below 512 MiB; it never gets
+  the quota. The creation is never refused for memory (it is an operation of availability); when even 512 MiB would put the server above the ceiling, the
+  instance gets 512 MiB, the server is shown "above the ceiling" and `adviceStale`, and the page offers the advice again.
+- The arithmetic of the report always uses what each instance runs, never the assumption of the advice. Rule 3 holds: a rebuilt standby starts with the
+  values of the instance it replaces, and a new instance with its own computed share, never with a value an administrator did not apply.
 
 **A change of the quota alone on This server (`PATCH /this-server/settings`)** keeps working as today for a server that has no shares and no staged change
 (K3). For a server whose instances have shares it is answered 409 `memory_shares_present` ("set by the advice of the Warm-up page") and the page offers the
 request `{reset: true}` of `computeMemoryAdvice`, which proposes the removal of the shares and keeps the quota; for a server with a staged change it is
 answered 409 `memory_change_staged` (revert or restart first). **A change of the profile** through the same operation (local, never forwarded, K3) stages
 the profile for **every** instance of the server in their local settings (the same staged record as above, written by the server itself), because the
-profile is the server's; it is refused for a server with shares as above.
+profile is the server's; **a request that carries a profile is staged whole, its quota included** (so a start that nobody asked for takes neither half);
+it passes the calculator of M15 first; it is refused for a server with shares as above.
+
+### The memory calculator and the ceiling (M15)
+
+**One piece of arithmetic**, `instance.MemoryCalc(server, planned)`, in the same package as `MemoryPlan` (section 15), used by every path of the phase that
+sets memory and by the what-if tool of the console. It computes for one server, from its physical memory `M` and the **planned values of every instance
+on it** (not only the one being changed: the staged value where one is staged, else the value in force, with the change applied):
+
+| Figure | How it is computed | Notes |
+|---|---|---|
+| **taken** | the sum over the instances of `shared_buffers` | what the ceiling bounds; what holds warm tables, and what the advice and the profiles enlarge |
+| **backends** | the sum over the instances of `max_connections x (backendBaseMegabytes + backendWorkMemFactor x work_mem) + autovacuum_max_workers x (autovacuum_work_mem, or maintenance_work_mem when it is -1)` | a stated worst case, not a measurement: every connection running one statement with `backendWorkMemFactor` (default 2) sort or hash nodes; defaults provisional until task 21 |
+| **reserve** | `max(osReservePercent x M, 1 GiB)` | the operating system and `kingresd` |
+| **left** | `M - taken - backends - reserve` | what remains for the file cache of the operating system; shown, never refused |
+
+**What it refuses**, each with its own reason and the full table of figures for every server concerned, all computed before anything is staged (a
+refusal changes nothing):
+
+- `memory_ceiling_exceeded`: the change would make `taken` of a server greater than `ceiling x M` **and** greater than `taken` now;
+- `memory_overcommitted`: after the change `taken + backends + reserve > M` **and** that sum is greater than now.
+
+**It never refuses the existing state.** A cluster can already be above the ceiling (today each instance takes a quarter of the quota, K2, so a server
+with three instances and a quota equal to its memory takes 75 percent). Such a server is shown "above the ceiling"; nothing about it is changed and no
+upgrade is blocked; a change that lowers `taken` (or the overcommitted sum) is always allowed, and a change that raises it is refused. While the feature is
+off nothing of this runs except as a figure on the page (rule 1).
+
+**The ceiling and the other two numbers, made consistent.** Three numbers bound the memory of a server, all provisional until task 21:
+
+1. **The ratio of a profile**: `shared_buffers` of an instance is at most 40 percent of its share (`cache`, and the bound of `custom`; `balanced` 25), the
+   figure of the PostgreSQL documentation beyond which more shared buffers are unlikely to help (section 15).
+2. **The reserve**: `osReservePercent` (default 10 percent, at least 1 GiB) of the physical memory, and the advice keeps the sum of the shares at most
+   `M x (1 - rho)`.
+3. **The ceiling**: `taken <= ceiling x M`, default **50 percent**, which an administrator may lower freely and **cannot set above 60 percent at all**.
+   Why 60: with the reserve of at least 10 percent, a ceiling of 60 leaves at least 30 percent of the memory for the backends and the file cache, which
+   the PostgreSQL documentation's 40 percent guidance already treats as the region where a larger pool stops paying; above it the backends' worst case
+   of an ordinary server (a hundred connections) has no room. For an advised server the profile ratio already keeps `taken <= 0.4 x 0.9 M = 0.36 M`, so
+   the ceiling binds there only when the administrator lowers it; it binds mostly on servers without shares (the quota per instance, K2), on `custom`
+   ratios, and on later-created instances.
+
+**How the two limits combine.** The ceiling is the **outer** limit (on the physical memory: how large the pools of a server may be together); the warm
+budget is the **inner** limit (on each pool: how much of it warm tables may claim). So the warm set of an instance is at most
+`budgetPercent x shared_buffers_i`, and the warm sets of a server together at most `budgetPercent x ceiling x M`. Worked examples, 64 GiB of physical
+memory, ceiling 50 percent (32 GiB), budget 50 percent:
+
+- **One instance**, quota 64 GiB, `balanced`: `shared_buffers` 16 GiB, taken 16 GiB (under the ceiling), warm budget 8 GiB. An advice for a warm set of
+  14 GiB needs 28 GiB of pool; under the ceiling, but the share it needs (28 / 0.25 = 112 GiB with `balanced`, 70 GiB with `cache`) exceeds
+  `0.9 x 64 = 57.6` GiB, so it does not fit: the most this server can give is `0.4 x 57.6 = 23` GiB of pool (`cache`), a warm set of 11.5 GiB.
+- **Three instances** (its own primary and two standbys of other groups), today, quota 64 GiB each: `shared_buffers` 16 GiB each, taken 48 GiB, **above
+  the ceiling of 32 GiB**: shown so, not refused, not changed. An advice gives shares that sum to at most 57.6 GiB, so taken at most 23 GiB with
+  `cache`, under the ceiling, and each instance's warm budget is half of its own pool. A later change that would raise taken (a `custom` ratio, a fourth
+  instance with a large share) is refused or bounded; one that lowers it is allowed.
+
+**Where it applies.** Every path of the phase that sets memory: the advice (`cannotFit`) and its apply (refused before staging), a profile chosen at the
+setup or the join (the setup check `checkSetupMemory` shows the figures; a profile other than `balanced` that would put the new server above its ceiling
+or overcommit it is refused there, while `balanced` and the quota alone are accepted as in 0.2.0), a profile changed later and a `custom` profile, the
+selection of warm tables (the preview shows what memory the selection would need through the advice; the policy itself is bounded by the inner budget),
+and the staged values of a later-created instance (above). **The existing operation it also guards** is `PATCH /this-server/settings`, but only for a
+request that carries a profile or touches a server with shares or a staged change; a quota alone on a plain server is answered as in 0.2.0, with the
+calculator's figures shown as a warning (rule 1, "Not behind the switch").
+
+**The what-if tool** is the "Memory calculator" of the console (section 18) and `POST /warmup/memory/calculate` (section 7, `calculateMemory`) and
+`warmup memory-calc` (section 19): the administrator chooses tables, a profile, a quota or shares, and sees, per server and instance, the four figures
+against the ceiling, as numbers and as a bar, and what would be refused and why, before applying anything. It computes from the figures of the last report
+and reads no server; `fresh: true` refreshes the report first (single flight, `kingres_ops`), which is the only costly part.
+
+**Tests** (unit and cluster): the ceiling refuses at the boundary plus one megabyte and accepts at the boundary; a server with several instances (the
+sum counts); an existing server above the ceiling is not refused and not changed, a lowering change is allowed, a raising one refused; the `analytic`
+and `custom` cases (a large `work_mem` refused by `memory_overcommitted`); the figures of the calculator equal what is then staged; with the feature off
+no existing operation changes its answer (test 3.21 covers the quota alone).
 
 ## 14. Automatic prewarm (part 2, M2)
 
@@ -1308,19 +1503,49 @@ which is what rule 5 forbids the feature itself; `autoprewarm_start_worker()` an
 no `REVOKE` and test no privilege (`autoprewarm.c:825`), so a role can start the autoprewarm leader and force a dump (a header lock on every buffer and a
 file write) whenever it likes; **[Needs verification]** (T-A6) that the start works on an instance whose preload list does not hold the library (the
 variable `autoprewarm` is true by default when the library is loaded by a session). `pg_buffercache` grants its view and functions to `pg_monitor`, and a
-member sees which relations of every database of the instance are hot. Today these are installs that an administrator makes by hand (phase 15); the phase
-would make them a routine click for every database with a policy, so the console's install does more than the registry's:
+member sees which relations of every database of the instance are hot. Today these are installs that an administrator makes by hand (phase 15). By
+M12 the phase installs them **automatically when an administrator switches Warm-up on for a database**, so the install does more than the registry's:
 
-- **`pg_prewarm`** is installed in each database that has a policy, in the schema of open point O21 (passes the trust check of section 10), and in the same
-  operation `REVOKE EXECUTE ON FUNCTION <schema>.pg_prewarm(regclass, text, text, bigint, bigint), <schema>.autoprewarm_start_worker(),
-  <schema>.autoprewarm_dump_now() FROM PUBLIC`, and `GRANT EXECUTE` on `pg_prewarm` to the role of the phase's sessions (open point O24). An existing
-  installation (made by hand) that still grants them to PUBLIC is reported on the page as a warning with the same revoke as a one-click action; the phase
-  does not change it by itself.
-- **`pg_buffercache`** is installed in **one database per instance**, the reading database, which tenants are not given (the maintenance database
-  `postgres` of the instance: **[Needs verification]** that no tenant role has `CONNECT` on it in a KingresDB cluster; if one has, the install creates a
-  database of its own, `kingres_warmup`, and open point O21 decides), never in a user database; R5 and R6 read every database of the instance from there
-  (P8).
-- Both installs are actions of an administrator (O14), never a side effect of switching the feature on.
+- **`pg_prewarm`** is installed in the database, on the primary of every group that holds it (a standby receives it from its primary), in the schema
+  `kingres_warmup`: created by the install, owned by the service role, with no `CREATE` and no `USAGE` for anyone else (so it passes the trust check of
+  section 10, and a user cannot even reach the functions). In the same transaction:
+  `REVOKE EXECUTE ON FUNCTION kingres_warmup.pg_prewarm(regclass, text, text, bigint, bigint), kingres_warmup.autoprewarm_start_worker(),
+  kingres_warmup.autoprewarm_dump_now() FROM PUBLIC` (a second guard behind the schema). The sessions of the phase are the service role (open point O24),
+  which needs no grant.
+- **`pg_buffercache`** is installed in **one database per instance**, the **reading database**, which is the maintenance database `postgres` of the
+  instance (on the primary of each group; a standby receives it), in a schema `kingres_warmup` of that database made the same way (owned by the service
+  role, no `USAGE` for anyone else). A tenant who can connect to `postgres` (PostgreSQL grants `CONNECT` to PUBLIC by default, and KingresDB hardens only
+  its system database, `cluster/init.go` `HardenSystemDatabase`) cannot reach the view or the functions, `pg_monitor` included, because the schema gives no
+  `USAGE`. It is never installed in a user database; R5 and R6 read every database of the instance from there (P8). It is installed once, by the first
+  switch of any database, and stays.
+- **An existing installation is not taken over.** When `pg_prewarm` already exists in the database (made by hand through the registry, in any schema): if
+  it passes the trust check it is used as it is, and a warning on the page says whether PUBLIC still has `EXECUTE` (with a one-click revoke, an action of
+  the administrator, audited); if it fails the check, the switch is refused with `extension_untrusted` and nothing is created. The same for
+  `pg_buffercache` in `postgres`.
+
+### Switching Warm-up on for a database (M12)
+
+The switch is `PUT /warmup/databases/{databaseName}` with `enabled: true` (role `kingres_admin`; part `manual` or `keeper` on). Because the owner chose
+no separate confirmation, the switch is the consent, and the result is made visible:
+
+1. The task `warmup.install` (subject `warmup/database:<name>`, started with `SubmitHeld`, section 9) runs per group primary that holds the database:
+   `check` (`extguard.PreInstall` for the schema `kingres_warmup` and the trust check of an existing extension; the version of the extension available on
+   that node), then `create` (the schema, the extension, the revoke; in the reading database the same for `pg_buffercache` when it is missing), each node
+   in its own transaction, recording what it created. **[Needs verification]** (T-X3) that `CREATE EXTENSION ... SCHEMA kingres_warmup` by the service
+   role passes the utility hook of `kingres_shard` in a user database (the registry's own path, `kingres.switch_extension_on` with a schema, is used where
+   the hook requires it) and in `postgres`, which has no `kingres_shard`.
+2. **Never half on.** The database is switched on (`warm_database.state = on`) only when every node succeeded. A node that fails (unreachable, the trust
+   check, a missing package) ends the task: `OnFail` drops on every node what this task created (and only that), the state is `failed` with the reason
+   and the node, and the database stays off. A cancel before the first create step changes nothing; after it, it undoes the same way.
+3. **What the page shows after the switch:** per database, per instance: the extension, its schema and version, and whether this switch created it
+   (`listWarmupDatabases`, `GET /warmup/databases`). The audit log has one event `warmupExtensionInstalled` per extension and node that was created, and
+   `warmupExtensionRemoved` for each one an undo dropped.
+4. **Switching off does not remove them.** `enabled: false`, or switching the feature off, leaves the extensions and the schema where they are (an
+   operator may use them). The guide says how to remove them: switch the database off, then `DROP EXTENSION pg_prewarm; DROP SCHEMA kingres_warmup;` on
+   the primary of each group that holds the database, as a database administrator, or the registry's removal (`extension.remove`); a removal by hand is
+   seen by the next pass (`extension_missing`), and switching the database on again reinstalls it.
+5. A database created later, a group added later: the switch covers the nodes that hold the database at the time; the keeper finds a node without the
+   extension (a new group after a rebalance) as `extension_missing` and the page offers the switch again, which installs only what is missing.
 
 ### Adding the library to the cluster
 
@@ -1428,11 +1653,15 @@ hint); whether `cache` helps a read-heavy cluster, and by how much, is a measure
 - **`work_mem` is added to `DerivedDefaults`** (K1, K5), so a `work_mem` that a profile derives is written before the include of the override file and an
   override of the Configuration page wins over it, as for the other three; the override check of the advice and `memoryOverrides` cover it.
 - **At the setup and the join:** the form (section 18) offers the profile (when `profiles.enabled` is not yet known at setup: the form shows it under "Advanced" and stores `balanced` by default); the request field is `memoryQuota.profile` and `memoryQuota.custom`. This is an installation option and is not behind the switch (rule 1, "Not behind the switch").
-- **Later, one server:** `PATCH /this-server/settings` with `memoryQuota.profile` (local, never forwarded, K3): the server reads the `warmup` setting through the leader first (`profiles` must be on; a read that fails is a refusal, 503) and **stages** the profile for every instance of the server (section 13); the instance takes it up at a restart that an administrator starts, and `restartRequired` says so per setting. For a server with shares (section 13) it is refused with `memory_shares_present`.
+- **Later, one server:** `PATCH /this-server/settings` with `memoryQuota.profile` (local, never forwarded, K3): the server reads the `warmup` setting through the leader first (`profiles` must be on; a read that fails is a refusal, 503), passes the calculator of M15, and **stages** the whole request (the profile, and the quota when the request carries one) for every instance of the server (section 13); the instance takes it up at a restart that an administrator starts, and `restartRequired` says so per setting. For a server with shares (section 13) it is refused with `memory_shares_present`.
 - **Later, the cluster or several servers:** `computeMemoryAdvice` with `profile`, then `applyMemoryAdvice` (section 13): the leader stages every instance, nothing changes in a running instance, and the restart is the administrator's.
 - A profile never changes a value of the Configuration page's override file; an override of one of the four settings wins and is reported (`memoryOverrides`).
-- **[Recommendation]** open point O25: offer only `balanced` and `cache` until the measurements of task 21; `analytic` and `custom` derive `work_mem`
-  (a size per sort or hash node of every connection) with no measured gain yet.
+- **All four profiles are offered in 0.3.0 (M11).** `balanced` stays the default and byte for byte today's values. `cache`, `analytic` and `custom` carry
+  the label **"provisional until measured"** in the console (the select and the server card), in the output of `kingres-cli` (a column and a note) and in
+  the guide, until the owner's M-d after task 21. **The cost, said plainly:** `analytic` puts a large `work_mem` (up to 256 MB per sort or hash node of
+  every connection) and a `maintenance_work_mem` up to 4 GiB in the hands of an administrator before any measurement, and `custom` any ratio in its
+  ranges; what bounds them is the calculator of M15 (section 13), which refuses a profile whose backends, with the pools and the reserve, would exceed
+  the physical memory of a server (`memory_overcommitted`), and the ceiling, which refuses pools above it.
 
 ## 16. Huge pages and host checks (part 4, task 19)
 
@@ -1466,8 +1695,7 @@ path. The command the page offers to copy is built from the integer of the repor
   advice never puts the shared buffers above 40 percent); a kernel without `nr_hugepages`; `/proc/sys` read-only (a container: it prints that the
   reservation belongs to the host); a second run with the same value does nothing (idempotent). It prints the exact commands it runs.
 - `release`: removes the file and sets the value to what is in use, never below.
-- `wal-path DIR` (section 17): writes a drop-in for the service unit with `ReadWritePaths=DIR` and `RequiresMountsFor=DIR`, runs `systemctl daemon-reload`,
-  and prints that the manager must be restarted for it to take effect (it does not restart it).
+- The script has nothing to do with the WAL directory: by M14 `kingresd` prepares it itself (section 17). The script is for huge pages only.
 - It never touches PostgreSQL, the configuration or the data, never restarts anything, and prints that the instances must be restarted to use the new
   pages (`huge_pages = try` then maps them). A reservation that is short after a reboot is lost silently by `try`; the host report shows it.
 
@@ -1479,64 +1707,144 @@ host setting that an operator makes once.
 **The step of the setup** (M4, "a checked step"): the setup form shows the report of this machine for the chosen quota: how much memory it has, the huge pages that the chosen quota and profile would need (the scratch-directory figure of the table above, made with the settings that the setup will write; **[Needs verification]** T-P12b, that it matches the first instance), what the host has reserved, and the
 command to run as root. It is informational: nothing blocks the setup, because with `try` a missing reservation is not an error. After the first instance exists the exact figure appears on the server page.
 
-## 17. The WAL directory (part 4, task 20, M8)
+## 17. The WAL directory (part 4, task 20, M8, M10, M14)
 
-### Where the service may write (the packaged unit)
+### Where the service may write, and how `kingresd` prepares the directory (M14)
 
-The packaged unit runs `kingresd`, and every `initdb`, `pg_basebackup` and instance it starts, with `ProtectSystem=strict` and
-`ReadWritePaths=/var/lib/kingres`, "the only other place the service may write" (`kingres/packaging/deb/kingres.service:68-89`). A WAL directory anywhere
-else is read-only to the service, and `kingresd` is not root and cannot change the unit. Two layouts are supported, and the guide names both:
+Today the unit lets the service write only below `/var/lib/kingres` and gives it no capability (K24). A freshly made file system has a root directory
+owned by root, so a device mounted anywhere is not writable by `kingres`. The owner decided (M14, [ADR 0050](../adr/0050-kingresd-prepares-the-wal-directory-itself-with-cap-chown-below-a-fixed-list-of-mount-roots.md))
+that `kingresd` prepares the WAL directory itself, with one capability, below a fixed list of mount roots, and that the unit stays `ProtectSystem=strict`.
 
-1. **A mount below `/var/lib/kingres`** (for example a device mounted at `/var/lib/kingres/wal`): writable without any change of the unit.
-2. **Any other path, registered by root**: `kingres-memory-host.sh wal-path DIR` (section 16) writes a drop-in for the unit with `ReadWritePaths=DIR` and
-   `RequiresMountsFor=DIR` (so that after a reboot the service starts only when the device is mounted), and the operator restarts the manager.
+**The unit (packaged, Debian and RPM alike).** `ProtectSystem=strict` stays. `ReadWritePaths` becomes
+`/var/lib/kingres -/mnt -/srv -/data`: the `-` makes each optional, so a root that does not exist on a host is ignored. The list is part of the packaged
+unit and is not settable from the console, by REST or by any file `kingresd` can write.
 
-The check below reports a path outside the service's writable paths as its own reason, `outside_service_paths`, with the command of layout 2. A packaging
-test runs the WAL setup and the move under the real unit (the cluster tests run `kingresd` outside it and would never meet the sandbox).
+| Root | Why it is on the list |
+|---|---|
+| `/var/lib/kingres` | Already the service's own place; a device mounted at `/var/lib/kingres/wal` needs no other root |
+| `/mnt` | The Filesystem Hierarchy Standard's place for a file system mounted by the administrator; the place where cloud images mount an added or local disk |
+| `/srv` | The Hierarchy Standard's place for the data of the services a host provides |
+| `/data` | Not in the Standard, but the most common convention for a data disk on servers; kept so that the common layout works without a drop-in |
+
+`/media` is left out (it is where a desktop mounts removable media), and so is every system directory. An operator who wants another root adds it by
+hand, as root, in a drop-in of the unit (`ReadWritePaths=-/that/root`), and the guide says how; that is the only root step left, and it is optional.
+
+**The capability.** `CAP_CHOWN`, and only it. The owner's words named two capabilities; `CAP_DAC_OVERRIDE` is left out, because it would also let the
+process read every file of the server and is not needed when the named directory exists and can be listed. The unit, which runs as the user `kingres`
+with `NoNewPrivileges=yes`, gets it by `CapabilityBoundingSet=CAP_CHOWN` and `AmbientCapabilities=CAP_CHOWN`: systemd raises the ambient set at the exec
+of `kingresd`, so the process starts with `CAP_CHOWN` in its permitted, effective, inheritable and ambient sets; `NoNewPrivileges` does not prevent
+ambient capabilities (it prevents gaining privileges through set-user-id or file capabilities). **[Needs verification]** (packaging test W-C1) on the
+Debian and the RPM targets. **If the packaging test shows that `CAP_CHOWN` alone is not enough, that goes back to the owner as an open point; it is never
+added silently.**
+
+**Containment, as requirements with tests:**
+
+- **No child ever holds the capability.** At its start, before it starts anything (instances, `initdb`, `pg_basebackup`, scripts), `kingresd` clears its
+  ambient set (`PR_CAP_AMBIENT_CLEAR_ALL`), its inheritable set and its effective set, keeping `CAP_CHOWN` only in its permitted set. Linux holds the
+  capability sets per thread, so this is done on every thread of the process (Go's `syscall.AllThreadsSyscall` for `capset` and `prctl`, which needs a
+  build without cgo, **[Needs verification]** W-C2), and before the first goroutine that could exec. A child exec'd without ambient and inheritable
+  capabilities and from a binary without file capabilities has none. Test W-C3: the capability sets of a running postmaster, of a backend and of an
+  `initdb`, read from `/proc/<pid>/status`, are empty. Without this a database superuser would hold the capability.
+- **The effective set is empty except inside one function.** `walprep.TakeOwnership` locks its goroutine to its thread (`runtime.LockOSThread`), raises
+  `CAP_CHOWN` in the effective set of that thread only, changes the owner of the one directory, drops it again (also on a panic, by `defer`), and unlocks.
+  No other code raises it: a static test in the style of rule 3's (3.10) fails when any other package calls `capset` or the function. **[Needs
+  verification]** (W-C2) that the raise and the drop on a locked thread act on that thread only and that the Go runtime starts no exec from it meanwhile.
+- **Reachable only from an administrator's operation.** The function is called only by the internal call `POST /wal/prepare` (section 8), which only the
+  manager leader may send and only from a step of an operation an administrator started (the WAL step of a setup or a join, run locally by the setup task
+  of that server, and `wal.move`), and it accepts only a path that passed the checks in the same call. Every use is in the audit log
+  (`walDirectoryTakenOver`) with the path, the device and the previous owner.
+
+**What `kingresd` does with it.** The administrator names an **existing directory below one of the roots**: the mount point of the device or a directory
+below it. `kingresd` opens it **once**, without following links (`openat2` with `RESOLVE_NO_SYMLINKS` from `/`, or a walk of the components with
+`O_NOFOLLOW` where `openat2` is missing, **[Needs verification]** W-C4 on the kernels of the targets), and examines and changes it **only through that
+handle**, never by path twice:
+
+1. the resolved path is below an allowed root (`/var/lib/kingres`, `/mnt`, `/srv`, `/data` or a root an operator added) and no component is a symbolic
+   link; else `outside_allowed_roots`, and the text names the roots and says to mount the device below one of them;
+2. it is a directory on another device than the data directory (`fstat` of the handle against the data directory); same device: `same_device_as_data`
+   (a refusal: a WAL directory on the device of the data adds nothing and costs a move);
+3. the file system type (`fstatfs` of the handle) is on the allowlist: `ext4` (and `ext2`/`ext3`, the same magic), `xfs`, `btrfs`, `zfs`; anything else is
+   `filesystem_not_supported` with the type named (in particular `tmpfs` and `ramfs`, where the WAL is lost at a power loss with every acknowledged
+   commit, `nfs`, `cifs`/`smb`, `fuse` and `overlay`); open point O29;
+4. **it holds nothing but what a new file system holds (`lost+found`), or it is already a WAL root of this server** recognised by its root marker
+   `.kingres-wal-root` (the cluster id and the server id), so that `kingresd` never takes over a directory with somebody else's data; else `not_empty`.
+   A directory that `kingresd` cannot list is refused with `cannot_list`: there is no capability to look inside;
+5. the size, computed (below); else `wal_device_too_small`;
+6. the SELinux context where `getenforce` says `Enforcing` (below); else `selinux_context`.
+
+Then, through the same handle: when the directory is not owned by `kingres`, `TakeOwnership` changes its owner to `kingres` (its group too) and
+`kingresd`, now the owner, sets the mode 0700 (no capability needed for that); it writes the root marker. **When the directory already belongs to
+`kingres`, the capability is not used at all.** That is also what happens where the capability is absent (a container whose runtime does not grant it):
+the check then reports `capability_missing` with the sentence that the operator must hand the directory to `kingres` (`chown kingres:kingres DIR`), after
+which the rest works without it.
+
+**The residual risk, said plainly** (also in ADR 0050 and the guide): a bug elsewhere in `kingresd` runs without the capability in effect; but someone who
+controls the `kingresd` process can raise it again from its permitted set and take ownership of any file below the allowed roots and below
+`/var/lib/kingres`, which includes the data of other applications that live below those roots on the same server. It cannot touch `/etc`, `/usr` or the
+rest of `/var`, because those are read-only in its mount namespace and a change of owner fails there, so this is not equivalent to root. A stolen
+administrator session can make `kingresd` take ownership of an empty directory (or one holding only `lost+found`) below those roots and nothing else. The
+guide recommends not keeping other data below the allowed roots on a KingresDB server.
+
+**After a reboot.** The path is not known to the unit, so the unit cannot wait for its mount (no `RequiresMountsFor`). An instance whose WAL directory is
+not recognised at its start is not started (below); `kingresd` tries it again every 30 seconds as its own start of its instances would have, and raises
+`walDirectoryUnrecognised`; when the device is mounted the next try starts the instance and the alert clears by itself. For a standby the standby agent's
+own round tries too; for a primary, `kingresd`'s retry is the start that the lease manager would have made, under the same start gate of the lease
+(`SetStartGate`), **[Needs verification]** W-R1. **[Needs verification]** (packaging test W-C5): that a device mounted below an allowed root after the
+service started is visible and writable inside the service's mount namespace (systemd's namespace receives later mounts by propagation; whether they
+are writable there is the question).
+
+**RPM and SELinux.** On an `Enforcing` host the WAL files need the type the packaged policy gives the data directory; a file system mounted below `/mnt`,
+`/srv` or `/data` gets the type of its mount point or of the file system's default context, and changing a type needs the policy's relabel permission,
+not a capability, so `kingresd` cannot do it. The check reports `selinux_context` with the commands an operator runs as root
+(`semanage fcontext -a -t <type> 'DIR(/.*)?'` and `restorecon -R DIR`): **on an enforcing SELinux host this is a root step that remains**. **[Needs
+verification]** (T-W9) the exact type on the el9 image and whether the packaged policy can be extended to label the allowed roots in advance.
+
+**Documents that this changes when it is built** (not changed now; they are true today): the comments of `kingres/packaging/deb/kingres.service` and of
+the RPM unit ("the only other place the service may write", the empty capability sets); `kingres/packaging/README.md` (the sandbox); the phase 19
+section of `architecture.md` where it says that `kingresd` holds no privilege; the context of ADR 0036.
 
 ### At the setup and at the join
 
-The two refusals (`cluster/init.go` ~82, `cluster/join.go` ~74, K15) are replaced by one check, `walcheck.Check(dir, dataDir)`, also the body of the
-internal call `POST /wal/check`:
+The two refusals (`cluster/init.go` ~82, `cluster/join.go` ~74, K15) are replaced by the checks above (`walcheck.Check`, the body of `POST /wal/check`)
+and, when they pass, by the preparation of the directory (`POST /wal/prepare`, run locally by the setup or join task of that server, which an
+administrator started), plus:
 
-1. `validateDirectoryPath` (absolute, clean, at most 1024 bytes, no control characters; K15);
-2. not the data directory, not inside it, not a parent of it, not `/`, not a symbolic link, compared on the **resolved** paths (`EvalSymlinks` of the
-   directory or its nearest existing parent and of the data directory), so that a linked parent cannot lead into the data directory;
-3. when it exists: a directory, **empty** (what `initdb --waldir` requires, P13: this is stricter than the check that the log directory has, K15),
-   writable by `kingresd` (the test file of `checkDirectory`; under the unit this fails for a path outside its writable paths, reason
-   `outside_service_paths`); when it does not exist: its parent exists and is writable, and `initdb` creates it (mode 0700, P13);
-4. **the file system type** (`statfs.f_type`): only `ext4` (and `ext2`/`ext3`, the same magic), `xfs`, `btrfs` and `zfs` are accepted; anything else is a
-   refusal with `filesystem_not_supported` and the type named (in particular `tmpfs` and `ramfs`, where the WAL is lost at a power loss with every
-   acknowledged commit, `nfs`, `cifs`/`smb`, `fuse` and `overlay`); the type is reported in `WalDirectoryState`;
-5. **the size, computed and not fixed.** Every instance of the server writes into the same device, so the need is the sum over the instances of the
-   server of `max_wal_size + wal_keep_size + (the number of standbys of its group) x SlotLimitBytes` (a physical slot may retain up to `SlotLimitBytes`,
-   4 GiB, before the agent drops it, K22, and PostgreSQL itself has no bound because `max_slot_wal_keep_size` is refused on the Configuration page), plus
-   one `max_wal_size` as the margin for the logical slot of a bucket move (`wal_level = logical` is fixed, `render.go:265`). Below that: a refusal with the
-   figures (`wal_device_too_small`). At the setup the figures are those that the setup will write (one instance, the replica count of the cluster). The
-   check runs again when an instance is added to the server (a standby of another group), and the Configuration push of `max_wal_size` and
-   `wal_keep_size` gets a warning per server whose WAL device would then be too small;
-6. **the device**: `st_dev` of the directory (or of its parent) differs from the one of the data directory; when it is the same device the answer is ok
-   **with a warning** ("the WAL is on the device of the data: a separate directory on the same device adds nothing for speed");
-7. the SELinux context, where `getenforce` says `Enforcing` (the packaging has an SELinux test, `packaging/test`): the context type of the directory is the
-   one of the data directory, else the answer is a refusal with `selinux_context` and the command that labels it. **[Needs verification]** T-W9 on the el9
-   image.
+- `validateDirectoryPath` (absolute, clean, at most 1024 bytes, no control characters; K15), and not the data directory, not inside it, not a parent of it,
+  compared on the resolved paths;
+- **the size, computed and not fixed.** Every instance of the server writes into the same device, so the need is the sum over the instances of the
+  server of `max_wal_size + wal_keep_size + (the number of standbys of its group) x SlotLimitBytes` (a physical slot may retain up to `SlotLimitBytes`,
+  4 GiB, before the agent drops it, K22, and PostgreSQL itself has no bound because `max_slot_wal_keep_size` is refused on the Configuration page), plus
+  one `max_wal_size` as the margin for the logical slot of a bucket move (`wal_level = logical` is fixed). Below that: a refusal with the figures. At the
+  setup the figures are those that the setup will write (one instance, the replica count of the cluster). The check runs again when an instance is added
+  to the server (a standby of another group), and the Configuration push of `max_wal_size` and `wal_keep_size` gets a warning per server whose WAL device
+  would then be too small.
 
-Each instance of the server gets its own subdirectory, `<walDirectory>/<instance directory name>` (the name is the one `Manager.Dir(id)` uses, K15),
-created by the manager with mode 0700, **empty or absent**: a leftover non-empty subdirectory is refused (never deleted). `Manager.Init` adds
-`--waldir=<that path>` to its `initdb` arguments and `InitStandby` adds `--waldir=<that path>` to `pg_basebackup` (P13, both majors); the standby
-inherits `WalRoot` from the settings of the server's own instance like the other settings (K2), so a standby created later lands in the same directory.
-`ManagedSettings` gets `WalRoot string` and `WalDevice` (the `st_dev` and the file system type recorded when the directory was accepted), and the instance
-marker gets `WalPath` (what to remove with the instance). The contract field `dataPaths.walDirectory` (setup init and join, `LocalSettings`) becomes real;
-the join request reaches the new server through the field `walDirectory` of `wire.CreateInstanceRequest` (omitted when empty, so a mixed-version pair does
-not see it). The internal protocol version stays 1.
+**The layout below the root** keeps every file of `kingresd` out of the directory that PostgreSQL's tools see (K26: `pg_rewind` copies or removes any
+file of `pg_wal`, and `--waldir` refuses a directory that is not empty):
 
-**The WAL directory is recognised again at every start.** Each instance's WAL subdirectory holds a marker file `.kingres-wal` with the cluster id, the
-instance id and a random token; the same token is kept in the instance's local settings. `Manager.Start` (every start, whoever asks: an administrator, the
-standby agent, the lease manager, `kingresd`'s own start, K22) and `Manager.InitStandby` check, for an instance whose `pg_wal` is a link: the target
-exists, is a directory, holds the marker with the token, lies on the recorded device (`st_dev`) and has an accepted file system type. If one fails, the
-instance is **not started** and the alert `walDirectoryUnrecognised` (critical) names the reason (an unmounted device whose mount point is empty or holds
-stale files, a device that was replaced). This is a change of `Manager.Start` for every instance that has a `WalRoot`; an instance without one is not
-affected (rule 1, "Not behind the switch").
+```
+<root>/.kingres-wal-root          the root marker (cluster id, server id)
+<root>/<instance>/                one per instance (the name of Manager.Dir(id)), mode 0700
+<root>/<instance>/.kingres-wal    the instance marker (cluster id, instance id, a random token)
+<root>/<instance>/pg_wal/         the WAL itself: the target of the link <data directory>/pg_wal
+```
+
+`Manager.Init` adds `--waldir=<root>/<instance>/pg_wal` to its `initdb` arguments (the directory is absent, so `initdb` creates it with mode 0700) and
+`InitStandby` the same to `pg_basebackup` (P13, both majors); the markers are written beside it, never in it. A leftover non-empty instance directory is
+refused (never deleted). The standby inherits `WalRoot` from the settings of the server's own instance like the other settings (K2), so a standby created
+later lands in the same root. `ManagedSettings` gets `WalRoot`, `WalToken` and `WalDevice` (the `st_dev` and the file system type recorded when the
+directory was accepted, for the report), and the instance marker gets `WalPath`. The contract field `dataPaths.walDirectory` (setup init and join,
+`LocalSettings`) becomes real; the join request reaches the new server through the field `walDirectory` of `wire.CreateInstanceRequest` (omitted when
+empty, so a mixed-version pair does not see it). The internal protocol version stays 1.
+
+**The WAL directory is recognised again at every start, by its marker.** `Manager.Start` (every start, whoever asks: an administrator, the standby agent,
+the lease manager, `kingresd`'s own start, K22) and `Manager.InitStandby` check, for an instance whose `pg_wal` is a link: the link target exists and is a
+directory named `pg_wal` inside an instance directory whose marker `.kingres-wal` holds this cluster, this instance and the token kept in the instance's
+local settings (or, while a move's state file exists, the token of the state file, below); and the file system type is on the allowlist. If one fails the
+instance is **not started** (it is retried, above) and `walDirectoryUnrecognised` (critical) names the reason. **The device number is not a condition**:
+device numbers of SCSI, NVMe, device-mapper and md devices, and the anonymous numbers of btrfs and zfs, can change at a reboot, so a changed `st_dev` is
+only shown as `deviceChanged` in `WalDirectoryState`; the identity is the marker and its token. This is a change of `Manager.Start` for every instance
+that has a `WalRoot`; an instance without one is not affected (rule 1, "Not behind the switch").
 
 **There is no way back into the data directory in this release.** A WAL directory chosen at the setup or by a move cannot be moved back into the data
 directory (the check refuses a target inside it); the confirmation of the setup field and of the move says so (open point O17).
@@ -1545,81 +1853,87 @@ directory (the check refuses a target inside it); the confirmation of the setup 
 
 | Place | What it does today | What changes |
 |---|---|---|
-| Base backup of a new or rebuilt standby (`InitStandby`, `RebaseStandby`) | `pg_basebackup` without `--waldir`, so the WAL of the standby is inside its data directory | `--waldir=<WalRoot>/<id>` (above). `pg_rewind` and the rebuild read `pg_wal` through the link and need no change (test T-W6). A base backup is **not taken from an instance that has a `wal-move.json`** (the old directory of a move would be copied with it); the creation waits or is refused with the reason, and a standby creation removes a directory named `pg_wal.kingres-moved-*` from what it received |
-| Removal of an instance and of a server (`Manager.Remove`, `node/reset`, `leave-cluster`) | Removes the instance directory | Also removes `Marker.WalPath` after checking that `pg_wal` of the instance is a link to it and that the marker's token matches; never the root `WalRoot`; a leftover is reported, not deleted |
-| Disk reports and `diskSpaceLow` | `serverinfo.Resources(disks, quota)` takes the purposes and paths the caller names (K16) | The caller adds the purpose `wal` for `WalRoot` when it is set; for that purpose the alert compares the bytes left with the computed need of check item 5, not the percentage of a data disk. **[Needs verification]** the caller of `Resources` (not read in this task) |
+| Base backup of a new or rebuilt standby (`InitStandby`, `RebaseStandby`) | `pg_basebackup` without `--waldir`, so the WAL of the standby is inside its data directory | `--waldir=<WalRoot>/<id>/pg_wal` (above). `pg_rewind` and the rebuild read `pg_wal` through the link and need no change, and they never see a marker (test T-W6 starts the instance through the guard afterwards). A base backup is **not taken from an instance that has a `wal-move.json`** (the old directory of a move would be copied with it); the creation waits or is refused with the reason, and a standby creation removes a directory named `pg_wal.kingres-moved-*` from what it received |
+| Removal of an instance and of a server (`Manager.Remove`, `node/reset`, `leave-cluster`) | Removes the instance directory | Also removes `<WalRoot>/<id>` after checking that `pg_wal` of the instance is a link into it and that the marker's token matches; never the root `WalRoot`; a leftover is reported, not deleted |
+| Disk reports and `diskSpaceLow` | `serverinfo.Resources(disks, quota)` takes the purposes and paths the caller names (K16) | The caller adds the purpose `wal` for `WalRoot` when it is set; for that purpose the alert compares the bytes left with the computed need of the size check, not the percentage of a data disk. **[Needs verification]** the caller of `Resources` (not read in this task) |
 | File-level backup | KingresDB has none of its own (the logical export is the project's; physical backup is the operator's) | The guide says that a file-level backup of an instance must include the WAL directory; a `pg_basebackup` taken by the operator follows `pg_wal` as PostgreSQL does |
-| The monitor | Reads `pg_wal_lsn_diff` and the like, never the path | Its runner on every server raises `walMoveIncomplete` from the local state file of a move (section 20) |
+| The monitor | Reads `pg_wal_lsn_diff` and the like, never the path | Its runner on every server raises `walMoveIncomplete` from the local state file of a move and `walDirectoryUnrecognised` from the refused starts (section 20) |
 
 The guide says that the instances of a server share the WAL device, so that one lagging standby instance can fill it for the primary beside it, and that
-the size of the device is to be chosen with the figure of check item 5.
+the size of the device is to be chosen with the figure of the size check.
 
-### Moving the WAL of an existing server: the task `wal.move` (the last task of the build, M8)
+### Moving the WAL of an existing server: the task `wal.move` (the last task of the build, M8; ships with 0.3.0 without a condition, M10)
 
-This is the most conservative part of the phase, because it is the one task that stops an instance and changes its files.
+This is the most conservative part of the phase, because it is the one task that stops an instance and changes its files. By M10 it ships with 0.3.0
+whatever happens, and a fault test of it that fails holds the release back (section 25).
 
 **Its own switch.** `walMove.enabled` (default off) is separate from the master switch: switching the master on never switches it on. A move is started
 only when `enabled` and `walMove.enabled` are both on (`PrepareWalMove` reads them). Once a move is submitted, **no step tests the switches**: switching
-either off neither cancels nor pauses it (section 9, point 4), because a move that has stopped its instance must end, not wait. The WAL card, the state
+either off neither cancels nor pauses it (section 9, point 5), because a move that has stopped its instance must end, not wait. The WAL card, the state
 of a move, its resume and its cancel stay reachable while the feature is off (section 18).
 
-**What is refused** (by `PrepareWalMove`, and again by the step `Check the plan` and right before each stop, because roles change):
+**What is refused** (by `PrepareWalMove`, and again by the step `Check the plan` and right before each stop, because roles change); each narrowing of M8
+that safety needs is an open point for the owner:
 
 - an instance that holds the **system database of the control plane** (the primary of the map group, ADR 0018): 409 `wal_move_system_database`. Hand the
   role over first (a switchover of the map group); its standby instances can then be moved like any other. The task's own store, and the leader that
-  runs it, must never depend on the instance it stops.
+  runs it, must never depend on the instance it stops. **A cluster with one server, or whose map group has no standby, can therefore never move the WAL of
+  the server that holds the system database** (open point O27).
 - an instance that is the **primary of a group that has a ready standby**: 409 `wal_move_switchover_required`. The task does not switch over by itself;
   the administrator runs the switchover (`POST /servers/{id}/failover`, which exists) and starts the move when it has **completed**, and the task checks the
-  role itself (the catalog of the groups) at `Check the plan` and before the stop. (An automatic failover acts on a dead server, not on a stopped
-  instance, so the stop of a primary is an outage of its group for the stop, the copy and the start, however many standbys it has.)
+  role itself at `Check the plan` and before the stop (open point O28). An automatic failover acts on a dead server, not on a stopped instance, so the stop
+  of a primary is an outage of its group for the stop, the copy and the start, however many standbys it has.
 - an instance that is the primary of a group **without** a ready standby (replica count 0, or the standby is down): allowed only with
-  `acknowledgePrimaryOutage: true` in the request besides `acknowledgeDowntime`, and the confirmation names the group and the figure of the downtime.
-- a server whose instances' `pg_wal` is larger than the computed figure of check item 5 allows on the target, or a target that fails any check of the
-  setup (same reasons).
+  `acknowledgePrimaryOutage: true` besides `acknowledgeDowntime`, and the confirmation names the group and the figure of the downtime.
+- a server whose instances' `pg_wal` is larger than the target allows, or a target that fails any check of the setup (same reasons).
+- the slot risk (open point O31), measured by the step `Check the plan`: the WAL rate of the primary (two readings of `pg_current_wal_lsn()` a minute
+  apart) times the estimated stop time (the size of `pg_wal` divided by the measured copy rate of a test file on the target, plus a minute), plus the
+  slot's present retention, above half of `SlotLimitBytes`: the task fails with `wal_move_slot_risk` and the figures, before any stop. While a standby is
+  stopped for the copy, the server watches its slot's retention on the primary at every status poll; when it passes three quarters of `SlotLimitBytes`
+  before the point of no return, the move rolls back and the standby is started to catch up (the agent would otherwise drop the slot and rebuild it).
 - while a task of a kind that the exclusion triggers of section 5 name is unfinished (409 `operation_in_progress`).
 
 **The order.** Per server, standby instances first, then the server's own instance, then a promoted standby (a primary of another group). The next
 instance starts only after the previous is `done`.
 
 **The synchronous copy.** A standby of a group with durability `sync` or `syncApply` that stops would make every commit of those databases hang until the
-primary stops waiting for it (`StandbySyncGrace`, 30 s by default, `syncnames.go:112-124`). So the step before the stop takes the standby out of the
-synchronous set by the rule the agent already has (the same decision as after the grace, made at once and recorded as planned), and the step after the
-start waits until it is back in it. For the time of the move the group has no synchronous copy; the confirmation says so. **[Needs verification]** (T-W5)
-that the agent's rule can be asked for at once, and the commit latency of a `syncApply` database during the move.
-
-**The replication slot.** While a standby is stopped its primary keeps WAL for its slot, and `kingresd` drops a slot that keeps more than
-`SlotLimitBytes` (K22), after which the standby must be rebuilt. `Check the plan` reads the WAL rate of the primary (two readings of
-`pg_current_wal_lsn()` a minute apart) and refuses when `rate x (the estimated stop time) + the slot's present retention` is above half of
-`SlotLimitBytes` (`wal_move_slot_risk`, with the figures). The estimated stop time is the size of `pg_wal` divided by the measured copy rate of a test
-file on the target, plus a minute.
+primary stops waiting for it (`StandbySyncGrace`, 30 s by default, K22). So the step before the stop takes the standby out of the synchronous set by the
+rule the agent already has (the same decision as after the grace, made at once and recorded as planned), and the step after the start waits until it is
+back in it. For the time of the move the group has no synchronous copy; the confirmation says so. **[Needs verification]** (T-W5) that the agent's rule
+can be asked for at once, and the commit latency of a `syncApply` database during the move.
 
 **No pre-copy in this release.** A copy while the instance runs cannot be made safe by a file comparison (segments are recycled by a rename that keeps the
 time, every segment has the same size, and the newest name in `pg_wal` is a recycled future segment, not the one being written). The whole copy is made
 with the instance stopped; the downtime is the copy of `pg_wal` (E10 measures it, and the confirmation shows the estimate). Open point O17.
 
+**The guard of the instances under a move.** While an instance has a `wal-move.json` in a phase before `done`, **every operation of the manager and of
+the standby agent on it** (start, restart, stop, rebuild, rewind, remove, the agent's removal of a standby that the plan no longer names) is refused with
+the reason `wal_move_in_progress`, except the move's own steps and the local recovery. The task kinds that would reach it are refused by the triggers of
+section 5 (`instance.*`, `server.remove`, `server.leave` of that server: KX010), and the plans of `config.restart` and `standby.reconcile` skip the
+instance and say so (a `config.restart` then does not report a failed restart, and a staged memory change of that instance stays staged; it is taken up
+at a later restart).
+
 **The state file.** `<instance directory>/wal-move.json` (beside `pgdata`, not in it, so a base backup does not copy it) holds
 `{task, cluster, instance, phase, source, target, token, stopLsn, stopCheckpoint, orphanMinutes, startedAt}`. Every change of the state is written
-**before** the action it announces (an intent), atomically and fsynced, and every step reads it first and does only what the state says is missing, so
-a step run again (a change of leader, a crash of `kingresd`, a reboot) is safe.
+**before** the action it announces (an intent), atomically and fsynced, and every step reads it first and does only what the state says is missing, so a
+step run again (a change of leader, a crash of `kingresd`, a reboot) is safe.
 
 **Every step that follows the stop re-checks that the instance is really stopped**: no live postmaster (`Manager.Running`, which also sees a postmaster
 that is still shutting down) and `pg_controldata` says `shut down` (a standby: `shut down in recovery`); each step on the server holds the instance's
-lifecycle lock (K22) for its length, so no start of that instance can run beside it, and `Manager.Start` refuses an instance that has a state file in any
-phase before `started` (below), whoever asks: the standby agent, which starts every standby that is not up, and the lease manager, which starts a primary
-that `kingresd` found stopped, are refused too (K22). Only the move's own steps and the local recovery start it.
+lifecycle lock (K22) for its length, so no start of that instance can run beside it, and the guard above refuses every other operation on it.
 
 | Phase (per instance; the state written before the action) | What it does | Before or after the point of no return | If it fails or `kingresd` or the machine dies |
 |---|---|---|---|
-| `prepared` | `Check the plan` passed; the target subdirectory `<new>/<id>` is created (0700) with the marker and the token | before | nothing changed but an empty directory with a marker; the recovery removes it |
-| `stopping` | Takes the standby out of the synchronous set when it is one; then the manager's fast stop. The manager's stop today is `pg_ctl stop -m fast -w -t 60` (`stopTO`, K22); the move uses its own path: it requests the fast shutdown and then **waits for the postmaster to end without giving up while it runs** (a shutdown checkpoint of a big dirty pool can take minutes), up to `walMove.stopWaitMinutes`, extending its lease for the wait | before | the shutdown goes on by itself; a stop is never reported as "not stopped" while it runs. Past `stopWaitMinutes` the task pauses with the state; the server waits for the end of the shutdown and then follows the recovery of `stopped` |
+| `prepared` | `Check the plan` passed; the target `<new>/<id>/` is created (0700) with its marker and the token (the root was prepared by `POST /wal/prepare`) | before | nothing changed but an empty instance directory with a marker; the recovery removes it |
+| `stopping` | Takes the standby out of the synchronous set when it is one; then the manager's fast stop. The manager's stop today is `pg_ctl stop -m fast -w -t 60` (`stopTO`, K22); the move uses its own path: it requests the fast shutdown and then **waits for the postmaster to end without giving up while it runs**, up to `walMove.stopWaitMinutes`, extending its lease for the wait | before | the shutdown goes on by itself; a stop is never reported as "not stopped" while it runs. Past `stopWaitMinutes` the task pauses with the state; the server waits for the end of the shutdown and then follows the recovery of `stopped` |
 | `stopped` | Records `stopLsn` and `stopCheckpoint` from `pg_controldata` | before | the recovery starts the instance from its own `pg_wal` (nothing was changed) |
-| `copying` | Copies every file and directory of `pg_wal` (including `archive_status` and `summaries`) into `<new>/<id>`, each to a temporary name, fsynced and renamed; then fsyncs the directories; then compares the segment of `stopCheckpoint`'s redo location byte for byte and every file's size | before | the old `pg_wal` is untouched; the recovery removes the partial copy and starts the instance from the old directory |
+| `copying` | Copies every file and directory of `pg_wal` (including `archive_status` and `summaries`) into `<new>/<id>/pg_wal/`, each to a temporary name, fsynced and renamed; then fsyncs the directories; then compares the segment of `stopCheckpoint`'s redo location byte for byte and every file's size | before | the old `pg_wal` is untouched; the recovery removes the partial copy and starts the instance from the old directory |
 | `copied` | (the copy is complete) | before | the same |
-| `swapping` | `rename pg_wal -> pg_wal.kingres-moved-<task>`, then `symlink <new>/<id> -> pg_wal`, then fsync of the data directory. When `pg_wal` was already a link (a server set up with a WAL directory), the old link is renamed the same way and its target is kept to be removed in `cleanup` | before | the recovery inspects the files: if `pg_wal` is absent, a link, or a directory that holds only empty `archive_status` and `summaries` (P16: PostgreSQL creates those inside an existing `pg_wal`, never `pg_wal` itself), it is removed and the old directory is renamed back; it then checks that `pg_controldata` still shows `stopCheckpoint` (no start has happened) and starts the instance from the old directory |
-| `swapped` | (the link is made) | before | the same as `swapping` |
-| `starting` | **The point of no return**: written before the start is issued. From here the instance may write WAL into the new directory (a primary's end-of-recovery checkpoint, a standby's received WAL), so **nothing is ever renamed back**. The manager starts the instance (without adopting a staged memory change, section 13) | after | the recovery starts the instance on the new directory (after the checks of "recognised again at every start"); if it does not start, it stays down with the alert `walMoveIncomplete` and the page shows the state and the manual procedure of the guide; the old directory is kept |
-| `started` | Waits for connections, checks `SHOW data_directory` and that `pg_ls_waldir()` lists files; for a standby, that it streams again and is back in the synchronous set; for a primary, that its standbys stream. A check that does not pass in time is a **warning on the task**, never a rollback | after | the task is paused (committed) with the warning; the instance runs |
-| `cleanup` | Removes `pg_wal.kingres-moved-<task>` (and the old link's target, when `pg_wal` was a link), sets `WalRoot`, `WalDevice`, `Marker.WalPath` | after | a failure to remove leaves the directory and a warning in the task detail; the instance runs on the new directory |
+| `swapping` | `rename pg_wal -> pg_wal.kingres-moved-<task>`, then `symlink <new>/<id>/pg_wal -> pg_wal`, then fsync of the data directory. When `pg_wal` was already a link (a server set up with a WAL directory), the old link is renamed the same way and its target's instance directory is kept, to be removed in `cleanup` | before | the recovery **first** checks that `pg_controldata` still shows `stopCheckpoint` (no start has happened; if it does not, the recovery stops, leaves everything as it is and raises `walMoveIncomplete` with the reason for an operator, because something started the instance against the rules). Then it inspects the files: **only when `pg_wal.kingres-moved-<task>` exists** does it remove `pg_wal` (a link that points at `target` of the state file, or a directory that holds only empty `archive_status` and `summaries`, P16) and rename the old one back; when `pg_wal.kingres-moved-<task>` does not exist, the rename never happened and `pg_wal` (a directory or the original link) is left alone. It then starts the instance from the old directory |
+| `swapped` | The link is made; the instance's local settings get the new `WalRoot` and `WalToken` (the previous ones are kept in the state file and put back by a rollback) | before | the same as `swapping` |
+| `starting` | **The point of no return**: written before the start is issued. From here the instance may write WAL into the new directory (a primary's end-of-recovery checkpoint, a standby's received WAL), so **nothing is ever renamed back**. The manager starts the instance (without adopting a staged memory change, section 13); the start guard reads the token from the local settings written in `swapped` | after | the recovery starts the instance on the new directory (after the checks of "recognised again at every start"); if it does not start, it stays down with the alert `walMoveIncomplete` and the page shows the state and the manual procedure of the guide; the old directory is kept |
+| `started` | Waits for connections, checks `SHOW data_directory` and that `pg_ls_waldir()` lists files; for a standby, that it streams again and is back in the synchronous set; for a primary, that its standbys stream. A check that does not pass in time is a **warning on the task**, never a rollback | after | the task is paused (committed) with the warning, and resumed by the term hook (section 9); the instance runs |
+| `cleanup` | Removes `pg_wal.kingres-moved-<task>` (and the old instance directory below the old root, when `pg_wal` was a link), sets `WalDevice` and `Marker.WalPath` | after | a failure to remove leaves the directory and a warning in the task detail; the instance runs on the new directory |
 | `done` | The state file is removed | | |
 
 **The local recovery, without the system database.** At its start, before it starts any instance, `kingresd` reads every `wal-move.json` of its instances
@@ -1627,15 +1941,16 @@ and brings each move to a safe state **by itself**, with no leader, no task and 
 last column says) and starts the instance from the old directory; after it, it starts the instance on the new directory. The same runs during operation
 when a phase has ended and no call of the leader has come for `orphanMinutes` (copied into the state file, default 10): a move whose leader is gone does not
 keep an instance down. Each such end is written to the state file as `rolledBackLocally` or `finishedLocally`, and to the audit as `walMoveLocalRecovery`
-when the system database can be reached again; the task, when a leader resumes it, reads the state and ends `rolled back` or goes on with `cleanup`. A move
-of the instance that holds the system database is refused (above), so the store of the task is never the stopped instance.
+when the system database can be reached again; the task, when a leader resumes it (the term hook, section 9), reads the state and ends `rolled back` or
+goes on with `cleanup`. A move of the instance that holds the system database is refused (above), so the store of the task is never the stopped
+instance. **[Needs verification]** (W-R1) how the local recovery's start of a primary meets the start gate of the lease manager.
 
-**What the exclusions do** (section 5): while a move is pending, running or paused, a failover anywhere in the cluster is refused (KX005, as for
-`instance.stop`), and so are a rebalance, a bucket split, a schema move and the preload tasks. That is the price of the conservative choice: the window must
-be short, a paused move is a critical alert, and open point O20 asks whether to narrow KX005 for this kind to the groups of the server.
+**What the exclusions do** (section 5): while a move is `pending` or `running`, a failover of a group that has an instance on the server of the move is
+refused (KX005, narrowed; a paused move refuses nothing), and so are a rebalance, a bucket split, a schema move, the preload tasks, and the instance
+operations and removal of that server (KX010). A failover of any other group is never held by a move.
 
 **Disk space.** A move needs the size of `pg_wal` in the new directory and, until `cleanup`, in the old one too; `Check the plan` refuses when the new
-directory lacks `1.25 x` the size of `pg_wal` plus the computed need of check item 5.
+directory lacks `1.25 x` the size of `pg_wal` plus the computed need of the size check.
 
 ## 18. Console
 
@@ -1646,7 +1961,7 @@ New page `WarmupPage.vue` at the route `warmup` (name `warmup`), in the navigati
 
 | State | What the page shows |
 |---|---|
-| **Off** (master switch false) | One panel: "Warm-up is off. While it is off KingresDB does nothing for it: no job, no task, no session, no change of a setting." and, for an administrator, **Switch on**. The confirmation says what switching on does (stores the switch and nothing else; every part still has its own switch; nothing restarts) and what it does not. Readers see the same panel without the button. Below the panel, when `getWarmup` lists them, the cards of the unfinished operations: a WAL move (its state, the instance that is down if one is, **Resume** and **Cancel and go back**), a memory apply (its progress, **Resume**), staged memory (**Restart...** and **Revert the staged change**). No other request is made. |
+| **Off** (master switch false) | One panel: "Warm-up is off. While it is off KingresDB does nothing for it: no job, no task, no session, no change of a setting." and, for an administrator, **Switch on**. The confirmation says what switching on does (stores the switch and nothing else; every part still has its own switch; nothing restarts) and what it does not. Readers see the same panel without the button. Below the panel, when `getWarmup` lists them, the cards of the unfinished operations: a WAL move (its state, the instance that is down if one is, **Resume** and **Cancel and go back**), a memory apply or an install of extensions (its progress, **Resume**), staged memory (**Restart...** and **Revert the staged change**). No other request is made. |
 | **Paused** (`pauseAllWarming`) | A banner on every tab: "All warming is paused until <time>" with **Resume now**; the figures show their age and "stale"; nothing else is hidden |
 | **On, a part off** | The tab of the part shows the part's panel with its switch and a sentence on what it does; the actions of that part are not shown |
 | **Loading** | Skeleton rows; a server that does not answer within the timeout is a row `unreachable` with the last known figures and their time |
@@ -1660,14 +1975,17 @@ New page `WarmupPage.vue` at the route `warmup` (name `warmup`), in the navigati
 2. **Tables.** The list (`listWarmTables`): table (link to its page), kind, priority, target, the state worst over the instances, and an expandable row per instance: server, role, a bar `resident / expected` with the numbers, the time of the reading and its age ("stale" when the keeper is dormant, paused or giving way, rule 9), the state chip (`warm`, `below target`, `over budget`, `waiting: <reason>`, `table missing`, `table changed`, `failed`), the last pass and why. Actions per table: **Edit**, **Warm now** (one-table run), **Pause** (`enabled` false), **Remove** (confirmation: "the table stays as it is; nothing is evicted"). **Add a table** is a dialog: a picker of database, schema and table (the existing table list), the options (indexes, TOAST, newest N partitions when the table is range-partitioned, priority, target, standbys), and **before it saves** the preview (`previewWarmPolicy`, administrator): the relation counts and the sizes per instance, the budget figures for every instance and the room that is left; a policy that does not fit shows the table of figures of the 409 and the suggestions, and cannot be saved. A `table changed` row shows the two identities side by side and **Adopt this table** or **Remove the policy**; `table missing` shows the old name and the same two choices.
 3. **Servers.** One card per server: the quota, the profile, the physical memory, `restart pending`; under it one line per instance (server's own, standby instances, promoted ones): `shared_buffers`, budget, warm set, a bar `warm set / budget`, the state of the buffer pool (`pg_buffercache_summary`: used, dirty, pinned, average usage), the autoprewarm state; actions **Advise** and **Profile**; the cards **Huge pages and host** and **WAL directory** (below).
    - **Advise** opens the dialog of `computeMemoryAdvice`: a table with, per server, the current and the proposed quota, profile and per-instance memory, a green "fits" or a red "cannot fit" with the reasons in plain words and the figures ("this server needs 41 GiB and has 32 GiB: remove tables, add memory, or add servers and rebalance"), and a warning for a server that has an override on the Configuration page. **Apply** (for the servers that fit) shows the confirmation: "This stages the memory settings of N servers. **Nothing changes in a running instance and nothing restarts.** The new memory is used when you restart them; until then you can revert the change. An applied advice makes the quota of each server a total divided among its instances, and the local quota change of This server is then refused until the shares are removed." After it the banner lists, per instance and setting, the value in force, the staged value and "restart required", with **Restart...** and **Revert the staged change**.
-   - **Profile**: a select (`balanced`, `cache`; `analytic` and `custom` only if the owner keeps them, open point O25) with the formula table of section 15 and a note that the ratios are provisional; **Preview** is an advice with the profile set; the apply is the same dialog.
+   - **Profile**: a select (`balanced`; `cache`, `analytic` and `custom`, each with the label "provisional until measured", M11) with the formula table of section 15; **Preview** is an advice with the profile set, with the calculator's figures; the apply is the same dialog.
+   - **Memory calculator** (M15; also reachable from the server page and the setup form): the administrator chooses tables, a profile, a quota or shares and sees, per server and per instance, `taken`, `backends`, `reserve` and `left` against the ceiling and the physical memory, as numbers and as a bar, the servers that are already above the ceiling (shown, never refused), and what would be refused and why, before applying anything; it computes from the last report and says its age, and **Refresh the figures** (operator) asks the servers.
    - **Huge pages and host**: the report of section 16 with `current`, `recommended` and the sentence of each item, and the command `<absolute path of the script> reserve --pages N` to copy, built from the integer of the report; "Refresh".
-   - **WAL directory** (reachable while the feature is off): the directory of each instance, its file system type, the marker state, the free space against the computed need, an unfinished move; **Move the WAL...** (administrator, `walMove` on) starts the wizard: the new directory, `/wal/check` results (errors in red, warnings in amber, `outside_service_paths` with the command of section 17), the order of the instances and what stops, the refusal for the instance that holds the system database and for a primary with a ready standby (with a link to the switchover), the figure of the downtime (no pre-copy in this release), the loss of the synchronous copy for the time of a standby's move, that there is no way back into the data directory, the check box "I understand that every instance of this server stops while its WAL is copied" (and, for a primary without a ready standby, the second one for the outage of its group), **Start**; then the task's progress with the phases of section 17, whether the point of no return is passed, and, for a paused (committed) task, the state and **Resume** or **Cancel and go back**.
+   - **WAL directory** (reachable while the feature is off): the directory of each instance, its file system type, the marker state, the free space against the computed need, an unfinished move; **Move the WAL...** (administrator, `walMove` on) starts the wizard: the allowed mount roots of the server, the new directory (an existing directory below one of them), `/wal/check` results (errors in red, warnings in amber; `outside_allowed_roots` names the roots and says to mount the device below one of them; `not_empty`; `capability_missing` with the `chown` line for the operator; `selinux_context` with the root commands), the sentence that `kingresd` will take ownership of that one directory (M14), the order of the instances and what stops, the refusal for the instance that holds the system database and for a primary with a ready standby (with a link to the switchover), the figure of the downtime (no pre-copy in this release), the loss of the synchronous copy for the time of a standby's move, that there is no way back into the data directory, the check box "I understand that every instance of this server stops while its WAL is copied" (and, for a primary without a ready standby, the second one for the outage of its group), **Start**; then the task's progress with the phases of section 17, whether the point of no return is passed, and, for a paused (committed) task, the state and **Resume** or **Cancel and go back** (a move paused by the poll loop is resumed by the term hook within seconds and needs no click).
+   - **Databases** (also a tab of its own, below): per database the switch of Warm-up (M12) and, after it, **what was installed**: the extension, the schema and the version on each instance, and whether the switch created it; a failed switch shows the reason and the node; the sentence that switching off removes nothing and the guide's way to remove them.
 4. **Runs.** The list (`listWarmupRuns`) with state, who, times, totals (the keeper's passes are shown on the Tables tab, per instance, not here); the detail (`getWarmupRun`) with the items per instance and the first relations with blocks and time; **Pause**, **Resume**, **Cancel** (the task cancel); **Start a run**: "all warm tables", "one table", "one server" with a sentence on the read limit, on what it gives way to, and that it never restarts anything.
 5. **Automatic prewarm** (a card on the Overview and in Servers, and its own section in Settings): the state of `getAutoPrewarm` per server; **Add the library to the preload list...** which opens the dialog that first states the costs of section 14 (point 0: no budget, no rate, no chunk, a lock per whole relation, the behaviour of the major, no off without a restart) and asks for their confirmation, then runs `checkPreloadLibraries`, shows the worker-slot figures and the refusal if the slots are short (with the Configuration link), shows the restart order (standbys first, then primaries, the map group last), and has two buttons: **Write the list (restart later)** and **Write the list and restart in this order**, the second one behind the `acknowledgeDowntime` check box ("restarting a primary is downtime for its shard group unless it has a standby"). The two settings of the library are shown with their values; `pg_prewarm.autoprewarm` is shown as "changes with a restart".
 6. **Settings.** Every setting of section 6 with its range, its tested range, its default marked "starting value", and the unit; the limits of rules 5 and 6 under "Advanced"; a value outside the tested range is shown with the warning of section 6; the per-server overrides in a table; **Save** (`updateWarmupSettings`); a change of a limit takes effect at the next slice and the page says so.
 7. **What the next pass would do.** Per instance, the plan of the next pass without reading it (tables, relation counts, bytes, the time at the read limit), from the last inspect.
-8. **The way back from each change**, listed next to it: revert a staged memory change before the restart; apply the previous profile; take the library out of the preload list (a restart); there is no move of the WAL back into the data directory in this release.
+8. **The way back from each change**, listed next to it: revert a staged memory change before the restart; apply the previous profile; take the library out of the preload list (a restart); remove the extensions of a database by the guide's steps; there is no move of the WAL back into the data directory in this release.
+9. **Databases.** The list of `listWarmupDatabases` with the switch per database (administrator; the confirmation says that switching on installs `pg_prewarm` in the schema `kingres_warmup` of that database on every group, and `pg_buffercache` in the reading database of each instance when it is missing, M12), the state (`installing`, `on`, `off`, `failed` with the reason), and what is installed where.
 
 **Every action that leads to a restart**, and what the page does: (a) **Add or remove the library** with restart, (b) **Restart pending instances** (existing dialog), (c) **`pg_prewarm.autoprewarm` push** (offered only with the restart option), (d) **Move the WAL** (stops instances), (e) **Apply an advice or change a profile** (no restart by itself, the banner leads to (b)), (f) **This server: quota or profile** (the existing `restartRequired` text). Each confirmation names the instances that will restart or stop, the order, the effect on writes, and requires `acknowledgeDowntime` or the WAL check box; none is a default button.
 
@@ -1676,7 +1994,7 @@ New page `WarmupPage.vue` at the route `warmup` (name `warmup`), in the navigati
 - **Table page** (`TableDetailPage.vue`): a card "Warm-up", shown only when `getWarmup` says enabled and the part is on: the state per instance as on the Tables tab, **Keep this table warm...** (the same dialog with the table fixed) or **Edit**; with the feature off the page shows nothing about it.
 - **Server page** (`ServerDetailPage.vue`): a card "Memory": quota, profile, instances with `shared_buffers`, budget and warm set, the buffer state, huge pages status, the WAL directory, `restart pending`; a link to the Warm-up page. Shown when enabled.
 - **This server** (`ThisServerPage.vue`, `LocalSettingsPanel.vue`): the profile select beside the quota; the WAL directory (read-only, with a link to the move wizard for an administrator); the text of the 409 `memory_shares_present`.
-- **Setup form** (`SetupPage.vue`): the profile (under "Advanced", default `balanced`), the WAL directory field (accepted now) with the check of `checkSetupMemory` (the reasons and warnings of section 17 and the huge-page figures of section 16), nothing blocking except an error of the WAL check.
+- **Setup form** (`SetupPage.vue`): the profile (under "Advanced", default `balanced`; the three others labelled "provisional until measured"), the WAL directory field (accepted now: an existing directory below an allowed mount root) with the check of `checkSetupMemory` (the reasons and warnings of section 17, the huge-page figures of section 16 and the calculator's figures of section 13), nothing blocking except an error of the WAL check or a refusal of the calculator for a profile other than `balanced`.
 - **Router and navigation**: one new route and one navigation entry, appended; the page is lazy-loaded.
 - **Mock** (`web/src/mocks`): fixtures for every new operation, so the page is built and tested before the backend exists.
 
@@ -1687,11 +2005,13 @@ Every REST operation of the phase has a command (the project requires it, ADR 00
 | Command | Operation | Notes |
 |---|---|---|
 | `warmup show` | `getWarmup` | |
-| `warmup enable`, `warmup disable` | `updateWarmupSettings` (`enabled`) | `--part manual\|auto-prewarm\|keeper\|advice\|profiles\|wal-move` switches one part; `disable` confirms and prints what it does not stop (section 9, point 4) |
+| `warmup enable`, `warmup disable` | `updateWarmupSettings` (`enabled`) | `--part manual\|auto-prewarm\|keeper\|advice\|profiles\|wal-move` switches one part; `disable` confirms and prints what it does not stop (section 9, point 5) |
 | `warmup pause-all MINUTES`, `warmup resume-all` | `pauseAllWarming` | |
 | `warmup settings` | `getWarmupSettings` | |
 | `warmup set KEY=VALUE...` | `updateWarmupSettings` | keys are the dotted names of section 6, `--server ID` for the per-server overrides (`setServerWarmupSettings`) |
 | `warmup report [--refresh] [--exact]` | `getWarmupReport`, `refreshWarmupReport` | a table per server and instance |
+| `warmup databases`, `warmup database on DB`, `warmup database off DB` | `listWarmupDatabases`, `setWarmupDatabase` | `on` is `Async`, prints what will be installed and, at the end, what was installed where; `off` prints that nothing is removed |
+| `warmup memory-calc [--server ID]... [--profile P] [--quota MB] [--table DB/SCHEMA.TABLE]... [--fresh]` | `calculateMemory` | a table per server: taken, backends, reserve, left, ceiling, refused and why; the profiles other than `balanced` carry "provisional until measured" |
 | `warmup tables [--state S]` | `listWarmTables` | paged |
 | `warmup table add DB/SCHEMA.TABLE [--no-indexes] [--toast] [--newest N] [--priority P] [--target PCT] [--standbys on\|off]` | `putWarmPolicy` | `--preview` calls `previewWarmPolicy` and writes nothing |
 | `warmup table show`, `warmup table remove`, `warmup table adopt` | `getWarmPolicy`, `deleteWarmPolicy`, `adoptWarmPolicy` | `remove` and `adopt` confirm |
@@ -1739,14 +2059,17 @@ Each operation that changes or runs something is in `AuditAction` by its operati
 
 | Role | Allowed |
 |---|---|
-| `kingres_readonly` (and `kingres_stats` as for the other tags) | every `GET` (none of which reads a server, except `getWalDirectory`, which reads file metadata of one server, single flight and cached), the Prometheus text where it is allowed |
-| `kingres_ops` | the above, `startWarmupRun`, `pauseWarmupRun`, `resumeWarmupRun`, `pauseAllWarming`, `refreshWarmupReport`, `refreshHostReport`, `computeMemoryAdvice`, the task cancel |
-| `kingres_admin` | the above, `updateWarmupSettings`, `setServerWarmupSettings`, `previewWarmPolicy`, `putWarmPolicy`, `deleteWarmPolicy`, `adoptWarmPolicy`, `applyMemoryAdvice`, `revertStagedMemory`, `moveWalDirectory`, and the existing preload and configuration operations |
+| `kingres_readonly` (and `kingres_stats` as for the other tags) | `calculateMemory` on stored figures, every `GET` (none of which reads a server, except `getWalDirectory`, which reads file metadata of one server, single flight and cached), the Prometheus text where it is allowed |
+| `kingres_ops` | the above, `calculateMemory` with `fresh`, `startWarmupRun`, `pauseWarmupRun`, `resumeWarmupRun`, `pauseAllWarming`, `refreshWarmupReport`, `refreshHostReport`, `computeMemoryAdvice`, the task cancel |
+| `kingres_admin` | the above, `updateWarmupSettings`, `setServerWarmupSettings`, `setWarmupDatabase`, `previewWarmPolicy`, `putWarmPolicy`, `deleteWarmPolicy`, `adoptWarmPolicy`, `applyMemoryAdvice`, `revertStagedMemory`, `moveWalDirectory`, and the existing preload and configuration operations |
 
 ## 21. Upgrade and compatibility
 
-**A cluster upgraded from 0.2.0.** The migration adds tables and nothing else; there is no `warmup` key, so the feature is off; no instance's managed settings change (the new fields `Profile`, `MemoryShareMB`, `Staged`, `WalRoot`, `WalDevice` are absent and mean `balanced`, no share, nothing staged, no root); the preload list is unchanged; the contract is additive, so the 0.2.0 console and `kingres-cli` keep working and show nothing of
-the phase. Test 3.2 runs on a snapshot of 0.2.0. **[Needs verification]** (test U-1): that a 0.2.0 `kingresd` reads the managed settings file (`saveSettings` JSON) written by the new code when it has the new optional fields, in case of a downgrade; if it rejects unknown fields, the release notes say that a downgrade after a profile, a share or a WAL move is not supported.
+**A cluster upgraded from 0.2.0.** The migration adds tables and nothing else; there is no `warmup` key, so the feature is off; no instance's managed settings change (the new fields `Profile`, `MemoryShareMB`, `Staged`, `WalRoot`, `WalToken`, `WalDevice` are absent and mean `balanced`, no share, nothing staged, no root); the preload list is unchanged; the contract is additive, so the 0.2.0 console and `kingres-cli` keep working and show nothing of
+the phase. The package of 0.3.0 installs the new unit (the mount roots and `CAP_CHOWN`, M14), which takes effect at the next start of the service (when that
+start happens is the upgrade procedure's, phase 19; this phase adds no restart); `kingresd` clears the capability from every process it starts, so the instances run as before. The
+calculator of M15 shows the servers that are above the ceiling and refuses or changes nothing about them. Test 3.2 runs on a snapshot of 0.2.0.
+**[Needs verification]** (test U-1): that a 0.2.0 `kingresd` reads the managed settings file (`saveSettings` JSON) written by the new code when it has the new optional fields, in case of a downgrade; if it rejects unknown fields, the release notes say that a downgrade after a profile, a share or a WAL move is not supported.
 
 **Mixed versions during a rolling upgrade.** The leader decides: the keeper job and every action of the phase check the version of every server (`kingres_cp.server.version`, the `versionMismatch` alert's source). While a server has an older version the keeper is dormant with the state "servers on different versions", `startWarmupRun`, `applyMemoryAdvice` and `moveWalDirectory` are refused with the existing 409 `server_requirement_missing`
 naming the server, and the new internal calls are never sent to it (an older server answers 404 to an unknown call; the check prevents the call). A REST request that a newer follower forwards to an older leader that does not know the path gets the older leader's 404 `not_found`; the page treats it as "the manager leader is not yet upgraded".
@@ -1770,14 +2093,16 @@ Each row names the test that shows it (section 23).
 | A database with policies was dropped | By the console: its policies are removed; by SQL: `tableMissing`, and the keeper stops probing it after the first `3D000` | 5.3 |
 | A table that is not warmable (an index method or access method that is refused, a view, too many relations) | The policy is refused at `put`; a table that became one later gives `failed` with `table_not_warmable` for it only | unit, 3.15 |
 | `pg_prewarm` or `pg_buffercache` is not installed, or its schema fails the trust check | 409 `extension_missing` or `extension_untrusted` at the start with the database named; in a pass: state `failed` for that table with the code and the action of the page; nothing of that extension is called; other tables go on | X.1 |
+| The install of a database's extensions fails on one node (M12) | `OnFail` drops on every node what this switch created; the database stays off with the reason and the node; never half on; the audit has the creations and the removals | X.4 |
 | The buffer pool is full | Warming displaces pages by the normal clock sweep (rule 7); the budget limits how much of the pool the warm set can claim; the re-warm allowance limits how much the keeper reads again | 3.15 |
 | A policy no longer fits after growth or a move | `overBudget` and `warmBudgetExceeded`; not warmed; nothing evicted by a call | 3.15 |
 | A standby lags, or its replay is behind, or its lag cannot be read | Give way (rule 6): no chunk for that group until it is back, up to `maxWaitMinutes` | 3.13 |
 | The task table or the catalog of `kingres_shard` cannot be read (a failover of the map group) | Give way (fail closed): no chunk | 3.12 |
 | Failover or switchover of a group during a run | The group's instances give way (the failover task is in `giveWayKinds`); after it the event `promotion` or `start` plans again | 3.12 |
-| The manager leader changes | The keeper's passes end with the old term; the new leader's keeper starts again from `warm_observed` after its margin. A run's task is claimed by the new leader's poll loop, pauses itself within a second (section 9) and is resumed from the page; a running slice at the old leader's server ends by its deadline; nothing repeats beyond one slice | Leader, 3.16d |
+| The manager leader changes | The keeper's passes end with the old term; the new leader's keeper starts again from `warm_observed` after its margin. A run's task is claimed by the new leader's poll loop, pauses itself within a second (section 9) and is resumed by one click (M13); a move's task does the same and is resumed by the term hook without a click; a running slice at the old leader's server ends by its deadline; nothing repeats beyond one slice | Leader, 3.16d |
+| The poll loop takes a task in the moment between its `Resume` and the `RunNowID` of the resume | The step finds no marker and pauses again; the resume of a run retries up to three times, the term hook retries a move every 10 s (section 9, point 3; O26) | T-E2 |
 | `kingresd` on a server dies during a slice | The slice call fails; the leader retries at the next slice and the server's work ends by itself (no orphan) | 3.16 |
-| The system database is unavailable | The switch reads as off (rule 1): no pass starts, running runs end at their next slice, no session is opened; nothing happens to users | 3.22 |
+| The system database is unavailable | The switch is unreadable, which is not off (rule 1, "three answers"): no pass or run starts and no session is opened, running runs and passes give way and wait, the keeper's loop and the alerts stay, and everything goes on when the read succeeds; nothing happens to users | 3.22, 3.20f |
 | The sessions of an instance are at their cap | The call waits or answers 503 `warmup_busy`; users' connections are not touched | 3.16b |
 | An advice is applied and then the quota is refused by a server (`exceeds_memory`) | Refused in the check steps before any stage step; nothing written anywhere | Advice |
 | An advice becomes stale between the compute and the apply | 409 `advice_stale`; compute again | Advice |
@@ -1786,8 +2111,12 @@ Each row names the test that shows it (section 23).
 | An instance is started for another reason (reboot, crash, rebuild, failover) while a memory change is staged | It starts with the values in force; the change stays staged and shown | 3.9 |
 | `max_worker_processes` is too low for `pg_prewarm` | Refused at the check with the figures (`preload_worker_slots`); for another library a warning | Preload, 3.21 |
 | A restart of the preload change does not bring an instance back | The existing rollback of `preload.update` puts the previous list back (`preload_rolled_back`) | Preload |
-| The WAL directory is wrong at the setup (path, type, size, outside the service's paths) | Refused with the reasons (section 17), nothing is created | WAL setup |
-| The WAL device is not mounted at a start (a reboot) | `Manager.Start` refuses the instance (marker, device); `walDirectoryUnrecognised`; with layout 2 the service waits for the mount (`RequiresMountsFor`) | WAL reboot |
+| The WAL directory is wrong at the setup (path, type, size, outside the allowed roots, not empty, cannot be listed) | Refused with the reasons (section 17); nothing is created and no owner is changed | WAL setup |
+| The capability is not granted (a container runtime) | `capability_missing` with the `chown` line for the operator; a directory already owned by `kingres` works without it | W-C1 |
+| The WAL device is not mounted at a start (a reboot) | `Manager.Start` refuses the instance (the marker is not found); `walDirectoryUnrecognised`; `kingresd` retries every 30 s and starts the instance when the device is there; the alert clears by itself | WAL reboot |
+| The device number of the WAL device changed at a reboot | Nothing is refused: the marker and its token are the identity; `deviceChanged` is shown as a warning | WAL reboot |
+| An old primary is rewound after a failover | `pg_rewind` sees only `pg_wal`, which holds no marker (the markers are beside it), so the instance starts through the guard as a standby | T-W6 |
+| An operation of the manager or of the standby agent meets an instance under a move | Refused with `wal_move_in_progress` (start, restart, stop, rebuild, rewind, remove); `config.restart` and `standby.reconcile` skip it and say so | W-G1 |
 | The disk of the new WAL directory fills during a move | Before the point of no return: the copy fails, the partial copy is removed, the instance is started from the old directory, the task ends `rolled back` | WAL move |
 | `kingresd` or the machine dies during a move | The local recovery at the start of `kingresd`, without the system database: rolled back before the point of no return, started on the new directory after it (section 17) | WAL move fault points, WAL reboot |
 | The leader is gone during a move | The server brings the move to a safe end by itself after `orphanMinutes` (section 17) | WAL move |
@@ -1804,9 +2133,9 @@ Each row names the test that shows it (section 23).
 
 All cluster tests run on **both majors (18 and 19)**; unit tests run once. Tests are named by the section and number used in the text. "Rule n" tests are the tests of task 23.
 
-**Unit (Go, no PostgreSQL).** The settings reader and ranges (every setting of section 6, each bound, the tested ranges and their warnings, the conflict of `chunkStatementTimeoutMs` below `chunkTargetMillis`); rule 1 (3.1) with the recording dialer, engine and scheduler; the scheduler additions (`Gate` evaluated at every term start, `Reconcile`, `Running`: dormant job never runs, becomes active on reconcile, stops on switch off, survives a change of term; `ErrDeposed` only from `Guard`); T-E1 (a value in the context given to `RunNow` reaches `Step.Run`; a task claimed by `RunOnce` has none); `giveWayKinds` exhaustive over `task.Definition` kinds (3.14); the budget arithmetic (selection by priority, whole policy in or out, the refusal figures, skip-and-continue, the one-off run, the running pool only); the re-warm allowance; the advice arithmetic (a table of cases: one instance, three instances, a server over physical memory, over the shared fraction, a profile change, an override including `work_mem`, a reset, a server whose new instance has no share); the staged record (stage, revert, adopt at a requested restart, ignore at any other start, roll back when the start fails); the slice controller (halving and doubling, the floor of 32 blocks, the token bucket, the stop after a `timeout`); the cursor (the same order for the same catalog, a new signature restarts the policy); the "newest N" parser (dates, timestamps with time zone, integers, default partition, multi-column refused); the statement list of rule 4 (`sqlcheck`: refuses any other text and any name without its schema); `MemoryPlan` for the profiles and the byte-for-byte test of `balanced` (15.1) and the source test (15.2); `walcheck` on a table of directories (relative, `..`, link, a linked parent into the data directory, non-empty, not writable, outside the service's paths, each file system type, too small for the computed need, same device); the WAL state machine and the local recovery (every phase and every crash point, driven by a fake file system, including a `pg_wal` that was already a link and one that PostgreSQL left with only `archive_status` and `summaries`); the AST check of rule 3 (3.10); the role matrix of every operation and role (3.18); the audit rows (3.19); the problem codes of section 7; the alert subjects through `parseSubject` (the instance in `aspect`, names escaped); `ValidatePreload` with `pg_prewarm`, the rank uniqueness and the worker-slot rule (refusal for `pg_prewarm` only); the mapping of an error of a chunk to its outcome (55P03, 57014, 40001, 22023, XX000, connection loss).
+**Unit (Go, no PostgreSQL).** The settings reader and ranges (every setting of section 6, each bound, the tested ranges and their warnings, the conflict of `chunkStatementTimeoutMs` below `chunkTargetMillis`); rule 1 (3.1) with the recording dialer, engine and scheduler; the scheduler additions (`Gate` evaluated at every term start, `Reconcile`, `Running`: dormant job never runs, becomes active on reconcile, stops on switch off, survives a change of term; `ErrDeposed` only from `Guard`); T-E1 (a value in the context given to the run function of `SubmitHeld` and to `RunNow` reaches `Step.Run`; a task claimed by `RunOnce` has none); T-E2 (a fault point between `Resume` and `RunNowID` lets the loop claim: the step pauses again with `claimedByLoop`, the resume of a run retries, the term hook retries a move); the three answers of a read of the switch (on, off, unreadable) at every entry point; the calculator of M15 (the cases of section 13: the boundary and one megabyte above, several instances, an existing server above the ceiling not refused, a lowering change allowed, `analytic` and `custom` refused by `memory_overcommitted`, the figures equal to what is staged, the share of a later-created instance); a rebuild keeps the instance's memory fields (13.3); the containment of `CAP_CHOWN` (the static test that only `walprep.TakeOwnership` raises it); `giveWayKinds` exhaustive over `task.Definition` kinds (3.14); the budget arithmetic (selection by priority, whole policy in or out, the refusal figures, skip-and-continue, the one-off run, the running pool only); the re-warm allowance; the advice arithmetic (a table of cases: one instance, three instances, a server over physical memory, over the shared fraction, a profile change, an override including `work_mem`, a reset, a server whose new instance has no share); the staged record (stage, revert, adopt at a requested restart, ignore at any other start, roll back when the start fails); the slice controller (halving and doubling, the floor of 32 blocks, the token bucket, the stop after a `timeout`); the cursor (the same order for the same catalog, a new signature restarts the policy); the "newest N" parser (dates, timestamps with time zone, integers, default partition, multi-column refused); the statement list of rule 4 (`sqlcheck`: refuses any other text and any name without its schema); `MemoryPlan` for the profiles and the byte-for-byte test of `balanced` (15.1) and the source test (15.2); `walcheck` on a table of directories (relative, `..`, link, a linked parent into the data directory, outside the allowed roots, a directory holding a file, one holding only `lost+found`, a WAL root of this server and of another, one that cannot be listed, not owned by `kingres`, each file system type, too small for the computed need, same device), all through one handle; the WAL state machine and the local recovery (every phase and every crash point, driven by a fake file system, including a `pg_wal` that was already a link with a crash between the intent `swapping` and the rename, one that PostgreSQL left with only `archive_status` and `summaries`, and a `pg_controldata` that no longer shows `stopCheckpoint`); the start guard with a changed device number (no refusal) and with a missing marker (refusal and retry); the AST check of rule 3 (3.10); the role matrix of every operation and role (3.18); the audit rows (3.19); the problem codes of section 7; the alert subjects through `parseSubject` (the instance in `aspect`, names escaped); `ValidatePreload` with `pg_prewarm`, the rank uniqueness and the worker-slot rule (refusal for `pg_prewarm` only); the mapping of an error of a chunk to its outcome (55P03, 57014, 40001, 22023, XX000, connection loss).
 
-**Against PostgreSQL (the pg tests of `internal/ops` and `internal/warmup`, one instance per major).** R1 to R6 on a plain table, a partitioned table, a hash-over-range tree built the way `kingres_shard` builds it, a columnar table, an index and TOAST relations, all under `search_path = pg_catalog`; R-2 (no relation lock taken by R2, and `pg_get_expr(bound, 0)` equals `pg_get_expr(bound, oid)`); a partition with a pending detach is not planned; X.1 (the trust check: an extension in `public` with a table of a user is `untrusted` and nothing of it is called; a function `pg_prewarm(oid, ...)` made by a user in the extension's schema is never chosen); X.2 (the install revokes `EXECUTE` from PUBLIC: a user role cannot call `pg_prewarm`, `autoprewarm_start_worker` or `autoprewarm_dump_now`); T-A6 (whether `autoprewarm_start_worker()` starts the leader on an instance whose preload list lacks the library); the chunk against a concurrent `ACCESS EXCLUSIVE` request (3.4) with timings; the outcomes `locked`, `timeout`, `changed` produced on purpose; T-P3 (usage counts), T-C1 (columnar scan after a warm-up shows shared hits), T-P12 (the scratch-directory figure against the instance's after a restart), T-A5 (the worker's `backend_type`), the allowed statements seen in `log_statement = all` (3.11), the temporary bytes of R5 (E4).
+**Against PostgreSQL (the pg tests of `internal/ops` and `internal/warmup`, one instance per major).** R1 to R6 on a plain table, a partitioned table, a hash-over-range tree built the way `kingres_shard` builds it, a columnar table, an index and TOAST relations, all under `search_path = pg_catalog`; R-2 (no relation lock taken by R2, and `pg_get_expr(bound, 0)` equals `pg_get_expr(bound, oid)`); a partition with a pending detach is not planned; X.1 (the trust check: an extension in `public` with a table of a user is `untrusted` and nothing of it is called; a function `pg_prewarm(oid, ...)` made by a user in the extension's schema is never chosen); X.2 (the install revokes `EXECUTE` from PUBLIC and the schema `kingres_warmup` gives no `USAGE`: a user role, `pg_monitor` included, cannot call `pg_prewarm`, `autoprewarm_start_worker`, `autoprewarm_dump_now` or read `pg_buffercache`); X.3 (T-X3: `CREATE EXTENSION ... SCHEMA kingres_warmup` by the service role in a user database with `kingres_shard` and in `postgres`); T-A6 (whether `autoprewarm_start_worker()` starts the leader on an instance whose preload list lacks the library); the chunk against a concurrent `ACCESS EXCLUSIVE` request (3.4) with timings; the outcomes `locked`, `timeout`, `changed` produced on purpose; T-P3 (usage counts), T-C1 (columnar scan after a warm-up shows shared hits), T-P12 (the scratch-directory figure against the instance's after a restart), T-A5 (the worker's `backend_type`), the allowed statements seen in `log_statement = all` (3.11), the temporary bytes of R5 (E4).
 
 **Cluster tests (`internal/clustertest`, three servers, replica count 1, both majors).**
 
@@ -1814,7 +2143,9 @@ All cluster tests run on **both majors (18 and 19)**; unit tests run once. Tests
 |---|---|
 | 3.2, 3.3, 3.21 | Rule 1: off means nothing, also after an upgrade from 0.2.0 and after switching on and off; the whole log compared with 0.2.0; what is not behind the switch |
 | 3.20 | Rule 1 and the leader: switched off and the leader changed, nothing runs; off during a committed move and apply, they finish and their way out answers |
-| 3.22 | The system database unreachable: the switch reads as off, no session is opened |
+| 3.22 | The system database unreachable: no session is opened, nothing is stopped or closed, and the keeper and the runs go on when it is back |
+| X.4 | Warm-up switched on for a database (M12): the extensions installed on every group primary in `kingres_warmup`, the page and `listWarmupDatabases` show what was installed where, one audit event per creation; a node made to fail: everything this switch created is dropped, the database stays off with the reason; switching off removes nothing |
+| Calculator | The calculator's refusals through the advice, a profile at the setup and later, a `custom` profile and a later-created instance; a cluster of 0.2.0 whose servers are above the ceiling is upgraded and nothing is refused or changed; with the feature off the quota alone is answered as in 0.2.0 |
 | 3.4 to 3.6, 3.4b to 3.4d | Rule 5: an `ALTER`, a `DROP`, a detach, a bucket move, a shadow swap, a rename during a warm-up of a large table, on a primary and on a standby; a table with many leaves through the router; a throttled device; the online operations started by SQL; the commit latency of a `syncApply` database |
 | 3.7, 3.8 | Rule 2: switching off ends a run within one slice and changes nothing else; each switch alone |
 | 3.9 | Rule 3: apply an advice, ten minutes later nothing restarted and no running value changed, the restart list has the instances, `POST /config/restarts` restarts them in order with the new values; a reboot before that starts with the old values |
@@ -1827,19 +2158,20 @@ All cluster tests run on **both majors (18 and 19)**; unit tests run once. Tests
 | 14.2, 14.3 (per major), T-P7, T-P4 | The automatic prewarm: after a restart on a primary and on a standby; after a promotion; a new standby from a base backup loads its primary's list; a restart after a crash; when the pool is full, 18 stops and displaces nothing, 19 reads to the cut and displaces; the order with the keeper; a replay conflict on a standby is bounded |
 | 5.1, 5.2, 5.3 | The oid of a table across `ALTER`, `VACUUM FULL`, `CLUSTER`, the online operations of `kingres_shard`; `tableChanged` after drop and create; adopt; the re-bind after `table.alter`; `Rebind` made to fail does not fail the task; a dropped database |
 | Run | A run brings each kind of table (hash, user-partitioned, reference, distributed schema, plain, time-partitioned with newest N, columnar, ledger) to its target on every instance, standby instances included (not those of a `syncApply` group unless switched on), and the share read from `pg_buffercache` equals the target within the hysteresis |
-| Leader | A change of the manager leader during a run and during a keeper pass: the run pauses itself and resumes from its cursor; the keeper starts again on the new leader; nothing is done twice beyond one slice |
-| Advice, 13.1, 13.2 | A quota that the host cannot honour is refused before any write (a fake memory size); the `reset` path; the override path (also `work_mem`); the list of the paths that start an instance and which of them adopt; a start that fails with the staged values rolls back |
-| Profile | A new server with each offered profile; a profile staged on a running cluster and restarted; `balanced` on an upgraded server unchanged; the local profile change refused when `profiles` is off |
+| Leader | A change of the manager leader during a run and during a keeper pass: the run pauses itself and resumes from its cursor after one click; the keeper starts again on the new leader; nothing is done twice beyond one slice; during a move: the move pauses itself and the term hook resumes it, and a failover of a group of another server is never refused meanwhile |
+| Advice, 13.1, 13.2, 13.3 | A quota that the host cannot honour is refused before any write (a fake memory size); the `reset` path; the override path (also `work_mem`); the list of the paths that start an instance and which of them adopt; a start that fails with the staged values rolls back, and with a preload change the memory is rolled back first; a rebuilt standby keeps its share; a new instance on a server with shares gets the calculator's share |
+| Profile | A new server with each of the four profiles (the three provisional ones labelled in the console and the CLI); a profile staged on a running cluster and restarted; `balanced` on an upgraded server unchanged; the local profile change refused when `profiles` is off; a request with a profile and a quota staged whole |
 | Preload | `pg_prewarm` added, the order standbys first; the worker-slot refusal for it and the warning for another library; removal; the rollback of a restart that fails |
-| WAL setup | A wrong directory refused at the setup and at the join (each reason, the size computed); a good one: `pg_wal` is a link on the primary and on a standby made by base backup; a rebuild of a standby; removal of a server removes the subdirectory and not the root; **under the packaged unit** (both layouts of section 17) |
-| WAL reboot | A machine reboot at each phase of a move and with the device mounted late: the local recovery, the marker check, `RequiresMountsFor` |
-| WAL move | The task on a server with two instances: the happy path with the cluster under a write load (the downtime measured); a kill of `kingresd` at every phase (the fault-injection points of the state machine); a leader killed during the copy (the server's own end after `orphanMinutes`); a full target disk; a wrong label (el9 image, T-W9); a failover requested during the move is refused, and so is a base backup from the instance; the move refused for the instance of the system database and for a primary with a ready standby; a lagging standby until the slot limit on a device of the minimum size; T-W5 (the synchronous set during the move); T-W6 (`pg_rewind` and the rebuild through the link); an instance whose `pg_wal` is already a link |
+| WAL setup | A wrong directory refused at the setup and at the join (each reason, the size computed); a good one: `pg_wal` is a link on the primary and on a standby made by base backup; a rebuild of a standby; removal of a server removes the subdirectory and not the root; **under the packaged unit on the Debian and the RPM targets** (W-C1 to W-C5: the capability granted and only `CAP_CHOWN`; the sets of a postmaster, a backend and an `initdb` empty; a device mounted below `/mnt` before and after the service started is writable in its namespace; a fresh file system owned by root is taken over; a directory holding a file is refused and its owner is unchanged; a directory already owned by `kingres` needs no capability) |
+| WAL reboot | A machine reboot at each phase of a move and with the device mounted late: the local recovery, the marker check, the retry of a refused start and the clearing of the alert, a changed device number that refuses nothing (W-R1 for a primary under the lease's start gate) |
+| W-G1 | The guard of an instance under a move: the standby agent's start, rebuild and removal and the manager's operations are refused; `config.restart` and `standby.reconcile` skip it |
+| WAL move | The task on a server with two instances: the happy path with the cluster under a write load (the downtime measured); a kill of `kingresd` at every phase (the fault-injection points of the state machine); a leader killed during the copy (the server's own end after `orphanMinutes`); a full target disk; a wrong label (el9 image, T-W9); a failover of a group on that server requested while the move runs is refused, a failover of another group is not, and a paused move refuses none; a base backup from the instance is refused; the move refused for the instance of the system database and for a primary with a ready standby; a lagging standby until the slot limit on a device of the minimum size; T-W5 (the synchronous set during the move); T-W6 (`pg_rewind` of an old primary and the rebuild through the link, then a start through the guard); an instance whose `pg_wal` is already a link |
 | Mixed versions | A cluster of the new and the previous build: the keeper dormant, the actions refused with `server_requirement_missing`; an older leader with a newer follower (the 404 path) |
 | H.1 | The host report with a file it cannot read |
 
-**Root script tests.** In a virtual machine, not a container (where `/proc/sys` is read-only and `reserve` refuses): `reserve`, its refusals (the need it reads, the 50 percent ceiling, `--force`), the read-back and a shortfall, `release`, `wal-path`; the installed file is owned by root, mode 0755, in a root-owned directory.
+**Root script tests.** In a virtual machine, not a container (where `/proc/sys` is read-only and `reserve` refuses): `reserve`, its refusals (the need it reads, the 50 percent ceiling, `--force`), the read-back and a shortfall, `release`; the installed file is owned by root, mode 0755, in a root-owned directory.
 
-**Console tests (Vitest and the mock server).** Every state of section 18 per tab (off with and without an unfinished operation, part off, paused, loading, empty, error, unreachable, restart pending); the role gating (a reader sees no button; a `kingres_ops` user sees the run buttons and not the settings); the add-a-table dialog with the preview, the over-budget table and the disabled save; the adopt dialog with both identities; the advice dialog with a "cannot fit" server and its sentences; the staged values and the revert; every confirmation that restarts or stops requires its check box; the settings form ranges and the tested-range warnings; the table page and the server page cards appear only when enabled and make no request when off; the setup form with the WAL check. The router test for the new route. A visual check at phone width of the page.
+**Console tests (Vitest and the mock server).** Every state of section 18 per tab (off with and without an unfinished operation, part off, paused, loading, empty, error, unreachable, restart pending); the role gating (a reader sees no button; a `kingres_ops` user sees the run buttons and not the settings); the add-a-table dialog with the preview, the over-budget table and the disabled save; the adopt dialog with both identities; the advice dialog with a "cannot fit" server and its sentences; the staged values and the revert; the memory calculator (above the ceiling shown, the refusals with their figures); the database switch with what was installed; the "provisional until measured" labels; every confirmation that restarts or stops requires its check box; the settings form ranges and the tested-range warnings; the table page and the server page cards appear only when enabled and make no request when off; the setup form with the WAL check. The router test for the new route. A visual check at phone width of the page.
 
 **CLI tests.** Golden output of each command of section 19 against the mock server, in table and JSON forms; the coverage test (every operation has a command or a reason); the error codes; the confirmation prompts of the commands that restart or stop; `--help` text; the completion and manual-page generation lists them.
 
@@ -1856,10 +2188,11 @@ The measurements come **before the defaults are fixed**; their results go into t
 | E3 | A running warm-up against a write load (`pgbench` write-heavy, durability `async`, `sync` and `syncApply`) and against the lag of the standbys | tps and p99 of the writes with and without warm-up, `replay_lag`, `flush_lag`, `wal` stalls | The default limit, the lag and replay-delay rules; whether `sync` needs a lower limit; `warmSyncApplyStandbys` |
 | E4 | The cost of reading `pg_buffercache` at 1, 4, 16, 64 GiB of shared buffers: R5 and R6 | seconds, private memory and **temporary bytes** of the session (18 and 19), effect on a concurrent read load (p99) | `bufferReadIntervalSeconds`, `bufferReadSecondsPerGiB` and `bufferReadTimeoutSeconds`; whether R5 can be run in a window |
 | E5 | How long a warm table stays warm under memory pressure with and without the keeper: a working set 1x, 1.5x, 3x of the pool | the share over time, passes, bytes re-read, **the distribution of usage counts after N passes** (T-P3) | The value of the keeper, the hysteresis, the interval, `maxRewarmMegabytesPerHour` |
-| E6 | The profiles against each other: `balanced`, `cache`, `analytic`, a custom 50 percent, with the operating system cache cold and warm, on read-heavy, scan-heavy and mixed loads | throughput, p99, OS page cache size, double buffering | **The ratios of the profiles (decision M-d)**; whether `cache` pays; whether `analytic` and `custom` are offered (O25) |
+| E6 | The profiles against each other: `balanced`, `cache`, `analytic`, a custom 50 percent, with the operating system cache cold and warm, on read-heavy, scan-heavy and mixed loads | throughput, p99, OS page cache size, double buffering | **The ratios of the profiles (decision M-d)**; whether `cache` pays; whether the "provisional until measured" label of `cache`, `analytic` and `custom` can be lifted (M11) |
 | E7 | The delay a chunk causes: an `ALTER TABLE` and a `LOCK TABLE ... ACCESS EXCLUSIVE` while a warm-up runs, 1000 repetitions, on a plain table and on a table with many leaves; and on a throttled device (`dm-delay`) with a dirty, full pool | the wait of the `ALTER`, of the statement behind it, the overrun of the ceiling | The ceiling, `chunkTargetMillis` and `lockTimeoutMs` defaults; the tested ranges; the figure for the guide |
 | E8 | Autoprewarm: load time for pools of 1 to 64 GiB, with a list of full size, on primary and standby; the lock time per relation; **the cost of a dump** (time, the header locks, the bytes written) at each size | seconds, locks, bytes | The guide's statement on restarts; `afterStartDelaySeconds`; the interval that the card recommends |
 | E10 | A WAL move under a write load: the downtime per instance (no pre-copy), for `pg_wal` of 1, 4, 16 GiB; the WAL retained by the slot of the stopped standby | seconds stopped, bytes retained | The free-space rule, the slot-risk rule, the figure shown in the confirmation; whether a pre-copy is worth designing (O17) |
+| E11 | The calculator of M15 against the real memory of a server under the loads of E6: the private memory of the backends and of the autovacuum workers (from `/proc`), with each profile | the worst case of the calculator against the measured peak | `backendWorkMemFactor`, `backendBaseMegabytes`, the reserve, and the ceiling of 50 percent and its hard limit of 60 (all provisional until then) |
 
 **How the results set the defaults.** The read limit is the highest value of E2 at which E3 shows a p99 rise of at most 5 percent and a standby lag below `maxStandbyLagBytes`; `chunkBlocks` is the number of blocks that take `chunkTargetMillis` at that limit; the exact-reading floor per GiB is the one at which E4's cost is under 0.1 percent of one core of the instance and causes no p99 rise; the re-warm allowance is the one at which E5's workload loses no more than 5 percent throughput; the profile ratios are the ones that E6 shows pay without loss in the other cases, and if `cache` does not pay it is removed or documented as such: **the owner decides M-d on these figures**. The defaults of this document stay marked "starting value" until then.
 
@@ -1871,22 +2204,29 @@ Each step ends with its tests passing on both majors (the "Test only what change
 |---|---|---|---|---|
 | 1 | **The contract** (section 7) into `openapi.yaml` as one revision, the generated types of the console (`schema.d.ts`), the mock fixtures, the problem codes, the new enum members, the CLI commands as stubs for the coverage test | A reviewed contract and a console and CLI that can be built against the mock | `check-contract.mjs`, lint, `go build`, the console type check | the review of this document |
 | 2 `||` | **System database and settings**: the migration (tables and the replaced exclusion functions), the stores (memory and PG), the `warmup` settings document and its reader (no process-wide copy), the switches, `requirePart`, the scheduler's `Gate`/`Reconcile`/`Running`, the dialer that refuses when off | Rule 1 in code, with 3.1 | unit tests, the migration test of both stores, 3.20 (a) to (c) | 1 |
-| 3 `||` | **Memory formula in one place** (`MemoryPlan`, profiles, `work_mem` in `DerivedDefaults`, the new `ManagedSettings` fields, setup and join plumbing of `profile`) | `balanced` byte for byte; new servers can choose a profile | 15.1, 15.2, the setup tests | 1 |
+| 3 `||` | **Memory formula and calculator in one place** (`MemoryPlan`, the four profiles with their labels, `MemoryCalc` and the ceiling of M15, `work_mem` in `DerivedDefaults`, the new `ManagedSettings` fields, setup and join plumbing of `profile`) | `balanced` byte for byte; new servers can choose a profile; every memory path passes the calculator | 15.1, 15.2, the calculator's unit tests, the setup tests | 1 |
 | 4 `||` | **The registry entries, the generated files, the worker-slot check** | `pg_prewarm` is a preload library; the slot rule; the limit texts of both entries | 14.1, the registry tests, the `kingres_shard` build and its registry tests on both majors | 1; the line of work on `contrib/kingres_shard` is free |
 | 5 `||` | **The host report and the root script**; `checkSetupMemory`; the scratch-directory figure | Section 16 | the unit tests, the script's tests in a virtual machine, T-P12 | 1 |
-| 6 | **`warmup/local`**: the trust check, the sessions and their cap, R1 to R6, the plan and the cursor on the server, the chunk, the slice, the stop flag, the internal calls; the install of the two extensions with the revoke | The server side of everything | the pg tests of section 23, 3.4 on one instance, 3.11, R-2, X.1, X.2, T-A6, T-P3, T-P4, T-C1 | 2 |
+| 6 | **`warmup/local`**: the trust check, the sessions and their cap, R1 to R6, the plan and the cursor on the server, the chunk, the slice, the stop flag, the internal calls; the switch of Warm-up per database and the task `warmup.install` (M12) | The server side of everything | the pg tests of section 23, 3.4 on one instance, 3.11, R-2, X.1 to X.4, T-A6, T-P3, T-P4, T-C1 | 2 |
 | 7 | **Policies, binding, budget, report, preview** (REST) | Tasks 4, 7, 11, 16, 17 without a keeper | 5.1, 5.2, 3.15, 3.17 (manual reading) | 2, 6 |
-| 8 | **The task `memory.run`, the supervisor, give-way, the manual run, pause and resume, `pauseAllWarming`** | Task 6 | 3.5 to 3.8, 3.12, 3.13, Run, Leader, T-E1 | 6, 7 |
-| 9 | **The keeper** (job, passes as goroutines of the term, events, back-off, re-warm allowance, alerts, metrics) | Tasks 12 to 15, 17 | the keeper cluster tests, 3.16, 3.3 | 8 |
-| 10 | **Advice, staging and revert** (`memory.apply`, `POST /memory/stage`, overrides, the staged record, its adoption at a requested restart and its rollback, the second source of pending settings in phase 13's configuration state, `memory_shares_present`) | Task 5 and 18's apply | Advice, 13.1, 13.2, Profile, 3.9 | 3, 6, 7 |
+| 8 | **The task `memory.run`, the supervisor, give-way, the manual run, pause and resume (`SubmitHeld`, the marker, the retried resume), `pauseAllWarming`** | Task 6 | 3.5 to 3.8, 3.12, 3.13, Run, Leader, T-E1, T-E2 | 6, 7 |
+| 9 | **The keeper** (job, passes as goroutines of the term, events, back-off, re-warm allowance, alerts, metrics) | Tasks 12 to 15, 17 | Run, Leader, 3.16, 3.3, 3.20, 3.22 | 8 |
+| 10 | **Advice, staging and revert** (`memory.apply`, `POST /memory/stage`, overrides, the staged record, its adoption at a requested restart and its rollback, the second source of pending settings in phase 13's configuration state, `memory_shares_present`) | Task 5 and 18's apply | Advice, 13.1 to 13.3, Calculator, Profile, 3.9 | 3, 6, 7 |
 | 11 | **Automatic prewarm in the page and the order with the keeper** (after the measurements E8) | Part 2 end to end | 14.2, 14.3 per major, T-P7, T-A5, Preload | 4, 9, 14 (E8) |
 | 12 `||` | **The console and the CLI**, each tab as its backend lands (they start at step 1 against the mock) | Task 22 | the console and CLI tests | 1, then each step |
-| 13 | **The WAL directory at the setup and the join**: the check (type, computed size, service paths), the marker and its check in `Manager.Start`, `--waldir` for `initdb` and `pg_basebackup`, removal, the disk report, the `wal-path` drop-in of the root script, the packaging test under the unit | Task 20 without the move | WAL setup, WAL reboot (setup part) | 1, 3, 5 |
-| 14 | **Measurements** (E1 to E10) and the defaults; the owner's M-d | Task 21; the table of section 6 updated | the work log with the figures | 8, 9, 10 |
+| 13 | **The WAL directory at the setup and the join** (M14): the unit (the mount roots, `CAP_CHOWN`), `walprep` (the checks through one handle, `TakeOwnership`, the clearing of the sets at start), the layout with the markers beside `pg_wal`, the marker check and the retry in `Manager.Start`, `--waldir` for `initdb` and `pg_basebackup`, removal, the disk report, the packaging tests under the unit on both targets | Task 20 without the move | WAL setup, WAL reboot (setup part), W-C1 to W-C5 | 1, 3, 5 |
+| 14 | **Measurements** (E1 to E11) and the defaults; the owner's M-d | Task 21; the table of section 6 updated | the work log with the figures | 8, 9, 10 |
 | 15 | **Documentation**: the guide page on memory, `limitations.md`, the release notes, the wiki; `docs/dev/testing.md` for the new tests | Task 24 | the link check | all |
-| 16 | **The WAL move (`wal.move`)**, **last** (M8): the state machine, the local recovery, the exclusions, the synchronous set, the slot rule | Task 20's move | WAL move (including every fault point), WAL reboot, 3.20 (e) | 13 and a stable rest |
+| 16 | **The WAL move (`wal.move`)**, **last** (M8): the state machine, the local recovery, the term hook, the guard of the instances, the exclusions (KX005 narrowed, KX010), the synchronous set, the slot rule | Task 20's move | WAL move (including every fault point), WAL reboot, W-G1, 3.20 (e) | 13 and a stable rest |
 
-Steps 2, 3, 4 and 5 are independent and can be built at the same time by different writers; 6 follows 2; 7 and 8 are sequential; 10 can run beside 8 and 9; 12 runs through the whole. **The WAL move ships only if every one of its fault tests is green at the release**; otherwise it ships with `walMove.enabled` refused (the switch cannot be set) and the release notes say so (open point O22).
+Steps 2, 3, 4 and 5 are independent and can be built at the same time by different writers; 6 follows 2; 7 and 8 are sequential; 10 can run beside 8 and 9; 12 runs through the whole.
+
+**The WAL move and the release (M10).** The move ships with 0.3.0 without a condition, and **a fault test of it that fails holds the release back
+until it is fixed**. The cost, said plainly: the riskiest task of the phase, the one that stops instances and changes their files, is now on the critical
+path of the release; it is built last (step 16, M8), so it has the least time under test, and a failing test of it delays everything else of 0.3.0,
+phase 19 included. Nothing of its safety is relaxed for the date: its own switch, off by default; the refusals; the point of no return; the local
+recovery. To shorten the critical path the state machine and the local recovery (driven by the fake file system of section 23) are written and tested
+in step 13, beside the setup part, and only the cluster tests wait for step 16.
 
 ### Taking turns with phase 19
 
@@ -1901,7 +2241,7 @@ Phase 19 is built by another session for the same release 0.3.0 and touches the 
 | `internal/ops/ext_preload.go` | This phase adds `memory.apply` to the `ActiveFor` list and `wal.move` to `preloadHazardKinds`, one line each, and the worker-slot check; phase 19's package-install kinds go to the same lists: the two lines are merged by hand at the rebase |
 | `kingres/extensions/extensions.yaml` and the generated files | This phase edits the `pg_prewarm` and `pg_buffercache` entries only; the generated files are regenerated (never merged) after each rebase |
 | `internal/instance/manager.go` (`Start`) | This phase adds the WAL marker check and the guard of a move's state file; phase 19 may touch the start path for upgrades: the second to merge keeps both checks and runs the test of each |
-| `kingres/packaging` (the unit, the root script) | This phase adds the root script and its `wal-path` drop-in; phase 19 adds its helper; separate files |
+| `kingres/packaging` (the unit, the root script) | This phase adds the root script (huge pages) and changes the unit (the mount roots, `CAP_CHOWN`, M14); phase 19 adds its helper and may touch the unit too: the second to merge keeps both changes and runs the packaging tests of each |
 | `web/src/router/index.ts`, the navigation component, `ServerDetailPage.vue`, `ExtensionsPage.vue` | New route and navigation entry appended; both phases edit `ServerDetailPage.vue` (a new card each), so the cards are separate components and the page gets one line each |
 | `internal/cli/commands*.go` | Each phase has its own new file of commands; the registry that lists them gets one line each |
 | `contrib/kingres_shard` | The header of the generated registry (step 4) is the only change of this phase; it takes its turn with any other line of work on the extension (the rule of ADR 0047) |
@@ -1912,73 +2252,89 @@ Each side announces in the work log the revision and migration numbers it takes 
 
 ## 26. Open points
 
+### Settled by the owner on 2026-11-29 (M10 to M15) and removed from this list
+
+O3 (the apply without a reload) was settled by the design. O5 is settled by M13 (the engine is not changed; a manual run that loses its leader stays
+paused until one click). O14 and O21 are settled by M12 (the automatic install when Warm-up is switched on for a database, in the schema
+`kingres_warmup`, `pg_buffercache` in the reading database `postgres` of each instance). O22 is settled by M10 (the WAL move ships with 0.3.0 without a
+condition). O25 is settled by M11 (all four profiles, three labelled provisional). O20 (the failover exclusion of a move) is settled by the design, by
+what is safe: narrowed to the groups of the server and to `pending` and `running` (section 5). The memory ceiling is M15; the WAL directory outside
+`/var/lib/kingres` is M14.
+
 ### Needs the owner's decision (each with the recommendation and the alternative)
 
 | # | Question | Recommendation | Alternative |
 |---|---|---|---|
 | O1 | How the keeper is "no job" while off (rule 1) | A dormant job: the scheduler gains `Gate` (evaluated at every term start), `Reconcile`, `Running`; no goroutine and no timer while off | Register the job always and let it return at once when off (no code change in the scheduler; one timer and a read of the setting per tick, **which is a job running**, so rule 1 would hold in spirit only) |
-| O2 | Whether the host report is under the master switch | Yes: while off it answers 409 `warmup_disabled`; the WAL move has its own switch besides the master, and the way out of an unfinished move or apply is always reachable | Always available (it starts nothing by itself), at the price of a weaker reading of rule 1 |
+| O2 | Whether the host report is under the master switch | Yes: while off it answers 409 `warmup_disabled`; the WAL move has its own switch besides the master, and the way out of an unfinished move, install or apply is always reachable | Always available (it starts nothing by itself), at the price of a weaker reading of rule 1 |
 | O4 | The worker-slot rule and the order of the two restarts | A refusal only when the change adds `pg_prewarm` (a warning for every other library, so 0.2.0's behaviour stays); the page offers one restart for `max_worker_processes` and the library | A refusal for every library that a change adds (stricter, but it changes the answer of the preload check for clusters that do not use the feature, and `pg_cron` on the default of 8 would be refused) |
-| O5 | The shape of the warm-up work in the task engine | A manual run is one task (`memory.run`) started by `RunNow` in its own goroutine, with every server of its scope in a goroutine of one step; a keeper pass is not a task but a goroutine of the leader's term; after a change of the leader a run pauses itself and is resumed from the page with one click (the architecture's "survives a change of the manager leader" holds as "keeps its state and continues where it stopped after one click"). No change of the engine | Change the engine so that a task claimed by the poll loop runs in a goroutine of its own (a run then continues by itself after a change of the leader; the change affects every task kind of the cluster and needs its own review) |
 | O6 | A manual run and the keeper | The run stops the keeper's passes on its instances; the keeper does not start a pass where a run works | The keeper's pass finishes first and the run waits |
 | O7 | Recognising a table: the oid on the map group primary; no automatic adoption even when the columns are the same | As designed (section 5) | Adopt automatically when the signature is equal (fewer clicks, risk of warming a table that is a different thing with the same shape) |
 | O8 | Refuse an unlogged table for a policy | Yes | Accept it (it is warmed and lost at a crash) |
 | O9 | The read limit counts the blocks asked, not the blocks read from disk | Yes (safe, simple; a mostly warm table is re-read slower than the disk could) | Count the reads from the statistics (faster re-warm; depends on P14) |
-| O9b | The cheap detection of a loss between two exact readings (`pg_statio_*`), which the architecture recommended (task 7) | Not in this release: the share is only ever read (rule 9), at an interval that grows with the pool; the cheap detection would need an estimate that cannot be shown as a fact, and P14 is unsettled | Keep it as designed before (R7, `stats_baseline`, a suspected loss that brings the exact reading forward), after T-P14 and E9 |
+| O9b | The cheap detection of a loss between two exact readings (`pg_statio_*`), which the architecture recommended (task 7) | Not in this release: the share is only ever read (rule 9), at an interval that grows with the pool; the cheap detection would need an estimate that cannot be shown as a fact, and P14 is unsettled | Keep it as designed before (R7, `stats_baseline`, a suspected loss that brings the exact reading forward), after a test of P14 and a measurement of its error |
 | O10 | The order inside a policy: indexes, then heap, then TOAST; newest partition first | Yes | Heap first |
 | O11 | "Newest N" only for a range partitioning on one column of a date, timestamp or integer type | Yes, refuse otherwise (`newest_not_supported`) | Order by the name or by the oid of the partition (wrong for a table that is not created in order) |
 | O12 | The order of instances on a server: standbys first | Yes (tie-break; section 12) | Primaries first |
-| O13 | The division of a server's memory among its instances (`MemoryShareMB`), `osReservePercent` 10 and `maxSharedFractionOfPhysical` 40 | As designed; `balanced` unchanged for a server without shares. The cost said to the operator: an applied advice makes the quota of that server a total divided among its instances and locks the local quota change until the shares are removed | Keep the quota per instance everywhere (K2) and make the advice raise the quota only (a server with `k` instances then multiplies the advice by `k`) |
-| O14 | Installing `pg_prewarm` and `pg_buffercache` | Never automatic: the first run or policy on a database that lacks `pg_prewarm` answers `extension_missing` and the page offers the install (an administrator's consent to objects in a user database); `pg_prewarm` in each database with a policy, with `EXECUTE` revoked from PUBLIC; `pg_buffercache` only in the reading database of each instance, never in a user database (section 14) | Install them when the feature is switched on for a database without asking (the architecture's wording of task 3), with the privileges PostgreSQL gives |
+| O13 | The division of a server's memory among its instances (`MemoryShareMB`) and `osReservePercent` 10 | As designed; `balanced` unchanged for a server without shares. The cost said to the operator: an applied advice makes the quota of that server a total divided among its instances and locks the local quota change until the shares are removed | Keep the quota per instance everywhere (K2) and make the advice raise the quota only (a server with `k` instances then multiplies the advice by `k`, which the ceiling of M15 would then refuse) |
 | O15 | New settings beyond the architecture table (those marked "new" in section 6) | Accept, with the tested ranges and the "Advanced" section (rule 5 and 6 need them, M5 asks for every limit to be a setting) | Fix them as constants (fewer combinations to test) |
-| O16 | The five new alert kinds and the audit events `warmupKeeperPass` and `walMoveLocalRecovery` | Accept | Fewer kinds |
+| O16 | The five new alert kinds and the audit events of section 7 | Accept | Fewer kinds |
 | O17 | The WAL move: no pre-copy in this release; the free-space and size rules computed from the server's instances; no way back into the data directory | Yes | A pre-copy that records the segment of the insert position at its start and copies again after the stop every segment at or after it (a shorter stop; to be designed and tested only after E10); a move back into the data directory as a later task |
 | O18 | The contract and migration numbers (section 25) | The next free at the merge | Reserve numbers now |
 | O19 | A policy is in or out as a whole (no partial warming of a table) | Yes | Warm a prefix of the relations by the order of section 10.7 up to the budget |
-| O20 | A failover is refused cluster-wide while a `wal.move` is unfinished (KX005, as for `instance.stop`) | Narrow it for `wal.move` to the groups that have an instance on the server being moved (a failover of another group goes on), in the same migration | Keep the cluster-wide rule of `instance.stop` (simpler, the same as today's stop; an automatic failover anywhere waits for the end of the move, and a paused move holds it until an operator acts) |
-| O21 | Where the two extensions live so that they pass the trust check | `pg_prewarm` in a schema of its own in each database, created by the install, owned by the service role, with no `CREATE` for anyone else (`kingres_warmup`); `pg_buffercache` in the maintenance database `postgres` of each instance, or in a database `kingres_warmup` made for it when a tenant can connect to `postgres` | Allow an installation in `public` and rely on typed, qualified calls only (weaker: the owner of `public` can rename it and put another schema of that name in its place) |
-| O22 | The WAL move in the release | It ships only if every fault test of section 23 is green; otherwise the release refuses `walMove.enabled` and says so (M8 keeps it in the phase; this is about its readiness) | It ships with the rest whatever the state of its tests (M6, one release) |
 | O23 | An emergency stop of a running automatic prewarm load from the console | None in this release; the guide documents a manual stop (`pg_terminate_backend` of the "autoprewarm worker") after T-A7 shows what the leader does next | A console action that ends the worker of an instance |
-| O24 | The role of the feature's sessions | A dedicated role without `SUPERUSER` (`kingres_warmup`, member of `pg_read_all_data` and `pg_monitor`, `EXECUTE` on `pg_prewarm` granted at the install, `CONNECTION LIMIT` equal to the session cap, reached by the peer map that `WriteIdent` writes), created by the console's install of the extensions and not at the upgrade (rule 1): `default_transaction_read_only` becomes a guard the session cannot change, the slots reserved for superusers are out of reach, and a function planted by a database owner would run as a reader, not a superuser | Keep the service role (a superuser), protected by the trust check, the forced search path and the session cap only; one object fewer to explain |
-| O25 | The profiles offered before the measurements | `balanced` and `cache` only until E6; `analytic` and `custom` (which derive `work_mem`, a size per sort or hash node of every connection) after the owner's M-d | All four as designed |
+| O24 | The role of the feature's sessions | **The service role in 0.3.0**, protected by the trust check of the extension schemas, the private schema `kingres_warmup`, the forced search path, the closed list of statements and the cap of two sessions. A dedicated role would need a peer-map entry on every instance, and `WriteIdent` needs a reload of each instance to take it (K26), which this phase otherwise never does (rule 3); and `default_transaction_read_only` is no guard against the session itself (K26) | A dedicated role without `SUPERUSER` (member of `pg_read_all_data` and `pg_monitor`, `USAGE` on `kingres_warmup`, `CONNECTION LIMIT` 2), with the reload of `pg_ident.conf` on every instance as an action an administrator confirms when the feature is first switched on, and an exemption from rule 3's check for that reload: a function planted by a database owner would then run as a reader, and the reserved slots of superusers would be out of reach |
+| O26 | **The resume of a task races the engine's poll loop** (section 9, point 3). M13 chose "engine unchanged" without this being known | Keep the engine unchanged, as decided: a step that the loop took pauses again, the resume of a run retries up to three times, the term hook retries a move; the race is one round trip wide against a loop of 2 seconds, so a retry is rare and harmless, and visible | Add one method to the engine, `ResumeHeld` (the twin of `SubmitHeld`: `Resume` and `ClaimID` under `claimMu`), which closes the race exactly; it changes nothing for the existing kinds (they keep `Resume` and `RunNowID`), and `database.import`, the one existing caller of that pattern, could adopt it; the cost is a change of the engine with its review and tests |
+| O27 | **A narrowing of M8: the WAL of the server that holds the system database.** The move is refused for the instance that holds the system database of the control plane (the primary of the map group); the way out is a switchover. **A cluster with one server, or whose map group has no ready standby, can never move the WAL of that server** | Keep the refusal. The owner gains: the instance that holds the store of every task, the leader's leases and the move's own record is never stopped by the move, and a crash during the copy cannot leave the control plane down until someone edits files. The owner loses: such clusters cannot move that server's WAL; the guide's way is to add a server (or a standby of the map group), switch over, move, and switch back | Allow it for a cluster without a standby of the map group, as an offline, local operation: the administrator acknowledges that the control plane is down for the copy; `kingresd` of that server runs the move by itself, without a task and without the leader (the local recovery's code), and the console is unavailable meanwhile. Gains the move for small clusters; loses the console, the audit and every task of the cluster for the time of the copy, and a failure is recovered only locally |
+| O28 | **A narrowing of M8: the primary of a group with a ready standby.** The move refuses it until a switchover has completed | Keep the refusal. Gains: no outage of the group (the stop of a primary is an outage, because an automatic failover acts on a dead server, not on a stopped instance). Loses: one more step for the administrator, who switches over first | Allow it with `acknowledgePrimaryOutage`, as for a primary without a ready standby: one step fewer, an outage of the group for the stop, the copy and the start |
+| O29 | **A narrowing of M4 and M8: the file systems accepted for the WAL** (`ext4`/`ext3`/`ext2`, `xfs`, `btrfs`, `zfs`) | Keep the allowlist. Gains: no WAL on `tmpfs` or `ramfs` (lost with every acknowledged commit at a power loss), on NFS, SMB, FUSE or an overlay (corruption risks). Loses: other local file systems that would be safe (for example `f2fs`) are refused until added in a release | A refusal of the known-bad list only, and a warning for any other type: accepts more hosts; a wrong choice by an operator is no longer stopped |
+| O30 | **A narrowing of M3 and task 14: the standbys of a group with a `syncApply` database are not warmed by default** (`keeper.warmSyncApplyStandbys` off) | Keep it off by default. Gains: a chunk on such a standby never delays replay, which every commit of that database waits for. Loses: after a failover of such a group the new primary starts with a cold cache, which is what task 14 wanted to avoid | On by default with the replay-delay limit (`maxReplayDelayMillis`, 200 ms) as the guard: warm standbys everywhere; each chunk can still add up to its length to the commit latency of those databases |
+| O31 | **A narrowing of M8: the slot risk.** A move is refused when the WAL its stopped standby would make the primary keep could reach half of `SlotLimitBytes`, and rolled back before its point of no return when the retention passes three quarters | Keep it. Gains: a move never makes the agent drop a slot and rebuild the standby. Loses: the standby of a primary that writes much cannot be moved without lowering the write load or raising `SlotLimitBytes` first | Allow it with an acknowledgement that the standby may have to be rebuilt after the move: the move always runs; a rebuild (a full base backup) may follow |
+| O32 | **The mount roots of M14** (`/var/lib/kingres`, `/mnt`, `/srv`, `/data`) | As listed (section 17); `/media` left out | Fewer (`/var/lib/kingres` and `/mnt` only: less of the server open to `kingresd`) or more (any operator-named root by default: more convenient, a larger surface for the residual risk) |
+
+**What would go back to the owner without a design change** (stated so that nothing is added silently): if the packaging test W-C1 shows that `CAP_CHOWN`
+alone is not enough to prepare the directory, or W-C2 shows that Go cannot keep the capability out of the effective set of every thread but one, the
+choice goes back to the owner (M14 says so); no other capability is added.
 
 ### Needs verification (each names the test that settles it; none is presented as fact above)
 
-P3 the usage count of an already resident block under `pg_prewarm` (T-P3); P4 the replay conflict on a standby (T-P4); P7 the base backup copies `autoprewarm.blocks` (T-P7); P12 the scratch-directory figure against the instance's (T-P12), and the setup estimate (T-P12b); P15 `pg_get_expr(bound, 0)` gives the text of the bound, and R2 takes no relation lock (R-2); K13 the columnar scan after a warm-up (T-C1); the oid kept by plain `ALTER`/rewrites and changed only by the listed online operations (5.1); the registry accepts a preload entry with `needsPreload: false` (14.1); the autoprewarm worker's `backend_type` (T-A5); `autoprewarm_start_worker()` on an instance without the preloaded library (T-A6); what the autoprewarm leader does when its worker is terminated (T-A7, for O23); the context value through `RunNow` (T-E1); the paths that start an instance and which adopt a staged change (13.1); that no tenant role has `CONNECT` on the database `postgres` (O21); a 0.2.0 `kingresd` reading new optional fields of the managed settings (U-1); the packaged path of the root script and the readability of `/proc`/`/sys` on the distributions; the caller of `serverinfo.Resources` for the `wal` purpose; whether the monitor has an ingest call for series; the SELinux label of a new WAL directory (T-W9); that the agent's rule takes a standby out of the synchronous set at once, and the commit latency meanwhile (T-W5); `pg_rewind` and a standby rebuild through the link (T-W6); the thresholds of the host report (transparent huge pages, swappiness) by task 21; every figure marked "computed, not measured" (the temporary file of R5, the leaves of a plan).
+P3 the usage count of an already resident block under `pg_prewarm` (T-P3); P4 the replay conflict on a standby (T-P4); P7 the base backup copies `autoprewarm.blocks` (T-P7); P12 the scratch-directory figure against the instance's (T-P12), and the setup estimate (T-P12b); P15 `pg_get_expr(bound, 0)` gives the text of the bound, and R2 takes no relation lock (R-2); K13 the columnar scan after a warm-up (T-C1); the oid kept by plain `ALTER`/rewrites and changed only by the listed online operations (5.1); the registry accepts a preload entry with `needsPreload: false` (14.1); the autoprewarm worker's `backend_type` (T-A5); `autoprewarm_start_worker()` on an instance without the preloaded library (T-A6); what the autoprewarm leader does when its worker is terminated (T-A7, for O23); the context value through `SubmitHeld` and `RunNow` (T-E1) and the retried resume (T-E2); the paths that start an instance and which adopt a staged change (13.1); which paths of a rebuild clone the own instance's settings (13.3); `CREATE EXTENSION ... SCHEMA kingres_warmup` under the hook of `kingres_shard` and in `postgres` (T-X3); the capability granted by the unit with `NoNewPrivileges` (W-C1), the per-thread raise and drop in Go and `AllThreadsSyscall` (W-C2), the empty sets of every child (W-C3), `openat2` with `RESOLVE_NO_SYMLINKS` on the kernels of the targets (W-C4), a device mounted below an allowed root after the service started being writable in its namespace (W-C5); the local recovery's start of a primary under the lease's start gate (W-R1); a 0.2.0 `kingresd` reading new optional fields of the managed settings (U-1); the packaged path of the root script and the readability of `/proc`/`/sys` on the distributions; the caller of `serverinfo.Resources` for the `wal` purpose; whether the monitor has an ingest call for series; the SELinux type of a WAL directory below an allowed root and whether the packaged policy can label the roots in advance (T-W9); that the agent's rule takes a standby out of the synchronous set at once, and the commit latency meanwhile (T-W5); `pg_rewind` and a standby rebuild through the link (T-W6); the thresholds of the host report (transparent huge pages, swappiness) by task 21; every figure marked "computed, not measured" (the temporary file of R5, the leaves of a plan, the backends of the calculator).
 
 ### In the requirements, said plainly
 
 1. **Rule 5 cannot be met in the literal words.** A statement can wait behind one chunk on each node (a ceiling of one second by default, typically 100 ms, plus a write to storage in flight); a pure "never" would need warming without a lock, which PostgreSQL does not offer. The rule's wording is now the true one (architecture section; ADR 0047 note of 2026-11-29; section 3).
 2. **Rule 7, "never evicts anything on purpose",** holds for the functions called, not for the effect: reading into a full pool displaces other pages, and re-warming makes warm pages harder to evict. The wording is now the true one.
-3. **Rule 1 and the scheduler:** the scheduler as it is cannot start a job after `Run`, so "starts no job" needs the small scheduler change of O1. And "behaves exactly as before" holds for what the feature does, with the list of what is not behind the switch (section 3).
-4. **Rule 2 and the switch:** a switch stops starting and reading; it never stops finishing (a submitted apply or WAL move), and it cannot stop the automatic prewarm, which only a restart stops.
+3. **Rule 1 and the scheduler:** the scheduler as it is cannot start a job after `Run`, so "starts no job" needs the small scheduler change of O1. And "behaves exactly as before" holds for what the feature does, with the list of what is not behind the switch (section 3), which now includes the packaged unit of M14 (the capability and the mount roots are there on every server of 0.3.0).
+4. **Rule 2 and the switch:** a switch stops starting and reading; it never stops finishing (a submitted apply, install or WAL move), it does not remove what was installed (M12), and it cannot stop the automatic prewarm, which only a restart stops.
 5. **Rule 3 and "restart pending":** the existing restart task sees only instances that PostgreSQL itself marks pending, which needs a reload; the design does not reload (nothing it writes changes a running instance) and adds a second source of pending settings to phase 13's configuration state instead.
-6. **Rule 6 and "stops at the next chunk":** giving way is decided by the leader before each slice, so the bound is one slice (1 s by default) and one chunk; an operation started by SQL that `kingres_shard` does not record is met by rule 5's bound only.
+6. **Rule 6 and "stops at the next chunk":** giving way is decided before each slice, so the bound is one slice (1 s by default) and one chunk; an operation started by SQL that `kingres_shard` does not record is met by rule 5's bound only; the byte lag of the standbys is up to one sampling period of the monitor old.
 7. **Rule 8:** the feature uses connections, I/O and memory of the instances and of `kingresd`; the design states caps for each instead of claiming none.
-8. **Rule 9:** "the measured share" is read at an interval that grows with the pool (once an hour at 64 GiB by default), so the figure has an age, which the page shows.
-9. **The memory quota is per instance today (K2)**, not per server, so "a server divides its memory among its instances" is not what the product does now; the design adds the division and keeps today's values for servers that do not use it.
+8. **Rule 9:** "the measured share" is read at an interval that grows with the pool (once an hour at 64 GiB by default), so the figure has an age, which the page shows; the expected size can be an estimate from `relpages` for relations whose size was not read in the interval, and it is marked so.
+9. **The memory quota is per instance today (K2)**, not per server, so "a server divides its memory among its instances" is not what the product does now; the design adds the division and keeps today's values for servers that do not use it. Many existing servers are above the ceiling of M15; the calculator shows them and never refuses or changes them.
 10. **The architecture section's remark that the registry counts worker slots is not true of the code** (K6): no code reads `workerSlots`.
-11. **The WAL directory under the packaged unit:** the service may write only below `/var/lib/kingres`; any other WAL directory needs a drop-in that root writes (section 17).
+11. **The WAL directory under the packaged unit (M14):** `kingresd` prepares a directory below the allowed roots itself, with `CAP_CHOWN`; what stays a root step is an optional extra root (a drop-in) and, on an SELinux-enforcing host, the labelling of the directory.
+12. **The WAL move and the release (M10):** a failing fault test of the move holds back all of 0.3.0, phase 19 included.
 
 ## 27. Differences from the architecture section
 
-Corrections made in `architecture.md` (the reading of the code showed the sentence to be wrong), and decisions of this design that go beyond or differ from the section.
+Corrections made in `architecture.md` (the reading of the code showed the sentence to be wrong), and decisions of this design that go beyond or differ from the section. The section was brought into agreement with M10 to M15 on 2026-11-29.
 
 | Where | What the section said | What the code says | What was done |
 |---|---|---|---|
 | "What exists today", first bullet | The memory quota of a server sets `shared_buffers` to a quarter of the quota | Every instance of the server, standby instances included, gets that quarter (K2); the quota is per instance in effect | corrected in the section, with the design linked |
 | Task 9 | The check counts the worker slots "as the registry does for `pg_cron`" | The registry records `workerSlots` and no code counts it (K6) | corrected; the design adds the check (section 14) |
-| Task 20 | The checks of the log directory include "empty" | `validateDirectoryPath` and `checkDirectory` test an absolute clean path, existence, directory and writability (K15); "empty" is new, and is `initdb`'s rule (P13) | corrected |
+| Task 20 | The checks of the log directory include "empty" | `validateDirectoryPath` and `checkDirectory` test an absolute clean path, existence, directory and writability (K15); "empty" is new, and is `initdb`'s rule (P13) | corrected; with M14 the task now names the allowed roots and the capability |
 | Task 10 | "that the automatic prewarm stops when the shared buffers are full" is to be shown by a test | True on 18 only; on 19 the load is cut to the number of buffers and does not stop when the pool is full (P6a, P6b) | corrected in the section; test 14.3 per major |
-| Rules 1, 2, 3, 4, 5, 6, 7, 8, 9 | The wordings of the rules | What the design can deliver (section 3) | the rules are reworded in the section to what is true; ADR 0047 gets a dated note for rules 5 and 7, whose words are in its decision |
-| Task 3 | `pg_buffercache` is needed in each database to name its relations | The view is instance-wide (P8); one read per instance from one database serves all databases | the design installs it in one database per instance, never in a user database (O14) |
-| Task 6 | "one durable task with a step per server, which ... survives a change of the manager leader" | The engine runs one claimed task at a time in its poll loop (K9) | one task per run, its servers in goroutines of one step; after a change of the leader it pauses itself and continues where it stopped after one click (O5) |
-| Task 12 | "a job of the scheduler ... that starts a warm-up task per server when a pass is due" | Tasks resumed by a new leader would hold the engine's loop (K9) | a pass is a goroutine of the leader's term, not a task (section 12) |
+| Rules 1 to 9 | The wordings of the rules | What the design can deliver (section 3) | the rules are reworded in the section to what is true; ADR 0047 has a dated note for the words of its decision that the rules changed (rules 1, 3, 5 and 7) |
+| Task 3 | `pg_buffercache` is needed in each database; the extensions are switched on when the feature is switched on for a database | M12 | the task now says what M12 decided: automatic at the switch of a database, `pg_prewarm` in `kingres_warmup`, `pg_buffercache` in one database per instance |
+| Task 6 | "one durable task with a step per server, which ... survives a change of the manager leader" | The engine runs one claimed task at a time in its poll loop (K9) | the task now says what M13 decided: one task per run, its servers in goroutines of one step; after a change of the leader it pauses itself and continues where it stopped after one click |
+| Task 12 | "a job of the scheduler ... that starts a warm-up task per server when a pass is due" | Tasks resumed by a new leader would hold the engine's loop (K9) | the task now says that a pass is work of the keeper's job on the leader, not a task |
 | Task 7 | Between two readings the keeper uses the `pg_statio_*` counters | An estimate cannot be shown as a measured figure (rule 9); P14 unsettled | left out of this release (O9b); the reading interval grows with the pool |
 | Task 13 | The events start a pass | There is no event hook in the control plane; the events are found by a probe at each tick (section 12) | design decision; the delay is the probe interval |
-| Task 14 | Standbys warm by default | A chunk on a standby delays replay, which the commits of a `syncApply` database wait for | on by default except for groups with a `syncApply` database (`keeper.warmSyncApplyStandbys`, off) |
+| Task 14 | Standbys warm by default | A chunk on a standby delays replay, which the commits of a `syncApply` database wait for | on by default except for groups with a `syncApply` database (O30) |
 | Task 16 | "warms by the order of priority up to the budget" | Whole policies | design decision (O19) |
 | Task 15 | "Ledger tables and their history tables are ordinary tables" | Confirmed (K13) | no change |
-| Task 18 | Four profiles | `analytic` and `custom` derive `work_mem` with no measured gain | `balanced` and `cache` until E6 recommended (O25) |
-| Task 20 | The WAL move with the instance stopped, standby instances first | A primary's stop is an outage of its group (no automatic failover for a stopped instance); the service may write only below `/var/lib/kingres` | a separate switch, refusals for the system database's instance and for a primary with a ready standby, a computed size, the file system type, the service paths, no pre-copy, a point of no return and a local recovery (section 17) |
-| Settings table | 16 settings | The design adds those marked "new" in section 6 (O15) and the switch of the WAL move | listed for the owner |
+| Task 18 | Four profiles, a recommendation | M11 | all four offered, three labelled "provisional until measured", bounded by the calculator of M15 |
+| Task 20 | The WAL move with the instance stopped, standby instances first | A primary's stop is an outage of its group; the service may write only below `/var/lib/kingres` today | M14 and the narrowings O27 to O29 and O31; the move ships unconditionally (M10) |
+| Task 5 and the settings table | The advice "never above the physical memory" | M15 | the ceiling and the calculator are a decision of their own (ADR 0049) |
+| Settings table | 16 settings | The design adds those marked "new" in section 6 (O15), the switch of the WAL move, the switch of Warm-up per database and the memory ceiling | the table of the section names the ones decided by the owner; the rest are listed for the owner |

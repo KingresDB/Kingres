@@ -8,6 +8,42 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-11-29 (branch p20-design): the design of phase 20 revised a second time: a re-check of the first revision and the owner's decisions M10 to M15
+
+### What was done
+
+- **The owner's decisions M10 to M15** are recorded in the table "Decided" of the phase 20 section of `architecture.md`, its tasks 3, 5, 6, 12, 18 and 20, its settings table and its open decisions, and in the design: **M10** the WAL move ships with 0.3.0 without a condition (a failing fault test of it holds the release back; the cost is stated in the build order); **M11** all four profiles, three labelled "provisional until measured"; **M12** the extensions installed automatically when Warm-up is switched on for a database (a per-database switch, the task `warmup.install`, never half on, visible and audited, nothing removed at switch-off); **M13** a manual run that loses its leader stays paused until one click, the engine unchanged; **M14** `kingresd` prepares the WAL directory itself with `CAP_CHOWN` only, below the mount roots `/var/lib/kingres`, `/mnt`, `/srv`, `/data` of the packaged unit, `ProtectSystem=strict` unchanged (the root script's `wal-path` subcommand and "layout 2" are removed); **M15** a memory calculator with a ceiling per server of its physical memory (default 50 percent, at most 60), which every memory path of the phase passes and which never refuses or changes the existing state.
+- **Two new ADRs, Accepted:** [ADR 0049](adr/0049-a-memory-calculator-bounds-the-shared-buffers-of-a-server-by-a-ceiling-of-its-physical-memory.md) (M15) and [ADR 0050](adr/0050-kingresd-prepares-the-wal-directory-itself-with-cap-chown-below-a-fixed-list-of-mount-roots.md) (M14), with their rows in the ADR index. The numbers were checked free on every local and remote branch.
+- **The note of ADR 0047** now covers the words of rules 1 and 3 that its decision also holds, besides rules 5 and 7.
+- **[design/memory-warmup-phase20.md](design/memory-warmup-phase20.md)**, the corrections of the re-check: the start guard no longer refuses on a changed device number (the marker and its token are the identity); the markers live beside `pg_wal`, never in it (`<root>/<instance>/pg_wal`), so `pg_rewind` and `--waldir` never see them; a read of the switch has three answers (on, off, unreadable), and an unreadable one stops and closes nothing; tasks start with `SubmitHeld`, a step that the poll loop claims pauses itself without claiming a change of leader, a paused move is resumed by a term hook without a click, and the resume race is retried and is open point O26; the failover exclusion of a move is narrowed to the groups of its server and to `pending`/`running` (K21 corrected: today's rule does not count `paused`); every operation of the manager and the standby agent on an instance under a move is refused, and the tasks that would reach it are excluded (KX010) or skip it; the holes of the move's state machine are closed (a link is removed only with the renamed directory present, the control-file check comes first, the token is written at `swapped`); a rebuilt standby keeps its share and a new instance gets the calculator's share; a request with a profile is staged whole; the order of the two rollbacks of a preload restart is stated; the reading database is `postgres` with a private schema; rule 5 adds a lock probe of the root before each relation; the give-way reads stay inside the session cap and the statement list; `default_transaction_read_only` is no longer called a guard; the paused run's items become `interrupted`; contract and data-model leftovers (`wal_move_slot_risk` as a task code, `passId`, the per-instance re-warm allowance in `warm_instance`, `memory_change_rolled_back`); P14, the status line, a build-step test name and the architecture tasks 3, 6 and 12 brought up to date; rules 6 and 9 aligned between the design and the architecture section.
+- **Open points:** O3, O5, O14, O20, O21, O22, O25 settled and removed; O24 now recommends the service role for 0.3.0; added O26 (a held resume in the engine), O27 to O31 (the narrowings of M8, M3 and M4 that safety needs: the WAL of the server that holds the system database, the switchover before a primary's move, the file system allowlist, the standbys of `syncApply` groups, the slot risk) and O32 (the list of mount roots).
+- `kingres/README.md`: the status row of phase 20.
+
+### How it was verified
+
+Documents only; no code was changed and no test was run. Each finding of the re-check was checked against the file it cites: `internal/sysdb/migrations/0016_failover_excludes_database_changes.sql` (KX005 counts `pending` and `running`), `internal/failover/service.go:836`, `internal/task/pgstore.go` (`claimSQL`, `GuardKey`), `internal/task/task.go` (`SubmitHeld`, `Resume`, `RunNow`), `src/bin/pg_rewind/filemap.c` and `libpq_source.c`, `src/bin/initdb/initdb.c`, `src/backend/utils/misc/guc_tables.c`, `internal/instance/manager.go` (`WriteIdent`), `internal/instance/standby.go:274`, `internal/cluster/init.go` (`HardenSystemDatabase`), `kingres/packaging/deb/kingres.service`. The relative links of the changed files were checked, the files hold only ASCII and LF line endings, and no machine-local path.
+
+### Needs-verification items
+
+None of the architecture section was settled by a test. New in the design, each with its test: the capability granted by the unit with `NoNewPrivileges` (W-C1), the per-thread raise and drop in Go (W-C2), the empty capability sets of every child (W-C3), `openat2` on the targets (W-C4), a device mounted below an allowed root after the service started (W-C5), the local recovery's start of a primary under the lease's start gate (W-R1), the retried resume (T-E2), the paths of a rebuild that clone the settings (13.3), `CREATE EXTENSION` in the schema `kingres_warmup` under the hook of `kingres_shard` and in `postgres` (T-X3), the SELinux type below an allowed root (T-W9), the calculator's estimate against real memory (E11).
+
+### Decisions and deviations
+
+- **Points of the re-check that were rejected or narrowed:** its correction "the engine needs a held resume" was not taken as a change: the race was confirmed in the code, it cannot be closed without touching the engine (a task's guard keeps every claimer away, the resume's own one included), and the owner chose "engine unchanged" (M13), so the design makes it harmless by retries and puts the held resume to the owner as O26. Its "resume a move automatically at the next term" was taken; its "make the narrowing of O20 the design" was taken. Its point on the root script's `wal-path` subcommand falls away with M14.
+- **Narrowings of owner decisions that safety needs**, each an open point with what the owner gains and loses: O27 to O32.
+
+### Still open
+
+- The owner's review of the design and the decisions O1, O2, O4, O6 to O13, O15 to O19, O23, O24 and O26 to O32.
+- M-d, the ratios of the memory profiles, after the measurements of task 21.
+- Building: nothing is built; step 1 of the build order is the contract.
+
+### Core patches
+
+None.
+
+---
+
 ## 2026-11-29 (branch p20-design): the design of phase 20 revised after three reviews; the rules of the phase reworded to what is true
 
 ### What was done
