@@ -85,7 +85,7 @@ is($row{pgaudit}[3], $major == 18 ? '18.1' : '19.0', '... which is the one of th
 for my $ext (qw(pg_cron pgaudit))
 {
 	my $err = err_of($n1, "SELECT kingres.switch_extension_on('$ext')");
-	like($err, qr/ERROR:  .*(shared_preload_libraries|cron\.database_name)/s, "$ext without its library is refused by the server");
+	like($err, qr/ERROR:  KE004: extension "$ext" needs the library "$ext" in shared_preload_libraries, and this server has not loaded it/, "$ext without its library is refused with KE004 on the node that is asked");
 	is(everywhere(\@nodes, $ext), '- - -', '... and no node has it');
 	is(join('', map { reg_row($_, $ext) } @nodes), '', '... nor a row');
 }
@@ -95,7 +95,7 @@ is(prepared(@nodes), '000', 'no prepared transaction is left behind');
 # statement and changes nothing.
 with_libs($n1);
 my $err = err_of($n1, q{SELECT kingres.switch_extension_on('pgaudit')});
-like($err, qr/ERROR:  .*pgaudit must be loaded via shared_preload_libraries/s, 'the library is loaded here and not on node 2 or 3: the node that lacks it fails the statement');
+like($err, qr/ERROR:  KE004: extension "pgaudit" needs the library "pgaudit" in shared_preload_libraries, and node 2 has not loaded it/, "the library is loaded here and not on node 2 or 3: KE004 names the node that lacks it");
 is(everywhere(\@nodes, 'pgaudit'), '- - -', '... nothing is created on any node, the node that has the library included');
 is(prepared(@nodes), '000', '... and nothing is prepared');
 with_libs($_) for ($n3, $n2);    # the order of the control plane for an added library: standbys, other primaries, the map group last (here: already done)
@@ -227,7 +227,7 @@ $n5->safe_psql('postgres', q{ALTER SYSTEM SET extension_control_path = '/nonexis
 $n5->reload;
 sleep 1;
 $err = err_of($n1, sprintf("SELECT kingres.add_node('%s', %d)", $n5->host, $n5->port));
-like($err, qr/ERROR:  KE003: the new node .* does not have version 0\.8\.7 of extension "vector"/, 'add_node of a node whose installation lacks the files is KE003');
+like($err, qr/ERROR:  KE004: the new node .* does not have version 0\.8\.7 of extension "vector"/, 'add_node of a node whose installation lacks the files is KE004 (files missing; another version stays KE003)');
 is(ext_at($n5, 'vector'), '', '... and that node was not changed');
 is($n1->safe_psql('postgres', q{SELECT count(*) FROM kingres.node}), '4', '... nor registered');
 release_node($n5);
