@@ -388,6 +388,7 @@ const MUST_MENTION = {
   '0.13.0': ['certificateAuthorityUnavailable', 'failoverServer', 'taskId', 'additive'],
   '0.15.0': ['byDiskSize', 'RebalanceOptions', 'weight', 'RebalanceSettingsUpdate', 'excludeServerIds', 'drainServer', 'previewServerDrain', 'replicas_cannot_be_kept', 'RebalanceAutomaticSettings', 'rebalanceFailed', 'previewBucketSplit', 'splitBucket', 'bucket.split', 'splitting', 'listSchemas', 'distributeSchema', 'moveSchema', 'schema_pinned', 'ShardingMode', 'additive'],
   '0.17.0': ['getApproximateAggregates', 'configureApproximateAggregates', 'setTableStorage', 'setPartitionStorage', 'putPartitionPolicy', 'runPartitionPolicy', 'planPartitionPolicy', 'database.approximateAggregates', 'table.setStorage', 'partition.maintain', 'extension_missing', 'conversion_refused', 'partition_policy_conflict', 'partitionsAheadLow', 'additive'],
+  '0.37.0': ['getLedgerPublicationAudit', 'updateLedgerPublicationAudit', 'runLedgerPublicationAudit', 'listLedgerCheckReports', 'getLedgerCheckReport', 'ledgerPublicationAltered', 'ledgerPublicationUnreadable', 'anchors', 'incomplete', 'additive'],
   '0.35.0': ['getDatabaseExtensionCatalogue', 'planDatabaseExtensionSwitch', 'getDatabaseFeatureSet', 'installDatabaseExtension', 'setPreloadLibraries', 'checkPreloadLibraries', 'extension.install', 'preload.update', 'feature_locked', 'extension_not_listed', 'unsupported_operation', 'additive'],
   '0.18.0': ['abandonMapGroupBootstrap', 'skipped', 'mapGroup', 'additive'],
   '0.26.0': ['getCaEscrow', 'setCaEscrow', 'rotateCaEscrow', 'additive'],
@@ -407,7 +408,7 @@ const MUST_MENTION = {
   '0.9.0': ['startRebalance', 'previewRebalancePlan', 'nothing_to_rebalance', 'cluster_inconsistent', 'skipped', 'ledgerSummary', 'Prefer', 'additive'],
   '0.5.0': ['renewServerCertificates', 'revokeServerCertificates', 'certificate_authority_unavailable', 'certificate_revoked', 'certificateRenewalFailed', 'partial', 'additive'],
 };
-for (const version of ['0.4.0', '0.5.0', '0.6.0', '0.7.0', '0.8.0', '0.9.0', '0.10.0', '0.11.0', '0.12.0', '0.13.0', '0.14.0', '0.15.0', '0.16.0', '0.17.0', '0.18.0', '0.19.0', '0.25.0', '0.26.0', '0.27.0', '0.28.0', '0.29.0', '0.30.0', '0.31.0', '0.32.0', '0.33.0', '0.34.0', '0.35.0']) {
+for (const version of ['0.4.0', '0.5.0', '0.6.0', '0.7.0', '0.8.0', '0.9.0', '0.10.0', '0.11.0', '0.12.0', '0.13.0', '0.14.0', '0.15.0', '0.16.0', '0.17.0', '0.18.0', '0.19.0', '0.25.0', '0.26.0', '0.27.0', '0.28.0', '0.29.0', '0.30.0', '0.31.0', '0.32.0', '0.33.0', '0.34.0', '0.35.0', '0.37.0']) {
   const changelog = changelogOf(version);
   if (!changelog) { fail('README.md', `changelog heading for ${version} is missing`); continue; }
   for (const h of ['#### Breaking', '#### Additive', '#### Documentation']) if (!changelog.includes(h)) fail('README.md', `changelog of ${version} lacks "${h}"`);
@@ -419,7 +420,7 @@ for (const version of ['0.4.0', '0.5.0', '0.6.0', '0.7.0', '0.8.0', '0.9.0', '0.
   if (!m) fail('README.md', `the changelog summary of ${version} must state "N operations added (M operations, P paths)"`);
   else if (version === doc.info?.version && (Number(m[2]) !== operations.length || Number(m[3]) !== Object.keys(doc.paths ?? {}).length)) fail('README.md', `changelog says ${m[2]} operations and ${m[3]} paths, the contract has ${operations.length} and ${Object.keys(doc.paths ?? {}).length}`);
 }
-if (doc.info?.version !== '0.35.0') fail('info.version', 'the contract is revision 0.35.0');
+if (doc.info?.version !== '0.37.0') fail('info.version', 'the contract is revision 0.37.0');
 
 
 // 0.5.0 rules: certificate operations, partial answers, additive changes only.
@@ -770,6 +771,26 @@ for (const [name, props] of [['PlannedMove', schemas.PlannedMove?.properties], [
   for (const needle of ['nothing is downloaded', 'extensions-allow-unlisted', 'never overrides']) if (!opDesc('installDatabaseExtension').includes(needle)) fail('installDatabaseExtension', 'description must mention ' + needle);
   if (JSON.stringify(Object.keys(schemas.ExtensionCatalogEntry?.properties ?? {}).filter((k) => /url|download/i.test(k))) !== '[]') fail('ExtensionCatalogEntry', 'has no download or URL member');
   if (!(schemas.DatabaseFeatureSet?.required ?? []).includes('source')) fail('DatabaseFeatureSet', 'source must be required (it says whether the answer waits for the extension view)');
+}
+// 0.37.0 rules, the check anchors and the audit of the publication (phase 18 task 1; additive only).
+{
+  const ADDED = {
+    getLedgerPublicationAudit: ['get', 'kingres_readonly'], updateLedgerPublicationAudit: ['patch', 'kingres_admin'], runLedgerPublicationAudit: ['post', 'kingres_ops'],
+    listLedgerCheckReports: ['get', 'kingres_readonly'], getLedgerCheckReport: ['get', 'kingres_readonly'],
+  };
+  for (const [id, [method, role]] of Object.entries(ADDED)) {
+    const o = opById.get(id);
+    if (!o) { fail(id, 'operation of 0.37.0 does not exist'); continue; }
+    if (o.method !== method) fail(id, 'must be a ' + method.toUpperCase());
+    if (o.op['x-required-role'] !== role) fail(id, 'must need ' + role);
+    if (!opDesc(id).includes('0.37.0')) fail(id, 'the description must say "Added in 0.37.0"');
+  }
+  for (const k of ['ledgerPublicationAltered', 'ledgerPublicationUnreadable']) if (!(schemas.AlertKind?.enum ?? []).includes(k)) fail('AlertKind', 'missing ' + k);
+  for (const a of ['updateLedgerPublicationAudit', 'runLedgerPublicationAudit']) if (!(schemas.AuditAction?.enum ?? []).includes(a)) fail('AuditAction', 'missing ' + a);
+  if (JSON.stringify(schemas.LedgerAnchorCheckItem?.properties?.result?.enum) !== '["ok","failed","incomplete"]') fail('LedgerAnchorCheckItem', 'result must be ok, failed or incomplete');
+  for (const n of ['checked', 'notChecked', 'problems']) if (!(schemas.LedgerAnchorCheckItem?.required ?? []).includes(n)) fail('LedgerAnchorCheckItem', n + ' must be required: every item says what it compared and what it did not');
+  if (schemas.LedgerPublicationAuditUpdate?.additionalProperties !== false) fail('LedgerPublicationAuditUpdate', 'must be closed (additionalProperties: false)');
+  if (!opDesc('startLedgerVerification').includes('implemented')) fail('startLedgerVerification', 'the description of checks must say that anchors is implemented since 0.37.0');
 }
 // ------------------------------------------------------------------ report
 const pathCount = Object.keys(doc.paths ?? {}).length;

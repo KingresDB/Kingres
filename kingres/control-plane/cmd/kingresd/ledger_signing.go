@@ -24,6 +24,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fault"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/leader"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgeranchor"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgeraudit"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgerkeys"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgerpub"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgerround"
@@ -45,6 +46,8 @@ type ledgerParts struct {
 	listener *ledgerpub.Listener
 	// anchor is the anchoring of the aggregate checkpoints (step 10).
 	anchor *ledgeranchor.Service
+	// audit is the scheduled audit of the publication (phase 18).
+	audit *ledgeraudit.Service
 	log    *slog.Logger
 }
 
@@ -334,13 +337,38 @@ func newLedgerParts(cfg config.Config, svc *cluster.Service, self string, log *s
 	if err != nil {
 		return nil, err
 	}
+	// The check "anchors" of a verification and the scheduled audit of the publication (phase 18 task 1).
+	ledgerDBs := func(ctx context.Context) ([]string, error) {
+		var out []string
+		err := sys(ctx, func(c *pgx.Conn) error {
+			rows, err := c.Query(ctx, `SELECT database_name FROM kingres_cp.database_setting WHERE ledger_mode <> 'off' ORDER BY database_name`)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var n string
+				if err := rows.Scan(&n); err != nil {
+					return err
+				}
+				out = append(out, n)
+			}
+			return rows.Err()
+		})
+		return out, err
+	}
+	aud, reports, err := newLedgerChecks(sys, sched, pub, src, s, anch, ledgerDBs, alertFn, log)
+	if err != nil {
+		return nil, err
+	}
+	opsSvc.LedgerAnchors, opsSvc.LedgerReports = anchorsCheck(anch), reports
 	if err := addPartitionJobs(sched, opsSvc, sys, cfg.PartitionSchedulerInterval, log); err != nil {
 		return nil, err
 	}
 	if err := addExtensionAlertJob(sched, opsSvc, sys, 5*cfg.PartitionSchedulerInterval); err != nil {
 		return nil, err
 	}
-	return &ledgerParts{svc: s, sched: sched, coll: coll, listener: listener, anchor: anch, log: log}, nil
+	return &ledgerParts{svc: s, sched: sched, coll: coll, listener: listener, anchor: anch, audit: aud, log: log}, nil
 }
 
 // run is the loop of the scheduler; it ends when ctx ends and zeroes the opened keys then. The publication listener, when one is configured,

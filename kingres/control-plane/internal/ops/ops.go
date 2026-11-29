@@ -35,6 +35,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extregistry"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fault"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgerreport"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlx"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/store"
@@ -111,6 +112,10 @@ type Ops struct {
 	LedgerEpochStart    func(ctx context.Context, db string, group int32, kind, reason, actor string) error
 	// LedgerAudit is the check "publication" of a verification: the findings of the audit of the stored logs of a database (nil: not supported).
 	LedgerAudit func(ctx context.Context, db string) ([]string, error)
+	// LedgerAnchors is the check "anchors" of a verification: it verifies the anchors of a database (scope full or sinceLastVerified; sinceSize is the largest
+	// aggregate size that an earlier complete check covered) and returns the document with its evidence (nil: not supported). LedgerReports stores the result.
+	LedgerAnchors func(ctx context.Context, db, scope string, sinceSize int64) (api.LedgerAnchorsCheck, error)
+	LedgerReports ledgerreport.Store
 	BundleDir   string
 	// Transfer configures the data transfer (contract 0.19.0); nil: this server does not offer it.
 	Transfer *TransferConfig
