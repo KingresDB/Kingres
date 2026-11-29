@@ -47,14 +47,15 @@ The owner asked for this work to be done by the cluster, from the console, and s
 Points 6 and 7 of the decision use words that the design of the phase showed not to hold literally: point 6 says that while the feature is off the
 control plane does "no statement" and "no change of a setting"; point 7 says that a change that needs a restart "is written", and that warming "never makes
 another statement wait behind it" and "never evicts anything on purpose". The rules of the phase in architecture.md now say what is true; the decision
-itself stands, and so do the owner's later decisions M10 to M15 recorded there and in ADR 0049 and ADR 0050.
+itself stands, and so do the owner's later decisions M10 to M18 recorded there and in ADR 0049 and ADR 0051 (which supersedes ADR 0050).
 
 - **Rule 1, off means nothing.** While the feature is off the control plane runs no statement for it on any instance and changes no setting and no
   preload list; it does read its own switch from the system database (at the start of a leader term and when a request of the feature asks), and a few
   things of the release change whatever the switch says, each listed in the design with a test: the empty tables of the migration, the installation
   options of a server, the start check of an instance that has a separate WAL directory, the worker-slot warning of a preload change, a best-effort step at
-  the end of the table operations of the console, and the packaged unit of M14 (the mount roots and the capability `CAP_CHOWN`, which `kingresd` keeps out
-  of every process it starts). A switch stops starting and reading; it never stops finishing an operation that was started.
+  the end of the table operations of the console, and the packaging of the WAL root of M14 (a directory below `/var/lib/kingres`, a fixed `tmpfiles.d`
+  rule for its owner and a mount dependency of the unit, which give the service no new access). A switch stops starting and reading; it never stops
+  finishing an operation that was started.
 - **Rule 3, nothing restarts by itself.** A change that needs a restart is not "written" into the configuration of a running instance: it is staged, no
   instance reads it and none is reloaded, and only a restart that an administrator starts takes it up; any other start uses the values in force, and a
   staged change can be reverted.
