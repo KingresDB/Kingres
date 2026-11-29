@@ -518,9 +518,17 @@ What the comparison with Patroni can and cannot show. Patroni does not shard. S2
 | W4 | Joins in each path of `kingres_shard` (the names are those of its README: colocated join, join with a reference table, repartitioned join routed and broadcast, the complete scan) | What each path costs and where the planner changes path |
 | W5 | Aggregation, ordering and limit over all groups (a subset in the shape of TPC-H) | Partial aggregation, sorted streams, the complete scan |
 | W6 | Bulk load: `COPY` and multi-row `INSERT` | The row router |
-| W7 | A workload while a rebalance runs | The cost of a bucket move to the foreground load |
+| W7 | A workload while a rebalance runs, and the measurements of moves listed under task 3a | The cost of a bucket move to the foreground load |
 | W8 | A workload through a failover | Time to recover and what is lost, on S2 and on S4 |
 | W9 | Scaling from one server to N | Whether throughput grows with servers, and where it stops |
+
+3a. **Measurements of moves (W7), explicit.** What exists: the shard phase 4 design records that `t/027_move_under_load.pl` (three writers on three nodes, four moves under load, out of tree, one machine, `cassert` build) saw a move take about 0.2 s, about 1.6 s when one switch attempt met a lock cycle, and the longest statement 1.0 s at the default lock timeout ([design/shard-phase4.md](design/shard-phase4.md), "Other deviations"). That is a test run and not a benchmark. No measurement of the WAL a move generates or retains, of the disk it uses, or of its effect on throughput was found. W7 measures, for one move and for a whole rebalance run, at several bucket sizes and several write rates, each with the configuration it ran under:
+   - the duration of each phase of a move (preparing, copying, catching up, switching, cleaning);
+   - the WAL generated, the WAL retained by the logical slot on the source, and the peak disk use on the source and on the target;
+   - the time writers wait at the switch, as a distribution, and how often a switch attempt is abandoned;
+   - the effect on throughput and on latency percentiles of the foreground workload during the copy, the catch-up and the switch;
+   - the same with several moves at once (the extension allows moves of different buckets together; the control plane runs one move at a time, so this is first a measurement of the extension);
+   - the cost of a move that is cancelled or fails and is undone.
 
 4. **What is reported for each run:** throughput, latency percentiles, for W8 the time to recover and what was lost, the raw files, the configuration, and the limits of the run (what the run does not show).
 5. **Publication.** Results live in the repository under `kingres/bench/results/` (one directory per run) and on the wiki. A number is published only with its configuration and method; a number without them is not published.
@@ -549,6 +557,7 @@ What exists. Deterministic cluster tests inject faults at chosen moments: 92 fil
 | A stepped clock; a suspended process | Exist (`TestWallClockStepChangesNothingForLeases`, `liveness_test.go`, `TestPausedKingresdNeverActsOnALeaseItLost`, `fencing_stall_test.go`); new: a suspended machine |
 | Two failures at once | New (guide/limitations.md says it is not tested) |
 | A failure during a bucket move | Exists (`rebalance_failover_test.go`, `t/054`); new: during a whole rebalance |
+| The target dies, the source dies, the map group primary dies, or the network is cut, at each of the five phases of a move (preparing, copying, catching up, switching, cleaning) | Partly: the target or the source lost, and a failover, a switchover or a map group failover, during a move (`rebalance_faults_test.go`, `rebalance_failover_test.go`, `t/028_move_faults.pl`, `t/054_failover_move.pl`); new: every combination of fault and phase, and the cut network |
 | A failure during a map group switchover | Partly (the map group failover tests); new: random timing |
 | A failure during an export or an import | New (the failover of the manager leader during a transfer is not tested, CHANGELOG, known limitations) |
 
