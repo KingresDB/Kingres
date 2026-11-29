@@ -8,6 +8,35 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-11-29 (branch kingres-18): phase 19 in the roadmap, upgrade of a cluster from the console
+
+### What was done
+
+- Phase 19, "upgrade of a cluster from the console", in [architecture.md](architecture.md), a row in the status table of `kingres/README.md` (planned for release 0.3.0, built in parallel, not designed in detail, not built) and a pointer in [guide/upgrade.md](guide/upgrade.md). Twelve tasks, open decisions U1 to U4. The number 19 is free: no document and no branch uses "phase 19".
+- Facts the phase depends on, read from the files: `kingresd` runs as the user `kingres` (`kingres/packaging/deb/kingres.service`: `User=kingres`, `NoNewPrivileges=yes`, empty `CapabilityBoundingSet` and `AmbientCapabilities`, `ProtectSystem=strict`), so a package installation from the console needs a privilege design (task 6), which will need an ADR. The release signs the sums file `kingres-SHA256SUMS` from 0.1.1 on, not each package.
+
+### How it was verified
+
+- Nothing was built or run. The statements about the upgrade were checked against `kingres/docs/guide/upgrade.md`, which wins over any other page.
+
+### Needs-verification items
+
+- Whether the phase needs a SQL object (it probably does not) and whether a planned switchover between two versions can be made safe are open.
+
+### Decisions and deviations
+
+- None. U1 to U4 are the owner's.
+
+### Still open
+
+- The content of release 0.3.0 is not defined in the repository; this phase is the first item assigned to it.
+
+### Core patches
+
+None.
+
+---
+
 ## 2026-11-29 (branch kingres-18): phases 17 and 18 in the roadmap; the contrib sentence of the packaging README
 
 ### What was done

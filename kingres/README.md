@@ -48,6 +48,7 @@ There is one product branch per PostgreSQL major, with the same KingresDB code o
 | 16 Build options of the released packages (JIT, LDAP, GSSAPI, PAM, NLS, PL/Python, PL/Perl, PL/Tcl) and extension packages (RPM targets, a `kingres-dev` package) | Planned; not designed in detail, not built, no decision taken; comes after phase 15 | [architecture.md](docs/architecture.md#phase-16-build-options-of-the-released-packages-and-extension-packages-added-2026-11-29) |
 | 17 Benchmarking, chaos testing and performance (cluster benchmarks against PostgreSQL with Patroni, a chaos harness, performance work driven by them) | Planned after release 0.3.0 (the content of 0.2.0 and 0.3.0 is not defined in the repository); not designed in detail, not built, no decision taken | [architecture.md]() |
 | 18 Ledger: trust anchors completed (the `anchors` check and the scheduled publication audit; real-authority runs) | Planned; not scheduled; not built | [architecture.md]() |
+| 19 Upgrade of a cluster from the console (upload of a package, verification on every server, preflight, one task that upgrades the servers and then the extensions) | Planned for release 0.3.0, built in parallel; not designed in detail, not built, no decision taken | [architecture.md](docs/architecture.md#phase-19-upgrade-of-a-cluster-from-the-console-added-2026-11-29) |
 
 The detail of each phase, with every review and what it found, is in the [work log](docs/worklog.md) and in [docs/reviews/](docs/reviews/); the extension READMEs list the limits of each extension.
 
