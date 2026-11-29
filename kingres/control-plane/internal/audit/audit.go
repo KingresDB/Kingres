@@ -54,6 +54,8 @@ type Event struct {
 	Outcome string
 	// RequestID correlates the event with the access log.
 	RequestID string
+	// TaskID is the task that the action started (contract 0.35.0: it is filled for every operation that starts a task and says so in details.taskId).
+	TaskID *int64
 	// Details is extra, non-secret data.
 	Details map[string]any
 }
@@ -216,6 +218,7 @@ func (s *FileSink) Append(_ context.Context, e Event) (int64, error) {
 		ResourceType: e.ResourceType,
 		ResourceID:   Clean(e.ResourceID),
 		Outcome:      e.Outcome,
+		TaskID:       e.TaskID,
 		RequestID:    e.RequestID,
 		Details:      e.Details,
 	}
@@ -456,7 +459,7 @@ func (m *Memory) Append(_ context.Context, e Event) (int64, error) {
 	m.events = append(m.events, api.AuditEvent{
 		ID: id, Timestamp: m.now().UTC(), Actor: Clean(e.Actor), ActorAddress: Clean(e.ActorAddress),
 		Source: e.Source, Action: e.Action, ResourceType: e.ResourceType, ResourceID: Clean(e.ResourceID),
-		Outcome: e.Outcome, RequestID: e.RequestID, Details: e.Details,
+		Outcome: e.Outcome, TaskID: e.TaskID, RequestID: e.RequestID, Details: e.Details,
 	})
 	return id, nil
 }

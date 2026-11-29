@@ -134,7 +134,26 @@ typedef struct PdCtx
 	KsPdRel   **by_rti;			/* the relation of each range table index, or NULL */
 	int			nrtes;
 	int		   *uf;				/* union-find over range table indexes (key variables) */
+	List	   *unions;			/* of PdUnion: every union made, so that the arms of an outer join can be checked when the whole tree is walked */
+	List	   *arms;			/* of PdArms: the two arms of every outer join */
+	int			njoins;			/* the outer joins met so far */
 } PdCtx;
+
+/* one equality that united two range table entries; join is the outer join whose ON clause it came from, or 0 */
+typedef struct PdUnion
+{
+	int			a;
+	int			b;
+	int			join;
+} PdUnion;
+
+typedef struct PdArms
+{
+	Bitmapset  *lset;
+	Bitmapset  *rset;
+	Bitmapset  *all;			/* lset and rset: the tables under the join */
+	int			join;
+} PdArms;
 
 static bool
 pd_fail(PdCtx *c, const char *reason)
@@ -156,12 +175,25 @@ uf_find(PdCtx *c, int x)
 }
 
 static void
-uf_union(PdCtx *c, int a, int b)
+uf_union_of(PdCtx *c, int a, int b, int join)
 {
+	PdUnion    *u = palloc(sizeof(PdUnion));
+
+	u->a = a;
+	u->b = b;
+	u->join = join;
+	c->unions = lappend(c->unions, u);
 	a = uf_find(c, a);
 	b = uf_find(c, b);
 	if (a != b)
 		c->uf[a] = b;
+}
+
+/* an equality of a WHERE clause or of an inner join */
+static void
+uf_union(PdCtx *c, int a, int b)
+{
+	uf_union_of(c, a, b, 0);
 }
 
 /*
@@ -220,6 +252,36 @@ count_dist(PdCtx *c, Bitmapset *set)
 	return n;
 }
 
+/* How many classes of key equalities the distributed tables of a set of relations are in by the union-find uf (a set with none is 0). */
+static int
+count_roots(PdCtx *c, int *uf, Bitmapset *set)
+{
+	int			roots[64];
+	int			n = 0;
+	int			x = -1;
+
+	while ((x = bms_next_member(set, x)) >= 0)
+	{
+		int			r;
+		int			k;
+
+		if (c->by_rti[x] == NULL || c->by_rti[x]->reference)
+			continue;
+		for (r = x; uf[r] != r; r = uf[r])
+			;
+		for (k = 0; k < n; k++)
+			if (roots[k] == r)
+				break;
+		if (k == n)
+		{
+			if (n == 64)
+				return 65;
+			roots[n++] = r;
+		}
+	}
+	return n;
+}
+
 /*
  * Walk the join tree of the level.  Returns the set of the relations under the node.  The
  * conjuncts of a WHERE clause and of the ON clause of an inner join unite the key variables
@@ -275,6 +337,7 @@ pd_walk(PdCtx *c, Node *n)
 		List	   *conj = NIL;
 		ListCell   *lc;
 		bool		cross = false;
+		int			jid = 0;
 
 		if (c->reason != NULL)
 			return NULL;
@@ -298,6 +361,23 @@ pd_walk(PdCtx *c, Node *n)
 			return NULL;
 		}
 
+		/*
+		 * The ON clause of an outer join says which rows of the nullable arm match a row of the preserved arm; it does not pair the tables
+		 * inside an arm with each other.  Distributed tables of one arm that are not aligned yet (no equality of their own put them in one
+		 * class) are not made aligned by the equalities of this ON clause: (a CROSS JOIN b) LEFT JOIN c ON c.k = a.k AND c.k = b.k has
+		 * every pair of a row of a with a row of b, and a group only has the pairs of its own rows.
+		 */
+		{
+			PdArms	   *arms = palloc(sizeof(PdArms));
+
+			arms->lset = bms_copy(lset);
+			arms->rset = bms_copy(rset);
+			arms->all = bms_union(lset, rset);
+			arms->join = ++c->njoins;
+			c->arms = lappend(c->arms, arms);
+			jid = arms->join;
+		}
+
 		/* The equalities of the ON clause that join the two arms (6.3). */
 		foreach(lc, conj)
 		{
@@ -308,7 +388,7 @@ pd_walk(PdCtx *c, Node *n)
 				((bms_is_member(a, lset) && bms_is_member(b, rset)) ||
 				 (bms_is_member(a, rset) && bms_is_member(b, lset))))
 			{
-				uf_union(c, a, b);
+				uf_union_of(c, a, b, jid);
 				cross = true;
 			}
 		}
@@ -363,8 +443,20 @@ pd_walk(PdCtx *c, Node *n)
 	return NULL;
 }
 
+/*
+ * The keys of the shipped relations of the text being analysed: ship_keys[i] is, for the i-th sub-select that stands for a shipped relation
+ * (range table order), the column that its rows were routed by, 0 for a relation that every group has whole.  A routed relation takes part
+ * in the key class as a distributed table whose distribution column is that column: the text must equate it with the key of the tables that
+ * stay, and then the group that owns the bucket of the key holds its rows too.  Only the level that is analysed has them.
+ */
 bool
 kingres_shard_pushdown_analyze(Query *level, KsPushdown *pd, const char **reason)
+{
+	return kingres_shard_pushdown_analyze_keys(level, pd, reason, NULL, 0);
+}
+
+bool
+kingres_shard_pushdown_analyze_keys(Query *level, KsPushdown *pd, const char **reason, const int *ship_keys, int nship_keys)
 {
 	PdCtx		c;
 	ListCell   *lc;
@@ -429,6 +521,12 @@ kingres_shard_pushdown_analyze(Query *level, KsPushdown *pd, const char **reason
 					r->reference = true;
 					r->dist_attno = InvalidAttrNumber;
 					r->keyclass = -1;
+					/* routed by a column that the marker names: its rows are where the bucket of the value is, as a distributed table's */
+					if (pd->nshipped < nship_keys && ship_keys[pd->nshipped] > 0)
+					{
+						r->reference = false;
+						r->dist_attno = (AttrNumber) ship_keys[pd->nshipped];
+					}
 					pd->nshipped++;
 					pd->rels = lappend(pd->rels, r);
 					c.by_rti[rti] = r;
@@ -486,6 +584,49 @@ kingres_shard_pushdown_analyze(Query *level, KsPushdown *pd, const char **reason
 	(void) pd_walk(&c, (Node *) level->jointree);
 	if (c.reason != NULL)
 		PD_NO(c.reason);
+
+	/*
+	 * Now every equality of the statement is known.  The distributed tables of an arm of an outer join must be in one class by the
+	 * equalities that hold for every row the arm produces: those of a WHERE clause and of inner joins, and those of the ON clause of an
+	 * outer join whose tables are all inside the arm.  Never the ON clause of the join itself, of a join above it or of one outside the
+	 * arm: they say which rows match, and two joins above that repeat each other's equalities would otherwise cover for each other.
+	 * The joins of a statement are the nodes of a tree, so the tables of any other join are either all inside the arm, or contain it, or
+	 * are all outside it: the unions of a finished sibling outer join (one beside the arm, not above or inside it) unite only tables that are
+	 * not in the arm, and a class of the arm cannot be joined through them (a union that reaches a table of the arm comes from a WHERE
+	 * clause, an inner join, a join inside the arm, or a join above it, and only the first three count).
+	 */
+	foreach(lc, c.arms)
+	{
+		PdArms	   *arms = (PdArms *) lfirst(lc);
+		int			side;
+
+		for (side = 0; side < 2; side++)
+		{
+			Bitmapset  *arm = (side == 0) ? arms->lset : arms->rset;
+			int		   *uf = palloc(sizeof(int) * nrtes);
+			ListCell   *lu;
+
+			for (i = 0; i < nrtes; i++)
+				uf[i] = i;
+			foreach(lu, c.unions)
+			{
+				PdUnion    *u = (PdUnion *) lfirst(lu);
+				int			x;
+				int			y;
+
+				if (u->join != 0 && !bms_is_subset(((PdArms *) list_nth(c.arms, u->join - 1))->all, arm))
+					continue;
+				for (x = u->a; uf[x] != x; x = uf[x])
+					;
+				for (y = u->b; uf[y] != y; y = uf[y])
+					;
+				if (x != y)
+					uf[x] = y;
+			}
+			if (count_roots(&c, uf, arm) > 1)
+				PD_NO("an outer join has an arm with distributed tables that are not joined on their distribution keys inside the arm (its ON clause does not pair them)");
+		}
+	}
 
 	{
 		int		   *roots = palloc(sizeof(int) * nrtes);
@@ -1042,24 +1183,96 @@ kingres_shard_query_marker(int64 place, const char *ext)
 	return psprintf(KS_QUERY_MARKER_PREFIX "place=" INT64_FORMAT " */ ", place);
 }
 
+/*
+ * The keys of the shipped relations as a marker has them: " rk=5,0", one number for each shipped relation in range table order: the
+ * column its rows were routed by, 0 for a relation that every group has whole.  Nothing is written when no relation is routed.
+ */
+static char *
+rk_text(int rp, const int *keys)
+{
+	StringInfoData buf;
+	int			i;
+	bool		any = false;
+
+	initStringInfo(&buf);
+	if (keys == NULL)
+		return buf.data;
+	for (i = 0; i < rp; i++)
+		if (keys[i] > 0)
+			any = true;
+	if (!any)
+		return buf.data;
+	appendStringInfoString(&buf, " rk=");
+	for (i = 0; i < rp; i++)
+		appendStringInfo(&buf, "%s%d", i > 0 ? "," : "", keys[i]);
+	return buf.data;
+}
+
+/* The " rk=" of a marker: the keys of the rp shipped relations (rk, 8 entries, set to 0 first); false when it is malformed. */
+static bool
+parse_rk(const char **pp, int rp, int *rk)
+{
+	const char *p = *pp;
+	int			i;
+
+	if (rk != NULL)
+		memset(rk, 0, sizeof(int) * 8);
+	if (strncmp(p, " rk=", 4) != 0)
+		return true;
+	p += 4;
+	for (i = 0; i < rp; i++)
+	{
+		char	   *e;
+		long		kv = strtol(p, &e, 10);
+
+		if (e == p || kv < 0 || kv > 1600)
+			return false;
+		if (rk != NULL)
+			rk[i] = (int) kv;
+		p = e;
+		if (i + 1 < rp)
+		{
+			if (*p != ',')
+				return false;
+			p++;
+		}
+	}
+	*pp = p;
+	return true;
+}
+
 char *
-kingres_shard_query_marker_rp(int64 place, const char *ext, int rp)
+kingres_shard_query_marker_rk(int64 place, const char *ext, int rp, const int *keys)
 {
 	if (rp <= 0)
 		return kingres_shard_query_marker(place, ext);
 	if (ext != NULL)
-		return psprintf(KS_QUERY_MARKER_PREFIX "place=" INT64_FORMAT " ext=%s rp=%d */ ", place, ext, rp);
-	return psprintf(KS_QUERY_MARKER_PREFIX "place=" INT64_FORMAT " rp=%d */ ", place, rp);
+		return psprintf(KS_QUERY_MARKER_PREFIX "place=" INT64_FORMAT " ext=%s rp=%d%s */ ", place, ext, rp, rk_text(rp, keys));
+	return psprintf(KS_QUERY_MARKER_PREFIX "place=" INT64_FORMAT " rp=%d%s */ ", place, rp, rk_text(rp, keys));
 }
 
-/* The marker of a closed query, with the number of shipped relations when it has one (0 when it has none). */
+char *
+kingres_shard_query_marker_rp(int64 place, const char *ext, int rp)
+{
+	return kingres_shard_query_marker_rk(place, ext, rp, NULL);
+}
+
 bool
 kingres_shard_parse_query_marker_rp(const char *query_string, int64 *place, char **ext, int *rp)
+{
+	return kingres_shard_parse_query_marker_rk(query_string, place, ext, rp, NULL);
+}
+
+/* The marker of a closed query, with the number of shipped relations when it has one (0 when it has none), and the keys they were routed by. */
+bool
+kingres_shard_parse_query_marker_rk(const char *query_string, int64 *place, char **ext, int *rp, int *rk)
 {
 	const char *p;
 	char	   *end;
 
 	*rp = 0;
+	if (rk != NULL)
+		memset(rk, 0, sizeof(int) * 8);
 	if (query_string == NULL ||
 		strncmp(query_string, KS_QUERY_MARKER_PREFIX, strlen(KS_QUERY_MARKER_PREFIX)) != 0)
 		return false;
@@ -1098,6 +1311,13 @@ kingres_shard_parse_query_marker_rp(const char *query_string, int64 *place, char
 			return false;
 		*rp = (int) v;
 		end = e2;
+		{
+			const char *q2 = end;
+
+			if (!parse_rk(&q2, (int) v, rk))
+				return false;
+			end = (char *) q2;
+		}
 	}
 	return strncmp(end, " */ ", 4) == 0;
 }
@@ -1143,8 +1363,14 @@ kingres_shard_parse_query_marker(const char *query_string, int64 *place, char **
 bool
 kingres_shard_query_fragment_analyze(Query *query, KsQueryFragment *qf, const char **reason)
 {
+	return kingres_shard_query_fragment_analyze_keys(query, qf, reason, NULL, 0);
+}
+
+bool
+kingres_shard_query_fragment_analyze_keys(Query *query, KsQueryFragment *qf, const char **reason, const int *ship_keys, int nship_keys)
+{
 	memset(qf, 0, sizeof(*qf));
-	if (!kingres_shard_pushdown_analyze(query, &qf->pd, reason))
+	if (!kingres_shard_pushdown_analyze_keys(query, &qf->pd, reason, ship_keys, nship_keys))
 		return false;
 	if (!kingres_shard_pushdown_closed(&qf->pd, reason))
 		return false;
@@ -1195,11 +1421,17 @@ kingres_shard_partial_marker(int64 place, const char *ext)
 char *
 kingres_shard_partial_marker_rp(int64 place, const char *ext, int rp)
 {
+	return kingres_shard_partial_marker_rk(place, ext, rp, NULL);
+}
+
+char *
+kingres_shard_partial_marker_rk(int64 place, const char *ext, int rp, const int *keys)
+{
 	if (rp > 0)
 	{
 		if (ext != NULL)
-			return psprintf(KS_PARTIAL_MARKER_PREFIX "place=" INT64_FORMAT " ext=%s rp=%d */ ", place, ext, rp);
-		return psprintf(KS_PARTIAL_MARKER_PREFIX "place=" INT64_FORMAT " rp=%d */ ", place, rp);
+			return psprintf(KS_PARTIAL_MARKER_PREFIX "place=" INT64_FORMAT " ext=%s rp=%d%s */ ", place, ext, rp, rk_text(rp, keys));
+		return psprintf(KS_PARTIAL_MARKER_PREFIX "place=" INT64_FORMAT " rp=%d%s */ ", place, rp, rk_text(rp, keys));
 	}
 	if (ext != NULL)
 		return psprintf(KS_PARTIAL_MARKER_PREFIX "place=" INT64_FORMAT " ext=%s */ ", place, ext);
@@ -1209,9 +1441,17 @@ kingres_shard_partial_marker_rp(int64 place, const char *ext, int rp)
 bool
 kingres_shard_parse_partial_marker(const char *query_string, int64 *place, char **ext, int *rp)
 {
+	return kingres_shard_parse_partial_marker_rk(query_string, place, ext, rp, NULL);
+}
+
+bool
+kingres_shard_parse_partial_marker_rk(const char *query_string, int64 *place, char **ext, int *rp, int *rk)
+{
 	const char *p;
 	char	   *end;
 
+	if (rk != NULL)
+		memset(rk, 0, sizeof(int) * 8);
 	if (rp != NULL)
 		*rp = 0;
 	if (query_string == NULL ||
@@ -1253,6 +1493,13 @@ kingres_shard_parse_partial_marker(const char *query_string, int64 *place, char 
 		if (rp != NULL)
 			*rp = (int) v;
 		end = e2;
+		{
+			const char *q2 = end;
+
+			if (!parse_rk(&q2, (int) v, rk))
+				return false;
+			end = (char *) q2;
+		}
 	}
 	return strncmp(end, " */ ", 4) == 0;
 }
@@ -1389,8 +1636,14 @@ kingres_shard_partial_shape_ok(Query *query, bool fragment, const char **reason)
 bool
 kingres_shard_partial_fragment_analyze(Query *query, KsQueryFragment *qf, const char **reason)
 {
+	return kingres_shard_partial_fragment_analyze_keys(query, qf, reason, NULL, 0);
+}
+
+bool
+kingres_shard_partial_fragment_analyze_keys(Query *query, KsQueryFragment *qf, const char **reason, const int *ship_keys, int nship_keys)
+{
 	memset(qf, 0, sizeof(*qf));
-	if (!kingres_shard_pushdown_analyze(query, &qf->pd, reason))
+	if (!kingres_shard_pushdown_analyze_keys(query, &qf->pd, reason, ship_keys, nship_keys))
 		return false;
 	if (!kingres_shard_partial_shape_ok(query, true, reason))
 		return false;

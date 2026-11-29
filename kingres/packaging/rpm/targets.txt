@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+#
+# The targets of the RPM: one line per distribution release the package is built on and
+# tested on.  Read by rpm/build-rpm.sh (from the commit it builds), by test/test-rpm.sh and
+# test/test-rpm-selinux.sh (through the dist tag of the package file) and by release/release.sh
+# (which builds every line and lists the files in the signed kingres-SHA256SUMS).
+#
+# Columns (blank separated; lines that start with # are comments):
+#   target   short name; it is also the platform key of the extension digest sets (see the
+#            HOOK in make-rpm.sh)
+#   dist     the dist tag in the file name: kingres-pg18-<version>-<revision><dist>.x86_64.rpm
+#   image    the base image of the builder (rpm/Dockerfile) and of the test host
+#            (test/Dockerfile.systemd-rpm), pinned by digest, with the date it was read
+#   family   rhel (AlmaLinux and Rocky Linux build and run the same binaries) or fedora
+#
+# To move a target to a newer image of the same release, pull the tag, read its digest with
+#   docker image inspect IMAGE:TAG --format '{{index .RepoDigests 0}}'
+# and change the digest here, in a reviewed commit.  To add a release (a new Fedora, RHEL 11), add
+# a line and run the tests of test/test-rpm.sh on it; to drop one, remove the line (the
+# package files of a release already made stay what they are).
+#
+# Fedora: a release is supported for about 13 months.  fc44 (2026-04-28, end of life 2027-06-02)
+# and fc45 (2026-11-03, end of life 2027-12-08) were the supported releases on 2026-11-28 that
+# the project builds; fc43 (end of life about 2026-12-09) is not built.
+#
+# target  dist   image                                                                                          family
+el9       .el9   almalinux:9@sha256:02df05719ef287ebd0df0a1eedb9172a00bd70703aed7b25660e426b8e0d6047            rhel
+el10      .el10  almalinux:10@sha256:ccf217024b3d5e268cc208d1edb384a1edee6359370cf6ea1ecbc42254e57375           rhel
+fc44      .fc44  fedora:44@sha256:15da97ed9aa94dd3d92c3925eb89520f6c80e07ea7ee24cba848d1f8b6912b3e              fedora
+fc45      .fc45  fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c              fedora

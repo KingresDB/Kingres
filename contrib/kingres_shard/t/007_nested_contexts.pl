@@ -132,7 +132,9 @@ gives("BEGIN; DECLARE c CURSOR FOR SELECT id FROM public.kvn ORDER BY id; FETCH 
 }
 # A write that spans groups and cannot be shipped is still refused (a plain one without a key now
 # runs on every group; see t/014_dist_write.pl).
-refused("DO \$\$ BEGIN EXECUTE 'DELETE FROM public.kvn USING public.kvn k2 WHERE k2.id = kvn.id'; END \$\$", 'S-D: EXECUTE of a DELETE that cannot be shipped');
+# (0.10: a DELETE ... USING that joins the table to itself on its key is colocated and runs on every group, so the statement
+# that cannot be shipped here has a sub-select in its condition, which no path runs.)
+refused("DO \$\$ BEGIN EXECUTE 'DELETE FROM public.kvn WHERE id IN (SELECT k2.id FROM public.kvn k2)'; END \$\$", 'S-D: EXECUTE of a DELETE that cannot be shipped');
 # COPY of the table itself is run as COPY (SELECT ...) TO (review round of S3, COPY TO):
 # every group answers, never this node's buckets only.
 {

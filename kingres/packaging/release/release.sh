@@ -5,8 +5,8 @@
 # kingres/packaging/release/release.sh
 #
 # The product release script (docs/dev/releases.md, "What a release is"): from the
-# two product branches it makes, per PostgreSQL major, the Debian package, the RPM for the
-# RHEL 9 family and the container image, the checksums and the release notes, and it prepares
+# two product branches it makes, per PostgreSQL major, the Debian package, one RPM per target of
+# rpm/targets.txt (RHEL 9 and 10 families, Fedora) and the container image, the checksums and the release notes, and it prepares
 # the two tags
 #
 #   kingres-<version>-pg18   on the expected commit of kingres-18
@@ -44,11 +44,15 @@
 #   --work DIR         work area of the builds (default: $HOME/kingres-release-work);
 #                      holds pg18/ and pg19/, each the work area of build/build.sh
 #   --revision N       Debian revision (default 1)
+# The extension files: with images, each image is built FIRST and the Debian package is staged from the extension tree taken out of it (build.sh --prebuilt-extensions), so that
+# the package and the image carry the same bytes; an image labelled org.kingres.extensions.unpinned, or marked in its BUILD-INFO or SBOMs, is refused.
 #   --skip-images      do not build the container images (the build machine has no
 #                      Docker); the package-image and package-compose checks are then
 #                      not required, and the notes say the images were not built
+#   --drop-rpm-target NAME  say that a target of rpm/targets-minimum.txt that is missing from targets.txt is dropped on purpose (repeatable);
+#                      without it the release is refused; with it a warning is printed and the notes name the drop
 #   --skip-rpm         do not build the RPMs (the build machine has no Docker, which the RPM
-#                      build needs: it builds on AlmaLinux 9 in a container); the package-rpm
+#                      build needs: it builds in a container of each target); the package-rpm-<target>
 #                      check is then not required, and the notes say the RPMs were not built
 #   --sign-tags        make the tags with git tag -s (a signing key is then needed);
 #                      default: annotated, unsigned
@@ -82,7 +86,8 @@
 # <major> is 18 or 19, or "all" for a check that does not depend on the major. A
 # later line for the same major and check replaces an earlier one. Lines that start
 # with # and blank lines are ignored. Required checks, per major: tree-build,
-# core-regress, extension-suites, integration, package-deb, package-rpm (not with
+# core-regress, extension-suites, integration, package-deb, package-rpm-<target> for every target of
+# kingres/packaging/rpm/targets.txt of kingres-18 (el9, el10, fc44, fc45 at the time of writing; not with
 # --skip-rpm), package-image, package-compose (the last two not with --skip-images); for
 # "all": console. The
 # commit must be the expected commit of kingres-18 for "all" and for 18, and of
@@ -106,6 +111,7 @@ build_sh="${KINGRES_REL_BUILD_SH:-${pkg}/build/build.sh}"
 deb_sh="${KINGRES_REL_DEB_SH:-${pkg}/deb/build-deb.sh}"
 rpm_sh="${KINGRES_REL_RPM_SH:-${pkg}/rpm/build-rpm.sh}"
 image_sh="${KINGRES_REL_IMAGE_SH:-${pkg}/docker/build-image.sh}"
+extract_sh="${KINGRES_REL_EXTRACT_SH:-${pkg}/extensions/extract-from-image.sh}"
 docker_cmd="${KINGRES_REL_DOCKER:-docker}"
 source_info="${pkg}/build/source-info.sh"
 
@@ -120,6 +126,8 @@ work="${HOME}/kingres-release-work"
 revision=1
 skip_images=0
 skip_rpm=0
+drop_rpm_targets=()
+dropped_notes=""
 sign_tags=0
 dry_run=0
 
@@ -139,6 +147,7 @@ while [ "$#" -gt 0 ]; do
         --revision)    need_value "$1" "$#"; revision="$2"; shift 2 ;;
         --skip-images) skip_images=1; shift ;;
         --skip-rpm)    skip_rpm=1; shift ;;
+        --drop-rpm-target) need_value "$1" "$#"; drop_rpm_targets+=("$2"); shift 2 ;;
         --sign-tags)   sign_tags=1; shift ;;
         --dry-run)     dry_run=1; shift ;;
         *) die "unknown argument '$1' (see the header of this script)" ;;
@@ -172,6 +181,21 @@ tag19="kingres-${version}-pg19"
 failures=()
 gate_pass() { printf 'PASS  %s\n' "$1"; }
 gate_fail() { printf 'FAIL  %s\n' "$1"; failures+=("$1"); }
+
+# ---- bundled extensions: no unpinned build (begin; docs/dev/building-extensions.md, "Pinning the digests") ----
+# KINGRES_EXT_ALLOW_UNPINNED lets a build differ from the digests of the registry; it is for reading the digests of a new version, never for a release.
+if [ -n "${KINGRES_EXT_ALLOW_UNPINNED:-}" ]; then
+    gate_fail "KINGRES_EXT_ALLOW_UNPINNED is set in the environment: a release never builds its extensions unpinned (unset it)"
+else
+    gate_pass "KINGRES_EXT_ALLOW_UNPINNED is not set"
+fi
+# After a build: its BUILD-INFO must not say that the extensions are unpinned.
+refuse_unpinned() { # refuse_unpinned WORKDIR
+    if grep -qs '^UNPINNED extensions:' "$1/stage/opt/kingres/share/BUILD-INFO"; then
+        die "the build in $1 has unpinned extensions (BUILD-INFO): this is not a release"
+    fi
+}
+# ---- bundled extensions: no unpinned build (end) ----
 
 # A full commit id, or a prefix of at least 12 hex digits, matches the commit.
 same_commit() { # WANTED ACTUAL
@@ -326,10 +350,70 @@ if [ -n "${actual18}" ]; then
     fi
 fi
 
+# ---- gate 6b: the targets of the RPM -------------------------------------------
+# The RPMs are built for every line of kingres/packaging/rpm/targets.txt of the commit of kingres-18 (gate 4 makes the file the same on
+# kingres-19): one file per major and target, named with the dist tag of the target (.el9, .el10, .fc45).
+rpm_targets=()
+rpm_dists=()
+if [ "${skip_rpm}" -eq 0 ] && [ -n "${actual18}" ]; then
+    targets_text="$(g show "${actual18}:kingres/packaging/rpm/targets.txt" 2>/dev/null || true)"
+    while read -r t d i _; do
+        [ -n "${t}" ] || continue
+        case "${t}" in
+            *[!0-9a-z]*|'') gate_fail "kingres/packaging/rpm/targets.txt: '${t}' is not a target name"; continue ;;
+        esac
+        case "${d}" in
+            .[a-z]*[0-9]) ;;
+            *) gate_fail "kingres/packaging/rpm/targets.txt: the dist tag of ${t} is '${d}', expected a tag like .el9 or .fc45"; continue ;;
+        esac
+        case "${i}" in
+            *@sha256:????????????????????????????????????????????????????????????????) ;;
+            *) gate_fail "kingres/packaging/rpm/targets.txt: the base image of ${t} is not pinned by a sha256 digest: '${i}'"; continue ;;
+        esac
+        for known in "${rpm_targets[@]}"; do
+            if [ "${known}" = "${t}" ]; then gate_fail "kingres/packaging/rpm/targets.txt names the target ${t} twice"; continue 2; fi
+        done
+        rpm_targets+=("${t}")
+        rpm_dists+=("${d}")
+    done < <(printf '%s\n' "${targets_text}" | grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' || true)
+    if [ "${#rpm_targets[@]}" -eq 0 ]; then
+        gate_fail "kingres-18 (${actual18:0:12}) has no usable kingres/packaging/rpm/targets.txt: the RPMs cannot be built from it (or give --skip-rpm)"
+    else
+        gate_pass "the RPM targets of kingres-18: ${rpm_targets[*]}"
+    fi
+    # The minimum list of targets (rpm/targets-minimum.txt of kingres-18): a line deleted from targets.txt must not silently drop a
+    # target from the release and from the required checks.  --drop-rpm-target NAME says the drop is meant; it is warned about loudly.
+    min_text="$(g show "${actual18}:kingres/packaging/rpm/targets-minimum.txt" 2>/dev/null || true)"
+    if [ -z "$(printf '%s' "${min_text}" | grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' || true)" ]; then
+        gate_fail "kingres-18 (${actual18:0:12}) has no usable kingres/packaging/rpm/targets-minimum.txt, the list of the targets a release must carry (or give --skip-rpm)"
+    fi
+    while read -r mt _; do
+        [ -n "${mt}" ] || continue
+        found=0
+        for known in "${rpm_targets[@]}"; do [ "${known}" = "${mt}" ] && found=1; done
+        [ "${found}" -eq 0 ] || continue
+        dropped=0
+        for dt in "${drop_rpm_targets[@]}"; do [ "${dt}" = "${mt}" ] && dropped=1; done
+        if [ "${dropped}" -eq 1 ]; then
+            printf 'WARNING  the RPM target %s is in targets-minimum.txt but not in targets.txt; --drop-rpm-target says that is meant: NO %s RPM is built and no %s check is required\n' "${mt}" "${mt}" "${mt}"
+            dropped_notes="${dropped_notes}${mt} "
+        else
+            gate_fail "the RPM target ${mt} is in kingres/packaging/rpm/targets-minimum.txt but not in targets.txt of kingres-18: the release would silently lose it (restore the line, or give --drop-rpm-target ${mt} if dropping it is meant)"
+        fi
+    done < <(printf '%s\n' "${min_text}" | grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' || true)
+    for dt in "${drop_rpm_targets[@]}"; do
+        found=0
+        for known in "${rpm_targets[@]}"; do [ "${known}" = "${dt}" ] && found=1; done
+        [ "${found}" -eq 0 ] || gate_fail "--drop-rpm-target ${dt}: ${dt} is still in targets.txt; remove the line first, or do not drop it"
+    done
+fi
+
 # ---- gate 7: the record of the final checks ---------------------------------
 required18="tree-build core-regress extension-suites integration package-deb"
 if [ "${skip_rpm}" -eq 0 ]; then
-    required18="${required18} package-rpm"
+    # one check per target: the install, upgrade, conflict, removal and reinstall life cycle (test-rpm.sh) and the SELinux policy
+    # analysis (test-rpm-selinux.sh) on that target
+    for t in "${rpm_targets[@]}"; do required18="${required18} package-rpm-${t} package-rpm-selinux-${t}"; done
 fi
 required19="${required18}"
 if [ "${skip_images}" -eq 0 ]; then
@@ -414,8 +498,23 @@ if [ "${skip_rpm}" -eq 0 ]; then
     for m in 18 19; do
         want="actual${m}"
         [ -n "${!want}" ] || continue
-        for f in kingres/packaging/rpm/Dockerfile kingres/packaging/rpm/make-rpm.sh kingres/packaging/rpm/kingres.spec kingres/packaging/build/man-pages.sh; do
+        for f in kingres/packaging/rpm/Dockerfile kingres/packaging/rpm/make-rpm.sh kingres/packaging/rpm/kingres.spec kingres/packaging/rpm/builder-packages.sh kingres/packaging/rpm/targets.txt kingres/packaging/build/man-pages.sh; do
             if ! g cat-file -e "${!want}:${f}" 2>/dev/null; then gate_fail "kingres-${m} (${!want:0:12}) has no ${f}: the RPM cannot be built from it (sync kingres-19 from kingres-18 first, or give --skip-rpm)"; fi
+        done
+        # every target is a line of the targets file of THIS commit (build-rpm.sh reads the target from the commit it builds), with the same
+        # dist tag and the same pinned image as on kingres-18: a commit that does not know a target cannot build it
+        g show "${!want}:kingres/packaging/rpm/targets.txt" 2>/dev/null | grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' >"${tmp}/targets-${m}" || : >"${tmp}/targets-${m}"
+        for i in "${!rpm_targets[@]}"; do
+            t="${rpm_targets[$i]}"
+            line="$(awk -v t="${t}" '$1 == t {print $1, $2, $3; exit}' "${tmp}/targets-${m}")"
+            wantline="${t} ${rpm_dists[$i]} $(g show "${actual18}:kingres/packaging/rpm/targets.txt" | awk -v t="${t}" '$1 == t {print $3; exit}')"
+            if [ -z "${line}" ]; then
+                gate_fail "kingres-${m} (${!want:0:12}): kingres/packaging/rpm/targets.txt has no target ${t}: its RPM cannot be built from it (sync kingres-19 from kingres-18 first, or give --skip-rpm)"
+            elif [ "${line}" != "${wantline}" ]; then
+                gate_fail "kingres-${m} (${!want:0:12}): the target ${t} differs from kingres-18 in kingres/packaging/rpm/targets.txt ('${line}' and '${wantline}')"
+            else
+                gate_pass "kingres-${m}: the RPM packaging files of ${t} are in the commit"
+            fi
         done
         g show "${!want}:kingres/packaging/build/build.sh" >"${tmp}/build-sh-${m}" 2>/dev/null || : >"${tmp}/build-sh-${m}"
         if ! grep -q KINGRES_SKIP_SHLIBDEPS "${tmp}/build-sh-${m}"; then
@@ -435,15 +534,22 @@ deb18="kingres_${version}+pg18-${revision}_amd64.deb"
 deb19="kingres_${version}+pg19-${revision}_amd64.deb"
 # An RPM version has no "-": 0.2.0-rc1 is 0.2.0~rc1 (rpm/make-rpm.sh does the same).
 rpm_version="${version//-/\~}"
-rpm18="kingres-pg18-${rpm_version}-${revision}.el9.x86_64.rpm"
-rpm19="kingres-pg19-${rpm_version}-${revision}.el9.x86_64.rpm"
+# the file of major M for target index I: rpm_file M I
+rpm_file() { printf 'kingres-pg%s-%s-%s%s.x86_64.rpm' "$1" "${rpm_version}" "${revision}" "${rpm_dists[$2]}"; }
+# a short description of a target for the notes: el9 is "RHEL 9 family (AlmaLinux 9, Rocky Linux 9, RHEL 9)", fc45 "Fedora 45"
+target_label() {
+    case "$1" in
+        el[0-9]*) printf 'RHEL %s family: AlmaLinux %s, Rocky Linux %s, RHEL %s' "${1#el}" "${1#el}" "${1#el}" "${1#el}" ;;
+        fc[0-9]*) printf 'Fedora %s' "${1#fc}" ;;
+        *) printf '%s' "$1" ;;
+    esac
+}
 img18="kingres:${version}-pg18"
 img19="kingres:${version}-pg19"
 with_image18=""
 with_image19=""
 if [ "${skip_rpm}" -eq 0 ]; then
-    with_image18=", ${rpm18}"
-    with_image19=", ${rpm19}"
+    for i in "${!rpm_targets[@]}"; do with_image18="${with_image18}, $(rpm_file 18 "${i}")"; with_image19="${with_image19}, $(rpm_file 19 "${i}")"; done
 fi
 if [ "${skip_images}" -eq 0 ]; then
     with_image18="${with_image18}, image ${img18}"
@@ -522,11 +628,28 @@ for m in 18 19; do
     want="actual${m}"
     sha="${!want}"
     deb="deb${m}"
-    rpmv="rpm${m}"
     img="img${m}"
     mkdir -p "${out}/pg${m}"
+    # The bundled third-party extensions are built ONCE, in the image (the pinned builder: dated Ubuntu snapshot, unprivileged user, registry digests), and the Debian package
+    # carries those same files. So with images the image is built first, its extension tree is taken out of it, and build.sh stages that tree (--prebuilt-extensions) instead of
+    # building the extensions on this machine, whose compiler could differ. An image that says it is unpinned (the label, or the marker in its BUILD-INFO or SBOMs) is refused.
+    ext_args=()
+    if [ "${skip_images}" -eq 0 ]; then
+        printf '\n==> PostgreSQL %s: container image %s (first: its extension files go into the other packages)\n' "${m}" "${!img}"
+        "${image_sh}" --rev "${sha}" --tag "${!img}"
+        label="$("${docker_cmd}" inspect --format '{{ index .Config.Labels "org.kingres.extensions.unpinned" }}' "${!img}")" || die "cannot read the labels of ${!img}"
+        [ -z "${label}" ] || die "the image ${!img} says its extensions are unpinned (label org.kingres.extensions.unpinned=${label}): it is not a release (nothing was tagged)"
+        rm -rf "${work}/pg${m}-ext"
+        "${extract_sh}" "${!img}" "${work}/pg${m}-ext" || die "the extension files cannot be taken out of ${!img} (nothing was tagged)"
+        ext_args=(--prebuilt-extensions "${work}/pg${m}-ext")
+    else
+        printf '\nNOTE: without images the extensions are built on this machine and must match the digests of the registry (a different compiler than the image'"'"'s fails the check).\n'
+    fi
+    # HOOK for the RPM: it needs its own build of the extensions on EL9 (KINGRES_PLATFORM=el9-x86_64) and its own digest set in the registry (docs/dev/building-extensions.md,
+    # "One set of digests per platform"); the files of the image cannot be copied into it (another glibc). rpm/build-rpm.sh does that build; nothing here changes for it.
     printf '\n==> PostgreSQL %s: build from %s\n' "${m}" "${sha:0:12}"
-    "${build_sh}" --rev "${sha}" --work "${work}/pg${m}"
+    "${build_sh}" --rev "${sha}" --work "${work}/pg${m}" "${ext_args[@]}"
+    refuse_unpinned "${work}/pg${m}"
     printf '\n==> PostgreSQL %s: Debian package\n' "${m}"
     "${deb_sh}" --work "${work}/pg${m}" --out "${out}/pg${m}" --revision "${revision}"
     [ -f "${out}/pg${m}/${!deb}" ] || die "build-deb.sh did not produce ${out}/pg${m}/${!deb}"
@@ -534,20 +657,22 @@ for m in 18 19; do
     sums_files+=("pg${m}/${!deb}")
     artifact_lines="${artifact_lines}- \`pg${m}/${!deb}\`"$'\n'
     if [ "${skip_rpm}" -eq 0 ]; then
-        printf '\n==> PostgreSQL %s: RPM (built on AlmaLinux 9 in a container)\n' "${m}"
-        # The builder writes more than the package (the dependency list, the rpmlint output, its own
-        # checksums): into a work directory of its own, so that only the package reaches the release.
-        rm -rf "${work}/pg${m}-rpm"
-        "${rpm_sh}" --rev "${sha}" --out "${work}/pg${m}-rpm" --revision "${revision}"
-        [ -f "${work}/pg${m}-rpm/${!rpmv}" ] || die "build-rpm.sh did not produce ${work}/pg${m}-rpm/${!rpmv}"
-        cp "${work}/pg${m}-rpm/${!rpmv}" "${out}/pg${m}/${!rpmv}"
-        check_size "${out}/pg${m}/${!rpmv}"
-        sums_files+=("pg${m}/${!rpmv}")
-        artifact_lines="${artifact_lines}- \`pg${m}/${!rpmv}\` (RHEL 9 family: AlmaLinux 9, Rocky Linux 9; \`dnf install ./${!rpmv}\`)"$'\n'
+        for i in "${!rpm_targets[@]}"; do
+            t="${rpm_targets[$i]}"
+            rpmf="$(rpm_file "${m}" "${i}")"
+            printf '\n==> PostgreSQL %s: RPM for %s (%s), built in a container of that target\n' "${m}" "${t}" "${rpm_dists[$i]}"
+            # The builder writes more than the package (the dependency list, the rpmlint output, its own
+            # checksums): into a work directory of its own, so that only the package reaches the release.
+            rm -rf "${work}/pg${m}-rpm-${t}"
+            "${rpm_sh}" --target "${t}" --rev "${sha}" --out "${work}/pg${m}-rpm-${t}" --revision "${revision}"
+            [ -f "${work}/pg${m}-rpm-${t}/${rpmf}" ] || die "build-rpm.sh did not produce ${work}/pg${m}-rpm-${t}/${rpmf}"
+            cp "${work}/pg${m}-rpm-${t}/${rpmf}" "${out}/pg${m}/${rpmf}"
+            check_size "${out}/pg${m}/${rpmf}"
+            sums_files+=("pg${m}/${rpmf}")
+            artifact_lines="${artifact_lines}- \`pg${m}/${rpmf}\` ($(target_label "${t}"); \`dnf install ./${rpmf}\`)"$'\n'
+        done
     fi
     if [ "${skip_images}" -eq 0 ]; then
-        printf '\n==> PostgreSQL %s: container image %s\n' "${m}" "${!img}"
-        "${image_sh}" --rev "${sha}" --tag "${!img}"
         tarball="kingres-${version}-pg${m}-image.tar.gz"
         "${docker_cmd}" save "${!img}" | gzip -n >"${out}/pg${m}/${tarball}"
         [ -s "${out}/pg${m}/${tarball}" ] || die "docker save wrote nothing for ${!img}"
@@ -556,6 +681,13 @@ for m in 18 19; do
         artifact_lines="${artifact_lines}- \`pg${m}/${tarball}\` (\`docker load\`, image \`${!img}\`)"$'\n'
     fi
 done
+if [ -n "${dropped_notes}" ]; then
+    printf '
+WARNING: RPM targets dropped on purpose (--drop-rpm-target): %s
+' "${dropped_notes}"
+    artifact_lines="${artifact_lines}- RPM targets **dropped on purpose** for this release (--drop-rpm-target): ${dropped_notes}"$'
+'
+fi
 if [ "${skip_rpm}" -eq 1 ]; then
     printf '\nSKIPPED: RPMs (--skip-rpm). Nothing in %s is an RPM.\n' "${out}"
     artifact_lines="${artifact_lines}- RPMs: **not built** for this release (the build machine has no Docker)."$'\n'

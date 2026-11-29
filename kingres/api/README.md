@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # KingresDB management REST API
 
-`openapi.yaml` (OpenAPI 3.1, version 0.34.0) is the contract between the Go backend (`kingresd`) and the
+`openapi.yaml` (OpenAPI 3.1, version 0.35.0) is the contract between the Go backend (`kingresd`) and the
 Vue/TypeScript panel and `kingres-cli` (`kingres/control-plane/cmd/kingres-cli`). Lint it and run the mechanical rule check with:
 
 ```
@@ -168,6 +168,8 @@ Each task kind has exactly one `subject.type`; `subject.id` is always a string.
 | `ledger.bundle.create`, `ledger.epoch.start`, `ledger.upgrade` (0.11.0; answer `unsupported_operation` until built) | `database` | the database name |
 | `replicate.apply` | `replication` | `apply:<operation>:<role or database names>:<unix nanoseconds>`: the task that brings the servers that could not be reached up to date after a role or grant change (one step per server, `TaskStep.detail` names the server it waits for) |
 | `networkAccess.apply` | `networkAccess` | `network-access` |
+| `extension.install`, `extension.update`, `extension.remove` (0.35.0) | `extension` | `database/name`: one extension task at a time per database (a second is 409 `operation_in_progress`). `extension.install` steps: `Check the registry`, `Check the packages on server <id>` and `Check the requirements on server <id>` (one each per server), `Create the extension on every node`, `Read back on server <id>` (one per server), `Record the extension`. `extension.update` adds `Take a restore point` before the create step; `extension.remove` has `Check the dependents`, `Drop the extension on every node`, `Read back on server <id>`, `Record the removal`. The create, update and drop steps need the sharding extension of phase 15; a cluster that has not got it answers 422 `unsupported_operation` at the request |
+| `preload.update`, `preload.check` (0.35.0) | `cluster` | `preload`: the cluster-wide preload list; one preload or configuration task at a time. `preload.update` steps: `Check the libraries on server <id>`, `Write the list on server <id>`, `Record the list`, `Restart instance <n> (<role>) on server <id>` (with `restart`), `Read back`. `preload.check` has the first kind of step only and ends `failed` when any server failed, after all were checked |
 | `config.apply` (0.8.0) | `config` | `cluster`: one configuration task at a time; one step per server (`TaskStep.detail` names the server a step waits for) |
 | `config.restart` (0.8.0) | `config` | `restart`: restarts the instances that wait for a restart, one server at a time |
 | `standby.reconcile` (0.7.0) | `replication` | `standbys`: adds, removes and rebuilds standby instances until every group has `defaultReplicaCount` of them; the step `standby.register_in_catalog` ends in the step state `skipped` (0.9.0; `done` before) with the task `detail` `skipped: needs kingres_shard 0.5` until `kingresd` registers standbys in the sharding catalog |
@@ -391,7 +393,54 @@ Where the architecture document leaves something open, the simplest option was c
     `lcCollate` and `lcCtype`), the default bucket count with range, the default durability, the digest interval
     range and the cluster's replica count.
 
+## Extension management (0.35.0)
+
+Tag `Extensions`: fourteen operations for phase 15 (`kingres/docs/design/extension-management-phase15.md`, ADR 0029).
+
+- **Registry.** `listExtensionCatalog` and `getExtensionCatalogEntry` return the reviewed registry that `kingresd` embeds (`kingres/extensions/extensions.yaml`, generated into Go). Status `supported`,
+  `localOnly` or `refused`; a refused entry has a reason and a `KE` SQLSTATE. `getExtensionPackages` reads the bundled files of every server (digest against the registry's; `matches` is null while the registry has no digest).
+- **Switches of a database.** `getDatabaseExtensionCatalogue` is the list of switches the console shows (colour, servers, scope, blockers); `planDatabaseExtensionSwitch` is the read-only plan behind a switch (a POST that writes nothing);
+  `getDatabaseFeatureSet` is the feature set of the database. They are served from the registry plus live reads of `pg_available_extensions` and `pg_extension` on every server. The feature set says in `source` and `basis` whether a
+  row comes from the catalogues (`catalogues`, what `kingresd` reads today) or from the sharding extension's `kingres.feature_set` view (`extensionView`, later); `known: false` marks a feature whose use cannot be read yet.
+- **Tasks.** `installDatabaseExtension`, `updateDatabaseExtension` and `removeDatabaseExtension` start tasks. They need the sharding extension's cluster-wide install, which does not exist in every server version: until it does, the request is
+  422 `unsupported_operation` and no task is made. There is no cascade and no escape hatch in REST.
+- **Preload.** `getPreloadLibraries`, `setPreloadLibraries` (task `preload.update`) and `checkPreloadLibraries` (task `preload.check`) edit the cluster-wide ordered list. The fixed head (`kingres_shard`, `kingres_ledger`, `kingres_columnar`, and the
+  first release's `pg_stat_statements` once it is part of the fixed list) is always present and first; the rest follows the registry's rank. Standbys restart first when a library is added, primaries first when one is removed.
+- **Delivery is bundled.** Only tested versions ship inside the KingresDB package and image, in the extensions directory of the installed layout; there is no download and no URL anywhere in the registry. `ExtensionCatalogEntry.bundled` and `testedVersion` say what ships; `DatabaseExtensionCatalogueEntry.bundled` and `digestState` (per server in `ExtensionServerState`) say whether the files are there and equal the registry's SHA-256 (`match`, `mismatch`, `missing`, `notApplicable` for contrib and for what is not bundled, `unknown`). Before an extension is switched on the task checks the files on every server: a missing file is 409 `server_requirement_missing` (`KE004`), another digest 409 `extension_version_mismatch` (`KE003`).
+- **Refused entries.** The class `refused` marks an extension that duplicates a function of KingresDB (sharding, time partitioning, ledger, columnar storage, sketches, failover): Citus, TimescaleDB, pg_partman, a second columnar engine, pglogical. `overlaps` names the component, `reason` says so, the entry is visible in the catalogue and never switchable. Until the project owner approves a list, the registry has only the first release's `plpgsql` and `pg_stat_statements` and the refused entries.
+- **Escape hatch (provisional).** An extension that the registry does not list can be accepted only when the configuration file of `kingresd` has `extensions-allow-unlisted` (off by default; a restart changes it). Every use is audited with the flag `unsupported`, `ClusterOverview.unsupported` is true while it is on, and it never overrides a refused entry, a locked feature or a ledger lock. No operation of this API sets it.
+- **Problem.reasons** has the shape of `blockers` (`code`, `object`, `message`), one entry for each object. **Refused entries** are shown with a disabled switch and their reason (the catalogue entry carries `reason`, `sqlState`, `overlaps` and `preloadLibraries`). `planPreloadLibraries` plans a change of the preload list without a database. `ExtensionSwitchPlan.restartPlan` is set only for state on, with allowed false and the blocker `libraryNotPreloaded`; `libraryPresent` is null for an entry that lists no library file and `ExtensionPackageFiles.digestState` is typed. `AuditEvent.taskId` is filled for every operation that starts a task. In `FeatureState` `locked` wins over `inUse`. `FeatureState.state` is also `unknown` when the use of the feature could not be read on every server (`known` false, `inUseCount` null): nothing is shown as free that was not seen. The blocker `notChecked` says that a check could not be made; it blocks, so `canTurnOn`, `canTurnOff` and `allowed` are false. An update of an extension is not refused for its dependents (only the removal is).
+- **Problem codes** are snake_case like the others (`feature_locked`, `extension_not_listed`, `extension_refused`, `server_requirement_missing`, `extension_has_dependents`, `preload_rolled_back`); the design wrote them in camelCase. The
+  `KE` SQLSTATE of the sharding extension is in the `detail`.
+
 ## Changelog
+
+### 0.35.0
+
+Revision written first for extension management of phase 15, so that the control plane and the console are built against it. Summary for the panel:
+14 operations added (192 operations, 153 paths); five task kinds, six problem codes, three alert kinds and seven audit actions added; **no change that is not additive**.
+
+#### Breaking
+
+None.
+
+#### Additive
+
+- Tag `Extensions` with `listExtensionCatalog`, `getExtensionCatalogEntry`, `getExtensionPackages`, `listDatabaseExtensions`, `installDatabaseExtension`, `updateDatabaseExtension`, `removeDatabaseExtension`,
+  `getDatabaseExtensionCatalogue`, `planDatabaseExtensionSwitch`, `getDatabaseFeatureSet`, `getPreloadLibraries`, `setPreloadLibraries` , `checkPreloadLibraries` and `planPreloadLibraries`.
+- `TaskKind` has `extension.install`, `extension.update`, `extension.remove` (subject type `extension`, a new value of `TaskSubject.type`), `preload.update` and `preload.check` (subject type `cluster`, id `preload`).
+- `ProblemCode` has `extension_not_listed`, `extension_refused`, `server_requirement_missing`, `extension_has_dependents`, `feature_locked` and `preload_rolled_back`.
+- `AlertKind` has `extensionDiffers`, `extensionUnmanaged` and `preloadDiffers` (raised by the manager leader from what it reads of every server; they need nothing of the sharding extension). `AuditAction` has the operation ids
+  `installDatabaseExtension`, `updateDatabaseExtension`, `removeDatabaseExtension`, `planDatabaseExtensionSwitch`, `setPreloadLibraries` and `checkPreloadLibraries`.
+- Schemas: `ExtensionName`, `FeatureName`, `ExtensionStatus`, `ExtensionClass`, `ExtensionPlacement`, `ExtensionCatalogEntry`, `ExtensionCatalog`, `ExtensionCompatibility`, `ExtensionPackages`, `DatabaseExtension`,
+  `DatabaseExtensionList`, `SwitchBlocker`, `ExtensionSwitch`, `DatabaseExtensionCatalogue`, `InstallExtensionRequest`, `UpdateExtensionRequest` (closed), `ExtensionRemovalPlan`, `ExtensionSwitchPlanRequest` (closed),
+  `ExtensionSwitchPlan`, `PlanCheck`, `FeatureState`, `DatabaseFeatureSet`, `PreloadLibraries`, `PreloadRestartPlan`, `PreloadUpdateRequest` and `PreloadCheckRequest` (closed).
+
+#### Documentation
+
+- The section "Extension management" says what is served from the registry and the catalogues, what waits for the sharding extension (the install, update and drop steps, `kingres.feature_set`), and that an unlisted extension is
+  `extension_not_listed` for the tasks and a blocker, not an error, for the plan. The task table has the new kinds. `unsupported_operation` is the answer of the three extension tasks until the extension side exists; it is additive:
+  no earlier operation changes.
 
 ### 0.34.0
 

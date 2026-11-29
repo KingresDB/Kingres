@@ -36,11 +36,18 @@ An ADR records one decision: the context, the decision, its consequences and the
 | [0026](0026-the-candidate-of-the-map-group-receives-the-proof-of-the-operators-session.md) | The candidate of a map group failover receives the proof of the operator's session | Accepted | 2026-11-23 | - |
 | [0027](0027-transfers-are-staged-encrypted-files-run-as-the-requesting-role.md) | Exports are staged encrypted files, and transfers run as the role that asked | Accepted | 2026-11-23 | - |
 | [0028](0028-ledger-tables-are-carried-as-data-and-restart-their-chain.md) | Ledger tables are carried as data, and the imported ledger starts a new chain | Accepted | 2026-11-22 | - |
+| [0029](0029-third-party-extensions-come-from-a-registry-and-are-installed-cluster-wide.md) | Third-party extensions come from a registry and are installed cluster-wide, in one transaction | Accepted | 2026-11-23 | - |
 | [0030](0030-atomic-visibility-by-validated-snapshots.md) | Atomic visibility of distributed transactions by validating ordinary snapshots against durable per-participant evidence | Proposed | 2026-11-28 | - (would supersede 0009 in part) |
 | [0031](0031-what-atomic-visibility-guarantees-and-what-it-does-not.md) | What atomic visibility guarantees, and what it does not | Proposed | 2026-11-28 | - |
 | [0032](0032-phase-8-makes-no-core-patch.md) | Phase 8 makes no core patch; the hook design is a rejected alternative | Proposed | 2026-11-28 | - |
 | [0033](0033-multi-node-ledger-witnesses-then-a-bft-notary-of-checkpoints.md) | The multi-node ledger is witnesses and a BFT notary of checkpoints, in one release; no Raft, no replicated SQL | Proposed | 2026-11-28 | 8 (extends 0013) |
 | [0034](0034-phase-8-is-off-by-default-staged-and-has-a-kill-switch.md) | Phase 8 is off by default, staged, has a kill switch, and ships as one release with both parts | Proposed | 2026-11-28 | - |
+<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<< HEAD
+================================================
+| [0035](0035-a-cluster-upgrade-takes-its-package-from-github-releases-or-an-upload-and-starts-only-at-an-administrators-request.md) | A cluster upgrade takes its package from the GitHub releases of the project, or from an upload, and starts only at an administrator's request | Accepted | 2026-11-29 | - |
+| [0036](0036-a-root-owned-helper-installs-only-packages-signed-by-a-trusted-release-key.md) | A small root-owned helper installs packages, and only packages signed by a trusted release key | Accepted | 2026-11-29 | - |
+| [0037](0037-the-cluster-trusts-a-set-of-release-keys-rotated-in-the-standard-way-and-added-by-an-administrator.md) | The cluster trusts a set of release keys, rotated in the standard way and added by an administrator | Accepted | 2026-11-29 | - |
+>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> kingres-18
 "Open decision #" refers to the table "Open decisions" in architecture.md.
 
 ## Statuses

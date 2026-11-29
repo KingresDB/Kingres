@@ -115,6 +115,9 @@ type ClusterOverview struct {
 	OpenAlerts OpenAlerts `json:"openAlerts"`
 	// Features are the engine feature flags.
 	Features FeatureFlags `json:"features"`
+	// Unsupported says that the cluster uses something the project does not support (the escape hatch for unlisted extensions is on; contract 0.35.0).
+	Unsupported        bool     `json:"unsupported,omitempty"`
+	UnsupportedReasons []string `json:"unsupportedReasons,omitempty"`
 	// UpdatedAt is when the summary was computed.
 	UpdatedAt Time `json:"updatedAt"`
 }

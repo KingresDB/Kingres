@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026 RooyeKhat Media Co
+#
+# Build recipe of pgaudit (docs/dev/building-extensions.md). The release for each major has its own version (18.1, 19.0); the pattern of the
+# install script follows the version of the control file. USE_PGXS=1 selects the PGXS branch of its Makefile.
+name: pgaudit
+extension: pgaudit
+build: pgxs
+makeVars:
+  USE_PGXS: "1"
+libraries: [pgaudit]
+files:
+  - pgaudit.control
+  - "pgaudit--${CONTROL_VERSION}.sql"
+omit:
+  - {pattern: "pgaudit--*--*.sql", reason: "update scripts from earlier versions; the extension is installed at its bundled version only, and no earlier install script ships"}
+neededLibraries: [libc.so.6]
+licenseFiles: [LICENSE]
+tests:
+  installcheck: true
+  preload: [pgaudit]
+matrix: ext-pgaudit

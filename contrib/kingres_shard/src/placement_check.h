@@ -96,7 +96,7 @@ extern void kingres_shard_group_rule(const char *host, int port);
  * every other failure is the plain error (the remote one, or a lost
  * connection).  Never returns.
  */
-extern pg_noreturn void kingres_shard_fragment_error(KsConn *kc, PGresult *res,
+pg_noreturn extern void kingres_shard_fragment_error(KsConn *kc, PGresult *res,
 													  const char *what);
 
 #endif							/* KINGRES_SHARD_PLACEMENT_CHECK_H */

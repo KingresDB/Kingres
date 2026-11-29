@@ -139,6 +139,25 @@ func TestBodiesAndQueries(t *testing.T) {
 		{"query from stdin", []string{"query", "--database", "sales", "--file", "-"}, "/api/v1/query", `{"database":"sales","sql":"SELECT 2"}`, "SELECT 2\n"},
 		{"ledger proof", []string{"ledger", "proof", "sales", "--schema", "public", "--table", "t", "--key", "id=42", "--key", "code=\"007\"", "--key", "name=bob"},
 			"/api/v1/databases/sales/ledger/inclusion-proofs", `{"schema":"public","table":"t","primaryKey":{"id":42,"code":"007","name":"bob"}}`, ""},
+		{"extension show", []string{"extension", "show", "pg_trgm"}, "/api/v1/extensions/pg_trgm", "", ""},
+		{"extension catalog", []string{"extension", "catalog"}, "/api/v1/extensions", "", ""},
+		{"extension packages", []string{"extension", "packages"}, "/api/v1/extensions/packages", "", ""},
+		{"database extension list", []string{"database", "extension", "list", "sales"}, "/api/v1/databases/sales/extensions", "", ""},
+		{"database extension install", []string{"database", "extension", "install", "sales", "pg_trgm", "--version", "1.6", "--schema", "ext"}, "/api/v1/databases/sales/extensions", `{"name":"pg_trgm","version":"1.6","schema":"ext"}`, ""},
+		{"database extension install defaults", []string{"database", "extension", "install", "sales", "hstore"}, "/api/v1/databases/sales/extensions", `{"name":"hstore"}`, ""},
+		{"database extension update", []string{"database", "extension", "update", "sales", "pg_trgm", "--version", "1.7", "--yes"}, "/api/v1/databases/sales/extensions/pg_trgm", `{"version":"1.7"}`, ""},
+		{"database extension update needs a version", []string{"database", "extension", "update", "sales", "pg_trgm", "--yes"}, "", "", ""},
+		{"database extension remove", []string{"database", "extension", "remove", "sales", "pg_trgm", "--yes"}, "/api/v1/databases/sales/extensions/pg_trgm", "", ""},
+		{"database extension remove dry run", []string{"database", "extension", "remove", "sales", "pg_trgm", "--dry-run", "--yes"}, "/api/v1/databases/sales/extensions/pg_trgm?dryRun=true", "", ""},
+		{"database extension plan-switch", []string{"database", "extension", "plan-switch", "sales", "pg_trgm", "--state", "on", "--schema", "ext"}, "/api/v1/databases/sales/extensions/pg_trgm/switch-plan", `{"state":"on","schema":"ext"}`, ""},
+		{"database extension-catalogue", []string{"database", "extension-catalogue", "sales"}, "/api/v1/databases/sales/extensions/catalogue", "", ""},
+		{"database feature-set", []string{"database", "feature-set", "sales"}, "/api/v1/databases/sales/features", "", ""},
+		{"preload show", []string{"preload", "show"}, "/api/v1/cluster/preload", "", ""},
+		{"preload plan", []string{"preload", "plan", "--libraries", "auto_explain,pg_prewarm"}, "/api/v1/cluster/preload/plan", `{"libraries":["auto_explain","pg_prewarm"]}`, ""},
+		{"preload plan empty list", []string{"preload", "plan", "--libraries", ""}, "/api/v1/cluster/preload/plan", `{"libraries":[]}`, ""},
+		{"preload check", []string{"preload", "check", "--libraries", "auto_explain"}, "/api/v1/cluster/preload/check", `{"libraries":["auto_explain"]}`, ""},
+		{"preload set", []string{"preload", "set", "--libraries", "auto_explain", "--restart", "--acknowledge-downtime", "--yes"}, "/api/v1/cluster/preload", `{"libraries":["auto_explain"],"restart":true,"acknowledgeDowntime":true}`, ""},
+		{"preload set needs the list", []string{"preload", "set", "--yes"}, "", "", ""},
 		{"api call", []string{"api", "call", "getServer", "--path", "serverId=a b"}, "/api/v1/servers/a%20b", "", ""},
 		{"data flag", []string{"database", "create", "x", "--data", `{"general":{"owner":"o"},"name":"ignored"}`, "--buckets", "8"}, "/api/v1/databases", `{"name":"x","general":{"owner":"o"},"sharding":{"bucketCount":8}}`, ""},
 	}
@@ -346,6 +365,12 @@ func TestGoldenOutputs(t *testing.T) {
  {"id":8,"kind":"rebalance","state":"done","progress":{"percent":100},"subject":null,"createdBy":"system","updatedAt":"2026-11-28T09:00:00Z"}],"nextCursor":null}`,
 		"/api/v1/cluster": `{"name":"prod","health":"degraded","version":"0.1.0","databaseCount":2,"openAlerts":1,"managerLeader":{"serverId":"10.0.0.2","address":"10.0.0.2:8091"},"mapGroupAvailable":true,
  "servers":{"live":1,"draining":1},"rebalance":{"needed":true,"running":false,"reasons":["serverAdded"]},"updatedAt":"2026-11-28T10:00:00Z"}`,
+		"/api/v1/extensions": `{"revision":"abc","items":[{"name":"pg_trgm","summary":"Trigram similarity with GiST and GIN operator classes.","status":"supported","placement":"everywhere","bundled":true,"testedVersion":"1.6"},
+ {"name":"dblink","summary":"Queries on other PostgreSQL servers from SQL.","status":"refused","placement":"everywhere","bundled":false,"testedVersion":null}]}`,
+		"/api/v1/databases/sales/extensions": `{"items":[{"name":"pg_trgm","version":"1.6","schema":"public","state":"managed","targetVersion":null,"updateAvailable":false,"nodes":[]},
+ {"name":"hstore","version":"1.7","schema":"public","state":"managed","targetVersion":"1.8","updateAvailable":true,"nodes":[]}],"partial":false,"missingServers":[]}`,
+		"/api/v1/databases/sales/features": `{"databaseName":"sales","source":"extension","features":[{"feature":"sharding","state":"free","known":true,"inUseCount":3,"inUseObjects":[],"lockedBy":[],"lockReason":null,"basis":"catalog"},
+ {"feature":"ledger","state":"locked","known":true,"inUseCount":0,"inUseObjects":[],"lockedBy":["pg_repack"],"lockReason":"a rewrite breaks the chain","basis":"catalog"}],"partial":false,"missingServers":[]}`,
 		"/api/v1/alerts": `{"items":[{"id":3,"severity":"critical","state":"open","title":"Group without standby","serverId":null,"databaseName":"sales","raisedAt":"2026-11-28T08:00:00Z"}],"nextCursor":null}`,
 	}
 	f := newFake(t, func(w http.ResponseWriter, r *http.Request, body []byte) {
@@ -366,6 +391,9 @@ func TestGoldenOutputs(t *testing.T) {
 		{"task-list", []string{"task", "list"}},
 		{"cluster-status", []string{"cluster", "status"}},
 		{"alert-list", []string{"alert", "list"}},
+		{"extension-catalog", []string{"extension", "catalog"}},
+		{"database-extension-list", []string{"database", "extension", "list", "sales"}},
+		{"database-feature-set", []string{"database", "feature-set", "sales"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			code, out, errs := e.run(c.args...)

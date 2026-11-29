@@ -1090,6 +1090,8 @@ the files of the extension, because the dump creates the extension.
 | `kingres_shard.enable_colocated_insert_select` | on | Off: a colocated `INSERT ... SELECT` is not shipped whole: it goes through the row router when it can (no `ON CONFLICT DO UPDATE`) and is refused when it cannot. `USERSET`; it chooses among statements that give the same answer, and grants nothing. A cached plan keeps the path it was made with (as for every planner setting). |
 | `kingres_shard.enable_distributed_merge` | on | Off: a `MERGE` into a distributed table, a reference table or a local table that reads distributed tables is refused with the messages of phase 2a (see "`MERGE` on distributed tables"). `USERSET`; it chooses among statements that give the same answer, and grants nothing. |
 | `kingres_shard.merge_max_source_bytes` | 64MB | The most that the origin holds of the source rows of a `MERGE` that it routes to the groups (1MB to 512MB, in the unit kB). A `MERGE` whose source is larger fails before any group has run anything, with code `54000`. `USERSET`. |
+| `kingres_shard.enable_write_from` | on | Off: an `UPDATE ... FROM` or `DELETE ... USING` of a distributed table that reads other tables, and of a local table that reads distributed tables, is refused as in 0.9. `USERSET`. |
+| `kingres_shard.write_from_max_source_bytes` | 64MB | The most that the origin holds of the rows that an `UPDATE ... FROM` or `DELETE ... USING` of a distributed table reads (outside the groups) and sends to them (1MB to 256MB, in the unit kB; a read side that is sent whole counts once for each group that receives it). A statement that needs more fails before any group has run anything. `USERSET`. |
 | `kingres_shard.enable_copy_routing` | on | Off: `COPY ... FROM` into a distributed table of a cluster with several groups is refused as in 0.5. `USERSET`. |
 | `kingres_shard.insert_batch_rows` | 1000 | Rows per batch that the row router sends to one group (1 to 100000). |
 | `kingres_shard.insert_batch_bytes` | 1MB | Text bytes per batch per group, the sum of the lengths of the values (16kB to 64MB). The memory of a bulk write is about two batches per group, whatever the number of rows. |
@@ -1710,11 +1712,35 @@ them) and share one colocation group.  Reference tables are on every group and t
   with all of R, and a row of the result is formed from rows of the others that are on one group only, so no row of the result is
   repeated or missing.  A table that can be routed is routed (it sends one copy of each row, not one for every group).
 
-With a LEFT JOIN, only the table on its nullable side (one table) can move, routed or broadcast: the preserved side stays where it
-is, so that each of its rows is emitted once, by its own group.  A condition of the ON clause on the moved table is applied by its
-scan; a condition of the WHERE that names only the moved table is refused (it applies after the join, to the rows that were filled
-with NULLs).  What moves is only the columns that the statement needs.  Aggregates above the join are split in two as for a closed
-query (the groups aggregate the rows of the join they hold, this node combines).
+**Version 0.10: which tables move.**  The tables that stay are a set of distributed tables that are aligned with each other (their
+distribution columns are in one class of the equalities of the statement, and they share one colocation group); every other
+distributed table is shipped, up to three in one statement, each routed or sent whole as above.  The planner makes one candidate for
+each set of tables that can stay and chooses by cost.  Outer joins (`LEFT`, `RIGHT` and `FULL JOIN`, in any tree of tables):
+
+* A table that an outer join **preserves** can be shipped when it is routed (it has a column that the statement equates with the key
+  of the tables that stay, in the ON clause of the join).  Every row goes to the group of its key.  A row with a NULL key joins nothing
+  but is still emitted, null-extended: it goes to exactly one group, the first of the groups asked (`NULL keys kept` in EXPLAIN).  A
+  condition of the ON clause that names only the preserved table stays in the text, because it decides the NULLs and not the presence
+  of the row; a condition of the WHERE that names only it is applied by its scan.  No restriction of another table prunes the
+  groups (an unmatched row is emitted whatever the others say).  A table that has no column to be routed by is never shipped on the
+  preserved side of an outer join (every group would emit its unmatched rows); the statement stays on the complete scan.
+* A table on the **nullable** arm can be routed or sent whole.  A condition of the ON clause that names only it is applied by its
+  scan; a condition of the WHERE that names only it is refused (it applies after the join, to the rows that were filled with NULLs).
+* A table on both arms (a `FULL JOIN`) is routed, and keeps every condition in the text.
+* A distributed table of another colocation group that the statement joins on the distribution keys is routed to the placement of the first (0.9 answered such a join with the scan).
+* The ON clause of an outer join does not pair the tables inside one arm: `(a CROSS JOIN b) LEFT JOIN c ON c.k = a.k AND c.k = b.k`
+  is not a join of `a` and `b` on their keys (the analysis of `pushdown.c` refuses it; 0.9 pushed such a statement down and
+  returned too few rows, see the CHANGELOG).  Only an equality that holds for every row of the arm may pair them (a `WHERE` clause, an inner join, or the ON clause of an outer
+  join whose tables are all inside the arm): with `WHERE a.k = b.k` the statement is pushed down as before, but the ON clauses of two
+  joins above the arm that repeat each other's equalities do not pair it.  The check runs when every equality of the statement is known.
+* When a preserved table and a nullable one could each be shipped, the plan that ships a nullable table (a small dimension sent whole)
+  is tried before the one that routes the preserved table; the cost decides between the paths.
+
+What moves is only the columns that the statement needs.  Aggregates above the join are split in two as for a closed query (the groups
+aggregate the rows of the join they hold, this node combines).  When the statement is **closed** (it groups or removes duplicates by a
+distribution key of the tables that stay, or by the key a shipped table was routed by, so that every row of the result depends on the
+rows of one shard group), the groups run the whole statement and this node only orders and limits (`Pushed: repartitioned join, closed`):
+this takes aggregates that cannot be split (`count(DISTINCT x)`) and `DISTINCT`.
 
 **What the groups check.**  The text that a group runs is the statement with the moved table replaced by a sub-select of casts of
 the columns of `unnest()` over `text[]` parameters.  The group accepts a sub-select of exactly that shape and no other, counts them,
@@ -1724,10 +1750,11 @@ a stale map.  A bucket that moves while the statement runs ends in the retryable
 one (t/262).
 
 **EXPLAIN.**  The plan of a repartitioned join has a line `Repartition: o by cust -> placement of colocation 1 (12 buckets)` or
-`Repartition: o broadcast (to 3 groups)` (with the estimated rows when costs are on).  `EXPLAIN (VERBOSE)` of a statement that was
+`Repartition: o broadcast (to 3 groups)` (with the estimated rows when costs are on; one entry for each shipped table, separated by
+`; `, and `, NULL keys kept` for a table that an outer join preserves).  `EXPLAIN (VERBOSE)` of a statement that was
 a candidate (two distributed tables or more, tables only) and was not repartitioned has `Repartition: not used: <reason>` on its
-Distributed Scan: the reason of the planner (an outer join that is not one LEFT JOIN to a table, tables that are not aligned, a table
-that is not distributed ...), `switched off by kingres_shard.enable_repartition_join`, or `cost: the scan is cheaper than a
+Distributed Scan: the reason of the planner (a table that would be sent whole on the preserved side of an outer join, tables that are
+not aligned, a table that is not distributed ...), `switched off by kingres_shard.enable_repartition_join`, or `cost: the scan is cheaper than a
 repartitioned plan`.
 
 **Settings.**  `kingres_shard.enable_repartition_join` (`off`, `on` by cost, `force` for the tests) and
@@ -1737,19 +1764,92 @@ broadcast table the share of one group.  The planner does not choose a moved sid
 executor stops a statement that would hold more with an error that names the setting (the one place where a read fails instead of
 falling back, because the plan cannot change once it runs).  Fault points: `rp_after_ship`, `rp_before_fragment`.
 
-**Limits (the complete scan answers these statements).**
+**What a group checks of a routed table (0.10).**  A shipped sub-select that was routed carries its key in the marker:
+`rp=2 rk=3,0` says that the first sub-select (in range table order) was routed by its column 3 and the second was sent whole.  The
+group reads a routed sub-select as a distributed table whose distribution column is that column: the text must equate it with the key
+of the tables that stay (and an outer join must have the equality in its ON clause), or the analysis finds more than one key class
+and refuses.  Without `rk` a shipped sub-select is a copy that every group has, as in 0.9, and on the preserved side of an outer join it
+is refused.  A forged marker or text is a plain refusal, never a stale map (t/363).  The data are the sender's word, as they are for
+the placement: a group cannot see that a row was sent to the right group.
 
-* A preserved side that moves (`o LEFT JOIN c` with `o` moved, `c` staying).  It can be made correct: every `o` row goes to the group
-  of its key, a NULL key goes once to one group, a condition of the ON clause that names only `o` stays in the text (it decides the
-  NULLs, not the presence of the row), no pruning is taken from the restrictions of `c`.  What is missing is on the group: its
-  analysis (`pushdown.c`) reads a shipped relation like a reference table, so it refuses it on the preserved side of an outer join
-  (every group would emit its unmatched rows), and a partitioned role for a shipped relation needs a way for the group to check
-  that the key column is the one the rows were routed by.  That is a change of the analysis that the closed queries of phase 2b
-  share, and it was not made.
-* Two moved tables at once (dual repartition, or a routed table with a broadcast one, or two broadcast tables), and a statement with
-  no table that stays: the executor ships one relation, and a group that holds none of the tables of the statement has nothing to
-  prove the placement with.
+**Limits (the complete scan answers these statements, with the reason in `EXPLAIN (VERBOSE)`).**
+
+* A statement in which no table can stay (a *dual* repartition: every distributed table would be routed to a third placement that
+  none of them has).  A group that holds none of the tables of the statement has nothing to prove the placement with, and the
+  synthetic placement (design 4.4) needs a group set that is not any colocation group's.  Not built.
+* A table with no column to be routed by on the preserved side of an outer join (every group would emit its unmatched rows), a
+  condition of the WHERE that names only a shipped table that is on the nullable side of an outer join, and a table on both arms of a
+  `FULL JOIN` whose conditions the scan of the table would have had to apply.
+* More than three shipped tables in one statement.
 * A broadcast table of which no column is needed above the join (`count(*)` over a cross join): there is no column to send.
+* Extension objects in the text of a repartitioned join (the marker would have to carry them for the groups to check).
+
+## UPDATE ... FROM and DELETE ... USING that read other tables (kingres_shard 0.10)
+
+Until 0.9 an `UPDATE ... FROM` or `DELETE ... USING` of a distributed table ran on the groups only when it read nothing but its
+own table and reference tables; any other table in `FROM` / `USING` was refused ("spans shard groups and cannot be shipped"), and so was
+a local table that read a distributed one (PostgreSQL asks for a row identifier that the scan has none to give).  Since 0.10
+(`kingres_shard.enable_write_from`, on by default; code in `write_from.c`):
+
+**A distributed table is the target.**  The relations of `FROM` / `USING` are of two kinds.
+
+* *They stay.*  A reference table, and a distributed table of the target's colocation group that the statement joins to the target
+  (directly, or through other such tables) on the distribution keys with an equality in `WHERE`: a target row and every row of these
+  tables that can match it are on one group.  With nothing else in `FROM` the whole statement runs on every group that owns buckets
+  of the target, over its own buckets (`Pushed: colocated UPDATE ... FROM / DELETE ... USING`).
+* *They move.*  Everything else: a distributed table of another colocation group or joined on other columns, a local table, a
+  sub-select with an aggregate, `VALUES`, a function, a join of any of them (a join item of `FROM` moves whole).  The node that runs the
+  statement reads them as one `SELECT` of its own, with the conditions of `WHERE` that name only them (`Source SQL:` in EXPLAIN), and
+  sends the rows to the groups as arrays of text (as the source of a `MERGE` is sent).  If `WHERE` equates the distribution column of
+  the target, or of a table that stays, with an expression of the moved tables only (`t.id = s.tid`, `t.id = loc.x - 5`), each row goes to
+  the group of the bucket of that expression and a group with no row is not asked; otherwise every group gets every row (`sent whole`)
+  and applies the statement to its own target rows.  A row whose expression is NULL matches nothing and goes to some group, where it
+  does nothing.  The text that a group runs has a sub-select over `unnest()` of array parameters in place of the moved relations.
+
+Every group runs its part inside one distributed transaction (two-phase commit when several groups write), `RETURNING` rows are
+collected from the groups, and the count is the sum.  A group decides on the parse of the text it receives, with the function that the
+origin used on the same text (`kingres_shard_write_fragment_analyze`): the tables must be one key class of the target's colocation group,
+a routed text must equate the key with the shipped rows, and every expression must be built in and immutable; a forged text is refused
+as a fragment that this node does not accept (not as a stale map).  A bucket that moves while the statement runs ends in `KS001`
+(retry), never in a wrong answer; nothing is changed when a group fails.
+
+*What it gives, by path.*  The statement is a set of statements of the groups, as every distributed write is; there is no global
+snapshot.  In `READ COMMITTED` each group takes its own statement snapshot, and a target row that another transaction changed meanwhile
+is locked, waited for and re-checked by the group (PostgreSQL's EvalPlanQual) against the new version of the row; the moved rows are
+constants of the statement (they were read once, by the origin, at its snapshot), as the other tables of a single-node `UPDATE ... FROM` are
+for that re-check.  In `REPEATABLE READ` and `SERIALIZABLE` a group fails the statement with `40001` when a row that it would change was
+changed after its snapshot, and the client repeats the transaction (t/361).  Two statements of different nodes that write overlapping
+rows take the locks of the groups in the order of the group numbers, so they wait for each other and do not deadlock; a distributed
+deadlock is found by the detector of phase 4 as for every write.  When several rows of the read side match one target row, one of them is
+used, as on a single node; which one is not defined (that is why 0.9 refused such statements for a reference table, whose copies could
+differ; a distributed row lives on one group only).
+
+*Triggers, rules, ledger tables.*  `CREATE TRIGGER` on a distributed table is refused; a superuser can make a trigger by hand on every
+node (`kingres_shard.enable_routing = off`), and it fires on the group that owns the row, once for each changed row, as in a
+single-table `UPDATE` of 0.9 (a `MERGE` still refuses a target that has user triggers; t/360).  A ledger table cannot be distributed
+(`KS016`); a local ledger table as the target of a statement that reads distributed tables keeps its chain rules (the capture trigger
+fires once for each changed row, an append-only table still refuses the change, `ledger_verify` finds nothing: t/364).  A row-level
+security policy, a view as the target, `WITH CHECK OPTION` and a target written with the rights of another role are refused.
+
+*Refused, with the reason in the error.*  An `UPDATE` of the distribution column; a sub-select in an expression, a `WITH` clause, a
+`LATERAL` item, row locks; a whole row (`t.*` as a value, `s::text`) or a system column of a moved relation; a column of a moved relation
+whose type is not built in; any expression in the part that the groups run that is not a built-in immutable function or operator (a
+user function, `random()`, `now()`, `nextval()`: they cannot be shipped, as in 0.9); a read side of more than
+`write_from_max_source_bytes`; a statement from a parallel worker.
+
+**A local table is the target** and reads distributed tables (`UPDATE lt SET ... FROM d`, `DELETE FROM lt USING d`).  The statement
+runs on the node that has the table, with its triggers (a ledger table's capture trigger included); each distributed table that is
+read goes through a sub-select with `OFFSET 0` and the distributed scan (the way of a `MERGE` into a local table, shape M6), so
+PostgreSQL does not ask it for a row identifier.  The scan reads the table whole at that node: no restriction of the statement is
+pushed into it.
+
+**Not built.**  A reference table as the target of a statement that reads a distributed table ("... writes reference table and reads a
+distributed table is not supported yet": every node would have to run the statement over the same rows, which `MERGE` does for a
+source of one relation with `kingres_shard_merge_*`; the other shapes are not made).  A statement with a moved relation that the
+origin cannot read in one `SELECT` with its columns by name.
+
+Fault points: `wj_before_collect`, `wj_before_first_group`, `wj_between_groups`, `wj_before_commit` (and the points of the
+distributed commit).  Tests: `t/360` (equivalence with a single node), `t/361` (faults, moves, concurrency), `t/364` (a local target).
 
 ## Bulk writes through the row router (phase 2b, steps 3 and 4)
 
@@ -2056,6 +2156,133 @@ the elements of an array.
 
 Switch: `kingres_shard.enable_partial_aggregation` (on; `enable_pushdown` is the master switch).  `DEBUG1` says why a
 statement is not split.
+
+## Extension management (phase 15, version 0.10)
+
+The design is [extension-management-phase15.md](../../kingres/docs/design/extension-management-phase15.md) and [ADR 0029](../../kingres/docs/adr/0029-third-party-extensions-come-from-a-registry-and-are-installed-cluster-wide.md)
+(the ADR is still Proposed). Version 0.10 is the extension side of that design: increments 1, 2, 3b and the `add_node` part of the design. The control plane
+(`kingresd`, contract 0.35.0) calls it; a person with `psql` gets the same answers.
+
+**The registry** is compiled into the library (`src/ext_registry.h`, generated from `kingres/extensions/extensions.yaml` together with the Go copy that `kingresd` embeds;
+`kingres.extension_registry_version()` is its revision and `check_cluster` reports `registry_differs` when two nodes run another build). `kingres.supported_extensions`
+shows it: name, status (`supported`, `localOnly`, `refused`), placement, the versions of this major, the reason and the component a refused entry overlaps, the features it locks and
+the features it needs free. The registry that is shipped has `plpgsql`, `pg_stat_statements` and the refused entries only; the owner approves every other entry.
+
+**The check at `CREATE EXTENSION`** is made in the ProcessUtility hook before any script runs, in a database where `kingres_shard` is installed, for every role and not in a session
+of another node (the origin has checked): `KE001` for an extension or a version that the registry does not list, `KE002` for a refused one (Citus, TimescaleDB, `pg_partman`, `pglogical`,
+a second columnar engine), also for the names that a refused entry refuses with `*` (`citus_*`). `ALTER EXTENSION ... UPDATE TO` checks the version the same way (an extension that was
+there before the registry may still be updated on its node), and `DROP EXTENSION ... CASCADE` of a listed extension is `KE008` (no cascade). The five extensions of KingresDB itself are not checked.
+`SET kingres_shard.allow_unlisted_extensions = on` (`SUSET`, off, never set by `kingresd`) lets a superuser make an **unlisted** extension on this node only: it is `unmanaged`, not copied, upgraded
+or shipped, and `check_cluster` reports `extension_unmanaged` for it. It never lets a refused extension through. The SQLSTATEs of the class `KE` are never to be repeated: the same statement gives the same answer
+until the cluster or the registry changes.
+
+| SQLSTATE | Meaning |
+|---|---|
+| `KE001` | not in the registry, or a version that is not listed for this major |
+| `KE002` | refused (the reason and the component it overlaps are in the message and the detail) |
+| `KE003` | the nodes do not agree: at `CREATE EXTENSION` or `ALTER EXTENSION ... UPDATE` a node lacks the version or has another one, a new node has the extension at another version, or the library files of a standby differ; nothing was changed on any node |
+| `KE004` | a prerequisite of a node is missing: a preload library that is not loaded, or the files of a managed extension on a new node or a standby (`add_node`) |
+| `KE005` | a use that its class refuses: the table-level rules below, and a schema (named by SCHEMA) in which a role other than the installer and the superusers can create objects |
+| `KE006` | the extension cannot be switched on: the database uses a feature that it needs free |
+| `KE007` | a KingresDB action is refused: an extension locks the feature |
+| `KE008` | the extension is used by objects (never a cascade) |
+
+### The table-level rules of the classes (increment 3)
+
+`create_distributed_table` and `create_reference_table` (and their concurrent forms) refuse with `KE005`, before anything is changed, a table that uses an extension against the rules of its class.
+The checks are the rows `distribution_column_type`, `extension_placement`, `access_method`, `unique_through_access_method`, `table_access_method` and `partman_parent` of
+`kingres.table_change_report('distribute' | 'distribute_reference', ...)`; `internal_raise_blockers` raises them first, as one `KE005` that counts and lists them.
+
+- A distribution column whose type belongs to an extension needs the type in the registry's `distributionKeys`; other columns may have such types (an array, a domain, a range is resolved to the type of the extension).
+- A column type, a default that calls a function, or an index access method of an extension of placement `per-node` or `map-group` is refused (every node must have what the table names).
+- An index access method of an extension must be in the entry's `accessMethods`; a unique index or an exclusion constraint through it is refused (only btree and hash enforce uniqueness across buckets).
+- A table access method other than `heap` and `columnar` is refused, for the table and for each partition; the parent of a pg_partman set is refused.
+- Not looked at: tables of a distributed schema, the extensions of KingresDB itself, and expression indexes, partial-index predicates, CHECK constraints and triggers that call a function of an extension installed on one node only.  The pg_partman probe looks in the schema of the extension (or, without it, in a table `partman.part_config` that a superuser made) and refuses the table when the caller cannot read it.
+- `forwardedSettings` of an entry (for example `hnsw.ef_search`) are applied on the remote transaction with `SET LOCAL` whenever the local session has the setting, in the same place as the `TimeZone` (`sync_forwarded_settings` in `node_conn.c`), and again when the value changes.
+- `CREATE EXTENSION ... SCHEMA s` of a listed extension is refused (`KE005`) when `PUBLIC`, or a role other than the installer, the superusers and `pg_database_owner`, holds `CREATE` on `s`. The owner of the schema counts too (a role that owns it can plant objects and then revoke its own CREATE), `ALTER EXTENSION ... UPDATE` and unlisted extensions are looked at, and the event trigger asks again about the schema that the extension really has (one that the control file fixes, one made by CASCADE): `KE005`, nothing made.  The schema is held with a share lock while the statement checks it.  A schema that the installer found with such an owner or grant is refused for `ALTER EXTENSION ... UPDATE` too, which hits a `public` that came from PostgreSQL 14 or older and application-owned schemas; the guide (chapter 15) has the commands that fix them, and says that a `GRANT` between the check and the creation is met only by the event trigger, after the script has run. t/320 is the variant of t/252 for the statements that name an extension's functions: the shipped text is schema qualified and runs under `search_path = pg_catalog`.
+- `CREATE EXTENSION` of an extension that needs a preload library is refused with `KE004` on a server that has not loaded it (this server is asked first, every other primary before a statement is sent to it: nothing is changed on any node; standbys are met at their registration and by `check_cluster`).
+- A standby is checked at its registration (`add_node(..., 'standby')`): the version of every managed extension that is not placed on the map group only must be available there (`KE004`), the libraries (`kingres.internal_ext_package`, the SHA-256 of each library file that the extension's functions name) must be the same files as on the registering node (`KE003`), and every library that the primary of its group preloads must be in its `shared_preload_libraries` (`KE004`). A standby that cannot be reached is registered with a warning, as before; `check_cluster` reports `extension_package_differs` for it later. A library that the primary preloads is required of the standby only when it is `kingres_*` or needed by a managed extension; names are compared without `$libdir/` and the suffix.
+- `check_cluster()` adds `extension_library_not_loaded`, `preload_differs` and `hook_order_differs`; an extension of placement `map-group` is no longer reported as missing on the other nodes.
+- A lock of the feature `pushdown` turns the shipping of extension functions off (as `shippable_extensions = none`); the locks of the other features are checked inside their own extensions (see the READMEs of `kingres_timepart`, `kingres_columnar`, `kingres_ledger` and `kingres_sketch`).
+
+**On every node, in one transaction.** `CREATE EXTENSION`, `ALTER EXTENSION ... UPDATE` and `DROP EXTENSION` of a listed extension, typed or sent by `kingres.switch_extension_on(name, version, schema)`,
+`kingres.update_extension(name, version)` and `kingres.switch_extension_off(name)` (the three functions that `kingresd` calls; each answers one `jsonb` row), are made on the map group primary and then
+on every other active primary in the same two-phase transaction as the other DDL of the extension (`kingres.internal_ext_apply`, `src/ext_manage.c`). Every node is asked first whether the version
+is available there and what it has now (`KE003`), and for a drop whether anything depends on the extension there (`KE008`); only then is a statement sent, so a refusal leaves every node as it was. `KE003` and `KE008` name the node by its id; the address of the node is in the DETAIL for a superuser and in the server log for everybody (`t/311`). An
+extension that another one requires is made first (a cascade makes both). A node that cannot make it fails the whole statement and nothing is left behind (`t/301`). Placement `mapGroup` makes it on the map
+group primary only. The statement runs on the map group primary, like the other DDL; elsewhere it is refused with the hint that names the primary. A role that is not a superuser (a trusted extension) works the same:
+the registry row is written by `kingres.internal_ext_sync(name)`, which is `SECURITY DEFINER` and only mirrors `pg_extension` and the compiled registry into `kingres.extension_registry`.
+Who may make the other nodes follow: `kingres.internal_ext_apply` answers a superuser and the event triggers of an extension statement of the same transaction (for a create or an update the extension row must
+have been made or changed in that transaction; for a drop the statement is the proof), and nobody else (`42501`, `t/304`). A call of `switch_extension_on` or `switch_extension_off` that only repeats what this node
+has already done (the nodes that still lack the extension follow) is for superusers.
+
+**`kingres.extension_registry`** has one row per extension of the database that is not one of KingresDB's own: `name`, `version`, `schema_name`, `state` (`managed`, `unmanaged`; `partial` and
+`pending-removal` are reserved for the recovery of a commit that did not finish; `kingres.internal_ext_sync` does not overwrite or remove such a row for a login that is not a superuser, `t/310`), the features it locks and the reason. Every node has its own copy, written in the transaction of the DDL.
+`ALTER EXTENSION kingres_shard UPDATE TO '0.10'` records what is installed: listed extensions of a listed version as managed, the rest as unmanaged; nothing is refused or dropped.
+
+**`add_node`** of a primary makes every managed extension of the registry (placement other than `mapGroup`) on the new node first, in the order they were installed here, at the version and in the schema
+of this node, in one transaction of the new node, before any schema or table is staged (a column of a distributed table may use their types). A node that lacks the files is `KE004`, one that has the extension at another version is `KE003`;
+either has changed nothing but its own list of extensions. A standby gets the extensions by physical replication; its package check belongs to the control plane.
+
+**Trusted entries do not lock.** An entry that a database owner may install (`trustedOk`) cannot have `locks`: a role that is not a superuser would lock features of the whole cluster. The registry generator
+refuses such a file (`internal/extregistry`, `TestValidateRules`).
+
+**Feature sets and locks.** `kingres.feature_set` has one row per feature (`sharding`, `moves`, `timepart`, `columnar`, `ledger`, `sketch`, `pushdown`): `free`, `in_use` (the count and at most 20 names, read from
+the catalogues each time) or `locked` (by which extension and why); `kingres.feature_in_use(feature)` and `kingres.feature_locked(feature)` are the same for a program. The registry entry says which features an
+extension `locks` while it is installed in a database and which it `needsFree` before it may be switched on (`KE006`, with the objects in the detail and the remedy in the hint). The entry points of
+`kingres_shard` that use a feature ask `kingres.internal_feature_guard(feature)` first (`create_distributed_table`, `create_reference_table` and their `_concurrently` forms, `distribute_schema` for `sharding`;
+`move_bucket` and `split_bucket` for `moves`) and are refused with `KE007` while an extension locks it. The guard takes the share side of a lock that a switch-on takes exclusively (`kingres.internal_feature_lock`: a lock on an object of the extension, not an advisory lock, so no login can take it with
+`pg_advisory_lock`; the exclusive side is for the event triggers of the extension statements and for a superuser), so a distribution that runs while an extension is being switched on waits for it and then finds
+the lock (`t/302`). The wait is bounded: `kingres_shard.feature_lock_timeout` (`SUSET`, 30 s by default; a smaller `lock_timeout` of the session applies too) and the call then fails with `55P03` and the message
+"could not get the feature lock of this database within N ms" (`t/303`). A session that holds the lock for long (a transaction that called an action and stays open) holds the waiters up to that limit.
+**The check does not open.** When `kingres_shard` is installed and its schema is not closed any more (a superuser made `kingres` writable by others), `CREATE EXTENSION` and `ALTER EXTENSION` of an extension that is
+not KingresDB's own are refused (`55000`) instead of being let through as if there were no registry; `DROP EXTENSION` still works. The claim "this session was opened by another node" exempts a session from the check only when it
+is proved, or, on a node that is not part of a cluster and so has no secret to prove it with, when the session is a superuser's (`t/307`).
+
+**Getting rid of a refused extension.** A refused extension that is installed (it was made before the registry existed) can be dropped on every node: `kingres.switch_extension_off(name)` and a plain `DROP EXTENSION`
+both do it (with the dependents check of every node, never a cascade), although it can never be made or changed (`t/308`).
+
+**The proof and the shared lock (second review).** `kingres.internal_feature_lock`, `kingres.internal_ext_apply` and the guard are the hooks of the event triggers and the entry points, so they check who calls them.
+The exclusive lock and `internal_ext_apply` need a superuser or the proof that an extension statement has passed the hook and is about to have an effect: the hook sets it after every check (a `DROP EXTENSION IF EXISTS` of a
+name that is not there, a `CREATE EXTENSION IF NOT EXISTS` of one that is, a refused statement sets nothing), the event trigger of the statement clears it when it is done, and a sub-transaction that aborts clears it. The
+shared lock is taken only inside an entry point (or by a superuser); `kingres.internal_feature_guard` is not executable by PUBLIC (the entry points call it without a privilege). A role that makes an entry that locks
+features or needs a feature free (`locks`, `needsFree`) is refused unless it is a superuser, whatever the control file says about `trusted`. `DROP EXTENSION` of an unlisted extension with `CASCADE` does not take a managed
+extension that requires it (`KE008`). The untrusted-schema refusal covers `SET SCHEMA`, `ADD`, `DROP` and `DROP ... CASCADE` too. `add_node` makes the checks that need nothing of `kingres_shard` on the new node (major, collation,
+version where installed, roles) before it commits the managed extensions there. The messages of the node sessions of an extension operation name a node by its id for a role that is not a superuser, also when a connection fails.
+`check_cluster` reports `extension_check_failed` for a node that answered the base check and then failed the extension probes (`t/312`, `t/313`).
+
+**Residual (fourth review).** The proof is live from the check of the hook to the end of the statement, so an event trigger that an administrator created on `ddl_command_start`, `ddl_command_end` or `sql_drop`
+runs as the role of the statement while it is live; such a trigger that builds dynamic SQL from the names of objects would run that SQL as the role with the proof. Keep those triggers static. The proof is not for a
+script: an extension whose script runs as the role (`superuser = false`) cannot use it, because it is refused while an extension script runs; a nested extension statement does not take over the level of the
+outer proof (`t/315`).
+
+**The proof ends with its statement (third review).** The proof belongs to the sub-transaction level in which the statement runs: a caught error in an install script, which is a deeper sub-transaction that aborts,
+does not take it (a role that may make a trusted extension makes one whose script has a `DO ... EXCEPTION` block); the abort of its own level does. The ProcessUtility hook clears it when the statement has run or failed,
+whatever the event triggers did. An extension with `locks` or `needsFree` that a `CASCADE` makes for another one is for a superuser too. The messages about the major or the version of a node carry its id, not its
+address, for a role that is not a superuser. The share lock that a role holds after one call of an entry point lasts to the end of its transaction, as for every lock; a role that was granted an entry is trusted with that
+(`t/314`).
+
+**What is refused so that the nodes stay the same.** `ALTER EXTENSION ... SET SCHEMA` and `ALTER EXTENSION ... ADD` / `DROP` of a member on a listed extension would change this node only, so they are refused
+(`0A000`, hint: drop the extension and make it again); an extension that the registry does not list and that was made on one node only may still be changed there. `DROP SCHEMA ... CASCADE` and `DROP OWNED`
+drop an extension past the rule that nothing may depend on it, so they are refused when they would take a managed extension (`KE008`; the `sql_drop` trigger now fires for those tags), and the same goes for a refused one that
+is installed. `CREATE EXTENSION a CASCADE` that would make an extension that the registry does not list is `KE001` (with `kingres_shard.allow_unlisted_extensions` on it is made here as unmanaged) and one that it refuses
+is `KE002` (not `KE001`). `add_node` asks whether the new node already belongs to a cluster before it makes the managed extensions there (`t/306`).
+
+**Isolation.** The guard works because the statement after the lock wait reads what other sessions committed meanwhile. A `REPEATABLE READ` or `SERIALIZABLE` transaction reads from its old snapshot, so the entry points
+that are guarded (`create_distributed_table`, `create_reference_table`, their `_concurrently` forms, `distribute_schema`, `move_bucket`, `split_bucket`) and `CREATE EXTENSION` of an extension that has features it
+`needsFree` are refused in such a transaction with `25001` ("must run in a READ COMMITTED transaction") instead of running on a stale registry or a stale count (`t/305`). The other extension operations (an extension that
+needs nothing free, `DROP EXTENSION`, `ALTER EXTENSION ... UPDATE`) work at every level. The other features' entry points are in other extensions (`kingres_timepart`, `kingres_columnar`,
+`kingres_ledger`, `kingres_sketch`); they call `kingres.feature_locked(feature)` when their own change is made. The functions that are guarded are kept under another name (`internal_<name>_body`) and the old name
+is an entry point (`kingres_guarded_entry`, in `src/ext_manage.c`) with the same privileges: it asks the guard and then calls the body through the function manager, which does not test the privilege on the body.
+The bodies are closed to every role but the owner (the update revokes PUBLIC and every grantee of the old function from them), so a role that was granted EXECUTE on the old function cannot call the body and skip
+the guard, while a role that may call the entry point still gets through it and from it what it got before (`t/309`).
+
+`check_cluster` adds `extension_version_differs`, `extension_missing`, `extension_unmanaged`, `extension_partial` and `registry_differs` to its findings.
+
+**Tests.** The registry that is shipped has no extension that the seam could be shown with, so the tests use pure SQL fixtures (`t/fixtures/extension/kingres_fx_*`, found through `extension_control_path`) that the
+developer setting `kingres_shard.fixture_extensions` (postmaster level, empty by default, like `fault_injection`) makes part of the registry of a test node. `t/300_extension_registry.pl` (the view, `KE001`, `KE002`,
+the escape hatch, the exemptions, the record, `check_cluster`), `t/301_extension_cluster.pl` (create, update and drop everywhere, a cascade, placement, `KE003`, the roll back, `KE008`, a trusted role, `add_node`,
+the findings of `check_cluster`), `t/302_feature_locks.pl` (the feature set, `KE006`, `KE007` at every entry point, the release, the race), and the regression tests `catalog`, `security` and `upgrade`.
 
 ## Objects of extensions (phase 2b, step 8)
 
@@ -2384,12 +2611,14 @@ Read these first; each is a reviewed boundary, not an accident. The list was beg
   or into a reference table runs since phase 12: see "MERGE on distributed tables",
   which lists the shapes and what is still refused.)
 - **UPDATE ... FROM and DELETE ... USING that read a distributed table
-  and write another table** are refused ("UPDATE, DELETE and MERGE that read
+  and write another table** were refused in 0.9 ("UPDATE, DELETE and MERGE that read
   distributed table ... are not supported"): PostgreSQL asks for the row
-  identifier of every table it does not modify. `INSERT ... SELECT`,
-  `CREATE TABLE AS` and, since phase 12, a `MERGE` into a local table (shape M6,
-  which reads each distributed table of `USING` through a sub-select) can write an
-  ordinary table from a distributed one (S2-18).
+  identifier of every table it does not modify. Since 0.10 they run when the target
+  is a distributed table or a local table: see "UPDATE ... FROM and DELETE ... USING
+  that read other tables".  Still refused: a reference table as the target of a
+  statement that reads a distributed table.  (`INSERT ... SELECT`,
+  `CREATE TABLE AS` and, since phase 12, a `MERGE` into a local table, shape M6,
+  could already write an ordinary table from a distributed one, S2-18.)
 - **Nodes must agree.** `add_node()` refuses a node whose default collation,
   `LC_CTYPE`, collation provider or collation library version differs from the
   map group primary's, or that runs another version of the extension; a

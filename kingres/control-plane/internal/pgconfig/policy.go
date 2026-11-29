@@ -123,15 +123,17 @@ var refusedReason = map[string]instance.Reason{
 
 // refusedByPolicy are parameters refused although PostgreSQL does not hide them.
 var refusedByPolicy = map[string]instance.Reason{
-	"archive_mode":                  {Code: instance.ReasonUnsafe, Text: "archiving needs an archive command, which cannot be set here, and without one every WAL segment is kept until the disk is full; set it on the server."},
-	"restart_after_crash":           {Code: instance.ReasonUnsafe, Text: "with it off a crash leaves the instance down until someone starts it."},
-	"recovery_min_apply_delay":      {Code: instance.ReasonUnsafe, Text: "it delays a standby, and with it a failover and a synchronous commit."},
-	"max_slot_wal_keep_size":        {Code: instance.ReasonUnsafe, Text: "a small value invalidates the replication slot of a standby that lags; set it on the server."},
-	"fsync":                         {Code: instance.ReasonUnsafe, Text: "with it off a crash can corrupt a server that the cluster believes holds acknowledged commits."},
-	"full_page_writes":              {Code: instance.ReasonUnsafe, Text: "with it off a crash can corrupt a server that the cluster believes holds acknowledged commits."},
-	"kingres_shard.fault_injection": {Code: instance.ReasonDeveloper, Text: "a test hook of the sharding extension."},
-	"kingres_shard.forwarded":       {Code: instance.ReasonSessionInternal, Text: "set by the router on forwarded sessions."},
-	"kingres_shard.forward_token":   {Code: instance.ReasonSessionInternal, Text: "set by the router on forwarded sessions."},
+	"archive_mode":                            {Code: instance.ReasonUnsafe, Text: "archiving needs an archive command, which cannot be set here, and without one every WAL segment is kept until the disk is full; set it on the server."},
+	"restart_after_crash":                     {Code: instance.ReasonUnsafe, Text: "with it off a crash leaves the instance down until someone starts it."},
+	"recovery_min_apply_delay":                {Code: instance.ReasonUnsafe, Text: "it delays a standby, and with it a failover and a synchronous commit."},
+	"max_slot_wal_keep_size":                  {Code: instance.ReasonUnsafe, Text: "a small value invalidates the replication slot of a standby that lags; set it on the server."},
+	"fsync":                                   {Code: instance.ReasonUnsafe, Text: "with it off a crash can corrupt a server that the cluster believes holds acknowledged commits."},
+	"full_page_writes":                        {Code: instance.ReasonUnsafe, Text: "with it off a crash can corrupt a server that the cluster believes holds acknowledged commits."},
+	"kingres_shard.fault_injection":           {Code: instance.ReasonDeveloper, Text: "a test hook of the sharding extension."},
+	"kingres_shard.fixture_extensions":        {Code: instance.ReasonDeveloper, Text: "a developer setting of the sharding extension, for the tests of the extension registry."},
+	"kingres_shard.allow_unlisted_extensions": {Code: instance.ReasonUnsafe, Text: "it is the escape hatch of the extension registry: it lets a superuser make an extension that nobody tested, on one node only; a superuser sets it in SQL on that node, never from here."},
+	"kingres_shard.forwarded":                 {Code: instance.ReasonSessionInternal, Text: "set by the router on forwarded sessions."},
+	"kingres_shard.forward_token":             {Code: instance.ReasonSessionInternal, Text: "set by the router on forwarded sessions."},
 }
 
 // controlPlaneSettings are the parameters that change how every session of kingresd itself behaves

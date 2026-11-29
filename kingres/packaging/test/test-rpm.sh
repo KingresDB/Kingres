@@ -4,7 +4,8 @@
 #
 # kingres/packaging/test/test-rpm.sh
 #
-# Install the .rpm into a clean AlmaLinux 9 container (the RHEL 9 family) that runs systemd
+# Install the .rpm into a clean container of its target (AlmaLinux 9 or 10, Fedora; the dist tag
+# of the file name says which, rpm/targets.txt names the pinned base image) that runs systemd
 # as PID 1 and check the whole life cycle with a real database, as test-deb.sh does for the
 # Debian package:
 #   install     dependencies resolve from the distribution; the install itself needs no
@@ -34,7 +35,7 @@
 # Usage:
 #   test-rpm.sh --rpm FILE (--other-rpm FILE | --without-other-major) [--upgrade-rpm FILE] [--keep]
 #
-#   --rpm FILE        the package to test; its name (kingres-pg18-0.1.0-1.el9.x86_64.rpm) says
+#   --rpm FILE        the package to test; its name (kingres-pg18-0.2.0-1.el10.x86_64.rpm) says
 #                     which PostgreSQL major the test expects everywhere else
 #   --other-rpm FILE  the package of the OTHER major, for the tests that it is refused (with
 #                     data present, after removal, and from a leftover data directory) and
@@ -42,10 +43,16 @@
 #   --without-other-major  do not run those tests (they are then reported as not run)
 #   --upgrade-rpm FILE  the same package with a higher release (build-rpm.sh --revision 2),
 #                     to test an upgrade; without it the upgrade is reported as not run
-#   --keep            leave the container running (name kingres-rpm-test)
+#   --keep            leave the container running (name kingres-rpm-test-<target>-pg<major>)
 #
 # The container needs --privileged and the host cgroup namespace to run systemd; it is
-# removed at the end unless --keep is given.  The image is kingres-rpm-test:systemd.  Needs docker.
+# removed at the end unless --keep is given.  The container is kingres-rpm-test-<target>-pg<major>, the image kingres-rpm-test:systemd-<target>; the
+# environment variable KINGRES_RPM_TEST_NAME (default kingres-rpm-test) replaces the name of the
+# container and the repository of the image.  Needs docker.
+#
+# The file name decides the target: kingres-pg18-0.2.0-1.el10.x86_64.rpm is tested on the el10
+# line of rpm/targets.txt.  Every target is a different system (the package manager is dnf 4 on
+# el9 and el10, dnf5 on Fedora), so what is checked is the same and what is run is the target's own.
 
 # The test commands are single-quoted on purpose: they run inside the container.
 # shellcheck disable=SC2016
@@ -93,8 +100,18 @@ if [ "${no_other}" -eq 0 ]; then
     other_pkg="kingres-pg${other_major}"
 fi
 
-name=kingres-rpm-test
-image=kingres-rpm-test:systemd
+# The target is the dist tag of the file name (.el9, .el10, .fc45); its line of rpm/targets.txt
+# gives the pinned base image of the test host.
+target="${rpm_vr##*.}"
+read -r _ target_dist target_image _ <<<"$(awk -v t="${target}" '$1 == t {print; exit}' "${here}/../rpm/targets.txt")"
+[ -n "${target_image:-}" ] || { echo "test-rpm.sh: the dist tag of ${rpm_file} (${target}) is not a target of rpm/targets.txt" >&2; exit 2; }
+repo_name="${KINGRES_RPM_TEST_NAME:-kingres-rpm-test}"
+# one container per target and major, so that runs of different targets can go side by side
+name="${repo_name}-${target}-pg${major}"
+image="${repo_name}:systemd-${target}"
+# The login shell of the service user: /sbin/nologin on el9 (as before the other targets), /usr/sbin/nologin where /sbin is a link by design.
+nologin=/usr/sbin/nologin
+if [ "${target}" = el9 ]; then nologin=/sbin/nologin; fi
 tmp="$(mktemp -d)"
 x() { docker exec "${name}" "$@"; }
 sh_() { docker exec "${name}" bash -c "$1" "${@:2}"; }
@@ -125,8 +142,8 @@ rpm_state() { if x rpm -q "$1" >/dev/null 2>&1; then x rpm -q --qf '%{VERSION}-%
 setup_state() { x curl -fsS http://127.0.0.1:8091/api/v1/setup/state | sed -n 's/^{"state":"\([a-z]*\)".*/\1/p'; }
 
 # ------------------------------------------------------------ the container
-note "starting a clean AlmaLinux 9 with systemd"
-docker build --quiet --file "${here}/Dockerfile.systemd-rpm" --tag "${image}" "${here}" >/dev/null
+note "starting a clean ${target} (${target_image}) with systemd"
+docker build --quiet --file "${here}/Dockerfile.systemd-rpm" --build-arg "BASE_IMAGE=${target_image}" --tag "${image}" "${here}" >/dev/null
 docker run --detach --name "${name}" --privileged --cgroupns=host \
     --volume /sys/fs/cgroup:/sys/fs/cgroup:rw --tmpfs /run --tmpfs /run/lock \
     "${image}" >/dev/null
@@ -137,24 +154,25 @@ for _ in $(seq 1 60); do
 done
 check "systemd is PID 1 and running (state: ${s:-unknown})" test -n "${s:-}" -a "${s:-}" != offline
 x cat /etc/os-release | sed -n 's/^PRETTY_NAME=//p'
-docker cp "${rpm_file}" "${name}:/tmp/kingres.rpm"
-if [ "${no_other}" -eq 0 ]; then docker cp "${other_rpm}" "${name}:/tmp/kingres-other.rpm"; fi
-docker cp "${here}/pg-smoke.sh" "${name}:/tmp/pg-smoke.sh"
+# /var/tmp, not /tmp: Fedora mounts a tmpfs on /tmp at boot, which hides what docker cp wrote there
+docker cp "${rpm_file}" "${name}:/var/tmp/kingres.rpm"
+if [ "${no_other}" -eq 0 ]; then docker cp "${other_rpm}" "${name}:/var/tmp/kingres-other.rpm"; fi
+docker cp "${here}/pg-smoke.sh" "${name}:/var/tmp/pg-smoke.sh"
 
 # ---------------------------------------------------------------- install
 note "install"
 # The packages the RPM needs are fetched first (the distribution's repositories), then the
 # network is cut and the RPM is installed from the cache: nothing in the installation (the
 # package manager, the scriptlets, the first start of the service) may need the network.
-if x dnf -y install --downloadonly /tmp/kingres.rpm >"${tmp}/download.log" 2>&1; then
+if x dnf -y install --downloadonly /var/tmp/kingres.rpm >"${tmp}/download.log" 2>&1; then
     pass "dnf downloads the RPM's dependencies from the distribution's repositories"
 else
     fail "dnf downloads the RPM's dependencies"
     tail -20 "${tmp}/download.log"
 fi
 docker network disconnect bridge "${name}" >/dev/null 2>&1 || true
-check "the container has no network now" sh_ '! curl -sS -m 5 -o /dev/null https://repo.almalinux.org/ 2>/dev/null'
-if x dnf -y --cacheonly install /tmp/kingres.rpm >"${tmp}/install.log" 2>&1; then
+check "the container has no network now (neither a name nor an address answers)" sh_ '! curl -sS -m 5 -o /dev/null https://github.com/ 2>/dev/null && ! curl -sS -m 5 -o /dev/null https://1.1.1.1/ 2>/dev/null'
+if x dnf -y --cacheonly install /var/tmp/kingres.rpm >"${tmp}/install.log" 2>&1; then
     pass "dnf install of the package (no network)"
 else
     fail "dnf install of the package (no network)"
@@ -177,7 +195,7 @@ check_eq "the build time of the package is the SOURCE_DATE_EPOCH of the build (t
 check_eq "the build host in the package is the fixed name" kingres-build "$(x rpm -q --qf '%{BUILDHOST}' "${pkg}")"
 check_eq "the server's major is the one in the package name" "${major}" \
     "$(x /opt/kingres/bin/postgres --version | sed -n 's/^postgres (PostgreSQL) \([0-9][0-9]*\).*/\1/p')"
-check_eq "system user (uid below 1000, nologin)" "yes /sbin/nologin /var/lib/kingres" \
+check_eq "system user (uid below 1000, nologin)" "yes ${nologin} /var/lib/kingres" \
     "$(sh_ 'u=$(getent passwd kingres); uid=$(echo "$u" | cut -d: -f3); [ "$uid" -lt 1000 ] && echo -n "yes " ; echo "$u" | cut -d: -f7,6 | awk -F: "{print \$2, \$1}"')"
 check_eq "group exists" kingres "$(x getent group kingres | cut -d: -f1)"
 check_eq "data directory" "750 kingres kingres" "$(x stat -c '%a %U %G' /var/lib/kingres)"
@@ -237,6 +255,12 @@ check "no /usr/bin/psql was installed by the package" sh_ "! rpm -ql ${pkg} | gr
 check "no linked name without the prefix (other than kingresd)" \
     sh_ "[ -z \"\$(rpm -ql ${pkg} | grep '^/usr/bin/' | grep -v '^/usr/bin/kingres')\" ]"
 check "man pages are in the package" sh_ "rpm -ql ${pkg} | grep -q man8/kingresd.8.gz && rpm -ql ${pkg} | grep -q man1/kingres-psql.1.gz"
+check "kingres-cli runs" sh_ 'kingres-cli version | grep -q "^kingres-cli "'
+check "kingres-cli is the file of /opt/kingres/bin, linked from /usr/bin, and both belong to the package" sh_ \
+    "[ \"\$(readlink /usr/bin/kingres-cli)\" = /opt/kingres/bin/kingres-cli ] && [ -x /opt/kingres/bin/kingres-cli ] && rpm -qf /usr/bin/kingres-cli | grep -q ^${pkg}-${rpm_vr}\.x86_64 && rpm -qf /opt/kingres/bin/kingres-cli | grep -q ^${pkg}-${rpm_vr}\.x86_64"
+check "every manual page of the commands is installed, has a NAME and a text (kingres-cli(1) included)" sh_ \
+    'for p in "1 kingres-cli" "1 kingres-verify" "8 kingresd" "1 kingres-psql"; do set -- $p; f=/usr/share/man/man$1/$2.$1.gz; zcat "$f" | grep -q "^\.SH NAME" || { echo "no page $f"; exit 1; }; [ "$(zcat "$f" | wc -c)" -gt 200 ] || { echo "short page $f"; exit 1; }; done'
+check "the kingres-cli manual page is owned by the package" sh_ "rpm -qf /usr/share/man/man1/kingres-cli.1.gz | grep -q ^${pkg}-${rpm_vr}\.x86_64"
 check "rpm -V finds nothing changed in the package's files (the data directory and settings aside)" sh_ \
     "! rpm -V ${pkg} | grep -v ' c /etc/kingres/' | grep -q ."
 
@@ -245,7 +269,10 @@ check_extension_files "package" docker exec "${name}"
 check_licence_files "package" docker exec "${name}"
 check "the licence files are marked as licence files by rpm" sh_ "rpm -qL ${pkg} | grep -qx /usr/share/doc/kingres/AGPL-3.0.txt && rpm -qL ${pkg} | grep -qx /usr/share/doc/kingres/copyright"
 check "the copyright file covers README.rpm" sh_ "grep -q 'usr/share/doc/kingres/README.rpm' /usr/share/doc/kingres/copyright"
-smoke="$(docker exec "${name}" runuser -u kingres -- bash /tmp/pg-smoke.sh /tmp/smoke 2>&1 || true)"
+case "${target}" in el9) readme_title="RHEL 9 family" ;; el10) readme_title="RHEL 10 family" ;; fc*) readme_title="Fedora ${target#fc}" ;; *) readme_title="${target}" ;; esac
+check "README.rpm names the system of this target in its title" sh_ 'head -1 /usr/share/doc/kingres/README.rpm | grep -qF "$1"' _ "${readme_title}"
+check "README.rpm names the dist tag of this target and no other" sh_ 'grep -q "\.$1\.x86_64\.rpm" /usr/share/doc/kingres/README.rpm && ! grep -oE "\.(el9|el10|fc[0-9]+)\.x86_64\.rpm" /usr/share/doc/kingres/README.rpm | grep -qv "^\.$1\."' _ "${target}"
+smoke="$(docker exec "${name}" runuser -u kingres -- bash /var/tmp/pg-smoke.sh /var/tmp/smoke 2>&1 || true)"
 echo "${smoke}"
 check_smoke_output "package" "${major}" "${smoke}"
 
@@ -355,13 +382,13 @@ if [ -n "${upgrade_rpm}" ] && [ "${node_down}" -eq 0 ]; then
     note "upgrade to the next release with data present"
     read -r up_major up_vr <<<"$(parse_name "${upgrade_rpm}")"
     check "the upgrade package is the same major and a different release" test "${up_major}" = "${major}" -a "${up_vr}" != "${rpm_vr}"
-    docker cp "${upgrade_rpm}" "${name}:/tmp/kingres2.rpm"
+    docker cp "${upgrade_rpm}" "${name}:/var/tmp/kingres2.rpm"
     sh_ 'echo "# local change" >>/etc/kingres/kingresd.env'
     env_modified=1
     # A service that was stopped on purpose stays stopped over an upgrade (try-restart).
     x systemctl stop kingres
     check_eq "service stopped for maintenance before the upgrade" inactive "$(x systemctl is-active kingres || true)"
-    check "dnf install of the next release" x dnf -y install /tmp/kingres2.rpm
+    check "dnf install of the next release" x dnf -y install /var/tmp/kingres2.rpm
     check_eq "version after upgrade" "${up_vr}" "$(rpm_state "${pkg}")"
     check_eq "only one release of the package is installed" 1 "$(x rpm -q "${pkg}" | wc -l)"
     check_eq "a service that was stopped stays stopped over the upgrade" inactive "$(x systemctl is-active kingres || true)"
@@ -372,7 +399,7 @@ if [ -n "${upgrade_rpm}" ] && [ "${node_down}" -eq 0 ]; then
     wait_for "database is back after the upgrade" 60 db_up
     # A running service is restarted by an upgrade (a reinstall of the same package runs the same scriptlets).
     pm_before_up="$(postmaster_pid)"
-    check "dnf reinstall of the next release while the service runs" x dnf -y reinstall /tmp/kingres2.rpm
+    check "dnf reinstall of the next release while the service runs" x dnf -y reinstall /var/tmp/kingres2.rpm
     check_eq "service active after the reinstall" active "$(x systemctl is-active kingres)"
     wait_ready
     wait_for "database is back after the restart" 60 db_up
@@ -402,7 +429,7 @@ else
     pm_before="$(postmaster_pid)"
     svc_before="$(x systemctl is-active kingres || true)"
     info_before="$(x sha256sum /opt/kingres/share/BUILD-INFO)"
-    if x dnf -y install /tmp/kingres-other.rpm >"${tmp}/other-install.log" 2>&1; then
+    if x dnf -y install /var/tmp/kingres-other.rpm >"${tmp}/other-install.log" 2>&1; then
         fail "dnf install of the package of the other major was accepted"
     else
         pass "dnf install of the package of the other major fails"
@@ -425,7 +452,7 @@ else
         echo "NOT RUN  the API and the data after the refusal (the service does not come up, there is no cluster)"
     fi
     check "rpm -i of the same package is refused the same way" \
-        sh_ '! rpm -i /tmp/kingres-other.rpm >/tmp/other-rpm.log 2>&1 && grep -qi "conflict" /tmp/other-rpm.log'
+        sh_ '! rpm -i /var/tmp/kingres-other.rpm >/var/tmp/other-rpm.log 2>&1 && grep -qi "conflict" /var/tmp/other-rpm.log'
     check_eq "installed version is still unchanged" "${cur_version}" "$(rpm_state "${pkg}")"
 fi
 
@@ -453,7 +480,7 @@ fi
 
 if [ "${no_other}" -eq 0 ]; then
     note "the package of PostgreSQL ${other_major} is refused after a removal that kept the data"
-    if x dnf -y install /tmp/kingres-other.rpm >"${tmp}/other-removed.log" 2>&1; then
+    if x dnf -y install /var/tmp/kingres-other.rpm >"${tmp}/other-removed.log" 2>&1; then
         fail "the package of the other major was accepted over the data of a removed package"
     else
         pass "the package of the other major is refused over the data of a removed package"
@@ -468,7 +495,7 @@ fi
 
 if [ "${node_down}" -eq 0 ]; then
 note "reinstall after remove: the cluster comes back"
-check "dnf install again" x dnf -y install /tmp/kingres.rpm
+check "dnf install again" x dnf -y install /var/tmp/kingres.rpm
 wait_ready
 wait_for "database is back" 60 db_up
 check_eq "node state: no wizard" clustered "$(setup_state)"
@@ -497,7 +524,7 @@ check "the document directory is gone" sh_ '! test -e /usr/share/doc/kingres'
 if [ "${no_other}" -eq 0 ]; then
     note "a data directory of PostgreSQL ${major} left behind refuses the package of PostgreSQL ${other_major}, even when no package is installed"
     sh_ "mkdir -p /var/lib/kingres/instances/1/pgdata && echo ${major} >/var/lib/kingres/instances/1/pgdata/PG_VERSION"
-    if x dnf -y install /tmp/kingres-other.rpm >"${tmp}/other-data.log" 2>&1; then
+    if x dnf -y install /var/tmp/kingres-other.rpm >"${tmp}/other-data.log" 2>&1; then
         fail "the package of the other major was accepted over a data directory of this major"
     else
         pass "the package of the other major is refused over a data directory of this major"
@@ -508,7 +535,7 @@ if [ "${no_other}" -eq 0 ]; then
     sh_ 'rm -rf /var/lib/kingres'
 
     note "the package of PostgreSQL ${other_major} installs on a system without KingresDB data"
-    if x dnf -y install /tmp/kingres-other.rpm >"${tmp}/other-clean.log" 2>&1; then
+    if x dnf -y install /var/tmp/kingres-other.rpm >"${tmp}/other-clean.log" 2>&1; then
         pass "dnf install of the other major after the data was removed"
     else
         fail "dnf install of the other major after the data was removed"
@@ -523,7 +550,7 @@ if [ "${no_other}" -eq 0 ]; then
         x journalctl -u kingres --no-pager -n 25 2>&1 | cut -c1-220
     fi
     check_eq "setup state" uninitialized "$(setup_state)"
-    if x dnf -y install /tmp/kingres.rpm >"${tmp}/back.log" 2>&1; then
+    if x dnf -y install /var/tmp/kingres.rpm >"${tmp}/back.log" 2>&1; then
         fail "the package of the first major was accepted over the other"
     else
         pass "the package of the first major is refused in turn"

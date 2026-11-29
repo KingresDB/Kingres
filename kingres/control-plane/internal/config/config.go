@@ -137,6 +137,10 @@ type Config struct {
 	MaxImportBytes int64
 	// HA are the settings of high availability (see ha.go).
 	HA HAConfig
+	// ExtensionsAllowUnlisted is the escape hatch of phase 15 (provisional): an extension that the registry does not list is accepted as unsupported. It is read
+	// from the config file only (never from a flag or the environment), is off by default and needs a restart to change. It never overrides a refused entry or a
+	// lock; every use is audited and the cluster status shows unsupported.
+	ExtensionsAllowUnlisted bool
 }
 
 // setting describes one configuration key.
@@ -151,6 +155,8 @@ type setting struct {
 	secret bool
 	// apply parses a string value into the config.
 	apply func(c *Config, v string) error
+	// fileOnly says that the key is read from the config file only: there is no flag and an environment variable is an error.
+	fileOnly bool
 }
 
 func str(dst func(*Config) *string) func(*Config, string) error {
@@ -286,6 +292,15 @@ var settings = []setting{
 			c.AllowRemoteSetup = b
 			return nil
 		}},
+	{key: "extensions-allow-unlisted", env: "KINGRES_EXTENSIONS_ALLOW_UNLISTED", fileOnly: true, usage: "config file only: true accepts extensions that the registry does not list as unsupported (default false; a restart changes it; it never overrides a refused extension or a lock)",
+		apply: func(c *Config, v string) error {
+			b, err := strconv.ParseBool(v)
+			if err != nil {
+				return fmt.Errorf("invalid boolean %q", v)
+			}
+			c.ExtensionsAllowUnlisted = b
+			return nil
+		}},
 	{key: "metrics-token", env: "KINGRES_METRICS_TOKEN", secret: true, usage: "bearer token that may scrape /metrics (default none: a session token of a kingres_stats account is required)",
 		apply: str(func(c *Config) *string { return &c.MetricsToken })},
 	{key: "internal-listen", env: "KINGRES_INTERNAL_LISTEN", usage: "host:port of the mutual-TLS listener of the internal server-to-server API (empty: off)",
@@ -376,6 +391,9 @@ func Load(args []string, env Env, usageOut io.Writer) (Config, error) {
 	configFile := fs.String("config", "", "path of a JSON config file (env KINGRES_CONFIG)")
 	flagVals := make(map[string]*string, len(settings))
 	for _, s := range settings {
+		if s.fileOnly {
+			continue
+		}
 		flagVals[s.key] = fs.String(s.key, "", s.usage+" (env "+s.env+")")
 	}
 	if err := fs.Parse(args); err != nil {
@@ -399,6 +417,12 @@ func Load(args []string, env Env, usageOut io.Writer) (Config, error) {
 		}
 	}
 	for _, s := range settings {
+		if s.fileOnly {
+			if v, ok := env(s.env); ok && v != "" {
+				return Config{}, fmt.Errorf("environment %s: the setting %s is read from the config file only", s.env, s.key)
+			}
+			continue
+		}
 		if v, ok := env(s.env); ok && v != "" {
 			if err := s.apply(&cfg, v); err != nil {
 				return Config{}, fmt.Errorf("environment %s: %w", s.env, err)
@@ -406,7 +430,7 @@ func Load(args []string, env Env, usageOut io.Writer) (Config, error) {
 		}
 	}
 	for _, s := range settings {
-		if set[s.key] {
+		if !s.fileOnly && set[s.key] {
 			if err := s.apply(&cfg, *flagVals[s.key]); err != nil {
 				return Config{}, fmt.Errorf("flag -%s: %w", s.key, err)
 			}

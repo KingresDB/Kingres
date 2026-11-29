@@ -1556,3 +1556,18 @@ Some files do not run everywhere, and say why when they are skipped:
   no `/proc`.
 
 `perf/perf.sh` measures size and scan time against heap.
+
+## The feature lock
+
+When `kingres_shard` 0.10 is installed in the database and an extension that it manages locks the feature `columnar`
+(`kingres.feature_locked('columnar')` names it; design/extension-management-phase15.md, "Feature sets and mutual locks"), the creation of a columnar relation refuses with SQLSTATE `KE007` (the extension named in the message, its reason in the DETAIL, the remedy in the HINT). Without
+`kingres_shard`, or before its 0.10, nothing is locked. The check (`src/feature_guard.h`, the same file in `kingres_columnar`,
+`kingres_ledger`, `kingres_sketch` and `kingres_shard`) reads `kingres.extension_registry` directly: it needs no SQL function, no
+privilege on the schema and no new version of the extension, and, when `kingres_shard` is installed, the guard of an entry point takes its shared feature lock first (held to the end of the transaction), so the switch-on of an
+extension that needs the feature free waits for the action and then sees what it made (`KE006`). It trusts only the table that `kingres_shard` made: the schema and the table
+must belong to a superuser, the table must be an ordinary table and its columns must have the types of `kingres.extension_registry`; a table of that name that anything else
+made is ignored, so it can neither lock nor crash.
+
+The relations that are refused are those that get new storage: `CREATE TABLE ... USING columnar`, `ALTER TABLE ... SET ACCESS METHOD columnar`, and the copy that a rewrite of a columnar table makes (`VACUUM FULL`, `CLUSTER`, `ALTER TABLE ... ALTER COLUMN TYPE`); a `pg_restore` of columnar tables into a database where the feature is locked fails the same way.
+
+A columnar table that exists stays readable, writable and can be truncated while the feature is locked.

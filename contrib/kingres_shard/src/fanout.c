@@ -91,9 +91,13 @@
 #define FO_KIND_MERGE			2	/* a colocated MERGE, shipped whole (phase 12, design 7.3) */
 #define FO_KIND_MERGE_ROUTED	3	/* a MERGE whose source the origin reads and routes (design 7.4) */
 #define FO_KIND_MERGE_REF		4	/* a MERGE into a reference table (M4, M5): the same statement on every node (design 7.5) */
+#define FO_KIND_WRITE_JOIN		5	/* an UPDATE ... FROM or DELETE ... USING of a distributed table, shipped whole (write_from.c) */
+#define FO_KIND_WRITE_JOIN_ROUTED	6	/* the same, the read side read here and sent to the groups (write_from.c) */
 
 /* A write to a distributed table that every group runs, and whose relations are checked again when it starts. */
-#define FO_IS_DIST_WRITE(k) ((k) == FO_KIND_INSERT_SELECT || (k) == FO_KIND_MERGE || (k) == FO_KIND_MERGE_ROUTED)
+#define FO_IS_DIST_WRITE(k) ((k) == FO_KIND_INSERT_SELECT || (k) == FO_KIND_MERGE || (k) == FO_KIND_MERGE_ROUTED || \
+							 (k) == FO_KIND_WRITE_JOIN || (k) == FO_KIND_WRITE_JOIN_ROUTED)
+#define FO_IS_WRITE_JOIN(k) ((k) == FO_KIND_WRITE_JOIN || (k) == FO_KIND_WRITE_JOIN_ROUTED)
 #define FO_IS_MERGE(k) ((k) == FO_KIND_MERGE || (k) == FO_KIND_MERGE_ROUTED)
 /* the points merge_before_first_group, merge_between_groups and merge_before_commit fire for every MERGE that goes to several nodes */
 #define FO_FIRES_MERGE_POINTS(k) (FO_IS_MERGE(k) || (k) == FO_KIND_MERGE_REF)
@@ -103,6 +107,7 @@
 #define FO_MI_NCOLS			1
 #define FO_MI_FIRST_PARAM	2
 #define FO_MI_NO_SKIP		3
+#define FO_MI_BROADCAST		4	/* an UPDATE ... FROM with no key to route by: every group gets every row (only in the list of a FO_IS_WRITE_JOIN kind) */
 
 /*
  * The mark of the local part that is about to run through SPI (design 4.4, review P2B-01).
@@ -537,6 +542,20 @@ kingres_shard_make_merge_plan(Query *parse, char *sql, List *targets, int64 plac
 {
 	return make_fanout_plan(parse, sql, targets, true, relids, NIL,
 							mergeinfo == NIL ? FO_KIND_MERGE : FO_KIND_MERGE_ROUTED, place, mergeinfo);
+}
+
+/*
+ * The plan of an UPDATE ... FROM or DELETE ... USING of a distributed table (write_from.c): colocated when mergeinfo is NIL
+ * (every group runs the text over its own buckets), else the read side is read here and routed or sent whole to every group
+ * (mergeinfo: the SELECT that reads it, the number of shipped columns, the number of the first array parameter, 0, whether
+ * every group gets every row).
+ */
+PlannedStmt *
+kingres_shard_make_write_join_plan(Query *parse, char *sql, List *targets, int64 place, List *relids,
+								   List *mergeinfo)
+{
+	return make_fanout_plan(parse, sql, targets, true, relids, NIL,
+							mergeinfo == NIL ? FO_KIND_WRITE_JOIN : FO_KIND_WRITE_JOIN_ROUTED, place, mergeinfo);
 }
 
 /*
@@ -1202,12 +1221,15 @@ run_all(KsFanoutState *s)
 		List	   *gids = NIL;
 
 		/* the window between the check of the placement at the start and the read of the source (review P12M-03) */
-		kingres_shard_fault_point("merge_before_collect");
+		kingres_shard_fault_point(FO_IS_WRITE_JOIN(s->kind) ? "wj_before_collect" : "merge_before_collect");
 		foreach(lc, s->targets)
 			gids = lappend_int(gids, ((KsFanTarget *) lfirst(lc))->group_id);
+		/* an UPDATE ... FROM with no key to route by: the colocation group 0 makes the collector keep one share that every group gets */
 		shares = kingres_shard_merge_collect(strVal(list_nth(s->mergeinfo, FO_MI_SOURCE_SQL)), params,
 											 intVal(list_nth(s->mergeinfo, FO_MI_NCOLS)),
-											 s->colocation_id, gids, estate->es_query_cxt);
+											 (FO_IS_WRITE_JOIN(s->kind) && list_length(s->mergeinfo) > FO_MI_BROADCAST &&
+											  intVal(list_nth(s->mergeinfo, FO_MI_BROADCAST)) != 0) ? 0 : s->colocation_id,
+											 gids, estate->es_query_cxt, FO_IS_WRITE_JOIN(s->kind));
 	}
 
 	foreach(lc, s->targets)
@@ -1238,6 +1260,8 @@ run_all(KsFanoutState *s)
 			kingres_shard_fault_point("insel_before_group");
 		if (FO_FIRES_MERGE_POINTS(s->kind))
 			kingres_shard_fault_point(nran == 0 ? "merge_before_first_group" : "merge_between_groups");
+		if (FO_IS_WRITE_JOIN(s->kind))
+			kingres_shard_fault_point(nran == 0 ? "wj_before_first_group" : "wj_between_groups");
 		nran++;
 
 		if (t->is_local)
@@ -1284,7 +1308,8 @@ run_all(KsFanoutState *s)
 				res = kingres_shard_exec_params(kc, s->sql, nparams, types, values, false);
 				if (res == NULL || (PQresultStatus(res) != PGRES_COMMAND_OK &&
 									PQresultStatus(res) != PGRES_TUPLES_OK))
-					kingres_shard_fragment_error(kc, res, FO_IS_MERGE(s->kind) ? "MERGE" : "colocated INSERT ... SELECT");
+					kingres_shard_fragment_error(kc, res, FO_IS_MERGE(s->kind) ? "MERGE" :
+												 FO_IS_WRITE_JOIN(s->kind) ? "UPDATE ... FROM or DELETE ... USING" : "colocated INSERT ... SELECT");
 			}
 			else
 				res = kingres_shard_exec_params(kc, s->sql, nparams, types, values, true);
@@ -1319,6 +1344,8 @@ run_all(KsFanoutState *s)
 	/* the groups have all run; the transaction commits (two-phase when several groups wrote) after this */
 	if (FO_FIRES_MERGE_POINTS(s->kind))
 		kingres_shard_fault_point("merge_before_commit");
+	if (FO_IS_WRITE_JOIN(s->kind))
+		kingres_shard_fault_point("wj_before_commit");
 
 	/*
 	 * The map version rule (design/shard-phase4.md): a write to a distributed
@@ -1444,6 +1471,17 @@ fo_explain_scan(CustomScanState *node, List *ancestors, ExplainState *es)
 	else if (s->kind == FO_KIND_MERGE_ROUTED)
 	{
 		ExplainPropertyText("Pushed", "MERGE with a routed source (this node reads the source and sends each row to the group of its key)", es);
+		ExplainPropertyText("Source SQL", flatten_sql(strVal(list_nth(s->mergeinfo, FO_MI_SOURCE_SQL))), es);
+	}
+	else if (s->kind == FO_KIND_WRITE_JOIN)
+		ExplainPropertyText("Pushed", "colocated UPDATE ... FROM / DELETE ... USING (every group owning a bucket of the target runs it over its own buckets)", es);
+	else if (s->kind == FO_KIND_WRITE_JOIN_ROUTED)
+	{
+		bool		bc = list_length(s->mergeinfo) > FO_MI_BROADCAST && intVal(list_nth(s->mergeinfo, FO_MI_BROADCAST)) != 0;
+
+		ExplainPropertyText("Pushed", bc ?
+							"UPDATE ... FROM / DELETE ... USING with a read side sent whole to every group (this node reads the other tables once)" :
+							"UPDATE ... FROM / DELETE ... USING with a read side routed by the distribution key (this node reads the other tables and sends each row to the group of its key)", es);
 		ExplainPropertyText("Source SQL", flatten_sql(strVal(list_nth(s->mergeinfo, FO_MI_SOURCE_SQL))), es);
 	}
 	ExplainPropertyInteger("Nodes", NULL, list_length(s->targets), es);

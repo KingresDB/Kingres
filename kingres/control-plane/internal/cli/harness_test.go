@@ -130,6 +130,12 @@ func (e *env) run(args ...string) (int, string, string) {
 func golden(t *testing.T, name, got string) {
 	t.Helper()
 	path := filepath.Join("testdata", "golden", name)
+	if _, err := os.Stat(filepath.Dir(path)); err != nil && !*update {
+		// A prebuilt test binary that runs outside the tree: run-integration.ps1 stages the files in KINGRES_TEST_BIN/cli-golden.
+		if bin := os.Getenv("KINGRES_TEST_BIN"); bin != "" {
+			path = filepath.Join(bin, "cli-golden", name)
+		}
+	}
 	if *update {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
