@@ -130,6 +130,7 @@ extern void kingres_shard_catalog_invalidate(void);
 extern void kingres_shard_trust_invalidate(void);
 extern void kingres_shard_trust_broadcast(void);
 extern void kingres_shard_require_catalog(void);
+extern bool kingres_shard_catalog_untrusted(void);
 extern int64 kingres_shard_catalog_generation(void);
 extern KsColocation *kingres_shard_coloc_copy(const KsColocation *coloc);
 extern KsColocation *kingres_shard_coloc_make(int colocation_id, int nbuckets, Oid dist_type, Oid collation,

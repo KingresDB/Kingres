@@ -8,6 +8,90 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-11-28 (branch p15-merge): phase 15 merged onto the released base
+
+### What was done
+
+- `p15-shard` (which holds `p15-cp` and `p15-web`) and `p15-design` merged into `kingres-18` after release 0.1.0. Conflicts kept both sides: the test list of `kingres_shard`, the task exclusions of the import and of the preload list, the allowed skips, the ADR index, the changelog, the contract changelog and checker.
+- **Renumbering.** REST contract **0.35.0** (192 operations, 153 paths; the placeholders 0.30.0 and 0.33.0 are gone from the files that phase 15 added: openapi, generated Go and console types, the contract checker, the README of the contract and of the control plane, the console, ops.ContractRevision). sysdb migration **0046** (0045 is the import exclusion of the release). `kingres_shard` 0.10 installs from the released 0.9 script, which is byte-identical to the tag (`git diff kingres-0.1.0-pg18 -- contrib/kingres_shard/kingres_shard--0.9.sql` is empty); the 0.10 install script was generated again from it, so every fix that kingres-18 made to the 0.9 pieces is in 0.10 (the old 0.10 script was built from the 0.9 text of the old base and lacked the move-start lock and the orphan blockers).
+- **Security rule.** The tasks, the preload topology and the feature use read the schema `kingres` only after `extguard` has found the extension and its schema trusted.
+- **Small findings.** The comment on `partition_method` is corrected for 0.10 only, by the generator. The two seconds of the confirmation question in `recovery.c` are intended (a no is kept for the next pass); the code says so. The configuration of the cluster refuses `allow_unlisted_extensions` and `fixture_extensions`. The cluster test of the preload order skips while the registry has no library outside the fixed head.
+- ADR 0029 accepted; the open questions of the design answered with the owner's decisions of 2026-11-25; the status of the increments is honest (3, the lock enforcement of the other extensions, 7, 8, 9 and 10 are not built; 11 is not planned).
+
+### How it was verified
+
+`kingres_shard` TAP 259 files (60 636 tests on 18, 60 686 on 19) and regress 26 of 26 on both majors; Go unit tests 72 packages (Windows) and 63 + 9 packages in WSL on both majors; Go integration of the extension, sysdb, task, rebalance, membership, instance, cluster, httpapi and kingresd packages on both majors; the whole clustertest package once per major (219 tests; failures were load and were rerun alone, see the report); console typecheck, lint, api:check, 2254 unit tests, build.
+
+---
+
+## 2026-11-24 (branch p15-shard): the security review of the extension side of phase 15, fixed
+
+Work after the first release; it is not merged into g2. The review (four medium and seven low findings, none critical or high) was by code reading; each finding has its commit, a test that fails before it and a mutant check.
+
+### What was done
+
+- **M1** the guard and the extension operations no longer use the advisory key `(1263353936, 1)` that any login can take: `kingres.internal_feature_lock` locks an object of the extension (exclusive side for superusers and the event triggers of an extension statement), the wait is bounded by `kingres_shard.feature_lock_timeout` (30 s) and fails with `55P03`. `t/303`.
+- **M2** `kingres.internal_ext_apply` answers superusers and the event triggers of an extension statement of the transaction (the extension row made or changed in it); a repeat of what a node has done is for superusers. `t/304`.
+- **M3** the guard and the needs-free check refuse `REPEATABLE READ` and `SERIALIZABLE` (25001) where they would read a stale snapshot. `t/305`.
+- **M4** `SET SCHEMA` and `ADD` / `DROP` of a member of a managed extension are refused (0A000); `DROP SCHEMA ... CASCADE` and `DROP OWNED` that would take one are `KE008`; a `CASCADE` that makes an unlisted extension is `KE001`, a refused one `KE002`; `add_node` asks whether the node belongs to a cluster before it makes the extensions. `t/306`.
+- **L1, L2** the registry check fails closed when the schema `kingres` is not closed; the unproved `forwarded` claim on a node with local id 0 exempts superusers only. `t/307`.
+- **L3** a refused extension that is installed can be switched off and dropped on every node (code in the M4 commit, test `t/308`).
+- **L4** the seven guarded entry points are one C function that calls the guard and then the body without needing a privilege on it; the bodies are closed to every role but the owner. `t/309`.
+- **L5** `internal_ext_sync` leaves `partial` / `pending-removal` rows to a superuser; `installed_by` is the session user. `t/310`.
+- **L6** the registry generator refuses a `trustedOk` entry with `locks` (`extregistry`, `TestValidateRules`).
+- **L7** `KE003` and `KE008` name a node by its id; the address is in the DETAIL for a superuser and in the log. `t/311`.
+- Older tests that named the version 0.9 of this node (`t/047`, `t/058`) follow 0.10.
+
+### How it was verified
+
+`kingres_shard` TAP, every file of `t/` except `t/046` (needs two installations): 253 files, 60 371 tests on PostgreSQL 18 and 60 428 on 19, all pass (`t/207` once failed by 0.3 s under the load of six parallel runs on 19 and passed alone); regress 26 of 26 on both; built with `EXT_WERROR=1`. The full run also found four things that were in the branch before the review fixes and are fixed in the last commit: `check_cluster` asked a node again that it had found not answering (`t/086`, `t/207`), `add_node` of an unreachable address changed its error (`t/091`), `t/047` and `t/058` named version 0.9. Go: `extregistry` (with the new rule), `ops` and `instance` unit tests, and `TestIntegrationClusterExtAgainstTheShardingExtension` on lane `p15` (PostgreSQL 18). Every fix has a mutant that its test kills.
+
+### Second review (re-review of 8a8a1708f3): N1, L-a to L-g, I-1
+
+- **N1** the proof "an extension statement passed the hook" is set only after the hook's checks and when the statement has an effect, cleared by the event triggers of the statement, at the end of the transaction and on a sub-transaction abort; the shared lock is taken only inside an entry point; `internal_feature_guard` is closed to PUBLIC. `t/312`.
+- **L-b** KE008 for a managed extension dropped as a dependency; **L-c** `add_node` checks major, collation, version and roles before it commits the extensions; **L-d** the untrusted-schema refusal covers `SET SCHEMA`, `ADD`, `DROP`, `DROP CASCADE`; **L-e** `SET ROLE` to a superuser role recovers a partial row; **L-f** `locks` / `needsFree` entries are for superusers at run time; **L-g** no addresses in the errors of an extension operation for a role that is not a superuser; **I-1** `extension_check_failed`; **L-a** COALESCE. `t/313`.
+- Verified: `kingres_shard` TAP, 255 files on each major (10 766 + 49 644 tests on 18, 10 767 + 49 626 on 19), all pass; regress 26 of 26 on both; `TestIntegrationClusterExtAgainstTheShardingExtension` on 18 and 19 (lane p15); `extregistry`. Every fix has a mutant that its test kills.
+
+### Open
+
+- kingresd does not map `55P03` (feature lock timeout), `25001` and `42501` of these functions to problem codes of its own; they come back as the generic error with the message.
+- The statement that proves a caller of `internal_ext_apply` stays true for the rest of the transaction, so a role that has made an extension in a transaction can call the function again in it (it can already make extensions).
+
+---
+
+## 2026-11-24 (branch p15-shard, from g2 and the merge of p15-web): the extension side of phase 15 (kingres_shard 0.10)
+
+Work after the first release; it is not merged into g2.
+
+### What was done
+
+- **Merge.** `p15-web` (which holds `p15-cp` and the design) merged into the branch. The contract was renumbered from the placeholder 0.30.0 to **0.33.0** (g2 has 0.30.0 to 0.32.0: 192 operations, 153 paths), the sysdb migration `0051` to `0045`, the registry header moved to `contrib/kingres_shard/src/ext_registry.h` (the build copies `contrib/<extension>` only). The fixed preload head now has `pg_stat_statements` (g2): the fakes of the preload tests carry four libraries.
+- **`kingres_shard` 0.10** (`contrib/kingres_shard`, plan in the scratch area `p15shard-plan.md`): the registry compiled in (`src/ext_manage.c`), `KE001` and `KE002` before any script runs (ProcessUtility hook), `KE008` for `DROP EXTENSION ... CASCADE`, `kingres.supported_extensions`, `kingres.extension_registry`, event triggers that make `CREATE`, `ALTER ... UPDATE` and `DROP EXTENSION` of a listed extension happen on every node in one transaction after every node has been asked (`KE003`), `kingres.switch_extension_on/off` and `update_extension` (the three functions kingresd calls), `add_node` that makes the managed extensions on the new node first, `kingres.feature_set` with locks (`KE006`, `KE007`) and the guard at `create_distributed_table`, `create_reference_table` (and the `_concurrently` forms), `distribute_schema`, `move_bucket`, `split_bucket`, `check_cluster` findings for extensions. README of the extension: "Extension management".
+- **kingresd.** `keProblem` turns the SQLSTATEs `KE001` to `KE008` of the three functions into the problem codes of the tasks. The query for the dependents of an extension no longer counts the rules, triggers, defaults and constraints of the members of the extension itself (found with `pg_stat_statements`, whose views would have counted as two dependents: a defect of the first version of p15-cp).
+- **Packaging layout.** `kingres/extensions/README.md`: the staged tree and `$extdir`; `gen -stage <dir> -major N` checks a staged folder against the digests of the registry and refuses a file that no entry lists.
+- **Tests.** TAP `t/300_extension_registry.pl`, `t/301_extension_cluster.pl`, `t/302_feature_locks.pl` with pure SQL fixtures (`t/fixtures/extension/kingres_fx_*`, made known by the developer setting `kingres_shard.fixture_extensions`), the regression test `ext_registry`, the changed `catalog`, `security` and `upgrade`; Go: `ext_seam_test.go`, `ext_seam_pg_test.go` (a real instance with the real extension), `gen/main_test.go` (`TestCheckStage`).
+
+### How it was verified
+
+- Both majors from one source, built with `EXT_WERROR=1`. TAP of `kingres_shard`: the three new tests and 28 older ones (the install and upgrade scripts, the security and spoof tests, `add_node`, `check_cluster`, moves, splits, distribution, extension search path) on PostgreSQL 18 (31 files, 2618 assertions) and on 19 (31 files, 2618), `t/046_two_majors.pl` with both installations (30); `pg_regress` 26 of 26 on both (the new `ext_registry` gives the same output on both, `catalog`, `security`, `upgrade` changed).
+- Go on lane `p15`, both majors: `ops` (`TestIntegrationClusterExtAgainstTheShardingExtension`, the server state, the dependents, the preload on a real instance), `instance`, `sysdb`, `task`, `rebalance` exclusion; unit tests of `ops`, `extregistry`, `httpapi`, `contract`; `vitest` 2252 of 2252, `vue-tsc`, `prettier`, the contract check (153 paths, 192 operations).
+- Eight mutants of the new code, all killed: the refusal of an unlisted extension, the refusal of a refused one, the probe of the other nodes (`KE003`), the record on the other nodes, the guard at `move_bucket`, the needs-free check (`KE006`), the install on a new node, the dependents query.
+- Not green and not from this branch: `TestIntegrationSetStorage*` of `ops` (the start of a task reads `kingres_cp.task`, which the in-memory store of that test does not have; the same files are in g2).
+
+### Needs-verification items
+
+None of `architecture.md`. Of the design: the hook order with other extensions (class D) is not verified here: no real extension is in the registry.
+
+### Decisions and deviations
+
+- The registry check is in the hook, the record and the propagation are in event triggers (the design says "the hook" for both); `ddl_command_end` lists the extension that a `CASCADE` makes for the one that is typed only through its dependencies, so the trigger follows them.
+- The overlay table of the design is not built; the tests use a developer setting (like `fault_injection`) that makes five fixture entries part of a test node's registry.
+- The guarded functions keep their bodies under `internal_<name>_body`; a later script that replaces one of them replaces the guard as well.
+- **Default policy.** An extension that the registry does not list is refused at `CREATE EXTENSION` after the update to 0.10 (the design's rule); `kingres_shard.allow_unlisted_extensions` is the escape. With only `plpgsql` and `pg_stat_statements` listed, tenants that make `pg_trgm`, `citext` or `pgcrypto` need them listed (the owner's list) before 0.10 is merged.
+
+### Still open
+
+Phase 15 after this branch: the table-level rules of the classes (increment 3), the lock enforcement in `kingres_timepart`, `kingres_columnar`, `kingres_ledger` and `kingres_sketch`, the standby package check at registration and `extension_library_not_loaded` / `preload_differs` in `check_cluster`, the packaging of real extensions (recipes, digests, the copy step in `build-deb.sh` and the `Dockerfile`, `test-deb` and `test-image`), the pushdown for third-party extensions (increments 8 and 9), the operator guide (increment 10), reading `kingres.feature_set` in `getDatabaseFeatureSet`, a cluster test with kingresd over three servers, and the list of extensions that the owner approves.
 ## 2026-11-29 (branch kingres-18): the last open point of phase 19 is decided
 
 ### What was done
@@ -820,6 +904,54 @@ See "Changes made by the code" in the design: the strictness of the archive shap
 ### Core patches
 
 None.
+
+---
+
+## 2026-11-23 (branch p15-cp): fixes of the review of phase 15 (2 high, 5 medium, 3 low)
+
+### What was done
+- **C1** the preload write is idempotent and the rollback writes the list that the task recorded. **C2** preload tasks and server or configuration tasks exclude each other in the database (migration 0045, a placeholder number, KX008 and KX009) and in the memory store; the restart step re-reads the topology and rolls back on a role change; a joining server gets the cluster list before its instance is made. **C3** an update is allowed with dependents and 404 when not installed. **C4** dependents, features and installed extensions are read on every server and fail closed. **C5** a failed write rolls back. **C6** the blocker `notChecked` and the feature state `unknown`. **C7** the scratch instance rejects every connection, secret lines are dropped from messages, old scratch directories are swept. **C8** the digest of a preload library is checked. **C9** alerts compare with the record, ASCII validation of the registry, `alsoRefuses`, `libraryPresent` null when unread, restart plan only with its blocker, the restart waits for streaming. **P1** a relation is read only when the extension owns it. **P2** the progress of restarts and rollback is recorded per task. **P3** 60 s digest cache, two reads at once.
+- Contract (still 0.30.0): `FeatureState.state` has `unknown`; `SwitchBlocker.code` has `notChecked`; texts of update, install and setPreloadLibraries.
+
+### How it was verified
+- New tests for every item (ops/ext_review_test.go, instance, task, cluster, wire, extregistry, rebalance PG test); full suites of the touched packages on Windows; PG-backed tests and the preload cluster test on PostgreSQL 18 and 19 in lane l12 with private installs (removed afterwards).
+- Mutants of C1, C2, C4, C6 and P1: 21 made, 19 killed, 1 build error, 1 survived (the unreachable-server check in the dependents read, covered a second way by the missing-server blocker).
+
+### Open
+The extension side; the number of migration 0045.
+
+---
+
+## 2026-11-23 (branch p15-cp): phase 15, the control-plane parts that need nothing from the sharding extension
+
+### What was done
+
+- **Contract 0.30.0 (placeholder revision)** in its own commit, then amended twice by decisions of the project owner: thirteen operations (tag Extensions), five task kinds, six problem codes (snake_case, so `feature_locked` and not `featureLocked`), reserved alert kinds, `bundled`, `testedVersion`, `overlaps`, `digestState`, the class `refused`, the escape hatch text and the optional `unsupported` flag of `ClusterOverview`. The checker has the rules; the operation table and the route test follow.
+- **The registry** moved to `kingres/extensions/` with a recipe directory per supported entry; it holds `plpgsql`, `pg_stat_statements` and six refused entries until the owner approves a list. A generator writes the Go package and the C header (not included by `kingres_shard`, whose code is untouched).
+- **Delivery is bundled:** the entries carry digests of their files below the extensions directory; `kingresd` checks them on every server before a switch is turned on (KE004 for a missing file, KE003 for another digest).
+- **Increment 5, the preload allowlist:** the cluster-wide ordered list, the check on every server with a scratch instance, the restart orders (standbys first on add, primaries first on remove), the rollback, `getPreloadLibraries`, `setPreloadLibraries`, `checkPreloadLibraries`.
+- **The read-only operations:** the catalogue, the plan and the feature set, from the registry and live reads of every server; the parts of the feature set that wait for `kingres.feature_set` are marked in the answer.
+- **The install, update and remove tasks,** against the interface `clusterExt` that stands for the extension side; a fake tests them, and a real server answers 422 `unsupported_operation`.
+- **The escape hatch** `extensions-allow-unlisted` (config file only), with the audit flag and `ClusterOverview.unsupported`.
+
+- **Second round (2026-11-23, after the review of the first):** the cluster test of three servers with a standby for every group (order of the restarts when a library is added and when it is removed; a standby cut down in the middle of its restart ends the task with `preload_rolled_back` and every server has the previous list), which found two real defects (the catalog id of an instance is not the name of its directory on its server, so the step now sends the port and the server finds its instance; a rollback must restart the instances that already run the new list, which it now does in the order of the opposite direction); the alerts `extensionDiffers`, `extensionUnmanaged` and `preloadDiffers` are raised by the leader (decision: raise them, they need nothing of the sharding extension); `kingres.update_extension(name, version)` is named as a seam in the design; the contract answers the notes of the console writer (`planPreloadLibraries`, the shape of `Problem.reasons`, `reason`, `sqlState` and `preloadLibraries` on the catalogue entry, a typed `digestState` and a nullable `libraryPresent` of the packages, `AuditEvent.taskId` filled, the text of the disabled switch of a refused entry).
+
+### How it was verified
+
+- Unit tests with fakes and a fixture registry in `extregistry`, `ops`, `config`, `httpapi` and `instance`; PostgreSQL-backed tests on PostgreSQL 18 and 19 in lane l12 (the state and the digests of a server, the use of the features, the dependents of an index, a column and a view, the preload list written, pending, loaded and rolled back, the scratch instance with a library that loads and one that does not). Two real defects came out of them: `array_agg` of an unknown-typed literal, and a socket path that is too long for the scratch instance (it now listens on a free loopback port and has no unix socket); the dependents query also listed the entries of the operator classes as dependents.
+- Mutants: 110 one-line mutants of the new code (the rules of the registry and of the preload list, every blocker of the plan in both directions, the feature set, the digest states, the tasks and their order, the rollback, the file-only setting) were applied one at a time. Twelve survived the first run and each is now killed by a test (the worst digest state of several servers, one object in use, a package that is not bundled, a restart that did not load the list, the same version in two schemas, a rank order that differs from the name order, a hook that needs no library, ids of instances on one server and group); one was equivalent (the call ran before the condition) and was rewritten; one check that no test could separate from another (an update of an extension that is not installed) was redundant and was removed. In the second round about 25 more mutants (the rollback set and its order, the instance found by port, the alerts and their clearing, the plan of a preload change, the reasons of a problem, the reason and libraries of the catalogue, the fault) were applied: four survived (the order of a rollback after a failed primary, two instances that do not come back with the old list, an alert cleared while a database could not be read, a plan that is always allowed) and are killed by new tests; two did not build and were rewritten.
+
+### Open
+
+The extension side (functions, view, table, `KE` SQLSTATEs, `check_cluster` kinds); the packages that fill the extensions directory; a cluster test with three servers and a standby that kills a restart; the console; the alerts; the name `kingres.update_extension`, which the design does not give.
+
+---
+
+## 2026-11-23 (branch p15-design): design of phase 15, extension management
+
+Wrote [design/extension-management-phase15.md](design/extension-management-phase15.md) and [ADR 0029](adr/0029-third-party-extensions-come-from-a-registry-and-are-installed-cluster-wide.md), and added "Phase 15" to the roadmap in architecture.md as after the first release. Documentation only; no code, no test run. The facts about the code were read in `schema_ddl.c`, `shippable.c`, `render.go` and the sharding README. Items that depend on third-party behaviour are marked **[Needs verification]** in the design. Second commit adds the feature sets and mutual locks (KE006 to KE008), the console catalogue of switches with compatibility colours, three REST operations and increments 3b and 11. Open: three questions for the owner (who installs files, Citus and TimescaleDB refused or under a lock, the escape hatch), listed at the end of the design.
+
+Later the same day: extensions are bundled with the packages (digest check, KE009); the no-overlap rule refuses Citus, TimescaleDB, pg_partman and the other overlapping extensions; the candidate list awaits the owner approval; the layout is kingres/extensions/; the escape hatch is a configuration-file setting.
 
 ---
 

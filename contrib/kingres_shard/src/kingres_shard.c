@@ -45,6 +45,7 @@
 #include "utils/guc.h"
 
 #include "catalog.h"
+#include "ext_manage.h"
 #include "count_distinct.h"
 #include "dist_scan.h"
 #include "fragment_scan.h"
@@ -202,6 +203,7 @@ _PG_init(void)
 
 	kingres_shard_forward_auth_init();
 	kingres_shard_term_init();
+	kingres_shard_ext_manage_init();
 
 	/*
 	 * The longest a wait on a node may last where nothing may be left waiting

@@ -4,6 +4,7 @@
 package cli
 
 import (
+	"os"
 	"sort"
 	"strings"
 	"testing"
@@ -58,7 +59,15 @@ func TestCommandNamesAreUnique(t *testing.T) {
 
 func loadContract(t *testing.T) *spec.Document {
 	t.Helper()
-	doc, err := spec.Load("../../../api/openapi.yaml")
+	// Beside the source, or, for a prebuilt test binary that runs outside the tree (the WSL runs of run-integration.ps1), the copy that the script stages
+	// and names in KINGRES_CONTRACT.
+	path := "../../../api/openapi.yaml"
+	if _, err := os.Stat(path); err != nil {
+		if p := os.Getenv("KINGRES_CONTRACT"); p != "" {
+			path = p
+		}
+	}
+	doc, err := spec.Load(path)
 	if err != nil {
 		t.Fatal(err)
 	}

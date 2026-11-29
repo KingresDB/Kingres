@@ -12,6 +12,7 @@ import { analyticsHandlers, describePartitions, describeTable, explainPlan } fro
 import { transferHandlers } from './transfer'
 import { archiveHandlers } from './transfer-archive'
 import { importHandlers } from './transfer-import'
+import { extensionHandlers, withFeatureLocks } from './extensions'
 import { AGGREGATE_SIZE, anchoringOf, digestAnchorsOf, l7, publicationOf } from './ledger-view'
 import type { HttpHandler } from 'msw'
 import type { components } from '@/api/schema'
@@ -1407,6 +1408,7 @@ export function createHandlers(): HttpHandler[] {
     ...analyticsHandlers(),
     ...archiveHandlers(),
     ...importHandlers(),
+    ...extensionHandlers(),
     ...transferHandlers((rec, t) =>
       (rec.extraColumns?.[t.name] ?? columnsFor(rec, t)).map((col) => col.name),
     ),
@@ -3327,7 +3329,9 @@ export function createHandlers(): HttpHandler[] {
     },
   }
 
-  return (Object.entries(h) as [OperationId, Handler][]).map(([id, fn]) => register(id, fn))
+  return (Object.entries(withFeatureLocks(h)) as [OperationId, Handler][]).map(([id, fn]) =>
+    register(id, fn),
+  )
 }
 
 // Re-exported for tests that want to inspect derived data without going through HTTP.

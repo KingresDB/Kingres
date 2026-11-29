@@ -117,6 +117,13 @@ const (
 	ExtensionVersionMismatch Code = "extension_version_mismatch"
 	SketchHashMismatch       Code = "sketch_hash_mismatch"
 	ExtensionMissing         Code = "extension_missing"
+	// Phase 15 (contract 0.35.0): extension management.
+	ExtensionNotListed       Code = "extension_not_listed"
+	ExtensionRefused         Code = "extension_refused"
+	ServerRequirementMissing Code = "server_requirement_missing"
+	ExtensionHasDependents   Code = "extension_has_dependents"
+	FeatureLocked            Code = "feature_locked"
+	PreloadRolledBack        Code = "preload_rolled_back"
 	ConversionRefused        Code = "conversion_refused"
 	PartitionPolicyConflict  Code = "partition_policy_conflict"
 	// Added in contract 0.19.0 (data transfer).
@@ -287,6 +294,12 @@ var specs = map[Code]struct {
 	ExtensionVersionMismatch:        {409, "The extension versions differ", "extension-version-mismatch"},
 	SketchHashMismatch:              {409, "The sketch hashes differ", "sketch-hash-mismatch"},
 	ExtensionMissing:                {409, "An extension is missing", "extension-missing"},
+	ExtensionNotListed:              {422, "The extension is not in the registry", "extension-not-listed"},
+	ExtensionRefused:                {422, "The extension is refused", "extension-refused"},
+	ServerRequirementMissing:        {409, "A server lacks a requirement", "server-requirement-missing"},
+	ExtensionHasDependents:          {409, "Objects depend on the extension", "extension-has-dependents"},
+	FeatureLocked:                   {409, "A feature is locked or in use", "feature-locked"},
+	PreloadRolledBack:               {409, "The preload list was rolled back", "preload-rolled-back"},
 	ConversionRefused:               {409, "The storage format cannot be changed", "conversion-refused"},
 	PartitionPolicyConflict:         {409, "The table cannot have this policy", "partition-policy-conflict"},
 	DataTransferDisabled:            {403, "Data transfer is disabled", "data-transfer-disabled"},

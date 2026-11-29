@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 <script setup lang="ts">
+import { useFeatureLocks } from '@/composables/useFeatureLocks'
 // Bucket map: one cell per bucket, coloured by the owning shard group, with filters by database,
 // colocation group and server, and per-server bucket counts.
 import { computed, ref, watch } from 'vue'
@@ -32,6 +33,7 @@ const servers = useServers()
 
 const sharded = computed(() => databases.data.value?.items.filter((d) => d.sharding.enabled) ?? [])
 const dbName = ref<string>(typeof route.query.db === 'string' ? route.query.db : '')
+const featureLocks = useFeatureLocks(() => dbName.value)
 const colocationId = ref<number | null>(null)
 const serverFilter = ref<string>(typeof route.query.server === 'string' ? route.query.server : '')
 const stateFilter = ref<'' | 'moving' | 'orphan'>('')
@@ -256,7 +258,9 @@ function findBucket(): void {
                   op="splitBucket"
                   small
                   :blocked-reason="
-                    selected.state === 'active' ? '' : 'Only an active bucket can be split.'
+                    selected.state === 'active'
+                      ? featureLocks.reason('splitBucket')
+                      : 'Only an active bucket can be split.'
                   "
                   data-testid="split-bucket"
                   @click="splitting = selected.bucket"

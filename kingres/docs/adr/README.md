@@ -36,6 +36,7 @@ An ADR records one decision: the context, the decision, its consequences and the
 | [0026](0026-the-candidate-of-the-map-group-receives-the-proof-of-the-operators-session.md) | The candidate of a map group failover receives the proof of the operator's session | Accepted | 2026-11-23 | - |
 | [0027](0027-transfers-are-staged-encrypted-files-run-as-the-requesting-role.md) | Exports are staged encrypted files, and transfers run as the role that asked | Accepted | 2026-11-23 | - |
 | [0028](0028-ledger-tables-are-carried-as-data-and-restart-their-chain.md) | Ledger tables are carried as data, and the imported ledger starts a new chain | Accepted | 2026-11-22 | - |
+| [0029](0029-third-party-extensions-come-from-a-registry-and-are-installed-cluster-wide.md) | Third-party extensions come from a registry and are installed cluster-wide, in one transaction | Accepted | 2026-11-23 | - |
 | [0030](0030-atomic-visibility-by-validated-snapshots.md) | Atomic visibility of distributed transactions by validating ordinary snapshots against durable per-participant evidence | Proposed | 2026-11-28 | - (would supersede 0009 in part) |
 | [0031](0031-what-atomic-visibility-guarantees-and-what-it-does-not.md) | What atomic visibility guarantees, and what it does not | Proposed | 2026-11-28 | - |
 | [0032](0032-phase-8-makes-no-core-patch.md) | Phase 8 makes no core patch; the hook design is a rejected alternative | Proposed | 2026-11-28 | - |

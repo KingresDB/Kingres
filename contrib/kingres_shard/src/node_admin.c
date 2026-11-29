@@ -45,6 +45,7 @@
 #include "catalog.h"
 #include "kingres_shard.h"
 #include "dist_table.h"
+#include "ext_manage.h"
 #include "fanout.h"
 #include "node_admin.h"
 #include "node_conn.h"
@@ -827,6 +828,104 @@ check_acl_roles_on_node(KsConn *kc, const char *host, int port)
 }
 
 /*
+ * precheck_new_node
+ *
+ * The checks that need nothing of kingres_shard on the new node, made before anything is changed on it (the managed extensions are committed on the node
+ * by their own session before the rest of add_node runs, review L-c): the PostgreSQL major, the encoding and collation, the version of kingres_shard where
+ * it is installed, and the roles that own or hold privileges on the tables of the cluster.  The same checks are made again, on the session of add_node,
+ * with the same messages.  A node that cannot be connected to is left to the code that follows, which says so.
+ */
+static void
+precheck_new_node(const char *host, int port)
+{
+	static const char *const idq =
+		"SELECT COALESCE(d.datcollate, '') OPERATOR(pg_catalog.||) '/' OPERATOR(pg_catalog.||) "
+		"COALESCE(d.datctype, '') OPERATOR(pg_catalog.||) '/' OPERATOR(pg_catalog.||) "
+		"d.datlocprovider::pg_catalog.text OPERATOR(pg_catalog.||) '/' OPERATOR(pg_catalog.||) "
+		"COALESCE(d.datcollversion, '') "
+		"FROM pg_catalog.pg_database d WHERE d.datname OPERATOR(pg_catalog.=) pg_catalog.current_database()";
+	static const char *const verq =
+		"SELECT COALESCE((SELECT e.extversion FROM pg_catalog.pg_extension e "
+		"WHERE e.extname OPERATOR(pg_catalog.=) 'kingres_shard'), '')";
+	char	   *err = NULL;
+	PGconn	   *conn = kingres_shard_connect_control(host, port, &err);
+	PGresult   *res;
+	char	   *remote_id;
+	char	   *local_id;
+	char	   *remote_ver;
+	char	   *local_ver;
+	List	   *roles;
+
+	if (conn == NULL)
+		return;
+	PG_TRY();
+	{
+		if (PQserverVersion(conn) / 10000 != kingres_shard_server_major())
+			ereport(ERROR,
+					(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+					 errmsg("node %s:%d runs PostgreSQL %d, this node runs PostgreSQL %d",
+							host, port, PQserverVersion(conn) / 10000, kingres_shard_server_major()),
+					 errdetail("All nodes of a cluster must run the same major version of PostgreSQL."),
+					 errhint("Install the major version of this node on the new node.")));
+		res = kingres_shard_bounded_exec(conn, idq, true);
+		if (res == NULL || PQresultStatus(res) != PGRES_TUPLES_OK || PQntuples(res) != 1)
+			ereport(ERROR, (errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE), errmsg("node %s:%d did not answer the question about its collation", host, port)));
+		remote_id = pstrdup(PQgetvalue(res, 0, 0));
+		PQclear(res);
+		spi_run(idq, SPI_OK_SELECT, 0, NULL, NULL);
+		local_id = pstrdup(SPI_getvalue(SPI_tuptable->vals[0], SPI_tuptable->tupdesc, 1));
+		if (strcmp(remote_id, local_id) != 0)
+			ereport(ERROR,
+					(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+					 errmsg("node %s:%d differs from this node in default collation or its library version", host, port),
+					 errdetail("This node: %s; the new node: %s (datcollate, datctype, provider, collation version).", local_id, remote_id),
+					 errhint("Create the database of the new node with the same encoding and collation as this one.")));
+		res = kingres_shard_bounded_exec(conn, verq, true);
+		if (res == NULL || PQresultStatus(res) != PGRES_TUPLES_OK || PQntuples(res) != 1)
+			ereport(ERROR, (errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE), errmsg("node %s:%d did not answer the question about kingres_shard", host, port)));
+		remote_ver = pstrdup(PQgetvalue(res, 0, 0));
+		PQclear(res);
+		spi_run(verq, SPI_OK_SELECT, 0, NULL, NULL);
+		local_ver = pstrdup(SPI_getvalue(SPI_tuptable->vals[0], SPI_tuptable->tupdesc, 1));
+		if (remote_ver[0] != '\0' && strcmp(remote_ver, local_ver) != 0)
+			ereport(ERROR,
+					(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+					 errmsg("node %s:%d has kingres_shard version \"%s\", this node has \"%s\"", host, port, remote_ver, local_ver),
+					 errhint("Run ALTER EXTENSION kingres_shard UPDATE on the node, or DROP EXTENSION kingres_shard there, before add_node().")));
+		roles = acl_query(ACL_ROLES_SQL);
+		if (roles != NIL)
+		{
+			StringInfoData array;
+			ListCell   *lc;
+
+			initStringInfo(&array);
+			foreach(lc, roles)
+				appendStringInfo(&array, "%s%s", array.len ? ", " : "", quote_literal_cstr((char *) lfirst(lc)));
+			res = kingres_shard_bounded_exec(conn,
+											 psprintf("SELECT pg_catalog.string_agg(r, ', ' ORDER BY r) "
+													  "FROM pg_catalog.unnest(ARRAY[%s]::pg_catalog.text[]) AS r "
+													  "WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles x "
+													  "WHERE x.rolname OPERATOR(pg_catalog.=) r)", array.data), true);
+			if (res != NULL && PQresultStatus(res) == PGRES_TUPLES_OK && PQntuples(res) == 1 && !PQgetisnull(res, 0, 0))
+				ereport(ERROR,
+						(errcode(ERRCODE_UNDEFINED_OBJECT),
+						 errmsg("cannot add node %s:%d: the roles %s own tables or hold privileges on them in this cluster and do not exist on the new node",
+								host, port, PQgetvalue(res, 0, 0)),
+						 errhint("Create the roles on the new node (CREATE ROLE, with the same names), then repeat add_node().")));
+			if (res != NULL)
+				PQclear(res);
+		}
+	}
+	PG_CATCH();
+	{
+		PQfinish(conn);
+		PG_RE_THROW();
+	}
+	PG_END_TRY();
+	PQfinish(conn);
+}
+
+/*
  * copy_acls_to_node
  *
  * Give the tables (and the sequences of their columns) that were just created
@@ -1464,6 +1563,7 @@ kingres_add_node_body(PG_FUNCTION_ARGS)
 	int			node_id;
 	MemoryContext fcxt = CurrentMemoryContext;	/* the context of the call: what the staging returns must outlive the SPI connection of this function */
 	int			staged_schemas = 0;
+	List	   *managed_extensions = NIL;
 	bool		has_progress = false;
 	List	   *late_scripts = NIL;
 	int			nlate = 0;
@@ -1574,6 +1674,9 @@ kingres_add_node_body(PG_FUNCTION_ARGS)
 	if (is_primary)
 	{
 		record_pending_node(host, port, 0);
+		precheck_new_node(host, port);
+		/* the managed extensions first: a table or a schema of the cluster may use their types */
+		managed_extensions = kingres_shard_ext_new_node_install(host, port);
 		staged_schemas = stage_schemas_on_node(host, port, fcxt, &late_scripts, &nlate, &has_progress);
 		kingres_shard_fault_point("add_node_staged");
 		kc = kingres_shard_get_conn(host, port, false, NULL);
@@ -1593,6 +1696,7 @@ kingres_add_node_body(PG_FUNCTION_ARGS)
 					 errmsg("node %s:%d already belongs to a cluster", host, port)));
 		}
 		PQclear(res);
+		kingres_shard_ext_new_node_record(kc, managed_extensions);
 		/*
 		 * The nodes must agree on the encoding, the default collation and its
 		 * library version, and run the same version of the extension: shipped

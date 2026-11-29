@@ -633,8 +633,12 @@ func (m *Manager) stepAddPrepare(ctx context.Context, env *task.Env) error {
 		return err
 	}
 	_, name, _ := m.clusterIdentity(ctx)
+	extra, err := m.Ops.PreloadRecord(ctx)
+	if err != nil {
+		return fmt.Errorf("reading the preload libraries of the cluster: %w", err)
+	}
 	if err := m.do(ctx, in.ServerID, "POST", "/instance/create", wire.CreateInstanceRequest{ClusterName: name, MemoryMegabytes: in.MemoryMB,
-		Peers: infos, Rules: rules, TLSRequired: tlsReq}, nil); err != nil {
+		Peers: infos, Rules: rules, TLSRequired: tlsReq, PreloadExtra: extra}, nil); err != nil {
 		return fmt.Errorf("creating the instance on the new server: %w", err)
 	}
 	return m.do(ctx, in.ServerID, "POST", "/peers", wire.PeersRequest{Peers: infos}, nil)
