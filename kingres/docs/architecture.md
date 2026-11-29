@@ -530,6 +530,13 @@ What the comparison with Patroni can and cannot show. Patroni does not shard. S2
    - the same with several moves at once (the extension allows moves of different buckets together; the control plane runs one move at a time, so this is first a measurement of the extension);
    - the cost of a move that is cancelled or fails and is undone.
 
+3b. **Analytics (W5 and W6 extended): a measured use for each feature of phase 12.** Phase 12 added three extensions (`kingres_columnar`, `kingres_sketch`, `kingres_timepart`). No recorded measurement of any of them was found: `contrib/kingres_columnar/perf/perf.sh` (with `shapes.sql`) measures size on disk and scan time against heap on four data shapes on a throwaway server, asserts nothing, runs on an idle server with no concurrent writes, and no result of a run is in the work log, the reviews, the designs or the changelog. Tasks:
+   - **A hybrid workload on a time-partitioned table.** Writes at a fixed rate into the recent partitions while analytic queries (aggregation with grouping over a time range, a few columns of a wide table, a selective filter) run on the old partitions. The same run with the old partitions in row storage and in columnar storage. Reported: the write throughput and latency percentiles with and without the analytic load, and the analytic query times with and without the write load, on one server and on a cluster.
+   - **Columnar against row storage in isolation**, as `perf.sh` does, with the results recorded: size on disk per codec, scan time for narrow and wide projections, for selective and unselective filters, with a cold and a warm cache, serial and parallel (the script reads the columnar table serially only; the parallel scan of the README is not measured by it). The cases where columnar is expected to lose (a point lookup by key, a read of all columns, small tables) are measured and stated. There is no vectorised execution, so the expected gain is in reading less and not in computing faster, and for data already in memory it may be small; that is a hypothesis until measured.
+   - **The cost of the conversion** of a partition to columnar storage: time, WAL, the time writers of the partition wait, and the disk used during the copy.
+   - **`kingres_sketch`:** the accuracy and the speed of its aggregates against the exact ones, on one server and pushed to the shard groups. **`kingres_timepart`:** the cost of a policy run.
+   - **A rule for the result.** Where the measurement shows no gain for a stated use, the documents say so. A feature keeps its place by a measured use; that is the answer to "the product has every feature". **Open decision B5** for the owner: what happens to a feature that has no measured use (**[Recommendation]** it stays, is marked "not shown to help" in its README and the guide, and is reviewed after each release; removal is the owner's decision).
+
 4. **What is reported for each run:** throughput, latency percentiles, for W8 the time to recover and what was lost, the raw files, the configuration, and the limits of the run (what the run does not show).
 5. **Publication.** Results live in the repository under `kingres/bench/results/` (one directory per run) and on the wiki. A number is published only with its configuration and method; a number without them is not published.
 
@@ -582,6 +589,7 @@ What exists. Deterministic cluster tests inject faults at chosen moments: 92 fil
 | B2 | The tools. `pgbench` is in the tree. HammerDB, sysbench and BenchBase need a licence check and the owner's approval | `pgbench` with own scripts first; another tool only after the licence is checked |
 | B3 | Whether Citus is also a system under test. The owner named Patroni and KingresDB only | Decide it explicitly; recommend yes for W2 to W5 as the sharded comparison, with the licence of Citus checked first |
 | B4 | The scale of the data | One size that fits memory and one that does not |
+| B5 | What happens to a feature without a measured use | See task 3b |
 | C-a | The chaos tool: an own harness in Go next to the cluster tests, or Jepsen (Clojure; needs a licence check and approval) | An own harness in Go, because the fault hook and the cluster tests are Go |
 | C-b | The rig for chaos runs | The same as B1 |
 | C-c | Whether S2 (PostgreSQL with Patroni) runs through the same nemeses | Yes; the rig has it anyway |
