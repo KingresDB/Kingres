@@ -177,6 +177,16 @@ el9 .el9 almalinux:9@sha256:%s rhel
 el10 .el10 almalinux:10@sha256:%s rhel
 fc45 .fc45 fedora:45@sha256:%s fedora
 ' "${h64}" "${h64}" "${h64}" >"${repo}/kingres/packaging/rpm/targets.txt"
+# the registry of the test repository: a set of digests for every target and both majors (a line of files[] each; the hashes are made up)
+mkdir -p "${repo}/kingres/extensions"
+{
+    echo "entries:"
+    echo "  - name: vector"
+    echo "    files:"
+    for pf in el9 el10 fc45; do for mj in 18 19; do
+        printf '      - {major: %s, path: "$extdir/pgvector/vector.so", sha256: "%s", platform: "%s"}\n' "${mj}" "${h64}" "${pf}"
+    done; done
+} >"${repo}/kingres/extensions/extensions.yaml"
 echo "# KINGRES_SKIP_SHLIBDEPS is known here" >"${repo}/kingres/packaging/build/build.sh"
 cat >"${repo}/kingres/CHANGELOG.md" <<'CL'
 # Changelog
@@ -363,6 +373,36 @@ release --version "${version}" --commit18 "${c18_min}" --commit19 "${c19_min}" -
 if [ "${rc}" -eq 0 ] && has "WARNING  the RPM target fc46 is in targets-minimum.txt but not in targets.txt" && has "NO fc46 RPM is built"; then pass "with --drop-rpm-target fc46 the drop goes on with a loud warning"; else fail "drop flag: rc ${rc}"; fi
 release --version "${version}" --commit18 "${c18_min}" --commit19 "${c19_min}" --checks-file "${checks}" --work "${run}/work" --out "${run}/o13h" --dry-run --drop-rpm-target fc46 --drop-rpm-target el9
 if [ "${rc}" -ne 0 ] && has "--drop-rpm-target el9: el9 is still in targets.txt"; then pass "refused: --drop-rpm-target names a target that is still built"; else fail "drop of a present target: rc ${rc}"; fi
+tg checkout -q kingres-19
+tg reset -q --hard "${c19}"
+tg checkout -q kingres-18
+tg reset -q --hard "${c18}"
+write_checks "${c18}" "${c19}"
+# the digest sets of the registry: a target without one is refused, unless it is named as shipping without the extensions on purpose
+tg checkout -q kingres-18
+tg reset -q --hard "${c18}"
+grep -v 'platform: "fc45"' "${repo}/kingres/extensions/extensions.yaml" >"${repo}/kingres/extensions/extensions.tmp"
+mv "${repo}/kingres/extensions/extensions.tmp" "${repo}/kingres/extensions/extensions.yaml"
+tg add -A
+tg commit -q -m "kingres-18: no digest set for fc45"
+c18_noset="$(tg rev-parse HEAD)"
+tg checkout -q kingres-19
+tg reset -q --hard "${c19}"
+grep -v 'platform: "fc45"' "${repo}/kingres/extensions/extensions.yaml" >"${repo}/kingres/extensions/extensions.tmp"
+mv "${repo}/kingres/extensions/extensions.tmp" "${repo}/kingres/extensions/extensions.yaml"
+tg add -A
+tg commit -q -m "kingres-19: no digest set for fc45"
+c19_noset="$(tg rev-parse HEAD)"
+tg checkout -q kingres-18
+write_checks "${c18_noset}" "${c19_noset}"
+release --version "${version}" --commit18 "${c18_noset}" --commit19 "${c19_noset}" --checks-file "${checks}" --work "${run}/work" --out "${run}/o14a" --dry-run
+if [ "${rc}" -ne 0 ] && has "no digests of the bundled extensions for the target fc45 and PostgreSQL 18" && has "no digests of the bundled extensions for the target fc45 and PostgreSQL 19" && ! has "for the target el9" && ! has "for the target el10"; then pass "refused: the registry has no digest set for one target (the others are fine)"; else fail "missing digest set: rc ${rc}"; fi
+release --version "${version}" --commit18 "${c18_noset}" --commit19 "${c19_noset}" --checks-file "${checks}" --work "${run}/work" --out "${run}/o14b" --dry-run --rpm-without-extensions fc45
+if [ "${rc}" -eq 0 ] && has "WARNING  the RPM target fc45 ships WITHOUT the bundled extensions"; then pass "with --rpm-without-extensions fc45 the release goes on, with a loud warning"; else fail "without extensions on purpose: rc ${rc}"; fi
+release --version "${version}" --commit18 "${c18_noset}" --commit19 "${c19_noset}" --checks-file "${checks}" --work "${run}/work" --out "${run}/o14c" --dry-run --rpm-without-extensions fc45 --rpm-without-extensions el9
+if [ "${rc}" -ne 0 ] && has "--rpm-without-extensions el9: the registry has a set of digests for el9"; then pass "refused: --rpm-without-extensions names a target that has a set"; else fail "without extensions for a target with a set: rc ${rc}"; fi
+release --version "${version}" --commit18 "${c18_noset}" --commit19 "${c19_noset}" --checks-file "${checks}" --work "${run}/work" --out "${run}/o14d" --dry-run --skip-rpm
+if [ "${rc}" -eq 0 ]; then pass "with --skip-rpm the digest sets are not looked for"; else fail "skip-rpm and a missing digest set: rc ${rc}"; fi
 tg checkout -q kingres-19
 tg reset -q --hard "${c19}"
 tg checkout -q kingres-18
