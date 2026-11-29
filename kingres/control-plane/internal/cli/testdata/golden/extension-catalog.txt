@@ -1,0 +1,3 @@
+NAME     STATUS     PLACEMENT   BUNDLED  TESTED  SUMMARY
+pg_trgm  supported  everywhere  true     1.6     Trigram similarity with GiST and GIN operator classes.
+dblink   refused    everywhere  false    -       Queries on other PostgreSQL servers from SQL.
