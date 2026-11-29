@@ -6,7 +6,7 @@
 package extregistry
 
 // GeneratedRevision is the revision of the file the registry was generated from.
-const GeneratedRevision = "ebaf7d6cee5023d6"
+const GeneratedRevision = "ecca7698d3dd02dc"
 
 // generated is the content of extensions.yaml.
 var generated = File{Revision: 1, Entries: []Entry{
