@@ -10,7 +10,7 @@ The owner decided D1, D2 and D3 on 2026-11-29 ([ADR 0041](../adr/0041-the-releas
 [ADR 0043](../adr/0043-the-authentication-libraries-become-hard-dependencies-after-their-size-and-dependencies-are-measured.md)). D4, D5 and D6
 keep the recommendations of [architecture.md](../architecture.md), "Phase 16"; nothing in the code showed a reason to ask again (section 4.4).
 What this design adds and that the owner has not decided is **Proposed**: [ADR 0044](../adr/0044-untrusted-languages-are-registry-entries-that-need-their-package-and-are-audited.md)
-and [ADR 0045](../adr/0045-every-server-of-a-cluster-has-the-same-package-set-and-a-difference-is-an-alert.md), and the numbers in sections 6 and 9.
+and [ADR 0045](../adr/0045-every-server-of-a-cluster-has-the-same-package-set-and-a-difference-is-an-alert.md), [ADR 0046](../adr/0046-the-unit-of-a-package-installation-is-a-set-and-phase-19s-helper-must-take-one.md), and the numbers in sections 6 and 9.
 
 The three kinds of statement of architecture.md are kept apart: sourced facts cite a file, **[Recommendation]** items are proposals,
 **[Needs verification]** items are figures or behaviours that nothing in the repository settles and that a build will measure (the plan is
@@ -113,21 +113,25 @@ restarts with such a file does not start** (`hba.c`, `unsupauth`). Therefore a r
 build does not have the method (section 4.1). `libpq` gains GSSAPI login and GSS encryption. `Port` keeps its offsets either way, so extensions are
 not affected (`libpq-be.h`; section 7.4). `kingres_shard`'s connections between nodes use certificates (`NodeConninfo`), and a server process has no
 credential cache, so libpq does not try GSS encryption on them; **[Recommendation]** `gssencmode=disable` is added to the node connection string
-anyway, so that a credential cache that appears on a server cannot change how nodes talk to each other. The service name of the principal stays the
+anyway, so that a credential cache that appears on a server cannot change how nodes talk to each other. The same keyword goes into the
+`primary_conninfo` of a standby (the walreceiver, `standby/agent_ops.go`) and into the connection of a base backup, which also use libpq. The service name of the principal stays the
 upstream default `postgres` (`krb_srvnam`); changing it would break every driver that uses the default.
 
 **LDAP.** The server gains `ldap`; `libpq` gains the LDAP lookup of the service file (`ldap://` in `pg_service.conf`), which nothing in KingresDB uses.
 TLS to the directory (`ldaptls` or `ldaps`) uses the operating system's `ldap.conf` for the trust anchors, not the cluster's CA; this is stated in the
-guide. `ca-certificates`, a `Recommends` of the Debian package today, becomes a `Depends` if the measurement shows that an `ldaps` test fails without it
-**[Needs verification]**.
+guide, and `kingresd` checks the effective setting (section 4.3). `ca-certificates` is a `Recommends` in the Debian package and in the RPM spec
+today; **[Recommendation]** both stay `Recommends` and both become a `Depends` together if the `ldaps` test fails on a minimal image without it.
 
 **PAM.** The server gains `pam`. With `NoNewPrivileges=yes`, an empty capability set and no `AF_NETLINK` in `RestrictAddressFamilies` (the unit,
 verified), `pam_unix` against `/etc/shadow` cannot work for users other than the service user (the setuid helper `unix_chkpwd` cannot elevate), and
-modules that need netlink fail. PAM is useful for modules that talk to a daemon or the network (SSSD, a RADIUS module, a one-time-password module)
+modules that need netlink fail; `SystemCallFilter=@system-service` is another possible blocker. FIPS mode on `el9` and `el10` (Kerberos encryption
+types, the TLS of libldap, Python's `hashlib`) is not tested and is a stated limit of the guide. PAM is useful for modules that talk to a daemon or the network (SSSD, a RADIUS module, a one-time-password module)
 **[Needs verification: which of them work under the hardening of the unit, measured with SSSD and a RADIUS stub]**. The guide says so, and the package
-does not loosen the unit. The package ships `/etc/pam.d/kingres` as a conffile that denies everything (`auth required pam_deny.so`), because
+does not loosen the unit. The package ships `/etc/pam.d/kingres` as a conffile that denies everything: `auth required pam_deny.so` **and** `account required pam_deny.so` (PostgreSQL calls `pam_authenticate` and then
+`pam_acct_mgmt`, so both stacks are given), because
 `kingresd` runs as `kingres` with `ProtectSystem=strict` and cannot write `/etc/pam.d`; an administrator edits it as root on each server. The
-service name in the rule is therefore fixed to `kingres` (the `pamservice` option is not offered).
+service name in the rule is therefore fixed: the renderer **always writes `pamservice=kingres`** (PostgreSQL's own default is `postgresql`, which
+would look for another file), and the `pamservice` option is not offered.
 
 **PL/Python.** One language, `plpython3u`, which is untrusted: only a superuser creates functions in it. The package also holds the transform modules
 that the build makes for it (`hstore_plpython3u`, `jsonb_plpython3u`, `ltree_plpython3u`; the directories `contrib/hstore_plpython`,
@@ -140,7 +144,8 @@ directories exist in the tree). `libperl` is found by `dpkg-shlibdeps` and by RP
 carries an explicit dependency on the Perl interpreter package (Debian `perl`, RPM `perl-interpreter` and the module packages the build finds missing),
 and the package test creates a trusted and an untrusted function in a minimal image so that a missing module fails the test and not the customer.
 
-**JIT.** The `llvmjit` provider and the bitcode of the server and of every extension that meson builds, in `lib/postgresql/bitcode/`. If `llvmjit.so`
+**JIT.** The `llvmjit` provider (`lib/postgresql/llvmjit.so`), `lib/postgresql/llvmjit_types.bc` and the bitcode of the server and of every extension that meson builds, in
+`lib/postgresql/bitcode/` (the manifest names all three, and its "every file in exactly one package" check finds anything missed). If `llvmjit.so`
 is absent, `jit = on` is harmless: `provider_init` in `jit.c` sees that the file does not exist and disables JIT for the session. If it is present but
 `libLLVM` is not installed, loading it is an error (the comment in `jit.c`), which is why the package must depend on the exact LLVM library. JIT
 changes the speed of long, expensive queries and nothing else that the application sees; on a cluster it is decided by each server for the
@@ -203,13 +208,53 @@ run.
 - Removing an optional package that a database uses leaves functions that cannot be called. A maintainer script cannot look into databases, so the
   protection is in `kingresd` (section 4.5: the alert and the registry state), and the guide says to drop the extension first.
 
-### 3.3 Restart on upgrade, and one transaction
+### 3.3 The set is the unit of upgrade, and the restart
 
-The main package restarts the service in its `postinst` (Debian) and `%post` (RPM, `try-restart`). With dpkg, all packages of one invocation are
-unpacked before any is configured, so the restart sees new optional files. With rpm the `%post` of the main package runs before the optional packages
-of the same transaction are installed, which would restart the server with new binaries and old modules for a short time. **[Recommendation]**
-the restart moves to `%posttrans` in the spec (it runs once, after the whole transaction). This changes today's RPM behaviour in one detail (the
-restart is last) and is covered by `test-rpm.sh`.
+**The rule.** An upgrade installs the main package and every optional package that is installed on that server, all of the new version, in **one
+transaction**. This is the unit everywhere: by hand, in the guide, in the release notes and in phase 19's helper (section 7.2, ADR 0046).
+
+| System | Command | What a single file does |
+|---|---|---|
+| Debian | `apt install --no-remove ./kingres_... ./kingres-plpython_... ./kingres-jit_...` (the main file and the optional files that are installed) | `apt install ./main.deb` alone: the installed optional packages need `kingres (= old)`, apt has no newer candidate (the files are local) and **proposes to remove them; with `-y` it does so**. `--no-remove` turns that into a refusal |
+| RPM | `dnf upgrade ./kingres-pg18-... ./kingres-pg18-plpython-...` | `dnf upgrade ./main.rpm` alone fails on the unmet `Requires` unless `--allowerasing` is given; `rpm -U` of one file fails |
+
+What stops a single-file upgrade from breaking an installed optional package, and what cannot be stopped:
+
+1. **Debian.** The main package has `Breaks: kingres-plpython (<< <v>+pg<M>-<rev>)` and the same for `kingres-plperl`, `kingres-jit` and
+   `kingres-dev`, so that dpkg does not leave a configured optional package under a replaced main package. A `preinst` check of the main package
+   cannot do the job alone: when apt resolves the `Breaks` by removing the old optional package, it does so **before** the main package's `preinst`
+   runs, so the `preinst` sees nothing installed; when the set is complete apt unpacks the new optional package first and the check would pass. This is
+   reasoned from how apt and dpkg order a transaction and is **[Needs verification]** by the package test below. What does protect: `--no-remove` in
+   every command of the guide, the release notes and the helper; the `Breaks`; and detection after the fact (the critical alert `packageSetDiffers`,
+   section 4.5, when an installed extension lost its package).2. **RPM.** The exact `Requires` already makes dnf and rpm refuse by default; nothing more is needed.
+3. **An optional package alone.** One of another version than the installed main package cannot be installed (the exact dependency), and installing
+   or removing one never touches the service.
+4. `docs/guide/upgrade.md` is rewritten for this in increment 11: the set command for each system, how to list the installed optional packages
+   (`dpkg -l 'kingres*'`, `rpm -qa 'kingres*'`), the effect of a single file, and "drop the extension in the databases before you remove an optional
+   package".
+5. **Tests** (`test-deb.sh`, `test-rpm.sh`, increment 3): an upgrade with one optional package installed, by the full set (passes, the language still
+   works), by the main file alone (with `--no-remove` it fails and nothing changes; without it the optional package is removed and `packageSetDiffers` is
+   critical; on RPM it fails), by `dpkg -i` in both file orders, and an optional package of the other major or revision (refused; the exact version
+   already contains `+pg<M>`, so no extra `Conflicts` is added, and the test proves it).
+6. **From a release without the split.** The first release with the split is upgraded from one that has only the main package: no optional package is
+   installed, so the main file alone works, and optional packages are added afterwards by choice. From then on the set rule applies. The test installs
+   the previous release's package, upgrades it with the new main file alone, then adds an optional package.
+
+**The restart.** The main package restarts the service in its `postinst` (Debian, with the state in `/run/kingres-upgrade-state`) and in `%post`
+(RPM). With dpkg and apt all packages of the set are unpacked before any is configured, so the restart sees the new optional files. With rpm the `%post`
+of the main package runs before the optional packages of the same transaction are installed, which would restart the server with new binaries and
+old modules for a short time. `%posttrans` runs once after the transaction but has no install/upgrade count (`$1`), so it cannot tell a first
+installation from an upgrade, or a running service from one stopped on purpose (today `%post` uses `$1` equal to 1 to start and `$1` of 2 or more to
+`try-restart`). **[Recommendation]** a marker file, as the Debian side has:
+
+- `%pre` of the **main** package writes `/run/kingres-rpm-state` with one word: `install` (`$1` is 1), `active` (`$1` is 2 and
+  `systemctl is-active kingres.service` succeeds) or `stopped` (`$1` is 2 and it does not).
+- `%post` keeps what it does today except the start: `enable` on a first install and `daemon-reload`.
+- `%posttrans` reads the marker and **removes it**; it starts the service on `install`, runs `try-restart` on `active`, and does nothing on `stopped`.
+  No marker (a transaction of optional packages only) means it does nothing: **an optional package alone never touches the service**, on install,
+  upgrade or erase. A reinstall after an erase has `$1` equal to 1 in `%pre`, so it is `install`, as today.
+- `test-rpm.sh` gets the cases: first install, upgrade of a running service, upgrade of a stopped one (stays stopped), reinstall after erase, an
+  optional package installed and erased alone (the service is not restarted), and a failed transaction (the next `%pre` rewrites the marker).
 
 ### 3.4 Cluster rule: the same set on every server
 
@@ -217,10 +262,13 @@ The extensions that need a package are `everywhere` extensions (a function in a 
 standby, which can be promoted). So **the set of optional packages must be the same on every server of a cluster** for PL/Python and PL/Perl; for
 JIT a difference is harmless to results and is only reported (ADR 0045). Where it is enforced:
 
-1. **At install:** the registry entry has the field `package` (section 4.4); `extension.package-check` (it exists) refuses before any SQL when a
-   server of the placement lacks the package files (KE004, "the package of server S does not contain X") or has other digests (KE003).
+1. **At install:** a language is a **contrib-style** registry entry (section 4.4) with the informational field `package`; `extension.package-check`
+   (it exists) refuses before any SQL when a server of the placement does not have the extension available (KE004, "the package of server S does
+   not contain X"). There is no per-file digest (section 4.4 says why), so KE003 does not apply to languages; that the packages are the same build
+   is checked by the package-set comparison of section 4.5 (same names and versions).
 2. **At `add_node` and at registering a standby:** the existing KE004 path (the commit `kingres_shard: README and test texts say KE004 for extension
-   files missing on a new node or a standby`) refuses a new server that cannot create an extension the cluster has.
+   files missing on a new node or a standby`) refuses a new server that cannot create an extension the cluster has. Section 3.6 adds the preflights
+   for the cases that path does not reach.
 3. **While running:** `kingresd` reports the package set of every server (section 4.5) and raises the alert `packageSetDiffers`.
 4. **In SQL:** `check_cluster()` is in `kingres_shard`, which is changed by one line of work at a time; this design adds **no SQL finding**.
    The kinds `extension_missing`, `extension_files_differ` and `extension_library_not_loaded` of phase 15 already cover a language that is created
@@ -236,8 +284,28 @@ The image takes its libraries from `shlibs.depends` of the build (`Dockerfile`, 
 | `kingres:<v>-pg<M>-full` | The same plus the three optional packages' files and libraries (Python, Perl, LLVM). `kingres-dev` is not in it |
 
 The rule "there is no tag without the major" is kept (the suffix follows the major). The `full` image is built `FROM` the plain image, so the common
-layers are shared and the main package's files are the same bytes in both. D4 holds for images: the plain image has no untrusted language. The image
+layers are shared and the main package's files are the same bytes in both. The run-time libraries of the `full` stage come from **its own** list: the
+`shlibs.depends` of the build is computed from the main package's files only (section 1.1), so the build also writes one list per optional package, and
+the `full` stage installs those plus the explicit Perl packages (the interpreter and the modules PL/Perl loads). The Docker Hub steps of
+`release.sh` move `latest-pg<M>` and a new `latest-pg<M>-full` with the plain and the `full` tag of a release. D4 holds for images: the plain image has no untrusted language. The image
 for building extensions that phase 15 mentions (`-build`) is that phase's decision; it needs `kingres-dev` and a compiler and is not added here.
+
+### 3.6 Preflights for operations that move objects or servers
+
+A language object moves with data (a dump, an export archive, a restore) and with servers (`add_node`, a standby, a promotion). **[Recommendation]**
+the package set is checked **before** anything moves, with the same KE004 text:
+
+1. **Import of an export archive** (phase 14b/14c) and **restore**: the validation of the archive (phase 14b validates an archive without touching a
+   database) lists the languages and transform extensions it contains **[Needs verification: whether the archive records extensions]**; the task
+   refuses before data moves when any server of the placement lacks the package of one of them. The code is in the control plane
+   (`internal/importdb`), so this adds no SQL.
+2. **`add_node` and standby registration:** besides the KE004 of the extension path, a comparison of the new server's package set (and build options,
+   section 4.1) with the cluster's **required** set (the packages that installed extensions need) before the server is added; a missing optional
+   package is named in the refusal.
+3. **A dump taken with `kingres-pg_dump` and restored by hand** is the administrator's: the guide says to install the same packages first. Nothing
+   can stop it, and the restore fails at `CREATE EXTENSION`/`CREATE FUNCTION` with the PostgreSQL error.
+4. **Removal order:** `extension.remove` of a language comes before removing its package; the removal task refuses while functions in the language
+   exist (KE008, the dependents list that phase 15 has), and the guide states the order for the package.
 
 ## 4. What the control plane must do
 
@@ -255,26 +323,52 @@ Today (`render.go`, `api/network.go`): the method of a rule is one of `scram-sha
    | Method | Options (names are the console's; the file receives the PostgreSQL names) |
    |---|---|
    | `gss` | `includeRealm` (default true, as PostgreSQL's), `krbRealm`, `map` (a `pg_ident.conf` map name, as for `cert`) |
-   | `ldap` | `scheme` (`ldap` or `ldaps`), `servers` (list), `port`, `startTls` (`ldaptls`), then **either** `prefix` and `suffix` (simple bind) **or** `baseDn`, `searchAttribute` or `searchFilter`, `bindDn`, `bindPassword` (write-only) |
-   | `pam` | none (the service is `kingres`, section 1.2) |
+   | `ldap` | `scheme` (`ldap` or `ldaps`), `servers` (list), `port`, `startTls` (`ldaptls`), `prefix` and `suffix` (**simple bind** only in the first increment; search and bind is a later increment with its own decision, section 4.3) |
+   | `pam` | none (the renderer always writes `pamservice=kingres`; PostgreSQL's own default would be `postgresql`) |
 
-2. **A rule may name a method only if every server of the cluster has it.** `kingresd` knows each server's build (`share/BUILD-OPTIONS`, section
-   4.5). A request that uses a method that a server lacks is refused with a validation problem that names the server (a mixed cluster during a rolling
-   upgrade of the packages). The per-server `applyStatus` that exists reports the rest. This is not optional: a `pg_hba.conf` with a method the
-   server was built without stops the server from starting (section 1.2, GSSAPI).
-3. **Types.** `gss` and `ldap` need `hostssl`: the user's secret (an LDAP password is sent to the server in clear and from there to the directory) must
-   not cross the network unprotected. `ldap` with `ldaps` or `startTls` is **required**; plain `ldap` is refused. `pam` follows the same rule as `ldap`
-   (the password reaches the PAM stack in clear). `tlsRequired` already refuses `host` and `hostnossl`.
+2. **A rule with a method is never written to a server whose build lacks it.** This is enforced where the file is written, not only when the rules
+   change. The rules are cluster-wide and are rendered on each server by `RenderHBA` (`instance/render.go`), `WriteHBA` (`instance/manager.go`) and at
+   standby sync (`instance/standby.go`), and a server built without the method does not start with such a line (`hba.c`; `load_hba()` fails in
+   `postmaster.c` at start). So:
+   1. `RenderHBA` takes the **capability set of the instance it renders for** (read from that install's `share/BUILD-OPTIONS` at the time of the call) and,
+      for a rule whose method the build lacks, writes a **`reject` line for the same type, databases, users and address** instead (fail closed: the
+      users of that rule are refused on that server, and do not fall through to a weaker later rule), never the method. The call reports that it did so.
+      The instance start re-renders the file with the same function **[Needs verification: whether the start path of an instance renders the file or
+      only the rule change does; if only the latter, increment 4 adds the render at start]**, so a package downgrade or a reinstall of an older package
+      is covered at the next start.
+   2. A rule set that **uses** a method is refused at the request when a server of the cluster lacks it (a validation problem that names the server);
+      the per-server `applyStatus` carries the "rendered as reject" case, and the alert `authMethodUnavailable` (additive) names the server and the rules.
+   3. `add_node`, standby registration, a restore onto a server and the promotion of a standby on another host run the same comparison first
+      (section 3.6): a server whose build lacks a method that an existing rule uses is **refused as a new member** (it would join with those rules
+      rejected), unless the administrator confirms; an existing member whose package is replaced by an older one keeps running with the rules rendered as
+      `reject` and the alert is raised.
+   4. **What the cluster does with an existing rule when such a server appears:** nothing is written that the server cannot read; the rule is `reject` on
+      that server only; the other servers are unchanged; the alert says which server and which rule.
+   5. Test: write an `ldap` rule to a server of the old build (a 0.1.x package or an instance started with the options off): the instance starts, the
+      file has the `reject` line, the alert is raised; the keytab test (section 7.3) is separate.
+3. **Types.** The password reaches the server in clear for `ldap` and `pam`, so they need `hostssl`. `gss` may use `hostssl` **or `hostgssenc`**
+   (the connection is encrypted by GSSAPI, no TLS needed; `host` matches both kinds but is refused by `tlsRequired`, and plain `host` is refused for
+   `gss`, `ldap` and `pam`): `hostssl` alone would reject a GSS-encrypted connection (`hba.c` keeps them as separate types), and libpq with GSSAPI tries
+   GSS encryption first when it has a ticket (`gssencmode=prefer`, the default). The renderer and the contract get the type `hostgssenc` for `gss`
+   only, and `tlsRequired` accepts it (the channel is encrypted). **[Needs verification]** what libpq 18 and 19 do after the server rejects the
+   GSS-encrypted attempt; the test uses a client with a ticket under `gssencmode=prefer`, `require` and `disable` against rules of each type, and the
+   guide says what clients should use. `ldap` with `ldaps` or `startTls` is **required**; plain `ldap` is refused (section 4.3 for the check of the
+   directory's certificate). SSPI clients (Windows) are not in the phase.
 4. **The fixed rules are not affected.** The rules of the service role, `local ... peer map=kingres_proxy` and the node certificate rules come first
    and match first, so replication, node-to-node traffic and `kingresd`'s own connections never reach a new method.
-5. **`wouldLockOut`** (`ops/network.go`) judges only whether the first matching rule rejects. It must learn that a first match with `gss` does not
-   admit the password login the console uses, and a first match with `ldap` or `pam` admits it only if the account is in the directory. **[Recommendation]**
-   a first match with `gss` counts as lock-out for the administrator's own password login; with `ldap` or `pam` it counts as not locked out only if the
-   administrator's role is listed as `externalAuth` (below). The existing treatment of `cert` is a similar approximation and is not changed here.
-6. **The console's own sign-in** opens a connection with the password (`auth/postgres.go`), over the local DSN. `gss` cannot be used for the console
-   (no SPNEGO in the HTTP layer), and `ldap`/`pam` work for it only if a rule for the loopback address and the role says so. **[Recommendation]** the
-   console sign-in of external-authentication roles is **not** part of this phase: it stays password-based with the SCRAM verifier, and a role with
-   external authentication uses SQL clients only. This is a stated limit, and an open question (Q6) for the owner.
+5. **`wouldLockOut`** (`ops/network.go`) judges only whether the first matching rule rejects, and it compares the **HTTP client's address** with the
+   rules. That is not the address the console signs in from: the sign-in authenticator connects to PostgreSQL from the server itself with
+   `ServiceDSN` (`cluster/cluster.go`, host `127.0.0.1` over TCP, `sslMode()` of the cluster) and the role's password (`auth/postgres.go`). So a rule for
+   the browser's network does not affect the console at all, and a first rule `127.0.0.1/32 ... gss` or `ldap` for a role breaks the console sign-in
+   of that role while today's check looks at the browser's address. **[Recommendation]** the check is run **twice**: for the client's address (what
+   it does today, for the administrator's own SQL clients) and for `127.0.0.1` with the console's password login; for the second run only a first match
+   by `scram-sha-256` counts as admitting, `gss` never does, and `ldap` or `pam` count only for a role marked `externalAuth` (item 7), which cannot
+   sign in to the console anyway (item 6), so a first match by them for the administrator's role is refused as lock-out. The existing treatment of
+   `cert` is an approximation of the same kind and is not changed here.
+6. **The console's own sign-in** opens a connection with the password (`auth/postgres.go`), from `127.0.0.1` (item 5). `gss` cannot be used for the
+   console (no SPNEGO in the HTTP layer). **[Recommendation]** the console sign-in of external-authentication roles is **not** part of this phase: it
+   stays password-based with the SCRAM verifier, and a role with external authentication uses SQL clients only. This is a stated limit, and an open
+   question (Q6) for the owner.
 7. **Roles.** `RoleCreateRequest` requires a password when `canLogin` is true, and `password_encryption` is managed because verifiers are copied
    between servers. A role that is authenticated outside needs a `LOGIN` role **without** a verifier. **[Recommendation]** a new field
    `externalAuth: true` on the request and on the role view: no password is accepted or stored, the console shows "authenticated by an external
@@ -291,7 +385,8 @@ service principal `postgres/<fqdn>@REALM`: it is per server (the host name diffe
 
 - sets `krb_server_keyfile` to that path (the parameter moves from the refused list to the managed list of `instance/managed.go`; the path is fixed,
   so an operator cannot point the server at another file), and always sets it explicitly, because the compiled default of `krb_server_keyfile` depends
-  on the build's `sysconfdir` (a test asserts that the instance's value is the managed one);
+  on the build's `sysconfdir` and is built by `meson.build` as `'FILE:/@0@/krb5.keytab)'` with a stray `)` (the same line in both trees), which
+  with the package's prefix gives a path nobody would choose; a test asserts, on both majors, that the instance's value is the managed one;
 - checks the file on every server (exists, owner, mode not wider than `0640`, readable by `kingres`, not empty) and shows the result per server on
   the Servers page; it never reads the keys, never returns the file, and never stores it;
 - raises the alert `kerberosKeytabMissing` when a `gss` rule exists and a server has no usable keytab.
@@ -301,20 +396,36 @@ section 10.
 
 ### 4.3 LDAP secrets and the PAM service file
 
-- **Simple bind** (`prefix`, `suffix`) stores no secret and is the default offered by the console.
-- **Search and bind** needs `ldapbindpasswd`, which PostgreSQL reads **from `pg_hba.conf` only**. The password therefore sits in clear in the generated
-  file on every server (mode `0600` in the data directory; also readable by a superuser through `pg_hba_file_rules`). The REST field is write-only; the
-  rule view returns `bindPasswordSet: true` and never the value; the audit record and the task input never contain it. Where `kingresd` keeps it
-  between changes is a design point to settle in increment 4 **[Needs verification]**: the existing precedent is the credentials file of the ledger
-  anchors (`internal/ledgeranchor/creds.go`: a file with mode `0600`, optionally sealed by a passphrase file). **[Recommendation]** use the same
-  mechanism, with the same limits, and say in the guide that a bind account for this purpose should have read access to the user entries only.
+- **Decision: the first increment offers simple bind only** (`ldapprefix` and `ldapsuffix`, for example `uid=` and `,ou=people,dc=example,dc=org`).
+  It stores **no secret**: the user's own password is the bind, so there is nothing for the rule flow to carry. **Search and bind is not in the
+  first increment**; it is a later increment (9b of section 9) with its own design decision, and the reason is in what the current flow does with a
+  rule: `PrepareReplaceNetworkAccess` returns the whole rule list as the **task input** (`ops/network.go`, `networkParams.Rules`), `stepStoreRules` writes
+  it to the **system database**, and a rendered `pg_hba.conf` is copied by more paths than the live file: `pg_hba.conf.kingres-quiesced`
+  (`instance/quiesce.go`), the standby sync (`instance/standby.go`), base backups and `pg_basebackup`, and `pg_hba_file_rules`, which shows
+  `ldapbindpasswd` in clear to a superuser (`src/backend/utils/adt/hbafuncs.c`). A password in a rule object would be in every one of them.
+- **What search and bind needs, when it is built** (fixed here so that it is not decided under time pressure): the rule holds only `bindPasswordRef`
+  (a name). The secret is a **separate per-cluster record**, sealed with the cluster's own key and held outside the rule list; it travels to each
+  server over the server-to-server API as a task step whose input names the reference and never the value; the renderer substitutes it **only into the
+  file**, written `0600`, owner `kingres`; rotation is a task; the REST field is write-only, the rule view returns `bindPasswordSet`; the audit and
+  the task never hold it. It still **stands in clear in `pg_hba.conf` on each server's disk** (PostgreSQL reads it from there only), in the quiesce
+  copy, in standby copies and in base backups, and a superuser reads it through `pg_hba_file_rules`; the guide says so, and that the bind account must
+  be able to read the user entries and nothing else. The anchor-credentials file (`internal/ledgeranchor/creds.go`) is a per-node file and does not
+  say how a secret reaches every server, so it is not the model for delivery. This is a Recommendation and does not need the owner unless the owner
+  wants search and bind in the first release.
+- **LDAP TLS trust.** `ldaps` and `ldaptls` use the trust settings of the operating system's `ldap.conf`, not the cluster's CA. `TLS_REQCERT never` or
+  `allow` (or `LDAPTLS_REQCERT` in the environment of the service, or `~/.ldaprc` of the user `kingres`, whose home is `/var/lib/kingres`) turns a rule
+  that "requires TLS" into an unauthenticated channel. **[Recommendation]** `kingresd` reads the effective files read-only (`/etc/ldap/ldap.conf` on
+  Debian, `/etc/openldap/ldap.conf` on the RPM targets, the `.ldaprc` and the service environment) and raises the alert `ldapTlsUnverified` when
+  the request is `never`, `allow` or `try`, and shows the result next to the rule. The guide states the limit: the CA of the directory is installed in
+  the operating system's store, and the console does not manage it. The libraries differ between Debian and the RPM targets in the TLS stack they link
+  **[Needs verification]**, so the `ldaps` test (section 7.3) runs on both with a certificate whose name does not match and must see a refusal.
 - **PAM:** the file `/etc/pam.d/kingres` is the package's conffile (section 1.2). The console shows "PAM service file: present, default (denies all)"
-  or "modified" per server and cannot change it.
+  or "modified" per server and cannot change it; the guide gives example stacks (SSSD, a RADIUS module).
 
 ### 4.4 Languages in the extension registry, and D4
 
 `extensions.yaml` has the field set of phase 15 (extension-management-phase15.md, "Allowlist and registry"). **[Recommendation]** one new field,
-`package`, the name of the optional package that carries the entry's files (absent means the main package), and these entries replace the refusal of
+`package`, the name of the optional package that carries the entry's files (informational; absent means the main package), and these entries replace the refusal of
 the untrusted languages of the first revision:
 
 | Entry | `status` | `package` | `classes` | `placement` | `trustedOk` | Notes |
@@ -327,8 +438,16 @@ the untrusted languages of the first revision:
 
 `classes`: a language adds no hook, no preload entry and no worker, so it is class A as far as the registry is concerned; its functions are never
 shipped to the shard groups ("a function of a user is never shipped", architecture.md, phase 16 table), which is stated in the entry's `limits`.
-Each of these entries lists the SHA-256 of its files, produced by the build like any bundled entry; the files are those of the optional package, so
-`extension.package-check` compares what the package installed.
+**The entries are contrib-style (`contrib: true`), with no list of files and no digest**, as `pg_stat_statements` is. The reason is how the registry
+works today: it holds **one digest set per major** (`extregistry/bundle.go`, `FilesFor(major)`), with no platform dimension, and `extensions.yaml`
+says a `contrib: true` entry "needs no list of files". `plpython3.so` and `plperl.so` are modules of the PostgreSQL tree compiled per platform (another
+Python, Perl, glibc and compiler on the deb and on each of four RPM targets), so their bytes differ between platforms, and a single digest set would
+make KE003 fire on every platform but one; a per-platform key does not exist yet (it is only the HOOK comment in `make-rpm.sh`). The mechanism is
+therefore **availability**: `extension.package-check` finds the extension unavailable on a server without the package (`st.Available`, KE004 "the
+package of server S does not contain X"), and that all servers run the same build of the package is checked by the package-set comparison of section
+4.5 (names and versions, which are exact because of the dependency). A swapped file inside an optional package is not detected by the registry; it is
+the operating system's package verification (`dpkg -V`, `rpm -V`) that detects it, and the guide says so. The field `package` is informational: it
+names the package in the console and in the refusal text. This also holds for the `jit` package, which is not a registry entry at all.
 
 **What D4 means in the code** (ADR 0044, Proposed):
 
@@ -337,8 +456,13 @@ Each of these entries lists the SHA-256 of its files, produced by the build like
    No setting, escape hatch or role can make an untrusted language appear without its package files; the escape hatch
    (`kingres_shard.allow_unlisted_extensions`) still never overrides a refused entry.
 2. **Who may switch it on.** **[Recommendation]** `kingres_admin` only (phase 15's rule for every entry that is not `trustedOk`), with a
-   confirmation that names the risk in the console's own words ("functions in this language run with the operating-system rights of the database
-   user"), and the reason typed in a field that goes into the audit record.
+   confirmation that names the risk in the console's own words, and the reason typed in a field that goes into the audit record. There are two
+   texts: for an untrusted language, "functions in this language run with the operating-system rights of the database user"; for `plperl`, "PostgreSQL
+   grants USAGE on a trusted language to every role (PUBLIC) when it is created, so every role that may create functions could run Perl code inside
+   the server, in a `Safe` compartment that is a weaker boundary than the rest of the registry; the console revokes USAGE from PUBLIC and you grant it
+   per role". **The install task does that**: after `CREATE EXTENSION plperl` a step runs `REVOKE USAGE ON LANGUAGE plperl FROM PUBLIC` in each database
+   (a registry flag `revokePublicUsage: true` on the entry, so that the generator and the test know about it), the console lists the roles that have
+   USAGE, and the audit records the revoke. Test: after the install, a role without an explicit grant cannot create a `plperl` function.
 3. **The audit.** The audit action enum is closed. New actions (additive): `extension.install` already exists and is kept; **[Recommendation]**
    `language.untrusted.enable` and `language.untrusted.disable` are written **in addition**, so that the audit page can filter on them, with the
    language, the database, the role, the reason and the list of servers. A change of the package set seen by `kingresd` (a package that appears or
@@ -366,12 +490,23 @@ Each of these entries lists the SHA-256 of its files, produced by the build like
   not listed in `policy.go`, so they can be set at every level and are not cluster-only. Needed: (a) the Configuration page says, next to those
   parameters, "JIT is not installed on server X" when the package state says so (the value is accepted and has no effect, which is the PostgreSQL
   behaviour); (b) `jit_debugging_support` and `jit_dump_bitcode` are developer settings that write files or register code with a debugger; they join
-  the developer-option refusals; (c) the default stays PostgreSQL's (`jit = on`) unless the owner decides otherwise (Q5). The restart note is
-  unaffected: the settings reload without a restart.
+  the developer-option refusals; (c) the default is PostgreSQL's (`jit = on`) **only if** the forced-JIT run of increment 5 passes on both majors (Q5); otherwise the managed default
+  of `render.go` becomes `jit = off` until phase 17's measurements, and the guide says how to switch it on. The settings reload without a restart.
+  LLVM keeps compiled code in the memory of a long-lived backend, which makes backends larger once JIT has run; the guide says so and the guidance on
+  `jit_above_cost` for pooled connections.
 
 ## 5. Part B of the phase: what phase 15 leaves open
 
 The design of those two items is short because the mechanism is in the sections above.
+
+**What of phase 15 is merged.** Checked against `kingres-18` at 840004cf2c: merged are the registry (`kingres/extensions/extensions.yaml`, with
+`plpgsql` and `pg_stat_statements` as the only supported entries), its generator and `internal/extregistry`, the cluster-wide install and the tasks
+(`internal/ops/ext_tasks.go`, with `extension.package-check`), the preload allowlist, the console pages and the KE codes of `kingres_shard` 0.10.
+**Not merged:** the extension **packaging** of the branch `p15-pkg` (`kingres/packaging/extensions/`, the recipes of pgvector, pg_cron and pgaudit,
+`build-extension.sh`, the ABI guard `kingres/dev/abi-digest.sh`, the digests and the SBOM), and phase 15's pushdown and PostGIS increments. This design
+is worded so that it is true before and after that merge: it names what it **needs** from the packaging line (a recipe step that passes
+`with_llvm=no`, a digest set per platform, the ABI guard with the struct `Port` added) and puts the increments that need them (7 and 8) after it;
+the language entries (section 4.4) and the package state need nothing of it.
 
 1. **Extension packages for the RPM targets.** The hook is in `make-rpm.sh` ("HOOK: extension packages and their digest sets, per platform"). An
    extension is built in the container of each target, with `with_llvm=no`, against the staged tree of that target's build, and gets its own digest
@@ -478,13 +613,18 @@ The raw outputs go under `kingres/packaging/measure/results/<date>/` (text files
   6. After the upgrade, `packageSetDiffers` must be clear before the run is called done; a server that did not receive its optional packages
      shows it.
   7. A container deployment is replaced by image, with the same rule as today; the image tag now includes the `-full` variant.
+  8. **Ordering with phase 16** ([ADR 0046](../adr/0046-the-unit-of-a-package-installation-is-a-set-and-phase-19s-helper-must-take-one.md), Proposed): ADRs
+     0035 to 0037 are Accepted and speak of "a package file". Phase 19 is built in parallel and may ship first. **Whichever ships second must
+     already work with the set**: the helper's design takes a set from the start, so that a release with optional packages never meets a
+     helper that installs one file; if the helper ships first and is not set-aware, no release carries optional packages until it is. The helper
+     uses `apt-get install --no-remove` / `dnf upgrade` of the set (section 3.3), never `dpkg -i` of one file.
 - **The extension digest sets.** Do the options change the ABI of an extension? The facts: (a) `ENABLE_GSS` changes `libpq-be.h`, but upstream keeps
   `Port` the same size "to keep struct offsets the same (for extension ABI compatibility)"; (b) `USE_LLVM` guards only the JIT headers, which no
   extension includes; (c) the language and the authentication options change no other header-visible struct (**[Needs verification]** by the ABI guard).
   So the ABI of a compiled extension does not change, and a binary built without these options would load. The digests still need care: the
   `pg_config.h` macros differ, so an extension that includes `libpq-be.h` can produce other bytes. **[Recommendation]** (1) the digest set of an
   extension is keyed by platform **and** by the option set, identified by the hash of `BUILD-OPTIONS` (all six on is the one set that is ever
-  released, so in practice the key does not grow); (2) the ABI guard of phase 15 (`kingres/dev/abi-digest.sh`, increment 7 of that phase) adds the
+  released, so in practice the key does not grow); (2) the ABI guard of phase 15 (`kingres/dev/abi-digest.sh`, increment 7 of that phase, on the branch `p15-pkg` and not merged yet) adds the
   struct `Port` to its list and is run against the **all-on** headers, so that a core change or a build option that moves a field fails there;
   (3) bundled extensions are built with `with_llvm=no` (section 1.3) so that no bitcode exists for them and their digests do not depend on the JIT
   package.
@@ -497,11 +637,18 @@ containers and the throw-away servers of `kingres/packaging/test/`. Each fails o
 | Option | The test that the feature works |
 |---|---|
 | GSSAPI | A throw-away KDC and a keytab for the instance's principal in a container (MIT `krb5-kdc`); a rule `hostssl ... gss` written by the control plane; `kingres-psql` with a ticket logs in as the mapped role; a wrong realm, an expired ticket and a missing keytab are refused; the instance still starts with the rule when the keytab is wrong (it must not fail to start) |
-| LDAP | A throw-away OpenLDAP (`slapd`) in a container with TLS; the simple-bind rule and the search-and-bind rule log in a user, refuse a wrong password and an unknown user; the bind password does not appear in the task, the audit record, the REST answer or the log |
+| LDAP | A throw-away OpenLDAP (`slapd`) in a container with TLS; the simple-bind rule logs in a user, refuses a wrong password and an unknown user, and `ldaps` with a wrong certificate name fails (increment 9b adds the search-and-bind rule and the check that its password is in no task, audit record, REST answer or log) |
 | PAM | A stack in `/etc/pam.d/kingres` with `pam_exec` or a test module that accepts one known password; login works, a wrong password is refused, the default file denies; one test says what `pam_unix` does under the unit's hardening, so the limit of section 1.2 is a measured statement |
 | PL/Python | `CREATE EXTENSION plpython3u` as a superuser, a function that uses the standard library and SPI, a call through a distributed table's trigger path; the extension's transforms; refusal by a non-superuser; the package's removal leaves the server up; the main package alone has no interpreter dependency |
 | PL/Perl | The same for `plperl` and `plperlu`, on an image with only the packages' dependencies (the Perl module dependency of section 1.2 is the thing under test) |
-| JIT | `jit_above_cost = 0` and a query whose `EXPLAIN` shows `JIT: Functions`; the same server without the `jit` package runs the same query and shows no JIT and no error; a server with `llvmjit.so` and without `libLLVM` is made on purpose to show the error is the one that the package dependency prevents |
+| JIT | `jit_above_cost = 0` and a query whose `EXPLAIN` shows `JIT: Functions`; the same server without the `jit` package runs the same query and shows no JIT and no error; a server with `llvmjit.so` and without `libLLVM` is made on purpose to show the error is the one that the package dependency prevents. **Forced-JIT run (a condition of Q5):** the `kingres_shard`, `kingres_columnar` and `kingres_ledger` regression and TAP suites run on both majors with `jit = on`, `jit_above_cost = 0`, `jit_inline_above_cost = 0` and `jit_optimize_above_cost = 0` and must pass as they do without JIT (columnar scans, custom scans, the router's hooks and the ledger's triggers are the code that plan costs and JIT meet); `jit` defaults on only if this passes |
+| Old build, new rules | A rule with each new method written to a server of the first release's build (or an instance started with the options off): the instance starts, the file has the `reject` line, `authMethodUnavailable` is raised; `add_node` of such a server is refused with the names; a downgrade to the old package and a restart do the same |
+| `gss` types | A client with a ticket under `gssencmode=prefer`, `require` and `disable` against `hostssl`, `hostgssenc` and plain `host` rules for `gss`; plain `host` is refused by the validator |
+| LDAP TLS | `ldaps` and `ldaptls` with a certificate whose name does not match, on Debian and on an RPM target: login is refused; with `TLS_REQCERT never` in the effective `ldap.conf` the alert `ldapTlsUnverified` is raised |
+| `plperl` USAGE | After the install a role with no explicit grant cannot create a `plperl` function; the audit has the revoke |
+| Lock-out | A first rule `127.0.0.1/32 ... ldap` or `gss` for the administrator's role is refused as lock-out; a rule for the browser's network only does not change the answer for the console |
+| Upgrade by set | Section 3.3 item 5, and the RPM `%posttrans` cases |
+| Import and restore | An archive with a `plpython3u` function is refused before data moves on a cluster that lacks the package; `add_node` of such a server is refused |
 | `kingres-dev` | A small extension is built with `make PG_CONFIG=... with_llvm=no` and `make install` in a container that has only a compiler and the package, then created and used |
 | Package set | A cluster of three servers where one lacks `plpython`: the install is refused with KE004 before any SQL, `add_node` of a server without it is refused, `packageSetDiffers` is raised and clears when the package is installed |
 | Control plane | Unit tests of the rule rendering and validation (every option, injection characters, the method absent on a server, TLS rules), the contract tests, the lock-out cases, the role without a verifier; a cluster test that a rule with each method reaches every server |
@@ -522,8 +669,8 @@ These are the points the review of the implementation (an independent reader, as
    that `hbaName` already refuses and for the LDAP filter and DN syntax), the lock-out logic, and what a failed method does (a rule that does not
    match falls through to the next rule, so an `ldap` rule with a wrong filter must not fall through to a weaker method: the console shows the
    order).
-2. **Secrets:** the keytab (never read, stored or returned by `kingresd`), the LDAP bind password (in the generated file by PostgreSQL's design; where
-   `kingresd` keeps it; the audit and the task inputs), the PAM stack (root-owned). No secret in logs: `log_statement` and the parameter logging are
+2. **Secrets:** the keytab (never read, stored or returned by `kingresd`), no LDAP secret exists in the first increment (simple bind); for search and bind (9b) the delivery of 4.3 keeps it out of the file list and the system database, and
+   the audit and the task inputs hold only a reference, the PAM stack (root-owned). No secret in logs: `log_statement` and the parameter logging are
    already forced off by the managed list.
 3. **Cleartext password methods:** `ldap` and `pam` receive the password in clear; the types and TLS requirements of section 4.1, and a test that no
    rule with them can be written for `host` or `hostnossl`.
@@ -541,8 +688,12 @@ These are the points the review of the implementation (an independent reader, as
 8. **Supply chain:** the system libraries come from the distribution (security updates by the distribution, which is the reason to link them
    dynamically); a new dependency from a repository outside the distribution is a condition of section 6.2.
 9. **SELinux on the RPM targets:** the existing tests (`test-rpm-selinux.sh`, policy analysis) are extended with the network and file accesses of
-   Kerberos, LDAP and PAM from the service's domain. **[Needs verification]** whether the process is confined at all, which `rpm/README.md`
-   ("SELinux") settles for the package as it is.
+   Kerberos, LDAP and PAM from the service's domain. That domain is settled: `kingresd`, `pg_ctl` and `postgres` run in `unconfined_service_t`, there is
+   no policy module, and SELinux enforcing has never been run (`rpm/README.md`, "SELinux"; `guide/limitations.md`). So the new accesses are not
+   tested under enforcing either, and the guide says so.
+10. **The LDAP password and the other copies of `pg_hba.conf`:** with simple bind there is no secret in the file; if search and bind is built later
+    (4.3) the checklist is the quiesce copy, the standby copies, base backups and `pg_hba_file_rules`, and the review covers each.
+11. **Package-removal order and the single-file upgrade** (3.3): the guide and the tests.
 
 ## 9. Increments
 
@@ -554,13 +705,14 @@ tested before.
 |---|---|---|---|---|
 | 1 | **The measurement.** `measure-options.sh`, the builder packages for the six options in `builder-packages.sh` and the Debian build stage, the build with all options on in each container, M1 to M7, the record, the verdict on section 6.2 (the owner is asked if "unusual") | M | none | yes |
 | 2 | **The recipe and the split.** The options in `build.sh`, `packages.manifest`, per-package dependency lists, the checks of 1.1, `BUILD-OPTIONS`, `share/packages/*.json`, `kingres-dev` staged instead of deleted | M | 1 (the verdict) | yes |
-| 3 | **Packages.** `build-deb.sh` for five packages, `kingres.spec` subpackages and `%posttrans` restart, `make-rpm.sh`, lintian and rpmlint filters, the exact-version dependencies, the explicit Perl dependency, the PAM conffile, `test-deb.sh` and `test-rpm.sh` extended, the package-set test | L | 2 | yes |
-| 4 | **Control plane: authentication.** The methods and options in rules, the contract, validation and the per-server capability check, `externalAuth` roles, the keytab check and the managed `krb_server_keyfile`, LDAP secrets, `wouldLockOut`, the alerts, the console forms, `kingres-cli`, unit and contract tests | L | none (design only); its cluster tests need 3 | partly (the cluster tests with KDC and LDAP) |
-| 5 | **Feature tests per option.** KDC, OpenLDAP and PAM test infrastructure, the six tests of section 7.3, on all platforms and both majors | M | 3 and 4 | yes |
-| 6 | **Registry, languages and package state.** The `package` field, the entries of 4.4, the generator, the package state in the server record, `packageSetDiffers`, the audit actions, the console, KE004 paths, tests | M | 2; phase 15's registry (merged) | no (unit) and a cluster test |
+| 3 | **Packages.** `build-deb.sh` for five packages, `kingres.spec` subpackages and the marker-file `%posttrans` restart, `make-rpm.sh`, lintian and rpmlint filters, the exact-version dependencies and the `Breaks`, the explicit Perl dependency, the PAM conffile, `test-deb.sh` and `test-rpm.sh` extended (the upgrade by set, the single file, the restart cases of 3.3), the package-set test. **No release carries an optional package before the helper of phase 19 takes a set (ADR 0046)** | L | 2 | yes |
+| 4 | **Control plane: authentication.** The methods and options in rules, the contract, validation and the capability set in `RenderHBA` (a rule whose method the build lacks becomes `reject`, rendered at every write and at instance start), `hostgssenc` for `gss`, simple-bind LDAP only (no secret), `externalAuth` roles, the keytab check and the managed `krb_server_keyfile`, the two-address `wouldLockOut`, the LDAP TLS check, the alerts, the console forms, `kingres-cli`, unit and contract tests | L | none for the code (it needs the file `share/BUILD-OPTIONS` that increment 2 writes, and a fake of it for the unit tests); its cluster tests need 3 | partly (the cluster tests with KDC and LDAP) |
+| 5 | **Feature tests per option.** KDC, OpenLDAP and PAM test infrastructure, the six tests of section 7.3, on all platforms and both majors, **and the forced-JIT run of the `kingres_shard`, `kingres_columnar` and `kingres_ledger` suites on both majors** (the condition for `jit` defaulting on, Q5) | M | 3 and 4 | yes |
+| 6 | **Registry, languages and package state.** The `package` field, the entries of 4.4, the generator, the package state in the server record, `packageSetDiffers`, the audit actions, the `revokePublicUsage` step for `plperl`, the console, KE004 paths, the package-set preflights of 3.6 (`add_node`, standby registration, import and restore), tests | M | 2; phase 15's registry (merged) | no (unit) and a cluster test |
 | 7 | **`kingres-dev` and the ABI guard.** The package, its test, `Port` in the ABI digest, `with_llvm=no` in the extension recipes, `building-extensions.md` | M | 3 | yes |
 | 8 | **Extension packages for the RPM targets** (part B.1): the hook of `make-rpm.sh`, per-platform digest sets, the install test per target | M | 3 and the extension packaging line of phase 15 | yes |
 | 9 | **The images.** `Dockerfile` for the two tags per major, `build-image.sh`, `test-image.sh`, `release.sh` and `test-release.sh` for the new files and gates, the release notes template, the Docker Hub steps | M | 3 | yes |
+| 9b | **LDAP search and bind** (a later increment with its own decision): the secret record, `bindPasswordRef`, per-server delivery, rotation, the review of the other copies of `pg_hba.conf` (4.3) | M | 4 and a decision of the owner or the integrator | partly |
 | 10 | **JIT in the console and the config policy** (`jit_*` notes, developer-option refusals) | S | 6 | no |
 | 11 | **Documentation and the review.** The operator guide chapters (authentication, languages, JIT, package sets), `guide/limitations.md`, `packaging/README.md` ("What is not included"), the wiki, the independent security review of section 8 and its fixes | M | all | no |
 
@@ -591,7 +743,7 @@ Each has a recommended default; the work proceeds with the default unless the ow
 | Q2 | May `kingres_admin` switch on an untrusted language from the console, or is it a step done in SQL by a superuser only? | `kingres_admin`, with the confirmation text and the reason in the audit (4.4) |
 | Q3 | The image tags: `-full` as the second image, or the plain tag with everything | Two tags (3.5), so that the plain image has no untrusted language and no interpreter |
 | Q4 | RPM name of the development package: `kingres-pg18-devel` (the RPM convention) or `kingres-dev` as named in D2 | `-devel` with `Provides: kingres-dev`; Debian `kingres-dev` |
-| Q5 | The default of `jit` when the package is installed: PostgreSQL's `on`, or `off` until phase 17's measurements | `on` (installing the package is the explicit act; a server without it is unchanged); revisited after phase 17 |
+| Q5 | The default of `jit` when the package is installed: PostgreSQL's `on`, or `off` until phase 17's measurements | `on` (installing the package is the explicit act; a server without it is unchanged) **only if the forced-JIT run of the extension suites (increment 5) passes on both majors**; otherwise `off` until phase 17 |
 | Q6 | Console sign-in for roles authenticated by LDAP, PAM or Kerberos | Not in this phase; SQL clients only (4.1, items 6 and 7) |
 | Q7 | Does the keytab stay a file the administrator places (4.2), or does the owner want an upload | The file placed by the administrator |
 | Q8 | Are the transform modules (`hstore_plpython3u` and the others) in the first set of registry entries | Language entries first, transforms in a later step |
@@ -609,7 +761,11 @@ Each has a recommended default; the work proceeds with the default unless the ow
 | `Makefile.global` content, builder paths (1.3) | Increment 7's package test |
 | Bitcode reproducibility (7.2) | `check-reproducible.sh` over the `jit` package |
 | That the console cannot create a superuser, and what `COPY ... PROGRAM` allows today (4.4) | A test on a role the console makes (increment 6) |
-| Where `kingresd` keeps the LDAP bind password (4.3) | Increment 4; the default is the anchor-credentials mechanism |
+| Delivery of an LDAP bind password (4.3) | Not needed in the first increment (simple bind); increment 9b |
+| Whether apt resolves the `Breaks` by removing the old optional package before the main `preinst` (3.3) | The upgrade tests of increment 3, with `apt` and with `dpkg -i` in both orders |
+| Whether the instance start re-renders `pg_hba.conf` (4.1 item 2) | Increment 4 reads `instance/manager.go`; if it does not, it adds the render at start |
+| What libpq 18 and 19 do after a rejected GSS-encrypted attempt (4.1 item 3) | The `gss` type tests |
+| Whether the export archive lists extensions (3.6) | `internal/importdb` reading, increment 6 |
 | Whether `ca-certificates` must be a `Depends` (1.2) | The `ldaps` test on a minimal image |
 | SELinux behaviour for the new network and file accesses (8) | `test-rpm-selinux.sh` extended |
 | All sizes and dependency counts | Section 6 |

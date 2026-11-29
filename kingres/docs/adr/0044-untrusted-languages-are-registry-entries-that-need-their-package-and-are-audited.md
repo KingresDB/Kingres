@@ -15,11 +15,11 @@ in it needs a superuser in stock PostgreSQL, which can already run programs with
 
 ## Decision (proposed)
 
-1. `plpython3u`, `plperlu` and `plperl` become registry entries (status supported, placement everywhere, `trustedOk` false, a new field `package` naming the
+1. `plpython3u`, `plperlu` and `plperl` become **contrib-style** registry entries (`contrib: true`, no list of files and no digest, because the registry has one digest set per major and these modules are compiled per platform; status supported, placement everywhere, `trustedOk` false, a new informational field `package` naming the
    optional package that carries the files). `pltcl`, `pltclu` and `plsh` stay refused.
-2. An entry with a `package` can be switched on only when every server of its placement has the package at the same version; the check is the existing
-   `extension.package-check` (KE004 for a missing file, KE003 for another digest). The console shows the state "needs package" on a server without it.
-3. Only `kingres_admin` may switch on such an entry in the console, after a confirmation that names the risk, with a reason that goes into the audit.
+2. An entry with a `package` can be switched on only when every server of its placement has the extension available (the package installed) at the same version; the check is the existing
+   `extension.package-check` (KE004 for a missing package; there is no KE003 for these entries). The console shows the state "needs package" on a server without it.
+3. Only `kingres_admin` may switch on such an entry in the console, after a confirmation that names the risk, with a reason that goes into the audit. For trusted `plperl`, whose language PostgreSQL grants to PUBLIC, the install task revokes USAGE from PUBLIC and the confirmation says so.
 4. The audit gets additive actions `language.untrusted.enable`, `language.untrusted.disable` and `package.set.changed`, written in addition to the
    existing `extension.install` and `extension.remove`; the console lists the untrusted languages that are installed per database.
 

@@ -30,6 +30,8 @@ in [dev/documentation.md](dev/documentation.md).
 ### Still open
 
 - The eight questions of section 11 of the design, with defaults. Increments 1 to 9 that need Docker wait until the 0.2.0 release gate is over. Phase 19's design has to take the package-set rule of section 7.2 into account.
+- **Revision after the independent review (same day):** the set is the unit of upgrade (`apt install --no-remove`, `Breaks`, RPM marker-file `%posttrans`, tests; ADR 0046 for phase 19's helper); a rule is never rendered for a build that lacks the method (`reject` instead, preflights); the first increment is LDAP simple bind only and search and bind is increment 9b with its delivery fixed; the language entries are contrib-style with no digest (availability, KE004); `hostgssenc` for `gss`; the lock-out check uses the console's own address `127.0.0.1`; the LDAP TLS check; `REVOKE USAGE` for `plperl`; the forced-JIT suites as the condition for `jit` on; package-set preflights for import, restore and `add_node`; stale phase 15 statements corrected; the lows. One disagreement: a refusing `preinst` of the main package cannot see a removal that apt does before it runs (section 3.3).
+
 
 ### Core patches
 
