@@ -40,7 +40,8 @@ OBJS = \
 	src/schema_ddl.o \
 	src/shippable.o \
 	src/term.o \
-	src/utility.o
+	src/utility.o \
+	src/write_from.o
 PGFILEDESC = "kingres_shard - KingresDB sharding extension"
 
 # A call of a function that no header declares must stop the build, not print a

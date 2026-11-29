@@ -240,25 +240,25 @@ SELECT pushed('SELECT o.id, it.id FROM o JOIN it ON it.sku = o.amount');
 \echo -- a LEFT JOIN: only the nullable table can be sent whole; a table that can be routed is routed
 -- a LEFT JOIN: only the nullable table can be sent whole; a table that can be routed is routed
 SELECT * FROM plan_of('SELECT o.id, cu.name FROM o LEFT JOIN cu ON cu.id = o.cust');
-                                                                                              plan_of                                                                                               
-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                              plan_of                                                                                                              
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (Kingres Fragment Scan)
-   Pushed: repartitioned join (one table sent whole to every group)
-   Repartition: cu broadcast (to 2 groups)
+   Pushed: repartitioned join (one table moved by its join key)
+   Repartition: o by cust -> placement of colocation 1 (8 buckets), NULL keys kept (the table is preserved by an outer join)
    Groups: 2 of 2 (local + 1 remote)
-   Remote SQL: SELECT o.id, cu.name FROM (public.o LEFT JOIN ( SELECT (u.c1)::integer AS id, NULL::text AS region, u.c2 AS name FROM UNNEST($1, $2) u(c1, c2)) cu ON ((cu.id = o.cust))) WHERE true
+   Remote SQL: SELECT o.id, cu.name FROM (( SELECT (u.c1)::integer AS id, (u.c2)::integer AS cust, NULL::text AS amount, NULL::text AS note FROM UNNEST($1, $2) u(c1, c2)) o LEFT JOIN public.cu ON ((cu.id = o.cust))) WHERE true
    ->  Custom Scan (Kingres Distributed Scan)
          Remote groups: 1
-         Remote SQL: SELECT name, id FROM public.cu AS ks_t
+         Remote SQL: SELECT id, cust FROM public.o AS ks_t
          ->  Append
-               ->  Seq Scan on cu_b0000 cu_1
-               ->  Seq Scan on cu_b0001 cu_2
-               ->  Seq Scan on cu_b0002 cu_3
-               ->  Seq Scan on cu_b0003 cu_4
-               ->  Seq Scan on cu_b0004 cu_5
-               ->  Seq Scan on cu_b0005 cu_6
-               ->  Seq Scan on cu_b0006 cu_7
-               ->  Seq Scan on cu_b0007 cu_8
+               ->  Seq Scan on o_b0000 o_1
+               ->  Seq Scan on o_b0001 o_2
+               ->  Seq Scan on o_b0002 o_3
+               ->  Seq Scan on o_b0003 o_4
+               ->  Seq Scan on o_b0004 o_5
+               ->  Seq Scan on o_b0005 o_6
+               ->  Seq Scan on o_b0006 o_7
+               ->  Seq Scan on o_b0007 o_8
 (17 rows)
 
 SELECT pushed('SELECT o.id, cu.name FROM o LEFT JOIN cu ON cu.id = o.cust + 1 AND o.amount > 3');
@@ -413,25 +413,23 @@ SET client_min_messages = debug1;
 -- an outer join other than one LEFT JOIN to a table
 SELECT pushed('SELECT o.id, cu.name FROM o FULL JOIN cu ON cu.id = o.cust');
 DEBUG:  kingres_shard: no pushdown: a FULL JOIN of distributed tables does not equate their distribution keys in its ON clause
-DEBUG:  kingres_shard: no repartitioned join: it has an outer join that a repartitioned join does not run (only a LEFT JOIN to one table)
- pushed 
---------
- none
+                            pushed                            
+--------------------------------------------------------------
+ Pushed: repartitioned join (one table moved by its join key)
 (1 row)
 
 SELECT pushed('SELECT cu.id, o.id FROM cu LEFT JOIN o ON o.cust = cu.id LEFT JOIN it ON it.id = cu.id');
 DEBUG:  kingres_shard: no pushdown: an outer join of distributed tables does not equate their distribution keys in its ON clause
-DEBUG:  kingres_shard: no repartitioned join: it has an outer join other than one LEFT JOIN to a table
- pushed 
---------
- none
+                            pushed                            
+--------------------------------------------------------------
+ Pushed: repartitioned join (one table moved by its join key)
 (1 row)
 
 \echo -- the tables that stay are not aligned with each other: a broadcast needs them aligned
 -- the tables that stay are not aligned with each other: a broadcast needs them aligned
 SELECT pushed('SELECT o.id, it.id, cu.id FROM o CROSS JOIN it LEFT JOIN cu ON cu.id = o.cust');
 DEBUG:  kingres_shard: no pushdown: an outer join of distributed tables does not equate their distribution keys in its ON clause
-DEBUG:  kingres_shard: no repartitioned join: with a LEFT JOIN only the table on its nullable side can be moved or broadcast, and the other distributed tables do not share one key class
+DEBUG:  kingres_shard: no repartitioned join: a table that has no column to be routed by would be sent whole to every group, and it is on the preserved side of an outer join (every group would emit its unmatched rows)
  pushed 
 --------
  none
@@ -439,17 +437,16 @@ DEBUG:  kingres_shard: no repartitioned join: with a LEFT JOIN only the table on
 
 SELECT pushed('SELECT o.id, it.id, cu.id FROM o, it, cu');
 DEBUG:  kingres_shard: no pushdown: the distributed tables are not all joined on their distribution keys (more than one key class)
-DEBUG:  kingres_shard: no repartitioned join: the distributed tables are not joined so that moving one of them aligns the others (the tables that stay must share one key class, and the moved one must not be anchored itself)
- pushed 
---------
- none
+                               pushed                                
+---------------------------------------------------------------------
+ Pushed: repartitioned join (2 tables shipped, 2 of them sent whole)
 (1 row)
 
 \echo -- the ON clause of a LEFT JOIN does not align the tables that stay with each other
 -- the ON clause of a LEFT JOIN does not align the tables that stay with each other
 SELECT pushed('SELECT o.id, it.id, cu.id FROM o CROSS JOIN it LEFT JOIN cu ON cu.region = o.id AND cu.region = it.id');
 DEBUG:  kingres_shard: no pushdown: an outer join of distributed tables does not equate their distribution keys in its ON clause
-DEBUG:  kingres_shard: no repartitioned join: the distributed tables are not all joined on their distribution keys (more than one key class)
+DEBUG:  kingres_shard: no repartitioned join: an outer join has an arm with distributed tables that are not joined on their distribution keys inside the arm (its ON clause does not pair them)
  pushed 
 --------
  none
@@ -457,7 +454,7 @@ DEBUG:  kingres_shard: no repartitioned join: the distributed tables are not all
 
 SELECT pushed('SELECT o.id, it.id, cu.id FROM o CROSS JOIN it LEFT JOIN cu ON o.id = it.id AND cu.region = o.id');
 DEBUG:  kingres_shard: no pushdown: an outer join of distributed tables does not equate their distribution keys in its ON clause
-DEBUG:  kingres_shard: no repartitioned join: the distributed tables are not all joined on their distribution keys (more than one key class)
+DEBUG:  kingres_shard: no repartitioned join: an outer join has an arm with distributed tables that are not joined on their distribution keys inside the arm (its ON clause does not pair them)
  pushed 
 --------
  none
@@ -488,15 +485,15 @@ SELECT pushed('SELECT o.id FROM o JOIN cu ON cu.id = o.cust WHERE o.amount > (SE
 \echo -- the statements of the section above, one reason each ("-" when the plan has no such line)
 -- the statements of the section above, one reason each ("-" when the plan has no such line)
 SELECT why('SELECT o.id, cu.name FROM o FULL JOIN cu ON cu.id = o.cust');
-                                                        why                                                         
---------------------------------------------------------------------------------------------------------------------
- Repartition: not used: it has an outer join that a repartitioned join does not run (only a LEFT JOIN to one table)
+ why 
+-----
+ -
 (1 row)
 
 SELECT why('SELECT cu.id, o.id FROM cu LEFT JOIN o ON o.cust = cu.id LEFT JOIN it ON it.id = cu.id');
-                                       why                                       
----------------------------------------------------------------------------------
- Repartition: not used: it has an outer join other than one LEFT JOIN to a table
+ why 
+-----
+ -
 (1 row)
 
 \echo -- a statement planned after one that had a reason does not inherit it (a local table beside a distributed one, on the other group)
@@ -513,15 +510,15 @@ SELECT id, why('SELECT o.id, plain.y FROM o JOIN plain ON plain.x = o.id WHERE o
 (6 rows)
 
 SELECT why('SELECT o.id, it.id, cu.id FROM o CROSS JOIN it LEFT JOIN cu ON cu.id = o.cust');
-                                                                                why                                                                                 
---------------------------------------------------------------------------------------------------------------------------------------------------------------------
- Repartition: not used: with a LEFT JOIN only the table on its nullable side can be moved or broadcast, and the other distributed tables do not share one key class
+                                                                                                why                                                                                                 
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Repartition: not used: a table that has no column to be routed by would be sent whole to every group, and it is on the preserved side of an outer join (every group would emit its unmatched rows)
 (1 row)
 
 SELECT why('SELECT o.id, it.id, cu.id FROM o, it, cu');
-                                                                                                   why                                                                                                    
-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
- Repartition: not used: the distributed tables are not joined so that moving one of them aligns the others (the tables that stay must share one key class, and the moved one must not be anchored itself)
+ why 
+-----
+ -
 (1 row)
 
 SELECT why('SELECT o.id, cu.name FROM o JOIN cu ON cu.id = o.cust + 1');
@@ -548,9 +545,9 @@ SELECT why('SELECT o.id, cu.name FROM o JOIN cu ON cu.id = o.cust');
 SET kingres_shard.enable_repartition_join = on;
 SET kingres_shard.repartition_max_bytes = 1024;
 SELECT why('SELECT o.id, cu.name FROM o JOIN cu ON cu.id = o.cust');
-                                                                      why                                                                      
------------------------------------------------------------------------------------------------------------------------------------------------
- Repartition: not used: cost: the scan is cheaper than a repartitioned plan; the shipped side is estimated above half of repartition_max_bytes
+                                                                     why                                                                     
+---------------------------------------------------------------------------------------------------------------------------------------------
+ Repartition: not used: cost: the scan is cheaper than a repartitioned plan; a shipped side is estimated above half of repartition_max_bytes
 (1 row)
 
 RESET kingres_shard.repartition_max_bytes;
