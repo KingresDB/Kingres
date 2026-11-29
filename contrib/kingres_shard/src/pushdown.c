@@ -590,6 +590,10 @@ kingres_shard_pushdown_analyze_keys(Query *level, KsPushdown *pd, const char **r
 	 * equalities that hold for every row the arm produces: those of a WHERE clause and of inner joins, and those of the ON clause of an
 	 * outer join whose tables are all inside the arm.  Never the ON clause of the join itself, of a join above it or of one outside the
 	 * arm: they say which rows match, and two joins above that repeat each other's equalities would otherwise cover for each other.
+	 * The joins of a statement are the nodes of a tree, so the tables of any other join are either all inside the arm, or contain it, or
+	 * are all outside it: the unions of a finished sibling outer join (one beside the arm, not above or inside it) unite only tables that are
+	 * not in the arm, and a class of the arm cannot be joined through them (a union that reaches a table of the arm comes from a WHERE
+	 * clause, an inner join, a join inside the arm, or a join above it, and only the first three count).
 	 */
 	foreach(lc, c.arms)
 	{
