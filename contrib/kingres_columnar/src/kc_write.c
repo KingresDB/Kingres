@@ -1319,7 +1319,7 @@ kc_ending_reset(void)
 }
 
 /* the error that a refusal of the LIVE kind turns into where one is allowed */
-static pg_noreturn void
+pg_noreturn static void
 kc_lost_raise(void)
 {
 	KC_PATH(KC_PATH_LOST_RAISED);

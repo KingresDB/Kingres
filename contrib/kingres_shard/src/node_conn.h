@@ -24,6 +24,8 @@
 /* Maximum lengths of the parts of a connection cache key. */
 #define KS_CONN_HOST_LEN 256
 #define KS_TZ_LEN 96
+/* the settings that registry entries forward (design, class B rule 5), as "name=value" lines, in the open remote transaction; a list that does not fit is sent every time */
+#define KS_FWD_LEN 384
 #define KS_GID_LEN 160
 
 /*
@@ -53,6 +55,8 @@ typedef struct KsConn
 	bool		have_error;		/* connection state is unknown: discard it */
 	/* TimeZone sent with SET LOCAL in the open remote transaction, or "" */
 	char		tz_applied[KS_TZ_LEN];
+	/* the forwarded settings sent with SET LOCAL in the open remote transaction ("" when none, or not remembered) */
+	char		fwd_applied[KS_FWD_LEN];
 	/* two-phase commit state of the current local transaction */
 	bool		wrote;			/* the remote transaction has written */
 	bool		prepared;		/* PREPARE TRANSACTION succeeded; gid is valid */

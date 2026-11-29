@@ -42,6 +42,7 @@
 #include "port/pg_bitutils.h"
 #include "utils/builtins.h"
 
+#include "feature_guard.h"
 #include "kingres_sketch.h"
 
 PG_FUNCTION_INFO_V1(kingres_sketch_hll_in);
@@ -675,6 +676,8 @@ kingres_sketch_hll_empty(PG_FUNCTION_ARGS)
 {
 	uint8		buf[KS_HEADER_LEN];
 
+	kingres_feature_guard("sketch");
+
 	buf[0] = KS_MAGIC;
 	buf[1] = KS_FORMAT_VERSION;
 	buf[2] = KS_KIND_HLL;
@@ -800,6 +803,8 @@ agg_state(FunctionCallInfo fcinfo, int p, MemoryContext aggcontext)
 					 errhint("The precision must be the same in every row of a group.")));
 		return st;
 	}
+	/* a new sketch is an action of the feature "sketch", which a third-party extension can lock in this database (KE007) */
+	kingres_feature_guard("sketch");
 	/* a state context of its own, so that what the state holds is counted */
 	acct = ks_acct_create(aggcontext);
 	old = MemoryContextSwitchTo(ks_acct_context(acct));
