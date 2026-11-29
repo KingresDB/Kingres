@@ -12,7 +12,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-#define KINGRES_EXT_REGISTRY_REVISION "ebaf7d6cee5023d6"
+#define KINGRES_EXT_REGISTRY_REVISION "474ed7bb2e8cc2cb"
 #define KINGRES_EXT_REGISTRY_FILE_REVISION 1
 
 typedef enum KsExtStatus
