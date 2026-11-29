@@ -131,35 +131,37 @@ func TestPreloadRestartOfTheMapGroupPrimaryWithASlowStop(t *testing.T) {
 		t.Fatalf("no server for the primary of the map group: %+v", nodes)
 	}
 	const lost = "task lease not confirmed in time"
+	// The task runs on the leader of the manager, which need not be the first node: the cover is set on every node and the lease loss is counted in every log.
+	lostCount := func() int {
+		n := 0
+		for _, cn := range c.Nodes {
+			n += strings.Count(cn.Log(), lost)
+		}
+		return n
+	}
 	for _, tc := range []struct {
 		name     string
 		stop     int  // seconds that the instance of the map group is kept down (on its server)
-		cover    int  // seconds of the lease extension (on the leader, which runs the task); 0 is the production value
-		wantLost bool // the leader must have lost the lease
+		cover    int  // seconds of the lease extension (on the node that runs the task); 0 is the production value
+		wantLost bool // the lease must have been lost
 	}{
 		{"extended", 25, 0, false},
 		{"lost", 45, 5, true},
 	} {
-		spec := func(n *clustertest.Node) fault.Spec {
-			var s fault.Spec
-			if n == mapHost {
+		for _, cn := range c.Nodes {
+			s := fault.Spec{PreloadRestartCoverSeconds: tc.cover}
+			if cn == mapHost {
 				s.PreloadRestartSlowStop = tc.stop
 			}
-			if n == leader {
-				s.PreloadRestartCoverSeconds = tc.cover
-			}
-			return s
+			cn.SetFaults(s)
 		}
-		mapHost.SetFaults(spec(mapHost))
-		if leader != mapHost {
-			leader.SetFaults(spec(leader))
-		}
-		lostBefore := strings.Count(leader.Log(), lost)
+		lostBefore := lostCount()
 		task := putPreload(t, leader, []string{lib}, true)
-		mapHost.SetFaults(fault.Spec{})
-		leader.SetFaults(fault.Spec{})
-		if got := strings.Count(leader.Log(), lost) > lostBefore; got != tc.wantLost {
-			t.Fatalf("%s: the leader lost the lease: %v, want %v\n%s", tc.name, got, tc.wantLost, leader.LogTail(3000))
+		for _, cn := range c.Nodes {
+			cn.SetFaults(fault.Spec{})
+		}
+		if got := lostCount() > lostBefore; got != tc.wantLost {
+			t.Fatalf("%s: the lease was lost: %v, want %v\n%s", tc.name, got, tc.wantLost, leader.LogTail(3000))
 		}
 		if task["state"] != "done" {
 			t.Fatalf("%s: adding: %v %v\n%s", tc.name, task["state"], task["error"], leader.LogTail(3000))
