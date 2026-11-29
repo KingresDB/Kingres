@@ -28,8 +28,9 @@ func blockerCodes(plan map[string]any) string {
 
 func TestBundledExtensionsWithTheRealFiles(t *testing.T) {
 	if os.Getenv("KINGRES_TEST_REAL_EXTENSIONS") == "" {
-		t.Skip("the installation of this run has no files of the bundled extensions of a release build (KINGRES_TEST_REAL_EXTENSIONS)")
+		t.Skip("REAL-EXTENSION TESTS SKIPPED: the installation of this run has no files of the bundled extensions of a release build (KINGRES_TEST_REAL_EXTENSIONS=1 is not set); the release gate runs this test with it")
 	}
+	t.Log("REAL-EXTENSION TESTS RUN: the bundled extensions with the files of a release build (KINGRES_TEST_REAL_EXTENSIONS=1)")
 	c := clustertest.FormWith(t, 3, func(leader *clustertest.Node) {
 		body := leader.Expect(202, "POST", "/databases", map[string]any{"name": "bx", "sharding": map[string]any{"enabled": true, "bucketCount": 12}})
 		leader.WaitTaskDone(clustertest.TaskID(body), 4*time.Minute)
