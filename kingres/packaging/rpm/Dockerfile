@@ -49,13 +49,15 @@ ARG SOURCE_DATE_EPOCH
 # A discovery build of the bundled extensions reads the digests of this target (never a release; the result is marked):
 # kingres/docs/dev/building-extensions.md, "One set of digests per platform".
 ARG KINGRES_EXT_ALLOW_UNPINNED=
+# The number of parallel compile jobs (default: every CPU); KINGRES_RPM_JOBS=8 build-rpm.sh keeps the machine usable.
+ARG JOBS=
 # KINGRES_SKIP_SHLIBDEPS: there is no dpkg-shlibdeps here; rpmbuild finds the dependencies.
 # compiler-env.sh: the compiler settings of the target (builder-packages.sh says why Fedora needs one).
 # KINGRES_PLATFORM: the target is the platform key of the extension digest sets.
 RUN . /opt/kingres-build/compiler-env.sh \
  && KINGRES_PLATFORM="${TARGET}" KINGRES_EXT_BUILD_USER=kingres-ext KINGRES_EXT_OFFLINE=1 \
     KINGRES_BUILD_AS_ROOT=1 KINGRES_SKIP_SHLIBDEPS=1 bash /src/kingres/packaging/build/build.sh \
-        --src /src --work /work --jobs "$(nproc)"
+        --src /src --work /work --jobs "${JOBS:-$(nproc)}"
 
 # The identity the caller states (build-rpm.sh derives it from the same tree) must be what
 # the recipe found.  Declared after the build so that it does not invalidate the cached build.
