@@ -1090,6 +1090,8 @@ the files of the extension, because the dump creates the extension.
 | `kingres_shard.enable_colocated_insert_select` | on | Off: a colocated `INSERT ... SELECT` is not shipped whole: it goes through the row router when it can (no `ON CONFLICT DO UPDATE`) and is refused when it cannot. `USERSET`; it chooses among statements that give the same answer, and grants nothing. A cached plan keeps the path it was made with (as for every planner setting). |
 | `kingres_shard.enable_distributed_merge` | on | Off: a `MERGE` into a distributed table, a reference table or a local table that reads distributed tables is refused with the messages of phase 2a (see "`MERGE` on distributed tables"). `USERSET`; it chooses among statements that give the same answer, and grants nothing. |
 | `kingres_shard.merge_max_source_bytes` | 64MB | The most that the origin holds of the source rows of a `MERGE` that it routes to the groups (1MB to 512MB, in the unit kB). A `MERGE` whose source is larger fails before any group has run anything, with code `54000`. `USERSET`. |
+| `kingres_shard.enable_write_from` | on | Off: an `UPDATE ... FROM` or `DELETE ... USING` of a distributed table that reads other tables, and of a local table that reads distributed tables, is refused as in 0.9. `USERSET`. |
+| `kingres_shard.write_from_max_source_bytes` | 64MB | The most that the origin holds of the rows that an `UPDATE ... FROM` or `DELETE ... USING` of a distributed table reads (outside the groups) and sends to them (1MB to 256MB, in the unit kB; a read side that is sent whole counts once for each group that receives it). A statement that needs more fails before any group has run anything. `USERSET`. |
 | `kingres_shard.enable_copy_routing` | on | Off: `COPY ... FROM` into a distributed table of a cluster with several groups is refused as in 0.5. `USERSET`. |
 | `kingres_shard.insert_batch_rows` | 1000 | Rows per batch that the row router sends to one group (1 to 100000). |
 | `kingres_shard.insert_batch_bytes` | 1MB | Text bytes per batch per group, the sum of the lengths of the values (16kB to 64MB). The memory of a bulk write is about two batches per group, whatever the number of rows. |
@@ -1710,11 +1712,35 @@ them) and share one colocation group.  Reference tables are on every group and t
   with all of R, and a row of the result is formed from rows of the others that are on one group only, so no row of the result is
   repeated or missing.  A table that can be routed is routed (it sends one copy of each row, not one for every group).
 
-With a LEFT JOIN, only the table on its nullable side (one table) can move, routed or broadcast: the preserved side stays where it
-is, so that each of its rows is emitted once, by its own group.  A condition of the ON clause on the moved table is applied by its
-scan; a condition of the WHERE that names only the moved table is refused (it applies after the join, to the rows that were filled
-with NULLs).  What moves is only the columns that the statement needs.  Aggregates above the join are split in two as for a closed
-query (the groups aggregate the rows of the join they hold, this node combines).
+**Version 0.10: which tables move.**  The tables that stay are a set of distributed tables that are aligned with each other (their
+distribution columns are in one class of the equalities of the statement, and they share one colocation group); every other
+distributed table is shipped, up to three in one statement, each routed or sent whole as above.  The planner makes one candidate for
+each set of tables that can stay and chooses by cost.  Outer joins (`LEFT`, `RIGHT` and `FULL JOIN`, in any tree of tables):
+
+* A table that an outer join **preserves** can be shipped when it is routed (it has a column that the statement equates with the key
+  of the tables that stay, in the ON clause of the join).  Every row goes to the group of its key.  A row with a NULL key joins nothing
+  but is still emitted, null-extended: it goes to exactly one group, the first of the groups asked (`NULL keys kept` in EXPLAIN).  A
+  condition of the ON clause that names only the preserved table stays in the text, because it decides the NULLs and not the presence
+  of the row; a condition of the WHERE that names only it is applied by its scan.  No restriction of another table prunes the
+  groups (an unmatched row is emitted whatever the others say).  A table that has no column to be routed by is never shipped on the
+  preserved side of an outer join (every group would emit its unmatched rows); the statement stays on the complete scan.
+* A table on the **nullable** arm can be routed or sent whole.  A condition of the ON clause that names only it is applied by its
+  scan; a condition of the WHERE that names only it is refused (it applies after the join, to the rows that were filled with NULLs).
+* A table on both arms (a `FULL JOIN`) is routed, and keeps every condition in the text.
+* A distributed table of another colocation group that the statement joins on the distribution keys is routed to the placement of the first (0.9 answered such a join with the scan).
+* The ON clause of an outer join does not pair the tables inside one arm: `(a CROSS JOIN b) LEFT JOIN c ON c.k = a.k AND c.k = b.k`
+  is not a join of `a` and `b` on their keys (the analysis of `pushdown.c` refuses it; 0.9 pushed such a statement down and
+  returned too few rows, see the CHANGELOG).  Only an equality that holds for every row of the arm may pair them (a `WHERE` clause, an inner join, or the ON clause of an outer
+  join whose tables are all inside the arm): with `WHERE a.k = b.k` the statement is pushed down as before, but the ON clauses of two
+  joins above the arm that repeat each other's equalities do not pair it.  The check runs when every equality of the statement is known.
+* When a preserved table and a nullable one could each be shipped, the plan that ships a nullable table (a small dimension sent whole)
+  is tried before the one that routes the preserved table; the cost decides between the paths.
+
+What moves is only the columns that the statement needs.  Aggregates above the join are split in two as for a closed query (the groups
+aggregate the rows of the join they hold, this node combines).  When the statement is **closed** (it groups or removes duplicates by a
+distribution key of the tables that stay, or by the key a shipped table was routed by, so that every row of the result depends on the
+rows of one shard group), the groups run the whole statement and this node only orders and limits (`Pushed: repartitioned join, closed`):
+this takes aggregates that cannot be split (`count(DISTINCT x)`) and `DISTINCT`.
 
 **What the groups check.**  The text that a group runs is the statement with the moved table replaced by a sub-select of casts of
 the columns of `unnest()` over `text[]` parameters.  The group accepts a sub-select of exactly that shape and no other, counts them,
@@ -1724,10 +1750,11 @@ a stale map.  A bucket that moves while the statement runs ends in the retryable
 one (t/262).
 
 **EXPLAIN.**  The plan of a repartitioned join has a line `Repartition: o by cust -> placement of colocation 1 (12 buckets)` or
-`Repartition: o broadcast (to 3 groups)` (with the estimated rows when costs are on).  `EXPLAIN (VERBOSE)` of a statement that was
+`Repartition: o broadcast (to 3 groups)` (with the estimated rows when costs are on; one entry for each shipped table, separated by
+`; `, and `, NULL keys kept` for a table that an outer join preserves).  `EXPLAIN (VERBOSE)` of a statement that was
 a candidate (two distributed tables or more, tables only) and was not repartitioned has `Repartition: not used: <reason>` on its
-Distributed Scan: the reason of the planner (an outer join that is not one LEFT JOIN to a table, tables that are not aligned, a table
-that is not distributed ...), `switched off by kingres_shard.enable_repartition_join`, or `cost: the scan is cheaper than a
+Distributed Scan: the reason of the planner (a table that would be sent whole on the preserved side of an outer join, tables that are
+not aligned, a table that is not distributed ...), `switched off by kingres_shard.enable_repartition_join`, or `cost: the scan is cheaper than a
 repartitioned plan`.
 
 **Settings.**  `kingres_shard.enable_repartition_join` (`off`, `on` by cost, `force` for the tests) and
@@ -1737,19 +1764,92 @@ broadcast table the share of one group.  The planner does not choose a moved sid
 executor stops a statement that would hold more with an error that names the setting (the one place where a read fails instead of
 falling back, because the plan cannot change once it runs).  Fault points: `rp_after_ship`, `rp_before_fragment`.
 
-**Limits (the complete scan answers these statements).**
+**What a group checks of a routed table (0.10).**  A shipped sub-select that was routed carries its key in the marker:
+`rp=2 rk=3,0` says that the first sub-select (in range table order) was routed by its column 3 and the second was sent whole.  The
+group reads a routed sub-select as a distributed table whose distribution column is that column: the text must equate it with the key
+of the tables that stay (and an outer join must have the equality in its ON clause), or the analysis finds more than one key class
+and refuses.  Without `rk` a shipped sub-select is a copy that every group has, as in 0.9, and on the preserved side of an outer join it
+is refused.  A forged marker or text is a plain refusal, never a stale map (t/363).  The data are the sender's word, as they are for
+the placement: a group cannot see that a row was sent to the right group.
 
-* A preserved side that moves (`o LEFT JOIN c` with `o` moved, `c` staying).  It can be made correct: every `o` row goes to the group
-  of its key, a NULL key goes once to one group, a condition of the ON clause that names only `o` stays in the text (it decides the
-  NULLs, not the presence of the row), no pruning is taken from the restrictions of `c`.  What is missing is on the group: its
-  analysis (`pushdown.c`) reads a shipped relation like a reference table, so it refuses it on the preserved side of an outer join
-  (every group would emit its unmatched rows), and a partitioned role for a shipped relation needs a way for the group to check
-  that the key column is the one the rows were routed by.  That is a change of the analysis that the closed queries of phase 2b
-  share, and it was not made.
-* Two moved tables at once (dual repartition, or a routed table with a broadcast one, or two broadcast tables), and a statement with
-  no table that stays: the executor ships one relation, and a group that holds none of the tables of the statement has nothing to
-  prove the placement with.
+**Limits (the complete scan answers these statements, with the reason in `EXPLAIN (VERBOSE)`).**
+
+* A statement in which no table can stay (a *dual* repartition: every distributed table would be routed to a third placement that
+  none of them has).  A group that holds none of the tables of the statement has nothing to prove the placement with, and the
+  synthetic placement (design 4.4) needs a group set that is not any colocation group's.  Not built.
+* A table with no column to be routed by on the preserved side of an outer join (every group would emit its unmatched rows), a
+  condition of the WHERE that names only a shipped table that is on the nullable side of an outer join, and a table on both arms of a
+  `FULL JOIN` whose conditions the scan of the table would have had to apply.
+* More than three shipped tables in one statement.
 * A broadcast table of which no column is needed above the join (`count(*)` over a cross join): there is no column to send.
+* Extension objects in the text of a repartitioned join (the marker would have to carry them for the groups to check).
+
+## UPDATE ... FROM and DELETE ... USING that read other tables (kingres_shard 0.10)
+
+Until 0.9 an `UPDATE ... FROM` or `DELETE ... USING` of a distributed table ran on the groups only when it read nothing but its
+own table and reference tables; any other table in `FROM` / `USING` was refused ("spans shard groups and cannot be shipped"), and so was
+a local table that read a distributed one (PostgreSQL asks for a row identifier that the scan has none to give).  Since 0.10
+(`kingres_shard.enable_write_from`, on by default; code in `write_from.c`):
+
+**A distributed table is the target.**  The relations of `FROM` / `USING` are of two kinds.
+
+* *They stay.*  A reference table, and a distributed table of the target's colocation group that the statement joins to the target
+  (directly, or through other such tables) on the distribution keys with an equality in `WHERE`: a target row and every row of these
+  tables that can match it are on one group.  With nothing else in `FROM` the whole statement runs on every group that owns buckets
+  of the target, over its own buckets (`Pushed: colocated UPDATE ... FROM / DELETE ... USING`).
+* *They move.*  Everything else: a distributed table of another colocation group or joined on other columns, a local table, a
+  sub-select with an aggregate, `VALUES`, a function, a join of any of them (a join item of `FROM` moves whole).  The node that runs the
+  statement reads them as one `SELECT` of its own, with the conditions of `WHERE` that name only them (`Source SQL:` in EXPLAIN), and
+  sends the rows to the groups as arrays of text (as the source of a `MERGE` is sent).  If `WHERE` equates the distribution column of
+  the target, or of a table that stays, with an expression of the moved tables only (`t.id = s.tid`, `t.id = loc.x - 5`), each row goes to
+  the group of the bucket of that expression and a group with no row is not asked; otherwise every group gets every row (`sent whole`)
+  and applies the statement to its own target rows.  A row whose expression is NULL matches nothing and goes to some group, where it
+  does nothing.  The text that a group runs has a sub-select over `unnest()` of array parameters in place of the moved relations.
+
+Every group runs its part inside one distributed transaction (two-phase commit when several groups write), `RETURNING` rows are
+collected from the groups, and the count is the sum.  A group decides on the parse of the text it receives, with the function that the
+origin used on the same text (`kingres_shard_write_fragment_analyze`): the tables must be one key class of the target's colocation group,
+a routed text must equate the key with the shipped rows, and every expression must be built in and immutable; a forged text is refused
+as a fragment that this node does not accept (not as a stale map).  A bucket that moves while the statement runs ends in `KS001`
+(retry), never in a wrong answer; nothing is changed when a group fails.
+
+*What it gives, by path.*  The statement is a set of statements of the groups, as every distributed write is; there is no global
+snapshot.  In `READ COMMITTED` each group takes its own statement snapshot, and a target row that another transaction changed meanwhile
+is locked, waited for and re-checked by the group (PostgreSQL's EvalPlanQual) against the new version of the row; the moved rows are
+constants of the statement (they were read once, by the origin, at its snapshot), as the other tables of a single-node `UPDATE ... FROM` are
+for that re-check.  In `REPEATABLE READ` and `SERIALIZABLE` a group fails the statement with `40001` when a row that it would change was
+changed after its snapshot, and the client repeats the transaction (t/361).  Two statements of different nodes that write overlapping
+rows take the locks of the groups in the order of the group numbers, so they wait for each other and do not deadlock; a distributed
+deadlock is found by the detector of phase 4 as for every write.  When several rows of the read side match one target row, one of them is
+used, as on a single node; which one is not defined (that is why 0.9 refused such statements for a reference table, whose copies could
+differ; a distributed row lives on one group only).
+
+*Triggers, rules, ledger tables.*  `CREATE TRIGGER` on a distributed table is refused; a superuser can make a trigger by hand on every
+node (`kingres_shard.enable_routing = off`), and it fires on the group that owns the row, once for each changed row, as in a
+single-table `UPDATE` of 0.9 (a `MERGE` still refuses a target that has user triggers; t/360).  A ledger table cannot be distributed
+(`KS016`); a local ledger table as the target of a statement that reads distributed tables keeps its chain rules (the capture trigger
+fires once for each changed row, an append-only table still refuses the change, `ledger_verify` finds nothing: t/364).  A row-level
+security policy, a view as the target, `WITH CHECK OPTION` and a target written with the rights of another role are refused.
+
+*Refused, with the reason in the error.*  An `UPDATE` of the distribution column; a sub-select in an expression, a `WITH` clause, a
+`LATERAL` item, row locks; a whole row (`t.*` as a value, `s::text`) or a system column of a moved relation; a column of a moved relation
+whose type is not built in; any expression in the part that the groups run that is not a built-in immutable function or operator (a
+user function, `random()`, `now()`, `nextval()`: they cannot be shipped, as in 0.9); a read side of more than
+`write_from_max_source_bytes`; a statement from a parallel worker.
+
+**A local table is the target** and reads distributed tables (`UPDATE lt SET ... FROM d`, `DELETE FROM lt USING d`).  The statement
+runs on the node that has the table, with its triggers (a ledger table's capture trigger included); each distributed table that is
+read goes through a sub-select with `OFFSET 0` and the distributed scan (the way of a `MERGE` into a local table, shape M6), so
+PostgreSQL does not ask it for a row identifier.  The scan reads the table whole at that node: no restriction of the statement is
+pushed into it.
+
+**Not built.**  A reference table as the target of a statement that reads a distributed table ("... writes reference table and reads a
+distributed table is not supported yet": every node would have to run the statement over the same rows, which `MERGE` does for a
+source of one relation with `kingres_shard_merge_*`; the other shapes are not made).  A statement with a moved relation that the
+origin cannot read in one `SELECT` with its columns by name.
+
+Fault points: `wj_before_collect`, `wj_before_first_group`, `wj_between_groups`, `wj_before_commit` (and the points of the
+distributed commit).  Tests: `t/360` (equivalence with a single node), `t/361` (faults, moves, concurrency), `t/364` (a local target).
 
 ## Bulk writes through the row router (phase 2b, steps 3 and 4)
 
@@ -2511,12 +2611,14 @@ Read these first; each is a reviewed boundary, not an accident. The list was beg
   or into a reference table runs since phase 12: see "MERGE on distributed tables",
   which lists the shapes and what is still refused.)
 - **UPDATE ... FROM and DELETE ... USING that read a distributed table
-  and write another table** are refused ("UPDATE, DELETE and MERGE that read
+  and write another table** were refused in 0.9 ("UPDATE, DELETE and MERGE that read
   distributed table ... are not supported"): PostgreSQL asks for the row
-  identifier of every table it does not modify. `INSERT ... SELECT`,
-  `CREATE TABLE AS` and, since phase 12, a `MERGE` into a local table (shape M6,
-  which reads each distributed table of `USING` through a sub-select) can write an
-  ordinary table from a distributed one (S2-18).
+  identifier of every table it does not modify. Since 0.10 they run when the target
+  is a distributed table or a local table: see "UPDATE ... FROM and DELETE ... USING
+  that read other tables".  Still refused: a reference table as the target of a
+  statement that reads a distributed table.  (`INSERT ... SELECT`,
+  `CREATE TABLE AS` and, since phase 12, a `MERGE` into a local table, shape M6,
+  could already write an ordinary table from a distributed one, S2-18.)
 - **Nodes must agree.** `add_node()` refuses a node whose default collation,
   `LC_CTYPE`, collation provider or collation library version differs from the
   map group primary's, or that runs another version of the extension; a

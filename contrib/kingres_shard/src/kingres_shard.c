@@ -51,6 +51,7 @@
 #include "dist_scan.h"
 #include "fragment_scan.h"
 #include "merge.h"
+#include "write_from.h"
 #include "repartition.h"
 #include "fanout.h"
 #include "forward_auth.h"
@@ -508,6 +509,7 @@ _PG_init(void)
 
 	kingres_shard_repartition_init();
 	kingres_shard_merge_init();
+	kingres_shard_write_from_init();
 	MarkGUCPrefixReserved("kingres_shard");
 
 	/* Two-phase commit needs prepared transactions on every node. */

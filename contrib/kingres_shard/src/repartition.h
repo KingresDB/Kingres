@@ -46,20 +46,33 @@ extern PGDLLIMPORT int kingres_shard_repartition_max_kb;
 extern void kingres_shard_repartition_init(void);
 
 /*
- * One way to repartition the statement: the relation `routed_rti` is the shipped one, `key_attno`
- * its column that is equated with the distribution key of the anchored tables.
+ * A table that is shipped: `key_attno` is its column that is equated with the distribution key of the tables that stay (it is routed by it: each row
+ * goes to the one group that owns the bucket of the value), or it is sent whole to every group (broadcast).  keep_null: an outer join preserves
+ * the table, so a row with a NULL key (which joins nothing) is still emitted: it goes to one group.
+ */
+typedef struct KsRepartShip
+{
+	Index		rti;
+	Oid			relid;
+	AttrNumber	key_attno;		/* 0 for a table that is sent whole */
+	Oid			key_type;
+	bool		broadcast;
+	bool		keep_null;		/* on the preserved arm of an outer join */
+	bool		nullable;		/* on the nullable arm of an outer join */
+} KsRepartShip;
+
+/*
+ * One way to repartition the statement: the tables of `ships` are shipped, the others (dist_relids) stay on the groups and are aligned with
+ * each other.
  */
 typedef struct KsRepartCand
 {
-	Index		routed_rti;
-	Oid			routed_relid;
-	AttrNumber	key_attno;
-	Oid			key_type;
-	int			colocation_id;	/* of the anchored tables */
+	List	   *ships;			/* of KsRepartShip *, in range table order */
+	int			colocation_id;	/* of the tables that stay */
 	int64		place;			/* its placement number */
-	List	   *dist_relids;	/* the anchored tables (relation OIDs): what the groups read */
-	int			nanchored;		/* the references to them in the statement */
-	bool		broadcast;		/* the relation is sent whole to every group: no key (key_attno is 0, key_type InvalidOid) */
+	List	   *dist_relids;	/* the tables that stay (relation OIDs): what the groups read */
+	int			nanchored;		/* how many they are */
+	bool		no_prune;		/* a shipped table is preserved by an outer join: every group is asked, whatever the restrictions of the others say */
 } KsRepartCand;
 
 /*
@@ -96,7 +109,7 @@ extern KsPushdownInfo *kingres_shard_repart_attach(Query *parse, KsPushdownInfo 
  * columns shipped, in the order of the arrays, and *keypos the position of the join key among them.
  * False with *why when the relation cannot be shipped.
  */
-extern bool kingres_shard_repart_ship_text(Query *jq, const KsRepartCand *cand, int first_param,
+extern bool kingres_shard_repart_ship_text(Query *jq, const KsRepartCand *cand, const KsRepartShip *ship, int first_param,
 										   PathTarget *child_target, List **child_cols, int *keypos,
 										   const char **why);
 
@@ -114,7 +127,7 @@ typedef struct KsRepartRows KsRepartRows;
  */
 extern KsRepartRows *kingres_shard_repart_collect(PlanState *child, const KsColocation *coloc,
 												  List *cols, int keypos, List *groups,
-												  MemoryContext cxt);
+												  MemoryContext cxt, bool keep_null);
 
 /* The array literal (text[] in text form) of one shipped column for one group. */
 extern const char *kingres_shard_repart_array(KsRepartRows *rows, int group_id, int col);

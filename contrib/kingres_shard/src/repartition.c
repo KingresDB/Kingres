@@ -185,11 +185,20 @@ kingres_shard_repart_shipped_shape(Query *q, int *narrays)
 typedef struct RpCtx
 {
 	Query	   *q;
-	List	   *conj;			/* of Node *: the conjuncts of the WHERE and of the ON clauses of inner joins */
-	Index		outer_rti;		/* J2: the one table that is the nullable side of a LEFT JOIN, 0 for none */
-	List	   *outer_on;		/* the conjuncts of the ON clause of that join (they are also in conj) */
+	List	   *conj;			/* of Node *: the conjuncts of the WHERE and of the ON clauses of every join */
+	List	   *outer_on;		/* the conjuncts of the ON clauses of the outer joins (they are also in conj) */
+	Bitmapset  *preserved;		/* the tables of the preserved arm of an outer join: their rows are emitted when nothing matches */
+	Bitmapset  *nullable;		/* the tables of the nullable arm of an outer join */
 	const char *reason;
 } RpCtx;
+
+/* Distributed tables that stay together: the same class of key equalities and the same colocation group. */
+typedef struct RpAnchor
+{
+	int			cls;
+	int			colocation_id;
+	List	   *members;		/* of RpRel * */
+} RpAnchor;
 
 static void
 rp_flatten_and(Node *qual, List **out)
@@ -229,7 +238,33 @@ rp_names_only(Node *qual, Index r)
 	return true;
 }
 
-/* The conjuncts of the join tree: inner joins, and one LEFT JOIN to a table (J2). */
+/* The range table indexes of the tables of a subtree of the join tree. */
+static void
+rp_relids(Node *n, Bitmapset **s)
+{
+	if (n == NULL)
+		return;
+	if (IsA(n, RangeTblRef))
+		*s = bms_add_member(*s, ((RangeTblRef *) n)->rtindex);
+	else if (IsA(n, FromExpr))
+	{
+		ListCell   *lc;
+
+		foreach(lc, ((FromExpr *) n)->fromlist)
+			rp_relids((Node *) lfirst(lc), s);
+	}
+	else if (IsA(n, JoinExpr))
+	{
+		rp_relids(((JoinExpr *) n)->larg, s);
+		rp_relids(((JoinExpr *) n)->rarg, s);
+	}
+}
+
+/*
+ * The conjuncts of the join tree, and which tables are on the preserved and on the nullable arm of an outer join (a LEFT, RIGHT or
+ * FULL JOIN of any tree of tables).  What the groups can run is decided by the analysis of pushdown.c on the text that is made; this only
+ * collects what the choice of the shipped tables needs.
+ */
 static bool
 rp_collect(RpCtx *c, Node *n)
 {
@@ -251,33 +286,32 @@ rp_collect(RpCtx *c, Node *n)
 	if (IsA(n, JoinExpr))
 	{
 		JoinExpr   *j = (JoinExpr *) n;
+		Bitmapset  *l = NULL;
+		Bitmapset  *r = NULL;
 
-		if (j->jointype == JOIN_LEFT)
+		if (j->jointype != JOIN_INNER && j->jointype != JOIN_LEFT && j->jointype != JOIN_RIGHT && j->jointype != JOIN_FULL)
 		{
-			/*
-			 * J2: one LEFT JOIN whose nullable side is one table, which can then be the moved one: every row of the
-			 * preserved side stays in its own group and finds there every row of the moved table that can match it.
-			 */
-			if (c->outer_rti != 0 || !IsA(j->rarg, RangeTblRef))
-			{
-				c->reason = "it has an outer join other than one LEFT JOIN to a table";
-				return false;
-			}
-			c->outer_rti = ((RangeTblRef *) j->rarg)->rtindex;
-			if (!rp_collect(c, j->larg))
-				return false;
-			rp_flatten_and(j->quals, &c->outer_on);
-			rp_flatten_and(j->quals, &c->conj);
-			return true;
-		}
-		if (j->jointype != JOIN_INNER)
-		{
-			c->reason = "it has an outer join that a repartitioned join does not run (only a LEFT JOIN to one table)";
+			c->reason = "it has a join that is neither inner nor outer";
 			return false;
 		}
 		if (!rp_collect(c, j->larg) || !rp_collect(c, j->rarg))
 			return false;
 		rp_flatten_and(j->quals, &c->conj);
+		if (j->jointype == JOIN_INNER)
+			return true;
+		rp_flatten_and(j->quals, &c->outer_on);
+		rp_relids(j->larg, &l);
+		rp_relids(j->rarg, &r);
+		if (j->jointype == JOIN_LEFT || j->jointype == JOIN_FULL)
+		{
+			c->preserved = bms_union(c->preserved, l);
+			c->nullable = bms_union(c->nullable, r);
+		}
+		if (j->jointype == JOIN_RIGHT || j->jointype == JOIN_FULL)
+		{
+			c->preserved = bms_union(c->preserved, r);
+			c->nullable = bms_union(c->nullable, l);
+		}
 		return true;
 	}
 	c->reason = "it has a join tree of a kind that is not analysed";
@@ -394,6 +428,74 @@ kingres_shard_repart_explain_reason(void)
 	return NULL;
 }
 
+/* The rows of a table that the catalog knows of (what the last ANALYZE or vacuum of the table saw); 0 when it has not been counted. */
+static double
+rp_table_rows(Oid relid)
+{
+	HeapTuple	tp = SearchSysCache1(RELOID, ObjectIdGetDatum(relid));
+	double		rows = 0.0;
+
+	if (HeapTupleIsValid(tp))
+	{
+		rows = ((Form_pg_class) GETSTRUCT(tp))->reltuples;
+		ReleaseSysCache(tp);
+	}
+	return rows > 0.0 ? rows : 0.0;
+}
+
+static int
+rp_cand_keep_nulls(const KsRepartCand *cand)
+{
+	ListCell   *lc;
+	int			n = 0;
+
+	foreach(lc, cand->ships)
+		if (((const KsRepartShip *) lfirst(lc))->keep_null)
+			n++;
+	return n;
+}
+
+static double
+rp_cand_rows(const KsRepartCand *cand)
+{
+	ListCell   *lc;
+	double		rows = 0.0;
+
+	foreach(lc, cand->ships)
+		rows += rp_table_rows(((const KsRepartShip *) lfirst(lc))->relid);
+	return rows;
+}
+
+/*
+ * The candidates that ship fewer tables first; among them the ones that ship fewer preserved tables (a table that an outer join preserves
+ * needs the rule for its NULL keys and cannot be pruned: 0.9 only sent the nullable table), then the one that moves fewer rows (the
+ * small dimension is sent whole, not the big fact table routed), and then the one that ships the table that comes first.
+ */
+static int
+rp_cand_cmp(const ListCell *a, const ListCell *b)
+{
+	const KsRepartCand *ca = (const KsRepartCand *) lfirst(a);
+	const KsRepartCand *cb = (const KsRepartCand *) lfirst(b);
+	int			na = list_length(ca->ships);
+	int			nb = list_length(cb->ships);
+	int			ka;
+	int			kb;
+	double		ra;
+	double		rb;
+
+	if (na != nb)
+		return na < nb ? -1 : 1;
+	ka = rp_cand_keep_nulls(ca);
+	kb = rp_cand_keep_nulls(cb);
+	if (ka != kb)
+		return ka < kb ? -1 : 1;
+	ra = rp_cand_rows(ca);
+	rb = rp_cand_rows(cb);
+	if (ra != rb)
+		return ra < rb ? -1 : 1;
+	return (int) ((const KsRepartShip *) linitial(ca->ships))->rti - (int) ((const KsRepartShip *) linitial(cb->ships))->rti;
+}
+
 KsPushdownInfo *
 kingres_shard_repart_prepare(Query *parse, const char **why)
 {
@@ -469,19 +571,6 @@ kingres_shard_repart_prepare(Query *parse, const char **why)
 	if (!rp_collect(&c, (Node *) parse->jointree))
 		RP_NO(c.reason);
 
-	/*
-	 * A condition of the WHERE that names only the nullable table of the LEFT JOIN cannot be given to its scan (it applies after
-	 * the join, to the rows that the join filled with NULLs).
-	 */
-	if (c.outer_rti != 0)
-	{
-		foreach(lc, c.conj)
-		{
-			if (!list_member_ptr(c.outer_on, lfirst(lc)) && rp_names_only((Node *) lfirst(lc), c.outer_rti))
-				RP_NO("a condition of the WHERE names only the table on the nullable side of the LEFT JOIN");
-		}
-	}
-
 	/* the equalities between columns, as classes of (relation, column) */
 	nd.n = 0;
 	nd.cap = 16;
@@ -529,103 +618,140 @@ kingres_shard_repart_prepare(Query *parse, const char **why)
 		}
 	}
 
-	/* one candidate for each distributed table that can be the shipped one */
-	foreach(lc, drels)
+	/*
+	 * The tables that stay on the groups are a set of distributed tables that are aligned with each other: their distribution columns are
+	 * in one class of the equalities of the statement and they share one colocation group.  Every other distributed table is shipped:
+	 * routed to the group of the bucket of a column of it that the statement equates with the key of the tables that stay (the
+	 * placement of the colocation group of those tables), or, with no such column, sent whole to every group.  One candidate for each set
+	 * of tables that can stay; the planner chooses by cost, and what the groups accept is decided by the analysis of pushdown.c on the
+	 * text that is made (an outer join with a table that is sent whole on its preserved side, for one, is refused there).
+	 */
 	{
-		RpRel	   *rel = (RpRel *) lfirst(lc);
-		ListCell   *lo;
-		int			anchor_class = -1;
-		int			anchor_coloc = 0;
-		bool		ok = true;
-		bool		first = true;
-		int			own;
-		AttrNumber	key = InvalidAttrNumber;
-		int			i;
-		KsRepartCand *cand;
-		const KsColocation *coloc;
-		List	   *dist = NIL;
-		int			nanch = 0;
+		List	   *agroups = NIL;
+		ListCell   *la;
+		const char *why1 = NULL;
 
-		/*
-		 * with a LEFT JOIN, only the table on its nullable side can be moved.  This is an optimisation: a path that
-		 * moves a preserved table is never offered, but it would be refused anyway, by the group, whose analysis of
-		 * the shipped text says "the preserved side of an outer join is replicated" (pushdown.c); the group-side
-		 * rule is what makes the result correct, and t/261 section G sends such a text to a group directly.
-		 */
-		if (c.outer_rti != 0 && rel->rti != c.outer_rti)
-			continue;
-		foreach(lo, drels)
+		foreach(lc, drels)
 		{
-			RpRel	   *o = (RpRel *) lfirst(lo);
-			int			k;
-			int			cls;
+			RpRel	   *rel = (RpRel *) lfirst(lc);
+			int			k = rp_node(&nd, rel->rti, rel->dist_attno, false);
+			int			cls = (k >= 0) ? rp_find(&nd, k) : -2 - (int) rel->rti;
+			RpAnchor   *g = NULL;
 
-			if (o == rel)
+			foreach(la, agroups)
+			{
+				RpAnchor   *x = (RpAnchor *) lfirst(la);
+
+				if (x->cls == cls && x->colocation_id == rel->colocation_id)
+				{
+					g = x;
+					break;
+				}
+			}
+			if (g == NULL)
+			{
+				g = palloc0(sizeof(RpAnchor));
+				g->cls = cls;
+				g->colocation_id = rel->colocation_id;
+				agroups = lappend(agroups, g);
+			}
+			g->members = lappend(g->members, rel);
+		}
+
+		foreach(la, agroups)
+		{
+			RpAnchor   *g = (RpAnchor *) lfirst(la);
+			const KsColocation *coloc = kingres_shard_lookup_colocation(g->colocation_id);
+			KsRepartCand *cand;
+			List	   *ships = NIL;
+			List	   *dist = NIL;
+			bool		bad = false;
+			ListCell   *lm;
+
+			if (coloc == NULL)
 				continue;
-			k = rp_node(&nd, o->rti, o->dist_attno, false);
-			cls = (k >= 0) ? rp_find(&nd, k) : -2 - (int) o->rti;
-			if (first)
+			foreach(lm, drels)
 			{
-				anchor_class = cls;
-				anchor_coloc = o->colocation_id;
-				first = false;
-			}
-			else if (cls != anchor_class || o->colocation_id != anchor_coloc)
-			{
-				ok = false;
-				break;
-			}
-			dist = list_append_unique_oid(dist, o->relid);
-			nanch++;
-		}
-		if (!ok || first)
-			continue;
-		own = rp_node(&nd, rel->rti, rel->dist_attno, false);
-		if (anchor_class >= 0 && own >= 0 && rp_find(&nd, own) == anchor_class)
-			continue;			/* it is anchored itself */
-		coloc = kingres_shard_lookup_colocation(anchor_coloc);
-		if (coloc == NULL)
-			continue;
-		/* the column of the shipped relation that is equated with the key of the anchored tables */
-		if (anchor_class >= 0)
-			for (i = 0; i < nd.n; i++)
-				if (nd.rti[i] == rel->rti && rp_find(&nd, i) == anchor_class &&
-					(key == InvalidAttrNumber || nd.att[i] < key))
-					key = nd.att[i];
-		if (key != InvalidAttrNumber)
-		{
-			Oid			kt = get_atttype(rel->relid, key);
+				RpRel	   *rel = (RpRel *) lfirst(lm);
+				KsRepartShip *sh;
+				AttrNumber	key = InvalidAttrNumber;
+				int			i;
 
-			if (!(kt == coloc->dist_type || (rp_int_family(kt) && rp_int_family(coloc->dist_type))) ||
-				rp_attcoll(rel->relid, key) != coloc->collation)
-				key = InvalidAttrNumber;	/* the key cannot be hashed as the anchored tables are: the relation can still be broadcast */
+				if (list_member_ptr(g->members, rel))
+				{
+					dist = list_append_unique_oid(dist, rel->relid);
+					continue;
+				}
+				/* the column of the shipped relation that is equated with the key of the tables that stay */
+				if (g->cls >= 0)
+					for (i = 0; i < nd.n; i++)
+						if (nd.rti[i] == rel->rti && rp_find(&nd, i) == g->cls && (key == InvalidAttrNumber || nd.att[i] < key))
+							key = nd.att[i];
+				if (key != InvalidAttrNumber)
+				{
+					Oid			kt = get_atttype(rel->relid, key);
+
+					if (!(kt == coloc->dist_type || (rp_int_family(kt) && rp_int_family(coloc->dist_type))) ||
+						rp_attcoll(rel->relid, key) != coloc->collation)
+						key = InvalidAttrNumber;	/* it cannot be hashed as the tables that stay are: the relation can still be sent whole */
+				}
+				sh = palloc0(sizeof(KsRepartShip));
+				sh->rti = rel->rti;
+				sh->relid = rel->relid;
+				sh->broadcast = (key == InvalidAttrNumber);
+				sh->key_attno = key;
+				sh->key_type = sh->broadcast ? InvalidOid : get_atttype(rel->relid, key);
+				sh->keep_null = bms_is_member((int) rel->rti, c.preserved);
+				sh->nullable = bms_is_member((int) rel->rti, c.nullable);
+				if (sh->broadcast && sh->keep_null)
+				{
+					why1 = "a table that has no column to be routed by would be sent whole to every group, and it is on the preserved side of an outer join (every group would emit its unmatched rows)";
+					bad = true;
+					break;
+				}
+				/* a condition of the WHERE that names only a moved table on a nullable arm applies after the join: the scan of the table cannot have it */
+				if (!sh->keep_null && bms_is_member((int) rel->rti, c.nullable))
+				{
+					ListCell   *lw;
+
+					foreach(lw, c.conj)
+						if (!list_member_ptr(c.outer_on, lfirst(lw)) && rp_names_only((Node *) lfirst(lw), rel->rti))
+						{
+							why1 = "a condition of the WHERE names only a table that would be shipped and is on the nullable side of an outer join";
+							bad = true;
+							break;
+						}
+					if (bad)
+						break;
+				}
+				ships = lappend(ships, sh);
+			}
+			if (bad)
+				continue;
+			if (ships == NIL)
+				continue;			/* every distributed table stays: the statement is a unit of 2b or is not joined on keys at all */
+			if (list_length(ships) > 3)
+			{
+				why1 = "more than three tables would be shipped";
+				continue;
+			}
+			cand = palloc0(sizeof(KsRepartCand));
+			cand->ships = ships;
+			cand->colocation_id = g->colocation_id;
+			cand->place = kingres_shard_placement_hash(coloc);
+			cand->dist_relids = dist;
+			cand->nanchored = list_length(g->members);
+			foreach(lm, ships)
+				if (((KsRepartShip *) lfirst(lm))->keep_null)
+					cand->no_prune = true;
+			cands = lappend(cands, cand);
 		}
-		/*
-		 * A relation with no usable key is sent whole to every group (design 4.3 rule 3).  It is correct whatever the join condition
-		 * is, as long as the tables that stay are aligned with each other (the loop above): every group joins its own rows of them
-		 * with all the rows of this one, and a row of the result is formed from anchored rows of one group only.  With a LEFT JOIN
-		 * the broadcast table is the nullable side (only that one is a candidate), so a preserved row is on one group only.
-		 */
-		cand = palloc0(sizeof(KsRepartCand));
-		cand->routed_rti = rel->rti;
-		cand->routed_relid = rel->relid;
-		cand->broadcast = (key == InvalidAttrNumber);
-		cand->key_attno = key;
-		cand->key_type = cand->broadcast ? InvalidOid : get_atttype(rel->relid, key);
-		cand->colocation_id = anchor_coloc;
-		cand->place = kingres_shard_placement_hash(coloc);
-		cand->dist_relids = dist;
-		cand->nanchored = 0;
-		foreach(lo, drels)
-			if (lfirst(lo) != rel)
-				cand->nanchored++;
-		cands = lappend(cands, cand);
+		/* the candidates that ship fewer tables first, and among them the one that ships the table that comes first: the order that 0.9 had for the shapes it ran */
+		list_sort(cands, rp_cand_cmp);
+		ncands = list_length(cands);
+		if (ncands == 0)
+			RP_NO(why1 != NULL ? why1 : "the distributed tables are not joined so that shipping some of them aligns the others (the tables that stay must be joined on their distribution keys, and be in one colocation group)");
 	}
-	ncands = list_length(cands);
-	if (ncands == 0 && c.outer_rti != 0)
-		RP_NO("with a LEFT JOIN only the table on its nullable side can be moved or broadcast, and the other distributed tables do not share one key class");
-	if (ncands == 0)
-		RP_NO("the distributed tables are not joined so that moving one of them aligns the others (the tables that stay must share one key class, and the moved one must not be anchored itself)");
 
 	ship = copyObject(parse);
 	ship->sortClause = NIL;
@@ -681,8 +807,13 @@ rp_strip_only(Node *qual, Index r)
 	return (Node *) make_ands_explicit(keep);
 }
 
+/*
+ * outer_too: also the ON clauses of outer joins.  A condition of such a clause that names only the table on the nullable side is
+ * pushed to its scan by the planner; one that names only the table on the preserved side is not (it decides whether the row is
+ * matched, not whether it is read), and one of a FULL JOIN is not pushed on either side.
+ */
 static void
-rp_strip_tree(Node *n, Index r)
+rp_strip_tree(Node *n, Index r, bool outer_too)
 {
 	if (n == NULL)
 		return;
@@ -692,24 +823,25 @@ rp_strip_tree(Node *n, Index r)
 		ListCell   *lc;
 
 		foreach(lc, f->fromlist)
-			rp_strip_tree((Node *) lfirst(lc), r);
+			rp_strip_tree((Node *) lfirst(lc), r, outer_too);
 		f->quals = rp_strip_only(f->quals, r);
 	}
 	else if (IsA(n, JoinExpr))
 	{
 		JoinExpr   *j = (JoinExpr *) n;
 
-		rp_strip_tree(j->larg, r);
-		rp_strip_tree(j->rarg, r);
-		j->quals = rp_strip_only(j->quals, r);
+		rp_strip_tree(j->larg, r, outer_too);
+		rp_strip_tree(j->rarg, r, outer_too);
+		if (j->jointype == JOIN_INNER || outer_too)
+			j->quals = rp_strip_only(j->quals, r);
 	}
 }
 
 bool
-kingres_shard_repart_ship_text(Query *jq, const KsRepartCand *cand, int first_param, PathTarget *child_target,
-							   List **child_cols, int *keypos, const char **why)
+kingres_shard_repart_ship_text(Query *jq, const KsRepartCand *cand, const KsRepartShip *ship, int first_param,
+							   PathTarget *child_target, List **child_cols, int *keypos, const char **why)
 {
-	RangeTblEntry *rte = rt_fetch(cand->routed_rti, jq->rtable);
+	RangeTblEntry *rte = rt_fetch(ship->rti, jq->rtable);
 	Bitmapset  *attrs = NULL;
 	int			natts = list_length(rte->eref->colnames);
 	int			a;
@@ -726,11 +858,33 @@ kingres_shard_repart_ship_text(Query *jq, const KsRepartCand *cand, int first_pa
 
 #define SH_NO(msg) do { *why = (msg); return false; } while (0)
 
-	rp_strip_tree((Node *) jq->jointree, cand->routed_rti);
-	pull_varattnos((Node *) jq->targetList, cand->routed_rti, &attrs);
-	pull_varattnos((Node *) jq->jointree, cand->routed_rti, &attrs);
-	if (!cand->broadcast)
-		attrs = bms_add_member(attrs, cand->key_attno - FirstLowInvalidHeapAttributeNumber);
+	(void) cand;
+	/*
+	 * Conditions that name only the shipped table are applied by its own scan, so the text of the groups does not have them (and the
+	 * columns they read need not travel): the conditions of WHERE and of inner joins always; those of the ON clause of an outer join when
+	 * the table is only on its nullable arm.  A table that an outer join preserves keeps the conditions of the ON clause (they say
+	 * whether a row is matched), and one on both arms of a FULL JOIN keeps every condition.
+	 */
+	if (!(ship->keep_null && ship->nullable))
+		rp_strip_tree((Node *) jq->jointree, ship->rti, !ship->keep_null);
+	pull_varattnos((Node *) jq->targetList, ship->rti, &attrs);
+	pull_varattnos((Node *) jq->jointree, ship->rti, &attrs);
+	/* the closed statement above the join keeps its HAVING: its columns travel too */
+	pull_varattnos((Node *) jq->havingQual, ship->rti, &attrs);
+	/* the grouping expressions of a statement that groups are in the range table entry of the grouping, where the select list refers to them */
+	{
+		ListCell   *lg;
+
+		foreach(lg, jq->rtable)
+		{
+			RangeTblEntry *grte = (RangeTblEntry *) lfirst(lg);
+
+			if (grte->rtekind == RTE_GROUP)
+				pull_varattnos((Node *) grte->groupexprs, ship->rti, &attrs);
+		}
+	}
+	if (!ship->broadcast)
+		attrs = bms_add_member(attrs, ship->key_attno - FirstLowInvalidHeapAttributeNumber);
 
 	initStringInfo(&sel);
 	initStringInfo(&from);
@@ -743,8 +897,8 @@ kingres_shard_repart_ship_text(Query *jq, const KsRepartCand *cand, int first_pa
 			appendStringInfoString(&sel, ", ");
 		if (bms_is_member(a - FirstLowInvalidHeapAttributeNumber, attrs))
 		{
-			Oid			t = get_atttype(cand->routed_relid, (AttrNumber) a);
-			Oid			coll = rp_attcoll(cand->routed_relid, (AttrNumber) a);
+			Oid			t = get_atttype(ship->relid, (AttrNumber) a);
+			Oid			coll = rp_attcoll(ship->relid, (AttrNumber) a);
 			int			pos = -1;
 			ListCell   *lc;
 
@@ -757,7 +911,7 @@ kingres_shard_repart_ship_text(Query *jq, const KsRepartCand *cand, int first_pa
 			{
 				Node	   *e = (Node *) lfirst(lc);
 
-				if (IsA(e, Var) && ((Var *) e)->varno == cand->routed_rti && ((Var *) e)->varattno == a)
+				if (IsA(e, Var) && ((Var *) e)->varno == ship->rti && ((Var *) e)->varattno == a)
 				{
 					pos = i;
 					break;
@@ -767,7 +921,7 @@ kingres_shard_repart_ship_text(Query *jq, const KsRepartCand *cand, int first_pa
 			if (pos < 0)
 				SH_NO("a column of the shipped table that the statement needs is not read by its scan");
 			cols = lappend_int(cols, pos);
-			if (a == cand->key_attno)
+			if (a == ship->key_attno)
 				kp = k;
 			if (t == TEXTOID)
 				appendStringInfo(&sel, "u.c%d AS %s", k + 1, quote_identifier(name));
@@ -785,7 +939,7 @@ kingres_shard_repart_ship_text(Query *jq, const KsRepartCand *cand, int first_pa
 	for (i = 1; i <= k; i++)
 		appendStringInfo(&from, "%sc%d", i > 1 ? ", " : "", i);
 	appendStringInfoChar(&from, ')');
-	if (k == 0 || (!cand->broadcast && kp < 0))
+	if (k == 0 || (!ship->broadcast && kp < 0))
 		SH_NO("the shipped table has no column to ship");
 
 	{
@@ -819,11 +973,10 @@ kingres_shard_repart_ship_text(Query *jq, const KsRepartCand *cand, int first_pa
 	rte->lateral = false;
 
 	*child_cols = cols;
-	*keypos = cand->broadcast ? -1 : kp;
+	*keypos = ship->broadcast ? -1 : kp;
 	return true;
 #undef SH_NO
 }
-
 /* ======================================================================
  * The rows of the shipped relation, by group
  * ====================================================================== */
@@ -869,7 +1022,7 @@ rp_append_element(StringInfo buf, bool first, const char *text)
 
 KsRepartRows *
 kingres_shard_repart_collect(PlanState *child, const KsColocation *coloc, List *cols, int keypos, List *groups,
-							 MemoryContext cxt)
+							 MemoryContext cxt, bool keep_null)
 {
 	KsRepartRows *rows;
 	MemoryContext old = MemoryContextSwitchTo(cxt);
@@ -936,7 +1089,16 @@ kingres_shard_repart_collect(PlanState *child, const KsColocation *coloc, List *
 			}
 			kd = slot_getattr(slot, keycol + 1, &kn);
 			if (kn)
-				continue;		/* a NULL key joins nothing */
+			{
+				/*
+				 * A NULL key joins nothing.  The row of a table that an outer join preserves is still emitted, null-extended, by exactly
+				 * one group: the first of the groups asked.
+				 */
+				if (!keep_null)
+					continue;
+				rg = &rows->groups[0];
+				goto have_group;
+			}
 			if (!kingres_shard_try_bucket(coloc->dist_type, coloc->collation, coloc, keytype, kd, false, &bucket))
 				ereport(ERROR,
 						(errcode(ERRCODE_DATATYPE_MISMATCH),

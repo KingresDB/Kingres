@@ -29,3 +29,5 @@ Installing a package needs root. `kingresd` does not run as root: the unit [../.
 - **sudo rules for the user `kingres`:** the rule would name a command that installs packages, and it would be as wide as the command; a rule cannot say "only a signed file".
 - **polkit:** an authorization layer for desktop-style actions; it asks who may do something, and it does not verify the file that is installed.
 - **An operator runs one command on every server:** safe, and it is the manual procedure that exists today; it is not what the owner asked for.
+
+See also [ADR 0046](0046-the-unit-of-a-package-installation-is-a-set-and-phase-19s-helper-must-take-one.md): with optional packages "a package" means a set of files.
