@@ -8,6 +8,27 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-11-29 (branch p19-upgrade), fourth part: the third read of the helper
+
+### What was done
+
+- **P1** the answer to a request that is done is no install line (it goes to `audit.log`, limited per request key); `install.log` is opened by its name for every line. **P4** the marker is written with the request key, the process id and the start time of the process (it had no pid: the marker that the tests prepared by hand had hid that); a reused process id is not "running". **P3** the Debian dependency check reads one line for each architecture; **P3b** a version must start with a digit. **P2** a budget for copies that fail (three in a row, then a growing pause; 16 GiB of failed copies an hour). **P5** the key directories are read through the objects that were checked (real path, the directories that hold a link, the opened directory and file compared with the checked ones, no link followed). **P8** the markers of retirement are bounded (64 for unknown keys) and not counted against the limit of the key directory. **P7, P9** the shipped keys are recorded after the peer check and by `keys record-shipped` for the package script. **P10** a file is copied up to the size that `Stat` showed. The suppressed lines are counted.
+- **Tests that prepared on-disk state by hand where production code writes it** (the list asked for): `TestRunningRequestIsBusy` (marker and record by hand: replaced by a test that asks `status` and repeats the request from inside a running install, through the real writer), `TestMarkerBlocksEveryRequestKey` (marker by hand: now an install that panics leaves the marker the helper wrote), `TestStatusDoesNotTakeTheLock` (record by hand: now through the running install), `TestRootMayAddAKeyThatWasShippedOnce` (the `seen/` record by hand: now `RecordShipped`). Left as they are, because the state is what something else writes or what cannot be produced: the shipped key files and shipped retirement markers (the package writes them), the leftovers of `incoming/` (a run that died), `status` overrides of the fake `dpkg` (what `dpkg` leaves), a `copy.budget` file for the byte rule (the count is tested through real failed copies). New tests also read the marker as the helper writes it.
+
+### How it was verified
+
+Go 1.27.4 on Windows and in WSL; `gofmt` and `go vet ./...` clean. `go test -p 4`: **Windows 81 tests and 76 subtests (6 skipped: symbolic links and the identity of a replaced file, which need Linux), Linux 99 tests and 76 subtests, all pass**; `-race` on Linux passes. Unit tests only. **Mutants:** P1 (2), P4 (2), P3 and P3b (3), P2 (2), P10, P8 (2) and P5 (2, on Linux): 14 killed, one placeholder changed nothing.
+
+### Still open
+
+N8 (Q20); the fair queue of the copy slot is not built (the budget limits a peer); the shipped retirement of the last key; the container tests; the next review of the helper (fourth version).
+
+### Core patches
+
+None.
+
+---
+
 ## 2026-11-29 (branch p19-upgrade), third part: the second round of reviews
 
 ### What was done
