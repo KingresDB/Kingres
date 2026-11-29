@@ -105,6 +105,9 @@ export interface Ledger7State {
   policies: string[]
   bundles: { id: number; databaseName: string; createdAt: string }[]
   nextBundleId: number
+  /** 0.37.0: the scheduled audit of the publication and the stored reports of the ledger checks. */
+  audit: { enabled: boolean; intervalSeconds: number; runRequestedAt: string | null }
+  reports: S['LedgerCheckReport'][]
 }
 
 const MINUTE = 60_000
@@ -191,6 +194,8 @@ export function createLedger7State(): Ledger7State {
     policies: [],
     bundles: [],
     nextBundleId: 1,
+    audit: { enabled: true, intervalSeconds: 86400, runRequestedAt: null },
+    reports: [],
   }
 }
 

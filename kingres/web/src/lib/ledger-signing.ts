@@ -250,6 +250,8 @@ export const LEDGER_ALERT_KINDS: readonly string[] = [
   'ledgerChainDiverged',
   'ledgerGroupUnread',
   'ledgerPublicationBehind',
+  'ledgerPublicationAltered',
+  'ledgerPublicationUnreadable',
   'ledgerSignerUnavailable',
   'ledgerDigestOverdue',
 ]

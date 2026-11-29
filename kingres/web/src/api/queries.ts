@@ -137,6 +137,7 @@ export const keys = {
   ledgerSettings: ['ledgerSettings'] as const,
   ledgerSigning: ['ledgerSigning'] as const,
   ledgerPublication: ['ledgerPublication'] as const,
+  ledgerAudit: ['ledgerAudit'] as const,
   ledgerAnchorTargets: ['ledgerAnchorTargets'] as const,
   ledgerClientKeys: (name: string) => ['ledger', name, 'clientKeys'] as const,
   alerts: ['alerts'] as const,
@@ -699,6 +700,15 @@ export const useLedgerPublication = (enabled: MaybeRefOrGetter<boolean> = true) 
   useQuery({
     queryKey: keys.ledgerPublication,
     queryFn: endpoints.getLedgerPublication,
+    refetchInterval: every(POLL.normal),
+    enabled: computed(() => toValue(enabled)),
+  })
+
+/** 0.37.0: the scheduled audit of the publication (settings and the state of every database; 422 on a server without a publication). */
+export const useLedgerPublicationAudit = (enabled: MaybeRefOrGetter<boolean> = true) =>
+  useQuery({
+    queryKey: keys.ledgerAudit,
+    queryFn: endpoints.getLedgerPublicationAudit,
     refetchInterval: every(POLL.normal),
     enabled: computed(() => toValue(enabled)),
   })
