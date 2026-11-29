@@ -66,7 +66,7 @@ go build -o kingres-verify.exe ./cmd/kingres-verify  # Windows
 ```
 
 Releases and how to get a verifier that does not come from the cluster: see "Releases, and how a third party gets the verifier".
-Go 1.27.3 or later. `go test ./...` needs no database (the fixtures are
+Go 1.27.4 or later. `go test ./...` needs no database (the fixtures are
 committed). `go.mod` has no `require` line: only the standard library is used.
 
 ## Releases, and how a third party gets the verifier (phase 7, step 23)
@@ -75,7 +75,7 @@ An auditor must not run a verifier that came from the cluster it checks. Two way
 verifier that does not depend on the operator, and both end in the same check.
 
 **From the source, at the release tag (preferred).** Clone the repository on your own machine,
-check out the tag, and build with the Go release that `go.mod` names (`go 1.27.3`):
+check out the tag, and build with the Go release that `go.mod` names (`go 1.27.4`):
 
 ```
 cd kingres/verifier
@@ -192,7 +192,7 @@ whose hash the key holder signed, and that it can be rebuilt from the source you
   refuses a key file that others can read on Unix, and refuses to overwrite a key, a sums file or a note.
 - `go.mod` is not changed by the release (the design says a `toolchain` line is added by the
   release step): a script that edits a tracked file makes the tree it builds differ from the tag.
-  The `go` line already names the exact release (`go 1.27.3`); `release.sh` insists that the
+  The `go` line already names the exact release (`go 1.27.4`); `release.sh` insists that the
   installed toolchain is that one, and uses a `toolchain` line instead when one is present.
 - The key may be given as the raw base64 (44 characters) or as the key string; an input of 44
   characters is always the raw form, because that base64 may itself contain plus signs.
@@ -1055,7 +1055,7 @@ status 3; a tile that is present and wrong gives status 1.
 requires a regular file after the open, and bounds the size before and while
 reading. In a source directory **no symbolic link or Windows reparse point is
 followed, in any component of a path below the directory**, and a path cannot leave
-the directory (`os.Root`, Go 1.24 and later; the module needs Go 1.27.3 and the
+the directory (`os.Root`, Go 1.24 and later; the module needs Go 1.27.4 and the
 packaging build uses it with `GOTOOLCHAIN=local`). Links were refused instead of
 resolved inside the directory because a publication written by the publisher's
 tools has no link, so a link is an accident or an attempt to alias one tile as
