@@ -241,7 +241,7 @@ Engine data: `pg_stat_replication`, `pg_stat_wal_receiver`, `pg_replication_slot
 
 - The PostgreSQL fork binaries and the `kingres_shard` and `kingres_ledger` extensions.
 - `kingresd`, one Go binary that contains the agent (instance lifecycle), the manager, the client router, the REST API, and the web panel as embedded static files. `kingres-agent` and `kingres-manager` in the architecture above are roles inside this one binary, not separate installs.
-- The standalone ledger verifier, and `kingres-cli` (planned; it is not built yet: `kingres/control-plane/cmd` has only `kingresd` and `kingres-watchdog`).
+- The standalone ledger verifier, and `kingres-cli`, the command-line client of the REST API (`kingres/control-plane/cmd/kingres-cli`; it calls only the REST API).
 - *(Not built; superseded by [ADR 0021](adr/0021-failover-in-kingresd.md).)* An etcd member embedded in `kingresd`, so that no separate etcd install is needed; etcd publishes a Go package for embedding a server ([etcd embed package](https://pkg.go.dev/go.etcd.io/etcd/server/v3/embed)).
 - *(Not built; superseded by [ADR 0021](adr/0021-failover-in-kingresd.md).)* Patroni with its Python runtime, bundled inside the package. The alternative is to implement failover natively in the agent and drop the Python dependency; that is more work and is only worth doing if bundling Python proves to be a packaging problem.
 - *(Not built; superseded by [ADR 0020](adr/0020-no-bundled-metrics-store.md).)* A single-binary metrics store (Prometheus or VictoriaMetrics) for the panel's charts.
@@ -255,7 +255,7 @@ One systemd unit (`kingres.service` as built) runs `kingresd`, which starts and 
 3. **Create a new cluster:** set the administrator account, data paths and memory quotas, and choose the features to enable (sharding, ledger, default replica count). The agent initializes the map group primary and the first shard group primary and starts a single-member etcd.
 4. **Join an existing cluster:** enter the address of any existing node and the administrator credentials. The node registers with the manager leader, receives the cluster certificates and configuration, creates the primary of a new shard group and the standby of a neighboring group, and appears on the Servers page as "pending rebalance". As in Couchbase, adding a node and rebalancing are two separate steps; data moves only when the administrator starts a rebalance.
 
-The same two paths are planned for `kingres-cli` as `kingres-cli cluster init` and `kingres-cli node join`; `kingres-cli` is not built, and the REST operations `initCluster` and `joinCluster` do the work.
+`kingres-cli` has no command for the two paths: the first-run setup of a node is done in the wizard or with `kingres-cli api call initCluster` and `joinCluster` (they are authenticated by the setup token, not by a sign-in).
 
 **A panel on every node, with two scopes.**
 
@@ -467,6 +467,219 @@ Third-party PostgreSQL extensions (pgvector, PostGIS, pg_cron, pgaudit and the l
 | Packaging | Curated extension packages built against KingresDB's `pg_config` for both majors, and a documented way to build others | Package status per server |
 
 Depends on the first release (phases 0 to 7, 2b and 9 to 14) and on the version handshake and restore points of phase 5.
+
+### Phase 16: build options of the released packages and extension packages (added 2026-11-29)
+
+Requested by the project owner after an outside objection that an enterprise customer cannot be sure every PostgreSQL extension and tool works unchanged. The core is not the cause: no file under `src/` is changed (the register in [dev/core-patches.md](dev/core-patches.md) has four entries). Two causes come from packaging, and this phase is about those two only: the options the released packages are built with, and the extensions that are not packaged. It is planned. It is not designed in detail, nothing of it is built, and it decides nothing yet: every choice below is a **[Recommendation]** until the owner decides it and an ADR records it. Figures for size and dependencies are **[Needs verification]** until a build measures them.
+
+Out of scope, on purpose: the rules of distributed tables (they are properties of sharding, listed in [guide/limitations.md](guide/limitations.md) and the `kingres_shard` README) and backup tooling.
+
+**Part A: build options.** [packaging/build/build.sh](../packaging/build/build.sh) builds with `-Dllvm=disabled` ("no JIT: avoids a large LLVM runtime dependency") and with GSSAPI, LDAP, PAM, NLS, PL/Perl, PL/Python and PL/Tcl disabled ("not part of the first release; each adds a run-time dependency and an attack surface that is not needed yet"). SELinux, libcurl and libxslt are disabled the same way. The reason is the same for all: a dependency and an attack surface. The phase answers that reason for each option, so that "off" stays the answer only where it is still the right one.
+
+| Option | Why it is off today | What switching it on costs | Where it would live | What verifies it | Order |
+|---|---|---|---|---|---|
+| GSSAPI (Kerberos), LDAP, PAM | An authentication library each, linked into the server and into libpq | A run-time dependency on the library of the system (`libkrb5`/`libgssapi`, `libldap`, `libpam`), per target on the RPM side; new methods in `pg_hba.conf`. Size not measured | **[Recommendation]** the main package, after the dependencies are measured, because authentication cannot be a separate package of the same server binary | A test per method against a throwaway server (a KDC, an LDAP server, a PAM stack) that logs in with it, and a build check that the option is on; the test fails on the present packages | 1 |
+| PL/Python, PL/Perl | An interpreter and its libraries become a dependency; the languages are untrusted (`plpython3u`, `plperlu`), so they widen what a superuser can reach | The interpreter packages of each target; a functions language that `kingres_shard` does not ship to the groups (a function of a user is never shipped) | **[Recommendation]** one optional package per language for the same version, as PostGIS is planned in its own package (phase 15) | `CREATE EXTENSION plpython3u` and a call in a regression test; a test that the main package has no interpreter dependency | 2 |
+| JIT (LLVM) | "A large LLVM runtime dependency" | The LLVM libraries of the target and the `llvmjit` module; the version of LLVM is tied to the build | **[Recommendation]** an optional package that holds the `llvmjit` module and the bitcode files only; the main package stays without it | A test that `jit_above_cost = 0` compiles an expression and the plan says `JIT: Functions`, and that the server runs without the package | 3 |
+| PL/Tcl, NLS | PL/Tcl has the smallest demand; NLS adds message catalogs for every program | Tcl runtime; the catalogs, in the package size | **[Recommendation]** last, and only if the owner wants them | The same style of tests: `CREATE EXTENSION pltcl`; a server message in a non-English locale | 4 |
+| SELinux, libcurl, libxslt | Same reason | `-Dselinux` builds `contrib/sepgsql`, `-Dlibcurl` the OAuth client of libpq, `-Dlibxslt` the XSLT function of `xml2`; the RPM README says no policy module is needed for the package as it is | Not scheduled | Not scheduled | Open decision D5 |
+
+**Part B: what phase 15 leaves open.** Phase 15 is written and built in the local branches `p15-design`, `p15-pkg` and `p15-merge`; none of it is merged, and `kingres-18` has only its roadmap paragraph above. Its design already contains a curated set of packaged extensions on both majors (pgvector, pg_cron, pgaudit first) and a documented way to build any other allowlisted extension against the `pg_config` of KingresDB (its goal 6 and the escape hatch). This phase does not repeat them. It covers two things the design does not:
+
+1. **Extension packages for the RPM targets.** The design and its recipes do not mention an RPM. An extension compiled in the container of a target is a different binary from every other target's, so each target needs its own digest set in the registry ([packaging/rpm/README.md](../packaging/rpm/README.md); the hook is in `make-rpm.sh`). Nothing of it is built. Verified by the install test of each RPM target with the extension created in a database.
+2. **A `kingres-dev` package.** `build.sh` removes headers, `pkgconfig`, the PGXS kit and `ecpg` from the runtime package, and no package carries them ([guide/limitations.md](guide/limitations.md)). The phase 15 text says a `kingres-dev` package is "a later step" and today means building KingresDB from source. This phase makes it a package for the Debian and RPM targets with `pg_config`, the headers and `pgxs.mk`, and a test that builds a small extension against it with `make PG_CONFIG=... && make install` and loads it. Whether it is one package per major is part of D2.
+
+Open decisions for the owner (each with its recommendation):
+
+| Id | Decision | Recommendation |
+|---|---|---|
+| D1 | Which options are switched on at all | GSSAPI, LDAP, PAM, PL/Python, PL/Perl, JIT; PL/Tcl and NLS only on request |
+| D2 | One package or several | Authentication in the main package, each language and JIT as an optional package with the same version, `kingres-dev` separate |
+| D3 | Whether the authentication libraries become hard dependencies of the main package | Yes for the libraries, once their size and the dependency lists of the four RPM targets are measured |
+| D4 | Whether the untrusted languages are allowed in a cluster managed from the console | Allowed only when the package is installed, and listed in the audit of the console; to be designed with the extension registry of phase 15 |
+| D5 | Whether SELinux, libcurl and libxslt are in this phase | No, until a customer needs `sepgsql`, OAuth or XSLT |
+| D6 | The release in which it ships | After phase 15, since the optional packages use its registry |
+
+The design is written when the owner has answered D1 to D3.
+
+### Phase 17: benchmarking, chaos testing and performance (added 2026-11-29)
+
+Requested by the project owner after outside critiques that a sharded product has to show real benchmarks, and that a failover mechanism written for this project has to be proven under faults and not only by unit tests. **Schedule: after release 0.3.0.** The repository defines no content for 0.2.0 or 0.3.0 (the changelog has `[Unreleased]`, 0.1.1 and 0.1.0; [dev/releases.md](dev/releases.md) says how a release is made, not what it contains), so the schedule is stated as "after release 0.3.0" and the content of that release is a question for the owner. The phase is planned. It is not designed in detail, nothing of it is built, and it decides nothing yet: every choice below is a **[Recommendation]** until the owner decides it. Nothing in it changes ADR 0021 (failover in `kingresd`, no Patroni shipped) or ADR 0022 (the complete scan stays).
+
+What exists today. There is no cluster benchmark. The only performance script is [contrib/kingres_columnar/perf/perf.sh](../../contrib/kingres_columnar/perf/perf.sh) (columnar storage against heap). The cluster tests in `kingres/control-plane/internal/clustertest` and the TAP tests of `kingres_shard` compare the answers of a cluster with those of a single node and inject faults at named points, so they show correctness and not throughput or latency. `pgbench` is in the tree (`src/bin/pgbench`) and is used by TAP tests of `kingres_columnar`; whether the packages ship it was not checked. The phase has three parts that share one cluster rig: benchmarking, performance improvement and chaos testing.
+
+**Part 1: benchmarking.**
+
+1. **A harness in the repository.** **[Recommendation]** `kingres/bench/` (a directory under `kingres/`, as [dev/repository-layout.md](dev/repository-layout.md) requires: no new directory in the repository root; the layout file is updated when the directory is created). It builds the systems under test, loads data, runs a workload, and writes the raw results plus the exact configuration (versions, commit, settings, hardware description, seed), so that somebody else can repeat the run.
+2. **Systems under test**, on the same hardware, the same PostgreSQL major and the same durability settings.
+
+| Id | System | Why it is in |
+|---|---|---|
+| S1 | One plain PostgreSQL server | The floor: what one server does with no layer on top |
+| S2 | A plain PostgreSQL cluster with Patroni: one primary and standbys, synchronous and asynchronous | The baseline of the objection. Patroni and its store are installed in the benchmark rig only |
+| S3 | One KingresDB server | The cost of routing, the extensions and two-phase commit with no scale-out |
+| S4 | A KingresDB cluster of three or more servers | Scale-out, rebalance and failover |
+
+What the comparison with Patroni can and cannot show. Patroni does not shard. S2 is therefore the baseline for workloads that fit one primary (what do the routing and the two-phase commit of KingresDB cost there?) and for availability (time to fail over, what is lost). For workloads that outgrow one primary it is the line that answers "does scaling out pay?", and it cannot show a sharded result of its own. It says nothing about the ledger, which plain PostgreSQL does not have.
+
+3. **Workloads**, each with what it measures. The wording is "in the shape of TPC-C" and "in the shape of TPC-H"; no result is claimed as a TPC result.
+
+| Id | Workload | What it measures |
+|---|---|---|
+| W1 | Single-key reads and writes | The overhead of routing |
+| W2 | A multi-table transactional workload in the shape of TPC-C, with colocated tables and reference tables | A realistic transactional mix; the share of transactions that stay in one group |
+| W3 | Transactions that write in several groups | The cost of two-phase commit |
+| W4 | Joins in each path of `kingres_shard` (the names are those of its README: colocated join, join with a reference table, repartitioned join routed and broadcast, the complete scan) | What each path costs and where the planner changes path |
+| W5 | Aggregation, ordering and limit over all groups (a subset in the shape of TPC-H) | Partial aggregation, sorted streams, the complete scan |
+| W6 | Bulk load: `COPY` and multi-row `INSERT` | The row router |
+| W7 | A workload while a rebalance runs, and the measurements of moves listed under task 3a | The cost of a bucket move to the foreground load |
+| W8 | A workload through a failover | Time to recover and what is lost, on S2 and on S4 |
+| W9 | Scaling from one server to N | Whether throughput grows with servers, and where it stops |
+
+3a. **Measurements of moves (W7), explicit.** What exists: the shard phase 4 design records that `t/027_move_under_load.pl` (three writers on three nodes, four moves under load, out of tree, one machine, `cassert` build) saw a move take about 0.2 s, about 1.6 s when one switch attempt met a lock cycle, and the longest statement 1.0 s at the default lock timeout ([design/shard-phase4.md](design/shard-phase4.md), "Other deviations"). That is a test run and not a benchmark. No measurement of the WAL a move generates or retains, of the disk it uses, or of its effect on throughput was found. W7 measures, for one move and for a whole rebalance run, at several bucket sizes and several write rates, each with the configuration it ran under:
+   - the duration of each phase of a move (preparing, copying, catching up, switching, cleaning);
+   - the WAL generated, the WAL retained by the logical slot on the source, and the peak disk use on the source and on the target;
+   - the time writers wait at the switch, as a distribution, and how often a switch attempt is abandoned;
+   - the effect on throughput and on latency percentiles of the foreground workload during the copy, the catch-up and the switch;
+   - the same with several moves at once (the extension allows moves of different buckets together; the control plane runs one move at a time, so this is first a measurement of the extension);
+   - the cost of a move that is cancelled or fails and is undone.
+
+3b. **Analytics (W5 and W6 extended): a measured use for each feature of phase 12.** Phase 12 added three extensions (`kingres_columnar`, `kingres_sketch`, `kingres_timepart`). No recorded measurement of any of them was found: `contrib/kingres_columnar/perf/perf.sh` (with `shapes.sql`) measures size on disk and scan time against heap on four data shapes on a throwaway server, asserts nothing, runs on an idle server with no concurrent writes, and no result of a run is in the work log, the reviews, the designs or the changelog. Tasks:
+   - **A hybrid workload on a time-partitioned table.** Writes at a fixed rate into the recent partitions while analytic queries (aggregation with grouping over a time range, a few columns of a wide table, a selective filter) run on the old partitions. The same run with the old partitions in row storage and in columnar storage. Reported: the write throughput and latency percentiles with and without the analytic load, and the analytic query times with and without the write load, on one server and on a cluster.
+   - **Columnar against row storage in isolation**, as `perf.sh` does, with the results recorded: size on disk per codec, scan time for narrow and wide projections, for selective and unselective filters, with a cold and a warm cache, serial and parallel (the script reads the columnar table serially only; the parallel scan of the README is not measured by it). The cases where columnar is expected to lose (a point lookup by key, a read of all columns, small tables) are measured and stated. There is no vectorised execution, so the expected gain is in reading less and not in computing faster, and for data already in memory it may be small; that is a hypothesis until measured.
+   - **The cost of the conversion** of a partition to columnar storage: time, WAL, the time writers of the partition wait, and the disk used during the copy.
+   - **`kingres_sketch`:** the accuracy and the speed of its aggregates against the exact ones, on one server and pushed to the shard groups. **`kingres_timepart`:** the cost of a policy run.
+   - **A rule for the result.** Where the measurement shows no gain for a stated use, the documents say so. A feature keeps its place by a measured use; that is the answer to "the product has every feature". **Open decision B5** for the owner: what happens to a feature that has no measured use (**[Recommendation]** it stays, is marked "not shown to help" in its README and the guide, and is reviewed after each release; removal is the owner's decision).
+
+4. **What is reported for each run:** throughput, latency percentiles, for W8 the time to recover and what was lost, the raw files, the configuration, and the limits of the run (what the run does not show).
+5. **Publication.** Results live in the repository under `kingres/bench/results/` (one directory per run) and on the wiki. A number is published only with its configuration and method; a number without them is not published.
+
+**Part 2: performance improvement**, driven by part 1.
+
+1. Profile the slowest results. Record each finding with its measurement, fix, and measure again with the same run.
+2. Candidate areas, taken from what the documents already say is slow and marked as **candidates until measured:** the complete scan that moves rows ([ADR 0022](adr/0022-the-complete-scan-stays.md), [guide/limitations.md](guide/limitations.md)); statements that are not pushed down; the limits of the repartitioned join (two moved tables at once, a broadcast table of which no column is needed, the 64 MB default of `kingres_shard.repartition_max_bytes`: the README of `kingres_shard`, "The repartitioned join").
+3. **The complete scan stays as the fallback of every query.** An improvement only adds a faster path.
+4. **Regression rule.** A subset of the benchmarks is rerun before a release and compared with the last release; a result that is worse beyond a stated bound is a finding.
+
+**Part 3: chaos testing.** Chaos testing sits in this phase because it needs the same cluster rig. The failover, the leases and the fencing of `kingresd` are new code written for this project (ADR 0021 names that as the main cost), and the critique is that a failure of one server must be shown to leave the ledger, the replication, the shard ownership, the pending transactions and the sequences consistent.
+
+What exists. Deterministic cluster tests inject faults at chosen moments: 92 files in `clustertest`, 26 of them by file name on failover, leases, fencing, standbys and faults; 22 of the 247 TAP tests of `kingres_shard` are on standbys, promotion, failover and switchover. The fault hook of `kingresd` ([internal/fault](../control-plane/internal/fault/fault.go)) blocks calls between servers in both directions (`Isolate`), steps the clock (`ClockOffsetMs`), delays named steps, and stops a process (`Pause`, SIGSTOP). `Isolate` cuts the calls of `kingresd` to other servers and from them (in `peerclient` and `internalapi`); from the code, it does not cut PostgreSQL replication or client connections, which is not tested as a network fault. What is missing: random and combined fault schedules over long runs, a recorded client history with a checker, faults at the network level (delay, loss, one link, an asymmetric cut), two failures at once, and a failure during a whole rebalance (a failover, a switchover and a map group failover during one bucket move are tested: `rebalance_failover_test.go`, `t/054_failover_move.pl`).
+
+1. **One harness, not two.** The design of phase 8 ([phase8-atomic-visibility.md](design/phase8-atomic-visibility.md), section 9.1) plans a Jepsen-style harness, P8-T, on the cluster tests, with nemeses and a checker. This part builds the general cluster harness; the atomic-visibility checks of phase 8 run on it. If P8-T is built first, this part extends it and does not start another. Placement follows the phase 8 design: next to the cluster tests.
+2. **Nemeses.** "Exists" means a deterministic test exists today.
+
+| Nemesis | State |
+|---|---|
+| Kill and restart of a PostgreSQL instance and of `kingresd` | Exists (failover, watchdog and ledger tests); new: random timing |
+| A server powered off | New (a kill of the instance and of `kingresd` exists) |
+| Network partition: majority side and minority side, the map group cut off, one link | Exists at the level of `kingresd` calls (`Isolate`; `lease_test.go`, `failover_f3_test.go`); new at the network level, with PostgreSQL replication and client connections cut too |
+| Delay and packet loss | New in general (delays of named steps exist) |
+| A full disk | New (none found) |
+| A stepped clock; a suspended process | Exist (`TestWallClockStepChangesNothingForLeases`, `liveness_test.go`, `TestPausedKingresdNeverActsOnALeaseItLost`, `fencing_stall_test.go`); new: a suspended machine |
+| Two failures at once | New (guide/limitations.md says it is not tested) |
+| A failure during a bucket move | Exists (`rebalance_failover_test.go`, `t/054`); new: during a whole rebalance |
+| The target dies, the source dies, the map group primary dies, or the network is cut, at each of the five phases of a move (preparing, copying, catching up, switching, cleaning) | Partly: the target or the source lost, and a failover, a switchover or a map group failover, during a move (`rebalance_faults_test.go`, `rebalance_failover_test.go`, `t/028_move_faults.pl`, `t/054_failover_move.pl`); new: every combination of fault and phase, and the cut network |
+| A failure during a map group switchover | Partly (the map group failover tests); new: random timing |
+| A failure during an export or an import | New (the failover of the manager leader during a transfer is not tested, CHANGELOG, known limitations) |
+
+3. **Checks during and after every run**, one per question of the critique.
+
+| Id | Question | Check |
+|---|---|---|
+| C1 | Shard ownership | One primary per group at any moment; the bucket map and the catalog term agree on every server |
+| C2 | Pending transactions | Every two-phase transaction ends committed on all participants or on none; a half-committed one with an asynchronous standby is reported, as the README of `kingres_shard` says |
+| C3 | Replication | No acknowledged write is lost with a synchronous standby; the loss with an asynchronous one is what the dry run of the failover announced |
+| C4 | Ledger | The chain of every group verifies against the digests exported before the fault; a chain shorter than what was published stops the publication with the alert `ledgerChainDiverged` |
+| C5 | Sequences | No duplicate value after a failover. The repository does not document what a sequence does across a failover (it says only that sequences are node-local and that values after a restore point are handed out again), so this task is to define the behaviour and then test it |
+
+4. **A recorded history of client operations and a checker.** The limit is stated: until phase 8 there is no global snapshot ([ADR 0009](adr/0009-two-phase-commit-no-global-snapshot.md)), so the checker checks the guarantees KingresDB makes, not serializability across groups.
+5. **Runs are long and random.** They are recorded runs, with their seed, schedule and result in the work log, and are not part of the local suite. Every failure found becomes a deterministic test with a named fault point in the existing suites.
+
+**Open decisions for the owner** (each with a recommendation).
+
+| Id | Decision | Recommendation |
+|---|---|---|
+| B1 | The hardware. A developer machine under WSL2 gives no publishable numbers, and the project runs no build service by decision | Rent or borrow identical machines for the length of the runs, publish their description with the numbers |
+| B2 | The tools. `pgbench` is in the tree. HammerDB, sysbench and BenchBase need a licence check and the owner's approval | `pgbench` with own scripts first; another tool only after the licence is checked |
+| B3 | Whether Citus is also a system under test. The owner named Patroni and KingresDB only | Decide it explicitly; recommend yes for W2 to W5 as the sharded comparison, with the licence of Citus checked first |
+| B4 | The scale of the data | One size that fits memory and one that does not |
+| B5 | What happens to a feature without a measured use | See task 3b |
+| C-a | The chaos tool: an own harness in Go next to the cluster tests, or Jepsen (Clojure; needs a licence check and approval) | An own harness in Go, because the fault hook and the cluster tests are Go |
+| C-b | The rig for chaos runs | The same as B1 |
+| C-c | Whether S2 (PostgreSQL with Patroni) runs through the same nemeses | Yes; the rig has it anyway |
+| C-d | The exit criterion: what must pass before automatic failover is recommended as on by default | A named number of long runs with the full nemesis list and zero violations of C1 to C5, and the repeated runs of the switchover tests at 100 of 100 on both majors |
+
+### Phase 18: ledger trust anchors completed (added 2026-11-29)
+
+Requested by the project owner after the critique that "tamper-evident is not tamper-proof": the root of trust must be outside the control of the database. The project agrees ([contrib/kingres_ledger/README.md](../../contrib/kingres_ledger/README.md): the digest kept outside the database is the root of trust and the ledger does not prevent a change), and phase 7 built signing, publication and anchoring. Four gaps remain. This section gives each one a single home. Planned; not scheduled; nothing of it is built.
+
+| Gap | Where it is tracked |
+|---|---|
+| 1. Anchoring to RFC 3161 authorities and to OpenTimestamps was tested against local fakes only | **Here**, task 2 |
+| 2. The check `anchors` inside `startLedgerVerification` and the scheduled audit of the publication are not built | **Here**, task 1. The design of phase 7 lists them in step 20 (`checks` of `startLedgerVerification`, "publication audit and anchor checks", and the `publication` audit job); the server answers 422 `unsupported_operation` for both. The status row of phase 7 in `README.md` said "done, except step 24", which was not exact for them, and is corrected |
+| 3. An external signer command is not built, so the signing key is on the server | **Not copied.** Phase 7, step 24 (external signer `command`, publication mirrors, `ledger/anchor/probe`), an optional step of [design/ledger-phase7.md](design/ledger-phase7.md) |
+| 4. A third-party witness | **Not copied.** Phase 8, in design: [design/phase8-multinode-ledger.md](design/phase8-multinode-ledger.md) and [ADR 0033](adr/0033-multi-node-ledger-witnesses-then-a-bft-notary-of-checkpoints.md) (witnesses, then a notary of checkpoints) |
+
+Tasks.
+
+1. Build the check `anchors` of `startLedgerVerification` and the scheduled audit of the publication (step 20 of the phase 7 design). The standalone verifier already checks anchors offline; this task is the server side and the console. Verified by the cluster tests of the ledger with a published log that is altered, and by the check answering with evidence instead of `unsupported_operation`.
+2. Runs against real authorities: an RFC 3161 time-stamp authority and the OpenTimestamps calendars. A run needs network access and possibly an account, so it is a manual, recorded run (the date, the authority, the evidence files, the verifier's result) in the work log, and not part of a local suite. The local fakes stay as the suite.
+
+Open decisions: **L1**, which authorities (**[Recommendation]** one RFC 3161 authority run by a third party that publishes its terms of use, and the public OpenTimestamps calendars, whose list the design says must be confirmed at build time); **L2**, the release in which task 1 ships (**[Recommendation]** the next release, because it is small and closes a statement the documents have to qualify).
+
+### Phase 19: upgrade of a cluster from the console (added 2026-11-29)
+
+Requested by the project owner: the console upgrades the KingresDB cluster and its servers from a package. **Schedule: ships with release 0.3.0, built in parallel with other work.** The repository does not define the content of 0.3.0 (see phase 17); this phase is the first item assigned to it. The phase is planned. It is not designed in detail and nothing of it is built. The decisions below were taken by the project owner on 2026-11-29 and are recorded in [ADR 0035](adr/0035-a-cluster-upgrade-takes-its-package-from-github-releases-or-an-upload-and-starts-only-at-an-administrators-request.md), [ADR 0036](adr/0036-a-root-owned-helper-installs-only-packages-signed-by-a-trusted-release-key.md) and [ADR 0037](adr/0037-the-cluster-trusts-a-set-of-release-keys-rotated-in-the-standard-way-and-added-by-an-administrator.md). What is marked **[Recommendation]** is not decided.
+
+Today an upgrade is a manual procedure, described in [guide/upgrade.md](guide/upgrade.md). The guide states what is painful: there is no move between PostgreSQL majors; there is no downgrade and no rollback of a package upgrade or of `ALTER EXTENSION ... UPDATE`; the extensions are updated by hand in each database on every server (only the ledger has a console task, `ledger.upgrade`); from the restart of the first server with the new library until every server has run the update, distributed scans and fan-out writes fail while single-key reads and writes keep working, and the settings `kingres_shard.enable_pushdown`, `enable_bulk_routing` and `enable_copy_routing` have to be switched off by hand; a package upgrade restarts the service and the database of that server, and no planned switchover and no restore of preferred primaries may run while servers of two versions run (the alert `versionMismatch`). The package upgrade was tested only for a revision bump of the same version, and the order for a whole cluster is "a recommendation and not a tested procedure". What is good: one `ALTER EXTENSION kingres_shard UPDATE` takes any earlier version to the current one and a regression test compares the result with a fresh install; `kingresd` migrates the system database itself; the REST contract is additive; tasks survive the restart.
+
+The phase reuses what exists and adds no second mechanism: durable tasks with steps and fencing (the task engine of the control plane), the staging of files between servers under the internal mutual-TLS API ([ADR 0027](adr/0027-transfers-are-staged-encrypted-files-run-as-the-requesting-role.md)), the push of settings of phase 13 ([design/config-phase13.md](design/config-phase13.md)), the task `ledger.upgrade`, the alert `versionMismatch` and the signed `kingres-SHA256SUMS` of the releases.
+
+Scope: upgrades between KingresDB versions on the same PostgreSQL major, including a new PostgreSQL minor that the package carries. A move between PostgreSQL majors is not in this phase; it stays undesigned ([ADR 0023](adr/0023-one-extension-source-for-several-majors.md), [guide/upgrade.md](guide/upgrade.md)). A deployment from the container image is upgraded by replacing the image, which the console cannot do. The image is on Docker Hub (`kingres/kingres`) and not on the GitHub releases; for such a server the console reports the installed version and says that the image has to be replaced.
+
+**Decided (2026-11-29, by the project owner).**
+
+| Id | Decision | Where |
+|---|---|---|
+| U1 | The source of a package is the GitHub releases of the project (`KingresDB/Kingres`), not an upload | [ADR 0035](adr/0035-a-cluster-upgrade-takes-its-package-from-github-releases-or-an-upload-and-starts-only-at-an-administrators-request.md) |
+| U2 | A small root-owned helper, started by a systemd unit, installs only a package whose checksum is in a sums file signed by a trusted release key, and accepts nothing else; an ADR comes before any code and an independent review before release | [ADR 0036](adr/0036-a-root-owned-helper-installs-only-packages-signed-by-a-trusted-release-key.md) |
+| U3 | The pause of writes is measured and documented first; a planned switchover between two versions is decided only after a test shows it safe | tasks 8 and 9 |
+| U4 | The stop state is defined and tested first; no rollback is promised in 0.3.0 | task 12 |
+| U5 | An upgrade starts only when an administrator starts it. The cluster may check GitHub, show that a newer release exists, and fetch and verify it, and installs nothing by itself | ADR 0035 |
+| U6 | A cluster without outbound access is upgraded by upload of the same signed files, with the same verification, preflight and run | ADR 0035 |
+| U7 | Rotation of the release key in the standard way, with a key added by an administrator | [ADR 0037](adr/0037-the-cluster-trusts-a-set-of-release-keys-rotated-in-the-standard-way-and-added-by-an-administrator.md) |
+| U8 | A release key that is **not** endorsed by a key the cluster already trusts does not take effect from the console alone. It needs a local step run as root on each server, and the console says so. An endorsed key is added by an administrator from the console, by REST or with `kingres-cli` and takes effect through the helper without a local step. Why: otherwise an administrator session would be equivalent to root on every server | ADR 0037 |
+
+Tasks.
+
+1. **The source.** The check for a new version, the fetch, and the release to fetch:
+   - **What is fetched.** The release of the cluster's own PostgreSQL major (`kingres-<version>-pg18` or `-pg19`; the tags are listed in [dev/releases.md](dev/releases.md)); from it the asset of each server's platform (the cluster may hold Debian and RPM servers: `kingres_<version>+pgNN-<revision>_amd64.deb`, `kingres-pgNN-<version>-<revision>.<target>.x86_64.rpm` for `el9`, `el10`, `fc44` and `fc45`), `kingres-SHA256SUMS` and `kingres-SHA256SUMS.note`.
+   - **Who fetches.** **[Recommendation, to be confirmed in the design]** the manager leader fetches once and distributes over the internal API (task 3), so that one server needs an outbound connection and every server still verifies independently. The alternative, every server fetches, is not recommended: every server needs outbound access, the cluster asks GitHub several times, and the servers could end with different files.
+   - **What is offered.** Only a published, non-pre-release version newer than the installed one.
+   - **The check.** The console shows that a newer release exists. How often GitHub is asked is a setting, and the check and the fetch can be switched off. An unauthenticated request to the GitHub API is rate limited, and a request shows the address of the cluster to GitHub; both are stated in the guide.
+   - **Rule of the phase.** Nothing is installed without an administrator starting it (U5).
+   - **Outbound access.** HTTPS from the fetching server to GitHub, with proxy settings. A cluster that cannot reach GitHub uses the upload (U6): the administrator uploads the package for each platform in the cluster, the sums file and its note, in the console, by REST or with `kingres-cli`.
+2. **Verification before anything is installed.** The signed note of `kingres-SHA256SUMS` is verified with a release key that the installed product trusts, and then the checksum of each file against the sums file. The key that verifies is never fetched from GitHub; GitHub is a transport that is not trusted. A release whose note does not verify with a trusted key is refused. Every server verifies independently and not only the leader. A package of another PostgreSQL major, of another platform, or older than the installed one is refused with the reason. The release signs the sums file, not each package (from 0.1.1 on; the sums of 0.1.0 are unsigned).
+3. **Distribution** of the verified files to every server over the internal API, staged and checked again on arrival (the mechanism of ADR 0027).
+4. **The release keys (U7).** **Design to be confirmed in the review**; the owner's words, "standard practice" and "added by an administrator", are fixed. The release key of the verifier (Ed25519, `kingres-verify-release`) signs the sums note; its public key is published in [verifier/README.md](../verifier/README.md) ("The release key") and in the wiki page "The Verifier", and **is not shipped in the installed product today** (the package ships the verifier binary only). The phase ships it, in a root-owned file, as the first key of a set. The cluster trusts a set of keys: those the package ships plus those an administrator added. A release is accepted when its sums note carries a valid signature of a key of the set that is not retired.
+   - **Ordinary rotation needs no action.** A release signed with the current key ships the next key, so a cluster that installs it trusts the next key afterwards. For an overlap period releases are signed with both keys. How long the overlap is, is an open point of the release process ([dev/releases.md](dev/releases.md)), not of the owner.
+   - **Adding a key** (console, REST and `kingres-cli`, `kingres_admin` only): the console shows the fingerprint and the administrator confirms it against the fingerprint the project publishes. Every addition, retirement and removal is in the audit log and is shown on the Upgrade page with who did it and when.
+   - **Endorsement.** The project publishes with a new key a statement signed by the current key (a key transition statement). A key with a valid endorsement from a trusted key is shown as endorsed; a key without one (the old key was lost or compromised) is shown as not endorsed, and the administrator is told that the fingerprint is then the only check.
+   - **Retirement and compromise.** An administrator can retire a key, after which releases signed only by it are refused. When a key is compromised the project publishes the fact, the new key and its fingerprint in the verifier README and the wiki, and the operator retires the key and adds the new one by the fingerprint.
+   - **A key that is not endorsed (U8).** It is recorded by the console as pending and is trusted by no server until the local step has run on that server. The local command (its name is for the design) shows the fingerprint, asks for confirmation, installs the key into the root-owned key set of that server, and writes an audit record that the console shows. While some servers have the key and others do not, the console shows the key per server (pending, trusted) and the Upgrade page does not offer a release that only the pending key signed. A release signed by a key that a server has not accepted is refused by that server.
+5. **The privilege boundary (security-critical).** Installing a package needs root, and `kingresd` does not run as root: both unit files (the Debian unit, which the RPM copies) run it as the user `kingres` with `NoNewPrivileges=yes`, an empty `CapabilityBoundingSet` and `AmbientCapabilities`, and `ProtectSystem=strict` ([packaging/deb/kingres.service](../packaging/deb/kingres.service)). The helper of ADR 0036 installs whatever a trusted key signed, so whoever can add a key to the set the helper trusts can install a package as root. If `kingresd` could write that set, a compromised `kingresd` or a stolen administrator session would be root on every server. Therefore **[Recommendation, design to be confirmed in the review]**: the helper reads its key set from a root-owned place; an added key reaches that place only through the helper, which accepts it when it is endorsed by a key already there; a key without an endorsement is installed by a local command run as root on each server, and the console says so (decision U8). The helper exists on both the Debian and the RPM targets, is small enough to review in one sitting, and has its own audit record.
+6. **Preflight**, a dry run that the console shows before the administrator confirms: every server reachable and healthy; `check_cluster()` clean; no rebalance, table operation, export, import, failover or switchover unfinished; standbys in sync for the groups that commit synchronously; an upgrade path exists from each installed extension version; enough disk space; a recent backup or a coordinated restore point taken as a step (the administrator confirms that the backup exists and is restorable; the task does not check that).
+7. **The run**, one durable task with a step per server that can be paused and resumed and survives a change of the manager leader. The order: servers that hold only standbys first and the manager leader last (today a recommendation; this task makes it a tested procedure). For each server: install the package through the helper, restart, wait until it is healthy and its standbys stream again, then the next. The restart order that exists is kept: the standbys of a group before its primary, for the preload list of `kingres_columnar`.
+8. **The pause of writes (U3).** A restart pauses the writes of the groups whose primary the server holds. The pause per group is measured during the run and documented in `guide/upgrade.md`.
+9. **A switchover between two versions (U3).** The guide tells the operator not to run one while versions are mixed. It is not used unless a cluster test shows it safe; that test is a task of the phase.
+10. **The extensions.** After every server runs the new package the task runs `ALTER EXTENSION ... UPDATE` in every database on every server in the order of the guide, switches the three routing settings off for the mixed window and back on afterwards, runs the ledger upgrade, and ends only when `versionMismatch` is gone and `check_cluster()` is clean.
+11. **Failure.** What the task does when a server does not come back, when an update fails on one node, and when the leader changes in the middle.
+12. **The stop state, no rollback (U4).** There is no downgrade today. The phase defines what "stop" leaves behind: a mixed cluster that keeps serving single-key reads and writes, with the routing settings off and the alert raised, and what does not work (distributed scans and fan-out writes). The stop state is tested with a fault at every step and documented. The guide says that no rollback is promised in 0.3.0; whether a package downgrade is built is not decided.
+13. **Interfaces.** The REST contract first (`kingres/api/openapi.yaml`, additive); a console page, Upgrade (the installed version of every server, the newer release and its verification, the fetched or uploaded files, the key set, the preflight, the progress per server, pause and resume); the same operations in `kingres-cli`, with commands, tests, documentation and packaging, as the project requires for every REST or operator change. Roles: **[Recommendation]** `kingres_admin` may check, fetch, upload, start and manage keys; every action is in the audit log.
+14. **Tests.** The tests do not depend on the network: a fake release server stands for GitHub. Package tests of a version-to-version upgrade on the Debian and the RPM targets and on both majors. Cluster tests of the whole run with a fault at every step (a server dies during its own upgrade, the leader changes, a package fails verification on one server, an extension update fails on one node), with a write load running, and a check that nothing acknowledged is lost. Tests of the helper (a file that fails verification, a replayed older package, a file that changed after verification, a request from another user) and of the key set (a rotation through a transition release; an added and endorsed key; an added key without endorsement; a retired key; a release signed by an unknown key; a forged endorsement). A non-endorsed key added in the console is recorded as pending and trusted by no server until the local step ran there, and a release signed by it is refused by a server that has not run the step. One recorded manual run against a real GitHub release before the phase is called done.
+15. **Documentation.** `guide/upgrade.md` is rewritten around the console procedure, with the manual procedure kept as the fallback; the release notes; the wiki.
+
+Dependencies. The phase needs nothing from phase 16 or phase 17, which is why it can be built in parallel. It touches the control plane, the packaging and the console, so it must not collide with other work on them: phase 15 (its branches change the control plane, the console and the packaging), phase 16 (packaging) and the REST contract revisions. It probably adds no SQL object (the task runs existing `ALTER EXTENSION` statements and the existing `check_cluster()`); if it needs one, the rule of one line of work at a time on `contrib/kingres_shard` applies and has to be checked first.
 
 ### Risks
 

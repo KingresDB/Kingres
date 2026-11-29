@@ -36,11 +36,32 @@ sub as_tenant
 	my $rc = $node->psql($db, $sql, stdout => \$stdout, stderr => \$stderr, extra_params => [ '-U', 'tenant' ], timeout => 60);
 	return ($rc, $stdout, $stderr);
 }
+# A statement that does not end in 60 seconds was seen twice on PostgreSQL 19 under the load of a full run, and not in about a hundred runs without it, on this
+# source or on the one before phase 15.  The statement and what every backend was doing and waiting for are written to the log of the test before it dies, so that
+# the next occurrence says what it waited for.
+sub hang_report
+{
+	my ($db, $sql) = @_;
+	my $act = eval {
+		$node->safe_psql('postgres', q{SELECT pid || ' ' || datname || ' ' || state || ' ' || coalesce(wait_event_type, '-') || '/' || coalesce(wait_event, '-') || ' ' || left(regexp_replace(query, '\s+', ' ', 'g'), 120)
+			FROM pg_stat_activity WHERE pid <> pg_backend_pid() ORDER BY pid}, timeout => 20)
+	} // "(pg_stat_activity could not be read: $@)";
+	my $locks = eval {
+		$node->safe_psql('postgres', q{SELECT locktype || ' ' || mode || ' ' || granted || ' pid ' || pid FROM pg_locks WHERE NOT granted ORDER BY pid}, timeout => 20)
+	} // "(pg_locks could not be read: $@)";
+	diag("t/253: the statement did not end in 60 seconds, database $db: " . substr($sql, 0, 200) . "\nbackends:\n$act\nlocks that wait:\n$locks");
+}
+
 sub as_super
 {
 	my ($db, $sql) = @_;
 	my ($stdout, $stderr);
-	my $rc = $node->psql($db, $sql, stdout => \$stdout, stderr => \$stderr, timeout => 60);
+	my $rc = eval { $node->psql($db, $sql, stdout => \$stdout, stderr => \$stderr, timeout => 60) };
+	if (!defined $rc)
+	{
+		hang_report($db, $sql);
+		die $@;
+	}
 	return ($rc, $stdout, $stderr);
 }
 sub log_text { return PostgreSQL::Test::Utils::slurp_file($node->logfile); }

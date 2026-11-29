@@ -89,6 +89,8 @@ for c in psql pg_dump pg_dumpall pg_restore pg_basebackup pg_isready pg_config; 
     ln -s "${prefix}/bin/${c}" "${root}/usr/bin/kingres-${c}"
 done
 ln -s "${prefix}/bin/kingresd" "${root}/usr/bin/kingresd"
+[ -x "${root}${prefix}/bin/kingres-cli" ] || die "kingres-cli is missing from the staged tree"
+ln -s "${prefix}/bin/kingres-cli" "${root}/usr/bin/kingres-cli"
 if [ -x "${root}${prefix}/bin/kingres-verify" ]; then
     ln -s "${prefix}/bin/kingres-verify" "${root}/usr/bin/kingres-verify"
 fi

@@ -5,6 +5,8 @@ package clustertest_test
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"regexp"
 	"sort"
 	"strconv"
@@ -13,7 +15,9 @@ import (
 	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clustertest"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extregistry"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fault"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 )
 
 // Phase 15, the preload allowlist on a cluster of three servers with a standby for every group (design extension-management-phase15.md, "Preload
@@ -159,8 +163,17 @@ func putPreload(t *testing.T, leader *clustertest.Node, libs []string, restart b
 }
 
 func TestPreloadChangeOrderAndRollbackOnACluster(t *testing.T) {
+	// The test adds a library that the registry lists and that is not in the fixed head. Since 0.1.0 the head holds pg_stat_statements, the only library
+	// that the registry has, so there is nothing to add until the first extension that needs its library (pgaudit, pg_cron) is in the registry.
+	if extraLibrary() == "" {
+		t.Skip("no entry of the registry has a library outside the fixed head of the preload list and the test hook of kingresd is not set (KINGRES_TEST_PRELOAD_LIBRARY)")
+	}
 	c := sharedCluster(t)
 	leader := c.Nodes[0]
+	// The hook is in a kingresd that was built with the tag kingres_testhooks, and that kingresd says so in the overview of the cluster.
+	if ov := leader.Expect(200, "GET", "/cluster", nil); ov["unsupported"] != true || !strings.Contains(fmt.Sprint(ov["unsupportedReasons"]), "built for the tests") {
+		t.Skip("the kingresd of this run was not built with the tag kingres_testhooks (run-integration.ps1 does): it has no library for the preload test")
+	}
 	nodes := readNodes(t, leader)
 	if len(c.Nodes) != 3 {
 		t.Fatalf("%d servers", len(c.Nodes))
@@ -182,7 +195,7 @@ func TestPreloadChangeOrderAndRollbackOnACluster(t *testing.T) {
 	if !strings.HasPrefix(fixed, "kingres_shard,kingres_ledger") {
 		t.Fatalf("the fixed head %q", fixed)
 	}
-	lib := "pg_stat_statements"
+	lib := extraLibrary()
 	check := func(what, wantExtra string) {
 		t.Helper()
 		extra, servers := preloadLists(t, leader)
@@ -296,4 +309,18 @@ func TestPreloadChangeOrderAndRollbackOnACluster(t *testing.T) {
 	}
 	sort.Strings(names)
 	t.Logf("instances %s", strings.Join(names, ","))
+}
+
+// extraLibrary is a library that the registry lets an operator add and that is not in the fixed head: the one of the test hook of kingresd, or one of the
+// registry that is shipped.
+func extraLibrary() string {
+	if l := os.Getenv("KINGRES_TEST_PRELOAD_LIBRARY"); l != "" {
+		return l
+	}
+	for _, l := range extregistry.Default().PreloadLibraries() {
+		if !strings.Contains(","+instance.PreloadLibraries+",", ","+l+",") {
+			return l
+		}
+	}
+	return ""
 }

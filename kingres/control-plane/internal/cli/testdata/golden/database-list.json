@@ -1,0 +1,38 @@
+{
+  "items": [
+    {
+      "name": "sales",
+      "status": "ready",
+      "sharding": {
+        "enabled": true,
+        "bucketCount": 128
+      },
+      "replication": {
+        "durability": "sync"
+      },
+      "ledger": {
+        "mode": "appendOnly"
+      },
+      "stats": {
+        "sizeBytes": 5242880
+      },
+      "createdAt": "2026-11-01T10:00:00Z"
+    },
+    {
+      "name": "crm",
+      "status": "creating",
+      "sharding": {
+        "enabled": false,
+        "bucketCount": null
+      },
+      "replication": {
+        "durability": null
+      },
+      "ledger": {
+        "mode": "off"
+      },
+      "stats": null,
+      "createdAt": "2026-11-02T10:00:00Z"
+    }
+  ]
+}

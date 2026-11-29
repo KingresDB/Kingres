@@ -379,6 +379,7 @@ tests += {
       't/314_review_three_lows.pl',
       't/315_review_four_lows.pl',
       't/350_bundled_extensions.pl',
+      't/316_contrib_set.pl',
     ],
   },
 }

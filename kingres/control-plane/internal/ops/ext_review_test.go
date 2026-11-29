@@ -577,3 +577,87 @@ func TestFeatureUseAsksExtguardBeforeAnyRelationOfKingres(t *testing.T) {
 		}
 	}
 }
+
+// N1: a failover that starts while the restarts of a preload change go on is found by its task, not by the catalog (which changes late): the preload task pauses
+// before the next restart, restarts nothing more, and leaves the lists as they are; it goes on when it is resumed.
+func TestN1AFailoverBetweenTwoPreloadRestartsPausesTheTask(t *testing.T) {
+	c := preloadCluster(t, "a", "b")
+	in, _ := c.preloadIn(t, []string{"fxlib", "fxlib2"}, true)
+	calls := 0
+	for _, o := range c.ops {
+		o.preloadFailoverOverride = func(context.Context) (string, error) {
+			calls++
+			if calls > 2 { // two restarts go through, then a failover task exists
+				return "server.failover", nil
+			}
+			return "", nil
+		}
+	}
+	got := c.run(t, KindPreloadUpdate, "cluster", "preload", in)
+	if got.State != task.Paused {
+		t.Fatalf("the task is %s, want paused: %+v", got.State, got.Error)
+	}
+	n := 0
+	for _, l := range c.log {
+		if strings.HasPrefix(l, "restart") {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Errorf("%d instances were restarted, want the 2 before the failover: %v", n, c.log)
+	}
+	if !strings.Contains(got.Detail, "server.failover") {
+		t.Errorf("the detail does not say why: %q", got.Detail)
+	}
+	// A hazard that cannot be read pauses it too.
+	c = preloadCluster(t, "a", "b")
+	in, _ = c.preloadIn(t, []string{"fxlib", "fxlib2"}, true)
+	for _, o := range c.ops {
+		o.preloadFailoverOverride = func(context.Context) (string, error) { return "", errors.New("the system database is down") }
+	}
+	if got := c.run(t, KindPreloadUpdate, "cluster", "preload", in); got.State != task.Paused {
+		t.Errorf("an unreadable system database: %s %+v", got.State, got.Error)
+	}
+	for _, l := range c.log {
+		if strings.HasPrefix(l, "restart") {
+			t.Errorf("an instance was restarted without knowing that no failover runs: %v", c.log)
+		}
+	}
+}
+
+// N1, the rollback: it restarts the instances again, so it meets a failover just the same. It stops where it is, with the progress recorded, and the roles that it
+// uses are the ones of now.
+func TestN1TheRollbackAlsoStopsForAFailover(t *testing.T) {
+	c := preloadCluster(t, "a", "b")
+	in, _ := c.preloadIn(t, []string{"fxlib", "fxlib2"}, true)
+	c.backends["b"].failWith[11] = "fxlib2" // instance 11 of server b does not come back: the rollback starts
+	hazard := false
+	for _, o := range c.ops {
+		o.preloadFailoverOverride = func(context.Context) (string, error) {
+			if hazard {
+				return "server.failover", nil
+			}
+			return "", nil
+		}
+	}
+	// the failover starts at the moment the rollback begins: after the lists were written back
+	for _, b := range c.backends {
+		b.onRestartFail = func() { hazard = true }
+	}
+	got := c.run(t, KindPreloadUpdate, "cluster", "preload", in)
+	if got.State != task.Paused {
+		t.Fatalf("the task is %s, want paused: %+v", got.State, got.Error)
+	}
+	restarts := 0
+	for _, l := range c.log {
+		if strings.HasPrefix(l, "restart") {
+			restarts++
+		}
+	}
+	if restarts > 3 {
+		t.Errorf("the rollback restarted instances while a failover runs: %v", c.log)
+	}
+	if strings.Join(c.store.libs, ",") != "fxlib" {
+		t.Errorf("the record is %v: the lists are written back before the restarts", c.store.libs)
+	}
+}

@@ -457,6 +457,13 @@ func New(f File) (*Registry, error) {
 	return r, nil
 }
 
+// With returns a registry that has one entry more than r, at the end; the file that results must pass Validate. It is for the tests that need an entry that the
+// shipped file does not have (a library to preload that is not in the fixed head).
+func (r *Registry) With(e Entry) (*Registry, error) {
+	f := File{Revision: r.file.Revision, Entries: append(append([]Entry(nil), r.file.Entries...), e)}
+	return New(f)
+}
+
 // Default is the registry compiled into kingresd.
 func Default() *Registry {
 	r, err := New(generated)

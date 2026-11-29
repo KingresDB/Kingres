@@ -10,22 +10,78 @@ CREATE EXTENSION kingres_shard;
 SELECT name, status, placement, overlaps_with FROM kingres.supported_extensions ORDER BY name;
         name        |  status   | placement  |  overlaps_with   
 --------------------+-----------+------------+------------------
+ amcheck            | supported | perNode    | 
+ bloom              | supported | everywhere | 
+ btree_gin          | supported | everywhere | 
+ btree_gist         | supported | everywhere | 
+ citext             | supported | everywhere | 
  citus              | refused   | everywhere | sharding
  citus_columnar     | refused   | everywhere | columnar
+ cube               | supported | everywhere | 
+ dblink             | refused   | everywhere | sharding
+ dict_int           | supported | everywhere | 
+ earthdistance      | supported | everywhere | 
+ fuzzystrmatch      | supported | everywhere | 
+ hstore             | supported | everywhere | 
+ intarray           | supported | everywhere | 
+ isn                | supported | everywhere | 
+ lo                 | supported | perNode    | 
+ ltree              | supported | everywhere | 
+ pg_buffercache     | supported | perNode    | 
+ pg_ivm             | refused   | everywhere | ledger
  pg_mooncake        | refused   | everywhere | columnar
  pg_partman         | refused   | everywhere | timePartitioning
+ pg_prewarm         | supported | perNode    | 
+ pg_repack          | refused   | everywhere | ledger
  pg_stat_statements | supported | perNode    | 
+ pg_trgm            | supported | everywhere | 
+ pg_visibility      | supported | perNode    | 
+ pgcrypto           | supported | everywhere | 
  pglogical          | refused   | everywhere | failover
+ pgstattuple        | supported | perNode    | 
  plpgsql            | supported | everywhere | 
+ postgres_fdw       | refused   | everywhere | sharding
+ seg                | supported | everywhere | 
+ tablefunc          | supported | everywhere | 
  timescaledb        | refused   | everywhere | timePartitioning
-(8 rows)
+ tsm_system_rows    | supported | everywhere | 
+ tsm_system_time    | supported | everywhere | 
+ unaccent           | supported | everywhere | 
+ uuid-ossp          | supported | everywhere | 
+(38 rows)
 
 SELECT name, versions IS NOT NULL AS lists_versions FROM kingres.supported_extensions WHERE status = 'supported' ORDER BY name;
         name        | lists_versions 
 --------------------+----------------
+ amcheck            | t
+ bloom              | t
+ btree_gin          | t
+ btree_gist         | t
+ citext             | t
+ cube               | t
+ dict_int           | t
+ earthdistance      | t
+ fuzzystrmatch      | t
+ hstore             | t
+ intarray           | t
+ isn                | t
+ lo                 | t
+ ltree              | t
+ pg_buffercache     | t
+ pg_prewarm         | t
  pg_stat_statements | t
+ pg_trgm            | t
+ pg_visibility      | t
+ pgcrypto           | t
+ pgstattuple        | t
  plpgsql            | t
-(2 rows)
+ seg                | t
+ tablefunc          | t
+ tsm_system_rows    | t
+ tsm_system_time    | t
+ unaccent           | t
+ uuid-ossp          | t
+(28 rows)
 
 SELECT length(kingres.extension_registry_version()) AS revision_length;
  revision_length 
@@ -41,10 +97,10 @@ BEGIN
 EXCEPTION WHEN OTHERS THEN
     RETURN SQLSTATE || ': ' || SQLERRM;
 END $$;
-SELECT public.try_sql('CREATE EXTENSION pg_trgm');
-                                try_sql                                
------------------------------------------------------------------------
- KE001: extension "pg_trgm" is not in the list of supported extensions
+SELECT public.try_sql('CREATE EXTENSION tcn');
+                              try_sql                              
+-------------------------------------------------------------------
+ KE001: extension "tcn" is not in the list of supported extensions
 (1 row)
 
 SELECT public.try_sql('CREATE EXTENSION citus');
@@ -71,17 +127,17 @@ SELECT split_part(public.try_sql('CREATE EXTENSION pg_stat_statements VERSION ''
  KE001
 (1 row)
 
-SELECT count(*) AS pg_trgm_installed FROM pg_extension WHERE extname = 'pg_trgm';
- pg_trgm_installed 
--------------------
-                 0
+SELECT count(*) AS tcn_installed FROM pg_extension WHERE extname = 'tcn';
+ tcn_installed 
+---------------
+             0
 (1 row)
 
 -- The functions that kingresd calls answer the same way.
-SELECT public.try_sql('SELECT kingres.switch_extension_on(''pg_trgm'')');
-                                try_sql                                
------------------------------------------------------------------------
- KE001: extension "pg_trgm" is not in the list of supported extensions
+SELECT public.try_sql('SELECT kingres.switch_extension_on(''tcn'')');
+                              try_sql                              
+-------------------------------------------------------------------
+ KE001: extension "tcn" is not in the list of supported extensions
 (1 row)
 
 SELECT public.try_sql('SELECT kingres.switch_extension_on(''pg_partman'')');
@@ -104,8 +160,8 @@ SELECT public.try_sql('SELECT kingres.update_extension(''pg_stat_statements'', (
 
 -- The escape hatch: a superuser, an unlisted extension, this node only; a refused one never.
 SET kingres_shard.allow_unlisted_extensions = on;
-SELECT public.try_sql('CREATE EXTENSION pg_trgm');
-WARNING:  extension "pg_trgm" is not in the list of supported extensions: it is made on this node only and is unmanaged
+SELECT public.try_sql('CREATE EXTENSION tcn');
+WARNING:  extension "tcn" is not in the list of supported extensions: it is made on this node only and is unmanaged
  try_sql 
 ---------
  ok
@@ -121,11 +177,11 @@ RESET kingres_shard.allow_unlisted_extensions;
 SELECT name, version, state FROM kingres.extension_registry ORDER BY name;
   name   | version |   state   
 ---------+---------+-----------
- pg_trgm | 1.6     | unmanaged
  plpgsql | 1.0     | managed
+ tcn     | 1.0     | unmanaged
 (2 rows)
 
-DROP EXTENSION pg_trgm;
+DROP EXTENSION tcn;
 SELECT name, state FROM kingres.extension_registry ORDER BY name;
   name   |  state  
 ---------+---------

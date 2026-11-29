@@ -178,11 +178,7 @@ func (s *Service) resumeRestore(ctx context.Context, eng *task.Engine, a *active
 		tag, err := c.Exec(ctx, `UPDATE kingres_cp.task SET state = 'pending', cancel_requested = false, updated_at = clock_timestamp()
 			WHERE id = $1 AND state = 'paused'`, a.ID)
 		if err != nil {
-			var pe *pgconn.PgError
-			if errors.As(err, &pe) && (pe.Code == "KX001" || pe.Code == "KX002" || pe.Code == "KX003" || pe.Code == "KX006") {
-				return &task.ExcludedError{Kind: KindRestore, Other: pe.Detail}
-			}
-			return err
+			return resumeExclusion(KindRestore, err)
 		}
 		if tag.RowsAffected() != 1 {
 			return task.ErrNotPaused
@@ -204,4 +200,14 @@ func (s *Service) resumeRestore(ctx context.Context, eng *task.Engine, a *active
 		return nil, nil, gerr
 	}
 	return &t, nil, nil
+}
+
+// resumeExclusion maps the refusal of an exclusion trigger of the system database (KX001 to KX009) that the resume of a paused failover or restore meets to the
+// ExcludedError that the callers turn into a problem; any other error is returned as it is. A raw database error would be an HTTP 500.
+func resumeExclusion(kind string, err error) error {
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) && task.IsExclusionCode(pe.Code) {
+		return &task.ExcludedError{Kind: kind, Other: pe.Detail}
+	}
+	return err
 }
