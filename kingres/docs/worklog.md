@@ -8,6 +8,40 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-11-29 (branch kingres-18): phases 17 and 18 in the roadmap; the contrib sentence of the packaging README
+
+### What was done
+
+- Phase 17, "benchmarking, chaos testing and performance", scheduled after release 0.3.0, and phase 18, "ledger: trust anchors completed", in [architecture.md](architecture.md), with rows in the status table of `kingres/README.md`. Phase 17 has three parts on one cluster rig (benchmarks against one server and a Patroni cluster, performance work, chaos testing) and lists the open decisions B1 to B4 and C-a to C-d. Phase 18 gives each of the four ledger gaps one home: gaps 1 and 2 are tasks of phase 18, gap 3 stays in step 24 of phase 7, gap 4 in phase 8.
+- Phase 17 lists the measurements of a bucket move as explicit tasks (W7, task 3a) and the faults at each of the five phases of a move among the nemeses. The only measurement of a move in the repository is a test run of `t/027_move_under_load.pl` in the phase 4 design (about 0.2 s per move, 1.6 s with a lock cycle, one machine, an assertion build); the WAL, the disk and the effect on throughput are not measured.
+- Phase 17, task 3b, makes the analytics measurements explicit (a hybrid workload on a time-partitioned table, columnar against row storage, the cost of a conversion, sketches, time partitioning) and lists the owner decision B5. No recorded measurement of `kingres_columnar` was found (`perf.sh` has no results in the work log, the reviews, the designs or the changelog). The header comment of `contrib/kingres_columnar/perf/perf.sh` said the columnar table has no parallel scan; the README has one (section "Parallel scan"), and the script reads the columnar table serially, so the comment now says that (a comment only).
+- The status row of phase 7 in `kingres/README.md` now says that the check `anchors` of a ledger verification and the scheduled audit of the publication are not built; it said "done, except step 24". `kingres/docs/guide/limitations.md` has pointers to both phases.
+- `kingres/packaging/README.md` no longer says that all contrib modules are built. `sepgsql` is not built (`contrib/sepgsql/meson.build` builds nothing without SELinux, and `-Dselinux=disabled`) and `xml2` is built without its XSLT function (`contrib/xml2/xslt_proc.c`, `-Dlibxslt=disabled`). This was read from the build files and not from a package listing.
+
+### How it was verified
+
+- Nothing was built or run. The status of release 0.2.0 and 0.3.0: no document of `kingres-18` defines their content. The count of cluster test files (92 in `clustertest`, 26 of them by name on failover, leases, fencing, standbys and faults; 22 of 247 TAP tests of `kingres_shard` on standbys, promotion, failover and switchover) was made with `ls` and name patterns. `Isolate` was read in `clustertest/faults.go` and `internal/fault/fault.go`: it blocks calls of `kingresd` to peers (`peerclient`) and from them (`internalapi`); from the code it does not cut PostgreSQL replication or client connections.
+- No numbers were measured.
+
+### Needs-verification items
+
+- The names of the failover-related files were counted by pattern, not by reading each file.
+
+### Decisions and deviations
+
+- None. The open decisions are the owner's.
+- `limitations.md` says that a failure during a rebalance is not tested on a cluster. `rebalance_failover_test.go` (a failover, a switchover and a map group failover during one bucket move) and `t/054_failover_move.pl` exist, so one move is tested and a whole rebalance is not; the sentence was not changed, a clarifying sentence was added.
+
+### Still open
+
+- The content of releases 0.2.0 and 0.3.0 is not defined. D1 to D6 of phase 16, B1 to B4 and C-a to C-d of phase 17, L1 and L2 of phase 18.
+
+### Core patches
+
+None.
+
+---
+
 ## 2026-11-29 (branch kingres-18): phase 16 in the roadmap, build options and extension packages
 
 ### What was done
