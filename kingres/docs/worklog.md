@@ -8,6 +8,37 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-11-29 (branch p20-design): the owner's decisions M6 to M9 of phase 20
+
+### What was done
+
+- The project owner answered the open decisions of phase 20 on 2026-11-29, and the section of `architecture.md` records them: **M6**, the whole phase ships with release 0.3.0, not in stages (the recommendation had been stages); **M7**, the mark of a warm table is a policy in the system database of the control plane, not a catalog of `kingres_shard`; **M8**, moving the WAL of an existing server is part of the phase, as its last task; **M9**, the design of the whole phase is written in one document before any code.
+- **ADR 0048**, Accepted, records M7 with its consequences (no SQL object; a rename or a drop by SQL is seen at the next pass; the policies are in the backup of the system database and not in a dump of a user database).
+- The status row of `kingres/README.md` and the index of the ADRs follow.
+
+### How it was verified
+
+Documents only; no code was changed and no test was run. The relative links of the changed files were checked, and the added lines hold only ASCII.
+
+### Needs-verification items
+
+None new.
+
+### Decisions and deviations
+
+- The owner chose the whole phase for 0.3.0 against the recommendation of stages. Phase 19 is built for the same release on the same parts (the control plane, the console, the REST contract, `kingres-cli`), so the section now says that each revision of the contract and each migration of the system database is taken by one phase at a time.
+
+### Still open
+
+- M-d, the ratios of the memory profiles, after the measurements of task 21.
+- The design document `design/memory-warmup-phase20.md`, which is the next step.
+
+### Core patches
+
+None.
+
+---
+
 ## 2026-11-29 (branch kingres-18): phase 20 added to the roadmap, memory warm-up of tables from the console
 
 Written after the release commit of 0.2.0 (the entry below), which the project owner dated 2026-11-30.
