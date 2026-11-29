@@ -130,16 +130,37 @@ func TestPreloadRestartOfTheMapGroupPrimaryWithASlowStop(t *testing.T) {
 	if mapHost == nil {
 		t.Fatalf("no server for the primary of the map group: %+v", nodes)
 	}
+	const lost = "task lease not confirmed in time"
 	for _, tc := range []struct {
-		name string
-		spec fault.Spec
+		name     string
+		stop     int  // seconds that the instance of the map group is kept down (on its server)
+		cover    int  // seconds of the lease extension (on the leader, which runs the task); 0 is the production value
+		wantLost bool // the leader must have lost the lease
 	}{
-		{"extended", fault.Spec{PreloadRestartSlowStop: 25}},
-		{"lost", fault.Spec{PreloadRestartSlowStop: 45, PreloadRestartCoverSeconds: 5}},
+		{"extended", 25, 0, false},
+		{"lost", 45, 5, true},
 	} {
-		mapHost.SetFaults(tc.spec)
+		spec := func(n *clustertest.Node) fault.Spec {
+			var s fault.Spec
+			if n == mapHost {
+				s.PreloadRestartSlowStop = tc.stop
+			}
+			if n == leader {
+				s.PreloadRestartCoverSeconds = tc.cover
+			}
+			return s
+		}
+		mapHost.SetFaults(spec(mapHost))
+		if leader != mapHost {
+			leader.SetFaults(spec(leader))
+		}
+		lostBefore := strings.Count(leader.Log(), lost)
 		task := putPreload(t, leader, []string{lib}, true)
 		mapHost.SetFaults(fault.Spec{})
+		leader.SetFaults(fault.Spec{})
+		if got := strings.Count(leader.Log(), lost) > lostBefore; got != tc.wantLost {
+			t.Fatalf("%s: the leader lost the lease: %v, want %v\n%s", tc.name, got, tc.wantLost, leader.LogTail(3000))
+		}
 		if task["state"] != "done" {
 			t.Fatalf("%s: adding: %v %v\n%s", tc.name, task["state"], task["error"], leader.LogTail(3000))
 		}

@@ -574,3 +574,48 @@ func TestPreloadRequestWhoseRecordIsAlreadyThereRestartsWhatRunsAnotherList(t *t
 		t.Fatalf("%d restart steps although every server runs the list", len(p.Order))
 	}
 }
+
+func (c *extCluster) runs(server string, libs ...string) {
+	c.cp.mu.Lock()
+	defer c.cp.mu.Unlock()
+	c.cp.states[server].Preload = append(append([]string(nil), c.leader().fixedPreload()...), libs...)
+}
+
+// Only the servers that run another list are restarted, and a server that cannot be read is a refusal.
+func TestPreloadRepeatedRequestRestartsOnlyWhatDiffersAndRefusesWhatItCannotRead(t *testing.T) {
+	c := preloadCluster(t, "a", "b")
+	c.runs("a", "fxlib")
+	c.runs("b")
+	in, err := c.preloadIn(t, []string{"fxlib"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := in.(preloadParams)
+	if len(p.Order) == 0 {
+		t.Fatal("nothing to restart although b runs another list")
+	}
+	for _, st := range p.Order {
+		if st.Server != "b" {
+			t.Fatalf("server %s is restarted although it runs the list: %+v", st.Server, p.Order)
+		}
+	}
+	c.cp.mu.Lock()
+	c.cp.down["b"] = true
+	c.cp.mu.Unlock()
+	if _, err = c.preloadIn(t, []string{"fxlib"}, true); err == nil || !strings.Contains(err.Error(), "cannot be read") {
+		var pr *problem.Problem
+		if !errors.As(err, &pr) || len(pr.Errors) == 0 || !strings.Contains(pr.Errors[0].Message, "cannot be read") {
+			t.Fatalf("an unreadable server must be a refusal: %v", err)
+		}
+	}
+}
+
+// The removal check for dependent extensions also runs when the record already holds the list and the direction comes from what the servers run.
+func TestPreloadRepeatedRemovalIsBlockedByAnInstalledExtension(t *testing.T) {
+	c := preloadCluster(t, "a")
+	c.store.libs = nil
+	c.runs("a", "fxlib")
+	c.cp.states["a"].Installed["fx_preload"] = extInstalled{Version: "1.0", Schema: "public"}
+	_, err := c.preloadIn(t, nil, true)
+	wantCode(t, err, problem.ExtensionHasDependents)
+}

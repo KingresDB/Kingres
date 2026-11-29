@@ -81,6 +81,8 @@ type Spec struct {
 	// replaces the time that the step extends the lease for (tests only: the extension is minutes in production).
 	PreloadRestartSlowStop     int `json:"preloadRestartSlowStop,omitempty"`
 	PreloadRestartCoverSeconds int `json:"preloadRestartCoverSeconds,omitempty"`
+	// InstanceStopTimeoutSeconds replaces the timeout of `pg_ctl stop` of a stop or restart of an instance (tests only: a shutdown that outlasts it).
+	InstanceStopTimeoutSeconds int `json:"instanceStopTimeoutSeconds,omitempty"`
 }
 
 // Hook reads the fault file. A nil *Hook means "no faults" and is valid.
@@ -292,7 +294,11 @@ func (h *Hook) PreloadRestartSlowStopFor() time.Duration {
 	s := h.load().PreloadRestartSlowStop
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if s <= 0 || h.slowStopFired {
+	if s <= 0 {
+		h.slowStopFired = false // the fault is gone: the next one fires again
+		return 0
+	}
+	if h.slowStopFired {
 		return 0
 	}
 	h.slowStopFired = true
@@ -305,4 +311,12 @@ func (h *Hook) PreloadRestartCover() time.Duration {
 		return 0
 	}
 	return time.Duration(h.load().PreloadRestartCoverSeconds) * time.Second
+}
+
+// InstanceStopTimeout is InstanceStopTimeoutSeconds (zero: the timeout of the manager).
+func (h *Hook) InstanceStopTimeout() time.Duration {
+	if h == nil {
+		return 0
+	}
+	return time.Duration(h.load().InstanceStopTimeoutSeconds) * time.Second
 }

@@ -837,7 +837,7 @@ func (o *Ops) stepPreloadRestart(ctx context.Context, env *task.Env, idx int, st
 // map group): the task lease is a row of that very database, so no renewal can reach it from the stop until the start has finished. It is the longest that
 // a stop (pg_ctl -t 60 by default) and a start (90 s by default) may take, with room. A restart that takes longer loses the lease anyway and is then handled
 // as a lost lease: the manager starts the instance again, the step ends without a rollback and the next holder of the task runs it again.
-const preloadRestartCover = 4 * time.Minute
+const preloadRestartCover = 5 * time.Minute
 
 func (o *Ops) restartStep(ctx context.Context, env *task.Env, x preloadStep) error {
 	return o.restartStepCovered(ctx, env, x, true)
@@ -1032,14 +1032,15 @@ func (o *Ops) PreparePreloadUpdate(ctx context.Context, actor string, req api.Pr
 		return nil, problem.Validation("The list of libraries is invalid.", field("/libraries", err.Error(), "conflict"))
 	}
 	_ = added
+	var differing map[string]bool // set when the direction comes from what the servers run: only these servers are restarted
 	if dir == extregistry.DirectionNone && req.Restart {
 		// The record already holds this list (an earlier task wrote it and did not finish the restarts): what has to change is what the servers run. A
 		// repeated request, or the undo of it, then restarts what runs another list, instead of finding nothing to do and failing at the read back for ever.
-		d, derr := o.directionFromServers(ctx, p)
+		d, rem, diff, derr := o.directionFromServers(ctx, p)
 		if derr != nil {
 			return nil, problem.Validation("The list of libraries is invalid.", field("/libraries", derr.Error(), "conflict"))
 		}
-		dir = d
+		dir, removed, differing = d, rem, diff
 	}
 	if len(removed) > 0 {
 		installed, ierr := o.installedAcrossDatabases(ctx)
@@ -1072,6 +1073,9 @@ func (o *Ops) PreparePreloadUpdate(ctx context.Context, actor string, req api.Pr
 			ins = o.localInstancesAsOrder(ctx)
 		}
 		for _, in := range extregistry.RestartOrder(dir, ins) {
+			if differing != nil && !differing[in.Server] {
+				continue
+			}
 			p.Order = append(p.Order, preloadStep{Server: in.Server, Instance: in.ID, Role: in.Role, Group: in.Group, Port: in.Port})
 		}
 		if o.Fanout == nil {
@@ -1235,17 +1239,21 @@ func (o *Ops) PlanPreload(ctx context.Context, req api.PreloadCheckRequest) (api
 }
 
 // directionFromServers is the direction of a change whose record already holds the wanted list: it compares the extra libraries that each server runs with the
-// wanted ones. A server that cannot be read is left out (nothing is known about it, so it asks for nothing).
-func (o *Ops) directionFromServers(ctx context.Context, p preloadParams) (string, error) {
+// wanted ones. It returns the direction, the libraries that run and are not wanted (what a removal must check for dependent extensions) and the servers that run
+// another list (only their instances are restarted). A server that cannot be read, or that reports no list, is a refusal: nothing is known about what it runs,
+// and a request that restarted the others and then failed at the read back would leave it as it was.
+func (o *Ops) directionFromServers(ctx context.Context, p preloadParams) (string, []string, map[string]bool, error) {
 	fixed := map[string]bool{}
 	for _, l := range o.fixedPreload() {
 		fixed[l] = true
 	}
 	dir := extregistry.DirectionNone
+	differing := map[string]bool{}
+	removedSet := map[string]bool{}
 	for _, s := range p.Servers {
 		st, err := o.extReaderOrDefault().ServerState(ctx, s, "postgres", nil)
 		if err != nil || len(st.Preload) == 0 {
-			continue
+			return dir, nil, nil, fmt.Errorf("server %s cannot be read, so it is not known which list it runs; try again when it answers", s)
 		}
 		var running []string
 		for _, l := range st.Preload {
@@ -1253,17 +1261,28 @@ func (o *Ops) directionFromServers(ctx context.Context, p preloadParams) (string
 				running = append(running, l)
 			}
 		}
-		d, _, _, derr := extregistry.PreloadDirection(running, p.Extra)
+		d, _, rem, derr := extregistry.PreloadDirection(running, p.Extra)
 		if derr != nil {
-			return dir, derr
+			return dir, nil, nil, derr
+		}
+		if d == extregistry.DirectionNone {
+			continue
+		}
+		differing[s] = true
+		for _, l := range rem {
+			removedSet[l] = true
 		}
 		switch {
-		case d == extregistry.DirectionNone:
 		case dir == extregistry.DirectionNone:
 			dir = d
 		case dir != d:
-			return dir, errors.New("the servers run lists that differ in both directions from the wanted one; bring them to one list with a change that only adds or only removes")
+			return dir, nil, nil, errors.New("the servers run lists that differ in both directions from the wanted one; bring them to one list with a change that only adds or only removes")
 		}
 	}
-	return dir, nil
+	var removed []string
+	for l := range removedSet {
+		removed = append(removed, l)
+	}
+	sort.Strings(removed)
+	return dir, removed, differing, nil
 }

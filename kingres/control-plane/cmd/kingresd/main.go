@@ -19,6 +19,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -193,12 +194,20 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	if err != nil {
 		return fmt.Errorf("preparing instance management: %w", err)
 	}
+	if m := svc.Manager(); m != nil {
+		m.SetStopTimeoutHook(faultHook.InstanceStopTimeout) // inert unless a fault file sets it (tests)
+	}
 	svc.SetExtensionSkippedHandler(raiseExtensionSkipped(serviceAlertSys(svc), serverHost, log))
 	svc.SetExtensionAppliedHandler(clearExtensionSkipped(serviceAlertSys(svc), serverHost, log))
 	if svc.Enabled() {
 		// An instance that fenced itself (its group lease was lost) is not started as a
 		// primary again until the lease manager holds a lease (package lease).
 		svc.Manager().SetStartGate(lease.Gate(filepath.Join(cfg.DataDir, leaseDirName), svc.GateInfo))
+		// A restart that waits for a shutdown does not start an instance that the orderly stop of the service asked to stop (the stand-down mark names the postmaster).
+		svc.Manager().SetStandDownCheck(func(id int, postmaster string) bool {
+			b, _ := os.ReadFile(lease.StandDownPath(filepath.Join(cfg.DataDir, leaseDirName), id)) //nolint:gosec // the lease directory of this server
+			return strings.TrimSpace(string(b)) == postmaster
+		})
 	}
 	if stopOnly {
 		sctx, scancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
