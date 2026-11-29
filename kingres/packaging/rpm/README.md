@@ -48,7 +48,7 @@ To add a release, add a line to `targets.txt` (pull the tag, read the digest, re
 | Build packages | `builder-packages.sh` | The same names on all targets (`gcc`, `meson`, `ninja-build`, `liburing-devel`, `numactl-devel`, ...). On the RHEL family they come from BaseOS, AppStream and CRB (the developer repository of the same distribution; `meson`, `ninja-build`, `liburing-devel` are in CRB); on Fedora from the `fedora` repository. `dnf` is dnf 4 on el9 and el10 and dnf5 on Fedora; the script uses only what both do |
 | rpmlint | `builder-packages.sh`, `make-rpm.sh`, `rpmlintrc` | rpmlint 1.11 (el9: `-f`), rpmlint 2.8 (el10, fc44) and 2.9 (fc45): `-r` and `--ignore-unused-rpmlintrc`; the filters of `rpmlintrc` are one list |
 | Login shell of the service user | `kingres.spec` | `/sbin/nologin` on el9 (kept, so that the el9 package is the one it was before the other targets), `/usr/sbin/nologin` on the others, where `/sbin` is a link to `/usr/sbin` by design |
-| Compiler standard | `builder-packages.sh` | Fedora builds with `-std=gnu17`, see "The C standard" |
+| Compiler standard | none | every target uses the default of its compiler, see "The C standard" |
 
 Library package names, the systemd macros and SELinux do not differ: rpm finds the run-time dependencies itself from the programs
 (`libicu`, `openssl-libs`, `lz4-libs`, ... of the target's own repositories; `dependencies.txt` of each build lists what it computed),
@@ -74,14 +74,11 @@ because the package owns files as that user, and the package therefore provides 
 lacks one of them, unless `--drop-rpm-target NAME` says the drop is meant (a loud warning is printed and the notes name it), and it requires, per
 target, the checks `package-rpm-<target>` (`test-rpm.sh`) and `package-rpm-selinux-<target>` (`test-rpm-selinux.sh`), so the record shows that both ran.
 
-**The C standard.** GCC 15 and later (Fedora 43 and later; Fedora 44 has GCC 16) default to C23. In C23 PostgreSQL 19's `pg_noreturn`
-is the attribute `[[noreturn]]`, which must come first in a declaration; four extension files and one header of KingresDB write
-`extern pg_noreturn void ...` and `static pg_noreturn void ...` (`contrib/kingres_columnar`: `kingres_columnar.h`, `kc_catalog.c`,
-`kc_encode.c`, `kc_write.c`; `contrib/kingres_shard`: `placement_check.h`), and the build of PostgreSQL 19 stops with "expected
-identifier or '(' before 'void'" (PostgreSQL 18 uses `_Noreturn`, which can stand anywhere, and builds). The Fedora builder therefore
-compiles with `-std=gnu17` (CFLAGS, in `compiler-env.sh` written by `builder-packages.sh`), the standard of GCC 14 on el10 and of the
-earlier compilers, on both majors. The packaging does not change the extensions. The source fix is five lines (`pg_noreturn extern void`,
-`pg_noreturn static void`: valid in C11 and C23 alike); when it is made, the Fedora setting can go.
+**The C standard.** GCC 15 and later (Fedora 43 and later; Fedora 44 has GCC 16) default to C23, and every target is built with the default of its compiler (no `-std`
+flag). Until commit `150fb4cf2d` the Fedora builder compiled with `-std=gnu17`, because on PostgreSQL 19 `pg_noreturn` is the attribute `[[noreturn]]`, which must come first in
+a declaration, and five declarations of `kingres_columnar` and `kingres_shard` wrote `extern pg_noreturn void` and `static pg_noreturn void`; the source now says `pg_noreturn extern void`,
+and fc45 with PostgreSQL 19 (the strict case) and the others listed in the tests record built without the flag and passed. The one place that still names a standard is the ABI probe of the
+extensions (`-std=gnu17` in `extbuild/abi.go`: the debug information names `bool` differently under C23, so the digests of the layouts would depend on the default of the compiler).
 
 ## Names
 
