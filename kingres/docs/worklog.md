@@ -20,6 +20,70 @@ in [dev/documentation.md](dev/documentation.md).
 
 - The release gate rebuilds and retests the package matrix on the final commit. pg_cron returns with the branch `cron-enable`.
 
+## 2026-11-29 (branch kingres-18): phases 21 to 24 added to the roadmap
+
+### What was done
+
+- The project owner asked on 2026-11-29 for six features, each usable from the console and from `kingres-cli`: a Helm chart for Kubernetes, an operator "like CloudNativePG", a clone of a database (as a template or with its data), incremental backup and restore (to S3, NFS, a disk or another PostgreSQL, "like pgBackRest", per database and per table), a live transfer of a database in both directions (from another PostgreSQL into KingresDB and from KingresDB into another PostgreSQL), and snapshots of a database or a table with a way back. The owner asked for wishes that are close to each other to be one phase.
+- `architecture.md` has a common section "Phases 21 to 24" (the grouping, the rules common to the four) and one section per phase: **21** KingresDB on Kubernetes (a Helm chart and an operator); **22** backup and restore; **23** clone and snapshot of a database and of a table; **24** live transfer of a database, in and out. Each states what exists today, the facts that shape it, its tasks and its open decisions (K-a to K-g, B-a to B-f, C-a to C-f, T-a to T-f).
+- The status table of `kingres/README.md` has rows 21 to 24, and `guide/limitations.md` points at phases 21 and 22 from the line on backups.
+
+### How it was verified
+
+Documents only; no code was changed and no test was run. The present state was read in the repository at `13f1769255`: the image and the compose file (`kingres/packaging/docker`), the setup and join operations and the readiness call (`kingres/api/openapi.yaml`), the instance manager (several instances per server, `-stop-instances`), the refusals of the archive parameters (`internal/pgconfig/policy.go`, `internal/instance/render.go`), `kingres.create_restore_point` (`contrib/kingres_shard`), the export and import of phase 14, the S3 code of the ledger anchoring (`internal/anchor`), `database.create` and `database.drop` (`internal/ops/databases.go`), the refused entries `postgres_fdw` and `dblink`, the logical replication of bucket moves, and in the PostgreSQL tree `pg_basebackup --incremental`, `pg_combinebackup`, `summarize_wal`, `file_copy_method` and `CREATE DATABASE ... STRATEGY` (present on both majors). The relative links of the changed files were checked and the added lines hold only ASCII.
+
+### Needs-verification items
+
+Named in the sections and not checked here: what `kingresd` reads as physical memory in a container; which file systems share blocks for `file_copy_method = clone` on the supported platforms; whether a subscription's apply worker passes the router of `kingres_shard`; whether replication slots follow a failover on 18 and 19.
+
+### Decisions and deviations
+
+- The grouping is a proposal of the roadmap: the chart and the operator are one phase because both deploy on Kubernetes; clone and snapshot are one because both copy a database or a table inside the cluster; the transfer is its own because it crosses to another server. "Another PostgreSQL as a backup target" is answered by the outgoing transfer of phase 24, an open decision of phase 22 (B-d).
+- The operator does not fail over or fence: `kingresd` is the authority (ADR 0021), and the project adds nothing that does a job KingresDB already does.
+
+### Still open
+
+- The designs of the four phases, which are being written, and the owner's decisions of each.
+- The order among the four phases (recommended: 22 first).
+
+### Core patches
+
+None.
+
+---
+
+## 2026-11-29 (branch p20-design): the design of phase 20 revised a third time: a check of the second revision, M14 replaced, and the owner's decisions M16 to M18
+
+### What was done
+
+- **M14 replaced** by the owner the same day: the WAL of the instances of a server lives below one fixed root, `/var/lib/kingres/wal`, and the service gets no new access (the unit keeps `ProtectSystem=strict`, its `ReadWritePaths` and its empty capability sets; no helper). The operator only mounts the device there; the package creates the directory and puts its owner right by a fixed `tmpfiles.d` rule that systemd applies at boot and that the unit applies again at each start of the service by an `ExecStartPre=+` line; the unit names the root in `RequiresMountsFor` (harmless with no device; a configured device that fails to mount keeps the service of that server from starting, with the operator's way to recover); `kingresd` checks through one handle that a file system is really mounted there, on another device than the data, its type, owner, size and a write probe, shows the mount source and point, and refuses any other path with a text that names the root. The cost stated: every instance of a server shares the one WAL device. Design section 17 rewritten; `internal/walcheck` replaces the preparing package; the contract, the internal calls, the failure table, the tests (W-M1 under the real unit on the Debian and the RPM targets) and the build order follow; the capability, the mount roots, their tests and their open point are removed.
+- **New [ADR 0051](adr/0051-the-wal-of-a-server-lives-below-one-fixed-root-and-the-service-gets-no-new-access.md)**, Accepted, with the history (the capability first chosen; the check that showed it reaching file systems mounted later and, through `/proc` of a `kingres` process outside the service, files anywhere on the host; the three ways offered; the owner's choice). [ADR 0050](adr/0050-kingresd-prepares-the-wal-directory-itself-with-cap-chown-below-a-fixed-list-of-mount-roots.md) is not rewritten: its status line is "Superseded by ADR 0051", and the ADR index has both rows. The number 0051 was checked free on every local and remote branch and in every worktree.
+- **M16** (the engine unchanged; a resume that the poll loop takes is retried automatically; the cost an occasional delay of some seconds), **M17** (the WAL of the instance that holds the system database is never moved in place; a cluster of one server or a map group without a standby gets a separate WAL for it only at the setup; in the design, the guide plan and the text of the refusal) and **M18** (a switchover before the WAL of a primary with a ready standby is moved; `acknowledgePrimaryOutage` only without a ready standby) are recorded in the table "Decided" of the architecture section, its task 20, its settings table and its open decisions, and in the design.
+- **The corrections of the check**, in the design: `wal.move` has a subject of its own (`walmove/<serverId>`), so a failover of the server is never held by a move, and a move whose server stops answering pauses (`serverUnreachable`) and is resumed by the term hook; the guard of an instance under a move never refuses the service's shutdown stop, the fence of the lease or the start of the local recovery; a rebuilt standby and a failed creation empty the instance's `pg_wal` below the root (after the marker matched); the start check applies to an instance that has a WAL root or a move's state file, never to "a link", and a `pg_wal` link that `kingresd` did not make is refused by the move (`wal_link_unknown`); one condition everywhere for the calculator (shares, a staged change, or a profile in force or staged other than `balanced`), so a quota alone on such a server is staged whole and a standby placed there gets a computed share; the first advice of a server without shares divides its memory and may lower a pool, listed and acknowledged (`acknowledgeLowering`), and the worked examples recomputed; `calculateMemory` with `fresh` needs the feature and the manual part on, and without a stored report it uses what the control plane holds without a session; the SELinux check is a write probe (the RPM package ships no policy; the service runs unconfined); the install of M12 rechecks the trust inside its transaction, creates the schema without `IF NOT EXISTS`, marks it with the task id, never undoes `pg_buffercache` in `postgres`, and says how a superuser removes them; "now" of the calculator, the revert outside it, the advice revision checked by the stage call, the bounds of a local profile change read through the leader; the backends figure called a nominal case; the root script's 60 percent limit; the per-server ceiling in the REST schema.
+- **[ADR 0049](adr/0049-a-memory-calculator-bounds-the-shared-buffers-of-a-server-by-a-ceiling-of-its-physical-memory.md)** has a dated note for the four details the check settled (the one condition, the nominal case, the first advice that divides, the share of a new instance); **the note of [ADR 0047](adr/0047-tables-are-kept-in-memory-by-warming-them-and-the-feature-is-off-until-an-administrator-switches-it-on.md)** names the packaging of the WAL root instead of the capability.
+- `kingres/docs/guide/limitations.md`: each instance takes a quarter of the quota of its server, so a server with several instances has several pools. `kingres/README.md`: the status row of phase 20.
+
+### How it was verified
+
+Documents only; no code was changed and no test was run. Each finding of the check was checked against the file it cites: `internal/failover/service.go:26` (the subject type `server`), `internal/sysdb/migrations/0001_init.sql` (the one-active-task index counts `paused`), `internal/instance/manager.go` (`StopForShutdown`, `StopImmediate`), `internal/lease/manager.go` (the start gate of a primary), `internal/instance/standby.go` (`RebaseStandby` removes the data directory and runs `pg_basebackup`), `kingres/packaging/deb/kingres.service` (`ProtectSystem=strict`, `ReadWritePaths`, the empty capability sets, `ExecStop`, `KillMode=process`; no `RequiresMountsFor` and no `tmpfiles.d` today), `kingres/packaging/README.md` (the table of restarts), `kingres/packaging/rpm/README.md` (no SELinux policy, `unconfined_service_t`, `var_lib_t`). The relative links of the changed files were checked, the files hold only ASCII and LF line endings, and no machine-local path.
+
+### Needs-verification items
+
+None of the architecture section was settled by a test. New or changed in the design, each with its test: a file system mounted at `/var/lib/kingres/wal` writable in the service's mount namespace when mounted before the start and while the service runs, the ownership rule at boot and at a service start, and what an operator does after a mount while the service runs (W-M1, under the real unit on the Debian and the RPM targets; until then the design expects a restart of the manager alone to be enough); that the unconfined domain may write the mounted file system whatever its labels (T-W9); the emptying of a rebuilt standby's `pg_wal` below the root (W-R2); the guard of an instance under a move (W-G1); the subject of a move against a failover (W-S1). The capability tests of the second revision are gone with the capability.
+
+### Decisions and deviations
+
+- **Findings of the check that fell away with M14 as now decided:** the reach of the capability, the failure of its operations, its grant in the unit and its containment in the binary, `openat2` under the system-call filter, the empty capability sets of the children, the ancestors of a directory below a root, the wider writable paths of PostgreSQL, and how `kingresd` learns the list of roots; the open point on the list of roots (O32) is moot.
+- **Open points settled:** O26 by M16, O27 by M17, O28 by M18, O32 moot.
+
+### Still open
+
+- The owner's review of the design and the decisions O1, O2, O4, O6 to O13, O15 to O19, O23, O24 and O29 to O31.
+- M-d, the ratios of the memory profiles, after the measurements of task 21.
+- Building: nothing is built; step 1 of the build order is the contract.
+
+---
+
 ## 2026-11-29 (branch p20-design): the design of phase 20 revised a second time: a re-check of the first revision and the owner's decisions M10 to M15
 
 ### What was done

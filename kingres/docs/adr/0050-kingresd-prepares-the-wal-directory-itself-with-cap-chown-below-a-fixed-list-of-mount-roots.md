@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # ADR 0050: kingresd prepares the WAL directory itself, with CAP_CHOWN, below a fixed list of mount roots
 
-- Status: Accepted
+- Status: Superseded by [ADR 0051](0051-the-wal-of-a-server-lives-below-one-fixed-root-and-the-service-gets-no-new-access.md)
 - Date: 2026-11-29
 - Source in architecture.md: "Phase 20: memory warm-up of tables from the console", decision M14 (task 20); decided by the project owner on 2026-11-29
 
