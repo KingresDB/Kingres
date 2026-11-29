@@ -6,7 +6,7 @@
 package extregistry
 
 // GeneratedRevision is the revision of the file the registry was generated from.
-const GeneratedRevision = "524342b2bf9a1c7e"
+const GeneratedRevision = "3cb5c0a569310c76"
 
 // generated is the content of extensions.yaml.
 var generated = File{Revision: 1, Entries: []Entry{
@@ -307,14 +307,14 @@ var generated = File{Revision: 1, Entries: []Entry{
 		TestedVersion: "1.0",
 	},
 	{
-		Name: "lo", Summary: "Large-object maintenance trigger and type.", Status: "supported", Placement: "everywhere",
+		Name: "lo", Summary: "Large-object maintenance trigger and type.", Status: "supported", Placement: "perNode",
 		Classes: []string{"pureTypes"},
 		Versions: []MajorVersions{
 			{Major: 18, Versions: []string{"1.2"}, Default: "1.2"},
 			{Major: 19, Versions: []string{"1.2"}, Default: "1.2"},
 		},
 		TrustedOK:     true,
-		Limits:        []string{"Large objects belong to one node: lo_manage removes the object of the node that runs the trigger, and a large object is not copied to the other nodes."},
+		Limits:        []string{"Large objects belong to the node they were made on: the module is a copy on every node and each copy works on the large objects of its own node; a large object is not copied or moved by the cluster."},
 		Bundled:       true,
 		Contrib:       true,
 		TestedVersion: "1.2",

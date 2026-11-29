@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 RooyeKhat Media Co
 
+//go:build kingres_testhooks
+
 package main
 
 import (
@@ -13,19 +15,23 @@ import (
 func TestTestRegistryHook(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	t.Setenv(testPreloadLibraryEnv, "")
-	if testRegistry(log) != nil {
+	if r, _ := testRegistry(log); r != nil {
 		t.Fatal("no variable, no hook")
 	}
-	t.Setenv(testPreloadLibraryEnv, "Bad Name")
-	if testRegistry(log) != nil {
-		t.Fatal("an invalid name is ignored")
+	for _, bad := range []string{"Bad Name", "pg_stat_statements", "kingres_shard", "pgaudit"} {
+		t.Setenv(testPreloadLibraryEnv, bad)
+		if r, _ := testRegistry(log); r != nil {
+			t.Fatalf("%q is not on the list of the hook", bad)
+		}
 	}
-	t.Setenv(testPreloadLibraryEnv, "auto_explain")
-	r := testRegistry(log)
-	if r == nil {
-		t.Fatal("the hook did not make a registry")
-	}
-	if libs := r.PreloadLibraries(); len(libs) != 2 || libs[1] != "auto_explain" {
-		t.Errorf("libraries %v", libs)
+	for _, good := range []string{"auto_explain", "pg_prewarm"} {
+		t.Setenv(testPreloadLibraryEnv, good)
+		r, lib := testRegistry(log)
+		if r == nil || lib != good {
+			t.Fatalf("the hook did not make a registry for %s", good)
+		}
+		if libs := r.PreloadLibraries(); len(libs) != 2 || libs[1] != good {
+			t.Errorf("libraries %v", libs)
+		}
 	}
 }

@@ -12,7 +12,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-#define KINGRES_EXT_REGISTRY_REVISION "524342b2bf9a1c7e"
+#define KINGRES_EXT_REGISTRY_REVISION "3cb5c0a569310c76"
 #define KINGRES_EXT_REGISTRY_FILE_REVISION 1
 
 typedef enum KsExtStatus
@@ -205,7 +205,7 @@ static const KsExtEntry ks_ext_registry[] = {
 	{"seg", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES | KS_EXT_CLASS_INDEXMETHODS, true, "1.4", false, "", "", "", "", "", "", "", 2, ks_ext_versions_22},
 	{"tablefunc", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, true, "1.0", false, "", "", "", "", "", "", "", 2, ks_ext_versions_23},
 	{"bloom", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_INDEXMETHODS, true, "1.0", false, "", "", "", "", "", "", "", 2, ks_ext_versions_24},
-	{"lo", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, true, "1.2", false, "", "", "", "", "", "", "", 2, ks_ext_versions_25},
+	{"lo", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_PER_NODE, KS_EXT_CLASS_PURETYPES, true, "1.2", false, "", "", "", "", "", "", "", 2, ks_ext_versions_25},
 	{"tsm_system_rows", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, true, "1.0", false, "", "", "", "", "", "", "", 2, ks_ext_versions_26},
 	{"tsm_system_time", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, true, "1.0", false, "", "", "", "", "", "", "", 2, ks_ext_versions_27},
 	{"dict_int", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, true, "1.0", false, "", "", "", "", "", "", "", 2, ks_ext_versions_28},

@@ -28,9 +28,10 @@ sub problems
 my $avail = $n1->safe_psql('postgres', q{SELECT string_agg(name, ' ' ORDER BY name) FROM pg_available_extensions});
 my %have = map { $_ => 1 } split(/ /, $avail);
 
-my @every = qw(pgcrypto uuid-ossp citext hstore pg_trgm btree_gin btree_gist fuzzystrmatch unaccent intarray ltree cube isn seg tablefunc bloom lo
+my @every = qw(pgcrypto uuid-ossp citext hstore pg_trgm btree_gin btree_gist fuzzystrmatch unaccent intarray ltree cube isn seg tablefunc bloom
   tsm_system_rows tsm_system_time dict_int);
-my @tools = qw(amcheck pgstattuple pg_buffercache pg_visibility pg_prewarm);
+# per-node placement: lo (large objects belong to one node) and the administration tools
+my @tools = qw(lo amcheck pgstattuple pg_buffercache pg_visibility pg_prewarm);
 
 is(problems(), '', 'a new cluster has no problem');
 
@@ -46,7 +47,7 @@ foreach my $name (@every)
 	is(reg_row($n3, $name) =~ /:managed$/ ? 1 : 0, 1, "$name: the other nodes have its row, managed");
 	$made++;
 }
-cmp_ok($made, '>=', 18, 'at least eighteen of the twenty approved modules were tried');
+cmp_ok($made, '>=', 17, 'at least seventeen of the twenty every-node modules were tried');
 is(problems(), '', 'check_cluster has nothing to say with all of them on');
 
 # they work on a node that did not run the statement

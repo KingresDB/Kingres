@@ -72,7 +72,7 @@ func TestEmbeddedRegistry(t *testing.T) {
 		t.Errorf("libraries %v: the contrib set needs no preload", libs)
 	}
 	// The contrib set: bundled, no files, every node for types and index methods, one node for the administration tools, never a preload.
-	perNode := map[string]bool{"amcheck": true, "pgstattuple": true, "pg_buffercache": true, "pg_visibility": true, "pg_prewarm": true}
+	perNode := map[string]bool{"lo": true, "amcheck": true, "pgstattuple": true, "pg_buffercache": true, "pg_visibility": true, "pg_prewarm": true}
 	for _, n := range wantSupported[2:] {
 		e, _ := r.Lookup(n)
 		if !e.Bundled || !e.Contrib || len(e.Files) > 0 || e.NeedsPreload || len(e.Preload) > 0 || len(e.Locks) > 0 || len(e.NeedsFree) > 0 {

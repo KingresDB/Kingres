@@ -325,11 +325,11 @@ entries:
     contrib: true
     testedVersion: "1.2"
     classes: [pureTypes]
-    placement: everywhere
+    placement: perNode
     trustedOk: true
     versions: [{major: 18, versions: ["1.2"], default: "1.2"}, {major: 19, versions: ["1.2"], default: "1.2"}]
     limits:
-      - "Large objects belong to one node: lo_manage removes the object of the node that runs the trigger, and a large object is not copied to the other nodes."
+      - "Large objects belong to the node they were made on: the module is a copy on every node and each copy works on the large objects of its own node; a large object is not copied or moved by the cluster."
   - name: tsm_system_rows
     summary: TABLESAMPLE method that takes a number of rows.
     status: supported

@@ -25,7 +25,7 @@ SELECT name, status, placement, overlaps_with FROM kingres.supported_extensions 
  hstore             | supported | everywhere | 
  intarray           | supported | everywhere | 
  isn                | supported | everywhere | 
- lo                 | supported | everywhere | 
+ lo                 | supported | perNode    | 
  ltree              | supported | everywhere | 
  pg_buffercache     | supported | perNode    | 
  pg_ivm             | refused   | everywhere | ledger

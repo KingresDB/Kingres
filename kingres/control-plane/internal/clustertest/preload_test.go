@@ -5,6 +5,7 @@ package clustertest_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"regexp"
 	"sort"
@@ -169,6 +170,10 @@ func TestPreloadChangeOrderAndRollbackOnACluster(t *testing.T) {
 	}
 	c := sharedCluster(t)
 	leader := c.Nodes[0]
+	// The hook is in a kingresd that was built with the tag kingres_testhooks, and that kingresd says so in the overview of the cluster.
+	if ov := leader.Expect(200, "GET", "/cluster", nil); ov["unsupported"] != true || !strings.Contains(fmt.Sprint(ov["unsupportedReasons"]), "built for the tests") {
+		t.Skip("the kingresd of this run was not built with the tag kingres_testhooks (run-integration.ps1 does): it has no library for the preload test")
+	}
 	nodes := readNodes(t, leader)
 	if len(c.Nodes) != 3 {
 		t.Fatalf("%d servers", len(c.Nodes))
