@@ -554,7 +554,7 @@ func TestAPrefixInAMakeVariableIsExpandedOnlyByTheBuild(t *testing.T) {
 	}
 }
 
-// The RPM build writes its own set (el9-x86_64) beside the one of the Debian package and the image: writing the set of one platform leaves the others as they are.
+// The RPM build writes its own set (el9) beside the one of the Debian package and the image: writing the set of one platform leaves the others as they are.
 func TestWriteRegistryFilesKeepsTheSetsOfOtherPlatforms(t *testing.T) {
 	dir := t.TempDir()
 	reg := filepath.Join(dir, "extensions.yaml")
@@ -579,7 +579,7 @@ func TestWriteRegistryFilesKeepsTheSetsOfOtherPlatforms(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(d, "demo.so"), []byte("el9 build"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	write("el9-x86_64", "e.yaml")
+	write("el9", "e.yaml")
 	raw, _ := os.ReadFile(reg)
 	var f extregistry.File
 	if err := yaml.Unmarshal(raw, &f); err != nil {
@@ -591,10 +591,10 @@ func TestWriteRegistryFilesKeepsTheSetsOfOtherPlatforms(t *testing.T) {
 			e = x
 		}
 	}
-	if len(e.FilesForPlatform(18, extregistry.DefaultPlatform)) != 3 || len(e.FilesForPlatform(18, "el9-x86_64")) != 3 || len(e.Files) != 6 {
+	if len(e.FilesForPlatform(18, extregistry.DefaultPlatform)) != 3 || len(e.FilesForPlatform(18, "el9")) != 3 || len(e.Files) != 6 {
 		t.Fatalf("both sets are there: %+v", e.Files)
 	}
-	def, el := e.FilesForPlatform(18, extregistry.DefaultPlatform), e.FilesForPlatform(18, "el9-x86_64")
+	def, el := e.FilesForPlatform(18, extregistry.DefaultPlatform), e.FilesForPlatform(18, "el9")
 	if def[2].SHA256 == el[2].SHA256 || strings.Contains(string(raw), `platform: "ubuntu2404-amd64"`) {
 		t.Errorf("the library differs by platform and the default platform is written as none: %s", raw)
 	}
@@ -604,7 +604,7 @@ func TestWriteRegistryFilesKeepsTheSetsOfOtherPlatforms(t *testing.T) {
 	}
 	write(extregistry.DefaultPlatform, "d2.yaml")
 	raw, _ = os.ReadFile(reg)
-	if strings.Count(string(raw), `platform: "el9-x86_64"`) != 3 {
+	if strings.Count(string(raw), `platform: "el9"`) != 3 {
 		t.Errorf("the el9 set was changed:\n%s", raw)
 	}
 }

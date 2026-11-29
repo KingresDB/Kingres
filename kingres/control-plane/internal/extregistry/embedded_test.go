@@ -269,7 +269,7 @@ func TestDigestsPerPlatform(t *testing.T) {
 	h := func(c string) string { return strings.Repeat(c, 64) }
 	f := File{Revision: 1, Entries: []Entry{{Name: "x", Summary: "s", Status: StatusSupported, Classes: []string{"pureTypes"}, Placement: PlacementEverywhere, Bundled: true, TestedVersion: "1",
 		Versions: []MajorVersions{{Major: 18, Versions: []string{"1"}, Default: "1"}},
-		Files:    []BundledFile{{Major: 18, Path: "$extdir/x/x.so", SHA256: h("a")}, {Major: 18, Path: "$extdir/x/x.so", SHA256: h("b"), Platform: "el9-x86_64"}}}}}
+		Files:    []BundledFile{{Major: 18, Path: "$extdir/x/x.so", SHA256: h("a")}, {Major: 18, Path: "$extdir/x/x.so", SHA256: h("b"), Platform: "el9"}}}}}
 	if p := Validate(f); len(p) != 0 {
 		t.Fatalf("%v", p)
 	}
@@ -277,7 +277,7 @@ func TestDigestsPerPlatform(t *testing.T) {
 	if g := e.FilesFor(18); len(g) != 1 || g[0].SHA256 != h("a") {
 		t.Errorf("default platform: %+v", g)
 	}
-	if g := e.FilesForPlatform(18, "el9-x86_64"); len(g) != 1 || g[0].SHA256 != h("b") {
+	if g := e.FilesForPlatform(18, "el9"); len(g) != 1 || g[0].SHA256 != h("b") {
 		t.Errorf("el9: %+v", g)
 	}
 	if st, _ := e.CheckFiles(18, map[string]string{"$extdir/x/x.so": h("b")}); st != DigestMismatch {
@@ -289,7 +289,7 @@ func TestDigestsPerPlatform(t *testing.T) {
 	}
 	only := f
 	only.Entries = []Entry{f.Entries[0]}
-	only.Entries[0].Files = []BundledFile{{Major: 18, Path: "$extdir/x/x.so", SHA256: h("b"), Platform: "el9-x86_64"}}
+	only.Entries[0].Files = []BundledFile{{Major: 18, Path: "$extdir/x/x.so", SHA256: h("b"), Platform: "el9"}}
 	if p := Validate(only); len(p) == 0 {
 		t.Error("an entry with files for another platform only has none for the default platform and must be refused")
 	}

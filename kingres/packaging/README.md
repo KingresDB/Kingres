@@ -158,7 +158,7 @@ second package that is pinned to the exact KingresDB version. The first list, ap
   of the build and the compiler and linker. The builder stage of the image takes its packages from a **dated snapshot** of the Ubuntu archive (`UBUNTU_SNAPSHOT`), next to the base image digest; moving the date is a
   reviewed change followed by new digests. The image build is **the** build of the extension files, and the Debian package is made from the same files (`extensions/extract-from-image.sh`, then
   `build/build.sh --prebuilt-extensions DIR`, which stages them and still checks them against the registry), so the package and the image carry the same bytes. The registry keeps its digests per platform
-  (`ubuntu2404-amd64` by default; an RPM adds `el9-x86_64`; a server checks the set of the platform line of its BUILD-INFO, and an empty set fails closed).
+  (`ubuntu2404-amd64` by default; an RPM adds `el9`; a server checks the set of the platform line of its BUILD-INFO, and an empty set fails closed).
 - **Who builds, and tests.** In the image build the extension step runs as the unprivileged user `kingres-ext` (not root), without a network where the kernel allows a user namespace, and the regression tests of
   each extension run in that step as that user. `KINGRES_EXT_ALLOW_UNPINNED` (the only way to build when the digests differ) is marked in BUILD-INFO, in the SBOM and in the image label, and refused by `check-bundled.sh` and `release.sh`.
 - **Check of an artifact**: `extensions/test/check-bundled.sh --tree DIR | --deb FILE | --image IMAGE` compares every listed file with the registry, checks the links, the documents and the SBOMs, and

@@ -262,6 +262,12 @@ if [ -n "${prebuilt_ext}" ]; then
     log "taking the bundled third-party extensions from ${prebuilt_ext}"
     ( cd "${src}/kingres/control-plane" && GOTOOLCHAIN=local GOFLAGS=-mod=readonly go mod download && GOTOOLCHAIN=local GOFLAGS=-mod=readonly CGO_ENABLED=0 go build -trimpath -o "${work}/extregistry-gen" ./internal/extregistry/gen ) || die "cannot build the check of the extensions"
     bash "${src}/kingres/packaging/extensions/stage-prebuilt.sh" --from "${prebuilt_ext}" --stage "${stage}${prefix}" --major "${pg_major}" --doc-out "${info}/doc" --info "${info}" --gen "${work}/extregistry-gen" || die "the prebuilt extensions were not staged"
+elif [ "${KINGRES_PLATFORM:-ubuntu2404-amd64}" != ubuntu2404-amd64 ] && ! grep -q "platform: \"${KINGRES_PLATFORM}\"" "${src}/kingres/extensions/extensions.yaml"; then
+    # A platform whose digests the registry does not have yet (an RPM target before its extension build has added the set: docs/dev/building-extensions.md, "One set of
+    # digests per platform") builds no third-party extension: the files of another platform cannot be used, and a build would fail the registry check. The package says so, and
+    # kingresd refuses to switch these extensions on there (an empty set fails closed).
+    log "no digests of the platform ${KINGRES_PLATFORM} in the registry: the bundled third-party extensions are not built for it"
+    ext_skipped_platform="${KINGRES_PLATFORM}"
 elif ls "${src}"/kingres/extensions/*/source.yaml >/dev/null 2>&1; then
     log "building the bundled third-party extensions"
     # The helper programs are built here, with the modules that "go mod download" gets for the programs of this recipe (go.sum checks them): the extension step itself
@@ -507,6 +513,9 @@ mkdir -p "$(dirname "${bi}")"
     echo "kingres extension versions: $(printf '%s, ' "${kingres_ext_versions[@]}" | sed 's/, $//')"
     if [ -s "${info}/bundled-extensions" ]; then
         echo "bundled third-party extensions: $(awk '{ printf "%s%s %s (%s)", sep, $1, $2, $3; sep = ", " }' "${info}/bundled-extensions")"
+    fi
+    if [ -n "${ext_skipped_platform:-}" ]; then
+        echo "bundled third-party extensions: none for the platform ${ext_skipped_platform} (the registry has no digests of it yet)"
     fi
     if [ -s "${info}/unpinned-extensions" ]; then
         echo "UNPINNED extensions: $(cat "${info}/unpinned-extensions") (built with KINGRES_EXT_ALLOW_UNPINNED: not a release)"

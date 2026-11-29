@@ -64,7 +64,7 @@ func validBundle(e Entry, w string, add func(string, ...any)) {
 			add("%s: file path %q must start with $extdir/ and name a file below it", w, f.Path)
 		}
 		if f.Platform != "" && !platformRE.MatchString(f.Platform) {
-			add("%s: the platform %q of %q is not of the form os-arch", w, f.Platform, f.Path)
+			add("%s: the platform %q of %q is not a platform key (ubuntu2404-amd64, el9, fc44)", w, f.Platform, f.Path)
 		}
 		if !hex64(f.SHA256) {
 			add("%s: the sha256 of %q must be 64 lower-case hexadecimal characters", w, f.Path)
@@ -113,7 +113,7 @@ func (e Entry) FilePaths() []string {
 // DefaultPlatform is the platform of the files that name none: the Debian package and the image, built on Ubuntu 24.04 for amd64.
 const DefaultPlatform = "ubuntu2404-amd64"
 
-var platformRE = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9_]+)+$`)
+var platformRE = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9_]+)*$`)
 
 // PlatformOf is the platform of a file.
 func (f BundledFile) PlatformOf() string {

@@ -509,7 +509,7 @@ func TestClusterUnsupported(t *testing.T) {
 // server that does not say its platform is the default one.
 func TestAServerOfAnotherPlatformFailsClosed(t *testing.T) {
 	c := newExtCluster(t, "a", "b")
-	c.cp.states["b"].Platform = "el9-x86_64"
+	c.cp.states["b"].Platform = "el9"
 	cat, err := c.leader().GetDatabaseExtensionCatalogue(context.Background(), "shop")
 	if err != nil {
 		t.Fatal(err)
