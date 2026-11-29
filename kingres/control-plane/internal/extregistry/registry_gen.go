@@ -6,7 +6,7 @@
 package extregistry
 
 // GeneratedRevision is the revision of the file the registry was generated from.
-const GeneratedRevision = "474ed7bb2e8cc2cb"
+const GeneratedRevision = "ec0e40865268bb34"
 
 // generated is the content of extensions.yaml.
 var generated = File{Revision: 1, Entries: []Entry{
@@ -55,6 +55,12 @@ var generated = File{Revision: 1, Entries: []Entry{
 			{Major: 19, Path: "$extdir/pgvector/vector--0.8.7.sql", SHA256: "a4ceca5931cb614b40bec09ce6994a57058513d9af612c15b1458a338134609d"},
 			{Major: 19, Path: "$extdir/pgvector/vector.control", SHA256: "9f7d0fcada5e68aa41adf9d5b3ab3fd43c83f2edd462c391a0f715d72a9941ec"},
 			{Major: 19, Path: "$extdir/pgvector/vector.so", SHA256: "47e9b6b026aaaed0d28b9bcc9d28073b94da319d21c3390eaf9f714678754585"},
+			{Major: 18, Path: "$extdir/pgvector/vector--0.8.7.sql", SHA256: "a4ceca5931cb614b40bec09ce6994a57058513d9af612c15b1458a338134609d", Platform: "el10"},
+			{Major: 18, Path: "$extdir/pgvector/vector.control", SHA256: "9f7d0fcada5e68aa41adf9d5b3ab3fd43c83f2edd462c391a0f715d72a9941ec", Platform: "el10"},
+			{Major: 18, Path: "$extdir/pgvector/vector.so", SHA256: "3b5083d8f9e00a4022c7f97c80f92f6b3cc949cdd5119454189e07c06fcc810a", Platform: "el10"},
+			{Major: 19, Path: "$extdir/pgvector/vector--0.8.7.sql", SHA256: "a4ceca5931cb614b40bec09ce6994a57058513d9af612c15b1458a338134609d", Platform: "el10"},
+			{Major: 19, Path: "$extdir/pgvector/vector.control", SHA256: "9f7d0fcada5e68aa41adf9d5b3ab3fd43c83f2edd462c391a0f715d72a9941ec", Platform: "el10"},
+			{Major: 19, Path: "$extdir/pgvector/vector.so", SHA256: "4b99aaa9d9f38086867489809f8240175a713e6f0274bab8423141f325e90c7d", Platform: "el10"},
 			{Major: 18, Path: "$extdir/pgvector/vector--0.8.7.sql", SHA256: "a4ceca5931cb614b40bec09ce6994a57058513d9af612c15b1458a338134609d", Platform: "el9"},
 			{Major: 18, Path: "$extdir/pgvector/vector.control", SHA256: "9f7d0fcada5e68aa41adf9d5b3ab3fd43c83f2edd462c391a0f715d72a9941ec", Platform: "el9"},
 			{Major: 18, Path: "$extdir/pgvector/vector.so", SHA256: "e62842886080b993e15f4a4b7d37adc379f9b6c6e2fab939d1f90b364ae46f20", Platform: "el9"},
@@ -103,6 +109,26 @@ var generated = File{Revision: 1, Entries: []Entry{
 			{Major: 19, Path: "$extdir/pg_cron/pg_cron--1.5--1.6.sql", SHA256: "af8553b6dcbaa7de25e340fc6967a1a12ebd910d42874f8e882208a795510bfa"},
 			{Major: 19, Path: "$extdir/pg_cron/pg_cron.control", SHA256: "4f040fceed11594458269d3c0db688fd4164f92bae0455c047323d68a3f71e1b"},
 			{Major: 19, Path: "$extdir/pg_cron/pg_cron.so", SHA256: "392c159d9ec72162caee3c6f5148fedbf446d701ef71c764aab0de00edc9c389"},
+			{Major: 18, Path: "$extdir/pg_cron/pg_cron--1.0--1.1.sql", SHA256: "b6d3be0320445018d9ded3189a15427a9474167c6a3910a35f4ccefb4ff17a87", Platform: "el10"},
+			{Major: 18, Path: "$extdir/pg_cron/pg_cron--1.0.sql", SHA256: "48528d84b1cf07780207969169397ffbce2a16a3b723f1a4ac6021a2c8236fc5", Platform: "el10"},
+			{Major: 18, Path: "$extdir/pg_cron/pg_cron--1.1--1.2.sql", SHA256: "9308d2a5676e80f15dc8f7b255bfe022f06555440e7d7ae8c7869ff33266fca1", Platform: "el10"},
+			{Major: 18, Path: "$extdir/pg_cron/pg_cron--1.2--1.3.sql", SHA256: "0a04001d6aeeb254d6a9a89ed186ed7173b19ff1d806fd55b1f723902d742e73", Platform: "el10"},
+			{Major: 18, Path: "$extdir/pg_cron/pg_cron--1.3--1.4.sql", SHA256: "20b341896e5b9fb7c339a955c3d6b1803eb461d4f808f9f60cb3df5231f4b210", Platform: "el10"},
+			{Major: 18, Path: "$extdir/pg_cron/pg_cron--1.4--1.4-1.sql", SHA256: "2cdff5f65840cd535afad4a16d4f6392d3b515376b17e7e94b6a3605250085dd", Platform: "el10"},
+			{Major: 18, Path: "$extdir/pg_cron/pg_cron--1.4-1--1.5.sql", SHA256: "a30958dc15b57919a63343c4ccc51d26c4df7a2716cc51787811bacd9e5adbaa", Platform: "el10"},
+			{Major: 18, Path: "$extdir/pg_cron/pg_cron--1.5--1.6.sql", SHA256: "af8553b6dcbaa7de25e340fc6967a1a12ebd910d42874f8e882208a795510bfa", Platform: "el10"},
+			{Major: 18, Path: "$extdir/pg_cron/pg_cron.control", SHA256: "4f040fceed11594458269d3c0db688fd4164f92bae0455c047323d68a3f71e1b", Platform: "el10"},
+			{Major: 18, Path: "$extdir/pg_cron/pg_cron.so", SHA256: "0532237e3b06e212be47b764e11a276c565c411b556703409a09776bff5ab8b6", Platform: "el10"},
+			{Major: 19, Path: "$extdir/pg_cron/pg_cron--1.0--1.1.sql", SHA256: "b6d3be0320445018d9ded3189a15427a9474167c6a3910a35f4ccefb4ff17a87", Platform: "el10"},
+			{Major: 19, Path: "$extdir/pg_cron/pg_cron--1.0.sql", SHA256: "48528d84b1cf07780207969169397ffbce2a16a3b723f1a4ac6021a2c8236fc5", Platform: "el10"},
+			{Major: 19, Path: "$extdir/pg_cron/pg_cron--1.1--1.2.sql", SHA256: "9308d2a5676e80f15dc8f7b255bfe022f06555440e7d7ae8c7869ff33266fca1", Platform: "el10"},
+			{Major: 19, Path: "$extdir/pg_cron/pg_cron--1.2--1.3.sql", SHA256: "0a04001d6aeeb254d6a9a89ed186ed7173b19ff1d806fd55b1f723902d742e73", Platform: "el10"},
+			{Major: 19, Path: "$extdir/pg_cron/pg_cron--1.3--1.4.sql", SHA256: "20b341896e5b9fb7c339a955c3d6b1803eb461d4f808f9f60cb3df5231f4b210", Platform: "el10"},
+			{Major: 19, Path: "$extdir/pg_cron/pg_cron--1.4--1.4-1.sql", SHA256: "2cdff5f65840cd535afad4a16d4f6392d3b515376b17e7e94b6a3605250085dd", Platform: "el10"},
+			{Major: 19, Path: "$extdir/pg_cron/pg_cron--1.4-1--1.5.sql", SHA256: "a30958dc15b57919a63343c4ccc51d26c4df7a2716cc51787811bacd9e5adbaa", Platform: "el10"},
+			{Major: 19, Path: "$extdir/pg_cron/pg_cron--1.5--1.6.sql", SHA256: "af8553b6dcbaa7de25e340fc6967a1a12ebd910d42874f8e882208a795510bfa", Platform: "el10"},
+			{Major: 19, Path: "$extdir/pg_cron/pg_cron.control", SHA256: "4f040fceed11594458269d3c0db688fd4164f92bae0455c047323d68a3f71e1b", Platform: "el10"},
+			{Major: 19, Path: "$extdir/pg_cron/pg_cron.so", SHA256: "8b6ba97a7bd13cd192033eefd4c4a05145e89e6b936f7e3a3a43b98032329c93", Platform: "el10"},
 			{Major: 18, Path: "$extdir/pg_cron/pg_cron--1.0--1.1.sql", SHA256: "b6d3be0320445018d9ded3189a15427a9474167c6a3910a35f4ccefb4ff17a87", Platform: "el9"},
 			{Major: 18, Path: "$extdir/pg_cron/pg_cron--1.0.sql", SHA256: "48528d84b1cf07780207969169397ffbce2a16a3b723f1a4ac6021a2c8236fc5", Platform: "el9"},
 			{Major: 18, Path: "$extdir/pg_cron/pg_cron--1.1--1.2.sql", SHA256: "9308d2a5676e80f15dc8f7b255bfe022f06555440e7d7ae8c7869ff33266fca1", Platform: "el9"},
@@ -148,6 +174,12 @@ var generated = File{Revision: 1, Entries: []Entry{
 			{Major: 19, Path: "$extdir/pgaudit/pgaudit--19.0.sql", SHA256: "3a8625a1f51de20e43ef8c7bd85bf042d5e41fed1df81b4a89418411a13770f1"},
 			{Major: 19, Path: "$extdir/pgaudit/pgaudit.control", SHA256: "c0bcd05e5565a4844436ed69f49db3a5ccfcf2cc066004d42ff8f616c7a5d63b"},
 			{Major: 19, Path: "$extdir/pgaudit/pgaudit.so", SHA256: "02c31f999b7b25e14ad04bcce2f843db46b17f2ea3f4a483bd740c9f0f1aa1a3"},
+			{Major: 18, Path: "$extdir/pgaudit/pgaudit--18.1.sql", SHA256: "3a8625a1f51de20e43ef8c7bd85bf042d5e41fed1df81b4a89418411a13770f1", Platform: "el10"},
+			{Major: 18, Path: "$extdir/pgaudit/pgaudit.control", SHA256: "c2960abbc65ce99cf2d6cdf73815d80108cd48f2a2cd057f35f133caee0a978e", Platform: "el10"},
+			{Major: 18, Path: "$extdir/pgaudit/pgaudit.so", SHA256: "487e0bf0ecadb85be74b88b1e7dd5ddb7df0e92d6cc26baf46e80cf7bc844006", Platform: "el10"},
+			{Major: 19, Path: "$extdir/pgaudit/pgaudit--19.0.sql", SHA256: "3a8625a1f51de20e43ef8c7bd85bf042d5e41fed1df81b4a89418411a13770f1", Platform: "el10"},
+			{Major: 19, Path: "$extdir/pgaudit/pgaudit.control", SHA256: "c0bcd05e5565a4844436ed69f49db3a5ccfcf2cc066004d42ff8f616c7a5d63b", Platform: "el10"},
+			{Major: 19, Path: "$extdir/pgaudit/pgaudit.so", SHA256: "9b883bd8bbe057437dcd5cf2fa4d56bce792900e3eaeb2955850d2c03df81e2f", Platform: "el10"},
 			{Major: 18, Path: "$extdir/pgaudit/pgaudit--18.1.sql", SHA256: "3a8625a1f51de20e43ef8c7bd85bf042d5e41fed1df81b4a89418411a13770f1", Platform: "el9"},
 			{Major: 18, Path: "$extdir/pgaudit/pgaudit.control", SHA256: "c2960abbc65ce99cf2d6cdf73815d80108cd48f2a2cd057f35f133caee0a978e", Platform: "el9"},
 			{Major: 18, Path: "$extdir/pgaudit/pgaudit.so", SHA256: "6c936d1a848d3b2391cbcebf852e18e62482cf090f31c9f77be81d5c8163a890", Platform: "el9"},
