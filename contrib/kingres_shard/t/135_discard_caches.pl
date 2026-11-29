@@ -21,7 +21,9 @@ use PostgreSQL::Test::Utils;
 use Test::More;
 use KingresShardTest qw(make_cluster run_sql);
 
-my @n = make_cluster('dc', 3, extra => "debug_discard_caches = 1\n");
+# every statement is slow under debug_discard_caches (add_node's CREATE EXTENSION of the 1.3 MB script alone takes about a minute),
+# so the deadline of a statement towards a node is raised from its default of 60 s
+my @n = make_cluster('dc', 3, extra => "debug_discard_caches = 1\nkingres_shard.node_timeout = 300\n");
 my $n1 = $n[0];
 is($n1->safe_psql('postgres', 'SHOW debug_discard_caches'), '1', 'the nodes run with debug_discard_caches (the builds of the tests have assertions)')
   or diag('this build has no debug_discard_caches');
