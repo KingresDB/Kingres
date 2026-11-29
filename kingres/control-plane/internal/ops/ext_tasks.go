@@ -592,6 +592,8 @@ func blockerProblem(name string, bl []api.SwitchBlocker) error {
 		p = problem.New(problem.ExtensionVersionMismatch, detail)
 	case blkDependents:
 		p = problem.New(problem.ExtensionHasDependents, detail)
+	case blkUnsupported:
+		p = problem.New(problem.UnsupportedOp, detail)
 	case blkInstalled:
 		p = problem.New(problem.AlreadyExists, detail)
 	case blkNotInstalled:
