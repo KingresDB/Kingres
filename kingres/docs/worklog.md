@@ -8,6 +8,39 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-11-29 (branch p20-design): the design of phase 20, memory warm-up of tables
+
+### What was done
+
+- **[design/memory-warmup-phase20.md](design/memory-warmup-phase20.md)**, one document for all four parts of phase 20 (M9): the scope and the decisions it implements; the facts read in PostgreSQL 18.7 and 19 and in this repository (P1 to P14, K1 to K17); the ten rules with the mechanism and the test of each (rule 1 by the exact code paths that read the switch, rule 5 by the exact statement, its timeouts and what a concurrent `ALTER`, `DROP`, bucket move, shadow swap or detach does to it); the migration of the system database (policies with the identity of the table they were made for, the last observed state, the runs); every setting with range, default, level and effect; the REST contract draft; the internal calls; the tasks; the chunk and the catalog queries that resolve the relations of a table on an instance without a relation lock; the keeper; the size report and the memory advice with the arithmetic; the automatic prewarm; the profiles; huge pages and the root script; the WAL directory at setup and join and the task that moves an existing one; the console, the CLI, alerts, metrics, audit and roles; upgrade and mixed versions; the failure modes; the test plan; the measurement plan; the build order with the turns taken with phase 19; the open points.
+- `architecture.md`, section of phase 20: the design is linked and three statements that the code does not support are corrected (the quota gives each instance of a server its quarter, the registry's worker slots are not counted by any code, the log directory is not checked for being empty). The status row of `kingres/README.md` says that the design is written and awaits review.
+
+### How it was verified
+
+Documents only; no code was changed and no test was run (the design says which tests settle each open fact). Every statement about the present code was read in the file it cites: `pg_prewarm.c`, `autoprewarm.c`, `pg_buffercache_pages.c` and the SQL scripts of both majors, `bufmgr.c` `PinBuffer`, `partitionfuncs.c`, `regproc.c`, `sysv_shmem.c`, `ipci.c`, `postmaster.c`, `initdb.c`, `pg_basebackup.c`, `basebackup.c`, the control plane's instance, cluster, localsettings, extregistry, ops, pgconfig, task, scheduler, internalapi and sysdb files, `extensions.yaml`, the shard and columnar READMEs and sources, the contract, the console and the CLI. The relative links of the changed files were checked, the files hold only ASCII and LF line endings, and no machine-local path.
+
+### Needs-verification items
+
+The design lists them in section 26; the ones that change a decision if they fail are: P3 (usage count of a resident block), P4 (replay conflict on a standby), P7 (the base backup copies the list of the automatic prewarm), P12 (`postgres -C` beside a running instance), P14 (whether our own reads count in the statistics), K13 (the columnar scan after a warm-up), the oid of a table across the operations of `kingres_shard` (the identity of a policy), T-W5 (the stall of a synchronous group when its standby stops for a WAL move) and U-1 (a 0.2.0 `kingresd` reading new optional fields).
+
+### Decisions and deviations
+
+- **Corrections to the architecture section:** the quota is in effect per instance (a standby instance copies the settings of the server's own instance); the registry records `workerSlots` and no code reads it; the log directory's check does not test emptiness.
+- **Differences of the design, for the owner (open points O1 to O19):** a dormant job in the scheduler so that "no job" is literal; a parent task with a child per server so that servers warm in parallel; a reload after an applied advice so that the existing restart task finds the instances; the division of a server's memory among its instances (`MemoryShareMB`), with `balanced` unchanged for a server that does not use it; `pg_buffercache` read once per instance and not installed per database on its own; eleven settings beyond the architecture table; four alert kinds.
+- **What the requirements cannot give in their literal words** (section 26): rule 5 (a bounded, measured and small wait instead of none), rule 7 (a full pool displaces other pages), rule 1 (the scheduler cannot start a job after `Run` without the small change of O1), rule 3 (an instance shows "restart pending" only after a reload, which applies part of a memory change early).
+
+### Still open
+
+- The owner's review of the design and the decisions O1 to O19.
+- M-d, the ratios of the memory profiles, after the measurements of task 21.
+- Building: nothing is built; step 1 of the build order is the contract.
+
+### Core patches
+
+None.
+
+---
+
 ## 2026-11-29 (branch p20-design): the owner's decisions M6 to M9 of phase 20
 
 ### What was done
