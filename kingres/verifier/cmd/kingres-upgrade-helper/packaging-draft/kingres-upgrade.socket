@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+#
+# DRAFT (phase 19, not installed by any package yet).  The socket of the upgrade
+# helper (ADR 0036, ADR 0038).  systemd listens, root owns the socket, and only the
+# group "kingres" may connect: the first of two layers, the second is the check of the
+# peer's uid in the helper.  Accept=yes starts one helper process per connection, so
+# no root process waits between upgrades.
+#
+# The directory /run/kingres-upgrade is made by systemd for the socket (root,
+# mode 0755: the socket itself is 0660 root:kingres).  kingres.service reaches it
+# although its file system is read only (ProtectSystem=strict): connecting to an
+# existing socket needs no write access to the mount (to be shown by the container test).
+
+[Unit]
+Description=KingresDB upgrade helper socket
+Documentation=file:///usr/share/doc/kingres/README.Debian
+
+[Socket]
+ListenStream=/run/kingres-upgrade/helper.sock
+SocketUser=root
+SocketGroup=kingres
+SocketMode=0660
+DirectoryMode=0755
+Accept=yes
+# an upgrade is one request at a time (the helper takes a lock as well); a few waiting connections are enough
+MaxConnections=4
+
+[Install]
+WantedBy=sockets.target

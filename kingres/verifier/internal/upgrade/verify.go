@@ -15,23 +15,25 @@ import (
 )
 
 // VerifySums checks the signed note of a sums file against the trusted keys and returns the entries of the sums. The sums are believed only after
-// the note verified: a note that is malformed, that no trusted key signed (a key that is not in the set, a retired key, a signature that does not
+// the note verified (it returns the keys that signed): a note that is malformed, that no trusted key signed (a key that is not in the set, a retired key, a signature that does not
 // verify) or whose text is not exactly the sums is refused. The sums themselves must be well formed: plain file names, lower case hashes, no name twice.
-func VerifySums(sums, note []byte, keys []signednote.Key) ([]release.Entry, error) {
+func VerifySums(sums, note []byte, keys []signednote.Key) ([]release.Entry, []signednote.Key, error) {
 	if len(keys) == 0 {
-		return nil, errors.New("no trusted release key")
+		return nil, nil, errors.New("no trusted release key")
 	}
 	n, err := signednote.Parse(note)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", release.ErrNoteMalformed, err)
+		return nil, nil, fmt.Errorf("%w: %v", release.ErrNoteMalformed, err)
 	}
-	if _, err := signednote.Verify(n, keys); err != nil {
-		return nil, fmt.Errorf("%w: %v", release.ErrNoteSignature, err)
+	signers, err := signednote.Verify(n, keys)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: %v", release.ErrNoteSignature, err)
 	}
 	if !bytes.Equal(n.Text, sums) {
-		return nil, release.ErrNoteText
+		return nil, nil, release.ErrNoteText
 	}
-	return release.ParseSums(sums)
+	entries, err := release.ParseSums(sums)
+	return entries, signers, err
 }
 
 // ErrFileTooLarge is a package larger than release.MaxFile, the limit of the release tool and of kingres-verify.

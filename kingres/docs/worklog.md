@@ -8,6 +8,43 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-11-29 (branch p19-upgrade): phase 19, the detailed design and the root-owned upgrade helper
+
+### What was done
+
+- **Design:** [design/cluster-upgrade-phase19.md](design/cluster-upgrade-phase19.md) covers tasks 1 to 14 of the roadmap section: who fetches and how the package reaches every server (the manager leader once, a stream over the internal API, every server verifies by itself; the upload for clusters without outbound access), the verification layers, the key set, the helper, the preflight (12 checks) and the run (a frozen list of steps, a step per server, the leader's server last), the measurement of the pause of writes and of a planned switchover between two versions, the failure table, the stop state, the REST operations, the `kingres-cli` commands, the tests, the security review points, 16 increments with relative sizes, and 16 questions for the owner with recommended defaults.
+- **ADR 0038 and 0039 (Proposed):** the helper is reached over a socket unit, takes the package as a file descriptor and installs a copy it hashed itself; the key set is root-owned files and a key is endorsed by a signed statement that names it. The ADR index has the two rows.
+- **The helper** (`verifier/cmd/kingres-upgrade-helper`, `verifier/internal/upgrade`; in the verifier's module so that it checks a release with the code that signs it; standard library only): the operations `status`, `verify`, `install`, `key-add`, `key-retire`; the peer's uid from `SO_PEERCRED`; the package as a file descriptor, copied and hashed by the helper; `dpkg --install ...` and `rpm --upgrade ...` with fixed arguments; a record per request key; one audit line per request; the local commands `keys list`, `keys add-local`, `keys retire`; drafts of `kingres-upgrade.socket` and `kingres-upgrade@.service`; a README that says what the packages must install. `kingres/packaging` was not edited.
+- `README.md` row 19, the state paragraph of the roadmap section, the verifier README's package table, and `CHANGELOG.md` under `[Unreleased]` (marked as unreleased phase 19 work).
+
+### How it was verified
+
+- `go vet`, `gofmt -l` and `go build ./...` in `kingres/verifier` (Windows, Go 1.27.3): clean.
+- `go test ./internal/upgrade ./cmd/kingres-upgrade-helper`: **Windows 35 tests and 37 subtests, all pass; Linux (WSL, Go 1.27.3) 45 tests and 37 subtests, all pass**; `go test -race ./internal/upgrade` on Linux: pass. The extra Linux tests are the socket tests (descriptor passing, the peer's credentials, bad frames, two descriptors, a pipe, `LISTEN_PID`, the owner check, the lock). The tests use a fake package manager behind the `Runner` interface and check the exact command lines. No Docker, no real `dpkg` or `rpm`, no root.
+- **Mutant checks** (a check broken, the tests fail, the file restored from git): 19 mutants, 17 killed, 2 equivalent by design (the size pre-check, and the regular-file check, which on Linux is killed together with the empty-file check by the test of a pipe). One mutant did not change the file at first (a wrong pattern) and was rerun.
+- The claims about existing code in the design were checked by reading the files named in its table of sources.
+
+### Needs-verification items
+
+Opened by the design, not checked: GitHub's unauthenticated rate limit and conditional requests; whether the configuration push of phase 13 carries the three routing settings; the behaviour of a restart for groups that commit synchronously; which released versions honour the request to read the proof of a stop alone; physical replication across the PostgreSQL minor a package carries; the real `dpkg` and `rpm` under the unit's hardening; SELinux enforcing on the RPM targets.
+
+### Decisions and deviations
+
+- The place of the helper (the verifier's module) is a design choice made here and recorded in the README of the helper and ADR 0038.
+- Found while reading: in the chained placement no server holds only standbys, and the restart order of the preload list cannot be satisfied by a whole-server restart (a cycle), so the roadmap's "servers that hold only standbys first" selects nothing and a release that changes the preload list is not upgradeable from the console in 0.3.0 (design section 9, Q16).
+- Found while reading: the leader that runs the end of the task is the new version, so the list of steps of `cluster.upgrade` must be a frozen contract (design section 12).
+- The first release with the helper cannot be installed through it (Q1).
+
+### Still open
+
+The 16 questions of section 16 of the design; the increments H1 (container tests), H2 (independent review), R1, M0, P1, C1 to C3, W1, L1, T1, T2, D1, V1; everything that touches `kingres/control-plane`, the contract, the console and the packaging waits for the merges of 0.2.0.
+
+### Core patches
+
+None.
+
+---
+
 ## 2026-11-28 (branch p15-merge): phase 15 merged onto the released base
 
 ### What was done

@@ -55,6 +55,7 @@ type Response struct {
 	State     string    `json:"state,omitempty"`
 	Keys      []KeyInfo `json:"keys,omitempty"`
 	Output    string    `json:"output,omitempty"`
+	SignedBy  []string  `json:"signed_by,omitempty"` // verify, install: the fingerprints of the trusted keys that signed the note
 }
 
 // The codes. A refusal never changes the system.
@@ -230,7 +231,7 @@ func (h *Helper) pkg(ctx context.Context, req *Request, file *os.File, a *auditL
 	if err != nil {
 		return refuse(CodeKeys, "the set of release keys cannot be read or is empty")
 	}
-	entries, err := VerifySums(req.Sums, req.Note, keys)
+	entries, signers, err := VerifySums(req.Sums, req.Note, keys)
 	switch {
 	case errors.Is(err, release.ErrNoteMalformed):
 		return refuse(CodeNoteMalformed, "the note is not a well formed signed note")
@@ -246,6 +247,12 @@ func (h *Helper) pkg(ctx context.Context, req *Request, file *os.File, a *auditL
 		return refuse(CodeNotListed, "the file is not listed in the signed sums")
 	}
 	a.SHA256 = hex.EncodeToString(entry.Hash[:])
+	var signedBy []string
+	for _, k := range signers {
+		signedBy = append(signedBy, Fingerprint(k))
+	}
+	sort.Strings(signedBy)
+	a.SignedBy = signedBy
 	// 3. a request that is done already is answered from its record, whatever the installed version is now
 	if install {
 		if rec, ok := h.readRecord(req.RequestKey); ok && rec.State == "done" {
@@ -284,7 +291,7 @@ func (h *Helper) pkg(ctx context.Context, req *Request, file *os.File, a *auditL
 	if fi.Size() > h.c.MaxFile {
 		return refuse(CodeTooLarge, "the file is larger than 1 GiB")
 	}
-	resp := &Response{Installed: pkgText(inst), Candidate: pkgText(cand)}
+	resp := &Response{Installed: pkgText(inst), Candidate: pkgText(cand), SignedBy: signedBy}
 	if !install {
 		sum, _, err := CopyHash(io.Discard, file, h.c.MaxFile)
 		if err != nil {
@@ -581,18 +588,19 @@ func (h *Helper) keyRetire(req *Request, a *auditLine) *Response {
 // auditLine is one line of the audit log. Fields are in this order; text of a request is made printable and short before it gets here, and a line holds
 // no key, no package content and no output of the package manager.
 type auditLine struct {
-	Time       string `json:"time"`
-	Op         string `json:"op"`
-	RequestKey string `json:"request_key,omitempty"`
-	PeerUID    int    `json:"peer_uid"`
-	PeerPID    int    `json:"peer_pid"`
-	File       string `json:"file,omitempty"`
-	SHA256     string `json:"sha256,omitempty"`
-	From       string `json:"from,omitempty"`
-	To         string `json:"to,omitempty"`
-	Code       string `json:"code"`
-	Message    string `json:"message,omitempty"`
-	Millis     int64  `json:"millis,omitempty"`
+	Time       string   `json:"time"`
+	Op         string   `json:"op"`
+	RequestKey string   `json:"request_key,omitempty"`
+	PeerUID    int      `json:"peer_uid"`
+	PeerPID    int      `json:"peer_pid"`
+	File       string   `json:"file,omitempty"`
+	SHA256     string   `json:"sha256,omitempty"`
+	SignedBy   []string `json:"signed_by,omitempty"`
+	From       string   `json:"from,omitempty"`
+	To         string   `json:"to,omitempty"`
+	Code       string   `json:"code"`
+	Message    string   `json:"message,omitempty"`
+	Millis     int64    `json:"millis,omitempty"`
 }
 
 func (h *Helper) audit(a auditLine) {

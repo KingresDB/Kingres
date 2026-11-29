@@ -326,6 +326,9 @@ func TestVerifyDoesNotInstall(t *testing.T) {
 	f, _ := e.open(r.files[debName])
 	resp := e.h.Handle(context.Background(), Peer{UID: serviceUID}, &Request{Op: OpVerify, FileName: debName, Sums: r.sums, Note: r.note}, f)
 	mustCode(t, resp, CodeOK)
+	if len(resp.SignedBy) != 1 || resp.SignedBy[0] != fpOf(t, e.signer) {
+		t.Fatalf("signed by %v", resp.SignedBy)
+	}
 	if e.run.installCalls() != 0 {
 		t.Fatalf("verify installed: %q", e.run.commands())
 	}
@@ -352,7 +355,7 @@ func TestRefusals(t *testing.T) {
 		{"a short request key", CodeRequest, func(e *env, r *rel, req *Request, c *[]byte, p *Peer) { req.RequestKey = "a" }},
 		{"a request key with a slash", CodeRequest, func(e *env, r *rel, req *Request, c *[]byte, p *Peer) { req.RequestKey = "../../etc/passwd" }},
 		{"a path in the file name", CodeName, func(e *env, r *rel, req *Request, c *[]byte, p *Peer) { req.FileName = "../" + debName }},
-		{"an absolute path", CodeName, func(e *env, r *rel, req *Request, c *[]byte, p *Peer) { req.FileName = "/tmp/" + debName }},
+		{"an absolute path", CodeName, func(e *env, r *rel, req *Request, c *[]byte, p *Peer) { req.FileName = "/opt/" + debName }},
 		{"a name with a space", CodeName, func(e *env, r *rel, req *Request, c *[]byte, p *Peer) {
 			req.FileName = "kingres_0.2.0+pg18-1_amd64.deb "
 		}},
