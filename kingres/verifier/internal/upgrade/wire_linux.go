@@ -157,8 +157,8 @@ func (h *Helper) ServeConn(ctx context.Context, c *net.UnixConn) {
 	req, files, err := ReadRequest(c)
 	if err != nil {
 		resp := refuse(CodeRequest, "the request is not well formed")
-		if !h.limited("unreadable") {
-			h.audit(auditLine{Time: h.c.Now().UTC().Format(time.RFC3339), Op: "unreadable", PeerUID: peer.UID, PeerPID: peer.PID, Code: resp.Code, Message: cleanLine(err.Error())})
+		if skip, n := h.limited("unreadable"); !skip {
+			h.audit(auditLine{Time: h.c.Now().UTC().Format(time.RFC3339), Op: "unreadable", PeerUID: peer.UID, PeerPID: peer.PID, Code: resp.Code, Message: cleanLine(err.Error()), Suppressed: n})
 		}
 		WriteResponse(c, resp)
 		return

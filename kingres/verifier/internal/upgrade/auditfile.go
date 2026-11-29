@@ -41,3 +41,19 @@ func OpenAudit(path string, maxBytes int64, keep int, lock func() (func(), error
 	}
 	return os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
 }
+
+// ReopenWriter opens the file again for every write and closes it: a helper that lives for an install of many minutes writes its end line into the file that
+// has that name then, not into one that was rotated away in the meantime (review P1).
+type ReopenWriter struct {
+	Open func() (*os.File, error)
+}
+
+// Write implements io.Writer.
+func (w ReopenWriter) Write(p []byte) (int, error) {
+	f, err := w.Open()
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	return f.Write(p)
+}

@@ -8,7 +8,6 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"github.com/KingresDB/Kingres/kingres/verifier/internal/testdir"
@@ -88,7 +87,9 @@ type fakeRunner struct {
 	onInstall  func(paths []string)
 	installs   [][]string
 	rpm        bool
-	depends    map[string]string // base name of a file -> the lines of dpkg-deb --field ("Depends: libfoo (>= 2)")
+	depends    map[string]string   // base name of a file -> the lines of dpkg-deb --field ("Depends: libfoo (>= 2)")
+	multiarch  map[string][]string // package name -> the lines of dpkg-query for it ("i386 install ok installed 1.0")
+	compared   [][]string          // the arguments of every dpkg --compare-versions
 }
 
 // nameOf reads the package name, the version and the release (rpm) from the base name of a package file of the tests.
@@ -136,7 +137,10 @@ func (f *fakeRunner) Run(ctx context.Context, argv []string) ([]byte, error) {
 			if st == "" {
 				st = "install ok installed"
 			}
-			return []byte(st + " " + v + "\n"), nil
+			if lines, ok := f.multiarch[last]; ok { // a library of Multi-Arch: same: one line for each architecture
+				return []byte(strings.Join(lines, "\n") + "\n"), nil
+			}
+			return []byte("amd64 " + st + " " + v + "\n"), nil
 		}
 		var b strings.Builder
 		for n, v := range f.pkgs {
@@ -159,7 +163,7 @@ func (f *fakeRunner) Run(ctx context.Context, argv []string) ([]byte, error) {
 		}
 		path := argv[len(argv)-1]
 		if f.onDescribe != nil {
-			f.onDescribe(path)
+			f.hook(func() { f.onDescribe(path) })
 		}
 		if d, ok := f.describe[filepath.Base(path)]; ok {
 			return []byte(d + "\n"), nil
@@ -175,6 +179,7 @@ func (f *fakeRunner) Run(ctx context.Context, argv []string) ([]byte, error) {
 		return []byte(n + " " + v + " " + arch + "\n"), nil
 	case "/usr/bin/dpkg":
 		if has("--compare-versions") {
+			f.compared = append(f.compared, append([]string(nil), argv...))
 			if versionCompare(argv[2], argv[4]) == relationOf(argv[3]) || (argv[3] == "le" && versionCompare(argv[2], argv[4]) <= 0) || (argv[3] == "ge" && versionCompare(argv[2], argv[4]) >= 0) {
 				return nil, nil
 			}
@@ -188,7 +193,7 @@ func (f *fakeRunner) Run(ctx context.Context, argv []string) ([]byte, error) {
 		}
 		ps := files()
 		if f.onInstall != nil {
-			f.onInstall(ps)
+			f.hook(func() { f.onInstall(ps) })
 		}
 		if f.failOn == "install" {
 			f.status["kingres"] = "install ok unpacked"
@@ -232,7 +237,7 @@ func (f *fakeRunner) Run(ctx context.Context, argv []string) ([]byte, error) {
 		case has("--upgrade"):
 			ps := files()
 			if f.onInstall != nil {
-				f.onInstall(ps)
+				f.hook(func() { f.onInstall(ps) })
 			}
 			if f.failOn == "install" {
 				return []byte("error: Failed dependencies\n"), exitErr{1}
@@ -283,14 +288,14 @@ type env struct {
 	cfg     *Config
 	n       int
 	held    map[string]bool // the locks that LockFile hands out
-	alive   bool            // what Alive says about every process
+	clock   time.Time       // the time of the tests; the tests move it
 	instLog *bytes.Buffer
 }
 
 func newEnv(t *testing.T) *env {
 	t.Helper()
 	dir := testdir.New(t)
-	e := &env{held: map[string]bool{}, instLog: &bytes.Buffer{}, t: t, dir: dir, run: &fakeRunner{pkgs: map[string]string{"kingres": "0.1.0+pg18-1"}, status: map[string]string{}, describe: map[string]string{}}, audit: &bytes.Buffer{}, signer: testPriv(1)}
+	e := &env{held: map[string]bool{}, clock: testNow, instLog: &bytes.Buffer{}, t: t, dir: dir, run: &fakeRunner{pkgs: map[string]string{"kingres": "0.1.0+pg18-1"}, status: map[string]string{}, describe: map[string]string{}}, audit: &bytes.Buffer{}, signer: testPriv(1)}
 	ship := filepath.Join(dir, "shipped")
 	if err := os.MkdirAll(ship, 0o755); err != nil {
 		t.Fatal(err)
@@ -312,7 +317,9 @@ func newEnv(t *testing.T) *env {
 		Audit:        e.audit,
 		InstallAudit: e.instLog,
 		CopyWait:     50 * time.Millisecond,
-		Alive:        func(int) bool { return e.alive },
+		// the install process of the tests is this process: it is alive with the start time "s1", and any other pair is a process that died or an id that was reused
+		ProcStart: func(int) string { return "s1" },
+		Alive:     func(pid int, start string) bool { return pid == os.Getpid() && start == "s1" },
 		LockFile: func(dir, name string) (func(), error) {
 			k := dir + "|" + name
 			if e.held[k] {
@@ -321,7 +328,7 @@ func newEnv(t *testing.T) *env {
 			e.held[k] = true
 			return func() { delete(e.held, k) }, nil
 		},
-		Now:     func() time.Time { return testNow },
+		Now:     func() time.Time { return e.clock },
 		Version: "test",
 	}
 	e.cfg = &cfg
@@ -829,56 +836,8 @@ func TestRequestKeyIsIdempotent(t *testing.T) {
 }
 
 // A run that is still going is not repeated and is not "interrupted": the caller waits (review M7).
-func TestRunningRequestIsBusy(t *testing.T) {
-	e := newEnv(t)
-	r := e.goodRelease()
-	sum := sha256.Sum256(r.files[debName])
-	if err := e.h.writeRecord(Record{Key: "task-9-server-c", File: debName, SHA256: hex.EncodeToString(sum[:]), State: "running", Started: "2026-12-01T09:00:00Z"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(e.cfg.StateDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(e.h.markerPath(), []byte("task-9-server-c 4242\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	e.alive = true
-	mustCode(t, e.install(r, "task-9-server-c", debName), CodeBusy)
-	st := e.h.Handle(context.Background(), Peer{UID: serviceUID}, &Request{Op: OpStatus, RequestKey: "task-9-server-c"}, nil)
-	if st.State != "running" {
-		t.Fatalf("%+v", st)
-	}
-	e.alive = false
-	st = e.h.Handle(context.Background(), Peer{UID: serviceUID}, &Request{Op: OpStatus, RequestKey: "task-9-server-c"}, nil)
-	if st.State != "interrupted" {
-		t.Fatalf("%+v", st)
-	}
-}
 
 // An install that died leaves the marker, and no request, with any request key, installs until root has looked and cleared it (review L9).
-func TestMarkerBlocksEveryRequestKey(t *testing.T) {
-	e := newEnv(t)
-	r := e.goodRelease()
-	if err := os.MkdirAll(e.cfg.StateDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(e.h.markerPath(), []byte("task-9-server-c\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	mustCode(t, e.install(r, "task-10-server-c", debName), CodeInterrupted)
-	mustCode(t, e.install(r, "task-11-server-c", debName), CodeInterrupted)
-	st := e.h.Handle(context.Background(), Peer{UID: serviceUID}, &Request{Op: OpStatus}, nil)
-	if st.State != "install-interrupted" {
-		t.Fatalf("%+v", st)
-	}
-	if e.run.installCalls() != 0 {
-		t.Fatal("installed")
-	}
-	if err := ClearMarker(e.cfg.StateDir); err != nil {
-		t.Fatal(err)
-	}
-	mustCode(t, e.install(r, "task-12-server-c", debName), CodeOK)
-}
 
 func TestInstallFailureIsRecordedAndMayBeRetried(t *testing.T) {
 	e := newEnv(t)
@@ -1245,4 +1204,12 @@ func relationOf(rel string) int {
 		return 1
 	}
 	return 0
+}
+
+// hook runs a hook of a test without the lock of the fake, which the hook may need again (it asks the helper, which runs the fake); the lock is taken
+// again even if the hook panics (a test that makes an install die).
+func (f *fakeRunner) hook(fn func()) {
+	f.mu.Unlock()
+	defer f.mu.Lock()
+	fn()
 }

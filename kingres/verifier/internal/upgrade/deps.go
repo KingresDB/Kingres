@@ -18,12 +18,12 @@ import (
 
 var (
 	debDepName    = regexp.MustCompile(`^[a-z0-9][a-z0-9+.-]*$`)
-	debDepVersion = regexp.MustCompile(`^[0-9A-Za-z.+~:-]+$`)
-	debDepAlt     = regexp.MustCompile(`^([a-z0-9][a-z0-9+.-]*)(?::[a-z0-9-]+)?(?:\s*\(\s*(<<|<=|=|>=|>>)\s*([0-9A-Za-z.+~:-]+)\s*\))?$`)
+	debDepVersion = regexp.MustCompile(`^[0-9][0-9A-Za-z.+~:-]*$`) // it starts with a digit: a version is never read as an option of dpkg (review P3b)
+	debDepAlt     = regexp.MustCompile(`^([a-z0-9][a-z0-9+.-]*)(?::([a-z0-9-]+))?(?:\s*\(\s*(<<|<=|=|>=|>>)\s*([0-9][0-9A-Za-z.+~:-]*)\s*\))?$`)
 	dpkgRelation  = map[string]string{"<<": "lt", "<=": "le", "=": "eq", ">=": "ge", ">>": "gt"}
 )
 
-type depAlt struct{ name, op, version string }
+type depAlt struct{ name, arch, op, version string }
 
 // parseDepends reads the value of Depends or Pre-Depends: clauses separated by commas, alternatives of a clause by bars.
 func parseDepends(value string) ([][]depAlt, error) {
@@ -39,7 +39,7 @@ func parseDepends(value string) ([][]depAlt, error) {
 			if m == nil {
 				return nil, fmt.Errorf("the dependency %q is not understood", cleanLine(a))
 			}
-			alts = append(alts, depAlt{name: m[1], op: m[2], version: m[3]})
+			alts = append(alts, depAlt{name: m[1], arch: m[2], op: m[3], version: m[4]})
 		}
 		out = append(out, alts)
 	}
@@ -148,31 +148,46 @@ func filepathBase(p string) string {
 // clauseHolds reports whether one alternative of the clause is satisfied by the set or by an installed package.
 func (d Dpkg) clauseHolds(ctx context.Context, alts []depAlt, inSet func(depAlt) (string, bool)) (bool, error) {
 	for _, a := range alts {
-		have, ok := inSet(a)
-		if !ok {
-			out, err := d.R.Run(ctx, []string{"/usr/bin/dpkg-query", "--show", "--showformat=${Status} ${Version}\\n", a.name})
+		if have, ok := inSet(a); ok {
+			if a.op == "" {
+				return true, nil
+			}
+			held, err := d.versionHolds(ctx, have, a.op, a.version)
 			if err != nil {
-				if isExit1(err) || isExecExit1(err) {
-					continue // not installed by this name
-				}
-				return false, fmt.Errorf("dpkg-query failed: %w", err)
+				return false, err
 			}
-			line := strings.TrimSpace(string(out))
-			const prefix = "install ok installed "
-			if !strings.HasPrefix(line, prefix) {
-				continue // not completely installed
+			if held {
+				return true, nil
 			}
-			have = strings.TrimSpace(strings.TrimPrefix(line, prefix))
+			continue
 		}
-		if a.op == "" {
-			return true, nil
-		}
-		held, err := d.versionHolds(ctx, have, a.op, a.version)
+		out, err := d.R.Run(ctx, []string{"/usr/bin/dpkg-query", "--show", "--showformat=${Architecture} ${Status} ${Version}\n", a.name})
 		if err != nil {
-			return false, err
+			if isExit1(err) || isExecExit1(err) {
+				continue // not installed by this name
+			}
+			return false, fmt.Errorf("dpkg-query failed: %w", err)
 		}
-		if held {
-			return true, nil
+		// a library of Multi-Arch: same prints one line for each architecture that is installed (review P3): each line is judged by itself; a line of the
+		// architecture of the package or of "all" (or of any architecture when the dependency says ":any") may satisfy the dependency
+		for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+			f := strings.Fields(line)
+			if len(f) != 5 || strings.Join(f[1:4], " ") != "install ok installed" {
+				continue // not completely installed, or not a line of ours
+			}
+			if f[0] != "amd64" && f[0] != "all" && a.arch != "any" {
+				continue // another architecture
+			}
+			if a.op == "" {
+				return true, nil
+			}
+			held, err := d.versionHolds(ctx, f[4], a.op, a.version)
+			if err != nil {
+				return false, err
+			}
+			if held {
+				return true, nil
+			}
 		}
 	}
 	return false, nil

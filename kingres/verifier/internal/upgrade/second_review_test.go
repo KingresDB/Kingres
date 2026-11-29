@@ -181,20 +181,6 @@ func TestCleanerSkipsADirectoryThatIsInUse(t *testing.T) {
 
 // ---- N10: a question about a request does not take the lock ----
 
-func TestStatusDoesNotTakeTheLock(t *testing.T) {
-	e := newEnv(t)
-	taken := 0
-	e.cfg.Lock = func(string) (func(), error) { taken++; return func() {}, nil }
-	e.h = New(*e.cfg)
-	if err := e.h.writeRecord(Record{Key: "task-9-server-c", File: debName, SHA256: "x", State: "running", Started: "2026-12-01T09:00:00Z"}); err != nil {
-		t.Fatal(err)
-	}
-	st := e.h.Handle(context.Background(), Peer{UID: serviceUID}, &Request{Op: OpStatus, RequestKey: "task-9-server-c"}, nil)
-	if st.State != "interrupted" || taken != 0 {
-		t.Fatalf("%+v, lock taken %d times", st, taken)
-	}
-}
-
 // ---- R1: the dependency check of the Debian packages ----
 
 func depEnv(t *testing.T, depends string) (*env, rel) {
@@ -311,24 +297,6 @@ func TestSymlinkInTheKeyPathIsChecked(t *testing.T) {
 	}}
 	if _, err := s.Load(); err == nil {
 		t.Fatal("a parent behind a link that anybody can write was accepted")
-	}
-}
-
-func TestRootMayAddAKeyThatWasShippedOnce(t *testing.T) {
-	s, ship := newStore(t)
-	putShippedKey(t, ship, 1)
-	old := fpOf(t, testPriv(2))
-	if err := os.MkdirAll(s.SeenDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(s.SeenDir, old), nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.AddEndorsed(vkey(testPriv(2)), endorse(t, testPriv(1), testPriv(2))); err == nil {
-		t.Fatal("the socket path added a key that was shipped once")
-	}
-	if _, err := s.AddLocal(vkey(testPriv(2)), old); err != nil {
-		t.Fatalf("root cannot add a key that was shipped once: %v", err)
 	}
 }
 

@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/KingresDB/Kingres/kingres/verifier/internal/release"
@@ -135,8 +136,10 @@ type Config struct {
 	LockFile func(dir, name string) (unlock func(), err error)
 	// CopyWait is how long a request waits for its turn to copy before it answers E_BUSY.
 	CopyWait time.Duration
-	// Alive says whether a process exists; it tells a running install from one that died.
-	Alive func(pid int) bool
+	// Alive says whether the process with this id and this start time exists; it tells a running install from one that died (a process that reuses the id has
+	// another start time). ProcStart reads the start time of a process (an opaque text, empty when unknown).
+	Alive     func(pid int, start string) bool
+	ProcStart func(pid int) string
 	// InstallAudit receives the lines of installs and key changes (and nothing else), a file that refused requests never rotate; nil discards.
 	InstallAudit io.Writer
 	// Stat is the status of an open file; os.File.Stat when nil.
@@ -179,7 +182,10 @@ func New(c Config) *Helper {
 		c.CopyWait = 2 * time.Minute
 	}
 	if c.Alive == nil {
-		c.Alive = func(int) bool { return false }
+		c.Alive = func(int, string) bool { return false }
+	}
+	if c.ProcStart == nil {
+		c.ProcStart = func(int) string { return "" }
 	}
 	if c.Stat == nil {
 		c.Stat = func(f *os.File) (fs.FileInfo, error) { return f.Stat() }
@@ -227,16 +233,25 @@ func (h *Helper) Handle(ctx context.Context, peer Peer, req *Request, files []*o
 	a.Millis = h.c.Now().Sub(started).Milliseconds()
 	// every refusal is limited in rate, one line in LogInterval for each code (and the peer's uid for a foreign caller), so that a peer cannot fill the log or push the
 	// lines of an install out of it; the failure of an install that began is never limited (review N2)
-	if !resp.OK && resp.Code != CodeInstall && resp.Code != CodePostcheck {
-		kind := "refused-" + resp.Code
+	kind := ""
+	switch {
+	case a.replay:
+		// a replay of a request that is done is limited too, one line in the interval for each request key, and it is never an install line (review P1)
+		kind = "replay-" + a.RequestKey
+	case !resp.OK && resp.Code != CodeInstall && resp.Code != CodePostcheck:
+		kind = "refused-" + resp.Code
 		if resp.Code == CodePeer {
 			kind += "-" + itoa(peer.UID)
 		}
-		if h.limited(kind) {
+	}
+	if kind != "" {
+		skip, n := h.limited(kind)
+		if skip {
 			return resp
 		}
+		a.Suppressed = n
 	}
-	if installRelated(a.Op, resp) {
+	if !a.replay && installRelated(a.Op, resp) {
 		h.auditInstall(a)
 	} else {
 		h.audit(a)
@@ -257,6 +272,9 @@ func (h *Helper) handle(ctx context.Context, peer Peer, req *Request, files []*o
 	if peer.UID != uid {
 		return refuse(CodePeer, "the caller is not the service user")
 	}
+	// the keys that the installed package ships are remembered once the caller is known to be the service (review P9); a package script can also run
+	// "kingres-upgrade-helper keys record-shipped" (review P7)
+	_ = h.c.Keys.RecordShipped()
 	switch req.Op {
 	case OpStatus:
 		if len(files) != 0 {
@@ -454,6 +472,7 @@ func (h *Helper) pkg(ctx context.Context, req *Request, files []*os.File, a *aud
 			if rec.File != strings.Join(req.Files, ",") || rec.SHA256 != a.SHA256 {
 				return refuse(CodeRequestKey, "the request key was used for another set of files")
 			}
+			a.replay = true
 			return &Response{OK: true, Code: CodeOK, Message: "this request was done before", State: rec.State, Installed: rec.To}
 		case "running":
 			if h.stillRunning() {
@@ -490,7 +509,7 @@ func (h *Helper) pkg(ctx context.Context, req *Request, files []*os.File, a *aud
 	if !install {
 		err := withDeadline(h.c.CopyTimeout(total), func() error {
 			for i, f := range files {
-				sum, _, err := CopyHash(io.Discard, f, h.c.MaxFile)
+				sum, _, err := CopyHash(io.Discard, f, sizes[i])
 				if err != nil {
 					return err
 				}
@@ -570,7 +589,8 @@ func (h *Helper) checkState() error {
 			return err
 		}
 	}
-	return h.c.Keys.checkChain(h.c.StateDir)
+	_, err := h.c.Keys.checkChain(h.c.StateDir)
+	return err
 }
 
 // dirSize is the number of bytes of the regular files under dir.
@@ -644,6 +664,10 @@ func (h *Helper) install(ctx context.Context, req *Request, files []*os.File, si
 	}
 	defer runUnlock()
 	var paths []string
+	var copied atomic.Int64 // written by the copy, which can still run after its deadline
+	if r := h.copyBudget(); r != nil {
+		return r
+	}
 	err = withDeadline(h.c.CopyTimeout(total), func() error {
 		for i, f := range files {
 			if free, err := h.c.FreeBytes(h.c.StateDir); err != nil || free < uint64(sizes[i])+reserve {
@@ -654,7 +678,9 @@ func (h *Helper) install(ctx context.Context, req *Request, files []*os.File, si
 			if err != nil {
 				return err
 			}
-			sum, _, err := CopyHash(out, f, h.c.MaxFile)
+			// the bound is the size that Stat showed: a file that grows is cut there (review P10), not at the largest size a file may have
+			cw := &countWriter{w: out, n: &copied}
+			sum, _, err := CopyHash(cw, f, sizes[i])
 			if cerr := out.Sync(); err == nil {
 				err = cerr
 			}
@@ -675,6 +701,7 @@ func (h *Helper) install(ctx context.Context, req *Request, files []*os.File, si
 			f.Close()
 		}
 	})
+	h.copyOutcome(err == nil, copied.Load())
 	if r := h.copyFailure(err); r != nil {
 		return r
 	}
@@ -716,7 +743,7 @@ func (h *Helper) install(ctx context.Context, req *Request, files []*os.File, si
 	if err := h.writeRecord(rec); err != nil {
 		return refuse(CodeInternal, "the record of the request cannot be written")
 	}
-	if err := os.WriteFile(h.markerPath(), []byte(req.RequestKey+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(h.markerPath(), []byte(req.RequestKey+" "+itoa(os.Getpid())+" "+safeKind(h.c.ProcStart(os.Getpid()))+"\n"), 0o600); err != nil {
 		return refuse(CodeInternal, "the marker of the install cannot be written")
 	}
 	h.auditInstall(auditLine{Time: rec.Started, Op: "install-start", RequestKey: cleanLine(req.RequestKey), File: a.File, SHA256: a.SHA256, SignedBy: a.SignedBy, From: a.From, To: a.To, Code: "started"})
@@ -813,11 +840,15 @@ func (h *Helper) stillRunning() bool {
 		return false
 	}
 	f := strings.Fields(string(b))
-	if len(f) != 2 {
+	if len(f) != 2 && len(f) != 3 {
 		return false
 	}
+	start := ""
+	if len(f) == 3 {
+		start = f[2]
+	}
 	pid, err := strconv.Atoi(f[1])
-	return err == nil && h.c.Alive(pid)
+	return err == nil && h.c.Alive(pid, start)
 }
 
 // copySlot waits for the turn to copy (a lock of its own, polled for CopyWait) and returns its release.
@@ -1038,6 +1069,8 @@ type auditLine struct {
 	Code       string   `json:"code"`
 	Message    string   `json:"message,omitempty"`
 	Millis     int64    `json:"millis,omitempty"`
+	Suppressed int      `json:"suppressed,omitempty"` // lines of this kind that were left out since the last one
+	replay     bool     // the answer of a request that was done before: it goes to the audit log, never to the install log
 }
 
 // installRelated says that a line belongs to the install log: the lines of the operations that change the system and that did or began to.
@@ -1078,18 +1111,50 @@ func (h *Helper) audit(a auditLine) {
 // limited reports whether a line of this kind was written less than LogInterval ago, and if it was not, notes that one is written now. The helper is
 // one process per connection, so the time is kept in the mtime of a file of the state directory. Only the lines of refused and unreadable requests
 // are limited; the line of an install never is (review M5).
-func (h *Helper) limited(kind string) bool {
+func (h *Helper) limited(kind string) (bool, int) {
+	kind = safeKind(kind)
 	p := filepath.Join(h.c.StateDir, ".rate-"+kind)
+	counter := p + ".n"
 	now := h.c.Now()
 	if fi, err := os.Stat(p); err == nil && now.Sub(fi.ModTime()) < h.c.LogInterval && now.Sub(fi.ModTime()) >= 0 {
-		return true
+		n := readCount(counter) + 1
+		_ = os.WriteFile(counter, []byte(itoa(n)), 0o600)
+		return true, 0
 	}
+	suppressed := readCount(counter)
 	if err := os.MkdirAll(h.c.StateDir, 0o755); err == nil {
 		if os.WriteFile(p, nil, 0o600) == nil {
 			_ = os.Chtimes(p, now, now)
 		}
+		os.Remove(counter)
 	}
-	return false
+	return false, suppressed
+}
+
+// safeKind makes a request key or a code usable as a part of a file name.
+func safeKind(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.') {
+			b[i] = '_'
+		}
+	}
+	if len(b) > 120 {
+		b = b[:120]
+	}
+	return string(b)
+}
+
+func readCount(p string) int {
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return 0
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
 }
 
 // Hash is a helper of the tests and the command: the SHA-256 of b in hex.

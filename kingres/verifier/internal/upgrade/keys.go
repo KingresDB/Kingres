@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -19,7 +20,6 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/verifier/internal/edkey"
 	"github.com/KingresDB/Kingres/kingres/verifier/internal/release"
-	"github.com/KingresDB/Kingres/kingres/verifier/internal/safefile"
 	"github.com/KingresDB/Kingres/kingres/verifier/internal/signednote"
 )
 
@@ -120,78 +120,135 @@ func (s *KeyStore) checkOwner(fi fs.FileInfo) error {
 }
 
 // checkChain refuses a directory whose parents are not directories of root that nobody else can write: a user who can rename a parent can take the
-// key directory away (review L7). It walks from the directory up to the root.
-func (s *KeyStore) checkChain(dir string) error {
-	// the real path first: a link in the path is followed and the directories it leads through are the ones that are checked (review N4)
-	real, err := filepath.EvalSymlinks(filepath.Clean(dir))
+// key directory away (review L7). A link in the path is followed (review N4), the directories of the real path and the directories that hold a link
+// are all checked (review P5), and the real path is returned: the later opens use it, not the name with the link.
+func (s *KeyStore) checkChain(dir string) (string, error) {
+	clean := filepath.Clean(dir)
+	real, err := filepath.EvalSymlinks(clean)
 	if err != nil {
-		return fmt.Errorf("%w: %s: %v", ErrKeyFile, dir, err)
+		return "", fmt.Errorf("%w: %s: %v", ErrKeyFile, dir, err)
 	}
-	for d := real; ; d = filepath.Dir(d) {
-		fi, err := os.Lstat(d)
-		if err != nil {
-			return fmt.Errorf("%w: %s: %v", ErrKeyFile, d, err)
-		}
-		if !fi.IsDir() {
-			return fmt.Errorf("%w: %s is not a directory", ErrKeyFile, d)
-		}
-		if err := s.checkOwner(fi); err != nil {
-			return fmt.Errorf("%w: %s: %v", ErrKeyFile, d, err)
-		}
-		if p := filepath.Dir(d); p == d {
-			return nil
+	for _, start := range []string{real, clean} {
+		for d := start; ; d = filepath.Dir(d) {
+			fi, err := os.Lstat(d)
+			if err != nil {
+				return "", fmt.Errorf("%w: %s: %v", ErrKeyFile, d, err)
+			}
+			if fi.Mode()&os.ModeSymlink == 0 { // a link is judged by what it leads to, which the walk of the real path covers; its parent is walked here
+				if !fi.IsDir() {
+					return "", fmt.Errorf("%w: %s is not a directory", ErrKeyFile, d)
+				}
+				if err := s.checkOwner(fi); err != nil {
+					return "", fmt.Errorf("%w: %s: %v", ErrKeyFile, d, err)
+				}
+			}
+			if p := filepath.Dir(d); p == d {
+				break
+			}
 		}
 	}
+	return real, nil
 }
 
-// readDir lists the key files of dir. The directory of the added keys that does not exist is an empty one (nothing was added yet); the directory of the shipped keys must exist: a package that is installed has it, and a set that silently shrinks is not accepted (review L7).
-func (s *KeyStore) readDir(dir string, mustExist bool) ([]string, error) {
+// Limits of a key directory: key files (and the other names) at most maxKeyEntries, markers of retirement at most maxMarkers (they are not counted
+// with the key files, so a flood of markers cannot make the directory unreadable, review P8).
+const (
+	maxKeyEntries = 256
+	maxMarkers    = 1024
+	// maxUnknownMarkers is how many retirements of keys that are not in the set the helper keeps (a statement for an unknown fingerprint is a marker).
+	maxUnknownMarkers = 64
+)
+
+// readDir lists the key files of dir and returns the real path of the directory, which the caller uses to read the files. The directory of the added keys
+// that does not exist is an empty one (nothing was added yet); the directory of the shipped keys must exist: a package that is installed has it, and a set
+// that silently shrinks is not accepted (review L7). The directory is opened once, by its real path, and the opened handle is checked: the same object
+// that was checked, owned by root (review P5).
+func (s *KeyStore) readDir(dir string, mustExist bool) (string, []string, error) {
 	fi, err := os.Lstat(dir)
 	if errors.Is(err, fs.ErrNotExist) && !mustExist {
-		return nil, nil
+		return dir, nil, nil
 	}
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("%w: %s does not exist", ErrKeyFile, dir)
+		return "", nil, fmt.Errorf("%w: %s does not exist", ErrKeyFile, dir)
 	}
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	if !fi.IsDir() {
-		return nil, fmt.Errorf("%w: %s is not a directory", ErrKeyFile, dir)
+		return "", nil, fmt.Errorf("%w: %s is not a directory", ErrKeyFile, dir)
 	}
-	if err := s.checkChain(dir); err != nil {
-		return nil, err
-	}
-	ents, err := os.ReadDir(dir)
+	real, err := s.checkChain(dir)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
-	if len(ents) > 256 {
-		return nil, fmt.Errorf("%w: %s holds more than 256 entries", ErrKeyFile, dir)
+	f, err := os.Open(real)
+	if err != nil {
+		return "", nil, err
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil {
+		return "", nil, err
+	}
+	lfi, err := os.Lstat(real)
+	if err != nil || !os.SameFile(opened, lfi) || !opened.IsDir() {
+		return "", nil, fmt.Errorf("%w: %s changed while it was checked", ErrKeyFile, dir)
+	}
+	if err := s.checkOwner(opened); err != nil {
+		return "", nil, fmt.Errorf("%w: %s: %v", ErrKeyFile, dir, err)
+	}
+	ents, err := f.ReadDir(-1)
+	if err != nil {
+		return "", nil, err
 	}
 	var names []string
+	others, markers := 0, 0
 	for _, e := range ents {
+		if strings.HasSuffix(e.Name(), ".retired") {
+			markers++
+		} else {
+			others++
+		}
 		names = append(names, e.Name())
 	}
+	if others > maxKeyEntries || markers > maxMarkers {
+		return "", nil, fmt.Errorf("%w: %s holds too many entries", ErrKeyFile, dir)
+	}
 	sort.Strings(names)
-	return names, nil
+	return real, names, nil
 }
 
-// readFile reads one file of a key directory: owned by root, not a link, regular, small.
+// readFile reads one file of a key directory (a path below the real path of a directory that readDir returned): a regular file, opened without following
+// a link, and the opened descriptor is the object that was checked: the same file, owned by root, not writable by others, small (review P5).
 func (s *KeyStore) readFile(path string) ([]byte, error) {
-	fi, err := os.Lstat(path)
+	lfi, err := os.Lstat(path)
 	if err != nil {
 		return nil, err
 	}
-	if !fi.Mode().IsRegular() {
+	if !lfi.Mode().IsRegular() {
 		return nil, fmt.Errorf("%w: %s is not a regular file", ErrKeyFile, path)
+	}
+	if err := s.checkOwner(lfi); err != nil {
+		return nil, fmt.Errorf("%w: %s: %v", ErrKeyFile, path, err)
+	}
+	f, err := openNoFollow(path)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s: %v", ErrKeyFile, path, err)
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() || !os.SameFile(fi, lfi) {
+		return nil, fmt.Errorf("%w: %s changed while it was checked", ErrKeyFile, path)
 	}
 	if err := s.checkOwner(fi); err != nil {
 		return nil, fmt.Errorf("%w: %s: %v", ErrKeyFile, path, err)
 	}
-	b, err := safefile.ReadArg(path, maxKeyFile)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %s: %v", ErrKeyFile, path, err)
+	if fi.Size() > maxKeyFile {
+		return nil, fmt.Errorf("%w: %s is larger than %d bytes", ErrKeyFile, path, maxKeyFile)
+	}
+	b, err := io.ReadAll(io.LimitReader(f, maxKeyFile+1))
+	if err != nil || len(b) > maxKeyFile {
+		return nil, fmt.Errorf("%w: %s cannot be read", ErrKeyFile, path)
 	}
 	return b, nil
 }
@@ -242,7 +299,7 @@ func (s *KeyStore) loadAll() ([]KeyInfo, []string, error) {
 	byFP := map[string]*KeyInfo{}
 	var order []string
 	load := func(dir, source string) error {
-		names, err := s.readDir(dir, source == SourceShipped)
+		real, names, err := s.readDir(dir, source == SourceShipped)
 		if err != nil {
 			return err
 		}
@@ -256,7 +313,7 @@ func (s *KeyStore) loadAll() ([]KeyInfo, []string, error) {
 				continue
 			}
 			fp, kind := m[1], m[2]
-			b, err := s.readFile(filepath.Join(dir, n))
+			b, err := s.readFile(filepath.Join(real, n))
 			if err != nil {
 				return err
 			}

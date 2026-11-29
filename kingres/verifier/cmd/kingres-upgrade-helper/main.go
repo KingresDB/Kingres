@@ -117,12 +117,16 @@ func installLog(errw io.Writer) io.Writer {
 	if err := os.MkdirAll(stateDir, 0o755); err != nil {
 		return nil
 	}
-	f, err := upgrade.OpenAudit(filepath.Join(stateDir, "install.log"), 4<<20, 8, func() (func(), error) { return upgrade.LockFile(stateDir, "install.rotate") })
-	if err != nil {
+	w := upgrade.ReopenWriter{Open: func() (*os.File, error) {
+		return upgrade.OpenAudit(filepath.Join(stateDir, "install.log"), 4<<20, 8, func() (func(), error) { return upgrade.LockFile(stateDir, "install.rotate") })
+	}}
+	if f, err := w.Open(); err != nil {
 		fmt.Fprintln(errw, "kingres-upgrade-helper: the install log cannot be opened:", err)
 		return nil
+	} else {
+		f.Close()
 	}
-	return f
+	return w
 }
 
 func serve(errw io.Writer) int {
@@ -135,8 +139,6 @@ func serve(errw io.Writer) int {
 		fmt.Fprintln(errw, "kingres-upgrade-helper:", err)
 		return 1
 	}
-	// the keys that this package ships are remembered at every start, not only at an install (review N6)
-	_ = keyStore().RecordShipped()
 	conn, err := upgrade.ConnFromSystemd()
 	if err != nil {
 		fmt.Fprintln(errw, "kingres-upgrade-helper:", err)
@@ -146,7 +148,7 @@ func serve(errw io.Writer) int {
 		StateDir: stateDir, Keys: keyStore(), Mgr: mgr,
 		ExpectedUID: upgrade.ServiceUID, Lock: upgrade.LockDir, FreeBytes: upgrade.FreeBytes,
 		Audit: audit(errw), InstallAudit: installLog(errw), Version: version, LogInterval: 10 * time.Second,
-		LockFile: upgrade.LockFile, Alive: upgrade.ProcessAlive,
+		LockFile: upgrade.LockFile, Alive: upgrade.ProcessAlive, ProcStart: upgrade.ProcStart,
 	})
 	h.ServeConn(context.Background(), conn)
 	return 0
@@ -171,6 +173,15 @@ func runKeys(store *upgrade.KeyStore, args []string, in io.Reader, out, errw, au
 		defer unlock()
 	}
 	switch args[0] {
+	case "record-shipped":
+		// for the postinst of a package: the keys that the installed package ships are written down, so that a later package that drops one cannot have it
+		// brought back by an old endorsement (review P7)
+		if err := store.RecordShipped(); err != nil {
+			fmt.Fprintln(errw, "kingres-upgrade-helper keys record-shipped:", err)
+			return 1
+		}
+		fmt.Fprintln(out, "recorded")
+		return 0
 	case "list":
 		keys, err := store.Load()
 		if err != nil {

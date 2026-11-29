@@ -224,6 +224,9 @@ func (s *KeyStore) RetireSigned(fingerprint string, statement []byte) error {
 	}
 	err = s.Retire(fingerprint, "statement")
 	if errors.Is(err, ErrKeyUnknown) {
+		if s.unknownMarkers() >= maxUnknownMarkers {
+			return ErrKeyUnknown // the helper keeps a bounded number of retirements of keys it does not know (review P8)
+		}
 		// a retirement of a key that is not in the set is kept as a marker, so that an endorsement of it shown later is refused (review N9)
 		if werr := s.writeNew(fingerprint+".retired", []byte("retired: "+s.now().Format(time.RFC3339)+"\nby: statement\n")); werr != nil && !errors.Is(werr, ErrKeyExists) {
 			return werr
@@ -249,4 +252,25 @@ func (s *KeyStore) Unretire(fingerprint string) error {
 		return err
 	}
 	return nil
+}
+
+// unknownMarkers counts the markers of retirement in the added directory that belong to no key of the set.
+func (s *KeyStore) unknownMarkers() int {
+	ents, err := os.ReadDir(s.AddedDir)
+	if err != nil {
+		return 0
+	}
+	keys := map[string]bool{}
+	var markers []string
+	for _, e := range ents {
+		if fp, ok := strings.CutSuffix(e.Name(), ".key"); ok {
+			keys[fp] = true
+		}
+	}
+	for _, e := range ents {
+		if fp, ok := strings.CutSuffix(e.Name(), ".retired"); ok && !keys[fp] {
+			markers = append(markers, fp)
+		}
+	}
+	return len(markers)
 }
