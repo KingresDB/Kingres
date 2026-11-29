@@ -92,6 +92,144 @@ None of `architecture.md`. Of the design: the hook order with other extensions (
 ### Still open
 
 Phase 15 after this branch: the table-level rules of the classes (increment 3), the lock enforcement in `kingres_timepart`, `kingres_columnar`, `kingres_ledger` and `kingres_sketch`, the standby package check at registration and `extension_library_not_loaded` / `preload_differs` in `check_cluster`, the packaging of real extensions (recipes, digests, the copy step in `build-deb.sh` and the `Dockerfile`, `test-deb` and `test-image`), the pushdown for third-party extensions (increments 8 and 9), the operator guide (increment 10), reading `kingres.feature_set` in `getDatabaseFeatureSet`, a cluster test with kingresd over three servers, and the list of extensions that the owner approves.
+## 2026-11-29 (branch kingres-18): the last open point of phase 19 is decided
+
+### What was done
+
+- The project owner decided U8 on 2026-11-29: a release key that is not endorsed by a key the cluster already trusts does not take effect from the console alone; it needs a local step run as root on each server, and the console says so. An endorsed key is added from the console and takes effect through the helper. The reason is that otherwise an administrator session would be equivalent to root on every server. Phase 19 (task 4: the pending state and the local command; task 14: the tests) and [ADR 0037](adr/0037-the-cluster-trusts-a-set-of-release-keys-rotated-in-the-standard-way-and-added-by-an-administrator.md) are updated. Phase 19 has no open decision of the owner left; the length of the overlap of two release keys is a point of the release process, and the design and the review of the helper come before code.
+
+### How it was verified
+
+- Nothing was built or run.
+
+### Core patches
+
+None.
+
+---
+
+## 2026-11-29 (branch kingres-18): the owner decides phase 19; ADRs 0035 to 0037
+
+### What was done
+
+- The project owner decided on 2026-11-29: the package comes from the GitHub releases of the project (U1); a small root-owned helper installs only packages signed by a trusted release key (U2); the pause of writes is measured first and a switchover between versions waits for a test (U3); the stop state is defined and tested first and no rollback is promised in 0.3.0 (U4); an upgrade starts only at an administrator's request (U5); a cluster without outbound access is upgraded by upload of the same signed files (U6); the release key is rotated in the standard way and added by an administrator (U7). Phase 19 in [architecture.md](architecture.md) is rewritten (15 tasks) and the status row of `kingres/README.md` says what is decided.
+- ADRs written now, because [dev/documentation.md](dev/documentation.md) says that a recommendation becomes a decision when an ADR records it: [0035](adr/0035-a-cluster-upgrade-takes-its-package-from-github-releases-or-an-upload-and-starts-only-at-an-administrators-request.md) (source, no automatic start, upload), [0036](adr/0036-a-root-owned-helper-installs-only-packages-signed-by-a-trusted-release-key.md) (the helper; the detailed design and an independent review come before code) and [0037](adr/0037-the-cluster-trusts-a-set-of-release-keys-rotated-in-the-standard-way-and-added-by-an-administrator.md) (the key set, rotation, endorsement). The numbers 0035 to 0037 are free on every branch (the highest number on any branch is 0034; 0029 is on the unmerged `p15-*` branches and is not reused).
+
+### How it was verified
+
+- Nothing was built or run. Read: the Debian unit (`kingres/packaging/deb/kingres.service`, `User=kingres`) and `make-rpm.sh`, which copies that unit into the RPM; `kingres/docs/dev/releases.md` and `kingres/packaging/README.md` for the asset names and the signed `kingres-SHA256SUMS` and its note; `kingres/verifier/README.md` for the release key. The release key that signs the sums note is the release key of the verifier, `kingres-verify-release`. Its public key is published in the verifier README and the wiki and is not shipped in the installed product; the package ships only the verifier binary.
+
+### Needs-verification items
+
+- The details of the key rotation (the overlap, the endorsement statement) are a design to be confirmed in the review.
+
+### Decisions and deviations
+
+- The decisions U1 to U7 above. Open: U8, whether a key that is not endorsed may be added from the console alone (recommended: no, a local root step).
+
+### Still open
+
+- U8; the length of the overlap of two release keys (a point of the release process); the design and the review of the helper.
+
+### Core patches
+
+None.
+
+---
+
+## 2026-11-29 (branch kingres-18): phase 19 in the roadmap, upgrade of a cluster from the console
+
+### What was done
+
+- Phase 19, "upgrade of a cluster from the console", in [architecture.md](architecture.md), a row in the status table of `kingres/README.md` (planned for release 0.3.0, built in parallel, not designed in detail, not built) and a pointer in [guide/upgrade.md](guide/upgrade.md). Twelve tasks, open decisions U1 to U4. The number 19 is free: no document and no branch uses "phase 19".
+- Facts the phase depends on, read from the files: `kingresd` runs as the user `kingres` (`kingres/packaging/deb/kingres.service`: `User=kingres`, `NoNewPrivileges=yes`, empty `CapabilityBoundingSet` and `AmbientCapabilities`, `ProtectSystem=strict`), so a package installation from the console needs a privilege design (task 6), which will need an ADR. The release signs the sums file `kingres-SHA256SUMS` from 0.1.1 on, not each package.
+
+### How it was verified
+
+- Nothing was built or run. The statements about the upgrade were checked against `kingres/docs/guide/upgrade.md`, which wins over any other page.
+
+### Needs-verification items
+
+- Whether the phase needs a SQL object (it probably does not) and whether a planned switchover between two versions can be made safe are open.
+
+### Decisions and deviations
+
+- None. U1 to U4 are the owner's.
+
+### Still open
+
+- The content of release 0.3.0 is not defined in the repository; this phase is the first item assigned to it.
+
+### Core patches
+
+None.
+
+---
+
+## 2026-11-29 (branch kingres-18): phases 17 and 18 in the roadmap; the contrib sentence of the packaging README
+
+### What was done
+
+- Phase 17, "benchmarking, chaos testing and performance", scheduled after release 0.3.0, and phase 18, "ledger: trust anchors completed", in [architecture.md](architecture.md), with rows in the status table of `kingres/README.md`. Phase 17 has three parts on one cluster rig (benchmarks against one server and a Patroni cluster, performance work, chaos testing) and lists the open decisions B1 to B4 and C-a to C-d. Phase 18 gives each of the four ledger gaps one home: gaps 1 and 2 are tasks of phase 18, gap 3 stays in step 24 of phase 7, gap 4 in phase 8.
+- Phase 17 lists the measurements of a bucket move as explicit tasks (W7, task 3a) and the faults at each of the five phases of a move among the nemeses. The only measurement of a move in the repository is a test run of `t/027_move_under_load.pl` in the phase 4 design (about 0.2 s per move, 1.6 s with a lock cycle, one machine, an assertion build); the WAL, the disk and the effect on throughput are not measured.
+- Phase 17, task 3b, makes the analytics measurements explicit (a hybrid workload on a time-partitioned table, columnar against row storage, the cost of a conversion, sketches, time partitioning) and lists the owner decision B5. No recorded measurement of `kingres_columnar` was found (`perf.sh` has no results in the work log, the reviews, the designs or the changelog). The header comment of `contrib/kingres_columnar/perf/perf.sh` said the columnar table has no parallel scan; the README has one (section "Parallel scan"), and the script reads the columnar table serially, so the comment now says that (a comment only).
+- The status row of phase 7 in `kingres/README.md` now says that the check `anchors` of a ledger verification and the scheduled audit of the publication are not built; it said "done, except step 24". `kingres/docs/guide/limitations.md` has pointers to both phases.
+- `kingres/packaging/README.md` no longer says that all contrib modules are built. `sepgsql` is not built (`contrib/sepgsql/meson.build` builds nothing without SELinux, and `-Dselinux=disabled`) and `xml2` is built without its XSLT function (`contrib/xml2/xslt_proc.c`, `-Dlibxslt=disabled`). This was read from the build files and not from a package listing.
+
+### How it was verified
+
+- Nothing was built or run. The status of release 0.2.0 and 0.3.0: no document of `kingres-18` defines their content. The count of cluster test files (92 in `clustertest`, 26 of them by name on failover, leases, fencing, standbys and faults; 22 of 247 TAP tests of `kingres_shard` on standbys, promotion, failover and switchover) was made with `ls` and name patterns. `Isolate` was read in `clustertest/faults.go` and `internal/fault/fault.go`: it blocks calls of `kingresd` to peers (`peerclient`) and from them (`internalapi`); from the code it does not cut PostgreSQL replication or client connections.
+- No numbers were measured.
+
+### Needs-verification items
+
+- The names of the failover-related files were counted by pattern, not by reading each file.
+
+### Decisions and deviations
+
+- None. The open decisions are the owner's.
+- `limitations.md` says that a failure during a rebalance is not tested on a cluster. `rebalance_failover_test.go` (a failover, a switchover and a map group failover during one bucket move) and `t/054_failover_move.pl` exist, so one move is tested and a whole rebalance is not; the sentence was not changed, a clarifying sentence was added.
+
+### Still open
+
+- The content of releases 0.2.0 and 0.3.0 is not defined. D1 to D6 of phase 16, B1 to B4 and C-a to C-d of phase 17, L1 and L2 of phase 18.
+
+### Core patches
+
+None.
+
+---
+
+## 2026-11-29 (branch kingres-18): phase 16 in the roadmap, build options and extension packages
+
+### What was done
+
+- A new roadmap phase, 16, in [architecture.md](architecture.md) ("Phase 16: build options of the released packages and extension packages"), and a row in the status table of `kingres/README.md`. The pointer was added to the build-options sentence of [guide/limitations.md](guide/limitations.md). Phase 16 takes two causes of ecosystem incompatibility that come from packaging: the options the packages are built with (JIT, LDAP, GSSAPI, PAM, NLS, PL/Python, PL/Perl, PL/Tcl; each with the reason it is off, the cost, the package it would live in, the test, an order) and what phase 15 leaves open (extension packages for the RPM targets, a `kingres-dev` package). Six open decisions for the owner (D1 to D6) are listed with a recommendation each.
+- Out of scope, as the owner asked: the rules of distributed tables and backup tooling.
+- The number 16 is free: no document of `kingres-18` and no local or remote branch uses "phase 16".
+
+### How it was verified
+
+- The reasons for each option were read in `kingres/packaging/build/build.sh` (`meson_opts` and the comment above it) and `kingres/packaging/README.md` ("What is not included"). What is on `kingres-18` of phase 15 was read from the roadmap paragraph, this log and the file tree; the design and the packaging of phase 15 were read in the local branches `p15-design` and `p15-pkg`, which are not merged. Nothing was built or run; sizes and dependency lists are not measured.
+
+### Needs-verification items
+
+- Size and dependencies of each option are not measured. `kingres/packaging/README.md` says "all contrib modules" are built and that nothing in `meson_opts` leaves one out; `contrib/sepgsql/meson.build` builds nothing without SELinux, and `-Dselinux=disabled`, so `sepgsql` is not in the package. This was read from the build files, not from a package listing.
+
+### Decisions and deviations
+
+- None. The phase is a plan; D1 to D6 are the owner's.
+
+### Still open
+
+- D1 to D6 of the phase. The text of `packaging/README.md` on "all contrib modules" should be corrected when the package contents are listed.
+
+### Core patches
+
+None.
+
+---
+
 ## 2026-11-28 (branch rpm-more): the RPM for the RHEL 10 family and Fedora
 
 ### What was done
