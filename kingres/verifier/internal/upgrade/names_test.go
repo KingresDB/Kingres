@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package upgrade
+
+import "testing"
+
+func TestDebNames(t *testing.T) {
+	ok := map[string]Pkg{
+		"kingres_0.2.0+pg18-1_amd64.deb":     {Name: "kingres", Major: 18, Version: Version{0, 2, 0, ""}, Revision: 1},
+		"kingres_10.20.30+pg19-12_amd64.deb": {Name: "kingres", Major: 19, Version: Version{10, 20, 30, ""}, Revision: 12},
+	}
+	for n, want := range ok {
+		got, err := ParseDebName(n)
+		if err != nil || got != want {
+			t.Errorf("%s: %+v %v", n, got, err)
+		}
+	}
+	bad := []string{
+		"", "kingres_0.2.0+pg18-1_amd64.deb ", " kingres_0.2.0+pg18-1_amd64.deb", "../kingres_0.2.0+pg18-1_amd64.deb", "/kingres_0.2.0+pg18-1_amd64.deb",
+		"kingres_0.2.0+pg18-1_arm64.deb", "kingres_0.2.0+pg18-1_amd64.rpm", "kingres_0.2+pg18-1_amd64.deb", "kingres_0.2.0-rc1+pg18-1_amd64.deb",
+		"kingres_00.2.0+pg18-1_amd64.deb", "kingres_0.2.0+pg18-0_amd64.deb", "kingres_0.2.0+pg18-01_amd64.deb", "kingres_0.2.0+pg1-1_amd64.deb",
+		"kingres_0.2.0+pg18-1_amd64.deb\n", "kingres_0.2.0+pg18-1_amd64.deb\x00", "kingres_99999.2.0+pg18-1_amd64.deb", "Kingres_0.2.0+pg18-1_amd64.deb",
+		"kingres-pg18-0.2.0-1.el9.x86_64.rpm", "-kingres_0.2.0+pg18-1_amd64.deb",
+	}
+	for _, n := range bad {
+		if _, err := ParseDebName(n); err == nil {
+			t.Errorf("%q was accepted", n)
+		}
+	}
+}
+
+func TestRPMNames(t *testing.T) {
+	got, err := ParseRPMName("kingres-pg19-0.2.0-3.fc45.x86_64.rpm")
+	if err != nil || got != (Pkg{Name: "kingres-pg19", Major: 19, Version: Version{0, 2, 0, ""}, Revision: 3, Dist: ".fc45"}) {
+		t.Fatalf("%+v %v", got, err)
+	}
+	for _, n := range []string{
+		"kingres-pg18-0.2.0-1.el9.aarch64.rpm", "kingres-pg18-0.2.0-1.x86_64.rpm", "kingres-pg18-0.2.0-1.el9.x86_64.rpm.sig", "kingres-pg18-pgvector-0.8.7-1.el9.x86_64.rpm",
+		"kingres-pg18-0.2.0~rc1-1.el9.x86_64.rpm", "kingres-pg18-0.2.0-1.suse15.x86_64.rpm", "kingres-pg18-0.2.0-1.el9.x86_64.rpm\n", "kingres_0.2.0+pg18-1_amd64.deb",
+	} {
+		if _, err := ParseRPMName(n); err == nil {
+			t.Errorf("%q was accepted", n)
+		}
+	}
+}
+
+func TestInstalledVersions(t *testing.T) {
+	p, err := ParseDebInstalled("0.2.0-rc1+pg18-2")
+	if err != nil || p.Version != (Version{0, 2, 0, "rc1"}) || p.Revision != 2 || p.Major != 18 {
+		t.Fatalf("%+v %v", p, err)
+	}
+	if _, err := ParseDebInstalled("1:0.2.0+pg18-1"); err == nil {
+		t.Fatal("an epoch was accepted")
+	}
+	r, err := ParseRPMInstalled("kingres-pg18", "0.2.0~rc1", "1.el9")
+	if err != nil || r.Version.Pre != "rc1" || r.Dist != ".el9" {
+		t.Fatalf("%+v %v", r, err)
+	}
+	for _, c := range [][3]string{{"kingres", "0.2.0", "1.el9"}, {"kingres-pg20", "0.2.0", "1.el9"}, {"kingres-pg18", "0.2", "1.el9"}, {"kingres-pg18", "0.2.0", "1"}} {
+		if _, err := ParseRPMInstalled(c[0], c[1], c[2]); err == nil {
+			t.Errorf("%v was accepted", c)
+		}
+	}
+}
+
+func TestNewer(t *testing.T) {
+	mk := func(a, b, c int, pre string, rev int) Pkg { return Pkg{Version: Version{a, b, c, pre}, Revision: rev} }
+	cases := []struct {
+		inst, cand Pkg
+		want       bool
+	}{
+		{mk(0, 1, 0, "", 1), mk(0, 2, 0, "", 1), true},
+		{mk(0, 1, 9, "", 1), mk(0, 2, 0, "", 1), true},
+		{mk(0, 2, 0, "", 1), mk(0, 2, 0, "", 2), true},
+		{mk(0, 2, 0, "", 1), mk(0, 2, 0, "", 1), false}, // the same: a reinstall
+		{mk(0, 2, 0, "", 2), mk(0, 2, 0, "", 1), false},
+		{mk(0, 3, 0, "", 1), mk(0, 2, 9, "", 9), false}, // a downgrade
+		{mk(1, 0, 0, "", 1), mk(0, 9, 9, "", 9), false},
+		{mk(0, 2, 0, "rc1", 1), mk(0, 2, 0, "", 1), true}, // a build that is not a release gives way to the release
+		{mk(0, 2, 0, "rc1", 1), mk(0, 2, 0, "", 1), true},
+		{mk(0, 2, 0, "", 1), mk(0, 2, 0, "rc1", 5), false},
+		{mk(0, 2, 0, "rc1", 1), mk(0, 2, 0, "rc2", 1), false}, // two suffixes: no claim
+	}
+	for i, c := range cases {
+		if got := Newer(c.inst, c.cand); got != c.want {
+			t.Errorf("case %d: %+v -> %+v: %v", i, c.inst, c.cand, got)
+		}
+	}
+}
