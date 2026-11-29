@@ -296,31 +296,6 @@ flow_check_extensions "package"
 # ---------------------------------------------------------------- the bundled third-party extensions
 # pgvector, pg_cron and pgaudit are part of the package (ADR 0029).  A target whose digests are not in the registry builds none, and then
 # nothing of this is run (said so, not skipped silently); release.sh refuses such a target unless it was named on purpose.
-ext_task_state=""
-ext_known_reason="kingresd: a preload change on a one-server install fails with 'this server has no managed instance' (a control-plane defect, open); check-bundled.sh above shows the libraries load"
-# ext_task_known DESCRIPTION TASK SECONDS: the task ends done.  The ONE failure that is a KNOWN defect rather than a failure of the package is the answer
-# "this server has no managed instance" of the step that checks the libraries; any other end of the task (another error, cancelled, still running) is a FAIL.
-ext_task_known() {
-    local s="" _ body
-    for _ in $(seq 1 $(($3 * 2))); do
-        s="$(flow_task_state "$2")"
-        case "${s}" in done | failed | cancelled) break ;; esac
-        sleep 0.5
-    done
-    ext_task_state="${s}"
-    if [ "${s}" = done ]; then pass "$1"; return; fi
-    body="$(api_body "$(api GET "/tasks/$2")")"
-    if [ "${s}" = failed ] && grep -q '"message":"this server has no managed instance"' <<<"${body}"; then
-        ext_task_state=known
-        check_known "$1" "${ext_known_reason}" false
-    else
-        fail "$1 (task $2 is '${s}'): $(sed -n 's/.*"error":\({[^}]*}\).*/\1/p' <<<"${body}" | cut -c1-300)"
-    fi
-}
-# ext_ck DESCRIPTION COMMAND...: a check that needs the preload change to have happened; it is KNOWN only after the known answer above
-ext_ck() {
-    if [ "${ext_task_state}" = known ]; then check_known "$1" "${ext_known_reason}" "${@:2}"; else check "$@"; fi
-}
 note "the bundled third-party extensions (pgvector, pg_cron, pgaudit)"
 if x test -d /opt/kingres/extensions; then
     # the files, the digests of the registry for this target's platform, the links, the documents, and a throw-away server of the package that
@@ -379,18 +354,18 @@ if x test -d /opt/kingres/extensions; then
     out="$(api PUT /cluster/preload '{"libraries":["pgaudit","pg_cron"],"restart":true,"acknowledgeDowntime":true}')"
     case "$(api_code "${out}")" in 200 | 201 | 202) pass "kingresd: the preload list gets pgaudit and pg_cron, with the restart" ;; *) fail "preload: $(api_code "${out}") $(api_body "${out}" | cut -c1-200)" ;; esac
     pt="$(api_body "${out}" | sed -n 's/.*"taskId":\([0-9]*\).*/\1/p; s/^{"id":\([0-9]*\),.*/\1/p' | head -1)"
-    [ -z "${pt}" ] || ext_task_known "the task of the preload change is done" "${pt}" 300
+    [ -z "${pt}" ] || flow_wait_task "the task of the preload change is done" "${pt}" 300
     wait_for "the database answers after the preload restart" 120 db_up
-    ext_ck "the server preloads pgaudit and pg_cron" sh_ 'PGPASSWORD="$1" kingres-psql -X -h 127.0.0.1 -U "$2" -d postgres -Atc "show shared_preload_libraries" | grep -q pgaudit' _ "${FLOW_PASSWORD}" "${FLOW_ADMIN}"
-    ext_ck "pg_cron is preloaded too" sh_ 'PGPASSWORD="$1" kingres-psql -X -h 127.0.0.1 -U "$2" -d postgres -Atc "show shared_preload_libraries" | grep -q pg_cron' _ "${FLOW_PASSWORD}" "${FLOW_ADMIN}"
+    check "the server preloads pgaudit and pg_cron" sh_ 'PGPASSWORD="$1" kingres-psql -X -h 127.0.0.1 -U "$2" -d postgres -Atc "show shared_preload_libraries" | grep -q pgaudit' _ "${FLOW_PASSWORD}" "${FLOW_ADMIN}"
+    check "pg_cron is preloaded too" sh_ 'PGPASSWORD="$1" kingres-psql -X -h 127.0.0.1 -U "$2" -d postgres -Atc "show shared_preload_libraries" | grep -q pg_cron' _ "${FLOW_PASSWORD}" "${FLOW_ADMIN}"
     pl="$(api POST /databases/shop/extensions/pgaudit/switch-plan '{"state":"on"}')"
-    ext_ck "kingresd: with the library loaded the plan of pgaudit no longer says it is not preloaded (the required setting is what is left)" sh_ \
+    check "kingresd: with the library loaded the plan of pgaudit no longer says it is not preloaded (the required setting is what is left)" sh_ \
         '! grep -q libraryNotPreloaded <<<"$1" && ! grep -q filesDiffer <<<"$1" && ! grep -q filesMissing <<<"$1"' _ "$(api_body "${pl}")"
     check "the extension pgaudit is available in the server that loaded its library" psql_run -d postgres -Atc "select 1 from pg_available_extensions where name = 'pgaudit'"
     # back to the state before, so that what follows (restarts, upgrade, removal) is the same as without extensions
     out="$(api PUT /cluster/preload '{"libraries":[],"restart":true,"acknowledgeDowntime":true}')"
     pt="$(api_body "${out}" | sed -n 's/.*"taskId":\([0-9]*\).*/\1/p; s/^{"id":\([0-9]*\),.*/\1/p' | head -1)"
-    [ -z "${pt}" ] || ext_task_known "the preload list is as it was" "${pt}" 300
+    [ -z "${pt}" ] || flow_wait_task "the preload list is as it was" "${pt}" 300
     wait_for "the database answers after the second preload restart" 120 db_up
 else
     # A package without the extension files is only right for a target whose registry has no set (the registry of the tested tree decides, by the
