@@ -20,7 +20,7 @@ import (
 // be switched on through the API on such an install.
 
 // singleServerPreload makes a one-server cluster without the internal API; restartFirst restarts kingresd between the setup and the first call.
-func singleServerPreload(t *testing.T, restartFirst bool) {
+func singleServerPreload(t *testing.T, restartFirst, noSharding bool) {
 	t.Helper()
 	hook := os.Getenv("KINGRES_TEST_PRELOAD_LIBRARY") != ""
 	if !hook && os.Getenv("KINGRES_TEST_REAL_EXTENSIONS") == "" {
@@ -34,7 +34,12 @@ func singleServerPreload(t *testing.T, restartFirst bool) {
 	n := c.Leader()
 	n.Extra = []string{"-internal-listen="}
 	n.Start()
-	n.InitCluster("single-preload")
+	if noSharding {
+		// No kingres_shard: the catalog of the instances (kingres.node) does not exist, the order of the restarts is this server's own instances.
+		n.InitClusterWith("single-preload", map[string]any{"features": map[string]any{"sharding": false, "ledger": false}})
+	} else {
+		n.InitCluster("single-preload")
+	}
 	if ov := n.Expect(200, "GET", "/cluster", nil); hook && (ov["unsupported"] != true || !strings.Contains(fmt.Sprint(ov["unsupportedReasons"]), "built for the tests")) {
 		t.Skip("the kingresd of this run was not built with the tag kingres_testhooks (run-integration.ps1 does)")
 	}
@@ -100,8 +105,31 @@ func singleServerPreload(t *testing.T, restartFirst bool) {
 	}
 }
 
-func TestPreloadChangeOnAOneServerInstall(t *testing.T) { singleServerPreload(t, false) }
+func TestPreloadChangeOnAOneServerInstall(t *testing.T) { singleServerPreload(t, false, false) }
 
 func TestPreloadChangeOnAOneServerInstallAfterARestartOfKingresd(t *testing.T) {
-	singleServerPreload(t, true)
+	singleServerPreload(t, true, false)
+}
+
+// A one-server cluster made with sharding off has no catalog of instances; the change must still work end to end (check, write, the restart of the
+// instance, the record, the undo).
+func TestPreloadChangeOnAOneServerClusterWithoutSharding(t *testing.T) {
+	singleServerPreload(t, false, true)
+}
+
+// The other operations that used the handle on the local instance, on a server without the internal API: a role is made and signs in, and an extension is
+// installed through the API.
+func TestRoleAndExtensionOnAServerWithoutTheInternalAPI(t *testing.T) {
+	c := clustertest.New(t, 1)
+	n := c.Leader()
+	n.Extra = []string{"-internal-listen="}
+	n.Start()
+	n.InitCluster("single-role")
+	mkRole(t, n, "alice", markerPassword, "kingres_readonly")
+	cn := n.MustPG("alice", markerPassword, "postgres")
+	_ = cn.Close(context.Background())
+	body := n.Expect(202, "POST", "/databases", map[string]any{"name": "ctb", "sharding": map[string]any{"enabled": true, "bucketCount": 12}})
+	n.WaitTaskDone(clustertest.TaskID(body), 4*time.Minute)
+	body = n.Expect(202, "POST", "/databases/ctb/extensions", map[string]any{"name": "pgcrypto"})
+	n.WaitTaskDone(clustertest.TaskID(body), 4*time.Minute)
 }

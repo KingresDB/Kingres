@@ -835,6 +835,10 @@ func (o *Ops) checkInstanceRole(ctx context.Context, st preloadStep) error {
 	if err != nil {
 		return extErr(problem.ServerRequirementMissing, "the instances of the cluster cannot be read: %s", clipText(err.Error()))
 	}
+	if len(ins) == 0 && st.Server == o.ServerHost {
+		// The catalog has no node rows (a cluster made with sharding off): the instances of this server are the order, as when the order was made.
+		ins = o.localInstancesAsOrder(ctx)
+	}
 	for _, in := range ins {
 		if in.ID == st.Instance && in.Server == st.Server {
 			if in.Role != st.Role {
@@ -1021,6 +1025,13 @@ func (o *Ops) PreparePreloadUpdate(ctx context.Context, actor string, req api.Pr
 		}
 		for _, in := range extregistry.RestartOrder(dir, ins) {
 			p.Order = append(p.Order, preloadStep{Server: in.Server, Instance: in.ID, Role: in.Role, Group: in.Group, Port: in.Port})
+		}
+		if o.Fanout == nil {
+			for _, st := range p.Order {
+				if st.Server != o.ServerHost {
+					return nil, problem.New(problem.ServerRequirementMissing, "The cluster has other servers (for example "+st.Server+"), but this server runs without the internal API, so the restarts cannot be made: set internal-listen on every server of the cluster and restart them, then change the list again. Nothing was changed.")
+				}
+			}
 		}
 	}
 	if eng := o.Engine(); eng != nil {
