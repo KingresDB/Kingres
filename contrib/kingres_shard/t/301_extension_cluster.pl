@@ -83,6 +83,7 @@ $n1->safe_psql('postgres', q{DROP EXTENSION kingres_fx_dep});
 $n1->safe_psql('postgres', q{SELECT kingres.switch_extension_on('kingres_fx_mapgroup')});
 is(everywhere('kingres_fx_mapgroup'), "1.0${AT}kingres_fx_mapgroup - -", 'an extension of placement mapGroup is on the map group only');
 is(reg_row($n1, 'kingres_fx_mapgroup'), '1.0:managed', '... and has its row there');
+is(problems(), '', 'check_cluster does not report the map group extension as missing on the other nodes');
 $n1->safe_psql('postgres', q{SELECT kingres.switch_extension_off('kingres_fx_mapgroup')});
 
 # --- KE003: the nodes are asked first, and nothing is changed anywhere
@@ -165,7 +166,7 @@ is(problems(), '', 'check_cluster has nothing to say about four nodes');
 my $n5 = make_node('ec5');
 $n5->safe_psql('postgres', q{CREATE EXTENSION kingres_shard});
 $err = err_of($n1, sprintf("SELECT kingres.add_node('%s', %d)", $n5->host, $n5->port));
-like($err, qr/ERROR:  KE003: the new node .* does not have version 1\.1 of extension "kingres_fx_pure"/, 'add_node of a node without the extension files is KE003');
+like($err, qr/ERROR:  KE004: the new node .* does not have version 1\.1 of extension "kingres_fx_pure"/, 'add_node of a node without the extension files is KE004');
 is(ext_at($n5, 'kingres_fx_pure'), '', '... and it has not been changed');
 is($n1->safe_psql('postgres', q{SELECT count(*) FROM kingres.node}), '4', '... nor registered');
 

@@ -58,6 +58,7 @@
 #include "utils/lsyscache.h"
 #include "utils/tuplestore.h"
 
+#include "feature_guard.h"
 #include "kingres_sketch.h"
 
 PG_FUNCTION_INFO_V1(kingres_sketch_topn_in);
@@ -928,7 +929,10 @@ kingres_sketch_topn_from_bytea(PG_FUNCTION_ARGS)
 Datum
 kingres_sketch_topn_empty(PG_FUNCTION_ARGS)
 {
-	TnState    *st = tn_new(check_capacity(PG_GETARG_INT32(0)), CurrentMemoryContext);
+	TnState    *st;
+
+	kingres_feature_guard("sketch");
+	st = tn_new(check_capacity(PG_GETARG_INT32(0)), CurrentMemoryContext);
 
 	PG_RETURN_BYTEA_P(tn_serialize(st));
 }
@@ -1049,6 +1053,8 @@ agg_state(FunctionCallInfo fcinfo, uint32 k, MemoryContext aggcontext)
 					 errhint("The capacity must be the same in every row of a group.")));
 		return st;
 	}
+	/* a new sketch is an action of the feature "sketch", which a third-party extension can lock in this database (KE007) */
+	kingres_feature_guard("sketch");
 	/* a state context of its own, so that what the state holds is counted */
 	acct = ks_acct_create(aggcontext);
 	st = tn_new(k, ks_acct_context(acct));

@@ -9,6 +9,8 @@ install_data(
   'kingres_timepart--0.2.sql',
   'kingres_timepart--0.2--0.3.sql',
   'kingres_timepart--0.3.sql',
+  'kingres_timepart--0.3--0.4.sql',
+  'kingres_timepart--0.4.sql',
   'kingres_timepart.control',
   kwargs: contrib_data_args,
 )

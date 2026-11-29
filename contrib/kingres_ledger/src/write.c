@@ -74,6 +74,7 @@
 #include "utils/timeout.h"
 #include "utils/timestamp.h"
 
+#include "feature_guard.h"
 #include "kingres_ledger.h"
 
 PG_FUNCTION_INFO_V1(kingres_ledger_build_block);
@@ -1688,6 +1689,8 @@ kingres_ledger_register_table(PG_FUNCTION_ARGS)
 	int			i;
 
 	kl_require_own_statement("ledger_register_table");
+	/* the feature "ledger" can be locked in this database by a third-party extension (KE007) */
+	kingres_feature_guard("ledger");
 	kl_check_owner(relid);
 	/* Refused before it waits for the lock on the table (L19-04). */
 	kl_check_lock_order(KL_REGISTRY_LOCK_SUBID);
