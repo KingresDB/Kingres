@@ -28,10 +28,10 @@ in [dev/documentation.md](dev/documentation.md).
 
 - Task 2 (runs against real authorities) is not done and needs the network. The server never fetches Bitcoin data, so an OpenTimestamps record is `ok` only when a header was checked; the console and the verifier tell how to finish the check.
 - The migration (0070), the contract (0.37.0) and ADR 0040 are numbered as placeholders; they are renumbered at the merge with the other lines.
+- The aggregate log is not compared with the chain logs by the audit (`kingres-verify aggregate` does it), and a stopped log is not compared with the database.
 
 ---
 
-- The aggregate log is not compared with the chain logs by the audit (`kingres-verify aggregate` does it), and a stopped log is not compared with the database.
 ## 2026-11-29 (branch p16-design): design of phase 16, build options of the released packages
 
 ### What was done
