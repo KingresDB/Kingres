@@ -259,6 +259,41 @@ release (`--revision 2`, built the same way) as `--upgrade-rpm`:
 was compared with the package that the old packaging makes from the same tree: the 476 files, the scriptlets, the requires and the
 changelog are identical, only `kingresd`, `kingres-watchdog` (the commit is stamped into them) and `BUILD-INFO` differ, because the commit differs.
 
+
+### The bundled extensions in the RPMs
+
+pgvector 0.8.7, pg_cron 1.6.8 and pgaudit (18.1 for PostgreSQL 18, 19.0 for 19) are in every RPM of the four targets, as in the Debian package and the image. How the sets were made
+(2026-11-29, per target and major): a discovery build in the target's pinned builder (`KINGRES_PLATFORM=<target> KINGRES_EXT_ALLOW_UNPINNED=1 build-rpm.sh`, the extensions built and
+tested as the unprivileged user `kingres-ext`), the digests of the files read from that package with `extbuild files -platform <target>` and written with `extbuild registry`, the
+Go and C registry files regenerated, and a second build **without** the variable, which passed the registry check ("the staged extensions are what the registry says") on all
+eight (target, major) pairs. The packages carry the files below `/opt/kingres/extensions/<project>/` with the links, and the notice, licence text, SBOM and ABI digests under
+`/usr/share/doc/kingres/extensions/<project>/`; rpmlint reports 0 errors (el9: 0 warnings; the identical `abi.txt` of the three is filtered on rpmlint 2).
+
+| Target | PG18 `test-rpm.sh` | PG19 `test-rpm.sh` | the extension checks inside it |
+|---|---|---|---|
+| el9 | 418 passed, 0 failed, 5 known | 418 passed, 0 failed, 5 known | `check-bundled.sh` 64 passed, 0 failed (files, digests of the platform, links, documents, a server that preloads and uses the three), BUILD-INFO platform, rpm ownership, root-owned files, `rpm -V`, kingresd's `/extensions/packages` and catalogue (match for the three), `vector` installed through the API, a distributed vector table with an HNSW query |
+| el10 | 415 passed, 0 failed, 5 known | 415 passed, 0 failed, 5 known | the same |
+| fc44 | 415 passed, 0 failed, 5 known | 415 passed, 0 failed, 5 known | the same |
+| fc45 | 415 passed, 0 failed, 5 known | 418 passed, 0 failed, 5 known | the same |
+
+**Known, not a failure of the package (5 checks per run, listed as KNOWN by the test).** The preload change through the API (`PUT /cluster/preload` with pgaudit and pg_cron and a restart) fails
+on a one-server install with `step_failed: this server has no managed instance` at the step "Check the libraries on server ...", on every target; the checks that depend on it
+(the task, the libraries in `shared_preload_libraries`, the plan of pgaudit afterwards, the task that undoes it) are KNOWN. The libraries themselves load: `check-bundled.sh` starts a server of the
+installed package with pgaudit and pg_cron preloaded and uses them. The cause is in `kingresd` (`ops.preloadManager`: `o.Local.Manager()` is nil on the server that runs the step), reported to
+the extension packaging line.
+
+**Are the digests reproducible?** Within one builder, yes: the discovery build and the pinned build of every target and major gave the same files (the registry check passed), and the
+two majors of one day agree. `check-reproducible.sh` (two builds without the Docker cache) on el9: PostgreSQL 18, commit `15415dcdfb`: the two packages are IDENTICAL (SHA-256 `5e8c4b834c5e33cb06b9a2aa8d50596e06f793c9bca1f6114acf3a6c95919414`), which includes the three extensions, so the digests held across two cold builds of one day. What is **not** pinned: the dnf packages of the builder
+(gcc, binutils, glibc-devel, ...), which are the updates of the day the builder layer was made; a rebuilt builder on another day can give other bytes for a library, and
+the second build then fails the registry check and the set has to be pinned again. The remedy (a dated mirror snapshot of the repositories, or exact NVRs for the compiler
+packages) is described in `docs/dev/building-extensions.md` and is not done.
+
+**Fedora.** The ABI guard probes the struct layouts with the compiler of the builder; the probe is now compiled with `-std=gnu17` (GCC 16's C23 default named `bool` differently in the debug
+information and gave other digests for the same layouts than the pins made on Ubuntu). The pins (`extensions/abi/pg<major>-release.abi`) are the same for all targets.
+
+(Which tree each number is from: el9 on both majors and fc45 on PostgreSQL 19 were built and tested again on the tree of `kingres-18` 5bd808d7ff (version 0.2.0, Go 1.27.4); their extension files had the same
+digests as before, so the sets of el10 and fc44 were carried over, and their tests (and fc45 PostgreSQL 18) are those of the tree before that merge. 415 and 418 differ by the three checks that the new tree's
+`test-rpm.sh` has more.)
 ## Other packages of the product
 
 The spec and `make-rpm.sh` take in two further parts of the product.
