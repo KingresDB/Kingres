@@ -31,7 +31,7 @@ answer of the pushdown of some outer joins, which 0.1.1 and 0.2.0 fix.
 The release contains every phase of the roadmap except phase 8 (atomic visibility
 of distributed transactions and a multi-node ledger), which is in design and not
 built, and the phases 16 to 19, which are planned.  Management of third-party
-extensions (phase 15, with pgvector, pg_cron and pgaudit bundled) and the
+extensions (phase 15, with pgvector and pgaudit bundled; pg_cron was taken out of 0.2.0) and the
 command-line client `kingres-cli` are part of it.
 Sharding, query pushdown, table lifecycle, elasticity, distributed schemas, high
 availability, the ledger with its verifier, signing and anchoring, the control

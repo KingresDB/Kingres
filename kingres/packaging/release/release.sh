@@ -49,7 +49,7 @@
 #   --skip-images      do not build the container images (the build machine has no
 #                      Docker); the package-image and package-compose checks are then
 #                      not required, and the notes say the images were not built
-#   --rpm-without-extensions NAME  say that the RPM of this target ships without pgvector, pg_cron and pgaudit on purpose (the registry has no digest
+#   --rpm-without-extensions NAME  say that the RPM of this target ships without pgvector and pgaudit on purpose (the registry has no digest
 #                      set for it); without it a target without a set is refused (repeatable; a warning is printed, the notes name it)
 #   --drop-rpm-target NAME  say that a target of rpm/targets-minimum.txt that is missing from targets.txt is dropped on purpose (repeatable);
 #                      without it the release is refused; with it a warning is printed and the notes name the drop
@@ -411,7 +411,7 @@ if [ "${skip_rpm}" -eq 0 ] && [ -n "${actual18}" ]; then
         for known in "${rpm_targets[@]}"; do [ "${known}" = "${dt}" ] && found=1; done
         [ "${found}" -eq 0 ] || gate_fail "--drop-rpm-target ${dt}: ${dt} is still in targets.txt; remove the line first, or do not drop it"
     done
-    # The bundled third-party extensions of each target (pgvector, pg_cron, pgaudit): the registry must have a set of digests for the target and
+    # The bundled third-party extensions of each target (pgvector, pgaudit): the registry must have a set of digests for the target and
     # each major (files[].platform).  A target without one builds no extension and kingresd refuses to switch them on there, which is a package
     # with less than the Debian package and the image: the release is refused, unless --rpm-without-extensions NAME says that target ships
     # without them on purpose (a loud warning, and the notes say so).
@@ -427,7 +427,7 @@ if [ "${skip_rpm}" -eq 0 ] && [ -n "${actual18}" ]; then
             if [ "${has_set}" -eq 1 ] && [ "${allowed}" -eq 1 ]; then
                 gate_fail "--rpm-without-extensions ${t}: the registry has a set of digests for ${t} and PostgreSQL ${m}; do not say it ships without extensions"
             elif [ "${has_set}" -eq 0 ] && [ "${allowed}" -eq 0 ]; then
-                gate_fail "the registry (kingres/extensions/extensions.yaml of kingres-18) has no digests of the bundled extensions for the target ${t} and PostgreSQL ${m} (no set for: ${missing_entries:-nothing readable}): its RPM would ship without pgvector, pg_cron and pgaudit (make the discovery build and pin the set, or give --rpm-without-extensions ${t} if that is meant)"
+                gate_fail "the registry (kingres/extensions/extensions.yaml of kingres-18) has no digests of the bundled extensions for the target ${t} and PostgreSQL ${m} (no set for: ${missing_entries:-nothing readable}): its RPM would ship without pgvector and pgaudit (make the discovery build and pin the set, or give --rpm-without-extensions ${t} if that is meant)"
             elif [ "${has_set}" -eq 0 ]; then
                 [ "${m}" -ne 18 ] || { printf 'WARNING  the RPM target %s ships WITHOUT the bundled extensions (--rpm-without-extensions): no digest set in the registry\n' "${t}"; noext_notes="${noext_notes}${t} "; }
             fi
@@ -714,7 +714,7 @@ for m in 18 19; do
     fi
 done
 if [ -n "${noext_notes}" ]; then
-    artifact_lines="${artifact_lines}- RPM targets that ship **without** pgvector, pg_cron and pgaudit for this release (--rpm-without-extensions): ${noext_notes}"$(printf "
+    artifact_lines="${artifact_lines}- RPM targets that ship **without** pgvector and pgaudit for this release (--rpm-without-extensions): ${noext_notes}"$(printf "
 _")
     artifact_lines="${artifact_lines%_}"
 fi
