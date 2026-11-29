@@ -33,3 +33,4 @@ TestBothSidesCarryTheSameData the registry files of kingres/extensions are not b
 TestRunCheckFailsOnAStaleFile the registry files of kingres/extensions are not beside a test binary that runs outside the source tree
 TestEverySupportedEntryHasARecipe the registry files of kingres/extensions are not beside a test binary that runs outside the source tree
 TestIntegrationClusterExtAgainstTheShardingExtension the installation has no kingres_shard 0.10 (an installation made before phase 15 has no extension seam to test)
+TestPreloadChangeOrderAndRollbackOnACluster the kingresd of the run was not built with the tag kingres_testhooks, so it has no library to preload (run-integration.ps1 builds it with the tag)
