@@ -156,6 +156,13 @@ extern bool kingres_shard_parse_query_marker(const char *query_string, int64 *pl
 /* J1: the marker of a statement with shipped relations carries rp=<number of them>; the parser returns it (0 when absent) */
 extern char *kingres_shard_query_marker_rp(int64 place, const char *ext, int rp);
 extern bool kingres_shard_parse_query_marker_rp(const char *query_string, int64 *place, char **ext, int *rp);
+/* The same with the columns that the rows of the shipped relations were routed by (rk: 8 entries; the i-th is for the i-th shipped relation in range table order, 0 for one that every group has whole). */
+extern char *kingres_shard_query_marker_rk(int64 place, const char *ext, int rp, const int *keys);
+extern bool kingres_shard_parse_query_marker_rk(const char *query_string, int64 *place, char **ext, int *rp, int *rk);
+extern char *kingres_shard_partial_marker_rk(int64 place, const char *ext, int rp, const int *keys);
+extern bool kingres_shard_parse_partial_marker_rk(const char *query_string, int64 *place, char **ext, int *rp, int *rk);
+/* The analyses with the keys of the shipped relations of the text (n = 0: none): a routed relation is one of the key class. */
+extern bool kingres_shard_pushdown_analyze_keys(Query *level, KsPushdown *pd, const char **reason, const int *ship_keys, int nship_keys);
 
 /* A partial aggregation (design 7): every group aggregates its own rows and returns the partial states. */
 #define KS_PARTIAL_MARKER_PREFIX "/* kingres:partial-fragment "
@@ -172,6 +179,8 @@ typedef struct KsQueryFragment
 } KsQueryFragment;
 
 extern bool kingres_shard_text_accepted(const char *body, Query *sent, bool partial, const char **why, char **ext);
+extern bool kingres_shard_text_accepted_rk(const char *body, Query *sent, bool partial, const char **why, char **ext,
+										   const int *keys, int nkeys);
 extern bool kingres_shard_aggregate_partial_ok(Aggref *a, const char **reason);
 extern bool kingres_shard_partial_shape_ok(Query *query, bool fragment, const char **reason);
 extern bool kingres_shard_partial_fragment_analyze(Query *query, KsQueryFragment *qf, const char **reason);
@@ -186,5 +195,7 @@ extern bool kingres_shard_partial_fragment_analyze(Query *query, KsQueryFragment
  */
 extern bool kingres_shard_query_fragment_analyze(Query *query, KsQueryFragment *qf,
 												 const char **reason);
+extern bool kingres_shard_query_fragment_analyze_keys(Query *query, KsQueryFragment *qf, const char **reason, const int *ship_keys, int nship_keys);
+extern bool kingres_shard_partial_fragment_analyze_keys(Query *query, KsQueryFragment *qf, const char **reason, const int *ship_keys, int nship_keys);
 
 #endif							/* KINGRES_SHARD_PUSHDOWN_H */

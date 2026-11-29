@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026 RooyeKhat Media Co
+#
+# The pinned upstream source of pg_cron (the job scheduler of PostgreSQL). Format: docs/dev/building-extensions.md. The tag v1.6.8 is an annotated
+# tag; the commit is the one it points to.
+name: pg_cron
+license: PostgreSQL
+homepage: https://github.com/citusdata/pg_cron
+sources:
+  - majors: [18, 19]
+    version: 1.6.8
+    controlVersion: "1.6"
+    url: https://github.com/citusdata/pg_cron/archive/refs/tags/v1.6.8.tar.gz
+    sha256: c19ab9bb35406c60fb51ecda993737c083850abe424acb6c1030439d00a1f8e4
+    commit: 5cedfa472ccc83567aa23ec645925ed8489a7797
+    strip: 1
+    signature: "none: upstream publishes no signature for its releases; the SHA-256 of the archive and the commit of the tag are pinned"

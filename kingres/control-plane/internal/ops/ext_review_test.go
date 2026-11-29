@@ -254,13 +254,19 @@ func TestC8ALibraryWithAnotherDigestIsRefused(t *testing.T) {
 			t.Fatalf("a list was written after a failed check: %v", c.log)
 		}
 	}
-	// The library file of the extensions directory with the digest is accepted too, and so is a library with the digest in its own directory.
-	c = preloadCluster(t, "a", "b")
-	c.backends["b"].libSHA = dBad
-	c.backends["b"].extFiles["fx_signed/fxsig.so"] = dGood
-	in, _ = c.preloadIn(t, []string{"fxlib", "fxsig"}, false)
-	if got := c.run(t, KindPreloadUpdate, "cluster", "preload", in); got.State != task.Done {
-		t.Fatalf("%s %+v", got.State, got.Error)
+	// Both files must have the digest: the library that PostgreSQL loads and the verified copy in the extensions directory that it links to. Either one with another digest
+	// is refused (the library of the directory with the right digest is not enough when the copy differs, and the other way round).
+	for _, ext := range []string{dGood, dBad} {
+		for _, lib := range []string{dGood, dBad} {
+			c = preloadCluster(t, "a", "b")
+			c.backends["b"].libSHA = lib
+			c.backends["b"].extFiles["fx_signed/fxsig.so"] = ext
+			in, _ = c.preloadIn(t, []string{"fxlib", "fxsig"}, false)
+			got := c.run(t, KindPreloadUpdate, "cluster", "preload", in)
+			if want := ext == dGood && lib == dGood; (got.State == task.Done) != want {
+				t.Fatalf("the library %s, the copy %s: %s %+v", lib, ext, got.State, got.Error)
+			}
+		}
 	}
 	c = preloadCluster(t, "a", "b")
 	in, _ = c.preloadIn(t, []string{"fxlib", "fxsig"}, false)
@@ -653,5 +659,32 @@ func TestN1TheRollbackAlsoStopsForAFailover(t *testing.T) {
 	}
 	if strings.Join(c.store.libs, ",") != "fxlib" {
 		t.Errorf("the record is %v: the lists are written back before the restarts", c.store.libs)
+	}
+}
+
+// A library of a bundled entry that has no digests for the platform of the server is not accepted: the loop over the digests would be empty and pass it.
+func TestAPreloadLibraryWithoutDigestsForThePlatformIsRefused(t *testing.T) {
+	c := preloadCluster(t, "a", "b")
+	for _, s := range c.cp.states {
+		s.Platform = "el9" // the fixture registry has digests of the default platform only
+	}
+	in, err := c.preloadIn(t, []string{"fxlib", "fxsig"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := c.run(t, KindPreloadUpdate, "cluster", "preload", in)
+	if got.State != task.Failed || got.Error == nil || got.Error.Code != string(problem.ServerRequirementMissing) || !strings.Contains(got.Error.Message, "no digests") {
+		t.Fatalf("%s %+v", got.State, got.Error)
+	}
+	for _, l := range c.log {
+		if strings.HasPrefix(l, "write") {
+			t.Fatalf("a list was written: %v", c.log)
+		}
+	}
+	// the default platform passes, as before
+	c = preloadCluster(t, "a", "b")
+	in, _ = c.preloadIn(t, []string{"fxlib", "fxsig"}, false)
+	if got := c.run(t, KindPreloadUpdate, "cluster", "preload", in); got.State != task.Done {
+		t.Fatalf("%s %+v", got.State, got.Error)
 	}
 }

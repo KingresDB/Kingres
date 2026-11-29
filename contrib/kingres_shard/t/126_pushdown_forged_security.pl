@@ -129,7 +129,6 @@ my @refused = (
 	q{SELECT id, max(n::text) FROM public.s GROUP BY id},
 	q{SELECT id, count(*) FROM public.s WHERE id IN (SELECT id FROM public.o) GROUP BY id},
 	q{SELECT s.id, o.w FROM public.s JOIN public.o ON o.id = s.n},
-	q{SELECT s.id, a.w FROM public.s JOIN public.away a ON a.id = s.id},
 	q{SELECT s.id, count(*) FROM public.s JOIN public.loc ON loc.x = s.g GROUP BY s.id},
 	q{SELECT o.id, count(*) FROM public.s LEFT JOIN public.o ON o.id = s.id GROUP BY o.id},
 	q{SELECT id % 10, count(*) FROM public.s GROUP BY id % 10},
@@ -155,6 +154,16 @@ for my $sql (@refused)
 	my ($rc, $out, $err) = as_node($n2, 2, fragment($PLACE, $sql));
 	isnt($rc, 0, '... a group refuses it when it is forged into a fragment');
 	like($err, qr/0A000/, '... with 0A000 (a repeat gives the same answer)');
+	like($err, qr/does not accept the fragment that another node sent it/, '... and says so');
+}
+
+# A table of another colocation group is routed by the origin since 0.10 (a repartitioned join), but a closed fragment that names it without
+# the marker of a routed table is forged: the group must still refuse it, as it did before (the tables of the text are not one colocation group)
+{
+	my $sql = q{SELECT s.id, a.w FROM public.s JOIN public.away a ON a.id = s.id};
+	my ($rc, $out, $err) = as_node($n2, 2, fragment($PLACE, $sql));
+	isnt($rc, 0, 'a closed fragment over tables of two colocation groups is refused when it is forged');
+	like($err, qr/0A000/, '... with 0A000');
 	like($err, qr/does not accept the fragment that another node sent it/, '... and says so');
 }
 

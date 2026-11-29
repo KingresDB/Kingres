@@ -96,6 +96,11 @@ func TestPlanBlockers(t *testing.T) {
 		{"servers have different versions", func(c *extCluster) { c.cp.states["b"].Available["fx_pure"] = "2.0" }, "fx_pure", "on", blkVersionDiffer, "KE003", false, false},
 		{"library not loaded", func(c *extCluster) { c.cp.states["b"].Preload = []string{"kingres_shard"} }, "fx_preload", "on", blkLibrary, "KE004", false, false},
 		{"requirement missing", nil, "fx_req", "on", blkRequirement, "KE004", false, false},
+		{"a setting that the extension needs has another value", func(c *extCluster) { c.cp.states["b"].Settings["fxlib.mode"] = "off" }, "fx_preload", "on", blkRequirement, "KE004", false, false},
+		{"the setting is not known where the library is not loaded: the library is the blocker", func(c *extCluster) {
+			c.cp.states["b"].Preload = []string{"kingres_shard"}
+			delete(c.cp.states["b"].Settings, "fxlib.mode")
+		}, "fx_preload", "on", blkLibrary, "KE004", false, false},
 		{"feature in use", func(c *extCluster) {
 			c.cp.features["sharding"] = featureUse{Known: true, Count: 12, Objects: []string{"public.orders"}}
 		}, "fx_free", "on", blkFeatureInUse, "KE006", false, false},
@@ -497,5 +502,31 @@ func TestClusterUnsupported(t *testing.T) {
 	o.ExtAllowUnlisted = true
 	if on, why := o.ClusterUnsupported(); !on || len(why) != 1 || !strings.Contains(why[0], "extensions-allow-unlisted") {
 		t.Fatalf("on: %v %v", on, why)
+	}
+}
+
+// A server of a platform for which the registry has no set of digests (an RPM before its build has added the set) fails closed: the files are "missing", never a match; a
+// server that does not say its platform is the default one.
+func TestAServerOfAnotherPlatformFailsClosed(t *testing.T) {
+	c := newExtCluster(t, "a", "b")
+	c.cp.states["b"].Platform = "el9"
+	cat, err := c.leader().GetDatabaseExtensionCatalogue(context.Background(), "shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range cat.Items {
+		if e.Name != "fx_files" {
+			continue
+		}
+		states := map[string]string{}
+		for _, s := range e.Servers {
+			states[s.ServerID] = s.DigestState
+		}
+		if states["a"] != "match" || states["b"] != "missing" || e.Switch.CanTurnOn {
+			t.Errorf("fx_files on a server of a platform without digests: %v %+v", states, e.Switch)
+		}
+	}
+	if (extServerState{}).platform() != extregistry.DefaultPlatform {
+		t.Error("a server that says no platform is the default platform")
 	}
 }

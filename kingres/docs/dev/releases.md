@@ -80,6 +80,8 @@ This is not a precedent: the branches are not rewritten or force-pushed in ordin
 
 GitHub Actions is switched off for the repository, by decision of the project owner: no check of this project runs on GitHub, and no workflow of the project is published. The tree of PostgreSQL 19 contains upstream's own workflow file (`.github/workflows/pg-ci.yml`); it stays in the tree unchanged, as every upstream file does, and does not run. Every check named in this document is run on a developer's machine with the scripts in `kingres/dev`, `kingres/control-plane/scripts`, `kingres/web` and `kingres/packaging/test`, and its result is recorded in the work log.
 
+**The extension tests of the integration gate.** The integration suite has two tests that need the real files of the bundled extensions (`TestBundledExtensionsWithTheRealFiles` and the preload test with pgaudit). The gate runs them with an installation that holds the files of a release build and `KINGRES_TEST_REAL_EXTENSIONS=1` (see [building-extensions.md](building-extensions.md), part 8), on both majors. Each run prints `REAL-EXTENSION TESTS RUN` or `REAL-EXTENSION TESTS SKIPPED`; the record of the `integration` check must show the RUN line for each major, because without the variable the tests skip (they are on the allow-list) and the run still passes.
+
 Pushing `kingres-19` needs credentials that may write workflow files whenever that upstream file changes, which happens when the branch moves to a new upstream tag.
 
 ## The release script

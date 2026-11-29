@@ -82,7 +82,7 @@ func TestCheckFiles(t *testing.T) {
 		{"missing empty digest", map[string]string{lib: d1, ctl: ""}, 18, DigestMissing, ctl},
 		{"missing wins over mismatch", map[string]string{lib: d2}, 18, DigestMissing, ctl},
 		{"nothing found", nil, 18, DigestMissing, lib},
-		{"no files for this major", map[string]string{}, 19, DigestNotApplicable, ""},
+		{"no files for this major: fails closed, never passes", map[string]string{}, 19, DigestMissing, "no digests"},
 	}
 	for _, c := range cases {
 		state, detail := e.CheckFiles(c.major, c.found)

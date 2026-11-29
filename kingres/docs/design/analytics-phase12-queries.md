@@ -2004,3 +2004,41 @@ says for its settings).
   changes 10.1's `ON CONFLICT` clause or the key class; whether a columnar table can
   be the shipped side of 3.1 (it is read by its own scan path, which is a child
   path, so it should be); and the retention of rollup partitions.
+
+## 21. Addendum for `kingres_shard` 0.10: more shapes of the repartitioned join, and the writes that read other tables
+
+This section records what 0.10 built of the limits of section 16, and the decisions taken. The code is in `repartition.c`,
+`fragment_scan.c`, `pushdown.c` and `write_from.c` of the extension; the README of the extension describes the behaviour.
+
+**21.1 The group proves the key of a routed table.**  Section 4.3 left a routed table on the preserved side of an outer join to the
+complete scan because a group read a shipped sub-select as a reference table (every group would emit its unmatched rows).  The marker
+now carries `rk=<column>[,...]`, one number for each shipped sub-select in range table order: the column its rows were routed by, 0 for a
+table that every group has whole.  The group reads a routed sub-select as a distributed table whose distribution column is that column,
+and the analysis of the whole text (the key class, the rules of the outer joins, J5) is what decides.  The data are the sender's word,
+as the placement is.  A text without `rk` is read as before, so 0.9 senders and receivers still agree.
+
+**21.2 Several shipped tables.**  The tables that stay are one set of aligned distributed tables (one key class, one colocation group);
+the planner makes one candidate for each such set and chooses by cost.  A shipped table is routed by a column of the key class (the
+placement of the tables that stay) or sent whole; with a NULL key a table that an outer join preserves sends the row to one group, the
+first asked.  A preserved table never goes whole.  No restriction of another table prunes the groups of a candidate that ships a
+preserved table.  At most three tables are shipped.
+
+**21.3 A fault found in the analysis of 2b (fixed).**  The equalities of the ON clause of an outer join were allowed to unite the key
+classes of tables inside one arm (`(a CROSS JOIN b) LEFT JOIN c ON c.k = a.k AND c.k = b.k`), which made the pairs of `a` and `b`
+that live on different groups disappear.  An outer join now requires that the distributed tables of each arm are in one class before
+its own ON clause is read.  The tests of 2b and of this increment run the statement under every plan profile.
+
+**21.4 The closed statement above a repartitioned join** is one more path (`FS_PATH_REPART_WHOLE`): the text is the statement without its
+order and limit, the groups decide that it is closed (design 6.4) with the keys of the shipped tables, and this node orders and limits.
+
+**21.5 What was not built, and why.**  A *dual* repartition (no table stays) needs a group to run a text that reads no table of its own:
+its placement check has nothing to compare, and the synthetic placement of 4.4 needs a group set that is not any colocation group's.
+It is correct in principle (all the rows come from the origin) and is left to the complete scan; the plan would need a marker without a
+colocation group, a fragment start that probes no table, and a group set chosen by the origin.
+
+**21.6 Writes that read other tables.**  `UPDATE ... FROM` and `DELETE ... USING` of a distributed table: the tables of the colocation
+group that are joined to the target on the keys stay; the rest of the join tree is read by the origin as a `SELECT` and sent as in M3
+(routed by the expression that `WHERE` equates with the key of the target or of a table that stays, else to every group).  The isolation
+is the one of every distributed write (no global snapshot; the group's own EvalPlanQual for `READ COMMITTED`, `40001` for
+`REPEATABLE READ`); the rows that were read at the origin are the statement's constants for the re-check.  A local target reads the
+distributed tables through the scan, as M6 does.  A reference table as the target is not built.

@@ -343,10 +343,10 @@ func (o *Ops) checkDatabase(ctx context.Context, db string) error {
 // digestStateOf is the state of the files of an entry on one server.
 func digestStateOf(e extregistry.Entry, st extServerState) string {
 	switch {
-	case !st.Reachable || (len(e.FilesFor(st.Major)) > 0 && st.DigestsErr != ""):
+	case !st.Reachable || (len(e.FilesForPlatform(st.Major, st.platform())) > 0 && st.DigestsErr != ""):
 		return "unknown"
 	}
-	s, _ := e.CheckFiles(st.Major, st.Digests)
+	s, _ := e.CheckFilesPlatform(st.Major, st.platform(), st.Digests)
 	return s
 }
 
@@ -434,7 +434,7 @@ func (o *Ops) GetExtensionPackages(ctx context.Context) api.ExtensionPackages {
 			}
 			f.DigestState = digestStateOf(e, st)
 			// libraryPresent: the registry knows the library file of an entry that lists a .so; for an entry without one the answer is null (no library, or not known).
-			for _, fl := range e.FilesFor(st.Major) {
+			for _, fl := range e.FilesForPlatform(st.Major, st.platform()) {
 				if strings.HasSuffix(fl.Path, ".so") && st.DigestsErr == "" {
 					present := st.Digests[fl.Path] != ""
 					f.LibraryPresent = &present
@@ -443,7 +443,7 @@ func (o *Ops) GetExtensionPackages(ctx context.Context) api.ExtensionPackages {
 					}
 				}
 			}
-			if files := e.FilesFor(st.Major); len(files) > 0 {
+			if files := e.FilesForPlatform(st.Major, st.platform()); len(files) > 0 {
 				state := f.DigestState
 				if state == "match" || state == "mismatch" || state == "missing" {
 					m := state == "match"
@@ -568,6 +568,29 @@ func (o *Ops) onBlockers(name string, e extregistry.Entry, listed bool, f switch
 				}
 			}
 		}
+	}
+	// The settings that the extension needs, on every server where its libraries are loaded (where they are not, the blocker above says it).
+	var badSettings []string
+	why := ""
+	for _, s := range f.g.reachable() {
+		loaded := true
+		for _, l := range e.Preload {
+			loaded = loaded && hasLib(s.Preload, l)
+		}
+		if !loaded {
+			continue
+		}
+		for _, rs := range e.Settings {
+			if have, ok := s.Settings[rs.Name]; !ok || !rs.Holds(have) {
+				badSettings = append(badSettings, fmt.Sprintf("%s: %s must be %s (is %q)", s.Server, rs.Name, rs.Want(), have))
+				if why == "" {
+					why = rs.Why
+				}
+			}
+		}
+	}
+	if len(badSettings) > 0 {
+		out = append(out, mkBlocker(blkRequirement, "A setting that the extension needs does not have the required value. "+why, "Set it for the cluster on the Configuration page (a restart applies a setting that needs one), then try again.", ke004, "servers", badSettings...))
 	}
 	if len(missingPkg) > 0 {
 		out = append(out, mkBlocker(blkPackage, name+" is not in the package of a server.", "Install the KingresDB package that contains the extension on that server.", ke004, "servers", missingPkg...))

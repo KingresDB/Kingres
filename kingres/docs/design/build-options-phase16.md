@@ -191,7 +191,7 @@ out (nothing in KingresDB needs it). Rules:
 | Headers and PGXS | `kingres-dev_<v>+pg<M>-<rev>_amd64.deb` | `kingres-pg<M>-devel-<v>-<rev><dist>.x86_64.rpm` (also `Provides: kingres-dev`) |
 
 The Debian names follow the existing rule (one name, the major in the version); the RPM names follow `kingres-pg<major>-<name>`, which phase 15's
-spec header already reserves for extension packages (`kingres.spec`, HOOKS). **[Recommendation]** the RPM subpackages are made by the **same spec** as
+spec header reserves for extension packages (`kingres.spec`, HOOKS); the merged extension packaging carries pgvector, pg_cron and pgaudit inside the main package instead, so this pattern is used by the optional packages of this phase. **[Recommendation]** the RPM subpackages are made by the **same spec** as
 subpackages (`%package plpython` gives `kingres-pg18-plpython` without a second `Name`), so that one `rpmbuild` run gives all of them with one release
 and one dist tag, and `make-rpm.sh` stays one script. On Debian `build-deb.sh` makes the five `.deb` files from the staged trees of 1.1 and 1.3 in one
 run.
@@ -465,10 +465,10 @@ the untrusted languages of the first revision:
 `classes`: a language adds no hook, no preload entry and no worker, so it is class A as far as the registry is concerned; its functions are never
 shipped to the shard groups ("a function of a user is never shipped", architecture.md, phase 16 table), which is stated in the entry's `limits`.
 **The entries are contrib-style (`contrib: true`), with no list of files and no digest**, as `pg_stat_statements` is. The reason is how the registry
-works today: it holds **one digest set per major** (`extregistry/bundle.go`, `FilesFor(major)`), with no platform dimension, and `extensions.yaml`
+works today: a bundled entry that is not contrib lists its files with a SHA-256 **per platform and major** (`extregistry/bundle.go`, `files[].platform`), the default platform being the Debian package and the image, and `extensions.yaml`
 says a `contrib: true` entry "needs no list of files". `plpython3.so` and `plperl.so` are modules of the PostgreSQL tree compiled per platform (another
 Python, Perl, glibc and compiler on the deb and on each of four RPM targets), so their bytes differ between platforms, and a single digest set would
-make KE003 fire on every platform but one; a per-platform key does not exist yet (it is only the HOOK comment in `make-rpm.sh`). The mechanism is
+The mechanism is
 therefore **availability**: `extension.package-check` finds the extension unavailable on a server without the package (`st.Available`, KE004 "the
 package of server S does not contain X"), and that all servers run the same build of the package is checked by the package-set comparison of section
 4.5 (names and versions, which are exact because of the dependency). A swapped file inside an optional package is not detected by the registry; it is
@@ -525,22 +525,23 @@ names the package in the console and in the refusal text. This also holds for th
 
 The design of those two items is short because the mechanism is in the sections above.
 
-**What of phase 15 is merged.** Checked against `kingres-18` at 840004cf2c: merged are the registry (`kingres/extensions/extensions.yaml`, with
-`plpgsql` and `pg_stat_statements` as the only supported entries), its generator and `internal/extregistry`, the cluster-wide install and the tasks
-(`internal/ops/ext_tasks.go`, with `extension.package-check`), the preload allowlist, the console pages and the KE codes of `kingres_shard` 0.10.
-**Not merged:** the extension **packaging** of the branch `p15-pkg` (`kingres/packaging/extensions/`, the recipes of pgvector, pg_cron and pgaudit,
-`build-extension.sh`, the ABI guard `kingres/dev/abi-digest.sh`, the digests and the SBOM), and phase 15's pushdown and PostGIS increments. This design
-is worded so that it is true before and after that merge: it names what it **needs** from the packaging line (a recipe step that passes
-`with_llvm=no`, a digest set per platform, the ABI guard with the struct `Port` added) and puts the increments that need them (7 and 8) after it;
-the language entries (section 4.4) and the package state need nothing of it.
+**What of phase 15 is merged.** Checked against `kingres-18` at 56bd580015: merged are the registry (`kingres/extensions/extensions.yaml`) with the
+supported entries `plpgsql`, `pg_stat_statements`, `pgvector`, `pg_cron` and `pgaudit`, its generator and `internal/extregistry`, the cluster-wide install and
+the tasks (`internal/ops/ext_tasks.go`, with `extension.package-check`), the preload allowlist, the console pages, the KE codes of `kingres_shard` 0.10, and
+the **extension packaging** (`kingres/packaging/extensions/`: the recipes, `build-extension.sh`, `build-all.sh`, the ABI guard `abi-digest.sh` with
+its pinned files under `abi/`, the digests, `skip-platform.sh`). The three extensions ship in the Debian package and in the image. **Not merged or not
+done:** the RPM packages do not carry them yet (no RPM target has a digest set; `docs/dev/building-extensions.md`, "One set of digests per
+platform"), and phase 15's pushdown and PostGIS increments. This design names what it needs from the packaging line and puts the increments that need
+it (7 and 8) after it; the language entries (section 4.4) and the package state need nothing of it.
 
-1. **Extension packages for the RPM targets.** The hook is in `make-rpm.sh` ("HOOK: extension packages and their digest sets, per platform"). An
-   extension is built in the container of each target, with `with_llvm=no`, against the staged tree of that target's build, and gets its own digest
-   set under the platform key (`el9 el10 fc44 fc45`, and `deb`); the package is `kingres-pg<M>-<name>` with the dist tag and
-   `Requires: kingres-pg<M> = <v>-<rev><dist>`. A target without a digest set builds no extension package and says so, and `release.sh` refuses a
-   release that lacks one for a target that has a list (increment 8). Verified by the install test of each target with the extension created in a
-   database. The recipes and the registry entries belong to the extension-packaging line of phase 15; this phase adds only the RPM side and the
-   exact-version dependency.
+1. **Extension packages for the RPM targets.** The registry now has **one digest set per platform and major** (`files[].platform`, default
+   `ubuntu2404-amd64`; the keys of the RPM targets are `el9`, `el10`, `fc44`, `fc45`), `build/build.sh` builds the extensions into the staged tree of a target
+   that has a set and checks them against it, and a target without a set builds none and `kingresd` refuses to switch them on there (`skip-platform.sh`,
+   the HOOK of `make-rpm.sh`). So the work left is to give each RPM target its set (a discovery build reads it, a reviewed commit pins it), to build the
+   extensions with `with_llvm=no` (section 1.3), and to run the install test of each target with the extension created in a database. The merged mechanism
+   **carries the extension files in the main package** of the platform (the Debian package does too), and this design keeps that: no separate
+   `kingres-pg<M>-<name>` package is made for pgvector, pg_cron and pgaudit (the spec header's earlier idea of one is superseded by what is merged).
+   `release.sh` refuses a release whose target has no set while the registry lists bundled files (increment 8).
 2. **`kingres-dev`.** Section 1.3 and increment 7.
 
 ## 6. D3: the measurement plan
@@ -650,8 +651,8 @@ The raw outputs go under `kingres/packaging/measure/results/<date>/` (text files
   So the ABI of a compiled extension does not change, and a binary built without these options would load. The digests still need care: the
   `pg_config.h` macros differ, so an extension that includes `libpq-be.h` can produce other bytes. **[Recommendation]** (1) the digest set of an
   extension is keyed by platform **and** by the option set, identified by the hash of `BUILD-OPTIONS` (all six on is the one set that is ever
-  released, so in practice the key does not grow); (2) the ABI guard of phase 15 (`kingres/dev/abi-digest.sh`, increment 7 of that phase, on the branch `p15-pkg` and not merged yet) adds the
-  struct `Port` to its list and is run against the **all-on** headers, so that a core change or a build option that moves a field fails there;
+  released, so in practice the key does not grow); (2) the ABI guard of phase 15 (`kingres/packaging/extensions/abi-digest.sh`, with the pinned files `abi/pg<M>-release.abi` and `-assert.abi`, merged) does not list the struct `Port` today; increment 7 adds it, regenerates the pinned files from the **all-on** headers (the options define macros in `pg_config.h`), and the
+  guard is then run against those headers, so that a core change or a build option that moves a field fails there;
   (3) bundled extensions are built with `with_llvm=no` (section 1.3) so that no bitcode exists for them and their digests do not depend on the JIT
   package.
 
