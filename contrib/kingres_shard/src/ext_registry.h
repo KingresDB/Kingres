@@ -12,7 +12,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-#define KINGRES_EXT_REGISTRY_REVISION "877cb3eddb53e322"
+#define KINGRES_EXT_REGISTRY_REVISION "3cb5c0a569310c76"
 #define KINGRES_EXT_REGISTRY_FILE_REVISION 1
 
 typedef enum KsExtStatus
@@ -74,6 +74,110 @@ static const KsExtVersions ks_ext_versions_1[] = {
 	{18, "1.12", "1.12"},
 	{19, "1.13", "1.13"},
 };
+static const KsExtVersions ks_ext_versions_8[] = {
+	{18, "1.4", "1.4"},
+	{19, "1.4", "1.4"},
+};
+static const KsExtVersions ks_ext_versions_9[] = {
+	{18, "1.1", "1.1"},
+	{19, "1.1", "1.1"},
+};
+static const KsExtVersions ks_ext_versions_10[] = {
+	{18, "1.8", "1.8"},
+	{19, "1.8", "1.8"},
+};
+static const KsExtVersions ks_ext_versions_11[] = {
+	{18, "1.8", "1.8"},
+	{19, "1.8", "1.8"},
+};
+static const KsExtVersions ks_ext_versions_12[] = {
+	{18, "1.6", "1.6"},
+	{19, "1.6", "1.6"},
+};
+static const KsExtVersions ks_ext_versions_13[] = {
+	{18, "1.3", "1.3"},
+	{19, "1.4", "1.4"},
+};
+static const KsExtVersions ks_ext_versions_14[] = {
+	{18, "1.8", "1.8"},
+	{19, "1.9", "1.9"},
+};
+static const KsExtVersions ks_ext_versions_15[] = {
+	{18, "1.2", "1.2"},
+	{19, "1.2", "1.2"},
+};
+static const KsExtVersions ks_ext_versions_16[] = {
+	{18, "1.1", "1.1"},
+	{19, "1.1", "1.1"},
+};
+static const KsExtVersions ks_ext_versions_17[] = {
+	{18, "1.5", "1.5"},
+	{19, "1.5", "1.5"},
+};
+static const KsExtVersions ks_ext_versions_18[] = {
+	{18, "1.3", "1.3"},
+	{19, "1.3", "1.3"},
+};
+static const KsExtVersions ks_ext_versions_19[] = {
+	{18, "1.5", "1.5"},
+	{19, "1.5", "1.5"},
+};
+static const KsExtVersions ks_ext_versions_20[] = {
+	{18, "1.2", "1.2"},
+	{19, "1.2", "1.2"},
+};
+static const KsExtVersions ks_ext_versions_21[] = {
+	{18, "1.3", "1.3"},
+	{19, "1.3", "1.3"},
+};
+static const KsExtVersions ks_ext_versions_22[] = {
+	{18, "1.4", "1.4"},
+	{19, "1.4", "1.4"},
+};
+static const KsExtVersions ks_ext_versions_23[] = {
+	{18, "1.0", "1.0"},
+	{19, "1.0", "1.0"},
+};
+static const KsExtVersions ks_ext_versions_24[] = {
+	{18, "1.0", "1.0"},
+	{19, "1.0", "1.0"},
+};
+static const KsExtVersions ks_ext_versions_25[] = {
+	{18, "1.2", "1.2"},
+	{19, "1.2", "1.2"},
+};
+static const KsExtVersions ks_ext_versions_26[] = {
+	{18, "1.0", "1.0"},
+	{19, "1.0", "1.0"},
+};
+static const KsExtVersions ks_ext_versions_27[] = {
+	{18, "1.0", "1.0"},
+	{19, "1.0", "1.0"},
+};
+static const KsExtVersions ks_ext_versions_28[] = {
+	{18, "1.0", "1.0"},
+	{19, "1.0", "1.0"},
+};
+static const KsExtVersions ks_ext_versions_29[] = {
+	{18, "1.5", "1.5"},
+	{19, "1.5", "1.5"},
+};
+static const KsExtVersions ks_ext_versions_30[] = {
+	{18, "1.5", "1.5"},
+	{19, "1.5", "1.5"},
+};
+static const KsExtVersions ks_ext_versions_31[] = {
+	{18, "1.6", "1.6"},
+	{19, "1.7", "1.7"},
+};
+static const KsExtVersions ks_ext_versions_32[] = {
+	{18, "1.2", "1.2"},
+	{19, "1.2", "1.2"},
+};
+static const KsExtVersions ks_ext_versions_33[] = {
+	{18, "1.2", "1.2"},
+	{19, "1.2", "1.2"},
+};
 
 static const KsExtEntry ks_ext_registry[] = {
 	{"plpgsql", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, true, "1.0", false, "", "", "", "", "", "", "", 2, ks_ext_versions_0},
@@ -84,6 +188,36 @@ static const KsExtEntry ks_ext_registry[] = {
 	{"pg_partman", KS_EXT_REFUSED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_REFUSED, false, "", false, "", "KE002", "Duplicates KingresDB time partitioning (kingres_timepart): two creators of partitions would race.", "timePartitioning", "pg_partman_*", "", "", 0, NULL},
 	{"pg_mooncake", KS_EXT_REFUSED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_REFUSED, false, "", false, "", "KE002", "Duplicates KingresDB columnar storage (kingres_columnar): one access method per table.", "columnar", "pg_mooncake_*", "", "", 0, NULL},
 	{"pglogical", KS_EXT_REFUSED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_REFUSED, false, "", false, "", "KE002", "Duplicates KingresDB failover and replication: it takes the replication slots and origins that bucket moves and failover use.", "failover", "pglogical_*", "", "", 0, NULL},
+	{"pgcrypto", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, true, "1.4", false, "", "", "", "", "", "", "", 2, ks_ext_versions_8},
+	{"uuid-ossp", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, true, "1.1", false, "", "", "", "", "", "", "", 2, ks_ext_versions_9},
+	{"citext", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES | KS_EXT_CLASS_INDEXMETHODS, true, "1.8", false, "", "", "", "", "", "", "", 2, ks_ext_versions_10},
+	{"hstore", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES | KS_EXT_CLASS_INDEXMETHODS, true, "1.8", false, "", "", "", "", "", "", "", 2, ks_ext_versions_11},
+	{"pg_trgm", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES | KS_EXT_CLASS_INDEXMETHODS, true, "1.6", false, "", "", "", "", "", "", "", 2, ks_ext_versions_12},
+	{"btree_gin", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_INDEXMETHODS, true, "1.3", false, "", "", "", "", "", "", "", 2, ks_ext_versions_13},
+	{"btree_gist", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_INDEXMETHODS, true, "1.8", false, "", "", "", "", "", "", "", 2, ks_ext_versions_14},
+	{"fuzzystrmatch", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, true, "1.2", false, "", "", "", "", "", "", "", 2, ks_ext_versions_15},
+	{"unaccent", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, true, "1.1", false, "", "", "", "", "", "", "", 2, ks_ext_versions_16},
+	{"intarray", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES | KS_EXT_CLASS_INDEXMETHODS, true, "1.5", false, "", "", "", "", "", "", "", 2, ks_ext_versions_17},
+	{"ltree", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES | KS_EXT_CLASS_INDEXMETHODS, true, "1.3", false, "", "", "", "", "", "", "", 2, ks_ext_versions_18},
+	{"cube", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES | KS_EXT_CLASS_INDEXMETHODS, true, "1.5", false, "", "", "", "", "", "", "", 2, ks_ext_versions_19},
+	{"earthdistance", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, true, "1.2", false, "", "", "", "", "", "", "", 2, ks_ext_versions_20},
+	{"isn", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, true, "1.3", false, "", "", "", "", "", "", "", 2, ks_ext_versions_21},
+	{"seg", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES | KS_EXT_CLASS_INDEXMETHODS, true, "1.4", false, "", "", "", "", "", "", "", 2, ks_ext_versions_22},
+	{"tablefunc", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, true, "1.0", false, "", "", "", "", "", "", "", 2, ks_ext_versions_23},
+	{"bloom", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_INDEXMETHODS, true, "1.0", false, "", "", "", "", "", "", "", 2, ks_ext_versions_24},
+	{"lo", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_PER_NODE, KS_EXT_CLASS_PURETYPES, true, "1.2", false, "", "", "", "", "", "", "", 2, ks_ext_versions_25},
+	{"tsm_system_rows", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, true, "1.0", false, "", "", "", "", "", "", "", 2, ks_ext_versions_26},
+	{"tsm_system_time", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, true, "1.0", false, "", "", "", "", "", "", "", 2, ks_ext_versions_27},
+	{"dict_int", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, true, "1.0", false, "", "", "", "", "", "", "", 2, ks_ext_versions_28},
+	{"amcheck", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_PER_NODE, KS_EXT_CLASS_PURETYPES, true, "1.5", false, "", "", "", "", "", "", "", 2, ks_ext_versions_29},
+	{"pgstattuple", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_PER_NODE, KS_EXT_CLASS_PURETYPES, true, "1.5", false, "", "", "", "", "", "", "", 2, ks_ext_versions_30},
+	{"pg_buffercache", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_PER_NODE, KS_EXT_CLASS_PURETYPES, true, "1.6", false, "", "", "", "", "", "", "", 2, ks_ext_versions_31},
+	{"pg_visibility", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_PER_NODE, KS_EXT_CLASS_PURETYPES, true, "1.2", false, "", "", "", "", "", "", "", 2, ks_ext_versions_32},
+	{"pg_prewarm", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_PER_NODE, KS_EXT_CLASS_PURETYPES, true, "1.2", false, "", "", "", "", "", "", "", 2, ks_ext_versions_33},
+	{"postgres_fdw", KS_EXT_REFUSED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_REFUSED, false, "", false, "", "KE002", "Duplicates KingresDB sharding: a foreign table reaches the data of another server around the router, the bucket map and the two-phase commit, and a pushed-down statement runs where the router does not see it.", "sharding", "postgres_fdw_*", "", "", 0, NULL},
+	{"dblink", KS_EXT_REFUSED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_REFUSED, false, "", false, "", "KE002", "Duplicates KingresDB sharding: a statement sent by dblink reaches another server around the router, the bucket map and the two-phase commit.", "sharding", "dblink_*", "", "", 0, NULL},
+	{"pg_repack", KS_EXT_REFUSED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_REFUSED, false, "", false, "", "KE002", "Conflicts with the ledger: it rewrites a table by copying it and swapping the files, which a ledger table must never do, and it does the same to the bucket tables that a move or a split tracks.", "ledger", "pg_repack_*", "", "", 0, NULL},
+	{"pg_ivm", KS_EXT_REFUSED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_REFUSED, false, "", false, "", "KE002", "Conflicts with the ledger: it adds triggers to the tables it reads, and the ledger forbids triggers of this kind on a ledger table.", "ledger", "pg_ivm_*", "", "", 0, NULL},
 };
 
 #define KS_EXT_REGISTRY_COUNT (sizeof(ks_ext_registry) / sizeof(ks_ext_registry[0]))

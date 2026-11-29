@@ -16,8 +16,9 @@
 #   -r   runs per query (default 3); the best and the median are reported
 #
 # Serial is compared with serial: "heap serial" runs with
-# max_parallel_workers_per_gather = 0, "heap par" with 2; the columnar table
-# has no parallel scan.  Run it under nice on a loaded machine.  The timings
+# max_parallel_workers_per_gather = 0, "heap par" with 2; the columnar table is
+# always read with a serial scan here (the parallel scan of the extension is
+# not measured by this script).  Run it under nice on a loaded machine.  The timings
 # of a server built with assertions are not representative of a release
 # build; the sizes are.
 #

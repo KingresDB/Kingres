@@ -379,6 +379,7 @@ tests += {
       't/313_review_two_lows.pl',
       't/314_review_three_lows.pl',
       't/315_review_four_lows.pl',
+      't/316_contrib_set.pl',
       't/360_write_from.pl',
       't/361_write_from_faults.pl',
       't/362_repartition_outer.pl',

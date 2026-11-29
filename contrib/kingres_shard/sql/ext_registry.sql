@@ -20,26 +20,26 @@ BEGIN
 EXCEPTION WHEN OTHERS THEN
     RETURN SQLSTATE || ': ' || SQLERRM;
 END $$;
-SELECT public.try_sql('CREATE EXTENSION pg_trgm');
+SELECT public.try_sql('CREATE EXTENSION tcn');
 SELECT public.try_sql('CREATE EXTENSION citus');
 SELECT public.try_sql('CREATE EXTENSION timescaledb');
 SELECT public.try_sql('CREATE EXTENSION citus_stat_statements');
 SELECT split_part(public.try_sql('CREATE EXTENSION pg_stat_statements VERSION ''9.9'''), ':', 1) AS a_version_that_is_not_listed;
-SELECT count(*) AS pg_trgm_installed FROM pg_extension WHERE extname = 'pg_trgm';
+SELECT count(*) AS tcn_installed FROM pg_extension WHERE extname = 'tcn';
 
 -- The functions that kingresd calls answer the same way.
-SELECT public.try_sql('SELECT kingres.switch_extension_on(''pg_trgm'')');
+SELECT public.try_sql('SELECT kingres.switch_extension_on(''tcn'')');
 SELECT public.try_sql('SELECT kingres.switch_extension_on(''pg_partman'')');
 SELECT public.try_sql('SELECT kingres.switch_extension_on(''kingres_columnar'')');
 SELECT public.try_sql('SELECT kingres.update_extension(''pg_stat_statements'', (SELECT default_version FROM pg_available_extensions WHERE name = ''pg_stat_statements''))');
 
 -- The escape hatch: a superuser, an unlisted extension, this node only; a refused one never.
 SET kingres_shard.allow_unlisted_extensions = on;
-SELECT public.try_sql('CREATE EXTENSION pg_trgm');
+SELECT public.try_sql('CREATE EXTENSION tcn');
 SELECT public.try_sql('CREATE EXTENSION citus');
 RESET kingres_shard.allow_unlisted_extensions;
 SELECT name, version, state FROM kingres.extension_registry ORDER BY name;
-DROP EXTENSION pg_trgm;
+DROP EXTENSION tcn;
 SELECT name, state FROM kingres.extension_registry ORDER BY name;
 
 -- A listed extension: made by the statement and by the function, recorded, never with CASCADE.

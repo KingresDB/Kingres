@@ -1,0 +1,29 @@
+{
+  "items": [
+    {
+      "id": 9,
+      "kind": "database.create",
+      "state": "running",
+      "progress": {
+        "percent": 40
+      },
+      "subject": {
+        "id": "sales"
+      },
+      "createdBy": "root_admin",
+      "updatedAt": "2026-11-28T10:01:00Z"
+    },
+    {
+      "id": 8,
+      "kind": "rebalance",
+      "state": "done",
+      "progress": {
+        "percent": 100
+      },
+      "subject": null,
+      "createdBy": "system",
+      "updatedAt": "2026-11-28T09:00:00Z"
+    }
+  ],
+  "nextCursor": null
+}

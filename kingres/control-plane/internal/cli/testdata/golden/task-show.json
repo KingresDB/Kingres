@@ -1,0 +1,23 @@
+{
+  "id": 9,
+  "kind": "database.create",
+  "state": "failed",
+  "progress": {
+    "percent": 40,
+    "currentStep": "Create the tables",
+    "steps": []
+  },
+  "error": {
+    "code": "sql_error",
+    "message": "relation \"t\" already exists"
+  },
+  "subject": {
+    "type": "database",
+    "id": "sales"
+  },
+  "detail": null,
+  "cancellable": false,
+  "createdAt": "2026-11-28T10:00:00Z",
+  "updatedAt": "2026-11-28T10:01:00Z",
+  "createdBy": "root_admin"
+}

@@ -1,0 +1,21 @@
+{
+  "revision": "abc",
+  "items": [
+    {
+      "name": "pg_trgm",
+      "summary": "Trigram similarity with GiST and GIN operator classes.",
+      "status": "supported",
+      "placement": "everywhere",
+      "bundled": true,
+      "testedVersion": "1.6"
+    },
+    {
+      "name": "dblink",
+      "summary": "Queries on other PostgreSQL servers from SQL.",
+      "status": "refused",
+      "placement": "everywhere",
+      "bundled": false,
+      "testedVersion": null
+    }
+  ]
+}

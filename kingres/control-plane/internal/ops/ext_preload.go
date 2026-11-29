@@ -196,6 +196,45 @@ func (t catalogTopology) Instances(ctx context.Context) ([]extregistry.Instance,
 	return out, nil
 }
 
+// preloadHazardKinds are the tasks that change which instance is a primary, or stop and start instances, while a restart of the preload list goes on: a failover
+// or a restore of the preferred primaries (the catalog role of an instance changes late in them, so checkInstanceRole alone does not see them), and an
+// operator's stop or restart of an instance (the instance record that the other restarts are checked against).
+var preloadHazardKinds = []string{"server.failover", "replication.restorePreferredPrimaries", "instance.stop", "instance.restart"}
+
+// unfinishedHazard reads the system database for an unfinished task of preloadHazardKinds and returns its kind, or "". An answer that cannot be read is an error:
+// the caller treats it like a task that is there, because nothing proves that there is none.
+func (o *Ops) unfinishedHazard(ctx context.Context) (string, error) {
+	if o.preloadFailoverOverride != nil {
+		return o.preloadFailoverOverride(ctx)
+	}
+	var kind string
+	err := o.asService(ctx, sysdb.Database, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT kind FROM kingres_cp.task WHERE kind = ANY($1) AND state IN ('pending', 'running', 'paused') ORDER BY id LIMIT 1`, preloadHazardKinds)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		if rows.Next() {
+			return rows.Scan(&kind)
+		}
+		return rows.Err()
+	})
+	return kind, err
+}
+
+// pauseForHazard pauses the preload task while a failover (or an instance restart) is unfinished, and also when that cannot be read. The task goes on when it is
+// resumed (the exclusion of the database refuses the resume while the failover is unfinished); the roles are read again then.
+func (o *Ops) pauseForHazard(ctx context.Context) error {
+	kind, err := o.unfinishedHazard(ctx)
+	switch {
+	case err != nil:
+		return task.Pause("The tasks of the system database cannot be read (" + clipText(err.Error()) + "), so it is not known that no failover runs: the preload change waits. Resume it when the cluster is reachable.")
+	case kind != "":
+		return task.Pause("A task of kind " + kind + " is unfinished: no instance is restarted for the preload list while it runs. Resume the preload task when it has ended; the roles of the instances are read again then.")
+	}
+	return nil
+}
+
 func (o *Ops) topology() preloadTopology {
 	if o.preloadTopologyOverride != nil {
 		return o.preloadTopologyOverride
@@ -761,6 +800,11 @@ func (o *Ops) stepPreloadRestart(ctx context.Context, env *task.Env, idx int, st
 	if prog.restarted(st.Instance) {
 		return nil // an earlier run of this step restarted it already
 	}
+	// A failover that started after the order of the task was made changes the roles late (the catalog says so when it is over), so the roles alone do not
+	// stop it: look for the task itself, before every restart.
+	if err := o.pauseForHazard(ctx); err != nil {
+		return err
+	}
 	if err := o.checkInstanceRole(ctx, st); err != nil {
 		return o.rollbackRestart(ctx, env, p, idx, st, prog, err)
 	}
@@ -812,14 +856,33 @@ func (o *Ops) rollbackRestart(ctx context.Context, env *task.Env, p preloadParam
 	if p.Direction == extregistry.DirectionRemove {
 		opposite = extregistry.DirectionAdd
 	}
+	// The roles are those of now: the ones that the task saved are stale after a promotion.
+	current := map[string]string{}
+	if ins, e := o.topology().Instances(rctx); e == nil {
+		for _, in := range ins {
+			current[fmt.Sprintf("%s/%d", in.Server, in.ID)] = in.Role
+		}
+	}
 	var set []extregistry.Instance
 	for _, x := range append(append([]preloadStep(nil), p.Order[:idx]...), st) {
-		set = append(set, extregistry.Instance{Server: x.Server, ID: x.Instance, Role: x.Role, Group: x.Group, Port: x.Port})
+		role := x.Role
+		if r, ok := current[fmt.Sprintf("%s/%d", x.Server, x.Instance)]; ok {
+			role = r
+		}
+		set = append(set, extregistry.Instance{Server: x.Server, ID: x.Instance, Role: role, Group: x.Group, Port: x.Port})
 	}
 	var notBack []string
 	for _, in := range extregistry.RestartOrder(opposite, set) {
 		if prog.rolledBack(in.ID) {
 			continue
+		}
+		// A failover that runs now must not meet the restarts of the rollback either: the rollback stops where it is (it is recorded) and goes on when the task
+		// is resumed.
+		if perr := o.pauseForHazard(rctx); perr != nil {
+			if e := store.SetProgress(rctx, prog); e != nil {
+				return e
+			}
+			return perr
 		}
 		x := preloadStep{Server: in.Server, Instance: in.ID, Role: in.Role, Group: in.Group, Port: in.Port}
 		if e := o.restartStep(rctx, env, x); e != nil {

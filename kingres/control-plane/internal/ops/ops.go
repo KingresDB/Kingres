@@ -124,6 +124,8 @@ type Ops struct {
 	Fault            *fault.Hook
 	ExtRegistry      *extregistry.Registry
 	ExtAllowUnlisted bool
+	// ExtTestHook is the library that the test hook of kingresd added to the registry (only a binary built for the tests has it); the cluster overview says so.
+	ExtTestHook string
 	// The seams of extension management (tests supply their own).
 	extReaderOverride extReader
 	// extQueryOverride replaces the one statement that the reader sends to a server (tests); digestCache keeps the digests of the files of the servers for a short time.
@@ -134,9 +136,11 @@ type Ops struct {
 	extDatabaseExistsOverride func(context.Context, string) error
 	preloadStoreOverride      preloadStore
 	preloadTopologyOverride   preloadTopology
-	preloadBackendOverride    preloadBackend
-	databaseNamesOverride     func(context.Context) ([]string, error)
-	clusterExtOverride        clusterExt
+	// preloadFailoverOverride answers "is a failover or an instance restart unfinished?" for the tests of the preload restarts: the kind of the task, or "".
+	preloadFailoverOverride func(context.Context) (string, error)
+	preloadBackendOverride  preloadBackend
+	databaseNamesOverride   func(context.Context) ([]string, error)
+	clusterExtOverride      clusterExt
 	// extBackendOverride replaces the local PostgreSQL side of the extension steps (tests).
 	extBackendOverride extBackend
 	// metrics counts the runs of time-partitioning policies (maintain.go).

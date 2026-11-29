@@ -50,6 +50,9 @@
 #                                   is then not the reproducible release)
 #   KINGRES_BUILD_AS_ROOT=1         allow running as root (throw-away
 #                                   containers only; the image build uses it)
+#   KINGRES_SKIP_SHLIBDEPS=1        do not run dpkg-shlibdeps (the RPM builder of
+#                                   packaging/rpm has none; rpmbuild computes the
+#                                   dependencies of the RPM itself)
 #   SOURCE_DATE_EPOCH               timestamp for the staged files (default:
 #                                   the commit time of the snapshot)
 
@@ -277,6 +280,10 @@ go_build "${cp_dir}" "${bin}/kingresd" ./cmd/kingresd
 # The lease watchdog stops the instance when kingresd hangs or dies and the
 # lease of the group runs out; kingresd looks for it next to itself.
 go_build "${cp_dir}" "${bin}/kingres-watchdog" ./cmd/kingres-watchdog
+# The command-line client of the REST API (a static binary like kingresd; the package links it
+# into /usr/bin as kingres-cli).
+log "building kingres-cli ${version}"
+go_build "${cp_dir}" "${bin}/kingres-cli" ./cmd/kingres-cli
 
 if [ -f "${src}/kingres/verifier/go.mod" ]; then
     log "building kingres-verify ${version}"
@@ -300,6 +307,13 @@ fi
 # needs a debian/control file to exist, so a throw-away tree is created.  The
 # Go programs are static and are left out.
 log "computing run-time package dependencies"
+if [ -n "${KINGRES_SKIP_SHLIBDEPS:-}" ]; then
+    # The RPM build (packaging/rpm) runs on a builder that has no dpkg-shlibdeps: rpmbuild
+    # computes the run-time dependencies of the RPM itself, from the programs in the package.
+    # The file stays, marked, so that nothing can take it for a Debian dependency list.
+    printf '# not computed: KINGRES_SKIP_SHLIBDEPS is set (the RPM build computes its dependencies itself)\n' >"${info}/shlibs.depends"
+    : >"${info}/shlibdeps.warnings"
+else
 command -v dpkg-shlibdeps >/dev/null || die "dpkg-shlibdeps not found (apt install dpkg-dev)"
 tmp="$(mktemp -d)"
 mkdir -p "${tmp}/debian"
@@ -320,6 +334,7 @@ for f in "${elfs[@]}"; do shl_args+=("-e${f}"); done
 )
 rm -rf "${tmp}"
 [ -s "${info}/shlibs.depends" ] || die "no dependency list was produced"
+fi
 
 # --------------------------------------------- documents the package carries
 # The text of the licence of KingresDB's own code and the lists of the

@@ -8,6 +8,22 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-11-28 (branch p15-merge): phase 15 merged onto the released base
+
+### What was done
+
+- `p15-shard` (which holds `p15-cp` and `p15-web`) and `p15-design` merged into `kingres-18` after release 0.1.0. Conflicts kept both sides: the test list of `kingres_shard`, the task exclusions of the import and of the preload list, the allowed skips, the ADR index, the changelog, the contract changelog and checker.
+- **Renumbering.** REST contract **0.35.0** (192 operations, 153 paths; the placeholders 0.30.0 and 0.33.0 are gone from the files that phase 15 added: openapi, generated Go and console types, the contract checker, the README of the contract and of the control plane, the console, ops.ContractRevision). sysdb migration **0046** (0045 is the import exclusion of the release). `kingres_shard` 0.10 installs from the released 0.9 script, which is byte-identical to the tag (`git diff kingres-0.1.0-pg18 -- contrib/kingres_shard/kingres_shard--0.9.sql` is empty); the 0.10 install script was generated again from it, so every fix that kingres-18 made to the 0.9 pieces is in 0.10 (the old 0.10 script was built from the 0.9 text of the old base and lacked the move-start lock and the orphan blockers).
+- **Security rule.** The tasks, the preload topology and the feature use read the schema `kingres` only after `extguard` has found the extension and its schema trusted.
+- **Small findings.** The comment on `partition_method` is corrected for 0.10 only, by the generator. The two seconds of the confirmation question in `recovery.c` are intended (a no is kept for the next pass); the code says so. The configuration of the cluster refuses `allow_unlisted_extensions` and `fixture_extensions`. The cluster test of the preload order skips while the registry has no library outside the fixed head.
+- ADR 0029 accepted; the open questions of the design answered with the owner's decisions of 2026-11-25; the status of the increments is honest (3, the lock enforcement of the other extensions, 7, 8, 9 and 10 are not built; 11 is not planned).
+
+### How it was verified
+
+`kingres_shard` TAP 259 files (60 636 tests on 18, 60 686 on 19) and regress 26 of 26 on both majors; Go unit tests 72 packages (Windows) and 63 + 9 packages in WSL on both majors; Go integration of the extension, sysdb, task, rebalance, membership, instance, cluster, httpapi and kingresd packages on both majors; the whole clustertest package once per major (219 tests; failures were load and were rerun alone, see the report); console typecheck, lint, api:check, 2254 unit tests, build.
+
+---
+
 ## 2026-11-24 (branch p15-shard): the security review of the extension side of phase 15, fixed
 
 Work after the first release; it is not merged into g2. The review (four medium and seven low findings, none critical or high) was by code reading; each finding has its commit, a test that fails before it and a mutant check.
@@ -76,6 +92,292 @@ None of `architecture.md`. Of the design: the hook order with other extensions (
 ### Still open
 
 Phase 15 after this branch: the table-level rules of the classes (increment 3), the lock enforcement in `kingres_timepart`, `kingres_columnar`, `kingres_ledger` and `kingres_sketch`, the standby package check at registration and `extension_library_not_loaded` / `preload_differs` in `check_cluster`, the packaging of real extensions (recipes, digests, the copy step in `build-deb.sh` and the `Dockerfile`, `test-deb` and `test-image`), the pushdown for third-party extensions (increments 8 and 9), the operator guide (increment 10), reading `kingres.feature_set` in `getDatabaseFeatureSet`, a cluster test with kingresd over three servers, and the list of extensions that the owner approves.
+## 2026-11-29 (branch kingres-18): the last open point of phase 19 is decided
+
+### What was done
+
+- The project owner decided U8 on 2026-11-29: a release key that is not endorsed by a key the cluster already trusts does not take effect from the console alone; it needs a local step run as root on each server, and the console says so. An endorsed key is added from the console and takes effect through the helper. The reason is that otherwise an administrator session would be equivalent to root on every server. Phase 19 (task 4: the pending state and the local command; task 14: the tests) and [ADR 0037](adr/0037-the-cluster-trusts-a-set-of-release-keys-rotated-in-the-standard-way-and-added-by-an-administrator.md) are updated. Phase 19 has no open decision of the owner left; the length of the overlap of two release keys is a point of the release process, and the design and the review of the helper come before code.
+
+### How it was verified
+
+- Nothing was built or run.
+
+### Core patches
+
+None.
+
+---
+
+## 2026-11-29 (branch kingres-18): the owner decides phase 19; ADRs 0035 to 0037
+
+### What was done
+
+- The project owner decided on 2026-11-29: the package comes from the GitHub releases of the project (U1); a small root-owned helper installs only packages signed by a trusted release key (U2); the pause of writes is measured first and a switchover between versions waits for a test (U3); the stop state is defined and tested first and no rollback is promised in 0.3.0 (U4); an upgrade starts only at an administrator's request (U5); a cluster without outbound access is upgraded by upload of the same signed files (U6); the release key is rotated in the standard way and added by an administrator (U7). Phase 19 in [architecture.md](architecture.md) is rewritten (15 tasks) and the status row of `kingres/README.md` says what is decided.
+- ADRs written now, because [dev/documentation.md](dev/documentation.md) says that a recommendation becomes a decision when an ADR records it: [0035](adr/0035-a-cluster-upgrade-takes-its-package-from-github-releases-or-an-upload-and-starts-only-at-an-administrators-request.md) (source, no automatic start, upload), [0036](adr/0036-a-root-owned-helper-installs-only-packages-signed-by-a-trusted-release-key.md) (the helper; the detailed design and an independent review come before code) and [0037](adr/0037-the-cluster-trusts-a-set-of-release-keys-rotated-in-the-standard-way-and-added-by-an-administrator.md) (the key set, rotation, endorsement). The numbers 0035 to 0037 are free on every branch (the highest number on any branch is 0034; 0029 is on the unmerged `p15-*` branches and is not reused).
+
+### How it was verified
+
+- Nothing was built or run. Read: the Debian unit (`kingres/packaging/deb/kingres.service`, `User=kingres`) and `make-rpm.sh`, which copies that unit into the RPM; `kingres/docs/dev/releases.md` and `kingres/packaging/README.md` for the asset names and the signed `kingres-SHA256SUMS` and its note; `kingres/verifier/README.md` for the release key. The release key that signs the sums note is the release key of the verifier, `kingres-verify-release`. Its public key is published in the verifier README and the wiki and is not shipped in the installed product; the package ships only the verifier binary.
+
+### Needs-verification items
+
+- The details of the key rotation (the overlap, the endorsement statement) are a design to be confirmed in the review.
+
+### Decisions and deviations
+
+- The decisions U1 to U7 above. Open: U8, whether a key that is not endorsed may be added from the console alone (recommended: no, a local root step).
+
+### Still open
+
+- U8; the length of the overlap of two release keys (a point of the release process); the design and the review of the helper.
+
+### Core patches
+
+None.
+
+---
+
+## 2026-11-29 (branch kingres-18): phase 19 in the roadmap, upgrade of a cluster from the console
+
+### What was done
+
+- Phase 19, "upgrade of a cluster from the console", in [architecture.md](architecture.md), a row in the status table of `kingres/README.md` (planned for release 0.3.0, built in parallel, not designed in detail, not built) and a pointer in [guide/upgrade.md](guide/upgrade.md). Twelve tasks, open decisions U1 to U4. The number 19 is free: no document and no branch uses "phase 19".
+- Facts the phase depends on, read from the files: `kingresd` runs as the user `kingres` (`kingres/packaging/deb/kingres.service`: `User=kingres`, `NoNewPrivileges=yes`, empty `CapabilityBoundingSet` and `AmbientCapabilities`, `ProtectSystem=strict`), so a package installation from the console needs a privilege design (task 6), which will need an ADR. The release signs the sums file `kingres-SHA256SUMS` from 0.1.1 on, not each package.
+
+### How it was verified
+
+- Nothing was built or run. The statements about the upgrade were checked against `kingres/docs/guide/upgrade.md`, which wins over any other page.
+
+### Needs-verification items
+
+- Whether the phase needs a SQL object (it probably does not) and whether a planned switchover between two versions can be made safe are open.
+
+### Decisions and deviations
+
+- None. U1 to U4 are the owner's.
+
+### Still open
+
+- The content of release 0.3.0 is not defined in the repository; this phase is the first item assigned to it.
+
+### Core patches
+
+None.
+
+---
+
+## 2026-11-29 (branch kingres-18): phases 17 and 18 in the roadmap; the contrib sentence of the packaging README
+
+### What was done
+
+- Phase 17, "benchmarking, chaos testing and performance", scheduled after release 0.3.0, and phase 18, "ledger: trust anchors completed", in [architecture.md](architecture.md), with rows in the status table of `kingres/README.md`. Phase 17 has three parts on one cluster rig (benchmarks against one server and a Patroni cluster, performance work, chaos testing) and lists the open decisions B1 to B4 and C-a to C-d. Phase 18 gives each of the four ledger gaps one home: gaps 1 and 2 are tasks of phase 18, gap 3 stays in step 24 of phase 7, gap 4 in phase 8.
+- Phase 17 lists the measurements of a bucket move as explicit tasks (W7, task 3a) and the faults at each of the five phases of a move among the nemeses. The only measurement of a move in the repository is a test run of `t/027_move_under_load.pl` in the phase 4 design (about 0.2 s per move, 1.6 s with a lock cycle, one machine, an assertion build); the WAL, the disk and the effect on throughput are not measured.
+- Phase 17, task 3b, makes the analytics measurements explicit (a hybrid workload on a time-partitioned table, columnar against row storage, the cost of a conversion, sketches, time partitioning) and lists the owner decision B5. No recorded measurement of `kingres_columnar` was found (`perf.sh` has no results in the work log, the reviews, the designs or the changelog). The header comment of `contrib/kingres_columnar/perf/perf.sh` said the columnar table has no parallel scan; the README has one (section "Parallel scan"), and the script reads the columnar table serially, so the comment now says that (a comment only).
+- The status row of phase 7 in `kingres/README.md` now says that the check `anchors` of a ledger verification and the scheduled audit of the publication are not built; it said "done, except step 24". `kingres/docs/guide/limitations.md` has pointers to both phases.
+- `kingres/packaging/README.md` no longer says that all contrib modules are built. `sepgsql` is not built (`contrib/sepgsql/meson.build` builds nothing without SELinux, and `-Dselinux=disabled`) and `xml2` is built without its XSLT function (`contrib/xml2/xslt_proc.c`, `-Dlibxslt=disabled`). This was read from the build files and not from a package listing.
+
+### How it was verified
+
+- Nothing was built or run. The status of release 0.2.0 and 0.3.0: no document of `kingres-18` defines their content. The count of cluster test files (92 in `clustertest`, 26 of them by name on failover, leases, fencing, standbys and faults; 22 of 247 TAP tests of `kingres_shard` on standbys, promotion, failover and switchover) was made with `ls` and name patterns. `Isolate` was read in `clustertest/faults.go` and `internal/fault/fault.go`: it blocks calls of `kingresd` to peers (`peerclient`) and from them (`internalapi`); from the code it does not cut PostgreSQL replication or client connections.
+- No numbers were measured.
+
+### Needs-verification items
+
+- The names of the failover-related files were counted by pattern, not by reading each file.
+
+### Decisions and deviations
+
+- None. The open decisions are the owner's.
+- `limitations.md` says that a failure during a rebalance is not tested on a cluster. `rebalance_failover_test.go` (a failover, a switchover and a map group failover during one bucket move) and `t/054_failover_move.pl` exist, so one move is tested and a whole rebalance is not; the sentence was not changed, a clarifying sentence was added.
+
+### Still open
+
+- The content of releases 0.2.0 and 0.3.0 is not defined. D1 to D6 of phase 16, B1 to B4 and C-a to C-d of phase 17, L1 and L2 of phase 18.
+
+### Core patches
+
+None.
+
+---
+
+## 2026-11-29 (branch kingres-18): phase 16 in the roadmap, build options and extension packages
+
+### What was done
+
+- A new roadmap phase, 16, in [architecture.md](architecture.md) ("Phase 16: build options of the released packages and extension packages"), and a row in the status table of `kingres/README.md`. The pointer was added to the build-options sentence of [guide/limitations.md](guide/limitations.md). Phase 16 takes two causes of ecosystem incompatibility that come from packaging: the options the packages are built with (JIT, LDAP, GSSAPI, PAM, NLS, PL/Python, PL/Perl, PL/Tcl; each with the reason it is off, the cost, the package it would live in, the test, an order) and what phase 15 leaves open (extension packages for the RPM targets, a `kingres-dev` package). Six open decisions for the owner (D1 to D6) are listed with a recommendation each.
+- Out of scope, as the owner asked: the rules of distributed tables and backup tooling.
+- The number 16 is free: no document of `kingres-18` and no local or remote branch uses "phase 16".
+
+### How it was verified
+
+- The reasons for each option were read in `kingres/packaging/build/build.sh` (`meson_opts` and the comment above it) and `kingres/packaging/README.md` ("What is not included"). What is on `kingres-18` of phase 15 was read from the roadmap paragraph, this log and the file tree; the design and the packaging of phase 15 were read in the local branches `p15-design` and `p15-pkg`, which are not merged. Nothing was built or run; sizes and dependency lists are not measured.
+
+### Needs-verification items
+
+- Size and dependencies of each option are not measured. `kingres/packaging/README.md` says "all contrib modules" are built and that nothing in `meson_opts` leaves one out; `contrib/sepgsql/meson.build` builds nothing without SELinux, and `-Dselinux=disabled`, so `sepgsql` is not in the package. This was read from the build files, not from a package listing.
+
+### Decisions and deviations
+
+- None. The phase is a plan; D1 to D6 are the owner's.
+
+### Still open
+
+- D1 to D6 of the phase. The text of `packaging/README.md` on "all contrib modules" should be corrected when the package contents are listed.
+
+### Core patches
+
+None.
+
+---
+
+## 2026-11-28 (branch rpm-more): the RPM for the RHEL 10 family and Fedora
+
+### What was done
+
+- **Targets.** `kingres/packaging/rpm/targets.txt` lists the targets with the base image of each pinned by digest: `el9` (AlmaLinux 9, as before), `el10` (AlmaLinux 10.3), `fc44` and `fc45` (Fedora 44 and 45; Fedora 45 was released on 2026-11-03, Fedora 43 has days left and is not built). `build-rpm.sh --target T` builds in a container of that target and the file carries its dist tag (`.el9`, `.el10`, `.fc44`, `.fc45`); the Dockerfile, the build packages (`builder-packages.sh`), the spec (conditionals only for the login shell of the service user and the user/group provides Fedora's rpm requires), `make-rpm.sh` (rpmlint 1 and 2) and `check-reproducible.sh` take the target.
+- **Tests.** `test-rpm.sh` takes the target from the package name; `test-rpm-selinux.sh` reads the policy of each target with `sesearch`, `seinfo` and `matchpathcon` (27 checks); `test-release.sh` covers the targets (gates, builds, sums).
+- **Release script.** `release.sh` reads the targets from `targets.txt` of `kingres-18`, gates each commit's packaging files and target lines, builds every target for both majors, lists every file in the signed `kingres-SHA256SUMS` (1 GiB each) and requires one `package-rpm-<target>` check per target; `--skip-rpm` is as before.
+- **Documentation.** The install guide says which file for which system, the packaging and RPM READMEs, `releases.md`, the limitations and the changelog are updated; the per-platform digest hook for the extension packages is in `make-rpm.sh` and the RPM README.
+
+### How it was verified
+
+Docker in WSL2, the pinned images. `test-rpm.sh`: 375 passed, 0 failed on each of el9, el10, fc44 and fc45 for each of the two majors (eight runs, with the other major's package and a second release); `test-rpm-selinux.sh`: 27 passed, 0 failed on each of the eight packages; rpmlint 0 errors on all; `check-reproducible.sh` twice without cache: identical on el10 and fc45 (PostgreSQL 18); `test-release.sh` all checks pass. The el9 package was compared with the one the old packaging makes from the same tree: the files, scriptlets, requires and changelog are identical except the commit stamp in `kingresd`, `kingres-watchdog` and `BUILD-INFO`.
+
+### Needs-verification items
+
+- Nothing was run with SELinux enforcing (WSL2 has no SELinux): the labels, the transition and the domain rules were read from the policy of each target.
+- Rocky Linux and RHEL themselves, Fedora 43 and earlier were not built or run.
+
+### Decisions and deviations
+
+- **rpmlint on el10 comes from EPEL** (AlmaLinux 10 has none in BaseOS, AppStream or CRB); EPEL is enabled for that one install only and nothing from it is a build or run-time dependency of the package.
+- **The Fedora targets compile with `-std=gnu17`.** GCC 15 and later default to C23, which refuses `extern pg_noreturn void` (PostgreSQL 19's `[[noreturn]]` must come first) in `kingres_columnar` (4 places) and `kingres_shard` (`placement_check.h`); the packaging does not change the extensions. The source fix is five lines and is reported to the owner of those files.
+- The el9 package keeps `/sbin/nologin` and has no user/group provides, so that it stays what it was; the other targets use `/usr/sbin/nologin`, and Fedora provides `user(kingres)` and `group(kingres)`.
+
+### Still open
+
+- The extension packages (pgvector, pg_cron, pgaudit) need one digest set per platform (`el9`, `el10`, `fc44`, `fc45`) before they can be built for the RPM targets.
+- The source fix for the C23 placement of `pg_noreturn`, after which the Fedora compiler setting can go.
+
+---
+
+## 2026-11-28 (branch docs-011): the patch release 0.1.1 is published
+
+### What was done
+
+- **Release.** KingresDB 0.1.1 was published on two GitHub releases, `kingres-0.1.1-pg18` (commit `b70e7d0c90` on the maintenance branch `kingres-18-0.1`) and `kingres-0.1.1-pg19` (commit `c796d5f43f` on `kingres-19-0.1`). It fixes one wrong answer of the pushdown of an outer join with two distributed tables in one arm and changes nothing else (no SQL script, `kingres_shard` stays 0.9, the REST contract stays 0.34.0); the fault, who is affected and the workaround (`kingres_shard.enable_pushdown = off`) are in the `[0.1.1]` section of the CHANGELOG. Each page carries the Debian package, the image archive, and `kingres-SHA256SUMS` with `kingres-SHA256SUMS.note`, signed with the release key (the first release whose product sums are signed). The release pages of 0.1.0 say that they are superseded by 0.1.1. The verifier was not released again.
+- **How it was made** (record in [dev/releases.md](dev/releases.md)): a maintenance branch per minor line, the tags made by hand, the sums signed with tools built from `kingres-18`, and a date mistake in the CHANGELOG of the tag.
+- **Documentation.** The CHANGELOG got the `[0.1.1]` section (dated 2026-11-28), the READMEs, the install guide, the quickstart and the guide name 0.1.1 as the current release, and the wiki follows.
+
+### How it was verified
+
+The facts were taken from the release as the project owner described it and from the CHANGELOG of `kingres-18-0.1`. The links of the changed files resolve. No code was changed in this entry and no test was run for it.
+
+### Needs-verification items
+
+None.
+
+### Decisions and deviations
+
+- The CHANGELOG of the tag `kingres-0.1.1-pg18` dates the section 2026-11-29; the release was published on 2026-11-28. The tag is not moved; the CHANGELOG of `kingres-18` has the right date.
+
+### Still open
+
+- Phase 15 and phase 8 are not part of 0.1.0 or 0.1.1; phase 8 is in design and nothing of it is built.
+- The verifier files stay on the 0.1.0 release page; a verifier built from `kingres-18` is needed to check the packages and images of 0.1.1.
+
+### Core patches
+
+None.
+
+---
+
+## 2026-11-28 (branch p8-design): phase 8 re-planned without core patches
+
+### What was done
+
+- The owner decided that **no core patch is made** and that both parts ship in **one release**, the BFT
+  notary included, run by the project's own test witnesses and validators. The timestamp design
+  (two core hooks, two independent reviews) moved to
+  [design/phase8-timestamp-snapshot-rejected.md](design/phase8-timestamp-snapshot-rejected.md).
+- New plan: [design/phase8-atomic-visibility.md](design/phase8-atomic-visibility.md). Atomic visibility of
+  distributed transactions for read-only statements over several groups, from ordinary snapshots
+  validated against a row each participant writes inside the transaction; no clock, no restart, no new
+  library; off by default, per database, with a kill switch, a staged rollout (`record`, `observe`,
+  `enforce`), metrics and alerts, and a table of every PostgreSQL internal relied on (also in
+  `dev/upstream-sync.md`). The guarantee is stated in plain words with the anomalies that remain
+  (causal order, write skew) and their workarounds. An upstream proposal of the hooks is described as a
+  long-term, non-dependent step.
+- ADRs 0030 to 0034 rewritten (0032 is now "no core patch"); the ledger design drops the consistent cut and
+  ships both layers in the release; the increments, the gate and the open questions are re-derived. The
+  model and the differential tests come first, a harness gates every increment.
+- Read in the PG18 and PG19 trees and cited: the executor hook and snapshot ownership (`execMain.c`,
+  `pquery.c`), the snapshot manager, SPI's read-only snapshot, prepared transactions in the procarray,
+  the xid8 snapshot functions.
+
+- Revised after an independent review of the new plan (1 critical, 4 high, 9 medium, 5 low; the table is section 19 of the design): every new round retakes all groups, a node is `young` after a boot or promotion, `parts` holds group ids, a durable per-group recording watermark, `REPEATABLE READ` coverage dropped from the release, retention conditional on participants, `observe` is a shadow protocol, `record` only counts, sender guard and registry, `CLOCK_BOOTTIME`, project-run witnesses stated as one trust domain, mutants m14 to m21, the sentence "designed to" until the conditions are established.
+
+- Second re-review (0 critical, 1 high, 5 medium, 3 low): cluster-wide readiness and settings, the switch task for `enforce`, a recovering clock anomaly, a row cap, `av_state` privileges and promotion detection, a separate `young` budget, a repartition-avoidance setting and counter; mutants m22 to m26.
+
+- The model (P8-M) and the spike (P8-S) ran on branch `p8-impl` (commit `1d43048977`): the design text now takes their findings: pending by invisibility (F4), retention below every open snapshot's xmin (F1), ready for more than `slop` (F2), `ready` also at the call and the cap marking before removing (F3), the participants in the gid (F5), the hook that also replaces the active-stack entry (F-S1), the two read senders, and the notes on the masked mutants. P8-1 may start.
+
+### How it was verified
+
+- Documentation only; relative links checked by script.
+
+### Still open
+
+- The spike (P8-S) must show that the local snapshot swap in `ExecutorStart_hook` is safe on both
+  majors; the model must catch every mutant. Nothing is built.
+- Owner questions in section 16 of the atomic visibility design and 13 of the ledger design.
+
+
+## 2026-11-28 (branch p8-design): phase 8 is designed
+
+### What was done
+
+- Wrote [design/phase8-timestamp-snapshot-rejected.md](design/phase8-timestamp-snapshot-rejected.md) (renamed later) (hybrid-clock commit timestamps, snapshots rewritten from a timestamp, two small core hooks, a model and a spike with a decision gate, the fallback of atomic visibility) and [design/phase8-multinode-ledger.md](design/phase8-multinode-ledger.md) (witness quorum first, a CometBFT notary of checkpoints second, no Raft, no replicated SQL, the consistent cut).
+- Proposed ADRs 0030 to 0034 and added them to the index; updated the phase 8 paragraphs of architecture.md, the phase table of the README, the limitations guide and the changelog.
+- Second review round (re-review of 344375cc7f: 1 critical, 3 high, 6 medium, 3 low new): the snapshot hook takes its own snapshot after the clock is raised, the token is observed before every group transaction, the clock limit is carried in WAL by a custom resource manager and the promotion stall is outside the commit hook, bounded recency has its own skew bound, the keeper is on demand with a 5 s hold. Each is in section 16.1 of the snapshot design.
+- Revised after an independent review (4 critical, 8 high, 9 medium, 4 low; each answered by id in section 16 of the snapshot design and section 17 of the ledger design): the origin joins the prepare protocol, publish-then-draw covers the prepare timestamp, the sample clock is read after the snapshot, the snapshot hook moved to `snapmgr.c` on an extension-owned copy, KP-0007 dropped (`ProcArrayInstallRestoredXmin` exists in both trees), a model and differential tests added to the gate, witness quorums must intersect, epochs are cosigned and counted.
+- Read in the code and recorded in the design: the 2PC and snapshot behaviour of `node_conn.c` and `recovery.c`, the commit timestamp code of PG18 and PG19 (`xact.c`, `twophase.c`; the PG19 rename of the origin timestamp), the absence of a snapshot hook, the monotonic-only clock rule of `kingresd`.
+
+### How it was verified
+
+- Documentation only; relative links checked by script.
+
+### Still open
+
+- The owner's decisions listed in section 14 of the snapshot design and section 13 of the ledger design.
+- The spike (P8-S) is the first test of the technique; nothing is built.
+
+## 2026-11-28 (branch kingres-18): the first release, 0.1.0, is published
+
+### What was done
+
+- **Release.** KingresDB 0.1.0 was published on two GitHub releases, one per PostgreSQL major: `kingres-0.1.0-pg18` (the tag is on `kingres-18` at `dc2b7f1047`) and `kingres-0.1.0-pg19` (on `kingres-19` at `d34c6c1026`). Each page carries the Debian package `kingres_0.1.0+pg<N>-1_amd64.deb`, the image archive `kingres-0.1.0-pg<N>-image.tar.gz` (load with `docker load`) and `SHA256SUMS`, whose lines name `pg18/...` or `pg19/...` paths (check with `sha256sum -c --ignore-missing`). The page of PostgreSQL 18 also carries the four binaries of the verifier (linux-amd64, linux-arm64, darwin-arm64, windows-amd64), `RELEASE`, and the signed sums of the verifier as `kingres-verify-SHA256SUMS` and `kingres-verify-SHA256SUMS.note`. The product `SHA256SUMS` of 0.1.0 is not signed; the project owner decided on this day that it is signed from the next release on.
+- **The last two fixes before the tag.**
+  - A bootstrap of the map group that is given up while it asks for the fence or holder lease lets go of the lease it adopted after the abandon (`69a1bb9685`). The abandon marked the journal and released the lease, and a call of the runner that was already on its way adopted the lease again, so the old leader whose primary was started again never won it and the drain never ended (found as an intermittent timeout of the cluster test of a given-up switchover of the map group). The wait for the fence lease looks at the journal before every call.
+  - The abandon waits for the lifecycle lock of the standby agent for at most 25 seconds and then answers 503 with Retry-After (`6a82753964`, bound corrected in `dc2b7f1047`), instead of waiting until a create, a remove or a rebuild of a standby on that server ended. The same holds when a server forwards the abandon to the others: one that could not give its bootstrap up now makes the answer 503 with Retry-After, and a server where the feature does not run is still only one that did not answer. The 25 seconds are under the 30 seconds of the forwarding call and the write timeout of the HTTP server.
+- **Documentation.** The README of the project, the README of `kingres`, the user guide (download, check and install a release; the limitations) and the wiki say that 0.1.0 is released and link to the two release pages.
+
+### How it was verified
+
+The documentation was read against the CHANGELOG, the packaging README and the release pages as the project owner described them; the links of the changed files resolve. No code was changed in this entry and no test was run for it. The tests of the two fixes are named in their commits.
+
+### Needs-verification items
+
+None.
+
+### Decisions and deviations
+
+- The product `SHA256SUMS` of 0.1.0 is not signed; from the next release on it is signed (decided 2026-11-28; the release script is changed separately).
+
+### Still open
+
+- Phase 15 (management of third-party extensions) is built in a branch and is being merged; it is not part of 0.1.0. The real extensions (pgvector, pg_cron, pgaudit) are not packaged yet.
+- Phase 8 is future roadmap.
+- Failover is new in 0.1.0: the limits are in [guide/limitations.md](guide/limitations.md).
 
 ### Core patches
 

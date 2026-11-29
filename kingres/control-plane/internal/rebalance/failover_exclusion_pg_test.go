@@ -431,8 +431,15 @@ func TestPreloadTasksExcludeServerAndConfigTasksInTheDatabase(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s after %s ended: %v", p, o, err)
 			}
-			if _, err := insert(o, o, "pending"); code(err) != "KX009" {
-				t.Fatalf("%s while %s runs: %v", o, p, err)
+			// a failover and the restore of the preferred primaries are never refused for a preload task; the others are (KX009)
+			want := "KX009"
+			if o == kindFailover || o == kindRestore {
+				want = "none"
+			}
+			if oid2, err := insert(o, o, "pending"); code(err) != want {
+				t.Fatalf("%s while %s runs: %v, want %s", o, p, err, want)
+			} else if err == nil {
+				e.setState(t, oid2, "done")
 			}
 			e.setState(t, pid, "done")
 		}
