@@ -165,9 +165,10 @@ func checkRetirement(note []byte, fingerprint string, trusted []signednote.Key, 
 }
 
 // withdrawn says that a key was retired (a marker in either directory) or was shipped once (the seen record): the socket does not add it again.
-func (s *KeyStore) withdrawn(fp string) bool {
+func (s *KeyStore) withdrawn(fp string, local bool) bool {
 	paths := []string{filepath.Join(s.AddedDir, fp+".retired"), filepath.Join(s.ShippedDir, fp+".retired")}
-	if s.SeenDir != "" {
+	// root may add a key that a package shipped once and dropped (the record of the socket does not bind root); a key that is marked retired needs "keys unretire"
+	if s.SeenDir != "" && !local {
 		paths = append(paths, filepath.Join(s.SeenDir, fp))
 	}
 	for _, p := range paths {
@@ -221,7 +222,15 @@ func (s *KeyStore) RetireSigned(fingerprint string, statement []byte) error {
 	if err := checkRetirement(statement, fingerprint, trusted, s.now()); err != nil {
 		return err
 	}
-	return s.Retire(fingerprint, "statement")
+	err = s.Retire(fingerprint, "statement")
+	if errors.Is(err, ErrKeyUnknown) {
+		// a retirement of a key that is not in the set is kept as a marker, so that an endorsement of it shown later is refused (review N9)
+		if werr := s.writeNew(fingerprint+".retired", []byte("retired: "+s.now().Format(time.RFC3339)+"\nby: statement\n")); werr != nil && !errors.Is(werr, ErrKeyExists) {
+			return werr
+		}
+		return nil
+	}
+	return err
 }
 
 // Unretire removes the marker of a retirement that root wrote in the added directory. It is a local, root only command; a retirement that a package

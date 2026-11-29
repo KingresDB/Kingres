@@ -10,6 +10,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"github.com/KingresDB/Kingres/kingres/verifier/internal/testdir"
 	"io"
 	"net"
 	"os"
@@ -215,7 +216,7 @@ func TestOwnerRootOnly(t *testing.T) {
 }
 
 func TestLockDirIsExclusive(t *testing.T) {
-	dir := t.TempDir()
+	dir := testdir.New(t)
 	unlock, err := LockDir(dir)
 	if err != nil {
 		t.Fatal(err)

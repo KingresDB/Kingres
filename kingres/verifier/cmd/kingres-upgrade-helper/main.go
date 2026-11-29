@@ -83,6 +83,12 @@ func run(args []string, in io.Reader, out, errw io.Writer) int {
 			fmt.Fprintln(errw, "kingres-upgrade-helper recover: run it as root")
 			return 2
 		}
+		unlock, err := upgrade.LockDir(stateDir)
+		if err != nil {
+			fmt.Fprintln(errw, "kingres-upgrade-helper recover: another request is running:", err)
+			return 1
+		}
+		defer unlock()
 		if err := upgrade.ClearMarker(stateDir); err != nil {
 			fmt.Fprintln(errw, "kingres-upgrade-helper recover:", err)
 			return 1
@@ -99,11 +105,24 @@ func audit(errw io.Writer) io.Writer {
 	if err := os.MkdirAll(stateDir, 0o755); err != nil {
 		return errw
 	}
-	f, err := upgrade.OpenAudit(filepath.Join(stateDir, "audit.log"), 1<<20, 4)
+	f, err := upgrade.OpenAudit(filepath.Join(stateDir, "audit.log"), 1<<20, 4, func() (func(), error) { return upgrade.LockFile(stateDir, "audit.rotate") })
 	if err != nil {
 		return errw
 	}
 	return io.MultiWriter(f, errw)
+}
+
+// installLog opens the log that only installs and key changes write to; no refusal can rotate it away (it is rotated by size, eight files of 4 MiB).
+func installLog(errw io.Writer) io.Writer {
+	if err := os.MkdirAll(stateDir, 0o755); err != nil {
+		return nil
+	}
+	f, err := upgrade.OpenAudit(filepath.Join(stateDir, "install.log"), 4<<20, 8, func() (func(), error) { return upgrade.LockFile(stateDir, "install.rotate") })
+	if err != nil {
+		fmt.Fprintln(errw, "kingres-upgrade-helper: the install log cannot be opened:", err)
+		return nil
+	}
+	return f
 }
 
 func serve(errw io.Writer) int {
@@ -116,6 +135,8 @@ func serve(errw io.Writer) int {
 		fmt.Fprintln(errw, "kingres-upgrade-helper:", err)
 		return 1
 	}
+	// the keys that this package ships are remembered at every start, not only at an install (review N6)
+	_ = keyStore().RecordShipped()
 	conn, err := upgrade.ConnFromSystemd()
 	if err != nil {
 		fmt.Fprintln(errw, "kingres-upgrade-helper:", err)
@@ -124,7 +145,8 @@ func serve(errw io.Writer) int {
 	h := upgrade.New(upgrade.Config{
 		StateDir: stateDir, Keys: keyStore(), Mgr: mgr,
 		ExpectedUID: upgrade.ServiceUID, Lock: upgrade.LockDir, FreeBytes: upgrade.FreeBytes,
-		Audit: audit(errw), Version: version, LogInterval: 10 * time.Second,
+		Audit: audit(errw), InstallAudit: installLog(errw), Version: version, LogInterval: 10 * time.Second,
+		LockFile: upgrade.LockFile, Alive: upgrade.ProcessAlive,
 	})
 	h.ServeConn(context.Background(), conn)
 	return 0

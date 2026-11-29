@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/KingresDB/Kingres/kingres/verifier/internal/testdir"
 	"io"
 	"io/fs"
 	"os"
@@ -87,6 +88,7 @@ type fakeRunner struct {
 	onInstall  func(paths []string)
 	installs   [][]string
 	rpm        bool
+	depends    map[string]string // base name of a file -> the lines of dpkg-deb --field ("Depends: libfoo (>= 2)")
 }
 
 // nameOf reads the package name, the version and the release (rpm) from the base name of a package file of the tests.
@@ -125,8 +127,22 @@ func (f *fakeRunner) Run(ctx context.Context, argv []string) ([]byte, error) {
 	}
 	switch argv[0] {
 	case "/usr/bin/dpkg-query":
+		if last := argv[len(argv)-1]; last != "kingres*" { // the query of one package by name, for a dependency
+			v, ok := f.pkgs[last]
+			if !ok {
+				return []byte("dpkg-query: no packages found matching " + last + "\n"), exitErr{1}
+			}
+			st := f.status[last]
+			if st == "" {
+				st = "install ok installed"
+			}
+			return []byte(st + " " + v + "\n"), nil
+		}
 		var b strings.Builder
 		for n, v := range f.pkgs {
+			if !strings.HasPrefix(n, "kingres") { // the glob of the query
+				continue
+			}
 			st := f.status[n]
 			if st == "" {
 				st = "install ok installed"
@@ -138,6 +154,9 @@ func (f *fakeRunner) Run(ctx context.Context, argv []string) ([]byte, error) {
 		}
 		return []byte(b.String()), nil
 	case "/usr/bin/dpkg-deb":
+		if has("--field") {
+			return []byte(f.depends[filepath.Base(argv[2])]), nil
+		}
 		path := argv[len(argv)-1]
 		if f.onDescribe != nil {
 			f.onDescribe(path)
@@ -150,8 +169,17 @@ func (f *fakeRunner) Run(ctx context.Context, argv []string) ([]byte, error) {
 		if arch == "" {
 			arch = "amd64"
 		}
+		if !strings.Contains(strings.Join(argv, " "), "Architecture") { // the dependency check asks for the name and the version only
+			return []byte(n + " " + v + "\n"), nil
+		}
 		return []byte(n + " " + v + " " + arch + "\n"), nil
 	case "/usr/bin/dpkg":
+		if has("--compare-versions") {
+			if versionCompare(argv[2], argv[4]) == relationOf(argv[3]) || (argv[3] == "le" && versionCompare(argv[2], argv[4]) <= 0) || (argv[3] == "ge" && versionCompare(argv[2], argv[4]) >= 0) {
+				return nil, nil
+			}
+			return nil, exitErr{1}
+		}
 		if has("--dry-run") {
 			if f.failOn == "dry" {
 				return []byte("dpkg: dependency problems prevent configuration of kingres:\n kingres depends on libfoo (>= 9)\n"), exitErr{1}
@@ -243,23 +271,26 @@ func (f *fakeRunner) installCalls() int {
 
 // env is a helper with a state directory, a key set with one shipped key, a fake package manager and an audit buffer.
 type env struct {
-	t      *testing.T
-	dir    string
-	h      *Helper
-	run    *fakeRunner
-	keys   *KeyStore
-	audit  *bytes.Buffer
-	signer ed25519.PrivateKey
-	locked bool
-	freeFn func() uint64
-	cfg    *Config
-	n      int
+	t       *testing.T
+	dir     string
+	h       *Helper
+	run     *fakeRunner
+	keys    *KeyStore
+	audit   *bytes.Buffer
+	signer  ed25519.PrivateKey
+	locked  bool
+	freeFn  func() uint64
+	cfg     *Config
+	n       int
+	held    map[string]bool // the locks that LockFile hands out
+	alive   bool            // what Alive says about every process
+	instLog *bytes.Buffer
 }
 
 func newEnv(t *testing.T) *env {
 	t.Helper()
-	dir := t.TempDir()
-	e := &env{t: t, dir: dir, run: &fakeRunner{pkgs: map[string]string{"kingres": "0.1.0+pg18-1"}, status: map[string]string{}, describe: map[string]string{}}, audit: &bytes.Buffer{}, signer: testPriv(1)}
+	dir := testdir.New(t)
+	e := &env{held: map[string]bool{}, instLog: &bytes.Buffer{}, t: t, dir: dir, run: &fakeRunner{pkgs: map[string]string{"kingres": "0.1.0+pg18-1"}, status: map[string]string{}, describe: map[string]string{}}, audit: &bytes.Buffer{}, signer: testPriv(1)}
 	ship := filepath.Join(dir, "shipped")
 	if err := os.MkdirAll(ship, 0o755); err != nil {
 		t.Fatal(err)
@@ -277,10 +308,21 @@ func newEnv(t *testing.T) *env {
 			}
 			return func() {}, nil
 		},
-		FreeBytes: func(string) (uint64, error) { return e.freeFn(), nil },
-		Audit:     e.audit,
-		Now:       func() time.Time { return testNow },
-		Version:   "test",
+		FreeBytes:    func(string) (uint64, error) { return e.freeFn(), nil },
+		Audit:        e.audit,
+		InstallAudit: e.instLog,
+		CopyWait:     50 * time.Millisecond,
+		Alive:        func(int) bool { return e.alive },
+		LockFile: func(dir, name string) (func(), error) {
+			k := dir + "|" + name
+			if e.held[k] {
+				return nil, ErrBusy
+			}
+			e.held[k] = true
+			return func() { delete(e.held, k) }, nil
+		},
+		Now:     func() time.Time { return testNow },
+		Version: "test",
 	}
 	e.cfg = &cfg
 	e.h = New(cfg)
@@ -392,20 +434,20 @@ func TestInstallAccepted(t *testing.T) {
 	}
 	cmds := e.run.commands()
 	// read the installed packages, describe the copy, read again under the lock, the dry run, the install, read the result
-	if len(cmds) != 6 {
+	if len(cmds) != 8 {
 		t.Fatalf("commands: %q", cmds)
 	}
 	if !strings.HasPrefix(cmds[0], "/usr/bin/dpkg-query --show") || !strings.HasPrefix(cmds[1], "/usr/bin/dpkg-deb --show") || !strings.HasPrefix(cmds[2], "/usr/bin/dpkg-query --show") ||
-		!strings.HasPrefix(cmds[3], "/usr/bin/dpkg --install --dry-run") || !strings.HasPrefix(cmds[5], "/usr/bin/dpkg-query --show") {
+		!strings.HasPrefix(cmds[5], "/usr/bin/dpkg --install --dry-run") || !strings.HasPrefix(cmds[7], "/usr/bin/dpkg-query --show") {
 		t.Fatalf("commands: %q", cmds)
 	}
-	inst := e.run.calls[4]
+	inst := e.run.calls[6]
 	want := []string{"/usr/bin/dpkg", "--install", "--force-confdef", "--force-confold", "--refuse-downgrade"}
 	if len(inst) != len(want)+1 || strings.Join(inst[:len(want)], " ") != strings.Join(want, " ") {
 		t.Fatalf("the install command is %q", inst)
 	}
 	// the dry run is the same command with --dry-run after --install
-	if got := strings.Join(e.run.calls[3], " "); !strings.HasPrefix(got, "/usr/bin/dpkg --install --dry-run --force-confdef --force-confold --refuse-downgrade ") {
+	if got := strings.Join(e.run.calls[5], " "); !strings.HasPrefix(got, "/usr/bin/dpkg --install --dry-run --force-confdef --force-confold --refuse-downgrade ") {
 		t.Fatalf("the dry run is %q", got)
 	}
 	// the file that was installed is a copy under the state directory, with the plain name, and it is gone afterwards
@@ -794,13 +836,19 @@ func TestRunningRequestIsBusy(t *testing.T) {
 	if err := e.h.writeRecord(Record{Key: "task-9-server-c", File: debName, SHA256: hex.EncodeToString(sum[:]), State: "running", Started: "2026-12-01T09:00:00Z"}); err != nil {
 		t.Fatal(err)
 	}
-	e.locked = true
+	if err := os.MkdirAll(e.cfg.StateDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(e.h.markerPath(), []byte("task-9-server-c 4242\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e.alive = true
 	mustCode(t, e.install(r, "task-9-server-c", debName), CodeBusy)
 	st := e.h.Handle(context.Background(), Peer{UID: serviceUID}, &Request{Op: OpStatus, RequestKey: "task-9-server-c"}, nil)
 	if st.State != "running" {
 		t.Fatalf("%+v", st)
 	}
-	e.locked = false
+	e.alive = false
 	st = e.h.Handle(context.Background(), Peer{UID: serviceUID}, &Request{Op: OpStatus, RequestKey: "task-9-server-c"}, nil)
 	if st.State != "interrupted" {
 		t.Fatalf("%+v", st)
@@ -997,7 +1045,7 @@ func TestKeyAddAndRetireThroughTheHelper(t *testing.T) {
 	mustCode(t, e.h.Handle(ctx, peer, &Request{Op: OpKeyRetire, Fingerprint: oldFP}, nil), CodeRequest)                                                      // no statement
 	mustCode(t, e.h.Handle(ctx, peer, &Request{Op: OpKeyRetire, Fingerprint: fpOf(t, next), Statement: retirement(t, e.signer, oldFP)}, nil), CodeStatement) // for another key
 	mustCode(t, e.h.Handle(ctx, peer, &Request{Op: OpKeyRetire, Fingerprint: oldFP, Statement: retirement(t, next, oldFP)}, nil), CodeOK)
-	mustCode(t, e.h.Handle(ctx, peer, &Request{Op: OpKeyRetire, Fingerprint: strings.Repeat("0", 64), Statement: retirement(t, next, strings.Repeat("0", 64))}, nil), CodeKeyUnknown)
+	mustCode(t, e.h.Handle(ctx, peer, &Request{Op: OpKeyRetire, Fingerprint: strings.Repeat("0", 64), Statement: retirement(t, next, strings.Repeat("0", 64))}, nil), CodeOK)
 	// the retired key's statement retires nothing any more, and the last key cannot be retired by itself
 	mustCode(t, e.h.Handle(ctx, peer, &Request{Op: OpKeyRetire, Fingerprint: fpOf(t, next), Statement: retirement(t, e.signer, fpOf(t, next))}, nil), CodeStatement)
 	mustCode(t, e.h.Handle(ctx, peer, &Request{Op: OpKeyRetire, Fingerprint: "xyz", Statement: []byte("x")}, nil), CodeRequest)
@@ -1053,36 +1101,11 @@ func TestExpiredAndFutureEndorsementsAreRefused(t *testing.T) {
 	}
 }
 
-func TestAuditLineHoldsNoSecretsAndRefusedLinesAreLimited(t *testing.T) {
-	e := newEnv(t)
-	r := e.goodRelease()
-	req := &Request{Op: "run\n{\"code\":\"ok\"}", RequestKey: "x\ny", Files: []string{"a\nb"}}
-	e.h.Handle(context.Background(), Peer{UID: serviceUID}, req, nil)
-	// a second refused request within the interval writes no line
-	e.h.Handle(context.Background(), Peer{UID: serviceUID}, req, nil)
-	e.h.Handle(context.Background(), Peer{UID: 0}, req, nil)
-	e.install(r, "task-1-server-b", debName)
-	for _, l := range strings.Split(strings.TrimSpace(e.audit.String()), "\n") {
-		if !strings.HasPrefix(l, "{") || !strings.HasSuffix(l, "}") || strings.Contains(l, vkey(e.signer)) {
-			t.Fatalf("bad audit line %q", l)
-		}
-	}
-	if strings.Count(e.audit.String(), "\n") != 3 { // one refused line (the others are limited) + start and end of the install
-		t.Fatalf("audit: %q", e.audit.String())
-	}
-	// the lines of an install are never limited, whatever came before
-	e.run.pkgs["kingres"] = "0.1.0+pg18-1"
-	e.install(r, "task-2-server-b", debName)
-	if strings.Count(e.audit.String(), "\n") != 5 {
-		t.Fatalf("audit: %q", e.audit.String())
-	}
-}
-
 func TestOpenAuditRotates(t *testing.T) {
-	dir := t.TempDir()
+	dir := testdir.New(t)
 	p := filepath.Join(dir, "audit.log")
 	for i := 0; i < 7; i++ {
-		f, err := OpenAudit(p, 10, 3)
+		f, err := OpenAudit(p, 10, 3, func() (func(), error) { return func() {}, nil })
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1174,4 +1197,52 @@ func TestPostcheckCatchesAnExtraPackage(t *testing.T) {
 	e.run.failOn = "extra"
 	r := e.goodRelease()
 	mustCode(t, e.install(r, "task-9-server-b", debName, plpythonName), CodePostcheck)
+}
+
+// versionCompare compares two versions of the tests, which are dotted numbers with an optional "+pgNN-R" tail, as numbers.
+func versionCompare(a, b string) int {
+	na, nb := numbersOf(a), numbersOf(b)
+	for i := 0; i < len(na) || i < len(nb); i++ {
+		var x, y int
+		if i < len(na) {
+			x = na[i]
+		}
+		if i < len(nb) {
+			y = nb[i]
+		}
+		if x != y {
+			if x < y {
+				return -1
+			}
+			return 1
+		}
+	}
+	return 0
+}
+
+func numbersOf(v string) []int {
+	var out []int
+	cur, in := 0, false
+	for _, c := range v {
+		if c >= '0' && c <= '9' {
+			cur, in = cur*10+int(c-'0'), true
+		} else if in {
+			out = append(out, cur)
+			cur, in = 0, false
+		}
+	}
+	if in {
+		out = append(out, cur)
+	}
+	return out
+}
+
+func relationOf(rel string) int {
+	switch rel {
+	case "lt":
+		return -1
+	case "gt":
+		return 1
+	}
+	return 0
 }

@@ -44,12 +44,15 @@ func ServiceUID() (int, error) {
 	return n, nil
 }
 
-// LockDir takes an exclusive lock on dir/lock without waiting.
-func LockDir(dir string) (func(), error) {
+// LockDir takes the exclusive lock of the helper, dir/lock, without waiting.
+func LockDir(dir string) (func(), error) { return LockFile(dir, "lock") }
+
+// LockFile takes an exclusive lock on dir/name without waiting; the file is made when it is missing. ErrBusy when another holder has it.
+func LockFile(dir, name string) (func(), error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(filepath.Join(dir, "lock"), os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
+	f, err := os.OpenFile(filepath.Join(dir, name), os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return nil, err
 	}
@@ -70,4 +73,13 @@ func FreeBytes(dir string) (uint64, error) {
 		return 0, err
 	}
 	return uint64(st.Bavail) * uint64(st.Bsize), nil
+}
+
+// ProcessAlive says whether a process with this id exists (signal 0). A process of another user exists too (EPERM).
+func ProcessAlive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	err := syscall.Kill(pid, 0)
+	return err == nil || errors.Is(err, syscall.EPERM)
 }

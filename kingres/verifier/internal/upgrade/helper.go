@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -130,6 +131,14 @@ type Config struct {
 	Lock func(dir string) (unlock func(), err error)
 	// FreeBytes is the free space of the file system of dir.
 	FreeBytes func(dir string) (uint64, error)
+	// LockFile takes the exclusive lock dir/name without waiting (ErrBusy when held): the lock of the copy phase, and the lock that a run holds on its directory of copies.
+	LockFile func(dir, name string) (unlock func(), err error)
+	// CopyWait is how long a request waits for its turn to copy before it answers E_BUSY.
+	CopyWait time.Duration
+	// Alive says whether a process exists; it tells a running install from one that died.
+	Alive func(pid int) bool
+	// InstallAudit receives the lines of installs and key changes (and nothing else), a file that refused requests never rotate; nil discards.
+	InstallAudit io.Writer
 	// Stat is the status of an open file; os.File.Stat when nil.
 	Stat func(*os.File) (fs.FileInfo, error)
 	// CopyTimeout is how long reading and copying total bytes may take, a floor on the rate. The default is a minute and two MiB a second.
@@ -162,6 +171,15 @@ func New(c Config) *Helper {
 	}
 	if c.Now == nil {
 		c.Now = time.Now
+	}
+	if c.LockFile == nil {
+		c.LockFile = func(string, string) (func(), error) { return func() {}, nil }
+	}
+	if c.CopyWait == 0 {
+		c.CopyWait = 2 * time.Minute
+	}
+	if c.Alive == nil {
+		c.Alive = func(int) bool { return false }
 	}
 	if c.Stat == nil {
 		c.Stat = func(f *os.File) (fs.FileInfo, error) { return f.Stat() }
@@ -207,12 +225,22 @@ func (h *Helper) Handle(ctx context.Context, peer Peer, req *Request, files []*o
 	a.Code = resp.Code
 	a.Message = resp.Message
 	a.Millis = h.c.Now().Sub(started).Milliseconds()
-	if resp.Code == CodePeer || resp.Code == CodeRequest {
-		if h.limited("refused") {
+	// every refusal is limited in rate, one line in LogInterval for each code (and the peer's uid for a foreign caller), so that a peer cannot fill the log or push the
+	// lines of an install out of it; the failure of an install that began is never limited (review N2)
+	if !resp.OK && resp.Code != CodeInstall && resp.Code != CodePostcheck {
+		kind := "refused-" + resp.Code
+		if resp.Code == CodePeer {
+			kind += "-" + itoa(peer.UID)
+		}
+		if h.limited(kind) {
 			return resp
 		}
 	}
-	h.audit(a)
+	if installRelated(a.Op, resp) {
+		h.auditInstall(a)
+	} else {
+		h.audit(a)
+	}
 	return resp
 }
 
@@ -482,7 +510,7 @@ func (h *Helper) pkg(ctx context.Context, req *Request, files []*os.File, a *aud
 		resp.OK, resp.Code, resp.Message = true, CodeOK, "the files are the ones the signed sums list; nothing was installed"
 		return resp
 	}
-	return h.install(ctx, req, files, total, p, resp, a)
+	return h.install(ctx, req, files, sizes, total, p, resp, a)
 }
 
 func setText(c []Pkg) string {
@@ -496,6 +524,7 @@ func setText(c []Pkg) string {
 var (
 	errHash    = errors.New("the hash of a file is not the listed one")
 	errTimeout = errors.New("the copy took too long")
+	errSpace   = errors.New("not enough free space")
 )
 
 // withDeadline runs f and gives up after d: onTimeout closes what f reads, and the answer is errTimeout. A regular file ignores deadlines, so a read
@@ -521,6 +550,8 @@ func (h *Helper) copyFailure(err error) *Response {
 		return nil
 	case errors.Is(err, errHash):
 		return refuse(CodeHash, "the SHA-256 of a file is not the one in the signed sums")
+	case errors.Is(err, errSpace):
+		return refuse(CodeSpace, "there is not enough free space for the files")
 	case errors.Is(err, errTimeout):
 		return refuse(CodeTimeout, "reading a file took longer than its deadline")
 	case errors.Is(err, ErrFileTooLarge):
@@ -564,16 +595,33 @@ func (h *Helper) cleanIncoming() {
 		return
 	}
 	for _, e := range ents {
-		if fi, err := e.Info(); err == nil && h.c.Now().Sub(fi.ModTime()) > staleIncoming && strings.HasPrefix(e.Name(), "r-") {
-			os.RemoveAll(filepath.Join(dir, e.Name()))
+		fi, err := e.Info()
+		if err != nil || !strings.HasPrefix(e.Name(), "r-") || h.c.Now().Sub(fi.ModTime()) <= staleIncoming {
+			continue
 		}
+		// a run that is alive holds the lock of its directory, whatever its age (an install can take hours); a run that died does not
+		p := filepath.Join(dir, e.Name())
+		unlock, err := h.c.LockFile(p, ".run")
+		if err != nil {
+			continue
+		}
+		os.RemoveAll(p)
+		unlock()
 	}
 }
 
-func (h *Helper) install(ctx context.Context, req *Request, files []*os.File, total int64, p *plan, resp *Response, a *auditLine) *Response {
+func (h *Helper) install(ctx context.Context, req *Request, files []*os.File, sizes []int64, total int64, p *plan, resp *Response, a *auditLine) *Response {
 	if err := h.checkState(); err != nil {
 		return refuse(CodeInternal, "the state directory of the helper is not safe")
 	}
+	// One request copies at a time (a lock of its own, not the one that covers the install): the checks of the space below are made inside it, so that
+	// several connections cannot each pass them and then each write gigabytes (review N1). The slot is given up as soon as the copies are made,
+	// and a stalled source is cut at its deadline, so the slot is never held without one.
+	releaseCopy, r := h.copySlot()
+	if r != nil {
+		return r
+	}
+	defer releaseCopy()
 	h.cleanIncoming()
 	incoming := filepath.Join(h.c.StateDir, "incoming")
 	if dirSize(incoming)+total > h.c.MaxIncoming {
@@ -589,9 +637,18 @@ func (h *Helper) install(ctx context.Context, req *Request, files []*os.File, to
 		return refuse(CodeInternal, "the directory for the files cannot be made")
 	}
 	defer os.RemoveAll(work)
+	// a lock that this run holds on its directory for as long as it lives: the cleaner of leftovers skips a directory whose lock is held, whatever its age
+	runUnlock, lerr := h.c.LockFile(work, ".run")
+	if lerr != nil {
+		return refuse(CodeInternal, "the directory of the run cannot be locked")
+	}
+	defer runUnlock()
 	var paths []string
 	err = withDeadline(h.c.CopyTimeout(total), func() error {
 		for i, f := range files {
+			if free, err := h.c.FreeBytes(h.c.StateDir); err != nil || free < uint64(sizes[i])+reserve {
+				return errSpace
+			}
 			path := filepath.Join(work, req.Files[i])
 			out, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 			if err != nil {
@@ -627,6 +684,7 @@ func (h *Helper) install(ctx context.Context, req *Request, files []*os.File, to
 			return refuse(CodeMetadata, "a package says another name, version, architecture or release than its file name")
 		}
 	}
+	releaseCopy()
 	// the lock covers what changes the system; the keys and the installed packages are read again under it
 	unlock, err := h.c.Lock(h.c.StateDir)
 	if errors.Is(err, ErrBusy) {
@@ -661,7 +719,7 @@ func (h *Helper) install(ctx context.Context, req *Request, files []*os.File, to
 	if err := os.WriteFile(h.markerPath(), []byte(req.RequestKey+"\n"), 0o600); err != nil {
 		return refuse(CodeInternal, "the marker of the install cannot be written")
 	}
-	h.audit(auditLine{Time: rec.Started, Op: "install-start", RequestKey: cleanLine(req.RequestKey), File: a.File, SHA256: a.SHA256, SignedBy: a.SignedBy, From: a.From, To: a.To, Code: "started"})
+	h.auditInstall(auditLine{Time: rec.Started, Op: "install-start", RequestKey: cleanLine(req.RequestKey), File: a.File, SHA256: a.SHA256, SignedBy: a.SignedBy, From: a.From, To: a.To, Code: "started"})
 	// the one action that changes the system
 	output, err := h.c.Mgr.Install(ctx, paths)
 	rec.Ended = h.c.Now().UTC().Format(time.RFC3339)
@@ -747,16 +805,38 @@ func (h *Helper) recordPath(key string) string {
 // new request key does not clear it (review L9).
 func (h *Helper) markerPath() string { return filepath.Join(h.c.StateDir, "install.marker") }
 
-// stillRunning says that another process holds the lock, so a record in the state "running" is alive and not a leftover.
+// stillRunning says that an install is running now: the marker names a process that is alive. It does not take the lock, so a question about a request never
+// makes a real install fail with E_BUSY (review N10).
 func (h *Helper) stillRunning() bool {
-	unlock, err := h.c.Lock(h.c.StateDir)
-	if errors.Is(err, ErrBusy) {
-		return true
+	b, err := os.ReadFile(h.markerPath())
+	if err != nil {
+		return false
 	}
-	if err == nil {
-		unlock()
+	f := strings.Fields(string(b))
+	if len(f) != 2 {
+		return false
 	}
-	return false
+	pid, err := strconv.Atoi(f[1])
+	return err == nil && h.c.Alive(pid)
+}
+
+// copySlot waits for the turn to copy (a lock of its own, polled for CopyWait) and returns its release.
+func (h *Helper) copySlot() (func(), *Response) {
+	deadline := time.Now().Add(h.c.CopyWait)
+	for {
+		unlock, err := h.c.LockFile(h.c.StateDir, "copy.lock")
+		if err == nil {
+			var once sync.Once
+			return func() { once.Do(unlock) }, nil
+		}
+		if !errors.Is(err, ErrBusy) {
+			return nil, refuse(CodeInternal, "the lock of the copy cannot be taken")
+		}
+		if time.Now().After(deadline) {
+			return nil, refuse(CodeBusy, "other requests are copying files: ask again later")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }
 
 // ClearMarker removes the marker of an install that died. It is the root command "recover"; the operator has looked at the package manager first.
@@ -831,7 +911,9 @@ func (h *Helper) prune() {
 	sort.Slice(items, func(i, j int) bool { return items[i].mod.After(items[j].mod) })
 	marked := ""
 	if b, err := os.ReadFile(h.markerPath()); err == nil {
-		marked = strings.TrimSpace(string(b))
+		if f := strings.Fields(string(b)); len(f) > 0 {
+			marked = f[0]
+		}
 	}
 	for i := keepRecords; i < len(items); i++ {
 		key := items[i].name[:len(items[i].name)-len(".json")]
@@ -956,6 +1038,28 @@ type auditLine struct {
 	Code       string   `json:"code"`
 	Message    string   `json:"message,omitempty"`
 	Millis     int64    `json:"millis,omitempty"`
+}
+
+// installRelated says that a line belongs to the install log: the lines of the operations that change the system and that did or began to.
+func installRelated(op string, r *Response) bool {
+	switch op {
+	case OpInstall, OpKeyAdd, OpKeyRetire:
+		return r.OK || r.Code == CodeInstall || r.Code == CodePostcheck
+	}
+	return false
+}
+
+// auditInstall writes a line to the audit log and to the install log, a file that only these lines go to and that no refusal can rotate.
+func (h *Helper) auditInstall(a auditLine) {
+	h.audit(a)
+	if h.c.InstallAudit == nil {
+		return
+	}
+	if b, err := json.Marshal(a); err == nil {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		_, _ = h.c.InstallAudit.Write(append(b, '\n'))
+	}
 }
 
 func (h *Helper) audit(a auditLine) {

@@ -23,6 +23,12 @@ func ServiceUID() (int, error) { return 0, errLinuxOnly }
 // LockDir is not available off Linux.
 func LockDir(string) (func(), error) { return nil, errLinuxOnly }
 
+// LockFile is not available off Linux.
+func LockFile(string, string) (func(), error) { return nil, errLinuxOnly }
+
+// ProcessAlive is not available off Linux.
+func ProcessAlive(int) bool { return false }
+
 // FreeBytes is not available off Linux.
 func FreeBytes(string) (uint64, error) { return 0, errLinuxOnly }
 

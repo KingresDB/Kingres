@@ -207,10 +207,14 @@ func dpkgInstallArgs(extra string, paths []string) []string {
 	return append(a, paths...)
 }
 
-// Check implements Manager: the same command as Install with --dry-run. dpkg unpacks before it checks Depends, so a dependency that is not met must
-// be found here, before the install, or the files are replaced and the package is left unconfigured (review M1). [Needs verification in the container
-// test: that the dry run of a set reports an unmet Depends as a failure.]
+// Check implements Manager. dpkg unpacks before it checks Depends, so a dependency that is not met must be found before the install, or the files are replaced
+// and the package is left unconfigured (review M1). The helper reads Depends and Pre-Depends itself (checkDepends, deps.go); the same command as Install
+// with --dry-run is the second line. [Needs verification in the container test, a gate of increment H1: a package with a missing dependency is refused here
+// and nothing changes; and whether the dry run alone reports it.]
 func (d Dpkg) Check(ctx context.Context, paths []string) ([]byte, error) {
+	if err := d.checkDepends(ctx, paths); err != nil {
+		return []byte(err.Error()), err
+	}
 	out, err := d.R.Run(ctx, dpkgInstallArgs("--dry-run", paths))
 	if err == nil && (bytes.Contains(out, []byte("dependency problems")) || bytes.Contains(out, []byte("depends on"))) {
 		err = errors.New("dpkg reports a dependency problem")

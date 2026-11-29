@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"errors"
+	"github.com/KingresDB/Kingres/kingres/verifier/internal/testdir"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -17,7 +18,7 @@ import (
 
 func newStore(t *testing.T) (*KeyStore, string) {
 	t.Helper()
-	dir := t.TempDir()
+	dir := testdir.New(t)
 	ship := filepath.Join(dir, "shipped")
 	if err := os.MkdirAll(ship, 0o755); err != nil {
 		t.Fatal(err)
@@ -249,7 +250,7 @@ func TestMissingShippedDirectoryIsAnError(t *testing.T) {
 }
 
 func TestParentsOfTheKeyDirectoryAreChecked(t *testing.T) {
-	dir := t.TempDir()
+	dir := testdir.New(t)
 	ship := filepath.Join(dir, "parent", "shipped")
 	if err := os.MkdirAll(ship, 0o755); err != nil {
 		t.Fatal(err)

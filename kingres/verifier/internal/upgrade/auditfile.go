@@ -12,8 +12,17 @@ import (
 // OpenAudit opens the audit log for appending. When the file is larger than maxBytes it is first rotated: audit.log.1 is the newest old file, and at most
 // keep old files stay (review M5). Every connection is a process, so the check is made at every open; two processes that rotate at once lose at most
 // one old file.
-func OpenAudit(path string, maxBytes int64, keep int) (*os.File, error) {
-	if fi, err := os.Lstat(path); err == nil && fi.Mode().IsRegular() && fi.Size() > maxBytes {
+func OpenAudit(path string, maxBytes int64, keep int, lock func() (func(), error)) (*os.File, error) {
+	if fi, err := os.Lstat(path); err == nil && fi.Mode().IsRegular() && fi.Size() > maxBytes && lock != nil {
+		// only one process rotates: the others skip it, and the size is read again under the lock (review N2)
+		if unlock, err := lock(); err == nil {
+			defer unlock()
+		} else {
+			return os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
+		}
+		if fi, err = os.Lstat(path); err != nil || fi.Size() <= maxBytes {
+			return os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
+		}
 		for i := keep; i >= 1; i-- {
 			from := path
 			if i > 1 {

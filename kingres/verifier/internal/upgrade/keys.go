@@ -122,13 +122,15 @@ func (s *KeyStore) checkOwner(fi fs.FileInfo) error {
 // checkChain refuses a directory whose parents are not directories of root that nobody else can write: a user who can rename a parent can take the
 // key directory away (review L7). It walks from the directory up to the root.
 func (s *KeyStore) checkChain(dir string) error {
-	for d := filepath.Clean(dir); ; d = filepath.Dir(d) {
+	// the real path first: a link in the path is followed and the directories it leads through are the ones that are checked (review N4)
+	real, err := filepath.EvalSymlinks(filepath.Clean(dir))
+	if err != nil {
+		return fmt.Errorf("%w: %s: %v", ErrKeyFile, dir, err)
+	}
+	for d := real; ; d = filepath.Dir(d) {
 		fi, err := os.Lstat(d)
 		if err != nil {
 			return fmt.Errorf("%w: %s: %v", ErrKeyFile, d, err)
-		}
-		if fi.Mode()&os.ModeSymlink != 0 {
-			continue // a link in the path is the system's own (a link of /var or /lib); the target is checked as the walk goes up from it
 		}
 		if !fi.IsDir() {
 			return fmt.Errorf("%w: %s is not a directory", ErrKeyFile, d)
@@ -355,7 +357,7 @@ func (s *KeyStore) find(all []KeyInfo, fp string) (KeyInfo, bool) {
 }
 
 // checkAddable refuses a key that is in the set, or whose key id another key has.
-func (s *KeyStore) checkAddable(all []KeyInfo, k signednote.Key) error {
+func (s *KeyStore) checkAddable(all []KeyInfo, k signednote.Key, local bool) error {
 	for _, o := range all {
 		if o.Fingerprint == Fingerprint(k) {
 			return ErrKeyExists
@@ -364,7 +366,7 @@ func (s *KeyStore) checkAddable(all []KeyInfo, k signednote.Key) error {
 			return ErrKeyCollision
 		}
 	}
-	if s.withdrawn(Fingerprint(k)) {
+	if s.withdrawn(Fingerprint(k), local) {
 		return ErrKeyWithdrawn
 	}
 	return nil
@@ -380,7 +382,7 @@ func (s *KeyStore) AddEndorsed(keyString string, endorsement []byte) (KeyInfo, e
 	if err != nil {
 		return KeyInfo{}, err
 	}
-	if err := s.checkAddable(all, k); err != nil {
+	if err := s.checkAddable(all, k, false); err != nil {
 		return KeyInfo{}, err
 	}
 	trusted, err := s.Trusted()
@@ -410,7 +412,7 @@ func (s *KeyStore) AddLocal(keyString, fingerprint string) (KeyInfo, error) {
 	if err != nil {
 		return KeyInfo{}, err
 	}
-	if err := s.checkAddable(all, k); err != nil {
+	if err := s.checkAddable(all, k, true); err != nil {
 		return KeyInfo{}, err
 	}
 	info := KeyInfo{Fingerprint: Fingerprint(k), Source: SourceAdded, How: HowLocal,
