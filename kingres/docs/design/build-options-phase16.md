@@ -530,7 +530,7 @@ supported entries `plpgsql`, `pg_stat_statements`, `pgvector`, `pg_cron` and `pg
 the tasks (`internal/ops/ext_tasks.go`, with `extension.package-check`), the preload allowlist, the console pages, the KE codes of `kingres_shard` 0.10, and
 the **extension packaging** (`kingres/packaging/extensions/`: the recipes, `build-extension.sh`, `build-all.sh`, the ABI guard `abi-digest.sh` with
 its pinned files under `abi/`, the digests, `skip-platform.sh`). The three extensions ship in the Debian package and in the image. **Not merged or not
-done:** the RPM packages do not carry them yet (no RPM target has a digest set; `docs/dev/building-extensions.md`, "One set of digests per
+done:** the RPM packages carry them on the branch `rpm-ext` (a digest set for each of el9, el10, fc44 and fc45; `docs/dev/building-extensions.md`, "One set of digests per
 platform"), and phase 15's pushdown and PostGIS increments. This design names what it needs from the packaging line and puts the increments that need
 it (7 and 8) after it; the language entries (section 4.4) and the package state need nothing of it.
 

@@ -297,21 +297,29 @@ flow_check_extensions "package"
 # pgvector, pg_cron and pgaudit are part of the package (ADR 0029).  A target whose digests are not in the registry builds none, and then
 # nothing of this is run (said so, not skipped silently); release.sh refuses such a target unless it was named on purpose.
 ext_task_state=""
-ext_known_reason="kingresd: a preload change on a one-server install fails with 'this server has no managed instance' (reported to the extension packaging line); check-bundled.sh above shows the libraries load"
-# ext_task_known DESCRIPTION TASK SECONDS: the task is done; a task that failed is a KNOWN defect, not a failure of the package
+ext_known_reason="kingresd: a preload change on a one-server install fails with 'this server has no managed instance' (a control-plane defect, open); check-bundled.sh above shows the libraries load"
+# ext_task_known DESCRIPTION TASK SECONDS: the task ends done.  The ONE failure that is a KNOWN defect rather than a failure of the package is the answer
+# "this server has no managed instance" of the step that checks the libraries; any other end of the task (another error, cancelled, still running) is a FAIL.
 ext_task_known() {
-    local s="" _
+    local s="" _ body
     for _ in $(seq 1 $(($3 * 2))); do
         s="$(flow_task_state "$2")"
         case "${s}" in done | failed | cancelled) break ;; esac
         sleep 0.5
     done
     ext_task_state="${s}"
-    check_known "$1" "${ext_known_reason}" test "${s}" = done
+    if [ "${s}" = done ]; then pass "$1"; return; fi
+    body="$(api_body "$(api GET "/tasks/$2")")"
+    if [ "${s}" = failed ] && grep -q '"message":"this server has no managed instance"' <<<"${body}"; then
+        ext_task_state=known
+        check_known "$1" "${ext_known_reason}" false
+    else
+        fail "$1 (task $2 is '${s}'): $(sed -n 's/.*"error":\({[^}]*}\).*/\1/p' <<<"${body}" | cut -c1-300)"
+    fi
 }
-# ext_ck DESCRIPTION COMMAND...: a check that needs the preload change to have happened
+# ext_ck DESCRIPTION COMMAND...: a check that needs the preload change to have happened; it is KNOWN only after the known answer above
 ext_ck() {
-    if [ "${ext_task_state}" = failed ]; then check_known "$1" "${ext_known_reason}" "${@:2}"; else check "$@"; fi
+    if [ "${ext_task_state}" = known ]; then check_known "$1" "${ext_known_reason}" "${@:2}"; else check "$@"; fi
 }
 note "the bundled third-party extensions (pgvector, pg_cron, pgaudit)"
 if x test -d /opt/kingres/extensions; then
@@ -385,8 +393,14 @@ if x test -d /opt/kingres/extensions; then
     [ -z "${pt}" ] || ext_task_known "the preload list is as it was" "${pt}" 300
     wait_for "the database answers after the second preload restart" 120 db_up
 else
-    echo "NOT RUN  the bundled extensions: this package has no /opt/kingres/extensions (no digest set for the platform ${target}; BUILD-INFO says so)"
-    check "BUILD-INFO says that no third-party extension was built for this platform" sh_ 'grep -qi "third-party" /opt/kingres/share/BUILD-INFO'
+    # A package without the extension files is only right for a target whose registry has no set (the registry of the tested tree decides, by the
+    # one rule of extensions/platform-sets.sh); when it has one, the package lost them and that is a FAIL, not a "not run".
+    if bash "${here}/../extensions/platform-sets.sh" has "${here}/../../extensions/extensions.yaml" "${target}"; then
+        fail "the registry has a digest set for ${target}, but this package has no /opt/kingres/extensions (BUILD-INFO: $(x grep -i 'third-party' /opt/kingres/share/BUILD-INFO | head -1))"
+    else
+        echo "NOT RUN  the bundled extensions: this package has no /opt/kingres/extensions and the registry has no digest set for the platform ${target}"
+        check "BUILD-INFO says that no third-party extension was built for this platform" sh_ 'grep -qi "third-party" /opt/kingres/share/BUILD-INFO'
+    fi
 fi
 note "kingres-psql through the local socket (peer authentication is mapped to kingresd only)"
 check "socket login of the admin role without a password is refused" \

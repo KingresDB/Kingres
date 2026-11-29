@@ -415,16 +415,19 @@ if [ "${skip_rpm}" -eq 0 ] && [ -n "${actual18}" ]; then
     # each major (files[].platform).  A target without one builds no extension and kingresd refuses to switch them on there, which is a package
     # with less than the Debian package and the image: the release is refused, unless --rpm-without-extensions NAME says that target ships
     # without them on purpose (a loud warning, and the notes say so).
-    reg_text="$(g show "${actual18}:kingres/extensions/extensions.yaml" 2>/dev/null || true)"
+    g show "${actual18}:kingres/extensions/extensions.yaml" >"${tmp}/registry18.yaml" 2>/dev/null || : >"${tmp}/registry18.yaml"
     for t in "${rpm_targets[@]}"; do
         for m in 18 19; do
-            if printf '%s\n' "${reg_text}" | grep -E "major: ${m}[,}]" | grep -Eq "platform: \"?${t}\"?[,} ]"; then has_set=1; else has_set=0; fi
+            # one rule for every reader of the registry (extensions/platform-sets.sh, quoted platform or not): EACH bundled entry needs a set of the
+            # target for the major, not just one of them; no pipe into grep -q (a pipe under pipefail can fail on SIGPIPE although the set exists)
+            missing_entries="$(bash "${pkg}/extensions/platform-sets.sh" missing "${tmp}/registry18.yaml" "${t}" "${m}" 2>&1 | tr '\n' ' ' || true)"
+            if [ -z "${missing_entries}" ]; then has_set=1; else has_set=0; fi
             allowed=0
             for nt in "${no_ext_targets[@]}"; do [ "${nt}" = "${t}" ] && allowed=1; done
             if [ "${has_set}" -eq 1 ] && [ "${allowed}" -eq 1 ]; then
                 gate_fail "--rpm-without-extensions ${t}: the registry has a set of digests for ${t} and PostgreSQL ${m}; do not say it ships without extensions"
             elif [ "${has_set}" -eq 0 ] && [ "${allowed}" -eq 0 ]; then
-                gate_fail "the registry (kingres/extensions/extensions.yaml of kingres-18) has no digests of the bundled extensions for the target ${t} and PostgreSQL ${m}: its RPM would ship without pgvector, pg_cron and pgaudit (make the discovery build and pin the set, or give --rpm-without-extensions ${t} if that is meant)"
+                gate_fail "the registry (kingres/extensions/extensions.yaml of kingres-18) has no digests of the bundled extensions for the target ${t} and PostgreSQL ${m} (no set for: ${missing_entries:-nothing readable}): its RPM would ship without pgvector, pg_cron and pgaudit (make the discovery build and pin the set, or give --rpm-without-extensions ${t} if that is meant)"
             elif [ "${has_set}" -eq 0 ]; then
                 [ "${m}" -ne 18 ] || { printf 'WARNING  the RPM target %s ships WITHOUT the bundled extensions (--rpm-without-extensions): no digest set in the registry\n' "${t}"; noext_notes="${noext_notes}${t} "; }
             fi

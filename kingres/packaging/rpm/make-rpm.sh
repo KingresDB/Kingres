@@ -69,6 +69,11 @@ rpm_version="${version//-/\~}"
 epoch="$(sed -n 's/^SOURCE_DATE_EPOCH: //p' "${stage}${prefix}/share/BUILD-INFO")"
 [ -n "${epoch}" ] || die "no SOURCE_DATE_EPOCH in the build info"
 export SOURCE_DATE_EPOCH="${epoch}"
+# The platform that build.sh wrote into BUILD-INFO (kingresd reads it to choose the digest set) must be the target this package is made for: a build outside
+# the Dockerfile with KINGRES_PLATFORM unset would write ubuntu2404-amd64 into an RPM, and kingresd would then check it against the Ubuntu set.
+bi_platform="$(sed -n 's/^platform: //p' "${stage}${prefix}/share/BUILD-INFO" | head -1)"
+[ -n "${KINGRES_PLATFORM:-}" ] || die "KINGRES_PLATFORM is not set: it names the target (el9, el10, fc44, fc45) and must be what build.sh was run with"
+[ "${bi_platform}" = "${KINGRES_PLATFORM}" ] || die "BUILD-INFO says the platform is ${bi_platform:-nothing}, KINGRES_PLATFORM is ${KINGRES_PLATFORM}: build.sh must run with the same KINGRES_PLATFORM"
 
 root="${work}/rpm-root"
 rm -rf "${root}"
