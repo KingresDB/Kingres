@@ -51,6 +51,7 @@
 
 #include "catalog.h"
 #include "count_distinct.h"
+#include "feature_guard_shard.h"
 #include "shippable.h"
 
 #define KS_SKETCH_EXTENSION "kingres_sketch"
@@ -133,6 +134,15 @@ cd_resolve(CdContext *cx)
 	return true;
 }
 
+/* approximate turns the feature "sketch" on: it can be locked in this database by an extension (KE007) */
+static bool
+check_count_distinct_mode(int *newval, void **extra, GucSource source)
+{
+	if (*newval == KS_COUNT_DISTINCT_APPROXIMATE)
+		kingres_shard_feature_guard_on_set("sketch", source);
+	return true;
+}
+
 /* a cached plan was made with the setting that was in force: a change of the setting, in either direction, drops the cached plans (P12S-02) */
 static void
 assign_count_distinct_mode(int newval, void *extra)
@@ -158,7 +168,7 @@ kingres_shard_count_distinct_init(void)
 							 KS_COUNT_DISTINCT_EXACT,
 							 count_distinct_modes,
 							 PGC_USERSET, 0,
-							 NULL, assign_count_distinct_mode, NULL);
+							 check_count_distinct_mode, assign_count_distinct_mode, NULL);
 	DefineCustomRealVariable("kingres_shard.count_distinct_error_rate",
 							 "The relative standard error asked of count_distinct_mode = approximate.",
 							 "The precision of the sketch is the smallest p from 4 to 18 with 1.04 / sqrt(2^p) not above this rate: 0.01 gives p = 14, 0.005 gives p = 16.",

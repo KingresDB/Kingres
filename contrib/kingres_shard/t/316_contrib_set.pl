@@ -63,6 +63,20 @@ $n1->safe_psql('postgres', q{CREATE TABLE docs (id int PRIMARY KEY, body text); 
 is($n3->safe_psql('postgres', q{SELECT count(*) FROM docs WHERE body % 'text number 7'}) > 0 ? 1 : 0, 1, 'a trigram search over a distributed table answers');
 $n1->safe_psql('postgres', q{DROP TABLE docs});
 
+# an access method of an extension on a table that already has the index when the table is made distributed or reference: the entry lists it (accessMethods), so the
+# table rule does not refuse it (KE005), and the index is made on every bucket
+SKIP:
+{
+	skip 'bloom is not installed here', 4 unless $have{bloom} && ext_at($n1, 'bloom') ne '';
+	$n1->safe_psql('postgres', q{CREATE TABLE bl (id int PRIMARY KEY, a int, b int); INSERT INTO bl SELECT g, g % 10, g % 7 FROM generate_series(1, 200) g; CREATE INDEX bl_bloom ON bl USING bloom (a, b);
+		CREATE TABLE bl_ref (id int PRIMARY KEY, a int, b int); INSERT INTO bl_ref SELECT * FROM bl WHERE id <= 30; CREATE INDEX bl_ref_bloom ON bl_ref USING bloom (a, b)});
+	is(err_of($n1, q{SELECT kingres.create_distributed_table('bl', 'id')}), '', 'a table that has a bloom index can be made distributed');
+	is($n3->safe_psql('postgres', q{SELECT count(*) FROM bl WHERE a = 3 AND b = 3}), $n1->safe_psql('postgres', q{SELECT count(*) FROM generate_series(1, 200) g WHERE g % 10 = 3 AND g % 7 = 3}), '... and a query over it answers');
+	is(err_of($n1, q{SELECT kingres.create_reference_table('bl_ref')}), '', 'the same for a reference table');
+	is(join(' ', map { $_->safe_psql('postgres', q{SELECT count(*) FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_am am ON am.oid = c.relam WHERE am.amname = 'bloom' AND i.indrelid = 'bl_ref'::regclass}) } ($n1, $n2, $n3)), '1 1 1', '... with the index on every node');
+	$n1->safe_psql('postgres', q{DROP TABLE bl; DROP TABLE bl_ref});
+}
+
 # earthdistance needs cube: CASCADE makes both, the required one first
 $n1->safe_psql('postgres', q{DROP EXTENSION cube}) if $have{cube} && ext_at($n1, 'cube') ne '' && ext_at($n1, 'earthdistance') eq '';
 if ($have{earthdistance})

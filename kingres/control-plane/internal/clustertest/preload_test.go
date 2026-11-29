@@ -167,7 +167,7 @@ func TestPreloadChangeOrderAndRollbackOnACluster(t *testing.T) {
 	// that the registry has, so there is nothing to add until the first extension that needs its library (pgaudit, pg_cron) is in the registry.
 	hook := os.Getenv("KINGRES_TEST_PRELOAD_LIBRARY") != ""
 	if !hook && os.Getenv("KINGRES_TEST_REAL_EXTENSIONS") == "" {
-		t.Skip("no test hook library and the installation has no files of the bundled extensions (KINGRES_TEST_REAL_EXTENSIONS=1 with the files of a release build): the library of the registry, pgaudit, is then the one that the test adds")
+		t.Skip("REAL-EXTENSION TESTS SKIPPED: no test hook library and no files of the bundled extensions (KINGRES_TEST_REAL_EXTENSIONS=1 with the files of a release build); the release gate runs this test with it, and then the library of the registry, pgaudit, is the one that the test adds")
 	}
 	if extraLibrary() == "" {
 		t.Skip("no entry of the registry has a library outside the fixed head of the preload list and the test hook of kingresd is not set (KINGRES_TEST_PRELOAD_LIBRARY)")
@@ -202,6 +202,11 @@ func TestPreloadChangeOrderAndRollbackOnACluster(t *testing.T) {
 		t.Fatalf("the fixed head %q", fixed)
 	}
 	lib := extraLibrary()
+	if hook {
+		t.Logf("PRELOAD TEST RUNS with the test hook library %s", lib)
+	} else {
+		t.Logf("REAL-EXTENSION TESTS RUN: the preload test adds the real library %s", lib)
+	}
 	check := func(what, wantExtra string) {
 		t.Helper()
 		extra, servers := preloadLists(t, leader)

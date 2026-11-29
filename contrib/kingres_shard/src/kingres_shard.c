@@ -46,6 +46,7 @@
 
 #include "catalog.h"
 #include "ext_manage.h"
+#include "feature_guard_shard.h"
 #include "count_distinct.h"
 #include "dist_scan.h"
 #include "fragment_scan.h"
@@ -122,6 +123,9 @@ check_shippable_extensions(char **newval, void **extra, GucSource source)
 	char	   *copy;
 	char	   *tok;
 
+	/* a setting other than none turns the pushdown of extension objects on: the feature "pushdown" can be locked by an extension (KE007) */
+	if (*newval == NULL || strcmp(*newval, "none") != 0)
+		kingres_shard_feature_guard_on_set("pushdown", source);
 	if (*newval == NULL || strcmp(*newval, "all") == 0 || strcmp(*newval, "none") == 0)
 		return true;
 	copy = pstrdup(*newval);
