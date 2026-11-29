@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Portions Copyright (c) 2026, RooyeKhat Media Co
 #
-# t/355_repartition_choice.pl
+# t/365_repartition_choice.pl
 #
 # Which table a repartitioned join ships, with the settings that a user has (the switch is "on", not "force"):
 #   a big table that an outer join preserves and a small dimension on the nullable side: the small table is sent whole to every group (as 0.9

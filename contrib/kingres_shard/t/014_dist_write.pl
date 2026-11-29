@@ -115,7 +115,7 @@ check_state('after DELETE with a reference table');
 # ---------------------------------------------------------------------------
 # What cannot be shipped is refused, and nothing changes.
 # ---------------------------------------------------------------------------
-# 0.10: a read of another distributed table is shipped (colocated and joined on the keys) or sent to the groups (t/350 has these in depth)
+# 0.10: a read of another distributed table is shipped (colocated and joined on the keys) or sent to the groups (t/360 has these in depth)
 $c->compare_dml('UPDATE ... FROM another distributed table', 'UPDATE public.t1 SET n = 0 FROM public.t2 WHERE t2.id = t1.id');
 check_state('after UPDATE ... FROM another distributed table');
 $c->compare_dml('DELETE ... USING another distributed table', 'DELETE FROM public.t1 USING public.t2 WHERE t2.id = t1.id AND t2.id % 4 = 0');

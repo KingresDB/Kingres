@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Portions Copyright (c) 2026, RooyeKhat Media Co
 #
-# t/351_write_from_faults.pl
+# t/361_write_from_faults.pl
 #
 # UPDATE ... FROM and DELETE ... USING of a distributed table (write_from.c): faults, cancels, moves and concurrent writers.  The rule in
 # sections A to D: a statement either changes the rows of the single statement, each in the group that owns its bucket, or fails (KS001

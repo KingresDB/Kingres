@@ -203,7 +203,7 @@ for my $q (@not)
 	unlike(plan_of($n1, $sql), qr/\Q$RJ\E/, "fallback: $name: no repartitioned join");
 }
 
-# Shapes that 0.9 left to the complete scan and that 0.10 runs as a repartitioned join (t/352 has the outer-join shapes in depth): the
+# Shapes that 0.9 left to the complete scan and that 0.10 runs as a repartitioned join (t/362 has the outer-join shapes in depth): the
 # answer must be the single node's and the scan's, and the plan is a repartitioned join.
 my @built = (
 	[ 'two left joins', q{SELECT cu.id, o.id, it.id FROM public.cu LEFT JOIN public.o ON o.cust = cu.id LEFT JOIN public.it ON it.id = cu.id WHERE cu.id < 60} ],

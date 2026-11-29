@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Portions Copyright (c) 2026, RooyeKhat Media Co
 #
-# t/354_write_local_target.pl
+# t/364_write_local_target.pl
 #
 # UPDATE ... FROM and DELETE ... USING of a LOCAL table (one that exists on the node that runs the statement) that reads distributed tables
 # (kingres_shard 0.10).  The target keeps its triggers and runs on this node; each distributed table that is read goes through a sub-select

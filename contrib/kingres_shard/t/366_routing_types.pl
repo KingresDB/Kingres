@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Portions Copyright (c) 2026, RooyeKhat Media Co
 #
-# t/356_routing_types.pl
+# t/366_routing_types.pl
 #
 # The column that a table is routed by (a repartitioned join, or the read side of UPDATE ... FROM) need not have the type of the
 # distribution column of the tables that stay: the group of a value is the group of the bucket that the hash of the VALUE gives in the

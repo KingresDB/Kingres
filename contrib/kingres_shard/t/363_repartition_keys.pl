@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Portions Copyright (c) 2026, RooyeKhat Media Co
 #
-# t/353_repartition_keys.pl
+# t/363_repartition_keys.pl
 #
 # What a group accepts of the text of a repartitioned join in which a table that an outer join preserves is shipped (kingres_shard 0.10).
 # The marker names, for each shipped sub-select, the column that its rows were routed by (rk=<attno>[,<attno>...], 0 for a table that every

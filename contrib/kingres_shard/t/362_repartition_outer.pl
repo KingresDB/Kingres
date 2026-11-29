@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Portions Copyright (c) 2026, RooyeKhat Media Co
 #
-# t/352_repartition_outer.pl
+# t/362_repartition_outer.pl
 #
 # The repartitioned join of kingres_shard 0.10 (repartition.c, fragment_scan.c, pushdown.c): a table that an outer join preserves can be the
 # one that is shipped (LEFT, RIGHT and FULL JOIN), and several tables can be shipped in one statement.  The data has NULL keys on both sides,
@@ -11,7 +11,7 @@
 #   A. a preserved table is shipped: LEFT, RIGHT and FULL JOIN, conditions in ON and in WHERE, aggregates, three tables, NULL keys
 #   B. several tables are shipped: two sent whole, one routed and one sent whole, three tables
 #   C. what stays on the complete scan, with the reason in EXPLAIN (VERBOSE)
-#   D. (t/353 has the checks that a group makes of the text of such a join)
+#   D. (t/363 has the checks that a group makes of the text of such a join)
 #   D2. nested outer joins whose ON clauses repeat each other's equalities (the arm check), row by row against the single node
 #   E. a generated list of statements over the new shapes
 # KS_SEED sets the seed (it is printed); KS_COUNT the number of generated statements (default 120).

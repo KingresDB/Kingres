@@ -1769,7 +1769,7 @@ falling back, because the plan cannot change once it runs).  Fault points: `rp_a
 group reads a routed sub-select as a distributed table whose distribution column is that column: the text must equate it with the key
 of the tables that stay (and an outer join must have the equality in its ON clause), or the analysis finds more than one key class
 and refuses.  Without `rk` a shipped sub-select is a copy that every group has, as in 0.9, and on the preserved side of an outer join it
-is refused.  A forged marker or text is a plain refusal, never a stale map (t/353).  The data are the sender's word, as they are for
+is refused.  A forged marker or text is a plain refusal, never a stale map (t/363).  The data are the sender's word, as they are for
 the placement: a group cannot see that a row was sent to the right group.
 
 **Limits (the complete scan answers these statements, with the reason in `EXPLAIN (VERBOSE)`).**
@@ -1818,7 +1818,7 @@ snapshot.  In `READ COMMITTED` each group takes its own statement snapshot, and 
 is locked, waited for and re-checked by the group (PostgreSQL's EvalPlanQual) against the new version of the row; the moved rows are
 constants of the statement (they were read once, by the origin, at its snapshot), as the other tables of a single-node `UPDATE ... FROM` are
 for that re-check.  In `REPEATABLE READ` and `SERIALIZABLE` a group fails the statement with `40001` when a row that it would change was
-changed after its snapshot, and the client repeats the transaction (t/351).  Two statements of different nodes that write overlapping
+changed after its snapshot, and the client repeats the transaction (t/361).  Two statements of different nodes that write overlapping
 rows take the locks of the groups in the order of the group numbers, so they wait for each other and do not deadlock; a distributed
 deadlock is found by the detector of phase 4 as for every write.  When several rows of the read side match one target row, one of them is
 used, as on a single node; which one is not defined (that is why 0.9 refused such statements for a reference table, whose copies could
@@ -1826,9 +1826,9 @@ differ; a distributed row lives on one group only).
 
 *Triggers, rules, ledger tables.*  `CREATE TRIGGER` on a distributed table is refused; a superuser can make a trigger by hand on every
 node (`kingres_shard.enable_routing = off`), and it fires on the group that owns the row, once for each changed row, as in a
-single-table `UPDATE` of 0.9 (a `MERGE` still refuses a target that has user triggers; t/350).  A ledger table cannot be distributed
+single-table `UPDATE` of 0.9 (a `MERGE` still refuses a target that has user triggers; t/360).  A ledger table cannot be distributed
 (`KS016`); a local ledger table as the target of a statement that reads distributed tables keeps its chain rules (the capture trigger
-fires once for each changed row, an append-only table still refuses the change, `ledger_verify` finds nothing: t/354).  A row-level
+fires once for each changed row, an append-only table still refuses the change, `ledger_verify` finds nothing: t/364).  A row-level
 security policy, a view as the target, `WITH CHECK OPTION` and a target written with the rights of another role are refused.
 
 *Refused, with the reason in the error.*  An `UPDATE` of the distribution column; a sub-select in an expression, a `WITH` clause, a
@@ -1849,7 +1849,7 @@ source of one relation with `kingres_shard_merge_*`; the other shapes are not ma
 origin cannot read in one `SELECT` with its columns by name.
 
 Fault points: `wj_before_collect`, `wj_before_first_group`, `wj_between_groups`, `wj_before_commit` (and the points of the
-distributed commit).  Tests: `t/350` (equivalence with a single node), `t/351` (faults, moves, concurrency), `t/354` (a local target).
+distributed commit).  Tests: `t/360` (equivalence with a single node), `t/361` (faults, moves, concurrency), `t/364` (a local target).
 
 ## Bulk writes through the row router (phase 2b, steps 3 and 4)
 

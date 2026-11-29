@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Portions Copyright (c) 2026, RooyeKhat Media Co
 #
-# t/350_write_from.pl
+# t/360_write_from.pl
 #
 # UPDATE ... FROM and DELETE ... USING of a distributed table that read other tables (write_from.c, kingres_shard 0.10).  Every
 # statement is run on one node of the three-node cluster (the node rotates) and on a single ordinary node that holds the same rows;
