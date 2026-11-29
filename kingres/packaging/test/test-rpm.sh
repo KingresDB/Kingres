@@ -356,8 +356,10 @@ if x test -d /opt/kingres/extensions; then
     pt="$(api_body "${out}" | sed -n 's/.*"taskId":\([0-9]*\).*/\1/p; s/^{"id":\([0-9]*\),.*/\1/p' | head -1)"
     [ -z "${pt}" ] || flow_wait_task "the task of the preload change is done" "${pt}" 300
     wait_for "the database answers after the preload restart" 120 db_up
-    check "the server preloads pgaudit and pg_cron" sh_ 'PGPASSWORD="$1" kingres-psql -X -h 127.0.0.1 -U "$2" -d postgres -Atc "show shared_preload_libraries" | grep -q pgaudit' _ "${FLOW_PASSWORD}" "${FLOW_ADMIN}"
-    check "pg_cron is preloaded too" sh_ 'PGPASSWORD="$1" kingres-psql -X -h 127.0.0.1 -U "$2" -d postgres -Atc "show shared_preload_libraries" | grep -q pg_cron' _ "${FLOW_PASSWORD}" "${FLOW_ADMIN}"
+    # the setting is read as the service role: root_admin has no pg_read_all_settings and may not examine shared_preload_libraries
+    preload_now="$(svc -d postgres -Atc "show shared_preload_libraries" 2>&1)"
+    check "the server preloads pgaudit and pg_cron" sh_ 'grep -q pgaudit <<<"$1"' _ "${preload_now}"
+    check "pg_cron is preloaded too" sh_ 'grep -q pg_cron <<<"$1"' _ "${preload_now}"
     pl="$(api POST /databases/shop/extensions/pgaudit/switch-plan '{"state":"on"}')"
     check "kingresd: with the library loaded the plan of pgaudit no longer says it is not preloaded (the required setting is what is left)" sh_ \
         '! grep -q libraryNotPreloaded <<<"$1" && ! grep -q filesDiffer <<<"$1" && ! grep -q filesMissing <<<"$1"' _ "$(api_body "${pl}")"
