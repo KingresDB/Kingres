@@ -537,10 +537,23 @@ func (r *Registry) Check(raw []byte) Result {
 // Apply decides a transaction and, if it succeeds, changes the state (FinalizeBlock). A refused transaction changes nothing.
 func (r *Registry) Apply(height int64, raw []byte) (res Result) {
 	result, ch := r.decide(raw, height)
-	if result.OK() && ch != nil {
-		defer r.invalidate()
-		ch(r)
+	if !result.OK() || ch == nil {
+		return result
 	}
+	// The change runs on a copy, inside its own recover: a panic in it (like one in the decision) is the same fixed refusal on every validator and
+	// leaves the state as it was, never half changed. Only a change that finished is swapped in.
+	defer func() {
+		if p := recover(); p != nil {
+			res = Result{Code: CodeInternal, Log: "the transaction could not be applied"}
+		}
+	}()
+	c := r.Clone()
+	ch(c)
+	if panicHook != nil {
+		panicHook("apply") // a test panics after the change was made on the copy
+	}
+	r.entries, r.order, r.Members = c.entries, c.order, c.Members
+	r.invalidate()
 	return result
 }
 

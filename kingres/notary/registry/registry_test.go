@@ -533,3 +533,36 @@ func TestTheLargestEntryFitsTheLeafLimitOfTheVerifier(t *testing.T) {
 		t.Fatalf("a huge refusal note: %+v", res)
 	}
 }
+
+func TestAPanicWhileApplyingTheChangeLeavesTheStateAsItWas(t *testing.T) {
+	l := newLog(t, "kingres.test/log1", "a")
+	l.grow(20)
+	cfg := l.config()
+	cfg.Epochs = true
+	cfg.Successors = []string{"kingres.test/log1.2"}
+	r := mustNew(t, Genesis{Logs: []LogConfig{cfg}})
+	expectOK(t, r, 1, l.submit(t, 0, 5), "submit")
+	before, bytesBefore := r.StateHash(), r.Marshal()
+	panicHook = func(kind string) {
+		if kind == "apply" {
+			panic("boom while applying")
+		}
+	}
+	defer func() { panicHook = nil }()
+	for _, tx := range [][]byte{l.submit(t, 5, 9), l.closing(5, 2, "kingres.test/log1.2", l.priv)} {
+		if res := r.Apply(2, tx); res.Code != CodeInternal {
+			t.Fatalf("%+v", res)
+		}
+		if r.StateHash() != before || !bytes.Equal(r.Marshal(), bytesBefore) {
+			t.Fatal("a panic while applying changed the state")
+		}
+		if c := r.Check(tx); !c.OK() { // the decision itself is fine; only the application failed
+			t.Fatalf("check %+v", c)
+		}
+	}
+	panicHook = nil
+	expectOK(t, r, 3, l.closing(5, 2, "kingres.test/log1.2", l.priv), "close") // and the chain goes on
+	if _, ok := r.Lookup("kingres.test/log1.2"); !ok {
+		t.Fatal("the successor was not created")
+	}
+}
