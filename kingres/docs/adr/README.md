@@ -42,9 +42,12 @@ An ADR records one decision: the context, the decision, its consequences and the
 | [0032](0032-phase-8-makes-no-core-patch.md) | Phase 8 makes no core patch; the hook design is a rejected alternative | Proposed | 2026-11-28 | - |
 | [0033](0033-multi-node-ledger-witnesses-then-a-bft-notary-of-checkpoints.md) | The multi-node ledger is witnesses and a BFT notary of checkpoints, in one release; no Raft, no replicated SQL | Proposed | 2026-11-28 | 8 (extends 0013) |
 | [0034](0034-phase-8-is-off-by-default-staged-and-has-a-kill-switch.md) | Phase 8 is off by default, staged, has a kill switch, and ships as one release with both parts | Proposed | 2026-11-28 | - |
+<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<< HEAD
+================================================
 | [0035](0035-a-cluster-upgrade-takes-its-package-from-github-releases-or-an-upload-and-starts-only-at-an-administrators-request.md) | A cluster upgrade takes its package from the GitHub releases of the project, or from an upload, and starts only at an administrator's request | Accepted | 2026-11-29 | - |
 | [0036](0036-a-root-owned-helper-installs-only-packages-signed-by-a-trusted-release-key.md) | A small root-owned helper installs packages, and only packages signed by a trusted release key | Accepted | 2026-11-29 | - |
 | [0037](0037-the-cluster-trusts-a-set-of-release-keys-rotated-in-the-standard-way-and-added-by-an-administrator.md) | The cluster trusts a set of release keys, rotated in the standard way and added by an administrator | Accepted | 2026-11-29 | - |
+>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> kingres-18
 "Open decision #" refers to the table "Open decisions" in architecture.md.
 
 ## Statuses

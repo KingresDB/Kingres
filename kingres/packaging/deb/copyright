@@ -58,6 +58,32 @@ Comment: kingresd contains the web console (its npm packages are bundled in
  /usr/share/doc/kingres/DEPENDENCIES.web.md.  Expat and BSD-3-Clause below
  stand for the MIT and BSD licences of those, quoted once.
 
+Files: opt/kingres/extensions/pgvector/*
+       usr/share/doc/kingres/extensions/pgvector/*
+Copyright: 1996-2026, PostgreSQL Global Development Group
+           1994, The Regents of the University of California
+License: PostgreSQL
+Comment: pgvector (the extension "vector"), built by the KingresDB project from the
+ upstream release named in /usr/share/doc/kingres/extensions/pgvector/NOTICE
+ against KingresDB.  The licence text of the release is installed beside the notice.
+
+Files: opt/kingres/extensions/pg_cron/*
+       usr/share/doc/kingres/extensions/pg_cron/*
+Copyright: 2015, Citus Data
+License: PostgreSQL
+Comment: pg_cron, built by the KingresDB project from the upstream release named in
+ /usr/share/doc/kingres/extensions/pg_cron/NOTICE against KingresDB.  The licence
+ text of the release (the PostgreSQL License with the name of Citus Data) is
+ installed beside the notice.
+
+Files: opt/kingres/extensions/pgaudit/*
+       usr/share/doc/kingres/extensions/pgaudit/*
+Copyright: PostgreSQL Global Development Group (the copyright of pgaudit is novated to it)
+License: PostgreSQL
+Comment: pgaudit, built by the KingresDB project from the upstream release named in
+ /usr/share/doc/kingres/extensions/pgaudit/NOTICE against KingresDB.  The licence
+ text of the release is installed beside the notice.
+
 Files: usr/share/doc/kingres/AGPL-3.0.txt
 Copyright: 2007, Free Software Foundation, Inc.
 License: GNU-licence-text

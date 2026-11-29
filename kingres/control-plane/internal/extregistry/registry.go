@@ -15,7 +15,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -82,6 +84,91 @@ type BundledFile struct {
 	Major  int    `yaml:"major" json:"major"`
 	Path   string `yaml:"path" json:"path"`
 	SHA256 string `yaml:"sha256" json:"sha256"`
+	// Platform names the build that the digest is of: the files of a build of one operating system release and architecture are other bytes than those of another
+	// (another compiler and libc). Empty means DefaultPlatform. A package of another platform (an RPM) adds its own set of digests, never "any of several" for one platform.
+	Platform string `yaml:"platform" json:"platform,omitempty"`
+}
+
+// RequiredSetting is a setting of the server that the extension needs to do its job, checked on every server before the extension is switched on (a blocker, the
+// code requirementMissing). Exactly one of Value (the setting must equal it), NotValue (it must not equal it) and AtMost (a whole number it must not exceed) is given.
+// The setting exists only when the library of the extension is loaded, so the check is made after the preload.
+type RequiredSetting struct {
+	Name     string `yaml:"name" json:"name"`
+	Value    string `yaml:"value" json:"value"`
+	NotValue string `yaml:"notValue" json:"notValue"`
+	AtMost   *int   `yaml:"atMost" json:"atMost"`
+	// AuditList: the setting is a list of audit classes (pgaudit.log): it holds when the list, read as pgaudit reads it, names at least one class.
+	AuditList bool `yaml:"auditList" json:"auditList,omitempty"`
+	// Why is the sentence that the console shows with the blocker.
+	Why string `yaml:"why" json:"why"`
+}
+
+// Holds says whether the value of the setting on a server is one that the extension can work with.
+func (s RequiredSetting) Holds(have string) bool {
+	switch {
+	case s.AuditList:
+		return len(AuditClasses(have)) > 0
+	case s.AtMost != nil:
+		n, err := strconv.Atoi(strings.TrimSpace(have))
+		return err == nil && n <= *s.AtMost
+	case s.NotValue != "":
+		return have != s.NotValue
+	}
+	return have == s.Value
+}
+
+// auditClassNames are the classes that pgaudit.log can name; "all" is every one of them.
+var auditClassNames = []string{"read", "write", "function", "role", "ddl", "misc", "misc_set"}
+
+// AuditClasses resolves a value of pgaudit.log the way pgaudit reads it: a comma separated list, case-insensitive, in order; "all" names every class, "none" empties the
+// list, and "-class" takes a class out ("all, -misc" is every class but misc). The result is the classes that remain, in the order of auditClassNames. A setting of a role
+// or of a database (ALTER ROLE ... SET pgaudit.log) is not seen by this: only the value that a server has by default is.
+func AuditClasses(v string) []string {
+	on := map[string]bool{}
+	for _, item := range strings.Split(strings.ToLower(v), ",") {
+		item = strings.TrimSpace(item)
+		switch {
+		case item == "":
+		case item == "none":
+			on = map[string]bool{}
+		case item == "all":
+			for _, c := range auditClassNames {
+				on[c] = true
+			}
+		case strings.HasPrefix(item, "-"):
+			if strings.TrimSpace(item[1:]) == "all" {
+				on = map[string]bool{} // "-all" takes every class out, as "none" does
+			} else {
+				delete(on, strings.TrimSpace(item[1:]))
+			}
+		default:
+			for _, c := range auditClassNames {
+				if c == item {
+					on[c] = true
+				}
+			}
+		}
+	}
+	var out []string
+	for _, c := range auditClassNames {
+		if on[c] {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// Want is the requirement in words: "= on", "not none", "at most 4".
+func (s RequiredSetting) Want() string {
+	switch {
+	case s.AuditList:
+		return "a list that names at least one audit class"
+	case s.AtMost != nil:
+		return fmt.Sprintf("at most %d", *s.AtMost)
+	case s.NotValue != "":
+		return "not " + s.NotValue
+	}
+	return "= " + s.Value
 }
 
 // Entry is one extension of the registry.
@@ -104,10 +191,12 @@ type Entry struct {
 	NeedsFree     []string        `yaml:"needsFree" json:"needsFree"`
 	Conflicts     []Conflict      `yaml:"conflicts" json:"conflicts"`
 	Limits        []string        `yaml:"limits" json:"limits"`
-	Reason        string          `yaml:"reason" json:"reason"`
-	SQLState      string          `yaml:"sqlState" json:"sqlState"`
-	Verified      *bool           `yaml:"verified" json:"verified"`
-	Network       bool            `yaml:"network" json:"network"`
+	// Settings are the settings that must have a given value on every server before the extension is switched on.
+	Settings []RequiredSetting `yaml:"settings" json:"settings"`
+	Reason   string            `yaml:"reason" json:"reason"`
+	SQLState string            `yaml:"sqlState" json:"sqlState"`
+	Verified *bool             `yaml:"verified" json:"verified"`
+	Network  bool              `yaml:"network" json:"network"`
 	// AccessMethods are the index access methods that the extension provides and that a distributed or reference table may use (design, class B);
 	// DistributionKeys are the types of the extension that may be the distribution column (class A, "distributionKey"); ForwardedSettings are the settings
 	// (hnsw.ef_search and the like) that change the answer of a statement and that the sender applies on the remote session for the statement.
@@ -270,6 +359,17 @@ func Validate(f File) []string {
 				add("%s: the default %q of major %d is not in its versions", w, v.Default, v.Major)
 			}
 		}
+		for _, s := range e.Settings {
+			n := 0
+			for _, set := range []bool{s.Value != "", s.NotValue != "", s.AtMost != nil, s.AuditList} {
+				if set {
+					n++
+				}
+			}
+			if !requiredSettingRE.MatchString(s.Name) || n != 1 || s.Why == "" || !printable(s.Why+s.Value+s.NotValue) {
+				add("%s: the required setting %q needs a name of the form library.name, exactly one of value, notValue, atMost and auditList, and a reason", w, s.Name)
+			}
+		}
 		validBundle(e, w, add)
 		validTableRules(e, w, add)
 		validText(e, w, add)
@@ -332,6 +432,8 @@ func nameRE(s string) bool {
 	return true
 }
 
+var requiredSettingRE = regexp.MustCompile(`^[a-z][a-z0-9_]*[.][a-z][a-z0-9_]*$`)
+
 func libRE(s string) bool { return nameRE(s) && !strings.Contains(s, "-") }
 
 // Revision identifies the content of a file: the first sixteen hexadecimal characters of the SHA-256 of its canonical JSON form.
@@ -391,6 +493,21 @@ func (r *Registry) Lookup(name string) (Entry, bool) {
 		return Entry{}, false
 	}
 	return r.file.Entries[i], true
+}
+
+// SettingNames returns the names of the settings that an entry requires, without duplicates, in the order of the file.
+func (r *Registry) SettingNames() []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, e := range r.file.Entries {
+		for _, s := range e.Settings {
+			if !seen[s.Name] {
+				seen[s.Name] = true
+				out = append(out, s.Name)
+			}
+		}
+	}
+	return out
 }
 
 // PreloadEntry returns the entry that owns a preload library.

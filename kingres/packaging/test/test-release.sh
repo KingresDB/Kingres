@@ -66,10 +66,10 @@ mkdir -p "${repo}" "${stubs}"
 cat >"${stubs}/build.sh" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
-rev=""; work=""
-while [ "$#" -gt 0 ]; do case "$1" in --rev) rev="$2"; shift 2 ;; --work) work="$2"; shift 2 ;; *) exit 2 ;; esac; done
+rev=""; work=""; prebuilt=""
+while [ "$#" -gt 0 ]; do case "$1" in --rev) rev="$2"; shift 2 ;; --work) work="$2"; shift 2 ;; --prebuilt-extensions) prebuilt="$2"; shift 2 ;; *) exit 2 ;; esac; done
 mkdir -p "${work}"
-echo "build ${rev} ${work}" >>"${KINGRES_TEST_LOG}"
+echo "build ${rev} ${work}${prebuilt:+ prebuilt ${prebuilt}}" >>"${KINGRES_TEST_LOG}"
 STUB
 cat >"${stubs}/build-deb.sh" <<'STUB'
 #!/usr/bin/env bash
@@ -104,10 +104,19 @@ rev=""; tag=""
 while [ "$#" -gt 0 ]; do case "$1" in --rev) rev="$2"; shift 2 ;; --tag) tag="$2"; shift 2 ;; *) exit 2 ;; esac; done
 echo "image ${rev} ${tag}" >>"${KINGRES_TEST_LOG}"
 STUB
+cat >"${stubs}/extract.sh" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+mkdir -p "$2"
+echo "extract $1 $2" >>"${KINGRES_TEST_LOG}"
+STUB
 cat >"${stubs}/docker" <<'STUB'
 #!/usr/bin/env bash
-[ "$1" = save ] || exit 2
-printf 'fake image %s\n' "$2"
+case "$1" in
+    save) printf 'fake image %s\n' "$2" ;;
+    inspect) printf '%s\n' "${KINGRES_TEST_UNPINNED_LABEL:-}" ;;
+    *) exit 2 ;;
+esac
 STUB
 chmod +x "${stubs}"/*
 export KINGRES_TEST_LOG="${run}/stub.log"
@@ -117,6 +126,7 @@ export KINGRES_REL_BUILD_SH="${stubs}/build.sh"
 export KINGRES_REL_DEB_SH="${stubs}/build-deb.sh"
 export KINGRES_REL_RPM_SH="${stubs}/build-rpm.sh"
 export KINGRES_REL_IMAGE_SH="${stubs}/build-image.sh"
+export KINGRES_REL_EXTRACT_SH="${stubs}/extract.sh"
 export KINGRES_REL_DOCKER="${stubs}/docker"
 
 # ---- the signing tools and a throwaway key ---------------------------------------
@@ -376,6 +386,8 @@ write_checks "${c18}" "${c19}"
 tg tag -a kingres-0.1.0-pg18 -m existing "${c18}"
 release "${good_args[@]}" --out "${run}/o15" --dry-run
 if [ "${rc}" -ne 0 ] && has "the tag kingres-0.1.0-pg18 exists already"; then pass "refused: the tag exists"; else fail "tag exists: rc ${rc}"; fi
+KINGRES_EXT_ALLOW_UNPINNED=1 release "${good_args[@]}" --out "${run}/o15u" --dry-run
+if [ "${rc}" -ne 0 ] && has "KINGRES_EXT_ALLOW_UNPINNED is set"; then pass "refused: the environment lets the extensions be built unpinned"; else fail "unpinned extensions allowed: rc ${rc}"; fi
 tg tag -d kingres-0.1.0-pg18 >/dev/null
 sed -i 's/^- The first release marker line\.$/&\n\n### Pending\n\n- a draft line/' "${repo}/kingres/CHANGELOG.md"
 tg commit -q -a -m "kingres-18 with a draft changelog"
@@ -471,11 +483,18 @@ check "the message names the tag" has "kingres-0.1.0-pg18 exists already"
 
 # ---- a release with images --------------------------------------------------------
 note "release with images (stand-in docker)"
-tg tag -d kingres-0.1.0-pg18 kingres-0.1.0-pg19 >/dev/null
+tg tag -d kingres-0.1.0-pg18 kingres-0.1.0-pg19 >/dev/null 2>&1 || true
 rm -f "${KINGRES_TEST_LOG}"
 out2="${run}/release-img"
 release "${good_args[@]}" --out "${out2}" --revision 2 --date 2026-11-30
 check_eq "the run exits 0" 0 "${rc}"
+check "the image of each major is built first, its extension tree taken out of it, and the package built from that tree" bash -c "
+  for m in 18 19; do
+    i=\$(grep -n \"^image .* kingres:${version}-pg\$m\" '${KINGRES_TEST_LOG}' | head -1 | cut -d: -f1)
+    e=\$(grep -n \"^extract kingres:${version}-pg\$m \" '${KINGRES_TEST_LOG}' | head -1 | cut -d: -f1)
+    b=\$(grep -n \"^build .*pg\$m prebuilt .*pg\$m-ext\" '${KINGRES_TEST_LOG}' | head -1 | cut -d: -f1)
+    [ -n \"\$i\" ] && [ -n \"\$e\" ] && [ -n \"\$b\" ] && [ \"\$i\" -lt \"\$e\" ] && [ \"\$e\" -lt \"\$b\" ] || exit 1
+  done"
 check "the pg18 image file exists and is not empty" test -s "${out2}/pg18/kingres-${version}-pg18-image.tar.gz"
 check "the pg19 image file exists and is not empty" test -s "${out2}/pg19/kingres-${version}-pg19-image.tar.gz"
 check "the revision 2 package exists" test -f "${out2}/pg18/kingres_${version}+pg18-2_amd64.deb"
@@ -497,7 +516,7 @@ check "the notes do not say the images were not built" bash -c "! grep -q 'not b
 check "nothing was pushed" remote_empty
 
 note "release with the RPMs and without images (no docker needed for the images)"
-tg tag -d kingres-0.1.0-pg18 kingres-0.1.0-pg19 >/dev/null
+tg tag -d kingres-0.1.0-pg18 kingres-0.1.0-pg19 >/dev/null 2>&1 || true
 rm -f "${KINGRES_TEST_LOG}"
 out3="${run}/release-rpm"
 release "${good_args[@]}" --out "${out3}" --skip-images
@@ -506,7 +525,7 @@ check "the RPMs of every target, the package and no image exist" bash -c 'for d 
 check_eq "kingres-SHA256SUMS has eight lines (deb and three RPMs of each major)" 8 "$(wc -l <"${out3}/kingres-SHA256SUMS" | tr -d ' ')"
 check "the checksums are accepted by sha256sum -c in a folder that holds the files" bash -c "d='${run}/flat3' && mkdir -p \"\$d\" && cp '${out3}'/pg*/* \"\$d\"/ && cd \"\$d\" && sha256sum -c '${out3}/kingres-SHA256SUMS'"
 check "the notes say the images were not built, and not that the RPMs were not" bash -c "grep -q 'Container images: \*\*not built' '${out3}/RELEASE-NOTES.md' && ! grep -q 'RPMs: \*\*not built' '${out3}/RELEASE-NOTES.md'"
-tg tag -d kingres-0.1.0-pg18 kingres-0.1.0-pg19 >/dev/null
+tg tag -d kingres-0.1.0-pg18 kingres-0.1.0-pg19 >/dev/null 2>&1 || true
 
 # ---- the identity of blanks, the date warning, a file that is too large, a late failure -------
 note "blank identity, date warning, size limit, no half set"
@@ -543,4 +562,29 @@ if [ "${rc}" -ne 0 ] && has "does not verify" && no_tags; then pass "refused: a 
 check "no sums and no note are left in the output after the failed verify" bash -c "test ! -e '${run}/o36/kingres-SHA256SUMS' && test ! -e '${run}/o36/kingres-SHA256SUMS.note'"
 
 
+
+# ---- an image whose extensions are unpinned is not a release -------------------------
+note "an image labelled unpinned is refused"
+tg tag -d kingres-0.1.0-pg18 kingres-0.1.0-pg19 >/dev/null 2>&1 || true
+rm -f "${KINGRES_TEST_LOG}"
+KINGRES_TEST_UNPINNED_LABEL=true release "${good_args[@]}" --out "${run}/o-unpinned" --revision 3 --date 2026-11-30
+if [ "${rc}" -ne 0 ] && has "org.kingres.extensions.unpinned=true"; then pass "refused: the image says its extensions are unpinned"; else fail "unpinned image accepted: rc ${rc}"; fi
+check "nothing was extracted from it, no package was built from it" bash -c "! grep -q '^extract\|^deb' '${KINGRES_TEST_LOG}'"
+check "no tag was made" bash -c "test -z \"\$(git -C '${repo}' tag -l 'kingres-0.1.0-pg*')\""
+# without images the package build stages nothing from an image
+rm -f "${KINGRES_TEST_LOG}"
+KINGRES_REL_DOCKER="${stubs}/no-such-docker" release "${good_args[@]}" --out "${run}/o-noimg" --revision 3 --skip-images --skip-rpm --date 2026-11-30
+check_eq "the run without images exits 0" 0 "${rc}"
+check "without images the build gets no extension tree" bash -c "grep -q '^build ' '${KINGRES_TEST_LOG}' && ! grep -q 'prebuilt\|^extract' '${KINGRES_TEST_LOG}'"
+
+# ---- the platform rule of build.sh for the bundled extensions (skip-platform.sh) -----------------------------
+note "which platforms build the third-party extensions"
+skip="${pkg}/extensions/skip-platform.sh"
+reg="${run}/skip-registry.yaml"
+printf '    files:\n      - {major: 18, path: "$extdir/x/x.so", sha256: "%064d"}\n      - {major: 18, path: "$extdir/x/x.so", sha256: "%064d", platform: "el9"}\n' 0 1 >"${reg}"
+check "the default platform builds them" bash -c "! '${skip}' ubuntu2404-amd64 '${reg}'"
+check "a platform that has a set builds them" bash -c "! '${skip}' el9 '${reg}'"
+check "a platform without a set builds none" "${skip}" el10 "${reg}"
+check "a discovery build (KINGRES_EXT_ALLOW_UNPINNED=1) of a platform without a set builds them" bash -c "! KINGRES_EXT_ALLOW_UNPINNED=1 '${skip}' el10 '${reg}'"
+check "the bypass does not matter for a platform that has a set" bash -c "! KINGRES_EXT_ALLOW_UNPINNED=1 '${skip}' el9 '${reg}'"
 summary
