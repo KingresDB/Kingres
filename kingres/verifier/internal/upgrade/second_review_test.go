@@ -90,11 +90,13 @@ func TestRotationIsSingleFlight(t *testing.T) {
 	if _, err := os.Stat(p + ".1"); err == nil {
 		t.Fatal("rotated without the lock")
 	}
-	// the lock held and the file already small (the other process rotated while this one waited): no second rotation
-	if err := os.WriteFile(p, []byte("short"), 0o644); err != nil {
+	// the lock is taken and the file is small by then (the other process rotated while this one waited): no second rotation
+	if err := os.WriteFile(p, []byte(strings.Repeat("x", 100)), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	f, err = OpenAudit(p, 10, 3, func() (func(), error) { return func() {}, nil })
+	f, err = OpenAudit(p, 10, 3, func() (func(), error) {
+		return func() {}, os.WriteFile(p, []byte("short"), 0o644)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
