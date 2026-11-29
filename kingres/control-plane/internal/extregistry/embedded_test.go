@@ -211,10 +211,10 @@ func TestRequiredSettingsOfTheBundledEntries(t *testing.T) {
 	r := Default()
 	cron, _ := r.Lookup("pg_cron")
 	audit, _ := r.Lookup("pgaudit")
-	if len(cron.Settings) != 2 || len(audit.Settings) != 1 || cron.WorkerSlots != 5 {
+	if len(cron.Settings) != 3 || len(audit.Settings) != 1 || cron.WorkerSlots != 5 {
 		t.Fatalf("settings of pg_cron %+v (slots %d), pgaudit %+v", cron.Settings, cron.WorkerSlots, audit.Settings)
 	}
-	bg, jobs, log := cron.Settings[0], cron.Settings[1], audit.Settings[0]
+	bg, jobs, dbn, log := cron.Settings[0], cron.Settings[1], cron.Settings[2], audit.Settings[0]
 	for _, c := range []struct {
 		s    RequiredSetting
 		have string
@@ -222,13 +222,14 @@ func TestRequiredSettingsOfTheBundledEntries(t *testing.T) {
 	}{
 		{bg, "on", true}, {bg, "off", false}, {bg, "", false},
 		{jobs, "4", true}, {jobs, "1", true}, {jobs, "32", false}, {jobs, "many", false},
+		{dbn, "shop", true}, {dbn, "postgres", false}, {dbn, "", false}, {dbn, "template1", false}, {dbn, "kingres_system", false}, {dbn, "Shop", false}, {dbn, "a b", false}, {dbn, "x';drop", false},
 		{log, "write, ddl", true}, {log, "none", false}, {log, "", false}, {log, "NONE", false}, {log, "READ", true}, {log, "all", true}, {log, "all, -read, -write, -function, -role, -ddl, -misc, -misc_set", false}, {log, "all, -misc", true}, {log, "none, write", true}, {log, "write, none", false}, {log, "-write", false}, {log, "write, -all", false}, {log, "write, -all, ddl", true}, {log, "all, -ALL", false}, {log, "bogus", false}, {log, " Ddl ,  role", true},
 	} {
 		if got := c.s.Holds(c.have); got != c.ok {
 			t.Errorf("%s with %q: %v", c.s.Name, c.have, got)
 		}
 	}
-	if jobs.Want() != "at most 4" || log.Want() != "a list that names at least one audit class" || bg.Want() != "= on" {
+	if jobs.Want() != "at most 4" || log.Want() != "a list that names at least one audit class" || bg.Want() != "= on" || dbn.Want() != "the name of a user database that has sharding on" {
 		t.Errorf("%s %s %s", jobs.Want(), log.Want(), bg.Want())
 	}
 	// the slots are the launcher and the jobs that may run at once
@@ -249,12 +250,13 @@ func TestARequiredSettingIsChecked(t *testing.T) {
 		t.Fatalf("%v", p)
 	}
 	for name, s := range map[string]RequiredSetting{
-		"no name":         {Value: "on", Why: "w"},
-		"no dot":          {Name: "mode", Value: "on", Why: "w"},
-		"two conditions":  {Name: "x.m", Value: "on", NotValue: "off", Why: "w"},
-		"no condition":    {Name: "x.m", Why: "w"},
-		"no reason":       {Name: "x.m", Value: "on"},
-		"a value and max": {Name: "x.m", Value: "on", AtMost: &four, Why: "w"},
+		"no name":                {Value: "on", Why: "w"},
+		"no dot":                 {Name: "mode", Value: "on", Why: "w"},
+		"two conditions":         {Name: "x.m", Value: "on", NotValue: "off", Why: "w"},
+		"no condition":           {Name: "x.m", Why: "w"},
+		"no reason":              {Name: "x.m", Value: "on"},
+		"a value and max":        {Name: "x.m", Value: "on", AtMost: &four, Why: "w"},
+		"a value and a database": {Name: "x.m", Value: "on", DatabaseName: true, Why: "w"},
 	} {
 		f := base()
 		f.Entries[0].Settings = []RequiredSetting{s}
@@ -312,5 +314,45 @@ func TestAccessMethodsOfTheEntriesThatBringOne(t *testing.T) {
 		if !found {
 			t.Errorf("vector does not forward %s", want)
 		}
+	}
+}
+
+// BundledSetting is the whole of the opening of the configuration policy: a supported and bundled entry names the setting, and nothing else is found.
+func TestBundledSettingIsTheRegistryNamesOnly(t *testing.T) {
+	r := Default()
+	for name, want := range map[string]string{"cron.use_background_workers": "pg_cron", "cron.max_running_jobs": "pg_cron", "cron.database_name": "pg_cron", "pgaudit.log": "pgaudit", "CRON.DATABASE_NAME": "pg_cron"} {
+		if _, entry, ok := r.BundledSetting(name); !ok || entry != want {
+			t.Errorf("%s: entry %q, found %v", name, entry, ok)
+		}
+	}
+	for _, name := range []string{"cron.host", "cron.log_run", "archive_command", "ssl_cert_file", "cron", "cron.", "hnsw.ef_search", "pgaudit.log_catalog", "", "cron.database_name ", "cron.database_name;"} {
+		if s, entry, ok := r.BundledSetting(name); ok {
+			t.Errorf("%q is found (%+v of %s)", name, s, entry)
+		}
+	}
+	// An entry that is not supported or not bundled opens nothing, and a name has one rule.
+	four := 4
+	mk := func(status string, bundled bool) *Registry {
+		e := Entry{Name: "x", Summary: "s", Status: status, Bundled: bundled, Settings: []RequiredSetting{{Name: "x.n", AtMost: &four, Why: "w"}}}
+		return &Registry{file: File{Revision: 1, Entries: []Entry{e}}}
+	}
+	for _, c := range []struct {
+		status  string
+		bundled bool
+		want    bool
+	}{{StatusSupported, true, true}, {StatusSupported, false, false}, {StatusLocalOnly, true, false}, {StatusRefused, true, false}} {
+		if _, _, ok := mk(c.status, c.bundled).BundledSetting("x.n"); ok != c.want {
+			t.Errorf("%s bundled=%v: %v", c.status, c.bundled, ok)
+		}
+	}
+	dup := Default().file
+	dup.Entries = append(append([]Entry(nil), dup.Entries...), Entry{Name: "other", Summary: "s", Status: StatusSupported, Classes: []string{"pureTypes"}, Placement: PlacementEverywhere,
+		Versions: []MajorVersions{{Major: 18, Versions: []string{"1"}, Default: "1"}}, Settings: []RequiredSetting{{Name: "cron.database_name", DatabaseName: true, Why: "w"}}})
+	found := false
+	for _, p := range Validate(dup) {
+		found = found || strings.Contains(p, "already listed by pg_cron")
+	}
+	if !found {
+		t.Error("two entries may list one setting")
 	}
 }

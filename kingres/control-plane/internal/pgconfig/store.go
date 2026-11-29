@@ -82,6 +82,27 @@ func (s store) servers(ctx context.Context) ([]srv, error) {
 	return out, err
 }
 
+// shardedDatabases returns the databases that have sharding on (kingres_cp.database_setting).
+func (s store) shardedDatabases(ctx context.Context) (map[string]bool, error) {
+	out := map[string]bool{}
+	err := s.sys(ctx, func(c *pgx.Conn) error {
+		rows, err := c.Query(ctx, `SELECT database_name FROM kingres_cp.database_setting WHERE sharding_enabled`)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var n string
+			if err := rows.Scan(&n); err != nil {
+				return err
+			}
+			out[n] = true
+		}
+		return rows.Err()
+	})
+	return out, err
+}
+
 func (s store) groups(ctx context.Context) (map[string]bool, error) {
 	out := map[string]bool{}
 	err := s.sys(ctx, func(c *pgx.Conn) error {

@@ -99,13 +99,27 @@ type RequiredSetting struct {
 	AtMost   *int   `yaml:"atMost" json:"atMost"`
 	// AuditList: the setting is a list of audit classes (pgaudit.log): it holds when the list, read as pgaudit reads it, names at least one class.
 	AuditList bool `yaml:"auditList" json:"auditList,omitempty"`
+	// DatabaseName: the setting names a user database (cron.database_name): a plain lower-case name that is not one of the databases of the system. That the database
+	// exists, and has sharding on, is checked where the database list is known (the configuration policy and the switch plan), not here.
+	DatabaseName bool `yaml:"databaseName" json:"databaseName,omitempty"`
 	// Why is the sentence that the console shows with the blocker.
 	Why string `yaml:"why" json:"why"`
 }
 
+// dbNameRE is the shape of a database name that kingresd makes (the same as the database operations accept).
+var dbNameRE = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
+
+// systemDatabases are the databases that no extension is switched on in: PostgreSQL's own and the system database of kingresd.
+var systemDatabases = map[string]bool{"postgres": true, "template0": true, "template1": true, "kingres_system": true}
+
+// UserDatabaseName says whether a value has the shape of the name of a user database: not empty, not a database of the system.
+func UserDatabaseName(v string) bool { return dbNameRE.MatchString(v) && !systemDatabases[v] }
+
 // Holds says whether the value of the setting on a server is one that the extension can work with.
 func (s RequiredSetting) Holds(have string) bool {
 	switch {
+	case s.DatabaseName:
+		return UserDatabaseName(have)
 	case s.AuditList:
 		return len(AuditClasses(have)) > 0
 	case s.AtMost != nil:
@@ -161,6 +175,8 @@ func AuditClasses(v string) []string {
 // Want is the requirement in words: "= on", "not none", "at most 4".
 func (s RequiredSetting) Want() string {
 	switch {
+	case s.DatabaseName:
+		return "the name of a user database that has sharding on"
 	case s.AuditList:
 		return "a list that names at least one audit class"
 	case s.AtMost != nil:
@@ -277,7 +293,8 @@ func Validate(f File) []string {
 	for _, e := range f.Entries {
 		names[e.Name] = true
 	}
-	ranks := map[string]string{} // library to the entry that gives its rank
+	settingOwner := map[string]string{} // required setting to the entry that lists it
+	ranks := map[string]string{}        // library to the entry that gives its rank
 	rankOf := map[string]int{}
 	for i, e := range f.Entries {
 		w := fmt.Sprintf("entry %d (%q)", i, e.Name)
@@ -360,8 +377,12 @@ func Validate(f File) []string {
 			}
 		}
 		for _, s := range e.Settings {
+			if o, dup := settingOwner[s.Name]; dup {
+				add("%s: the required setting %q is already listed by %s (a setting has one rule)", w, s.Name, o)
+			}
+			settingOwner[s.Name] = e.Name
 			n := 0
-			for _, set := range []bool{s.Value != "", s.NotValue != "", s.AtMost != nil, s.AuditList} {
+			for _, set := range []bool{s.Value != "", s.NotValue != "", s.AtMost != nil, s.AuditList, s.DatabaseName} {
 				if set {
 					n++
 				}
@@ -508,6 +529,24 @@ func (r *Registry) SettingNames() []string {
 		}
 	}
 	return out
+}
+
+// BundledSetting returns the rule of a required setting and the name of the entry that lists it, when the entry is supported and bundled (its files ship in
+// the package). It is how the configuration policy knows which parameters that PostgreSQL hides from ordinary users (a superuser-only setting of an
+// extension) may be set from the console: exactly the settings that a reviewed entry names, with the rule that the entry gives. The name is compared in lower case.
+func (r *Registry) BundledSetting(name string) (RequiredSetting, string, bool) {
+	name = strings.ToLower(name)
+	for _, e := range r.file.Entries {
+		if e.Status != StatusSupported || !e.Bundled {
+			continue
+		}
+		for _, s := range e.Settings {
+			if s.Name == name {
+				return s, e.Name, true
+			}
+		}
+	}
+	return RequiredSetting{}, "", false
 }
 
 // PreloadEntry returns the entry that owns a preload library.

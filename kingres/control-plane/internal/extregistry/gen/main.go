@@ -188,6 +188,9 @@ func GoSource(f extregistry.File) []byte {
 				if s.AuditList {
 					at += ", AuditList: true"
 				}
+				if s.DatabaseName {
+					at += ", DatabaseName: true"
+				}
 				fmt.Fprintf(&b, "\t\t\t{Name: %s, Value: %s, NotValue: %s%s, Why: %s},\n", q(s.Name), q(s.Value), q(s.NotValue), at, q(s.Why))
 			}
 			b.WriteString("\t\t},\n")
