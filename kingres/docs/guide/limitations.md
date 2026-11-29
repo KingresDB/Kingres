@@ -79,7 +79,7 @@ Read this before you decide what to run on KingresDB. Each item is a boundary th
 - No Patroni, no etcd and no bundled metrics store (by design: [../adr/0021-failover-in-kingresd.md](../adr/0021-failover-in-kingresd.md), [../adr/0020-no-bundled-metrics-store.md](../adr/0020-no-bundled-metrics-store.md)).
 - No automated backup, no point-in-time recovery archive configuration, and no backup of the certificate authority key ([operator-guide.md](operator-guide.md), section 7).
 - The compose cluster is for development; its test does not exercise removing a server, failover, switchover or rebalance.
-- No NLS, GSSAPI, LDAP, PAM, JIT or procedural languages other than PL/pgSQL are built in.
+- No NLS, GSSAPI, LDAP, PAM, JIT or procedural languages other than PL/pgSQL are built in. Phase 16 plans them as build options and optional packages ([../architecture.md](../architecture.md#phase-16-build-options-of-the-released-packages-and-extension-packages-added-2026-11-29)); nothing of it is decided or built.
 - The bases are PostgreSQL 18.7 and PostgreSQL 19.0 ([install.md](install.md)). The first release, 0.1.0, is tagged `kingres-0.1.0-pg18` and `kingres-0.1.0-pg19`; its patch release 0.1.1 (the current one) is tagged `kingres-0.1.1-pg18` and `kingres-0.1.1-pg19`.
 
 ## Outside the code

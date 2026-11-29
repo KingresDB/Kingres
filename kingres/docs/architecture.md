@@ -454,6 +454,40 @@ Not requested and therefore not scheduled: isolating one tenant on a bucket of i
 
 **Phase 15 (management of third-party extensions).** Install and manage extensions that are not part of KingresDB from the console, on every server. It is designed and is not part of the first release: it is merged after 0.1.0, and nothing in this document or in the guide describes it as shipped. Extensions that duplicate a function of KingresDB, such as sharding, are refused.
 
+### Phase 16: build options of the released packages and extension packages (added 2026-11-29)
+
+Requested by the project owner after an outside objection that an enterprise customer cannot be sure every PostgreSQL extension and tool works unchanged. The core is not the cause: no file under `src/` is changed (the register in [dev/core-patches.md](dev/core-patches.md) has four entries). Two causes come from packaging, and this phase is about those two only: the options the released packages are built with, and the extensions that are not packaged. It is planned. It is not designed in detail, nothing of it is built, and it decides nothing yet: every choice below is a **[Recommendation]** until the owner decides it and an ADR records it. Figures for size and dependencies are **[Needs verification]** until a build measures them.
+
+Out of scope, on purpose: the rules of distributed tables (they are properties of sharding, listed in [guide/limitations.md](guide/limitations.md) and the `kingres_shard` README) and backup tooling.
+
+**Part A: build options.** [packaging/build/build.sh](../packaging/build/build.sh) builds with `-Dllvm=disabled` ("no JIT: avoids a large LLVM runtime dependency") and with GSSAPI, LDAP, PAM, NLS, PL/Perl, PL/Python and PL/Tcl disabled ("not part of the first release; each adds a run-time dependency and an attack surface that is not needed yet"). SELinux, libcurl and libxslt are disabled the same way. The reason is the same for all: a dependency and an attack surface. The phase answers that reason for each option, so that "off" stays the answer only where it is still the right one.
+
+| Option | Why it is off today | What switching it on costs | Where it would live | What verifies it | Order |
+|---|---|---|---|---|---|
+| GSSAPI (Kerberos), LDAP, PAM | An authentication library each, linked into the server and into libpq | A run-time dependency on the library of the system (`libkrb5`/`libgssapi`, `libldap`, `libpam`), per target on the RPM side; new methods in `pg_hba.conf`. Size not measured | **[Recommendation]** the main package, after the dependencies are measured, because authentication cannot be a separate package of the same server binary | A test per method against a throwaway server (a KDC, an LDAP server, a PAM stack) that logs in with it, and a build check that the option is on; the test fails on the present packages | 1 |
+| PL/Python, PL/Perl | An interpreter and its libraries become a dependency; the languages are untrusted (`plpython3u`, `plperlu`), so they widen what a superuser can reach | The interpreter packages of each target; a functions language that `kingres_shard` does not ship to the groups (a function of a user is never shipped) | **[Recommendation]** one optional package per language for the same version, as PostGIS is planned in its own package (phase 15) | `CREATE EXTENSION plpython3u` and a call in a regression test; a test that the main package has no interpreter dependency | 2 |
+| JIT (LLVM) | "A large LLVM runtime dependency" | The LLVM libraries of the target and the `llvmjit` module; the version of LLVM is tied to the build | **[Recommendation]** an optional package that holds the `llvmjit` module and the bitcode files only; the main package stays without it | A test that `jit_above_cost = 0` compiles an expression and the plan says `JIT: Functions`, and that the server runs without the package | 3 |
+| PL/Tcl, NLS | PL/Tcl has the smallest demand; NLS adds message catalogs for every program | Tcl runtime; the catalogs, in the package size | **[Recommendation]** last, and only if the owner wants them | The same style of tests: `CREATE EXTENSION pltcl`; a server message in a non-English locale | 4 |
+| SELinux, libcurl, libxslt | Same reason | `-Dselinux` builds `contrib/sepgsql`, `-Dlibcurl` the OAuth client of libpq, `-Dlibxslt` the XSLT function of `xml2`; the RPM README says no policy module is needed for the package as it is | Not scheduled | Not scheduled | Open decision D5 |
+
+**Part B: what phase 15 leaves open.** Phase 15 is written and built in the local branches `p15-design`, `p15-pkg` and `p15-merge`; none of it is merged, and `kingres-18` has only its roadmap paragraph above. Its design already contains a curated set of packaged extensions on both majors (pgvector, pg_cron, pgaudit first) and a documented way to build any other allowlisted extension against the `pg_config` of KingresDB (its goal 6 and the escape hatch). This phase does not repeat them. It covers two things the design does not:
+
+1. **Extension packages for the RPM targets.** The design and its recipes do not mention an RPM. An extension compiled in the container of a target is a different binary from every other target's, so each target needs its own digest set in the registry ([packaging/rpm/README.md](../packaging/rpm/README.md); the hook is in `make-rpm.sh`). Nothing of it is built. Verified by the install test of each RPM target with the extension created in a database.
+2. **A `kingres-dev` package.** `build.sh` removes headers, `pkgconfig`, the PGXS kit and `ecpg` from the runtime package, and no package carries them ([guide/limitations.md](guide/limitations.md)). The phase 15 text says a `kingres-dev` package is "a later step" and today means building KingresDB from source. This phase makes it a package for the Debian and RPM targets with `pg_config`, the headers and `pgxs.mk`, and a test that builds a small extension against it with `make PG_CONFIG=... && make install` and loads it. Whether it is one package per major is part of D2.
+
+Open decisions for the owner (each with its recommendation):
+
+| Id | Decision | Recommendation |
+|---|---|---|
+| D1 | Which options are switched on at all | GSSAPI, LDAP, PAM, PL/Python, PL/Perl, JIT; PL/Tcl and NLS only on request |
+| D2 | One package or several | Authentication in the main package, each language and JIT as an optional package with the same version, `kingres-dev` separate |
+| D3 | Whether the authentication libraries become hard dependencies of the main package | Yes for the libraries, once their size and the dependency lists of the four RPM targets are measured |
+| D4 | Whether the untrusted languages are allowed in a cluster managed from the console | Allowed only when the package is installed, and listed in the audit of the console; to be designed with the extension registry of phase 15 |
+| D5 | Whether SELinux, libcurl and libxslt are in this phase | No, until a customer needs `sepgsql`, OAuth or XSLT |
+| D6 | The release in which it ships | After phase 15, since the optional packages use its registry |
+
+The design is written when the owner has answered D1 to D3.
+
 ### Risks
 
 | Risk | Evidence | Mitigation (recommendation) |
