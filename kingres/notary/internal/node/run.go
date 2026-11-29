@@ -177,6 +177,9 @@ func Run(c *cfg.Config, o RunOptions) (*Instance, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := checkSignState(c, pv); err != nil {
+		return nil, err
+	}
 	nk, err := p2p.LoadNodeKey(c.NodeKeyFile())
 	if err != nil {
 		return nil, err

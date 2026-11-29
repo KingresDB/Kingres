@@ -6,6 +6,7 @@
 package node
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -315,4 +316,31 @@ func freePort() (int, error) {
 	}
 	defer l.Close()
 	return l.Addr().(*net.TCPAddr).Port, nil
+}
+
+// ErrStateBehindChain is returned when the signing state says nothing was ever signed, the node holds blocks, and its key is a validator of the
+// genesis: a genesis validator signs from the first block, so a state of height 0 beside a block store means the state file was replaced or reset.
+var ErrStateBehindChain = errors.New("the signing state has height 0 but this node holds blocks and its key is a validator of the genesis: the signing state was lost or reset, and starting would let the validator sign again at heights it has signed; restore it with `kingres-notary restore -last-height H`")
+
+// checkSignState refuses that case. A node with no block store, or a key that is not in the genesis (a validator that joined later and has not
+// signed yet), is not concerned.
+func checkSignState(c *cfg.Config, pv *privval.FilePV) error {
+	if pv.LastSignState.Height != 0 {
+		return nil
+	}
+	ents, err := os.ReadDir(filepath.Join(c.DBDir(), "blockstore.db"))
+	if err != nil || len(ents) == 0 {
+		return nil
+	}
+	gd, err := cmttypes.GenesisDocFromFile(c.GenesisFile())
+	if err != nil {
+		return nil
+	}
+	addr := pv.Key.Address
+	for _, v := range gd.Validators {
+		if bytes.Equal(v.Address, addr) {
+			return ErrStateBehindChain
+		}
+	}
+	return nil
 }

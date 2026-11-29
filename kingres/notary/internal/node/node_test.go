@@ -464,3 +464,77 @@ func TestATrustPointIsRequiredUnlessTheGenesisIsTheAnchor(t *testing.T) {
 		t.Fatal("half a trust point")
 	}
 }
+
+func TestAZeroSigningStateBesideBlocksOfAGenesisValidatorIsRefused(t *testing.T) {
+	nodes, err := Testnet(TestnetOptions{Dir: t.TempDir(), Validators: 1, Fast: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(nodes[0].Home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pv, err := loadPV(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// a fresh node with no blocks: fine
+	if err := checkSignState(c, pv); err != nil {
+		t.Fatalf("a new node: %v", err)
+	}
+	// it holds blocks, and the state says it never signed: the state file was reset ("{}" reads as height 0)
+	bdir := filepath.Join(c.DBDir(), "blockstore.db")
+	if err := os.MkdirAll(bdir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bdir, "000001.log"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(c.PrivValidatorStateFile(), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pv, err = loadPV(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkSignState(c, pv); !errors.Is(err, ErrStateBehindChain) {
+		t.Fatalf("a reset state beside blocks: %v", err)
+	}
+	if _, err := Run(c, RunOptions{Log: io.Discard, NoTrustPoint: true}); !errors.Is(err, ErrStateBehindChain) {
+		t.Fatalf("Run: %v", err)
+	}
+	// a restored state (height above zero) is accepted
+	if err := os.Remove(c.PrivValidatorStateFile()); err != nil {
+		t.Fatal(err)
+	}
+	if err := RestoreSignState(c, 40); err != nil {
+		t.Fatal(err)
+	}
+	pv, _ = loadPV(c)
+	if err := checkSignState(c, pv); err != nil {
+		t.Fatalf("a restored state: %v", err)
+	}
+	// a key that is not a validator of the genesis (it joined later) may have height 0 beside blocks
+	other := DefaultConfig(t.TempDir())
+	if _, err := InitHome(other.RootDir, other); err != nil {
+		t.Fatal(err)
+	}
+	oc, _ := Load(other.RootDir)
+	if err := os.MkdirAll(filepath.Join(oc.DBDir(), "blockstore.db"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oc.DBDir(), "blockstore.db", "x"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteGenesis(oc.GenesisFile(), "other", nil2validators(t, nodes[0]), registry.Genesis{}); err != nil {
+		t.Fatal(err)
+	}
+	opv, _ := loadPV(oc)
+	if err := checkSignState(oc, opv); err != nil {
+		t.Fatalf("not a genesis validator: %v", err)
+	}
+}
+
+func nil2validators(t *testing.T, n *TestnetNode) []cmttypes.GenesisValidator {
+	return []cmttypes.GenesisValidator{n.Identity.PubKey}
+}

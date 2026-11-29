@@ -82,7 +82,7 @@ func TestInitShowBackupRestore(t *testing.T) {
 			t.Fatalf("the backup holds %s", f)
 		}
 	}
-	if len(found) != 4 {
+	if len(found) != 5 { // the four files and backup-info.json
 		t.Fatalf("backup files %v", found)
 	}
 	// restore into a new directory gives the same identity and no state file; into a used one it refuses
@@ -154,5 +154,45 @@ func TestInitWritesTheTrustPointForAJoiningNode(t *testing.T) {
 		if !strings.Contains(string(b), want) {
 			t.Fatalf("config.toml lacks %q", want)
 		}
+	}
+}
+
+func TestRestoreNeedsAHeightAboveWhatTheValidatorHadSigned(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "n")
+	if code, _, e := runCmd(t, "init", "-home", home); code != 0 {
+		t.Fatal(e)
+	}
+	if err := os.WriteFile(filepath.Join(home, "data", "priv_validator_state.json"), []byte(`{"height":"900","round":0,"step":3}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bk := filepath.Join(t.TempDir(), "bk")
+	if code, _, e := runCmd(t, "backup", "-home", home, "-out", bk); code != 0 {
+		t.Fatal(e)
+	}
+	b, err := os.ReadFile(filepath.Join(bk, "config", "backup-info.json"))
+	if err != nil || !strings.Contains(string(b), `"last_signed_height":900`) {
+		t.Fatalf("the backup does not record the signed height: %v %s", err, b)
+	}
+	nh := filepath.Join(t.TempDir(), "r")
+	for _, h := range []string{"500", "900"} {
+		code, _, e := runCmd(t, "restore", "-from", bk, "-home", nh, "-last-height", h)
+		if code == 0 || !strings.Contains(e, "not above 900") {
+			t.Fatalf("-last-height %s: %d %q", h, code, e)
+		}
+		if _, err := os.Stat(nh); err == nil {
+			t.Fatal("a refused restore left files behind")
+		}
+	}
+	if code, _, e := runCmd(t, "restore", "-from", bk, "-home", nh, "-last-height", "910"); code != 0 {
+		t.Fatalf("a height above: %q", e)
+	}
+	// a backup without the record (older version) restores with a warning
+	if err := os.Remove(filepath.Join(bk, "config", "backup-info.json")); err != nil {
+		t.Fatal(err)
+	}
+	nh2 := filepath.Join(t.TempDir(), "r2")
+	code, out, e := runCmd(t, "restore", "-from", bk, "-home", nh2, "-last-height", "5")
+	if code != 0 || !strings.Contains(out, "warning") {
+		t.Fatalf("%d %q %q", code, out, e)
 	}
 }

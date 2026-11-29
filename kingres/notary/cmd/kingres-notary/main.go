@@ -349,6 +349,13 @@ func cmdSubmit(args []string, out io.Writer) error {
 
 // The files a backup holds: the keys and the configuration. The validator state file (data/priv_validator_state.json) is NEVER part of it:
 // restoring an old one lets the validator sign again at a height it already signed, which is double signing.
+// backupInfoFile records, beside the keys, the height the validator had signed when the backup was made.
+const backupInfoFile = "backup-info.json"
+
+type backupInfo struct {
+	LastSignedHeight int64 `json:"last_signed_height"`
+}
+
 var backupFiles = []string{"config/config.toml", "config/genesis.json", "config/node_key.json", "config/priv_validator_key.json"}
 
 func cmdBackup(args []string, out io.Writer) error {
@@ -376,6 +383,21 @@ func cmdBackup(args []string, out io.Writer) error {
 			return err
 		}
 	}
+	// the height the validator had signed at the time of the backup is recorded (read from its state file, which is not copied): restore refuses a
+	// signing state that does not start above it
+	info := backupInfo{}
+	if b, err := os.ReadFile(filepath.Join(*home, "data", "priv_validator_state.json")); err == nil {
+		var st struct {
+			Height json.Number `json:"height"`
+		}
+		if json.Unmarshal(b, &st) == nil {
+			info.LastSignedHeight, _ = strconv.ParseInt(st.Height.String(), 10, 64)
+		}
+	}
+	ib, _ := json.Marshal(info)
+	if err := os.WriteFile(filepath.Join(*dst, "config", backupInfoFile), ib, 0o600); err != nil {
+		return err
+	}
 	fmt.Fprintf(out, "backed up %d files to %s\nThe validator state file is not part of a backup and must never be restored from one.\nThe backup holds the validator key: keep it as you keep the key.\n", len(backupFiles), *dst)
 	return nil
 }
@@ -396,6 +418,14 @@ func cmdRestore(args []string, out io.Writer) error {
 	}
 	if ents, err := os.ReadDir(*home); err == nil && len(ents) > 0 {
 		return errors.New("the home directory is not empty: restore into a new one, so that no state file of an older run is mixed in")
+	}
+	if b, err := os.ReadFile(filepath.Join(*from, "config", backupInfoFile)); err == nil {
+		var info backupInfo
+		if json.Unmarshal(b, &info) == nil && *lastHeight <= info.LastSignedHeight {
+			return fmt.Errorf("-last-height %d is not above %d, the height this validator had signed when the backup was made: give the latest height of the chain plus a margin of several blocks", *lastHeight, info.LastSignedHeight)
+		}
+	} else {
+		fmt.Fprintln(out, "warning: the backup has no record of the height the validator had signed (a backup of an older version): -last-height must be above the latest height of the chain")
 	}
 	for _, f := range backupFiles {
 		b, err := os.ReadFile(filepath.Join(*from, f))
