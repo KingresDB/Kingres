@@ -73,4 +73,18 @@ case "$1" in
         ;;
 esac
 
+# An upgrade restarts a service that is running and leaves a stopped one stopped (a node
+# stopped for maintenance must not come up with its database and its lease): say which it is
+# now, before the old package is replaced; the postinst reads it.  Nothing is noted for the
+# install of a package that was removed with its configuration kept (that is a start).
+state_file=/run/kingres-upgrade-state
+rm -f "${state_file}"
+if [ "$1" = upgrade ] && [ -d /run/systemd/system ]; then
+    # a service that is starting or reloading counts as running
+    case "$(systemctl is-active kingres.service 2>/dev/null || true)" in
+        active | activating | reloading) echo active >"${state_file}" ;;
+        *) echo inactive >"${state_file}" ;;
+    esac
+fi
+
 exit 0

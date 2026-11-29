@@ -70,8 +70,15 @@ func (o *Ops) GetDatabaseFeatureSet(ctx context.Context, db string) (api.Databas
 
 // ClusterUnsupported reports what makes the cluster unsupported by the project: the escape hatch for unlisted extensions is on in the configuration file.
 func (o *Ops) ClusterUnsupported() (bool, []string) {
-	if !o.ExtAllowUnlisted {
+	var reasons []string
+	if o.ExtAllowUnlisted {
+		reasons = append(reasons, "The configuration file of this server allows extensions that the registry does not list (extensions-allow-unlisted); such extensions are not supported by the project.")
+	}
+	if o.ExtTestHook != "" {
+		reasons = append(reasons, "This kingresd was built for the tests and adds the library "+o.ExtTestHook+" to the registry (KINGRES_TEST_PRELOAD_LIBRARY); it must not run a production cluster.")
+	}
+	if len(reasons) == 0 {
 		return false, []string{}
 	}
-	return true, []string{"The configuration file of this server allows extensions that the registry does not list (extensions-allow-unlisted); such extensions are not supported by the project."}
+	return true, reasons
 }

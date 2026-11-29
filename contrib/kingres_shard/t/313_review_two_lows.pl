@@ -41,14 +41,14 @@ sub everywhere
 }
 
 # --- L-b
-for my $n (@nodes) { $n->safe_psql('postgres', "SET kingres_shard.allow_unlisted_extensions = on;\nCREATE EXTENSION pg_trgm"); }
+for my $n (@nodes) { $n->safe_psql('postgres', "SET kingres_shard.allow_unlisted_extensions = on;\nCREATE EXTENSION tcn"); }
 $n1->safe_psql('postgres', q{SELECT kingres.switch_extension_on('kingres_fx_cascade')});
 like(everywhere('kingres_fx_cascade'), qr/^1\.0\@kingres_fx_cascade 1\.0\@kingres_fx_cascade 1\.0\@kingres_fx_cascade$/, 'a managed extension that requires an unlisted one (made by hand on every node) is on every node');
-my $err = err_of($n1, q{DROP EXTENSION pg_trgm CASCADE});
-like($err, qr/ERROR:  KE008: extension "kingres_fx_cascade" is managed by KingresDB and cannot be dropped as a dependency of another extension/, 'L-b: DROP EXTENSION pg_trgm CASCADE does not take the managed extension that requires it');
+my $err = err_of($n1, q{DROP EXTENSION tcn CASCADE});
+like($err, qr/ERROR:  KE008: extension "kingres_fx_cascade" is managed by KingresDB and cannot be dropped as a dependency of another extension/, 'L-b: DROP EXTENSION tcn CASCADE does not take the managed extension that requires it');
 like(everywhere('kingres_fx_cascade'), qr/^1\.0\@\S+ 1\.0\@\S+ 1\.0\@\S+$/, '... it is still on every node');
 $n1->safe_psql('postgres', q{SELECT kingres.switch_extension_off('kingres_fx_cascade')});
-for my $n (@nodes) { $n->safe_psql('postgres', q{DROP EXTENSION pg_trgm}); }
+for my $n (@nodes) { $n->safe_psql('postgres', q{DROP EXTENSION tcn}); }
 
 # --- L-d
 $n1->safe_psql('postgres', q{SELECT kingres.switch_extension_on('kingres_fx_pure'); CREATE TABLE public.r2_t (id int); CREATE SCHEMA r2_s});

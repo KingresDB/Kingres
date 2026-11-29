@@ -17,11 +17,20 @@ directory; the rest of this tree is the PostgreSQL source it is based on.  It
 is built for PostgreSQL 18 (this branch) and for PostgreSQL 19 (branch
 `kingres-19`), from one source of each extension.
 
-**Status.**  The first release is 0.1.0 (2026-11-28), tagged
-`kingres-0.1.0-pg18` and `kingres-0.1.0-pg19`.  It contains every phase of the roadmap except phase 8 (a global snapshot and a
-multi-node ledger), which is future roadmap, and phase 15 (management of
-third-party extensions), which comes after the first release.  Sharding,
-query pushdown, table lifecycle, elasticity, distributed schemas, high
+**Status.**  The current release is 0.1.1 (2026-11-28), a patch release of the
+first release, 0.1.0 (also 2026-11-28), that fixes a wrong answer of the
+pushdown of some outer joins; install 0.1.1, not 0.1.0.  It is tagged
+`kingres-0.1.1-pg18` and `kingres-0.1.1-pg19`; the GitHub releases
+[kingres-0.1.1-pg18](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.1.1-pg18)
+and
+[kingres-0.1.1-pg19](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.1.1-pg19)
+carry the Debian packages, the container images and the signed checksums; the images are also on
+[Docker Hub](https://hub.docker.com/r/kingres/kingres) (how to
+check and install them: [kingres/docs/guide/install.md](kingres/docs/guide/install.md#download-a-release)).
+The release contains every phase of the roadmap except phase 8 (atomic visibility
+of distributed transactions and a multi-node ledger), which is in design and not
+built, and phase 15 (management of third-party extensions), which comes after it.
+Sharding, query pushdown, table lifecycle, elasticity, distributed schemas, high
 availability, the ledger with its verifier, signing and anchoring, the control
 plane and the console, analytics, configuration from the console and the export
 and import of tables and databases are built.  The README of the project states

@@ -283,20 +283,24 @@ func TestPreloadTasksExcludeServerAndConfigTasks(t *testing.T) {
 	others := []string{"server.add", "server.remove", "server.leave", "server.failover", "replication.restorePreferredPrimaries", "config.restart", "config.apply"}
 	for _, p := range []string{"preload.update", "preload.check"} {
 		for _, o := range others {
-			both(p, o, true)
+			// a preload task is refused beside every one of them; a failover and the restore of the preferred primaries are never refused for a preload task
 			both(o, p, true)
+			both(p, o, o != "server.failover" && o != "replication.restorePreferredPrimaries")
 		}
 		// what has nothing to do with the servers or the configuration lives beside it
 		both(p, "database.create", false)
 		both("database.create", p, false)
 		both(p, "rebalance", false)
 	}
-	e := mk("preload.update", "server.failover")
+	e := mk("preload.update", "server.failover", "server.add")
 	if _, err := e.Submit(ctx, "preload.update", task.Subject{Type: "cluster", ID: "preload"}, nil, "u"); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := e.Submit(ctx, "server.failover", task.Subject{Type: "server", ID: "s"}, nil, "u"); err != nil {
+		t.Errorf("a failover while a preload change runs must start: %v", err)
+	}
 	var x *task.ExcludedError
-	if _, err := e.Submit(ctx, "server.failover", task.Subject{Type: "server", ID: "s"}, nil, "u"); !errors.As(err, &x) || x.Problem().Code != "operation_in_progress" {
-		t.Errorf("a failover while a preload change runs: %v", err)
+	if _, err := e.Submit(ctx, "server.add", task.Subject{Type: "server", ID: "n"}, nil, "u"); !errors.As(err, &x) || x.Problem().Code != "operation_in_progress" {
+		t.Errorf("a server that joins while a preload change runs: %v", err)
 	}
 }

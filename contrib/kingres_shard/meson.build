@@ -386,6 +386,7 @@ tests += {
       't/320_shipped_extension_search_path.pl',
       't/321_extension_hardening.pl',
       't/322_standby_feature_guards.pl',
+      't/316_contrib_set.pl',
     ],
   },
 }

@@ -20699,7 +20699,14 @@ SELECT pg_catalog.jsonb_build_object('n', pg_catalog.count(*),
                                     WHEN 'pg_catalog.pg_constraint'::pg_catalog.regclass THEN (SELECT w.conrelid FROM pg_catalog.pg_constraint w WHERE w.oid OPERATOR(pg_catalog.=) d.objid)
                                   END
                               AND x.refclassid OPERATOR(pg_catalog.=) 'pg_catalog.pg_extension'::pg_catalog.regclass
-                              AND x.refobjid OPERATOR(pg_catalog.=) e.oid AND x.deptype OPERATOR(pg_catalog.=) 'e')) y;
+                              AND x.refobjid OPERATOR(pg_catalog.=) e.oid AND x.deptype OPERATOR(pg_catalog.=) 'e')
+           -- the check constraint of a domain that is a member belongs to that domain (earthdistance has one: on_surface)
+           AND NOT (d.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_constraint'::pg_catalog.regclass
+                    AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint c JOIN pg_catalog.pg_depend x ON x.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_type'::pg_catalog.regclass
+                                                                                                      AND x.objid OPERATOR(pg_catalog.=) c.contypid
+                                 WHERE c.oid OPERATOR(pg_catalog.=) d.objid AND c.contypid OPERATOR(pg_catalog.<>) 0
+                                   AND x.refclassid OPERATOR(pg_catalog.=) 'pg_catalog.pg_extension'::pg_catalog.regclass
+                                   AND x.refobjid OPERATOR(pg_catalog.=) e.oid AND x.deptype OPERATOR(pg_catalog.=) 'e'))) y;
 $$;
 
 -- ---------------------------------------------------------------------------

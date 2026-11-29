@@ -65,6 +65,7 @@ prefix="$(cat "${info}/prefix")"
 deb_version="${version}+pg${pg_major}"
 full_version="${deb_version}-${revision}"
 shlibs="$(cat "${info}/shlibs.depends")"
+case "${shlibs}" in "#"*|"") die "${info}/shlibs.depends is not a Debian dependency list (the work area was built with KINGRES_SKIP_SHLIBDEPS for the RPM); run build/build.sh again without it" ;; esac
 epoch="$(sed -n 's/^SOURCE_DATE_EPOCH: //p' "${stage}${prefix}/share/BUILD-INFO")"
 [ -n "${epoch}" ] || die "no SOURCE_DATE_EPOCH in the build info"
 
@@ -88,6 +89,8 @@ for c in psql pg_dump pg_dumpall pg_restore pg_basebackup pg_isready pg_config; 
     ln -s "${prefix}/bin/${c}" "${root}/usr/bin/kingres-${c}"
 done
 ln -s "${prefix}/bin/kingresd" "${root}/usr/bin/kingresd"
+[ -x "${root}${prefix}/bin/kingres-cli" ] || die "kingres-cli is missing from the staged tree"
+ln -s "${prefix}/bin/kingres-cli" "${root}/usr/bin/kingres-cli"
 if [ -x "${root}${prefix}/bin/kingres-verify" ]; then
     ln -s "${prefix}/bin/kingres-verify" "${root}/usr/bin/kingres-verify"
 fi
@@ -118,31 +121,10 @@ done
 ln -s "${prefix}/share/BUILD-INFO" "${doc}/BUILD-INFO"
 
 # ---- manual pages ------------------------------------------------------------
-# One short page per command on the PATH.  The clients are the PostgreSQL major of the build
-# programs of the same name; their full reference is the PostgreSQL manual.
-man_page() { # man_page NAME SECTION SUMMARY TEXT
-    local name="$1" sec="$2" summary="$3" text="$4"
-    local dir="${root}/usr/share/man/man${sec}"
-    mkdir -p "${dir}"
-    {
-        printf '.TH %s %s "KingresDB" "KingresDB %s"\n' "$(echo "${name}" | tr '[:lower:]' '[:upper:]')" "${sec}" "${version}"
-        printf '.SH NAME\n%s \\- %s\n' "${name}" "${summary}"
-        printf '.SH DESCRIPTION\n%s\n' "${text}"
-        printf '.SH FILES\n/opt/kingres/share/BUILD-INFO\n.br\n/usr/share/doc/kingres/README.Debian\n'
-        printf '.SH AUTHOR\nRooyeKhat Media Co\n'
-    } | sed -e 's/\\-/-/g' -e 's/-/\\-/g' | gzip -9n >"${dir}/${name}.${sec}.gz"
-}
-for c in psql pg_dump pg_dumpall pg_restore pg_basebackup pg_isready pg_config; do
-    man_page "kingres-${c}" 1 "the PostgreSQL ${c} program of KingresDB" \
-"This is ${c} of PostgreSQL ${pg_major}, installed in /opt/kingres/bin/${c} and available under this name so that it does not collide with the distribution's PostgreSQL packages. Its options and behaviour are those of ${c} in the PostgreSQL ${pg_major} documentation."
-done
-man_page kingresd 8 "the KingresDB node service: management panel, REST API and instance manager" \
-"kingresd serves the web management panel and the REST API on one port (default 127.0.0.1:8091). It is started by the systemd unit kingres.service as the user kingres. Settings come from a JSON file (option -config, default /etc/kingres/kingresd.json), from environment variables KINGRES_* (see /etc/kingres/kingresd.env) and from command-line options, in increasing precedence. Run kingresd -h for the list. While the node is uninitialized, the one-time setup token is in /var/lib/kingres/setup-token."
-man_page kingres-verify 1 "verify the tamper-evident ledger of KingresDB without trusting the database" \
-"kingres-verify checks the digests and inclusion proofs of the kingres_ledger extension independently of the server. Run kingres-verify --help for its commands. This copy came with the package and is for convenience only: an auditor must not rely on a verifier that came from the cluster it is meant to check. Get the verifier from the source repository at a release tag or from the release files, and check it with kingres-verify release verify (see the README of the verifier)."
-if [ ! -x "${root}${prefix}/bin/kingres-verify" ]; then
-    rm -f "${root}/usr/share/man/man1/kingres-verify.1.gz"
-fi
+# One short page per command on the PATH (build/man-pages.sh, shared with the RPM).
+# shellcheck source=../build/man-pages.sh
+. "${here}/../build/man-pages.sh"
+write_man_pages "${root}" "${version}" "${pg_major}" "${prefix}" /usr/share/doc/kingres/README.Debian
 
 # ---- permissions -------------------------------------------------------------
 # The staged files come from a build user; the package owns everything as root

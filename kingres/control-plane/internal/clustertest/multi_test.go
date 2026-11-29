@@ -29,6 +29,9 @@ var (
 )
 
 func TestMain(m *testing.M) {
+	// The registry that kingresd ships has no library to preload outside the fixed head; the test of the preload list adds one through the test hook of kingresd
+	// (the servers inherit the variable): auto_explain is built with every installation.
+	_ = os.Setenv("KINGRES_TEST_PRELOAD_LIBRARY", "auto_explain")
 	code := m.Run()
 	if shared != nil {
 		shared.Destroy()

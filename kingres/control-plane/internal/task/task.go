@@ -167,10 +167,19 @@ func (e *ExcludedError) Error() string {
 	return "task of kind " + e.Kind + " excluded by " + e.Other
 }
 
+// IsExclusionCode says whether a SQLSTATE is one that an exclusion trigger of the system database raises (KX001 to KX009).
+func IsExclusionCode(code string) bool {
+	switch code {
+	case "KX001", "KX002", "KX003", "KX004", "KX005", "KX006", "KX007", "KX008", "KX009":
+		return true
+	}
+	return false
+}
+
 // excluded maps the database error of the exclusion trigger, nil for any other error.
 func excluded(kind string, err error) error {
 	var pe *pgconn.PgError
-	if errors.As(err, &pe) && (pe.Code == "KX001" || pe.Code == "KX002" || pe.Code == "KX003" || pe.Code == "KX004" || pe.Code == "KX005" || pe.Code == "KX006" || pe.Code == "KX007" || pe.Code == "KX008" || pe.Code == "KX009") {
+	if errors.As(err, &pe) && IsExclusionCode(pe.Code) {
 		return &ExcludedError{Kind: kind, Other: pe.Detail}
 	}
 	return nil

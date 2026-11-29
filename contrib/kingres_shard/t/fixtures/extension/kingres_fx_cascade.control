@@ -4,4 +4,4 @@ comment = 'kingres_shard test fixture: cascade'
 default_version = '1.0'
 relocatable = false
 schema = kingres_fx_cascade
-requires = 'pg_trgm'
+requires = 'tcn'

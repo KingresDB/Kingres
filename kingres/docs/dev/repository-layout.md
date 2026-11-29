@@ -8,7 +8,7 @@ The architecture document's "Proposed repository layout" sketch shows a `postgre
 
 ## Directory tree
 
-Only `kingres-cli` is planned: it does not exist yet.
+Everything in the tree exists; `kingres-cli` is `control-plane/cmd/kingres-cli` (the code is in `control-plane/internal/cli`).
 
 ```
 <repository root>/                 Upstream PostgreSQL tree (branch kingres-18, base REL_18_7)
@@ -23,7 +23,7 @@ Only `kingres-cli` is planned: it does not exist yet.
   kingres/
     README.md                      Project entry point
     api/                           OpenAPI contract (openapi.yaml); the REST API is defined here first
-    control-plane/                 Go module: kingresd and kingres-watchdog (kingres-cli is planned)
+    control-plane/                 Go module: kingresd, kingres-watchdog and kingres-cli
       cmd/                           One subdirectory per executable (main packages only)
       internal/                      All other Go packages (agent, manager, router, task engine, REST handlers)
     web/                           Vue 3 and TypeScript panel

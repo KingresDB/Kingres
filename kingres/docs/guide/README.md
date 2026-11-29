@@ -7,7 +7,7 @@ This guide is for the people who install and run KingresDB. It says what to do a
 | Page | What it covers |
 |---|---|
 | [quickstart.md](quickstart.md) | One node, then three nodes, up in a few commands |
-| [install.md](install.md) | Install from the Debian package or from source, for PostgreSQL 18 and 19 |
+| [install.md](install.md) | Download a release and check it, install from the Debian package, a container image or source, for PostgreSQL 18 and 19 |
 | [operator-guide.md](operator-guide.md) | The control plane and the console, servers, rebalance, failover and switchover, backups and the system database, ledger anchoring and the verifier, analytics, export and import of a table and of a database, query statistics, extensions |
 | [upgrade.md](upgrade.md) | Updating the extensions (`ALTER EXTENSION ... UPDATE`), `kingresd` and the package |
 | [limitations.md](limitations.md) | What KingresDB does not do, in the first release |
@@ -16,7 +16,7 @@ Also useful: [../../CHANGELOG.md](../../CHANGELOG.md) (what changed), [../../REA
 
 ## How to read the markers
 
-The guide describes the first release (0.1.0; REST contract 0.34.0, `kingres_shard` 0.9, `kingres_timepart` 0.3), checked against its code; it was released on 2026-11-28 as `kingres-0.1.0-pg18` and `kingres-0.1.0-pg19`. A boundary that the design leaves open carries the word **Open**. Do not rely on it in production.
+The guide describes the first release (0.1.0) and its patch release 0.1.1, the current one (REST contract 0.34.0, `kingres_shard` 0.9, `kingres_timepart` 0.3; 0.1.1 changes only a fault of the pushdown of an outer join); checked against its code; they were released on 2026-11-28 as `kingres-0.1.0-pg18`, `kingres-0.1.0-pg19`, `kingres-0.1.1-pg18` and `kingres-0.1.1-pg19`. A boundary that the design leaves open carries the word **Open**. Do not rely on it in production.
 
 ## KingresDB in one page
 

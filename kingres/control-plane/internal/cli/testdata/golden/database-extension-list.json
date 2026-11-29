@@ -1,0 +1,24 @@
+{
+  "items": [
+    {
+      "name": "pg_trgm",
+      "version": "1.6",
+      "schema": "public",
+      "state": "managed",
+      "targetVersion": null,
+      "updateAvailable": false,
+      "nodes": []
+    },
+    {
+      "name": "hstore",
+      "version": "1.7",
+      "schema": "public",
+      "state": "managed",
+      "targetVersion": "1.8",
+      "updateAvailable": true,
+      "nodes": []
+    }
+  ],
+  "partial": false,
+  "missingServers": []
+}

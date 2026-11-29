@@ -14,9 +14,10 @@ package, and tests each of them.
 | Container image | `docker/Dockerfile`, `docker/build-image.sh` | `kingres:<version>-pg18` or `kingres:<version>-pg19`: minimal Ubuntu 24.04, non-root, `kingresd` as the entry point, health check, starts uninitialized |
 | Development cluster | `docker/compose.yaml`, `docker/tokens.sh` | Three nodes of one image (one major), one network, fixed names, published panel ports, volumes |
 | Debian package | `deb/` | `kingres_<version>+pg18-<revision>_amd64.deb` or `kingres_<version>+pg19-<revision>_amd64.deb` with the `kingres.service` unit |
-| Artifact tests | `test/` | Image, compose and package tests (the package test runs systemd in a container); each is run once per major |
+| RPM package | `rpm/` | `kingres-pg18-<version>-<revision><dist>.x86_64.rpm` or `kingres-pg19-...` per target: `.el9`, `.el10` (AlmaLinux, Rocky, RHEL), `.fc44`, `.fc45` (Fedora), each built in Docker in a container of that target; see [rpm/README.md](rpm/README.md) and [The RPM package](#the-rpm-package) |
+| Artifact tests | `test/` | Image, compose and package tests (the package tests run systemd in a container); each is run once per major |
 | Where the checks run | developer machines | Every check of this directory runs on a developer's machine (see [Tests of the artifacts](#tests-of-the-artifacts)); no CI workflow of this project exists, runs or is published on GitHub, by decision of the project owner |
-| Release script | `release/release.sh` | Checks the two product branches, requires the record of the final checks, builds the package and the image per major, writes `SHA256SUMS` and the release notes and prepares (never pushes) the two tags; see [../docs/dev/releases.md](../docs/dev/releases.md), "The release script" |
+| Release script | `release/release.sh` | Checks the two product branches, requires the record of the final checks, builds the Debian package, the RPM and the image per major, writes `kingres-SHA256SUMS` with its note signed by the release key (`--key-file`) and the release notes and prepares (never pushes) the two tags; see [../docs/dev/releases.md](../docs/dev/releases.md), "The release script" |
 
 ## One release per PostgreSQL major
 
@@ -38,6 +39,7 @@ either from **the source it is given**; the major is never typed a second time:
 | Thing | PostgreSQL 18 | PostgreSQL 19 |
 |---|---|---|
 | Debian package | `kingres_0.1.0+pg18-<revision>_amd64.deb` | `kingres_0.1.0+pg19-<revision>_amd64.deb` |
+| RPM (one per target: `.el9`, `.el10`, `.fc44`, `.fc45`) | `kingres-pg18-0.1.0-<revision><dist>.x86_64.rpm` | `kingres-pg19-0.1.0-<revision><dist>.x86_64.rpm` |
 | Image | `kingres:0.1.0-pg18` | `kingres:0.1.0-pg19` |
 | `share/BUILD-INFO` | `PostgreSQL: 18.7 (major 18)` | `PostgreSQL: 19.0 (major 19)` |
 | Image labels | `org.kingres.postgresql.major=18`, `.version=18.7`, `org.opencontainers.image.version=0.1.0-pg18` | the same with 19 and `19.0` |
@@ -46,6 +48,33 @@ either from **the source it is given**; the major is never typed a second time:
 
 `<version>` is `kingres_version` in the top-level `meson.build`, `0.1.0` for the first release. If it changes, every file name, tag, label and command below that names `0.1.0` stands for the new value; the numbers of the runs further down are the versions that were built then.
 
+### Checking the files of a release
+
+Since 0.1.1 (made with the tools of `kingres-18`), `release/release.sh` signs the checksums of the packages and
+images with the release key of the verifier (`kingres/verifier`), in the same signed note format.
+A release page of a tag holds these files, next to the packages and images of its major:
+
+| File | What it is |
+|---|---|
+| `kingres-SHA256SUMS` | one line per package and image file of **both** majors, by the plain name of the file (`kingres_0.1.0+pg18-1_amd64.deb`, `kingres-pg18-0.1.0-1.el9.x86_64.rpm`, `kingres-0.1.0-pg18-image.tar.gz`), so that `sha256sum -c kingres-SHA256SUMS` works in the folder that holds the downloaded files you have |
+| `kingres-SHA256SUMS.note` | the signed note over exactly that text, signed with the release key |
+
+The verifier's own files are on the same page under other names (`kingres-verify-SHA256SUMS`,
+`kingres-verify-SHA256SUMS.note`, see its README), so no name is used twice. Check a file you
+downloaded with a verifier you already trust and the release key you got from the documentation, not
+from the download:
+
+```
+kingres-verify release verify --sums kingres-SHA256SUMS --note kingres-SHA256SUMS.note \
+    --key <release key> --binary kingres_0.1.0+pg18-1_amd64.deb
+```
+
+`--binary` takes any file by its name (the line of the sums with that name is used; `--name` names
+a renamed file), so it checks a package or an image the same way it checks a verifier binary.
+Only the checksums are signed: the packages and images are not, and the product's sums have no
+`RELEASE` file. 0.1.0 itself was published with an unsigned `SHA256SUMS` whose lines carry the
+directory (`pg18/...`); it cannot be checked with `release verify`.
+
 Target: Ubuntu 24.04, amd64. Everything below was run on Windows 11 with WSL2
 (Ubuntu 24.04, Docker Engine installed inside the distribution); see
 [What was run](#what-was-run).
@@ -53,7 +82,7 @@ Target: Ubuntu 24.04, amd64. Everything below was run on Windows 11 with WSL2
 ## What the package contains
 
 - The PostgreSQL based server of the major that was built (18.7 or 19.0: `postgres`,
-  `initdb`, `pg_ctl`, ...), its client programs, all contrib modules, and the five
+  `initdb`, `pg_ctl`, ...), its client programs, the contrib modules whose build options are on (not `sepgsql`, which needs `-Dselinux`; `xml2` is built without libxslt, so its XSLT function is compiled out), and the five
   KingresDB extensions: `kingres_columnar`, `kingres_ledger`, `kingres_shard`,
   `kingres_sketch` and `kingres_timepart` (`share/BUILD-INFO` lists them and
   their versions; the build stops when an extension of the source tree is not
@@ -76,9 +105,9 @@ Target: Ubuntu 24.04, amd64. Everything below was run on Windows 11 with WSL2
   that names `shared_preload_libraries`. `kingres_shard` and `kingres_ledger`
   are preloaded too; `kingres_sketch` and `kingres_timepart` need no preload.
 - Two modules of PostgreSQL that the product relies on, `pg_stat_statements` and
-  `plpgsql`, are part of "all contrib modules" and of the server and are shipped
+  `plpgsql`, are part of the contrib modules that are built and of the server and are shipped
   for both majors without any extra step: `build.sh` builds with meson, which builds
-  every contrib module and PL/pgSQL (nothing in `meson_opts` leaves one out), and the
+  every contrib module whose build option is on and PL/pgSQL (`-Dselinux=disabled` leaves out `sepgsql` and `-Dlibxslt=disabled` the XSLT function of `xml2`; read from `contrib/sepgsql/meson.build` and `contrib/xml2/xslt_proc.c`, not from a package listing), and the
   deb and the image take the whole staged tree. `build.sh` also **stops** when the
   control file, an install script or the library (`pg_stat_statements.so`,
   `plpgsql.so`) of either is missing from the staged tree. `test/lib.sh`
@@ -195,6 +224,8 @@ and `/work`. Network access is needed for `npm ci` and `go mod download` only.
 
 ## Container image
 
+The images of the releases are public on Docker Hub as `kingres/kingres:<version>-pg18` and `kingres/kingres:<version>-pg19` (and `latest-pg18`, `latest-pg19`, which follow the newest release; there is no tag without the major): `docker pull kingres/kingres:0.1.1-pg18`. Each is the image of the release archive; its label `org.opencontainers.image.revision` is the commit of the tag. The install guide ([../docs/guide/install.md](../docs/guide/install.md), "From a container image") has the details. Use 0.1.1: 0.1.0 has a known wrong answer of the pushdown of some outer joins.
+
 ```
 # one image per major, from a product branch (a clean snapshot is made):
 kingres/packaging/docker/build-image.sh --rev kingres-18     # kingres:0.1.0-pg18
@@ -204,6 +235,12 @@ docker run -d --name kingres --stop-timeout 120 \
   -v kingres-data:/var/lib/kingres kingres:0.1.0-pg18
 docker exec kingres cat /var/lib/kingres/setup-token      # the one-time token
 ```
+
+On Windows, Git Bash rewrites the path argument of `docker exec` into a Windows path (`cat: 'C:/Users/.../Git/var/lib/kingres/setup-token': No such file or directory`):
+use `MSYS_NO_PATHCONV=1 docker exec kingres cat /var/lib/kingres/setup-token` or `//var/lib/kingres/setup-token`.
+PowerShell and CMD need no change, but there `docker run` goes on one line (or uses a backtick, not a backslash, at
+the end of a line) and `docker load -i <file>.tar.gz` reads the archive without `gunzip`. The install guide
+([../docs/guide/install.md](../docs/guide/install.md), "On Windows") has the full example.
 
 `build-image.sh [--context DIR | --rev REV] [--tag TAG]` reads the version, the
 PostgreSQL version and the major from the context and passes them to the
@@ -507,7 +544,7 @@ checked offline with `kingres-verify`.
 ### Upgrade, removal, purge
 
 - **Upgrade**: `apt install ./kingres_<new>.deb`. Configuration changes you made
-  are kept (conffiles); `postinst` restarts the service, which restarts the
+  are kept (conffiles); `postinst` restarts the service if it was running when the upgrade began (the `preinst` notes it; a service that was stopped on purpose stays stopped), which restarts the
   database (data in `/var/lib/kingres` is untouched; tested with data present).
   An upgrade from one PostgreSQL major to the other (`+pg18` to `+pg19` or back) is
   **refused** by the package, as above: the procedure to move a cluster does not
@@ -545,6 +582,35 @@ had been added to the package without the override and so produced one warning
 before this change), `non-standard-file-perm` (the
 0600 environment file), `initial-upload-closes-no-bugs` (not a Debian upload).
 
+## The RPM package
+
+```
+rpm/build-rpm.sh --rev kingres-18 --out ~/out18                     # kingres-pg18-0.1.0-1.el9.x86_64.rpm (the default target)
+rpm/build-rpm.sh --rev kingres-18 --target fc45 --out ~/out18-fc45  # kingres-pg18-0.1.0-1.fc45.x86_64.rpm
+sudo dnf install ./kingres-pg18-0.1.0-1.el9.x86_64.rpm
+```
+
+For the RHEL 9 and 10 families (AlmaLinux, Rocky Linux, RHEL) and for Fedora 44 and 45 (amd64): one file per system, the target. It is built in a container of the target (the bases are in `rpm/targets.txt`, `almalinux:9`, `almalinux:10`, `fedora:44` and `fedora:45`,
+each pinned by digest) from a clean snapshot of a commit, because a binary built on Ubuntu 24.04 does not run on glibc 2.34 (el9), and each target links against its own glibc;
+`build.sh` is the same recipe (`KINGRES_SKIP_SHLIBDEPS=1`: rpm finds the dependencies itself) and `rpm/make-rpm.sh` repackages
+the staged tree with `rpm/kingres.spec`. The layout, the service, the settings, the user and the directories are those of the
+Debian package; what differs (the major is in the **name**, `kingres-pg18` and `kingres-pg19`, which conflict; `%config(noreplace)`
+settings; the data directory is owned by the package; **RPM has no purge**, so the removal of everything is a documented set of
+commands) and the SELinux and firewall notes are in [rpm/README.md](rpm/README.md). Check a downloaded RPM like any other file
+of a release (see [Checking the files of a release](#checking-the-files-of-a-release)):
+
+```
+kingres-verify release verify --sums kingres-SHA256SUMS --note kingres-SHA256SUMS.note \
+    --key <release key> --binary kingres-pg18-0.1.0-1.el9.x86_64.rpm
+```
+
+`rpmlint` runs in the build and reports no error on any target; the accepted messages are filtered in `rpm/rpmlintrc` with their reasons (the
+same decisions as the lintian overrides). Run on 2026-11-28 on the four targets of `rpm/targets.txt` (AlmaLinux 9 and 10.3, Fedora 44 and 45, the pinned
+images named there), for both majors of each: `test/test-rpm.sh` 375 passed, 0 failed on each of the eight packages (377 on the final PostgreSQL 18 packages of el10, fc44 and fc45, after two README checks were added) (the other major's package of the
+same target as `--other-rpm`, a second release as `--upgrade-rpm`), `test/test-rpm-selinux.sh` 27 passed, 0 failed on each of them, and
+`check-reproducible.sh` identical twice on el10 and fc45 (PostgreSQL 18). One check is not run on any target, SELinux enforcing (the kernel has none).
+The per-target record is in [rpm/README.md](rpm/README.md), "Tests".
+
 ## Licences
 
 [ADR 0024](../docs/adr/0024-agpl-for-kingresdb-code.md) and [COPYRIGHT](../COPYRIGHT):
@@ -568,6 +634,8 @@ once in the copyright file.
 test/test-image.sh   --rev kingres-19 [--port 58790]       # build the image, run it, full cluster flow
 test/test-compose.sh --rev kingres-19 [--port-base 58700]  # three nodes joined into one cluster
 test/test-deb.sh --deb FILE --other-deb FILE --work WORK   # install ... purge under systemd
+test/test-rpm.sh --rpm FILE --other-rpm FILE --upgrade-rpm FILE   # the same for the RPM, in a container of its target
+test/test-rpm-selinux.sh --rpm FILE                        # the SELinux policy of the target, read with sesearch (no kernel with SELinux needed)
 test/test-verifier-package.sh [--work DIR]                 # the verifier in the package, no Docker
 test/test-modes.sh [--rev REV]                              # the scripts are committed (and archived) as executable, no Docker
 test/test-release.sh [--work DIR]                          # the release script, no Docker, no build
@@ -635,6 +703,20 @@ the instance).
   data); after `apt remove` (data kept) it is refused again; with no package and
   a leftover data directory of this major it is refused; and after a purge it
   installs and starts (and the package of the first major is refused in turn).
+- **`test-rpm.sh`** starts a clean container of the package's target (the dist tag of the file name; `almalinux:9`, `almalinux:10`, `fedora:44` or `fedora:45`, pinned by digest in `rpm/targets.txt`) with systemd as PID 1 (`Dockerfile.systemd-rpm`, image
+  `kingres-rpm-test:systemd-<target>`) and does what `test-deb.sh` does with the RPM's own commands: the dependencies are downloaded,
+  **the network is cut** and the RPM is installed from the cache (the install and the first start need no network); the
+  package provides `kingres` and the major, conflicts with the other major's package, and neither provides nor requires the
+  private libpq; owners, modes, `%config(noreplace)` flags, the user (uid below 1000, `/sbin/nologin` on el9 and `/usr/sbin/nologin` on the other targets), `Type=notify`,
+  `LimitCORE=0`; the extension files, the licence files (marked as licence files), the throw-away server (`pg-smoke.sh`); the
+  cluster flow and the extension checks of `flow.sh`; the sandbox; manager-only restart, `kill -9`, `systemctl restart`,
+  stop and start with no crash recovery; an upgrade to the next release (`--upgrade-rpm`, built with `--revision 2`) that keeps
+  data, restarts the database, keeps a changed settings file and makes no `.rpmnew`; the other major's package refused by `dnf`
+  and by `rpm -i` (two packages conflict) with the old package, its service, postmaster and data untouched; remove (a changed
+  settings file stays as `.rpmsave`, an unchanged one goes, data, user and group stay); the other major refused after a
+  removal because of the data left behind, and after the data was removed by the documented commands it installs, starts, and
+  the first major is refused in turn; reinstall brings the cluster back. SELinux is not run: the kernel of this machine has none
+  (the test says so).
 - **`test-verifier-package.sh`** needs no Docker and builds no PostgreSQL (run it in WSL with
   `go` on the `PATH`): it builds `kingres-verify` with `kingres/verifier/scripts/build-one.sh`,
   stages it in a small tree whose other programs are empty stand-ins, runs the real
@@ -783,9 +865,9 @@ with the files of the package, and the flow test of this directory expects the n
 
 - **No Patroni, no etcd, no metrics store** (decided: `kingresd` does the failover itself
   ([ADR 0021](../docs/adr/0021-failover-in-kingresd.md)) and exposes Prometheus-format metrics itself).
-- `kingres-cli` (planned, not built); removing or leaving servers, standbys and rebalancing in the compose test
+- `kingres-cli` is in the package and the image, but the compose test does not run it; removing or leaving servers, standbys and rebalancing in the compose test
   (the test does not exercise them, nor failover or switchover, which `kingresd` has; the cluster tests of the control plane cover those).
-- RPM, arm64, Windows; package signing and an apt repository; image signing and
+- RPM for other distributions than the RHEL 9 and 10 families and Fedora 44 and 45 (see rpm/README.md), arm64, Windows; package signing and an apt or dnf repository; image signing and
   publishing; SBOM; debug symbols package (`-dbgsym`); a `kingres-dev` package;
   man pages beyond one-page stubs; the licences of every compiled-in Go and npm
   dependency as full texts (only the dependency lists are shipped); NLS, GSSAPI,

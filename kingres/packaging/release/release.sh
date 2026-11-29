@@ -5,8 +5,9 @@
 # kingres/packaging/release/release.sh
 #
 # The product release script (docs/dev/releases.md, "What a release is"): from the
-# two product branches it makes, per PostgreSQL major, the Debian package and the
-# container image, the checksums and the release notes, and it prepares the two tags
+# two product branches it makes, per PostgreSQL major, the Debian package, one RPM per target of
+# rpm/targets.txt (RHEL 9 and 10 families, Fedora) and the container image, the checksums and the release notes, and it prepares
+# the two tags
 #
 #   kingres-<version>-pg18   on the expected commit of kingres-18
 #   kingres-<version>-pg19   on the expected commit of kingres-19
@@ -17,16 +18,27 @@
 #
 # Usage:
 #   release.sh --version V --commit18 SHA --commit19 SHA --out DIR
+#              --key-file FILE [--date YYYY-MM-DD]
 #              [--checks-file FILE] [--work DIR] [--revision N]
-#              [--skip-images] [--sign-tags] [--dry-run]
+#              [--skip-images] [--skip-rpm] [--sign-tags] [--dry-run]
 #
 #   --version V        the release version. It must equal kingres_version in meson.build
 #                      on both branches; it is never guessed (source-info.sh reads it)
 #   --commit18 SHA     the commit kingres-18 must be at (full id, or 12 or more digits)
 #   --commit19 SHA     the commit kingres-19 must be at (the sync commit made from it)
-#   --out DIR          where the artifacts, SHA256SUMS and RELEASE-NOTES.md are written;
+#   --out DIR          where the artifacts, kingres-SHA256SUMS, its signed
+#                      note and RELEASE-NOTES.md are written;
 #                      must not exist or must be empty (a release is never written over
 #                      another)
+#   --key-file FILE    the release key (the file kingres-release-tool keygen made; the key of
+#                      kingres/verifier). The checksums of the packages and images are
+#                      signed with it, in the signed note format the verifier reads
+#                      (kingres-verify release verify). A real run is refused without it,
+#                      before anything is built; a dry run needs none (it builds and signs
+#                      nothing). The key is read by the signing step only and never copied
+#   --date DATE        the date written in the release notes, YYYY-MM-DD (default: today by
+#                      the clock of this machine, in its time zone, not UTC). It is printed
+#                      at the start and again with the notes
 #   --checks-file FILE the record of the final checks (format below). Without it every
 #                      run is refused; a dry run reports the missing record as a failed gate
 #   --work DIR         work area of the builds (default: $HOME/kingres-release-work);
@@ -35,6 +47,11 @@
 #   --skip-images      do not build the container images (the build machine has no
 #                      Docker); the package-image and package-compose checks are then
 #                      not required, and the notes say the images were not built
+#   --drop-rpm-target NAME  say that a target of rpm/targets-minimum.txt that is missing from targets.txt is dropped on purpose (repeatable);
+#                      without it the release is refused; with it a warning is printed and the notes name the drop
+#   --skip-rpm         do not build the RPMs (the build machine has no Docker, which the RPM
+#                      build needs: it builds in a container of each target); the package-rpm-<target>
+#                      check is then not required, and the notes say the RPMs were not built
 #   --sign-tags        make the tags with git tag -s (a signing key is then needed);
 #                      default: annotated, unsigned
 #   --dry-run          run every gate and print the plan; build nothing, write nothing,
@@ -53,6 +70,11 @@
 #   - kingres/CHANGELOG.md has a section for the version that no longer has a
 #     "### Pending" part (the draft marker), and the release-notes template exists
 #   - the record of checks says every required check passed on the expected commit
+#   - a git committer identity is set (user.name and user.email in the git configuration of
+#     the repository, or GIT_COMMITTER_NAME and GIT_COMMITTER_EMAIL), because the tags are
+#     made as the very last step and a missing identity would fail them after the builds
+#   - a key file is given and exists (not for a dry run); before the first build the tool
+#     of kingres/verifier is built from the commit of kingres-18 and reads the key
 #
 # The record of checks is a text file with one line per run, written by whoever ran
 # the check (the script never runs the multi-hour suites itself):
@@ -62,15 +84,21 @@
 # <major> is 18 or 19, or "all" for a check that does not depend on the major. A
 # later line for the same major and check replaces an earlier one. Lines that start
 # with # and blank lines are ignored. Required checks, per major: tree-build,
-# core-regress, extension-suites, integration, package-deb, package-image,
-# package-compose (the last two not with --skip-images); for "all": console. The
+# core-regress, extension-suites, integration, package-deb, package-rpm-<target> for every target of
+# kingres/packaging/rpm/targets.txt of kingres-18 (el9, el10, fc44, fc45 at the time of writing; not with
+# --skip-rpm), package-image, package-compose (the last two not with --skip-images); for
+# "all": console. The
 # commit must be the expected commit of kingres-18 for "all" and for 18, and of
 # kingres-19 for 19.
 #
 # Test hooks (environment): KINGRES_REL_REPO (the repository, default: the one that
-# holds this script), KINGRES_REL_BUILD_SH, KINGRES_REL_DEB_SH, KINGRES_REL_IMAGE_SH
-# (replacements of build/build.sh, deb/build-deb.sh, docker/build-image.sh),
+# holds this script), KINGRES_REL_BUILD_SH, KINGRES_REL_DEB_SH, KINGRES_REL_RPM_SH,
+# KINGRES_REL_IMAGE_SH (replacements of build/build.sh, deb/build-deb.sh,
+# rpm/build-rpm.sh, docker/build-image.sh),
 # KINGRES_REL_DOCKER (the docker command, default docker),
+# KINGRES_REL_TOOL and KINGRES_REL_VERIFY (ready-made kingres-release-tool and
+# kingres-verify programs; default: built with go from kingres/verifier of the commit of
+# kingres-18, GOTOOLCHAIN=local),
 # KINGRES_REL_ALLOW_PRERELEASE=1 (accept a PostgreSQL pre-release; for trials only).
 set -euo pipefail
 
@@ -79,6 +107,7 @@ pkg="$(cd "${here}/.." && pwd)"
 repo="${KINGRES_REL_REPO:-$(cd "${pkg}/../.." && pwd)}"
 build_sh="${KINGRES_REL_BUILD_SH:-${pkg}/build/build.sh}"
 deb_sh="${KINGRES_REL_DEB_SH:-${pkg}/deb/build-deb.sh}"
+rpm_sh="${KINGRES_REL_RPM_SH:-${pkg}/rpm/build-rpm.sh}"
 image_sh="${KINGRES_REL_IMAGE_SH:-${pkg}/docker/build-image.sh}"
 docker_cmd="${KINGRES_REL_DOCKER:-docker}"
 source_info="${pkg}/build/source-info.sh"
@@ -88,9 +117,14 @@ commit18=""
 commit19=""
 out=""
 checks_file=""
+key_file=""
+release_date=""
 work="${HOME}/kingres-release-work"
 revision=1
 skip_images=0
+skip_rpm=0
+drop_rpm_targets=()
+dropped_notes=""
 sign_tags=0
 dry_run=0
 
@@ -104,9 +138,13 @@ while [ "$#" -gt 0 ]; do
         --commit19)    need_value "$1" "$#"; commit19="$2"; shift 2 ;;
         --out)         need_value "$1" "$#"; out="$2"; shift 2 ;;
         --checks-file) need_value "$1" "$#"; checks_file="$2"; shift 2 ;;
+        --key-file)    need_value "$1" "$#"; key_file="$2"; shift 2 ;;
+        --date)        need_value "$1" "$#"; release_date="$2"; shift 2 ;;
         --work)        need_value "$1" "$#"; work="$2"; shift 2 ;;
         --revision)    need_value "$1" "$#"; revision="$2"; shift 2 ;;
         --skip-images) skip_images=1; shift ;;
+        --skip-rpm)    skip_rpm=1; shift ;;
+        --drop-rpm-target) need_value "$1" "$#"; drop_rpm_targets+=("$2"); shift 2 ;;
         --sign-tags)   sign_tags=1; shift ;;
         --dry-run)     dry_run=1; shift ;;
         *) die "unknown argument '$1' (see the header of this script)" ;;
@@ -121,6 +159,15 @@ esac
 [ -n "${commit19}" ] || die "--commit19 is required"
 [ -n "${out}" ] || die "--out is required"
 case "${revision}" in ''|*[!0-9]*) die "--revision must be a number" ;; esac
+date_given=1
+if [ -z "${release_date}" ]; then
+    release_date="$(date +%Y-%m-%d)"   # the local date: the release is made in the time zone of the machine, not in UTC
+    date_given=0
+fi
+case "${release_date}" in
+    [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) [ "$(date -d "${release_date}" +%Y-%m-%d 2>/dev/null)" = "${release_date}" ] || die "--date ${release_date} is not a date" ;;
+    *) die "--date must be YYYY-MM-DD" ;;
+esac
 for c in git sha256sum; do command -v "${c}" >/dev/null || die "${c} is not on the PATH"; done
 
 g() { git -c safe.directory='*' -C "${repo}" "$@"; }
@@ -149,6 +196,14 @@ if [ "${dry_run}" -eq 1 ]; then
 else
     printf 'KingresDB release %s\n\n' "${version}"
 fi
+if [ "${date_given}" -eq 1 ]; then
+    printf 'Release date: %s (given with --date)\n\n' "${release_date}"
+else
+    printf 'Release date: %s (the local date of this machine; --date overrides it)\n\n' "${release_date}"
+fi
+if [ "${release_date}" != "$(date +%Y-%m-%d)" ]; then
+    printf 'WARNING: the release date %s is not today (%s) by the clock of this machine; the notes will carry it as given\n\n' "${release_date}" "$(date +%Y-%m-%d)"
+fi
 
 # ---- gate 1: a clean working tree -------------------------------------------
 status="$(g status --porcelain --untracked-files=all)"
@@ -156,6 +211,33 @@ if [ -z "${status}" ]; then
     gate_pass "the working tree is clean"
 else
     gate_fail "the working tree is not clean (commit, stash or remove: $(printf '%s' "${status}" | head -3 | tr '\n' ';'))"
+fi
+
+# ---- gate 1b: a committer identity (the tags are the last step) ---------------
+# git tag -a needs a committer identity; without one the tag step fails after every build. The identity is looked for where git looks
+# for it explicitly: the environment, then the configuration of the repository (a name and an e-mail made up from the host name do not count).
+ident_name="${GIT_COMMITTER_NAME:-$(g config --get user.name 2>/dev/null || true)}"
+ident_email="${GIT_COMMITTER_EMAIL:-$(g config --get user.email 2>/dev/null || true)}"
+# a name or an e-mail of blanks only is no identity (git refuses an empty ident name), and an e-mail has an @
+ident_name_t="$(printf '%s' "${ident_name}" | tr -d '[:space:]')"
+ident_email_t="$(printf '%s' "${ident_email}" | tr -d '[:space:]')"
+if [ -n "${ident_name_t}" ] && [ -n "${ident_email_t}" ] && [ "${ident_email_t#*@}" != "${ident_email_t}" ]; then
+    gate_pass "a git committer identity is set (${ident_name} <${ident_email}>)"
+else
+    gate_fail "no git committer identity: set user.name and user.email (not blank, the e-mail with an @) (git config) or GIT_COMMITTER_NAME and GIT_COMMITTER_EMAIL; the tags are made after the builds and would fail there"
+fi
+
+# ---- gate 1c: the release key -------------------------------------------------
+if [ -n "${key_file}" ]; then
+    if [ -f "${key_file}" ] && [ -r "${key_file}" ]; then
+        gate_pass "the key file ${key_file} exists and is readable"
+    else
+        gate_fail "the key file ${key_file} does not exist or is not readable"
+    fi
+elif [ "${dry_run}" -eq 1 ]; then
+    printf 'SKIP  release key: no --key-file; a dry run builds and signs nothing (a real run is refused without a key)\n'
+else
+    gate_fail "no --key-file: the checksums of the packages and images are signed with the release key (kingres-release-tool keygen makes one; --dry-run needs none)"
 fi
 
 # ---- gate 2: the branches are at the expected commits -----------------------
@@ -250,8 +332,71 @@ if [ -n "${actual18}" ]; then
     fi
 fi
 
+# ---- gate 6b: the targets of the RPM -------------------------------------------
+# The RPMs are built for every line of kingres/packaging/rpm/targets.txt of the commit of kingres-18 (gate 4 makes the file the same on
+# kingres-19): one file per major and target, named with the dist tag of the target (.el9, .el10, .fc45).
+rpm_targets=()
+rpm_dists=()
+if [ "${skip_rpm}" -eq 0 ] && [ -n "${actual18}" ]; then
+    targets_text="$(g show "${actual18}:kingres/packaging/rpm/targets.txt" 2>/dev/null || true)"
+    while read -r t d i _; do
+        [ -n "${t}" ] || continue
+        case "${t}" in
+            *[!0-9a-z]*|'') gate_fail "kingres/packaging/rpm/targets.txt: '${t}' is not a target name"; continue ;;
+        esac
+        case "${d}" in
+            .[a-z]*[0-9]) ;;
+            *) gate_fail "kingres/packaging/rpm/targets.txt: the dist tag of ${t} is '${d}', expected a tag like .el9 or .fc45"; continue ;;
+        esac
+        case "${i}" in
+            *@sha256:????????????????????????????????????????????????????????????????) ;;
+            *) gate_fail "kingres/packaging/rpm/targets.txt: the base image of ${t} is not pinned by a sha256 digest: '${i}'"; continue ;;
+        esac
+        for known in "${rpm_targets[@]}"; do
+            if [ "${known}" = "${t}" ]; then gate_fail "kingres/packaging/rpm/targets.txt names the target ${t} twice"; continue 2; fi
+        done
+        rpm_targets+=("${t}")
+        rpm_dists+=("${d}")
+    done < <(printf '%s\n' "${targets_text}" | grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' || true)
+    if [ "${#rpm_targets[@]}" -eq 0 ]; then
+        gate_fail "kingres-18 (${actual18:0:12}) has no usable kingres/packaging/rpm/targets.txt: the RPMs cannot be built from it (or give --skip-rpm)"
+    else
+        gate_pass "the RPM targets of kingres-18: ${rpm_targets[*]}"
+    fi
+    # The minimum list of targets (rpm/targets-minimum.txt of kingres-18): a line deleted from targets.txt must not silently drop a
+    # target from the release and from the required checks.  --drop-rpm-target NAME says the drop is meant; it is warned about loudly.
+    min_text="$(g show "${actual18}:kingres/packaging/rpm/targets-minimum.txt" 2>/dev/null || true)"
+    if [ -z "$(printf '%s' "${min_text}" | grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' || true)" ]; then
+        gate_fail "kingres-18 (${actual18:0:12}) has no usable kingres/packaging/rpm/targets-minimum.txt, the list of the targets a release must carry (or give --skip-rpm)"
+    fi
+    while read -r mt _; do
+        [ -n "${mt}" ] || continue
+        found=0
+        for known in "${rpm_targets[@]}"; do [ "${known}" = "${mt}" ] && found=1; done
+        [ "${found}" -eq 0 ] || continue
+        dropped=0
+        for dt in "${drop_rpm_targets[@]}"; do [ "${dt}" = "${mt}" ] && dropped=1; done
+        if [ "${dropped}" -eq 1 ]; then
+            printf 'WARNING  the RPM target %s is in targets-minimum.txt but not in targets.txt; --drop-rpm-target says that is meant: NO %s RPM is built and no %s check is required\n' "${mt}" "${mt}" "${mt}"
+            dropped_notes="${dropped_notes}${mt} "
+        else
+            gate_fail "the RPM target ${mt} is in kingres/packaging/rpm/targets-minimum.txt but not in targets.txt of kingres-18: the release would silently lose it (restore the line, or give --drop-rpm-target ${mt} if dropping it is meant)"
+        fi
+    done < <(printf '%s\n' "${min_text}" | grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' || true)
+    for dt in "${drop_rpm_targets[@]}"; do
+        found=0
+        for known in "${rpm_targets[@]}"; do [ "${known}" = "${dt}" ] && found=1; done
+        [ "${found}" -eq 0 ] || gate_fail "--drop-rpm-target ${dt}: ${dt} is still in targets.txt; remove the line first, or do not drop it"
+    done
+fi
+
 # ---- gate 7: the record of the final checks ---------------------------------
 required18="tree-build core-regress extension-suites integration package-deb"
+if [ "${skip_rpm}" -eq 0 ]; then
+    # one check per target: the install, upgrade, conflict, removal and reinstall life cycle (test-rpm.sh) and the SELinux policy
+    # analysis (test-rpm-selinux.sh) on that target
+    for t in "${rpm_targets[@]}"; do required18="${required18} package-rpm-${t} package-rpm-selinux-${t}"; done
+fi
 required19="${required18}"
 if [ "${skip_images}" -eq 0 ]; then
     required18="${required18} package-image package-compose"
@@ -313,14 +458,52 @@ else
 fi
 if [ "${skip_images}" -eq 1 ]; then
     printf 'SKIP  container images: --skip-images given; no image is built or tested, and the notes say so\n'
+fi
+if [ "${skip_rpm}" -eq 1 ]; then
+    printf 'SKIP  RPMs: --skip-rpm given; no RPM is built or tested, and the notes say so\n'
+fi
+if [ "${skip_images}" -eq 1 ] && [ "${skip_rpm}" -eq 1 ]; then
+    :
 elif command -v "${docker_cmd}" >/dev/null 2>&1; then
-    gate_pass "${docker_cmd} is available for the images"
+    gate_pass "${docker_cmd} is available for the images and the RPMs"
 else
-    gate_fail "${docker_cmd} is not on the PATH, so the container images cannot be built; run on a machine with Docker, or give --skip-images to release without images"
+    gate_fail "${docker_cmd} is not on the PATH, so the container images and the RPMs cannot be built; run on a machine with Docker, or give --skip-images to release without images (and --skip-rpm to release without RPMs)"
 fi
 for f in "${build_sh}" "${deb_sh}" "${image_sh}"; do
     [ -f "${f}" ] || gate_fail "the build script ${f} does not exist"
 done
+if [ "${skip_rpm}" -eq 0 ] && [ ! -f "${rpm_sh}" ]; then gate_fail "the build script ${rpm_sh} does not exist"; fi
+# The RPM is built from the commit of each branch, with the files of that commit: a commit that does not carry the RPM packaging
+# (a kingres-19 sync made before it was added: it also needs build/man-pages.sh and the KINGRES_SKIP_SHLIBDEPS change of build.sh) would
+# fail after the Debian package was built, so it is found here.
+if [ "${skip_rpm}" -eq 0 ]; then
+    for m in 18 19; do
+        want="actual${m}"
+        [ -n "${!want}" ] || continue
+        for f in kingres/packaging/rpm/Dockerfile kingres/packaging/rpm/make-rpm.sh kingres/packaging/rpm/kingres.spec kingres/packaging/rpm/builder-packages.sh kingres/packaging/rpm/targets.txt kingres/packaging/build/man-pages.sh; do
+            if ! g cat-file -e "${!want}:${f}" 2>/dev/null; then gate_fail "kingres-${m} (${!want:0:12}) has no ${f}: the RPM cannot be built from it (sync kingres-19 from kingres-18 first, or give --skip-rpm)"; fi
+        done
+        # every target is a line of the targets file of THIS commit (build-rpm.sh reads the target from the commit it builds), with the same
+        # dist tag and the same pinned image as on kingres-18: a commit that does not know a target cannot build it
+        g show "${!want}:kingres/packaging/rpm/targets.txt" 2>/dev/null | grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' >"${tmp}/targets-${m}" || : >"${tmp}/targets-${m}"
+        for i in "${!rpm_targets[@]}"; do
+            t="${rpm_targets[$i]}"
+            line="$(awk -v t="${t}" '$1 == t {print $1, $2, $3; exit}' "${tmp}/targets-${m}")"
+            wantline="${t} ${rpm_dists[$i]} $(g show "${actual18}:kingres/packaging/rpm/targets.txt" | awk -v t="${t}" '$1 == t {print $3; exit}')"
+            if [ -z "${line}" ]; then
+                gate_fail "kingres-${m} (${!want:0:12}): kingres/packaging/rpm/targets.txt has no target ${t}: its RPM cannot be built from it (sync kingres-19 from kingres-18 first, or give --skip-rpm)"
+            elif [ "${line}" != "${wantline}" ]; then
+                gate_fail "kingres-${m} (${!want:0:12}): the target ${t} differs from kingres-18 in kingres/packaging/rpm/targets.txt ('${line}' and '${wantline}')"
+            else
+                gate_pass "kingres-${m}: the RPM packaging files of ${t} are in the commit"
+            fi
+        done
+        g show "${!want}:kingres/packaging/build/build.sh" >"${tmp}/build-sh-${m}" 2>/dev/null || : >"${tmp}/build-sh-${m}"
+        if ! grep -q KINGRES_SKIP_SHLIBDEPS "${tmp}/build-sh-${m}"; then
+            gate_fail "kingres-${m} (${!want:0:12}): build.sh does not know KINGRES_SKIP_SHLIBDEPS, which the RPM build needs"
+        fi
+    done
+fi
 
 if [ "${#failures[@]}" -gt 0 ]; then
     printf '\n%s gate(s) failed:\n' "${#failures[@]}"
@@ -331,31 +514,52 @@ fi
 # ---- the plan -----------------------------------------------------------------
 deb18="kingres_${version}+pg18-${revision}_amd64.deb"
 deb19="kingres_${version}+pg19-${revision}_amd64.deb"
+# An RPM version has no "-": 0.2.0-rc1 is 0.2.0~rc1 (rpm/make-rpm.sh does the same).
+rpm_version="${version//-/\~}"
+# the file of major M for target index I: rpm_file M I
+rpm_file() { printf 'kingres-pg%s-%s-%s%s.x86_64.rpm' "$1" "${rpm_version}" "${revision}" "${rpm_dists[$2]}"; }
+# a short description of a target for the notes: el9 is "RHEL 9 family (AlmaLinux 9, Rocky Linux 9, RHEL 9)", fc45 "Fedora 45"
+target_label() {
+    case "$1" in
+        el[0-9]*) printf 'RHEL %s family: AlmaLinux %s, Rocky Linux %s, RHEL %s' "${1#el}" "${1#el}" "${1#el}" "${1#el}" ;;
+        fc[0-9]*) printf 'Fedora %s' "${1#fc}" ;;
+        *) printf '%s' "$1" ;;
+    esac
+}
 img18="kingres:${version}-pg18"
 img19="kingres:${version}-pg19"
 with_image18=""
 with_image19=""
+if [ "${skip_rpm}" -eq 0 ]; then
+    for i in "${!rpm_targets[@]}"; do with_image18="${with_image18}, $(rpm_file 18 "${i}")"; with_image19="${with_image19}, $(rpm_file 19 "${i}")"; done
+fi
 if [ "${skip_images}" -eq 0 ]; then
-    with_image18=", image ${img18}"
-    with_image19=", image ${img19}"
+    with_image18="${with_image18}, image ${img18}"
+    with_image19="${with_image19}, image ${img19}"
 fi
 printf '\nPlan:\n'
 printf '  pg18  commit %s  ->  %s%s\n' "${actual18:0:12}" "${deb18}" "${with_image18}"
 printf '  pg19  commit %s  ->  %s%s\n' "${actual19:0:12}" "${deb19}" "${with_image19}"
-printf '  then SHA256SUMS, RELEASE-NOTES.md in %s, and the local tags %s and %s\n' "${out}" "${tag18}" "${tag19}"
+printf '  then kingres-SHA256SUMS and its signed note, RELEASE-NOTES.md (dated %s) in %s, and the local tags %s and %s\n' "${release_date}" "${out}" "${tag18}" "${tag19}"
 
 manual_steps() {
     cat <<STEPS
 
 Manual steps (this script never pushes and never contacts GitHub):
-  1. Look at ${out}/RELEASE-NOTES.md and ${out}/SHA256SUMS.
+  1. Look at ${out}/RELEASE-NOTES.md and ${out}/kingres-SHA256SUMS. The signed note ${out}/kingres-SHA256SUMS.note is checked with the public key of the release key (kingres-verify release verify).
   2. Push the branches, then the two tags (replace <remote> by the remote of the project):
        git push <remote> kingres-18 kingres-19
        git push <remote> ${tag18} ${tag19}
   3. Create the GitHub release of each tag with its files and the notes, for example:
-       gh release create ${tag18} --title "KingresDB ${version} on PostgreSQL 18" --notes-file ${out}/RELEASE-NOTES.md ${out}/pg18/* ${out}/SHA256SUMS
-       gh release create ${tag19} --title "KingresDB ${version} on PostgreSQL 19" --notes-file ${out}/RELEASE-NOTES.md ${out}/pg19/* ${out}/SHA256SUMS
-  4. Publishing or signing the packages and images is a separate decision of the project owner.
+       gh release create ${tag18} --title "KingresDB ${version} on PostgreSQL 18" --notes-file ${out}/RELEASE-NOTES.md ${out}/pg18/* ${out}/kingres-SHA256SUMS ${out}/kingres-SHA256SUMS.note
+       gh release create ${tag19} --title "KingresDB ${version} on PostgreSQL 19" --notes-file ${out}/RELEASE-NOTES.md ${out}/pg19/* ${out}/kingres-SHA256SUMS ${out}/kingres-SHA256SUMS.note
+  4. The checksums are signed (kingres-SHA256SUMS.note); the packages and images themselves are not signed, and publishing them in an apt or dnf repository is a separate decision of the project owner.
+  5. Push the images to Docker Hub (printed text only; this script never logs in or pushes). Load each published archive after checking its SHA-256 against kingres-SHA256SUMS, tag it kingres/kingres:${version}-pg18 and kingres/kingres:${version}-pg19, push both, then move latest-pg18 and latest-pg19 to them. Log in only with --password-stdin and log out right after:
+       docker load -i ${out}/pg18/kingres-${version}-pg18-image.tar.gz && docker tag kingres:${version}-pg18 kingres/kingres:${version}-pg18
+       docker load -i ${out}/pg19/kingres-${version}-pg19-image.tar.gz && docker tag kingres:${version}-pg19 kingres/kingres:${version}-pg19
+       docker push kingres/kingres:${version}-pg18 && docker push kingres/kingres:${version}-pg19
+       docker tag kingres/kingres:${version}-pg18 kingres/kingres:latest-pg18 && docker push kingres/kingres:latest-pg18   # likewise latest-pg19
+     The archive stays on the release page. There is no tag without the major.
 STEPS
 }
 
@@ -364,6 +568,37 @@ if [ "${dry_run}" -eq 1 ]; then
     manual_steps
     exit 0
 fi
+
+# ---- the tool that signs and checks the sums, and the key, before the first build -------------------------
+# The tool and the verifier of kingres/verifier are built from the commit of kingres-18 (not from the working tree); the key is read once, so that a
+# key that cannot be used is found now and not after the builds.
+tool_dir="${tmp}/tools"
+mkdir -p "${tool_dir}"
+rel_tool="${KINGRES_REL_TOOL:-}"
+rel_verify="${KINGRES_REL_VERIFY:-}"
+if [ -z "${rel_tool}" ] || [ -z "${rel_verify}" ]; then
+    command -v go >/dev/null || die "go is not on the PATH: it builds kingres-release-tool and kingres-verify, which sign and check the checksums (nothing was built or tagged)"
+    g archive --format=tar "${actual18}" kingres/verifier | tar -x -C "${tool_dir}" || die "cannot take kingres/verifier from ${actual18:0:12}"
+    ( cd "${tool_dir}/kingres/verifier" && GOTOOLCHAIN=local CGO_ENABLED=0 go build -trimpath -o "${tool_dir}/kingres-release-tool" ./cmd/kingres-release-tool \
+        && GOTOOLCHAIN=local CGO_ENABLED=0 go build -trimpath -o "${tool_dir}/kingres-verify" ./cmd/kingres-verify ) \
+        || die "cannot build the release tool and the verifier from kingres/verifier (nothing was built or tagged)"
+    rel_tool="${rel_tool:-${tool_dir}/kingres-release-tool}"
+    rel_verify="${rel_verify:-${tool_dir}/kingres-verify}"
+fi
+pubkey="$("${rel_tool}" pub --key-file "${key_file}" 2>/dev/null | sed -n 's/^public key:  //p' || true)"
+[ -n "${pubkey}" ] || die "the key file ${key_file} is not a release key (the file that kingres-release-tool keygen made, mode 0600; nothing was built or tagged)"
+printf 'Release key: %s\n' "${pubkey}"
+
+# release verify and the sums tool refuse a file above this size (release.MaxFile of kingres/verifier): a file that large is found right after it is
+# built, not after the signing, and the message says why.
+max_file_bytes=1073741824
+check_size() { # FILE
+    local n
+    n="$(wc -c <"$1" | tr -d ' ')"
+    if [ "${n}" -gt "${max_file_bytes}" ]; then
+        die "$1 has ${n} bytes: kingres-verify release verify refuses a file above ${max_file_bytes} bytes, so it could not be listed in the signed sums (nothing was tagged)"
+    fi
+}
 
 # ---- the builds ---------------------------------------------------------------
 mkdir -p "${out}" "${work}"
@@ -382,28 +617,74 @@ for m in 18 19; do
     printf '\n==> PostgreSQL %s: Debian package\n' "${m}"
     "${deb_sh}" --work "${work}/pg${m}" --out "${out}/pg${m}" --revision "${revision}"
     [ -f "${out}/pg${m}/${!deb}" ] || die "build-deb.sh did not produce ${out}/pg${m}/${!deb}"
+    check_size "${out}/pg${m}/${!deb}"
     sums_files+=("pg${m}/${!deb}")
     artifact_lines="${artifact_lines}- \`pg${m}/${!deb}\`"$'\n'
+    if [ "${skip_rpm}" -eq 0 ]; then
+        for i in "${!rpm_targets[@]}"; do
+            t="${rpm_targets[$i]}"
+            rpmf="$(rpm_file "${m}" "${i}")"
+            printf '\n==> PostgreSQL %s: RPM for %s (%s), built in a container of that target\n' "${m}" "${t}" "${rpm_dists[$i]}"
+            # The builder writes more than the package (the dependency list, the rpmlint output, its own
+            # checksums): into a work directory of its own, so that only the package reaches the release.
+            rm -rf "${work}/pg${m}-rpm-${t}"
+            "${rpm_sh}" --target "${t}" --rev "${sha}" --out "${work}/pg${m}-rpm-${t}" --revision "${revision}"
+            [ -f "${work}/pg${m}-rpm-${t}/${rpmf}" ] || die "build-rpm.sh did not produce ${work}/pg${m}-rpm-${t}/${rpmf}"
+            cp "${work}/pg${m}-rpm-${t}/${rpmf}" "${out}/pg${m}/${rpmf}"
+            check_size "${out}/pg${m}/${rpmf}"
+            sums_files+=("pg${m}/${rpmf}")
+            artifact_lines="${artifact_lines}- \`pg${m}/${rpmf}\` ($(target_label "${t}"); \`dnf install ./${rpmf}\`)"$'\n'
+        done
+    fi
     if [ "${skip_images}" -eq 0 ]; then
         printf '\n==> PostgreSQL %s: container image %s\n' "${m}" "${!img}"
         "${image_sh}" --rev "${sha}" --tag "${!img}"
         tarball="kingres-${version}-pg${m}-image.tar.gz"
         "${docker_cmd}" save "${!img}" | gzip -n >"${out}/pg${m}/${tarball}"
         [ -s "${out}/pg${m}/${tarball}" ] || die "docker save wrote nothing for ${!img}"
+        check_size "${out}/pg${m}/${tarball}"
         sums_files+=("pg${m}/${tarball}")
         artifact_lines="${artifact_lines}- \`pg${m}/${tarball}\` (\`docker load\`, image \`${!img}\`)"$'\n'
     fi
 done
+if [ -n "${dropped_notes}" ]; then
+    printf '
+WARNING: RPM targets dropped on purpose (--drop-rpm-target): %s
+' "${dropped_notes}"
+    artifact_lines="${artifact_lines}- RPM targets **dropped on purpose** for this release (--drop-rpm-target): ${dropped_notes}"$'
+'
+fi
+if [ "${skip_rpm}" -eq 1 ]; then
+    printf '\nSKIPPED: RPMs (--skip-rpm). Nothing in %s is an RPM.\n' "${out}"
+    artifact_lines="${artifact_lines}- RPMs: **not built** for this release (the build machine has no Docker)."$'\n'
+fi
 if [ "${skip_images}" -eq 1 ]; then
     printf '\nSKIPPED: container images (--skip-images). Nothing in %s is an image.\n' "${out}"
     artifact_lines="${artifact_lines}- Container images: **not built** for this release (the build machine has no Docker)."$'\n'
 fi
 
-# ---- checksums ----------------------------------------------------------------
-( cd "${out}" && sha256sum "${sums_files[@]}" >SHA256SUMS && sha256sum -c SHA256SUMS >/dev/null ) \
-    || die "sha256sum does not accept the sums that were just written"
-printf '\nSHA256SUMS:\n'
-cat "${out}/SHA256SUMS"
+# ---- checksums, signed ------------------------------------------------------------
+# One list for both majors, the plain names of the files (the release page of each tag holds them without their directory), so that it is checked in a
+# directory that holds the downloaded files. Its name differs from the verifier's (kingres-verify-SHA256SUMS), which is on the same page.
+sums_name="kingres-SHA256SUMS"
+sums_paths=()
+for f in "${sums_files[@]}"; do sums_paths+=("${out}/${f}"); done
+sums_tmp="${tmp}/sums"
+mkdir -p "${sums_tmp}"
+"${rel_tool}" sums --out "${sums_tmp}/${sums_name}" "${sums_paths[@]}" || die "cannot write the checksums"
+check_dir="${tmp}/check"
+mkdir -p "${check_dir}"
+for f in "${sums_files[@]}"; do ln -s "${out}/${f}" "${check_dir}/$(basename "${f}")"; done
+( cd "${check_dir}" && sha256sum -c "${sums_tmp}/${sums_name}" >/dev/null ) || die "sha256sum does not accept the sums that were just written"
+"${rel_tool}" sign --key-file "${key_file}" --sums "${sums_tmp}/${sums_name}" --out "${sums_tmp}/${sums_name}.note" || die "cannot sign the checksums"
+verify_args=()
+for f in "${sums_files[@]}"; do verify_args+=(--binary "${out}/${f}"); done
+"${rel_verify}" release verify --sums "${sums_tmp}/${sums_name}" --note "${sums_tmp}/${sums_name}.note" --key "${pubkey}" "${verify_args[@]}" >/dev/null \
+    || die "the signed note that was just made does not verify"
+# the sums and the note reach the output directory only now: a failure above leaves no set that looks complete
+mv "${sums_tmp}/${sums_name}" "${sums_tmp}/${sums_name}.note" "${out}/"
+printf '\n%s (signed in %s.note by the release key %s):\n' "${sums_name}" "${sums_name}" "${pubkey}"
+cat "${out}/${sums_name}"
 
 # ---- release notes --------------------------------------------------------------
 changelog_file="${tmp}/changelog-section"
@@ -419,10 +700,10 @@ checks_out="${tmp}/checks"
 artifacts_file="${tmp}/artifacts"
 {
     printf '%s\n' "${artifact_lines}"
-    printf '%s\n' "- \`SHA256SUMS\` (\`sha256sum -c SHA256SUMS\`). The checksums are not signed yet; signing is the project owner's decision."
+    printf '%s\n' "- \`kingres-SHA256SUMS\` (the checksums of all the files above by their plain names; \`sha256sum -c kingres-SHA256SUMS\` in the folder that holds them) and \`kingres-SHA256SUMS.note\`, a signed note over it made with the release key \`${pubkey}\`; \`kingres-verify release verify --sums kingres-SHA256SUMS --note kingres-SHA256SUMS.note --key <the public key> --binary <file>\` checks a file against it. The packages and images themselves are not signed."
 } >"${artifacts_file}"
 notes="${out}/RELEASE-NOTES.md"
-today="$(date -u +%Y-%m-%d)"
+today="${release_date}"
 {
     while IFS= read -r line || [ -n "${line}" ]; do
         case "${line}" in

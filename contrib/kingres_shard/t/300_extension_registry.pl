@@ -36,10 +36,10 @@ my ($rev) = $header =~ /KINGRES_EXT_REGISTRY_REVISION "([0-9a-f]+)"/;
 is($n1->safe_psql('postgres', 'SELECT kingres.extension_registry_version()'), $rev, 'the revision of the compiled registry is the one of the generated header');
 
 # --- KE001: not listed
-my $err = err_of($n1, 'CREATE EXTENSION pg_trgm');
-like($err, qr/ERROR:  KE001: extension "pg_trgm" is not in the list of supported extensions/, 'KE001 for an extension that the registry does not list');
+my $err = err_of($n1, 'CREATE EXTENSION tcn');
+like($err, qr/ERROR:  KE001: extension "tcn" is not in the list of supported extensions/, 'KE001 for an extension that the registry does not list');
 like($err, qr/supported_extensions/, '... with the hint that names the view');
-is(ext_at($n1, 'pg_trgm'), '', '... and nothing was created');
+is(ext_at($n1, 'tcn'), '', '... and nothing was created');
 $err = err_of($n1, q{CREATE EXTENSION kingres_fx_pure VERSION '9.9'});
 like($err, qr/ERROR:  KE001: version "9.9" of extension "kingres_fx_pure" is not in the registry/, 'KE001 for a version that is not listed');
 like($err, qr/1\.0,1\.1/, '... and the hint lists the versions of this major');
@@ -61,19 +61,19 @@ $err = err_of($n1, q{CREATE EXTENSION citus_stat_statements});
 like($err, qr/KE002/, 'a name that a refused entry also refuses (citus_*) is refused');
 
 # --- the escape hatch
-$err = err_of($n2, "SET kingres_shard.allow_unlisted_extensions = on;\nCREATE EXTENSION pg_trgm");
+$err = err_of($n2, "SET kingres_shard.allow_unlisted_extensions = on;\nCREATE EXTENSION tcn");
 unlike($err // '', qr/ERROR/, 'a superuser with kingres_shard.allow_unlisted_extensions = on makes an unlisted extension');
-like($err, qr/WARNING:.*pg_trgm.*unmanaged/s, '... with a warning that says it is unmanaged');
-isnt(ext_at($n2, 'pg_trgm'), '', '... on this node');
-is(ext_at($n1, 'pg_trgm') . ext_at($n3, 'pg_trgm'), '', '... and on this node only');
-like(reg_row($n2, 'pg_trgm'), qr/:unmanaged$/, 'its row says unmanaged');
+like($err, qr/WARNING:.*tcn.*unmanaged/s, '... with a warning that says it is unmanaged');
+isnt(ext_at($n2, 'tcn'), '', '... on this node');
+is(ext_at($n1, 'tcn') . ext_at($n3, 'tcn'), '', '... and on this node only');
+like(reg_row($n2, 'tcn'), qr/:unmanaged$/, 'its row says unmanaged');
 my $problems = $n1->safe_psql('postgres', q{SELECT coalesce(string_agg(check_name || ':' || node_id, ' ' ORDER BY check_name, node_id), '') FROM kingres.check_cluster()});
 is($problems, 'extension_unmanaged:2', 'check_cluster of the map group primary reports the extension that node 2 has on its own');
 is($n2->safe_psql('postgres', "SET ROLE NONE; SHOW kingres_shard.allow_unlisted_extensions"), 'off', 'the setting is off by default');
 my ($rc, $out, $e2) = run_sql($n2, "CREATE ROLE ks_er_plain LOGIN;\nSET ROLE ks_er_plain;\nSET kingres_shard.allow_unlisted_extensions = on");
 like($e2, qr/permission denied/, 'only a superuser can set it');
-$n2->safe_psql('postgres', 'DROP EXTENSION pg_trgm');
-is(reg_row($n2, 'pg_trgm'), '', 'dropping an unmanaged extension removes its row');
+$n2->safe_psql('postgres', 'DROP EXTENSION tcn');
+is(reg_row($n2, 'tcn'), '', 'dropping an unmanaged extension removes its row');
 
 # --- the extensions of KingresDB itself, and plpgsql
 $err = err_of($n1, 'CREATE EXTENSION IF NOT EXISTS kingres_columnar');
@@ -92,7 +92,7 @@ $n1->safe_psql('postgres', q{SELECT kingres.switch_extension_off('kingres_fx_pur
 is(ext_at($n1, 'kingres_fx_pure') . ext_at($n2, 'kingres_fx_pure') . ext_at($n3, 'kingres_fx_pure'), '', 'switched off everywhere');
 
 # --- the three functions refuse what the statement refuses
-$err = err_of($n1, q{SELECT kingres.switch_extension_on('pg_trgm')});
+$err = err_of($n1, q{SELECT kingres.switch_extension_on('tcn')});
 like($err, qr/KE001/, 'switch_extension_on of an unlisted extension is KE001');
 $err = err_of($n1, q{SELECT kingres.switch_extension_on('citus')});
 like($err, qr/KE002/, 'switch_extension_on of a refused extension is KE002');
