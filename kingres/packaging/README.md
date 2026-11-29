@@ -129,7 +129,7 @@ Target: Ubuntu 24.04, amd64. Everything below was run on Windows 11 with WSL2
 - The systemd unit `kingres.service` and default configuration (package only). The unit sets
   `LimitCORE=0`: `kingresd` can hold the ledger signing key in memory, and a core file would
   write it to disk. `build-deb.sh` refuses a unit without that line, and the tests check it.
-- The bundled third-party extensions **pgvector** (the extension `vector`), **pg_cron** and **pgaudit**, in the same package and image: see
+- The bundled third-party extensions **pgvector** (the extension `vector`), **pg_cron** and **pgaudit**, in the same package, in the RPMs of all four targets (el9, el10, fc44, fc45: [rpm/README.md](rpm/README.md), "The bundled extensions in the RPMs") and in the image: see
   [Bundled third-party extensions](#bundled-third-party-extensions).
 
 Not included: see [What is not included](#what-is-not-included).
@@ -137,7 +137,7 @@ Not included: see [What is not included](#what-is-not-included).
 ## Bundled third-party extensions
 
 Phase 15 ([design](../docs/design/extension-management-phase15.md), [ADR 0029](../docs/adr/0029-third-party-extensions-come-from-a-registry-and-are-installed-cluster-wide.md)):
-the extensions that the registry lists as `bundled` ship **inside the main package and the image**, and `kingresd` only checks their files against the SHA-256 of the registry
+the extensions that the registry lists as `bundled` ship **inside the main package (the Debian package and each RPM) and the image**, and `kingresd` only checks their files against the SHA-256 of the registry
 before it switches one on (`KE009`). There is **no separate package and no separate image** for them, and no overlay file (the design dropped it); PostGIS, when it comes, is a
 second package that is pinned to the exact KingresDB version. The first list, approved by the owner on 2026-11-25, is **pgvector 0.8.7**, **pg_cron 1.6.8** and **pgaudit**
 (18.1 for PostgreSQL 18, 19.0 for PostgreSQL 19); all three are under the PostgreSQL License. How they are built, how a version changes and what the registry says is in

@@ -491,10 +491,19 @@ func (o *Ops) onEveryServer(ctx context.Context, env *task.Env, servers []string
 			}
 			continue
 		}
+		if o.Fanout == nil {
+			// A member of a larger cluster that was started without "internal-listen": it cannot reach another server.
+			return errNoInternalAPI(s)
+		}
 		err := o.onServer(ctx, env, s, doing, func() error { return remote(s) })
 		if err != nil {
 			return asExtError(s, err)
 		}
 	}
 	return nil
+}
+
+// errNoInternalAPI is the answer of a step that must run on another server when this server runs without the internal API.
+func errNoInternalAPI(server string) *extError {
+	return extErr(problem.ServerRequirementMissing, "this server runs without the internal API (the setting internal-listen), so it cannot reach server %s: set internal-listen on every server of the cluster and restart them", server)
 }

@@ -115,6 +115,8 @@ args=(--file "${context}/kingres/packaging/rpm/Dockerfile" --target out
     --build-arg "REVISION=${revision}" --build-arg "SOURCE_DATE_EPOCH=${epoch}"
     --output "type=local,dest=${out}")
 [ -z "${KINGRES_RPM_NO_CACHE:-}" ] || args+=(--no-cache)
+[ -z "${KINGRES_EXT_ALLOW_UNPINNED:-}" ] || args+=(--build-arg "KINGRES_EXT_ALLOW_UNPINNED=${KINGRES_EXT_ALLOW_UNPINNED}")
+[ -z "${KINGRES_RPM_JOBS:-}" ] || args+=(--build-arg "JOBS=${KINGRES_RPM_JOBS}")
 docker build "${args[@]}" "${context}"
 [ -f "${out}/${name}" ] || { echo "build-rpm.sh: the build did not make ${out}/${name}" >&2; exit 1; }
 if [ -n "${tag}" ]; then

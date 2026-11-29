@@ -5,6 +5,7 @@ package ops
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -504,5 +505,39 @@ func TestPreloadRollbackOrderAndEveryInstanceThatDoesNotComeBack(t *testing.T) {
 	m := got.Error.Message
 	if !strings.Contains(m, "instance 10 on server a") || !strings.Contains(m, "instance 11 on server b") || !strings.Contains(m, "start them by hand") {
 		t.Fatalf("message %q", m)
+	}
+}
+
+// A member of a larger cluster that was started without the internal API (no Fanout) must not start a change whose restarts name other servers, and a
+// step that must run on another server answers with an error instead of calling a nil Fanout.
+func TestPreloadWithoutTheInternalAPIRefusesOtherServers(t *testing.T) {
+	c := preloadCluster(t, "a", "b")
+	c.leader().Fanout = nil
+	_, err := c.preloadIn(t, nil, true)
+	p := wantCode(t, err, problem.ServerRequirementMissing)
+	if !strings.Contains(p.Detail, "internal-listen") {
+		t.Errorf("the problem does not name the setting: %q", p.Detail)
+	}
+	if len(c.store.libs) != 1 {
+		t.Errorf("the record was changed: %v", c.store.libs)
+	}
+	// Without a restart nothing names another server: the change is accepted.
+	if _, err := c.preloadIn(t, nil, false); err != nil {
+		t.Errorf("a change without restarts on a server without the internal API: %v", err)
+	}
+}
+
+func TestOnEveryServerWithoutFanoutReturnsAnError(t *testing.T) {
+	o := &Ops{ServerHost: "a"}
+	called := false
+	err := o.onEveryServer(context.Background(), &task.Env{}, []string{"a", "b"}, "do it",
+		func() error { return nil },
+		func(string) error { called = true; return nil })
+	var ee *extError
+	if !errors.As(err, &ee) || ee.code != problem.ServerRequirementMissing || !strings.Contains(ee.msg, "internal-listen") || !strings.Contains(ee.msg, "b") {
+		t.Fatalf("error = %v", err)
+	}
+	if called {
+		t.Error("the remote call was made")
 	}
 }
