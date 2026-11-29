@@ -19,6 +19,9 @@ import (
 // until the change is made on purpose: change RulesVersion, regenerate the file (KINGRES_UPDATE_GOLDEN=1 go test ./registry -run Golden) and upgrade
 // the validators together.
 
+// goldenMinSteps is the number of steps of the first rule set. Raise it when steps are added.
+const goldenMinSteps = 21
+
 type goldenStep struct {
 	Name string `json:"name"`
 	Code uint32 `json:"code"`
@@ -91,6 +94,10 @@ func newLogFork(l *tlog, keep int, tag string, n int) *tlog {
 
 func TestGoldenVectorsTieTheRulesToTheCode(t *testing.T) {
 	got := goldenRun(t)
+	// the vectors only grow: a rule change adds steps for what it changes, it never replaces the old ones with a regenerated file
+	if len(got.Steps) < goldenMinSteps {
+		t.Fatalf("the golden sequence has %d steps, at least %d are required: extend it, never shorten it", len(got.Steps), goldenMinSteps)
+	}
 	const path = "testdata/golden.json"
 	if os.Getenv("KINGRES_UPDATE_GOLDEN") == "1" {
 		b, _ := json.MarshalIndent(got, "", "  ")

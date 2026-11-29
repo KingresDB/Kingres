@@ -39,10 +39,14 @@ Why this version (checked on 2026-11-28 against the module proxy and the project
 | GO-2026-6617, -6612, -6611, -6603 (HTTP/2 server) | golang.org/x/net | v0.35.0 | v0.63.0 (fixed in v0.60.0) |
 | GO-2026-6443, -6348, -6061, -4762 (including an authorization bypass by the `:path` header) | google.golang.org/grpc | v1.70.0 | v1.85.0 (fixed up to v1.83.1) |
 | GO-2026-6865 (panic) | github.com/klauspost/compress | v1.17.11 | v1.20.5 (fixed in v1.20.2) |
-| GO-2026-6278 (weak mask random generator) | github.com/gorilla/websocket | v1.5.3 | v1.5.4-0.20240701034025-d67f41855da4 (a commit of the project's main branch after v1.5.3; there is no tagged release with the fix) |
+| GO-2026-6278 (weak mask random generator) | github.com/gorilla/websocket | v1.5.3 | v1.5.4-0.20250319132907-e064f32e3674 (see below) |
 | GO-2026-6859 (a crash of the HTTP/1 server through `http.MaxBytesReader`, which the local API uses) | Go standard library | go1.27.3 | **open here**: fixed in go1.27.4; build releases with go1.27.4 or later (the toolchain of the whole project is being moved) |
 
-The gRPC server is only started by CometBFT when `rpc.grpc_laddr` is set, and `kingres-notary` refuses a non-loopback address for it. **A release checklist item:** run `govulncheck` for `./cmd/kingres-notary` and the verifier, build with the newest patched Go, and record the result here.
+The gRPC server is only started by CometBFT when `rpc.grpc_laddr` is set, and `kingres-notary` refuses a non-loopback address for it. **Why the websocket module is pinned to a commit.** The fix of GO-2026-6278 (the mask key comes from `crypto/rand`) is on the main branch of `gorilla/websocket` since 2024-07-01 and there is no tagged release after v1.5.3, so the module is pinned by commit, the newest of the main branch at the time of the update (2025-03-19, `e064f32e3674`), after the first commit that carries the fix (`d67f41855da4`, 2024-07-01, used in the first round of this update); CometBFT v0.38.26 builds with it, `go mod verify` and the network tests pass. It has no release signature; the hash in `go.sum` is the pin. **Replace it with the first tagged release after v1.5.3** as soon as there is one.
+
+**The standard library finding is closed only by the toolchain.** GO-2026-6859 stays open for every build made with Go 1.27.3: until the toolchain of the project moves to go1.27.4 or later, a build ships the `MaxBytesReader` race in the local API (the API is on the loopback interface, which limits who can reach it, not what the race does). Do not release a build of `kingres-notary` made with go1.27.3.
+
+**A release checklist item:** run `govulncheck` for `./cmd/kingres-notary` and the verifier, build with the newest patched Go, and record the result here.
 
 ## How the build is pinned
 
