@@ -174,6 +174,9 @@ func (f *fakeRunner) Run(ctx context.Context, argv []string) ([]byte, error) {
 			n, v := nameOf(false, filepath.Base(p))
 			f.pkgs[n] = v
 		}
+		if f.failOn == "extra" { // the package manager installs a package nobody asked for
+			f.pkgs["kingres-jit"] = "0.2.0+pg18-1"
+		}
 		if f.failOn == "drop" { // the package manager removes an optional package as a side effect
 			delete(f.pkgs, "kingres-plpython")
 		}
@@ -579,7 +582,15 @@ func TestRefusals(t *testing.T) {
 		}},
 		{"a package for another architecture", CodeMetadata, func(e *env, r *rel, req *Request, c *[][]byte, p *Peer) { e.run.arch = "arm64" }},
 		{"the package manager's dry run refuses (an unmet dependency)", CodeDependencies, func(e *env, r *rel, req *Request, c *[][]byte, p *Peer) { e.run.failOn = "dry" }},
-		{"a file larger than the limit", CodeTooLarge, func(e *env, r *rel, req *Request, c *[][]byte, p *Peer) { e.cfg.MaxFile = 4; e.h = New(*e.cfg) }},
+		{"a file larger than the limit", CodeTooLarge, func(e *env, r *rel, req *Request, c *[][]byte, p *Peer) {
+			e.cfg.Stat = func(f *os.File) (fs.FileInfo, error) { return fakeInfo{size: 2 << 30}, nil }
+			e.h = New(*e.cfg)
+		}},
+		{"a file that grows past the limit while it is read", CodeTooLarge, func(e *env, r *rel, req *Request, c *[][]byte, p *Peer) {
+			e.cfg.MaxFile = 4
+			e.cfg.Stat = func(f *os.File) (fs.FileInfo, error) { return fakeInfo{size: 3}, nil }
+			e.h = New(*e.cfg)
+		}},
 		{"a set larger than the limit", CodeTooLarge, func(e *env, r *rel, req *Request, c *[][]byte, p *Peer) { e.cfg.MaxSet = 4; e.h = New(*e.cfg) }},
 		{"a file that is not a regular file although it has a size (a pipe)", CodeFile, func(e *env, r *rel, req *Request, c *[][]byte, p *Peer) {
 			e.cfg.Stat = func(f *os.File) (fs.FileInfo, error) { return fakeInfo{mode: fs.ModeNamedPipe, size: 100}, nil }
@@ -651,6 +662,7 @@ func TestSetRules(t *testing.T) {
 		{"the set adds an optional package that is not installed", CodeSetExtra, map[string]string{"kingres": "0.1.0+pg18-1"}, []string{debName, plpythonName}},
 		{"the set has an optional package and no main package", CodeSet, map[string]string{"kingres": "0.1.0+pg18-1", "kingres-plpython": "0.1.0+pg18-1"}, []string{plpythonName}},
 		{"two versions in one set", CodeSet, map[string]string{"kingres": "0.1.0+pg18-1", "kingres-plpython": "0.1.0+pg18-1"}, []string{debName, "kingres-plpython_0.2.1+pg18-1_amd64.deb"}},
+		{"an optional package twice", CodeSet, map[string]string{"kingres": "0.1.0+pg18-1", "kingres-plpython": "0.1.0+pg18-1"}, []string{debName, plpythonName, plpythonName}},
 		{"a name twice", CodeSet, map[string]string{"kingres": "0.1.0+pg18-1"}, []string{debName, debName}},
 		{"two main packages", CodeSet, map[string]string{"kingres": "0.1.0+pg18-1"}, []string{debName, "kingres_0.2.1+pg18-1_amd64.deb"}},
 		{"an optional package of another major", CodeSet, map[string]string{"kingres": "0.1.0+pg18-1", "kingres-plpython": "0.1.0+pg18-1"}, []string{debName, "kingres-plpython_0.2.0+pg19-1_amd64.deb"}},
@@ -1154,4 +1166,12 @@ func TestPostcheckCatchesARemovedOptionalPackage(t *testing.T) {
 	e.run.failOn = "drop"
 	r := e.goodRelease()
 	mustCode(t, e.install(r, "task-8-server-b", debName, plpythonName, jitName), CodePostcheck)
+}
+
+func TestPostcheckCatchesAnExtraPackage(t *testing.T) {
+	e := newEnv(t)
+	e.run.pkgs["kingres-plpython"] = "0.1.0+pg18-1"
+	e.run.failOn = "extra"
+	r := e.goodRelease()
+	mustCode(t, e.install(r, "task-9-server-b", debName, plpythonName), CodePostcheck)
 }
