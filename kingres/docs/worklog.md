@@ -8,6 +8,37 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-11-30 (branch rel-020): the release commit of 0.2.0
+
+### What was done
+
+- **The release commit of 0.2.0**, documents only. The section `## [Unreleased]` of the CHANGELOG became `## [0.2.0] - 2026-11-30` (an opening paragraph, the subsections of the work of this release, "Security", "Upgrade" and "Documents"; a new empty `[Unreleased]` above it; the sections of 0.1.1 and 0.1.0 are unchanged). `kingres_version` in `meson.build` was already 0.2.0 and is not touched.
+- The status texts name 0.2.0 as the current release: the top README, `kingres/README.md`, the guide (README, install, quickstart, upgrade, limitations), the developer documents (getting started, releases, packaging, the RPM README). The phrases "from the release after 0.1.1" became "since 0.2.0".
+- `docs/dev/releases.md` has a section on the release 0.2.0.
+
+### How it was verified
+
+The relative links of the changed files were checked, the diff holds only `.md` files, the heading `## [0.2.0] - 2026-11-30` exists once, and the sections of 0.1.1 and 0.1.0 of the CHANGELOG are byte-identical to the commit before. No code was changed and no test was run for this entry; the release gate and its record are the checks of the release itself.
+
+### Needs-verification items
+
+None.
+
+### Decisions and deviations
+
+- The release is dated 2026-11-30 by the project owner.
+
+### Still open
+
+- Phase 8 (design) and the phases 16 to 19 are not part of 0.2.0; the design documents of phases 8 and 16 are listed under "Documents" in the CHANGELOG as designs of later work.
+- The verifier files stay on the release page of `kingres-0.1.0-pg18`.
+
+### Core patches
+
+None.
+
+---
+
 ## 2026-11-29 (branch p16-design): design of phase 16, build options of the released packages
 
 ### What was done
