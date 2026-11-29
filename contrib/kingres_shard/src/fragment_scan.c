@@ -866,6 +866,7 @@ kingres_shard_fragset_next(KsFragSet *fs, PGresult **res_out, int *row_out, KsFr
 #define FS_PATH_JOIN		2
 #define FS_PATH_REPART		3		/* J1: the join with one shipped relation (repartition.h) */
 #define FS_PATH_REPART_PARTIAL	4	/* J2: a partial aggregation above the repartitioned join */
+#define FS_PATH_REPART_WHOLE	5	/* 0.10: the whole statement, closed, above the repartitioned join */
 
 /* The rows one group returned, for EXPLAIN ANALYZE. */
 typedef struct FsGroupRows
@@ -884,6 +885,18 @@ typedef struct FsMergeSrc
 	bool	   *nulls;
 	MemoryContext cxt;
 } FsMergeSrc;
+
+/* One relation that a repartitioned join ships: the columns of its child plan that travel, the position of the key among them (-1: sent whole), and what EXPLAIN says of it. */
+typedef struct FsShip
+{
+	List	   *cols;			/* of int: the columns of the child output, in the order of the arrays */
+	int			keypos;
+	Oid			relid;
+	int			keyatt;
+	int			estrows;
+	bool		keep_null;		/* a row with a NULL key goes to one group (an outer join preserves the table) */
+	KsRepartRows *rows;
+} FsShip;
 
 typedef struct KsFragScanState
 {
@@ -931,17 +944,13 @@ typedef struct KsFragScanState
 	TimestampTz local_sent;		/* EXPLAIN ANALYZE: the first fetch of this node's own part, and what it took */
 	double		local_first_ms;
 	bool		local_first_seen;
-	/* J1: the relation that is shipped */
-	List	   *rp_cols;		/* of int: the columns of the child's output that are shipped, in the order of the arrays */
-	int			rp_keypos;		/* the position of the join key among them */
-	KsRepartRows *rp_rows;
+	/* J1: the relations that are shipped (one for each child plan, in the order of the arrays) */
+	List	   *rp_ships;		/* of FsShip * */
+	int			rp_narrays;		/* the array parameters of all of them */
 	MemoryContext rp_cxt;
 	bool		rp_ran;			/* the child was run once (a rescan has to rescan it) */
 	const char **rp_base;		/* the values of the statement's parameters, while the groups are being started */
 	int			rp_nbase;
-	Oid			rp_relid;		/* EXPLAIN: the shipped relation, its key column and the rows estimated */
-	int			rp_keyatt;
-	int			rp_estrows;
 } KsFragScanState;
 
 static create_upper_paths_hook_type prev_create_upper_paths_hook = NULL;
@@ -963,6 +972,7 @@ static void fs_join_paths(PlannerInfo *root, RelOptInfo *joinrel, RelOptInfo *ou
 						   JoinType jointype, JoinPathExtraData *extra);
 static void fs_upper_paths(PlannerInfo *root, UpperRelationKind stage, RelOptInfo *input_rel,
 						   RelOptInfo *output_rel, void *extra);
+static void fs_repart_closed_paths(PlannerInfo *root, RelOptInfo *input_rel, RelOptInfo *output_rel);
 
 static const CustomPathMethods fs_path_methods = {
 	.CustomName = "Kingres Fragment Scan",
@@ -1201,6 +1211,9 @@ fs_upper_paths(PlannerInfo *root, UpperRelationKind stage, RelOptInfo *input_rel
 		/* a partial aggregation is one more way to make the grouped relation (design 7.4) */
 		if (pi->partial && stage == UPPERREL_GROUP_AGG)
 			fs_partial_paths(root, input_rel, output_rel, (GroupPathExtraData *) extra);
+		/* the whole statement above a repartitioned join, when it is closed */
+		if (stage == UPPERREL_FINAL && pi->repart != NIL && pi->ship != NULL)
+			fs_repart_closed_paths(root, input_rel, output_rel);
 		return;
 	}
 	if (stage != UPPERREL_FINAL)
@@ -1332,37 +1345,124 @@ fs_upper_paths(PlannerInfo *root, UpperRelationKind stage, RelOptInfo *input_rel
 	add_path(output_rel, p);
 }
 
-/*
- * What a path of a repartitioned join carries to its plan: 0 the child columns shipped, 1 the position of the key among them, 2 the
- * colocation group, 3 its placement, 4 the anchored tables, 5 the shipped relation, 6 its key column, 7 the estimated rows (for EXPLAIN).
- */
-static List *
-fs_rpinfo(List *child_cols, int keypos, const KsRepartCand *cand, List *dist, RelOptInfo *rrel)
+/* One shipped relation as a path of a repartitioned join makes it: the relation, its scan, and what travels. */
+typedef struct FsShipPlan
 {
-	List	   *l = list_make5(child_cols, makeInteger(keypos), makeInteger(cand->colocation_id),
-								makeString(psprintf(INT64_FORMAT, cand->place)), dist);
+	const KsRepartShip *ship;
+	RelOptInfo *rrel;
+	Path	   *child;
+	List	   *child_cols;		/* of int: positions in the output of the child of the columns shipped, in the order of the arrays */
+	int			keypos;			/* the position of the key among them, -1 for a relation that is sent whole */
+} FsShipPlan;
 
-	l = lappend(l, makeInteger((int) cand->routed_relid));
-	l = lappend(l, makeInteger((int) cand->key_attno));
-	return lappend(l, makeInteger((int) Min(clamp_row_est(rrel->rows), (double) PG_INT32_MAX)));
+/* The columns that the rows of the relations were routed by, for the marker: 0 for a relation that is sent whole. */
+static int
+fs_cand_keys(const KsRepartCand *cand, int *keys)
+{
+	int			n = 0;
+	ListCell   *lc;
+
+	foreach(lc, cand->ships)
+	{
+		const KsRepartShip *sh = (const KsRepartShip *) lfirst(lc);
+
+		keys[n++] = sh->broadcast ? 0 : (int) sh->key_attno;
+	}
+	return n;
 }
 
 /*
- * The pruning that holds for a repartitioned join: only the anchored tables say which buckets the groups read; a restriction on the shipped table
- * says nothing about the buckets of the others.
+ * Replace every shipped relation of the text q by its sub-select over unnest(), one after the other (the array parameters are numbered
+ * from first_param on).  *plans has one entry for each, in the order of the relations.  False with *why when one cannot be shipped.
+ */
+static bool
+fs_ship_texts(PlannerInfo *root, const KsRepartCand *cand, Query *q, int first_param, List **plans, const char **why)
+{
+	ListCell   *lc;
+	int			param = first_param;
+
+	*plans = NIL;
+	foreach(lc, cand->ships)
+	{
+		const KsRepartShip *sh = (const KsRepartShip *) lfirst(lc);
+		RelOptInfo *rrel;
+		FsShipPlan *p;
+
+		if (sh->rti >= (Index) root->simple_rel_array_size || (rrel = root->simple_rel_array[sh->rti]) == NULL)
+		{
+			*why = "the shipped relation has no base relation";
+			return false;
+		}
+		if (rrel->cheapest_total_path == NULL || rrel->cheapest_total_path->param_info != NULL)
+		{
+			*why = "the shipped relation has no plain path";
+			return false;
+		}
+		p = palloc0(sizeof(FsShipPlan));
+		p->ship = sh;
+		p->rrel = rrel;
+		p->child = rrel->cheapest_total_path;
+		if (!kingres_shard_repart_ship_text(q, cand, sh, param, rrel->reltarget, &p->child_cols, &p->keypos, why))
+			return false;
+		param += list_length(p->child_cols);
+		*plans = lappend(*plans, p);
+	}
+	return true;
+}
+
+/*
+ * What a path of a repartitioned join carries to its plan: 0 the colocation group, 1 its placement, 2 the tables that stay, 3 the shipped
+ * relations: for each (the child columns shipped, the position of the key among them, the relation, its key column, the rows estimated for
+ * EXPLAIN, whether NULL keys are kept).
+ */
+static List *
+fs_rpinfo(const KsRepartCand *cand, List *plans, List *dist)
+{
+	List	   *ships = NIL;
+	ListCell   *lc;
+
+	foreach(lc, plans)
+	{
+		FsShipPlan *p = (FsShipPlan *) lfirst(lc);
+		List	   *si = list_make5(p->child_cols, makeInteger(p->keypos), makeInteger((int) p->ship->relid),
+									makeInteger((int) p->ship->key_attno),
+									makeInteger((int) Min(clamp_row_est(p->rrel->rows), (double) PG_INT32_MAX)));
+
+		si = lappend(si, makeInteger(p->ship->keep_null ? 1 : 0));
+		ships = lappend(ships, si);
+	}
+	return list_make4(makeInteger(cand->colocation_id), makeString(psprintf(INT64_FORMAT, cand->place)), dist, ships);
+}
+
+/*
+ * The pruning that holds for a repartitioned join: only the tables that stay say which buckets the groups read; a restriction on a shipped
+ * table says nothing about the buckets of the others.  When an outer join preserves a shipped table, the rows of it go to the groups of
+ * their keys whatever the restrictions of the others say (an unmatched row is still emitted), so no group is left out.
  */
 static List *
 fs_repart_prune(PlannerInfo *root, const KsRepartCand *cand)
 {
-	List	   *prune = fs_prune_items(root);
+	List	   *prune;
 	List	   *keep = NIL;
 	ListCell   *lc;
+	ListCell   *ls;
 
-	if (list_member_oid(cand->dist_relids, cand->routed_relid))
+	if (cand->no_prune)
 		return NIL;
+	prune = fs_prune_items(root);
+	foreach(ls, cand->ships)
+		if (list_member_oid(cand->dist_relids, ((const KsRepartShip *) lfirst(ls))->relid))
+			return NIL;
 	foreach(lc, prune)
-		if (((KsFragPrune *) lfirst(lc))->relid != cand->routed_relid)
+	{
+		bool		shipped = false;
+
+		foreach(ls, cand->ships)
+			if (((KsFragPrune *) lfirst(lc))->relid == ((const KsRepartShip *) lfirst(ls))->relid)
+				shipped = true;
+		if (!shipped)
 			keep = lappend(keep, lfirst(lc));
+	}
 	return keep;
 }
 
@@ -1451,10 +1551,9 @@ fs_partial_paths_one(PlannerInfo *root, RelOptInfo *input_rel, RelOptInfo *outpu
 	double		prows;
 	List	   *info;
 	List	   *pids = NIL;
-	RelOptInfo *rrel = NULL;
-	Path	   *child = NULL;
-	List	   *child_cols = NIL;
-	int			keypos = 0;
+	List	   *plans = NIL;
+	int			keys[8];
+	int			nkeys = 0;
 
 #define PA_NO(msg) do { ereport(DEBUG1, (errmsg_internal("kingres_shard: no partial aggregation: %s", (msg)))); if (cand != NULL) kingres_shard_repart_note(msg); return; } while (0)
 
@@ -1547,19 +1646,15 @@ fs_partial_paths_one(PlannerInfo *root, RelOptInfo *input_rel, RelOptInfo *outpu
 	ship = query_tree_mutator(ship, kingres_shard_renumber_params, &prn, 0);
 	if (cand != NULL)
 	{
-		/* J2: the join below the aggregation is the repartitioned one; one relation is read by its own scan and shipped */
-		if (cand->routed_rti >= (Index) root->simple_rel_array_size || (rrel = root->simple_rel_array[cand->routed_rti]) == NULL)
-			PA_NO("the shipped relation has no base relation");
-		child = rrel->cheapest_total_path;
-		if (child == NULL || child->param_info != NULL)
-			PA_NO("the shipped relation has no plain path");
-		if (!kingres_shard_repart_ship_text(ship, cand, list_length(prn.ids) + 1, rrel->reltarget, &child_cols, &keypos, &why))
+		/* J2: the join below the aggregation is the repartitioned one; the shipped relations are read by their own scans */
+		if (!fs_ship_texts(root, cand, ship, list_length(prn.ids) + 1, &plans, &why))
 			PA_NO(why);
+		nkeys = fs_cand_keys(cand, keys);
 	}
 	nest = kingres_shard_set_transmission_modes();
 	body = pg_get_querydef(ship, false);
 	kingres_shard_reset_transmission_modes(nest);
-	if (!kingres_shard_text_accepted(body, ship, true, &why, &ext))
+	if (!kingres_shard_text_accepted_rk(body, ship, true, &why, &ext, keys, nkeys))
 	{
 		ereport(DEBUG1, (errmsg_internal("kingres_shard: a partial aggregation is not shipped: the groups would not accept its text: %s", why)));
 		return;
@@ -1604,20 +1699,32 @@ fs_partial_paths_one(PlannerInfo *root, RelOptInfo *input_rel, RelOptInfo *outpu
 		prows * (cpu_tuple_cost * 2.0 + 0.02) * nremote / ntotal;
 	if (cand != NULL)
 	{
-		/* the groups do the join of the other tables, divided among them; this node reads the shipped table and sends its rows once */
-		double		moved = clamp_row_est(rrel->rows) * (double) Max(rrel->reltarget->width, 8);
+		/* the groups do the join of the other tables, divided among them; this node reads the shipped tables and sends their rows once */
+		double		child_total = 0.0;
+		double		xfer = 0.0;
+		int			nbc = 0;
 
-		if (kingres_shard_enable_repartition_join != KS_REPART_FORCE &&
-			moved > (double) kingres_shard_repartition_max_kb * 1024.0 / 2.0)
-			PA_NO("the shipped side is estimated above half of repartition_max_bytes");
-		startup = child->total_cost + 100.0 * nremote;
-		/* a broadcast relation is sent to every group */
-		total = startup + Max(base->total_cost - child->total_cost, 0.0) / ntotal + clamp_row_est(rrel->rows) * (cpu_tuple_cost * 4.0 + 0.04) * (cand->broadcast ? ntotal : 1) +
+		foreach(lc, plans)
+		{
+			FsShipPlan *sp = (FsShipPlan *) lfirst(lc);
+			double		moved = clamp_row_est(sp->rrel->rows) * (double) Max(sp->rrel->reltarget->width, 8);
+
+			if (kingres_shard_enable_repartition_join != KS_REPART_FORCE &&
+				moved > (double) kingres_shard_repartition_max_kb * 1024.0 / 2.0)
+				PA_NO("the shipped side is estimated above half of repartition_max_bytes");
+			child_total += sp->child->total_cost;
+			/* a broadcast relation is sent to every group */
+			xfer += clamp_row_est(sp->rrel->rows) * (cpu_tuple_cost * 4.0 + 0.04) * (sp->ship->broadcast ? ntotal : 1);
+			if (sp->ship->broadcast)
+				nbc++;
+		}
+		startup = child_total + 100.0 * nremote;
+		total = startup + Max(base->total_cost - child_total, 0.0) / ntotal + xfer +
 			prows * (cpu_tuple_cost * 2.0 + 0.02) * nremote / ntotal;
 		if (kingres_shard_enable_repartition_join == KS_REPART_FORCE)
 		{
 			startup = 0.0;
-			total = cand->broadcast ? 0.0055 : 0.005;
+			total = 0.005 + 0.0005 * nbc + 0.0001 * list_length(plans);
 		}
 	}
 
@@ -1635,7 +1742,14 @@ fs_partial_paths_one(PlannerInfo *root, RelOptInfo *input_rel, RelOptInfo *outpu
 	cpath->path.startup_cost = startup;
 	cpath->path.total_cost = total;
 	cpath->flags = 0;
-	cpath->custom_paths = cand != NULL ? list_make1(child) : NIL;
+	cpath->custom_paths = NIL;
+	if (cand != NULL)
+	{
+		ListCell   *lsp;
+
+		foreach(lsp, plans)
+			cpath->custom_paths = lappend(cpath->custom_paths, ((FsShipPlan *) lfirst(lsp))->child);
+	}
 	cpath->custom_restrictinfo = NIL;
 	info = list_make3(makeString(body), pids, makeString(ext != NULL ? ext : pstrdup("")));
 	if (cand != NULL)
@@ -1646,7 +1760,7 @@ fs_partial_paths_one(PlannerInfo *root, RelOptInfo *input_rel, RelOptInfo *outpu
 		foreach(ld, cand->dist_relids)
 			dist = lappend(dist, makeInteger((int) lfirst_oid(ld)));
 		cpath->custom_private = list_make4(prune, info, makeInteger(FS_PATH_REPART_PARTIAL),
-										   fs_rpinfo(child_cols, keypos, cand, dist, rrel));
+										   fs_rpinfo(cand, plans, dist));
 	}
 	else
 		cpath->custom_private = list_make3(prune, info, makeInteger(FS_PATH_PARTIAL));
@@ -1701,16 +1815,192 @@ fs_partial_paths(PlannerInfo *root, RelOptInfo *input_rel, RelOptInfo *output_re
 		fs_partial_paths_one(root, input_rel, output_rel, extra, NULL);
 }
 
+/*
+ * fs_repart_closed_paths (0.10)
+ *
+ * The whole statement above a repartitioned join, when the groups can run all of it: the statement groups, or removes duplicates, by a
+ * distribution key of the tables that stay (or by the routed key of a shipped table), so that every row of the result depends on the rows of
+ * one group only (design 6.4: a closed query).  It is the same text as the partial aggregation or the join rows would send, with nothing left
+ * for this node but the order and the limit.  What the groups decide is decided by the analysis of pushdown.c on the text, with the keys of
+ * the shipped tables; a statement that is not closed (an aggregate over groups that span shard groups) gets no path here, and the partial
+ * aggregation or the join rows answer it.  The select list must be the final output (no column that only orders).
+ */
+static void
+fs_repart_closed_paths(PlannerInfo *root, RelOptInfo *input_rel, RelOptInfo *output_rel)
+{
+	KsPushdownInfo *pi = current_info;
+	Query	   *parse = root->parse;
+	PathTarget *target = root->upper_targets[UPPERREL_FINAL];
+	Path	   *base = NULL;
+	ListCell   *lc;
+	ListCell   *lcand;
+	const KsCatalog *cat = kingres_shard_catalog();
+
+	if (target == NULL || target->exprs == NIL || !cat->present || kingres_shard_enable_repartition_join == KS_REPART_OFF)
+		return;
+	if (!(parse->hasAggs || parse->groupClause != NIL || parse->distinctClause != NIL) || parse->hasWindowFuncs ||
+		parse->groupingSets != NIL || parse->hasDistinctOn)
+		return;
+	foreach(lc, parse->targetList)
+		if (lfirst_node(TargetEntry, lc)->resjunk)
+			return;
+	if (list_length(target->exprs) != list_length(parse->targetList))
+		return;
+	if (having_has_moved_conjunct(pi->ship->havingQual))
+		return;
+	foreach(lc, input_rel->pathlist)
+	{
+		Path	   *c = (Path *) lfirst(lc);
+
+		if (base == NULL || c->total_cost < base->total_cost)
+			base = c;
+	}
+	if (base == NULL)
+		return;
+
+	foreach(lcand, pi->repart)
+	{
+		KsRepartCand *cand = (KsRepartCand *) lfirst(lcand);
+		Query	   *q;
+		KsParamRenumber prn = {NIL};
+		const char *why = NULL;
+		char	   *body;
+		char	   *ext = NULL;
+		int			nest;
+		List	   *plans = NIL;
+		int			keys[8];
+		int			nkeys;
+		List	   *pids = NIL;
+		List	   *prune;
+		List	   *frags;
+		bool		local = false;
+		const KsColocation *coloc;
+		int			nremote;
+		int			ntotal;
+		double		startup;
+		double		total;
+		double		rows;
+		double		child_total = 0.0;
+		double		xfer = 0.0;
+		int			nbc = 0;
+		bool		bad = false;
+		List	   *dist = NIL;
+		CustomPath *cpath;
+		Path	   *p;
+
+#define CL_NO(msg) { ereport(DEBUG1, (errmsg_internal("kingres_shard: no closed repartitioned query: %s", (msg)))); kingres_shard_repart_note(msg); continue; }
+
+		q = copyObject(pi->ship);
+		q = query_tree_mutator(q, kingres_shard_renumber_params, &prn, 0);
+		if (!fs_ship_texts(root, cand, q, list_length(prn.ids) + 1, &plans, &why))
+			CL_NO(why);
+		nkeys = fs_cand_keys(cand, keys);
+		nest = kingres_shard_set_transmission_modes();
+		body = pg_get_querydef(q, false);
+		kingres_shard_reset_transmission_modes(nest);
+		if (!kingres_shard_text_accepted_rk(body, q, false, &why, &ext, keys, nkeys))
+			CL_NO(why);
+		if (ext != NULL)
+			CL_NO("the text uses an extension, which a repartitioned join does not carry yet");
+		foreach(lc, prn.ids)
+			pids = lappend(pids, makeInteger(lfirst_int(lc)));
+		coloc = kingres_shard_lookup_colocation(cand->colocation_id);
+		if (coloc == NULL)
+			CL_NO("its colocation group is not known");
+		prune = fs_repart_prune(root, cand);
+		frags = kingres_shard_frag_choose(coloc, cat, prune, root->glob->boundParams, &local, NULL, NULL);
+		nremote = list_length(frags);
+		ntotal = nremote + (local ? 1 : 0);
+		if (ntotal == 0)
+			CL_NO("no group to ask");
+		foreach(lc, plans)
+		{
+			FsShipPlan *sp = (FsShipPlan *) lfirst(lc);
+			double		moved_bytes = clamp_row_est(sp->rrel->rows) * (double) Max(sp->rrel->reltarget->width, 8);
+
+			if (kingres_shard_enable_repartition_join != KS_REPART_FORCE &&
+				moved_bytes > (double) kingres_shard_repartition_max_kb * 1024.0 / 2.0)
+			{
+				bad = true;
+				break;
+			}
+			child_total += sp->child->total_cost;
+			xfer += clamp_row_est(sp->rrel->rows) * (cpu_tuple_cost * 4.0 + 0.04) * (sp->ship->broadcast ? ntotal : 1);
+			if (sp->ship->broadcast)
+				nbc++;
+		}
+		if (bad)
+			CL_NO("a shipped side is estimated above half of repartition_max_bytes");
+		foreach(lc, cand->dist_relids)
+			dist = lappend(dist, makeInteger((int) lfirst_oid(lc)));
+
+		rows = clamp_row_est(base->rows);
+		startup = child_total + 100.0 * nremote;
+		total = startup + Max(base->total_cost - child_total, 0.0) / ntotal + xfer + rows * (cpu_tuple_cost * 2.0 + 0.02) * nremote / ntotal;
+		if (kingres_shard_enable_repartition_join == KS_REPART_FORCE)
+		{
+			startup = 0.0;
+			total = 0.004 + 0.001 * nbc + 0.0001 * list_length(plans);
+		}
+
+		cpath = makeNode(CustomPath);
+		cpath->path.pathtype = T_CustomScan;
+		cpath->path.parent = output_rel;
+		cpath->path.pathtarget = target;
+		cpath->path.param_info = NULL;
+		cpath->path.parallel_aware = false;
+		cpath->path.parallel_safe = false;
+		cpath->path.parallel_workers = 0;
+		cpath->path.pathkeys = NIL;
+		cpath->path.rows = rows;
+		cpath->path.disabled_nodes = 0;
+		cpath->path.startup_cost = startup;
+		cpath->path.total_cost = total;
+		cpath->flags = 0;
+		cpath->custom_paths = NIL;
+		foreach(lc, plans)
+			cpath->custom_paths = lappend(cpath->custom_paths, ((FsShipPlan *) lfirst(lc))->child);
+		cpath->custom_restrictinfo = NIL;
+		cpath->custom_private = list_make4(prune, list_make3(makeString(body), pids, makeString(pstrdup(""))),
+										   makeInteger(FS_PATH_REPART_WHOLE), fs_rpinfo(cand, plans, dist));
+		cpath->methods = &fs_path_methods;
+		kingres_shard_repart_offered();
+		p = (Path *) cpath;
+
+		/* this node orders and limits what the groups return */
+		if (root->sort_pathkeys != NIL)
+			p = (Path *) create_sort_path(root, output_rel, p, root->sort_pathkeys, root->limit_tuples);
+		if (parse->limitCount != NULL || parse->limitOffset != NULL)
+		{
+			int64		offset_est = 0;
+			int64		count_est = 0;
+
+			if (parse->limitOffset != NULL)
+				offset_est = (IsA(parse->limitOffset, Const) && !((Const *) parse->limitOffset)->constisnull &&
+							  ((Const *) parse->limitOffset)->consttype == INT8OID) ?
+					Max(DatumGetInt64(((Const *) parse->limitOffset)->constvalue), 0) : 0;
+			if (parse->limitCount != NULL)
+				count_est = (IsA(parse->limitCount, Const) && !((Const *) parse->limitCount)->constisnull &&
+							 ((Const *) parse->limitCount)->consttype == INT8OID) ?
+					Max(DatumGetInt64(((Const *) parse->limitCount)->constvalue), 1) : -1;
+			p = (Path *) create_limit_path(root, output_rel, p, parse->limitOffset, parse->limitCount,
+										   parse->limitOption, offset_est, count_est);
+		}
+		add_path(output_rel, p);
+#undef CL_NO
+	}
+}
+
 static void fs_repart_join_paths(PlannerInfo *root, RelOptInfo *joinrel, RelOptInfo *outerrel, RelOptInfo *innerrel);
 
 /*
  * fs_repart_join_paths (J1)
  *
- * The statement joins distributed tables on columns that are not their distribution key, so that one relation, routed by its join
- * column, aligns the others.  For each candidate (repartition.h) a path is made: the text is the statement's FROM and WHERE with the
- * columns that the planner needs above the join, the routed relation replaced by a sub-select over unnest() of array parameters; the
- * relation is read by its own scan (the child of the path), its rows are hashed here to the group that owns the bucket of their key,
- * and every group joins its rows with its own buckets of the other tables.
+ * The statement joins distributed tables on columns that are not their distribution key, so that shipping some of them (routed by a join
+ * column, or sent whole) aligns the others.  For each candidate (repartition.h) a path is made: the text is the statement's FROM and WHERE
+ * with the columns that the planner needs above the join, each shipped relation replaced by a sub-select over unnest() of array
+ * parameters; the relations are read by their own scans (the children of the path), their rows are hashed here to the group that owns the
+ * bucket of their key, and every group joins its rows with its own buckets of the other tables.
  */
 static void
 fs_repart_join_paths(PlannerInfo *root, RelOptInfo *joinrel, RelOptInfo *outerrel, RelOptInfo *innerrel)
@@ -1738,10 +2028,9 @@ fs_repart_join_paths(PlannerInfo *root, RelOptInfo *joinrel, RelOptInfo *outerre
 		int			nest;
 		int			resno = 1;
 		ListCell   *lc;
-		RelOptInfo *rrel;
-		Path	   *child;
-		List	   *child_cols = NIL;
-		int			keypos = 0;
+		List	   *plans = NIL;
+		int			keys[8];
+		int			nkeys;
 		List	   *pids = NIL;
 		List	   *prune;
 		List	   *frags;
@@ -1753,7 +2042,9 @@ fs_repart_join_paths(PlannerInfo *root, RelOptInfo *joinrel, RelOptInfo *outerre
 		double		total;
 		double		rows;
 		double		base_total = 0;
-		double		moved_bytes;
+		double		child_total = 0.0;
+		double		xfer = 0.0;
+		int			nbc = 0;
 		CustomPath *cpath;
 		bool		bad = false;
 		List	   *dist = NIL;
@@ -1761,11 +2052,6 @@ fs_repart_join_paths(PlannerInfo *root, RelOptInfo *joinrel, RelOptInfo *outerre
 
 #define RJ_NO(msg) { ereport(DEBUG1, (errmsg_internal("kingres_shard: no repartitioned join: %s", (msg)))); kingres_shard_repart_note(msg); continue; }
 
-		if (cand->routed_rti >= (Index) root->simple_rel_array_size || (rrel = root->simple_rel_array[cand->routed_rti]) == NULL)
-			RJ_NO("the shipped relation has no base relation");
-		child = rrel->cheapest_total_path;
-		if (child == NULL || child->param_info != NULL)
-			RJ_NO("the shipped relation has no plain path");
 		foreach(lc, joinrel->reltarget->exprs)
 		{
 			Node	   *e = (Node *) lfirst(lc);
@@ -1797,12 +2083,13 @@ fs_repart_join_paths(PlannerInfo *root, RelOptInfo *joinrel, RelOptInfo *outerre
 		jq->limitOption = LIMIT_OPTION_COUNT;
 		jq->rowMarks = NIL;
 		jq = query_tree_mutator(jq, kingres_shard_renumber_params, &prn, 0);
-		if (!kingres_shard_repart_ship_text(jq, cand, list_length(prn.ids) + 1, rrel->reltarget, &child_cols, &keypos, &why))
+		if (!fs_ship_texts(root, cand, jq, list_length(prn.ids) + 1, &plans, &why))
 			RJ_NO(why);
+		nkeys = fs_cand_keys(cand, keys);
 		nest = kingres_shard_set_transmission_modes();
 		body = pg_get_querydef(jq, false);
 		kingres_shard_reset_transmission_modes(nest);
-		if (!kingres_shard_text_accepted(body, jq, false, &why, &ext))
+		if (!kingres_shard_text_accepted_rk(body, jq, false, &why, &ext, keys, nkeys))
 			RJ_NO(why);
 		if (ext != NULL)
 			RJ_NO("the text uses an extension, which a repartitioned join does not carry yet");
@@ -1812,7 +2099,7 @@ fs_repart_join_paths(PlannerInfo *root, RelOptInfo *joinrel, RelOptInfo *outerre
 		coloc = kingres_shard_lookup_colocation(cand->colocation_id);
 		if (coloc == NULL)
 			RJ_NO("its colocation group is not known");
-		/* the pruning of the anchored tables only: a restriction on the shipped table says nothing about the buckets of the others */
+		/* the pruning of the tables that stay only: a restriction on a shipped table says nothing about the buckets of the others */
 		prune = fs_repart_prune(root, cand);
 		frags = kingres_shard_frag_choose(coloc, cat, prune, root->glob->boundParams, &local, NULL, NULL);
 		nremote = list_length(frags);
@@ -1820,32 +2107,47 @@ fs_repart_join_paths(PlannerInfo *root, RelOptInfo *joinrel, RelOptInfo *outerre
 		if (ntotal == 0)
 			RJ_NO("no group to ask");
 
-		/* the rows that move: the estimate of the shipped side, twice through this node (read, then sent), against the bound */
-		moved_bytes = clamp_row_est(rrel->rows) * (double) Max(rrel->reltarget->width, 8);
-		if (kingres_shard_enable_repartition_join != KS_REPART_FORCE &&
-			moved_bytes > (double) kingres_shard_repartition_max_kb * 1024.0 / 2.0)
-			RJ_NO("the shipped side is estimated above half of repartition_max_bytes");
+		/* the rows that move: the estimate of each shipped side, twice through this node (read, then sent), against the bound */
+		foreach(lc, plans)
+		{
+			FsShipPlan *sp = (FsShipPlan *) lfirst(lc);
+			double		moved_bytes = clamp_row_est(sp->rrel->rows) * (double) Max(sp->rrel->reltarget->width, 8);
+
+			if (kingres_shard_enable_repartition_join != KS_REPART_FORCE &&
+				moved_bytes > (double) kingres_shard_repartition_max_kb * 1024.0 / 2.0)
+			{
+				bad = true;
+				break;
+			}
+			child_total += sp->child->total_cost;
+			xfer += clamp_row_est(sp->rrel->rows) * (cpu_tuple_cost * 4.0 + 0.04) * (sp->ship->broadcast ? ntotal : 1);
+			if (sp->ship->broadcast)
+				nbc++;
+		}
+		if (bad)
+			RJ_NO("a shipped side is estimated above half of repartition_max_bytes");
 
 		foreach(lc, cand->dist_relids)
 			dist = lappend(dist, makeInteger((int) lfirst_oid(lc)));
-		rpinfo = fs_rpinfo(child_cols, keypos, cand, dist, rrel);
+		rpinfo = fs_rpinfo(cand, plans, dist);
 
 		/*
 		 * The groups do what the planner would pay to join the other tables with the shipped rows, divided among them; this node
-		 * pays for the scan of the shipped table, for sending its rows once and for the rows of the join.
+		 * pays for the scans of the shipped tables, for sending their rows once and for the rows of the join.
 		 */
-		if (outerrel->cheapest_total_path != NULL && !bms_is_member((int) cand->routed_rti, outerrel->relids))
+		if (outerrel->cheapest_total_path != NULL)
 			base_total += outerrel->cheapest_total_path->total_cost;
-		if (innerrel->cheapest_total_path != NULL && !bms_is_member((int) cand->routed_rti, innerrel->relids))
+		if (innerrel->cheapest_total_path != NULL)
 			base_total += innerrel->cheapest_total_path->total_cost;
+		/* the part of the cost that is the scans of the shipped tables is paid here, not on the groups */
+		base_total = Max(base_total - child_total, 0.0);
 		rows = clamp_row_est(joinrel->rows);
-		startup = child->total_cost + 100.0 * nremote;
-		total = startup + base_total / ntotal + clamp_row_est(rrel->rows) * (cpu_tuple_cost * 4.0 + 0.04) * (cand->broadcast ? ntotal : 1) +
-			rows * (cpu_tuple_cost * 2.0 + 0.02) * nremote / ntotal;
+		startup = child_total + 100.0 * nremote;
+		total = startup + base_total / ntotal + xfer + rows * (cpu_tuple_cost * 2.0 + 0.02) * nremote / ntotal;
 		if (kingres_shard_enable_repartition_join == KS_REPART_FORCE)
 		{
 			startup = 0.0;
-			total = cand->broadcast ? 0.011 : 0.01;
+			total = 0.01 + 0.001 * nbc + 0.0001 * list_length(plans);
 		}
 
 		cpath = makeNode(CustomPath);
@@ -1862,7 +2164,9 @@ fs_repart_join_paths(PlannerInfo *root, RelOptInfo *joinrel, RelOptInfo *outerre
 		cpath->path.startup_cost = startup;
 		cpath->path.total_cost = total;
 		cpath->flags = 0;
-		cpath->custom_paths = list_make1(child);
+		cpath->custom_paths = NIL;
+		foreach(lc, plans)
+			cpath->custom_paths = lappend(cpath->custom_paths, ((FsShipPlan *) lfirst(lc))->child);
 		cpath->custom_restrictinfo = NIL;
 		cpath->custom_private = list_make4(prune, list_make3(makeString(body), pids, makeString(pstrdup(""))),
 										   makeInteger(FS_PATH_REPART), rpinfo);
@@ -2044,22 +2348,30 @@ fs_plan_custom_path(PlannerInfo *root, RelOptInfo *rel, CustomPath *best_path, L
 	const char *sql;
 	const char *ext;
 	int			path_kind = list_length(best_path->custom_private) > 2 ? intVal(lthird(best_path->custom_private)) : FS_PATH_WHOLE;
-	bool		is_rp = (path_kind == FS_PATH_REPART || path_kind == FS_PATH_REPART_PARTIAL);
+	bool		is_rp = (path_kind == FS_PATH_REPART || path_kind == FS_PATH_REPART_PARTIAL || path_kind == FS_PATH_REPART_WHOLE);
 
 	List	   *rpinfo = NIL;
 	int			rp_coloc = 0;
 	const char *rp_place = NULL;
-	bool		rp_bcast = false;
+	int			rp_nships = 0;
+	int			rp_nbcast = 0;
 
 	if (pi == NULL || root->parse != pi->parse)
 		elog(ERROR, "a fragment scan was planned for a statement that was not decided");
 
 	if (is_rp)
 	{
+		ListCell   *lsi;
+
 		rpinfo = (List *) lfourth(best_path->custom_private);
-		rp_coloc = intVal(lthird(rpinfo));
-		rp_place = strVal(lfourth(rpinfo));
-		rp_bcast = intVal(lsecond(rpinfo)) < 0;
+		rp_coloc = intVal(linitial(rpinfo));
+		rp_place = strVal(lsecond(rpinfo));
+		foreach(lsi, (List *) lfourth(rpinfo))
+		{
+			rp_nships++;
+			if (intVal(lsecond((List *) lfirst(lsi))) < 0)
+				rp_nbcast++;
+		}
 	}
 	if (path_kind != FS_PATH_WHOLE)
 	{
@@ -2078,7 +2390,7 @@ fs_plan_custom_path(PlannerInfo *root, RelOptInfo *rel, CustomPath *best_path, L
 			param_ids = lappend(param_ids, makeInteger(lfirst_int(lc)));
 	}
 	if (is_rp)
-		dist = (List *) list_nth(rpinfo, 4);
+		dist = (List *) lthird(rpinfo);
 	else
 		foreach(lc, pi->dist_relids)
 			dist = lappend(dist, makeInteger((int) lfirst_oid(lc)));
@@ -2108,13 +2420,13 @@ fs_plan_custom_path(PlannerInfo *root, RelOptInfo *rel, CustomPath *best_path, L
 									   makeString(relations_signature(pi->relids)));
 	cscan->custom_private = lappend(cscan->custom_private, dist);
 	cscan->custom_private = lappend(cscan->custom_private, prune);
-	cscan->custom_private = lappend(cscan->custom_private, makeString(pstrdup(path_kind == FS_PATH_REPART_PARTIAL ? (rp_bcast ? "repartitioned join, partial aggregate (one table sent whole to every group)" : "repartitioned join, partial aggregate (one table moved by its join key)") : path_kind == FS_PATH_REPART ? (rp_bcast ? "repartitioned join (one table sent whole to every group)" : "repartitioned join (one table moved by its join key)") : path_kind == FS_PATH_JOIN ? "join rows (on key)" : path_kind == FS_PATH_PARTIAL ? "partial aggregate" : pi->kind)));
+	cscan->custom_private = lappend(cscan->custom_private, makeString(pstrdup(path_kind == FS_PATH_REPART_WHOLE ? (rp_nships > 1 ? psprintf("repartitioned join, closed (%d tables shipped, %d of them sent whole)", rp_nships, rp_nbcast) : rp_nbcast > 0 ? "repartitioned join, closed (one table sent whole to every group)" : "repartitioned join, closed (one table moved by its join key)") : path_kind == FS_PATH_REPART_PARTIAL ? (rp_nships > 1 ? psprintf("repartitioned join, partial aggregate (%d tables shipped, %d of them sent whole)", rp_nships, rp_nbcast) : rp_nbcast > 0 ? "repartitioned join, partial aggregate (one table sent whole to every group)" : "repartitioned join, partial aggregate (one table moved by its join key)") : path_kind == FS_PATH_REPART ? (rp_nships > 1 ? psprintf("repartitioned join (%d tables shipped, %d of them sent whole)", rp_nships, rp_nbcast) : rp_nbcast > 0 ? "repartitioned join (one table sent whole to every group)" : "repartitioned join (one table moved by its join key)") : path_kind == FS_PATH_JOIN ? "join rows (on key)" : path_kind == FS_PATH_PARTIAL ? "partial aggregate" : pi->kind)));
 	cscan->custom_private = lappend(cscan->custom_private, makeInteger(path_kind != FS_PATH_WHOLE ? list_length(tlist) : pi->ncols));
 	cscan->custom_private = lappend(cscan->custom_private, makeInteger((path_kind == FS_PATH_PARTIAL || path_kind == FS_PATH_REPART_PARTIAL) ? 1 : 0));
 	cscan->custom_private = lappend(cscan->custom_private, makeString(ext != NULL ? pstrdup(ext) : pstrdup("")));
 	cscan->custom_private = lappend(cscan->custom_private, path_kind != FS_PATH_WHOLE ? NIL : pi->sort);
 	cscan->custom_private = lappend(cscan->custom_private, makeInteger(path_kind == FS_PATH_WHOLE ? pi->limit_param : 0));
-	cscan->custom_private = lappend(cscan->custom_private, is_rp ? list_make5(linitial(rpinfo), lsecond(rpinfo), list_nth(rpinfo, 5), list_nth(rpinfo, 6), list_nth(rpinfo, 7)) : NIL);
+	cscan->custom_private = lappend(cscan->custom_private, is_rp ? (List *) lfourth(rpinfo) : NIL);
 	if (path_kind == FS_PATH_WHOLE && pi->limit_param > 0)
 		cscan->custom_exprs = list_make2(pi->limit_cnt, pi->limit_off != NULL ? pi->limit_off : (Node *) makeNullConst(INT8OID, -1, InvalidOid));
 	cscan->methods = &fs_scan_methods;
@@ -2160,12 +2472,23 @@ fs_create_scan_state(CustomScan *cscan)
 		List	   *rp = (List *) list_nth(p, FS_PRIV_REPART);
 		ListCell   *rl;
 
-		foreach(rl, (List *) linitial(rp))
-			s->rp_cols = lappend_int(s->rp_cols, lfirst_int(rl));
-		s->rp_keypos = intVal(lsecond(rp));
-		s->rp_relid = (Oid) intVal(lthird(rp));
-		s->rp_keyatt = intVal(lfourth(rp));
-		s->rp_estrows = intVal(lfirst(list_nth_cell(rp, 4)));
+		/* one list for each shipped relation: (columns, key position, relation, key column, rows estimated, keep NULL keys) */
+		foreach(rl, rp)
+		{
+			List	   *si = (List *) lfirst(rl);
+			FsShip	   *sh = palloc0(sizeof(FsShip));
+			ListCell   *cl;
+
+			foreach(cl, (List *) linitial(si))
+				sh->cols = lappend_int(sh->cols, lfirst_int(cl));
+			sh->keypos = intVal(lsecond(si));
+			sh->relid = (Oid) intVal(lthird(si));
+			sh->keyatt = intVal(lfourth(si));
+			sh->estrows = intVal(list_nth(si, 4));
+			sh->keep_null = intVal(list_nth(si, 5)) != 0;
+			s->rp_narrays += list_length(sh->cols);
+			s->rp_ships = lappend(s->rp_ships, sh);
+		}
 	}
 	{
 		ListCell   *kl;
@@ -2206,7 +2529,7 @@ fs_begin_scan(CustomScanState *node, EState *estate, int eflags)
 	if (tupdesc->natts != s->ncols)
 		elog(ERROR, "the fragment scan returns %d columns and its plan has %d", s->ncols, tupdesc->natts);
 	kingres_shard_fragset_init(&s->fs, estate->es_query_cxt, list_length(s->dist_relids));
-	if (s->rp_cols != NIL)
+	if (s->rp_ships != NIL)
 	{
 		ListCell   *cl;
 
@@ -2297,6 +2620,41 @@ local_identities(KsFragScanState *s, int64 *out)
 		out[i++] = kingres_shard_partition_identity_now(lfirst_oid(lc));
 }
 
+/* The columns that the rows of the shipped relations were routed by, in the order of the relations (0: a relation every group has whole). */
+static int
+fs_ship_keys(KsFragScanState *s, int *keys)
+{
+	int			n = 0;
+	ListCell   *lc;
+
+	foreach(lc, s->rp_ships)
+	{
+		FsShip	   *sh = (FsShip *) lfirst(lc);
+
+		keys[n++] = (sh->keypos < 0) ? 0 : sh->keyatt;
+	}
+	return n;
+}
+
+/* The marker of a closed query with shipped relations, and of a partial aggregation (also with none). */
+static char *
+fs_query_marker(KsFragScanState *s)
+{
+	int			keys[8];
+	int			n = fs_ship_keys(s, keys);
+
+	return kingres_shard_query_marker_rk(s->plan_placement, s->ext, n, keys);
+}
+
+static char *
+fs_partial_marker(KsFragScanState *s)
+{
+	int			keys[8];
+	int			n = fs_ship_keys(s, keys);
+
+	return kingres_shard_partial_marker_rk(s->plan_placement, s->ext, n, keys);
+}
+
 /*
  * The origin's own part opens its cursor (design 4.4): the identities of its own partitions are read
  * before, the statement is run through SPI as a cursor, planned for this node only (the mark of
@@ -2309,7 +2667,7 @@ fs_local_open(void *arg)
 	KsFragScanState *s = (KsFragScanState *) arg;
 	EState	   *estate = s->css.ss.ps.state;
 	ParamListInfo params = estate->es_param_list_info;
-	int			n = list_length(s->param_ids) + (s->limit_param > 0 ? 1 : 0) + list_length(s->rp_cols);
+	int			n = list_length(s->param_ids) + (s->limit_param > 0 ? 1 : 0) + s->rp_narrays;
 	Oid		   *argtypes = palloc(sizeof(Oid) * Max(n, 1));
 	Datum	   *values = palloc(sizeof(Datum) * Max(n, 1));
 	char	   *nulls = palloc(Max(n, 1));
@@ -2347,18 +2705,24 @@ fs_local_open(void *arg)
 		nulls[i] = s->limit_null ? 'n' : ' ';
 		i++;
 	}
-	if (s->rp_cols != NIL)
+	if (s->rp_ships != NIL)
 	{
-		int			c;
 		int			lg = kingres_shard_catalog()->local_group_id;
+		ListCell   *ls;
 
-		/* the rows of the shipped relation that belong to this node's own group */
-		for (c = 0; c < list_length(s->rp_cols); c++)
+		/* the rows of the shipped relations that belong to this node's own group */
+		foreach(ls, s->rp_ships)
 		{
-			argtypes[i] = TEXTARRAYOID;
-			values[i] = OidInputFunctionCall(F_ARRAY_IN, (char *) kingres_shard_repart_array(s->rp_rows, lg, c), TEXTOID, -1);
-			nulls[i] = ' ';
-			i++;
+			FsShip	   *sh = (FsShip *) lfirst(ls);
+			int			c;
+
+			for (c = 0; c < list_length(sh->cols); c++)
+			{
+				argtypes[i] = TEXTARRAYOID;
+				values[i] = OidInputFunctionCall(F_ARRAY_IN, (char *) kingres_shard_repart_array(sh->rows, lg, c), TEXTOID, -1);
+				nulls[i] = ' ';
+				i++;
+			}
 		}
 	}
 
@@ -2370,7 +2734,7 @@ fs_local_open(void *arg)
 	if (SPI_connect() != SPI_OK_CONNECT)
 		elog(ERROR, "SPI_connect failed");
 	nest = kingres_shard_set_transmission_modes();
-	portal = kingres_shard_spi_local_part_cursor(s->partial ? psprintf("%s%s", kingres_shard_partial_marker_rp(s->plan_placement, s->ext, s->rp_cols != NIL ? 1 : 0), s->sql) : s->sql,
+	portal = kingres_shard_spi_local_part_cursor(s->partial ? psprintf("%s%s", fs_partial_marker(s), s->sql) : s->sql,
 												 n, argtypes, values, nulls);
 	kingres_shard_reset_transmission_modes(nest);
 
@@ -2469,13 +2833,21 @@ static const char *const *
 fs_group_values(void *arg, int group_id)
 {
 	KsFragScanState *s = (KsFragScanState *) arg;
-	int			k = list_length(s->rp_cols);
+	int			k = s->rp_narrays;
 	const char **v = palloc0(sizeof(char *) * (s->rp_nbase + k));
-	int			c;
+	int			n = s->rp_nbase;
+	ListCell   *ls;
 
 	memcpy(v, s->rp_base, sizeof(char *) * s->rp_nbase);
-	for (c = 0; c < k; c++)
-		v[s->rp_nbase + c] = kingres_shard_repart_array(s->rp_rows, group_id, c);
+	foreach(ls, s->rp_ships)
+	{
+		FsShip	   *sh = (FsShip *) lfirst(ls);
+		int			c;
+
+		for (c = 0; c < list_length(sh->cols); c++)
+			v[n++] = kingres_shard_repart_array(sh->rows, group_id, c);
+	}
+	Assert(n == s->rp_nbase + k);
 	return v;
 }
 
@@ -2546,23 +2918,32 @@ fs_start(KsFragScanState *s)
 		types = t2;
 		nparams++;
 	}
-	if (s->rp_cols != NIL)
+	if (s->rp_ships != NIL)
 	{
 		List	   *groups = NIL;
-		int			k = list_length(s->rp_cols);
+		int			k = s->rp_narrays;
 		const char **v2;
 		Oid		   *t2;
 		int			c;
+		int			si = 0;
+		ListCell   *ls;
 
 		foreach(lc, s->fs.frags)
 			groups = lappend_int(groups, ((KsFrag *) lfirst(lc))->group_id);
 		if (local)
 			groups = lappend_int(groups, cat->local_group_id);
-		if (s->rp_ran)
-			ExecReScan((PlanState *) linitial(s->css.custom_ps));
-		s->rp_ran = true;
 		MemoryContextReset(s->rp_cxt);
-		s->rp_rows = kingres_shard_repart_collect((PlanState *) linitial(s->css.custom_ps), coloc, s->rp_cols, s->rp_keypos, groups, s->rp_cxt);
+		/* every shipped relation is read to its end, one after the other, before any group is asked */
+		foreach(ls, s->rp_ships)
+		{
+			FsShip	   *sh = (FsShip *) lfirst(ls);
+			PlanState  *child = (PlanState *) list_nth(s->css.custom_ps, si++);
+
+			if (s->rp_ran)
+				ExecReScan(child);
+			sh->rows = kingres_shard_repart_collect(child, coloc, sh->cols, sh->keypos, groups, s->rp_cxt, sh->keep_null);
+		}
+		s->rp_ran = true;
 		/* design 4.10: a move that commits here is found by the placement check of the groups (KS001), never a wrong answer */
 		kingres_shard_fault_point("rp_after_ship");
 		/* the arrays come after the statement's own parameters; their values are the group's own */
@@ -2589,9 +2970,9 @@ fs_start(KsFragScanState *s)
 	st.ntables = nrels;
 	st.relids = relids;
 	st.plan_placement = s->plan_placement;
-	st.marker = s->partial ? kingres_shard_partial_marker_rp(s->plan_placement, s->ext, s->rp_cols != NIL ? 1 : 0) :
-		s->rp_cols != NIL ? kingres_shard_query_marker_rp(s->plan_placement, s->ext, 1) : kingres_shard_query_marker(s->plan_placement, s->ext);
-	if (s->rp_cols != NIL)
+	st.marker = s->partial ? fs_partial_marker(s) :
+		s->rp_ships != NIL ? fs_query_marker(s) : kingres_shard_query_marker(s->plan_placement, s->ext);
+	if (s->rp_ships != NIL)
 		st.group_values = fs_group_values;
 	st.ext = s->ext;
 	st.sql = s->sql;
@@ -2606,7 +2987,7 @@ fs_start(KsFragScanState *s)
 	st.fp_after_check = "frag_after_probe_after";
 	st.fp_first_fetch = "frag_first_fetch";
 	st.fp_declared_prefix = "frag_";
-	if (s->rp_cols != NIL)
+	if (s->rp_ships != NIL)
 		kingres_shard_fault_point("rp_before_fragment");
 	PG_TRY();
 	{
@@ -2931,7 +3312,12 @@ fs_stop(KsFragScanState *s)
 {
 	kingres_shard_fragset_stop(&s->fs, true);
 	fs_local_close(s);
-	s->rp_rows = NULL;
+	{
+		ListCell   *lsh;
+
+		foreach(lsh, s->rp_ships)
+			((FsShip *) lfirst(lsh))->rows = NULL;
+	}
 	if (s->merge_started)
 	{
 		int			i;
@@ -3017,21 +3403,30 @@ fs_explain_scan(CustomScanState *node, List *ancestors, ExplainState *es)
 				local_possible = true;
 	}
 	ExplainPropertyText("Pushed", s->kind, es);
-	if (s->rp_cols != NIL)
+	if (s->rp_ships != NIL)
 	{
 		StringInfoData rep;
+		ListCell   *lsh;
 
 		initStringInfo(&rep);
-		if (s->rp_keypos < 0)
-			appendStringInfo(&rep, "%s broadcast (to %d groups)",
-							 get_rel_name(s->rp_relid) != NULL ? get_rel_name(s->rp_relid) : "?", nremote + (local ? 1 : 0));
-		else
-			appendStringInfo(&rep, "%s by %s -> placement of colocation %d (%d buckets)",
-							 get_rel_name(s->rp_relid) != NULL ? get_rel_name(s->rp_relid) : "?",
-							 get_attname(s->rp_relid, (AttrNumber) s->rp_keyatt, true) != NULL ? get_attname(s->rp_relid, (AttrNumber) s->rp_keyatt, true) : "?",
-							 s->colocation_id, coloc != NULL ? kingres_shard_coloc_nbuckets(coloc) : 0);
-		if (es->costs)
-			appendStringInfo(&rep, ", est %d rows", s->rp_estrows);
+		foreach(lsh, s->rp_ships)
+		{
+			FsShip	   *sh = (FsShip *) lfirst(lsh);
+			char	   *rn = get_rel_name(sh->relid);
+
+			if (rep.len > 0)
+				appendStringInfoString(&rep, "; ");
+			if (sh->keypos < 0)
+				appendStringInfo(&rep, "%s broadcast (to %d groups)", rn != NULL ? rn : "?", nremote + (local ? 1 : 0));
+			else
+				appendStringInfo(&rep, "%s by %s -> placement of colocation %d (%d buckets)%s",
+								 rn != NULL ? rn : "?",
+								 get_attname(sh->relid, (AttrNumber) sh->keyatt, true) != NULL ? get_attname(sh->relid, (AttrNumber) sh->keyatt, true) : "?",
+								 s->colocation_id, coloc != NULL ? kingres_shard_coloc_nbuckets(coloc) : 0,
+								 sh->keep_null ? ", NULL keys kept (the table is preserved by an outer join)" : "");
+			if (es->costs)
+				appendStringInfo(&rep, ", est %d rows", sh->estrows);
+		}
 		ExplainPropertyText("Repartition", rep.data, es);
 	}
 	initStringInfo(&groups);

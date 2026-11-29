@@ -90,7 +90,7 @@ typedef struct KsMergeShares KsMergeShares;
 
 extern KsMergeShares *kingres_shard_merge_collect(const char *source_sql, ParamListInfo params,
 												  int ncols, int colocation_id, List *group_ids,
-												  MemoryContext cxt);
+												  MemoryContext cxt, bool for_write);
 extern const char *kingres_shard_merge_share_array(KsMergeShares *sh, int group_id, int col);
 extern int64 kingres_shard_merge_share_rows(KsMergeShares *sh, int group_id);
 

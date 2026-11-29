@@ -53,6 +53,10 @@ extern PlannedStmt *kingres_shard_make_fanout_plan(Query *parse, char *sql,
 extern PlannedStmt *kingres_shard_make_merge_plan(Query *parse, char *sql, List *targets, int64 place, List *relids,
 												   List *mergeinfo);
 
+/* An UPDATE ... FROM or DELETE ... USING of a distributed table (write_from.c): colocated when mergeinfo is NIL, else the read side is read here and sent to the groups (mergeinfo: source SELECT, shipped columns, first array parameter, 0, 1 when every group gets every row). */
+extern PlannedStmt *kingres_shard_make_write_join_plan(Query *parse, char *sql, List *targets, int64 place, List *relids,
+													   List *mergeinfo);
+
 /* A write to a reference table whose source this node reads once and sends to every node (M5): mergeinfo as for kingres_shard_make_merge_plan. */
 extern PlannedStmt *kingres_shard_make_fanout_plan_shipped(Query *parse, char *sql, List *targets, List *relids,
 															List *locknames, List *mergeinfo);

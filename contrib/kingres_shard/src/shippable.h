@@ -59,6 +59,8 @@ extern bool kingres_shard_stmt_shippable_colocated(Query *query, Oid target_reli
 													const char **reason);
 
 extern bool kingres_shard_stmt_shippable_merge(Query *query, int colocation_id, const char **reason);
+/* An UPDATE or DELETE of a distributed table that reads other tables (write_from.c): several rows of the read side may match one target row. */
+extern bool kingres_shard_stmt_shippable_write(Query *query, Oid target_relid, int colocation_id, const char **reason);
 extern bool kingres_shard_stmt_shippable_merge_ref(Query *query, Oid target_relid, const char **reason);
 
 extern bool kingres_shard_stmt_shippable_query(Query *query, int colocation_id, const char **reason);
