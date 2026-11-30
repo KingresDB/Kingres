@@ -63,3 +63,22 @@ func TestClientIP(t *testing.T) {
 		})
 	}
 }
+
+// The loopback-only guard of the setup judges the TCP peer, not the forwarded address: a trusted
+// proxy that passes on "127.0.0.1" (one that does not append its own view) does not make a request
+// local (N-L7).
+func TestLoopbackGuardUsesTheTCPPeerNotTheForwardedAddress(t *testing.T) {
+	s := serverWithProxies("10.42.0.0/16")
+	s.deps.LoopbackOnly = true
+	r := xffReq("10.42.0.5:1234", "127.0.0.1")
+	c := &call{ip: s.clientIP(r)}
+	if c.ip != "127.0.0.1" {
+		t.Fatalf("setup: clientIP %s", c.ip)
+	}
+	if s.setupAudience(c, r) {
+		t.Errorf("a forwarded 127.0.0.1 opened the loopback-only setup")
+	}
+	if !s.setupAudience(&call{ip: "127.0.0.1"}, xffReq("127.0.0.1:5555")) {
+		t.Errorf("a real loopback peer was refused")
+	}
+}

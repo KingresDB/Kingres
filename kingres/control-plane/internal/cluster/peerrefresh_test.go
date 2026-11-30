@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"sync"
 	"testing"
 	"time"
 
@@ -231,5 +232,42 @@ func TestRefreshAfterAKillReloadsFromTheMarker(t *testing.T) {
 	}
 	if reloads != 1 || st.pending[1] {
 		t.Errorf("reloads %d pending %v", reloads, st.pending)
+	}
+}
+
+// A flood of triggers makes at most one pass per gap, and the last trigger is not lost.
+func TestRefreshLoopKeepsAGapBetweenPasses(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	trig := make(chan struct{}, 1)
+	var mu sync.Mutex
+	var times []time.Time
+	pass := func(context.Context) error {
+		mu.Lock()
+		times = append(times, time.Now())
+		mu.Unlock()
+		return nil
+	}
+	done := make(chan struct{})
+	go func() { runPeerRefresh(ctx, time.Hour, trig, 100*time.Millisecond, pass, nil); close(done) }()
+	end := time.Now().Add(450 * time.Millisecond)
+	for time.Now().Before(end) {
+		select {
+		case trig <- struct{}{}:
+		default:
+		}
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	<-done
+	mu.Lock()
+	defer mu.Unlock()
+	if len(times) < 3 || len(times) > 6 {
+		t.Fatalf("%d passes in 450 ms with a gap of 100 ms", len(times))
+	}
+	for i := 1; i < len(times); i++ {
+		if times[i].Sub(times[i-1]) < 90*time.Millisecond {
+			t.Errorf("passes %d and %d are %v apart", i-1, i, times[i].Sub(times[i-1]))
+		}
 	}
 }

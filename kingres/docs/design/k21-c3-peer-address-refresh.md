@@ -35,3 +35,11 @@ Unit, no cluster: a resolver that changes its answer; a name that stops resolvin
 ## Where it touches other lines
 
 `cmd/kingresd/main.go`, `internal/cluster/member.go`, `internal/instance/trust.go`, `internal/config` (one setting) and the internal API route table: the same files that phases 19 and 20 edit. It is merged early as a small independent change, off outside Kubernetes.
+
+## Notes from the re-check (2026-11-30)
+
+- **Crash safety.** Before a rewrite of `pg_hba.conf` the manager writes a marker (`hba-reload-pending`, next to the recorded trust); the marker is removed only after a reload went through. A failure of a later instance, a failed reload or a kill of kingresd between the write and the reload therefore leaves the marker, and the next pass reloads even when no address changed. A kill between the write of the file and the write of the record leaves the new block in the file and the old trust in the record: the next call sees the new block, counts the file as written and records the trust. A second move of the same peer between the kill and that call (the file holds neither the recorded nor the new block) is refused with an error and needs the operator of the server; it needs two pod restarts inside one 5-second pass and a kill, and the loop keeps reporting it.
+- **Triggers.** Any member may send `POST /internal/v1/peers/refresh`; passes start at least one second apart, and triggers that arrive meanwhile are one (none is lost, a peer that restarted is always looked at).
+- **Standby instances** are not rewritten here: the standby agent copies the access rules from the primary instance to each running standby (`SyncAccess`) at every round (`Agent.Tick`), so a standby follows within one round after the primary instance was reloaded.
+- **Lookups before the lock.** The names are resolved before `trustMu` is taken; a membership task that applies a trust meanwhile can be overwritten by this pass's older answer until the next pass (5 seconds). It heals itself and is not guarded.
+- The loopback-only guard of the setup judges the TCP peer; a forwarded address (K21-C10) is never used for it.

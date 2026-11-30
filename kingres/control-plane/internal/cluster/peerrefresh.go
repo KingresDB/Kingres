@@ -131,10 +131,32 @@ func (s *Service) TrustedPeers() []string {
 // RunPeerRefresh refreshes every interval until ctx ends; trigger starts a pass
 // at once (a peer told us that it restarted). It is the loop of K21-C3.
 func (s *Service) RunPeerRefresh(ctx context.Context, every time.Duration, trigger <-chan struct{}, log *slog.Logger) {
+	runPeerRefresh(ctx, every, trigger, minRefreshGap, func(ctx context.Context) error {
+		_, err := s.RefreshPeerAddresses(ctx)
+		return err
+	}, log)
+}
+
+// minRefreshGap is the least time between the start of two passes: any member of the cluster may
+// send the trigger, and a flood of them must not keep the server resolving names all the time. A
+// trigger that comes early waits for the gap (the triggers that arrive meanwhile are one, the
+// channel holds one), so no restart of a peer is missed.
+const minRefreshGap = time.Second
+
+func runPeerRefresh(ctx context.Context, every time.Duration, trigger <-chan struct{}, gap time.Duration, pass func(context.Context) error, log *slog.Logger) {
 	t := time.NewTicker(every)
 	defer t.Stop()
+	var last time.Time
 	for {
-		if _, err := s.RefreshPeerAddresses(ctx); err != nil && ctx.Err() == nil && log != nil {
+		if wait := gap - time.Since(last); !last.IsZero() && wait > 0 {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(wait):
+			}
+		}
+		last = time.Now()
+		if err := pass(ctx); err != nil && ctx.Err() == nil && log != nil {
 			log.Warn("refreshing the addresses of the peers", "error", err)
 		}
 		select {
