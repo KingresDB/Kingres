@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clustertest"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/upgradestore"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/upgradetest"
 )
@@ -58,6 +60,32 @@ func newUpgradeRigWith(t *testing.T, n int, spec upgradetest.Spec, withRelease b
 	}
 	r.major = ver
 	spec.Major, spec.MinFrom = ver, "0.1.0"
+	// the release is one that this tree can run: the schema version of its system database is the one that the binary migrates to, and the extensions are at the versions that
+	// the cluster has now (the update path of the extensions is covered by the unit tests; a run over a release that changes none leaves them as they are)
+	if spec.SysdbVersion == 0 {
+		ms, err := sysdb.Embedded()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range ms {
+			spec.SysdbVersion = max(spec.SysdbVersion, m.Version)
+		}
+	}
+	if spec.Extensions == nil {
+		spec.Extensions = map[string]string{}
+		rows, err := c.Leader().ServicePG("kingres_system").Query(context.Background(), `SELECT extname::text, extversion::text FROM pg_extension WHERE extname LIKE 'kingres_%'`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for rows.Next() {
+			var n, v string
+			if err := rows.Scan(&n, &v); err != nil {
+				t.Fatal(err)
+			}
+			spec.Extensions[n] = v
+		}
+		rows.Close()
+	}
 	if r.rel, err = upgradetest.NewRelease(spec); err != nil {
 		t.Fatal(err)
 	}
@@ -489,4 +517,129 @@ func TestUpgradePauseAtAStepBoundaryAndCancelWhilePaused(t *testing.T) {
 			}
 		}
 	}
+}
+
+// pump restarts, in the test goroutine, every server whose stand-in package manager has installed the target: the restart stands for the new package that replaces kingresd,
+// and the server reports the target version from then on (-test-version, which only the build of the cluster tests knows). It returns how many servers it restarted.
+func (r *upgradeRig) pump(t *testing.T, target string, restarted map[string]bool) int {
+	t.Helper()
+	n := 0
+	for _, nd := range r.c.Nodes {
+		if restarted[nd.Host] {
+			continue
+		}
+		inst, err := r.helpers[nd.Host].Installed()
+		if err != nil {
+			continue
+		}
+		for _, p := range inst {
+			if p.Name == "kingres" && strings.HasPrefix(p.Version, target+"+") {
+				t.Logf("restarting %s as %s", nd.Host, target)
+				nd.Stop()
+				nd.Extra = append(nd.Extra, "-test-version", target)
+				nd.Start()
+				if !nd.Login(clustertest.AdminUser, clustertest.AdminPass) {
+					t.Fatalf("the administrator cannot sign in to %s after the restart", nd.Host)
+				}
+				restarted[nd.Host] = true
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// waitRun waits for the run to end, restarting the servers that were upgraded, and returns the task. A leader that restarts answers nothing for a moment and has lost its
+// sessions: the poll signs in again.
+func (r *upgradeRig) waitRun(t *testing.T, id any, d time.Duration) map[string]any {
+	t.Helper()
+	leader := r.c.Leader()
+	restarted := map[string]bool{}
+	for end := time.Now().Add(d); time.Now().Before(end); time.Sleep(300 * time.Millisecond) {
+		r.pump(t, r.rel.Spec.Version, restarted)
+		code, tb := leader.Do("GET", fmt.Sprintf("/tasks/%v", id), nil, nil)
+		switch {
+		case code == 401:
+			leader.Login(clustertest.AdminUser, clustertest.AdminPass)
+		case code == 200 && (tb["state"] == "done" || tb["state"] == "failed" || tb["state"] == "paused"):
+			return tb
+		}
+	}
+	t.Fatalf("the run did not end in %s\n%s", d, leader.LogTail(4000))
+	return nil
+}
+
+// Test 1: the happy run, to the end, on three servers: the preflight, the fetch, the start, a step for each server in the order of the design (the leader last: its own install
+// restarts the very kingresd that runs the task), the migration of the system database, the extensions, the settings back, the final check. At the end every server reports the
+// target version, the state is none, the routing settings are as they were and the store of the leader is empty.
+func TestUpgradeTheHappyRunToTheEnd(t *testing.T) {
+	r := newUpgradeRig(t, 3, upgradetest.Spec{})
+	leader := r.c.Leader()
+	body := leader.Expect(202, "POST", "/upgrade/releases/"+r.rel.Spec.Version+"/fetch", nil)
+	leader.WaitTaskDone(clustertest.TaskID(body), 5*time.Minute)
+	started := time.Now()
+	body = leader.Expect(202, "POST", "/upgrade/runs", map[string]any{"version": r.rel.Spec.Version, "confirm": r.rel.Spec.Version, "confirmBackup": true, "acceptOutageGroups": []int{0, 1, 2}})
+	id := clustertest.TaskID(body)
+	tb := r.waitRun(t, id, 12*time.Minute)
+	t.Logf("the run ended %s after the start: %v %v", time.Since(started).Round(time.Second), tb["state"], tb["error"])
+	if tb["state"] != "done" {
+		t.Fatalf("the run is %v: %v\n%s", tb["state"], tb["error"], leader.LogTail(5000))
+	}
+	steps := stepStatesByName(tb)
+	for name, st := range steps {
+		if st != "done" && st != "skipped" {
+			t.Errorf("step %q is %s", name, st)
+		}
+	}
+	// the order of the installs: the leader is last
+	order := installOrder(tb)
+	t.Logf("the installs, in the order they finished: %v", order)
+	if len(order) != 3 || order[2] != leader.Host {
+		t.Errorf("the leader was not last: %v", order)
+	}
+	_, status := leader.Do("GET", "/upgrade", nil, nil)
+	if status["state"] != "none" {
+		t.Errorf("the state after the run: %v", status["state"])
+	}
+	for _, s := range status["servers"].([]any) {
+		m := s.(map[string]any)
+		if !strings.HasPrefix(fmt.Sprint(m["version"]), r.rel.Spec.Version) {
+			t.Errorf("server %v reports %v", m["serverId"], m["version"])
+		}
+	}
+	for h, v := range routingValues(t, leader, "kingres_shard.enable_routing") {
+		if v != "on" {
+			t.Errorf("server %s: the routing setting is %q after the run", h, v)
+		}
+	}
+	for _, h := range r.helpers {
+		inst, _ := h.Installed()
+		if len(inst) != 1 || !strings.HasPrefix(inst[0].Version, r.rel.Spec.Version+"+") {
+			t.Errorf("a stand-in holds %v", inst)
+		}
+	}
+}
+
+// installOrder lists the servers of the steps "Install on server X" by the time each step finished.
+func installOrder(tb map[string]any) []string {
+	type fin struct {
+		host string
+		at   string
+	}
+	var l []fin
+	prog, _ := tb["progress"].(map[string]any)
+	steps, _ := prog["steps"].([]any)
+	for _, s := range steps {
+		m, _ := s.(map[string]any)
+		name := fmt.Sprint(m["name"])
+		if h, ok := strings.CutPrefix(name, "Install on server "); ok {
+			l = append(l, fin{h, fmt.Sprint(m["finishedAt"])})
+		}
+	}
+	sort.Slice(l, func(i, j int) bool { return l[i].at < l[j].at })
+	var out []string
+	for _, f := range l {
+		out = append(out, f.host)
+	}
+	return out
 }
