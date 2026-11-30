@@ -50,6 +50,9 @@ type Reconciler struct {
 	Upgrade upgrade.Driver
 	// Now is the clock; time.Now in production.
 	Now func() time.Time
+	// Connect gives access to kingresd and to the Kubernetes objects of the formation
+	// (design 16.3 steps 4 to 8). nil switches those steps off, as in the skeleton.
+	Connect func(ctx context.Context, kc *v1.KingresCluster) (Cluster, error)
 }
 
 // SetupWithManager registers the controller.
@@ -115,19 +118,26 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		st.Phase = v1.PhaseBlocked
 		return ctrl.Result{}, r.writeStatus(ctx, &kc, before)
 	}
-	// 4. Form or adopt (13.1): next increment (internal/formation).
-	// 5. Observe kingresd through the closed table of REST operations: next increment.
-	// 6. Scale (16.4): next increment.
 
 	// Conditions that follow from the spec alone.
 	r.specConditions(&kc)
+
+	// 4 to 8. Form or adopt, observe, scale, the budget.
+	delay, stop, err := r.converse(ctx, &kc)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if stop {
+		if err := r.writeStatus(ctx, &kc, before); err != nil {
+			return ctrl.Result{}, err
+		}
+		return ctrl.Result{RequeueAfter: delay}, nil
+	}
 
 	// 7. Update (design section 15): staged here; carried out by phase 19's run.
 	if res, err := r.stageUpdate(ctx, &kc); err != nil {
 		return res, err
 	}
-
-	// 8. PodDisruptionBudget toggle: next increment.
 
 	// The phase. Without the observation of kingresd (next increment) the
 	// operator never says Ready: a formed cluster is Degraded until it has read
@@ -152,6 +162,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if err := r.rememberSpec(ctx, &kc); err != nil {
 			return ctrl.Result{}, err
 		}
+	}
+	if delay > 0 {
+		return ctrl.Result{RequeueAfter: delay}, nil
 	}
 	return ctrl.Result{RequeueAfter: PollInterval}, nil
 }
@@ -255,7 +268,9 @@ func (r *Reconciler) stageUpdate(ctx context.Context, kc *v1.KingresCluster) (ct
 		return ctrl.Result{}, nil
 	}
 	if st.Version == target {
-		st.Update = v1.UpdateStatus{}
+		if !updateRunning(kc) {
+			st.Update = v1.UpdateStatus{}
+		}
 		meta.RemoveStatusCondition(&st.Conditions, v1.ConditionUpdatePending)
 		meta.RemoveStatusCondition(&st.Conditions, v1.ConditionUpgradeUnsupported)
 		return ctrl.Result{}, nil

@@ -335,7 +335,6 @@ func TestDeletionKeepsTheDataAndTheSecrets(t *testing.T) {
 	for _, o := range []client.Object{
 		&corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "data-kdb-0", Namespace: "db"}},
 		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "kdb-formation-record", Namespace: "db"}},
-		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "kdb-admin-bootstrap", Namespace: "db"}},
 	} {
 		if err := h.c.Create(ctx, o); err != nil {
 			t.Fatal(err)

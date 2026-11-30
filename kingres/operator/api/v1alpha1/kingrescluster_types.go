@@ -408,6 +408,7 @@ const (
 const (
 	ReasonInvalidSpec             = "InvalidSpec"
 	ReasonObjectNotManaged        = "ObjectNotManaged"
+	ReasonScaleBlocked            = "ScaleBlocked"
 	ReasonNameTooLong             = "NameTooLong"
 	ReasonFormationRecordedEmpty  = "FormationRecordedButPodsEmpty"
 	ReasonClusterIdentityConflict = "ClusterIdentityConflict"

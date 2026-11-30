@@ -8,15 +8,19 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"os"
 	"strings"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
@@ -75,7 +79,11 @@ func runManager(args []string) int {
 			}
 		}
 	}
-	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
+	restCfg := ctrl.GetConfigOrDie()
+	mgr, err := ctrl.NewManager(restCfg, ctrl.Options{
+		// The operator has no list or watch on Secrets (design 16.7): they are read by
+		// name, straight from the API server, and never through the cache.
+		Client:                  client.Options{Cache: &client.CacheOptions{DisableFor: []client.Object{&corev1.Secret{}}}},
 		Cache:                   cacheOpts,
 		Scheme:                  scheme,
 		Metrics:                 metricsserver.Options{BindAddress: *metricsAddr},
@@ -88,7 +96,19 @@ func runManager(args []string) int {
 		setup.Error(err, "manager")
 		return 1
 	}
-	r := &controller.Reconciler{Client: mgr.GetClient(), Scheme: scheme, Upgrade: upgrade.Unsupported{}}
+	cs, err := kubernetes.NewForConfig(restCfg)
+	if err != nil {
+		setup.Error(err, "clientset")
+		return 1
+	}
+	// The log of a pod carries the pin of a joining server (13.1 step 5).
+	logs := func(ctx context.Context, ns, pod string) (string, error) {
+		limit := int64(2 << 20)
+		b, err := cs.CoreV1().Pods(ns).GetLogs(pod, &corev1.PodLogOptions{Container: "kingresd", LimitBytes: &limit}).DoRaw(ctx)
+		return string(b), err
+	}
+	r := &controller.Reconciler{Client: mgr.GetClient(), Scheme: scheme, Upgrade: upgrade.Unsupported{},
+		Connect: controller.NewConnector(mgr.GetClient(), mgr.GetAPIReader(), logs)}
 	if err := r.SetupWithManager(mgr); err != nil {
 		setup.Error(err, "controller")
 		return 1

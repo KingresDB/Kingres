@@ -79,9 +79,10 @@ func NewFake(n int) *Fake {
 	f := &Fake{
 		StsUID: "sts-uid", Owner: map[string]string{}, Missing: map[string]bool{}, Logs: map[string]string{},
 		Secrets: map[string]map[string][]byte{
-			"kdb-formation": {"key": []byte(fkey)},
-			"kdb-admin":     {"admin-username": []byte("root_admin"), "admin-password": []byte("a-good-password-1")},
-			"kdb-operator":  {"password": []byte("operator-password-1")},
+			"kdb-formation":       {"key": []byte(fkey)},
+			"kdb-admin":           {"admin-username": []byte("root_admin"), "admin-password": []byte("a-good-password-1")},
+			"kdb-admin-bootstrap": {"admin-username": []byte("root_admin"), "admin-password": []byte("a-good-password-1")},
+			"kdb-operator":        {"password": []byte("operator-password-1")},
 		},
 		State: map[string]string{}, ClusterID: map[string]string{}, Tasks: map[string]*SetupTask{},
 		Pins: map[string]string{}, Tokens: map[string]string{}, Roles: map[string]bool{},

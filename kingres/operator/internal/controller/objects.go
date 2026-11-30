@@ -127,6 +127,9 @@ func specNP(o client.Object) any { return o.(*networkingv1.NetworkPolicy).Spec }
 // built in this version, so replicas that are above the resource's stay and the
 // status says so (R4: below it they are raised again).
 func (r *Reconciler) ownObjects(ctx context.Context, kc *v1.KingresCluster) error {
+	if err := r.ensureAuthSecrets(ctx, kc); err != nil {
+		return err
+	}
 	// A change of the version is staged (K8): the template keeps the image that the
 	// servers run until phase 19's run names a server, so that a pod that is
 	// recreated for another reason does not start on the new libraries.
@@ -170,6 +173,10 @@ func (r *Reconciler) ownObjects(ctx context.Context, kc *v1.KingresCluster) erro
 	case apierrors.IsNotFound(getErr):
 	case getErr != nil:
 		return getErr
+	case live.Spec.Replicas != nil && updateRunning(kc):
+		// An update runs: server.add is refused then, so no server is added or removed.
+		keep := *live.Spec.Replicas
+		sts.Spec.Replicas = &keep
 	case live.Spec.Replicas != nil && *live.Spec.Replicas > *sts.Spec.Replicas && managed(&live):
 		r.setCondition(kc, v1.ConditionProgressing, metav1.ConditionTrue, "ScaleDownNeedsDrain",
 			fmt.Sprintf("the StatefulSet has %d replicas and the resource asks for %d: a server is removed by a drain, which this version of the operator does not do, so the replicas are left as they are", *live.Spec.Replicas, *sts.Spec.Replicas))
