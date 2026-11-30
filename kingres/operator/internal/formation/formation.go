@@ -541,7 +541,7 @@ func (f *Former) addServer(ctx context.Context, leader int, bearer string, i int
 	}
 	pinB := NormalizePin(st.InternalFingerprint)
 	if pinA == "" || pinB == "" || pinA != pinB {
-		return fmt.Errorf("server %s: %w", id, ErrPinMismatch)
+		return fmt.Errorf("server %s: %w (the log gives %s, the REST answer gives %s; the first 12 characters, a fingerprint is public)", id, ErrPinMismatch, short(pinA), short(pinB))
 	}
 	taskID, err := f.REST.AddServer(ctx, f.ServerID(leader), bearer, f.address(i), token, pinA)
 	if err != nil {
@@ -704,4 +704,16 @@ type Observer interface {
 type Remote interface {
 	Kingres
 	Observer
+}
+
+// short is the first 12 characters of a fingerprint, or "none" when there is none: enough to see
+// whether two pins are the same server, little enough for a status.
+func short(p string) string {
+	if p == "" {
+		return "none"
+	}
+	if len(p) > 12 {
+		return p[:12]
+	}
+	return p
 }
