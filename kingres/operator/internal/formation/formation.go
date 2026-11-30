@@ -622,8 +622,33 @@ type ServerInfo struct {
 	ManagerLeader bool
 }
 
-// Activity says whether a failover or a rebalance is running.
+// Activity is the state of the failover and of the rebalance as kingresd reports them
+// (contract: failover idle, running, paused, failed; rebalance idle, running,
+// stopping, stopped, failed).
 type Activity struct{ Failover, Rebalance string }
+
+// Busy says whether anything is not idle. Only idle is idle: a failover that is paused
+// (it waits for a person) or failed, and a rebalance that is stopping, stopped or
+// failed, are half done, and the operator adds, drains and lets nodes go only when
+// both are idle (design 16.4, review H3). A state that is empty is not known and is
+// not idle either.
+func (a Activity) Busy() (bool, string) {
+	var why []string
+	if a.Failover != "idle" {
+		why = append(why, "the failover is "+orUnknown(a.Failover))
+	}
+	if a.Rebalance != "idle" {
+		why = append(why, "the rebalance is "+orUnknown(a.Rebalance))
+	}
+	return len(why) > 0, strings.Join(why, "; ")
+}
+
+func orUnknown(s string) string {
+	if s == "" {
+		return "not reported"
+	}
+	return s
+}
 
 // EscrowInfo is the state of the CA key escrow.
 type EscrowInfo struct{ Enabled, Complete bool }
@@ -648,6 +673,8 @@ type Observer interface {
 	PreviewDrain(ctx context.Context, id, bearer, server string) (DrainPreview, error)
 	// Drain starts a drain with removeWhenDone and nothing else.
 	Drain(ctx context.Context, id, bearer, server string) (int64, error)
+	// RemoveServer removes a server whose drain ended (removeServer; it does not move data).
+	RemoveServer(ctx context.Context, id, bearer, server string) (int64, error)
 }
 
 // Remote is everything the controller needs of kingresd.

@@ -131,9 +131,10 @@ func peer(p v1.NetworkPeer) networkingv1.NetworkPolicyPeer {
 
 // NetworkPolicy is the ingress policy of the pods: the servers among themselves
 // (8091, 8092, 5432 and the standby range, F20), the console from the operator's
-// pods and the listed selectors, the clients from the listed selectors. There is
-// no egress rule. It returns nil when the policy is off.
-func NetworkPolicy(kc *v1.KingresCluster) *networkingv1.NetworkPolicy {
+// pods (in operatorNamespace, or in the namespace of the cluster when it is empty) and
+// the listed selectors, the clients from the listed selectors. There is no egress
+// rule. It returns nil when the policy is off.
+func NetworkPolicy(kc *v1.KingresCluster, operatorNamespace string) *networkingv1.NetworkPolicy {
 	np := kc.Spec.NetworkPolicy
 	if !np.Enabled {
 		return nil
@@ -148,6 +149,11 @@ func NetworkPolicy(kc *v1.KingresCluster) *networkingv1.NetworkPolicy {
 	rng := networkingv1.NetworkPolicyPort{Protocol: &tcp, Port: &base, EndPort: &end}
 
 	operator := v1.NetworkPeer{PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"app.kubernetes.io/name": "kingres-operator"}}}
+	if operatorNamespace != "" {
+		// The operator may run in another namespace than the cluster (review M6): its pods are
+		// matched in its own namespace.
+		operator.NamespaceSelector = &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": operatorNamespace}}
+	}
 	if np.OperatorSelector != nil {
 		operator = *np.OperatorSelector
 	}
@@ -187,7 +193,7 @@ func Owned(kc *v1.KingresCluster, pdbMax int) []client.Object {
 	objs := []client.Object{
 		ServiceAccount(kc), HeadlessService(kc), ClientService(kc), ConsoleService(kc), PodDisruptionBudget(kc, pdbMax),
 	}
-	if np := NetworkPolicy(kc); np != nil {
+	if np := NetworkPolicy(kc, ""); np != nil {
 		objs = append(objs, np)
 	}
 	return objs

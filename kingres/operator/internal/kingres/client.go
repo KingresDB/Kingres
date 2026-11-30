@@ -451,3 +451,12 @@ func (c *Client) Drain(ctx context.Context, id, bearer, server string) (int64, e
 }
 
 var _ formation.Remote = (*Client)(nil)
+
+// RemoveServer removes a server that holds no data (a drain ended); it moves no data.
+func (c *Client) RemoveServer(ctx context.Context, id, bearer, server string) (int64, error) {
+	var t struct {
+		ID int64 `json:"id"`
+	}
+	_, err := c.do(ctx, "removeServer", http.MethodDelete, id, "/servers/"+url.PathEscape(server), reqOpts{bearer: bearer}, nil, &t)
+	return t.ID, err
+}

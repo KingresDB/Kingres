@@ -244,7 +244,7 @@ func TestOwnedObjectsEqualTheChart(t *testing.T) {
 		{"Service", "rel-client", ClientService(kc)},
 		{"Service", "rel-console", ConsoleService(kc)},
 		{"PodDisruptionBudget", "rel", PodDisruptionBudget(kc, 1)},
-		{"NetworkPolicy", "rel", NetworkPolicy(kc)},
+		{"NetworkPolicy", "rel", NetworkPolicy(kc, "")},
 	}
 	for _, c := range cases {
 		t.Run(c.kind+"/"+c.name, func(t *testing.T) {
@@ -265,14 +265,14 @@ func TestOwnedObjectsEqualTheChart(t *testing.T) {
 }
 
 func TestNetworkPolicyOffAndClients(t *testing.T) {
-	if NetworkPolicy(cluster(nil)) != nil {
+	if NetworkPolicy(cluster(nil), "") != nil {
 		t.Errorf("a policy with enabled false")
 	}
 	kc := cluster(func(c *v1.KingresCluster) {
 		c.Spec.NetworkPolicy.Enabled = true
 		c.Spec.NetworkPolicy.ClientSelectors = []v1.NetworkPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "web"}}}}
 	})
-	np := NetworkPolicy(kc)
+	np := NetworkPolicy(kc, "")
 	if len(np.Spec.Ingress) != 3 || np.Spec.Ingress[2].Ports[0].Port.IntValue() != 5432 {
 		t.Errorf("%+v", np.Spec.Ingress)
 	}

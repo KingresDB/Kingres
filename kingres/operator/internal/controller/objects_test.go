@@ -187,7 +187,7 @@ func TestReplicasAreRaisedNeverLowered(t *testing.T) {
 	if *sts.Spec.Replicas != 5 {
 		t.Errorf("the operator lowered the replicas to %d without a drain", *sts.Spec.Replicas)
 	}
-	if c := cond(h.get(), v1.ConditionProgressing); c == nil || c.Reason != "ScaleDownNeedsDrain" {
+	if c := cond(h.get(), v1.ConditionProgressing); c == nil || c.Reason != "ScaleDownPending" {
 		t.Errorf("Progressing: %+v", c)
 	}
 }

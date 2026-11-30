@@ -402,6 +402,8 @@ const (
 	// ConditionUpgradeUnsupported says that the operator does not upgrade a
 	// cluster: phase 19's image variant is not there (R-P21-4, design 15.3).
 	ConditionUpgradeUnsupported = "UpgradeUnsupported"
+	// ConditionDrainWaiting is set while a drain waits for an answer that does not come.
+	ConditionDrainWaiting = "DrainWaiting"
 )
 
 // Reasons of the Blocked condition.
@@ -409,6 +411,10 @@ const (
 	ReasonInvalidSpec             = "InvalidSpec"
 	ReasonObjectNotManaged        = "ObjectNotManaged"
 	ReasonScaleBlocked            = "ScaleBlocked"
+	ReasonNamespaceInUse          = "NamespaceInUse"
+	ReasonSecretMissing           = "SecretMissing"
+	ReasonSecretNotReadable       = "SecretNotReadable"
+	ReasonDrainStalled            = "DrainStalled"
 	ReasonNameTooLong             = "NameTooLong"
 	ReasonFormationRecordedEmpty  = "FormationRecordedButPodsEmpty"
 	ReasonClusterIdentityConflict = "ClusterIdentityConflict"

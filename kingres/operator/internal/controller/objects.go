@@ -36,6 +36,14 @@ const Finalizer = "db.kingresdb.com/cleanup"
 // the defaults that the API server adds are not read as drift.
 const HashAnnotation = "db.kingresdb.com/spec-hash"
 
+// ErrOtherCluster is returned for an object of a fixed name that another cluster of
+// the namespace made: a namespace holds one cluster.
+type ErrOtherCluster struct{ Kind, Name, Cluster string }
+
+func (e *ErrOtherCluster) Error() string {
+	return fmt.Sprintf("%s %s was made for the cluster %s, and a namespace holds one cluster", e.Kind, e.Name, e.Cluster)
+}
+
 // ErrNotManaged is returned for an object that exists under a name the operator
 // needs and does not carry the operator's label: it belongs to someone else (the
 // Helm chart, a person), and the operator takes nothing over (K13).
@@ -102,6 +110,9 @@ func (r *Reconciler) applyForce(ctx context.Context, desired client.Object, spec
 	if !managed(existing) {
 		return &ErrNotManaged{Kind: kindOf(desired), Name: desired.GetName()}
 	}
+	if own := existing.GetAnnotations()[ClusterAnnotation]; own != "" && own != desired.GetAnnotations()[ClusterAnnotation] {
+		return &ErrOtherCluster{Kind: kindOf(desired), Name: desired.GetName(), Cluster: own}
+	}
 	if !force && existing.GetAnnotations()[HashAnnotation] == ann[HashAnnotation] {
 		return nil
 	}
@@ -130,13 +141,23 @@ func (r *Reconciler) ownObjects(ctx context.Context, kc *v1.KingresCluster) erro
 	if err := r.ensureAuthSecrets(ctx, kc); err != nil {
 		return err
 	}
-	// A change of the version is staged (K8): the template keeps the image that the
-	// servers run until phase 19's run names a server, so that a pod that is
-	// recreated for another reason does not start on the new libraries.
+	// The template is made from the resource, with one exception (K8): while a change of the
+	// version is staged (the version that kingresd reports is not the version asked for) the
+	// template keeps the version that this operator last wrote into it, kept in an annotation of
+	// the StatefulSet, so that a pod that is recreated for another reason does not start on
+	// the new libraries. It is the version the operator wrote and not the string kingresd
+	// reports, which need not be an image tag.
+	var live appsv1.StatefulSet
+	getErr := r.reader().Get(ctx, client.ObjectKey{Namespace: kc.Namespace, Name: kc.Name}, &live)
+	if getErr != nil && !apierrors.IsNotFound(getErr) {
+		return getErr
+	}
 	stsSource := kc.DeepCopy()
-	if run := kc.Status.Version; run != "" && run != kc.Spec.Version {
-		stsSource.Spec.Version = run
-		stsSource.Spec.Image.Digest = ""
+	if run := kc.Status.Version; getErr == nil && run != "" && run != kc.Spec.Version {
+		if held := live.Annotations[VersionAnnotation]; held != "" {
+			stsSource.Spec.Version = held
+			stsSource.Spec.Image.Digest = ""
+		}
 	}
 	sts, err := builder.StatefulSet(stsSource)
 	if err != nil {
@@ -145,7 +166,11 @@ func (r *Reconciler) ownObjects(ctx context.Context, kc *v1.KingresCluster) erro
 	if err := r.apply(ctx, builder.ServiceAccount(kc), specSA, nil); err != nil {
 		return err
 	}
-	for _, s := range []*corev1.Service{builder.HeadlessService(kc), builder.ClientService(kc), builder.ConsoleService(kc)} {
+	// The headless Service has a fixed name, so it records which cluster made it: a second
+	// cluster in the namespace never adopts it (review H2).
+	hl := builder.HeadlessService(kc)
+	hl.Annotations = map[string]string{ClusterAnnotation: kc.Name}
+	for _, s := range []*corev1.Service{hl, builder.ClientService(kc), builder.ConsoleService(kc)} {
 		if err := r.apply(ctx, s, specService, mergeService); err != nil {
 			return err
 		}
@@ -157,7 +182,7 @@ func (r *Reconciler) ownObjects(ctx context.Context, kc *v1.KingresCluster) erro
 	}); err != nil {
 		return err
 	}
-	if np := builder.NetworkPolicy(kc); np != nil {
+	if np := builder.NetworkPolicy(kc, r.OperatorNamespace); np != nil {
 		if err := r.apply(ctx, np, specNP, nil); err != nil {
 			return err
 		}
@@ -167,8 +192,7 @@ func (r *Reconciler) ownObjects(ctx context.Context, kc *v1.KingresCluster) erro
 
 	// The StatefulSet: the template is staged (OnDelete restarts nothing, K8); the
 	// count is only raised.
-	var live appsv1.StatefulSet
-	getErr := r.Get(ctx, client.ObjectKeyFromObject(sts), &live)
+	sts.Annotations = map[string]string{VersionAnnotation: stsSource.Spec.Version}
 	switch {
 	case apierrors.IsNotFound(getErr):
 	case getErr != nil:
@@ -178,8 +202,9 @@ func (r *Reconciler) ownObjects(ctx context.Context, kc *v1.KingresCluster) erro
 		keep := *live.Spec.Replicas
 		sts.Spec.Replicas = &keep
 	case live.Spec.Replicas != nil && *live.Spec.Replicas > *sts.Spec.Replicas && managed(&live):
-		r.setCondition(kc, v1.ConditionProgressing, metav1.ConditionTrue, "ScaleDownNeedsDrain",
-			fmt.Sprintf("the StatefulSet has %d replicas and the resource asks for %d: a server is removed by a drain, which this version of the operator does not do, so the replicas are left as they are", *live.Spec.Replicas, *sts.Spec.Replicas))
+		// The scale-down itself (a drain, then the replicas) is the work of observe.go; this pass does
+		// not lower them.
+		r.progress(ctx, kc, "ScaleDownPending", fmt.Sprintf("the StatefulSet has %d replicas and the resource asks for %d: the highest server is drained first and the replicas are lowered after, one at a time", *live.Spec.Replicas, *sts.Spec.Replicas))
 		keep := *live.Spec.Replicas
 		sts.Spec.Replicas = &keep
 	}
@@ -225,7 +250,6 @@ func (r *Reconciler) cleanup(ctx context.Context, kc *v1.KingresCluster) error {
 	om := func(name string) metav1.ObjectMeta { return metav1.ObjectMeta{Name: name, Namespace: ns} }
 	for _, o := range []client.Object{
 		&appsv1.StatefulSet{ObjectMeta: om(kc.Name)},
-		&corev1.Service{ObjectMeta: om(builder.HeadlessName)},
 		&corev1.Service{ObjectMeta: om(kc.Name + "-client")},
 		&corev1.Service{ObjectMeta: om(kc.Name + "-console")},
 		&policyv1.PodDisruptionBudget{ObjectMeta: om(kc.Name)},
@@ -235,6 +259,17 @@ func (r *Reconciler) cleanup(ctx context.Context, kc *v1.KingresCluster) error {
 		if err := r.deleteIfManaged(ctx, o); err != nil {
 			return fmt.Errorf("deleting %s %s: %w", kindOf(o), o.GetName(), err)
 		}
+	}
+	// The headless Service is shared by name: only the cluster that made it deletes it.
+	var hl corev1.Service
+	if err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: builder.HeadlessName}, &hl); err == nil {
+		if managed(&hl) && (hl.Annotations[ClusterAnnotation] == "" || hl.Annotations[ClusterAnnotation] == kc.Name) {
+			if err := client.IgnoreNotFound(r.Delete(ctx, &hl)); err != nil {
+				return err
+			}
+		}
+	} else if !apierrors.IsNotFound(err) {
+		return err
 	}
 	return nil
 }
@@ -370,8 +405,20 @@ func (r *Reconciler) ownAndSecure(ctx context.Context, kc *v1.KingresCluster) (b
 	for _, step := range []func(context.Context, *v1.KingresCluster) error{r.ownObjects, r.ensureTLS} {
 		if err := step(ctx, kc); err != nil {
 			var nm *ErrNotManaged
-			if errors.As(err, &nm) {
+			var oc *ErrOtherCluster
+			var sm *ErrSecretMissing
+			switch {
+			case errors.As(err, &nm):
 				r.setBlocked(kc, v1.ReasonObjectNotManaged, nm.Error())
+				return true, nil
+			case errors.As(err, &oc):
+				r.setBlocked(kc, v1.ReasonNamespaceInUse, oc.Error())
+				return true, nil
+			case errors.As(err, &sm):
+				r.setBlocked(kc, v1.ReasonSecretMissing, sm.Error())
+				return true, nil
+			case apierrors.IsForbidden(err):
+				r.setBlocked(kc, v1.ReasonSecretNotReadable, "the operator may not read or write an object it needs ("+err.Error()+"): for a Secret of tls.mode secret or a custom auth.secretPrefix, name it in the operator chart (managedClusters[].tlsSecretName, secretPrefix)")
 				return true, nil
 			}
 			return false, err

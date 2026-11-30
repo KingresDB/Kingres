@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -24,8 +25,10 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -53,11 +56,25 @@ type Reconciler struct {
 	// Connect gives access to kingresd and to the Kubernetes objects of the formation
 	// (design 16.3 steps 4 to 8). nil switches those steps off, as in the skeleton.
 	Connect func(ctx context.Context, kc *v1.KingresCluster) (Cluster, error)
+	// Reader reads without the cache: the StatefulSet and the resource itself before a
+	// step that must not be taken twice (a scale-down), and Secrets. nil: Client.
+	Reader client.Reader
+	// Recorder gets the events that say what the operator did or decided (nil: none).
+	Recorder record.EventRecorder
+	// OperatorNamespace is the namespace of the operator's own pods; the network policy
+	// of a cluster admits them from there (empty: the namespace of the cluster).
+	OperatorNamespace string
+
+	tokenMu sync.Mutex
+	tokens  map[string]string
 }
 
 // SetupWithManager registers the controller.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).For(&v1.KingresCluster{}).Complete(r)
+	// More than one pass at a time (never two for one resource): a cluster that does not
+	// answer must not hold the others.
+	return ctrl.NewControllerManagedBy(mgr).For(&v1.KingresCluster{}).
+		WithOptions(controller.Options{MaxConcurrentReconciles: 4}).Complete(r)
 }
 
 // Reconcile makes one pass. It is level-based: it reads the world and makes it
@@ -65,6 +82,10 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 // object (K5, K7).
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	lg := log.FromContext(ctx).WithValues("kingrescluster", req.NamespacedName)
+	// A pass is bounded: one cluster that does not answer cannot take minutes.
+	ctx, cancel := context.WithTimeout(ctx, PassTimeout)
+	defer cancel()
+	ctx = withPass(ctx)
 	var kc v1.KingresCluster
 	if err := r.Get(ctx, req.NamespacedName, &kc); err != nil {
 		// A deleted resource: the finalizer of a later increment removes the
@@ -111,12 +132,23 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	r.clearBlocked(&kc)
 
+	// One cluster per namespace, for real: the headless Service has a fixed name, so the
+	// younger resource is refused and touches nothing (design section 7).
+	if owner, err := r.namespaceOwner(ctx, &kc); err != nil {
+		return ctrl.Result{}, err
+	} else if owner != "" && owner != kc.Name {
+		r.setBlocked(&kc, v1.ReasonNamespaceInUse, fmt.Sprintf("the namespace already holds the cluster %s, and a namespace holds one cluster: the headless Service and so every server id are named by the namespace; nothing is made for this resource", owner))
+		st.Phase = v1.PhaseBlocked
+		return ctrl.Result{RequeueAfter: RequeueBlocked}, r.writeStatus(ctx, &kc, before)
+	}
+
 	// 2. Own the objects (the builders of K12) and 3. TLS (design 8.3).
 	if blocked, err := r.ownAndSecure(ctx, &kc); err != nil {
 		return ctrl.Result{}, err
 	} else if blocked {
 		st.Phase = v1.PhaseBlocked
-		return ctrl.Result{}, r.writeStatus(ctx, &kc, before)
+		// What the block depends on (an object, a Secret) is not watched: look again.
+		return ctrl.Result{RequeueAfter: RequeueBlocked}, r.writeStatus(ctx, &kc, before)
 	}
 
 	// Conditions that follow from the spec alone.
@@ -206,6 +238,7 @@ func (r *Reconciler) rememberSpec(ctx context.Context, kc *v1.KingresCluster) er
 
 // writeStatus writes the status only when it changed.
 func (r *Reconciler) writeStatus(ctx context.Context, kc *v1.KingresCluster, before *v1.KingresClusterStatus) error {
+	settleProgress(ctx, kc)
 	if equality.Semantic.DeepEqual(before, &kc.Status) {
 		return nil
 	}

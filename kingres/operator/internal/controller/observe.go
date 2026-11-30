@@ -8,12 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -22,6 +24,7 @@ import (
 	v1 "github.com/KingresDB/Kingres/kingres/operator/api/v1alpha1"
 	"github.com/KingresDB/Kingres/kingres/operator/internal/builder"
 	"github.com/KingresDB/Kingres/kingres/operator/internal/formation"
+	"github.com/KingresDB/Kingres/kingres/operator/internal/kingres"
 )
 
 // Cluster is what the controller needs to reach a cluster: kingresd, through the
@@ -40,6 +43,9 @@ const (
 	// budget goes back to 1, because a budget at 0 also blocks the node drains of a
 	// managed Kubernetes upgrade and the autoscaler.
 	HoldBound = 15 * time.Minute
+	// StallBound is how long a drain may wait on kingresd (a task that does not end,
+	// a task that cannot be read) before the status says DrainStalled.
+	StallBound = 10 * time.Minute
 )
 
 // Scale phases in the status.
@@ -114,6 +120,8 @@ func blockedReason(err error) (string, bool) {
 		return v1.ReasonInvalidSpec, true
 	case errors.Is(err, formation.ErrConflict) && strings.Contains(err.Error(), "ServerLost"):
 		return v1.ReasonServerLost, true
+	case apierrors.IsForbidden(err):
+		return v1.ReasonSecretNotReadable, true
 	}
 	return "", false
 }
@@ -127,6 +135,11 @@ func (r *Reconciler) converse(ctx context.Context, kc *v1.KingresCluster) (time.
 	st := &kc.Status
 	cl, err := r.Connect(ctx, kc)
 	if err != nil {
+		if apierrors.IsForbidden(err) {
+			r.setBlocked(kc, v1.ReasonSecretNotReadable, "the operator may not read the Secret of the REST certificate: add its name to managedClusters[].tlsSecretName of the operator chart ("+err.Error()+")")
+			st.Phase = v1.PhaseBlocked
+			return RequeueBlocked, true, nil
+		}
 		r.degrade(kc, "CannotConnect", err.Error())
 		return RequeueWaiting, true, nil
 	}
@@ -159,6 +172,11 @@ func (r *Reconciler) converse(ctx context.Context, kc *v1.KingresCluster) (time.
 
 	obs, err := r.observe(ctx, kc, cl)
 	if err != nil {
+		if reason, ok := blockedReason(err); ok && reason == v1.ReasonSecretNotReadable {
+			r.setBlocked(kc, reason, err.Error())
+			st.Phase = v1.PhaseBlocked
+			return RequeueBlocked, true, nil
+		}
 		r.degrade(kc, "CannotObserve", err.Error())
 		return RequeueWaiting, true, nil
 	}
@@ -198,16 +216,18 @@ type observation struct {
 	bearer, leader string
 	servers        []formation.ServerInfo
 	activity       formation.Activity
+	busy           bool // the failover or the rebalance is not idle
+	busyWhy        string
 	critical, warn int
 	escrow         formation.EscrowInfo
 	healthy        bool
 	pods           map[string]bool // pod name -> Ready
-	replicas       int             // live replicas of the StatefulSet
+	replicas       int             // live replicas of the StatefulSet, read without the cache
 }
 
 func (r *Reconciler) liveReplicas(ctx context.Context, kc *v1.KingresCluster) (int, error) {
 	var s appsv1.StatefulSet
-	if err := r.Get(ctx, client.ObjectKey{Namespace: kc.Namespace, Name: kc.Name}, &s); err != nil {
+	if err := r.reader().Get(ctx, client.ObjectKey{Namespace: kc.Namespace, Name: kc.Name}, &s); err != nil {
 		return 0, err
 	}
 	if s.Spec.Replicas == nil {
@@ -234,6 +254,31 @@ func (r *Reconciler) podStates(ctx context.Context, kc *v1.KingresCluster) (map[
 	return out, nil
 }
 
+func unauthorized(err error) bool {
+	var ae *kingres.APIError
+	if errors.As(err, &ae) {
+		return ae.Status == 401
+	}
+	return err != nil && strings.Contains(err.Error(), "401")
+}
+
+// signIn gives a bearer token of the operator's account for a server: the one that
+// is kept from an earlier pass, or a new one. A token is kept until the server
+// says 401, so a pass does not make a new session on the server every 30 s.
+func (r *Reconciler) signIn(ctx context.Context, kc *v1.KingresCluster, cl Cluster, id, pw string, fresh bool) (string, error) {
+	if !fresh {
+		if t := r.token(kc, id); t != "" {
+			return t, nil
+		}
+	}
+	tok, err := cl.Login(ctx, id, formation.OperatorUser, pw)
+	if err != nil {
+		return "", err
+	}
+	r.setToken(kc, id, tok)
+	return tok, nil
+}
+
 // observe signs in as the operator on the first server that answers and reads
 // the state of the cluster (design 16.3 step 5). A server that does not answer
 // is reported, not acted upon.
@@ -254,19 +299,28 @@ func (r *Reconciler) observe(ctx context.Context, kc *v1.KingresCluster, cl Clus
 	var last error
 	for i := 0; i < o.replicas; i++ {
 		id := v1.ServerID(kc.Name, int32(i), kc.Namespace)
-		tok, err := cl.Login(ctx, id, formation.OperatorUser, pw)
+		tok, err := r.signIn(ctx, kc, cl, id, pw, false)
 		if err != nil {
 			last = err
 			continue
 		}
-		o.bearer, o.leader = tok, id
+		servers, err := cl.Servers(ctx, id, tok)
+		if err != nil && unauthorized(err) {
+			// The server forgot the session (it restarted): sign in again, once.
+			if tok, err = r.signIn(ctx, kc, cl, id, pw, true); err == nil {
+				servers, err = cl.Servers(ctx, id, tok)
+			}
+		}
+		if err != nil {
+			r.setToken(kc, id, "")
+			last = err
+			continue
+		}
+		o.bearer, o.leader, o.servers = tok, id, servers
 		break
 	}
 	if o.bearer == "" {
 		return nil, fmt.Errorf("no server answers a sign-in of the operator's account: %v", last)
-	}
-	if o.servers, err = cl.Servers(ctx, o.leader, o.bearer); err != nil {
-		return nil, err
 	}
 	if o.critical, o.warn, err = cl.OpenAlerts(ctx, o.leader, o.bearer); err != nil {
 		return nil, err
@@ -274,6 +328,7 @@ func (r *Reconciler) observe(ctx context.Context, kc *v1.KingresCluster, cl Clus
 	if o.activity, err = cl.Activity(ctx, o.leader, o.bearer); err != nil {
 		return nil, err
 	}
+	o.busy, o.busyWhy = o.activity.Busy()
 	af, err := cl.AutoFailover(ctx, o.leader, o.bearer)
 	if err != nil {
 		return nil, err
@@ -281,13 +336,13 @@ func (r *Reconciler) observe(ctx context.Context, kc *v1.KingresCluster, cl Clus
 	if o.escrow, err = cl.CaEscrow(ctx, o.leader, o.bearer); err != nil {
 		return nil, err
 	}
-	r.fillStatus(kc, o, af)
+	r.fillStatus(ctx, kc, o, af)
 	return o, nil
 }
 
 // fillStatus writes what was read into the status and computes the conditions.
 // The status holds ids, versions, counts and conditions, never a secret (Th16).
-func (r *Reconciler) fillStatus(kc *v1.KingresCluster, o *observation, autoFailover bool) {
+func (r *Reconciler) fillStatus(ctx context.Context, kc *v1.KingresCluster, o *observation, autoFailover bool) {
 	st := &kc.Status
 	byID := map[string]formation.ServerInfo{}
 	for _, s := range o.servers {
@@ -330,7 +385,8 @@ func (r *Reconciler) fillStatus(kc *v1.KingresCluster, o *observation, autoFailo
 	st.Alerts = v1.AlertsStatus{Critical: int32(o.critical), Warning: int32(o.warn)} //nolint:gosec // small counts
 
 	available := live*2 > len(o.servers) && live > 0
-	o.healthy = live == len(st.Servers) && len(st.Servers) > 0 && o.critical == 0 && uniform && o.activity.Failover != "running"
+	failoverIdle := o.activity.Failover == "idle"
+	o.healthy = live == len(st.Servers) && len(st.Servers) > 0 && o.critical == 0 && uniform && failoverIdle
 	cond := func(ok bool) metav1.ConditionStatus {
 		if ok {
 			return metav1.ConditionTrue
@@ -350,18 +406,15 @@ func (r *Reconciler) fillStatus(kc *v1.KingresCluster, o *observation, autoFailo
 		if !uniform {
 			why = append(why, "the servers run different versions")
 		}
-		if o.activity.Failover == "running" {
-			why = append(why, "a failover is running")
+		if !failoverIdle {
+			why = append(why, "the failover is "+o.activity.Failover)
 		}
 		msg = strings.Join(why, "; ")
 	}
 	r.setCondition(kc, v1.ConditionHealthy, cond(o.healthy), "Observed", msg)
 
-	busy := o.activity.Failover == "running" || o.activity.Rebalance == "running" || st.Scale.Phase != "" || updateRunning(kc)
-	if busy {
-		r.setCondition(kc, v1.ConditionProgressing, metav1.ConditionTrue, "Busy", busyMessage(kc, o))
-	} else if c := meta.FindStatusCondition(st.Conditions, v1.ConditionProgressing); c != nil && c.Reason == "Busy" {
-		meta.RemoveStatusCondition(&st.Conditions, v1.ConditionProgressing)
+	if o.busy || st.Scale.Phase != "" || updateRunning(kc) {
+		r.progress(ctx, kc, "Busy", busyMessage(kc, o))
 	}
 
 	// The escrow (13.1 step 6): the formation does not wait for it. It is pending until a
@@ -383,11 +436,8 @@ func (r *Reconciler) fillStatus(kc *v1.KingresCluster, o *observation, autoFailo
 
 func busyMessage(kc *v1.KingresCluster, o *observation) string {
 	var m []string
-	if o.activity.Failover == "running" {
-		m = append(m, "a failover is running")
-	}
-	if o.activity.Rebalance == "running" {
-		m = append(m, "a rebalance is running")
+	if o.busy {
+		m = append(m, o.busyWhy)
 	}
 	if kc.Status.Scale.Phase != "" {
 		m = append(m, "scale-down of "+kc.Status.Scale.Server+": "+kc.Status.Scale.Phase)
@@ -398,8 +448,9 @@ func busyMessage(kc *v1.KingresCluster, o *observation) string {
 	return strings.Join(m, "; ")
 }
 
-// setPhase: Ready only when kingresd says every server is live, nothing is wrong
-// and every pod is ready (the status does not claim what it did not see).
+// setPhase: Ready only when kingresd says every server is live, nothing is wrong,
+// the failover and the rebalance are idle and every pod is ready (the status does
+// not claim what it did not see).
 func (r *Reconciler) setPhase(kc *v1.KingresCluster, o *observation) {
 	st := &kc.Status
 	switch {
@@ -409,6 +460,10 @@ func (r *Reconciler) setPhase(kc *v1.KingresCluster, o *observation) {
 		st.Phase = v1.PhaseUpdating
 	case st.Scale.Phase != "" || len(o.servers) != int(kc.Spec.Servers) || o.replicas != int(kc.Spec.Servers):
 		st.Phase = v1.PhaseScaling
+	case o.activity.Failover != "idle":
+		st.Phase = v1.PhaseDegraded // a failover that runs, waits for a person or failed
+	case o.activity.Rebalance != "idle":
+		st.Phase = v1.PhaseScaling // data moves: the cluster is not settled
 	case !o.healthy || !allReady(st.Servers):
 		st.Phase = v1.PhaseDegraded
 	default:
@@ -435,12 +490,12 @@ func (r *Reconciler) scale(ctx context.Context, kc *v1.KingresCluster, cl Cluste
 	for _, s := range o.servers {
 		inCatalog[s.ID] = true
 	}
-	busy := o.activity.Failover == "running" || o.activity.Rebalance == "running" || updateRunning(kc)
+	busy := o.busy || updateRunning(kc)
 
 	// Scale up, and a server that left the cluster and is empty: the formation joins
 	// every pod below spec.servers that is not a member (13.1 step 5). It is held
 	// while an update runs (server.add is refused then, P19D) and while a failover
-	// runs.
+	// or a rebalance is not idle.
 	if st.Scale.Phase == "" {
 		missing := false
 		for i := 0; i < desired && i < o.replicas; i++ {
@@ -450,19 +505,19 @@ func (r *Reconciler) scale(ctx context.Context, kc *v1.KingresCluster, cl Cluste
 		}
 		if missing {
 			if busy {
-				r.setCondition(kc, v1.ConditionProgressing, metav1.ConditionTrue, "ScaleHeld", "a server is to be added and is held while an update, a failover or a rebalance runs: "+busyMessage(kc, o))
+				r.progress(ctx, kc, "ScaleHeld", "a server is to be added and is held while "+busyMessage(kc, o))
 				return RequeueWaiting, nil
 			}
 			err := r.former(kc, cl).Run(ctx)
 			switch {
 			case err == nil:
 			case errors.Is(err, formation.ErrNotReady):
-				r.setCondition(kc, v1.ConditionProgressing, metav1.ConditionTrue, "Joining", err.Error())
+				r.progress(ctx, kc, "Joining", err.Error())
 			default:
 				if reason, ok := blockedReason(err); ok {
 					r.setBlocked(kc, reason, err.Error())
 				} else {
-					r.setCondition(kc, v1.ConditionProgressing, metav1.ConditionTrue, "JoinRetrying", err.Error())
+					r.progress(ctx, kc, "JoinRetrying", err.Error())
 				}
 			}
 			return RequeueWaiting, nil
@@ -477,6 +532,26 @@ func (r *Reconciler) scale(ctx context.Context, kc *v1.KingresCluster, cl Cluste
 	return PollInterval, nil
 }
 
+// drainWaiting says that the drain waits on kingresd and, after StallBound, that
+// it is stalled and a person must look.
+func (r *Reconciler) drainWaiting(ctx context.Context, kc *v1.KingresCluster, msg string) time.Duration {
+	// The condition DrainWaiting has its own time: it is set while the drain waits for an answer
+	// that does not come (a task that cannot be read, a removal that is refused) and removed by
+	// the first pass that does not. A drain that runs for hours is not a wait.
+	old := meta.FindStatusCondition(kc.Status.Conditions, v1.ConditionDrainWaiting)
+	stalled := old != nil && r.now().Sub(old.LastTransitionTime.Time) > StallBound
+	if p := passOf(ctx); p != nil {
+		p.waiting = true
+	}
+	r.setCondition(kc, v1.ConditionDrainWaiting, metav1.ConditionTrue, "NoAnswer", msg)
+	r.progress(ctx, kc, "DrainWaiting", msg)
+	if stalled {
+		r.setBlocked(kc, v1.ReasonDrainStalled, fmt.Sprintf("the drain of %s has waited for more than %s: %s", kc.Status.Scale.Server, StallBound, msg))
+		return RequeueBlocked
+	}
+	return RequeueWaiting
+}
+
 func (r *Reconciler) scaleDown(ctx context.Context, kc *v1.KingresCluster, cl Cluster, o *observation, inCatalog map[string]bool, busy bool) (time.Duration, error) {
 	st := &kc.Status
 	server := v1.ServerID(kc.Name, int32(o.replicas-1), kc.Namespace)
@@ -486,18 +561,17 @@ func (r *Reconciler) scaleDown(ctx context.Context, kc *v1.KingresCluster, cl Cl
 	switch st.Scale.Phase {
 	case "":
 		if busy {
-			r.setCondition(kc, v1.ConditionProgressing, metav1.ConditionTrue, "ScaleHeld",
-				"a scale-down is held while an update, a failover or a rebalance runs: "+busyMessage(kc, o))
+			r.progress(ctx, kc, "ScaleHeld", "a scale-down is held while "+busyMessage(kc, o))
 			return RequeueWaiting, nil
 		}
 		if !inCatalog[server] {
 			// The pod never joined (or left): there is nothing to drain.
 			st.Scale = v1.ScaleStatus{Phase: ScaleDrained, Server: server}
-			return 0, r.finishScale(ctx, kc)
+			return 0, r.finishScale(ctx, kc, server)
 		}
 		pv, err := cl.PreviewDrain(ctx, o.leader, o.bearer, server)
 		if err != nil {
-			r.setCondition(kc, v1.ConditionProgressing, metav1.ConditionTrue, "ScalePreviewFailed", err.Error())
+			r.progress(ctx, kc, "ScalePreviewFailed", err.Error())
 			return RequeueWaiting, nil
 		}
 		if !pv.CanDrain || len(pv.Blockers) > 0 || pv.LocalData {
@@ -513,32 +587,42 @@ func (r *Reconciler) scaleDown(ctx context.Context, kc *v1.KingresCluster, cl Cl
 		}
 		tid, err := cl.Drain(ctx, o.leader, o.bearer, server)
 		if err != nil {
-			r.setCondition(kc, v1.ConditionProgressing, metav1.ConditionTrue, "DrainNotStarted", err.Error())
+			r.progress(ctx, kc, "DrainNotStarted", err.Error())
 			return RequeueWaiting, nil
 		}
 		st.Scale = v1.ScaleStatus{Phase: ScaleDraining, Server: server, TaskID: tid}
+		r.event(kc, corev1.EventTypeNormal, "DrainStarted", "draining "+server+" before its pod is removed")
 		return RequeueWaiting, nil
 	case ScaleDraining:
 		state, msg, err := cl.Task(ctx, o.leader, o.bearer, st.Scale.TaskID)
 		if err != nil {
-			return RequeueWaiting, nil
+			return r.drainWaiting(ctx, kc, "the task of the drain cannot be read: "+err.Error()), nil
 		}
 		switch state {
 		case "done":
-			if inCatalog[server] {
-				// The task ended but the server is still listed: wait for the next read.
+			if !inCatalog[server] {
+				st.Scale.Phase = ScaleDrained
+				return 0, r.finishScale(ctx, kc, server)
+			}
+			// The task ended and the server is still listed: the manager restarted between the end
+			// of the drain and the removal (openapi: removeWhenDone). The server holds no data now;
+			// removing it moves none (removeServer is on the closed table).
+			if catalogStatus(o.servers, server) == "draining" {
+				if _, err := cl.RemoveServer(ctx, o.leader, o.bearer, server); err != nil {
+					return r.drainWaiting(ctx, kc, "the drain ended and the removal of "+server+" is refused: "+err.Error()), nil
+				}
+				r.progress(ctx, kc, "DrainRemoving", "the drain of "+server+" ended; the server is being removed")
 				return RequeueWaiting, nil
 			}
-			st.Scale.Phase = ScaleDrained
-			return 0, r.finishScale(ctx, kc)
+			return r.drainWaiting(ctx, kc, "the drain of "+server+" ended and the server is listed as "+catalogStatus(o.servers, server)), nil
 		case "failed":
 			st.Scale.Phase = ScaleFailed
 			r.setBlocked(kc, v1.ReasonScaleBlocked, fmt.Sprintf("the drain of %s failed: %s; the server stays draining and a person decides (cancel it or acknowledge in the console)", server, msg))
 			return RequeueBlocked, nil
 		}
-		return RequeueWaiting, nil
+		return r.drainWaiting(ctx, kc, "the task of the drain is "+state), nil
 	case ScaleDrained:
-		return 0, r.finishScale(ctx, kc)
+		return 0, r.finishScale(ctx, kc, server)
 	case ScaleFailed:
 		r.setBlocked(kc, v1.ReasonScaleBlocked, fmt.Sprintf("the drain of %s failed and the operator does not retry by itself; a person decides", server))
 		return RequeueBlocked, nil
@@ -546,21 +630,82 @@ func (r *Reconciler) scaleDown(ctx context.Context, kc *v1.KingresCluster, cl Cl
 	return RequeueWaiting, nil
 }
 
-// finishScale lowers the replicas by one, after the drain has finished and the
-// server is out of the catalog; the claim stays (K4).
-func (r *Reconciler) finishScale(ctx context.Context, kc *v1.KingresCluster) error {
-	var sts appsv1.StatefulSet
-	if err := r.Get(ctx, client.ObjectKey{Namespace: kc.Namespace, Name: kc.Name}, &sts); err != nil {
+func catalogStatus(s []formation.ServerInfo, id string) string {
+	for _, x := range s {
+		if x.ID == id {
+			return x.Status
+		}
+	}
+	return ""
+}
+
+// ordinalOf is n of the server id <name>-<n>.<headless>.<ns>.svc, or -1.
+func ordinalOf(name, server string) int {
+	rest, ok := strings.CutPrefix(server, name+"-")
+	if !ok {
+		return -1
+	}
+	n, _, _ := strings.Cut(rest, ".")
+	i, err := strconv.Atoi(n)
+	if err != nil || i < 0 {
+		return -1
+	}
+	return i
+}
+
+// finishScale lowers the replicas by one after the drain of server has finished and
+// the server is out of the catalog; the claim stays (K4). It is safe to repeat and
+// to run against a stale cache (review H1):
+//
+//  1. the step is written to the status first, and read back without the cache: the
+//     replicas are lowered only when the persisted status says that this server was
+//     drained;
+//  2. the StatefulSet is read without the cache, and lowered only when its replicas
+//     are exactly the ordinal of this server plus one, so the server is the top one.
+//     When they are not (an earlier pass lowered them and its status write failed),
+//     the step is done and only the status is cleared;
+//  3. the update carries the resourceVersion of the read, so a change in between is a
+//     conflict and not a second lowering.
+func (r *Reconciler) finishScale(ctx context.Context, kc *v1.KingresCluster, server string) error {
+	ord := ordinalOf(kc.Name, server)
+	key := client.ObjectKeyFromObject(kc)
+
+	// 1. Persist the step.
+	var cur v1.KingresCluster
+	if err := r.reader().Get(ctx, key, &cur); err != nil {
 		return err
 	}
-	if sts.Spec.Replicas != nil && *sts.Spec.Replicas > 1 {
-		n := *sts.Spec.Replicas - 1
+	if cur.Status.Scale.Phase != ScaleDrained || cur.Status.Scale.Server != server {
+		kc.Status.Scale.Phase, kc.Status.Scale.Server = ScaleDrained, server
+		if err := r.Status().Update(ctx, kc); err != nil {
+			return fmt.Errorf("writing the scale step before lowering the replicas: %w", err)
+		}
+		if err := r.reader().Get(ctx, key, &cur); err != nil {
+			return err
+		}
+		if cur.Status.Scale.Phase != ScaleDrained || cur.Status.Scale.Server != server {
+			return errors.New("the scale step is not in the stored status yet: the replicas are not lowered")
+		}
+	}
+
+	// 2 and 3. The StatefulSet.
+	var sts appsv1.StatefulSet
+	if err := r.reader().Get(ctx, client.ObjectKey{Namespace: kc.Namespace, Name: kc.Name}, &sts); err != nil {
+		return err
+	}
+	if ord >= 1 && sts.Spec.Replicas != nil && int(*sts.Spec.Replicas) == ord+1 {
+		n := int32(ord) //nolint:gosec // an ordinal of a pod
 		sts.Spec.Replicas = &n
 		if err := r.Update(ctx, &sts); err != nil {
 			return err
 		}
-		kc.Status.OrphanedVolumes = r.orphans(ctx, kc, int(n))
+		r.event(kc, corev1.EventTypeNormal, "ScaledDown", fmt.Sprintf("%s was drained and removed; the replicas are now %d; its volume claim stays", server, n))
 	}
+	live := 0
+	if sts.Spec.Replicas != nil {
+		live = int(*sts.Spec.Replicas)
+	}
+	kc.Status.OrphanedVolumes = r.orphans(ctx, kc, live)
 	kc.Status.Scale = v1.ScaleStatus{}
 	return nil
 }
@@ -588,24 +733,32 @@ func (r *Reconciler) orphans(ctx context.Context, kc *v1.KingresCluster, replica
 // ---------------------------------------------------------------------------
 // The budget (design R6).
 
-// togglePDB sets maxUnavailable to 0 while the cluster is not healthy or a scale
-// or an update runs, and to 1 otherwise, for a bounded time: a state that only a
-// person can resolve holds the budget at 0 for HoldBound, then the status says
-// PdbOverrideNeeded and it goes back to 1.
+// togglePDB sets maxUnavailable to 0 while the cluster is not healthy or a scale,
+// an update, a failover or a rebalance is not idle, and to 1 otherwise, for a
+// bounded time: a state that only a person can resolve holds the budget at 0 for
+// HoldBound, then the status says PdbOverrideNeeded, an event says so, and the
+// budget goes back to 1. That return is decided (R6): a budget that stays at 0
+// also blocks the node drains of a managed Kubernetes upgrade and the autoscaler.
+// It means that a voluntary eviction of another pod can now be allowed while a
+// server is still down.
 func (r *Reconciler) togglePDB(ctx context.Context, kc *v1.KingresCluster, o *observation) error {
-	busy := o.activity.Failover == "running" || o.activity.Rebalance == "running" || kc.Status.Scale.Phase != "" || updateRunning(kc)
+	busy := o.busy || kc.Status.Scale.Phase != "" || updateRunning(kc)
 	want := builder.PDBMaxUnavailable(o.healthy, busy)
 	override := false
-	if want == 0 {
+	if want == 0 && !busy {
 		if c := meta.FindStatusCondition(kc.Status.Conditions, v1.ConditionHealthy); c != nil && c.Status == metav1.ConditionFalse &&
-			r.now().Sub(c.LastTransitionTime.Time) > HoldBound && !busy {
-			r.setCondition(kc, v1.ConditionPdbOverride, metav1.ConditionTrue, "HoldExpired",
-				"the cluster has not been healthy for a while and only a person can resolve it: the budget is back at 1 so that node drains are not blocked for ever; delete the budget to override it by hand")
-			want = 1
-			override = true
+			r.now().Sub(c.LastTransitionTime.Time) > HoldBound {
+			override, want = true, 1
 		}
 	}
-	if !override {
+	if override {
+		prev := meta.FindStatusCondition(kc.Status.Conditions, v1.ConditionPdbOverride)
+		msg := "the cluster has not been healthy for " + HoldBound.String() + " and nothing the operator knows can resolve it: the disruption budget is back at 1, so a node drain or an eviction of another pod is now allowed although a server is still down and can take the cluster below a majority. Fix the cause, or delete the budget to take the decision by hand (design R6)"
+		r.setCondition(kc, v1.ConditionPdbOverride, metav1.ConditionTrue, "HoldExpired", msg)
+		if prev == nil || prev.Status != metav1.ConditionTrue {
+			r.event(kc, corev1.EventTypeWarning, "PdbOverrideNeeded", msg)
+		}
+	} else {
 		meta.RemoveStatusCondition(&kc.Status.Conditions, v1.ConditionPdbOverride)
 	}
 	var pdb policyv1.PodDisruptionBudget

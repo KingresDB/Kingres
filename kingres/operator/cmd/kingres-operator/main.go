@@ -58,6 +58,7 @@ func runManager(args []string) int {
 	probeAddr := fs.String("health-probe-bind-address", ":8081", "address of /healthz and /readyz")
 	leaderElect := fs.Bool("leader-elect", true, "elect a leader so that two replicas never work at once (16.3)")
 	namespace := fs.String("leader-election-namespace", "", "namespace of the leader election Lease")
+	opNS := fs.String("operator-namespace", os.Getenv("POD_NAMESPACE"), "the namespace of the operator's own pods: the network policy of a cluster admits them from there")
 	watch := fs.String("watch-namespaces", "", "comma-separated namespaces to watch (default: all the operator may see; the chart sets them)")
 	_ = fs.Parse(args)
 
@@ -113,7 +114,8 @@ func runManager(args []string) int {
 		return string(b), err
 	}
 	r := &controller.Reconciler{Client: mgr.GetClient(), Scheme: scheme, Upgrade: upgrade.Unsupported{},
-		Connect: controller.NewConnector(mgr.GetClient(), mgr.GetAPIReader(), logs)}
+		Connect: controller.NewConnector(mgr.GetClient(), mgr.GetAPIReader(), logs),
+		Reader:  mgr.GetAPIReader(), Recorder: mgr.GetEventRecorderFor("kingres-operator"), OperatorNamespace: *opNS}
 	if err := r.SetupWithManager(mgr); err != nil {
 		setup.Error(err, "controller")
 		return 1

@@ -74,6 +74,13 @@ func (r *Reconciler) ensureAuthSecrets(ctx context.Context, kc *v1.KingresCluste
 		if strings.HasSuffix(w.name, "-admin-bootstrap") && kc.FormationComplete() {
 			continue
 		}
+		// The operator's own account and the formation key of a formed cluster are not made
+		// again (review M3): a new password would not be the one of the account in the cluster,
+		// and the operator would be locked out; a new key would not match a server that is
+		// added later. The person restores them.
+		if kc.FormationComplete() {
+			return &ErrSecretMissing{Name: w.name, Hint: secretHint(w.name)}
+		}
 		data, err := w.data()
 		if err != nil {
 			return err
@@ -107,4 +114,19 @@ func (r *Reconciler) dropBootstrapSecret(ctx context.Context, kc *v1.KingresClus
 		return nil
 	}
 	return client.IgnoreNotFound(r.Delete(ctx, &s))
+}
+
+// ErrSecretMissing is returned when a Secret that the operator must not make again
+// (the cluster is formed) is gone.
+type ErrSecretMissing struct{ Name, Hint string }
+
+func (e *ErrSecretMissing) Error() string {
+	return fmt.Sprintf("the Secret %s is missing and the cluster is formed, so the operator does not make it again: %s", e.Name, e.Hint)
+}
+
+func secretHint(name string) string {
+	if strings.HasSuffix(name, "-operator") {
+		return "put back the password of the account k8s_operator (key password), or reset that account in the console with the password of a new Secret of this name"
+	}
+	return "put back the formation key (key key): a server that is added later derives its setup token from it"
 }

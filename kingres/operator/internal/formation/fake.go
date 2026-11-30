@@ -66,6 +66,10 @@ type Fake struct {
 	DrainTicks     int // polls of Task before a drain ends
 	drains         map[int64]*drain
 	Drains         []string // servers a drain was started for
+	Removed        []string // servers removed by RemoveServer
+	RemoveErr      error
+	ForgetSessions bool // the next use of the operator token is a 401
+	StuckDrain     bool // a drain task ends but the server stays listed (the manager restarted)
 
 	Calls   map[string]int
 	Count   int
@@ -283,7 +287,7 @@ func (f *Fake) ListServers(_ context.Context, _, bearer string) ([]string, error
 	if err := f.tick("listServers"); err != nil {
 		return nil, err
 	}
-	if bearer != "operator-token" {
+	if !f.okBearer(bearer) {
 		return nil, errors.New("401")
 	}
 	var ids []string
@@ -298,7 +302,7 @@ func (f *Fake) AddServer(_ context.Context, leader, bearer, address, token, pin 
 		return 0, err
 	}
 	id := strings.TrimSuffix(address, ":8091")
-	if bearer != "operator-token" {
+	if !f.okBearer(bearer) {
 		return 0, errors.New("401")
 	}
 	if pin != f.Pins[id] {
@@ -329,6 +333,9 @@ func (f *Fake) Task(_ context.Context, _, _ string, id int64) (string, string, e
 		if !d.done {
 			d.done = true
 			// A server that is removed resets itself and gets a new token that nobody knows (F18).
+			if f.StuckDrain {
+				return "done", "", nil
+			}
 			delete(f.Catalog, d.server)
 			f.State[d.server] = "uninitialized"
 			f.ClusterID[d.server] = ""
@@ -373,7 +380,7 @@ func (f *Fake) Servers(_ context.Context, _, bearer string) ([]ServerInfo, error
 	if err := f.tick("servers"); err != nil {
 		return nil, err
 	}
-	if bearer != "operator-token" {
+	if !f.okBearer(bearer) {
 		return nil, errors.New("401")
 	}
 	var ids []string
@@ -459,3 +466,37 @@ var (
 	_ Remote = (*Fake)(nil)
 	_ K8s    = (*Fake)(nil)
 )
+
+// RemoveServer removes a server that was drained but is still listed (the manager
+// restarted between the end of the drain and the removal).
+func (f *Fake) RemoveServer(_ context.Context, _, _, server string) (int64, error) {
+	if err := f.tick("removeServer"); err != nil {
+		return 0, err
+	}
+	if _, ok := f.Catalog[server]; !ok {
+		return 0, ErrNotFound
+	}
+	if f.RemoveErr != nil {
+		return 0, f.RemoveErr
+	}
+	delete(f.Catalog, server)
+	f.State[server] = "uninitialized"
+	f.ClusterID[server] = ""
+	f.Tasks[server] = nil
+	f.Tokens[server] = "reset-" + server
+	f.Removed = append(f.Removed, server)
+	f.NextTask++
+	f.TaskState[f.NextTask] = "done"
+	return f.NextTask, nil
+}
+
+// okBearer is the token that Login gives the operator's account, valid while the
+// account exists in the cluster.
+func (f *Fake) okBearer(b string) bool {
+	if f.ForgetSessions && b == "operator-token" {
+		// The server restarted and forgot the session: one 401, then a new login is good.
+		f.ForgetSessions = false
+		return false
+	}
+	return b == "operator-token" && f.Roles[OperatorUser]
+}
