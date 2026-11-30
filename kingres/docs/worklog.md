@@ -7,6 +7,13 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-11-30 (branch p18-anchors): merge of release 0.2.0 and the places of the placeholders
+
+### What was done
+
+- The main branch at 3e5c5da47d (release 0.2.0) is merged; conflicts were only in the status table of `README.md` and in the phase 18 section of `architecture.md` (both sides kept: the owner's decision L2, task 1 ships in 0.2.1, and the statement that task 1 is built).
+- **Placeholders, all the places to change at landing.** Contract `0.37.0`: the one constant `ContractRevision` in `control-plane/internal/ops/dbexport_build.go` (the test `TestContractRevisionIsTheVersionOfTheContract` ties it to `api/openapi.yaml` `info.version`); `api/openapi.yaml` (`info.version` and the sentences "Added in 0.37.0" and "implemented since 0.37.0" of seven operations); `web/src/api/schema.d.ts` (regenerated: `npm run api:generate`); `api/scripts/check-contract.mjs` (the table entry `'0.37.0'`, the `info.version` check, the rules block "0.37.0 rules"); `api/README.md` (the heading and the sentence on the version); `control-plane/README.md` (the revision sentence); the counts tables of `web/tests/contract-0-4.test.ts`, `web/tests/ledger-0-11.test.ts`, `web/tests/kind-labels.test.ts` and the file `web/tests/ledger-checks-0-37.test.ts`; comments in `web/src/api/{endpoints,queries,types}.ts`, `web/src/mocks/ledger-data.ts`, the five `web/src/components/ledger` and `web/src/lib/ledger-checks.ts` files, `control-plane/internal/{api/ledgercheck.go,ledgeraudit/audit.go,ops/ledger_checks.go}`; `CHANGELOG.md`, `README.md` row 18, ADR 0040, `docs/worklog.md`. Migration `0070`: the file `control-plane/internal/sysdb/migrations/0070_ledger_checks.sql` (rename), and the mentions in `ledgeraudit/pgstore.go`, `ledgeraudit/store.go`, `ledgerreport/report.go`, `control-plane/README.md`, ADR 0040 and the worklog (the error text of the start check names "migration 0070" too).
+
 ## 2026-11-30 (branch p18-anchors): the third review of phase 18 task 1, four lows fixed
 
 ### What was done
