@@ -156,20 +156,38 @@ func VKey(pub ed25519.PublicKey) string {
 // Sign makes the signed note of text under KeyName: the text, a blank line and
 // one signature line. text must be what ParseSums accepts.
 func Sign(priv ed25519.PrivateKey, text []byte) ([]byte, error) {
-	if len(priv) != ed25519.PrivateKeySize {
-		return nil, errors.New("the private key is not an Ed25519 key")
+	return SignAll([]ed25519.PrivateKey{priv}, text)
+}
+
+// SignAll makes the signed note of text with every key given: the text, a blank line and one signature line for each key, in the order of the keys. A release that is
+// signed with the old and the new key during a rotation (ADR 0039) is verified by a program that trusts either of them. The same key twice, or no key, is refused.
+func SignAll(privs []ed25519.PrivateKey, text []byte) ([]byte, error) {
+	if len(privs) == 0 {
+		return nil, errors.New("no signing key")
 	}
 	if _, err := ParseSums(text); err != nil {
 		return nil, err
 	}
-	pub := priv.Public().(ed25519.PublicKey)
-	sig := ed25519.Sign(priv, text)
-	line := make([]byte, 4, 4+len(sig))
-	binary.BigEndian.PutUint32(line, signednote.KeyID(KeyName, pub))
-	line = append(line, sig...)
 	var b bytes.Buffer
 	b.Write(text)
-	b.WriteString("\n— " + KeyName + " " + base64.StdEncoding.EncodeToString(line) + "\n")
+	b.WriteString("\n")
+	seen := map[uint32]bool{}
+	for _, priv := range privs {
+		if len(priv) != ed25519.PrivateKeySize {
+			return nil, errors.New("the private key is not an Ed25519 key")
+		}
+		pub := priv.Public().(ed25519.PublicKey)
+		id := signednote.KeyID(KeyName, pub)
+		if seen[id] {
+			return nil, errors.New("the same key is given twice")
+		}
+		seen[id] = true
+		sig := ed25519.Sign(priv, text)
+		line := make([]byte, 4, 4+len(sig))
+		binary.BigEndian.PutUint32(line, id)
+		line = append(line, sig...)
+		b.WriteString("— " + KeyName + " " + base64.StdEncoding.EncodeToString(line) + "\n")
+	}
 	return b.Bytes(), nil
 }
 

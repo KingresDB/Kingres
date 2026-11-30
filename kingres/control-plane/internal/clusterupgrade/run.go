@@ -1,0 +1,338 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 RooyeKhat Media Co
+
+package clusterupgrade
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
+)
+
+// The names of the steps. FROZEN (see the package comment): the per-server names are these words followed by " server " and the server id.
+const (
+	StepPreflight        = "Preflight"
+	StepReceive          = "Receive and verify on server "
+	StepRestorePoint     = "Take a restore point"
+	StepRoutingOff       = "Switch the routing settings off"
+	StepInstall          = "Install on server "
+	StepWait             = "Wait for server "
+	StepMigrate          = "Migrate the system database"
+	StepExtensions       = "Update the extensions"
+	StepRoutingBack      = "Switch the routing settings back"
+	StepVisibility       = "Restore the atomic visibility modes"
+	StepPrimaries        = "Restore the preferred primaries"
+	StepFinalCheck       = "Final check"
+	StepCleanStore       = "Clean the store"
+	markCommittedPrefix  = "committed:"
+	committedNote        = "The upgrade has passed the point of no return: the extensions are being updated. It is paused, not failed and not undone. Resume it, or end it with the cancel of the upgrade, which only records a note."
+	committedCanceled    = "The upgrade was abandoned after the point of no return. Nothing was undone: the servers are at the new version and the extensions may be partly updated. The state of the cluster stays mixed until the versions agree and the check is clean."
+	unfixableTimeoutText = "did not come back"
+)
+
+// StepNames is the frozen step list for an input, in order: Preflight, one "Receive and verify" for every server, the restore point, the routing settings off, an
+// "Install" and a "Wait" for every server in the order of the input, and then the tail.
+func StepNames(in Input) []string {
+	names := []string{StepPreflight}
+	for _, s := range in.Servers {
+		names = append(names, StepReceive+s.ID)
+	}
+	names = append(names, StepRestorePoint, StepRoutingOff)
+	for _, s := range in.Servers {
+		names = append(names, StepInstall+s.ID, StepWait+s.ID)
+	}
+	return append(names, StepMigrate, StepExtensions, StepRoutingBack, StepVisibility, StepPrimaries, StepFinalCheck, StepCleanStore)
+}
+
+// Definition builds the definition of the task kind. The steps depend on the input only (the same input gives the same list), as the engine requires of a Dynamic
+// definition.
+func Definition(d Deps) task.Definition {
+	if d.Timing == (Timing{}) {
+		d.Timing = DefaultTiming()
+	}
+	if d.Clock.Now == nil || d.Clock.Sleep == nil {
+		d.Clock = RealClock()
+	}
+	return task.Definition{
+		Kind: Kind,
+		Dynamic: func(raw json.RawMessage) ([]task.Step, error) {
+			in, err := ParseInput(raw)
+			if err != nil {
+				return nil, err
+			}
+			return (&run{d: d, in: in}).steps(), nil
+		},
+		// A cancel that comes after the point of no return pauses the task instead of ending it (Committed); before it the cancel ends the run, and the REST
+		// layer decides what the cluster state is (it stays mixed once a server was installed). OnFail touches nothing.
+		Committed:    committed,
+		CanceledNote: func(context.Context, task.Task) string { return committedCanceled },
+	}
+}
+
+// ParseInput reads and validates the input of a task.
+func ParseInput(raw json.RawMessage) (Input, error) {
+	var in Input
+	if err := json.Unmarshal(raw, &in); err != nil {
+		return in, fmt.Errorf("the input of the upgrade is not valid: %w", err)
+	}
+	return in, in.Validate()
+}
+
+// committed is the guard of the engine: a run whose mark says that the extension update began is never failed or cancelled by the engine.
+func committed(t task.Task) (string, bool) {
+	if strings.HasPrefix(t.Mark, markCommittedPrefix) || t.Mark == task.MarkUnreadable {
+		return committedNote, true
+	}
+	return "", false
+}
+
+// run is the state of one run of the step list: the input and the dependencies. It has no state of its own that survives a step; what has to is in the cluster or in
+// the task's mark.
+type run struct {
+	d  Deps
+	in Input
+}
+
+func (r *run) steps() []task.Step {
+	var out []task.Step
+	add := func(name string, f func(ctx context.Context, env *task.Env) error) {
+		out = append(out, task.Step{Name: name, Run: f})
+	}
+	add(StepPreflight, r.preflight)
+	for _, s := range r.in.Servers {
+		s := s
+		add(StepReceive+s.ID, func(ctx context.Context, env *task.Env) error { return r.receive(ctx, env, s) })
+	}
+	add(StepRestorePoint, func(ctx context.Context, env *task.Env) error { return r.d.Cluster.RestorePoint(ctx) })
+	add(StepRoutingOff, func(ctx context.Context, env *task.Env) error { return r.d.Cluster.SwitchRoutingOff(ctx, r.in) })
+	for i, s := range r.in.Servers {
+		i, s := i, s
+		add(StepInstall+s.ID, func(ctx context.Context, env *task.Env) error { return r.install(ctx, env, i, s) })
+		add(StepWait+s.ID, func(ctx context.Context, env *task.Env) error { return r.wait(ctx, env, s) })
+	}
+	add(StepMigrate, r.migrate)
+	add(StepExtensions, r.extensions)
+	add(StepRoutingBack, func(ctx context.Context, env *task.Env) error { return r.d.Cluster.RestoreRouting(ctx) })
+	add(StepVisibility, r.visibility)
+	add(StepPrimaries, r.primaries)
+	add(StepFinalCheck, r.finalCheck)
+	add(StepCleanStore, func(ctx context.Context, env *task.Env) error { return r.d.Cluster.CleanStore(ctx) })
+	return out
+}
+
+// preflight is step 1: the checks again, now authoritative, and the audit event of the start. A blocked check ends the run before anything was done.
+func (r *run) preflight(ctx context.Context, env *task.Env) error {
+	checks, err := r.d.Cluster.Preflight(ctx, r.in)
+	if err != nil {
+		return fmt.Errorf("the preflight could not run: %w", err)
+	}
+	var blocked []string
+	for _, c := range checks {
+		if c.Status == CheckBlocked {
+			blocked = append(blocked, c.ID+": "+c.Reason)
+		}
+	}
+	if len(blocked) > 0 {
+		return fail(CodeBlocked, "the preflight blocks the upgrade: %s", strings.Join(blocked, "; "))
+	}
+	return r.d.Cluster.RecordStart(ctx, env.Task.ID, r.in)
+}
+
+// receive is the verification of the set on one server. Nothing is installed; a refusal stops the run before the first install.
+func (r *run) receive(ctx context.Context, env *task.Env, s Server) error {
+	return r.helperCall(ctx, s, func() error { return r.d.Cluster.Verify(ctx, s) })
+}
+
+// helperCall calls the helper and applies the rules of the design to its refusals (section 9, "what the console and the task do with the refusals of the copy
+// phase"): E_BUSY and E_TIMEOUT are waited out, asked again after a doubling delay at most Tries times, and then the run pauses; E_HASH is a damaged file and ends the run
+// with a code of its own; a refusal that an operator fixes on the server pauses the run with the reason; any other refusal ends the run. An error that is not a refusal
+// of the helper (a transport error) is returned to the caller, which decides.
+func (r *run) helperCall(ctx context.Context, s Server, call func() error) error {
+	delay := r.d.Timing.BackoffStart
+	for try := 1; ; try++ {
+		err := call()
+		if err == nil {
+			return nil
+		}
+		he, ok := asHelper(err)
+		if !ok {
+			return err
+		}
+		switch {
+		case he.Code == CodeHash:
+			return fail(CodeHashMismatch, "a file of the set of server %s is damaged in the store (%s): fetch or upload the release again; nothing was installed", s.ID, he.Msg)
+		case retryable[he.Code]:
+			if try >= r.d.Timing.Tries {
+				return task.Pause(fmt.Sprintf("the helper of server %s is %s after %d tries (%s: %s). Resume the run when it is free.", s.ID, busyWords(he.Code), try, he.Code, he.Msg))
+			}
+			if err := r.d.Clock.Sleep(ctx, delay); err != nil {
+				return err
+			}
+			if delay *= 2; delay > r.d.Timing.BackoffMax {
+				delay = r.d.Timing.BackoffMax
+			}
+		case operatorFixable[he.Code]:
+			return task.Pause(fmt.Sprintf("the helper of server %s refused (%s): %s. Fix it on the server, then resume the run.", s.ID, he.Code, he.Msg))
+		default:
+			return fail(CodeInstallFailed, "%s", he.Error())
+		}
+	}
+}
+
+func busyWords(code string) string {
+	if code == CodeTimeout {
+		return "too slow to copy a file (the store of the server may be slow or the file damaged)"
+	}
+	return "busy copying files"
+}
+
+// install is the install on one server. A step first asks the helper for the state of its key: done skips the install, running waits (the leader's own install restarts the
+// kingresd that asks), interrupted pauses with the instruction, anything else starts the install. The state of the cluster becomes mixed before the first install.
+func (r *run) install(ctx context.Context, env *task.Env, position int, s Server) error {
+	key := RequestKey(env.Task.ID, position, s.ID)
+	var st string
+	if err := r.helperCall(ctx, s, func() (e error) { st, e = r.d.Cluster.InstallStatus(ctx, s, key); return e }); err != nil {
+		return fmt.Errorf("asking server %s about its install: %w", s.ID, err)
+	}
+	switch st {
+	case InstallDone:
+		return nil
+	case InstallRunning:
+		return r.awaitInstall(ctx, s, key)
+	case InstallInterrupted:
+		return task.Pause(fmt.Sprintf("the install on server %s was interrupted. Run `kingres-upgrade-helper recover` as root on that server, then resume the run.", s.ID))
+	}
+	// A server that is stopped on purpose is not started, and not upgraded behind the operator's back: the run waits for the operator.
+	h, herr := r.d.Cluster.Observe(ctx, s)
+	if herr == nil && h.StoppedOnPurpose {
+		return task.Pause(fmt.Sprintf("server %s is stopped on purpose. An upgrade does not start it. Start it, then resume the run.", s.ID))
+	}
+	if err := r.d.Cluster.MarkMixed(ctx, r.in.Version); err != nil {
+		return fmt.Errorf("recording the state of the cluster: %w", err)
+	}
+	if err := r.helperCall(ctx, s, func() error { return r.d.Cluster.Install(ctx, s, key) }); err != nil {
+		var pe *task.PauseError
+		var fe *failure
+		if errors.As(err, &pe) || errors.As(err, &fe) {
+			return err
+		}
+		// Not a refusal: the call broke (the leader's own server restarts the kingresd that asked). The helper goes on without it; its state says what happened.
+	}
+	return r.awaitInstall(ctx, s, key)
+}
+
+// awaitInstall polls the state of the key until the install ends.
+func (r *run) awaitInstall(ctx context.Context, s Server, key string) error {
+	deadline := r.d.Clock.Now().Add(r.d.Timing.WaitTimeout)
+	for {
+		st, err := r.d.Cluster.InstallStatus(ctx, s, key)
+		if err == nil {
+			switch st {
+			case InstallDone:
+				return nil
+			case InstallInterrupted:
+				return task.Pause(fmt.Sprintf("the install on server %s was interrupted. Run `kingres-upgrade-helper recover` as root on that server, then resume the run.", s.ID))
+			case InstallFailed:
+				return fail(CodeInstallFailed, "the install on server %s failed; see the install log of its helper", s.ID)
+			}
+		} else if he, ok := asHelper(err); ok && !retryable[he.Code] {
+			return fail(CodeInstallFailed, "%s", he.Error())
+		}
+		if !r.d.Clock.Now().Before(deadline) {
+			return task.Pause(fmt.Sprintf("the install on server %s has not ended after %s. Look at its helper, then resume the run.", s.ID, r.d.Timing.WaitTimeout))
+		}
+		if err := r.d.Clock.Sleep(ctx, r.d.Timing.Poll); err != nil {
+			return err
+		}
+	}
+}
+
+// wait is the step after an install: the server is back as the design requires (every instance running, the standbys in sync, its kingresd at the target, its leases held),
+// read from the server. A server that was stopped on purpose is never started: the run pauses.
+func (r *run) wait(ctx context.Context, env *task.Env, s Server) error {
+	deadline := r.d.Clock.Now().Add(r.d.Timing.WaitTimeout)
+	last := ""
+	for {
+		h, err := r.d.Cluster.Observe(ctx, s)
+		switch {
+		case err != nil:
+			last = err.Error()
+		case h.StoppedOnPurpose:
+			return task.Pause(fmt.Sprintf("server %s is stopped on purpose. An upgrade does not start it. Start it, then resume the run.", s.ID))
+		case h.Ready():
+			return nil
+		default:
+			last = h.Detail
+		}
+		if last != "" {
+			_ = env.SetDetail(ctx, fmt.Sprintf("waiting for server %s: %s", s.ID, last))
+		}
+		if !r.d.Clock.Now().Before(deadline) {
+			return task.Pause(fmt.Sprintf("server %s %s within %s (%s). The next server is not touched. Look at it, then resume the run.", s.ID, unfixableTimeoutText, r.d.Timing.WaitTimeout, last))
+		}
+		if err := r.d.Clock.Sleep(ctx, r.d.Timing.Poll); err != nil {
+			return err
+		}
+	}
+}
+
+// migrate is the migration of the system database, after the last install and before any step that uses the new schema, on the current primary of group 0.
+func (r *run) migrate(ctx context.Context, env *task.Env) error {
+	v, err := r.d.Cluster.MigrateSystem(ctx)
+	if err != nil {
+		return fmt.Errorf("migrating the system database: %w", err)
+	}
+	if v != r.in.SysdbVersion {
+		return fail(CodeSchemaMismatch, "the system database is at schema version %d after the migration, the release needs %d", v, r.in.SysdbVersion)
+	}
+	return nil
+}
+
+// extensions marks the point of no return and updates the extensions. The mark is written immediately before the first ALTER EXTENSION, in the same step, and read back;
+// from then on the engine never fails or cancels the task (Committed). A resume finds the mark and goes on: the update is idempotent.
+func (r *run) extensions(ctx context.Context, env *task.Env) error {
+	if !strings.HasPrefix(env.Task.Mark, markCommittedPrefix) {
+		if err := env.SetMark(ctx, markCommittedPrefix+r.in.Version); err != nil {
+			return fmt.Errorf("recording the point of no return: %w", err)
+		}
+	}
+	if err := r.d.Cluster.UpdateExtensions(ctx, r.in); err != nil {
+		return fmt.Errorf("updating the extensions: %w", err)
+	}
+	return nil
+}
+
+// visibility restores the atomic visibility modes, when the start accepted the gap.
+func (r *run) visibility(ctx context.Context, env *task.Env) error {
+	if !r.in.AcceptVisibilityGap {
+		return task.Skip("no database was in an atomic visibility mode above off at the start")
+	}
+	return r.d.Cluster.RestoreVisibility(ctx)
+}
+
+// primaries restores the preferred primaries when a group failed over during the run.
+func (r *run) primaries(ctx context.Context, env *task.Env) error {
+	displaced, err := r.d.Cluster.PrimariesDisplaced(ctx)
+	if err != nil {
+		return fmt.Errorf("reading the primaries: %w", err)
+	}
+	if !displaced {
+		return task.Skip("no group failed over during the run")
+	}
+	return r.d.Cluster.RestorePrimaries(ctx)
+}
+
+// finalCheck reads every server directly and then clears the state of the cluster. A check that fails ends the step with the reason and does not clear the state.
+func (r *run) finalCheck(ctx context.Context, env *task.Env) error {
+	if err := r.d.Cluster.FinalCheck(ctx, r.in); err != nil {
+		return fail(CodeCheckFailed, "the final check failed: %v", err)
+	}
+	if err := r.d.Cluster.ClearMixed(ctx); err != nil {
+		return fmt.Errorf("clearing the state of the cluster: %w", err)
+	}
+	return nil
+}
