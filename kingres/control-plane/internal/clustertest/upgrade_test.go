@@ -110,6 +110,10 @@ func TestUpgradePreflightAgainstARealCluster(t *testing.T) {
 	if checks["P3"].Status != "blocked" || !strings.Contains(checks["P3"].Reason, "not on the server yet") {
 		t.Errorf("P3 before the fetch: %+v", checks["P3"])
 	}
+	// a server that has received nothing has room: its store is on a volume that is read before the directory exists
+	if checks["P8"].Status == "blocked" && strings.Contains(checks["P8"].Reason, "0 bytes free") {
+		t.Errorf("P8 before the fetch reads no space: %+v", checks["P8"])
+	}
 	// the fetch sends each server its files and has its helper verify them
 	body := leader.Expect(202, "POST", "/upgrade/releases/"+r.rel.Spec.Version+"/fetch", nil)
 	task := leader.WaitTaskDone(clustertest.TaskID(body), 5*time.Minute)
@@ -130,6 +134,10 @@ func TestUpgradePreflightAgainstARealCluster(t *testing.T) {
 		}
 	}
 	t.Logf("startable: %v", startable)
+	// the groups come from the sharding catalog: this cluster has no standby, so every group is an outage that the start must accept, and P9 names them
+	if checks["P9"].Status != "warning" || !strings.Contains(checks["P9"].Reason, "have no synchronous standby") {
+		t.Errorf("P9 on a cluster without standbys: %+v", checks["P9"])
+	}
 	// a server whose instances were stopped on purpose is named by P1 (the instance state of another server is read over GET /instance/status)
 	r.c.Nodes[2].StopInstance()
 	checks, startable = r.preflight(t)
