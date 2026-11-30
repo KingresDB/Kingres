@@ -98,7 +98,7 @@
 # Test hooks (environment): KINGRES_REL_REPO (the repository, default: the one that
 # holds this script), KINGRES_REL_BUILD_SH, KINGRES_REL_DEB_SH, KINGRES_REL_RPM_SH,
 # KINGRES_REL_IMAGE_SH (replacements of build/build.sh, deb/build-deb.sh,
-# rpm/build-rpm.sh, docker/build-image.sh),
+# rpm/build-rpm.sh, docker/build-image.sh), KINGRES_REL_FETCH_SH (extensions/fetch-sources.sh),
 # KINGRES_REL_DOCKER (the docker command, default docker),
 # KINGRES_REL_TOOL and KINGRES_REL_VERIFY (ready-made kingres-release-tool and
 # kingres-verify programs; default: built with go from kingres/verifier of the commit of
@@ -114,6 +114,7 @@ deb_sh="${KINGRES_REL_DEB_SH:-${pkg}/deb/build-deb.sh}"
 rpm_sh="${KINGRES_REL_RPM_SH:-${pkg}/rpm/build-rpm.sh}"
 image_sh="${KINGRES_REL_IMAGE_SH:-${pkg}/docker/build-image.sh}"
 extract_sh="${KINGRES_REL_EXTRACT_SH:-${pkg}/extensions/extract-from-image.sh}"
+fetch_sh="${KINGRES_REL_FETCH_SH:-${pkg}/extensions/fetch-sources.sh}"
 docker_cmd="${KINGRES_REL_DOCKER:-docker}"
 source_info="${pkg}/build/source-info.sh"
 
@@ -193,6 +194,15 @@ if [ -n "${KINGRES_EXT_ALLOW_UNPINNED:-}" ]; then
     gate_fail "KINGRES_EXT_ALLOW_UNPINNED is set in the environment: a release never builds its extensions unpinned (unset it)"
 else
     gate_pass "KINGRES_EXT_ALLOW_UNPINNED is not set"
+fi
+# The builder of an RPM is pinned (rpm/pins) and the extension sources are fetched and checked before the builds: the variables that turn either off are for discovery builds only.
+if [ -n "${KINGRES_RPM_UNPINNED_BUILDER:-}" ]; then
+    gate_fail "KINGRES_RPM_UNPINNED_BUILDER is set in the environment: a release never builds an RPM in an unpinned builder (unset it)"
+else
+    gate_pass "KINGRES_RPM_UNPINNED_BUILDER is not set"
+fi
+if [ "${KINGRES_EXT_FETCH:-1}" = 0 ]; then
+    gate_fail "KINGRES_EXT_FETCH=0 is set in the environment: a release never lets the Docker build download the extension sources (unset it)"
 fi
 # After a build: its BUILD-INFO must not say that the extensions are unpinned.
 refuse_unpinned() { # refuse_unpinned WORKDIR
@@ -638,6 +648,25 @@ fi
 pubkey="$("${rel_tool}" pub --key-file "${key_file}" 2>/dev/null | sed -n 's/^public key:  //p' || true)"
 [ -n "${pubkey}" ] || die "the key file ${key_file} is not a release key (the file that kingres-release-tool keygen made, mode 0600; nothing was built or tagged)"
 printf 'Release key: %s\n' "${pubkey}"
+
+# ---- the source archives of the bundled extensions, before the first build ---------------------------------
+# The pinned archives (the url and the SHA-256 of kingres/extensions/<project>/source.yaml of each commit) are fetched ONCE here into a cache outside the repository
+# (KINGRES_EXT_CACHE, default ${XDG_CACHE_HOME:-$HOME/.cache}/kingres/ext-sources) and checked, so that no build below depends on a download at the moment it runs: the
+# image and RPM builds get them through their build context, the host build of build.sh reads the cache and may not download (KINGRES_EXT_NO_DOWNLOAD=1).  When the
+# network is down and an archive is missing, the release stops here, before anything is built, and says which file to put where (docs/dev/building-extensions.md,
+# "Fetching the sources before the build").
+printf '\n==> the source archives of the bundled extensions\n'
+for m in 18 19; do
+    want="actual${m}"
+    rm -rf "${tmp}/extsrc-${m}"
+    mkdir -p "${tmp}/extsrc-${m}/kingres/extensions"
+    if [ -n "$(g ls-tree --name-only "${!want}" -- kingres/extensions)" ]; then
+        g archive --format=tar "${!want}" kingres/extensions | tar -x -C "${tmp}/extsrc-${m}" || die "cannot take kingres/extensions from the commit of PostgreSQL ${m} (nothing was built or tagged)"
+    fi
+    ext_cache_dir="$("${fetch_sh}" --ext-root "${tmp}/extsrc-${m}/kingres/extensions" --major "${m}" ${KINGRES_EXT_CACHE:+--cache "${KINGRES_EXT_CACHE}"} | tail -n 1)" ||
+        die "the source archives of the bundled extensions for PostgreSQL ${m} are not in the cache and could not be fetched (nothing was built or tagged)"
+done
+export KINGRES_EXT_CACHE="${ext_cache_dir}" KINGRES_EXT_NO_DOWNLOAD=1
 
 # release verify and the sums tool refuse a file above this size (release.MaxFile of kingres/verifier): a file that large is found right after it is
 # built, not after the signing, and the message says why.

@@ -49,7 +49,8 @@ while [ "$#" -gt 0 ]; do
 done
 
 tmp=""
-cleanup() { if [ -n "${tmp}" ]; then rm -rf "${tmp}"; fi; }
+ext_ctx=""
+cleanup() { if [ -n "${ext_ctx}" ]; then rm -rf "${ext_ctx}"; fi; if [ -n "${tmp}" ]; then rm -rf "${tmp}"; fi; }
 trap cleanup EXIT
 if [ -z "${context}" ]; then
     tmp="$(mktemp -d)"
@@ -69,9 +70,24 @@ if [ "${print_tag}" -eq 1 ]; then
     exit 0
 fi
 
+
+# The source archives of the bundled third-party extensions are fetched here, on the host, once and BEFORE the build (extensions/fetch-sources.sh:
+# the URL and the SHA-256 of each come from kingres/extensions/<project>/source.yaml of the context; the cache is KINGRES_EXT_CACHE, default
+# ${XDG_CACHE_HOME:-$HOME/.cache}/kingres/ext-sources), checked, and put into the context as .kingres-ext-cache/<sha256>.tar.gz.  The Docker build
+# downloads nothing for them (EXT_SOURCES=cache) and checks each again.  KINGRES_EXT_FETCH=0 keeps the old behaviour: the build downloads them.
+ext_sources=download
+if [ "${KINGRES_EXT_FETCH:-1}" != 0 ]; then
+    ext_ctx="${context}/.kingres-ext-cache"
+    rm -rf "${ext_ctx}"
+    "${here}/../extensions/fetch-sources.sh" --ext-root "${context}/kingres/extensions" --major "${pg_major}" --stage-to "${ext_ctx}" --quiet >/dev/null ||
+        { echo "$(basename "$0"): the source archives of the bundled extensions could not be fetched and checked; nothing was built (see the message above; KINGRES_EXT_FETCH=0 lets the Docker build download them)" >&2; exit 1; }
+    mkdir -p "${ext_ctx}"
+    ext_sources=cache
+fi
+
 echo "building ${tag}: KingresDB ${version} on PostgreSQL ${pg_version} from ${revision}"
 docker build --file "${context}/kingres/packaging/docker/Dockerfile" \
     --build-arg "VERSION=${version}" --build-arg "PG_VERSION=${pg_version}" \
     --build-arg "PG_MAJOR=${pg_major}" --build-arg "REVISION=${revision}" \
-    --tag "${tag}" "${context}"
+    --build-arg "EXT_SOURCES=${ext_sources}" --tag "${tag}" "${context}"
 echo "built ${tag}"

@@ -56,7 +56,15 @@ ARG KINGRES_EXT_ALLOW_UNPINNED=
 # The unprivileged user that builds and tests the bundled extensions (build.sh runs that step as this user when it is root; KINGRES_EXT_OFFLINE cuts the build from the network where
 # the kernel allows a user namespace).
 RUN useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin kingres-ext
-RUN KINGRES_EXT_BUILD_USER=kingres-ext KINGRES_EXT_OFFLINE=1 KINGRES_BUILD_AS_ROOT=1 bash /src/kingres/packaging/build/build.sh \
+# The source archives of those extensions: with EXT_SOURCES=cache (build-image.sh always says so) they are the files that
+# extensions/fetch-sources.sh fetched and checked on the build host BEFORE this build and that build-image.sh put into the context
+# (.kingres-ext-cache/<sha256>.tar.gz).  The build then downloads nothing for them and stops at once when one is missing, and
+# build-extension.sh checks every archive again (SHA-256, commit, entries) before it extracts it.  EXT_SOURCES=download (the
+# default of a plain "docker build") downloads them here, as before.
+ARG EXT_SOURCES=download
+RUN if [ "${EXT_SOURCES}" = cache ]; then export KINGRES_EXT_CACHE=/src/.kingres-ext-cache KINGRES_EXT_NO_DOWNLOAD=1; \
+    elif [ "${EXT_SOURCES}" != download ]; then echo "EXT_SOURCES must be cache or download" >&2; exit 1; fi \
+ && KINGRES_EXT_BUILD_USER=kingres-ext KINGRES_EXT_OFFLINE=1 KINGRES_BUILD_AS_ROOT=1 bash /src/kingres/packaging/build/build.sh \
         --src /src --work /work --jobs "$(nproc)"
 
 # The identity the caller states (build-image.sh derives it from the same

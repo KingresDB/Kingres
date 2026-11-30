@@ -110,6 +110,13 @@ set -euo pipefail
 mkdir -p "$2"
 echo "extract $1 $2" >>"${KINGRES_TEST_LOG}"
 STUB
+cat >"${stubs}/fetch.sh" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+echo "fetch $*" >>"${KINGRES_TEST_LOG}"
+[ -z "${KINGRES_TEST_FETCH_FAIL:-}" ] || { echo "fetch-sources.sh: error: stand-in: offline" >&2; exit 1; }
+echo "${KINGRES_TEST_CACHE:-/cache-of-the-test}"
+STUB
 cat >"${stubs}/docker" <<'STUB'
 #!/usr/bin/env bash
 case "$1" in
@@ -127,6 +134,7 @@ export KINGRES_REL_DEB_SH="${stubs}/build-deb.sh"
 export KINGRES_REL_RPM_SH="${stubs}/build-rpm.sh"
 export KINGRES_REL_IMAGE_SH="${stubs}/build-image.sh"
 export KINGRES_REL_EXTRACT_SH="${stubs}/extract.sh"
+export KINGRES_REL_FETCH_SH="${stubs}/fetch.sh"
 export KINGRES_REL_DOCKER="${stubs}/docker"
 
 # ---- the signing tools and a throwaway key ---------------------------------------
@@ -624,6 +632,26 @@ rm -f "${KINGRES_TEST_LOG}"
 KINGRES_REL_DOCKER="${stubs}/no-such-docker" release "${good_args[@]}" --out "${run}/o-noimg" --revision 3 --skip-images --skip-rpm --date 2026-11-30
 check_eq "the run without images exits 0" 0 "${rc}"
 check "without images the build gets no extension tree" bash -c "grep -q '^build ' '${KINGRES_TEST_LOG}' && ! grep -q 'prebuilt\|^extract' '${KINGRES_TEST_LOG}'"
+
+# ---- the source archives of the extensions are fetched before the first build ----------------------------------
+note "the source archives of the bundled extensions"
+tg tag -d "kingres-${version}-pg18" "kingres-${version}-pg19" >/dev/null 2>&1 || true
+rm -f "${KINGRES_TEST_LOG}"
+KINGRES_REL_DOCKER="${stubs}/no-such-docker" release "${good_args[@]}" --out "${run}/o-fetch" --revision 5 --skip-images --skip-rpm --date 2026-11-30
+check_eq "the run that fetches the sources exits 0" 0 "${rc}"
+check "the first thing in the log is a fetch, for PostgreSQL 18 and then 19, before any build" bash -c "[ \"\$(grep -c '^fetch' '${KINGRES_TEST_LOG}')\" = 2 ] && [ \"\$(head -1 '${KINGRES_TEST_LOG}' | cut -c1-5)\" = fetch ] && [ \"\$(grep -n '^fetch' '${KINGRES_TEST_LOG}' | tail -1 | cut -d: -f1)\" -lt \"\$(grep -n '^build ' '${KINGRES_TEST_LOG}' | head -1 | cut -d: -f1)\" ]"
+check "each fetch names the extension folder of the commit and the major" bash -c "grep -q -- '--major 18' '${KINGRES_TEST_LOG}' && grep -q -- '--major 19' '${KINGRES_TEST_LOG}' && grep -q -- '--ext-root .*/kingres/extensions' '${KINGRES_TEST_LOG}'"
+rm -f "${KINGRES_TEST_LOG}"
+tg tag -d "kingres-${version}-pg18" "kingres-${version}-pg19" >/dev/null 2>&1 || true
+KINGRES_TEST_FETCH_FAIL=1 KINGRES_REL_DOCKER="${stubs}/no-such-docker" release "${good_args[@]}" --out "${run}/o-fetch2" --revision 6 --skip-images --skip-rpm --date 2026-11-30
+if [ "${rc}" -ne 0 ] && has "could not be fetched" && has "offline"; then pass "refused: an archive cannot be fetched (the message of the fetch is shown)"; else fail "fetch failure: rc ${rc}"; fi
+check "nothing was built after the failed fetch" bash -c "! grep -q '^build \|^deb\|^image' '${KINGRES_TEST_LOG}'"
+check "no tag was made after the failed fetch" no_tags
+rm -f "${KINGRES_TEST_LOG}"; touch "${KINGRES_TEST_LOG}"
+KINGRES_TEST_FETCH_FAIL=1 release "${good_args[@]}" --out "${run}/o-fetch3" --dry-run
+check_eq "a dry run is not stopped by a failing fetch" 0 "${rc}"
+check "a dry run fetches nothing" bash -c "! grep -q '^fetch' '${KINGRES_TEST_LOG}'"
+tg tag -d "kingres-${version}-pg18" "kingres-${version}-pg19" >/dev/null 2>&1 || true
 
 # ---- the platform rule of build.sh for the bundled extensions (skip-platform.sh) -----------------------------
 note "which platforms build the third-party extensions"
