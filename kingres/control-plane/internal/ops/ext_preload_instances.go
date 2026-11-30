@@ -466,7 +466,7 @@ func (o *Ops) stepPreloadRead(ctx context.Context, env *task.Env) error {
 			}
 			if len(copying) > 0 {
 				if time.Now().After(deadline) {
-					return task.Pause(fmt.Sprintf("The list is written and recorded everywhere; %s is still being copied, so it has not been read back. Resume the task when the copy has finished: it then restarts the instance if it came up with the old list.", copying[0].label()))
+					return task.Pause(fmt.Sprintf("The list is written and recorded everywhere; %s is still being copied, so it has not been read back. When the copy has finished, cancel this task and send the same request again: the read back then restarts the instance if it came up with the old list.", copying[0].label()))
 				}
 				_ = env.SetDetail(ctx, fmt.Sprintf("Waiting for the copy of %s.", copying[0].label()))
 				select {

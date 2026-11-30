@@ -8,146 +8,162 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clustertest"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fault"
 )
 
-// INVESTIGATION (not a regression test yet): the preload list is changed right after the cluster is formed, while the standbys of the groups are still being
-// copied. The test records, with times, what the topology, the task, the preload state, check_cluster and the alerts say, and what each standby has loaded.
-func TestPreloadChangeWhileStandbysAreBeingCopied(t *testing.T) {
-	if os.Getenv("KINGRES_TEST_REAL_EXTENSIONS") == "" {
-		t.Skip("REAL-EXTENSION TESTS SKIPPED: investigation test (KINGRES_TEST_REAL_EXTENSIONS=1)")
-	}
-	start := time.Now()
-	lg := func(f string, a ...any) { t.Logf("[+%5.1fs] "+f, append([]any{time.Since(start).Seconds()}, a...)...) }
-	c := clustertest.Form(t, 3)
-	leader := c.Leader()
-	topo := func(when string) {
-		tp := topology(t, leader)
-		var parts []string
-		for g := 0; g < len(c.Nodes); g++ {
-			var s []string
-			for _, v := range tp[g] {
-				s = append(s, fmt.Sprintf("%s:%s/%s", v.server, v.state, v.syncState))
-			}
-			parts = append(parts, fmt.Sprintf("g%d[%s]", g, strings.Join(s, ",")))
-		}
-		lg("topology %s: %s", when, strings.Join(parts, " "))
-	}
-	topo("after Form")
-	// wait until a standby instance runs (its postmaster.pid exists) while the catalog does not list it yet: the window in which an operator can change the list
-	until(t, 5*time.Minute, "a standby instance to run before it is listed", func() bool {
-		for _, n := range c.Nodes {
-			if m, _ := filepath.Glob(filepath.Join(n.DataDir, "instances", "10*", "pgdata", "postmaster.pid")); len(m) > 0 {
-				lg("a standby instance runs on node %d: %v", n.Index, m)
-				return true
-			}
-		}
-		return false
-	})
-	topo("when the first standby instance runs")
-	task := putPreload(t, leader, []string{"pgaudit"}, true)
-	lg("preload task: %v %v", task["state"], task["error"])
-	for _, s := range restartSteps(task) {
-		lg("  restart step: instance %d (%s) on %s: %s", s.instance, s.role, s.server, s.state)
-	}
-	topo("after the preload task")
-	waitStandbys(t, c, 1)
-	topo("after all standbys stream")
+// The standby/preload race (known issue of 0.2.0, fixed in two parts): a standby that is copied while the preload list changes used to come up without the new
+// library, and nothing restarted it. These tests need the files of a release build (KINGRES_TEST_REAL_EXTENSIONS=1): the library is pgaudit.
 
-	// what each instance has loaded and configured
-	_, servers := preloadLists(t, leader)
-	for id, s := range servers {
-		lg("GET /cluster/preload %s: configured=%s running=%s pendingRestart=%v differs=%v", id, strs(s["configured"]), strs(s["running"]), s["pendingRestart"], s["differs"])
+// settledTask waits until the task is done, failed or paused (WaitTask returns for the first two only).
+func settledTask(t *testing.T, n *clustertest.Node, id any, d time.Duration) map[string]any {
+	t.Helper()
+	deadline := time.Now().Add(d)
+	for {
+		st, body := n.Do("GET", fmt.Sprintf("/tasks/%v", id), nil, nil)
+		if st == 200 {
+			switch body["state"] {
+			case "done", "failed", "paused":
+				return body
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("task %v did not settle within %s: %v", id, d, body)
+		}
+		time.Sleep(2 * time.Second)
 	}
-	tp := topology(t, leader)
-	missing := 0
+}
+
+// preloadBehind lists the instances that the state page shows as not as the list is, and the servers that differ.
+func preloadBehind(t *testing.T, leader *clustertest.Node) (behind []string, instances int) {
+	t.Helper()
+	body := leader.Expect(200, "GET", "/cluster/preload", nil)
+	for _, s := range anyList(body["servers"]) {
+		sm := s.(map[string]any)
+		for _, x := range anyList(sm["instances"]) {
+			im := x.(map[string]any)
+			instances++
+			run := strs(im["running"])
+			if im["state"] != "running" || im["pendingRestart"] == true || !strings.Contains(run, "pgaudit") {
+				behind = append(behind, fmt.Sprintf("%v instance %v (%v group %v): %v running=[%s] configured=[%s]", sm["serverId"], im["instanceId"], im["role"], im["shardGroupId"], im["state"], run, strs(im["configured"])))
+			}
+		}
+		if sm["differs"] == true {
+			behind = append(behind, fmt.Sprintf("%v differs", sm["serverId"]))
+		}
+	}
+	return behind, instances
+}
+
+// everyStandbyLoadsPgaudit connects to every standby of every group and reads shared_preload_libraries; it returns how many lack the library.
+func everyStandbyLoadsPgaudit(t *testing.T, c *clustertest.Cluster, lg func(string, ...any)) (missing int) {
+	t.Helper()
+	tp := topology(t, c.Leader())
 	for g, v := range tp {
 		for _, sb := range v {
 			n := nodeOf(c, sb.server)
-			var run, conf string
 			conn, err := tryStandbyConn(n, g, sb.port, "postgres")
 			if err != nil {
 				lg("standby of group %d on %s: %v", g, sb.server, err)
+				missing++
 				continue
 			}
+			var run string
 			_ = conn.QueryRow(context.Background(), `SHOW shared_preload_libraries`).Scan(&run)
-			_ = conn.QueryRow(context.Background(), `SELECT coalesce(string_agg(setting, ','), '') FROM pg_file_settings WHERE name = 'shared_preload_libraries' AND applied`).Scan(&conf)
 			_ = conn.Close(context.Background())
-			lg("standby of group %d on %s: running=%q file=%q", g, sb.server, run, conf)
+			lg("standby of group %d on %s runs %q", g, sb.server, run)
 			if !strings.Contains(run, "pgaudit") {
 				missing++
 			}
 		}
 	}
-	lg("standbys without the library loaded: %d", missing)
+	return missing
+}
 
-	// what the cluster says about it
-	time.Sleep(20 * time.Second)
+// REGRESSION: the preload list is changed right after the cluster is formed, while the first standbys are being created. A request that meets a standby that is
+// being copied is refused with 409 operation_in_progress (the change must wait for the copy); when the standbys stream, the same request is accepted, the task
+// ends done, the state page lists every instance and none is behind, and every standby runs the library.
+func TestPreloadChangeWhileStandbysAreBeingCopied(t *testing.T) {
+	if os.Getenv("KINGRES_TEST_REAL_EXTENSIONS") == "" {
+		t.Skip("REAL-EXTENSION TESTS SKIPPED: the installation of this run has no files of the bundled extensions of a release build (KINGRES_TEST_REAL_EXTENSIONS=1 is not set); the release gate runs this test with it")
+	}
+	start := time.Now()
+	lg := func(f string, a ...any) { t.Logf("[+%5.1fs] "+f, append([]any{time.Since(start).Seconds()}, a...)...) }
+	c := clustertest.Form(t, 3)
+	leader := c.Leader()
 	sc := leader.ServicePG("kingres_system")
-	rows, err := sc.Query(context.Background(), `SELECT t::text FROM kingres.check_cluster() t`)
-	if err != nil {
-		lg("check_cluster: %v", err)
-	} else {
-		for rows.Next() {
-			var a string
-			_ = rows.Scan(&a)
-			lg("check_cluster: %s", a)
+	copying := func() int {
+		var n int
+		if err := sc.QueryRow(context.Background(), `SELECT count(*)::int FROM kingres_cp.standby WHERE state IN ('creating', 'rebuilding')`).Scan(&n); err != nil {
+			return 0
 		}
-		rows.Close()
+		return n
 	}
-	al := leader.Expect(200, "GET", "/alerts", nil)
-	for _, x := range anyList(al["items"]) {
-		m := x.(map[string]any)
-		lg("alert: kind=%v severity=%v state=%v message=%v", m["kind"], m["severity"], m["state"], m["message"])
+	request := map[string]any{"libraries": []string{"pgaudit"}, "restart": true, "acknowledgeDowntime": true}
+	refused := false
+	var body map[string]any
+	for time.Since(start) < 90*time.Second {
+		if copying() == 0 {
+			time.Sleep(500 * time.Millisecond)
+			continue
+		}
+		st, b := leader.Do("PUT", "/cluster/preload", request, nil)
+		lg("PUT /cluster/preload while a standby is being copied: %d %v", st, b["code"])
+		if st == 409 {
+			if b["code"] != "operation_in_progress" {
+				t.Fatalf("the refusal has the code %v: %v", b["code"], b)
+			}
+			if d := fmt.Sprint(b["detail"]); !strings.Contains(d, "standby is being copied") {
+				t.Errorf("the refusal does not say why: %v", d)
+			}
+			refused = true
+		} else if st == 202 { // the copy ended between the two reads: the request was accepted
+			body = b
+		} else {
+			t.Fatalf("PUT /cluster/preload: %d %v", st, b)
+		}
+		break
 	}
-	// the operator's next step, as in the guide: pgaudit.log, then the settings apply on every instance
-	b := cfgApply(t, leader, cfgChange("pgaudit.log", "cluster", "", "write,ddl"))
-	lg("pgaudit.log apply: %v %v", b["state"], b["error"])
-	// the next steps of the guide, as an operator who saw nothing wrong would do them
-	body := leader.Expect(202, "POST", "/databases", map[string]any{"name": "au", "sharding": map[string]any{"enabled": true, "bucketCount": 12}})
-	leader.WaitTaskDone(clustertest.TaskID(body), 4*time.Minute)
-	pl := leader.Expect(200, "POST", "/databases/au/extensions/pgaudit/switch-plan", map[string]any{"state": "on"})
-	lg("plan of pgaudit: allowed=%v blockers=%v", pl["allowed"], blockerCodes(pl))
-	if pl["allowed"] == true {
-		body = leader.Expect(202, "POST", "/databases/au/extensions", map[string]any{"name": "pgaudit"})
-		res := leader.WaitTaskDone(clustertest.TaskID(body), 6*time.Minute)
-		lg("install of pgaudit: %v %v", res["state"], res["error"])
+	if !refused && body == nil {
+		lg("no standby was seen being copied: the refusal is not exercised in this run")
 	}
-	until(t, 4*time.Minute, "the alert evaluation (or give up)", func() bool {
-		al := leader.Expect(200, "GET", "/alerts", nil)
-		for _, x := range anyList(al["items"]) {
-			m := x.(map[string]any)
-			if m["kind"] == "preloadDiffers" || m["kind"] == "extensionDiffers" {
-				lg("alert: kind=%v state=%v message=%v", m["kind"], m["state"], m["message"])
+	waitStandbys(t, c, 1)
+	if body == nil {
+		until(t, 2*time.Minute, "the change of the list to be accepted once every standby streams", func() bool {
+			st, b := leader.Do("PUT", "/cluster/preload", request, nil)
+			if st == 202 {
+				body = b
 				return true
 			}
-		}
-		return time.Since(start) > 330*time.Second
-	})
-	rows, err = sc.Query(context.Background(), `SELECT t::text FROM kingres.check_cluster() t`)
-	if err == nil {
-		for rows.Next() {
-			var a string
-			_ = rows.Scan(&a)
-			lg("check_cluster (later): %s", a)
-		}
-		rows.Close()
+			if st != 409 {
+				t.Fatalf("PUT /cluster/preload: %d %v", st, b)
+			}
+			return false
+		})
 	}
-	if missing > 0 {
-		t.Logf("REPRODUCED: %d standby instance(s) run without the library that the preload task reported as loaded", missing)
+	task := settledTask(t, leader, clustertest.TaskID(body), 10*time.Minute)
+	lg("preload task: %v %v %v", task["state"], task["error"], task["detail"])
+	if task["state"] != "done" {
+		t.Fatalf("the preload change ended %v: %v", task["state"], task["error"])
+	}
+	if behind, n := preloadBehind(t, leader); len(behind) > 0 || n == 0 {
+		t.Fatalf("after the task, %d instances are listed and these are behind: %v", n, behind)
+	}
+	if missing := everyStandbyLoadsPgaudit(t, c, lg); missing > 0 {
+		t.Fatalf("%d standby instance(s) run without the library that the preload task reported as loaded", missing)
 	}
 }
 
-// REGRESSION: a standby that is copied while the preload list changes. A second standby for every group is copied from servers that hold about 400 MB each, and the
-// list is changed while the copies run. A standby whose configuration was rendered AFTER the list was written must have the library (the copy reads the list after
-// pg_basebackup); one rendered before it is the remaining window (the restart order of the task does not name it): it is logged, and the second part of the fix
-// (the read-back of every instance) is what closes it. NOTE: with about 400 MB the copies are over before the preload task writes its list (about 20 s after the
-// request), so this run does not tell the old code from the new (checked: it passes with the old instance/standby.go too); the unit tests in instance/standby_preload_test.go
-// do (they fail on the old code). The test is the end-to-end check that a change of the list during copies leaves every new standby with the library.
+// REGRESSION: a second standby for every group is copied from servers that hold data while the list changes (the copy begins AFTER the request was accepted, so
+// the guard of the request cannot see it): the write of the list meets directories that are being copied (the write used to fail there, and the task ended
+// retryable:false), and the standby that comes up with the list of the moment its configuration was rendered is found by the read back and restarted.
+// The task ends done, or is paused naming a copy that outlasts the wait; after the copy (a paused task is cancelled and the request repeated) every instance of
+// every server runs the new list, and no step ended retryable:false.
 func TestPreloadChangeDuringTheCopyOfAStandby(t *testing.T) {
 	if os.Getenv("KINGRES_TEST_REAL_EXTENSIONS") == "" {
 		t.Skip("REAL-EXTENSION TESTS SKIPPED: the installation of this run has no files of the bundled extensions of a release build (KINGRES_TEST_REAL_EXTENSIONS=1 is not set); the release gate runs this test with it")
@@ -157,14 +173,17 @@ func TestPreloadChangeDuringTheCopyOfAStandby(t *testing.T) {
 	c := clustertest.Form(t, 3)
 	waitStandbys(t, c, 1)
 	leader := c.Leader()
-	for _, n := range c.Nodes { // data to copy: about 400 MB on every server, in steps of 100 MB
+	chunks := 8 // 100 MB each, on every server
+	if v, err := strconv.Atoi(os.Getenv("KINGRES_TEST_BALLAST_CHUNKS")); err == nil && v > 0 {
+		chunks = v
+	}
+	for _, n := range c.Nodes {
 		psExec(t, n, "postgres", `CREATE TABLE ballast (i int, pad text)`)
-		for k := 0; k < 4; k++ {
+		for k := 0; k < chunks; k++ {
 			psExec(t, n, "postgres", `INSERT INTO ballast SELECT g, repeat('x', 1000) FROM generate_series(1, 100000) g`)
 		}
-		lg("ballast on node %d", n.Index)
 	}
-	lg("ballast made")
+	lg("ballast made: %d MB on every server", chunks*100)
 	dirs := func() map[string]bool {
 		out := map[string]bool{}
 		for _, n := range c.Nodes {
@@ -176,49 +195,92 @@ func TestPreloadChangeDuringTheCopyOfAStandby(t *testing.T) {
 		return out
 	}
 	before := dirs()
+	// The write of the list on a server waits 15 s: the write steps then fall into the copy.
+	for _, n := range c.Nodes {
+		n.SetFaults(fault.Spec{PreloadWriteDelaySeconds: 15})
+	}
+	request := map[string]any{"libraries": []string{"pgaudit"}, "restart": true, "acknowledgeDowntime": true}
+	st, body := leader.Do("PUT", "/cluster/preload", request, nil)
+	if st != 202 {
+		t.Fatalf("PUT /cluster/preload: %d %v", st, body)
+	}
+	id := clustertest.TaskID(body)
 	if st, task, _ := leader.DoH("PATCH", "/settings/cluster", map[string]any{"defaultReplicaCount": 2}, map[string]string{"Prefer": "respond-async"}); st != 202 {
 		t.Fatalf("raising the replica count: %d %v", st, task)
 	}
-	until(t, 2*time.Minute, "the copy of a second standby to begin", func() bool {
-		for d := range dirs() {
-			if !before[d] {
-				return true
+	lg("the request was accepted (task %v) and a second standby for every group was asked for", id)
+	// While the task runs, note whether a directory without its managed configuration exists (a copy in progress).
+	overlap := 0
+	var task map[string]any
+	for {
+		st, b := leader.Do("GET", fmt.Sprintf("/tasks/%v", id), nil, nil)
+		if st == 200 {
+			task = b
+			if b["state"] == "done" || b["state"] == "failed" || b["state"] == "paused" {
+				break
+			}
+			for d := range dirs() {
+				if !before[d] {
+					if _, err := os.Stat(filepath.Join(d, "kingres-managed.conf")); err != nil {
+						overlap++
+					}
+				}
 			}
 		}
-		return false
-	})
-	lg("a second standby is being copied")
-	task := putPreload(t, leader, []string{"pgaudit"}, true)
-	taskEnd := time.Now()
-	lg("preload task: %v %v", task["state"], task["error"])
-	if task["state"] != "done" {
-		t.Fatalf("the preload change ended %v: %v", task["state"], task["error"])
+		if time.Since(start) > 14*time.Minute {
+			t.Fatalf("the task did not settle: %v", task)
+		}
+		time.Sleep(time.Second)
+	}
+	lg("preload task: %v %v | %v (a copy in progress was seen on %d reads while it ran)", task["state"], task["error"], task["detail"], overlap)
+	for _, n := range c.Nodes {
+		n.SetFaults(fault.Spec{})
+	}
+	if task["state"] == "failed" {
+		er, _ := task["error"].(map[string]any)
+		t.Fatalf("the preload change failed (retryable=%v): %v\n%s", er["retryable"], task["error"], leader.LogTail(3000))
+	}
+	for round := 0; task["state"] == "paused"; round++ {
+		if round > 3 {
+			t.Fatalf("the task is paused again and again: %v", task["detail"])
+		}
+		if d := fmt.Sprint(task["detail"]); !strings.Contains(d, "instance") || !strings.Contains(d, "group") || !strings.Contains(d, "server") {
+			t.Errorf("the pause does not name the instance: %q", d)
+		}
+		waitStandbysFor(t, c, 2, 10*time.Minute)
+		leader.Expect(202, "POST", fmt.Sprintf("/tasks/%v/cancel", id), nil)
+		leader.WaitTask(id, 2*time.Minute)
+		st, b := leader.Do("PUT", "/cluster/preload", request, nil)
+		if st != 202 {
+			t.Fatalf("the repeated request: %d %v", st, b)
+		}
+		id = clustertest.TaskID(b)
+		task = settledTask(t, leader, id, 10*time.Minute)
+		lg("repeated task: %v %v", task["state"], task["error"])
+		if task["state"] == "failed" {
+			t.Fatalf("the repeated task failed: %v", task["error"])
+		}
 	}
 	waitStandbysFor(t, c, 2, 8*time.Minute)
 	lg("every group has two standbys")
-	late := 0
+	until(t, 3*time.Minute, "every instance to run the new list", func() bool {
+		behind, _ := preloadBehind(t, leader)
+		return len(behind) == 0
+	})
+	if behind, n := preloadBehind(t, leader); len(behind) > 0 || n < 3*3 {
+		t.Fatalf("%d instances are listed (want at least 9) and these are behind: %v", n, behind)
+	}
+	if missing := everyStandbyLoadsPgaudit(t, c, lg); missing > 0 {
+		t.Fatalf("%d standby instance(s) run without the library", missing)
+	}
 	for d := range dirs() {
 		if before[d] {
 			continue
 		}
-		conf := filepath.Join(d, "kingres-managed.conf")
-		b, err := os.ReadFile(conf)
-		if err != nil {
-			t.Errorf("%s: %v", conf, err)
-			continue
+		b, err := os.ReadFile(filepath.Join(d, "kingres-managed.conf"))
+		if err != nil || !strings.Contains(string(b), "pgaudit") {
+			t.Errorf("%s: the file of a new standby has no library: %v", d, err)
 		}
-		st, _ := os.Stat(conf)
-		has := strings.Contains(string(b), "pgaudit")
-		lg("new standby %s: library in its file=%v, file written %.1fs before the end of the task", d, has, taskEnd.Sub(st.ModTime()).Seconds())
-		if !has && st.ModTime().After(taskEnd) {
-			t.Errorf("%s was configured after the preload list was written and does not have the library", d)
-		}
-		if !has {
-			late++
-		}
-	}
-	if late > 0 {
-		t.Logf("REMAINING WINDOW: %d standby(s) were configured before the list was written; only the read-back of every instance (part ii) reaches them", late)
 	}
 	for _, n := range c.Nodes {
 		psExec(t, n, "postgres", `DROP TABLE ballast`)
