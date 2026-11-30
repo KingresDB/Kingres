@@ -67,15 +67,6 @@ Comment: pgvector (the extension "vector"), built by the KingresDB project from 
  upstream release named in /usr/share/doc/kingres/extensions/pgvector/NOTICE
  against KingresDB.  The licence text of the release is installed beside the notice.
 
-Files: opt/kingres/extensions/pg_cron/*
-       usr/share/doc/kingres/extensions/pg_cron/*
-Copyright: 2015, Citus Data
-License: PostgreSQL
-Comment: pg_cron, built by the KingresDB project from the upstream release named in
- /usr/share/doc/kingres/extensions/pg_cron/NOTICE against KingresDB.  The licence
- text of the release (the PostgreSQL License with the name of Citus Data) is
- installed beside the notice.
-
 Files: opt/kingres/extensions/pgaudit/*
        usr/share/doc/kingres/extensions/pgaudit/*
 Copyright: PostgreSQL Global Development Group (the copyright of pgaudit is novated to it)

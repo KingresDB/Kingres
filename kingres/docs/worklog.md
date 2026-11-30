@@ -40,6 +40,20 @@ None.
 
 ---
 
+---
+
+## 2026-11-29 (branch no-cron-020): pg_cron is taken out of release 0.2.0
+
+### What was done
+
+- By the owner's decision of 2026-11-29 pg_cron is not part of 0.2.0: the release gate proved on the release image that it cannot be switched on through any supported interface (its required settings `cron.use_background_workers`, `cron.max_running_jobs` and `cron.database_name` are hidden parameters that the configuration API refuses; the cron database and the grant on the schema `cron` have no supported route). The fix is built on the branch `cron-enable` for a later release.
+- The registry entry `pg_cron` is now `status: refused` (no versions, files, preload or settings; the reason "Not part of 0.2.0: it cannot be switched on through the control plane yet; planned for a later release."; `KE002`), so that the catalogue, the console, `kingres-cli` and `CREATE EXTENSION` show the reason; this is a refusal of this release only. The recipe folder `kingres/extensions/pg_cron` was removed (`build-all.sh` builds every folder that has a `source.yaml`); it is in the git history. The Debian copyright stanza, the checks of `check-bundled.sh`, `test-rpm.sh`, `test-release.sh`, `t/300`, `t/350`, the Go and console tests and the documents were changed to two bundled extensions.
+- Earlier entries of this worklog that say pg_cron was bundled are the record of their day and are not rewritten.
+
+### Still open
+
+- The release gate rebuilds and retests the package matrix on the final commit. pg_cron returns with the branch `cron-enable`.
+
 ## 2026-11-29 (branch kingres-18): phases 21 to 24 added to the roadmap
 
 ### What was done

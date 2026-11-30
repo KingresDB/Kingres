@@ -191,7 +191,7 @@ out (nothing in KingresDB needs it). Rules:
 | Headers and PGXS | `kingres-dev_<v>+pg<M>-<rev>_amd64.deb` | `kingres-pg<M>-devel-<v>-<rev><dist>.x86_64.rpm` (also `Provides: kingres-dev`) |
 
 The Debian names follow the existing rule (one name, the major in the version); the RPM names follow `kingres-pg<major>-<name>`, which phase 15's
-spec header reserves for extension packages (`kingres.spec`, HOOKS); the merged extension packaging carries pgvector, pg_cron and pgaudit inside the main package instead, so this pattern is used by the optional packages of this phase. **[Recommendation]** the RPM subpackages are made by the **same spec** as
+spec header reserves for extension packages (`kingres.spec`, HOOKS); the merged extension packaging carries pgvector and pgaudit (pg_cron was taken out of 0.2.0 on 2026-11-29) inside the main package instead, so this pattern is used by the optional packages of this phase. **[Recommendation]** the RPM subpackages are made by the **same spec** as
 subpackages (`%package plpython` gives `kingres-pg18-plpython` without a second `Name`), so that one `rpmbuild` run gives all of them with one release
 and one dist tag, and `make-rpm.sh` stays one script. On Debian `build-deb.sh` makes the five `.deb` files from the staged trees of 1.1 and 1.3 in one
 run.
@@ -526,7 +526,7 @@ names the package in the console and in the refusal text. This also holds for th
 The design of those two items is short because the mechanism is in the sections above.
 
 **What of phase 15 is merged.** Checked against `kingres-18` at 56bd580015: merged are the registry (`kingres/extensions/extensions.yaml`) with the
-supported entries `plpgsql`, `pg_stat_statements`, `pgvector`, `pg_cron` and `pgaudit`, its generator and `internal/extregistry`, the cluster-wide install and
+supported entries `plpgsql`, `pg_stat_statements`, `pgvector` and `pgaudit` (`pg_cron` is a refused entry of 0.2.0, taken out on 2026-11-29), its generator and `internal/extregistry`, the cluster-wide install and
 the tasks (`internal/ops/ext_tasks.go`, with `extension.package-check`), the preload allowlist, the console pages, the KE codes of `kingres_shard` 0.10, and
 the **extension packaging** (`kingres/packaging/extensions/`: the recipes, `build-extension.sh`, `build-all.sh`, the ABI guard `abi-digest.sh` with
 its pinned files under `abi/`, the digests, `skip-platform.sh`). The three extensions ship in the Debian package and in the image. **Not merged or not
@@ -540,7 +540,7 @@ it (7 and 8) after it; the language entries (section 4.4) and the package state 
    the HOOK of `make-rpm.sh`). So the work left is to give each RPM target its set (a discovery build reads it, a reviewed commit pins it), to build the
    extensions with `with_llvm=no` (section 1.3), and to run the install test of each target with the extension created in a database. The merged mechanism
    **carries the extension files in the main package** of the platform (the Debian package does too), and this design keeps that: no separate
-   `kingres-pg<M>-<name>` package is made for pgvector, pg_cron and pgaudit (the spec header's earlier idea of one is superseded by what is merged).
+   `kingres-pg<M>-<name>` package is made for pgvector and pgaudit (the spec header's earlier idea of one is superseded by what is merged).
    `release.sh` refuses a release whose target has no set while the registry lists bundled files (increment 8).
 2. **`kingres-dev`.** Section 1.3 and increment 7.
 

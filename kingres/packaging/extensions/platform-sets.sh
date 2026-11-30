@@ -13,7 +13,7 @@
 #       exit 0 when some entry has a set of PLATFORM (any major), 1 otherwise
 #   platform-sets.sh missing REGISTRY PLATFORM MAJOR
 #       prints the name of every bundled entry that lists files but has no set of PLATFORM for MAJOR, one per line;
-#       exit 0 when there is none, 1 when there is at least one (the three extensions need a set each, not just one of them)
+#       exit 0 when there is none, 1 when there is at least one (every bundled extension needs a set, not just one of them)
 set -euo pipefail
 
 cmd="${1:?has or missing}"; registry="${2:?registry}"; platform="${3:?platform}"; major="${4:-}"
