@@ -8,7 +8,6 @@ package clustertest_test
 import (
 	"context"
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -112,19 +111,22 @@ func TestRestartWaitingForAShutdownDoesNotStartTheInstanceWhenTheServiceStops(t 
 	until(t, 2*time.Minute, "the instance to run after the service started", func() bool { return instanceListens(n) })
 }
 
-// anyListens says that an instance of the node accepts connections: its home instance or one in the range of ports of its standbys.
-func anyListens(n *clustertest.Node) bool {
-	if instanceListens(n) {
-		return true
-	}
-	for p := n.StandbyBase; p > 0 && p < n.StandbyEnd; p++ {
-		c, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(p)), 50*time.Millisecond)
-		if err == nil {
-			_ = c.Close()
-			return true
+// runningInstances lists the postmasters of the instances of the node that are alive, from their own pid files (<data dir>/instances/*/pgdata/postmaster.pid), so that
+// another cluster of the same run, whose standbys listen in the same range of ports, cannot be taken for an instance of this node.
+func runningInstances(n *clustertest.Node) []int {
+	files, _ := filepath.Glob(filepath.Join(n.DataDir, "instances", "*", "pgdata", "postmaster.pid"))
+	var pids []int
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			continue
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(strings.SplitN(string(b), "\n", 2)[0]))
+		if err == nil && pid > 0 && syscall.Kill(pid, 0) == nil {
+			pids = append(pids, pid)
 		}
 	}
-	return false
+	return pids
 }
 
 // The store is on another server than the restarted instance, so the task keeps its lease and can act when the restart of an instance of server B is refused
@@ -188,8 +190,8 @@ func TestPreloadRestartOnAServerWhoseServiceStopsKeepsItsInstancesDownAndDoesNot
 	if !strings.Contains(b.Log()+leader.Log(), "the service is stopping") {
 		t.Fatalf("the restart of the instance of B was not refused for the stop of the service\n%s", b.LogTail(3000))
 	}
-	if anyListens(b) {
-		t.Fatalf("an instance of server B runs although its service was stopped during the restart\n%s", b.LogTail(3000))
+	if pids := runningInstances(b); len(pids) > 0 {
+		t.Fatalf("an instance of server B runs (postmasters %v) although its service was stopped during the restart\n%s", pids, b.LogTail(3000))
 	}
 	st, tk := leader.Do("GET", fmt.Sprintf("/tasks/%v", id), nil, nil)
 	if st != 200 || tk["state"] == "failed" || tk["state"] == "done" {

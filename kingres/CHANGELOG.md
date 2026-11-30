@@ -101,6 +101,7 @@ The second release, for PostgreSQL 18.7 and PostgreSQL 19.0. It adds the managem
 ### Known issues
 
 - **A standby that is copied while the preload list changes keeps the old list** (cluster creation, adding a server, raising the replica count, a rebuild after a failover). The preload task, `GET /api/v1/cluster/preload` and the switch plan do not see it, and the alert `preloadDiffers` does not fire; `kingres.check_cluster()` reports `preload_differs`. A later change of a pgaudit setting fails on that server, and if that standby is promoted before its instance is restarted, auditing is off and every DDL statement fails with "pgaudit must be loaded via shared_preload_libraries". Change the preload list only when every standby is ready, check `check_cluster()` after any standby copy, and restart the instance that is reported (`POST /api/v1/this-server/instances/{instanceId}/restart`). Described in [docs/guide/limitations.md](docs/guide/limitations.md); fixed in a later release.
+- **A preload or configuration restart whose stop outlasts the group lease makes the primary lose its lease** (several servers; the group lease is 10 seconds by default). The start gate refuses a fenced primary until the lease manager holds the lease again, so the step is refused, the task fails and puts the previous list back, and the lease manager starts the primary again a few seconds later: safe, but the change has to be repeated; see [docs/guide/limitations.md](docs/guide/limitations.md).
 
 ### Upgrade
 
