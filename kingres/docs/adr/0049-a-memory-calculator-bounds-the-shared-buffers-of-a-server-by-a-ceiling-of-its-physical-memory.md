@@ -66,3 +66,19 @@ for these, so that memory does not run short for the other work."
   limit on it would bound the wrong number and move with what it should bound. Not chosen.
 - **A warning instead of a refusal.** It would show the risk and let it happen; the owner asked that the user cannot take more. Not chosen; a warning is
   kept only for the existing state and for the quota alone on a plain server.
+
+## Note of 2026-11-29: details settled by a check of the design
+
+A check of the design the same day showed four details of the decision to be incomplete as worded; the decision stands, and the design
+([design/memory-warmup-phase20.md](../design/memory-warmup-phase20.md), section 13) says the following.
+
+- **Point 4, where it applies.** The condition under which the calculator guards a request or the creation of an instance is one and the same
+  everywhere: the server has shares, a staged change, **or a profile in force or staged other than `balanced`**. So a quota alone on a server with
+  `cache` is checked and staged whole, and a standby placed on such a server gets a computed share instead of a copy of the whole quota.
+- **Point 2, the backends.** The figure is a stated nominal case, not a worst case: a hash node may use `work_mem` times `hash_mem_multiplier`,
+  parallel workers and several nodes of a plan multiply it, and logical decoding adds memory per sender.
+- **The advice of a server whose memory is not yet divided.** Its first advice divides the memory among the instances and can therefore lower the
+  shared buffers of an instance; the advice lists every lowered instance and the apply needs the administrator's acknowledgement. Without that, a server
+  above the ceiling could never get an advice that fits.
+- **The share of a new instance** keeps the server under its ceiling, within its physical memory with the backends and the reserve, and the sum of the
+  shares within the memory less the reserve, down to the minimum of 512 MiB. A revert of a staged change does not pass the calculator.
