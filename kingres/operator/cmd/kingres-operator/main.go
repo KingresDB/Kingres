@@ -4,8 +4,7 @@
 // Command kingres-operator has two modes (design 16.1): "manager", the
 // controller that runs as a Deployment, and "form", the one shot of the chart's
 // formation Job. In this increment "manager" runs the reconcile skeleton and
-// "form" is not built yet: it exits with an error, so that the chart's Job fails
-// loudly instead of pretending to form a cluster.
+// "form" runs the formation of design 13.1 (the chart's Job)
 package main
 
 import (
@@ -35,8 +34,7 @@ func main() {
 	case "manager":
 		os.Exit(runManager(args))
 	case "form":
-		fmt.Fprintln(os.Stderr, "kingres-operator form: the formation procedure is not built in this version of the operator")
-		os.Exit(3)
+		os.Exit(runForm(args, os.Stderr))
 	default:
 		fmt.Fprintf(os.Stderr, "unknown mode %q\n", mode)
 		os.Exit(2)

@@ -1,0 +1,313 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package kingres
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"time"
+
+	"github.com/KingresDB/Kingres/kingres/operator/internal/formation"
+)
+
+// ErrNotAllowed is returned, before any request is made, for an operation that
+// is not in the closed table (design K1).
+var ErrNotAllowed = errors.New("the operation is not in the operator's closed table")
+
+// MaxResponse is the largest answer the client reads.
+const MaxResponse = 4 << 20
+
+// Client is the REST client of kingresd (design 16.1, standard library only):
+// TLS with the CA of the cluster and the name of the server, no redirects, a
+// timeout, a limit on the answer, and only the operations of the closed table.
+// It implements formation.Kingres.
+type Client struct {
+	// HTTP must not follow redirects; New sets that up.
+	HTTP *http.Client
+	// Port is the REST port, 8091.
+	Port int
+	// BaseURL maps a server id to the URL of its REST API; the default is
+	// https://<id>:<port>. A test replaces it. The id is only ever one of the
+	// derived names of the pods (Th11): there is no address in the resource.
+	BaseURL func(id string) string
+}
+
+// New returns a client that verifies servers against caPEM.
+func New(caPEM []byte, port int) (*Client, error) {
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(caPEM) {
+		return nil, errors.New("the CA certificate is not valid PEM")
+	}
+	return &Client{
+		HTTP: &http.Client{
+			Timeout:       30 * time.Second,
+			Transport:     &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}},
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
+		Port: port,
+	}, nil
+}
+
+func (c *Client) base(id string) string {
+	if c.BaseURL != nil {
+		return c.BaseURL(id)
+	}
+	return "https://" + net.JoinHostPort(id, strconv.Itoa(c.Port))
+}
+
+// APIError is an answer with an error status. Its text never holds a request.
+type APIError struct {
+	Op     string
+	Status int
+	Code   string
+	Detail string
+}
+
+func (e *APIError) Error() string {
+	return fmt.Sprintf("%s: %d %s %s", e.Op, e.Status, e.Code, e.Detail)
+}
+
+// Is makes a 409 match formation.ErrConflict.
+func (e *APIError) Is(target error) bool {
+	return target == formation.ErrConflict && e.Status == http.StatusConflict
+}
+
+type reqOpts struct {
+	bearer    string
+	token     string // X-Setup-Token
+	pinHeader string
+}
+
+// do makes one call of an allowed operation. body and out are JSON.
+func (c *Client) do(ctx context.Context, op, method, id, path string, o reqOpts, body, out any) (http.Header, error) {
+	if !IsAllowed(op) {
+		return nil, fmt.Errorf("%s: %w", op, ErrNotAllowed)
+	}
+	var rd io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return nil, err
+		}
+		rd = bytes.NewReader(b)
+	}
+	u, err := url.Parse(c.base(id))
+	if err != nil {
+		return nil, err
+	}
+	u.Path = "/api/v1" + path
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), rd)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if o.bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+o.bearer)
+	}
+	if o.token != "" {
+		req.Header.Set("X-Setup-Token", o.token)
+	}
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		// The error of net/http holds the URL, which has no secret: the token is in a header.
+		return nil, fmt.Errorf("%s: %w", op, err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponse+1))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", op, err)
+	}
+	if len(raw) > MaxResponse {
+		return nil, fmt.Errorf("%s: the answer is larger than %d bytes", op, MaxResponse)
+	}
+	if resp.StatusCode >= 300 {
+		ae := &APIError{Op: op, Status: resp.StatusCode}
+		var p struct {
+			Code   string `json:"code"`
+			Title  string `json:"title"`
+			Detail string `json:"detail"`
+		}
+		if json.Unmarshal(raw, &p) == nil {
+			ae.Code, ae.Detail = p.Code, p.Detail
+			if ae.Detail == "" {
+				ae.Detail = p.Title
+			}
+		}
+		if len(ae.Detail) > 300 {
+			ae.Detail = ae.Detail[:300]
+		}
+		return nil, ae
+	}
+	if out != nil && len(raw) > 0 {
+		if err := json.Unmarshal(raw, out); err != nil {
+			return nil, fmt.Errorf("%s: the answer is not valid: %w", op, err)
+		}
+	}
+	return resp.Header, nil
+}
+
+// NodeState reads GET /setup/state; with the setup token the answer carries
+// internalFingerprint.
+func (c *Client) NodeState(ctx context.Context, id, setupToken string) (formation.NodeState, error) {
+	var o struct {
+		State       string  `json:"state"`
+		ClusterID   *string `json:"clusterId"`
+		ServerID    *string `json:"serverId"`
+		Fingerprint *string `json:"internalFingerprint"`
+		SetupTask   *struct {
+			State string `json:"state"`
+			Error *struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		} `json:"setupTask"`
+	}
+	if _, err := c.do(ctx, "getNodeState", http.MethodGet, id, "/setup/state", reqOpts{token: setupToken}, nil, &o); err != nil {
+		return formation.NodeState{}, err
+	}
+	ns := formation.NodeState{State: o.State}
+	if o.ClusterID != nil {
+		ns.ClusterID = *o.ClusterID
+	}
+	if o.ServerID != nil {
+		ns.ServerID = *o.ServerID
+	}
+	if o.Fingerprint != nil {
+		ns.InternalFingerprint = *o.Fingerprint
+	}
+	if o.SetupTask != nil {
+		ns.SetupTask = &formation.SetupTask{State: o.SetupTask.State}
+		if o.SetupTask.Error != nil {
+			ns.SetupTask.Error = o.SetupTask.Error.Message
+		}
+	}
+	return ns, nil
+}
+
+// InitCluster calls POST /setup/init-cluster with the setup token.
+func (c *Client) InitCluster(ctx context.Context, id, setupToken string, r formation.InitRequest) error {
+	body := map[string]any{
+		"clusterName":         r.ClusterName,
+		"admin":               map[string]string{"username": r.AdminUser, "password": r.AdminPassword},
+		"dataPaths":           map[string]string{"dataDirectory": r.DataDir},
+		"memoryQuota":         map[string]int{"totalMegabytes": r.MemoryMB},
+		"features":            map[string]bool{"sharding": r.Sharding, "ledger": r.Ledger},
+		"defaultReplicaCount": r.Replicas,
+	}
+	if r.Durability != "" {
+		body["defaultDurability"] = r.Durability
+	}
+	_, err := c.do(ctx, "initCluster", http.MethodPost, id, "/setup/init-cluster", reqOpts{token: setupToken}, body, nil)
+	return err
+}
+
+// Login signs in and returns a bearer token (issueToken). The token is kept by
+// the caller in memory only.
+func (c *Client) Login(ctx context.Context, id, user, password string) (string, error) {
+	var s struct {
+		Token *string `json:"token"`
+	}
+	_, err := c.do(ctx, "login", http.MethodPost, id, "/auth/login", reqOpts{},
+		map[string]any{"username": user, "password": password, "issueToken": true}, &s)
+	if err != nil {
+		return "", err
+	}
+	if s.Token == nil || *s.Token == "" {
+		return "", errors.New("login: the answer has no token")
+	}
+	return *s.Token, nil
+}
+
+// CreateRole makes a role that can log in.
+func (c *Client) CreateRole(ctx context.Context, id, bearer, name, password string) error {
+	_, err := c.do(ctx, "createRole", http.MethodPost, id, "/roles", reqOpts{bearer: bearer},
+		map[string]any{"name": name, "password": password, "canLogin": true}, nil)
+	return err
+}
+
+// SetClusterRoles sets the cluster roles of a role.
+func (c *Client) SetClusterRoles(ctx context.Context, id, bearer, name string, roles []string) error {
+	_, err := c.do(ctx, "setRoleClusterRoles", http.MethodPut, id, "/roles/"+url.PathEscape(name)+"/cluster-roles",
+		reqOpts{bearer: bearer}, map[string]any{"clusterRoles": roles}, nil)
+	return err
+}
+
+// ListServers returns the ids of the servers of the catalog.
+func (c *Client) ListServers(ctx context.Context, id, bearer string) ([]string, error) {
+	var l struct {
+		Items []struct {
+			ID string `json:"id"`
+		} `json:"items"`
+	}
+	if _, err := c.do(ctx, "listServers", http.MethodGet, id, "/servers", reqOpts{bearer: bearer}, nil, &l); err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(l.Items))
+	for _, s := range l.Items {
+		ids = append(ids, s.ID)
+	}
+	return ids, nil
+}
+
+// AddServer adds a server with its setup token and the pin of its bootstrap
+// certificate. A pin is always sent (no allowUnpinned); an empty pin is refused
+// here as well as by the caller. It returns the id of the task.
+func (c *Client) AddServer(ctx context.Context, id, bearer, address, setupToken, pin string) (int64, error) {
+	if formation.NormalizePin(pin) == "" {
+		return 0, errors.New("addServer: a pin of 64 hexadecimal characters is required")
+	}
+	var t struct {
+		ID int64 `json:"id"`
+	}
+	_, err := c.do(ctx, "addServer", http.MethodPost, id, "/servers", reqOpts{bearer: bearer},
+		map[string]any{"address": address, "setupToken": setupToken, "expectedFingerprint": pin}, &t)
+	return t.ID, err
+}
+
+// Task reads a task: its state and, when it failed, the message.
+func (c *Client) Task(ctx context.Context, id, bearer string, taskID int64) (string, string, error) {
+	var t struct {
+		State string `json:"state"`
+		Error *struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if _, err := c.do(ctx, "getTask", http.MethodGet, id, "/tasks/"+strconv.FormatInt(taskID, 10), reqOpts{bearer: bearer}, nil, &t); err != nil {
+		return "", "", err
+	}
+	msg := ""
+	if t.Error != nil {
+		msg = t.Error.Message
+	}
+	return t.State, msg, nil
+}
+
+// SetAutoFailover sets the one setting of updateClusterSettings that the
+// formation applies, and nothing else is ever sent in this body.
+func (c *Client) SetAutoFailover(ctx context.Context, id, bearer string, enabled bool) error {
+	_, err := c.do(ctx, "updateClusterSettings", http.MethodPatch, id, "/settings/cluster", reqOpts{bearer: bearer},
+		map[string]any{"autoFailover": map[string]any{"enabled": enabled}}, nil)
+	return err
+}
+
+// SetCaEscrow switches the CA key escrow on or off (never rotates it).
+func (c *Client) SetCaEscrow(ctx context.Context, id, bearer string, enabled bool) error {
+	_, err := c.do(ctx, "setCaEscrow", http.MethodPut, id, "/certificate-authority/escrow", reqOpts{bearer: bearer},
+		map[string]any{"enabled": enabled}, nil)
+	return err
+}
+
+var _ formation.Kingres = (*Client)(nil)
