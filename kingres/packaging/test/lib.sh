@@ -28,14 +28,23 @@ trap 'early_where="${BASH_SOURCE[0]##*/}:${LINENO}: ${BASH_COMMAND}"' ERR
 
 note() { printf '\n--- %s\n' "$*"; }
 
+# show_failure_output TEXT: what a failed command printed (stdout and stderr), the
+# last 40 lines cut to 300 characters, under its FAIL line, so that a failure in a
+# long run can be explained afterwards.
+show_failure_output() {
+    [ -z "$1" ] || printf '%s\n' "$1" | tail -n 40 | cut -c1-300 | sed 's/^/      | /' || true
+}
+
+# A passing command stays silent; a failed one has its output printed.
 check() {
-    local what="$1"
+    local what="$1" out
     shift
-    if "$@" >/dev/null 2>&1; then
+    if out="$("$@" 2>&1)"; then
         printf 'PASS  %s\n' "${what}"
         passed=$((passed + 1))
     else
         printf 'FAIL  %s\n' "${what}"
+        show_failure_output "${out}"
         failed=$((failed + 1))
     fi
 }
