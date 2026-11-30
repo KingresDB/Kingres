@@ -298,6 +298,7 @@ elif ls "${src}"/kingres/extensions/*/source.yaml >/dev/null 2>&1; then
         # The archives are copied into a folder of the build user (a cache in the home of root, mode 0700, cannot be read by that user); removed after the step.
         ext_user_cache=""
         if [ -n "${KINGRES_EXT_CACHE:-}" ]; then
+            trap 'rm -rf "${work}/extcache"' EXIT   # on every way out of the step, die included
             bash "${here}/stage-ext-cache.sh" "${ext_user}" "${KINGRES_EXT_CACHE}" "${work}/extcache" || die "the source archives could not be staged for ${ext_user}"
             ext_user_cache="${work}/extcache"
         fi

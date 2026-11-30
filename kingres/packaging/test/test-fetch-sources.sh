@@ -42,6 +42,8 @@ case "${STUB_CURL_MODE:-good}" in
     good) f="${STUB_FIXTURE}"; case "${url}" in *projtwo*) f="${STUB_FIXTURE2}" ;; esac; cp "${f}" "${out}"; [ -z "${wo}" ] || printf 200; exit 0 ;;
     bad)  printf 'not what the pin says' >"${out}"; [ -z "${wo}" ] || printf 200; exit 0 ;;
     404)  [ -z "${wo}" ] || printf 404; echo "curl: (22) The requested URL returned error: 404" >&2; exit 22 ;;
+    408|429|503) [ -z "${wo}" ] || printf "%s" "${STUB_CURL_MODE}"; echo "curl: (22) The requested URL returned error: ${STUB_CURL_MODE}" >&2; exit 22 ;;
+    big)  truncate -s 209715201 "${out}"; [ -z "${wo}" ] || printf 200; exit 0 ;;
     net)  [ -z "${wo}" ] || printf 000; echo "curl: (6) Could not resolve host" >&2; exit 6 ;;
 esac
 STUB
@@ -182,6 +184,28 @@ first_sha="$(sed -n 's/^[[:space:]]*sha256:[[:space:]]*//p' "${pkg}/../extension
 run env STUB_CURL_MODE=bad bash "${fetch}" --ext-root "${pkg}/../extensions" --cache "${c}"
 check "the digest in the message is the first one of the real pgaudit source.yaml" has "${first_sha}"
 check_eq "nothing is stored for a wrong download" 0 "$(find "${c}" -maxdepth 1 -name '*.tar.gz' | wc -l)"
+
+note "which HTTP answers are retried"
+mkdir -p "${work}/ext1b"; cp -r "${work}/ext/projone" "${work}/ext1b/"
+for st in 408 429 503; do
+    newcache "r${st}"; reset
+    run env STUB_CURL_MODE="${st}" bash "${fetch}" --ext-root "${work}/ext1b" --cache "${c}" --retries 3
+    check_eq "HTTP ${st} is retried (3 attempts)" 3 "$(calls)"
+    check "and the run fails after them" test "${rc}" -ne 0
+done
+newcache big; reset
+run env STUB_CURL_MODE=big bash "${fetch}" --ext-root "${work}/ext1b" --cache "${c}" --retries 3
+check "a file over 200 MiB is refused even though the server named no length" test "${rc}" -ne 0
+check "the message says why" has '200 MiB'
+check_eq "it is not retried" 1 "$(calls)"
+check "nothing is kept" test -z "$(find "${c}" -maxdepth 1 -name '*.tar.gz')"
+if [ "$(id -u)" -ne 0 ]; then
+    run env STUB_CURL_MODE=good bash "${fetch}" --ext-root "${work}/ext1b" --cache /usr/share
+    check "a cache directory owned by another uid (root's /usr/share) is refused" test "${rc}" -ne 0
+    check "and the message says how to fix it" has 'owned by uid 0'
+else
+    echo "SKIP  a cache owned by another uid: this run is root (the check needs a second user)"
+fi
 
 # ---- stage-ext-cache.sh ---------------------------------------------------------------------
 note "the copy of the cache for the build user (a build as root)"

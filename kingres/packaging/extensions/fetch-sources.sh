@@ -64,12 +64,12 @@ case "${cache}/" in
 esac
 ( umask 077 && mkdir -p "${cache}" ) || die "cannot create the cache directory ${cache}"
 cache="$(cd "${cache}" && pwd)"
-[ -w "${cache}" ] || die "the cache directory ${cache} is not writable"
 # The cache must be the caller's own and closed to others: a directory that someone else owns or can write to could be filled or swapped under the checks.
 # (Every file is hashed anyway; this keeps a hostile directory from making the build fail or fill the disk.)
 cache_owner="$(stat -c %u "${cache}")"; cache_mode="$(stat -c %a "${cache}")"
-[ "${cache_owner}" = "$(id -u)" ] || die "the cache directory ${cache} is owned by uid ${cache_owner}, not by the user that runs this (uid $(id -u))"
+[ "${cache_owner}" = "$(id -u)" ] || die "the cache directory ${cache} is owned by uid ${cache_owner}, not by the user that runs this (uid $(id -u)); give a directory of that user (KINGRES_EXT_CACHE, --cache) or chown it, e.g. when a release is run as root with a cache made by another user"
 [ $((8#${cache_mode} & 8#022)) -eq 0 ] || die "the cache directory ${cache} has mode ${cache_mode}: group or others can write to it (chmod go-w)"
+[ -w "${cache}" ] || die "the cache directory ${cache} is not writable"
 # A download directory left by an interrupted run (older than two hours) is removed; the one of this run is removed by the trap.
 dl=""
 trap '[ -z "${dl}" ] || rm -rf "${dl}"' EXIT
@@ -148,8 +148,8 @@ for e in "${sources[@]}"; do
                 break
             fi
             why="$(tr '\n' ' ' <"${dl}/curl.err")(HTTP status ${code:-none})"
-            # A client error (404, 403, ...) is the answer of the server, not a flake: retrying cannot help.  429 and the 5xx errors and every network error are retried.
-            case "${code}" in 4[0-9][0-9]) [ "${code}" = 429 ] || break ;; esac
+            # A client error (404, 403, ...) is the answer of the server, not a flake: retrying cannot help.  408, 429 and the 5xx errors and every network error are retried.
+            case "${code}" in 4[0-9][0-9]) case "${code}" in 408|429) ;; *) break ;; esac ;; esac
             if [ "${n}" -lt "${retries}" ]; then
                 pause=$((n * ${KINGRES_EXT_FETCH_PAUSE:-3}))
                 say "retry  ${proj}: attempt ${n} of ${retries} failed (${why}); waiting ${pause} s"
