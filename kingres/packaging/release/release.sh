@@ -88,7 +88,7 @@
 # <major> is 18 or 19, or "all" for a check that does not depend on the major. A
 # later line for the same major and check replaces an earlier one. Lines that start
 # with # and blank lines are ignored. Required checks, per major: tree-build,
-# core-regress, extension-suites, integration, package-deb, package-rpm-<target> for every target of
+# core-regress, extension-suites, integration, packaging-modes (test-modes.sh --rev <commit>), package-deb, package-rpm-<target> for every target of
 # kingres/packaging/rpm/targets.txt of kingres-18 (el9, el10, fc44, fc45 at the time of writing; not with
 # --skip-rpm), package-image, package-compose (the last two not with --skip-images); for
 # "all": console. The
@@ -112,6 +112,7 @@ repo="${KINGRES_REL_REPO:-$(cd "${pkg}/../.." && pwd)}"
 build_sh="${KINGRES_REL_BUILD_SH:-${pkg}/build/build.sh}"
 deb_sh="${KINGRES_REL_DEB_SH:-${pkg}/deb/build-deb.sh}"
 rpm_sh="${KINGRES_REL_RPM_SH:-${pkg}/rpm/build-rpm.sh}"
+modes_sh="${KINGRES_REL_MODES_SH:-${pkg}/test/test-modes.sh}"
 image_sh="${KINGRES_REL_IMAGE_SH:-${pkg}/docker/build-image.sh}"
 extract_sh="${KINGRES_REL_EXTRACT_SH:-${pkg}/extensions/extract-from-image.sh}"
 docker_cmd="${KINGRES_REL_DOCKER:-docker}"
@@ -322,6 +323,21 @@ if [ -n "${actual18}" ] && [ -n "${actual19}" ]; then
     fi
 fi
 
+# ---- gate 4b: the packaging scripts are executable ---------------------------
+# A script committed without the executable bit works on a Windows checkout and fails on every Linux clone and archive with
+# "Permission denied". test-modes.sh reads the committed modes of a commit and of its git archive and names every file that is not 100755.
+for m in 18 19; do
+    actual="actual${m}"
+    sha="${!actual}"
+    if [ -z "${sha}" ]; then continue; fi
+    if modes_out="$(bash "${modes_sh}" --repo "${repo}" --rev "${sha}" 2>&1)"; then
+        gate_pass "kingres-${m}: every packaging script is executable (test-modes.sh)"
+    else
+        bad="$(printf '%s\n' "${modes_out}" | sed -n 's/^FAIL  \([^ ]*\) .*/\1/p' | tr '\n' ' ')"
+        gate_fail "kingres-${m}: packaging scripts that are not executable: ${bad:-test-modes.sh failed: $(printf '%s' "${modes_out}" | tail -1)}"
+    fi
+done
+
 # ---- gate 5: the tags are free ----------------------------------------------
 for t in "${tag18}" "${tag19}"; do
     if g rev-parse --verify --quiet "refs/tags/${t}" >/dev/null; then
@@ -441,7 +457,7 @@ if [ "${skip_rpm}" -eq 0 ] && [ -n "${actual18}" ]; then
 fi
 
 # ---- gate 7: the record of the final checks ---------------------------------
-required18="tree-build core-regress extension-suites integration package-deb"
+required18="tree-build core-regress extension-suites integration packaging-modes package-deb"
 if [ "${skip_rpm}" -eq 0 ]; then
     # one check per target: the install, upgrade, conflict, removal and reinstall life cycle (test-rpm.sh) and the SELinux policy
     # analysis (test-rpm-selinux.sh) on that target

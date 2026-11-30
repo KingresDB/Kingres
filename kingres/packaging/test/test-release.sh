@@ -188,6 +188,8 @@ mkdir -p "${repo}/kingres/extensions"
     done; done
 } >"${repo}/kingres/extensions/extensions.yaml"
 echo "# KINGRES_SKIP_SHLIBDEPS is known here" >"${repo}/kingres/packaging/build/build.sh"
+# the packaging scripts are executable in the repository, as test-modes.sh requires of a release (the hook of gate 4b)
+chmod +x "${repo}"/kingres/packaging/rpm/*.sh "${repo}"/kingres/packaging/build/*.sh
 cat >"${repo}/kingres/CHANGELOG.md" <<'CL'
 # Changelog
 
@@ -227,7 +229,7 @@ checks="${run}/checks.txt"
 write_checks() { # COMMIT18 COMMIT19 [CHECK_TO_LEAVE_OUT]
     {
         echo "# a record written by hand"
-        for k in tree-build core-regress extension-suites integration package-deb package-rpm-el9 package-rpm-el10 package-rpm-fc45 package-rpm-selinux-el9 package-rpm-selinux-el10 package-rpm-selinux-fc45 package-image package-compose; do
+        for k in tree-build core-regress extension-suites integration packaging-modes package-deb package-rpm-el9 package-rpm-el10 package-rpm-fc45 package-rpm-selinux-el9 package-rpm-selinux-el10 package-rpm-selinux-fc45 package-image package-compose; do
             [ "${k}" = "${3:-}" ] || echo "$1 18 ${k} pass"
             echo "$2 19 ${k} pass"
         done
@@ -274,6 +276,25 @@ refuses() { # DESCRIPTION PATTERN ARGS...
     if [ "${rc}" -ne 0 ] && has "${pat}"; then pass "refused: ${what}"; else fail "refused: ${what} (rc ${rc}; wanted [${pat}])"; fi
     if no_tags && [ ! -e "${KINGRES_TEST_LOG}" ]; then pass "nothing built or tagged after: ${what}"; else fail "something was built or tagged after: ${what}"; fi
 }
+# a stand-in repository whose kingres-19 carries a packaging script committed as 100644 (a Windows checkout cannot tell)
+bad="${run}/repo-bad"
+cp -a "${repo}" "${bad}"
+bg() { git -c safe.directory='*' -C "${bad}" "$@"; }
+bg checkout -q kingres-19
+chmod -x "${bad}/kingres/packaging/rpm/make-rpm.sh"
+bg commit -q -a -m "a script without the executable bit"
+c19bad="$(bg rev-parse HEAD)"
+bg checkout -q kingres-18
+write_checks "${c18}" "${c19bad}"
+KINGRES_REL_REPO="${bad}" release --version "${version}" --commit18 "${c18}" --commit19 "${c19bad}" --checks-file "${checks}" --key-file "${keyfile}" --out "${run}/o0" --dry-run
+if [ "${rc}" -ne 0 ] && has "kingres-19: packaging scripts that are not executable: kingres/packaging/rpm/make-rpm.sh" && ! has "kingres-18: packaging scripts that are not executable"; then
+    pass "refused: a packaging script committed as 100644 (named, and only on the branch that has it)"
+else
+    fail "refused: a packaging script committed as 100644 (rc ${rc}): ${text}"
+fi
+check "the stand-in repository passes test-modes.sh on kingres-18 and fails on kingres-19" bash -c \
+    "bash '${here}/test-modes.sh' --repo '${bad}' --rev '${c18}' && ! bash '${here}/test-modes.sh' --repo '${bad}' --rev '${c19bad}'"
+write_checks "${c18}" "${c19}"
 refuses "a wrong --version" "kingres_version is 0.1.0, --version is 0.2.0" \
     --version 0.2.0 --commit18 "${c18}" --commit19 "${c19}" --checks-file "${checks}" --out "${run}/o1"
 refuses "kingres-18 at another commit" "kingres-18 is at" \
