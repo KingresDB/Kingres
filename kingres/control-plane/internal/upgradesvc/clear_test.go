@@ -173,3 +173,17 @@ func TestAKeyIsTrustedWhenEveryServerHasIt(t *testing.T) {
 		t.Error("a key lost its state")
 	}
 }
+
+// A request to pause that nobody consumed belongs to the run before: a new run starts without it.
+func TestAStaleRequestToPauseDoesNotPauseTheNextRun(t *testing.T) {
+	ctx := context.Background()
+	s, _, _, repo, _ := jobService(t)
+	_ = repo.PutRelease(ctx, ReleaseRec{Version: "0.3.0", Source: "github", Stored: true, Verified: true})
+	_ = repo.RequestPause(ctx)
+	if _, err := s.Start(ctx, StartRequest{Version: "0.3.0", Confirm: "0.3.0", ConfirmBackup: true}, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	if p, _ := repo.PausePending(ctx); p {
+		t.Error("the run started with a pause that an earlier run left")
+	}
+}

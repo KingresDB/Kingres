@@ -360,6 +360,8 @@ func (s *Service) Start(ctx context.Context, req StartRequest, actor string) (ta
 	if err != nil {
 		return task.Task{}, err
 	}
+	// a request to pause that nobody consumed belongs to the run before: this run starts without it
+	_ = s.Repo.ClearPause(ctx)
 	return s.Tasks.Start(ctx, clusterupgrade.Kind, clusterupgrade.SubjectType, clusterupgrade.SubjectID, in, actor)
 }
 

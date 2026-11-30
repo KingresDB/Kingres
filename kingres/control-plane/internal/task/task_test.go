@@ -327,3 +327,13 @@ func TestAnExclusionByTheUpgradeStateMapsToItsProblem(t *testing.T) {
 		}
 	}
 }
+
+// The detail of an exclusion is a version only when it is three numbers separated by dots: a dot is not any character.
+func TestOnlyAVersionIsTheTargetOfAnUpgradeExclusion(t *testing.T) {
+	for _, other := range []string{"0x3y0", "0.3", "1..3", "a.b.c", "0.3.0.1"} {
+		e := &task.ExcludedError{Kind: "rebalance", Other: other}
+		if p := e.Problem(); p.Code == "cluster_upgrade_in_progress" {
+			t.Errorf("%q was read as the target of an upgrade", other)
+		}
+	}
+}

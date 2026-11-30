@@ -63,7 +63,7 @@ CREATE TABLE kingres_cp.upgrade_key (
 --
 -- server.add is refused outright while the state is mixed: the design lets a server be added once it runs the target, which is a check the database cannot make, so the
 -- administrator adds a replacement after the state is cleared. database.create is refused too: it would make the extensions of the new database at the version of the servers
--- that have not been upgraded yet.--
+-- that have not been upgraded yet.
 -- Allowed while the state is mixed (the allow-list of the design): server.failover (automatic and the operator's), replication.restorePreferredPrimaries,
 -- server.remove and server.leave, config.apply, the read-only ledger tasks, the certificates, the standby reconcile, instance start, stop and restart, and the
 -- upgrade tasks themselves. Whether a server that is removed or leaves is one that is not at the target version is a check of the control plane.

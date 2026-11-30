@@ -1447,4 +1447,4 @@ func (e *Engine) honourCancel(ctx context.Context, t Task, def Definition) bool 
 	return def.Cancellable(now)
 }
 
-var upgradeTargetRE = regexp.MustCompile(`^[0-9]+.[0-9]+.[0-9]+$`)
+var upgradeTargetRE = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
