@@ -140,7 +140,7 @@ Code and unit tests; no cluster test (the lanes wait for the go); placeholders u
 
 ### How it was verified
 
-See the end of the entry.
+Linux (WSL, fresh scratch, private caches, `-p 2`, private PostgreSQL copy): `go vet ./...` clean in both modules; the verifier module passes (the stand-in, the helper and its test binary build, `-race` on the upgrade packages); control-plane without PostgreSQL passes (793 tests, 223 subtests in the phase packages, 0 fail after the fix below); the PostgreSQL tests pass (the catalog, the repository with the routing record and the durable record of the audit, the task store and the exclusion); the `-race` run of the phase packages passes. The test binary of the helper over the real socket and descriptor wire passes on Linux (it is skipped on Windows). **What the real helper found:** the agent gave an install the manifest as its last file, as it does a verify; the helper refuses that (E_NAME: the manifest is for a verify only). The fake helper of the unit tests had accepted it. The agent now adds the manifest for a verify only (`TestInstallNeedsARequestKey` asserts it). Not rerun: the web suite and the contract checker (nothing they read changed).
 
 ## 2026-12-01 (branch p19-upgrade), eleventh part: the fixes of the re-check review (review-p19-d.md)
 
