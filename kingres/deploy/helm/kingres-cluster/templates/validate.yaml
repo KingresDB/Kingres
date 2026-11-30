@@ -1,0 +1,128 @@
+{{- /*
+SPDX-License-Identifier: AGPL-3.0-only
+Copyright (c) 2026, RooyeKhat Media Co
+
+The refusals of the chart. This file renders nothing: it only fails, with a
+message that says what to set. Each rule is a rule of the design
+(docs/design/kubernetes-phase21.md) and has a case in
+kingres/deploy/test/chart/render_test.go.
+*/ -}}
+{{- $major := include "kingres.major" . -}}
+{{- if not (has $major (list "18" "19")) -}}
+{{- fail (printf "postgresMajor must be 18 or 19, got %s" $major) -}}
+{{- end -}}
+{{- $mem := required "resources.memory is required (the container memory limit, for example 8Gi); the memory quota is derived from it" .Values.resources.memory -}}
+{{- $l := int64 (include "kingres.memMiB" $mem) -}}
+{{- $standbys := int .Values.replication.standbysPerGroup -}}
+{{- $min := mul 1024 (add 1 $standbys) -}}
+{{- if lt $l $min -}}
+{{- fail (printf "resources.memory %s is below the minimum of 1 GiB x (1 + standbysPerGroup) = %d MiB" $mem $min) -}}
+{{- end -}}
+{{- required "storage.size is required (the size of the volume claim of each server, for example 200Gi); there is no default" .Values.storage.size | quote | trunc 0 -}}
+
+{{- /* servers */ -}}
+{{- $servers := int .Values.servers -}}
+{{- if lt $servers 1 -}}
+{{- fail "servers must be at least 1" -}}
+{{- end -}}
+{{- if and (eq $servers 2) (not .Values.acceptTwoServers) -}}
+{{- fail "servers: 2 cannot survive the loss of one server; use 3, or set acceptTwoServers: true if you accept that" -}}
+{{- end -}}
+{{- if and (eq $servers 1) (gt $standbys 0) -}}
+{{- /* One server has no other server to hold a standby: the formation uses none. This is only a note, not a refusal. */ -}}
+{{- end -}}
+
+{{- /* K2: the server id <pod>.kingres-hl.<namespace>.svc is at most 63 characters */ -}}
+{{- $id := include "kingres.serverId" (dict "name" .Release.Name "i" (sub $servers 1) "ns" .Release.Namespace) -}}
+{{- if gt (len $id) 63 -}}
+{{- fail (printf "the longest server id %q is %d characters; it may not exceed 63 (the id is part of the identity of a server and cannot change). Use a shorter release name or namespace" $id (len $id)) -}}
+{{- end -}}
+
+{{- /* The authentication Secrets (13.3) */ -}}
+{{- if and (not .Values.auth.existingSecret) (not .Values.auth.generate) -}}
+{{- fail "set auth.existingSecret to the prefix of the Secrets <prefix>-admin-bootstrap, <prefix>-operator and <prefix>-formation that you made, or, for a trial only, auth.generate: true" -}}
+{{- end -}}
+{{- if and .Values.auth.existingSecret .Values.auth.generate -}}
+{{- fail "auth.existingSecret and auth.generate are exclusive" -}}
+{{- end -}}
+{{- if regexMatch "^(kingres|pg_)" .Values.auth.adminUsername -}}
+{{- fail "auth.adminUsername may not start with kingres or pg_" -}}
+{{- end -}}
+{{- if eq .Values.auth.adminUsername "postgres" -}}
+{{- fail "auth.adminUsername may not be postgres" -}}
+{{- end -}}
+
+{{- /* K6: no plain HTTP */ -}}
+{{- if and (not .Values.tls.existingSecret) (not .Values.tls.certManager.enabled) -}}
+{{- fail "the REST port is never published without TLS: set tls.existingSecret (a kubernetes.io/tls Secret that also holds ca.crt) or tls.certManager.enabled with tls.certManager.issuerRef" -}}
+{{- end -}}
+{{- if and .Values.tls.existingSecret .Values.tls.certManager.enabled -}}
+{{- fail "tls.existingSecret and tls.certManager.enabled are exclusive" -}}
+{{- end -}}
+{{- if and .Values.tls.certManager.enabled (not .Values.tls.certManager.issuerRef.name) -}}
+{{- fail "tls.certManager.issuerRef.name is required with tls.certManager.enabled" -}}
+{{- end -}}
+
+{{- /* The image: the tag carries the major, no tag that moves */ -}}
+{{- $tag := include "kingres.imageTag" . -}}
+{{- if not (contains (printf "-pg%s" $major) $tag) -}}
+{{- fail (printf "image.tag %q does not carry the major: it must contain -pg%s" $tag $major) -}}
+{{- end -}}
+{{- if and (not .Values.image.allowMutableTag) (not .Values.image.digest) (regexMatch "latest" $tag) -}}
+{{- fail (printf "image.tag %q is a tag that moves; use a version tag or a digest, or set image.allowMutableTag: true" $tag) -}}
+{{- end -}}
+
+{{- /* The stop needs time (F1: about 135 s worst case) */ -}}
+{{- if lt (int .Values.terminationGracePeriodSeconds) 150 -}}
+{{- fail "terminationGracePeriodSeconds below 150 turns a stop into a crash recovery (the stop takes up to about 135 s); the default is 180" -}}
+{{- end -}}
+
+{{- /* extraEnv may not touch what the chart owns */ -}}
+{{- range .Values.extraEnv -}}
+{{- if regexMatch "^KINGRES_(ALLOW_REMOTE_SETUP|TLS_.*|SERVER_HOST|LISTEN|INTERNAL_LISTEN|DATA_DIR|PG_.*|SETUP_.*|ORCHESTRATOR|TRUSTED_PROXIES|STANDBY_PORT_.*|METRICS_TOKEN|CLIENT_LISTEN|PEER_ADDRESS_REFRESH|PACKAGING)$" .name -}}
+{{- fail (printf "extraEnv: %s is set by the chart and cannot be overridden" .name) -}}
+{{- end -}}
+{{- end -}}
+
+{{- /* The console Ingress (10.1) */ -}}
+{{- $ing := .Values.ingress.console -}}
+{{- if $ing.enabled -}}
+{{- if not $ing.className -}}{{- fail "ingress.console.className is required with the console Ingress" -}}{{- end -}}
+{{- if not $ing.host -}}{{- fail "ingress.console.host is required with the console Ingress" -}}{{- end -}}
+{{- if not $ing.tls.secretName -}}{{- fail "ingress.console.tls.secretName is required with the console Ingress (no plain HTTP)" -}}{{- end -}}
+{{- if not $ing.allowedSourceRanges -}}{{- fail "ingress.console.allowedSourceRanges is required with the console Ingress: every browser behind it shares the controller's address in the sign-in limit, so the Ingress is created only for named source networks" -}}{{- end -}}
+{{- if not $ing.trustedProxyRanges -}}{{- fail "ingress.console.trustedProxyRanges is required with the console Ingress (the networks the controller's pods come from; it becomes KINGRES_TRUSTED_PROXIES)" -}}{{- end -}}
+{{- range $ing.trustedProxyRanges -}}
+{{- if or (eq . "0.0.0.0/0") (eq . "::/0") -}}{{- fail "ingress.console.trustedProxyRanges may not hold 0.0.0.0/0 or ::/0" -}}{{- end -}}
+{{- end -}}
+{{- if and (not .Values.networkPolicy.enabled) (not $ing.acknowledgeNoPolicy) -}}
+{{- fail "ingress.console.trustedProxyRanges without the network policy lets any pod of the namespace forge a client address; enable networkPolicy or set ingress.console.acknowledgeNoPolicy: true" -}}
+{{- end -}}
+{{- if and .Values.networkPolicy.enabled (not $ing.controllerSelector) -}}
+{{- fail "ingress.console.controllerSelector (the controller's pods) is required with the Ingress and the network policy" -}}
+{{- end -}}
+{{- if and $ing.verifyBackend (eq $ing.preset "nginx") (not $ing.verifyBackendCaSecret) -}}
+{{- fail "ingress.console.verifyBackendCaSecret (a Secret with ca.crt in the Ingress namespace) is required with preset nginx and verifyBackend; or set verifyBackend: false" -}}
+{{- end -}}
+{{- if and $ing.verifyBackend (eq $ing.preset "traefik") (not $ing.traefik.serversTransport) -}}
+{{- fail "ingress.console.traefik.serversTransport is required with preset traefik and verifyBackend; or set verifyBackend: false" -}}
+{{- end -}}
+{{- end -}}
+
+{{- /* Rules that need the live StatefulSet. They are skipped where lookup returns nothing (helm template, a dry run). */ -}}
+{{- $live := lookup "apps/v1" "StatefulSet" .Release.Namespace .Release.Name -}}
+{{- if $live -}}
+{{- $liveMajor := index $live.spec.template.metadata.labels "kingres.db/postgres-major" | default "" -}}
+{{- if and $liveMajor (ne $liveMajor $major) -}}
+{{- fail (printf "postgresMajor cannot change after the install (live: %s, requested: %s): there is no move between majors" $liveMajor $major) -}}
+{{- end -}}
+{{- $liveVariant := index $live.spec.template.metadata.labels "kingres.db/image-variant" | default "" -}}
+{{- if and $liveVariant (ne $liveVariant (toString .Values.image.variant)) -}}
+{{- fail (printf "image.variant cannot change after the install (live: %s)" $liveVariant) -}}
+{{- end -}}
+{{- if lt $servers (int $live.spec.replicas) -}}
+{{- if gt (sub (int $live.spec.replicas) $servers) 1 -}}
+{{- fail (printf "servers cannot drop by more than one at a time (live: %d, requested: %d): drain and remove one server in the console, then lower servers by one" (int $live.spec.replicas) $servers) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}

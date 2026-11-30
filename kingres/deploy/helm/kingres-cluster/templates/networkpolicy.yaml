@@ -1,0 +1,72 @@
+{{- /*
+SPDX-License-Identifier: AGPL-3.0-only
+Copyright (c) 2026, RooyeKhat Media Co
+
+The NetworkPolicy (design section 10): ingress to the pods of the cluster only.
+The standby range is named because after a promotion a standby instance is a
+group's primary and every server connects to it (F20). There is no egress
+policy unless networkPolicy.egress is set.
+*/ -}}
+{{- if .Values.networkPolicy.enabled }}
+{{- $name := include "kingres.name" . -}}
+{{- $np := .Values.networkPolicy -}}
+{{- $ing := .Values.ingress.console -}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kingres.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "kingres.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+    {{- if $np.egress }}
+    - Egress
+    {{- end }}
+  ingress:
+    # The servers among themselves.
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "kingres.selectorLabels" . | nindent 14 }}
+      ports:
+        - {protocol: TCP, port: 8091}
+        - {protocol: TCP, port: 8092}
+        - {protocol: TCP, port: 5432}
+        - {protocol: TCP, port: 6432, endPort: 6531}
+    # The console and REST: the formation Job, the operator and the selectors.
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: {{ .Release.Name | quote }}
+              app.kubernetes.io/component: formation
+        - {{- toYaml $np.operatorSelector | nindent 10 }}
+        {{- range $np.consoleSelectors }}
+        - {{- toYaml . | nindent 10 }}
+        {{- end }}
+        {{- if and $ing.enabled $ing.controllerSelector }}
+        - {{- toYaml $ing.controllerSelector | nindent 10 }}
+        {{- end }}
+      ports:
+        - {protocol: TCP, port: 8091}
+    {{- if $np.clientSelectors }}
+    # PostgreSQL clients.
+    - from:
+        {{- range $np.clientSelectors }}
+        - {{- toYaml . | nindent 10 }}
+        {{- end }}
+      ports:
+        - {protocol: TCP, port: 5432}
+        {{- if $.Values.clientEntryPoint.enabled }}
+        - {protocol: TCP, port: 6431}
+        {{- end }}
+    {{- end }}
+  {{- with $np.egress }}
+  egress:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+{{- end }}

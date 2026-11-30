@@ -1,0 +1,83 @@
+{{- /*
+SPDX-License-Identifier: AGPL-3.0-only
+Copyright (c) 2026, RooyeKhat Media Co
+
+The Services (design section 10): the headless Service that gives every server
+its stable name, the client Service (5432 of the ready pods) and the console
+Service (8091, HTTPS). The headless Service publishes not-ready pods because a
+server whose /readyz is 503 must still be reachable by the other servers.
+*/ -}}
+{{- $name := include "kingres.name" . -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "kingres.hl" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kingres.labels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    {{- include "kingres.selectorLabels" . | nindent 4 }}
+  ports:
+    - {name: rest, port: 8091, targetPort: rest, protocol: TCP}
+    - {name: internal, port: 8092, targetPort: internal, protocol: TCP}
+    - {name: pg, port: 5432, targetPort: pg, protocol: TCP}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-client
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kingres.labels" . | nindent 4 }}
+  {{- with .Values.service.client.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.service.client.type }}
+  {{- if eq .Values.service.client.type "LoadBalancer" }}
+  {{- with .Values.service.client.loadBalancerSourceRanges }}
+  loadBalancerSourceRanges:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- end }}
+  selector:
+    {{- include "kingres.selectorLabels" . | nindent 4 }}
+  ports:
+    - {name: pg, port: 5432, targetPort: pg, protocol: TCP}
+    {{- if .Values.clientEntryPoint.enabled }}
+    - {name: pg-entry, port: 6431, targetPort: 6431, protocol: TCP}
+    {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-console
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kingres.labels" . | nindent 4 }}
+    kingres.db/service: console
+  {{- with .Values.service.console.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.service.console.type }}
+  {{- if or (eq .Values.service.console.type "LoadBalancer") (eq .Values.service.console.type "NodePort") }}
+  externalTrafficPolicy: {{ .Values.service.console.externalTrafficPolicy }}
+  {{- end }}
+  {{- if eq .Values.service.console.type "LoadBalancer" }}
+  {{- with .Values.service.console.loadBalancerSourceRanges }}
+  loadBalancerSourceRanges:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- end }}
+  # A session lives in the memory of the server that issued it (F23).
+  sessionAffinity: ClientIP
+  selector:
+    {{- include "kingres.selectorLabels" . | nindent 4 }}
+  ports:
+    - {name: rest, port: 8091, targetPort: rest, protocol: TCP}

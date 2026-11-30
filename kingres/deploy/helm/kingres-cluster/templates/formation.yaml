@@ -1,0 +1,195 @@
+{{- /*
+SPDX-License-Identifier: AGPL-3.0-only
+Copyright (c) 2026, RooyeKhat Media Co
+
+The formation Job (design 13.5, K-o): a Helm hook that runs
+`kingres-operator form` from the operator image once after install and after
+upgrade. It forms the cluster (pod 0 initialises, the others join) or adds the
+pods that a scale-up created. It reads the Secrets by name through the
+Kubernetes API with its own service account, role and binding, which are hook
+resources deleted with the Job, so no standing access remains (Th17). Nothing
+secret is in this file, in the ConfigMap or in an environment variable.
+
+The ConfigMap is the contract with the command: the same fields are read by
+kingres/operator (internal/formation) in the next increment.
+*/ -}}
+{{- $name := include "kingres.name" . -}}
+{{- $prefix := include "kingres.secretPrefix" . -}}
+{{- $ns := .Release.Namespace -}}
+{{- $hooks := "post-install,post-upgrade" -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}-formation-config
+  namespace: {{ $ns }}
+  labels:
+    {{- include "kingres.formationLabels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: {{ $hooks }}
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+data:
+  formation.json: |
+    {{- /* Only non-secret facts. The Secrets are named, never copied. */ -}}
+    {{- $cfg := dict
+      "namespace" $ns
+      "statefulSet" $name
+      "headlessService" (include "kingres.hl" .)
+      "servers" (int .Values.servers)
+      "postgresMajor" (int (include "kingres.major" .))
+      "restPort" 8091
+      "clusterName" (default $name .Values.initial.clusterName)
+      "standbysPerGroup" (int .Values.replication.standbysPerGroup)
+      "memoryQuotaMiB" (int (include "kingres.quotaMiB" .))
+      "initial" (dict
+        "durability" .Values.initial.durability
+        "sharding" .Values.initial.sharding
+        "ledger" .Values.initial.ledger
+        "autoFailover" .Values.initial.autoFailover
+        "caKeyEscrow" .Values.initial.caKeyEscrow
+        "networkRules" .Values.initial.networkRules)
+      "adminUsername" .Values.auth.adminUsername
+      "secrets" (dict
+        "adminBootstrap" (printf "%s-admin-bootstrap" $prefix)
+        "operator" (printf "%s-operator" $prefix)
+        "formationKey" (printf "%s-formation" $prefix)
+        "restTls" (include "kingres.tlsSecret" .))
+      "formationRecord" (printf "%s-formation-record" $name) }}
+    {{- $cfg | toPrettyJson | nindent 4 }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}-formation
+  namespace: {{ $ns }}
+  labels:
+    {{- include "kingres.formationLabels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: {{ $hooks }}
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}-formation
+  namespace: {{ $ns }}
+  labels:
+    {{- include "kingres.formationLabels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: {{ $hooks }}
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  # The log of a pod carries the pin of a joining server (13.1 step 5).
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+  - apiGroups: ["apps"]
+    resources: ["statefulsets"]
+    resourceNames: [{{ $name | quote }}]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames:
+      - {{ printf "%s-admin-bootstrap" $prefix | quote }}
+      - {{ printf "%s-operator" $prefix | quote }}
+      - {{ printf "%s-formation" $prefix | quote }}
+      - {{ include "kingres.tlsSecret" . | quote }}
+    verbs: ["get"]
+  # The formation record (13.4). create cannot be limited by name.
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: [{{ printf "%s-formation-record" $name | quote }}]
+    verbs: ["get", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}-formation
+  namespace: {{ $ns }}
+  labels:
+    {{- include "kingres.formationLabels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: {{ $hooks }}
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}-formation
+    namespace: {{ $ns }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}-formation
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $name }}-formation
+  namespace: {{ $ns }}
+  labels:
+    {{- include "kingres.formationLabels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: {{ $hooks }}
+    helm.sh/hook-weight: "0"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: {{ int .Values.formation.backoffLimit }}
+  activeDeadlineSeconds: {{ int .Values.formation.activeDeadlineSeconds }}
+  template:
+    metadata:
+      labels:
+        {{- include "kingres.formationLabels" . | nindent 8 }}
+      annotations:
+        sidecar.istio.io/inject: "false"
+        linkerd.io/inject: disabled
+    spec:
+      serviceAccountName: {{ $name }}-formation
+      # The Job calls the Kubernetes API, so it keeps the token that the server
+      # pods do not have (K7).
+      automountServiceAccountToken: true
+      restartPolicy: Never
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: {{ .Values.podSecurity.seccompProfile | default "RuntimeDefault" }}
+      nodeSelector:
+        kubernetes.io/os: linux
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: form
+          image: {{ include "kingres.operatorImage" . | quote }}
+          imagePullPolicy: {{ .Values.formation.image.pullPolicy }}
+          args:
+            - form
+            - --config=/etc/kingres/formation/formation.json
+          securityContext:
+            {{- include "kingres.containerSecurityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.formation.resources | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/kingres/formation
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: config
+          configMap:
+            name: {{ $name }}-formation-config
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi

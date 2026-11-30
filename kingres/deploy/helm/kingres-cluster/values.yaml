@@ -1,0 +1,206 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+#
+# Values of the kingres-cluster chart (phase 21; not released, planned for
+# 0.3.0). A key without a default is REQUIRED: the chart refuses to render
+# without it. Every default is the safe one. See README.md for what each value
+# means and docs/design/kubernetes-phase21.md for why.
+
+# ---------------------------------------------------------------------------
+# REQUIRED values (no default on purpose)
+# ---------------------------------------------------------------------------
+
+# postgresMajor: 18 or 19. REQUIRED. The PostgreSQL major of the whole cluster;
+# it picks the image tag <version>-pg<major> and cannot change after the
+# install (there is no move between majors). It is never defaulted: a cluster
+# that was meant to be 19 must not start as 18 because a value was forgotten.
+# postgresMajor: 18
+
+resources:
+  # memory: REQUIRED, for example 8Gi (suffix Mi, Gi or Ti). The container
+  # memory limit and request (equal). The memory quota of the server is derived
+  # from it: quota = floor(limit x 0.5 / (1 + replication.standbysPerGroup)),
+  # at least 512 MiB. The chart refuses less than 1 GiB x (1 + standbysPerGroup);
+  # 8 GiB is the recommended minimum for production.
+  # memory: 8Gi
+  # The CPU request. There is no CPU limit by default: a limit throttles
+  # PostgreSQL. cpuLimit, when set, becomes the container's CPU limit.
+  cpu: "1"
+  cpuLimit: ""
+
+storage:
+  # size: REQUIRED, for example 200Gi. One claim per pod, mounted at
+  # /var/lib/kingres; it holds every instance of the server. Rule of thumb:
+  # size >= (1 + standbysPerGroup) x data per group x 1.3. There is no default:
+  # a database that fills its volume stops, and a guess is worse than a question.
+  # size: 200Gi
+  className: ""
+  accessModes:
+    - ReadWriteOnce
+
+# ---------------------------------------------------------------------------
+# The cluster
+# ---------------------------------------------------------------------------
+
+# Number of servers (pods). 1 is for a trial (no standby). 2 is refused without
+# acceptTwoServers: two servers cannot survive the loss of one (ADR 0021).
+servers: 3
+acceptTwoServers: false
+
+# Applied ONCE at the formation and never again; the console owns them after.
+replication:
+  standbysPerGroup: 1
+initial:
+  clusterName: ""        # default: the release name
+  durability: sync
+  sharding: true
+  ledger: true
+  autoFailover: false    # off, as in the product (K-i)
+  caKeyEscrow: true      # switch the CA key escrow on at the formation (K-n)
+  networkRules: []       # rules for the network access page, applied once
+
+# The administrator and the Secrets of the cluster (design 13.3). The Secrets
+# are named <prefix>-admin-bootstrap, <prefix>-operator, <prefix>-formation and,
+# with metrics, <prefix>-metrics. REQUIRED: either auth.existingSecret (the
+# prefix of Secrets that you made; Helm never sees the values) or, for a trial
+# only, auth.generate (see README.md for what that costs).
+auth:
+  existingSecret: ""
+  generate: false
+  adminUsername: root_admin
+
+tls:
+  # One of the two is REQUIRED: the chart never publishes the REST port without
+  # TLS. certManager makes one Certificate with the names of the cluster;
+  # existingSecret names a Secret of type kubernetes.io/tls that also holds
+  # ca.crt (the formation reads the CA from it).
+  existingSecret: ""
+  certManager:
+    enabled: false
+    issuerRef: {}        # {name:, kind:, group:}
+  extraDnsNames: []
+  # The public CA certificate (PEM), put into the ConfigMap <release>-ca for
+  # clients and kingres-cli (KINGRES_CA_FILE). Optional; with cert-manager the
+  # Secret already has ca.crt.
+  caCert: ""
+
+image:
+  repository: kingres/kingres
+  # Default: <appVersion>-pg<postgresMajor> (with variant full: ...-full).
+  tag: ""
+  digest: ""
+  pullPolicy: IfNotPresent
+  # plain or full (phase 16). The exact tag form of full is phase 16's and is
+  # matched to it at merge. Immutable after the install.
+  variant: plain
+  # A tag that moves (latest...) is refused unless this is set.
+  allowMutableTag: false
+imagePullSecrets: []
+
+# The formation Job (K-o) runs once after install and upgrade, from the
+# operator image, with no controller. The command `kingres-operator form` is
+# built with the operator (kingres/operator); until then this Job cannot
+# succeed.
+formation:
+  image:
+    repository: kingres/operator
+    tag: ""              # default: appVersion
+    digest: ""
+    pullPolicy: IfNotPresent
+  backoffLimit: 3
+  activeDeadlineSeconds: 3600
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {memory: 256Mi}
+
+scheduling:
+  # preferred is the default so that a one-node test cluster works; use
+  # required in production.
+  antiAffinity: preferred
+  topologySpread: true
+nodeSelector: {}          # kubernetes.io/arch: amd64 is always added (the image is amd64 only, K-f)
+tolerations: []
+priorityClassName: ""
+
+podSecurity:
+  # The only knob of the pod security: the seccomp profile. The rest (uid
+  # 10001, read-only root file system, no capabilities, no privilege
+  # escalation) is not a value (design 8.4).
+  seccompProfile: RuntimeDefault
+
+podAnnotations: {}
+podLabels: {}
+
+service:
+  client:
+    type: ClusterIP
+    annotations: {}
+    loadBalancerSourceRanges: []
+  console:
+    type: ClusterIP
+    annotations: {}
+    loadBalancerSourceRanges: []
+    externalTrafficPolicy: Local   # only used for LoadBalancer and NodePort
+
+# The console Ingress (K-e): off until switched on, created only after the
+# formation (it is a hook ordered after the Job), and refused without a class,
+# a host, a TLS Secret, source ranges, the trusted proxy ranges and, with the
+# network policy, the controller selector.
+ingress:
+  console:
+    enabled: false
+    className: ""
+    host: ""
+    paths:
+      - path: /
+        pathType: Prefix
+    tls:
+      secretName: ""
+    preset: generic            # generic | nginx | traefik
+    verifyBackend: true
+    verifyBackendCaSecret: ""  # a Secret with ca.crt in the Ingress namespace (preset nginx)
+    allowedSourceRanges: []
+    trustedProxyRanges: []     # becomes KINGRES_TRUSTED_PROXIES
+    acknowledgeNoPolicy: false
+    controllerSelector: {}     # {namespaceSelector: {...}, podSelector: {...}}
+    annotations: {}
+    traefik:
+      serversTransport: ""     # <namespace>-<name>@kubernetescrd, needed with verifyBackend
+      middlewares: ""          # a source-range middleware that you made
+
+clientEntryPoint:
+  enabled: false               # F22: off, it changes what address rules mean
+
+networkPolicy:
+  enabled: true
+  # Peers that may reach the console and REST port 8091. The formation Job and
+  # the operator pods are always allowed.
+  consoleSelectors: []         # list of {namespaceSelector:, podSelector:}
+  # Peers that may reach the PostgreSQL port 5432.
+  clientSelectors: []
+  # The operator's pods; set the namespaceSelector if it runs elsewhere.
+  operatorSelector:
+    podSelector:
+      matchLabels:
+        app.kubernetes.io/name: kingres-operator
+  # Optional egress rules (none by default: anchoring, metrics and later
+  # backups need egress, and a wrong egress policy breaks them silently).
+  egress: []
+
+# 180 s: the stop of kingresd and of its instances takes about 135 s at worst.
+terminationGracePeriodSeconds: 180
+
+shm:
+  sizeLimit: ""                # default: the smaller of 1 GiB and one eighth of the memory limit
+tmp:
+  sizeLimit: 1Gi
+
+metrics:
+  serviceMonitor:
+    enabled: false             # needs the Prometheus Operator CRD; the Secret <prefix>-metrics is required
+
+# Only KINGRES_* names that the chart does not set. The settings that the chart
+# owns (server host, listen addresses, TLS files, data dir, PostgreSQL port and
+# listen address, setup values, the orchestrator, trusted proxies, the standby
+# port range) are refused.
+extraEnv: []
