@@ -620,6 +620,9 @@ func TestConfigClockDifference(t *testing.T) {
 
 func TestConfigPendingRestartAndRestartTask(t *testing.T) {
 	c := sharedCluster(t)
+	// The test restarts the primary and the standby that a server hosts: both must exist (the standby agents build the standbys after the cluster is formed,
+	// and this test alone reaches the preview before they are ready; the other tests of the file wait for them without meaning to).
+	readNodes(t, c.Nodes[0])
 	leader, n2 := c.Nodes[0], c.Nodes[2]
 	chk := contracttest.NewChecker(t)
 	before := show(t, n2, "postgres", "shared_buffers")
