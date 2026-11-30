@@ -260,3 +260,56 @@ func TestUpgradeCancelBeforeTheFirstInstallPutsTheRoutingSettingsBack(t *testing
 	}
 	t.Fatalf("the routing settings were not put back after the cancel: %v\n%s", after, leader.LogTail(4000))
 }
+
+// Test 10: the helper of one server refuses the set (a dependency that is not met: the dry run of the package manager fails). The run does not install anything anywhere: it
+// stops at the verify of that server, which is before the restore point and the routing settings, so the state is none and the settings are as they were. An administrator who
+// fixes the server resumes; one who does not cancels, and the cancel leaves the cluster as it was.
+func TestUpgradeAHelperThatRefusesStopsTheRunBeforeAnythingChanges(t *testing.T) {
+	r := newUpgradeRig(t, 3, upgradetest.Spec{})
+	leader := r.c.Leader()
+	body := leader.Expect(202, "POST", "/upgrade/releases/"+r.rel.Spec.Version+"/fetch", nil)
+	leader.WaitTaskDone(clustertest.TaskID(body), 5*time.Minute)
+	bad := r.c.Nodes[2].Host
+	if err := r.helpers[bad].SetRules(upgradetest.Rule{Match: "--dry-run", Mode: "fail", Output: "dpkg: dependency problems prevent configuration of kingres:\n kingres depends on libmissing"}); err != nil {
+		t.Fatal(err)
+	}
+	// the preflight sees it too: the dry run of that server fails (P3)
+	checks, startable := r.preflight(t)
+	if checks["P3"].Status != "blocked" || !strings.Contains(checks["P3"].Reason, bad) || startable {
+		t.Errorf("P3 with a helper that refuses: %+v (startable %v)", checks["P3"], startable)
+	}
+	// the start is refused with the reason, before a task exists
+	code, refused := leader.Do("POST", "/upgrade/runs", map[string]any{"version": r.rel.Spec.Version, "confirm": r.rel.Spec.Version, "confirmBackup": true,
+		"acceptOutageGroups": []int{0, 1, 2}}, nil)
+	t.Logf("start: %d %v", code, refused["detail"])
+	if code != 409 || fmt.Sprint(refused["code"]) != "upgrade_blocked" {
+		t.Errorf("the start was not refused as blocked: %d %v", code, refused)
+	}
+	_, status := leader.Do("GET", "/upgrade", nil, nil)
+	if status["state"] != "none" || status["taskId"] != nil {
+		t.Errorf("a refused start left %v", status)
+	}
+	for h, v := range routingValues(t, leader, "kingres_shard.enable_routing") {
+		if v != "on" {
+			t.Errorf("server %s: the setting is %q", h, v)
+		}
+	}
+	// no install was made on any server
+	for h, hp := range r.helpers {
+		calls, _ := hp.Calls()
+		for _, c := range calls {
+			if len(c) > 1 && c[1] == "--install" && !containsArg(c, "--dry-run") {
+				t.Errorf("server %s: an install was made: %v", h, c)
+			}
+		}
+	}
+}
+
+func containsArg(l []string, s string) bool {
+	for _, x := range l {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
