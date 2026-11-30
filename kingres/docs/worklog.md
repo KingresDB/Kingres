@@ -69,7 +69,13 @@ Q19 changed from "refuse" to "confirm" (phase 8's own design treats an upgrade a
 ### Still open
 
 The questions of section 16 of the design; the increments of section 15; the next independent review of the helper (third version).
-### Core patchesNone.---
+
+### Core patches
+
+None.
+
+---
+
 ## 2026-11-30 (branch owner-decisions-r2): the owner's decisions on the second round of questions
 
 ### What was done
