@@ -462,7 +462,7 @@ func TestOperatorAdmissionPolicy(t *testing.T) {
 		t.Errorf("binding %v", at(b, "spec"))
 	}
 	text := fmt.Sprint(at(p, "spec"))
-	for _, want := range []string{"system:serviceaccount:kingres-system:kingres-operator", "prodsecrets-formation", "mine", "test-rest-tls", "prod-rest-tls", "hostPath", "hostNetwork", "privileged"} {
+	for _, want := range []string{"system:serviceaccount:kingres-system:kingres-operator", "prodsecrets-formation", "mine", "test-rest-tls", "prod-rest-tls", "host path", "hostNetwork", "privileged", "secretKeyRef", "serviceAccountName", "projected"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the policy does not mention %q", want)
 		}

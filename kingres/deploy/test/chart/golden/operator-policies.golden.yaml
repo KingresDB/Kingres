@@ -1265,15 +1265,36 @@ spec:
   matchConditions:
     - name: written-by-the-operator
       expression: "request.userInfo.username == \"system:serviceaccount:kingres-system:kingres-operator\""
+  variables:
+    - name: pod
+      expression: "object.spec.template.spec"
+    - name: volumes
+      expression: "has(variables.pod.volumes) ? variables.pod.volumes : []"
+    - name: containers
+      expression: "(has(variables.pod.containers) ? variables.pod.containers : []) + (has(variables.pod.initContainers) ? variables.pod.initContainers : []) + (has(variables.pod.ephemeralContainers) ? variables.pod.ephemeralContainers : [])"
+    - name: secrets
+      expression: "[\"prod-formation\",\"prod-rest-tls\"]"
+    - name: accounts
+      expression: "[\"prod\"]"
   validations:
-    - expression: "object.spec.template.spec.volumes.all(v, !has(v.secret) || v.secret.secretName in [\"prod-formation\",\"prod-rest-tls\"])"
-      message: "the pod of a StatefulSet written by the operator may mount only the Secrets of the clusters it manages"
-    - expression: "object.spec.template.spec.volumes.all(v, !has(v.hostPath))"
-      message: "the pod of a StatefulSet written by the operator may not mount a host path"
-    - expression: "(!has(object.spec.template.spec.hostNetwork) || !object.spec.template.spec.hostNetwork) && (!has(object.spec.template.spec.hostPID) || !object.spec.template.spec.hostPID) && (!has(object.spec.template.spec.hostIPC) || !object.spec.template.spec.hostIPC)"
-      message: "the pod of a StatefulSet written by the operator may not use the host namespaces"
-    - expression: "object.spec.template.spec.containers.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) || !c.securityContext.privileged)"
-      message: "the containers of a StatefulSet written by the operator may not be privileged"
+    - expression: "variables.volumes.all(v, has(v.secret) || has(v.emptyDir) || has(v.configMap) || has(v.downwardAPI) || has(v.projected) || has(v.persistentVolumeClaim))"
+      message: "a pod written by the operator may have only secret, emptyDir, configMap, downwardAPI, projected and persistentVolumeClaim volumes (no host path)"
+    - expression: "variables.volumes.all(v, !has(v.secret) || v.secret.secretName in variables.secrets)"
+      message: "the pod may mount only the Secrets of the clusters the operator manages"
+    - expression: "variables.volumes.all(v, !has(v.projected) || !has(v.projected.sources) || v.projected.sources.all(s, (!has(s.secret) || s.secret.name in variables.secrets) && !has(s.serviceAccountToken)))"
+      message: "a projected volume may hold only Secrets of the clusters the operator manages and no service account token"
+    - expression: "variables.containers.all(c, !has(c.env) || c.env.all(e, !has(e.valueFrom) || !has(e.valueFrom.secretKeyRef)))"
+      message: "a container may not read a Secret through an environment variable"
+    - expression: "variables.containers.all(c, !has(c.envFrom) || c.envFrom.all(f, !has(f.secretRef)))"
+      message: "a container may not read a Secret through envFrom"
+    - expression: "has(variables.pod.serviceAccountName) && variables.pod.serviceAccountName in variables.accounts"
+      message: "the pod must run under the service account of a cluster the operator manages"
+    - expression: "(!has(variables.pod.hostNetwork) || !variables.pod.hostNetwork) && (!has(variables.pod.hostPID) || !variables.pod.hostPID) && (!has(variables.pod.hostIPC) || !variables.pod.hostIPC)"
+      message: "the pod may not use the host namespaces"
+    - expression: "variables.containers.all(c, !has(c.ports) || c.ports.all(p, !has(p.hostPort) || p.hostPort == 0))"
+      message: "a container may not use a host port"
+    - expression: "variables.containers.all(c, !has(c.securityContext) || ((!has(c.securityContext.privileged) || !c.securityContext.privileged) && (!has(c.securityContext.capabilities) || !has(c.securityContext.capabilities.add) || size(c.securityContext.capabilities.add) == 0)))"
+      message: "a container (init and ephemeral ones included) may not be privileged or add capabilities"
 ---
 # Source: kingres-operator/templates/admissionpolicy.yaml
 apiVersion: admissionregistration.k8s.io/v1

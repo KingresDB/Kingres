@@ -39,14 +39,22 @@ See [values.yaml](values.yaml) and [values.schema.json](values.schema.json).
 
 ## Admission policy (optional)
 
-`admissionPolicy.enabled=true` renders a `ValidatingAdmissionPolicy` and its binding
-(CEL, no webhook, no serving certificate). It applies only to StatefulSets written by
-the operator's service account in the namespaces of the listed clusters, and refuses a
-pod that mounts a Secret other than the `-rest-tls`, `-formation` and `tlsSecretName`
-Secrets of those clusters, mounts a host path, uses a host namespace or is privileged.
-It narrows a bug of the operator or a stolen token used straight against the API; it
-does not defend against the operator's own code. It is cluster-scoped, so the person
-installing the chart needs the right to create such objects. Off by default.
+`admissionPolicy.enabled=true` renders a `ValidatingAdmissionPolicy` and its binding (CEL, no
+webhook, no serving certificate). It applies only to StatefulSets written by the operator's
+service account in the namespaces of the listed clusters, and refuses a pod that:
+
+- has a volume other than secret, emptyDir, configMap, downwardAPI, projected or persistentVolumeClaim (no host path, csi, nfs);
+- mounts a Secret, by a secret volume or a projected source, other than the `-rest-tls`, `-formation` and `tlsSecretName` Secrets of those clusters, or projects a service account token;
+- reads a Secret by `secretKeyRef` or `envFrom` in any container, init container or ephemeral container;
+- runs under a service account other than the one of a listed cluster;
+- uses a host namespace, a host port, an added capability, or is privileged (init and ephemeral containers included).
+
+It narrows a bug of the operator or a stolen token used straight against the API; it does not
+defend against the operator's own code. What it leaves open: `imagePullSecrets` (the kubelet
+uses them to pull, nothing is mounted), the image itself, and anything the API allows the pods'
+service account (the pods of a cluster have no rights). The expressions are evaluated by a Go
+test (cel-go) against the operator's real StatefulSet and against one object per rule. It is
+cluster-scoped, so the person installing the chart needs the right to create such objects. Off by default.
 
 ## cert-manager (optional)
 
