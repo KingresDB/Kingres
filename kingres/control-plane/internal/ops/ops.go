@@ -156,6 +156,8 @@ type Ops struct {
 	clusterExtOverride      clusterExt
 	// extBackendOverride replaces the local PostgreSQL side of the extension steps (tests).
 	extBackendOverride extBackend
+	// ledgerUpgradeOverride replaces the ledger upgrade of a database on this server (tests).
+	ledgerUpgradeOverride func(ctx context.Context, db string) error
 	// metrics counts the runs of time-partitioning policies (maintain.go).
 	metrics partitionMetrics
 	// approxRecordOverride replaces the write of the setting into the system database (tests).

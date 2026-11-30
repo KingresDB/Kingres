@@ -5,17 +5,62 @@ package ops
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 )
 
 // The extensions of a release in the order of the guide (design section 9, step 8): the shard extension first, the columnar one before the time partitions, the sketch one, and the
 // ledger one, which is updated here and nowhere else. A database that does not have an extension is not asked for it.
-var UpgradeExtensionOrder = []string{"kingres_shard", ExtColumnar, ExtTimepart, ExtSketch, "kingres_ledger"}
+const ExtShard, ExtLedger = "kingres_shard", "kingres_ledger"
 
-// UpgradeExtensions runs the update path of the extension steps (ALTER EXTENSION ... UPDATE to the default version of the package of each server, nothing when it is there
-// already) for each extension of order, in each database of dbs, on this server and on every other: the step of the upgrade that follows the point of no return. It does not
-// stop at the first failure: every database and extension is tried, and the error names every one that failed. It is idempotent.
+var UpgradeExtensionOrder = []string{ExtShard, ExtColumnar, ExtTimepart, ExtSketch, ExtLedger}
+
+var projectExtensions = map[string]bool{ExtShard: true, ExtColumnar: true, ExtTimepart: true, ExtSketch: true, ExtLedger: true}
+
+// extUpgradeLocal is ApplyExtensionUpgrade on this server: the update of an extension of the project in a database that has it, each through its own path. The ledger goes through
+// the operation of the ledger client that the task ledger.upgrade uses (it compares the installed version with the one of the library and runs ALTER EXTENSION kingres_ledger
+// UPDATE); the others go through the update path of the extension steps (the trust check of the schema, ALTER EXTENSION ... UPDATE to the default version of this server's package,
+// nothing when it is there already).
+func (o *Ops) extUpgradeLocal(ctx context.Context, p extensionOp) error {
+	if !projectExtensions[p.Extension] {
+		return errors.New("this extension cannot be handled")
+	}
+	have, err := o.ext().Installed(ctx, p.Database, p.Extension)
+	if err != nil {
+		return err
+	}
+	if have == "" {
+		return nil // nothing to update here
+	}
+	if p.Extension == ExtLedger {
+		if o.ledgerUpgradeOverride != nil {
+			return o.ledgerUpgradeOverride(ctx, p.Database)
+		}
+		return o.clientLocal(ctx, ledgerClientOp{Op: "upgrade", Database: p.Database})
+	}
+	return o.ext().Install(ctx, p.Database, p.Extension)
+}
+
+// upgradeExtensionEverywhere updates one extension of one database on this server and on every other, and returns the failures, one for each server.
+func (o *Ops) upgradeExtensionEverywhere(ctx context.Context, db, ext string) []string {
+	var bad []string
+	op := extensionOp{Database: db, Extension: ext}
+	if err := o.extUpgradeLocal(ctx, op); err != nil {
+		bad = append(bad, fmt.Sprintf("%s: %v", o.ServerHost, err))
+	}
+	if o.Fanout != nil {
+		for _, s := range o.others(ctx) {
+			if err := o.Fanout.Apply(ctx, s.ID, ApplyExtensionUpgrade, op); err != nil {
+				bad = append(bad, fmt.Sprintf("%s: %v", s.ID, err))
+			}
+		}
+	}
+	return bad
+}
+
+// UpgradeExtensions updates each extension of order in each database of dbs that has it, on this server and on every other: the step of the upgrade that follows the point of no
+// return. It does not stop at the first failure: every database and extension is tried, and the error names every one that failed. It is idempotent.
 func (o *Ops) UpgradeExtensions(ctx context.Context, dbs, order []string) error {
 	var bad []string
 	for _, ext := range order {
@@ -28,8 +73,8 @@ func (o *Ops) UpgradeExtensions(ctx context.Context, dbs, order []string) error 
 			if v == "" {
 				continue
 			}
-			if _, err := o.updateExtensionEverywhere(ctx, db, ext); err != nil {
-				bad = append(bad, err.Error())
+			for _, b := range o.upgradeExtensionEverywhere(ctx, db, ext) {
+				bad = append(bad, fmt.Sprintf("updating %s in database %s: %s", ext, db, b))
 			}
 		}
 	}
