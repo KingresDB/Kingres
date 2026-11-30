@@ -478,3 +478,45 @@ func TestOperatorAdmissionPolicy(t *testing.T) {
 		t.Errorf("failure policy %v", at(p, "spec", "failurePolicy"))
 	}
 }
+
+// The verbs on Certificates exist only with certManager.enabled, and then by name.
+func TestOperatorCertificateVerbsOnlyWhenAsked(t *testing.T) {
+	has := func(docs []Doc) (rule, bool) {
+		for _, role := range find(docs, "Role") {
+			for _, r := range rulesOf(role) {
+				if r.has("certificates") {
+					return r, true
+				}
+			}
+		}
+		return rule{}, false
+	}
+	if _, ok := has(mustRenderOp(t, "multi-namespace.yaml")); ok {
+		t.Fatalf("certificate verbs without certManager.enabled")
+	}
+	docs := mustRenderOp(t, "multi-namespace.yaml", "--set", "certManager.enabled=true")
+	got := map[string]bool{}
+	for _, role := range find(docs, "Role") {
+		for _, r := range rulesOf(role) {
+			if !r.has("certificates") {
+				continue
+			}
+			for _, v := range r.verbs {
+				if (v == "update" || v == "patch" || v == "delete") && len(r.names) == 0 {
+					t.Errorf("%s certificates without resourceNames", v)
+				}
+				got[v] = true
+			}
+			for _, n := range r.names {
+				if n != "prod-rest" && n != "test-rest" {
+					t.Errorf("certificate name %q", n)
+				}
+			}
+		}
+	}
+	for _, v := range []string{"get", "list", "watch", "create", "update", "patch", "delete"} {
+		if !got[v] {
+			t.Errorf("verb %s missing", v)
+		}
+	}
+}

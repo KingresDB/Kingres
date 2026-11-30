@@ -1102,7 +1102,7 @@ rules:
     verbs: ["get"]
   - apiGroups: [""]
     resources: ["secrets"]
-    resourceNames: ["kdb-operator","kdb-rest-ca","kdb-rest-tls"]
+    resourceNames: ["kdb-ca-bundle","kdb-operator","kdb-rest-ca","kdb-rest-tls"]
     verbs: ["update"]
   - apiGroups: [""]
     resources: ["secrets"]

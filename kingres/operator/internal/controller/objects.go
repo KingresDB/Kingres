@@ -19,6 +19,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/KingresDB/Kingres/kingres/operator/api/v1alpha1"
@@ -73,6 +74,10 @@ func kindOf(o client.Object) string {
 		return "ServiceAccount"
 	case *policyv1.PodDisruptionBudget:
 		return "PodDisruptionBudget"
+	case *networkingv1.Ingress:
+		return "Ingress"
+	case *unstructured.Unstructured:
+		return o.(*unstructured.Unstructured).GetKind()
 	case *networkingv1.NetworkPolicy:
 		return "NetworkPolicy"
 	case *corev1.Secret:
@@ -260,6 +265,12 @@ func (r *Reconciler) cleanup(ctx context.Context, kc *v1.KingresCluster) error {
 			return fmt.Errorf("deleting %s %s: %w", kindOf(o), o.GetName(), err)
 		}
 	}
+	if err := r.dropIngress(ctx, kc); err != nil {
+		return fmt.Errorf("deleting the Ingress: %w", err)
+	}
+	if err := r.dropCertificate(ctx, kc); err != nil {
+		return fmt.Errorf("deleting the Certificate: %w", err)
+	}
 	// The headless Service is shared by name: only the cluster that made it deletes it.
 	var hl corev1.Service
 	if err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: builder.HeadlessName}, &hl); err == nil {
@@ -284,6 +295,8 @@ func (r *Reconciler) ensureTLS(ctx context.Context, kc *v1.KingresCluster) error
 	case "", "operator":
 	case "secret":
 		return r.checkTLSSecret(ctx, kc)
+	case "certManager":
+		return r.ensureCertManager(ctx, kc)
 	default:
 		r.setBlocked(kc, v1.ReasonInvalidSpec, "tls.mode "+kc.Spec.TLS.Mode+" is not built in this version of the operator: use operator or secret")
 		return nil
@@ -402,7 +415,7 @@ func (r *Reconciler) checkTLSSecret(ctx context.Context, kc *v1.KingresCluster) 
 // must stop with the Blocked condition (an object that is not the operator's, a
 // Secret that is not valid): nothing more is done then.
 func (r *Reconciler) ownAndSecure(ctx context.Context, kc *v1.KingresCluster) (blocked bool, err error) {
-	for _, step := range []func(context.Context, *v1.KingresCluster) error{r.ownObjects, r.ensureTLS} {
+	for _, step := range []func(context.Context, *v1.KingresCluster) error{r.ownObjects, r.ensureTLS, r.ensureIngress} {
 		if err := step(ctx, kc); err != nil {
 			var nm *ErrNotManaged
 			var oc *ErrOtherCluster

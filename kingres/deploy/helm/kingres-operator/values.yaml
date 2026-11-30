@@ -52,3 +52,9 @@ priorityClassName: ""
 # kubeVersion is above that) and the right to create cluster-scoped objects.
 admissionPolicy:
   enabled: false
+
+# The verbs on cert-manager Certificates are given only when you say so: they are what
+# tls.mode certManager of a KingresCluster needs, and nothing else uses them. By name:
+# the Certificate "<cluster>-rest" of each listed cluster.
+certManager:
+  enabled: false

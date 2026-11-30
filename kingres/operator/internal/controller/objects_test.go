@@ -317,16 +317,6 @@ func TestTLSSecretMode(t *testing.T) {
 	}
 }
 
-func TestCertManagerModeIsNotBuilt(t *testing.T) {
-	h := newHarness(t, upgrade.Unsupported{}, cluster("kdb", func(kc *v1.KingresCluster) {
-		kc.Spec.TLS = v1.TLSSpec{Mode: "certManager", IssuerRef: &v1.IssuerRef{Name: "x"}}
-	}))
-	h.reconcile()
-	if c := cond(h.get(), v1.ConditionBlocked); c == nil || c.Status != metav1.ConditionTrue || !strings.Contains(c.Message, "not built") {
-		t.Errorf("%+v", c)
-	}
-}
-
 // The finalizer removes what the operator owns and nothing that holds data.
 func TestDeletionKeepsTheDataAndTheSecrets(t *testing.T) {
 	h := newHarness(t, upgrade.Unsupported{}, cluster("kdb", func(kc *v1.KingresCluster) { kc.Spec.NetworkPolicy.Enabled = true }))

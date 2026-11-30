@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package builder
+
+import (
+	"os"
+	"reflect"
+	"strings"
+	"testing"
+
+	networkingv1 "k8s.io/api/networking/v1"
+	"sigs.k8s.io/yaml"
+
+	v1 "github.com/KingresDB/Kingres/kingres/operator/api/v1alpha1"
+)
+
+// ingressFromGolden is the Ingress that the chart renders for a set of values, without
+// the hook annotations (the operator makes it after the formation by its own order).
+func ingressFromGolden(t *testing.T, file string) *networkingv1.Ingress {
+	t.Helper()
+	raw, err := os.ReadFile(goldenDir + file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, doc := range strings.Split(string(raw), "\n---\n") {
+		if !strings.Contains(doc, "\nkind: Ingress\n") {
+			continue
+		}
+		var ing networkingv1.Ingress
+		if err := yaml.Unmarshal([]byte(doc), &ing); err != nil {
+			t.Fatal(err)
+		}
+		for k := range ing.Annotations {
+			if strings.HasPrefix(k, "helm.sh/") {
+				delete(ing.Annotations, k)
+			}
+		}
+		return &ing
+	}
+	t.Fatalf("no Ingress in %s", file)
+	return nil
+}
+
+func ingressCluster(preset string, ann map[string]string) *v1.KingresCluster {
+	return cluster(func(kc *v1.KingresCluster) {
+		kc.Spec.Services.Console.Ingress = v1.IngressSpec{
+			Enabled: true, ClassName: preset, Host: "kingres.example.com", TLSSecretName: "kingres-ingress-tls",
+			Preset: preset, VerifyBackend: true, AllowedSourceRanges: []string{"192.0.2.0/24"},
+			TrustedProxyRanges: []string{"10.42.0.0/16"}, Annotations: ann,
+			Paths: []v1.IngressPath{{Path: "/", PathType: "Prefix"}},
+		}
+	})
+}
+
+func TestIngressEqualsTheChartForNginx(t *testing.T) {
+	kc := ingressCluster("nginx", nil)
+	got := Ingress(kc)
+	want := ingressFromGolden(t, "ingress-nginx.golden.yaml")
+	// The chart is given the name of the CA Secret by its values; the operator names its own.
+	want.Annotations["nginx.ingress.kubernetes.io/proxy-ssl-secret"] = "db/" + CABundleName(kc)
+	if got.Name != want.Name || got.Namespace != want.Namespace {
+		t.Errorf("name %s/%s, chart %s/%s", got.Namespace, got.Name, want.Namespace, want.Name)
+	}
+	if !reflect.DeepEqual(got.Annotations, want.Annotations) {
+		t.Errorf("annotations\n got %v\nwant %v", got.Annotations, want.Annotations)
+	}
+	if !reflect.DeepEqual(got.Spec, want.Spec) {
+		t.Errorf("spec\n got %+v\nwant %+v", got.Spec, want.Spec)
+	}
+}
+
+func TestIngressEqualsTheChartForTraefik(t *testing.T) {
+	got := Ingress(ingressCluster("traefik", map[string]string{
+		"traefik.ingress.kubernetes.io/service.serverstransport": "kingres-kingres@kubernetescrd",
+		"traefik.ingress.kubernetes.io/router.middlewares":       "kingres-allow@kubernetescrd",
+	}))
+	want := ingressFromGolden(t, "ingress-traefik.golden.yaml")
+	if !reflect.DeepEqual(got.Annotations, want.Annotations) {
+		t.Errorf("annotations\n got %v\nwant %v", got.Annotations, want.Annotations)
+	}
+	if !reflect.DeepEqual(got.Spec, want.Spec) {
+		t.Errorf("spec\n got %+v\nwant %+v", got.Spec, want.Spec)
+	}
+}
+
+func TestIngressOffAndGenericAndOverride(t *testing.T) {
+	if Ingress(cluster(nil)) != nil {
+		t.Errorf("an Ingress without ingress.enabled")
+	}
+	g := Ingress(ingressCluster("generic", nil))
+	if len(g.Annotations) != 0 {
+		t.Errorf("the generic preset adds %v", g.Annotations)
+	}
+	o := Ingress(ingressCluster("nginx", map[string]string{"nginx.ingress.kubernetes.io/affinity": "none"}))
+	if o.Annotations["nginx.ingress.kubernetes.io/affinity"] != "none" {
+		t.Errorf("the person's annotation does not win")
+	}
+	kc := ingressCluster("generic", nil)
+	kc.Spec.Services.Console.Ingress.Paths = nil
+	p := Ingress(kc).Spec.Rules[0].HTTP.Paths
+	if len(p) != 1 || p[0].Path != "/" || *p[0].PathType != networkingv1.PathTypePrefix {
+		t.Errorf("paths %+v", p)
+	}
+}
