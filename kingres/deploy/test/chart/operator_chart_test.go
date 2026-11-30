@@ -255,8 +255,8 @@ func TestOperatorSecretsByNameOfTheListedClusters(t *testing.T) {
 		}
 	}
 	want := map[string][]string{
-		"db":            {"prodsecrets-admin-bootstrap", "prodsecrets-operator", "prodsecrets-formation", "prodsecrets-metrics", "prod-rest-tls", "prod-ca-bundle"},
-		"dbtest":        {"test-admin-bootstrap", "test-operator", "test-formation", "test-metrics", "test-rest-tls", "test-ca-bundle"},
+		"db":            {"prodsecrets-admin-bootstrap", "prodsecrets-operator", "prodsecrets-formation", "prodsecrets-metrics", "prod-rest-tls", "prod-rest-ca", "prod-ca-bundle"},
+		"dbtest":        {"test-admin-bootstrap", "test-operator", "test-formation", "test-metrics", "test-rest-tls", "test-rest-ca", "test-ca-bundle"},
 		"kingres-system": nil,
 	}
 	for ns, names := range want {

@@ -407,6 +407,7 @@ const (
 // Reasons of the Blocked condition.
 const (
 	ReasonInvalidSpec             = "InvalidSpec"
+	ReasonObjectNotManaged        = "ObjectNotManaged"
 	ReasonNameTooLong             = "NameTooLong"
 	ReasonFormationRecordedEmpty  = "FormationRecordedButPodsEmpty"
 	ReasonClusterIdentityConflict = "ClusterIdentityConflict"

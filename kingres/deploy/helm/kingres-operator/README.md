@@ -23,7 +23,7 @@ managedClusters:
     secretPrefix: prod    # default: the name
 ```
 
-`managedClusters` is required. RBAC cannot limit a Secret by label, so the Role gives `get`, `update` and `delete` on the Secrets of the listed clusters **by name** (`<prefix>-admin-bootstrap`, `-operator`, `-formation`, `-metrics`, `<name>-rest-tls`, `<name>-ca-bundle`), and `create` (which cannot be limited by name). A cluster that is not listed is not managed until you extend the list with `helm upgrade`. A namespace in which no cluster is listed gets no Secret rule at all, because an empty list of names would mean every Secret.
+`managedClusters` is required. RBAC cannot limit a Secret by label, so the Role gives `get`, `update` and `delete` on the Secrets of the listed clusters **by name** (`<prefix>-admin-bootstrap`, `-operator`, `-formation`, `-metrics`, `<name>-rest-tls`, `<name>-rest-ca` (the CA key, which no pod mounts), `<name>-ca-bundle`), and `create` (which cannot be limited by name). A cluster that is not listed is not managed until you extend the list with `helm upgrade`. A namespace in which no cluster is listed gets no Secret rule at all, because an empty list of names would mean every Secret.
 
 ## What the Role grants, and what it does not
 

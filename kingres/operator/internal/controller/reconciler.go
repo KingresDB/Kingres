@@ -26,6 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	v1 "github.com/KingresDB/Kingres/kingres/operator/api/v1alpha1"
@@ -68,7 +69,24 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	if !kc.DeletionTimestamp.IsZero() {
-		return ctrl.Result{}, nil
+		if !controllerutil.ContainsFinalizer(&kc, Finalizer) {
+			return ctrl.Result{}, nil
+		}
+		if err := r.cleanup(ctx, &kc); err != nil {
+			return ctrl.Result{}, err
+		}
+		patch := client.MergeFrom(kc.DeepCopy())
+		controllerutil.RemoveFinalizer(&kc, Finalizer)
+		return ctrl.Result{}, client.IgnoreNotFound(r.Patch(ctx, &kc, patch))
+	}
+	// The finalizer first: a patch of the metadata reads the object back, so it is
+	// done before the status of this pass is computed.
+	if !controllerutil.ContainsFinalizer(&kc, Finalizer) {
+		patch := client.MergeFrom(kc.DeepCopy())
+		controllerutil.AddFinalizer(&kc, Finalizer)
+		if err := r.Patch(ctx, &kc, patch); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 
 	before := kc.Status.DeepCopy()
@@ -90,9 +108,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	r.clearBlocked(&kc)
 
-	// 2. Own the objects (StatefulSet, Services, PodDisruptionBudget, NetworkPolicy,
-	//    Secrets of its own): next increment (the builders of K12).
-	// 3. TLS: next increment.
+	// 2. Own the objects (the builders of K12) and 3. TLS (design 8.3).
+	if blocked, err := r.ownAndSecure(ctx, &kc); err != nil {
+		return ctrl.Result{}, err
+	} else if blocked {
+		st.Phase = v1.PhaseBlocked
+		return ctrl.Result{}, r.writeStatus(ctx, &kc, before)
+	}
 	// 4. Form or adopt (13.1): next increment (internal/formation).
 	// 5. Observe kingresd through the closed table of REST operations: next increment.
 	// 6. Scale (16.4): next increment.

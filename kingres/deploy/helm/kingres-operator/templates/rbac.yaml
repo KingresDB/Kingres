@@ -19,7 +19,7 @@ the design, Th10: the namespace is the operator's trust boundary.
 {{- if not .name -}}{{- fail "every entry of managedClusters needs a name" -}}{{- end -}}
 {{- $ns := default $.Release.Namespace .namespace -}}
 {{- $p := default .name .secretPrefix -}}
-{{- $names := list (printf "%s-admin-bootstrap" $p) (printf "%s-operator" $p) (printf "%s-formation" $p) (printf "%s-metrics" $p) (printf "%s-rest-tls" .name) (printf "%s-ca-bundle" .name) -}}
+{{- $names := list (printf "%s-admin-bootstrap" $p) (printf "%s-operator" $p) (printf "%s-formation" $p) (printf "%s-metrics" $p) (printf "%s-rest-tls" .name) (printf "%s-rest-ca" .name) (printf "%s-ca-bundle" .name) -}}
 {{- $cur := get $byNs $ns | default (list) -}}
 {{- $_ := set $byNs $ns (concat $cur $names | uniq) -}}
 {{- end -}}
