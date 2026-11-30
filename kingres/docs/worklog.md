@@ -140,7 +140,11 @@ Not done (named in the code as `ErrNotWired` or `Unread`, so that the start is r
 
 ### How it was verified
 
-See the end of the entry.
+Go 1.27.4 on Windows and Linux (WSL, `TMPDIR`, `GOCACHE` and `GOPATH` on the WSL file system, `-p 2`, a private copy of the PostgreSQL install for the PostgreSQL tests). New tests: `upgradepeer` 12, `upgradebackend` 24 (including the whole run over the real step list), `internalapi` 4, `peerclient` 1, `ops` 1, `upgradesvc` 3 (the routing record on memory and on the tables, the unread facts), `cmd/kingresd` 3, `httpapi` 1 (47 cases), `upgradestore` 1. Linux, control-plane without PostgreSQL (the packages of this phase and the ones they touch, `cmd`): 882 tests and 608 subtests pass, 0 fail, 242 skipped (the PostgreSQL tests); `go vet ./...` clean; the PostgreSQL tests of phase 19 (`task`: the exclusion of migration 0071 and the `PGStore` tests; `upgradesvc`: the repository on the tables with the new record of the routing settings) pass; the packages of the round with `-race` pass; the quota test of the store 40 times with `-race` at 2 and 8 processors passes. Windows: `go vet ./...` clean, the same packages pass; contract checker: 174 paths, 218 operations, all rules hold; web: `vue-tsc`, `eslint` and `prettier --check` clean, the whole `vitest` run 127 files and 2275 tests, 0 fail.
+
+What the Linux run found: a first run with the PostgreSQL environment set for every package failed in packages that need a prepared tree (a built kingresd, fixtures; 131 failures in `httpapi`, `ops`, `task` and `kingresd`), which is the way the run was split in the seventh part and not a result of this branch. The same run showed `TestTheQuotaHoldsForParallelWrites` failing once under that load (2 writes accepted, 600 bytes stored): a write that is admitted at the moment another becomes a file was refused with room left, because the file and the room of the write that made it were counted together for a moment. The room is now given back in the same critical section that makes the file final (`reservation.settle`). The old code fails the test in 300 rounds at 1, 4 and 8 processors, the new code passes them, and a second test repeats the scenario.
+
+Not run: any cluster test, any container test, the helper against a real package manager; the parts named under "Not done".
 
 ## 2026-12-01 (branch p19-upgrade), eighth part: the review of 80f0378e7a, the handlers, the preflight, the jobs
 
