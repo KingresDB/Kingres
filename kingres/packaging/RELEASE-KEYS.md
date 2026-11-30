@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
-# Shipped release keys
+# Shipped release keys (the directory `release-keys` holds nothing but the key files)
 
 The packages put every file of this directory into `/opt/kingres/share/release-keys/`, where the upgrade helper reads them as the shipped part of the set of
 keys that a server trusts (ADR 0039; `kingres/docs/design/cluster-upgrade-phase19.md`, section 7).

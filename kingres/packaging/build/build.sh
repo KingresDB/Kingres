@@ -502,6 +502,28 @@ if grep -q "^#define USE_ASSERT_CHECKING" "${build_dir}/src/include/pg_config.h"
     die "assertions are enabled in this build"
 fi
 
+# ------------------------------------------------------------- the release keys
+# The keys that the upgrade helper trusts as shipped (ADR 0039): every <fingerprint>.key and <fingerprint>.retired of kingres/packaging/release-keys, put in
+# share/release-keys of the product tree. Both packages take the whole tree, so the Debian and the RPM package carry the same files. Nothing but those
+# names is copied, the directory must have a key, and each file is a key string and a newline or a retirement (kingres-release-tool keys-check reads the same
+# directory with the code of the helper at release time).
+keys_n=0
+keys_src="${src}/kingres/packaging/release-keys"
+if [ -d "${keys_src}" ]; then
+    keys_dst="${stage}${prefix}/share/release-keys"
+    mkdir -p "${keys_dst}"
+    for f in "${keys_src}"/*; do
+        [ -e "${f}" ] || continue
+        case "$(basename "${f}")" in
+            [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f].key|[0-9a-f]*.retired) ;;
+            *) die "kingres/packaging/release-keys has a file that is not <fingerprint>.key or <fingerprint>.retired: $(basename "${f}")" ;;
+        esac
+        install -m 0644 "${f}" "${keys_dst}/$(basename "${f}")"
+        keys_n=$((keys_n + 1))
+    done
+    ls "${keys_dst}"/*.key >/dev/null 2>&1 || die "kingres/packaging/release-keys has no key file: the helper would trust nothing"
+fi
+
 # ------------------------------------------------------------- build info
 bi="${stage}${prefix}/share/BUILD-INFO"
 mkdir -p "$(dirname "${bi}")"
@@ -522,6 +544,7 @@ mkdir -p "$(dirname "${bi}")"
     fi
     echo "source commit: ${commit}"
     echo "prefix: ${prefix}"
+    echo "release keys: ${keys_n} file(s) in share/release-keys"
     echo "kingres-verify: ${verify_status}"
     if [ "${verify_status}" = built ]; then
         echo "kingres-verify sha256: $(sha256sum "${bin}/kingres-verify" | cut -d" " -f1) (built by kingres/verifier/scripts/build-one.sh, flags of its own)"
