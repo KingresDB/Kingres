@@ -75,8 +75,8 @@ func TestTheRecipesOfTheRepositoryAreValid(t *testing.T) {
 			}
 		}
 	}
-	if n < 2 {
-		t.Errorf("only %d recipes with a source were found; pgvector and pgaudit are expected", n)
+	if n < 3 {
+		t.Errorf("only %d recipes with a source were found; pgvector, pg_cron and pgaudit are expected", n)
 	}
 }
 

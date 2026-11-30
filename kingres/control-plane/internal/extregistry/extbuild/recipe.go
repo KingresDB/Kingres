@@ -53,7 +53,7 @@ type Test struct {
 	Preload []string `yaml:"preload"`
 	// Config are lines of postgresql.conf of that server (name = value).
 	Config []string `yaml:"config"`
-	// Database is the database the regression tests run in when it is not contrib_regression (an extension whose tests need a particular database).
+	// Database is the database the regression tests run in when it is not contrib_regression (pg_cron works in one database only).
 	Database string `yaml:"database"`
 	// Skip lists regress tests that are not run, with the reason.
 	Skip []Skip `yaml:"skip"`

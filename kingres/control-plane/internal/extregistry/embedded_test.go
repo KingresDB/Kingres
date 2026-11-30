@@ -10,7 +10,7 @@ import (
 )
 
 // The registry that kingresd embeds is valid, is the one the file says, and follows the policy of the project owner: it holds the entries of the first
-// release, two of the three extensions that the owner approved on 2026-11-25 (pgvector, pgaudit; pg_cron is withheld from 0.2.0) and the refused ones, and nothing else. The behaviour of
+// release, the three extensions that the owner approved on 2026-11-25 (pgvector, pg_cron, pgaudit) and the refused ones, and nothing else. The behaviour of
 // the registry is tested with fixtures (the other test files), never with a curated list.
 func TestEmbeddedRegistry(t *testing.T) {
 	r := Default()
@@ -30,8 +30,8 @@ func TestEmbeddedRegistry(t *testing.T) {
 	// owner approves it: the files that are not contrib come with the packaging of the third-party extensions.
 	wantSupported := []string{"plpgsql", "pg_stat_statements", "pgcrypto", "uuid-ossp", "citext", "hstore", "pg_trgm", "btree_gin", "btree_gist", "fuzzystrmatch", "unaccent",
 		"intarray", "ltree", "cube", "earthdistance", "isn", "seg", "tablefunc", "bloom", "lo", "tsm_system_rows", "tsm_system_time", "dict_int",
-		"amcheck", "pgstattuple", "pg_buffercache", "pg_visibility", "pg_prewarm", "vector", "pgaudit"}
-	contribSet := wantSupported[2 : len(wantSupported)-2]
+		"amcheck", "pgstattuple", "pg_buffercache", "pg_visibility", "pg_prewarm", "vector", "pg_cron", "pgaudit"}
+	contribSet := wantSupported[2 : len(wantSupported)-3]
 	if len(supported) != len(wantSupported) {
 		t.Errorf("the entries that are not refused are the approved ones and no other: %v", supported)
 	}
@@ -47,8 +47,7 @@ func TestEmbeddedRegistry(t *testing.T) {
 		}
 	}
 	wantRefused := map[string]string{"citus": "sharding", "citus_columnar": "columnar", "timescaledb": "timePartitioning", "pg_partman": "timePartitioning", "pg_mooncake": "columnar", "pglogical": "failover",
-		"postgres_fdw": "sharding", "dblink": "sharding", "pg_repack": "ledger", "pg_ivm": "ledger",
-		"pg_cron": ""} // pg_cron is withheld from 0.2.0 (see below): it overlaps no component
+		"postgres_fdw": "sharding", "dblink": "sharding", "pg_repack": "ledger", "pg_ivm": "ledger"}
 	for name, comp := range wantRefused {
 		if refused[name] != comp {
 			t.Errorf("%s must be refused for overlapping %s, has %q", name, comp, refused[name])
@@ -70,7 +69,7 @@ func TestEmbeddedRegistry(t *testing.T) {
 	if e, _ := r.Lookup("pg_stat_statements"); !e.NeedsPreload || e.Placement != PlacementPerNode || e.PreloadRank != 10 {
 		t.Error("pg_stat_statements needs its library and is per node")
 	}
-	if libs := r.PreloadLibraries(); strings.Join(libs, ",") != "pg_stat_statements,pgaudit" {
+	if libs := r.PreloadLibraries(); strings.Join(libs, ",") != "pg_stat_statements,pgaudit,pg_cron" {
 		t.Errorf("libraries %v: the contrib set needs no preload", libs)
 	}
 	// The contrib set: bundled, no files, every node for types and index methods, one node for the administration tools, never a preload.
@@ -87,11 +86,11 @@ func TestEmbeddedRegistry(t *testing.T) {
 	if e, _ := r.Lookup("earthdistance"); len(e.Requires) != 1 || e.Requires[0] != "cube" {
 		t.Error("earthdistance needs cube")
 	}
-	// The two real extensions: bundled, not contrib, with files for both majors, and the placement and preload that the design gives them.
+	// The three real extensions: bundled, not contrib, with files for both majors, and the placement and preload that the design gives them.
 	for name, w := range map[string]struct {
 		placement string
 		preload   bool
-	}{"vector": {PlacementEverywhere, false}, "pgaudit": {PlacementPerNode, true}} {
+	}{"vector": {PlacementEverywhere, false}, "pg_cron": {PlacementMapGroup, true}, "pgaudit": {PlacementPerNode, true}} {
 		e, ok := r.Lookup(name)
 		if !ok || !e.Bundled || e.Contrib || e.Placement != w.placement || e.NeedsPreload != w.preload || !e.IsVerified() {
 			t.Errorf("%s: %+v", name, e)
@@ -203,19 +202,21 @@ func TestTheBundledEntriesOfTheEmbeddedRegistryCanBeChecked(t *testing.T) {
 			}
 		}
 	}
-	if n != 2 {
-		t.Errorf("%d bundled third-party entries, want vector and pgaudit", n)
+	if n != 3 {
+		t.Errorf("%d bundled third-party entries, want vector, pg_cron and pgaudit", n)
 	}
 }
 
 func TestRequiredSettingsOfTheBundledEntries(t *testing.T) {
 	r := Default()
+	cron, _ := r.Lookup("pg_cron")
 	audit, _ := r.Lookup("pgaudit")
 	if len(cron.Settings) != 3 || len(audit.Settings) != 1 || cron.WorkerSlots != 5 {
 		t.Fatalf("settings of pg_cron %+v (slots %d), pgaudit %+v", cron.Settings, cron.WorkerSlots, audit.Settings)
 	}
 	bg, jobs, dbn, log := cron.Settings[0], cron.Settings[1], cron.Settings[2], audit.Settings[0]
 	for _, c := range []struct {
+		s    RequiredSetting
 		have string
 		ok   bool
 	}{
@@ -224,42 +225,24 @@ func TestRequiredSettingsOfTheBundledEntries(t *testing.T) {
 		{dbn, "shop", true}, {dbn, "postgres", false}, {dbn, "", false}, {dbn, "template1", false}, {dbn, "kingres_system", false}, {dbn, "Shop", false}, {dbn, "a b", false}, {dbn, "x';drop", false},
 		{log, "write, ddl", true}, {log, "none", false}, {log, "", false}, {log, "NONE", false}, {log, "READ", true}, {log, "all", true}, {log, "all, -read, -write, -function, -role, -ddl, -misc, -misc_set", false}, {log, "all, -misc", true}, {log, "none, write", true}, {log, "write, none", false}, {log, "-write", false}, {log, "write, -all", false}, {log, "write, -all, ddl", true}, {log, "all, -ALL", false}, {log, "bogus", false}, {log, " Ddl ,  role", true},
 	} {
-		if got := log.Holds(c.have); got != c.ok {
-			t.Errorf("%s with %q: %v", log.Name, c.have, got)
+		if got := c.s.Holds(c.have); got != c.ok {
+			t.Errorf("%s with %q: %v", c.s.Name, c.have, got)
 		}
 	}
 	if jobs.Want() != "at most 4" || log.Want() != "a list that names at least one audit class" || bg.Want() != "= on" || dbn.Want() != "the name of a user database that has sharding on" {
 		t.Errorf("%s %s %s", jobs.Want(), log.Want(), bg.Want())
 	}
+	// the slots are the launcher and the jobs that may run at once
+	if *jobs.AtMost+1 != cron.WorkerSlots {
+		t.Errorf("worker slots %d for %d jobs", cron.WorkerSlots, *jobs.AtMost)
+	}
 }
 
-// pg_cron is withheld from release 0.2.0: it is a refused entry that names no overlap, has no version, file, library or setting, and says in its reason that it is not part of
-// the release and is planned to return. It is not in the preload allowlist and cannot be installed.
-func TestPgCronIsWithheldFromTheRelease(t *testing.T) {
-	r := Default()
-	e, ok := r.Lookup("pg_cron")
-	if !ok {
-		t.Fatal("pg_cron is not listed: a user would not find why it is missing")
-	}
-	if e.Status != StatusRefused || !e.Withheld || e.Overlaps != "" || e.Installable() || e.Bundled || len(e.Versions) > 0 || len(e.Files) > 0 || len(e.Preload) > 0 || len(e.Settings) > 0 || e.WorkerSlots != 0 {
-		t.Errorf("pg_cron must be a withheld refused entry with nothing to ship: %+v", e)
-	}
-	for _, want := range []string{"Not part of 0.2.0", "cannot be switched on through the control plane yet", "planned for a later release"} {
-		if !strings.Contains(e.Reason, want) {
-			t.Errorf("the reason %q lacks %q", e.Reason, want)
-		}
-	}
-	if _, ok := r.PreloadEntry("pg_cron"); ok {
-		t.Error("pg_cron has a preload entry")
-	}
-	for _, l := range r.PreloadLibraries() {
-		if l == "pg_cron" {
-			t.Error("pg_cron is in the preload allowlist")
-		}
-	}
-	// no other refused entry is withheld, and the rule needs a reason and no overlap
-	for _, x := range r.Entries() {
-		if x.Withheld && x.Name != "pg_cron" {
+// A withheld entry (a refused entry that is not refused for duplicating a component: it is not part of this release) needs a reason and no overlap, and only a
+// refused entry can be withheld. No entry of the registry is withheld now (pg_cron was in 0.2.0).
+func TestAWithheldEntryIsValidated(t *testing.T) {
+	for _, x := range Default().Entries() {
+		if x.Withheld {
 			t.Errorf("%s is withheld", x.Name)
 		}
 	}
