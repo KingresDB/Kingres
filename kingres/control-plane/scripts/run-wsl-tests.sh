@@ -185,6 +185,8 @@ export KINGRES_CONTRACT="$BIN/openapi.yaml"
 export KINGRES_README="$BIN/README.md"
 export LD_LIBRARY_PATH="$INSTALL/lib/x86_64-linux-gnu:$INSTALL/lib:${LD_LIBRARY_PATH:-}"
 export PATH="$INSTALL/bin:$PATH"
+# The probe of the ABI digest of an installation (extbuild) is compiled against the installation the run uses.
+[ -x "$INSTALL/bin/pg_config" ] && export KINGRES_TEST_PG_CONFIG="$INSTALL/bin/pg_config"
 echo "run root $ROOT, ports $KINGRES_TEST_PORT_BASE-$KINGRES_TEST_PORT_END, standby ports $KINGRES_TEST_STANDBY_PORT_BASE-$KINGRES_TEST_STANDBY_PORT_END"
 
 bins=()

@@ -74,3 +74,11 @@ The owner chose the third.
   the roots; but a second program with root besides the upgrade helper of phase 19 ([ADR 0036](0036-a-root-owned-helper-installs-only-packages-signed-by-a-trusted-release-key.md)),
   whose input comes from `kingresd`. Not chosen.
 - **An arbitrary path on the server.** It needs a wider unit and privilege close to root for someone who controls `kingresd`. Not chosen.
+
+## Note of 2026-11-30: later users of the WAL device, and containers
+
+The WAL device is shared by every instance of a server, so WAL that later features keep on it counts against the same device: the archive backlog of
+the managed backup (phase 22) and the slots of live transfers (phase 24), both in release 0.4.0. The size check of the design takes a WAL allowance that
+those phases fill and bound, and they refuse to switch on where it does not fit the device. In a container (phase 21) this release offers no WAL root:
+a pod has one volume at `/var/lib/kingres`, and the console says that the WAL root is not available there. The design
+([design/memory-warmup-phase20.md](../design/memory-warmup-phase20.md), section 17) has the details.

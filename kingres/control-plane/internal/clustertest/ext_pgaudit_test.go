@@ -23,6 +23,7 @@ func TestPgauditSwitchOnThroughTheAPI(t *testing.T) {
 	}
 	t.Log("REAL-EXTENSION TESTS RUN: pgaudit switched on through the API with the files of a release build (KINGRES_TEST_REAL_EXTENSIONS=1)")
 	c := clustertest.Form(t, 3)
+	waitStandbys(t, c, 1) // a standby that is copied while the preload list changes is not restarted by that change: start from a cluster that is complete
 	leader := c.Leader()
 	for _, d := range []map[string]any{
 		{"name": "au", "sharding": map[string]any{"enabled": true, "bucketCount": 12}},
