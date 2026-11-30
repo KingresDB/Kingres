@@ -30,15 +30,20 @@ import (
 	"github.com/KingresDB/Kingres/kingres/operator/internal/upgrade"
 )
 
+// version is set by the build (-X main.version=...).
+var version = "dev"
+
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: kingres-operator manager|form [flags]")
+		fmt.Fprintln(os.Stderr, "usage: kingres-operator manager|form|version [flags]")
 		os.Exit(2)
 	}
 	mode, args := os.Args[1], os.Args[2:]
 	switch mode {
 	case "manager":
 		os.Exit(runManager(args))
+	case "version":
+		fmt.Println(version)
 	case "form":
 		os.Exit(runForm(args, os.Stderr))
 	default:
