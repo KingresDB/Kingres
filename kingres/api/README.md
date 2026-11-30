@@ -466,6 +466,7 @@ None.
 - The section "Extension management" says what is served from the registry and the catalogues, what waits for the sharding extension (the install, update and drop steps, `kingres.feature_set`), and that an unlisted extension is
   `extension_not_listed` for the tasks and a blocker, not an error, for the plan. The task table has the new kinds. `unsupported_operation` is the answer of the three extension tasks until the extension side exists; it is additive:
   no earlier operation changes.
+- Description text only, in the revision of release 0.2.0 (no schema, no operation, no enum changes): the blocker `unsupportedHere` of `planDatabaseExtensionSwitch` now says that the database cannot take a cluster-wide install because the install, update and removal of an extension go through the sharding extension of the database (a database with sharding off has none), and the `PlanCheck` subject `sharding` is named in the description of its `check` values. The registry also lists `pg_cron` as a refused entry for 0.2.0 only (`status: refused`, no `overlaps`, its reason says it is not part of the release); the contract text of `refused` ("the class of an extension that duplicates a function of KingresDB") describes the refusals of principle, and `overlaps` stays null for this one.
 
 ### 0.34.0
 

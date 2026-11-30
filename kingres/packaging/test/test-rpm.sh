@@ -292,6 +292,93 @@ check "database encoding is UTF8" sh_ 'PGPASSWORD="$1" kingres-psql -X -h 127.0.
 flow_create_data
 flow_check_data "after setup"
 flow_check_extensions "package"
+
+# ---------------------------------------------------------------- the bundled third-party extensions
+# pgvector and pgaudit are part of the package (ADR 0029).  A target whose digests are not in the registry builds none, and then
+# nothing of this is run (said so, not skipped silently); release.sh refuses such a target unless it was named on purpose.
+note "the bundled third-party extensions (pgvector, pgaudit)"
+if x test -d /opt/kingres/extensions; then
+    # the files, the digests of the registry for this target's platform, the links, the documents, and a throw-away server of the package that
+    # preloads the libraries, creates the two extensions and uses them (check-bundled.sh runs as the service user, which may run a server)
+    docker cp "${here}/../extensions/test/check-bundled.sh" "${name}:/var/tmp/check-bundled.sh"
+    docker cp "${here}/../../extensions/extensions.yaml" "${name}:/var/tmp/registry.yaml"
+    x install -d -o kingres -g kingres -m 0700 /var/tmp/cbx
+    cb="$(docker exec "${name}" runuser -u kingres -- env TMPDIR=/var/tmp/cbx bash /var/tmp/check-bundled.sh --tree /opt/kingres \
+        --registry /var/tmp/registry.yaml --doc /usr/share/doc/kingres 2>&1 || true)"
+    echo "${cb}" | grep -E '^(FAIL|[0-9]+ passed)' || true
+    check "check-bundled.sh: every file has the digest of the registry for this platform, the links and documents are right, the two extensions work (${cb##*$'\n'})" \
+        sh_ 'grep -qE "^[0-9]+ passed, 0 failed" <<<"$1"' _ "$(echo "${cb}" | tail -2)"
+    check_eq "BUILD-INFO names the platform of the package" "${target}" "$(x sed -n 's/^platform: //p' /opt/kingres/share/BUILD-INFO)"
+    check "BUILD-INFO does not say the extensions are unpinned" sh_ '! grep -q "^UNPINNED" /opt/kingres/share/BUILD-INFO'
+    check "rpm owns the files of the two extensions" sh_ '[ "$(rpm -qf /opt/kingres/extensions/pgvector/vector.so /opt/kingres/extensions/pgaudit/pgaudit.so | grep -c "^$1-")" = 2 ]' _ "${pkg}"
+    check "rpm owns the links where PostgreSQL looks for the libraries and the control files" sh_ \
+        "for f in /opt/kingres/lib/postgresql/vector.so /opt/kingres/lib/postgresql/pgaudit.so /opt/kingres/share/postgresql/extension/vector.control /opt/kingres/share/postgresql/extension/pgaudit.control; do rpm -qf \$f | grep -q '^${pkg}-' || exit 1; done"
+    check "the licence notice and text of each extension are in the package, as licence files" sh_ \
+        "for p in pgvector pgaudit; do rpm -qL ${pkg} | grep -q \"/usr/share/doc/kingres/extensions/\$p/NOTICE\" && rpm -qL ${pkg} | grep -q \"/usr/share/doc/kingres/extensions/\$p/LICENSE\" || exit 1; rpm -ql ${pkg} | grep -q \"/usr/share/doc/kingres/extensions/\$p/sbom.cdx.json\" && rpm -ql ${pkg} | grep -q \"/usr/share/doc/kingres/extensions/\$p/abi.txt\" || exit 1; done"
+    check "the License tag still names only the licences of the files (both extensions are PostgreSQL)" sh_ \
+        "rpm -q --qf '%{LICENSE}' ${pkg} | grep -qx 'AGPL-3.0-only AND PostgreSQL' && ! grep -L 'PostgreSQL' /usr/share/doc/kingres/extensions/*/NOTICE | grep -q ."
+    check "the files of the extensions are root-owned and not writable" sh_ \
+        '[ -z "$(find /opt/kingres/extensions -type f \( ! -user root -o -perm /022 \))" ]'
+    check "rpm -V finds nothing changed in the files of the extensions" sh_ "! rpm -V ${pkg} 2>&1 | grep -E '/opt/kingres/(extensions|lib/postgresql/(vector|pgaudit)|share/postgresql/extension/(vector|pgaudit))' | grep -q ."
+    # kingresd's view: the files of every server against the registry, and the catalogue of a database
+    pk="$(api GET /extensions/packages)"
+    check_eq "kingresd: GET /extensions/packages answers" 200 "$(api_code "${pk}")"
+    for e in vector pgaudit; do
+        check "kingresd: the files of ${e} on this server are a match for the registry" sh_ 'grep -Eq "\"name\":\"$1\"[^}]*\"digestState\":\"match\"" <<<"$2"' _ "${e}" "$(api_body "${pk}")"
+    done
+    cat_out="$(api GET /databases/shop/extensions/catalogue)"
+    check_eq "kingresd: the catalogue of the database shop answers" 200 "$(api_code "${cat_out}")"
+    for e in vector pgaudit; do
+        check "kingresd: the catalogue shows ${e} with the digestState match" sh_ 'grep -Eq "\"name\":\"$1\"[^}]*\"digestState\":\"match\"" <<<"$2"' _ "${e}" "$(api_body "${cat_out}")"
+    done
+    # vector: install through the API on the sharded database and use it
+    out="$(api POST /databases/shop/extensions '{"name":"vector"}')"
+    case "$(api_code "${out}")" in 200 | 201 | 202) pass "kingresd: install vector in the database shop" ;; *) fail "install vector: $(api_code "${out}") $(api_body "${out}" | cut -c1-200)" ;; esac
+    vt="$(api_body "${out}" | sed -n 's/.*"taskId":\([0-9]*\).*/\1/p; s/^{"id":\([0-9]*\),.*/\1/p' | head -1)"
+    [ -z "${vt}" ] || flow_wait_task "the task that installs vector is done" "${vt}" 120
+    vec_version="$(sed -n 's/^ *controlVersion: //p' "${here}/../../extensions/pgvector/source.yaml" | head -1)"
+    check_eq "vector is installed in shop, at the version of the registry" "${vec_version}" "$(psql_run -d shop -Atc "select extversion from pg_extension where extname = 'vector'" 2>/dev/null)"
+    check "create a table with a vector column" psql_run -d shop -v ON_ERROR_STOP=1 -c "create table public.items (id int primary key, e vector(3))"
+    out="$(api PUT /databases/shop/schemas/public/tables/items/distribution '{"method":"hash","distributionColumn":"id"}')"
+    case "$(api_code "${out}")" in 200 | 202) pass "distribute the vector table through the API" ;; *) fail "distribute items: $(api_code "${out}") $(api_body "${out}" | cut -c1-200)" ;; esac
+    flow_items_distributed() { api GET /databases/shop/schemas/public/tables/items | grep -Eq '"(hash|distributed)"'; }
+    wait_for "items is a distributed table" 90 flow_items_distributed
+    check "rows and an HNSW index on the distributed vector table" psql_run -d shop -v ON_ERROR_STOP=1 \
+        -c "insert into public.items select g, ('[' || g % 7 || ',' || g % 11 || ',' || g % 13 || ']')::vector from generate_series(1, 60) g" \
+        -c "create index items_hnsw on public.items using hnsw (e vector_l2_ops)"
+    check_eq "the ten nearest rows come back" 10 "$(psql_run -d shop -Atc "select count(*) from (select id from public.items order by e <-> '[3,4,5]', id limit 10) s" 2>/dev/null)"
+    check "drop the vector table" psql_run -d shop -v ON_ERROR_STOP=1 -c "drop table public.items"
+    # pgaudit after the preload change (the restart of every server is part of it)
+    pl="$(api POST /databases/shop/extensions/pgaudit/switch-plan '{"state":"on"}')"
+    check "kingresd: before the preload change the plan of pgaudit says the library is not preloaded" sh_ 'grep -q libraryNotPreloaded <<<"$1"' _ "$(api_body "${pl}")"
+    out="$(api PUT /cluster/preload '{"libraries":["pgaudit"],"restart":true,"acknowledgeDowntime":true}')"
+    case "$(api_code "${out}")" in 200 | 201 | 202) pass "kingresd: the preload list gets pgaudit, with the restart" ;; *) fail "preload: $(api_code "${out}") $(api_body "${out}" | cut -c1-200)" ;; esac
+    pt="$(api_body "${out}" | sed -n 's/.*"taskId":\([0-9]*\).*/\1/p; s/^{"id":\([0-9]*\),.*/\1/p' | head -1)"
+    [ -z "${pt}" ] || flow_wait_task "the task of the preload change is done" "${pt}" 300
+    wait_for "the database answers after the preload restart" 120 db_up
+    # the setting is read as the service role: root_admin has no pg_read_all_settings and may not examine shared_preload_libraries
+    preload_now="$(svc -d postgres -Atc "show shared_preload_libraries" 2>&1)"
+    check "the server preloads pgaudit" sh_ 'grep -q pgaudit <<<"$1"' _ "${preload_now}"
+    check "no file of pg_cron is in the package (it is not part of this release)" sh_ '! rpm -ql "$1" | grep -q pg_cron && ! ls /opt/kingres/extensions | grep -q pg_cron' _ "${pkg}"
+    pl="$(api POST /databases/shop/extensions/pgaudit/switch-plan '{"state":"on"}')"
+    check "kingresd: with the library loaded the plan of pgaudit no longer says it is not preloaded (the required setting is what is left)" sh_ \
+        '! grep -q libraryNotPreloaded <<<"$1" && ! grep -q filesDiffer <<<"$1" && ! grep -q filesMissing <<<"$1"' _ "$(api_body "${pl}")"
+    check "the extension pgaudit is available in the server that loaded its library" psql_run -d postgres -Atc "select 1 from pg_available_extensions where name = 'pgaudit'"
+    # back to the state before, so that what follows (restarts, upgrade, removal) is the same as without extensions
+    out="$(api PUT /cluster/preload '{"libraries":[],"restart":true,"acknowledgeDowntime":true}')"
+    pt="$(api_body "${out}" | sed -n 's/.*"taskId":\([0-9]*\).*/\1/p; s/^{"id":\([0-9]*\),.*/\1/p' | head -1)"
+    [ -z "${pt}" ] || flow_wait_task "the preload list is as it was" "${pt}" 300
+    wait_for "the database answers after the second preload restart" 120 db_up
+else
+    # A package without the extension files is only right for a target whose registry has no set (the registry of the tested tree decides, by the
+    # one rule of extensions/platform-sets.sh); when it has one, the package lost them and that is a FAIL, not a "not run".
+    if bash "${here}/../extensions/platform-sets.sh" has "${here}/../../extensions/extensions.yaml" "${target}"; then
+        fail "the registry has a digest set for ${target}, but this package has no /opt/kingres/extensions (BUILD-INFO: $(x grep -i 'third-party' /opt/kingres/share/BUILD-INFO | head -1))"
+    else
+        echo "NOT RUN  the bundled extensions: this package has no /opt/kingres/extensions and the registry has no digest set for the platform ${target}"
+        check "BUILD-INFO says that no third-party extension was built for this platform" sh_ 'grep -qi "third-party" /opt/kingres/share/BUILD-INFO'
+    fi
+fi
 note "kingres-psql through the local socket (peer authentication is mapped to kingresd only)"
 check "socket login of the admin role without a password is refused" \
     sh_ '! kingres-psql -X -h /run/kingres/1 -U root_admin -d postgres -w -Atc "select 1"'

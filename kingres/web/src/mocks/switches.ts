@@ -93,7 +93,7 @@
 //                                 changed:<ext>@<server>  the files differ from the tested build ("files changed", versionDiffers)
 //                                 mismatch:<ext>   the servers disagree on the version of the extension (KE003)
 //                                 unreachable:<server>    that server cannot be read: partial answers, no switch can be turned on
-//                                 old              the sharding extension has no cluster-wide install: 422 unsupported_operation, blocker unsupportedHere
+//                                 old              the database has no cluster-wide install (sharding is off in it): 422 unsupported_operation, blocker unsupportedHere
 //                                 nofeatures       the feature set answers 422 unsupported_operation (no lock is known)
 //                                 fail:<code>      the next extension or preload task ends failed with that code (preload_rolled_back, ...)
 //   ?clock=off:<server>:<ms>      the clock of that server is that many milliseconds ahead (negative: behind).

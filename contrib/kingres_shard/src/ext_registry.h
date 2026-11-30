@@ -12,7 +12,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-#define KINGRES_EXT_REGISTRY_REVISION "21b87e75d238f4e2"
+#define KINGRES_EXT_REGISTRY_REVISION "c9b95f7bc1e971e1"
 #define KINGRES_EXT_REGISTRY_FILE_REVISION 1
 
 typedef enum KsExtStatus
@@ -80,10 +80,6 @@ static const KsExtVersions ks_ext_versions_1[] = {
 static const KsExtVersions ks_ext_versions_2[] = {
 	{18, "0.8.7", "0.8.7"},
 	{19, "0.8.7", "0.8.7"},
-};
-static const KsExtVersions ks_ext_versions_3[] = {
-	{18, "1.6", "1.5,1.6"},
-	{19, "1.6", "1.5,1.6"},
 };
 static const KsExtVersions ks_ext_versions_4[] = {
 	{18, "18.1", "18.1"},
@@ -198,7 +194,7 @@ static const KsExtEntry ks_ext_registry[] = {
 	{"plpgsql", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES, true, "1.0", false, "", "", "", "", "", "", "", "", "", "", 2, ks_ext_versions_0},
 	{"pg_stat_statements", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_PER_NODE, KS_EXT_CLASS_PRELOAD | KS_EXT_CLASS_HOOKS, true, "1.12", true, "pg_stat_statements", "", "", "", "", "", "", "", "", "", 2, ks_ext_versions_1},
 	{"vector", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_PURETYPES | KS_EXT_CLASS_INDEXMETHODS, true, "0.8.7", false, "", "", "", "", "", "", "", "hnsw,ivfflat", "", "hnsw.ef_search,hnsw.iterative_scan,hnsw.max_scan_tuples,hnsw.scan_mem_multiplier,ivfflat.probes,ivfflat.iterative_scan,ivfflat.max_probes", 2, ks_ext_versions_2},
-	{"pg_cron", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_MAP_GROUP, KS_EXT_CLASS_PRELOAD | KS_EXT_CLASS_WORKERS, true, "1.6", true, "pg_cron", "", "", "", "", "", "", "", "", "", 2, ks_ext_versions_3},
+	{"pg_cron", KS_EXT_REFUSED, KS_EXT_PLACEMENT_MAP_GROUP, KS_EXT_CLASS_REFUSED, false, "", false, "", "KE002", "Not part of 0.2.0: it cannot be switched on through the control plane yet; planned for a later release.", "", "", "", "", "", "", "", 0, NULL},
 	{"pgaudit", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_PER_NODE, KS_EXT_CLASS_PRELOAD | KS_EXT_CLASS_HOOKS, true, "18.1", true, "pgaudit", "", "", "", "", "", "", "", "", "", 2, ks_ext_versions_4},
 	{"citus", KS_EXT_REFUSED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_REFUSED, false, "", false, "", "KE002", "Duplicates KingresDB sharding: same hooks, same catalog idea and same job as kingres_shard.", "sharding", "citus_*", "", "", "", "", "", 0, NULL},
 	{"citus_columnar", KS_EXT_REFUSED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_REFUSED, false, "", false, "", "KE002", "Duplicates KingresDB columnar storage (kingres_columnar); a table access method other than heap and kingres_columnar cannot be moved or split.", "columnar", "", "", "", "", "", "", 0, NULL},

@@ -106,6 +106,18 @@ Restarting
 After a reboot or "systemctl start" the node comes back as a cluster, without
 the wizard.
 
+Bundled extensions
+------------------
+The package carries pgvector (the extension "vector") and pgaudit, built for this
+system against the server of the package.  The files are in /opt/kingres/extensions/<name>/
+(root-owned, read-only), with links where PostgreSQL looks for them; their licence notices,
+licence texts, SBOMs and ABI digests are in /usr/share/doc/kingres/extensions/<name>/.
+kingresd checks the files of every server against the SHA-256 of its registry before it
+switches an extension on, so a library that was replaced or rebuilt is refused.  Switch them on
+in the console (Extensions) or through the REST API; pgaudit also needs its
+library in the preload list, which kingresd changes for the whole cluster (with a restart).
+Nothing is downloaded at run time.
+
 Upgrading
 ---------
   sudo dnf install ./kingres-pg18-<new version>.el9.x86_64.rpm

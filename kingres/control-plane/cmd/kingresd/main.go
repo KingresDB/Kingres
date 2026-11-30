@@ -303,7 +303,9 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 			return err
 		}
 		ring = monitor.NewRing(1440, 2000)
-		opsSvc = &ops.Ops{Service: svc, Roles: proxy, Instances: svc.Manager(), WritableIDs: svc.WritableIDs, ServerHost: serverHost, PGPort: cfg.PGPort, Log: log, DiskFree: diskFreeOf(serverHost, cfg.DataDir), ExtAllowUnlisted: cfg.ExtensionsAllowUnlisted, Fault: faultHook}
+		// Local is set whether or not the internal API is on: the steps of a task that run on this server (the preload change, the restart of an
+		// instance, the extension checks) use it, and a one-server install, which a package starts without "internal-listen", has no one else to run them.
+		opsSvc = &ops.Ops{Service: svc, Local: svc, Roles: proxy, Instances: svc.Manager(), WritableIDs: svc.WritableIDs, ServerHost: serverHost, PGPort: cfg.PGPort, Log: log, DiskFree: diskFreeOf(serverHost, cfg.DataDir), ExtAllowUnlisted: cfg.ExtensionsAllowUnlisted, Fault: faultHook}
 		opsSvc.Transfer = transferConfig(cfg, checkedAuthn, auditFn(sink, log))
 		opsSvc.ExtRegistry, opsSvc.ExtTestHook = testRegistry(log)
 	}
@@ -365,7 +367,7 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 			}}
 		receiver = &membership.Receiver{M: members, Authn: joinAuthn, VerifyToken: svc.VerifyToken}
 		members.OnCertificateInstalled = func() { pc.ForgetAll(); members.Client.ForgetAll(); certHooks.run() }
-		opsSvc.Fanout, opsSvc.Local, opsSvc.InstanceOwner = members, svc, members.InstanceBelongsTo
+		opsSvc.Fanout, opsSvc.InstanceOwner = members, members.InstanceBelongsTo
 		opsSvc.Remote = members
 		stby, err = newStandbyParts(cfg, svc, serverHost, log, members.Audit, members, opsSvc, haReg)
 		if err != nil {

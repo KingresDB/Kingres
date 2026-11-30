@@ -48,7 +48,7 @@ To add a release, add a line to `targets.txt` (pull the tag, read the digest, re
 | Build packages | `builder-packages.sh` | The same names on all targets (`gcc`, `meson`, `ninja-build`, `liburing-devel`, `numactl-devel`, ...). On the RHEL family they come from BaseOS, AppStream and CRB (the developer repository of the same distribution; `meson`, `ninja-build`, `liburing-devel` are in CRB); on Fedora from the `fedora` repository. `dnf` is dnf 4 on el9 and el10 and dnf5 on Fedora; the script uses only what both do |
 | rpmlint | `builder-packages.sh`, `make-rpm.sh`, `rpmlintrc` | rpmlint 1.11 (el9: `-f`), rpmlint 2.8 (el10, fc44) and 2.9 (fc45): `-r` and `--ignore-unused-rpmlintrc`; the filters of `rpmlintrc` are one list |
 | Login shell of the service user | `kingres.spec` | `/sbin/nologin` on el9 (kept, so that the el9 package is the one it was before the other targets), `/usr/sbin/nologin` on the others, where `/sbin` is a link to `/usr/sbin` by design |
-| Compiler standard | `builder-packages.sh` | Fedora builds with `-std=gnu17`, see "The C standard" |
+| Compiler standard | none | every target uses the default of its compiler, see "The C standard" |
 
 Library package names, the systemd macros and SELinux do not differ: rpm finds the run-time dependencies itself from the programs
 (`libicu`, `openssl-libs`, `lz4-libs`, ... of the target's own repositories; `dependencies.txt` of each build lists what it computed),
@@ -74,14 +74,11 @@ because the package owns files as that user, and the package therefore provides 
 lacks one of them, unless `--drop-rpm-target NAME` says the drop is meant (a loud warning is printed and the notes name it), and it requires, per
 target, the checks `package-rpm-<target>` (`test-rpm.sh`) and `package-rpm-selinux-<target>` (`test-rpm-selinux.sh`), so the record shows that both ran.
 
-**The C standard.** GCC 15 and later (Fedora 43 and later; Fedora 44 has GCC 16) default to C23. In C23 PostgreSQL 19's `pg_noreturn`
-is the attribute `[[noreturn]]`, which must come first in a declaration; four extension files and one header of KingresDB write
-`extern pg_noreturn void ...` and `static pg_noreturn void ...` (`contrib/kingres_columnar`: `kingres_columnar.h`, `kc_catalog.c`,
-`kc_encode.c`, `kc_write.c`; `contrib/kingres_shard`: `placement_check.h`), and the build of PostgreSQL 19 stops with "expected
-identifier or '(' before 'void'" (PostgreSQL 18 uses `_Noreturn`, which can stand anywhere, and builds). The Fedora builder therefore
-compiles with `-std=gnu17` (CFLAGS, in `compiler-env.sh` written by `builder-packages.sh`), the standard of GCC 14 on el10 and of the
-earlier compilers, on both majors. The packaging does not change the extensions. The source fix is five lines (`pg_noreturn extern void`,
-`pg_noreturn static void`: valid in C11 and C23 alike); when it is made, the Fedora setting can go.
+**The C standard.** GCC 15 and later (Fedora 43 and later; Fedora 44 has GCC 16) default to C23, and every target is built with the default of its compiler (no `-std`
+flag). Until commit `150fb4cf2d` the Fedora builder compiled with `-std=gnu17`, because on PostgreSQL 19 `pg_noreturn` is the attribute `[[noreturn]]`, which must come first in
+a declaration, and five declarations of `kingres_columnar` and `kingres_shard` wrote `extern pg_noreturn void` and `static pg_noreturn void`; the source now says `pg_noreturn extern void`,
+and fc45 with PostgreSQL 19 (the strict case) and the others listed in the tests record built without the flag and passed. The one place that still names a standard is the ABI probe of the
+extensions (`-std=gnu17` in `extbuild/abi.go`: the debug information names `bool` differently under C23, so the digests of the layouts would depend on the default of the compiler).
 
 ## Names
 
@@ -262,6 +259,38 @@ release (`--revision 2`, built the same way) as `--upgrade-rpm`:
 was compared with the package that the old packaging makes from the same tree: the 476 files, the scriptlets, the requires and the
 changelog are identical, only `kingresd`, `kingres-watchdog` (the commit is stamped into them) and `BUILD-INFO` differ, because the commit differs.
 
+
+### The bundled extensions in the RPMs
+**2026-11-29: pg_cron is not in the RPMs of release 0.2.0.** The sets and the test numbers below were made while the bundled list was pgvector, pg_cron and pgaudit; the owner took pg_cron out of 0.2.0 because it cannot be switched on through the control plane yet (it is a refused entry of the registry for this release, planned to return). Its digest lines are gone from the registry, `test-rpm.sh` checks that no pg_cron file is in the package, and the numbers below that say "the three" are the record of the earlier runs; the package matrix of the release is rebuilt and tested on the final commit.
+
+pgvector 0.8.7 and pgaudit (18.1 for PostgreSQL 18, 19.0 for 19) are in every RPM of the four targets, as in the Debian package and the image. How the sets were made
+(2026-11-29, per target and major): a discovery build in the target's pinned builder (`KINGRES_PLATFORM=<target> KINGRES_EXT_ALLOW_UNPINNED=1 build-rpm.sh`, the extensions built and
+tested as the unprivileged user `kingres-ext`), the digests of the files read from that package with `extbuild files -platform <target>` and written with `extbuild registry`, the
+Go and C registry files regenerated, and a second build **without** the variable, which passed the registry check ("the staged extensions are what the registry says") on all
+eight (target, major) pairs. The packages carry the files below `/opt/kingres/extensions/<project>/` with the links, and the notice, licence text, SBOM and ABI digests under
+`/usr/share/doc/kingres/extensions/<project>/`; rpmlint reports 0 errors (el9: 0 warnings; the identical `abi.txt` of the three is filtered on rpmlint 2).
+
+| Target | PG18 `test-rpm.sh` | PG19 `test-rpm.sh` | the extension checks inside it |
+|---|---|---|---|
+| el9 | 418 passed, 0 failed, 5 known | 418 passed, 0 failed, 5 known | `check-bundled.sh` 64 passed, 0 failed (files, digests of the platform, links, documents, a server that preloads and uses the three), BUILD-INFO platform, rpm ownership, root-owned files, `rpm -V`, kingresd's `/extensions/packages` and catalogue (match for the three), `vector` installed through the API, a distributed vector table with an HNSW query |
+| el10 | 415 passed, 0 failed, 5 known | 415 passed, 0 failed, 5 known | the same |
+| fc44 | 415 passed, 0 failed, 5 known | 415 passed, 0 failed, 5 known | the same |
+| fc45 | 415 passed, 0 failed, 5 known | 418 passed, 0 failed, 5 known | the same |
+
+**The preload change.** `test-rpm.sh` requires that the preload change of pgaudit through the API (`PUT /cluster/preload` with a restart) ends `done`, that the server preloads the library, that the plan of pgaudit no longer says the library is not preloaded, and that the task that puts the list back ends `done`. The results of `test-rpm.sh` for every target and major are in the record of the final checks of release 0.2.0 (`docs/dev/releases.md`); the runs recorded above are those of earlier trees. The libraries themselves load: `check-bundled.sh` starts a server of the installed package with pgaudit and pg_cron preloaded and uses them.
+
+**Are the digests reproducible?** Within one builder, yes: the discovery build and the pinned build of every target and major gave the same files (the registry check passed), and the
+two majors of one day agree. `check-reproducible.sh` (two builds without the Docker cache) on el9: PostgreSQL 18, commit `15415dcdfb`: the two packages are IDENTICAL (SHA-256 `5e8c4b834c5e33cb06b9a2aa8d50596e06f793c9bca1f6114acf3a6c95919414`), which includes the three extensions, so the digests held across two cold builds of one day. What is **not** pinned: the dnf packages of the builder
+(gcc, binutils, glibc-devel, ...), which are the updates of the day the builder layer was made; a rebuilt builder on another day can give other bytes for a library, and
+the second build then fails the registry check and the set has to be pinned again. The remedy (a dated mirror snapshot of the repositories, or exact NVRs for the compiler
+packages) is described in `docs/dev/building-extensions.md` and is not done.
+
+**Fedora.** The ABI guard probes the struct layouts with the compiler of the builder; the probe is now compiled with `-std=gnu17` (GCC 16's C23 default named `bool` differently in the debug
+information and gave other digests for the same layouts than the pins made on Ubuntu). The pins (`extensions/abi/pg<major>-release.abi`) are the same for all targets.
+
+(Which tree each number is from: el9 on both majors and fc45 on PostgreSQL 19 were built and tested again on the tree of `kingres-18` 5bd808d7ff (version 0.2.0, Go 1.27.4); their extension files had the same
+digests as before, so the sets of el10 and fc44 were carried over, and their tests (and fc45 PostgreSQL 18) are those of the tree before that merge. 415 and 418 differ by the three checks that the new tree's
+`test-rpm.sh` has more.)
 ## Other packages of the product
 
 The spec and `make-rpm.sh` take in two further parts of the product.
@@ -270,17 +299,22 @@ The spec and `make-rpm.sh` take in two further parts of the product.
   `build/man-pages.sh` writes its manual page `kingres-cli(1)`; `make-rpm.sh` links the binary into `/usr/bin` and lists the binary
   and the page ("HOOK: kingres-cli" in `make-rpm.sh`), as the Debian package does. If the project prefers a package of its own,
   the same place says how to take it out.
-- **Third-party extensions** (pgvector, pg_cron, pgaudit, ...) are separate packages of a major, `kingres-pg<major>-<name>`
-  (`kingres-pg18-pgvector`), with `Requires: kingres-pg-major = <major>` and files only under `/opt/kingres/lib/postgresql` and
-  `/opt/kingres/share/postgresql/extension`, never a file of this package. They are built in the builder of their target (the staged
-  `pg_config`) so that the ABI matches; the builder image of `Dockerfile` is the place to take the build tools from. The preload list is
-  written by `kingresd` (the extension registry), not by a package scriptlet.
-  **Per-platform digests.** An extension compiled in the container of a target is a different binary from the one of the Debian package and
-  from every other target's (another compiler, another glibc), so its registry entry needs **one digest set per platform**, keyed by the
-  target name of `targets.txt` (`el9`, `el10`, `fc44`, `fc45`; the builder has it as `KINGRES_PLATFORM`; the Debian package and the image are
-  their own platforms). The hook is in `make-rpm.sh` ("HOOK: extension packages and their digest sets, per platform"). No extension is built
-  for any target yet; a target without a digest set must build no extension package and say so, and `release.sh` (when the extension
-  packaging is merged) must compare each target's files with that platform's digests, not with another platform's.
+- **Third-party extensions** (pgvector, pgaudit) are part of this package, not packages of their own (ADR 0029; the Debian
+  package and the image carry them the same way). `build.sh` builds them against the staged `pg_config` of the target, in the builder
+  of that target, as the unprivileged user `kingres-ext`; the files are in `/opt/kingres/extensions/<project>/` with links in
+  `/opt/kingres/lib/postgresql` and `/opt/kingres/share/postgresql/extension`, and `/usr/share/doc/kingres/extensions/<project>/` has
+  the licence notice and text, the SBOM and the ABI digests. The preload list is written by `kingresd` (the extension registry), not by a
+  package scriptlet. The licence tag of the package is unchanged: the three are under the PostgreSQL License.
+  **Per-platform digests.** An extension compiled in the container of a target is a different binary from the one of the Debian package
+  and from every other target's (another compiler, another glibc), so the registry (`kingres/extensions/extensions.yaml`) has **one digest
+  set per platform and major**, keyed by the target name of `targets.txt` (`el9`, `el10`, `fc44`, `fc45`; `KINGRES_PLATFORM` in the builder).
+  A target whose set is missing builds no extension, the package says so in `BUILD-INFO`, and `kingresd` refuses to switch the
+  extensions on there (an empty set fails closed). To give a target its set, run the discovery build and pin the digests
+  (`docs/dev/building-extensions.md`, "Pinning the digests"; for an RPM target the discovery build is
+  `KINGRES_EXT_ALLOW_UNPINNED=1 build-rpm.sh --target T`, which writes `ext-digests-<project>-pg<major>.yaml` next to the package),
+  then build again without the variable: the second build must pass the registry check. A package of a discovery build is marked and
+  `make-rpm.sh` refuses to make one without `KINGRES_EXT_ALLOW_UNPINNED=1`. `release.sh` refuses a target whose set is missing (see
+  `docs/dev/releases.md`).
 
 ## What is not included
 

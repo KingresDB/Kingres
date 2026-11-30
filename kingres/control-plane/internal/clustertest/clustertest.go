@@ -431,11 +431,21 @@ func (n *Node) Login(user, pass string) bool {
 // InitCluster creates a one-server cluster on the node and waits for it.
 func (n *Node) InitCluster(name string) {
 	n.t.Helper()
+	n.InitClusterWith(name, nil)
+}
+
+// InitClusterWith is InitCluster with more members of the request (for example "features").
+func (n *Node) InitClusterWith(name string, more map[string]any) {
+	n.t.Helper()
 	tok := n.SetupToken()
-	st, body := n.Do("POST", "/setup/init-cluster", map[string]any{
+	req := map[string]any{
 		"clusterName": name, "admin": map[string]any{"username": AdminUser, "password": AdminPass},
 		"dataPaths": map[string]any{"dataDirectory": n.DataDir}, "memoryQuota": map[string]any{"totalMegabytes": 1024},
-	}, map[string]string{"X-Setup-Token": tok})
+	}
+	for k, v := range more {
+		req[k] = v
+	}
+	st, body := n.Do("POST", "/setup/init-cluster", req, map[string]string{"X-Setup-Token": tok})
 	if st != http.StatusAccepted {
 		n.t.Fatalf("init-cluster: %d %v", st, body)
 	}

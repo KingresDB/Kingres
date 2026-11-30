@@ -12087,7 +12087,7 @@ components:
         Added in 0.35.0. Why a switch cannot be turned on or off now. `code` is one of `extensionNotListed`, `extensionRefused`, `featureInUse`, `featureLocked`,
         `libraryNotPreloaded`, `packageMissing`, `notBundled`, `filesMissing`, `filesDiffer`, `versionDiffers`, `requirementMissing`, `hasDependents`, `alreadyInstalled`, `notInstalled`, `serverUnreachable`,
         `notChecked` (a check could not be made: a server or a catalogue could not be read; it blocks, nothing is allowed that was not checked),
-        `unsupportedHere` (the sharding extension of this cluster has no cluster-wide install yet); clients tolerate codes they do not know.
+        `unsupportedHere` (the database cannot take a cluster-wide install: the install, update and removal of an extension are made through the sharding extension of the database on every node, so a database with sharding off has none; the request is then 422 `unsupported_operation`); clients tolerate codes they do not know.
       required: [code, reason, remedy, count, objects]
       properties:
         code: { type: string }
@@ -12281,7 +12281,7 @@ components:
       properties:
         name:
           type: string
-          description: '`registry`, `packages`, `version`, `preload`, `requirements`, `features`, `dependents`.'
+          description: '`registry`, `packages`, `version`, `preload`, `requirements`, `sharding` (the database takes a cluster-wide install), `features`, `dependents`.'
         state:
           type: string
           enum: [ok, failed, notChecked]

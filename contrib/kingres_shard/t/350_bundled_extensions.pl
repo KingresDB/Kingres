@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Portions Copyright (c) 2026, RooyeKhat Media Co
 #
-# t/350_bundled_extensions.pl: the matrix of the extension design (design/extension-management-phase15.md, "Test matrix") run on the three bundled
-# third-party extensions, pgvector (vector), pg_cron and pgaudit: what the registry says, the libraries that must be loaded first and the order of the
+# t/350_bundled_extensions.pl: the matrix of the extension design (design/extension-management-phase15.md, "Test matrix") run on the two bundled
+# third-party extensions of release 0.2.0, pgvector (vector) and pgaudit (pg_cron is withheld from the release and is refused with its reason): what the registry says, the libraries that must be loaded first and the order of the
 # restarts, install, the version rules, drop and its dependents, add_node with and without the extension, a distributed table with a vector column and its
-# indexes (the complete scan must answer as a local table does, and a bucket move keeps the answers), the pg_cron job and where it runs, the audit lines of
+# indexes (the complete scan must answer as a local table does, and a bucket move keeps the answers), pg_cron is refused (KE002, also with the escape hatch), the audit lines of
 # pgaudit on every node, and the promoted standby of the map group.
 #
 # The files of the extensions come from kingres/packaging/extensions/build-extension.sh, installed into the installation that runs the test (the staged
@@ -25,13 +25,13 @@ my $AT = chr(64);
 # Is the installation one that has the bundled files?
 {
 	my $probe = make_node('bx_probe');
-	my $have = $probe->safe_psql('postgres', q{SELECT count(*) FROM pg_available_extensions WHERE name IN ('vector', 'pg_cron', 'pgaudit')});
+	my $have = $probe->safe_psql('postgres', q{SELECT count(*) FROM pg_available_extensions WHERE name IN ('vector', 'pgaudit')});
 	release_node($probe);
-	plan skip_all => 'the bundled extensions (vector, pg_cron, pgaudit) are not installed in this installation' if $have != 3;
+	plan skip_all => 'the bundled extensions (vector, pgaudit) are not installed in this installation' if $have != 2;
 }
 
-my $LIBS = "shared_preload_libraries = 'kingres_shard,pgaudit,pg_cron'\n"
-  . "cron.use_background_workers = on\ncron.database_name = 'postgres'\nmax_worker_processes = 48\n"
+my $LIBS = "shared_preload_libraries = 'kingres_shard,pgaudit'\n"
+  . "max_worker_processes = 48\n"
   . "pgaudit.log = 'write, ddl'\npgaudit.log_relation = on\nlog_line_prefix = '%m [%p] %a '\n";
 
 sub everywhere
@@ -72,17 +72,18 @@ sub run_one
 my @nodes = make_cluster('bx', 3, logical => 1);
 my ($n1, $n2, $n3) = @nodes;
 
-my %row = map { my @f = split /\|/; ($f[0] => \@f) } split /\n/, $n1->safe_psql('postgres',
-	q{SELECT name || '|' || status || '|' || placement || '|' || versions || '|' || tested_version FROM kingres.supported_extensions WHERE name IN ('vector', 'pg_cron', 'pgaudit')});
-is(join(',', sort keys %row), 'pg_cron,pgaudit,vector', 'the registry lists the three bundled extensions');
+my %row = map { my @f = split /\|/, $_, -1;($f[0] => \@f) } split /\n/, $n1->safe_psql('postgres',
+	q{SELECT name || '|' || status || '|' || placement || '|' || coalesce(versions, '') || '|' || coalesce(tested_version, '') FROM kingres.supported_extensions WHERE name IN ('vector', 'pg_cron', 'pgaudit')});
+is(join(',', sort keys %row), 'pg_cron,pgaudit,vector', 'the registry lists the two bundled extensions and pg_cron');
 is($row{vector}[1] . '/' . $row{vector}[2] . '/' . $row{vector}[3], 'supported/everywhere/0.8.7', 'vector: supported, every node, one version');
-is($row{pg_cron}[2] . '/' . $row{pg_cron}[3], 'mapGroup/1.5, 1.6', 'pg_cron: the map group primary only, SQL versions 1.5 and 1.6');
+is($row{pg_cron}[1], 'refused', 'pg_cron: refused for this release (withheld), with no version');
+is($row{pg_cron}[3], '', '... it lists no version');
 like($row{pgaudit}[2] . '/' . $row{pgaudit}[3], qr/^perNode\/(18\.1|19\.0)$/, 'pgaudit: every node, each its own, the release of this major');
 my $major = $n1->safe_psql('postgres', q{SELECT current_setting('server_version_num')::int / 10000});
 is($row{pgaudit}[3], $major == 18 ? '18.1' : '19.0', '... which is the one of the major that runs');
 
 # The libraries are not loaded yet: the server refuses, on the node that is asked, and nothing is made anywhere.
-for my $ext (qw(pg_cron pgaudit))
+for my $ext (qw(pgaudit))
 {
 	my $err = err_of($n1, "SELECT kingres.switch_extension_on('$ext')");
 	like($err, qr/ERROR:  KE004: extension "$ext" needs the library "$ext" in shared_preload_libraries, and this server has not loaded it/, "$ext without its library is refused with KE004 on the node that is asked");
@@ -100,7 +101,7 @@ is(everywhere(\@nodes, 'pgaudit'), '- - -', '... nothing is created on any node,
 is(prepared(@nodes), '000', '... and nothing is prepared');
 with_libs($_) for ($n3, $n2);    # the order of the control plane for an added library: standbys, other primaries, the map group last (here: already done)
 is(prepared(@nodes), '000', 'the three nodes run with the libraries');
-is($n3->safe_psql('postgres', q{SHOW shared_preload_libraries}), 'kingres_shard,pgaudit,pg_cron', 'the list is the fixed head and the libraries by their rank');
+is($n3->safe_psql('postgres', q{SHOW shared_preload_libraries}), 'kingres_shard,pgaudit', 'the list is the fixed head and the libraries by their rank');
 
 # ============================================================================================================
 # 2. pgvector
@@ -271,71 +272,22 @@ release_node($n5);
 $n1->safe_psql('postgres', q{DROP TABLE public.items});
 
 # ============================================================================================================
-# 3. pg_cron
+# 3. pg_cron is withheld from the release: a refused entry with its reason, also for a copy that is installed by hand
 # ============================================================================================================
-$res = $n1->safe_psql('postgres', q{SELECT kingres.switch_extension_on('pg_cron', '1.5')});
-like($res, qr/"version": "1\.5"/, 'pg_cron is switched on at SQL version 1.5');
-is(everywhere(\@nodes, 'pg_cron'), "1.5${AT}pg_catalog - - -", 'it exists on the map group primary only (placement mapGroup)');
-is(join(' ', map { reg_row($_, 'pg_cron') || '-' } @nodes), '1.5:managed - - -', '... and has its row there');
-is(join(' ', map { $_->safe_psql('postgres', q{SELECT count(*) FROM pg_namespace WHERE nspname = 'cron'}) } @nodes), '1 0 0 0', 'the cron schema is on node 1 only');
-$n1->safe_psql('postgres', q{CREATE TABLE public.cron_log (id bigserial PRIMARY KEY, who text, port int, at timestamptz DEFAULT now())});
-$n1->safe_psql('postgres', q{SELECT cron.schedule('tick', '1 seconds', $$INSERT INTO public.cron_log (who, port) SELECT current_user, current_setting('port')::int$$)});
-ok($n1->poll_query_until('postgres', q{SELECT count(*) >= 2 FROM public.cron_log}), 'the job runs');
-is($n1->safe_psql('postgres', q{SELECT DISTINCT port FROM public.cron_log}), $n1->port, '... on node 1, the map group primary');
-is($n1->safe_psql('postgres', q{SELECT DISTINCT who FROM public.cron_log}), $n1->safe_psql('postgres', q{SELECT current_user}), '... as the role that scheduled it');
-ok($n1->safe_psql('postgres', q{SELECT count(*) > 0 FROM cron.job_run_details WHERE status = 'succeeded'}) eq 't', 'cron.job_run_details says it succeeded');
-is(join(' ', map { $_->safe_psql('postgres', q{SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'pg_cron launcher'}) } @nodes), '1 1 1 1', 'the launcher process runs wherever the library is loaded, but only node 1 has the job table');
-my $before = $n2->safe_psql('postgres', q{SELECT count(*) FROM pg_class WHERE relname = 'cron_log'});
-is($before, '0', 'the other nodes have nothing of the job: no table, no schema');
-$err = err_of($n2, q{CREATE EXTENSION pg_cron});
-is(everywhere(\@nodes, 'pg_cron'), "1.5${AT}pg_catalog - - -", 'CREATE EXTENSION typed on another node does not make a second scheduler');
-# update 1.5 to 1.6 with the job in place
-$res = $n1->safe_psql('postgres', q{SELECT kingres.update_extension('pg_cron', '1.6')});
-like($res, qr/"version": "1\.6"/, 'update_extension(pg_cron, 1.6) from 1.5');
-is(ext_at($n1, 'pg_cron'), "1.6${AT}pg_catalog", '... the extension is at 1.6');
-is($n1->safe_psql('postgres', q{SELECT count(*) FROM cron.job WHERE jobname = 'tick'}), '1', '... and the job is still scheduled');
-is(reg_row($n1, 'pg_cron'), '1.6:managed', '... with the row at 1.6');
-my $c0 = $n1->safe_psql('postgres', q{SELECT count(*) FROM public.cron_log});
-ok($n1->poll_query_until('postgres', qq{SELECT count(*) > $c0 FROM public.cron_log}), '... and it still runs after the update');
-# a job that writes a distributed table is routed like any session
-$n1->safe_psql('postgres', q{CREATE TABLE public.cron_dist (id bigserial, who text, PRIMARY KEY (id)); SELECT kingres.create_distributed_table('public.cron_dist', 'id', bucket_count => 6)});
-$n1->safe_psql('postgres', q{SELECT cron.schedule('dist', '1 seconds', $$INSERT INTO public.cron_dist (id, who) SELECT (extract(epoch from clock_timestamp()) * 1000)::bigint, 'job'$$)});
-ok($n1->poll_query_until('postgres', q{SELECT count(*) >= 3 FROM public.cron_dist}), 'a job that writes a distributed table: the rows are written');
-$n1->safe_psql('postgres', q{SELECT cron.unschedule('dist')});
-is($n2->safe_psql('postgres', q{SELECT count(*) = (SELECT count(*) FROM public.cron_dist) FROM public.cron_dist}), 't', '... and seen the same from another node');
-$n1->safe_psql('postgres', q{SELECT cron.unschedule('tick')});
-# the roles: a job is a way to run as a role without a login, so who may schedule and as whom is tested
-$n1->safe_psql('postgres', q{CREATE ROLE cron_user LOGIN; CREATE ROLE cron_nologin NOLOGIN; CREATE TABLE public.cron_who (who text, at timestamptz DEFAULT now()); GRANT INSERT ON public.cron_who TO cron_user, cron_nologin});
-sub as_role
-{
-	my ($role, $sql) = @_;
-	my ($rc, $out, $e) = run_sql($n1, $sql, extra_params => [ '-U', $role ]);
-	return ($rc, $out, $e);
-}
-my ($rrc, $rout, $rerr) = as_role('cron_user', q{SELECT cron.schedule('mine', '1 seconds', 'SELECT 1')});
-like($rerr, qr/permission denied for schema cron/, 'a role without USAGE on the schema cron cannot schedule');
-$n1->safe_psql('postgres', q{GRANT USAGE ON SCHEMA cron TO cron_user});
-($rrc, $rout, $rerr) = as_role('cron_user', q{SELECT cron.schedule('mine', '1 seconds', $$INSERT INTO public.cron_who (who) VALUES (current_user)$$)});
-is($rrc, 0, 'a role with USAGE on the schema cron can schedule');
-is($n1->safe_psql('postgres', q{SELECT username FROM cron.job WHERE jobname = 'mine'}), 'cron_user', '... as itself');
-($rrc, $rout, $rerr) = as_role('cron_user', q{SELECT cron.schedule_in_database('other_user', '1 seconds', 'SELECT 1', 'postgres', 'kingres')});
-is($n1->safe_psql('postgres', q{SELECT count(*) FROM cron.job WHERE jobname = 'other_user'}), '0', 'it cannot schedule a job for another role');
-ok($n1->poll_query_until('postgres', q{SELECT count(*) >= 1 FROM public.cron_who WHERE who = 'cron_user'}), 'its job runs as that role');
-$rerr = err_of($n1, q{SELECT cron.schedule_in_database('nologin', '1 seconds', 'SELECT 1', 'postgres', 'cron_nologin')});
-like($rerr, qr/role "cron_nologin" can not log in/, 'pg_cron refuses to schedule a job for a role that cannot log in; the pg_hba.conf rules do not apply to its jobs otherwise (background workers)');
-$n1->safe_psql('postgres', q{SELECT cron.unschedule(jobid) FROM cron.job WHERE jobname = 'mine'});
-$n1->safe_psql('postgres', q{REVOKE USAGE ON SCHEMA cron FROM cron_user; DROP TABLE public.cron_who; DROP ROLE cron_user; DROP ROLE cron_nologin});
-# one database only
-$n1->safe_psql('postgres', q{CREATE DATABASE other});
-my ($rc, $out);
-($rc, $out, $err) = run_one($n1, q{CREATE EXTENSION pg_cron}, 'other');
-like($err, qr/can only create extension in database postgres/, 'pg_cron can be created in the database of cron.database_name only');
-# the check of the cluster knows the placement (mapGroup): nothing is reported for an extension that lives on the map group primary only
-is(problems($n1), '', 'check_cluster has nothing to say about an extension that lives on the map group primary only');
-$n1->safe_psql('postgres', q{SELECT kingres.switch_extension_off('pg_cron')});
-is(everywhere(\@nodes, 'pg_cron'), '- - - -', 'switch_extension_off removes it');
-is(join('', map { reg_row($_, 'pg_cron') } @nodes), '', '... with its row');
-$n1->safe_psql('postgres', q{DROP TABLE public.cron_log; DROP TABLE public.cron_dist; DROP DATABASE other});
+my $why = qr/Not part of 0\.2\.0: it cannot be switched on through the control plane yet; planned for a later release/;
+$err = err_of($n1, q{SELECT kingres.switch_extension_on('pg_cron')});
+like($err, qr/KE002.*$why/s, 'switch_extension_on(pg_cron) is KE002 with the reason of the registry');
+$err = err_of($n1, q{CREATE EXTENSION pg_cron});
+like($err, qr/KE002.*$why/s, 'CREATE EXTENSION pg_cron from psql is KE002 with the same reason');
+$err = err_of($n1, q{SET kingres_shard.allow_unlisted_extensions = on; CREATE EXTENSION pg_cron});
+like($err, qr/KE002.*$why/s, 'the escape hatch for unlisted extensions does not let it through');
+$err = err_of($n1, q{SELECT kingres.update_extension('pg_cron', '1.6')});
+like($err, qr/KE002|KE001/, 'update_extension(pg_cron) is refused too');
+is(everywhere(\@nodes, 'pg_cron'), '- - - -', 'no node has pg_cron');
+is(join('', map { reg_row($_, 'pg_cron') } @nodes), '', '... nor a row');
+is(join(' ', map { $_->safe_psql('postgres', q{SELECT count(*) FROM pg_available_extensions WHERE name = 'pg_cron'}) } @nodes), '0 0 0 0', 'the installation has no file of pg_cron: nothing builds or ships it');
+is($n1->safe_psql('postgres', q{SELECT count(*) FROM kingres.supported_extensions WHERE name = 'pg_cron' AND status = 'refused'}), '1', 'the catalogue lists it as refused');
+is(problems($n1), '', 'check_cluster has nothing to say');
 
 # ============================================================================================================
 # 4. pgaudit
@@ -382,31 +334,20 @@ is(problems($n1), '', 'check_cluster has nothing to say');
 # ============================================================================================================
 # 5. The standby of the map group primary, promoted
 # ============================================================================================================
-$n1->safe_psql('postgres', q{SELECT kingres.switch_extension_on('vector'); SELECT kingres.switch_extension_on('pg_cron'); SELECT kingres.switch_extension_on('pgaudit')});
+$n1->safe_psql('postgres', q{SELECT kingres.switch_extension_on('vector'); SELECT kingres.switch_extension_on('pgaudit')});
 $n1->safe_psql('postgres', q{
 	CREATE TABLE public.sb_vec (id int PRIMARY KEY, e vector(3));
 	INSERT INTO public.sb_vec SELECT i, ('[' || (i % 5) || ',' || (i % 3) || ',' || (i % 7) || ']')::vector FROM generate_series(1, 100) i;
 	CREATE INDEX sb_vec_hnsw ON public.sb_vec USING hnsw (e vector_l2_ops);
-	CREATE TABLE public.sb_cron (id bigserial PRIMARY KEY, at timestamptz DEFAULT now());
 });
-$n1->safe_psql('postgres', q{SELECT cron.schedule('sb', '1 seconds', $$INSERT INTO public.sb_cron DEFAULT VALUES$$)});
-ok($n1->poll_query_until('postgres', q{SELECT count(*) >= 2 FROM public.sb_cron}), 'before the failover the job runs on the primary');
 my $sb = make_standby($n1, 'bx_sb');
 wait_catchup($n1, $sb);
 is($sb->safe_psql('postgres', q{SELECT pg_is_in_recovery()}), 't', 'the standby is in recovery');
-is(ext_at($sb, 'pg_cron'), "1.6${AT}pg_catalog", '... and has the extension by replication');
-my $c1 = $sb->safe_psql('postgres', q{SELECT count(*) FROM public.sb_cron});
-sleep 3;
-$n1->safe_psql('postgres', q{SELECT 1});
-wait_catchup($n1, $sb);
-cmp_ok($sb->safe_psql('postgres', q{SELECT count(*) FROM public.sb_cron}), '>=', $c1, 'the standby replays the rows that the primary writes (it writes none itself)');
-is($sb->safe_psql('postgres', q{SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'pg_cron launcher'}), '0', 'the scheduler is not started on a node in recovery');
+is(ext_at($sb, 'vector'), "0.8.7${AT}public", '... and has the extension by replication');
+is(ext_at($sb, 'pg_cron'), '', '... and has no pg_cron');
 # the primary goes away; the standby is promoted
 $n1->stop('immediate');
 promote_standby($sb);
-my $c2 = $sb->safe_psql('postgres', q{SELECT count(*) FROM public.sb_cron});
-ok($sb->poll_query_until('postgres', qq{SELECT count(*) > $c2 FROM public.sb_cron}), 'after the promotion the scheduler runs the job on the promoted node');
-is($sb->safe_psql('postgres', q{SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'pg_cron launcher'}), '1', '... its launcher is started by the promotion');
 is($sb->safe_psql('postgres', q{SET enable_seqscan = off; SELECT count(*) FROM (SELECT id FROM public.sb_vec ORDER BY e <-> '[2,1,3]' LIMIT 4) s}), '4', 'the HNSW index is used on the promoted node');
 like($sb->safe_psql('postgres', q{SET enable_seqscan = off; EXPLAIN (COSTS OFF) SELECT id FROM public.sb_vec ORDER BY e <-> '[2,1,3]' LIMIT 4}), qr/Index Scan using sb_vec_hnsw/, '... in the plan');
 my $spos = -s $sb->logfile;
