@@ -9,6 +9,7 @@
 #     download, the cache hit, a wrong digest (no retry, nothing kept), HTTP 404 (no retry) and a network error (retried), a
 #     cache file with the wrong content, a symlink in the cache, --offline with an empty cache, --stage-to (non-empty folder,
 #     re-hashed copy), a cache directory that is open to others or on a temporary file system, the stale download folders;
+#   - the apt steps of docker/Dockerfile (static: retries on, no --fix-missing, the retry function works);
 #   - build/stage-ext-cache.sh (the copy for the unprivileged build user of a build as root);
 #   - extensions/build-extension.sh: KINGRES_EXT_NO_DOWNLOAD=1 refuses to download, a cached archive is used;
 #   - rpm/build-rpm.sh and docker/build-image.sh with a stand-in for docker: a target without a pin file is refused, the
@@ -206,6 +207,29 @@ if [ "$(id -u)" -ne 0 ]; then
 else
     echo "SKIP  a cache owned by another uid: this run is root (the check needs a second user)"
 fi
+
+# ---- the apt steps of the image Dockerfile ----------------------------------------------------
+note "docker/Dockerfile: every apt-get update and install retries, and none skips a missing package"
+df="${pkg}/docker/Dockerfile"
+apt_total="$(grep -c 'apt-get .*\(update\|install -y\)' "${df}" || true)"
+apt_retry="$(grep 'apt-get .*\(update\|install -y\)' "${df}" | grep -c 'retry apt-get -o Acquire::Retries=5 ' || true)"
+check "the Dockerfile has apt steps" test "${apt_total}" -ge 4
+check_eq "every apt-get update and install is wrapped in retry with Acquire::Retries=5" "${apt_total}" "${apt_retry}"
+check "the apt configuration of the snapshot sets Acquire::Retries" grep -q 'Acquire::Retries "5"' "${df}"
+check "no step uses --fix-missing (a missing package must fail the build)" test -z "$(grep -e '--fix-missing' "${df}" | grep -v '^[[:space:]]*#' || true)"
+check "the retry function is defined in every RUN that uses it" test "$(grep -c '^RUN retry()' "${df}")" = 3
+# the function itself, in the shell of the image (dash where there is one): two failures then success passes, three failures fail
+retry_def="$(grep -m1 '^RUN retry()' "${df}" | tr -d '\r' | sed -e 's/^RUN //' -e 's/ [\]$//')"
+cat >"${work}/retry-test.sh" <<EOT
+${retry_def}
+sleep() { :; }
+cnt=0; flaky() { cnt=\$((cnt + 1)); [ "\${cnt}" -ge "\$1" ]; }
+retry flaky 3 && echo pass3
+cnt=0; retry flaky 4 || echo fail4
+EOT
+shell="sh"; if command -v dash >/dev/null; then shell="dash"; fi
+check "retry succeeds when the third try works" test "$("${shell}" "${work}/retry-test.sh" 2>/dev/null | grep -c '^pass3$')" = 1
+check "and gives up after three tries" test "$("${shell}" "${work}/retry-test.sh" 2>/dev/null | grep -c '^fail4$')" = 1
 
 # ---- stage-ext-cache.sh ---------------------------------------------------------------------
 note "the copy of the cache for the build user (a build as root)"
