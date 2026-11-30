@@ -5,6 +5,7 @@ package cluster
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sort"
 	"time"
@@ -93,7 +94,9 @@ func (s *Service) RefreshPeerAddresses(ctx context.Context) (int, error) {
 	ids := s.ruleIDs()
 	hosts := trustedHosts(s.mgr, ids)
 	if len(hosts) == 0 {
-		return 0, nil
+		s.trustMu.Lock()
+		defer s.trustMu.Unlock()
+		return 0, reloadIfPending(ctx, s.mgr, ids, s.reloadAll)
 	}
 	resolve := s.resolve
 	if resolve == nil {
@@ -103,30 +106,9 @@ func (s *Service) RefreshPeerAddresses(ctx context.Context) (int, error) {
 
 	s.trustMu.Lock()
 	defer s.trustMu.Unlock()
-	changedPeers := map[string]bool{}
-	wrote := false
-	for _, id := range ids {
-		old, err := s.mgr.Trust(id)
-		if err != nil {
-			return 0, err
-		}
-		next, changed := refreshPlan(old, resolved)
-		if len(changed) == 0 {
-			continue
-		}
-		ok, err := s.mgr.ReplaceNodeTrust(id, next)
-		if err != nil {
-			return 0, err
-		}
-		wrote = wrote || ok
-		for _, c := range changed {
-			changedPeers[c] = true
-		}
-	}
-	if wrote {
-		if err := s.reloadAll(ctx); err != nil {
-			return len(changedPeers), err
-		}
+	changedPeers, err := refreshInstances(ctx, s.mgr, ids, resolved, s.reloadAll)
+	if err != nil {
+		return len(changedPeers), err
 	}
 	if s.log != nil {
 		for c := range changedPeers {
@@ -162,4 +144,68 @@ func (s *Service) RunPeerRefresh(ctx context.Context, every time.Duration, trigg
 		case <-trigger:
 		}
 	}
+}
+
+// reloadIfPending reloads the instances when any of them has a rewritten pg_hba.conf that was
+// not reloaded (a marker on disk, so that a failure of the reload, of another instance, or a
+// kill of kingresd does not lose it), and clears the markers when the reload went through.
+// The caller holds trustMu.
+func reloadIfPending(ctx context.Context, st nodeStore, ids []int, reload func(context.Context) error) error {
+	var pending []int
+	for _, id := range ids {
+		if st.HBAReloadPending(id) {
+			pending = append(pending, id)
+		}
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+	if err := reload(ctx); err != nil {
+		return err
+	}
+	for _, id := range pending {
+		if err := st.SetHBAReloadPending(id, false); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// nodeStore is what the refresh needs of the instance manager.
+type nodeStore interface {
+	Trust(id int) (instance.NodeTrust, error)
+	ReplaceNodeTrust(id int, next instance.NodeTrust) (bool, error)
+	HBAReloadPending(id int) bool
+	SetHBAReloadPending(id int, pending bool) error
+}
+
+// refreshInstances rewrites the node rules of every instance whose peers moved and reloads. Every
+// instance is tried even when one fails; a file that was rewritten is marked, on disk, as not
+// reloaded, and the reload below (or the one of a later pass, after a failed reload, a failure
+// on a later instance or a kill) is made for it in any case.
+func refreshInstances(ctx context.Context, st nodeStore, ids []int, resolved map[string][]string, reload func(context.Context) error) (map[string]bool, error) {
+	changedPeers := map[string]bool{}
+	var errs []error
+	for _, id := range ids {
+		old, err := st.Trust(id)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		next, changed := refreshPlan(old, resolved)
+		if len(changed) == 0 {
+			continue
+		}
+		if _, err := st.ReplaceNodeTrust(id, next); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		for _, c := range changed {
+			changedPeers[c] = true
+		}
+	}
+	if err := reloadIfPending(ctx, st, ids, reload); err != nil {
+		errs = append(errs, err)
+	}
+	return changedPeers, errors.Join(errs...)
 }

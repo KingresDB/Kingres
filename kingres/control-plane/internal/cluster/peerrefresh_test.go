@@ -126,3 +126,110 @@ func TestRefreshIsOffWithoutAnInstance(t *testing.T) {
 		t.Errorf("peers without an instance")
 	}
 }
+
+// A store of instances in memory: a rewrite of the rules marks the instance as not reloaded, as
+// the real manager does on disk, and the marker stays between calls (a kill of the process).
+type memStore struct {
+	trust    map[int]instance.NodeTrust
+	pending  map[int]bool
+	failOn   map[int]error
+	replaced []int
+}
+
+func newMemStore(ids ...int) *memStore {
+	m := &memStore{trust: map[int]instance.NodeTrust{}, pending: map[int]bool{}, failOn: map[int]error{}}
+	for _, id := range ids {
+		m.trust[id] = trust(peer("a", "10.0.0.1/32"))
+	}
+	return m
+}
+
+func (m *memStore) Trust(id int) (instance.NodeTrust, error) { return m.trust[id], nil }
+func (m *memStore) ReplaceNodeTrust(id int, next instance.NodeTrust) (bool, error) {
+	if err := m.failOn[id]; err != nil {
+		return false, err
+	}
+	m.pending[id] = true
+	m.trust[id] = next
+	m.replaced = append(m.replaced, id)
+	return true, nil
+}
+func (m *memStore) HBAReloadPending(id int) bool { return m.pending[id] }
+func (m *memStore) SetHBAReloadPending(id int, p bool) error {
+	if p {
+		m.pending[id] = true
+	} else {
+		delete(m.pending, id)
+	}
+	return nil
+}
+
+var moved = map[string][]string{"a": {"10.0.0.9/32"}}
+
+func TestRefreshReloadsEvenWhenALaterInstanceFails(t *testing.T) {
+	st := newMemStore(1, 2)
+	st.failOn[2] = errors.New("disk full")
+	reloads := 0
+	reload := func(context.Context) error { reloads++; return nil }
+	ch, err := refreshInstances(context.Background(), st, []int{1, 2}, moved, reload)
+	if err == nil || !ch["a"] {
+		t.Fatalf("err %v changed %v", err, ch)
+	}
+	if reloads != 1 || st.pending[1] {
+		t.Errorf("the rewritten instance 1 was not reloaded: reloads %d pending %v", reloads, st.pending)
+	}
+	// The cause goes: the next pass rewrites instance 2 and reloads.
+	delete(st.failOn, 2)
+	if _, err := refreshInstances(context.Background(), st, []int{1, 2}, moved, reload); err != nil {
+		t.Fatal(err)
+	}
+	if reloads != 2 || len(st.pending) != 0 {
+		t.Errorf("reloads %d pending %v", reloads, st.pending)
+	}
+}
+
+func TestRefreshRetriesAFailedReloadOnTheNextPassEvenWithNothingToChange(t *testing.T) {
+	st := newMemStore(1)
+	fail := true
+	reloads := 0
+	reload := func(context.Context) error {
+		reloads++
+		if fail {
+			return errors.New("postmaster not answering")
+		}
+		return nil
+	}
+	if _, err := refreshInstances(context.Background(), st, []int{1}, moved, reload); err == nil {
+		t.Fatal("the failed reload was not reported")
+	}
+	if !st.pending[1] {
+		t.Fatal("the marker was cleared although the reload failed")
+	}
+	// The addresses are as recorded now, so there is nothing to rewrite: the marker alone makes the reload.
+	fail = false
+	ch, err := refreshInstances(context.Background(), st, []int{1}, moved, reload)
+	if err != nil || len(ch) != 0 {
+		t.Fatalf("changed %v err %v", ch, err)
+	}
+	if reloads != 2 || st.pending[1] {
+		t.Errorf("reloads %d pending %v", reloads, st.pending)
+	}
+	// And then nothing more is done.
+	if _, err := refreshInstances(context.Background(), st, []int{1}, moved, reload); err != nil || reloads != 2 {
+		t.Errorf("a reload without a marker: %d", reloads)
+	}
+}
+
+// A kill between the rewrite and the reload: the marker is on disk, a new process (the same store, a
+// fresh call) reloads.
+func TestRefreshAfterAKillReloadsFromTheMarker(t *testing.T) {
+	st := newMemStore(1)
+	st.pending[1] = true // left by the killed process
+	reloads := 0
+	if _, err := refreshInstances(context.Background(), st, []int{1}, map[string][]string{"a": {"10.0.0.1/32"}}, func(context.Context) error { reloads++; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if reloads != 1 || st.pending[1] {
+		t.Errorf("reloads %d pending %v", reloads, st.pending)
+	}
+}

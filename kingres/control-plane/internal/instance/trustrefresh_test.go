@@ -133,3 +133,70 @@ func TestReplaceNodeTrustRefusesAnUnrecognisedFile(t *testing.T) {
 		t.Errorf("a peer without a network was accepted")
 	}
 }
+
+// A kill between the write of pg_hba.conf and the write of the record leaves the new block in
+// the file and the old trust in the record. The next call finishes the record and says it
+// changed, instead of refusing for ever (N-M2); and the reload is marked as pending on disk.
+func TestReplaceNodeTrustFinishesAfterAKillBetweenTheFileAndTheRecord(t *testing.T) {
+	m, data := markedManager(t)
+	old := trustOf(map[string][]string{"a.svc": {"10.0.0.1/32"}})
+	nu := trustOf(map[string][]string{"a.svc": {"10.0.0.7/32"}})
+	if err := m.SetTrust(1, old); err != nil {
+		t.Fatal(err)
+	}
+	// The file already holds the new block (the first process wrote it and was killed).
+	text, _ := RenderHBAWithNodes(nil, false, nu)
+	if err := os.WriteFile(filepath.Join(data, "pg_hba.conf"), []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := m.ReplaceNodeTrust(1, nu)
+	if err != nil || !changed {
+		t.Fatalf("changed %v err %v", changed, err)
+	}
+	got, _ := m.Trust(1)
+	if !SameCIDRs(got.Peers[0].CIDRs, []string{"10.0.0.7/32"}) {
+		t.Errorf("record %+v", got)
+	}
+	if !m.HBAReloadPending(1) {
+		t.Errorf("no marker: the reload would be lost")
+	}
+	b, _ := os.ReadFile(filepath.Join(data, "pg_hba.conf"))
+	if string(b) != text {
+		t.Errorf("the file was changed")
+	}
+}
+
+func TestReloadMarkerIsSetBeforeTheWriteAndSurvivesUntilCleared(t *testing.T) {
+	m, data := markedManager(t)
+	old := trustOf(map[string][]string{"a.svc": {"10.0.0.1/32"}})
+	nu := trustOf(map[string][]string{"a.svc": {"10.0.0.7/32"}})
+	if err := m.SetTrust(1, old); err != nil {
+		t.Fatal(err)
+	}
+	if m.HBAReloadPending(1) {
+		t.Fatal("a marker from nowhere")
+	}
+	text, _ := RenderHBAWithNodes(nil, false, old)
+	if err := os.WriteFile(filepath.Join(data, "pg_hba.conf"), []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.ReplaceNodeTrust(1, nu); err != nil {
+		t.Fatal(err)
+	}
+	if !m.HBAReloadPending(1) {
+		t.Fatal("no marker after a rewrite")
+	}
+	// A refusal (the old block is in no file) leaves no marker of its own.
+	m2, _ := markedManager(t)
+	_ = m2.SetTrust(1, old)
+	_, _ = m2.ReplaceNodeTrust(1, nu)
+	if m2.HBAReloadPending(1) {
+		t.Errorf("a marker after a refusal that wrote nothing")
+	}
+	if err := m.SetHBAReloadPending(1, false); err != nil || m.HBAReloadPending(1) {
+		t.Errorf("not cleared: %v", err)
+	}
+	if err := m.SetHBAReloadPending(1, false); err != nil {
+		t.Errorf("clearing twice: %v", err)
+	}
+}

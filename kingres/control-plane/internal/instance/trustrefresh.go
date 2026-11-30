@@ -71,7 +71,12 @@ func (m *Manager) ReplaceNodeTrust(id int, next NodeTrust) (changed bool, err er
 	if err != nil {
 		return false, err
 	}
-	wrote := false
+	// The marker comes first: a kill after the file is written and before the reload (or before
+	// the record) leaves it behind, and the next pass reloads.
+	if err := m.SetHBAReloadPending(id, true); err != nil {
+		return false, err
+	}
+	wrote, already := false, false
 	for _, name := range []string{"pg_hba.conf", hbaBackupName} {
 		p := filepath.Join(data, name)
 		b, err := os.ReadFile(p) //nolint:gosec // fixed names below the manager root
@@ -83,6 +88,11 @@ func (m *Manager) ReplaceNodeTrust(id int, next NodeTrust) (changed bool, err er
 		}
 		text, found := replaceNodeBlock(string(b), oldLines, newLines)
 		if !found {
+			// A kill between the write of the file and the record leaves the new block in the
+			// file and the old one in the record: that file is done, only the record is left.
+			if newLines != "" && strings.Contains(string(b), newLines) {
+				already = true
+			}
 			continue
 		}
 		if err := writeAtomic(p, []byte(text)); err != nil {
@@ -90,8 +100,39 @@ func (m *Manager) ReplaceNodeTrust(id int, next NodeTrust) (changed bool, err er
 		}
 		wrote = true
 	}
-	if !wrote {
+	if !wrote && !already {
+		_ = m.SetHBAReloadPending(id, false) // nothing was changed
 		return false, fmt.Errorf("instance %d: pg_hba.conf does not hold the recorded node rules", id)
 	}
 	return true, m.SetTrust(id, next)
+}
+
+// HBAReloadPendingFile is the marker of an instance whose pg_hba.conf was rewritten and not yet
+// reloaded; it lives with the record of the trust and survives a kill of kingresd.
+const HBAReloadPendingFile = "hba-reload-pending"
+
+// SetHBAReloadPending sets or clears the marker of instance id.
+func (m *Manager) SetHBAReloadPending(id int, pending bool) error {
+	dir, err := m.Dir(id)
+	if err != nil {
+		return err
+	}
+	p := filepath.Join(dir, HBAReloadPendingFile)
+	if pending {
+		return writeAtomic(p, []byte("1\n"))
+	}
+	if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// HBAReloadPending reports whether instance id has a rewritten pg_hba.conf that was not reloaded.
+func (m *Manager) HBAReloadPending(id int) bool {
+	dir, err := m.Dir(id)
+	if err != nil {
+		return false
+	}
+	_, err = os.Stat(filepath.Join(dir, HBAReloadPendingFile))
+	return err == nil
 }
