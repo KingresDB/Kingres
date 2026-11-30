@@ -8,8 +8,10 @@ package clustertest_test
 import (
 	"context"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -110,6 +112,21 @@ func TestRestartWaitingForAShutdownDoesNotStartTheInstanceWhenTheServiceStops(t 
 	until(t, 2*time.Minute, "the instance to run after the service started", func() bool { return instanceListens(n) })
 }
 
+// anyListens says that an instance of the node accepts connections: its home instance or one in the range of ports of its standbys.
+func anyListens(n *clustertest.Node) bool {
+	if instanceListens(n) {
+		return true
+	}
+	for p := n.StandbyBase; p > 0 && p < n.StandbyEnd; p++ {
+		c, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(p)), 50*time.Millisecond)
+		if err == nil {
+			_ = c.Close()
+			return true
+		}
+	}
+	return false
+}
+
 // The store is on another server than the restarted instance, so the task keeps its lease and can act when the restart of an instance of server B is refused
 // because the service of B is being stopped: the instance on B stays down, the task is not rolled back (a rollback would start instances), and when the
 // service of B has started again the task goes on and finishes with the new list on every server.
@@ -165,11 +182,14 @@ func TestPreloadRestartOnAServerWhoseServiceStopsKeepsItsInstancesDownAndDoesNot
 	if out, err := b.StopInstances(); err != nil {
 		t.Fatalf("stopping the instances of B: %v\n%s", err, out)
 	}
-	// Beyond the pause of the fault: the restart was refused (nothing is started behind the stop of the service) and the task is not rolled back. The standby agent of
-	// kingresd may start the standbys of B meanwhile, which is not what is tested; the instance that the restart stopped is not started by the restart.
+	// Beyond the pause of the fault: the restart was refused, and nothing that runs in the kingresd of B (the restart, the standby agent, the lease manager) starts an
+	// instance behind the stop of the service; the task is not rolled back.
 	time.Sleep(45 * time.Second)
 	if !strings.Contains(b.Log()+leader.Log(), "the service is stopping") {
 		t.Fatalf("the restart of the instance of B was not refused for the stop of the service\n%s", b.LogTail(3000))
+	}
+	if anyListens(b) {
+		t.Fatalf("an instance of server B runs although its service was stopped during the restart\n%s", b.LogTail(3000))
 	}
 	st, tk := leader.Do("GET", fmt.Sprintf("/tasks/%v", id), nil, nil)
 	if st != 200 || tk["state"] == "failed" || tk["state"] == "done" {

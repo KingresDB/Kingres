@@ -225,7 +225,10 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		})
 	}
 	// A start of the service ends the stop that an earlier orderly stop began: instances may be started again.
-	_ = os.Remove(filepath.Join(cfg.DataDir, leaseDirName, serviceStoppingMark))
+	if err := os.Remove(filepath.Join(cfg.DataDir, leaseDirName, serviceStoppingMark)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		// With the mark standing no instance is started by this process: a service that goes on silently would look alive and keep every database down. It does not start.
+		return fmt.Errorf("the mark that the service was stopped could not be removed (%s): remove it by hand, then start the service again: %w", filepath.Join(cfg.DataDir, leaseDirName, serviceStoppingMark), err)
+	}
 	if svc.Enabled() && svc.Manager().Exists(cluster.NodeID) {
 		// A primary that is not running at the start waits for its group lease before
 		// kingresd starts it, when the lease of the group is enforced; one that runs

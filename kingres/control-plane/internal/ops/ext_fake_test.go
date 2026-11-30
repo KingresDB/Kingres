@@ -198,20 +198,21 @@ func (x *fakeExtSide) RestorePoint(_ context.Context, name string) (string, erro
 
 // fakePreloadBackend is the instance manager of one server.
 type fakePreloadBackend struct {
-	f          *fakeCP
-	server     string
-	libs       map[string]bool
-	scratchBad string // a library name that does not load
-	libSHA     string // the digest of the library file in the library directory ("" means dGood)
-	extFiles   map[string]string
-	extraErr   error
-	failSet    error // SetExtraPreload fails with it
-	extra      []string
-	prev       []string
-	restarts   []int
-	failOld    map[int]bool   // instance -> it does not come back with a list that lacks fxlib2 (the old list)
-	restartErr map[int]error  // instance -> the error that its restart answers
-	failWith   map[int]string // instance -> a library that keeps it from coming back; "*" for always
+	f           *fakeCP
+	server      string
+	libs        map[string]bool
+	scratchBad  string // a library name that does not load
+	libSHA      string // the digest of the library file in the library directory ("" means dGood)
+	extFiles    map[string]string
+	extraErr    error
+	failSet     error // SetExtraPreload fails with it
+	extra       []string
+	prev        []string
+	restarts    []int
+	failOld     map[int]bool    // instance -> it does not come back with a list that lacks fxlib2 (the old list)
+	restartErr  map[int]error   // instance -> the error that its restart answers
+	restartErrs map[int][]error // instance -> the errors that its next restarts answer, in order (then the restart goes on as usual)
+	failWith    map[int]string  // instance -> a library that keeps it from coming back; "*" for always
 	// onRestartFail is called when a restart fails (a test starts its failover there).
 	onRestartFail func()
 	log           *[]string
@@ -262,6 +263,12 @@ func (b *fakePreloadBackend) Refresh(context.Context) error {
 func (b *fakePreloadBackend) Restart(_ context.Context, id int) error {
 	*b.log = append(*b.log, fmt.Sprintf("restart %s %d", b.server, id))
 	b.restarts = append(b.restarts, id)
+	if q := b.restartErrs[id]; len(q) > 0 {
+		b.restartErrs[id] = q[1:]
+		if q[0] != nil {
+			return q[0]
+		}
+	}
 	if e := b.restartErr[id]; e != nil {
 		return e
 	}

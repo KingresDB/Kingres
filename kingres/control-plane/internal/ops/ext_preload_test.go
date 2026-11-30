@@ -655,3 +655,15 @@ func TestPreloadRestartRefusedBecauseTheServiceIsStoppingDoesNotRollBack(t *test
 		}
 	}
 }
+
+// The rollback of a failed restart meets the stop of the service: the instance that must come back with the old list is not started, and the run stands down
+// (no failure that says "start them by hand", which would be wrong: the next start of the service starts it).
+func TestPreloadRollbackMeetingTheStopOfTheServiceStandsDown(t *testing.T) {
+	c := preloadCluster(t, "a", "b")
+	in, _ := c.preloadIn(t, []string{"fxlib", "fxlib2"}, true)
+	c.backends["b"].restartErrs = map[int][]error{11: {errors.New("the instance did not come back"), fmt.Errorf("x: %w", instance.ErrServiceStopping)}}
+	got := c.run(t, KindPreloadUpdate, "cluster", "preload", in)
+	if got.State == task.Failed || got.State == task.Done || got.Error != nil {
+		t.Fatalf("the task is %s %+v: it must stand down", got.State, got.Error)
+	}
+}

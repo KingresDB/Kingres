@@ -365,6 +365,11 @@ func (m *Manager) start(ctx context.Context, id int) error {
 	if err != nil {
 		return err
 	}
+	if !up && m.serviceAskedStop() {
+		// The orderly stop of the service has begun (this process was asked, or kingresd -stop-instances left its mark): nothing that runs in this kingresd starts an
+		// instance now (a restart, the standby agent, the lease manager, a failover); the next start of the service removes the mark and starts what is to run.
+		return ErrServiceStopping
+	}
 	if up {
 		// A postmaster that is shutting down is not a running instance: pg_ctl status still says so until the pid file is gone, and a start
 		// that took it for running would report success while the instance goes down (a rollback after a stop that outlasted its call).
@@ -378,8 +383,8 @@ func (m *Manager) start(ctx context.Context, id int) error {
 		if err := m.waitShutdown(ctx, id); err != nil {
 			return err
 		}
-		if m.serviceStopping.Load() {
-			return errors.New("instance: the service is stopping; the instance was not started")
+		if m.serviceAskedStop() {
+			return ErrServiceStopping
 		}
 	}
 	if m.gate != nil {
