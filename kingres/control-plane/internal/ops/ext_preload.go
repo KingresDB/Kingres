@@ -848,6 +848,10 @@ func (o *Ops) stepPreloadRestart(ctx context.Context, env *task.Env, idx int, st
 	if err := o.pauseForHazard(ctx); err != nil {
 		return err
 	}
+	// An instance that an operator stopped on purpose, or whose server's service is being stopped, is not started by the task: it pauses and names it.
+	if in, held := o.heldStep(ctx, st); held {
+		return task.Pause(heldText(in) + ". The list is written and recorded everywhere. Start the instance (or let the service start) and resume the task, or leave it stopped and cancel the task.")
+	}
 	if err := o.checkInstanceRole(ctx, st); err != nil {
 		return o.rollbackRestart(ctx, env, p, idx, st, prog, err)
 	}

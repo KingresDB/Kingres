@@ -173,7 +173,6 @@ func (o *Ops) localPreloadInstances(ctx context.Context) ([]PreloadInstance, err
 			pi.Role = "standby"
 		}
 		pi.Copying = li.Unfinished || m.CopyInProgress(li.ID)
-		pi.Held = o.heldReason(m.ServiceStopping(), li.Role.Writable())
 		if libs, present, err := m.ManagedPreload(li.ID); err == nil && present {
 			pi.HasConfig, pi.Configured = true, libs
 		}
@@ -185,6 +184,8 @@ func (o *Ops) localPreloadInstances(ctx context.Context) ([]PreloadInstance, err
 				}
 			}
 		}
+		// An instance that runs is not held by the operator stop (the lifecycle state follows the process late); one that does not run is.
+		pi.Held = o.heldReason(m.ServiceStopping(), li.Role.Writable() && !pi.Running)
 		out = append(out, pi)
 	}
 	return out, nil
@@ -625,4 +626,22 @@ func heldText(in preloadInst) string {
 // behindOf says that the instance has to be restarted for the list: it does not run, or it runs another list than eff.
 func behindOf(in preloadInst, eff []string) bool {
 	return in.Port != 0 && (in.State == instStopped || (in.State == instRunning && in.LoadedKnown && !equalLists(in.Loaded, eff)))
+}
+
+// heldStep asks the server of a planned restart step whether the instance is held (stopped on purpose, or its service is stopping). A server that cannot be asked
+// or that cannot say (no instance report) holds nothing: the restart goes on as before and fails the way it always did.
+func (o *Ops) heldStep(ctx context.Context, st preloadStep) (preloadInst, bool) {
+	list, ok, err := o.serverPreloadInstances(ctx, st.Server)
+	if err != nil || !ok {
+		return preloadInst{}, false
+	}
+	for _, pi := range list {
+		if (st.Port != 0 && pi.Port == st.Port) || (st.Port == 0 && pi.ID == st.Instance) {
+			if pi.Held == "" {
+				return preloadInst{}, false
+			}
+			return preloadInst{Server: st.Server, ID: pi.ID, Port: pi.Port, Role: pi.Role, Group: pi.Group, Held: pi.Held}, true
+		}
+	}
+	return preloadInst{}, false
 }

@@ -468,3 +468,30 @@ func TestResumeTaskContinuesAPausedPreloadChange(t *testing.T) {
 	_, err = c.leader().ResumeTask(context.Background(), other.ID)
 	wantCode(t, err, problem.UnsupportedOp)
 }
+
+// The planned restart steps of the task's order do not start an instance that an operator stopped on purpose, or one whose server's service is being stopped:
+// the step pauses and names it, nothing is restarted for it.
+func TestPlannedRestartStepPausesForAHeldInstance(t *testing.T) {
+	for name, held := range map[string]string{"operator": "operator", "service": "service"} {
+		c := preloadCluster(t, "a", "b")
+		m := withInstances(c)
+		m.byHost["a"][0].Held = held // the primary 1 of server a, the last of the order
+		in, err := c.preloadIn(t, []string{"fxlib", "fxlib2"}, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := c.run(t, KindPreloadUpdate, "cluster", "preload", in)
+		if got.State != task.Paused {
+			t.Fatalf("%s: the task is %s, want paused: %+v", name, got.State, got.Error)
+		}
+		if !strings.Contains(got.Detail, "instance 1") || !strings.Contains(got.Detail, "server a") {
+			t.Errorf("%s: the pause does not name the instance: %q", name, got.Detail)
+		}
+		if countLog(c, "restart a 1") != 0 {
+			t.Errorf("%s: the held instance was restarted: %v", name, c.log)
+		}
+		if countLog(c, "restart a 10") != 1 {
+			t.Errorf("%s: the instances before it were restarted: %v", name, c.log)
+		}
+	}
+}
