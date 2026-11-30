@@ -39,6 +39,9 @@ func parseDepends(value string) ([][]depAlt, error) {
 			if m == nil {
 				return nil, fmt.Errorf("the dependency %q is not understood", cleanLine(a))
 			}
+			if m[2] != "" && m[2] != "any" {
+				return nil, fmt.Errorf("the architecture qualifier %q of a dependency is not understood: only \":any\" is", cleanLine(m[2]))
+			}
 			alts = append(alts, depAlt{name: m[1], arch: m[2], op: m[3], version: m[4]})
 		}
 		out = append(out, alts)

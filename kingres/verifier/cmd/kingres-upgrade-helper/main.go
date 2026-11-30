@@ -164,7 +164,9 @@ func runKeys(store *upgrade.KeyStore, args []string, in io.Reader, out, errw, au
 		fmt.Fprintf(auditw, `{"time":%q,"op":%q,"local":true,"sha256":%q,"code":%q}`+"\n", time.Now().UTC().Format(time.RFC3339), op, fp, code)
 	}
 	// every command that changes the set takes the lock that the socket path takes, so that two changes cannot both pass the rule about the last key
-	if args[0] != "list" && lock != nil {
+	// "record-shipped" takes none: the helper holds that lock while dpkg or rpm run the maintainer script of the package it installs, and the script calls it (review
+	// Q1); it only creates files that do not exist yet, so two of them at once do no harm
+	if args[0] != "list" && args[0] != "record-shipped" && lock != nil {
 		unlock, err := lock()
 		if err != nil {
 			fmt.Fprintln(errw, "kingres-upgrade-helper keys: another request is running (or the lock cannot be taken):", err)

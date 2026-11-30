@@ -456,3 +456,99 @@ func TestTooManyStraysStillRefuseTheDirectory(t *testing.T) {
 		t.Fatal("a directory of 257 other files was read")
 	}
 }
+
+// ---- the fourth read: Q2, Q3, Q4, Q7 ----
+
+// Q3: a qualifier other than :any is refused, not ignored.
+func TestOtherArchitectureQualifierIsRefused(t *testing.T) {
+	e, r := depEnv(t, "Depends: libfoo:i386\n")
+	e.run.pkgs["libfoo"] = "1.0"
+	mustCode(t, e.install(r, "task-1-server-b", debName), CodeDependencies)
+}
+
+// Q4: the marker belongs to one request; a record of another key that says "running" is not running because an install of this key is.
+func TestRunningMarkerBelongsToItsKey(t *testing.T) {
+	e := newEnv(t)
+	r := e.goodRelease()
+	if err := e.h.writeRecord(Record{Key: "task-7-server-c", File: debName, SHA256: "x", State: "running", Started: "2026-12-01T09:00:00Z"}); err != nil { // a record of a run that died
+		t.Fatal(err)
+	}
+	var mine, other *Response
+	e.run.onInstall = func([]string) {
+		ctx, peer := context.Background(), Peer{UID: serviceUID}
+		mine = e.h.Handle(ctx, peer, &Request{Op: OpStatus, RequestKey: "task-9-server-c"}, nil)
+		other = e.h.Handle(ctx, peer, &Request{Op: OpStatus, RequestKey: "task-7-server-c"}, nil)
+	}
+	mustCode(t, e.install(r, "task-9-server-c", debName), CodeOK)
+	if mine.State != "running" || other.State != "interrupted" {
+		t.Fatalf("mine %q, other %q", mine.State, other.State)
+	}
+}
+
+// Q4: a marker without a start time is taken as stale: the process id alone proves nothing.
+func TestMarkerWithoutStartTimeIsStale(t *testing.T) {
+	e := newEnv(t)
+	r := e.goodRelease()
+	e.cfg.ProcStart = func(int) string { return "" } // /proc could not be read
+	e.h = New(*e.cfg)
+	var st *Response
+	e.run.onInstall = func([]string) {
+		st = e.h.Handle(context.Background(), Peer{UID: serviceUID}, &Request{Op: OpStatus, RequestKey: "task-9-server-c"}, nil)
+	}
+	mustCode(t, e.install(r, "task-9-server-c", debName), CodeOK)
+	if st.State == "running" {
+		t.Fatalf("a marker without a start time counts as running: %+v", st)
+	}
+}
+
+// Q2: a full disk found while copying is not the peer's doing and does not count against it; the stall of a copy is cut sooner.
+func TestFullDiskDoesNotCountAgainstThePeer(t *testing.T) {
+	e := newEnv(t)
+	e.run.pkgs["kingres-plpython"] = "0.1.0+pg18-1"
+	r := e.goodRelease()
+	for i := 0; i < 5; i++ {
+		calls := 0
+		e.freeFn = func() uint64 {
+			calls++
+			if calls >= 3 {
+				return 1 << 20
+			}
+			return 1 << 40
+		}
+		mustCode(t, e.install(r, fmt.Sprintf("task-%d-server-b", i+1), debName, plpythonName), CodeSpace)
+	}
+	if s := e.h.readBudget(); s.Fails != 0 || s.Bytes != 0 {
+		t.Fatalf("a full disk was counted: %+v", s)
+	}
+	e.freeFn = func() uint64 { return 1 << 40 }
+	mustCode(t, e.install(r, "task-9-server-b", debName, plpythonName), CodeOK)
+}
+
+func TestDefaultCopyDeadlineIsBounded(t *testing.T) {
+	h := New(Config{})
+	if d := h.c.CopyTimeout(4 << 30); d < 5*time.Minute || d > 15*time.Minute {
+		t.Fatalf("the deadline of a copy of 4 GiB is %v", d)
+	}
+	if d := h.c.CopyTimeout(1); d < 20*time.Second || d > time.Minute {
+		t.Fatalf("the floor of the deadline is %v", d)
+	}
+}
+
+// Q7: the error of a write to a log goes to the journal, it is not dropped.
+func TestLogWriteErrorIsReported(t *testing.T) {
+	e := newEnv(t)
+	r := e.goodRelease()
+	var errs []error
+	e.cfg.InstallAudit = failingWriter{}
+	e.cfg.Audit = failingWriter{}
+	e.cfg.LogError = func(err error) { errs = append(errs, err) }
+	e.h = New(*e.cfg)
+	mustCode(t, e.install(r, "task-1-server-b", debName), CodeOK)
+	if len(errs) < 3 { // the start line and the end line to both logs, at least
+		t.Fatalf("%d write errors were reported", len(errs))
+	}
+}
+
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, fmt.Errorf("no space left on device") }

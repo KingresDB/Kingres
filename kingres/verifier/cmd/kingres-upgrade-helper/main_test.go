@@ -172,3 +172,23 @@ func TestKeysUnretire(t *testing.T) {
 		t.Fatal(code)
 	}
 }
+
+// Q1: "keys record-shipped" is called by the maintainer script of a package that the helper installs, while the helper holds the lock: it takes none.
+func TestRecordShippedNeedsNoLock(t *testing.T) {
+	s := store(t)
+	s.SeenDir = filepath.Join(filepath.Dir(s.AddedDir), "seen")
+	var out, errw, aud bytes.Buffer
+	busy := func() (func(), error) { return nil, errors.New("another request is running") }
+	if code := runKeys(s, []string{"record-shipped"}, nil, &out, &errw, &aud, busy); code != 0 {
+		t.Fatalf("code %d: %s", code, errw.String())
+	}
+	_, fp := keyOf(1)
+	if _, err := os.Stat(filepath.Join(s.SeenDir, fp)); err != nil {
+		t.Fatal("the shipped key was not recorded")
+	}
+	// a command that changes the set still needs the lock
+	ks, fp2 := keyOf(2)
+	if code := runKeys(s, []string{"add-local", "--key-string", ks, "--fingerprint", fp2}, nil, &out, &errw, &aud, busy); code != 1 {
+		t.Fatalf("code %d", code)
+	}
+}

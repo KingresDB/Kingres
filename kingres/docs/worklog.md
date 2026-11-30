@@ -8,6 +8,22 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-11-30 (branch p19-upgrade), fifth part: the fourth read of the helper
+
+### What was done
+
+Merged the main branch (`dc9b98dbb4`; nothing in `kingres/verifier`). **Q1** `keys record-shipped` takes no lock (the helper holds its lock while the package's own script runs; the scripts call it with `|| true`); **Q2** the deadline of a copy is 30 seconds and 8 MiB a second, a full disk does not count against the budget, and the design says what the console does with `E_BUSY` and `E_TIMEOUT` (a growing delay, three tries, then a pause of the task); **Q3** a qualifier other than `:any` is refused; **Q4** the marker is of its request key and a marker without a start time is stale; **Q6** a documented limit; **Q7** the error of a write to a log goes to the journal. N7 and N8 stay open.
+
+### How it was verified
+
+Go 1.27.4; `gofmt` and `go vet ./...` clean; unit tests only (the release gate runs): **Windows 88 tests and 76 subtests (6 skipped), Linux 106 tests and 76 subtests, all pass; `-race` on Linux passes**. Mutants for Q1, Q2, Q3, Q4 and Q7: all killed.
+
+### Core patches
+
+None.
+
+---
+
 ## 2026-11-29 (branch p19-upgrade), fourth part: the third read of the helper
 
 ### What was done
@@ -53,6 +69,13 @@ Q19 changed from "refuse" to "confirm" (phase 8's own design treats an upgrade a
 ### Still open
 
 The questions of section 16 of the design; the increments of section 15; the next independent review of the helper (third version).
+
+### Core patches
+
+None.
+
+---
+
 ## 2026-11-30 (branch kingres-18): the designs of phases 17, 21, 22, 23 and 24
 
 ### What was done

@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -153,6 +154,8 @@ type Config struct {
 	Now   func() time.Time
 	// Version is the version of the helper, shown by status.
 	Version string
+	// LogError receives the error of a write to a log (a full disk): it is written to the standard error, which is the journal, and never dropped (review Q7).
+	LogError func(error)
 }
 
 // Helper handles requests. It holds no state between them; the state is in StateDir.
@@ -175,6 +178,9 @@ func New(c Config) *Helper {
 	if c.Now == nil {
 		c.Now = time.Now
 	}
+	if c.LogError == nil {
+		c.LogError = func(err error) { fmt.Fprintln(os.Stderr, "kingres-upgrade-helper: a log cannot be written:", err) }
+	}
 	if c.LockFile == nil {
 		c.LockFile = func(string, string) (func(), error) { return func() {}, nil }
 	}
@@ -191,7 +197,7 @@ func New(c Config) *Helper {
 		c.Stat = func(f *os.File) (fs.FileInfo, error) { return f.Stat() }
 	}
 	if c.CopyTimeout == nil {
-		c.CopyTimeout = func(total int64) time.Duration { return time.Minute + time.Duration(total/(2<<20))*time.Second }
+		c.CopyTimeout = func(total int64) time.Duration { return 30*time.Second + time.Duration(total/(8<<20))*time.Second }
 	}
 	if c.LogInterval == 0 {
 		c.LogInterval = 10 * time.Second
@@ -475,7 +481,7 @@ func (h *Helper) pkg(ctx context.Context, req *Request, files []*os.File, a *aud
 			a.replay = true
 			return &Response{OK: true, Code: CodeOK, Message: "this request was done before", State: rec.State, Installed: rec.To}
 		case "running":
-			if h.stillRunning() {
+			if h.stillRunning(req.RequestKey) {
 				return refuse(CodeBusy, "this request is running: wait and ask for its status")
 			}
 		}
@@ -701,7 +707,9 @@ func (h *Helper) install(ctx context.Context, req *Request, files []*os.File, si
 			f.Close()
 		}
 	})
-	h.copyOutcome(err == nil, copied.Load())
+	if !errors.Is(err, errSpace) { // a full disk is not the peer's doing and does not count against it (review Q2)
+		h.copyOutcome(err == nil, copied.Load())
+	}
 	if r := h.copyFailure(err); r != nil {
 		return r
 	}
@@ -834,21 +842,19 @@ func (h *Helper) markerPath() string { return filepath.Join(h.c.StateDir, "insta
 
 // stillRunning says that an install is running now: the marker names a process that is alive. It does not take the lock, so a question about a request never
 // makes a real install fail with E_BUSY (review N10).
-func (h *Helper) stillRunning() bool {
+func (h *Helper) stillRunning(key string) bool {
 	b, err := os.ReadFile(h.markerPath())
 	if err != nil {
 		return false
 	}
 	f := strings.Fields(string(b))
-	if len(f) != 2 && len(f) != 3 {
+	// the marker is of the request that is asked about; and it names the process by its id and its start time: without the start time (a /proc that could
+	// not be read) a live process with that id could be another one, so the marker is taken as stale, which is the safe side (review Q4)
+	if len(f) != 3 || f[0] != key {
 		return false
 	}
-	start := ""
-	if len(f) == 3 {
-		start = f[2]
-	}
 	pid, err := strconv.Atoi(f[1])
-	return err == nil && h.c.Alive(pid, start)
+	return err == nil && h.c.Alive(pid, f[2])
 }
 
 // copySlot waits for the turn to copy (a lock of its own, polled for CopyWait) and returns its release.
@@ -983,7 +989,7 @@ func (h *Helper) status(ctx context.Context, req *Request) *Response {
 	if req.RequestKey != "" {
 		if rec, ok := h.readRecord(req.RequestKey); ok {
 			resp.State = rec.State
-			if rec.State == "running" && !h.stillRunning() {
+			if rec.State == "running" && !h.stillRunning(req.RequestKey) {
 				resp.State = "interrupted"
 			}
 			resp.Candidate = rec.To
@@ -1091,7 +1097,9 @@ func (h *Helper) auditInstall(a auditLine) {
 	if b, err := json.Marshal(a); err == nil {
 		h.mu.Lock()
 		defer h.mu.Unlock()
-		_, _ = h.c.InstallAudit.Write(append(b, '\n'))
+		if _, err := h.c.InstallAudit.Write(append(b, '\n')); err != nil {
+			h.c.LogError(err)
+		}
 	}
 }
 
@@ -1105,7 +1113,9 @@ func (h *Helper) audit(a auditLine) {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	_, _ = h.c.Audit.Write(append(b, '\n'))
+	if _, err := h.c.Audit.Write(append(b, '\n')); err != nil {
+		h.c.LogError(err)
+	}
 }
 
 // limited reports whether a line of this kind was written less than LogInterval ago, and if it was not, notes that one is written now. The helper is
