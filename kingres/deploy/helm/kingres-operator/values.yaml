@@ -43,3 +43,12 @@ podAnnotations: {}
 nodeSelector: {}
 tolerations: []
 priorityClassName: ""
+
+# An optional ValidatingAdmissionPolicy (CEL, no webhook; design Th10): it refuses a
+# StatefulSet written by the operator's own service account that mounts a Secret
+# other than the Secrets of the listed clusters, uses a host path or a host
+# namespace. It narrows a bug or a stolen token used against the API; it does not
+# defend against the operator's own code. It needs Kubernetes 1.30 or newer (the chart's
+# kubeVersion is above that) and the right to create cluster-scoped objects.
+admissionPolicy:
+  enabled: false

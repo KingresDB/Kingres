@@ -446,3 +446,35 @@ func TestOperatorIsToldItsNamespace(t *testing.T) {
 		t.Errorf("args %s", args)
 	}
 }
+
+// The admission policy is off by default and, when on, lists the Secrets of the listed
+// clusters only and the namespaces they live in.
+func TestOperatorAdmissionPolicy(t *testing.T) {
+	for _, d := range mustRenderOp(t, "default.yaml") {
+		if k := str(d, "kind"); k == "ValidatingAdmissionPolicy" || k == "ValidatingAdmissionPolicyBinding" {
+			t.Fatalf("%s rendered by default", k)
+		}
+	}
+	docs := mustRenderOp(t, "multi-namespace.yaml", "--set", "admissionPolicy.enabled=true")
+	p := one(t, docs, "ValidatingAdmissionPolicy")
+	b := one(t, docs, "ValidatingAdmissionPolicyBinding")
+	if str(b, "spec", "policyName") != str(p, "metadata", "name") || fmt.Sprint(at(b, "spec", "validationActions")) != "[Deny]" {
+		t.Errorf("binding %v", at(b, "spec"))
+	}
+	text := fmt.Sprint(at(p, "spec"))
+	for _, want := range []string{"system:serviceaccount:kingres-system:kingres-operator", "prodsecrets-formation", "mine", "test-rest-tls", "prod-rest-tls", "hostPath", "hostNetwork", "privileged"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the policy does not mention %q", want)
+		}
+	}
+	if strings.Contains(text, "prodsecrets-operator") {
+		t.Errorf("the policy lets a pod mount the operator's own Secret")
+	}
+	ns := fmt.Sprint(at(b, "spec", "matchResources", "namespaceSelector", "matchExpressions", 0, "values"))
+	if ns != "[db dbtest kingres-system]" {
+		t.Errorf("namespaces %s", ns)
+	}
+	if str(p, "spec", "failurePolicy") != "Fail" {
+		t.Errorf("failure policy %v", at(p, "spec", "failurePolicy"))
+	}
+}

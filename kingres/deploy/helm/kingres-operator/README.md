@@ -36,3 +36,14 @@ Not granted: any verb on volume claims beyond reading (the operator can never de
 ## Values
 
 See [values.yaml](values.yaml) and [values.schema.json](values.schema.json).
+
+## Admission policy (optional)
+
+`admissionPolicy.enabled=true` renders a `ValidatingAdmissionPolicy` and its binding
+(CEL, no webhook, no serving certificate). It applies only to StatefulSets written by
+the operator's service account in the namespaces of the listed clusters, and refuses a
+pod that mounts a Secret other than the `-rest-tls`, `-formation` and `tlsSecretName`
+Secrets of those clusters, mounts a host path, uses a host namespace or is privileged.
+It narrows a bug of the operator or a stolen token used straight against the API; it
+does not defend against the operator's own code. It is cluster-scoped, so the person
+installing the chart needs the right to create such objects. Off by default.

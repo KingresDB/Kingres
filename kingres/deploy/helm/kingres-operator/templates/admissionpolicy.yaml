@@ -1,0 +1,67 @@
+{{- /*
+SPDX-License-Identifier: AGPL-3.0-only
+Copyright (c) 2026, RooyeKhat Media Co
+
+The optional admission policy of the operator (design Th10, section 15.2): a
+ValidatingAdmissionPolicy in CEL, so no webhook and no serving certificate. It
+applies only to what the operator's service account writes: a StatefulSet whose pod
+mounts a Secret that is not one of the Secrets of the listed clusters, uses a host
+path, or uses the host's namespaces is refused. It narrows a bug of the operator or a
+stolen token used straight against the API; it is not a defence against code that is
+the operator. Off by default; the person who installs the chart needs the right to
+create cluster-scoped objects.
+*/ -}}
+{{- if .Values.admissionPolicy.enabled }}
+{{- $secrets := list -}}
+{{- $nss := list .Release.Namespace -}}
+{{- range .Values.managedClusters -}}
+{{- $p := default .name .secretPrefix -}}
+{{- $nss = append $nss (default $.Release.Namespace .namespace) -}}
+{{- $secrets = concat $secrets (list (printf "%s-rest-tls" .name) (printf "%s-formation" $p)) -}}
+{{- if .tlsSecretName -}}{{- $secrets = append $secrets .tlsSecretName -}}{{- end -}}
+{{- end -}}
+{{- $secrets = $secrets | uniq | sortAlpha -}}
+{{- $nss = $nss | uniq | sortAlpha }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: kingres-operator-statefulsets
+  labels:
+    {{- include "kingres-operator.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["apps"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["statefulsets"]
+  matchConditions:
+    - name: written-by-the-operator
+      expression: {{ printf "request.userInfo.username == %s" (printf "system:serviceaccount:%s:kingres-operator" .Release.Namespace | quote) | quote }}
+  validations:
+    - expression: {{ printf "object.spec.template.spec.volumes.all(v, !has(v.secret) || v.secret.secretName in %s)" ($secrets | toJson) | quote }}
+      message: "the pod of a StatefulSet written by the operator may mount only the Secrets of the clusters it manages"
+    - expression: "object.spec.template.spec.volumes.all(v, !has(v.hostPath))"
+      message: "the pod of a StatefulSet written by the operator may not mount a host path"
+    - expression: "(!has(object.spec.template.spec.hostNetwork) || !object.spec.template.spec.hostNetwork) && (!has(object.spec.template.spec.hostPID) || !object.spec.template.spec.hostPID) && (!has(object.spec.template.spec.hostIPC) || !object.spec.template.spec.hostIPC)"
+      message: "the pod of a StatefulSet written by the operator may not use the host namespaces"
+    - expression: "object.spec.template.spec.containers.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) || !c.securityContext.privileged)"
+      message: "the containers of a StatefulSet written by the operator may not be privileged"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: kingres-operator-statefulsets
+  labels:
+    {{- include "kingres-operator.labels" . | nindent 4 }}
+spec:
+  policyName: kingres-operator-statefulsets
+  validationActions: ["Deny"]
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values: {{ $nss | toJson }}
+{{- end }}
