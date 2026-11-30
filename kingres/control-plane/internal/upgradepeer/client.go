@@ -83,6 +83,15 @@ func (c Client) Status(ctx context.Context, server string, ref *ReleaseRef, key 
 	return out, nil
 }
 
+// Clean has the server remove every release of its store but the ones named.
+func (c Client) Clean(ctx context.Context, server string, keep []ReleaseRef) (CleanResult, error) {
+	var out CleanResult
+	if err := c.Peer.Do(ctx, server, http.MethodPost, "/upgrade/clean", CleanRequest{Keep: keep}, &out); err != nil {
+		return CleanResult{}, translate(server, err)
+	}
+	return out, nil
+}
+
 // AddKey gives the helper of the server a release key with its endorsement (nil: pending).
 func (c Client) AddKey(ctx context.Context, server, key string, endorsement []byte) (HelperAnswer, error) {
 	var out HelperAnswer

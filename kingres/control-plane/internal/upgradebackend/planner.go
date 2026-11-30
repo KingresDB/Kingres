@@ -142,6 +142,9 @@ func (p *Planner) serverFacts(ctx context.Context, r serverRead, rel Release, ha
 	s.Reachable = true
 	st := r.status
 	s.Platform, s.FromImage, s.HelperPresent, s.HelperVersion = st.Platform, st.FromImage, st.HelperPresent, st.HelperVersion
+	if len(s.ConfigKeys) == 0 {
+		s.ConfigKeys = st.ConfigKeys
+	}
 	s.DiskFreeStore, s.DiskFreeOpt, s.DiskFreeData, s.DataBytes = st.Space.FreeStore, st.Space.FreeOpt, st.Space.FreeData, st.Space.DataBytes
 	if v, parts, ok := upgradepeer.Inventory(st.Installed); ok {
 		s.InstalledOptional = parts

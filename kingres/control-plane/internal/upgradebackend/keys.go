@@ -145,3 +145,37 @@ func (k Keys) States(ctx context.Context) (map[string][]upgradesvc.KeyServer, er
 	}
 	return out, nil
 }
+
+// Cleaner removes, on every server, the releases that the leader's janitor would remove from its own store: the stores of the servers hold the files that the leader sent and
+// nothing else asks them to go. It names the releases that stay (every known release that keep says is used) and each server removes the rest.
+type Cleaner struct {
+	Members Members
+	Peers   upgradepeer.Remote
+	Repo    upgradesvc.Repo
+}
+
+// Clean asks every server; a server that does not answer is skipped and named in the error, and the others are still cleaned.
+func (c Cleaner) Clean(ctx context.Context, keep func(version string, major int) bool) error {
+	major, err := c.Members.Major(ctx)
+	if err != nil {
+		return err
+	}
+	recs, err := c.Repo.Releases(ctx)
+	if err != nil {
+		return err
+	}
+	var stay []upgradepeer.ReleaseRef
+	for _, r := range recs {
+		if keep(r.Version, major) {
+			stay = append(stay, upgradepeer.ReleaseRef{Version: r.Version, Major: major})
+		}
+	}
+	_, first, err := (Keys{Members: c.Members, Peers: c.Peers}).each(ctx, func(s string) error {
+		_, err := c.Peers.Clean(ctx, s, stay)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	return first
+}

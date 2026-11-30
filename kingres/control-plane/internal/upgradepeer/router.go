@@ -21,6 +21,7 @@ type Remote interface {
 	Status(ctx context.Context, server string, ref *ReleaseRef, key string) (StatusResult, error)
 	AddKey(ctx context.Context, server, key string, endorsement []byte) (HelperAnswer, error)
 	RetireKey(ctx context.Context, server, fingerprint string, statement []byte) (HelperAnswer, error)
+	Clean(ctx context.Context, server string, keep []ReleaseRef) (CleanResult, error)
 }
 
 var _ Remote = Client{}
@@ -91,6 +92,14 @@ func (r Router) Status(ctx context.Context, server string, ref *ReleaseRef, key 
 		q.Set("major", fmt.Sprint(ref.Major))
 	}
 	return viaAgent[StatusResult](ctx, r.Local, CallStatus, []byte(q.Encode()))
+}
+
+func (r Router) Clean(ctx context.Context, server string, keep []ReleaseRef) (CleanResult, error) {
+	if !r.local(server) {
+		return r.Remote.Clean(ctx, server, keep)
+	}
+	b, _ := json.Marshal(CleanRequest{Keep: keep})
+	return viaAgent[CleanResult](ctx, r.Local, CallClean, b)
 }
 
 func (r Router) AddKey(ctx context.Context, server, key string, endorsement []byte) (HelperAnswer, error) {

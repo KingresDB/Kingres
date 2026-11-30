@@ -38,10 +38,11 @@ const (
 	CallStatus  = "GET /upgrade/status"
 	CallInstall = "POST /upgrade/install"
 	CallKeys    = "POST /upgrade/keys"
+	CallClean   = "POST /upgrade/clean"
 )
 
 // Calls are the calls that Agent.Handle answers with a JSON body; CallReceive has a body of its own (a frame and raw bytes) and is answered by Agent.Receive.
-var Calls = []string{CallVerify, CallStatus, CallInstall, CallKeys}
+var Calls = []string{CallVerify, CallStatus, CallInstall, CallKeys, CallClean}
 
 // The names of the two signed files that every verify and install carries, with the manifest (the helper checks them against each other).
 const (
@@ -79,6 +80,16 @@ type ReceiveResult struct {
 	Skipped bool `json:"skipped"`
 }
 
+// CleanRequest is the body of clean: the releases of the store that stay; every other release directory is removed.
+type CleanRequest struct {
+	Keep []ReleaseRef `json:"keep"`
+}
+
+// CleanResult says how many release directories were removed.
+type CleanResult struct {
+	Removed int `json:"removed"`
+}
+
 // KeysRequest is the body of keys: op is "add" or "retire".
 type KeysRequest struct {
 	Op          string `json:"op"`
@@ -109,7 +120,9 @@ type StatusResult struct {
 	Keys          []helperclient.KeyInfo `json:"keys,omitempty"`
 	Strays        []string               `json:"strays,omitempty"`
 	Files         []string               `json:"files,omitempty"`
-	Space         Space                  `json:"space"`
+	// ConfigKeys are the keys of the kingresd.json of the server (the preflight compares them with the changes of the release).
+	ConfigKeys []string `json:"configKeys,omitempty"`
+	Space      Space    `json:"space"`
 }
 
 // Helper is the root helper of this server (helperclient.Client).
@@ -129,6 +142,8 @@ type Agent struct {
 	// Platform is the key of the manifest for this server ("deb-amd64"); FromImage says that the server runs from the container image and has no helper.
 	Platform  string
 	FromImage bool
+	// ConfigKeys reads the keys of the configuration file of this server; nil leaves them out.
+	ConfigKeys func() []string
 	// Space reads the free space; nil leaves the numbers zero.
 	Space func() Space
 }
@@ -306,6 +321,23 @@ func (a *Agent) Handle(ctx context.Context, key string, body []byte) (any, error
 		return answerOf(resp), nil
 	case CallStatus:
 		return a.status(ctx, string(body))
+	case CallClean:
+		var r CleanRequest
+		if err := strictJSON(body, &r); err != nil || len(r.Keep) > 4096 {
+			return nil, refuse(http.StatusBadRequest, "bad_request", "The body is not valid.")
+		}
+		keep := map[ReleaseRef]bool{}
+		for _, k := range r.Keep {
+			if err := k.check(); err != nil {
+				return nil, err
+			}
+			keep[k] = true
+		}
+		removed, err := a.Store.Janitor(func(v string, m int) bool { return keep[ReleaseRef{v, m}] })
+		if err != nil {
+			return nil, refuse(http.StatusInternalServerError, "failed", "The store could not be cleaned.")
+		}
+		return CleanResult{Removed: len(removed)}, nil
 	case CallKeys:
 		var r KeysRequest
 		if err := strictJSON(body, &r); err != nil {
@@ -353,6 +385,9 @@ func (a *Agent) status(ctx context.Context, rawQuery string) (any, error) {
 		return nil, refuse(http.StatusBadRequest, "bad_request", "The request key is not valid.")
 	}
 	out := StatusResult{Platform: a.Platform, FromImage: a.FromImage}
+	if a.ConfigKeys != nil {
+		out.ConfigKeys = a.ConfigKeys()
+	}
 	if a.Space != nil {
 		out.Space = a.Space()
 	}

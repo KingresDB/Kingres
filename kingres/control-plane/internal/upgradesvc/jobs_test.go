@@ -199,3 +199,31 @@ func TestTheJanitorOfTheUploadsRemovesTheOnesThatReceivedNothing(t *testing.T) {
 		t.Error("an upload that received nothing for 48 hours was kept")
 	}
 }
+
+// The janitor tells the other servers which releases stay: the same rule as for the own store, and a failure of one is told in the answer of the job, not an error.
+func TestTheJanitorAsksTheOtherServersToCleanWithTheSameRule(t *testing.T) {
+	ctx := context.Background()
+	s, tasks, _, repo, _ := jobService(t)
+	_ = repo.PutRelease(ctx, ReleaseRec{Version: "0.4.0", Source: "github"})
+	_ = repo.PutRelease(ctx, ReleaseRec{Version: "0.5.0", Source: "github"})
+	tasks.open[clusterupgrade.Kind] = &task.Task{ID: 5, Kind: clusterupgrade.Kind, Input: []byte(`{"version":"0.4.0"}`)}
+	var kept []string
+	var fail error
+	s.Clean = func(_ context.Context, keep func(string, int) bool) error {
+		for _, v := range []string{"0.4.0", "0.5.0"} {
+			if keep(v, 18) {
+				kept = append(kept, v)
+			}
+		}
+		return fail
+	}
+	did, err := s.Tick(ctx)
+	if err != nil || len(kept) != 1 || kept[0] != "0.4.0" {
+		t.Fatalf("kept %v did %v err %v", kept, did, err)
+	}
+	fail = errors.New("server 10.0.0.3: down")
+	did, err = s.Tick(ctx)
+	if err != nil || !strings.Contains(strings.Join(did, ";"), "10.0.0.3") {
+		t.Errorf("%v %v", did, err)
+	}
+}

@@ -220,6 +220,7 @@ var Calls = map[string]Policy{
 	"GET /upgrade/status":   LeaderOnly,
 	"POST /upgrade/install": LeaderOnly,
 	"POST /upgrade/keys":    LeaderOnly,
+	"POST /upgrade/clean":   LeaderOnly,
 }
 
 // handled lists the calls dispatched to Backend.Handle (the rest have their
@@ -243,7 +244,7 @@ var handled = map[string]bool{
 	"POST /ledger/state/get": true, "POST /ledger/state/merge": true,
 	"POST /ledger/read": true, "POST /ledger/publication/get": true,
 	"POST /config/state": true, "POST /config/apply": true, "POST /config/check": true, "POST /config/restart": true, "GET /time": true,
-	"POST /upgrade/verify": true, "GET /upgrade/status": true, "POST /upgrade/install": true, "POST /upgrade/keys": true,
+	"POST /upgrade/verify": true, "GET /upgrade/status": true, "POST /upgrade/install": true, "POST /upgrade/keys": true, "POST /upgrade/clean": true,
 }
 
 // fenceRequired are the destructive calls of the failover: they are accepted from the leader only with the fence

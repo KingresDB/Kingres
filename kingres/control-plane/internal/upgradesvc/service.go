@@ -80,6 +80,8 @@ type Service struct {
 	Now     func() time.Time
 	// Restore starts the restore of the preferred primaries (the task replication.restorePreferredPrimaries).
 	Restore func(ctx context.Context, actor string) (task.Task, error)
+	// Clean has the servers other than the one that runs the job remove the releases that keep says no unfinished task uses (nil: the stores of the other servers are not cleaned).
+	Clean func(ctx context.Context, keep func(version string, major int) bool) error
 }
 
 var versionRE = regexp.MustCompile(`^(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})$`)

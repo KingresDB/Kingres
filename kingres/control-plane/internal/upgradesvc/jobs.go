@@ -54,6 +54,11 @@ func (s *Service) Tick(ctx context.Context) ([]string, error) {
 	} else if len(removed) > 0 {
 		did = append(did, fmt.Sprintf("removed %d release directories", len(removed)))
 	}
+	if s.Clean != nil {
+		if err := s.Clean(ctx, keep); err != nil {
+			did = append(did, "the stores of the other servers were not all cleaned: "+cut(err.Error(), 120))
+		}
+	}
 	if n := s.Uploads.Janitor(); n > 0 {
 		did = append(did, fmt.Sprintf("removed %d uploads that received nothing", n))
 	}

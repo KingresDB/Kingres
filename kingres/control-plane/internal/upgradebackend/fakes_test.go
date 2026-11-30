@@ -308,3 +308,11 @@ func (o *operator) PrimariesDisplaced(context.Context) (bool, error) {
 func (o *operator) RestorePrimaries(context.Context) error { return o.note("RestorePrimaries") }
 
 var _ Operator = (*operator)(nil)
+
+func (r *remote) Clean(_ context.Context, server string, keep []upgradepeer.ReleaseRef) (upgradepeer.CleanResult, error) {
+	r.log("clean %s %d", server, len(keep))
+	if s, ok := r.servers[server]; !ok || s.statusErr != nil {
+		return upgradepeer.CleanResult{}, errors.New("down")
+	}
+	return upgradepeer.CleanResult{}, nil
+}

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/helperclient"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/internalapi"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/upgradestore"
 )
 
@@ -97,5 +98,42 @@ func TestInventoryAndPartsOfFiles(t *testing.T) {
 		if got := PartOfFile(name); got != want {
 			t.Errorf("%s: part %q, want %q", name, got, want)
 		}
+	}
+}
+
+// The clean call removes every release of the store of the server except the ones named, and takes nothing that is not a release of the store.
+func TestCleanKeepsOnlyTheNamedReleases(t *testing.T) {
+	a, _ := newAgent(t)
+	ctx := context.Background()
+	put(t, a, pkg, "main")
+	other := internalapi.UpgradeFrame{Version: "0.2.5", Major: 18, Name: "x.deb", Size: 1, SHA256: sumHex([]byte("x"))}
+	if _, err := a.Receive(ctx, other, strings.NewReader("x")); err != nil {
+		t.Fatal(err)
+	}
+	r := Router{Self: "s1", Local: a}
+	res, err := r.Clean(ctx, "s1", []ReleaseRef{{"0.3.0", 18}})
+	if err != nil || res.Removed != 1 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if names, _ := a.Store.List("0.3.0", 18); len(names) != 1 {
+		t.Errorf("the named release was touched: %v", names)
+	}
+	if names, _ := a.Store.List("0.2.5", 18); len(names) != 0 {
+		t.Errorf("the other release stays: %v", names)
+	}
+	if _, err := r.Clean(ctx, "s1", []ReleaseRef{{"latest", 18}}); err == nil {
+		t.Error("a release that is not a version of the store")
+	}
+	if _, err := a.Handle(ctx, CallClean, []byte(`{"keep":[],"path":"/"}`)); err == nil {
+		t.Error("an unknown member")
+	}
+}
+
+func TestStatusCarriesTheKeysOfTheConfigurationFile(t *testing.T) {
+	a, _ := newAgent(t)
+	a.ConfigKeys = func() []string { return []string{"listen", "data_dir"} }
+	got, err := a.Handle(context.Background(), CallStatus, nil)
+	if err != nil || len(got.(StatusResult).ConfigKeys) != 2 {
+		t.Errorf("%+v %v", got, err)
 	}
 }

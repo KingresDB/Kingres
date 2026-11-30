@@ -19,7 +19,7 @@ import (
 
 // The upgrade calls are the leader's alone, and the table says so: the version stays 1 (the calls are additive).
 func TestTheUpgradeCallsAreLeaderOnly(t *testing.T) {
-	for _, k := range []string{"POST /upgrade/receive", "POST /upgrade/verify", "GET /upgrade/status", "POST /upgrade/install", "POST /upgrade/keys"} {
+	for _, k := range []string{"POST /upgrade/receive", "POST /upgrade/verify", "GET /upgrade/status", "POST /upgrade/install", "POST /upgrade/keys", "POST /upgrade/clean"} {
 		if p, ok := Calls[k]; !ok || p != LeaderOnly {
 			t.Errorf("%s: policy %v (present %v), want LeaderOnly", k, p, ok)
 		}
@@ -31,7 +31,7 @@ func TestTheUpgradeCallsAreLeaderOnly(t *testing.T) {
 	if handled["POST /upgrade/receive"] {
 		t.Error("receive is handled by the generic dispatch")
 	}
-	for _, k := range []string{"POST /upgrade/verify", "GET /upgrade/status", "POST /upgrade/install", "POST /upgrade/keys"} {
+	for _, k := range []string{"POST /upgrade/verify", "GET /upgrade/status", "POST /upgrade/install", "POST /upgrade/keys", "POST /upgrade/clean"} {
 		if !handled[k] {
 			t.Errorf("%s is not dispatched", k)
 		}
