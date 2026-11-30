@@ -122,6 +122,23 @@ The independent review (2 high, 6 medium, 9 low, read only) was taken one findin
 
 ---
 
+## 2026-12-01 (branch p19-upgrade), seventh part: the Linux run, the backend pieces, the console page, the key staging and the manifest check of the helper
+
+Done on top of the merge of main `b05e5b719f` (phase 18, contract 0.36.0; the placeholders of phase 19 stay: contract 0.38.0, migration 0071), code and unit tests only:
+
+- **Linux run (owed).** The unit tests of the first round on Linux (WSL, a private `GOCACHE`, `GOPATH`, `TMPDIR`, two packages at a time, a private copy of the PostgreSQL install).
+- **H2.** The helper's `verify` takes the upgrade manifest as its last file (one more descriptor, nine at most): the sums must list it, the bytes must be the listed ones, it must read as format 1 and carry the version of the packages. An install never takes it. Tests: `manifest_verify_test.go`.
+- **P1.** `build/build.sh` stages `packaging/release-keys` into `share/release-keys` (the deb and the RPM take the whole tree); `test-deb.sh` and `test-rpm.sh` check the installed key files; `test/check-release-keys.sh` checks the staging without a package build (10 checks). The README of the key directory moved to `packaging/RELEASE-KEYS.md`, because the directory holds nothing but key files (`keys-check` refuses a stray).
+- **Routing settings.** `upgrade-manifest.in.json` lists the five `kingres_shard` routing settings found in the tree (`enable_routing`, `enable_bulk_routing`, `enable_copy_routing`, `enable_schema_routing`, `enable_colocated_insert_select`) and the real first install script of each extension; the design says so in step 4, with the one thing still to verify (that the configuration push carries and reverts them).
+- **C1.** Contract: the four upload operations (212 operations before the merge, 218 after), `upgrade_upload_order`, `createUpgradeUpload` and `deleteUpgradeUpload` as audit actions, `kingres-cli upgrade upload add|show|delete`. Migration 0071 (the state of the cluster, the settings, the releases, the keys, the exclusion by state with KX010 and KX011), tested on PostgreSQL 19 (`upgrade_exclusion_pg_test.go`). `internal/upgradestore` (the store, the signed sums, the manifest), `internal/githubrel` (public files only, no credentials, HTTPS, a short host list, five redirects, the address checked at connect time, a proxy honoured), `internal/helperclient` (the wire of the helper), the task `upgrade.fetch`, the registration of both kinds with `ops.Definitions` (a build without the backend answers that it is not built, and the preflight is blocked with that reason). The order of the servers after a failover: the run pauses once when the manager leader has moved onto a server that is installed before the others.
+- **W1.** The page `/settings/upgrade` (servers, releases, preflight, start with the version typed, the run with pause, resume and cancel, the keys) and the banner on every page while the cluster is mixed; tests `upgrade-page.test.ts`.
+
+Not done: the handlers of the 20 operations (the server still answers "not yet"), the backend of the run (the real `Cluster` and `Fetcher`: preflight P1 to P14, the extension update, the routing settings through the configuration push), the janitor and the scheduled check, the upload handlers, the audit events, the container test of the helper (H1, waits for Docker).
+
+### How it was verified
+
+Go 1.27.4 on Windows and Linux; `gofmt` and `go vet ./...` clean; the Linux run: `control-plane` (`httpapi`, `contract`, `cli`, `ops`, `task`, `sysdb`, `problem`, `cmd`): 664 tests and 598 subtests pass, 0 fail, 235 skipped (PostgreSQL integration tests of other packages that need a prepared environment; the PostgreSQL tests of `task` ran with a private copy of the install and passed, the new exclusion test among them); `clusterupgrade`, `helperclient`, `githubrel`, `upgradestore` with `-race`: 50 tests and 10 subtests, 0 fail; the whole `verifier` module passes, `-race` on `upgrade`, `release`, `kingres-release-tool`, `kingres-upgrade-helper`. Windows: the same packages, the contract checker (218 operations, 174 paths), web: `vue-tsc`, `eslint`, `prettier --check`, `vitest run` 2275 tests.
+
 ## 2026-11-30 (branch p19-upgrade), sixth part: contract, CLI, the task core and the release side
 
 Done on top of the merge of main `3e5c5da47d` (release 0.2.0), code and unit tests only (no Docker, no cluster):
