@@ -20,3 +20,7 @@ Check: `sha256sum -c` with the lines
 ```
 
 The Kubernetes range of the checks (1.35 to 1.37) is the assumption "the three newest minor versions" of decision K-d while 0.3.0 is not released; the chart's `kubeVersion` is `>=1.35.0-0`. Change the range in `Chart.yaml`, `check-schemas.sh` and `fetch-schemas.sh` together when the release date is fixed.
+
+## The mirror, and what to do next time
+
+The helm archive of v3.22.1 was fetched from the mirror `repo.huaweicloud.com` only because `get.helm.sh` did not answer from the build machine on 2026-11-30. A mirror is not trusted: the archive was used because its SHA-256 equals the digest in the release notes of the helm project. **Next time prefer the official URL** (`https://get.helm.sh/helm-<version>-linux-amd64.tar.gz`), fall back to a mirror only when it does not answer, and in both cases check the digest published by the project before unpacking. Public, pinned, verified files may be fetched; this does not allow a token, the GitHub API with a token, or any write to GitHub.

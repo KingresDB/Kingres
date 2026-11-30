@@ -119,12 +119,17 @@ RUN chmod 0755 /usr/local/bin/kingres-entrypoint /usr/local/bin/kingres-healthch
 #                               decides who may log in.
 # The instance's data and Unix sockets live in the volume
 # (/var/lib/kingres/instances/1/pgdata, /var/lib/kingres/run/1).
+# KINGRES_PACKAGING=image says how this server is installed (design K21-C8, phase
+# 19 A2): kingresd will report it in the field that phase 19 adds; nothing reads
+# it yet. KINGRES_INTERNAL_LISTEN (the REST port plus one, 0.0.0.0:8092) is not
+# set here: a cluster needs it, as compose.yaml and the Helm chart set it.
 ENV KINGRES_LISTEN=0.0.0.0:8091 \
     KINGRES_ALLOW_REMOTE_SETUP=true \
     KINGRES_PG_LISTEN=0.0.0.0 \
     KINGRES_PG_PORT=5432 \
     KINGRES_DATA_DIR=/var/lib/kingres \
     KINGRES_LOG_FORMAT=json \
+    KINGRES_PACKAGING=image \
     KINGRES_PG_BIN_DIR=/opt/kingres/bin \
     PATH=/opt/kingres/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
