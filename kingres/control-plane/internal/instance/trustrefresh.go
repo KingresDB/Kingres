@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -39,14 +40,69 @@ func SameCIDRs(a, b []string) bool {
 	return true
 }
 
-// replaceNodeBlock replaces the node rules of a pg_hba.conf text (the block that
-// NodeTrust.hbaLines renders) by the rules of the new trust. found is false when
-// the old block is not in the text.
-func replaceNodeBlock(text, oldLines, newLines string) (out string, found bool) {
-	if oldLines == "" || !strings.Contains(text, oldLines) {
-		return text, false
+// ErrNodeBlockUnterminated is the refusal for a pg_hba.conf with a begin marker of the node rules
+// and no end marker (or a repeated or reversed one): the text between is not known to be ours, and
+// rewriting it could drop a rule that a person wrote.
+var ErrNodeBlockUnterminated = errors.New("pg_hba.conf has a begin marker of the node rules without a single end marker after it: not changed")
+
+type blockState int
+
+const (
+	blockNone     blockState = iota // neither markers nor node rules: not a file this code knows
+	blockSame                       // already as wanted
+	blockReplaced                   // the text between the markers was replaced
+	blockRepaired                   // no markers; stale managed lines were replaced by a marked block
+)
+
+// nodeRuleLine matches a line that hbaLines wrote.
+var nodeRuleLine = regexp.MustCompile(`^hostssl\s+(all|replication)\s+all\s+\S+\s+cert\s+map=` + NodeMap + `\s*$`)
+
+// rewriteNodeBlock puts block (the node rules with their markers) into text: between the
+// markers when there are some, whatever is there; else in place of the managed lines of an older
+// file that has no markers. It never removes a line that is not a managed one.
+func rewriteNodeBlock(text, block string) (string, blockState, error) {
+	lines := strings.SplitAfter(text, "\n")
+	begin, end, nb, ne := -1, -1, 0, 0
+	for i, l := range lines {
+		switch t := strings.TrimRight(l, "\r\n"); {
+		case strings.HasPrefix(t, "# kingres-nodes-begin"):
+			nb++
+			if begin < 0 {
+				begin = i
+			}
+		case strings.HasPrefix(t, "# kingres-nodes-end"):
+			ne++
+			if end < 0 {
+				end = i
+			}
+		}
 	}
-	return strings.Replace(text, oldLines, newLines, 1), true
+	if nb > 0 || ne > 0 {
+		if nb != 1 || ne != 1 || begin < 0 || end < begin {
+			return text, blockNone, ErrNodeBlockUnterminated
+		}
+		out := strings.Join(lines[:begin], "") + block + strings.Join(lines[end+1:], "")
+		if out == text {
+			return text, blockSame, nil
+		}
+		return out, blockReplaced, nil
+	}
+	var kept []string
+	first := -1
+	for _, l := range lines {
+		if nodeRuleLine.MatchString(strings.TrimRight(l, "\r\n")) {
+			if first < 0 {
+				first = len(kept)
+			}
+			continue
+		}
+		kept = append(kept, l)
+	}
+	if first < 0 {
+		return text, blockNone, nil
+	}
+	kept = append(kept[:first], append([]string{block}, kept[first:]...)...)
+	return strings.Join(kept, ""), blockRepaired, nil
 }
 
 // ReplaceNodeTrust records next as the trust of instance id and rewrites the node
@@ -63,20 +119,20 @@ func (m *Manager) ReplaceNodeTrust(id int, next NodeTrust) (changed bool, err er
 	if err := next.Validate(); err != nil {
 		return false, err
 	}
-	oldLines, newLines := old.hbaLines(), next.hbaLines()
-	if oldLines == newLines {
+	if old.hbaLines() == next.hbaLines() {
 		return false, nil
 	}
 	data, err := m.DataDir(id)
 	if err != nil {
 		return false, err
 	}
-	// The marker comes first: a kill after the file is written and before the reload (or before
-	// the record) leaves it behind, and the next pass reloads.
-	if err := m.SetHBAReloadPending(id, true); err != nil {
-		return false, err
+	// Every file is worked out before any is written, so that a refusal (a begin marker without
+	// its end) leaves them all as they were.
+	type edit struct {
+		path, text string
+		state      blockState
 	}
-	wrote, already := false, false
+	var edits []edit
 	for _, name := range []string{"pg_hba.conf", hbaBackupName} {
 		p := filepath.Join(data, name)
 		b, err := os.ReadFile(p) //nolint:gosec // fixed names below the manager root
@@ -86,23 +142,31 @@ func (m *Manager) ReplaceNodeTrust(id int, next NodeTrust) (changed bool, err er
 		if err != nil {
 			return false, err
 		}
-		text, found := replaceNodeBlock(string(b), oldLines, newLines)
-		if !found {
-			// A kill between the write of the file and the record leaves the new block in the
-			// file and the old one in the record: that file is done, only the record is left.
-			if newLines != "" && strings.Contains(string(b), newLines) {
-				already = true
-			}
-			continue
+		text, st, err := rewriteNodeBlock(string(b), next.hbaBlock())
+		if err != nil {
+			return false, fmt.Errorf("instance %d: %s: %w", id, name, err)
 		}
-		if err := writeAtomic(p, []byte(text)); err != nil {
+		if st != blockNone {
+			edits = append(edits, edit{p, text, st})
+		}
+	}
+	if len(edits) == 0 {
+		return false, fmt.Errorf("instance %d: pg_hba.conf has neither the markers of the node rules nor a node rule", id)
+	}
+	// The marker of a reload not yet made comes first: a kill after a file is written leaves it.
+	if err := m.SetHBAReloadPending(id, true); err != nil {
+		return false, err
+	}
+	for _, e := range edits {
+		if e.state == blockRepaired {
+			m.log.Warn("pg_hba.conf had stale node rules and no markers: they were replaced by a marked block", "instance", id, "file", filepath.Base(e.path))
+		}
+		if e.state == blockSame {
+			continue // written by a process that was killed before it recorded the trust
+		}
+		if err := writeAtomic(e.path, []byte(e.text)); err != nil {
 			return false, err
 		}
-		wrote = true
-	}
-	if !wrote && !already {
-		_ = m.SetHBAReloadPending(id, false) // nothing was changed
-		return false, fmt.Errorf("instance %d: pg_hba.conf does not hold the recorded node rules", id)
 	}
 	return true, m.SetTrust(id, next)
 }
