@@ -159,6 +159,8 @@ func TestPreloadChangeWhileStandbysAreBeingCopied(t *testing.T) {
 	}
 }
 
+// The long form of the proof: KINGRES_TEST_BALLAST_CHUNKS=8 KINGRES_TEST_WRITE_DELAY=15 and KINGRES_LEASE_DURATION=30s (the ballast of 800 MB stalls the lease rounds of a loaded
+// machine for seven seconds, and with the lease of 10 s the primary is fenced under the insert, which has nothing to do with the standby).
 // REGRESSION: a second standby for every group is copied from servers that hold data while the list changes (the copy begins AFTER the request was accepted, so
 // the guard of the request cannot see it): the write of the list meets directories that are being copied (the write used to fail there, and the task ended
 // retryable:false), and the standby that comes up with the list of the moment its configuration was rendered is found by the read back and restarted.
@@ -255,7 +257,7 @@ func TestPreloadChangeDuringTheCopyOfAStandby(t *testing.T) {
 			for _, n := range c.Nodes {
 				var keep []string
 				for _, l := range strings.Split(n.Log(), "\n") {
-					if strings.Contains(l, `"msg":"request"`) || strings.Contains(l, "internal exec") {
+					if strings.Contains(l, `"msg":"request"`) || strings.Contains(l, "internal exec") || strings.Contains(l, "standby: a call failed") || strings.Contains(l, "internal call failed") || strings.Contains(l, "task step failed") {
 						continue
 					}
 					if strings.Contains(l, "standby") || strings.Contains(l, "task") || strings.Contains(l, "lease") || strings.Contains(l, "scheduler") || strings.Contains(l, "basebackup") || strings.Contains(l, "ERROR") || strings.Contains(l, "WARN") {
