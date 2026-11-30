@@ -8,6 +8,21 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-11-30 (branch p19-upgrade), sixth part: contract, CLI, the task core and the release side
+
+Done on top of the merge of main `3e5c5da47d` (release 0.2.0), code and unit tests only (no Docker, no cluster):
+
+- **C3.** `api/openapi.yaml` 0.38.0 (placeholder): 16 operations, schemas, enums; `check-contract.mjs` rules and `api/README.md` changelog (208 operations, 167 paths); `go generate` of `operations_gen.go`; the web generated types, labels, problem texts and a small mock (`web/src/mocks/upgrade.ts`); `ops.ContractRevision`; `cancelTask` refuses the kind (test). Four upload operations of the design are left for C1.
+- **L1.** `kingres-cli upgrade` commands and their tests (`commands_upgrade.go`, cases in `commands_test.go`); `kingres-cli` README.
+- **C2 core.** `control-plane/internal/clusterupgrade`: the frozen step list (`testdata/steps.golden`), the steps against a `Cluster` interface, the engine tests (resume, pause, fence-free leader change through the status of the request key, committed task, cancel before and after the point of no return), six mutants killed. The mark is written inside the step `Update the extensions`, immediately before the first `ALTER EXTENSION`, as the design says. Placeholders: the order of servers is fixed at the start (the design recomputes it after a failover; not done), the retry timings are the recommendations.
+- **R1.** `release.SignAll`, `upgrade` manifest (`manifest.go`) and shipped-key helpers (`shipped.go`), the release tool commands `endorse`, `retire`, `manifest`, `manifest-verify`, `preload-diff`, `preload-check`, `keys-check`; `release.sh` and `test-release.sh`; `packaging/release-keys` (the project key) and `release/upgrade-manifest.in.json` (placeholders for `updates_from` and the routing settings).
+
+Not done: C1 (store, GitHub client, upload, internal calls, registration of the task), W1 (the console page), staging of the key directory into the packages (P1), the helper's `verify` accepting the manifest name (H2).
+
+### How it was verified
+
+Go 1.27.4 on Windows; `gofmt` and `go vet ./...` clean in `control-plane` and `verifier`; `node api/scripts/check-contract.mjs` holds (208 operations, 167 paths); `go test` of `internal/contract`, `httpapi`, `problem`, `cli`, `task`, `auth`, `audit`, `api`, `cmd/kingresd`, `clusterupgrade` (with `-race`) and of the whole `verifier` module passes; web: `vue-tsc`, `eslint`, `prettier --check`, `vitest run` (2254 tests) pass; `test-release.sh`: 170 passed, 0 failed (it also runs the real script with two keys refused and the manifest listed in the sums). Six mutants of the step logic (no mark, the wait ignores the stop mark, the install ignores a done key, a hash error retried, no schema comparison, no mixed state) are each caught. **Not run on Linux:** WSL was shut down for a disk compaction; the new code has no operating system part, and the Linux run of the unit tests is owed. Merge of main (`3e5c5da47d`) done before; main had not moved at the end.
+
 ## 2026-11-30 (branch p19-upgrade), fifth part: the fourth read of the helper
 
 ### What was done

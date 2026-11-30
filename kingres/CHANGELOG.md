@@ -8,7 +8,13 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ## [Unreleased]
 
-Nothing yet.
+### Added (phase 19, upgrade of a cluster from the console; in progress, not released)
+
+- REST contract 0.38.0, a placeholder number: tag `Upgrade` with 16 operations (`getUpgradeStatus` ... `retireUpgradeKey`), the task kinds `cluster.upgrade` and `upgrade.fetch`, nine problem codes, five alert kinds, twelve audit actions. `cancelTask` refuses `cluster.upgrade` (422 `use_cancel_upgrade`). The handlers are not built yet: the server answers "not yet" for them.
+- `kingres-cli upgrade ...` (status, check, settings, release, preflight, start, show, pause, resume, cancel, state, key) against that contract; the flag kinds `file` and `duration`; mock API and labels of the console.
+- The package `internal/clusterupgrade`: the task `cluster.upgrade` as a frozen, golden-tested step list with fakes for the helpers and the instances (retry and pause rules for the refusals of the helper, a server stopped on purpose is never started, the point of no return in the mark, a failure after it pauses and never fails). It is not registered yet: the store, the GitHub client and the internal calls are the next increment.
+- Release side: `kingres-release-tool` signs with several keys, makes endorsements and retirements, writes and checks the upgrade manifest `kingres-upgrade-<version>.json`, compares the preload list with the previous release, and checks the shipped key directory `kingres/packaging/release-keys`; `release.sh` uses all of it (see `docs/dev/releases.md`).
+
 
 ## [0.2.0] - 2026-11-30
 

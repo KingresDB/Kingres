@@ -1,0 +1,14 @@
+{
+  "min_from": "0.2.0",
+  "packages": {},
+  "extensions": {
+    "kingres_columnar": {"default_version": "0.2", "updates_from": "0.1"},
+    "kingres_ledger": {"default_version": "0.3", "updates_from": "0.1"},
+    "kingres_shard": {"default_version": "0.10", "updates_from": "0.1"},
+    "kingres_sketch": {"default_version": "1.0", "updates_from": "1.0"},
+    "kingres_timepart": {"default_version": "0.4", "updates_from": "0.1"}
+  },
+  "routing_settings": [],
+  "conffile_changes": {"removed": [], "renamed": {}, "new_mandatory": []},
+  "notes_url": "https://github.com/KingresDB/Kingres/releases"
+}

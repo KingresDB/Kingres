@@ -1,0 +1,2 @@
+# the shipped key files are exact bytes (the helper reads a key string and a newline)
+release-keys/* -text
