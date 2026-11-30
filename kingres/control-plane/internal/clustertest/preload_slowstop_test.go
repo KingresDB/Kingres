@@ -165,6 +165,7 @@ func TestPreloadRestartOfTheMapGroupPrimaryWithASlowStop(t *testing.T) {
 			for _, cn := range c.Nodes {
 				cn.SetFaults(fault.Spec{})
 			}
+			t.Logf("END STATE of the task after a stop of %v: %v, error %v", tc.stop, task["state"], task["error"])
 			if tc.done {
 				if task["state"] != "done" {
 					t.Fatalf("a stop shorter than the group lease: the task ended %v %v\n%s", task["state"], task["error"], leader.LogTail(3000))
