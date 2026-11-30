@@ -107,6 +107,8 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	if err != nil {
 		return err
 	}
+	// the version that this server reports: the one of the build, and in the build of the cluster tests the one that a test gives it to stand for a server that was upgraded
+	version := effectiveVersion(version, cfg)
 	if rh.requested {
 		var lvl slog.LevelVar
 		lvl.Set(cfg.SlogLevel())
