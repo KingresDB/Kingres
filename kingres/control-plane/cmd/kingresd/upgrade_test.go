@@ -175,7 +175,7 @@ func TestTheSpaceOfAStoreThatDoesNotExistYet(t *testing.T) {
 	if got := nearestDir(dir); got != dir {
 		t.Errorf("an existing directory is itself: %q", got)
 	}
-	sp := upgradeSpace(filepath.Join(dir, "upgrade", "releases"), dir)()
+	sp := upgradeSpace(filepath.Join(dir, "upgrade", "releases"), dir, nil)()
 	if runtime.GOOS == "linux" && (sp.FreeStore <= 0 || sp.FreeData <= 0) {
 		t.Errorf("%+v", sp)
 	}

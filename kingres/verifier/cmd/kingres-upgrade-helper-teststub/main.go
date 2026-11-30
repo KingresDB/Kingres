@@ -23,6 +23,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -45,6 +46,7 @@ func run(args []string) error {
 	sState := fs0.String("standin-state", "", "the state file of the stand-in package manager")
 	sCalls := fs0.String("standin-calls", "", "the file that records the calls of the stand-in")
 	sFail := fs0.String("standin-fail", "", "the file of the rules that make the stand-in fail")
+	freeFile := fs0.String("free-file", "", "a file with the number of free bytes that the helper sees (a full volume for a test); without the file the volume's own answer")
 	trust := fs0.String("trust-key-file", "", "a file with a release key string that is trusted as a shipped key")
 	if err := fs0.Parse(args); err != nil {
 		return err
@@ -78,7 +80,7 @@ func run(args []string) error {
 		CheckOwner: func(fs.FileInfo) error { return nil }}
 	h := upgrade.New(upgrade.Config{
 		StateDir: *state, Keys: keys, Mgr: mgr,
-		ExpectedUID: func() (int, error) { return os.Getuid(), nil }, Lock: upgrade.LockDir, FreeBytes: upgrade.FreeBytes,
+		ExpectedUID: func() (int, error) { return os.Getuid(), nil }, Lock: upgrade.LockDir, FreeBytes: freeFrom(*freeFile),
 		Audit: audit, InstallAudit: audit, Version: "0.0.0-teststub", LogInterval: time.Second,
 		LockFile: upgrade.LockFile, Alive: upgrade.ProcessAlive, ProcStart: upgrade.ProcStart,
 	})
@@ -122,4 +124,18 @@ func shipKey(dir, file string) error {
 	}
 	fp := upgrade.Fingerprint(k)
 	return os.WriteFile(filepath.Join(dir, fp+".key"), []byte(text+"\n"), 0o600)
+}
+
+// freeFrom is the free space that the helper sees: the number in the file while it exists (a test makes the volume full or empty by writing it), else the volume's own.
+func freeFrom(file string) func(dir string) (uint64, error) {
+	return func(dir string) (uint64, error) {
+		if file != "" {
+			if b, err := os.ReadFile(file); err == nil {
+				if n, err := strconv.ParseUint(strings.TrimSpace(string(b)), 10, 64); err == nil {
+					return n, nil
+				}
+			}
+		}
+		return upgrade.FreeBytes(dir)
+	}
 }

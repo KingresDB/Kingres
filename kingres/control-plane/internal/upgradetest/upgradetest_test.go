@@ -100,6 +100,30 @@ func TestTheSpecChangesWhatTheReleaseChanges(t *testing.T) {
 	}
 }
 
+// The free space that the helper and the server see can be set and cleared by a test.
+func TestTheFreeSpaceFilesAreSetAndCleared(t *testing.T) {
+	h := &Helper{FreeFile: t.TempDir() + "/free"}
+	if err := h.SetFree(0); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(h.FreeFile); strings.TrimSpace(string(b)) != "0" {
+		t.Errorf("%q", b)
+	}
+	if err := h.ClearFree(); err != nil || h.ClearFree() != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := SetServerFree(dir, 99); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(dir + "/upgrade/free-bytes"); strings.TrimSpace(string(b)) != "99" {
+		t.Errorf("%q", b)
+	}
+	if err := ClearServerFree(dir); err != nil || ClearServerFree(dir) != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestAReleaseGoesIntoAStoreAndADirectory(t *testing.T) {
 	r, _ := NewRelease(Spec{})
 	st := &upgradestore.Store{Root: t.TempDir() + "/store"}

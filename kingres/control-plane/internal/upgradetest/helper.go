@@ -77,6 +77,8 @@ func BuildHelper(dir string) (string, error) {
 // Helper is a running test helper.
 type Helper struct {
 	Socket, State, StandInState, StandInCalls, StandInFail string
+	// FreeFile holds the number of free bytes that the helper sees while it exists (SetFree, ClearFree).
+	FreeFile string
 	Manager                                                string
 	cmd                                                    *exec.Cmd
 	// Client reaches the helper as kingresd does.
@@ -101,7 +103,7 @@ func StartHelper(bin, dir string, o HelperOptions) (*Helper, error) {
 		o.Manager = "dpkg"
 	}
 	h := &Helper{Socket: filepath.Join(dir, "helper.sock"), State: filepath.Join(dir, "state"), StandInState: filepath.Join(dir, "standin-state.json"),
-		StandInCalls: filepath.Join(dir, "standin-calls.jsonl"), StandInFail: filepath.Join(dir, "standin-fail.json"), Manager: o.Manager}
+		StandInCalls: filepath.Join(dir, "standin-calls.jsonl"), StandInFail: filepath.Join(dir, "standin-fail.json"), FreeFile: filepath.Join(dir, "free-bytes"), Manager: o.Manager}
 	if o.Socket != "" {
 		h.Socket = o.Socket
 	}
@@ -114,7 +116,7 @@ func StartHelper(bin, dir string, o HelperOptions) (*Helper, error) {
 	if err := h.SetRules(); err != nil {
 		return nil, err
 	}
-	args := []string{"-socket", h.Socket, "-state", h.State, "-manager", o.Manager, "-standin-state", h.StandInState, "-standin-calls", h.StandInCalls, "-standin-fail", h.StandInFail}
+	args := []string{"-socket", h.Socket, "-state", h.State, "-manager", o.Manager, "-standin-state", h.StandInState, "-standin-calls", h.StandInCalls, "-standin-fail", h.StandInFail, "-free-file", h.FreeFile}
 	if o.Release != nil {
 		kf, err := o.Release.KeyFile(filepath.Join(dir, "keys"))
 		if err != nil {
@@ -199,4 +201,34 @@ func (h *Helper) Calls() ([][]string, error) {
 		out = append(out, argv)
 	}
 	return out, sc.Err()
+}
+
+// SetFree makes the volume look as if n bytes were free to the helper (a full volume is 0); ClearFree gives it the volume's own answer back.
+func (h *Helper) SetFree(n int64) error {
+	return os.WriteFile(h.FreeFile, []byte(fmt.Sprint(n)+"\n"), 0o600)
+}
+
+// ClearFree removes the number.
+func (h *Helper) ClearFree() error {
+	if err := os.Remove(h.FreeFile); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// SetServerFree makes the volume of a kingresd of the cluster tests look as if n bytes were free (the file that the build with the tag kingres_testhooks reads); ClearServerFree
+// removes it. dataDir is the data directory of the server.
+func SetServerFree(dataDir string, n int64) error {
+	if err := os.MkdirAll(filepath.Join(dataDir, "upgrade"), 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dataDir, "upgrade", "free-bytes"), []byte(fmt.Sprint(n)+"\n"), 0o600)
+}
+
+// ClearServerFree gives the server the volume's own answer back.
+func ClearServerFree(dataDir string) error {
+	if err := os.Remove(filepath.Join(dataDir, "upgrade", "free-bytes")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }

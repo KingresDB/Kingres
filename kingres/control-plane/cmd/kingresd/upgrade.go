@@ -291,7 +291,7 @@ func updateExtensions(o *ops.Ops) func(ctx context.Context, in clusterupgrade.In
 
 // upgradeSpace reads the free space of the three volumes that the preflight looks at: the store, the installation and the data of the instances. The size of the data is the
 // used space of its volume (an upper bound of what a copy of it would need).
-func upgradeSpace(storeDir, dataDir string) func() upgradepeer.Space {
+func upgradeSpace(storeDir, dataDir string, free func(string) (int64, bool)) func() upgradepeer.Space {
 	return func() upgradepeer.Space {
 		// a directory that does not exist yet (the store of a server that has received nothing) is measured by the nearest one that does: the same volume
 		res := serverinfo.Resources(map[string]string{"store": nearestDir(storeDir), "opt": nearestDir("/opt"), "data": nearestDir(filepath.Join(dataDir, "instances"))}, nil)
@@ -300,14 +300,23 @@ func upgradeSpace(storeDir, dataDir string) func() upgradepeer.Space {
 			if d.TotalBytes == nil || d.UsedBytes == nil {
 				continue
 			}
-			free := *d.TotalBytes - *d.UsedBytes
+			left := *d.TotalBytes - *d.UsedBytes
 			switch d.Purpose {
 			case "store":
-				sp.FreeStore = free
+				sp.FreeStore = left
 			case "opt":
-				sp.FreeOpt = free
+				sp.FreeOpt = left
 			case "data":
-				sp.FreeData, sp.DataBytes = free, *d.UsedBytes
+				sp.FreeData, sp.DataBytes = left, *d.UsedBytes
+			}
+		}
+		// the free-space source decides for the volume of the store and of the data (in the build of the cluster tests a test can make them look full)
+		if free != nil {
+			if v, ok := free(nearestDir(storeDir)); ok {
+				sp.FreeStore = v
+			}
+			if v, ok := free(nearestDir(filepath.Join(dataDir, "instances"))); ok {
+				sp.FreeData = v
 			}
 		}
 		return sp
@@ -346,9 +355,9 @@ func newUpgradeParts(configFile, dataDir, serverHost, version string, log *slog.
 		platform, _ = upgradepeer.PlatformFromOSRelease(string(b), runtime.GOARCH)
 	}
 	storeDir := filepath.Join(dataDir, upgradeDir)
-	store := &upgradestore.Store{Root: filepath.Join(storeDir, "releases"), Reserve: upgradeReserve}
+	store := &upgradestore.Store{Root: filepath.Join(storeDir, "releases"), Reserve: upgradeReserve, Free: upgradeFreeSource(dataDir)}
 	_ = os.MkdirAll(store.Root, 0o700) // the store exists from the start: the status of a server that has received nothing can say how much room it has
-	agent := &upgradepeer.Agent{Helper: &helperclient.Client{Server: serverHost, Socket: upgradeHelperSocket(serverHost)}, Store: store, Platform: platform, FromImage: fromImage(), Space: upgradeSpace(storeDir, dataDir), ConfigKeys: configKeysOf(configFile)}
+	agent := &upgradepeer.Agent{Helper: &helperclient.Client{Server: serverHost, Socket: upgradeHelperSocket(serverHost)}, Store: store, Platform: platform, FromImage: fromImage(), Space: upgradeSpace(storeDir, dataDir, upgradeFreeSource(dataDir)), ConfigKeys: configKeysOf(configFile)}
 	for _, key := range upgradepeer.Calls {
 		calls.Register(key, func(ctx context.Context, _ string, body []byte) (any, error) { return agent.Handle(ctx, key, body) })
 	}
@@ -408,7 +417,7 @@ func newUpgradeParts(configFile, dataDir, serverHost, version string, log *slog.
 	p.cluster = &upgradebackend.Cluster{Repo: repo, Store: store, Members: mem, Obs: obs, Peers: peers, Plan: planner, Keys: trusted,
 		Op: op}
 	p.svc = &upgradesvc.Service{Repo: repo, Topo: upgradebackend.Topology{Members: mem, Peers: peers, Repo: repo}, Tasks: tasks, Source: gh, Restore: restoreOf(fo),
-		Keys: upgradebackend.Keys{Members: mem, Peers: peers}, Planner: planner, Uploads: &upgradesvc.Uploads{Root: filepath.Join(storeDir, "uploads"), Reserve: upgradeReserve}, Store: store}
+		Keys: upgradebackend.Keys{Members: mem, Peers: peers}, Planner: planner, Uploads: &upgradesvc.Uploads{Root: filepath.Join(storeDir, "uploads"), Reserve: upgradeReserve, Free: upgradeFreeSource(dataDir)}, Store: store}
 	p.svc.WireUploads()
 	p.svc.FinalCheck = obs.Consistency
 	p.svc.RestoreRouting = p.cluster.RestoreRouting
