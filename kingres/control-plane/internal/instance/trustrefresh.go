@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package instance
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+)
+
+// SameCIDRs reports whether two lists name the same networks, whatever the order
+// and the repeats.
+func SameCIDRs(a, b []string) bool {
+	set := func(x []string) []string {
+		seen := map[string]bool{}
+		var out []string
+		for _, c := range x {
+			if !seen[c] {
+				seen[c] = true
+				out = append(out, c)
+			}
+		}
+		sort.Strings(out)
+		return out
+	}
+	sa, sb := set(a), set(b)
+	if len(sa) != len(sb) {
+		return false
+	}
+	for i := range sa {
+		if sa[i] != sb[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// replaceNodeBlock replaces the node rules of a pg_hba.conf text (the block that
+// NodeTrust.hbaLines renders) by the rules of the new trust. found is false when
+// the old block is not in the text.
+func replaceNodeBlock(text, oldLines, newLines string) (out string, found bool) {
+	if oldLines == "" || !strings.Contains(text, oldLines) {
+		return text, false
+	}
+	return strings.Replace(text, oldLines, newLines, 1), true
+}
+
+// ReplaceNodeTrust records next as the trust of instance id and rewrites the node
+// rules in its pg_hba.conf (and in the rules kept behind a hold, if there are
+// any), leaving every other rule as it is. It is for the refresh of the addresses
+// of peers whose names did not change (design K21-C3): the peers of next are
+// those of the recorded trust, only their networks differ. It reloads nothing;
+// the caller does. It reports whether anything changed.
+func (m *Manager) ReplaceNodeTrust(id int, next NodeTrust) (changed bool, err error) {
+	old, err := m.Trust(id)
+	if err != nil {
+		return false, err
+	}
+	if err := next.Validate(); err != nil {
+		return false, err
+	}
+	oldLines, newLines := old.hbaLines(), next.hbaLines()
+	if oldLines == newLines {
+		return false, nil
+	}
+	data, err := m.DataDir(id)
+	if err != nil {
+		return false, err
+	}
+	wrote := false
+	for _, name := range []string{"pg_hba.conf", hbaBackupName} {
+		p := filepath.Join(data, name)
+		b, err := os.ReadFile(p) //nolint:gosec // fixed names below the manager root
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		text, found := replaceNodeBlock(string(b), oldLines, newLines)
+		if !found {
+			continue
+		}
+		if err := writeAtomic(p, []byte(text)); err != nil {
+			return false, err
+		}
+		wrote = true
+	}
+	if !wrote {
+		return false, fmt.Errorf("instance %d: pg_hba.conf does not hold the recorded node rules", id)
+	}
+	return true, m.SetTrust(id, next)
+}

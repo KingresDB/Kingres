@@ -18,6 +18,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -88,6 +89,13 @@ type Config struct {
 	// trusted proxies of the console Ingress) are separate changes and are off
 	// unless it says "kubernetes".
 	Orchestrator string
+	// PeerAddressRefresh is how often the addresses of the trusted peers are looked
+	// up again (design K21-C3). 0 means the default of the deployment: 5 s when the
+	// orchestrator is kubernetes, off otherwise. A value is 5 s to 1 h.
+	PeerAddressRefresh time.Duration
+	// TrustedProxies are the networks whose X-Forwarded-For is believed (K21-C10).
+	// Only with orchestrator kubernetes; never 0.0.0.0/0 or ::/0; at most 16.
+	TrustedProxies []netip.Prefix
 	// InternalListen is the address of the mutual-TLS listener of the internal
 	// API; empty disables it.
 	InternalListen string
@@ -301,6 +309,30 @@ var settings = []setting{
 		}},
 	{key: "orchestrator", env: "KINGRES_ORCHESTRATOR", usage: "none (default) or kubernetes: whether a Kubernetes controller restarts and reschedules this server's pod; set by the Helm chart and the operator",
 		apply: str(func(c *Config) *string { return &c.Orchestrator })},
+	{key: "peer-address-refresh", env: "KINGRES_PEER_ADDRESS_REFRESH", usage: "how often the addresses of the trusted peers are looked up again, 5s to 1h; 0 is the default of the deployment: 5s when orchestrator is kubernetes, off otherwise",
+		apply: func(c *Config, v string) error {
+			d, err := time.ParseDuration(v)
+			if err != nil {
+				return fmt.Errorf("invalid duration %q: %w", v, err)
+			}
+			c.PeerAddressRefresh = d
+			return nil
+		}},
+	{key: "trusted-proxies", env: "KINGRES_TRUSTED_PROXIES", usage: "networks (CIDR, comma-separated, at most 16) whose X-Forwarded-For is believed for the client address; only with orchestrator kubernetes, never 0.0.0.0/0 or ::/0; empty: a forwarded header is never believed",
+		apply: func(c *Config, v string) error {
+			c.TrustedProxies = nil
+			for _, f := range strings.Split(v, ",") {
+				if f = strings.TrimSpace(f); f == "" {
+					continue
+				}
+				p, err := netip.ParsePrefix(f)
+				if err != nil {
+					return fmt.Errorf("invalid network %q in trusted-proxies", f)
+				}
+				c.TrustedProxies = append(c.TrustedProxies, p.Masked())
+			}
+			return nil
+		}},
 	{key: "extensions-allow-unlisted", env: "KINGRES_EXTENSIONS_ALLOW_UNLISTED", fileOnly: true, usage: "config file only: true accepts extensions that the registry does not list as unsupported (default false; a restart changes it; it never overrides a refused extension or a lock)",
 		apply: func(c *Config, v string) error {
 			b, err := strconv.ParseBool(v)
@@ -504,6 +536,20 @@ func (c *Config) Validate() error {
 	default:
 		errs = append(errs, fmt.Errorf("orchestrator %q must be none or kubernetes", c.Orchestrator))
 	}
+	if d := c.PeerAddressRefresh; d != 0 && (d < 5*time.Second || d > time.Hour) {
+		errs = append(errs, errors.New("peer-address-refresh must be 0 or between 5s and 1h"))
+	}
+	if len(c.TrustedProxies) > 16 {
+		errs = append(errs, errors.New("trusted-proxies has more than 16 networks"))
+	}
+	for _, p := range c.TrustedProxies {
+		if p.Bits() == 0 {
+			errs = append(errs, fmt.Errorf("trusted-proxies may not hold %s: it would let every sender choose its address", p))
+		}
+	}
+	if len(c.TrustedProxies) > 0 && c.Orchestrator != "kubernetes" {
+		errs = append(errs, errors.New("trusted-proxies is only for orchestrator kubernetes: a deployment that is not on Kubernetes never believes a forwarded header"))
+	}
 	if c.DataDir == "" {
 		errs = append(errs, errors.New("data-dir must not be empty"))
 	}
@@ -592,4 +638,16 @@ func (c Config) ListenIsLoopback() bool {
 // terminating proxy in front of it is a valid set-up, but says so at every start.
 func (c Config) PlaintextOnNetwork() bool {
 	return c.TLSCertFile == "" && !c.ListenIsLoopback()
+}
+
+// PeerRefreshInterval is the interval of the refresh of peer addresses (K21-C3):
+// the setting, or 5 s on Kubernetes and off (0) elsewhere.
+func (c *Config) PeerRefreshInterval() time.Duration {
+	if c.PeerAddressRefresh != 0 {
+		return c.PeerAddressRefresh
+	}
+	if c.Orchestrator == "kubernetes" {
+		return 5 * time.Second
+	}
+	return 0
 }

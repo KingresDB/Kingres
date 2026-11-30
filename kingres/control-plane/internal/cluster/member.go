@@ -313,6 +313,8 @@ func (s *Service) SetIdentRefresh(f func() error) {
 // configuration, and reloads a running instance. It is how the leader keeps
 // the managed rules of every server in step with the cluster (design D3).
 func (s *Service) ApplyTrust(ctx context.Context, req wire.TrustRequest) error {
+	s.trustMu.Lock()
+	defer s.trustMu.Unlock()
 	if !s.Enabled() || !s.mgr.Exists(NodeID) {
 		return errors.New("this server has no instance")
 	}

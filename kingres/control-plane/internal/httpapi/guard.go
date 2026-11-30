@@ -78,7 +78,7 @@ func (s *Server) serveOp(op contract.Operation, h handlerFunc) http.Handler {
 			}
 		}
 		rec := &statusWriter{ResponseWriter: w, status: http.StatusOK}
-		c := &call{op: op, ip: clientIP(r)}
+		c := &call{op: op, ip: s.clientIP(r)}
 		defer func() {
 			if c.audit && !c.auditSelf {
 				s.recordAudit(c, r, rec.status)

@@ -119,7 +119,7 @@ func (s *Server) accessLog(next http.Handler) http.Handler {
 		attrs := []any{
 			"request_id", st.id, "method", r.Method, "path", r.URL.Path,
 			"status", sw.status, "bytes", sw.bytes,
-			"duration_ms", s.now().Sub(start).Milliseconds(), "remote", clientIP(r),
+			"duration_ms", s.now().Sub(start).Milliseconds(), "remote", s.clientIP(r),
 		}
 		if st.operation != "" {
 			attrs = append(attrs, "operation", st.operation)
@@ -163,9 +163,8 @@ func (s *Server) recoverer(next http.Handler) http.Handler {
 	})
 }
 
-// clientIP is the host part of the peer address. Forwarded-for headers are
-// deliberately not trusted: there is no trusted-proxy configuration yet.
-func clientIP(r *http.Request) string {
+// peerIP is the host part of the peer address of the connection.
+func peerIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		return r.RemoteAddr

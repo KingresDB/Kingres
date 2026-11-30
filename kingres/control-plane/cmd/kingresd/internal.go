@@ -33,6 +33,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/serverinfo"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/setup"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/wire"
 )
 
 // internalDeps are what the internal listener needs.
@@ -70,6 +71,9 @@ type internalDeps struct {
 	lastLeader *leaderMemory
 	// calls dispatches the internal calls of the features of high availability.
 	calls *callTable
+	// refreshPeers asks for a pass of the refresh of the peer addresses (nil: the
+	// route is not served). It never blocks.
+	refreshPeers func()
 	// fault is the fault-injection hook of the tests (nil in production).
 	fault *fault.Hook
 	// fence is the memory of fenced task runs (package fence).
@@ -321,6 +325,10 @@ func handleCall(d internalDeps) func(ctx context.Context, key, peer string, body
 			if res, ok, err := d.calls.handle(ctx, key, peer, body); ok {
 				return res, err
 			}
+		}
+		if key == "POST /peers/refresh" && d.refreshPeers != nil {
+			d.refreshPeers()
+			return wire.Empty{}, nil
 		}
 		switch key {
 		case "POST /task/record", "POST /task/settle", "POST /task/reserve":
