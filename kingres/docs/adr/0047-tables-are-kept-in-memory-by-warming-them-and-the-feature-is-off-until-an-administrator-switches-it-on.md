@@ -81,3 +81,20 @@ went back to the owner: how the button stops that process, and whether it may ru
 the feature while it is off) does not allow. Until the owner answers, the button is not built, `kingresd` sends no signal, the console shows the state of
 the load with the guide's manual stop, and the action, once built, is behind the switch like every other action of the feature; point 6 is unchanged.
 The design ([design/memory-warmup-phase20.md](../design/memory-warmup-phase20.md), section 14) has the mechanism and its costs.
+
+## Note of 2026-11-30 (second round): the owner's answers on the stop and on noticing a loss
+
+The owner answered the questions of the note above the same day, as recommended:
+
+- **The stop of the automatic prewarm is made by a signal from `kingresd` (M30).** Only while a worker of the load exists, `kingresd` finds the
+  autoprewarm leader among the children of the instance's postmaster by its process title and owner, requires exactly one candidate, pins it with a
+  process handle, checks again, sends it `SIGTERM` through the handle, and then ends the per-database worker by SQL. `kingresd` and the instances run
+  as the same operating-system user in every packaging, so no new privilege is needed; a signal to a wrong process would end that process, which the
+  checks are there to prevent.
+- **The stop works only while the feature is on (M31).** Point 6 of the decision keeps no exception: while the feature or its automatic-prewarm part is
+  off, the button is not offered and the guide's manual stop is the way.
+- **A loss is noticed between two exact readings by a trigger only (M32).** The block-read counters of PostgreSQL's statistics bring the next exact
+  reading of the buffers forward when the disk reads of a warm table rise; the console never shows a figure estimated from them, so the consequence
+  above ("the console shows the measured share") holds unchanged.
+
+The design ([design/memory-warmup-phase20.md](../design/memory-warmup-phase20.md), sections 12 and 14) has the mechanisms and their costs.

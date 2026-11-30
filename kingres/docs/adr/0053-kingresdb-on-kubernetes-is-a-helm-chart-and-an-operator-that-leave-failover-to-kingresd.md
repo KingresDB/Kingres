@@ -144,3 +144,14 @@ These notes correct statements of the decision above that the review showed to b
 - **The image variant of phase 19's run (decision 14, K-q) is offered only when every server reports `packaging: image` and `orchestrator: kubernetes` and the operator starts it.** A compose cluster, a chart-only cluster or a cluster whose operator is stopped keeps the refusal, because the variant waits for a restart that only an operator performs. The variant keeps the signed manifest checks, requires an image digest in the approval, and the operator patches the template only after the run's first `awaitingServer` and deletes a pod only under the guards of the design.
 - **Restarts that are not a version change are not driven by the operator in 0.3.0** (a memory limit, an environment value, a certificate): they are staged and a person restarts the pods by the guide's manual procedure, because phase 19's run exists only for a version change.
 - **The changes of this phase are named K21-C1 to K21-C9**, because phase 19's design has changes with the same names C1 to C9.
+
+## Update 2026-11-30: the owner's answers to the second round of questions
+
+The owner answered the four questions of the second revision of the design. They change the notes above as follows; the decisions of the record are otherwise unchanged.
+
+- **The API group is confirmed, and there is no short name (R-P21-2).** `db.kingresdb.com` stays (decision 8). The owner chose "no short name", which was not the recommendation: the resource has none, commands use the full name `kingresclusters.db.kingresdb.com`, and the earlier note's "design's choice awaiting confirmation" is closed.
+- **The Ingress (decision 11) is protected by both measures (R-P21-1).** The Ingress is created only with source ranges and only after the formation, and `kingresd` gets a setting that trusts a forwarded client address only from named proxy networks, off unless the deployment is Kubernetes and the proxies are named (K21-C10). The cost is a new security-relevant setting with its tests in 0.3.0; a wrong list of proxies lets a sender in a listed network choose its own address, and the chart refuses the list without the network policy.
+- **Two controllers are tested (R-P21-3):** ingress-nginx on kind and Traefik on k3d, one preset each; nothing is promised for another controller.
+- **If phase 19 has not accepted the container requirements (decision 14) when 0.3.0 ships, the operator ships without upgrades (R-P21-4):** it reports `UpgradeUnsupported`, the manual procedure of the guide is the only one, and the upgrade arrives in the next release. The release is not held, and the chart and the operator are still released together.
+- **The console upgrade ships in 0.3.0 with the backup confirmed by the administrator (R-INT-2),** which is the confirmation the operator passes through and never gives (decision 5).
+- **The name of the changes** of this phase is now K21-C1 to K21-C10.

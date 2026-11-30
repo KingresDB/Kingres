@@ -8,6 +8,66 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-11-30 (branch owner-decisions-r2): the owner's decisions on the second round of questions
+
+### What was done
+
+- The owner answered the 23 questions of the second round on 2026-11-30 (final submission 11:11 UTC): the points that the focused review and the cross-phase review had kept conservative because a correction would otherwise have changed or narrowed an earlier owner decision. Three answers differ from the recommendation and change the designs: R-P16-1 (the LDAP bind password of search and bind stays in the access file as PostgreSQL requires, with the exposure written in the guide; increment 9b ships in 0.3.0 and phase 16 builds the shared credential store), R-P21-2 (no short name for the resources of the operator), R-P23-1 (a third method of going back to a snapshot: copy while the database is open, then a short closure, refused where a database uses `syncApply`). Two set what ships when a gate fails: R-P21-4 (the operator ships without upgrades if phase 19 has not accepted the container requirements) and R-P24-3 (the outgoing transfer ships alone if the incoming one is held up). R-INT-1 gives the extension versions in merge order (a requirement on phase 8).
+- Each design records them in a second-round table and implements them; dated notes on the ADRs of each phase and on ADR 0058; the integration plan is updated.
+- **Phase 16.**
+  - 2026-11-30, second round: R-P16-1 (the owner chose "accept it and document it", not the recommendation): the LDAP bind password of search and bind stays in `pg_hba.conf` as PostgreSQL requires; the exposure (clear text in the access file, in base backups and standby copies, readable by a superuser through `pg_hba_file_rules`) is told plainly in the guide and the console and confirmed before the password is stored. Increment 9b is no longer held and ships in 0.3.0, and phase 16 builds the shared credential store for phases 16, 22 and 24 in it. The binding of the secret to its servers, TLS and bind DN and the refusal of plain `ldap://` stay.
+  - R-P16-2 (as decided): `kingres_admin` switches on an untrusted language; the console, the guide and ADR 0044 say plainly that it gives the power of the server's service user (it can read the certificate authority key, the ledger keys and the credential files); audited with its reason.
+  - Design `build-options-phase16.md` changed in its owner decisions, 4.3, 4.4, 7.3, 8, 9, 11 and 12 (the held and waiting text removed, the open question removed); ADR 0044 and ADR 0042 have dated notes.
+- **Phase 17.**
+  - Phase 17, owner decisions of the second round (2026-11-30) recorded: the spend ceiling is about 2,300 machine-hours ("headline cells at five repetitions"); it funds W1 and W2a at both sizes, W3, W5 and W6 at the in-memory size, W7 at three repetitions, the failover tables, the qualification, the soak of one major, the targeted scenarios on both majors and the backup-on variant (about 582 rig-hours), and does not fund Citus, W2b, the large size of W5 and W6, W4 or any re-run after a fix.
+  - 0.4.0 waits for the benchmark campaign and the soak on its release candidate, within a time limit that the owner sets (value not set yet) and may cut short at any time by releasing and carrying the rest to 0.4.1; ADR 0058 and the design (19.1) say what is stated in the release notes when the limit is reached.
+  - One variant of the write workload with backup and archiving on, and the repository reachable, is part of the first campaign; no workload is added for phases 21 to 24. Dated notes added to ADR 0056 and ADR 0058.
+- **Phase 20.**
+  - **Phase 20, the owner's second-round decisions of 2026-11-30 (M30 to M32), all as recommended**, recorded in the design's "Owner decisions" section, in the phase 20 section of the architecture and in a dated note of ADR 0047; the open points of the design are empty again except M-d (the ratios of the profiles, after the measurements).
+  - **M30, the stop of the automatic prewarm by a signal from `kingresd`:** only while a worker of the load exists, `kingresd` finds the autoprewarm leader among the children of the instance's postmaster by its process title and owner, requires exactly one candidate, pins it with `pidfd_open`, checks again, sends `SIGTERM` through the handle and then ends the worker by SQL; the design states what can go wrong (a signal to a wrong process, a lost session after the signal, a restart during the action, a system-call filter that refuses the two calls) and what the action answers in each case; the trial T-A7 gains the check of the filter on the Debian and the RPM targets.
+  - **M31, the stop only while Warm-up is on:** the action is behind the master switch and the part `autoPrewarm`; rule 1 and ADR 0047 keep no exception; the card shows the state of the load and, while the switches are off, links to the guide's manual stop.
+  - **M32, the cheap detection of a loss as a trigger only:** a new statement R7 reads the block-read counters of the warm tables every `keeper.lossCheckSeconds` (300 s) against a baseline kept in memory of each server (taken after every exact reading and every pass), and a policy at its target whose disk reads pass `keeper.lossTriggerPercent` (5) of its expected blocks brings the next exact reading forward, under the floor of its interval; the counters are never shown or stored; new tests 3.17b and T-P14, and measurement E12.
+- **Phase 21.**
+  - R-P21-1 (both): the console Ingress needs source ranges, and kingresd gets a trusted-proxy setting (K21-C10: believed only from named proxy networks, only when the deployment is Kubernetes, refused at start otherwise); the design now has its mechanism, the chart's rule against it without a network policy, settings row, tests (T37) and the stated risk of a wrong list.
+  - R-P21-2 (no short name, not the recommendation): the resource has no short name; the group db.kingresdb.com is confirmed; commands use the full name.
+  - R-P21-3 (ingress-nginx and Traefik) and R-P21-4 (if phase 19 has not accepted the container requirements, 0.3.0 ships the operator without upgrades, UpgradeUnsupported) are recorded as decisions in the design, the architecture section and a dated note in ADR 0053; the answered questions are out of the open points.
+  - R-INT-2 recorded where upgrades are described: the console upgrade ships in 0.3.0 with a backup confirmed by the administrator, and the operator passes that confirmation through and never gives it.
+- **Phase 22.**
+  - Owner decisions of the second round (2026-11-30) recorded in the phase 22 design: R-P22-1 (the switch-on dialog asks for the restore points the site wants and shows the cluster recovery point and the pauses a day; no pre-filled default), R-P22-2 (the guided manual procedure ships if the setup cannot be given an existing authority), R-P22-3 (switch-on requires an exit level or a typed acknowledgement on a shared WAL device).
+  - R-INT-3: this phase builds the barrier gate (one lock plus a cap on the barrier time held in the last minute, default 15 s, adjustable); the table `backup_barrier_hold`, the setting `barrier.capSecondsPerMinute` and the test `TestBarrierGateCap` are added; R-INT-2 is stated in the upgrade section (0.3.0 ships with the administrator-confirmed backup, 0.4.0 has the managed backup as the recovery).
+  - `enableBackup` gains the required `restorePointSchedule` and, per shared-device server, `walDevicePolicy` (409 `wal_device_choice_required`); nothing in the design waits for the owner any more.
+- **Phase 23.**
+  - Second-round decisions recorded: R-P23-1 (a third method at each going back, `copyOpen`, copy while the database is open then a short closure, refused when any database uses `syncApply`, costs stated in the plan and the confirmation, consistency unchanged because the copy is of the snapshot), R-P23-2 (`kingres.ledger_renew_chain` moved out of this phase, its design kept in 7.4 for the release that decides L-1), R-INT-1 (extension versions in merge order).
+  - Design: 13.1 to 13.5, 17, 20, 21, 25 and 26 now describe three methods and a new test T32; 7.4, 23, 27 and 28 drop the ledger function from the build and the tests; `kingres_ledger` needs no new version here and `kingres_shard` takes 0.11 (merge order) for the lock function only.
+  - ADR 0054 got a dated note for the three decisions; the architecture section was rewritten for them.
+- **Phase 24.**
+  - Phase 24, owner's second-round decisions of 2026-11-30 recorded: R-P24-1 (the outgoing direction is offered only to a server the owner trusts; the administrator confirms at every start with the acknowledgement `trusted_target`, audited; the console and guide say that the target's administrators hold the replication login and see the subscription text), R-P24-2 (push to PostgreSQL 16 to 19 only; a target of 15 is refused), R-P24-3 (the outgoing direction ships in 0.4.0 alone if the incoming direction is held up by its gating trials V4 and S1).
+  - The design's owner-decisions table, T-c and T-f rows, cost list, REST start request, console, build order and release text, open points and tests now implement them; the three questions are removed from the open points. The earlier "both directions together" is changed to both in 0.4.0 with the outgoing one shipping alone if the incoming one is held up.
+  - ADR 0055 has a dated note (decisions 2, 3 and 9 read accordingly; the condition under which ADR 0058 point 7 is taken for this phase). ADR 0058 is not edited here: the integrator should cite R-P24-3 as the owner's condition for a split of 0.4.0 in the phase 24 case.
+
+### How it was verified
+
+Documents only; nothing was built or run. Every answer was checked against the options of its question. The changed files hold only ASCII with LF line endings, contain no machine-local path, and their relative links resolve.
+
+### Needs-verification items
+
+Unchanged in kind; new ones are named in the phase sections (for example whether the system-call filter of the unit allows `pidfd_open` and `pidfd_send_signal` for the stop of the automatic prewarm).
+
+### Decisions and deviations
+
+- Nothing in the designs of phases 16 to 24 waits for the owner any more, except: the time limit of the wait of 0.4.0 for phase 17 (set when the campaign is planned), the profile ratios of phase 20 (after the measurements), when pull ships in phase 24 and what to do if its throughput gate fails, and L-1 of phase 23.
+- Requirements on the work of phases 19 and 8 are in the integration plan.
+
+### Still open
+
+- Phase 19 accepting the container requirements and the stop-state allowances; phase 8 gating on its own objects and taking the next free versions at its merge.
+
+### Core patches
+
+None.
+
+---
+
 ## 2026-11-30 (branch review-fixes-1130): a focused review of the parts rewritten after the owner's decisions, a cross-phase review, and the integration plan of 0.3.0 and 0.4.0
 
 ### What was done
