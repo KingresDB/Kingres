@@ -41,3 +41,7 @@ four RPM targets ([../../packaging/deb/build-deb.sh](../../packaging/deb/build-d
 - **A separate authentication package:** impossible without replacing the server binary and `libpq`.
 - **One optional package for all three (languages and JIT together):** an operator who wants one language would pull Perl, Python and LLVM; the
   owner chose one package per language and one for JIT.
+
+## Notes
+
+- 2026-11-30: search and bind LDAP with a stored bind password ships in 0.3.0 (decision R-P16-1 of the design of phase 16). The password stays in `pg_hba.conf` as PostgreSQL requires, and the exposure (clear text in the access file, in base backups and standby copies, readable by a superuser through `pg_hba_file_rules`) is told plainly in the guide and the console. Authentication stays in the main package.
