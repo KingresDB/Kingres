@@ -55,19 +55,24 @@ type Fake struct {
 	NextTask  int64
 
 	// What the observation reads (design 16.3 step 5).
-	Catalog        map[string]string // server id -> status of the catalog
-	Versions       map[string]string
-	AlertsCritical int
-	AlertsWarning  int
-	FailoverState  string
-	RebalanceState string
-	EscrowComplete bool
-	Previews       map[string]DrainPreview
-	DrainTicks     int // polls of Task before a drain ends
-	drains         map[int64]*drain
-	Drains         []string // servers a drain was started for
-	Removed        []string // servers removed by RemoveServer
-	RemoveErr      error
+	Catalog          map[string]string // server id -> status of the catalog
+	Versions         map[string]string
+	AlertsCritical   int
+	AlertsWarning    int
+	FailoverState    string
+	RebalanceState   string
+	EscrowComplete   bool
+	Previews         map[string]DrainPreview
+	DrainTicks       int // polls of Task before a drain ends
+	drains           map[int64]*drain
+	Drains           []string // servers a drain was started for
+	Removed          []string // servers removed by RemoveServer
+	RemoveErr        error
+	OperatorPassword string // the password of the operator account; empty is the default of NewFake
+	PasswordErr      error
+	// SecretFunc, when set, answers Secret for the names it knows (a test reads the Secrets of
+	// the cluster it runs in, so that the Secret that the controller changes is the one read).
+	SecretFunc     func(name string) (map[string][]byte, bool)
 	ForgetSessions bool // the next use of the operator token is a 401
 	StuckDrain     bool // a drain task ends but the server stays listed (the manager restarted)
 
@@ -160,6 +165,11 @@ func (f *Fake) PodLog(_ context.Context, name string) (string, error) {
 func (f *Fake) Secret(_ context.Context, name string) (map[string][]byte, error) {
 	if err := f.tick("secret"); err != nil {
 		return nil, err
+	}
+	if f.SecretFunc != nil {
+		if d, ok := f.SecretFunc(name); ok {
+			return d, nil
+		}
 	}
 	s, ok := f.Secrets[name]
 	if !ok {
@@ -256,7 +266,7 @@ func (f *Fake) Login(_ context.Context, id, user, pw string) (string, error) {
 	if user == "root_admin" && pw == "a-good-password-1" {
 		return "admin-token", nil
 	}
-	if user == OperatorUser && f.Roles[user] && pw == "operator-password-1" {
+	if user == OperatorUser && f.Roles[user] && pw == f.operatorPassword() {
 		return "operator-token", nil
 	}
 	return "", errors.New("401")
@@ -499,4 +509,26 @@ func (f *Fake) okBearer(b string) bool {
 		return false
 	}
 	return b == "operator-token" && f.Roles[OperatorUser]
+}
+
+// SetPassword changes the password of the operator's account.
+func (f *Fake) SetPassword(_ context.Context, _, bearer, role, password string) error {
+	if err := f.tick("setPassword"); err != nil {
+		return err
+	}
+	if !f.okBearer(bearer) || role != OperatorUser {
+		return errors.New("403")
+	}
+	if f.PasswordErr != nil {
+		return f.PasswordErr
+	}
+	f.OperatorPassword = password
+	return nil
+}
+
+func (f *Fake) operatorPassword() string {
+	if f.OperatorPassword != "" {
+		return f.OperatorPassword
+	}
+	return "operator-password-1"
 }

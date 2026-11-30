@@ -41,7 +41,7 @@ checks this file against a table of exactly these verbs.
 {{- $cm = concat $cm (list (printf "%s-ca" $c.name) (printf "%s-formation-record" $c.name)) -}}
 {{- $get = concat $get (list (printf "%s-admin-bootstrap" $p) (printf "%s-operator" $p) (printf "%s-formation" $p) (printf "%s-metrics" $p) (printf "%s-rest-tls" $c.name) (printf "%s-rest-ca" $c.name) (printf "%s-ca-bundle" $c.name)) -}}
 {{- if $c.tlsSecretName -}}{{- $get = append $get $c.tlsSecretName -}}{{- end -}}
-{{- $upd = concat $upd (list (printf "%s-rest-tls" $c.name) (printf "%s-rest-ca" $c.name)) -}}
+{{- $upd = concat $upd (list (printf "%s-rest-tls" $c.name) (printf "%s-rest-ca" $c.name) (printf "%s-operator" $p)) -}}
 {{- $del = append $del (printf "%s-admin-bootstrap" $p) -}}
 {{- end -}}
 {{- $names = $names | uniq | sortAlpha -}}

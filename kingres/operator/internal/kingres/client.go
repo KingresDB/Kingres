@@ -460,3 +460,10 @@ func (c *Client) RemoveServer(ctx context.Context, id, bearer, server string) (i
 	_, err := c.do(ctx, "removeServer", http.MethodDelete, id, "/servers/"+url.PathEscape(server), reqOpts{bearer: bearer}, nil, &t)
 	return t.ID, err
 }
+
+// SetPassword changes the password of a role (updateRole, only the password field).
+func (c *Client) SetPassword(ctx context.Context, id, bearer, role, password string) error {
+	_, err := c.do(ctx, "updateRole", http.MethodPatch, id, "/roles/"+url.PathEscape(role), reqOpts{bearer: bearer},
+		map[string]any{"password": password}, nil)
+	return err
+}

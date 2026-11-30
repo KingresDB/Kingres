@@ -448,6 +448,10 @@ type KingresClusterStatus struct {
 	Update UpdateStatus `json:"update,omitempty"`
 	// OrphanedVolumes lists the claims of removed servers; a person deletes
 	// them (K4).
+	// OperatorPasswordRotation is the value of spec.auth.rotateOperatorPassword that was
+	// last carried out.
+	// +optional
+	OperatorPasswordRotation int64 `json:"operatorPasswordRotation,omitempty"`
 	// +optional
 	OrphanedVolumes []string `json:"orphanedVolumes,omitempty"`
 	// +optional

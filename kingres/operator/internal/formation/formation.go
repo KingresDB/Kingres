@@ -675,6 +675,8 @@ type Observer interface {
 	Drain(ctx context.Context, id, bearer, server string) (int64, error)
 	// RemoveServer removes a server whose drain ended (removeServer; it does not move data).
 	RemoveServer(ctx context.Context, id, bearer, server string) (int64, error)
+	// SetPassword changes the password of a role (updateRole): the rotation of the operator's own account.
+	SetPassword(ctx context.Context, id, bearer, role, password string) error
 }
 
 // Remote is everything the controller needs of kingresd.

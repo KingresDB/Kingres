@@ -916,10 +916,15 @@ spec:
               observedGeneration:
                 format: int64
                 type: integer
-              orphanedVolumes:
+              operatorPasswordRotation:
                 description: |-
                   OrphanedVolumes lists the claims of removed servers; a person deletes
                   them (K4).
+                  OperatorPasswordRotation is the value of spec.auth.rotateOperatorPassword that was
+                  last carried out.
+                format: int64
+                type: integer
+              orphanedVolumes:
                 items:
                   type: string
                 type: array

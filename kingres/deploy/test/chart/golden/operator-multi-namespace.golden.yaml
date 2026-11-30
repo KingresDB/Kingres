@@ -928,10 +928,15 @@ spec:
               observedGeneration:
                 format: int64
                 type: integer
-              orphanedVolumes:
+              operatorPasswordRotation:
                 description: |-
                   OrphanedVolumes lists the claims of removed servers; a person deletes
                   them (K4).
+                  OperatorPasswordRotation is the value of spec.auth.rotateOperatorPassword that was
+                  last carried out.
+                format: int64
+                type: integer
+              orphanedVolumes:
                 items:
                   type: string
                 type: array
@@ -1104,7 +1109,7 @@ rules:
     verbs: ["get"]
   - apiGroups: [""]
     resources: ["secrets"]
-    resourceNames: ["prod-rest-ca","prod-rest-tls"]
+    resourceNames: ["prod-rest-ca","prod-rest-tls","prodsecrets-operator"]
     verbs: ["update"]
   - apiGroups: [""]
     resources: ["secrets"]
@@ -1210,7 +1215,7 @@ rules:
     verbs: ["get"]
   - apiGroups: [""]
     resources: ["secrets"]
-    resourceNames: ["test-rest-ca","test-rest-tls"]
+    resourceNames: ["test-operator","test-rest-ca","test-rest-tls"]
     verbs: ["update"]
   - apiGroups: [""]
     resources: ["secrets"]

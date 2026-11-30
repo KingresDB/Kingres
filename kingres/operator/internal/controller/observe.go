@@ -180,6 +180,9 @@ func (r *Reconciler) converse(ctx context.Context, kc *v1.KingresCluster) (time.
 		r.degrade(kc, "CannotObserve", err.Error())
 		return RequeueWaiting, true, nil
 	}
+	if err := r.rotatePassword(ctx, kc, cl, obs); err != nil {
+		return 0, true, err
+	}
 	delay, err := r.scale(ctx, kc, cl, obs)
 	if err != nil {
 		return 0, true, err
@@ -296,10 +299,17 @@ func (r *Reconciler) observe(ctx context.Context, kc *v1.KingresCluster, cl Clus
 		return nil, fmt.Errorf("reading the operator's Secret: %w", err)
 	}
 	pw := strings.TrimRight(string(sec["password"]), "\n")
+	// A rotation that was killed between the change of the password in the cluster and the
+	// change of the Secret leaves the new password in the key next: it is tried when the
+	// current one is not accepted.
+	nextPw := strings.TrimRight(string(sec["next"]), "\n")
 	var last error
 	for i := 0; i < o.replicas; i++ {
 		id := v1.ServerID(kc.Name, int32(i), kc.Namespace)
 		tok, err := r.signIn(ctx, kc, cl, id, pw, false)
+		if err != nil && nextPw != "" {
+			tok, err = r.signIn(ctx, kc, cl, id, nextPw, false)
+		}
 		if err != nil {
 			last = err
 			continue
