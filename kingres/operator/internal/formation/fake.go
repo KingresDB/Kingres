@@ -49,10 +49,12 @@ type Fake struct {
 	Members   []string
 	Tokens    map[string]string // server id -> the setup token it accepts
 	Roles     map[string]bool
-	AutoFail  bool
-	Escrow    bool
-	TaskState map[int64]string
-	NextTask  int64
+	// RoleHasCluster notes the roles that were made with a cluster role in the call that made them.
+	RoleHasCluster map[string]bool
+	AutoFail       bool
+	Escrow         bool
+	TaskState      map[int64]string
+	NextTask       int64
 
 	// What the observation reads (design 16.3 step 5).
 	Catalog          map[string]string // server id -> status of the catalog
@@ -271,7 +273,7 @@ func (f *Fake) Login(_ context.Context, id, user, pw string) (string, error) {
 	}
 	return "", errors.New("401")
 }
-func (f *Fake) CreateRole(_ context.Context, _, bearer, name, pw string) error {
+func (f *Fake) CreateRole(_ context.Context, _, bearer, name, pw string, clusterRoles []string) error {
 	if err := f.tick("createRole"); err != nil {
 		return err
 	}
@@ -282,11 +284,22 @@ func (f *Fake) CreateRole(_ context.Context, _, bearer, name, pw string) error {
 		return ErrConflict
 	}
 	f.Roles[name] = true
+	if len(clusterRoles) > 0 {
+		if f.RoleHasCluster == nil {
+			f.RoleHasCluster = map[string]bool{}
+		}
+		f.RoleHasCluster[name] = true
+	}
 	return nil
 }
 func (f *Fake) SetClusterRoles(_ context.Context, _, bearer, name string, roles []string) error {
 	if err := f.tick("setRoles"); err != nil {
 		return err
+	}
+	// What kingresd does on PostgreSQL 16 and later: a role made without its cluster role cannot be
+	// given kingres_admin afterwards (a circle of memberships).
+	if !f.RoleHasCluster[name] {
+		return errors.New("422 sql_error role \"kingres_admin\" is a member of role \"" + name + "\"")
 	}
 	if bearer != "admin-token" || !f.Roles[name] || len(roles) != 1 || roles[0] != "kingres_admin" {
 		return errors.New("refused")

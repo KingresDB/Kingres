@@ -233,10 +233,16 @@ func (c *Client) Login(ctx context.Context, id, user, password string) (string, 
 	return *s.Token, nil
 }
 
-// CreateRole makes a role that can log in.
-func (c *Client) CreateRole(ctx context.Context, id, bearer, name, password string) error {
-	_, err := c.do(ctx, "createRole", http.MethodPost, id, "/roles", reqOpts{bearer: bearer},
-		map[string]any{"name": name, "password": password, "canLogin": true}, nil)
+// CreateRole makes a role that can log in, with its cluster roles when given.
+func (c *Client) CreateRole(ctx context.Context, id, bearer, name, password string, clusterRoles []string) error {
+	body := map[string]any{"name": name, "password": password, "canLogin": true}
+	if len(clusterRoles) > 0 {
+		// In the same call: kingresd refuses to grant a cluster role to a role it made a moment
+		// before (PostgreSQL 16 and later make the creator a member of the new role, and the
+		// grant would be a circle; found on a cluster, 2026-12-01).
+		body["clusterRoles"] = clusterRoles
+	}
+	_, err := c.do(ctx, "createRole", http.MethodPost, id, "/roles", reqOpts{bearer: bearer}, body, nil)
 	return err
 }
 

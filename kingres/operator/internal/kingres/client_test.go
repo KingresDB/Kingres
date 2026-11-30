@@ -93,7 +93,7 @@ func TestEveryMethodUsesAnAllowedOperationAndTheRightRequest(t *testing.T) {
 	if err != nil || tok != "tok-1" {
 		t.Fatal(tok, err)
 	}
-	if err := c.CreateRole(ctx, "x", tok, "k8s_operator", "op-password"); err != nil {
+	if err := c.CreateRole(ctx, "x", tok, "k8s_operator", "op-password", []string{"kingres_admin"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.SetClusterRoles(ctx, "x", tok, "k8s_operator", []string{"kingres_admin"}); err != nil {
@@ -182,7 +182,7 @@ func TestErrorsAndLimits(t *testing.T) {
 		"PUT /api/v1/certificate-authority/escrow": {500, strings.Repeat("e", 2000), nil},
 	})
 	ctx := context.Background()
-	err := c.CreateRole(ctx, "x", "b", "n", "pppppppp")
+	err := c.CreateRole(ctx, "x", "b", "n", "pppppppp", nil)
 	if !errors.Is(err, formation.ErrConflict) {
 		t.Errorf("a 409 is not a conflict: %v", err)
 	}
@@ -302,7 +302,7 @@ func TestRequestsMatchTheContract(t *testing.T) {
 	ctx := context.Background()
 	_ = c.InitCluster(ctx, "x", "t", formation.InitRequest{ClusterName: "kdb", AdminUser: "root_admin", AdminPassword: "pw-long-enough", DataDir: "/var/lib/kingres", MemoryMB: 2048, Sharding: true, Ledger: true, Replicas: 1, Durability: "sync"})
 	_, _ = c.Login(ctx, "x", "u", "p")
-	_ = c.CreateRole(ctx, "x", "b", "k8s_operator", "op-password")
+	_ = c.CreateRole(ctx, "x", "b", "k8s_operator", "op-password", []string{"kingres_admin"})
 	_ = c.SetClusterRoles(ctx, "x", "b", "k8s_operator", []string{"kingres_admin"})
 	_, _ = c.AddServer(ctx, "x", "b", "kdb-1.kingres-hl.db.svc:8091", "t", strings.Repeat("a", 64))
 	_ = c.SetAutoFailover(ctx, "x", "b", true)

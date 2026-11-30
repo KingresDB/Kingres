@@ -359,3 +359,19 @@ func runKillable(fm *Former) (err error) {
 	}()
 	return fm.Run(context.Background())
 }
+
+// The operator's account is made with its cluster role in the call that makes it: kingresd on
+// PostgreSQL 16 and later refuses to give a cluster role to a role made a moment before (found on
+// a cluster; the fake refuses it too).
+func TestOperatorAccountIsMadeWithItsClusterRoleInOneCall(t *testing.T) {
+	f := NewFake(3)
+	if err := f.NewFormer(3).Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !f.RoleHasCluster[OperatorUser] {
+		t.Errorf("the account was made without its cluster role")
+	}
+	if f.Calls["setRoles"] != 0 {
+		t.Errorf("setRoleClusterRoles was called %d times for a new account", f.Calls["setRoles"])
+	}
+}

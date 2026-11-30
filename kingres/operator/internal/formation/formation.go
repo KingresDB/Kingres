@@ -146,7 +146,7 @@ type Kingres interface {
 	InitCluster(ctx context.Context, id, setupToken string, r InitRequest) error
 	// Login returns a bearer token.
 	Login(ctx context.Context, id, user, password string) (string, error)
-	CreateRole(ctx context.Context, id, bearer, name, password string) error
+	CreateRole(ctx context.Context, id, bearer, name, password string, clusterRoles []string) error
 	SetClusterRoles(ctx context.Context, id, bearer, name string, roles []string) error
 	ListServers(ctx context.Context, id, bearer string) ([]string, error)
 	AddServer(ctx context.Context, id, bearer, address, setupToken, pin string) (int64, error)
@@ -488,11 +488,17 @@ func (f *Former) operatorSession(ctx context.Context, leader int) (string, error
 	if err != nil {
 		return "", fmt.Errorf("signing in as the administrator: %w", err)
 	}
-	if err := f.REST.CreateRole(ctx, id, adminTok, OperatorUser, pw); err != nil && !errors.Is(err, ErrConflict) {
+	// The role is made with its cluster role in one call: a role made first and given the cluster
+	// role after is refused by kingresd (a circle of memberships on PostgreSQL 16 and later).
+	err = f.REST.CreateRole(ctx, id, adminTok, OperatorUser, pw, []string{"kingres_admin"})
+	if err != nil && !errors.Is(err, ErrConflict) {
 		return "", fmt.Errorf("creating the operator's account: %w", err)
 	}
-	if err := f.REST.SetClusterRoles(ctx, id, adminTok, OperatorUser, []string{"kingres_admin"}); err != nil {
-		return "", fmt.Errorf("giving the operator's account its role: %w", err)
+	if errors.Is(err, ErrConflict) {
+		// It exists from an earlier pass: make sure it holds the role (a no-op when it does).
+		if err := f.REST.SetClusterRoles(ctx, id, adminTok, OperatorUser, []string{"kingres_admin"}); err != nil {
+			return "", fmt.Errorf("giving the operator's account its role: %w", err)
+		}
 	}
 	tok, err := f.REST.Login(ctx, id, OperatorUser, pw)
 	if err != nil {
