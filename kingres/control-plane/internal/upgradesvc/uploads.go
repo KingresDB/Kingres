@@ -60,6 +60,9 @@ func classify(name string) (kind, version string, major int) {
 	return "", "", 0
 }
 
+// signedUploadTTL is how long the completed upload of the sums or of the note is kept: the release that they belong to is uploaded within this time or not at all.
+const signedUploadTTL = 14 * 24 * time.Hour
+
 type uploadMeta struct {
 	ID        string    `json:"id"`
 	FileName  string    `json:"fileName"`
@@ -84,7 +87,8 @@ type Uploads struct {
 	// Listed says whether the signed sums that were uploaded list a name: (listed, known). known is false while the sums and the note are not both complete.
 	Listed func(name string) (listed, known bool)
 
-	mu sync.Mutex
+	mu    sync.Mutex
+	locks sync.Map // the lock of each upload, by id
 }
 
 // UploadFile is a completed upload, as the sink sees it.
@@ -220,6 +224,11 @@ func (u *Uploads) Create(req CreateUploadRequest) (Upload, error) {
 				next = id
 			}
 			if m.FileName == req.FileName {
+				if m.Complete {
+					// a completed upload of this name belongs to a release that is stored: the new file is the one of the next release, so the old record goes
+					_ = os.RemoveAll(u.dir(m.ID))
+					continue
+				}
 				return Upload{}, problem.New(problem.Conflict, "An upload of this file exists: continue or delete it.")
 			}
 		}
@@ -248,32 +257,13 @@ func (u *Uploads) Get(id string) (Upload, error) {
 
 // Chunk appends a chunk at offset. length is the Content-Length (-1 when unknown, which is refused).
 func (u *Uploads) Chunk(id string, offset, length int64, body io.Reader) (int64, error) {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	m, err := u.read(id)
+	// one chunk of one upload at a time; the lock of all the uploads is held for the checks and for the end of the file, not while the bytes arrive from a slow client
+	il := u.idLock(id)
+	il.Lock()
+	defer il.Unlock()
+	m, path, last, err := u.chunkCheck(id, offset, length)
 	if err != nil {
 		return 0, err
-	}
-	if m.Complete {
-		return 0, problem.New(problem.Conflict, "The upload is complete.")
-	}
-	path := filepath.Join(u.dir(id), "data")
-	fi, err := os.Stat(path)
-	if err != nil {
-		return 0, problem.New(problem.NotFound, "No such upload.")
-	}
-	if offset != fi.Size() {
-		return 0, &OffsetError{Offset: fi.Size()}
-	}
-	if length < 1 {
-		return 0, problem.Validation("The Content-Length of a chunk is needed.", problem.FieldError{Field: "Content-Length", Message: "required", Code: "required"})
-	}
-	if length > ChunkBytesMax || offset+length > m.Size {
-		return 0, problem.New(problem.ChunkTooLarge, "The chunk is larger than the limit or reaches past the size of the file.")
-	}
-	last := offset+length == m.Size
-	if !last && length%ChunkAlign != 0 {
-		return 0, problem.Validation("A chunk that is not the last is a multiple of 65536 bytes.", problem.FieldError{Field: "Content-Length", Message: "not a multiple of 65536", Code: "multiple"})
 	}
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
@@ -292,7 +282,51 @@ func (u *Uploads) Chunk(id string, offset, length int64, body io.Reader) (int64,
 	if !last {
 		return offset + length, nil
 	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
 	return offset + length, u.finish(m, path)
+}
+
+// idLock is the lock of one upload.
+func (u *Uploads) idLock(id string) *sync.Mutex {
+	l, _ := u.locks.LoadOrStore(id, &sync.Mutex{})
+	return l.(*sync.Mutex)
+}
+
+// chunkCheck is the part of Chunk that reads the state of the upload, under the lock of all of them.
+func (u *Uploads) chunkCheck(id string, offset, length int64) (m uploadMeta, path string, last bool, err error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if m, err = u.read(id); err != nil {
+		return
+	}
+	if m.Complete {
+		err = problem.New(problem.Conflict, "The upload is complete.")
+		return
+	}
+	path = filepath.Join(u.dir(id), "data")
+	fi, serr := os.Stat(path)
+	if serr != nil {
+		err = problem.New(problem.NotFound, "No such upload.")
+		return
+	}
+	if offset != fi.Size() {
+		err = &OffsetError{Offset: fi.Size()}
+		return
+	}
+	if length < 1 {
+		err = problem.Validation("The Content-Length of a chunk is needed.", problem.FieldError{Field: "Content-Length", Message: "required", Code: "required"})
+		return
+	}
+	if length > ChunkBytesMax || offset+length > m.Size {
+		err = problem.New(problem.ChunkTooLarge, "The chunk is larger than the limit or reaches past the size of the file.")
+		return
+	}
+	last = offset+length == m.Size
+	if !last && length%ChunkAlign != 0 {
+		err = problem.Validation("A chunk that is not the last is a multiple of 65536 bytes.", problem.FieldError{Field: "Content-Length", Message: "not a multiple of 65536", Code: "multiple"})
+	}
+	return
 }
 
 // finish checks a file that has all its bytes: its SHA-256 (against the declared one and against the signed sums), then hands it to the sink.
@@ -359,9 +393,12 @@ func (u *Uploads) Janitor() (removed int) {
 			continue
 		}
 		if m.Complete {
-			// the bytes of a package live in the store now; the sums and the note stay (they are small and the rule of the order reads them)
+			// the bytes of a package live in the store now; the sums and the note stay for a while (they are small and the rule of the order reads them) and then go
 			if m.FileName != SumsName && m.FileName != NoteName {
 				_ = os.Remove(filepath.Join(u.dir(m.ID), "data"))
+			} else if u.now().Sub(m.CreatedAt) > signedUploadTTL {
+				_ = os.RemoveAll(u.dir(m.ID))
+				removed++
 			}
 			continue
 		}

@@ -57,3 +57,24 @@ func CheckRoutingRecord(t *testing.T, r upgradesvc.Repo) {
 func TestTheMemoryRepositoryKeepsTheRoutingRecord(t *testing.T) {
 	CheckRoutingRecord(t, upgradesvc.NewMemRepo())
 }
+
+// CheckStartAudited is the contract of the record of the start: true the first time for a run and false after, whoever asks, and true again for the next run.
+func CheckStartAudited(t *testing.T, r upgradesvc.Repo) {
+	t.Helper()
+	ctx := context.Background()
+	for i, want := range []bool{true, false, false} {
+		if got, err := r.MarkStartAudited(ctx, 41); err != nil || got != want {
+			t.Errorf("run 41, call %d: %v %v, want %v", i, got, err, want)
+		}
+	}
+	if got, err := r.MarkStartAudited(ctx, 42); err != nil || !got {
+		t.Errorf("run 42: %v %v", got, err)
+	}
+	if got, _ := r.MarkStartAudited(ctx, 42); got {
+		t.Error("run 42 twice")
+	}
+}
+
+func TestTheMemoryRepositoryKeepsTheStartAudited(t *testing.T) {
+	CheckStartAudited(t, upgradesvc.NewMemRepo())
+}

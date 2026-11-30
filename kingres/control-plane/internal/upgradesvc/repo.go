@@ -54,6 +54,8 @@ type Repo interface {
 	RequestPause(ctx context.Context) error
 	PausePending(ctx context.Context) (bool, error)
 	ClearPause(ctx context.Context) error
+	// MarkStartAudited records that the audit event of the start of the run (the task) was written, and returns true only the first time for that task.
+	MarkStartAudited(ctx context.Context, taskID int64) (bool, error)
 	// RoutingRecord returns the values of the routing settings that the upgrade found and switched off (name -> old value), empty when none is recorded.
 	// RecordRouting records the names that are not recorded yet, each once: a name that has a record keeps it (first writer wins, so a second run after a cancel never reads the
 	// 'off' it set itself as the old value), and a setting that a later release adds to the list is recorded beside the others. It returns whether it recorded any.
@@ -81,6 +83,7 @@ type MemRepo struct {
 	settings Settings
 	checked  *time.Time
 	pause    bool
+	audited  int64
 	etag     string
 	releases map[string]ReleaseRec
 	keys     map[string]KeyRec
@@ -146,6 +149,16 @@ func (m *MemRepo) ClearRoutingRecord(context.Context) error {
 	defer m.mu.Unlock()
 	m.routing = nil
 	return nil
+}
+
+func (m *MemRepo) MarkStartAudited(_ context.Context, id int64) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.audited == id {
+		return false, nil
+	}
+	m.audited = id
+	return true, nil
 }
 
 func (m *MemRepo) RequestPause(context.Context) error {
@@ -279,6 +292,14 @@ func (p PGRepo) SetMixed(ctx context.Context, target string) error {
 func (p PGRepo) ClearState(ctx context.Context) error {
 	_, err := p.DB.Exec(ctx, `UPDATE kingres_cp.cluster_upgrade_state SET state = 'none', target = NULL, started_at = NULL, updated_at = now()`)
 	return err
+}
+
+func (p PGRepo) MarkStartAudited(ctx context.Context, id int64) (bool, error) {
+	tag, err := p.DB.Exec(ctx, `UPDATE kingres_cp.cluster_upgrade_state SET start_audited_task = $1 WHERE start_audited_task IS DISTINCT FROM $1`, id)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
 }
 
 func (p PGRepo) RequestPause(ctx context.Context) error {

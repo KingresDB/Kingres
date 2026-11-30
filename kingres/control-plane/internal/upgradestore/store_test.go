@@ -451,3 +451,12 @@ func TestTheStoreKeepsAReserveFreeOnItsVolume(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// A body that is longer than the frame announced is not a full store.
+func TestAnOverlongBodyIsNotAQuotaError(t *testing.T) {
+	s := &Store{Root: t.TempDir(), Quota: 1 << 20}
+	_, err := s.Put("0.3.0", 18, "f", strings.NewReader(strings.Repeat("x", 11)), 10)
+	if err == nil || errors.Is(err, ErrQuota) || !strings.Contains(err.Error(), "more bytes") {
+		t.Errorf("%v", err)
+	}
+}

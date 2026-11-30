@@ -242,6 +242,9 @@ func (s *Store) put(version string, major int, name string, r io.Reader, size in
 	if err != nil {
 		return sum, err
 	}
+	if size >= 0 && n > size {
+		return sum, fmt.Errorf("%s has more bytes than the %d that were announced", name, size)
+	}
 	if n > limit {
 		return sum, ErrQuota
 	}
@@ -352,7 +355,10 @@ func (s *Store) Delete(version string, major int) error {
 	if err != nil {
 		return err
 	}
-	if s.isHeld(version, major) {
+	// the check and the removal are one step under the lock: a hold that begins between them would lose its files
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.held[holdKey(version, major)] > 0 {
 		return ErrHeld
 	}
 	return os.RemoveAll(dir)

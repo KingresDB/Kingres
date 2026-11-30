@@ -220,7 +220,11 @@ func (s *Service) Check(ctx context.Context) (ReleaseList, error) {
 	}
 	for _, r := range rels {
 		old, _ := s.known(ctx, r.Version)
-		rec := ReleaseRec{Version: r.Version, Source: "github", Notes: cut(r.Notes, 60000), Stored: old.Stored, Verified: old.Verified, SignedBy: old.SignedBy}
+		src := "github"
+		if old.Source != "" {
+			src = old.Source // a release that was uploaded stays an upload: an air-gapped cluster cannot fetch it from GitHub
+		}
+		rec := ReleaseRec{Version: r.Version, Source: src, Notes: cut(r.Notes, 60000), Stored: old.Stored, Verified: old.Verified, SignedBy: old.SignedBy}
 		if !r.PublishedAt.IsZero() {
 			t := r.PublishedAt
 			rec.PublishedAt = &t

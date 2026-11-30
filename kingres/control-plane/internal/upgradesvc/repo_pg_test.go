@@ -117,4 +117,5 @@ func TestThePGRepositoryOnMigration0071(t *testing.T) {
 		t.Error("the request was not cleared")
 	}
 	CheckRoutingRecord(t, r)
+	CheckStartAudited(t, r)
 }

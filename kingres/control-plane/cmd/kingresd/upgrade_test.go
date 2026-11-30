@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clusterupgrade"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ops"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/upgradesvc"
 )
 
 type countDB struct{ execs, queries, rows int }
@@ -58,7 +60,7 @@ func TestTheUpgradeDatabaseIsLateButSafe(t *testing.T) {
 // The audit event of the start is written once for a task, however often the step runs again.
 func TestTheStartOfARunIsAuditedOnce(t *testing.T) {
 	var events []audit.Event
-	op := &upgradeStart{audit: func(_ context.Context, ev audit.Event) { events = append(events, ev) }}
+	op := &upgradeStart{audit: func(_ context.Context, ev audit.Event) { events = append(events, ev) }, repo: upgradesvc.NewMemRepo()}
 	in := clusterupgrade.Input{Version: "0.3.0", Servers: []clusterupgrade.Server{{ID: "10.0.0.1", Platform: "deb-amd64", Files: []string{"a"}}}}
 	for i := 0; i < 3; i++ {
 		if err := op.RecordStart(context.Background(), 42, in); err != nil {
@@ -113,5 +115,52 @@ func TestTheKeysOfTheConfigurationFile(t *testing.T) {
 		if got := configKeysOf(p)(); len(got) != 0 {
 			t.Errorf("%q: %v", p, got)
 		}
+	}
+}
+
+// The record that the start was audited is in the state, not in the process: a second writer with the same state (another process, a leader that took over) writes nothing, and
+// a run after it writes its own.
+func TestTheStartIsAuditedOncePerRunWhoeverWritesIt(t *testing.T) {
+	repo := upgradesvc.NewMemRepo()
+	var events []audit.Event
+	write := func(ctx context.Context, ev audit.Event) { events = append(events, ev) }
+	in := clusterupgrade.Input{Version: "0.3.0"}
+	first := &upgradeStart{audit: write, repo: repo}
+	other := &upgradeStart{audit: write, repo: repo} // a new process, the same state
+	for _, s := range []*upgradeStart{first, other, first, other} {
+		if err := s.RecordStart(context.Background(), 7, in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(events) != 1 {
+		t.Fatalf("%d events for one run", len(events))
+	}
+	if err := other.RecordStart(context.Background(), 8, in); err != nil || len(events) != 2 {
+		t.Errorf("the next run: %d events, %v", len(events), err)
+	}
+}
+
+// The job runs the tick only on the manager leader, and a failure of the tick does not stop the loop.
+func TestTheJobRunsOnlyOnTheLeader(t *testing.T) {
+	ticks := 0
+	var boom error
+	p := &upgradeParts{self: "a", log: slog.New(slog.DiscardHandler), tick: func(context.Context) ([]string, error) { ticks++; return []string{"checked"}, boom }}
+	leader := "b"
+	p.who = func(context.Context) (string, error) { return leader, nil }
+	ctx := context.Background()
+	if p.pass(ctx) || ticks != 0 {
+		t.Error("the tick ran on a server that is not the leader")
+	}
+	leader = "a"
+	if !p.pass(ctx) || ticks != 1 {
+		t.Error("the tick did not run on the leader")
+	}
+	boom = errors.New("GitHub is down")
+	if !p.pass(ctx) || ticks != 2 {
+		t.Error("a failing tick stopped the job")
+	}
+	p.who = func(context.Context) (string, error) { return "", errors.New("no leader known") }
+	if p.pass(ctx) || ticks != 2 {
+		t.Error("the tick ran without a leader")
 	}
 }

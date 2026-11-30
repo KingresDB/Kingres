@@ -66,6 +66,9 @@ type upgradeParts struct {
 	self    string
 	leaders *leader.Resolver
 	log     *slog.Logger
+	// who and tick are the manager leader and the job of a turn (nil: the resolver and the tick of the service); the tests give their own.
+	who  func(ctx context.Context) (string, error)
+	tick func(ctx context.Context) ([]string, error)
 }
 
 var errUpgradeDBNotReady = errors.New("the system database of the upgrade is not ready yet")
@@ -217,22 +220,21 @@ func (u upgradeMembers) Leader(ctx context.Context) (string, error) { return u.l
 
 // ---- the audit of the start
 
-// upgradeStart writes the audit event of the start of a run once per task and process.
+// upgradeStart writes the audit event of the start of a run once per run: the record that it was written is in the state of the upgrade (the system database), so a leader
+// that restarts or changes in the middle of the run does not write it again.
 type upgradeStart struct {
 	audit func(context.Context, audit.Event)
-	mu    sync.Mutex
-	did   map[int64]bool
+	repo  interface {
+		MarkStartAudited(ctx context.Context, taskID int64) (bool, error)
+	}
 }
 
 func (u *upgradeStart) RecordStart(ctx context.Context, id int64, in clusterupgrade.Input) error {
-	u.mu.Lock()
-	done := u.did[id]
-	if u.did == nil {
-		u.did = map[int64]bool{}
+	first, err := u.repo.MarkStartAudited(ctx, id)
+	if err != nil {
+		return err // the step is repeated: the event is written when the record can be
 	}
-	u.did[id] = true
-	u.mu.Unlock()
-	if done {
+	if !first {
 		return nil
 	}
 	var servers []string
@@ -252,7 +254,7 @@ func restorePoint(o *ops.Ops) func(ctx context.Context) error {
 		if !ok {
 			return errors.New("the call does not belong to a run of the upgrade")
 		}
-		_, err := o.UpgradeRestorePoint(ctx, "upgrade-"+strings.ReplaceAll(in.Version, ".", "_")+"-"+strconv.FormatInt(time.Now().Unix(), 10))
+		_, err := o.UpgradeRestorePoint(ctx, "upgrade-"+strings.ReplaceAll(in.Version, ".", "_"))
 		return err
 	}
 }
@@ -348,7 +350,7 @@ func newUpgradeParts(configFile, dataDir, serverHost, version string, log *slog.
 		}
 	}
 	var vis upgradebackend.VisibilityPort = noVisibility{}
-	start := &upgradeStart{audit: auditEvent}
+	start := &upgradeStart{audit: auditEvent, repo: repo}
 	op := upgradebackend.OperatorImpl{Visibility: vis, Start: start.RecordStart, Point: restorePoint(o), Migrate: migrateSystem(svc), Extensions: updateExtensions(o)}
 	if cfgLeader != nil {
 		op.Settings = upgradeSettings{l: cfgLeader, tasks: tasks}
@@ -413,22 +415,35 @@ func (p *upgradeParts) run(ctx context.Context) {
 			return
 		case <-t.C:
 		}
-		lctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		id, err := p.leaders.Get(lctx)
-		cancel()
-		if err != nil || id != p.self {
-			continue
-		}
-		tctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-		did, err := p.svc.Tick(tctx)
-		cancel()
-		switch {
-		case err != nil && ctx.Err() == nil:
-			p.log.Warn("the upgrade job failed", "error", err)
-		case len(did) > 0:
-			p.log.Info("the upgrade job ran", "did", strings.Join(did, "; "))
-		}
+		p.pass(ctx)
 	}
+}
+
+// pass is one turn of the job: nothing when this server is not the manager leader (or when that cannot be told), else the tick of the service. It reports what it did to the log.
+func (p *upgradeParts) pass(ctx context.Context) bool {
+	who, tick := p.who, p.tick
+	if who == nil {
+		who = p.leaders.Get
+	}
+	if tick == nil {
+		tick = p.svc.Tick
+	}
+	lctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	id, err := who(lctx)
+	cancel()
+	if err != nil || id != p.self {
+		return false
+	}
+	tctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	did, err := tick(tctx)
+	cancel()
+	switch {
+	case err != nil && ctx.Err() == nil:
+		p.log.Warn("the upgrade job failed", "error", err)
+	case len(did) > 0:
+		p.log.Info("the upgrade job ran", "did", strings.Join(did, "; "))
+	}
+	return true
 }
 
 // upgradeReceiveOf is the receive call of the internal API for this server: nil (the call answers "not available") without the upgrade.

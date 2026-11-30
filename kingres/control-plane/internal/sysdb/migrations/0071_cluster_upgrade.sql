@@ -12,6 +12,8 @@ CREATE TABLE kingres_cp.cluster_upgrade_state (
     target      text        CHECK (target ~ '^[0-9]+\.[0-9]+\.[0-9]+$'),
     started_at  timestamptz,
     pause_requested boolean   NOT NULL DEFAULT false,
+    -- the run whose start was written to the audit log (once per run, kept in the state so that a leader that restarts or changes does not write it again)
+    start_audited_task bigint,
     updated_at  timestamptz NOT NULL DEFAULT now(),
     CHECK ((state = 'mixed') = (target IS NOT NULL AND started_at IS NOT NULL))
 );
