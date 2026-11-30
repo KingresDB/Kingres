@@ -1082,6 +1082,14 @@ Each step ends with what it delivers and how it is verified; none starts before 
 - K21-C3 (the peer refresh) is off outside Kubernetes. A serve-before-resume change of the start order (K21-C9) is an engineering decision of its own and is not part of this phase, so it is not put to the owner here.
 - One cluster per namespace, with the fixed headless Service name.
 
+### Decisions accepted for the operator's first increment (2026-11-30)
+
+Three points the operator build raised were accepted by the coordinator and are written here so that the design and the code say the same.
+
+1. **`root_admin` is the operator's first administrator.** When the person gives no bootstrap Secret, the operator makes `N-admin-bootstrap` with `admin-username: root_admin` (the default of the formation, `init.go` refuses names starting with `kingres` or `pg_` and `postgres`) and a random password, uses it once to form the cluster, and deletes the Secret when the formation is `Complete`. The operator's own account is a second one, `k8s_operator` (role `kingres_admin`), with its password in `N-operator`; its rotation is `spec.auth.rotateOperatorPassword` (16.5) and never touches `root_admin`.
+2. **`initial.networkRules` is `Blocked` until the read exists.** Applying the rules needs the current revision of the network access page, which is not on the closed table of operations (K1). A resource that sets `initial.networkRules` is therefore `Blocked` (reason `InvalidSpec`, the message names the field) and nothing is formed; the operator never guesses a revision and never applies the rules without it. Leaving the field empty is the default and the console owns the rules afterwards.
+3. **`CaKeyEscrowPending` is a reason of the condition `CaKeyNotEscrowed`, not a second condition.** The condition has one type, `CaKeyNotEscrowed`; its reason is `CaKeyEscrowPending` while the escrow is on but not `complete` (no ready standby of the map group yet) and `CaKeyNotEscrowed` when it is off or impossible (`servers: 1`, `standbysPerGroup: 0`). A client reads one condition and the reason tells which case it is. Sections 13.1 step 6 and failure 27 use the two names in this sense.
+
 ### Answered by the owner on 2026-11-30
 
 K-a to K-q are answered; the answers are in the section "Owner decisions of 2026-11-30" near the top and in [ADR 0053](../adr/0053-kingresdb-on-kubernetes-is-a-helm-chart-and-an-operator-that-leave-failover-to-kingresd.md). The questions of the second revision (R-P21-1 to R-P21-4) were answered on 2026-11-30.

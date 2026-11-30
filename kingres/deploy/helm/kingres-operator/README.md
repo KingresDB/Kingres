@@ -47,3 +47,11 @@ Secrets of those clusters, mounts a host path, uses a host namespace or is privi
 It narrows a bug of the operator or a stolen token used straight against the API; it
 does not defend against the operator's own code. It is cluster-scoped, so the person
 installing the chart needs the right to create such objects. Off by default.
+
+## cert-manager (optional)
+
+`certManager.enabled=true` gives the operator the verbs on `certificates.cert-manager.io`
+that `tls.mode: certManager` of a `KingresCluster` needs: `get`, `list`, `watch` and
+`create`, and `update`, `patch` and `delete` only on the Certificate `<cluster>-rest` of
+each listed cluster. Without it a resource with that mode is `Blocked` and says so. The
+issuer must give a `ca.crt` in the Secret, because the servers verify each other with it.
