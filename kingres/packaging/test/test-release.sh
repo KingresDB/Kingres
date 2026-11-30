@@ -53,7 +53,7 @@ mkdir -p "${work}"
 run="$(mktemp -d "${work}/run.XXXXXX")"
 case "${run}" in "${work}"/run.*) ;; *) echo "unexpected directory ${run}" >&2; exit 2 ;; esac
 # shellcheck disable=SC2317  # run by the EXIT trap
-cleanup() { chmod -R u+w "${run}" 2>/dev/null || true; rm -rf "${run}"; }
+cleanup() { finish_check; chmod -R u+w "${run}" 2>/dev/null || true; rm -rf "${run}"; }
 trap cleanup EXIT
 
 repo="${run}/repo"
@@ -196,6 +196,8 @@ mkdir -p "${repo}/kingres/extensions"
     done; done
 } >"${repo}/kingres/extensions/extensions.yaml"
 echo "# KINGRES_SKIP_SHLIBDEPS is known here" >"${repo}/kingres/packaging/build/build.sh"
+# the packaging scripts are executable in the repository, as test-modes.sh requires of a release (the hook of gate 4b)
+chmod +x "${repo}"/kingres/packaging/rpm/*.sh "${repo}"/kingres/packaging/build/*.sh
 cat >"${repo}/kingres/CHANGELOG.md" <<'CL'
 # Changelog
 
@@ -235,7 +237,7 @@ checks="${run}/checks.txt"
 write_checks() { # COMMIT18 COMMIT19 [CHECK_TO_LEAVE_OUT]
     {
         echo "# a record written by hand"
-        for k in tree-build core-regress extension-suites integration package-deb package-rpm-el9 package-rpm-el10 package-rpm-fc45 package-rpm-selinux-el9 package-rpm-selinux-el10 package-rpm-selinux-fc45 package-image package-compose; do
+        for k in tree-build core-regress extension-suites integration packaging-modes package-deb package-rpm-el9 package-rpm-el10 package-rpm-fc45 package-rpm-selinux-el9 package-rpm-selinux-el10 package-rpm-selinux-fc45 package-image package-compose; do
             [ "${k}" = "${3:-}" ] || echo "$1 18 ${k} pass"
             echo "$2 19 ${k} pass"
         done
@@ -282,6 +284,25 @@ refuses() { # DESCRIPTION PATTERN ARGS...
     if [ "${rc}" -ne 0 ] && has "${pat}"; then pass "refused: ${what}"; else fail "refused: ${what} (rc ${rc}; wanted [${pat}])"; fi
     if no_tags && [ ! -e "${KINGRES_TEST_LOG}" ]; then pass "nothing built or tagged after: ${what}"; else fail "something was built or tagged after: ${what}"; fi
 }
+# a stand-in repository whose kingres-19 carries a packaging script committed as 100644 (a Windows checkout cannot tell)
+bad="${run}/repo-bad"
+cp -a "${repo}" "${bad}"
+bg() { git -c safe.directory='*' -C "${bad}" "$@"; }
+bg checkout -q kingres-19
+chmod -x "${bad}/kingres/packaging/rpm/make-rpm.sh"
+bg commit -q -a -m "a script without the executable bit"
+c19bad="$(bg rev-parse HEAD)"
+bg checkout -q kingres-18
+write_checks "${c18}" "${c19bad}"
+KINGRES_REL_REPO="${bad}" release --version "${version}" --commit18 "${c18}" --commit19 "${c19bad}" --checks-file "${checks}" --key-file "${keyfile}" --out "${run}/o0" --dry-run
+if [ "${rc}" -ne 0 ] && has "kingres-19: packaging scripts that are not executable: kingres/packaging/rpm/make-rpm.sh" && ! has "kingres-18: packaging scripts that are not executable"; then
+    pass "refused: a packaging script committed as 100644 (named, and only on the branch that has it)"
+else
+    fail "refused: a packaging script committed as 100644 (rc ${rc}): ${text}"
+fi
+check "the stand-in repository passes test-modes.sh on kingres-18 and fails on kingres-19" bash -c \
+    "bash '${here}/test-modes.sh' --repo '${bad}' --rev '${c18}' && ! bash '${here}/test-modes.sh' --repo '${bad}' --rev '${c19bad}'"
+write_checks "${c18}" "${c19}"
 refuses "a wrong --version" "kingres_version is 0.1.0, --version is 0.2.0" \
     --version 0.2.0 --commit18 "${c18}" --commit19 "${c19}" --checks-file "${checks}" --out "${run}/o1"
 refuses "kingres-18 at another commit" "kingres-18 is at" \
@@ -523,6 +544,36 @@ check "the notes carry both commits" bash -c "grep -q '${c18}' '${out1}/RELEASE-
 check "the notes carry both PostgreSQL versions" grep -q "PostgreSQL 18.7 and 19.0" "${out1}/RELEASE-NOTES.md"
 check "no placeholder is left in the notes" bash -c "! grep -q '@[A-Z0-9_]*@' '${out1}/RELEASE-NOTES.md'"
 check "the notes carry the checks table" grep -q "| 19 | package-deb | pass |" "${out1}/RELEASE-NOTES.md"
+# the real template of the release notes (the test repository has its own): it says the checksums are signed and how to check them
+tpl="${pkg}/../docs/release-notes-template.md"
+check "the release-notes template tells how to check the signed checksums (kingres-verify release verify, the note, VERIFIED, the key from the verifier README)" bash -c 'grep -q "kingres-verify release verify --sums kingres-SHA256SUMS --note kingres-SHA256SUMS.note" "$1" && grep -q VERIFIED "$1" && grep -q "The release key" "$1" && grep -q "kingres/verifier/README.md" "$1"' _ "${tpl}"
+check "the release-notes template no longer says the checksums are unsigned" bash -c '! grep -qi "not signed in this release" "$1"' _ "${tpl}"
+# the EXIT trap of a test script: finish_check must not stop the cleanup after it (under set -e a non-zero return would),
+# and the exit status of the script must stay non-zero when a check failed or the run ended early
+cat >"${run}/standin-cleanup.sh" <<'STANDIN'
+set -euo pipefail
+. "${LIB}"
+cleanup() { finish_check; echo "cleanup ran" >>"${MARKER}"; }
+trap cleanup EXIT
+check "a check that passes" true
+case "${MODE}" in
+    failed-check) check "a check that fails" sh -c 'echo why-it-failed; exit 1'; summary ;;
+    early-end) false; echo not-reached ;;
+esac
+STANDIN
+for mode in failed-check early-end; do
+    rm -f "${run}/standin-marker"
+    set +e
+    standin_out="$(LIB="${here}/lib.sh" MARKER="${run}/standin-marker" MODE="${mode}" bash "${run}/standin-cleanup.sh" 2>&1)"
+    standin_rc=$?
+    set -e
+    check_eq "a script with a ${mode}: its exit status stays non-zero" 1 "${standin_rc}"
+    check_eq "a script with a ${mode}: the cleanup after finish_check ran" "cleanup ran" "$(cat "${run}/standin-marker" 2>/dev/null || true)"
+    case "${mode}" in
+        failed-check) check "a failed check shows its output under the FAIL line" bash -c 'grep -q "why-it-failed" <<<"$1"' _ "${standin_out}" ;;
+        early-end) check "an early end prints the counts and why it ended" bash -c 'grep -q "RUN ENDED EARLY" <<<"$1" && grep -q "1 passed, 0 failed" <<<"$1"' _ "${standin_out}" ;;
+    esac
+done
 check_eq "the tag of pg18 is on kingres-18" "${c18}" "$(tg rev-parse 'kingres-0.1.0-pg18^{commit}')"
 check_eq "the tag of pg19 is on kingres-19" "${c19}" "$(tg rev-parse 'kingres-0.1.0-pg19^{commit}')"
 check "the tags are annotated" bash -c "[ \"\$(git -c safe.directory='*' -C '${repo}' cat-file -t kingres-0.1.0-pg18)\" = tag ]"

@@ -25,6 +25,10 @@
 #                   (default: the commit in the context's .kingres-commit)
 #   --print-tag     print the tag that would be used and stop
 #
+# Environment: KINGRES_IMAGE_JOBS=N limits the parallel compile jobs of the build
+# (default: every CPU), for a machine that is shared;
+# only the number of compile processes changes.
+#
 # Needs docker.
 
 set -euo pipefail
@@ -86,8 +90,11 @@ if [ "${KINGRES_EXT_FETCH:-1}" != 0 ]; then
 fi
 
 echo "building ${tag}: KingresDB ${version} on PostgreSQL ${pg_version} from ${revision}"
+# KINGRES_IMAGE_JOBS limits the parallel compile jobs of the build (default: every CPU), as KINGRES_RPM_JOBS does for the RPMs.
+jobs_args=()
+[ -z "${KINGRES_IMAGE_JOBS:-}" ] || jobs_args=(--build-arg "JOBS=${KINGRES_IMAGE_JOBS}")
 docker build --file "${context}/kingres/packaging/docker/Dockerfile" \
     --build-arg "VERSION=${version}" --build-arg "PG_VERSION=${pg_version}" \
     --build-arg "PG_MAJOR=${pg_major}" --build-arg "REVISION=${revision}" \
-    --build-arg "EXT_SOURCES=${ext_sources}" --tag "${tag}" "${context}"
+    --build-arg "EXT_SOURCES=${ext_sources}" ${jobs_args[@]+"${jobs_args[@]}"} --tag "${tag}" "${context}"
 echo "built ${tag}"

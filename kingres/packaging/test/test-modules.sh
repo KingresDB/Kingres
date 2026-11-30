@@ -29,6 +29,7 @@ set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib.sh
 . "${here}/lib.sh"
+trap finish_check EXIT
 
 mode="" arg=""
 while [ "$#" -gt 0 ]; do
