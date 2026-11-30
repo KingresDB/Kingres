@@ -278,7 +278,10 @@ func updateExtensions(o *ops.Ops) func(ctx context.Context, in clusterupgrade.In
 		if err != nil {
 			return err
 		}
-		return o.UpgradeExtensions(ctx, dbs, ops.UpgradeExtensionOrder)
+		if err := o.UpgradeExtensions(ctx, dbs, ops.UpgradeExtensionOrder); err != nil {
+			return err
+		}
+		return o.UpgradeThirdParty(ctx, dbs)
 	}
 }
 

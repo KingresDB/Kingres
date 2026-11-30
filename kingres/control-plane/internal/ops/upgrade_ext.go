@@ -94,3 +94,49 @@ func (o *Ops) UpgradeDatabases(ctx context.Context) ([]string, error) {
 func (o *Ops) UpgradeRestorePoint(ctx context.Context, name string) (string, error) {
 	return o.clusterExt().RestorePoint(ctx, name)
 }
+
+// UpgradeThirdParty is the part of the extension step for the extensions of the registry of phase 15 (pgvector and the others): for each installed one, on every server, the package
+// check of the extension steps (the files and the package are the ones the registry lists, KE003 and KE004 otherwise), and then the update to the default version of the package
+// through the cluster-wide function of the extension steps when it is not there yet. A check that fails stops that extension (it is not updated) and is named; the others go on.
+func (o *Ops) UpgradeThirdParty(ctx context.Context, dbs []string) error {
+	var bad []string
+	reader := o.extReaderOrDefault()
+	for _, db := range dbs {
+		st, err := reader.ServerState(ctx, o.ServerHost, db, nil)
+		if err != nil {
+			bad = append(bad, fmt.Sprintf("database %s: %v", db, err))
+			continue
+		}
+		for _, e := range o.registry().Entries() {
+			inst, there := st.Installed[e.Name]
+			if !there || projectExtensions[e.Name] || !e.Installable() {
+				continue
+			}
+			avail := st.Available[e.Name]
+			op := extCheckOp{Database: db, Name: e.Name, Version: avail}
+			failed := false
+			check := func(server string, err error) {
+				if err != nil {
+					failed = true
+					bad = append(bad, fmt.Sprintf("%s in %s on %s: %v", e.Name, db, server, err))
+				}
+			}
+			check(o.ServerHost, o.packagesLocal(ctx, op))
+			if o.Fanout != nil {
+				for _, s := range o.others(ctx) {
+					check(s.ID, o.Fanout.Apply(ctx, s.ID, ApplyExtensionPackages, op))
+				}
+			}
+			if failed || avail == "" || avail == inst.Version {
+				continue
+			}
+			if err := o.clusterExt().Update(ctx, db, e.Name, avail); err != nil {
+				bad = append(bad, fmt.Sprintf("%s in %s: the update to %s failed: %v", e.Name, db, avail, err))
+			}
+		}
+	}
+	if len(bad) > 0 {
+		return fmt.Errorf("%s", strings.Join(bad, "; "))
+	}
+	return nil
+}
