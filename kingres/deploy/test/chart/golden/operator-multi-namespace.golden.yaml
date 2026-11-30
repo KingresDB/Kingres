@@ -1367,7 +1367,7 @@ spec:
             - --leader-elect=true
             - --leader-election-namespace=kingres-system
             - --operator-namespace=kingres-system
-            - --watch-namespaces=db,dbtest,kingres-system
+            - --watch-namespaces=db,dbtest
             - --metrics-bind-address=:8080
             - --health-probe-bind-address=:8081
           ports:

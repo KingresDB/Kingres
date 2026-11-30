@@ -5,7 +5,8 @@ Copyright (c) 2026, RooyeKhat Media Co
 The Deployment of the operator. It is not on any path of the data (K7): the
 cluster's pods carry no credential for it and no probe of theirs depends on it.
 */ -}}
-{{- $watch := list .Release.Namespace -}}
+{{- /* Only the namespaces of the listed clusters: the Role that lists KingresClusters exists only there, so a namespace without one in the cache would never sync (found on kind, 2026-12-01). */ -}}
+{{- $watch := list -}}
 {{- range .Values.managedClusters -}}
 {{- $watch = append $watch (default $.Release.Namespace .namespace) -}}
 {{- end -}}

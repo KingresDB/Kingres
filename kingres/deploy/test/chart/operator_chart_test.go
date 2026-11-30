@@ -316,8 +316,8 @@ func TestOperatorDeployment(t *testing.T) {
 			if at(d, "spec", "replicas") == nil {
 				t.Errorf("no replicas")
 			}
-			// The watched namespaces are those of the listed clusters and the operator's own.
-			if name == "multi-namespace.yaml" && !strings.Contains(args, "--watch-namespaces=db,dbtest,kingres-system") {
+			// The watched namespaces are those of the listed clusters and no other: the cache needs list and watch there.
+			if name == "multi-namespace.yaml" && !strings.Contains(args, "--watch-namespaces=db,dbtest") {
 				t.Errorf("watch: %s", args)
 			}
 		})
@@ -542,5 +542,41 @@ func TestOperatorIngressVerbsAreOnlyForTheConsoleIngress(t *testing.T) {
 	}
 	if seen != 2 {
 		t.Errorf("%d namespaces with ingress update verbs, want 2", seen)
+	}
+}
+
+// Every namespace that the operator watches has a Role that lists and watches KingresClusters: a
+// watched namespace without it makes an informer that never syncs (found on a cluster).
+func TestOperatorWatchesOnlyNamespacesWhereItMayListClusters(t *testing.T) {
+	for _, name := range opValueSets(t) {
+		t.Run(name, func(t *testing.T) {
+			docs := mustRenderOp(t, name)
+			d := one(t, docs, "Deployment")
+			var watch []string
+			for _, a := range at(d, "spec", "template", "spec", "containers", 0, "args").([]any) {
+				if s, ok := a.(string); ok && strings.HasPrefix(s, "--watch-namespaces=") {
+					watch = strings.Split(strings.TrimPrefix(s, "--watch-namespaces="), ",")
+				}
+			}
+			if len(watch) == 0 || watch[0] == "" {
+				t.Fatalf("no watched namespace")
+			}
+			for _, ns := range watch {
+				ok := false
+				for _, role := range find(docs, "Role") {
+					if str(role, "metadata", "namespace") != ns {
+						continue
+					}
+					for _, r := range rulesOf(role) {
+						if r.has("kingresclusters") && r.can("list") && r.can("watch") && len(r.names) == 0 {
+							ok = true
+						}
+					}
+				}
+				if !ok {
+					t.Errorf("namespace %s is watched but no Role there lists and watches kingresclusters", ns)
+				}
+			}
+		})
 	}
 }
