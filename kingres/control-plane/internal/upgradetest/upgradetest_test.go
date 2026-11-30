@@ -178,14 +178,14 @@ func TestTheHelperAsATestBinaryOverTheRealWire(t *testing.T) {
 	if err := h.SetRules(Rule{Match: "--install", Mode: "fail", Times: 1, Output: "dpkg: error: out of space"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.Client.Install(ctx, "upgrade-1-s0-test", []string{main, manifest}, open(main, manifest), r.Files[SumsName], r.Files[NoteName]); err == nil {
+	if _, err := h.Client.Install(ctx, "upgrade-1-s0-test", []string{main}, open(main), r.Files[SumsName], r.Files[NoteName]); err == nil {
 		t.Fatal("the install did not fail on demand")
 	}
 	if got, _ := h.Installed(); got[0].Version != "0.2.0+pg18-1" {
 		t.Errorf("a failed install changed the system: %v", got)
 	}
 	// the same set under a new key installs, and the status of the key says done
-	if _, err := h.Client.Install(ctx, "upgrade-1-s0-retry", []string{main, manifest}, open(main, manifest), r.Files[SumsName], r.Files[NoteName]); err != nil {
+	if _, err := h.Client.Install(ctx, "upgrade-1-s0-retry", []string{main}, open(main), r.Files[SumsName], r.Files[NoteName]); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := h.Installed(); got[0].Version != "0.3.0+pg18-1" {

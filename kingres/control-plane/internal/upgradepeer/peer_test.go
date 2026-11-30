@@ -268,7 +268,7 @@ func TestInstallNeedsARequestKey(t *testing.T) {
 	if _, err := a.Handle(ctx, CallInstall, body("upgrade-12-10.0.0.1:8443")); err != nil {
 		t.Fatal(err)
 	}
-	if h.key != "upgrade-12-10.0.0.1:8443" || len(h.installed) != 2 {
+	if h.key != "upgrade-12-10.0.0.1:8443" || len(h.installed) != 1 {
 		t.Errorf("the helper got key %q and %v", h.key, h.installed)
 	}
 }

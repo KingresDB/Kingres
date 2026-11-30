@@ -229,7 +229,8 @@ func shortErr(err error) string {
 }
 
 // open opens the signed files and the set of a release, in the order the helper takes them: the set, then the manifest. The caller closes them.
-func (a *Agent) open(r SetRequest) (names []string, files []*os.File, sums, note []byte, err error) {
+// open opens the signed files and the set. The manifest goes last for a verify and never for an install (the helper refuses an install that carries it: E_NAME); found by the real helper in the test binary.
+func (a *Agent) open(r SetRequest, withManifest bool) (names []string, files []*os.File, sums, note []byte, err error) {
 	if err = r.check(); err != nil {
 		return
 	}
@@ -267,7 +268,10 @@ func (a *Agent) open(r SetRequest) (names []string, files []*os.File, sums, note
 		err = notStored(NoteName)
 		return
 	}
-	names = append(append([]string{}, r.Names...), upgradestore.ManifestName(r.Version))
+	names = append([]string{}, r.Names...)
+	if withManifest {
+		names = append(names, upgradestore.ManifestName(r.Version))
+	}
 	for _, n := range names {
 		f, e := a.Store.Open(r.Version, r.Major, n)
 		if e != nil {
@@ -308,7 +312,7 @@ func (a *Agent) Handle(ctx context.Context, key string, body []byte) (any, error
 		if a.Helper == nil {
 			return nil, refuse(http.StatusServiceUnavailable, "helper_absent", "This server has no upgrade helper.")
 		}
-		names, files, sums, note, err := a.open(r)
+		names, files, sums, note, err := a.open(r, key == CallVerify)
 		if err != nil {
 			return nil, err
 		}
