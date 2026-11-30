@@ -121,6 +121,18 @@ func (r *run) steps() []task.Step {
 	add(StepPrimaries, r.primaries)
 	add(StepFinalCheck, r.finalCheck)
 	add(StepCleanStore, func(ctx context.Context, env *task.Env) error { return r.d.Cluster.CleanStore(ctx) })
+	for i := range out {
+		inner, name := out[i].Run, out[i].Name
+		out[i].Run = func(ctx context.Context, env *task.Env) error {
+			if want, err := r.d.Cluster.PauseRequested(ctx); err == nil && want {
+				if err := r.d.Cluster.ClearPauseRequest(ctx); err != nil {
+					return fmt.Errorf("clearing the request to pause: %w", err)
+				}
+				return task.Pause("paused at the request of an administrator, before the step \"" + name + "\". Resume to go on.")
+			}
+			return inner(ctx, env)
+		}
+	}
 	return out
 }
 

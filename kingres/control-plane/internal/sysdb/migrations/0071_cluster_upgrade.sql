@@ -11,6 +11,7 @@ CREATE TABLE kingres_cp.cluster_upgrade_state (
     state       text        NOT NULL DEFAULT 'none' CHECK (state IN ('none', 'mixed')),
     target      text        CHECK (target ~ '^[0-9]+\.[0-9]+\.[0-9]+$'),
     started_at  timestamptz,
+    pause_requested boolean   NOT NULL DEFAULT false,
     updated_at  timestamptz NOT NULL DEFAULT now(),
     CHECK ((state = 'mixed') = (target IS NOT NULL AND started_at IS NOT NULL))
 );

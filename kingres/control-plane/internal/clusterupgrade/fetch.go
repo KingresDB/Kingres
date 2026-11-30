@@ -127,6 +127,8 @@ func (Unavailable) InstallStatus(context.Context, Server, string) (string, error
 }
 func (Unavailable) MarkMixed(context.Context, string) error            { return ErrUnavailable }
 func (Unavailable) Install(context.Context, Server, string) error      { return ErrUnavailable }
+func (Unavailable) PauseRequested(context.Context) (bool, error)       { return false, nil }
+func (Unavailable) ClearPauseRequest(context.Context) error            { return nil }
 func (Unavailable) LeaderServer(context.Context) (string, error)       { return "", ErrUnavailable }
 func (Unavailable) Observe(context.Context, Server) (Health, error)    { return Health{}, ErrUnavailable }
 func (Unavailable) MigrateSystem(context.Context) (int, error)         { return 0, ErrUnavailable }

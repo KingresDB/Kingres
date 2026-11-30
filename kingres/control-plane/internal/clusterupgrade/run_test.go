@@ -563,3 +563,25 @@ func TestTheLeaderOnTheLastServerDoesNotPause(t *testing.T) {
 		}
 	}
 }
+
+// A request to pause is honoured at the next step boundary, once: the run pauses before the next step, the request is forgotten, a resume goes on, and the steps that were
+// done do not run again.
+func TestAPauseRequestStopsTheRunAtAStepBoundary(t *testing.T) {
+	f := newFake("10.0.0.1", "10.0.0.2", "10.0.0.3")
+	f.pause = true
+	r := newRig(t, f, nil)
+	got := r.run()
+	if got.State != task.Paused || !strings.Contains(got.Detail, "request of an administrator") || !strings.Contains(got.Detail, StepPreflight) {
+		t.Fatalf("%s %q", got.State, got.Detail)
+	}
+	if f.count("Preflight") != 0 || f.pause {
+		t.Errorf("the request was not consumed before the step: %v", f.calls())
+	}
+	r.resume()
+	if got := r.run(); got.State != task.Done {
+		t.Fatalf("%s %+v", got.State, got.Error)
+	}
+	if f.count("Preflight") != 1 || f.count("Install 10.0.0.1") != 1 {
+		t.Errorf("%v", f.calls())
+	}
+}
