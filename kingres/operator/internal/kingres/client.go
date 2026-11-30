@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/KingresDB/Kingres/kingres/operator/internal/formation"
@@ -106,7 +107,8 @@ func (c *Client) do(ctx context.Context, op, method, id, path string, o reqOpts,
 	if err != nil {
 		return nil, err
 	}
-	u.Path = "/api/v1" + path
+	p, q, _ := strings.Cut(path, "?")
+	u.Path, u.RawQuery = "/api/v1"+p, q
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), rd)
 	if err != nil {
 		return nil, err
@@ -311,3 +313,141 @@ func (c *Client) SetCaEscrow(ctx context.Context, id, bearer string, enabled boo
 }
 
 var _ formation.Kingres = (*Client)(nil)
+
+// ---------------------------------------------------------------------------
+// formation.Observer: what the controller reads, and the drain.
+
+// Servers lists the catalog with the status and the version of each server.
+func (c *Client) Servers(ctx context.Context, id, bearer string) ([]formation.ServerInfo, error) {
+	var l struct {
+		Items []struct {
+			ID            string  `json:"id"`
+			Address       string  `json:"address"`
+			Status        string  `json:"status"`
+			Version       *string `json:"version"`
+			ManagerLeader bool    `json:"isManagerLeader"`
+		} `json:"items"`
+	}
+	if _, err := c.do(ctx, "listServers", http.MethodGet, id, "/servers", reqOpts{bearer: bearer}, nil, &l); err != nil {
+		return nil, err
+	}
+	out := make([]formation.ServerInfo, 0, len(l.Items))
+	for _, s := range l.Items {
+		si := formation.ServerInfo{ID: s.ID, Address: s.Address, Status: s.Status, ManagerLeader: s.ManagerLeader}
+		if s.Version != nil {
+			si.Version = *s.Version
+		}
+		out = append(out, si)
+	}
+	return out, nil
+}
+
+// OpenAlerts counts the open alerts by severity (at most 5000 are read).
+func (c *Client) OpenAlerts(ctx context.Context, id, bearer string) (critical, warning int, err error) {
+	cursor := ""
+	for page := 0; page < 10; page++ {
+		q := "/alerts?state=open&limit=500"
+		if cursor != "" {
+			q += "&cursor=" + url.QueryEscape(cursor)
+		}
+		var p struct {
+			Items []struct {
+				Severity string `json:"severity"`
+			} `json:"items"`
+			Next *string `json:"nextCursor"`
+		}
+		if _, err := c.do(ctx, "listAlerts", http.MethodGet, id, q, reqOpts{bearer: bearer}, nil, &p); err != nil {
+			return 0, 0, err
+		}
+		for _, a := range p.Items {
+			switch a.Severity {
+			case "critical":
+				critical++
+			case "warning":
+				warning++
+			}
+		}
+		if p.Next == nil || *p.Next == "" {
+			break
+		}
+		cursor = *p.Next
+	}
+	return critical, warning, nil
+}
+
+// Activity reads the state of the failover and of the rebalance.
+func (c *Client) Activity(ctx context.Context, id, bearer string) (formation.Activity, error) {
+	var f, r struct {
+		State string `json:"state"`
+	}
+	if _, err := c.do(ctx, "getFailoverStatus", http.MethodGet, id, "/failover", reqOpts{bearer: bearer}, nil, &f); err != nil {
+		return formation.Activity{}, err
+	}
+	if _, err := c.do(ctx, "getRebalanceStatus", http.MethodGet, id, "/rebalance", reqOpts{bearer: bearer}, nil, &r); err != nil {
+		return formation.Activity{}, err
+	}
+	return formation.Activity{Failover: f.State, Rebalance: r.State}, nil
+}
+
+// AutoFailover reads whether automatic failover is on.
+func (c *Client) AutoFailover(ctx context.Context, id, bearer string) (bool, error) {
+	var s struct {
+		AutoFailover struct {
+			Enabled bool `json:"enabled"`
+		} `json:"autoFailover"`
+	}
+	if _, err := c.do(ctx, "getClusterSettings", http.MethodGet, id, "/settings/cluster", reqOpts{bearer: bearer}, nil, &s); err != nil {
+		return false, err
+	}
+	return s.AutoFailover.Enabled, nil
+}
+
+// CaEscrow reads the state of the CA key escrow.
+func (c *Client) CaEscrow(ctx context.Context, id, bearer string) (formation.EscrowInfo, error) {
+	var e struct {
+		Enabled  bool `json:"enabled"`
+		Complete bool `json:"complete"`
+	}
+	if _, err := c.do(ctx, "getCaEscrow", http.MethodGet, id, "/certificate-authority/escrow", reqOpts{bearer: bearer}, nil, &e); err != nil {
+		return formation.EscrowInfo{}, err
+	}
+	return formation.EscrowInfo{Enabled: e.Enabled, Complete: e.Complete}, nil
+}
+
+// PreviewDrain asks what a drain of a server would do and what stands in the way.
+func (c *Client) PreviewDrain(ctx context.Context, id, bearer, server string) (formation.DrainPreview, error) {
+	var p struct {
+		CanDrain bool `json:"canDrain"`
+		Blockers []struct {
+			Code   string `json:"code"`
+			Detail string `json:"detail"`
+		} `json:"blockers"`
+		LocalData []json.RawMessage `json:"localData"`
+	}
+	if _, err := c.do(ctx, "previewServerDrain", http.MethodGet, id, "/servers/"+url.PathEscape(server)+"/drain-preview", reqOpts{bearer: bearer}, nil, &p); err != nil {
+		var ae *APIError
+		if errors.As(err, &ae) && ae.Status == http.StatusConflict {
+			// The refusals of a drain that are decided before a task exists are 409s with a code.
+			return formation.DrainPreview{Blockers: []string{ae.Code + ": " + ae.Detail}}, nil
+		}
+		return formation.DrainPreview{}, err
+	}
+	out := formation.DrainPreview{CanDrain: p.CanDrain, LocalData: len(p.LocalData) > 0}
+	for _, b := range p.Blockers {
+		out.Blockers = append(out.Blockers, b.Code+": "+b.Detail)
+	}
+	return out, nil
+}
+
+// Drain starts the drain of a server with removeWhenDone and nothing else: the
+// acknowledgement of local data and of fewer replicas are the person's (K8).
+func (c *Client) Drain(ctx context.Context, id, bearer, server string) (int64, error) {
+	var t struct {
+		ID int64 `json:"id"`
+	}
+	_, err := c.do(ctx, "drainServer", http.MethodPost, id, "/servers/"+url.PathEscape(server)+"/drain", reqOpts{bearer: bearer},
+		map[string]any{"removeWhenDone": true}, &t)
+	return t.ID, err
+}
+
+var _ formation.Remote = (*Client)(nil)

@@ -356,7 +356,7 @@ func (f *Former) checkOwner(ctx context.Context, i int, sts StatefulSetInfo) err
 		f.sleep()
 	}
 	if err != nil {
-		return fmt.Errorf("pod %s does not exist: %w", f.podName(i), err)
+		return fmt.Errorf("%w: pod %s does not exist: %v", ErrNotReady, f.podName(i), err)
 	}
 	if sts.UID == "" || pod.OwnerUID != sts.UID {
 		return fmt.Errorf("%s: %w", pod.Name, ErrNotOwned)
@@ -374,7 +374,7 @@ func (f *Former) waitState(ctx context.Context, i int) (NodeState, error) {
 		last = err
 		f.sleep()
 	}
-	return NodeState{}, fmt.Errorf("server %s does not answer: %w", f.ServerID(i), last)
+	return NodeState{}, fmt.Errorf("%w: server %s does not answer: %v", ErrNotReady, f.ServerID(i), last)
 }
 
 func (f *Former) formationKey(ctx context.Context) (string, error) {
@@ -458,7 +458,7 @@ func (f *Former) waitSetup(ctx context.Context) (NodeState, error) {
 		}
 		f.sleep()
 	}
-	return NodeState{}, errors.New("the setup task of server 0 did not end in time")
+	return NodeState{}, fmt.Errorf("%w: the setup task of server 0 did not end in time", ErrNotReady)
 }
 
 // operatorSession makes the operator's account (13.1 step 4) and signs in as it.
@@ -538,7 +538,7 @@ func (f *Former) addServer(ctx context.Context, leader int, bearer string, i int
 		}
 		f.sleep()
 	}
-	return fmt.Errorf("the task adding %s did not end in time", id)
+	return fmt.Errorf("%w: the task adding %s did not end in time", ErrNotReady, id)
 }
 
 // applyInitial applies the settings of initial once, each recorded so that no
@@ -606,4 +606,52 @@ func NormalizePin(p string) string {
 		}
 	}
 	return p
+}
+
+// ErrNotReady is returned when the pods are not there or do not answer yet, or
+// a task has not ended: the caller waits and tries again (it is not a reason a
+// person must resolve).
+var ErrNotReady = errors.New("not ready yet")
+
+// ServerInfo is one server of the catalog as kingresd reports it.
+type ServerInfo struct {
+	ID            string
+	Address       string
+	Status        string // live, suspect, dead, draining, decommissioning, pendingRebalance
+	Version       string
+	ManagerLeader bool
+}
+
+// Activity says whether a failover or a rebalance is running.
+type Activity struct{ Failover, Rebalance string }
+
+// EscrowInfo is the state of the CA key escrow.
+type EscrowInfo struct{ Enabled, Complete bool }
+
+// DrainPreview is what a drain would do, and what stands in its way.
+type DrainPreview struct {
+	CanDrain bool
+	Blockers []string
+	// LocalData is true when ordinary tables would leave with the server and the
+	// drain needs acknowledgeLocalData, which the operator never gives.
+	LocalData bool
+}
+
+// Observer is what the controller reads and the one write it makes besides the
+// formation: it observes the cluster and drains a server that is to be removed.
+type Observer interface {
+	Servers(ctx context.Context, id, bearer string) ([]ServerInfo, error)
+	OpenAlerts(ctx context.Context, id, bearer string) (critical, warning int, err error)
+	Activity(ctx context.Context, id, bearer string) (Activity, error)
+	AutoFailover(ctx context.Context, id, bearer string) (bool, error)
+	CaEscrow(ctx context.Context, id, bearer string) (EscrowInfo, error)
+	PreviewDrain(ctx context.Context, id, bearer, server string) (DrainPreview, error)
+	// Drain starts a drain with removeWhenDone and nothing else.
+	Drain(ctx context.Context, id, bearer, server string) (int64, error)
+}
+
+// Remote is everything the controller needs of kingresd.
+type Remote interface {
+	Kingres
+	Observer
 }

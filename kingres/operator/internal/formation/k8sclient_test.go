@@ -18,7 +18,7 @@ func newKube(t *testing.T, h http.Handler) *KubeClient {
 	t.Helper()
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
-	c := cfg(3)
+	c := FakeConfig(3)
 	return &KubeClient{Base: srv.URL, HTTP: srv.Client(), Token: func() (string, error) { return "sa-token", nil }, Cfg: c}
 }
 
