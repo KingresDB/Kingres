@@ -37,14 +37,14 @@ show_failure_output() {
 
 # A passing command stays silent; a failed one has its output printed.
 check() {
-    local what="$1" out
+    local what="$1" check_output
     shift
-    if out="$("$@" 2>&1)"; then
+    if check_output="$("$@" 2>&1)"; then
         printf 'PASS  %s\n' "${what}"
         passed=$((passed + 1))
     else
         printf 'FAIL  %s\n' "${what}"
-        show_failure_output "${out}"
+        show_failure_output "${check_output}"
         failed=$((failed + 1))
     fi
 }
