@@ -4839,6 +4839,65 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/upgrade/uploads": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start the upload of one file of a release
+         * @description Added in 0.38.0 (phase 19, placeholder). For a cluster that cannot reach GitHub: the files of a release (the sums `kingres-SHA256SUMS`, its signed note `kingres-SHA256SUMS.note`, the manifest
+         *     `kingres-upgrade-<version>.json` and the package files of each platform's set) are sent one by one in chunks to the manager leader's store, the same shape as `createDataUpload`.
+         *     `fileName` is a plain name of a release file (letters, digits, dot, dash, underscore, plus); a file that the signed sums do not list is refused when the sums and the note have been
+         *     uploaded first (409 `upgrade_upload_order` when they are not there yet). `sha256`, when given, is checked when the last byte is in. The answer carries `chunkBytesMax` (at most 256 MiB, 64 MiB
+         *     offered) and `chunkAlign` (65536). 409 `transfer_quota_exceeded` when the declared size does not fit the quota of the store. A run uses one source: an upload and a fetch of the same
+         *     version do not mix. Audit event `createUpgradeUpload` (a chunk is not an event).
+         */
+        post: operations["createUpgradeUpload"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/upgrade/uploads/{uploadId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Identifier of an upload (added in 0.19.0), a decimal string. An upload of another role is 404. */
+                uploadId: components["parameters"]["UploadId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Read an upload of a release file
+         * @description Added in 0.38.0 (phase 19, placeholder). The state of the upload and the offset at which the next chunk must start, read from the staged file, so it is right after a crash. 404 for an upload that does not exist or was lost.
+         */
+        get: operations["getUpgradeUpload"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete an upload of a release file
+         * @description Added in 0.38.0 (phase 19, placeholder). Deletes the staged file and frees the reservation. 404 for an upload that does not exist; 409 `operation_in_progress` while a task uses it.
+         */
+        delete: operations["deleteUpgradeUpload"];
+        options?: never;
+        head?: never;
+        /**
+         * Send one chunk of an upload of a release file
+         * @description Added in 0.38.0 (phase 19, placeholder). Appends one chunk; the rules of `uploadDataChunk` apply: `x-streams: upload` (the body is streamed to the manager leader, a follower relays it), the header
+         *     `Upload-Offset` must equal the server's offset (409 `upload_offset_mismatch`), `Content-Length` is at most `chunkBytesMax` (413 `chunk_too_large`) and a multiple of 65536 unless the chunk is
+         *     the last. After the last chunk the server checks the SHA-256 of the file against the signed sums that were uploaded first (422 `upload_checksum_mismatch`; the upload is deleted); a file whose
+         *     name the sums do not list is refused at the creation. The answer is 204 with the new `Upload-Offset`.
+         */
+        patch: operations["uploadUpgradeChunk"];
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -4893,7 +4952,7 @@ export interface components {
          *     system database was stopped on purpose; start it with `startThisServerInstance`).
          * @enum {string}
          */
-        ProblemCode: "bad_request" | "validation_failed" | "unauthenticated" | "invalid_credentials" | "session_expired" | "csrf_token_invalid" | "forbidden" | "setup_token_invalid" | "not_found" | "method_not_allowed" | "conflict" | "already_exists" | "immutable_field" | "rebalance_in_progress" | "operation_in_progress" | "task_not_cancellable" | "last_admin" | "role_in_use" | "optimistic_lock_failed" | "no_replica_available" | "instance_already_running" | "instance_already_stopped" | "server_owns_buckets" | "server_hosts_map_group" | "last_server" | "server_group_not_empty" | "ledger_entry_pending" | "quorum_unavailable" | "system_database_stopped" | "unprocessable" | "sql_error" | "unsupported_operation" | "node_state_invalid" | "node_uninitialized" | "map_group_unavailable" | "leader_unavailable" | "rate_limited" | "service_unavailable" | "internal_error" | "certificate_revoked" | "certificate_authority_unavailable" | "internal_api_disabled" | "workbench_busy" | "config_parameter_unknown" | "config_parameter_managed" | "config_parameter_refused" | "config_level_not_allowed" | "config_value_below_floor" | "config_change_superseded" | "config_restart_order_conflict" | "nothing_pending" | "nothing_to_rebalance" | "rebalance_not_running" | "cluster_inconsistent" | "version_mismatch" | "failover_in_progress" | "group_degraded" | "insufficient_disk" | "no_receiving_server" | "replicas_cannot_be_kept" | "sharding_mode_in_use" | "schema_not_distributable" | "schema_pinned" | "schema_move_in_progress" | "bucket_busy" | "split_unsupported" | "failover_needs_decision" | "lease_settings_differ" | "ledger_not_published" | "origin_prefix_locked" | "signing_key_missing" | "last_signing_key" | "chain_not_diverged" | "table_not_eligible" | "extension_unavailable" | "extension_version_mismatch" | "sketch_hash_mismatch" | "extension_missing" | "conversion_refused" | "partition_policy_conflict" | "data_transfer_disabled" | "insecure_transport" | "transfer_quota_exceeded" | "upload_incomplete" | "upload_offset_mismatch" | "chunk_too_large" | "upload_checksum_mismatch" | "import_header_mismatch" | "import_ledger_policy" | "import_too_large" | "import_end_marker" | "export_untrusted_code" | "export_not_readable" | "large_objects_present" | "schema_unrecognised" | "archive_invalid" | "archive_incompatible" | "archive_statement_refused" | "ledger_restart_not_acknowledged" | "extension_not_listed" | "extension_refused" | "server_requirement_missing" | "extension_has_dependents" | "feature_locked" | "preload_rolled_back" | "cluster_upgrade_in_progress" | "upgrade_in_progress" | "upgrade_blocked" | "upgrade_check_unavailable" | "upgrade_fetch_unavailable" | "upgrade_not_consistent" | "key_withdrawn" | "statement_invalid" | "use_cancel_upgrade";
+        ProblemCode: "bad_request" | "validation_failed" | "unauthenticated" | "invalid_credentials" | "session_expired" | "csrf_token_invalid" | "forbidden" | "setup_token_invalid" | "not_found" | "method_not_allowed" | "conflict" | "already_exists" | "immutable_field" | "rebalance_in_progress" | "operation_in_progress" | "task_not_cancellable" | "last_admin" | "role_in_use" | "optimistic_lock_failed" | "no_replica_available" | "instance_already_running" | "instance_already_stopped" | "server_owns_buckets" | "server_hosts_map_group" | "last_server" | "server_group_not_empty" | "ledger_entry_pending" | "quorum_unavailable" | "system_database_stopped" | "unprocessable" | "sql_error" | "unsupported_operation" | "node_state_invalid" | "node_uninitialized" | "map_group_unavailable" | "leader_unavailable" | "rate_limited" | "service_unavailable" | "internal_error" | "certificate_revoked" | "certificate_authority_unavailable" | "internal_api_disabled" | "workbench_busy" | "config_parameter_unknown" | "config_parameter_managed" | "config_parameter_refused" | "config_level_not_allowed" | "config_value_below_floor" | "config_change_superseded" | "config_restart_order_conflict" | "nothing_pending" | "nothing_to_rebalance" | "rebalance_not_running" | "cluster_inconsistent" | "version_mismatch" | "failover_in_progress" | "group_degraded" | "insufficient_disk" | "no_receiving_server" | "replicas_cannot_be_kept" | "sharding_mode_in_use" | "schema_not_distributable" | "schema_pinned" | "schema_move_in_progress" | "bucket_busy" | "split_unsupported" | "failover_needs_decision" | "lease_settings_differ" | "ledger_not_published" | "origin_prefix_locked" | "signing_key_missing" | "last_signing_key" | "chain_not_diverged" | "table_not_eligible" | "extension_unavailable" | "extension_version_mismatch" | "sketch_hash_mismatch" | "extension_missing" | "conversion_refused" | "partition_policy_conflict" | "data_transfer_disabled" | "insecure_transport" | "transfer_quota_exceeded" | "upload_incomplete" | "upload_offset_mismatch" | "chunk_too_large" | "upload_checksum_mismatch" | "import_header_mismatch" | "import_ledger_policy" | "import_too_large" | "import_end_marker" | "export_untrusted_code" | "export_not_readable" | "large_objects_present" | "schema_unrecognised" | "archive_invalid" | "archive_incompatible" | "archive_statement_refused" | "ledger_restart_not_acknowledged" | "extension_not_listed" | "extension_refused" | "server_requirement_missing" | "extension_has_dependents" | "feature_locked" | "preload_rolled_back" | "cluster_upgrade_in_progress" | "upgrade_in_progress" | "upgrade_blocked" | "upgrade_check_unavailable" | "upgrade_fetch_unavailable" | "upgrade_not_consistent" | "key_withdrawn" | "statement_invalid" | "use_cancel_upgrade" | "upgrade_upload_order";
         /** @description One invalid field of a request. */
         ValidationIssue: {
             /** @description JSON Pointer (RFC 6901) to the invalid property of the request body, or the name of the invalid query or path parameter. */
@@ -8583,7 +8642,7 @@ export interface components {
          *     From 0.34.0 also `releaseMapGroupHold` (written by the local command `kingresd -release-map-hold`, which ends the hold of the primary of the map group on the server of the old leader when no server can: source `cli`, actor `system`, resource type `shardGroup`, resource id `0`; `details` name the lost server, the server the command ran on and the operating system user; `outcome` is `failure` when the command was refused after it began). From 0.35.0 also `installDatabaseExtension`, `updateDatabaseExtension`, `removeDatabaseExtension`, `planDatabaseExtensionSwitch`, `setPreloadLibraries` , `checkPreloadLibraries` and `planPreloadLibraries`; the entry names the extension, the versions and the libraries and never a statement.
          * @enum {string}
          */
-        AuditAction: "login" | "logout" | "loginFailed" | "setupTokenRejected" | "initCluster" | "joinCluster" | "updateThisServerSettings" | "restartThisServerInstance" | "stopThisServerInstance" | "startThisServerInstance" | "leaveCluster" | "addServer" | "updateServer" | "removeServer" | "failoverServer" | "abandonMapGroupBootstrap" | "releaseMapGroupHold" | "autoFailover" | "createServerGroup" | "deleteServerGroup" | "createDatabase" | "updateDatabase" | "dropDatabase" | "distributeTable" | "enableTableLedger" | "restorePreferredPrimaries" | "startRebalance" | "stopRebalance" | "cancelTask" | "createRole" | "updateRole" | "deleteRole" | "setRoleMemberships" | "setRoleClusterRoles" | "createGrant" | "revokeGrants" | "applyGrantTemplate" | "replaceNetworkAccess" | "updateClusterSettings" | "generateLedgerDigest" | "startLedgerVerification" | "executeQuery" | "acknowledgeAlert" | "renewServerCertificates" | "revokeServerCertificates" | "certificateRenewed" | "certificateRenewalFailed" | "cancelStatement" | "leaseLost" | "leaseFenced" | "leaseAcquired" | "standbyCreated" | "standbyRemoved" | "standbyRebuilt" | "standbyInstanceStarted" | "standbyInstanceRemoved" | "standbyInstanceRebuilt" | "synchronousStandbyNamesChanged" | "replicationSlotDropped" | "applyConfigChange" | "revertConfigChange" | "restartPendingInstances" | "resetAutoFailoverCounter" | "failoverGroupStarted" | "failoverGroupPromoted" | "failoverGroupFailed" | "oldPrimaryRebuilt" | "updateLedgerSettings" | "createLedgerSigningKey" | "retireLedgerSigningKey" | "revokeLedgerSigningKey" | "createLedgerAnchorTarget" | "updateLedgerAnchorTarget" | "deleteLedgerAnchorTarget" | "testLedgerAnchorTarget" | "anchorLedgerNow" | "retryLedgerAnchor" | "createLedgerBundle" | "registerLedgerClientKey" | "revokeLedgerClientKey" | "setTableSignaturePolicy" | "upgradeLedgerExtension" | "acknowledgeLedgerDivergence" | "previewTableChange" | "undistributeTable" | "alterTableDistribution" | "createTablePartition" | "attachTablePartition" | "detachTablePartition" | "dropTablePartition" | "drainServer" | "splitBucket" | "previewBucketSplit" | "distributeSchema" | "undistributeSchema" | "moveSchema" | "configureApproximateAggregates" | "setTableStorage" | "setPartitionStorage" | "putPartitionPolicy" | "deletePartitionPolicy" | "runPartitionPolicy" | "exportTable" | "importTable" | "createDataUpload" | "deleteDataUpload" | "downloadDataExport" | "deleteDataExport" | "exportDatabase" | "validateDatabaseArchive" | "importDatabase" | "dataTransfer.completed" | "dataTransfer.purged" | "setCaEscrow" | "rotateCaEscrow" | "installDatabaseExtension" | "updateDatabaseExtension" | "removeDatabaseExtension" | "planDatabaseExtensionSwitch" | "setPreloadLibraries" | "checkPreloadLibraries" | "planPreloadLibraries" | "getUpgradePreflight" | "updateUpgradeSettings" | "checkUpgrade" | "fetchUpgradeRelease" | "startUpgrade" | "pauseUpgrade" | "resumeUpgrade" | "cancelUpgrade" | "declareUpgradeConsistent" | "restoreUpgradePrimaries" | "addUpgradeKey" | "retireUpgradeKey";
+        AuditAction: "login" | "logout" | "loginFailed" | "setupTokenRejected" | "initCluster" | "joinCluster" | "updateThisServerSettings" | "restartThisServerInstance" | "stopThisServerInstance" | "startThisServerInstance" | "leaveCluster" | "addServer" | "updateServer" | "removeServer" | "failoverServer" | "abandonMapGroupBootstrap" | "releaseMapGroupHold" | "autoFailover" | "createServerGroup" | "deleteServerGroup" | "createDatabase" | "updateDatabase" | "dropDatabase" | "distributeTable" | "enableTableLedger" | "restorePreferredPrimaries" | "startRebalance" | "stopRebalance" | "cancelTask" | "createRole" | "updateRole" | "deleteRole" | "setRoleMemberships" | "setRoleClusterRoles" | "createGrant" | "revokeGrants" | "applyGrantTemplate" | "replaceNetworkAccess" | "updateClusterSettings" | "generateLedgerDigest" | "startLedgerVerification" | "executeQuery" | "acknowledgeAlert" | "renewServerCertificates" | "revokeServerCertificates" | "certificateRenewed" | "certificateRenewalFailed" | "cancelStatement" | "leaseLost" | "leaseFenced" | "leaseAcquired" | "standbyCreated" | "standbyRemoved" | "standbyRebuilt" | "standbyInstanceStarted" | "standbyInstanceRemoved" | "standbyInstanceRebuilt" | "synchronousStandbyNamesChanged" | "replicationSlotDropped" | "applyConfigChange" | "revertConfigChange" | "restartPendingInstances" | "resetAutoFailoverCounter" | "failoverGroupStarted" | "failoverGroupPromoted" | "failoverGroupFailed" | "oldPrimaryRebuilt" | "updateLedgerSettings" | "createLedgerSigningKey" | "retireLedgerSigningKey" | "revokeLedgerSigningKey" | "createLedgerAnchorTarget" | "updateLedgerAnchorTarget" | "deleteLedgerAnchorTarget" | "testLedgerAnchorTarget" | "anchorLedgerNow" | "retryLedgerAnchor" | "createLedgerBundle" | "registerLedgerClientKey" | "revokeLedgerClientKey" | "setTableSignaturePolicy" | "upgradeLedgerExtension" | "acknowledgeLedgerDivergence" | "previewTableChange" | "undistributeTable" | "alterTableDistribution" | "createTablePartition" | "attachTablePartition" | "detachTablePartition" | "dropTablePartition" | "drainServer" | "splitBucket" | "previewBucketSplit" | "distributeSchema" | "undistributeSchema" | "moveSchema" | "configureApproximateAggregates" | "setTableStorage" | "setPartitionStorage" | "putPartitionPolicy" | "deletePartitionPolicy" | "runPartitionPolicy" | "exportTable" | "importTable" | "createDataUpload" | "deleteDataUpload" | "downloadDataExport" | "deleteDataExport" | "exportDatabase" | "validateDatabaseArchive" | "importDatabase" | "dataTransfer.completed" | "dataTransfer.purged" | "setCaEscrow" | "rotateCaEscrow" | "installDatabaseExtension" | "updateDatabaseExtension" | "removeDatabaseExtension" | "planDatabaseExtensionSwitch" | "setPreloadLibraries" | "checkPreloadLibraries" | "planPreloadLibraries" | "getUpgradePreflight" | "updateUpgradeSettings" | "checkUpgrade" | "fetchUpgradeRelease" | "startUpgrade" | "pauseUpgrade" | "resumeUpgrade" | "cancelUpgrade" | "declareUpgradeConsistent" | "restoreUpgradePrimaries" | "addUpgradeKey" | "retireUpgradeKey" | "createUpgradeUpload" | "deleteUpgradeUpload";
         /** @description The escrow of the key of the cluster certificate authority (0.26.0). */
         CaEscrowStatus: {
             /** @description Whether the leader keeps sealed copies of the CA key on the servers that can become leader. */
@@ -11117,6 +11176,39 @@ export interface components {
         RetireUpgradeKeyRequest: {
             /** @description The retirement statement of the project */
             statement: string;
+        };
+        CreateUpgradeUploadRequest: {
+            /** @description A plain name of a file of a release. */
+            fileName: string;
+            /**
+             * Format: int64
+             * @description The size of the file (at most 1 GiB
+             */
+            sizeBytes: number;
+            /** @description The SHA-256 of the file */
+            sha256?: string;
+        };
+        UpgradeUpload: {
+            /** @description A decimal string. */
+            uploadId: string;
+            /** @enum {string} */
+            state: "receiving" | "complete";
+            fileName: string;
+            /** Format: int64 */
+            sizeBytes: number;
+            /**
+             * Format: int64
+             * @description The offset at which the next chunk must start.
+             */
+            offset: number;
+            /** Format: int64 */
+            chunkBytesMax: number;
+            /** Format: int64 */
+            chunkAlign: number;
+            /** @description Set once the upload is complete. */
+            sha256?: string | null;
+            /** Format: date-time */
+            expiresAt?: string;
         };
     };
     responses: {
@@ -17745,6 +17837,133 @@ export interface operations {
             404: components["responses"]["NotFound"];
             405: components["responses"]["MethodNotAllowed"];
             409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    createUpgradeUpload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateUpgradeUploadRequest"];
+            };
+        };
+        responses: {
+            /** @description The upload, at offset 0. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpgradeUpload"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getUpgradeUpload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Identifier of an upload (added in 0.19.0), a decimal string. An upload of another role is 404. */
+                uploadId: components["parameters"]["UploadId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The upload. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpgradeUpload"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    deleteUpgradeUpload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Identifier of an upload (added in 0.19.0), a decimal string. An upload of another role is 404. */
+                uploadId: components["parameters"]["UploadId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The upload was deleted. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    uploadUpgradeChunk: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description The offset of the first byte of the chunk; it must equal the offset the server holds (409 `upload_offset_mismatch` otherwise). */
+                "Upload-Offset": components["parameters"]["UploadOffset"];
+            };
+            path: {
+                /** @description Identifier of an upload (added in 0.19.0), a decimal string. An upload of another role is 404. */
+                uploadId: components["parameters"]["UploadId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description The chunk was stored. `Upload-Offset` is the next offset. */
+            204: {
+                headers: {
+                    /** @description The offset at which the next chunk must start. */
+                    "Upload-Offset"?: number;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["UploadOffsetMismatch"];
+            413: components["responses"]["ChunkTooLarge"];
             422: components["responses"]["UnprocessableEntity"];
             503: components["responses"]["ServiceUnavailable"];
         };

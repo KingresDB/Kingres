@@ -531,3 +531,35 @@ func TestTheInputIsValidated(t *testing.T) {
 		t.Error("an invalid input was submitted")
 	}
 }
+
+// A failover that moved the leader onto a server that is installed before the others pauses the run once, with the reason, and goes on after a resume.
+func TestTheLeaderOnAnEarlyServerPausesOnce(t *testing.T) {
+	f := newFake("10.0.0.1", "10.0.0.2", "10.0.0.3")
+	f.leader = "10.0.0.2"
+	r := newRig(t, f, nil)
+	got := r.run()
+	if got.State != task.Paused || !strings.Contains(got.Detail, "manager leader") || !strings.Contains(got.Detail, "10.0.0.2") {
+		t.Fatalf("%s %q", got.State, got.Detail)
+	}
+	if f.count("Install 10.0.0.1") != 1 || f.count("Install 10.0.0.2") != 0 {
+		t.Errorf("%v", f.calls())
+	}
+	r.resume()
+	if got := r.run(); got.State != task.Done {
+		t.Fatalf("%s %+v %q", got.State, got.Error, got.Detail)
+	}
+	if f.count("Install 10.0.0.2") != 1 {
+		t.Errorf("%v", f.calls())
+	}
+}
+
+// The leader on the last server (the normal case) and a leader that is on no server of the run never pause.
+func TestTheLeaderOnTheLastServerDoesNotPause(t *testing.T) {
+	for _, leader := range []string{"10.0.0.3", "10.9.9.9", ""} {
+		f := newFake("10.0.0.1", "10.0.0.2", "10.0.0.3")
+		f.leader = leader
+		if got := newRig(t, f, nil).run(); got.State != task.Done {
+			t.Errorf("leader %q: %s %+v", leader, got.State, got.Error)
+		}
+	}
+}

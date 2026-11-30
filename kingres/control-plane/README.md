@@ -469,7 +469,7 @@ and "Results of the spikes and changes made by the code (phase 14c)").
 The server implements revision **0.35.0** of the contract (192 operations, 153
 paths). "Real" means the operation works against PostgreSQL or the local node
 state. An operation that a server does not implement answers, after authentication, CSRF and role checks,
-**HTTP 422 with `code: unsupported_operation`**, which every authenticated operation lists. **192 of 208 operations are real; 16 answer "not yet".** The one exception inside an operation is the check `anchors` of `startLedgerVerification`, which answers 422 `unsupported_operation`.
+**HTTP 422 with `code: unsupported_operation`**, which every authenticated operation lists. **192 of 212 operations are real; 20 answer "not yet".** The one exception inside an operation is the check `anchors` of `startLedgerVerification`, which answers 422 `unsupported_operation`.
 
 | Tag | Real | Not yet |
 |---|---|---|
@@ -497,7 +497,7 @@ state. An operation that a server does not implement answers, after authenticati
 | Settings | `getClusterSettings`, `updateClusterSettings`, `resetAutoFailoverCounter` |  |
 | Network access | `getNetworkAccess`, `replaceNetworkAccess` |  |
 | Data transfer | `exportTable`, `importTable`, `createDataUpload`, `getDataUpload`, `uploadDataChunk`, `deleteDataUpload`, `listDataExports`, `getDataExport`, `downloadDataExport`, `deleteDataExport`, `exportDatabase`, `validateDatabaseArchive`, `importDatabase` |  |
-| Upgrade (0.38.0, placeholder) |  | `getUpgradeStatus`, `getUpgradeSettings`, `updateUpgradeSettings`, `checkUpgrade`, `listUpgradeReleases`, `fetchUpgradeRelease`, `getUpgradePreflight`, `startUpgrade`, `pauseUpgrade`, `resumeUpgrade`, `cancelUpgrade`, `declareUpgradeConsistent`, `restoreUpgradePrimaries`, `listUpgradeKeys`, `addUpgradeKey`, `retireUpgradeKey` |
+| Upgrade (0.38.0, placeholder) |  | `getUpgradeStatus`, `getUpgradeSettings`, `updateUpgradeSettings`, `checkUpgrade`, `listUpgradeReleases`, `fetchUpgradeRelease`, `getUpgradePreflight`, `startUpgrade`, `pauseUpgrade`, `resumeUpgrade`, `cancelUpgrade`, `declareUpgradeConsistent`, `restoreUpgradePrimaries`, `listUpgradeKeys`, `addUpgradeKey`, `retireUpgradeKey`, `createUpgradeUpload`, `getUpgradeUpload`, `uploadUpgradeChunk`, `deleteUpgradeUpload` |
 | Setup | `initCluster`, `joinCluster`, `getNodeState`, `checkSetupToken` |  |
 | Tasks | `listTasks`, `getTask`, `cancelTask` |  |
 | This server | `getThisServer`, `listThisServerInstances`, `getThisServerInstance`, `restartThisServerInstance`, `listThisServerLogs`, `getThisServerResources`, `startThisServerInstance`, `stopThisServerInstance`, `leaveCluster`, `getThisServerSettings`, `updateThisServerSettings` |  |

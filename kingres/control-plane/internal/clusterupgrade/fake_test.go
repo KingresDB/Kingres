@@ -41,6 +41,7 @@ type fake struct {
 	display bool
 	finalErr,
 	routingErr error
+	leader string // the server of the manager leader now; leaderAfter changes it after n asks
 	mixed  bool
 	target string
 }
@@ -199,6 +200,13 @@ func (f *fake) Observe(_ context.Context, s Server) (Health, error) {
 		f.health[s.ID] = q[1:]
 	}
 	return h, nil
+}
+
+func (f *fake) LeaderServer(context.Context) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.log = append(f.log, "Leader")
+	return f.leader, nil
 }
 
 func (f *fake) MigrateSystem(context.Context) (int, error) {

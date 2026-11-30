@@ -555,6 +555,13 @@ const entries: Record<ProblemCode, Entry> = {
       'An upgrade is ended with the cancel of the upgrade, which asks for the version to be typed.',
     withDetail: false,
   },
+  upgrade_upload_order: {
+    tone: 'warning',
+    heading: 'Upload the sums and the note first',
+    message:
+      'The sums file and its signed note come first, so that the server can tell which files belong to the release.',
+    withDetail: false,
+  },
   transfer_quota_exceeded: {
     tone: 'warning',
     heading: 'The staging area is full',

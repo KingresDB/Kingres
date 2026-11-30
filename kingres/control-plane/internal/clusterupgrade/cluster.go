@@ -112,6 +112,8 @@ type Cluster interface {
 	// Install asks the helper of the server to install the set under the key. It may return before the install ends, or fail with a transport error when the helper
 	// restarts the very kingresd that asks (the leader's own server); the step then asks InstallStatus.
 	Install(ctx context.Context, s Server, key string) error
+	// LeaderServer returns the id of the server that holds the manager leader now (it moves with a failover of group 0).
+	LeaderServer(ctx context.Context) (string, error)
 	// Observe reads the health of the server, directly.
 	Observe(ctx context.Context, s Server) (Health, error)
 

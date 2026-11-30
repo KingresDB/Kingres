@@ -46,6 +46,13 @@ func fileSHA256(f *os.File) (string, error) {
 // server reports, up to three times in a row; resume continues an upload
 // that was made before.
 func (c *Ctx) uploadFile(path, purpose, resume string) (string, error) {
+	return c.uploadVia(path, purpose, resume, uploadOps{create: "createDataUpload", get: "getDataUpload", chunk: "uploadDataChunk"})
+}
+
+// uploadOps names the three operations of an upload: the data uploads of phase 14a and the uploads of release files of phase 19 have the same shape.
+type uploadOps struct{ create, get, chunk string }
+
+func (c *Ctx) uploadVia(path, purpose, resume string, ops uploadOps) (string, error) {
 	f, err := os.Open(path) //nolint:gosec // the operator names the file
 	if err != nil {
 		return "", exitf(ExitFailure, "%v", err)
@@ -64,7 +71,7 @@ func (c *Ctx) uploadFile(path, purpose, resume string) (string, error) {
 	}
 	var up dataUpload
 	if resume != "" {
-		resp, err := cl.Call(c.Ctx, "getDataUpload", Request{Path: map[string]string{"uploadId": resume}})
+		resp, err := cl.Call(c.Ctx, ops.get, Request{Path: map[string]string{"uploadId": resume}})
 		if err != nil {
 			return "", c.problem(err)
 		}
@@ -79,7 +86,11 @@ func (c *Ctx) uploadFile(path, purpose, resume string) (string, error) {
 		if err != nil {
 			return "", exitf(ExitFailure, "reading %s: %v", path, err)
 		}
-		resp, err := cl.Call(c.Ctx, "createDataUpload", Request{Body: map[string]any{"purpose": purpose, "sizeBytes": st.Size(), "fileName": filepath.Base(path), "sha256": sum}})
+		body := map[string]any{"sizeBytes": st.Size(), "fileName": filepath.Base(path), "sha256": sum}
+		if purpose != "" {
+			body["purpose"] = purpose
+		}
+		resp, err := cl.Call(c.Ctx, ops.create, Request{Body: body})
 		if err != nil {
 			return "", c.problem(err)
 		}
@@ -108,7 +119,7 @@ func (c *Ctx) uploadFile(path, purpose, resume string) (string, error) {
 		if st.Size()-offset < n {
 			n = st.Size() - offset
 		}
-		resp, err := cl.Do(c.Ctx, "uploadDataChunk", Request{
+		resp, err := cl.Do(c.Ctx, ops.chunk, Request{
 			Path:          map[string]string{"uploadId": up.UploadID},
 			Stream:        io.NewSectionReader(f, offset, n),
 			ContentLength: n,
@@ -142,7 +153,7 @@ func (c *Ctx) uploadFile(path, purpose, resume string) (string, error) {
 		}
 		c.Infof("chunk at %d failed (%v); asking the server where it is (%d of %d)", offset, err, failures, maxChunkFailures)
 		// Ask the server where it is and go on from there.
-		r2, gerr := cl.Call(c.Ctx, "getDataUpload", Request{Path: map[string]string{"uploadId": up.UploadID}})
+		r2, gerr := cl.Call(c.Ctx, ops.get, Request{Path: map[string]string{"uploadId": up.UploadID}})
 		if gerr != nil {
 			return up.UploadID, c.problem(gerr)
 		}

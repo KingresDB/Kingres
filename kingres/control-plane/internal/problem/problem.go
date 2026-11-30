@@ -161,6 +161,7 @@ const (
 	KeyWithdrawn             Code = "key_withdrawn"
 	StatementInvalid         Code = "statement_invalid"
 	UseCancelUpgrade         Code = "use_cancel_upgrade"
+	UpgradeUploadOrder       Code = "upgrade_upload_order"
 )
 
 // FieldError is one entry of the "errors" extension (schema ValidationIssue).
@@ -341,6 +342,7 @@ var specs = map[Code]struct {
 	KeyWithdrawn:                    {409, "The release key was withdrawn", "key-withdrawn"},
 	StatementInvalid:                {422, "The statement is not valid", "statement-invalid"},
 	UseCancelUpgrade:                {422, "An upgrade is ended with cancelUpgrade", "use-cancel-upgrade"},
+	UpgradeUploadOrder:              {409, "The sums and the note come first", "upgrade-upload-order"},
 }
 
 // New returns a Problem for the code with the standard status, title and

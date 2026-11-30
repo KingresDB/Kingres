@@ -18,6 +18,7 @@ interface UpgradeState {
   state: 'none' | 'mixed'
   target?: string
   keys: S['UpgradeKey'][]
+  uploads: S['UpgradeUpload'][]
 }
 
 const states = new WeakMap<MockState, UpgradeState>()
@@ -30,6 +31,7 @@ function upgradeOf(s: MockState): UpgradeState {
       checked: false,
       state: 'none',
       keys: [{ fingerprint: 'a'.repeat(64), state: 'trusted', endorsed: true }],
+      uploads: [],
     }
     states.set(s, u)
   }
@@ -194,6 +196,49 @@ export function upgradeHandlers(): Partial<Record<OperationId, Handler>> {
           apply: () => undefined,
         }),
       ),
+    createUpgradeUpload: (c) => {
+      const b = (c.body ?? {}) as S['CreateUpgradeUploadRequest']
+      if (typeof b.fileName !== 'string' || !/^[A-Za-z0-9_+][A-Za-z0-9._+-]*$/.test(b.fileName))
+        throw validationFailed([{ field: '/fileName', message: 'A plain file name.' }])
+      const u = upgradeOf(c.s)
+      if (
+        b.fileName !== 'kingres-SHA256SUMS' &&
+        b.fileName !== 'kingres-SHA256SUMS.note' &&
+        !u.uploads.some((x) => x.fileName === 'kingres-SHA256SUMS.note')
+      )
+        throw problem('upgrade_upload_order')
+      const up: S['UpgradeUpload'] = {
+        uploadId: String(u.uploads.length + 1),
+        state: 'receiving',
+        fileName: b.fileName,
+        sizeBytes: b.sizeBytes,
+        offset: 0,
+        chunkBytesMax: 67108864,
+        chunkAlign: 65536,
+        sha256: null,
+      }
+      u.uploads.push(up)
+      return { status: 201, body: up }
+    },
+    getUpgradeUpload: (c) => {
+      const up = upgradeOf(c.s).uploads.find((x) => x.uploadId === c.params.uploadId)
+      if (!up) throw problem('not_found', 'No such upload.')
+      return ok(up)
+    },
+    uploadUpgradeChunk: (c) => {
+      const up = upgradeOf(c.s).uploads.find((x) => x.uploadId === c.params.uploadId)
+      if (!up) throw problem('not_found', 'No such upload.')
+      up.offset = up.sizeBytes
+      up.state = 'complete'
+      return { status: 204, headers: { 'Upload-Offset': String(up.offset) } }
+    },
+    deleteUpgradeUpload: (c) => {
+      const u = upgradeOf(c.s)
+      if (!u.uploads.some((x) => x.uploadId === c.params.uploadId))
+        throw problem('not_found', 'No such upload.')
+      u.uploads = u.uploads.filter((x) => x.uploadId !== c.params.uploadId)
+      return { status: 204 }
+    },
     listUpgradeKeys: (c) => ok({ items: upgradeOf(c.s).keys }),
     addUpgradeKey: (c) => {
       const b = (c.body ?? {}) as S['AddUpgradeKeyRequest']

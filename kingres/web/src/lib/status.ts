@@ -542,6 +542,8 @@ export const AUDIT_ACTION_LABEL: Record<AuditAction, string> = {
   restoreUpgradePrimaries: 'Restore the preferred primaries after an upgrade',
   addUpgradeKey: 'Add a release key',
   retireUpgradeKey: 'Retire a release key',
+  createUpgradeUpload: 'Upload a release file',
+  deleteUpgradeUpload: 'Delete an upload of a release file',
 }
 
 /** The words for an audit action; an action from a newer server is shown as sent. */

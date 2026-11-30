@@ -420,8 +420,8 @@ Tag `Extensions`: fourteen operations for phase 15 (`kingres/docs/design/extensi
 ### 0.38.0
 
 Placeholder revision of phase 19, the upgrade of a cluster from the console (`kingres/docs/design/cluster-upgrade-phase19.md`, ADR 0038 and 0039). The number is a placeholder: 0.36.0 and 0.37.0 belong to other lines of work and the
-number is renumbered when this revision merges. Summary for the panel: 16 operations added (208 operations, 167 paths); two task kinds, nine problem codes, five alert kinds and twelve audit actions added; **no change that is not additive**.
-Four operations of the design (the chunked upload of files for a cluster that cannot reach GitHub) are not in this revision; they follow with the store.
+number is renumbered when this revision merges. Summary for the panel: 20 operations added (212 operations, 169 paths); two task kinds, ten problem codes, five alert kinds and fourteen audit actions added; **no change that is not additive**.
+The four operations of the chunked upload of release files (for a cluster that cannot reach GitHub) are in this revision: `createUpgradeUpload`, `getUpgradeUpload`, `uploadUpgradeChunk` (`x-streams: upload`, the third streaming operation) and `deleteUpgradeUpload`; the problem code `upgrade_upload_order` says that the sums and the note must be uploaded first.
 
 #### Breaking
 
@@ -429,8 +429,8 @@ None.
 
 #### Additive
 
-- Tag `Upgrade` with `getUpgradeStatus`, `getUpgradeSettings`, `updateUpgradeSettings`, `checkUpgrade`, `listUpgradeReleases`, `fetchUpgradeRelease`, `getUpgradePreflight`, `startUpgrade`, `pauseUpgrade`, `resumeUpgrade`, `cancelUpgrade`,
-  `declareUpgradeConsistent`, `restoreUpgradePrimaries`, `listUpgradeKeys`, `addUpgradeKey` and `retireUpgradeKey`. Administrators change; read-only users read; `kingres_ops` reads and does no more.
+- Tag `Upgrade` with `createUpgradeUpload`, `getUpgradeUpload`, `uploadUpgradeChunk`, `deleteUpgradeUpload` (chunked upload) and `getUpgradeStatus`, `getUpgradeSettings`, `updateUpgradeSettings`, `checkUpgrade`, `listUpgradeReleases`, `fetchUpgradeRelease`, `getUpgradePreflight`, `startUpgrade`, `pauseUpgrade`, `resumeUpgrade`, `cancelUpgrade`,
+  `declareUpgradeConsistent`, `restoreUpgradePrimaries`, `listUpgradeKeys`, `addUpgradeKey` and `retireUpgradeKey`. Administrators change; read-only users read; `kingres_ops` reads and does no more. `AuditAction` also has `createUpgradeUpload` and `deleteUpgradeUpload`.
 - `TaskKind` has `cluster.upgrade` and `upgrade.fetch` (subject type `cluster`). `cancelTask` refuses `cluster.upgrade` with 422 `use_cancel_upgrade` (a description change of an operation, no new field).
 - `ProblemCode` has `cluster_upgrade_in_progress`, `upgrade_in_progress`, `upgrade_blocked`, `upgrade_check_unavailable`, `upgrade_fetch_unavailable`, `upgrade_not_consistent`, `key_withdrawn`, `statement_invalid` and `use_cancel_upgrade`.
 - `AlertKind` has `upgradeAvailable`, `upgradeStopped`, `releaseKeyPending`, `upgradeHelperMissing` and `clusterMixed`. `AuditAction` has the operation ids `updateUpgradeSettings`, `checkUpgrade`, `fetchUpgradeRelease`, `getUpgradePreflight`,

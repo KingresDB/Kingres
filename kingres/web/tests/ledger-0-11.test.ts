@@ -142,8 +142,8 @@ describe('words of 0.11.0', () => {
     }
   })
 
-  it('the 28 operations are in the contract: 208 in all (0.38.0, with the 16 of phase 19)', () => {
-    expect(Object.keys(operations)).toHaveLength(208)
+  it('the 28 operations are in the contract: 212 in all (0.38.0, with the 20 of phase 19)', () => {
+    expect(Object.keys(operations)).toHaveLength(212)
     for (const a of NEW_ACTIONS) expect(a in operations, a).toBe(true)
   })
 })

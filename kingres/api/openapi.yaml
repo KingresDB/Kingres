@@ -6881,6 +6881,109 @@ paths:
         '409': { $ref: '#/components/responses/Conflict' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /upgrade/uploads:
+    post:
+      operationId: createUpgradeUpload
+      summary: Start the upload of one file of a release
+      description: |
+        Added in 0.38.0 (phase 19, placeholder). For a cluster that cannot reach GitHub: the files of a release (the sums `kingres-SHA256SUMS`, its signed note `kingres-SHA256SUMS.note`, the manifest
+        `kingres-upgrade-<version>.json` and the package files of each platform's set) are sent one by one in chunks to the manager leader's store, the same shape as `createDataUpload`.
+        `fileName` is a plain name of a release file (letters, digits, dot, dash, underscore, plus); a file that the signed sums do not list is refused when the sums and the note have been
+        uploaded first (409 `upgrade_upload_order` when they are not there yet). `sha256`, when given, is checked when the last byte is in. The answer carries `chunkBytesMax` (at most 256 MiB, 64 MiB
+        offered) and `chunkAlign` (65536). 409 `transfer_quota_exceeded` when the declared size does not fit the quota of the store. A run uses one source: an upload and a fetch of the same
+        version do not mix. Audit event `createUpgradeUpload` (a chunk is not an event).
+      tags: [Upgrade]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateUpgradeUploadRequest' }
+            examples:
+              sums: { value: { fileName: kingres-SHA256SUMS, sizeBytes: 1024 } }
+      responses:
+        '201':
+          description: The upload, at offset 0.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UpgradeUpload' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /upgrade/uploads/{uploadId}:
+    parameters:
+      - $ref: '#/components/parameters/UploadId'
+    get:
+      operationId: getUpgradeUpload
+      summary: Read an upload of a release file
+      description: Added in 0.38.0 (phase 19, placeholder). The state of the upload and the offset at which the next chunk must start, read from the staged file, so it is right after a crash. 404 for an upload that does not exist or was lost.
+      tags: [Upgrade]
+      x-required-role: kingres_admin
+      responses:
+        '200':
+          description: The upload.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UpgradeUpload' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+    patch:
+      operationId: uploadUpgradeChunk
+      summary: Send one chunk of an upload of a release file
+      description: |
+        Added in 0.38.0 (phase 19, placeholder). Appends one chunk; the rules of `uploadDataChunk` apply: `x-streams: upload` (the body is streamed to the manager leader, a follower relays it), the header
+        `Upload-Offset` must equal the server's offset (409 `upload_offset_mismatch`), `Content-Length` is at most `chunkBytesMax` (413 `chunk_too_large`) and a multiple of 65536 unless the chunk is
+        the last. After the last chunk the server checks the SHA-256 of the file against the signed sums that were uploaded first (422 `upload_checksum_mismatch`; the upload is deleted); a file whose
+        name the sums do not list is refused at the creation. The answer is 204 with the new `Upload-Offset`.
+      tags: [Upgrade]
+      x-required-role: kingres_admin
+      x-streams: upload
+      parameters:
+        - $ref: '#/components/parameters/UploadOffset'
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary, description: The bytes of the chunk. }
+      responses:
+        '204':
+          description: The chunk was stored. `Upload-Offset` is the next offset.
+          headers:
+            Upload-Offset:
+              description: The offset at which the next chunk must start.
+              schema: { type: integer, format: int64, minimum: 0 }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/UploadOffsetMismatch' }
+        '413': { $ref: '#/components/responses/ChunkTooLarge' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+    delete:
+      operationId: deleteUpgradeUpload
+      summary: Delete an upload of a release file
+      description: Added in 0.38.0 (phase 19, placeholder). Deletes the staged file and frees the reservation. 404 for an upload that does not exist; 409 `operation_in_progress` while a task uses it.
+      tags: [Upgrade]
+      x-required-role: kingres_admin
+      responses:
+        '204': { description: The upload was deleted. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
 components:
   securitySchemes:
     sessionCookie:
@@ -7766,6 +7869,7 @@ components:
         - key_withdrawn
         - statement_invalid
         - use_cancel_upgrade
+        - upgrade_upload_order
     ValidationIssue:
       type: object
       description: One invalid field of a request.
@@ -13302,6 +13406,8 @@ components:
         - restoreUpgradePrimaries
         - addUpgradeKey
         - retireUpgradeKey
+        - createUpgradeUpload
+        - deleteUpgradeUpload
     CaEscrowStatus:
       type: object
       description: The escrow of the key of the cluster certificate authority (0.26.0).
@@ -16565,3 +16671,24 @@ components:
       additionalProperties: false
       properties:
         statement: { type: string, maxLength: 8192, description: The retirement statement of the project, signed by another trusted key. }
+    CreateUpgradeUploadRequest:
+      type: object
+      required: [fileName, sizeBytes]
+      additionalProperties: false
+      properties:
+        fileName: { type: string, minLength: 1, maxLength: 255, pattern: '^[A-Za-z0-9_+][A-Za-z0-9._+-]*$', description: A plain name of a file of a release. }
+        sizeBytes: { type: integer, format: int64, minimum: 1, maximum: 1073741824, description: The size of the file (at most 1 GiB, the limit of the helper). }
+        sha256: { type: string, pattern: '^[0-9a-f]{64}$', description: The SHA-256 of the file, when the client knows it. }
+    UpgradeUpload:
+      type: object
+      required: [uploadId, state, fileName, sizeBytes, offset, chunkBytesMax, chunkAlign]
+      properties:
+        uploadId: { type: string, description: A decimal string. }
+        state: { type: string, enum: [receiving, complete] }
+        fileName: { type: string }
+        sizeBytes: { type: integer, format: int64 }
+        offset: { type: integer, format: int64, description: The offset at which the next chunk must start. }
+        chunkBytesMax: { type: integer, format: int64 }
+        chunkAlign: { type: integer, format: int64 }
+        sha256: { type: [string, 'null'], description: Set once the upload is complete. }
+        expiresAt: { type: string, format: date-time }

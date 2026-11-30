@@ -314,3 +314,16 @@ func TestEngineValidation(t *testing.T) {
 		t.Error("duplicate kind")
 	}
 }
+
+// KX010 and KX011 (migration 0071): the detail is a version, and the refusal is cluster_upgrade_in_progress.
+func TestAnExclusionByTheUpgradeStateMapsToItsProblem(t *testing.T) {
+	e := &task.ExcludedError{Kind: "rebalance", Other: "0.3.0"}
+	if p := e.Problem(); p.Code != "cluster_upgrade_in_progress" || p.Status != 409 || !strings.Contains(p.Detail, "0.3.0") {
+		t.Fatalf("%+v", p)
+	}
+	for _, c := range []string{"KX010", "KX011"} {
+		if !task.IsExclusionCode(c) {
+			t.Errorf("%s is not an exclusion code", c)
+		}
+	}
+}

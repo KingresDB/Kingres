@@ -206,6 +206,9 @@ func (r *run) install(ctx context.Context, env *task.Env, position int, s Server
 	case InstallInterrupted:
 		return task.Pause(fmt.Sprintf("the install on server %s was interrupted. Run `kingres-upgrade-helper recover` as root on that server, then resume the run.", s.ID))
 	}
+	if err := r.leaderOrder(ctx, env, position, s); err != nil {
+		return err
+	}
 	// A server that is stopped on purpose is not started, and not upgraded behind the operator's back: the run waits for the operator.
 	h, herr := r.d.Cluster.Observe(ctx, s)
 	if herr == nil && h.StoppedOnPurpose {
@@ -335,4 +338,33 @@ func (r *run) finalCheck(ctx context.Context, env *task.Env) error {
 		return fmt.Errorf("clearing the state of the cluster: %w", err)
 	}
 	return nil
+}
+
+// leaderOrder keeps the order of the servers right after a failover (design section 9, "The order of the servers"): the server of the manager leader is upgraded last,
+// because its install restarts the kingresd that runs the task. The step list is frozen with the order that was decided at the start, so a leader that has moved onto
+// this server while others are still to be installed cannot be handled by reordering the steps. The run pauses once, says so in the pause reason, which starts with a marker that a later run finds in the detail, and goes on when
+// it is resumed (the operator moves the leader, or accepts that the leader's restart happens now: the new leader takes over the run, which the design allows).
+func (r *run) leaderOrder(ctx context.Context, env *task.Env, position int, s Server) error {
+	leader, err := r.d.Cluster.LeaderServer(ctx)
+	if err != nil {
+		return fmt.Errorf("asking which server holds the manager leader: %w", err)
+	}
+	if leader != s.ID {
+		return nil
+	}
+	later := false
+	for j := position + 1; j < len(r.in.Servers); j++ {
+		st, err := r.d.Cluster.InstallStatus(ctx, r.in.Servers[j], RequestKey(env.Task.ID, j, r.in.Servers[j].ID))
+		if err != nil {
+			return fmt.Errorf("asking server %s about its install: %w", r.in.Servers[j].ID, err)
+		}
+		if st != InstallDone {
+			later = true
+		}
+	}
+	marker := "leader-on-" + s.ID
+	if !later || strings.Contains(env.Task.Detail, marker) {
+		return nil
+	}
+	return task.Pause(fmt.Sprintf("%s: the manager leader is now on server %s, which is installed before the servers that follow it (a failover moved it after the run began). Its restart ends this run's process and a new leader takes the run over. Resume to go on, or move the leader first.", marker, s.ID))
 }

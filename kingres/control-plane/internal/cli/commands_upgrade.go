@@ -3,6 +3,13 @@
 
 package cli
 
+import (
+	"flag"
+	"fmt"
+	"path/filepath"
+	"sort"
+)
+
 // The commands of the upgrade of a cluster of phase 19 (contract 0.38.0, a placeholder number): the state and the settings, the check for a release and the fetch
 // of its files, the preflight, the run (start, show, pause, resume, cancel), the state "mixed" and the release keys. A change that starts a task answers with the
 // task, and --wait follows it as for every other command. The four operations of the chunked upload of the design are not in this contract and have no command yet.
@@ -51,3 +58,49 @@ var upgradeSpecs = []Spec{
 }
 
 func init() { specs = append(specs, upgradeSpecs...) }
+
+func init() {
+	specs = append(specs,
+		Spec{Name: "upgrade upload show", Short: "one upload of a release file: its state and the offset at which the next chunk starts", Op: "getUpgradeUpload", Args: []ArgSpec{{Name: "UPLOAD-ID", Path: "uploadId"}}},
+		Spec{Name: "upgrade upload delete", Short: "delete an upload of a release file and free its reservation", Op: "deleteUpgradeUpload", Args: []ArgSpec{{Name: "UPLOAD-ID", Path: "uploadId"}}, Done: "the upload was deleted"},
+	)
+}
+
+// upgradeUploadCommand sends the files of a release, one upload each, in chunks, for a cluster that cannot reach GitHub. The sums and their signed note go first (the
+// server refuses a file that the signed sums do not list), so the command sorts them to the front; the order of the others is the order given.
+func upgradeUploadCommand() *Command {
+	var resume string
+	cmd := &Command{Name: "upgrade upload add", Short: "upload the files of a release (the sums, the note, the manifest and the packages) to the manager leader", Usage: "FILE...",
+		Ops: []string{"createUpgradeUpload", "getUpgradeUpload", "uploadUpgradeChunk"}}
+	cmd.Flags = func(fs *flag.FlagSet) {
+		fs.StringVar(&resume, "resume-upload", "", "continue the upload with this id instead of making a new one (one file only)")
+	}
+	cmd.Run = func(c *Ctx, args []string) error {
+		if len(args) == 0 {
+			return usagef("upgrade upload add needs at least one file")
+		}
+		if resume != "" && len(args) != 1 {
+			return usagef("--resume-upload continues one upload: give the one file")
+		}
+		first := func(p string) int {
+			switch filepath.Base(p) {
+			case "kingres-SHA256SUMS":
+				return 0
+			case "kingres-SHA256SUMS.note":
+				return 1
+			}
+			return 2
+		}
+		files := append([]string(nil), args...)
+		sort.SliceStable(files, func(i, j int) bool { return first(files[i]) < first(files[j]) })
+		for _, f := range files {
+			id, err := c.uploadVia(f, "", resume, uploadOps{create: "createUpgradeUpload", get: "getUpgradeUpload", chunk: "uploadUpgradeChunk"})
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(c.Out(), "%s\t%s\n", id, filepath.Base(f))
+		}
+		return nil
+	}
+	return cmd
+}
