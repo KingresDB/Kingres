@@ -17,7 +17,7 @@ The bases are PostgreSQL 18.7 (`kingres-18`, upstream tag `REL_18_7`) and Postgr
 
 ## Download a release
 
-The current release is KingresDB 0.2.0 (2026-12-02). Install 0.2.0, not 0.1.0 or 0.1.1: 0.1.0 has a wrong answer of the pushdown of some outer joins (fixed in 0.1.1 and, with a more general rule, in 0.2.0; see the `[0.1.1]` and `[0.2.0]` sections of [../../CHANGELOG.md](../../CHANGELOG.md)), and both are superseded. Each major has its own release page on GitHub:
+The current release is KingresDB 0.2.0 (2026-11-30). Install 0.2.0, not 0.1.0 or 0.1.1: 0.1.0 has a wrong answer of the pushdown of some outer joins (fixed in 0.1.1 and, with a more general rule, in 0.2.0; see the `[0.1.1]` and `[0.2.0]` sections of [../../CHANGELOG.md](../../CHANGELOG.md)), and both are superseded. Each major has its own release page on GitHub:
 
 | | Release page | Tag |
 |---|---|---|

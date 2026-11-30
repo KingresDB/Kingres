@@ -10,7 +10,7 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 Nothing yet.
 
-## [0.2.0] - 2026-12-02
+## [0.2.0] - 2026-11-30
 
 The second release, for PostgreSQL 18.7 and PostgreSQL 19.0. It adds the management of third-party extensions, with pgvector 0.8.7 (the extension `vector`) and pgaudit bundled in the Debian package, the image and the RPM packages; `kingres_shard` 0.10 with more repartitioned joins and with `UPDATE ... FROM` and `DELETE ... USING` on the shard groups; `kingres_timepart` 0.4; the command-line client `kingres-cli`; RPM packages for the RHEL 9 and 10 families and for Fedora 44 and 45; the container images on Docker Hub (`kingres/kingres`); signed checksums of the product files (`kingres-SHA256SUMS`); and Go 1.27.4. The REST contract is 0.35.0 (192 operations; additive only). `kingres_ledger` 0.3, `kingres_columnar` 0.2 and `kingres_sketch` 1.0 are unchanged. The release 0.1.1 and the release 0.1.0 are superseded by this one; 0.1.0 has the wrong answer of an outer join that 0.1.1 fixes.
 
