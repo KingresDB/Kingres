@@ -440,6 +440,7 @@ None.
 
 #### Documentation
 
+- Validation of the Upgrade operations answers 400 `validation_failed` as everywhere; 422 is `unsupported_operation`, `statement_invalid` and `use_cancel_upgrade`. The text of the operations names the audit action (the operation id), and `operation_in_progress` is the answer of a pause of a run that is not going and of a resume of one that is not paused.
 - The task table has the two new kinds and the frozen step list of `cluster.upgrade`. While the cluster state is `mixed` the operations that the state refuses answer 409 `cluster_upgrade_in_progress` (the allow-list is in section 9 of the design).
 
 ### 0.36.0

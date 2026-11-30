@@ -4682,7 +4682,7 @@ export interface paths {
         get: operations["getUpgradeSettings"];
         /**
          * Change the settings of the check for a newer release
-         * @description Added in 0.38.0 (phase 19, placeholder). Replaces the settings. `checkIntervalSeconds` is at least 3600. Audit event `upgrade.settings`.
+         * @description Added in 0.38.0 (phase 19, placeholder). Replaces the settings. `checkIntervalSeconds` is at least 3600. Audit action `updateUpgradeSettings`.
          */
         put: operations["updateUpgradeSettings"];
         post?: never;
@@ -4705,7 +4705,7 @@ export interface paths {
          * Ask GitHub now for a newer release
          * @description Added in 0.38.0 (phase 19, placeholder). Makes the manager leader ask the releases of the project once, whatever the setting `checkEnabled` says. The request shows the address of the cluster
          *     to GitHub, and an unauthenticated request to the GitHub API is rate limited. Returns the releases that the cluster may be upgraded to (a published, not pre-release version of the
-         *     cluster's PostgreSQL major that is newer than the oldest server). 409 `upgrade_check_unavailable` when the leader cannot reach GitHub (use an upload). Audit event `upgrade.check`.
+         *     cluster's PostgreSQL major that is newer than the oldest server). 409 `upgrade_check_unavailable` when the leader cannot reach GitHub (use an upload). Audit action `checkUpgrade`.
          */
         post: operations["checkUpgrade"];
         delete?: never;
@@ -4750,7 +4750,7 @@ export interface paths {
          * Fetch a release into the store of every server
          * @description Added in 0.38.0 (phase 19, placeholder). Starts the task `upgrade.fetch`: the manager leader fetches the sums, their signed note and the set of files of each platform in the cluster from
          *     the GitHub release, keeps them in its store, sends each server the files it needs, and every server verifies them with its own helper. Nothing is installed. 409 `upgrade_fetch_unavailable`
-         *     when the leader cannot reach GitHub. Audit event `upgrade.fetch`.
+         *     when the leader cannot reach GitHub. Audit action `fetchUpgradeRelease`.
          */
         post: operations["fetchUpgradeRelease"];
         delete?: never;
@@ -4819,7 +4819,7 @@ export interface paths {
         put?: never;
         /**
          * Pause the upgrade between steps
-         * @description Added in 0.38.0 (phase 19, placeholder). Pauses the run `taskId` at the next step boundary; the steps that are done stay done. 409 `task_not_pausable` when it is not running. Audit event `upgrade.pause`.
+         * @description Added in 0.38.0 (phase 19, placeholder). Pauses the run `taskId` at the next step boundary; the steps that are done stay done. 409 `operation_in_progress` when it is not running. Audit action `pauseUpgrade`.
          */
         post: operations["pauseUpgrade"];
         delete?: never;
@@ -4842,7 +4842,7 @@ export interface paths {
         put?: never;
         /**
          * Resume a paused upgrade
-         * @description Added in 0.38.0 (phase 19, placeholder). Resumes the paused run `taskId` from the step that paused (the step is idempotent). 409 `task_not_paused` when it is not paused. Audit event `upgrade.resume`.
+         * @description Added in 0.38.0 (phase 19, placeholder). Resumes the paused run `taskId` from the step that paused (the step is idempotent). 409 `operation_in_progress` when it is not paused. Audit action `resumeUpgrade`.
          */
         post: operations["resumeUpgrade"];
         delete?: never;
@@ -4868,7 +4868,7 @@ export interface paths {
          * @description Added in 0.38.0 (phase 19, placeholder). The only way to end an upgrade run: `cancelTask` refuses the kind `cluster.upgrade` (422 `use_cancel_upgrade`), because it needs only
          *     `kingres_ops`. `confirm` must be the target version. **Before the first install** the run ends and the state stays `none`. **After the first install** the run ends and the state
          *     **stays `mixed`**, so that the exclusion, the banner and the stored files stay until a new run reaches the end or `declareUpgradeConsistent` clears the state. **After the point of no
-         *     return** (the first `ALTER EXTENSION ... UPDATE`) the operation is an abandon: it records a note, undoes nothing and leaves the state `mixed`. Audit event `upgrade.cancel`.
+         *     return** (the first `ALTER EXTENSION ... UPDATE`) the operation is an abandon: it records a note, undoes nothing and leaves the state `mixed`. Audit action `cancelUpgrade`.
          */
         post: operations["cancelUpgrade"];
         delete?: never;
@@ -4890,8 +4890,8 @@ export interface paths {
          * Clear the state "mixed" after the versions agree
          * @description Added in 0.38.0 (phase 19, placeholder). Clears the state `mixed` and the recorded routing settings (it restores them first) when every server is at the target version and the final check
          *     is clean; 409 `upgrade_not_consistent` otherwise, with the servers that differ. **The forced form** (`force: true`, `confirm` the target version, `servers` the names of the servers that
-         *     are left out) is for servers that never return: each of them must be unreachable or no longer a member, and every other server must be at the target and healthy. Audit event
-         *     `upgrade.state.clear`.
+         *     are left out) is for servers that never return: each of them must be unreachable or no longer a member, and every other server must be at the target and healthy. Audit action
+         *     `declareUpgradeConsistent`.
          */
         post: operations["declareUpgradeConsistent"];
         delete?: never;
@@ -4937,7 +4937,7 @@ export interface paths {
          * Add a release key
          * @description Added in 0.38.0 (phase 19, placeholder). With an `endorsement` (a statement of the project signed by a key that the servers trust, valid today) every server's helper adds the key. Without
          *     one the key is recorded as `pending` and trusted by no server until root has run `kingres-upgrade-helper keys add-local` on each server; the console says so and shows the fingerprint,
-         *     which is then the only check. 409 `key_withdrawn` for a key that was retired or shipped once. Audit event `upgrade.key.add`.
+         *     which is then the only check. 409 `key_withdrawn` for a key that was retired or shipped once. Audit action `addUpgradeKey`.
          */
         post: operations["addUpgradeKey"];
         delete?: never;
@@ -4961,8 +4961,8 @@ export interface paths {
         /**
          * Retire a release key with the project's statement
          * @description Added in 0.38.0 (phase 19, placeholder). Retires the key on every server on the strength of a retirement statement of the project, signed by another trusted key and valid today. **An
-         *     administrator's request alone does not retire a key** (ADR 0039, question Q17): without the statement root retires the key on each server. 422 `statement_invalid`. Audit event
-         *     `upgrade.key.retire`.
+         *     administrator's request alone does not retire a key** (ADR 0039, question Q17): without the statement root retires the key on each server. 422 `statement_invalid`. Audit action
+         *     `retireUpgradeKey`.
          */
         post: operations["retireUpgradeKey"];
         delete?: never;
@@ -11397,7 +11397,7 @@ export interface components {
             name?: string;
             /** @description The version of the main package on the server. */
             version: string;
-            /** @description Distribution family and architecture, for example `debian-amd64`. */
+            /** @description Distribution family and architecture, for example `deb-amd64` or `el9-amd64` (the key of the upgrade manifest). */
             platform: string;
             /** @description The installed packages of the family (name and version), the optional ones included. */
             packages: string[];
