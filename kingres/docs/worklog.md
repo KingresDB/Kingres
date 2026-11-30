@@ -122,6 +122,24 @@ The independent review (2 high, 6 medium, 9 low, read only) was taken one findin
 
 ---
 
+## 2026-12-01 (branch p19-upgrade), eighth part: the review of 80f0378e7a, the handlers, the preflight, the jobs
+
+The independent review of `7e2ca78dd3..80f0378e7a` (0 critical, 1 high, 7 medium, 12 low) was fixed first, then the round went on (code and unit tests, no Docker, no cluster):
+
+- **H1.** A fetch never removes what it did not write: it holds the release, compares a file that is in the store with the signed hash and leaves it, and on a failure removes only the files it created. A second fetch changes nothing; a failed fetch on top of a staged or uploaded release leaves it whole. The signers are returned.
+- **M5, M6.** The store links a file into place (it never replaces), reserves its quota under a lock (the size is read under the lock; a temporary file is not counted, because the hard link would count it twice: the Linux run found that), keeps a held release, and removes a temporary file only when it is an hour old.
+- **M1.** `cancelTask` fails closed when the task cannot be read.
+- **M2, L7, L8, L9, L10.** The install pauses when the stop mark cannot be read or the server does not answer; a refusal in the type of the helper client is a refusal; the leader pause is decided by the mark of the task (`leader-ok:<position>`), once; a migration that cannot run pauses.
+- **M3, M4.** The platform key of the manifest has the architecture (`deb-amd64`, `el9-amd64`), the same in the manifest, the verifier and the run. The control plane reads the manifest with every rule of the verifier; both read `verifier/internal/upgrade/testdata/manifest-cases.json` (38 cases) and must agree.
+- **M7.** `build.sh` fails when the key directory is missing (an older build says so with `KINGRES_ALLOW_NO_RELEASE_KEYS=1`); `release.sh` requires the same key directory in the commits of both majors, and a missing previous tag is an error unless `--first-release`; the default versions of the manifest input are compared with the `.control` files (`manifest --contrib`).
+- **Lows.** The special address ranges are refused at dial, the proxy case is documented, the notes are clipped, the keeping of the descriptors and the order of the deadline in the helper client, the migration takes `lock_operations()` in `MarkMixed`, refuses `database.create` while mixed and documents `server.add`, the statement from the standard input is not cut, the licence header has the comma on every new file.
+- **Handlers.** The 20 operations are real: `internal/httpapi/handlers_upgrade.go` over `internal/upgradesvc` (settings, releases, check, fetch, preflight, start with the outage and the gap named, pause, resume, cancel, clear (also forced), restore of the primaries, keys, uploads in chunks with the order rule, the checks against the signed sums and the move into the store). The request to pause is a flag in the state row that every step looks at, so a pause comes at a step boundary. README counts: 218 of 218 operations are real.
+- **Preflight.** `upgradesvc.Evaluate` is P1 to P14 as a function of facts; a fact source gathers them (not built).
+- **Jobs.** `Service.Tick` is the scheduled check, the fetch when it is on, and the janitor of the store and the uploads (it keeps every release while the cluster is mixed and the ones that an unfinished fetch or run names).
+- **Routing settings, MemStore.** The five settings are carried by the configuration push (`pgconfig/upgrade_settings_test.go`); the in-process task store follows KX010 and KX011.
+
+Not done: the real `Cluster` and `Fetcher` of the run (the adapters that ask the servers: the helpers over the internal API, the observe of a server, the configuration push for the routing settings, `ALTER EXTENSION`), the fact source of the preflight, the wiring of `upgradesvc.Service`, the helper client and the jobs into `kingresd`; they need the internal API between servers and a cluster to test against.
+
 ## 2026-12-01 (branch p19-upgrade), seventh part: the Linux run, the backend pieces, the console page, the key staging and the manifest check of the helper
 
 Done on top of the merge of main `b05e5b719f` (phase 18, contract 0.36.0; the placeholders of phase 19 stay: contract 0.38.0, migration 0071), code and unit tests only:
