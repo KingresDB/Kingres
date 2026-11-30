@@ -62,6 +62,8 @@ type ClusterFacts struct {
 	InternalVersion  string
 	SysdbReadableMax int
 	Servers          map[string]ServerFlags
+	// Unread names the facts that the observer of this build does not read yet (see upgradesvc.Facts.Unread).
+	Unread []string
 }
 
 // Observer reads the health of the cluster directly.

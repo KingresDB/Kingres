@@ -146,3 +146,21 @@ func TestWithoutAManifestEverythingThatNeedsItIsBlocked(t *testing.T) {
 		t.Error("startable without a manifest")
 	}
 }
+
+// A fact that this build cannot read is a blocked check that says so; the checks that can be answered still are.
+func TestFactsThatAreNotReadBlockTheStart(t *testing.T) {
+	f := goodFacts()
+	f.Unread = []string{"the standbys of the groups", "check_cluster()"}
+	p := Evaluate(f, "0.3.0")
+	if p.Startable || len(p.Checks) != 15 || p.Checks[0].ID != "P0" || p.Checks[0].Status != "blocked" ||
+		!strings.Contains(p.Checks[0].Reason, "the standbys of the groups; check_cluster()") {
+		t.Fatalf("%v %+v", p.Startable, p.Checks[0])
+	}
+	if s, _ := statusOf(p, "P3"); s == "blocked" {
+		t.Error("a check that does not depend on the unread facts was blocked")
+	}
+	f.Unread = nil
+	if p := Evaluate(f, "0.3.0"); !p.Startable || len(p.Checks) != 14 {
+		t.Errorf("%v %d", p.Startable, len(p.Checks))
+	}
+}

@@ -75,6 +75,9 @@ type Facts struct {
 	Manifest         *upgradestore.Manifest // nil: the release has no manifest, which cannot be evaluated
 	FileSizes        map[string]int64       // size of each package file of the release, by name
 	Major            int                    // the PostgreSQL major of the cluster
+	// Unread names the facts that this build cannot read yet (a part of kingresd that is not connected). A check that depends on one of them cannot be answered, so the start is
+	// refused with the list, never passed on a guess.
+	Unread []string
 }
 
 const (
@@ -388,6 +391,10 @@ func Evaluate(f Facts, version string) Preflight {
 		} else {
 			add("P14", "Configuration files", ok, "no key of kingresd.json would stop the new kingresd")
 		}
+	}
+
+	if len(f.Unread) > 0 {
+		add("P0", "Facts", block, "this build does not read yet: "+strings.Join(f.Unread, "; ")+". The start waits for the part of kingresd that reads them.")
 	}
 
 	sort.SliceStable(out.Checks, func(i, j int) bool { return checkNum(out.Checks[i].ID) < checkNum(out.Checks[j].ID) })

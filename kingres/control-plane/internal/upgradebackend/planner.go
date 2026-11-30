@@ -119,6 +119,7 @@ func (p *Planner) Facts(ctx context.Context, version string) (upgradesvc.Facts, 
 	f.ActiveTaskKinds, f.CheckClusterBad, f.CriticalAlerts, f.KeyOpRunning = cf.ActiveTaskKinds, cf.CheckClusterBad, cf.CriticalAlerts, cf.KeyOpRunning
 	f.Extensions, f.Visibility = cf.Extensions, cf.Visibility
 	f.InternalVersion, f.SysdbReadableMax = cf.InternalVersion, cf.SysdbReadableMax
+	f.Unread = cf.Unread
 
 	reads, err := p.readServers(ctx, &upgradepeer.ReleaseRef{Version: version, Major: major})
 	if err != nil {
