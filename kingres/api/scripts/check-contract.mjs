@@ -389,6 +389,7 @@ const MUST_MENTION = {
   '0.15.0': ['byDiskSize', 'RebalanceOptions', 'weight', 'RebalanceSettingsUpdate', 'excludeServerIds', 'drainServer', 'previewServerDrain', 'replicas_cannot_be_kept', 'RebalanceAutomaticSettings', 'rebalanceFailed', 'previewBucketSplit', 'splitBucket', 'bucket.split', 'splitting', 'listSchemas', 'distributeSchema', 'moveSchema', 'schema_pinned', 'ShardingMode', 'additive'],
   '0.17.0': ['getApproximateAggregates', 'configureApproximateAggregates', 'setTableStorage', 'setPartitionStorage', 'putPartitionPolicy', 'runPartitionPolicy', 'planPartitionPolicy', 'database.approximateAggregates', 'table.setStorage', 'partition.maintain', 'extension_missing', 'conversion_refused', 'partition_policy_conflict', 'partitionsAheadLow', 'additive'],
   '0.35.0': ['getDatabaseExtensionCatalogue', 'planDatabaseExtensionSwitch', 'getDatabaseFeatureSet', 'installDatabaseExtension', 'setPreloadLibraries', 'checkPreloadLibraries', 'extension.install', 'preload.update', 'feature_locked', 'extension_not_listed', 'unsupported_operation', 'additive'],
+  '0.38.0': ['getUpgradeStatus', 'startUpgrade', 'cancelUpgrade', 'declareUpgradeConsistent', 'addUpgradeKey', 'retireUpgradeKey', 'cluster.upgrade', 'cluster_upgrade_in_progress', 'use_cancel_upgrade', 'clusterMixed', 'placeholder', 'additive'],
   '0.18.0': ['abandonMapGroupBootstrap', 'skipped', 'mapGroup', 'additive'],
   '0.26.0': ['getCaEscrow', 'setCaEscrow', 'rotateCaEscrow', 'additive'],
   '0.14.0': ['previewTableChange', 'undistributeTable', 'alterTableDistribution', 'createTablePartition', 'table_not_eligible', 'dependentViews', 'additive'],
@@ -407,7 +408,7 @@ const MUST_MENTION = {
   '0.9.0': ['startRebalance', 'previewRebalancePlan', 'nothing_to_rebalance', 'cluster_inconsistent', 'skipped', 'ledgerSummary', 'Prefer', 'additive'],
   '0.5.0': ['renewServerCertificates', 'revokeServerCertificates', 'certificate_authority_unavailable', 'certificate_revoked', 'certificateRenewalFailed', 'partial', 'additive'],
 };
-for (const version of ['0.4.0', '0.5.0', '0.6.0', '0.7.0', '0.8.0', '0.9.0', '0.10.0', '0.11.0', '0.12.0', '0.13.0', '0.14.0', '0.15.0', '0.16.0', '0.17.0', '0.18.0', '0.19.0', '0.25.0', '0.26.0', '0.27.0', '0.28.0', '0.29.0', '0.30.0', '0.31.0', '0.32.0', '0.33.0', '0.34.0', '0.35.0']) {
+for (const version of ['0.4.0', '0.5.0', '0.6.0', '0.7.0', '0.8.0', '0.9.0', '0.10.0', '0.11.0', '0.12.0', '0.13.0', '0.14.0', '0.15.0', '0.16.0', '0.17.0', '0.18.0', '0.19.0', '0.25.0', '0.26.0', '0.27.0', '0.28.0', '0.29.0', '0.30.0', '0.31.0', '0.32.0', '0.33.0', '0.34.0', '0.35.0', '0.38.0']) {
   const changelog = changelogOf(version);
   if (!changelog) { fail('README.md', `changelog heading for ${version} is missing`); continue; }
   for (const h of ['#### Breaking', '#### Additive', '#### Documentation']) if (!changelog.includes(h)) fail('README.md', `changelog of ${version} lacks "${h}"`);
@@ -419,7 +420,7 @@ for (const version of ['0.4.0', '0.5.0', '0.6.0', '0.7.0', '0.8.0', '0.9.0', '0.
   if (!m) fail('README.md', `the changelog summary of ${version} must state "N operations added (M operations, P paths)"`);
   else if (version === doc.info?.version && (Number(m[2]) !== operations.length || Number(m[3]) !== Object.keys(doc.paths ?? {}).length)) fail('README.md', `changelog says ${m[2]} operations and ${m[3]} paths, the contract has ${operations.length} and ${Object.keys(doc.paths ?? {}).length}`);
 }
-if (doc.info?.version !== '0.35.0') fail('info.version', 'the contract is revision 0.35.0');
+if (doc.info?.version !== '0.38.0') fail('info.version', 'the contract is revision 0.38.0 (placeholder of phase 19, renumbered when merged)');
 
 
 // 0.5.0 rules: certificate operations, partial answers, additive changes only.
@@ -770,6 +771,35 @@ for (const [name, props] of [['PlannedMove', schemas.PlannedMove?.properties], [
   for (const needle of ['nothing is downloaded', 'extensions-allow-unlisted', 'never overrides']) if (!opDesc('installDatabaseExtension').includes(needle)) fail('installDatabaseExtension', 'description must mention ' + needle);
   if (JSON.stringify(Object.keys(schemas.ExtensionCatalogEntry?.properties ?? {}).filter((k) => /url|download/i.test(k))) !== '[]') fail('ExtensionCatalogEntry', 'has no download or URL member');
   if (!(schemas.DatabaseFeatureSet?.required ?? []).includes('source')) fail('DatabaseFeatureSet', 'source must be required (it says whether the answer waits for the extension view)');
+}
+// 0.38.0 rules, upgrade of a cluster from the console (phase 19, placeholder number; additive only).
+{
+  const ADDED = {
+    getUpgradeStatus: ['get', 'kingres_readonly'], getUpgradeSettings: ['get', 'kingres_readonly'], updateUpgradeSettings: ['put', 'kingres_admin'],
+    checkUpgrade: ['post', 'kingres_admin'], listUpgradeReleases: ['get', 'kingres_readonly'], fetchUpgradeRelease: ['post', 'kingres_admin'],
+    getUpgradePreflight: ['post', 'kingres_admin'], startUpgrade: ['post', 'kingres_admin'], pauseUpgrade: ['post', 'kingres_admin'], resumeUpgrade: ['post', 'kingres_admin'],
+    cancelUpgrade: ['post', 'kingres_admin'], declareUpgradeConsistent: ['post', 'kingres_admin'], restoreUpgradePrimaries: ['post', 'kingres_admin'],
+    listUpgradeKeys: ['get', 'kingres_readonly'], addUpgradeKey: ['post', 'kingres_admin'], retireUpgradeKey: ['post', 'kingres_admin'],
+  };
+  for (const [id, [method, role]] of Object.entries(ADDED)) {
+    const o = opById.get(id);
+    if (!o) { fail(id, 'operation of 0.38.0 does not exist'); continue; }
+    if (o.method !== method) fail(id, 'must be a ' + method.toUpperCase());
+    if (o.op['x-required-role'] !== role) fail(id, 'must need ' + role + ' (kingres_ops may read and nothing more, design Q6)');
+    if (!opDesc(id).includes('0.38.0')) fail(id, 'the description must say "Added in 0.38.0"');
+  }
+  for (const id of ['fetchUpgradeRelease', 'startUpgrade', 'restoreUpgradePrimaries']) if (!respCodes(id).includes('202')) fail(id, 'must list 202');
+  for (const id of ['getUpgradeStatus', 'listUpgradeReleases', 'listUpgradeKeys', 'getUpgradePreflight']) if (respCodes(id).includes('202')) fail(id, 'must not start a task');
+  for (const n of ['StartUpgradeRequest', 'CancelUpgradeRequest', 'UpgradePreflightRequest', 'AddUpgradeKeyRequest', 'RetireUpgradeKeyRequest', 'DeclareUpgradeConsistentRequest', 'UpgradeSettings']) if (schemas[n]?.additionalProperties !== false) fail(n, 'must be closed (additionalProperties: false)');
+  for (const c of ['cluster_upgrade_in_progress', 'upgrade_in_progress', 'upgrade_blocked', 'upgrade_check_unavailable', 'upgrade_fetch_unavailable', 'upgrade_not_consistent', 'key_withdrawn', 'statement_invalid', 'use_cancel_upgrade']) if (!problemCodes.has(c)) fail('ProblemCode', 'missing ' + c);
+  for (const k of ['cluster.upgrade', 'upgrade.fetch']) if (!(schemas.TaskKind?.enum ?? []).includes(k)) fail('TaskKind', 'missing ' + k);
+  for (const a of ['updateUpgradeSettings', 'checkUpgrade', 'fetchUpgradeRelease', 'startUpgrade', 'pauseUpgrade', 'resumeUpgrade', 'cancelUpgrade', 'declareUpgradeConsistent', 'restoreUpgradePrimaries', 'addUpgradeKey', 'retireUpgradeKey']) if (!(schemas.AuditAction?.enum ?? []).includes(a)) fail('AuditAction', 'missing ' + a);
+  for (const k of ['upgradeAvailable', 'upgradeStopped', 'releaseKeyPending', 'upgradeHelperMissing', 'clusterMixed']) if (!(schemas.AlertKind?.enum ?? []).includes(k)) fail('AlertKind', 'missing ' + k);
+  // The start asks for the typed target version and the backup confirmation; a retirement needs the project's statement.
+  for (const p of ['version', 'confirm', 'confirmBackup']) if (!(schemas.StartUpgradeRequest?.required ?? []).includes(p)) fail('StartUpgradeRequest', p + ' must be required');
+  if (!(schemas.RetireUpgradeKeyRequest?.required ?? []).includes('statement')) fail('RetireUpgradeKeyRequest', 'statement must be required (an administrator alone cannot retire a key)');
+  if (!opDesc('cancelUpgrade').includes('use_cancel_upgrade')) fail('cancelUpgrade', 'must say that cancelTask refuses the kind');
+  for (const id of ['cancelTask']) if (!opDesc(id).includes('cluster.upgrade')) fail(id, 'must say that it refuses the kind cluster.upgrade (0.38.0)');
 }
 // ------------------------------------------------------------------ report
 const pathCount = Object.keys(doc.paths ?? {}).length;

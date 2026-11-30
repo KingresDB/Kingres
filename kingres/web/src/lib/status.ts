@@ -267,6 +267,11 @@ export const ALERT_KIND_LABEL: Record<AlertKind, string> = {
   extensionDiffers: 'An extension differs between servers',
   extensionUnmanaged: 'An extension was installed outside KingresDB',
   preloadDiffers: 'The preload list differs between servers',
+  upgradeAvailable: 'A newer release is available',
+  upgradeStopped: 'An upgrade of the cluster has stopped',
+  releaseKeyPending: 'A release key waits for a server',
+  upgradeHelperMissing: 'A server has no upgrade helper',
+  clusterMixed: 'The servers run different versions',
 }
 
 /** The label of an alert kind; a kind from a newer server is shown as sent (through SafeName). */
@@ -328,6 +333,8 @@ export const TASK_KIND_LABEL: Record<TaskKind, string> = {
   'extension.remove': 'Remove an extension from a database',
   'preload.update': 'Change the preload libraries of the cluster',
   'preload.check': 'Check the preload libraries on every server',
+  'cluster.upgrade': 'Upgrade the cluster',
+  'upgrade.fetch': 'Fetch a release',
 }
 
 /**
@@ -523,6 +530,18 @@ export const AUDIT_ACTION_LABEL: Record<AuditAction, string> = {
   setPreloadLibraries: 'Change the preload libraries',
   checkPreloadLibraries: 'Check the preload libraries',
   planPreloadLibraries: 'Plan a preload change',
+  updateUpgradeSettings: 'Change the upgrade settings',
+  checkUpgrade: 'Check for a newer release',
+  fetchUpgradeRelease: 'Fetch a release',
+  getUpgradePreflight: 'Run the preflight of an upgrade',
+  startUpgrade: 'Start an upgrade',
+  pauseUpgrade: 'Pause an upgrade',
+  resumeUpgrade: 'Resume an upgrade',
+  cancelUpgrade: 'Cancel an upgrade',
+  declareUpgradeConsistent: 'Clear the mixed state of the cluster',
+  restoreUpgradePrimaries: 'Restore the preferred primaries after an upgrade',
+  addUpgradeKey: 'Add a release key',
+  retireUpgradeKey: 'Retire a release key',
 }
 
 /** The words for an audit action; an action from a newer server is shown as sent. */

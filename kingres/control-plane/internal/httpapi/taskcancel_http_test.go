@@ -116,3 +116,26 @@ func TestTheReadOfADatabaseImportIsCancellableWhileItIsUnfinished(t *testing.T) 
 		}
 	}
 }
+
+// Contract 0.38.0: cancelTask refuses a run of the upgrade (422 use_cancel_upgrade) in every state, because the state of the cluster depends on how it ends; the task is
+// not changed. Another kind is not affected.
+func TestCancelTaskRefusesAnUpgradeRun(t *testing.T) {
+	e, eng := cancelEnv(t, task.NewMemStore(), nil)
+	ctx := context.Background()
+	up, _ := eng.Submit(ctx, "test.cancel", task.Subject{Type: "cluster", ID: "upgrade"}, nil, "u")
+	e.mem.TaskList = append(e.mem.TaskList, api.Task{ID: up.ID, Kind: "cluster.upgrade", State: "running"})
+	for _, state := range []string{"pending", "running", "paused", "failed"} {
+		e.mem.TaskList[0].State = state
+		code, out := e.cancelRequest(up.ID)
+		if code != 422 || out["code"] != "use_cancel_upgrade" {
+			t.Errorf("%s: %d %v", state, code, out)
+		}
+	}
+	if got, _ := eng.Get(ctx, up.ID); got.State != task.Pending || got.Error != nil {
+		t.Errorf("the task was changed: %s %+v", got.State, got.Error)
+	}
+	e.mem.TaskList[0].Kind = "test.cancel"
+	if code, out := e.cancelRequest(up.ID); code != 200 {
+		t.Errorf("another kind: %d %v", code, out)
+	}
+}

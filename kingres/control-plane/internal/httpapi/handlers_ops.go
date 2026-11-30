@@ -543,6 +543,10 @@ func (s *Server) cancelTask(_ *call, w http.ResponseWriter, r *http.Request) err
 	if eng == nil {
 		return problem.New(problem.NotFound, "No such task.")
 	}
+	// A run of the upgrade ends only through cancelUpgrade (typed confirmation, administrator): the state of the cluster depends on how it ends (contract 0.38.0).
+	if cur, gerr := s.deps.Store.Task(r.Context(), id); gerr == nil && cur.Kind == "cluster.upgrade" {
+		return problem.New(problem.UseCancelUpgrade, "An upgrade is ended with cancelUpgrade, which asks for the target version to be typed.")
+	}
 	if err := eng.Cancel(r.Context(), id); err != nil {
 		if errors.Is(err, task.ErrNotCancellable) {
 			// A task that is past its point of no return is not "finished": the text says which of the two it is.
