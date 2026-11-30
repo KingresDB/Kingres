@@ -5,6 +5,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
@@ -33,6 +34,10 @@ func (r *Reconciler) ensureCertManager(ctx context.Context, kc *v1.KingresCluste
 		return nil
 	}
 	if err := r.apply(ctx, c, specCertificate, nil); err != nil {
+		var nm *ErrNotManaged
+		if errors.As(err, &nm) {
+			return r.soft(kc, v1.ConditionCertificateBlocked, err)
+		}
 		switch {
 		case meta.IsNoMatchError(err):
 			r.setBlocked(kc, v1.ReasonInvalidSpec, "tls.mode certManager needs cert-manager: the Certificate API is not served by this cluster")
@@ -43,6 +48,7 @@ func (r *Reconciler) ensureCertManager(ctx context.Context, kc *v1.KingresCluste
 		}
 		return err
 	}
+	meta.RemoveStatusCondition(&kc.Status.Conditions, v1.ConditionCertificateBlocked)
 	name := builder.TLSSecret(kc)
 	var s corev1.Secret
 	err := r.reader().Get(ctx, client.ObjectKey{Namespace: kc.Namespace, Name: name}, &s)

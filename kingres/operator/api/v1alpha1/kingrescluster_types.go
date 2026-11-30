@@ -404,6 +404,13 @@ const (
 	ConditionUpgradeUnsupported = "UpgradeUnsupported"
 	// ConditionDrainWaiting is set while a drain waits for an answer that does not come.
 	ConditionDrainWaiting = "DrainWaiting"
+
+	// ConditionConsoleBlocked and ConditionCertificateBlocked say that an object of the console
+	// (the Ingress, the CA bundle) or the cert-manager Certificate exists under the name the
+	// operator wants and is not the operator's. They do not stop the pass: observation, scale,
+	// the budget and a running drain go on.
+	ConditionConsoleBlocked     = "ConsoleBlocked"
+	ConditionCertificateBlocked = "CertificateBlocked"
 )
 
 // Reasons of the Blocked condition.

@@ -31,6 +31,10 @@ func specIngress(o client.Object) any {
 // calls must not be reachable from outside. When the Ingress is switched off, an
 // Ingress that the operator made is deleted; one that is not its own never is (K13).
 func (r *Reconciler) ensureIngress(ctx context.Context, kc *v1.KingresCluster) error {
+	return r.soft(kc, v1.ConditionConsoleBlocked, r.consoleIngress(ctx, kc))
+}
+
+func (r *Reconciler) consoleIngress(ctx context.Context, kc *v1.KingresCluster) error {
 	ing := builder.Ingress(kc)
 	if ing == nil {
 		return r.dropIngress(ctx, kc)

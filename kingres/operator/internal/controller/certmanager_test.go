@@ -124,7 +124,10 @@ func TestCertManagerModeDoesNotAdoptAForeignCertificate(t *testing.T) {
 		t.Fatal(err)
 	}
 	l.reconcile()
-	if c := cond(l.get(), v1.ConditionBlocked); c == nil || c.Reason != v1.ReasonObjectNotManaged {
-		t.Errorf("blocked %+v", c)
+	if c := cond(l.get(), v1.ConditionCertificateBlocked); c == nil || c.Status != metav1.ConditionTrue {
+		t.Errorf("certificate condition %+v", c)
+	}
+	if meta.IsStatusConditionTrue(l.get().Status.Conditions, v1.ConditionBlocked) {
+		t.Errorf("the whole resource is blocked by a foreign Certificate")
 	}
 }

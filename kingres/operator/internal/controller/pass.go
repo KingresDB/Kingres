@@ -5,6 +5,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"time"
 
@@ -125,3 +126,22 @@ func (r *Reconciler) event(kc *v1.KingresCluster, typ, reason, msg string) {
 }
 
 var _ = corev1.EventTypeNormal
+
+// soft turns the refusal to take over an object that is not the operator's into a condition
+// of its own, with a Warning event when it appears, and lets the pass go on. Any other error
+// is returned. A nil error clears the condition.
+func (r *Reconciler) soft(kc *v1.KingresCluster, cond string, err error) error {
+	var nm *ErrNotManaged
+	var oc *ErrOtherCluster
+	if errors.As(err, &nm) || errors.As(err, &oc) {
+		if !meta.IsStatusConditionTrue(kc.Status.Conditions, cond) {
+			r.event(kc, corev1.EventTypeWarning, cond, err.Error())
+		}
+		r.setCondition(kc, cond, metav1.ConditionTrue, "ObjectNotManaged", err.Error())
+		return nil
+	}
+	if err == nil {
+		meta.RemoveStatusCondition(&kc.Status.Conditions, cond)
+	}
+	return err
+}

@@ -10,6 +10,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -93,8 +94,11 @@ func TestIngressIsDroppedWhenOffAndNeverAForeignOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	l.reconcile()
-	if c := cond(l.get(), v1.ConditionBlocked); c == nil || c.Reason != v1.ReasonObjectNotManaged {
-		t.Errorf("blocked: %+v", c)
+	if c := cond(l.get(), v1.ConditionConsoleBlocked); c == nil || c.Status != metav1.ConditionTrue || c.Reason != "ObjectNotManaged" {
+		t.Errorf("console condition: %+v", c)
+	}
+	if meta.IsStatusConditionTrue(l.get().Status.Conditions, v1.ConditionBlocked) {
+		t.Errorf("the whole resource is blocked by a foreign Ingress")
 	}
 }
 
@@ -135,5 +139,51 @@ func TestNoRightOnIngressesDoesNotStopThePassOrTheDeletion(t *testing.T) {
 	var kc v1.KingresCluster
 	if err := l.c.Get(context.Background(), l.key2("kdb"), &kc); err == nil && len(kc.Finalizers) != 0 {
 		t.Errorf("the finalizer stays: %v", kc.Finalizers)
+	}
+}
+
+// A foreign Ingress (or CA bundle) under the console's name is reported and the pass goes on: a
+// running drain still finishes and the replicas are lowered.
+func TestAForeignIngressDoesNotStopTheScaleDown(t *testing.T) {
+	l := fourServerCluster(t, withIngress("nginx"))
+	l.f.DrainTicks = 0
+	ctx := context.Background()
+	var mine networkingv1.Ingress
+	if !l.absent("kdb-console", &mine) {
+		if err := l.c.Delete(ctx, &mine); err != nil {
+			t.Fatal(err)
+		}
+	}
+	foreign := &networkingv1.Ingress{ObjectMeta: metav1.ObjectMeta{Name: "kdb-console", Namespace: "db"}}
+	if err := l.c.Create(ctx, foreign); err != nil {
+		t.Fatal(err)
+	}
+	var mineSec corev1.Secret
+	if !l.absent("kdb-ca-bundle", &mineSec) {
+		if err := l.c.Delete(ctx, &mineSec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	foreignSecret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "kdb-ca-bundle", Namespace: "db"}, Data: map[string][]byte{"x": []byte("y")}}
+	if err := l.c.Create(ctx, foreignSecret); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 10 && l.replicas() != 3; i++ {
+		l.reconcile()
+	}
+	if l.replicas() != 3 {
+		t.Fatalf("the scale-down did not finish: replicas %d, status %+v", l.replicas(), l.get().Status.Scale)
+	}
+	kc := l.get()
+	if c := cond(kc, v1.ConditionConsoleBlocked); c == nil || c.Status != metav1.ConditionTrue {
+		t.Errorf("console condition %+v", c)
+	}
+	if meta.IsStatusConditionTrue(kc.Status.Conditions, v1.ConditionBlocked) {
+		t.Errorf("blocked")
+	}
+	var got corev1.Secret
+	l.mustGet("kdb-ca-bundle", &got)
+	if string(got.Data["x"]) != "y" {
+		t.Errorf("the foreign Secret was changed")
 	}
 }
