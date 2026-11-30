@@ -83,3 +83,17 @@ records the decisions that change the shape of the code or the promise to a cust
 - **The rebalance always wins, or the exclusion only while the database is closed (C-i).** Maintenance never delayed, but a clone killed after a long wait; or a shorter hold with a rule that is harder to test. Not chosen.
 
 Note of 2026-11-30 (ADR 0058): the release of this phase (C-f) is release 0.4.0, after phase 22 and before phase 24 and phase 17 ([ADR 0058](0058-release-0-4-0-carries-phases-22-23-24-and-17.md)). The words "the release after 0.3.0" above mean 0.4.0; no decision of this record changes.
+
+Note of 2026-11-30 (review of the design): **the copy made before the closure in item 7 is not a decision of the owner.** The owner chose "let the administrator choose per going back" after the question described `copy` as a
+copy that closes the database for as long as a clone. The words of item 7 "the copy is made before the closure while the live database stays open ... so the closed window of both methods is seconds" were a
+proposal of the design and are withdrawn from this record's decision: **`copy` is made under the closure, as the owner was told**, and the closed window of `copy` is the copy time of the slowest instance. The variant
+that copies before the closure is described in the design (13.1) with its costs on the open live database (two checkpoints that flush every dirty buffer, up to 30 minutes of disk traffic, commits stalled under
+`remote_apply` or by a standby that is full, stale reads on replicas) and is built only if the owner decides so (question R-P23-1). The rest of item 7 stands.
+
+Note of 2026-11-30 (review of the design), consequences made explicit: (a) the two limits of item 1 act together: where the primary does not share blocks a standby replays at about the same speed, so with standbys a
+database whose copy takes more than about a minute is refused at the plan, and the 30 minutes of the closure matter only without standbys or where blocks are shared; (b) a snapshot or kept state is a database
+that does not accept connections, so `pg_upgrade` stops while one exists and every base backup carries them; (c) item 9: the ledger function passes the guard by the guard's C counter and not by a setting, writes the
+old identity into `ledger_removed` so that `ledger_verify` reports the renewal for ever, and is executable by nobody until the owner decides whether a database with an empty ledger may be cloned; the lock function registers its
+sessions as writes so that a lost session aborts the transaction instead of losing the lock.
+
+Note of 2026-11-30 (cross-phase review): the extension versions named in item 9 ("now 0.10", "now 0.3") are the versions in the tree today; phase 8 also plans a version of each extension, so the new versions are placeholders (`kingres_shard <next>`, `kingres_ledger <next>`) taken at the merge, and this phase relies on phase 8 gating its mode on the presence of its own objects and not on a version number. The exclusion codes of the design are the placeholders `KX-P23-A` to `KX-P23-C`.

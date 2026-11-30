@@ -10,8 +10,8 @@ was not settled by reading and names the test that settles it (the tests are num
 2026-11-29 at the commit above; the facts about PostgreSQL were read in the source of this tree (18.7, `src/`, `doc/`) and, where marked, in the variant of 19
 (`git show origin/kingres-19:<path>`); the facts about file systems and kernels are general knowledge, none was run, and each is marked.
 
-In the text the number of the REST contract revision is written `0.NN.0`, the number of the migration `00NN` and the numbers of ADRs `NN`: they are taken at
-the merge (section 27, "Taking turns with other phases"). The last contract revision in this tree is 0.35.0 (`kingres/api/openapi.yaml:4`) and the last
+In the text the contract revision is written `0.x.0 (taken at merge)`, the migration `NNNN_p23_clone_snapshot`, ADRs taken later `NN`, the exclusion codes `KX-P23-A` to `KX-P23-C` and the extension versions `kingres_shard <next>` and `kingres_ledger <next>`: none is final, and all are taken from the single allocation table of the integration plan
+at the merge (section 27, "Taking turns with other phases"). The last contract revision in this tree is 0.35.0 (`kingres/api/openapi.yaml:4`) and the last
 migration is 0046 (`kingres/control-plane/internal/sysdb/migrations/0046_preload_task_exclusion.sql`); phases 19 and 20 are designed for the same release
 and take numbers before this phase can.
 
@@ -40,7 +40,7 @@ the table says where each decision applies. The design below builds these decisi
 | **C-a** | A clone with data and a snapshot of a database copy the files first: the source is closed for the copy, with a confirmation, a time limit (`clone.maxClosedSeconds`, 30 minutes) and a standby limit (`clone.maxStandbyReplaySeconds`, 60 seconds). The row-copy way is a later step. | 1, 6, 8, 8.5, 10 |
 | **C-b** | The guide describes which file systems share blocks and recommends none; the console shows what each server has; no install-time check. | 16.5 |
 | **C-c** | A clone, a clone from a snapshot and a going back are refused for any database that has the ledger extension, an empty ledger included. Taking a snapshot stays allowed. | 7.4, 13.2 |
-| **C-d** | **The administrator chooses at each going back**: `swap` (swap names, keep the old state, the chosen snapshot is consumed) or `copy` (copy the snapshot into place, the snapshot stays). No default and no setting chooses for them. | 13 (all), 17, 20, 21, 26 |
+| **C-d** | **The administrator chooses at each going back**: `swap` (swap names, keep the old state, the chosen snapshot is consumed) or `copy` (copy the snapshot into place, the snapshot stays). No default and no setting chooses for them. **`copy` is made under the closure, as the owner was told (the database is closed for as long as a clone); the variant that copies before the closure, with its costs on the open database, is not built and waits for the owner (R-P23-1, 13.1).** | 13 (all), 17, 20, 21, 26 |
 | **C-e** | Table snapshots ship in the same release as database snapshots, for ordinary, reference and distributed tables; partitioned and columnar tables follow when T18 passes. | 14, 27 |
 | **C-f** | Release 0.4.0, after phase 22 (the first item of 0.4.0); phase 24 follows, and phase 17 is last ([ADR 0058](../adr/0058-release-0-4-0-carries-phases-22-23-24-and-17.md)). | 27 |
 | **C-g** | A structure-only clone is a copy, then emptied, with a size limit (`clone.templateMaxBytes`, 10 GiB); above it the console offers a clone from a snapshot. | 6, 11 |
@@ -75,8 +75,8 @@ the table says where each decision applies. The design below builds these decisi
 20. Console
 21. kingres-cli
 22. Alerts, metrics, audit, roles
-23. Upgrade and mixed versions
-24. Relation to phases 20, 22 and 24
+23. Upgrade and mixed versions (23.1 in a container)
+24. Relation to phases 20, 22 and 24 (24.1 the code they reuse, by name)
 25. Failure modes
 26. Tests
 27. Build order and taking turns
@@ -181,6 +181,9 @@ functions are added, sections 7.4, 15.3, 23).
 | R28 | The guard of the ledger refuses **`UPDATE` and `TRUNCATE` of the ledger tables for everybody**, `kingres_ledger.allow_manual_write` included (it allows `INSERT`, and `DELETE` only on `ledger_tx` and `ledger_digest`); the one `UPDATE` the capture trigger lets through is the signature policy of `ledger_table`. The row of `kingres.ledger_chain` therefore cannot be changed, so a copy cannot be given a new chain identity by SQL. | `contrib/kingres_ledger/README.md:2008-2015`; `src/guard.c:559-572`; `src/capture.c:709-770`; `kingres_ledger--0.1.sql:343-348` |
 | R29 | A planned switchover is refused when the standby cannot replay the old primary's mark within `MarkWait` (10 s, `CodeStandbyBehind`); a failover waits for the standby to apply what it received. A standby that is replaying a `FILE_COPY` record applies nothing else until the copy is done (P6). | `internal/failover/switchover.go:319-333`; `src/backend/commands/dbcommands.c:3310-3388` |
 | R30 | The listings that the console and the checks use all filter `datallowconn` (the store's `listDatabases`, `CollectGlobals`, the monitor, the extension preload, the partition backend, the config time check, the catalog reader). With no live database sealed this filter keeps listing the closed source, which is what the console needs; a snapshot (`datallowconn = false`) stays out of every list. | `internal/store/pgstore/databases.go:46`, `catalog.go:205`; `internal/cluster/globals.go:115`; `internal/monitor/runner_checks.go:46`; `internal/ops/ext_preload.go:1116`, `partition_backend.go:30`; `internal/pgconfig/time.go:219` |
+| R31 | A remote session is flagged as lost for the transaction only when it wrote as a user or the isolation uses a transaction snapshot; a session that carries only a lock at `READ COMMITTED` can be closed and replaced without the transaction knowing. | `contrib/kingres_shard/src/node_conn.c:1174-1186`, `:2622-2633`, `:3549-3560` |
+| R32 | The extension's blocking calls take node locks with short waits and a refusal on long holders, never queueing on one node while holding another (the reason is in the README's "Waiting" paragraph). | `contrib/kingres_shard/src/bucket_move.c:1342-1356`, `:1520`, `:1643`; `README.md` "Waiting" |
+| R33 | `pg_upgrade` refuses an installation that has a non-`template0` database that does not accept connections. | `src/bin/pg_upgrade/check.c:1150-1210` |
 
 ## 3. How a clone is made: the shape of the whole
 
@@ -238,7 +241,7 @@ conditions applied to this feature; the others come from the facts.
 | 6 | **The layout stands still while a copy exists half-made, and a failover goes first.** A clone or a going back is refused, not delayed, at the start and checked again before the copy and before the rename, while a bucket move or split, a rebalance, a table operation (`kingres.table_operations`), a schema move, an import, `server.add`, `server.remove`, `server.leave`, a **failover or a planned switchover** or another task on the database or its tables is unfinished (the second line is a read of the catalog of every group). The exclusion is by triggers on the task table in **both directions** for the layout tasks (like R10, migration 0045), and **never** against a failover, a restart of an instance or a configuration restart: those win. During the closure and the copy the task **watches the task table every second for a failover or a switchover** and, on seeing one, cancels the copy, reopens the source and fails (`layout_changed`): a failover is delayed by at most that second and the rollback of the half copy (section 3), and the source's catalog is followed by the failover as that of any open database (R26: the source is never sealed). | Migration `00NN` (section 5.4), the fingerprint (section 8.3), the one-second watch, the order of checks of the first step. | T10, T7, T27 |
 | 7 | **Space is checked on every instance before anything is closed**, per server, for the instances that server runs (a standby copies too: P6), with a reserve; and the numbers are the worst case whatever the file system shares (F2). | Section 16: the internal call `POST /storage/report` (R12 is why it is new). | T1, T24 |
 | 8 | **A snapshot is nobody's.** It is a database with `datallowconn = false`, owned by the service role, with a marker comment, under a name `kingres_snap_<id>_<nonce>`; no role can connect (P9), no worker starts in it (R20), it is not in any list (R3), and the control plane itself never connects to it: it is renamed, copied from and dropped through the `postgres` database. | Section 12. | T11 |
-| 9 | **Going back replaces the live database under a closure, and loses nothing that the administrator did not confirm.** The administrator chooses at each going back (C-d): `swap`, where the live database and the snapshot trade names in one transaction per group, or `copy`, where a copy of the snapshot made beforehand takes the live name and the snapshot stays. In both the live state becomes a snapshot of kind `beforeGoBack`, so going back can itself be undone and nothing is lost until an administrator deletes that snapshot (it never expires by itself, C-j); **the catalog of the database that takes the name is checked against the system database's after the rename and before the database is opened, and the rename is reverted on a difference or an unfinished failover** (R27); the point of no return is the opening, recorded in `Task.Mark`. Refused when the topology (groups, primaries, nodes, catalog term), the settings or the extension versions differ from the snapshot's, when a logical slot ties the database, when the ledger extension is installed, or while a layout task is unfinished. | Section 13; `Committed`/`Mark` of the engine (R9); `checkImportCatalog` and `recheckImportCatalog` made generic (R27). | T12, T13, T28, T30 |
+| 9 | **Going back replaces the live database under a closure, and loses nothing that the administrator did not confirm.** The administrator chooses at each going back (C-d): `swap`, where the live database and the snapshot trade names in one transaction per group, or `copy`, where a copy of the snapshot, made under the same closure, takes the live name and the snapshot stays. In both the live state becomes a snapshot of kind `beforeGoBack`, so going back can itself be undone and nothing is lost until an administrator deletes that snapshot (it never expires by itself, C-j); **the catalog of the database that takes the name is checked against the system database's after the rename and before the database is opened, and the rename is reverted on a difference or an unfinished failover** (R27); the point of no return is the opening, recorded in `Task.Mark`. Refused when the topology (groups, primaries, nodes, catalog term), the settings or the extension versions differ from the snapshot's, when a logical slot ties the database, when the ledger extension is installed, or while a layout task is unfinished. | Section 13; `Committed`/`Mark` of the engine (R9); `checkImportCatalog` and `recheckImportCatalog` made generic (R27). | T12, T13, T28, T30 |
 | 10 | **The properties of a database follow its name, the data follows the copy.** Owner, ACL, comment, connection limit, per-database and per-role settings (durability among them) are carried from the database that held the name to the one that takes it, because `CREATE DATABASE` does not copy them (P7). | Section 13.3. | T12 |
 | 11 | **A table snapshot never changes the table's structure; a going back is one distributed transaction that takes the table's lock first, so that the kept copy is exact.** The data is reloaded under a lock; any error rolls back everything, on every group (the table is as it was). A table whose structure differs from the snapshot's, that holds code of a role that is not a superuser, that is a ledger table, that a foreign key references, or whose partitions no longer cover the rows is refused before a lock is taken. | Section 15; `TRUNCATE` and the colocated `INSERT ... SELECT` are propagated by the extension (R16); the first statement of the transaction takes `ACCESS EXCLUSIVE` on every node (15.3); the trust check of the import (`lockTrusted`, R8). | T17 |
 | 12 | **The control plane gets no new privilege and runs no SQL it did not write.** Every statement is schema-qualified and typed with identifiers from `sqlx`; sessions in a user database are opened as the import does, through the schema trust check (`internal/extguard`); the `/apply` kinds are structured parameters, never SQL or paths; nothing of the source's own SQL (a dump, a definition) is run as the service role (section 7.5). No root helper, no capability: the probe of section 16 uses files below the instance's own data directory, which the service user owns. | Code review rule; the contract test of the internal API (R24). | T21 |
@@ -249,7 +252,7 @@ conditions applied to this feature; the others come from the facts.
 
 ## 5. Data model (system database)
 
-One migration of `kingres_cp`, written `00NN_clone_snapshot.sql`. The switches and limits are **not** columns: they are one JSON document in the existing
+One migration of `kingres_cp`, written `NNNN_p23_clone_snapshot.sql` (the number is taken at the merge). The switches and limits are **not** columns: they are one JSON document in the existing
 table `kingres_cp.cluster_setting` under the key `cloneSnapshot`, validated in Go against the ranges of section 6 (the way phase 20 stores its own).
 
 ### 5.1 The snapshot of a database
@@ -257,7 +260,7 @@ table `kingres_cp.cluster_setting` under the key `cloneSnapshot`, validated in G
 ```sql
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Copyright (c) 2026, RooyeKhat Media Co
--- kingres_cp NN: snapshots of databases and of tables, the closure record, the clone history (phase 23).
+-- kingres_cp NNNN: snapshots of databases and of tables, the closure record, the clone history (phase 23).
 -- Applied inside one transaction by internal/sysdb; do not add BEGIN/COMMIT.
 
 CREATE TABLE kingres_cp.db_snapshot (
@@ -359,30 +362,42 @@ CREATE INDEX db_clone_target ON kingres_cp.db_clone (target_name);
 
 ### 5.4 The exclusions
 
-A function and a trigger of their own, like migrations 0041 and 0045 (R10), under `kingres_cp.lock_operations()`, checking only a task that becomes active.
-The kinds are those of section 19. Two sets:
+This phase adds **rows to the one shared exclusion matrix** of the integration plan and does not replace a shared trigger function in place. It writes a function and a trigger of its own, like
+migrations 0041 and 0045 (R10), under `kingres_cp.lock_operations()`, checking only a task that becomes active. The codes are placeholders taken at the merge: `KX-P23-A`, `KX-P23-B`, `KX-P23-C`;
+**`task.IsExclusionCode` is a closed switch of `KX001` to `KX009` (`internal/task/task.go:170-176`) and a code missing from it is an HTTP 500 in a failover resume**, so the three codes are added to it (or, as
+the integration plan proposes, the switch is made to accept the class `KX` and digits once for every phase). The kinds are those of section 19. Two sets:
 
-- `S`, the layout tasks: `rebalance`, `server.add`, `server.remove`, `server.leave`, `schema.distribute`, `schema.move`, `schema.undistribute`, `bucket.split`,
-  `table.distribute`, `table.undistribute`, `table.alter`, `table.partition`, `database.import`.
-- `D(db)`, the tasks that **act in database `db` or in a table of it**, found by `subject_id` (`database/<db>`, `table/<db>/...`) or by `input->>'database'` or
-  `input->>'source'`: every `database.*` kind (`create`, `update`, `drop`, `approximateAggregates`, `export`, `import` by its final name, `clone` by its source, the snapshot
-  kinds, `reopen`), every `table.*` kind of a table of `db` (`setStorage`, `export`, `import`, the snapshot kinds), `extension.*` of `db`, `partition.maintain` of a table
-  of `db`, and the ledger tasks of `db` (`ledger.verify`, `ledger.bundle.create`, `ledger.epoch.start`, `ledger.upgrade`). The closure ends sessions (phases A and
-  C) and a rename needs none, so a task that holds a session in the database would be killed by it; the plan refuses instead.
+- `S`, the layout tasks and the tasks that stop or change instances or take a cluster-wide state: `rebalance`, `server.add`, `server.remove`, `server.leave`, `schema.distribute`, `schema.move`, `schema.undistribute`,
+  `bucket.split`, `table.distribute`, `table.undistribute`, `table.alter`, `table.partition`, `database.import`, **`cluster.upgrade` (phase 19), `wal.move` (phase 20) and the cluster-wide kinds of phase 22 (`backup.run`,
+  the scratch restore of a verification, `backup.restore.cluster` and `backup.restore.instance`: the names are phase 22's)**. A base backup that runs while a database is copied by files carries a copy that is
+  being made, and a closure or a clone that runs while an upgrade restarts primaries or a WAL move stops an instance would lose its sessions; neither is a thing to try.
+  **Two limits of the refusals of `S`, so that they hold up nothing a failover needs.** (a) `server.remove` and `server.leave` of a server that is **down** (the removal of a dead server after its failover, which phase 19 allows in its state `mixed`, phase 24 does not refuse and the operator of phase 21 performs) are in no row
+  of this section: the closure does not depend on a server that has no instance running. (b) A task of this phase that is **paused** refuses a task of `S` only **while its closure row exists** (the database is closed or its reopen is not done, section 9); a paused task whose database is open holds nothing. `wal.move` stays in `S` for the whole cluster, and is refused both ways, because a database is on every group and a move of any server stops an instance that a clone copies; **phase 20 states the row on its side** (its exclusion table).
+- `D(db)`, the tasks that **act in database `db` or in a table of it**, found by `subject_id` (`database/<db>`, `table/<db>/...`) or by the input field of the next paragraph: every `database.*` kind
+  (`create`, `update`, `drop`, `approximateAggregates`, `export`, `import` by its final name, `clone` by its source, the snapshot kinds, `reopen`), every `table.*` kind of a table of `db` (`setStorage`,
+  `export`, `import`, the snapshot kinds), `extension.*` of `db`, `partition.maintain` of a table of `db`, the ledger tasks of `db` (`ledger.verify`, `ledger.bundle.create`, `ledger.epoch.start`,
+  `ledger.upgrade`), **`backup.restore.table` and `backup.restore.database` (phase 22: they load into a live database through the import path) and every `transfer.*` kind (phase 24: subject
+  `transfer/<db>`, a walsender or an apply session in the database that the closure would end)**. The closure ends sessions (phases A and C) and a rename needs none, so a task that holds a session in the
+  database would be killed by it; the plan refuses instead. A transfer's slot would keep WAL for the length of a closure (`clone.maxClosedSeconds`), which is a second reason.
 
-The rules, in both directions:
+**The input field.** Every task kind of this phase carries `database` (the database it acts in) in its task input, and `source` (a clone: the database that is copied; `database` is the new name),
+`snapshot` (the id of a snapshot it uses or deletes), `schema` and `table` where they apply. One function, `kingres_cp.task_databases(task)`, returns the databases a task acts in from `subject_id`
+and from `input->>'database'` and `input->>'source'`, and every exclusion of this section reads that function and nothing else. `task_one_active_per_subject` relates `database/<db>`, `transfer/<db>`
+and `table/<db>/...` to nothing, so this function is the only thing that does. **This design relies on phases 22 and 24 naming the same field `database` in the input of `backup.restore.*` and `transfer.*`**
+(the integrator checks both sides).
 
-- `database.clone`, `database.snapshot.create`, `database.snapshot.revert`, `database.reopen` and `table.snapshot.revert` are refused (KX010) while a task of `S` is
-  pending, running or paused, and a task of `S` is refused (KX011) while one of them is pending, running or paused. `table.snapshot.create` is in this rule for a
-  distributed or reference table only (the trigger reads `input->>'class'`).
-- A task of the first group is refused (KX012) while another task of `D(db)` for **its** database (`input->>'source'` for a clone, `subject_id` for the others) is
-  unfinished; and a task of `D(db)` is refused (KX012) while a closing task of that database is unfinished. `table.snapshot.create` of an ordinary table closes
-  nothing and is refused only by a closing task of its database.
-- `database.snapshot.delete` and `table.snapshot.delete` are refused (KX012) while a `database.snapshot.revert`, a `database.clone` from that snapshot
-  (`input->>'snapshot'`) or a `table.snapshot.revert` of that snapshot is unfinished, and the reverse.
-- **Nothing refuses a failover, a planned switchover, an instance restart or a configuration restart because of these tasks, and a failover is not held up** (R10's
-  principle, migration 0046). The trigger of a failover is **not** changed; rule 6 and section 3 say what the clone does when a failover happens, and the plan refuses
-  to start while one is unfinished (a read of the task table in the same transaction as the submit, under the same lock).
+**The rows added to the matrix** (a refusal applies when the task named in the second column is pending, running or paused, to a task that becomes active):
+
+| A task of this kind | is refused while | Code | Both directions |
+|---|---|---|---|
+| `database.clone`, `database.snapshot.create`, `database.snapshot.revert`, `database.reopen`, `table.snapshot.revert`, `table.snapshot.create` of a distributed or reference table | a task of `S` | `KX-P23-A` | yes, a task of `S` is refused with `KX-P23-B` |
+| the same kinds, and `table.snapshot.create` of an ordinary table | another task of `D(db)` for **its** database (`source` for a clone, the subject for the others) | `KX-P23-C` | yes: a task of `D(db)` is refused while a closing task of that database is unfinished (`table.snapshot.create` of an ordinary table closes nothing and is refused only by a closing task of its database) |
+| `database.snapshot.delete`, `table.snapshot.delete` | a `database.snapshot.revert`, a `database.clone` from that snapshot (`input->>'snapshot'`) or a `table.snapshot.revert` of that snapshot | `KX-P23-C` | yes |
+| a failover, a planned switchover, an instance restart, a configuration restart | **never refused because of these tasks** | | |
+
+`KX-P23-A` maps to the problem `source_busy`, `KX-P23-B` to the same problem on the other direction's request, `KX-P23-C` to `database_task_running` (17.3). A failover is not held up (R10's principle,
+migration 0046); rule 6 and section 3 say what the clone does when a failover happens, and the plan refuses to start while one is unfinished (a read of the task table in the same transaction as the
+submit, under the same lock). The delete of a snapshot started by an administrator is the only task of this phase that a disk emergency may start while a task of `S` runs (12.4); the expiry job gives way.
 
 **[Needs verification]** T10: the name of the column that holds the task input and the way the existing triggers read it (migration 0045 reads no input; the new
 trigger reads `kingres_cp.task.input`), that the kinds listed in `D(db)` are the whole of what runs in a database in this tree (a `grep` of the definitions at the
@@ -414,8 +429,8 @@ start, recorded in its input). No setting restarts or reloads anything; none is 
 | `databaseSnapshots.expireAfterDays` | int | 0 to 3650 | 0 (never) | cluster, and per snapshot at creation | Expiry of a **manual** snapshot, only when an administrator sets it (in this setting or on the request). A `beforeGoBack` snapshot never gets an expiry from any setting (C-j); an administrator may set one on it by hand with `PATCH`. |
 | `tableSnapshots.maxPerTable` | int | 1 to 20 | 3 | cluster | |
 | `tableSnapshots.maxBytes` | int64 | 1 MiB to 100 TiB | 50 GiB | cluster | The largest table that may be snapshotted or reloaded (bytes of the table and its indexes as read at the plan). |
-| `tableSnapshots.lockWaitSeconds` | int | 1 to 600 | 30 | cluster | The longest a table snapshot or a going back waits for its locks before giving up (rule 11: nothing is half done). |
-| `tableSnapshots.maxLockHoldSeconds` | int | 5 to 7200 | 600 | cluster | The longest a going back holds the table locked; over it the transaction is cancelled and rolled back. |
+| `tableSnapshots.lockWaitSeconds` | int | 1 to 600 | 30 | cluster | The longest a table snapshot or a going back keeps retrying for its locks before giving up with `lock_busy` (rule 11: nothing is half done). Each attempt waits only a moment (15.3); nothing queues while holding a lock on another node. |
+| `tableSnapshots.maxLockHoldSeconds` | int | 5 to 7200 | 600 | cluster | The longest a going back holds the table locked, from the lock to the commit, kept by the task; over it the transaction is cancelled and rolled back. |
 | `tableSnapshots.maxCopySeconds` | int | 30 to 86400 | 3600 | cluster | The longest the `REPEATABLE READ` session of a table snapshot may stay open (it holds back the vacuum horizon of the database, 14.3); over it the snapshot is cancelled and removed. |
 
 Every default is provisional until the measurements of section 26 (T1, T2, T24) say otherwise; the console shows each with its range and says that it applies to
@@ -487,19 +502,43 @@ The owner decided (C-c) to refuse both for any database that has the ledger, and
 
 **What this narrows, against what the owner asked.** The owner asked to clone and to go back for databases in general. A database created with the ledger switched on
 (`ledger.mode = optIn`) cannot be cloned or gone back to in the first release, even if no ledger table has been enabled in it yet. What the owner gains: no clone can
-fork a published chain, no going back can rewind one silently, and no code of the ledger is changed in this phase. What the owner loses: ledger customers cannot clone
+fork a published chain, no going back can rewind one silently, and no ledger code runs for a customer in this phase (the function of C-n ships and nothing can call it). What the owner loses: ledger customers cannot clone
 for testing or go back. The way to give them that is a new function in `kingres_ledger`, a fresh chain identity for a copy; **the owner decided on 2026-11-30 (C-n) that the function is added in this phase, but the
 refusal stays (C-c): nothing in the control plane calls the function in this release**, so the function changes nothing for a customer until a later decision lifts the refusal for
 a database whose ledger is empty (a decision that is not made here and is listed in section 28.1). A detached state that the publisher honours stays out.
 
-**The function (C-n).** `kingres.ledger_renew_chain()` in `kingres_ledger`, a new extension version (0.3 to the next free number, 0.4 if none is taken first), on both majors from one source
-([ADR 0023](../adr/0023-one-extension-source-for-several-majors.md): the compat header only if the two majors differ): it gives the chain of the database it runs in a fresh
-32-byte identity, and only when the chain is empty (no ledger table enabled, no block, nothing published under the old identity); it refuses otherwise with a named error; it may be
-called only by the service role. It is the one place where the guard that refuses `UPDATE` of `ledger_chain` for everybody (R28) lets a change through, so the guard's exception is narrow
-(one internal setting inside the function, reset at its end) and is the first thing its tests attack. The update script, the full install script, the README of the extension, the
-extension registry and `CHANGELOG` change with it; the tests (T31) run on both majors: a fresh identity differs from the source's, a non-empty chain is refused, a role other than the service role
-is refused, the guard still refuses everything else, the upgrade from 0.3 keeps every existing chain. **[Needs verification]** T31: that the guard can be passed by this one function without
-opening any other path (R28). The change is made under the rule of one line of work at a time on that extension (section 27, step 3).
+**The function (C-n).** `kingres.ledger_renew_chain()` in `kingres_ledger`, a new extension version (the next free number at the merge, as section 23 says), on both majors from one source
+([ADR 0023](../adr/0023-one-extension-source-for-several-majors.md): the compat header only if the two majors differ). It gives the chain of the database it runs in a fresh 32-byte
+identity, and it is the one place where the protection of `ledger_chain` (R28) lets a change through, so how it passes is the first thing its tests attack:
+
+- **The exception is the C counter of the guard, never a setting.** `guard.c` has one mechanism for "the extension's own code is writing": the backend-local counter `kl_write_depth`, raised and
+  lowered by `kl_write_enter` and `kl_write_leave` (SQL cannot raise it), and the narrow-update pattern of `kl_policy_update_allowed` (it checks the exact old and new values of one column). The
+  function raises the counter inside `PG_TRY`/`PG_FINALLY` and lowers it in the `FINALLY`. A PostgreSQL setting that the function sets and resets would not do: a superuser can `SET` any such
+  name before the call, and `UPDATE kingres.ledger_chain` would then work for any superuser, the service role included, on a chain that is **not** empty, which is exactly what R28 forbids.
+- **All three triggers of `ledger_chain` learn the exception, each as narrowly as the policy update does.** `kingres_ledger_block_modify` (`BEFORE UPDATE OR DELETE`) lets through one `UPDATE` of
+  the one row of `ledger_chain` when the counter is raised and the old and the new `chain_id` are both 32 bytes, and nothing else (no `DELETE`); `kingres_ledger_block_truncate`
+  (`BEFORE TRUNCATE`) and `kingres_ledger_guard_write` (`BEFORE INSERT`) stay as they are and are tested to refuse while the function runs; the constraints
+  `ledger_chain_singleton_check` and `ledger_chain_id_check` are untouched. All three triggers are `ENABLE ALWAYS` (`kingres_ledger--0.3.sql:535-538`, `:585-586`, `:619`, `:643`).
+- **"Empty" is defined by data the database holds and is checked under the locks that every writer takes.** The function takes the registry lock and the lock of the block builders first, then
+  refuses (a named error, nothing changed) unless: there is no row in `ledger_blocks`, `ledger_entry`, `ledger_tx`, `ledger_pending`, `ledger_digest`, `ledger_verification`, `ledger_removed` and the
+  client-key and attestation tables; there is no user ledger table in `ledger_table` (only registrations made at install time); and the identity sequences of those tables are in their initial state
+  (`is_called = false`), so a chain that once had content and was emptied by hand (the removal recipes of the README: a row above the head, a removed block) is refused too. The function cannot see what
+  was published outside the database and does not try: it refuses when the database has ever held content, and the publisher's own refusal of a restored or rewound database stays.
+- **It leaves a trace that does not go away.** The function writes the old identity into `ledger_removed` (the old row as `removed`, the new row as `inserted`, `source_table = 'ledger_chain'`), so
+  `ledger_verify` reports the renewal for as long as that row exists. **A renewed database therefore reports that finding for ever**; that is by design, and it decides how usable L-1 is
+  (below): a clone whose identity was renewed carries that finding from its first verification.
+- **It can be executed by nobody in this release.** `EXECUTE` is revoked from PUBLIC and granted to no role: only a superuser can call it, and the check inside is on the identity of the caller
+  (`superuser_arg` of the current and the session user, as `kl_manual_write_allowed` does) and never on a role name. Since nothing in the control plane calls it while C-c stands, granting it
+  to the service role now would widen the guard for nothing; the grant waits for the decision L-1.
+- The update script, the full install script, the README of the extension, the extension registry and `CHANGELOG` change with it. The tests (T31) run on both majors.
+
+**What this does to what the owner decided.** The ledger refusal of C-c stays whole. The function exists, is tested, and cannot be reached by any role the product uses.
+
+**What lifting L-1 would need beyond calling the function** (so that the later decision is informed): one call per group (each group's database has its own chain, a row inserted at `CREATE
+EXTENSION` in each database, `kingres_ledger--0.3.sql:303`); the call before the clone is opened and before any ledger worker or `ledger_enable` can run in it; the clone carries the
+`ledger_removed` rows, so its first `ledger_verify` reports an `operator_removal` finding at once; the publisher keyed by chain identity sees the clone as a new chain (the intended result), and an old
+client signature made with the old `chain_id` stops verifying in the clone. A function that ships and is called by nobody is not testable end to end through the product; if the answer to L-1 is
+not close, the function could be shipped in the release that calls it, and the owner is asked in the question that goes with this revision (R-P23-2).
 
 A **snapshot** of a database with the extension is allowed: it is a copy that nobody connects to and nothing publishes; the refusal is at going back and at cloning
 **from** it.
@@ -611,6 +650,14 @@ opening, 10.2 step 11, and 13.3 step 11). A cancel in phase A to C ends in phase
   the estimated replay time per standby (the standby's own method and file system: 16.1) and **refuses** a clone whose estimate exceeds `clone.maxStandbyReplaySeconds` (default
   60; 409 `standby_replay_too_long`, naming the standby); where the standby shares blocks the replay is seconds. The planned switchover is refused for the length of the replay and
   the console says why (`CodeStandbyBehind`). The owner accepted this bounded delay with C-a.
+  **What the two limits of C-a mean together.** Where the primary does not share blocks, a standby replays the same files at about the same speed on its own disk, so a database that takes the primary 30 minutes
+  to copy is refused at the plan for its standby (about 30 minutes is more than 60 seconds). On a file system that does not share blocks, a cluster that has standbys can therefore clone or snapshot only a database
+  whose copy takes about a minute (at 200 MB/s, about 12 GB); the 30 minutes of `clone.maxClosedSeconds` matter only where there is no standby or where blocks are shared. The picture of "perhaps an hour of
+  outage" is true for a cluster without standbys on ext4 and is not reachable with standbys; the plan text says which case a cluster is in, and the same limit refuses the open-copy variant of 13.1 for any database above
+  that size.
+  **How the estimate is made, and why it can be trusted only so far.** The figure is the probe's copy speed (16.4) with a safety factor of 2; nothing stops the replay once the primary has finished, so the
+  bound holds only as well as the estimate. The real replay time of every copy (the standby's lag at the end) is recorded and replaces the probe's figure for the next estimate; and for a **standby** a missing
+  measurement refuses the plan (`standby_replay_too_long`, reason "not measured") instead of estimating.
 - **Autovacuum** is not stopped by the closure: it connects to a database whatever its state (P10), the postmaster's launcher may start a worker for the source, and a worker
   that starts during the copy queues on the database lock (P3) and runs when the copy ends; PostgreSQL sends SIGTERM to a worker it finds while it waits (P2). A closed snapshot
   is vacuumed to freeze it (P10).
@@ -660,7 +707,7 @@ Decided (C-a): **the copy of files first**, with the closure of the source said 
    this check is the only thing that stops a role from copying a database it could not read: a role that is `kingres_admin` but not the owner of the source
    is refused with 403 `forbidden` and the reason "the role is not the owner of the database".
 3. The name is free on **every** server and in the registry (409 `already_exists`); no unfinished task names the source or the target (409
-   `operation_in_progress` on the same subject, `database_task_running` when the trigger KX012 refuses); no layout task is unfinished (409 `source_busy`, naming the task); no closure exists for the source (409
+   `operation_in_progress` on the same subject, `database_task_running` when the trigger `KX-P23-C` refuses); no layout task is unfinished (409 `source_busy`, naming the task); no closure exists for the source (409
    `database_closed`).
 4. The plan of section 16 is computed and refused when it fails: `insufficient_disk` (naming the server and instance), `servers_mixed_versions`,
    `shared_blocks_required` (when `clone.requireSharedBlocks`), `in_doubt_transactions` (found at the plan: a prepared transaction that is not the
@@ -812,7 +859,7 @@ marker (rule 4) and leaves no row (`state = 'failed'` is kept for the console to
   `copyTemplateDependencies`); `ApplyRoleDrop` will report it. The guide says to delete snapshots first (section 22).
 - **It is hidden**: `importdb.ListSQL` and `CollectGlobals` filter by `datallowconn` (R3); every other list of databases that the control plane makes
   (the failover walk, the rebalance, `membership/facts.go`) must recognise a snapshot and a clone under construction like an import's private database
-  (`importdb.IsPrivate`: prefix, marker and owner): the function is generalised to the three prefixes `kingres_import_`, `kingres_clone_`, `kingres_snap_`
+  (`importdb.IsPrivate`: prefix, marker and owner): the function is generalised to the four prefixes `kingres_import_`, `kingres_clone_`, `kingres_snap_` and `kingres_transfer_` (phase 24 needs the fourth; 24.1)
   with their markers, in the three places that use it today (`cmd/kingresd/failover.go:1250`, `membership/facts.go:155`, `rebalance/pg.go:1165`). **[Needs
   verification]** T11 and T7: a failover and a rebalance with a snapshot and with a clone under construction present do not touch them.
 
@@ -838,11 +885,19 @@ ordinary use of the database. **The limits that remain, because a disk that fill
 console shows, for every snapshot and every kept state, its age and its size, a line "kept since <date>, <size> on every server", and the totals against the two limits; the alert
 `snapshotSpaceHigh` at 80 percent of `maxBytesPercent` is the warning that the accumulation is reaching its limit (section 22).
 
+**What the limits do not cover, and what is done about it.** The limits act when a snapshot is made. After that the live database grows and its WAL grows while up to 30 percent of the disk is held by states that
+never expire, so a disk can fill for reasons that have nothing to do with snapshots, and the only remedy is an administrator deleting one. Therefore: the existing alert `diskSpaceLow` names the kept states and snapshots of the
+server with their sizes first, as the things to delete; **a delete of a snapshot is never refused by a layout task, a failover, a closure or the exclusions of 5.4 in a disk emergency** (it is refused only while a revert or a
+clone from that very snapshot is running, 5.4, because that task needs it); `DROP DATABASE` writes a WAL record and forces a checkpoint, which on a completely full disk can itself fail (general knowledge: WAL segment allocation), so the guide says to delete at the
+alert and the threshold of `diskSpaceLow` is reached before that. **Sizes are counted by what is true:** a going back by `copy` adds one snapshot of the size of the **old live database** (the kept state) to the share of 12.4, and needs free space of the size of the **snapshot** (the copy that becomes live); a going back by `swap` adds the same kept state to the share and needs no space, so after a swap the sum of snapshots can exceed the share without any refusal (a delete is never blocked, a new snapshot and a going back by `copy` are refused until something is deleted, and the console shows this). The `sizes` of the new `beforeGoBack` row are recorded at step 10 of 13.3.
+
+**Two costs of keeping states for ever that the owner did not see in the question, now stated.** (1) **`pg_upgrade` stops** while any snapshot exists: it requires every database that is not `template0` to accept connections (`src/bin/pg_upgrade/check.c:1150-1210`, `check_proper_datallowconn`), and every snapshot and kept state has `datallowconn = false` (rule 8). A cluster that has ever gone back can therefore not be upgraded by `pg_upgrade` until the kept states are deleted by hand; whether KingresDB's own major upgrade uses `pg_upgrade` is for the designs of phases 19 and 21, which must list the snapshots by name and size in their pre-upgrade check. The console line "kept since <date>, <size>" says "blocks a major upgrade". (2) **Every base backup carries them**: they are in the data directory, so they grow the backups of phase 22 and the restore times without limit (section 24). Both are in the guide's list of limits.
+
 `database.snapshot.delete` (subject type `snapshot`, id `db:<snapshot id>`: a delete must work for a snapshot whose database no longer exists, and the contract gives
 one subject type per kind, section 19): drops `kingres_snap_<...>` on every group with `DROP DATABASE`
 (no sessions exist; P11: a logical slot cannot tie a snapshot because nothing connects), tolerating a server that has left the cluster (it is skipped and
 named), and deletes the row. It is allowed when the part is off (rule 1), takes the instance's immediate checkpoint that `DROP DATABASE` makes (`databases.go:494`),
-and gives way as above.
+and a delete started by an administrator never gives way to a layout task, a failover or a closure (only the expiry job does; see below).
 
 ### 12.5 A clone from a snapshot
 
@@ -867,19 +922,31 @@ choice, a request without it is refused (400 `validation_failed`), and the plan 
 
 | | `swap`: swap names, keep the old state | `copy`: copy the snapshot into place |
 |---|---|---|
-| The database that takes the live name | the chosen snapshot itself | a copy of the snapshot, made first under a private name (`kingres_clone_*`, the copy of 12.5) |
+| The database that takes the live name | the chosen snapshot itself | a copy of the snapshot, made **under the closure** under a private name (`kingres_clone_*`, the copy of 12.5), after the live database was closed and before the names are swapped |
 | The chosen snapshot afterwards | **consumed**: it is the live database and is no longer a snapshot; to go back to that point again, go back to the kept state, or take a new snapshot after the going back | **stays**, and can be used again |
-| Disk and time for a copy | none: a rename moves nothing | a full copy of the database on every server and every standby, made before the closure (the standby replays it: `clone.maxStandbyReplaySeconds` applies) |
+| Disk and time for a copy | none: a rename moves nothing | a full copy of the database on every server and every standby, made while the live database is closed (the standby replays it: `clone.maxStandbyReplaySeconds` applies) |
 | Databases on disk afterwards | the live one and the kept state | the live one, the snapshot and the kept state |
 | Snapshots counted afterwards | the same number (one consumed, one made) | one more |
-| Closed window | seconds | seconds as well: the live database stays open during the copy and is closed only for the checks and the renames |
+| Closed window | seconds | **as long as a clone** of this database on this cluster (the copy time of the slowest instance, 16.3), bounded by `clone.maxClosedSeconds`; the plan prints the estimate |
 | Refused in addition | | `snapshot_limit`, `insufficient_disk`, `standby_replay_too_long`, `closure_deadline` for the copy |
-| What the administrator loses | the chosen snapshot, as a snapshot | writes made in the live database **during the copy** are also dropped (they are in the kept state like every other write since the snapshot) |
+| What the administrator loses | the chosen snapshot, as a snapshot | nothing but what every going back drops: the database is closed from the moment of the confirmation, so nothing is written after it |
 
-The design differs from the question put to the owner in one respect, and the owner should know it: the question described the `copy` method as closing the database for as long as a
-clone. Because the snapshot is a database that nobody connects to, it can be copied while the live database is in use (12.5), so the copy is made before the closure and the closure is as short as
-for `swap`. If T30 shows that a copy made while the live database works disturbs it (the two checkpoints of `FILE_COPY`, 8.5), the copy step is moved under the closure and the window is the length
-of a clone; the console then says so in the plan.
+**What the owner was told, and what the design builds.** The question put to the owner described `copy` as a closure as long as a clone, and the owner chose the per-going-back choice on that
+description. **The design therefore builds `copy` as the owner was told: the copy is made under the closure.**
+
+**A variant the design describes and does not build until the owner decides (question R-P23-1).** Because the snapshot is a database that nobody connects to, it could be copied **before** the
+closure while the live database stays open, and the closed window would be seconds like `swap`. What that costs the **open** live database, which a copy under the closure does not:
+
+- `FILE_COPY` forces **two immediate checkpoints that flush every dirty buffer of the instance** (P4) while production runs, and up to `clone.maxClosedSeconds` (30 minutes) of sequential read and
+  write of the whole snapshot on the same disks; `WAL_LOG` writes the whole database into the WAL of the open instance.
+- The standby replays the copy after the primary has finished it and applies nothing else meanwhile (P6, R29). With a database whose durability is `remote_apply`
+  (`synchronous_commit`, per database), **every commit of the open live database waits for that replay**, up to `clone.maxStandbyReplaySeconds` or longer if the estimate is wrong; a synchronous standby that
+  runs out of space during the replay blocks the commits of the open database (section 25). During a closure none of this matters, because nobody commits.
+- A read replica serves stale data for the replay time.
+- Writes made while the copy runs are dropped as well, and the administrator has confirmed before the copy started (the confirmation text of 13.5 says when the going back takes effect).
+
+The variant would be offered as an additional method value, refused when any database of an instance that copies has `remote_apply` durability, and decided by test T30. **It is not built, and the
+design's default stays the closure as the owner was told, unless the owner says otherwise.**
 
 ### 13.2 What is refused, before anything is closed (the plan and the first step both run these)
 
@@ -887,7 +954,7 @@ of a clone; the console then says so in the plan.
 |---|---|
 | 403 `clone_snapshot_disabled`, 403 `forbidden` | the part is off; the role is not `kingres_admin` or cannot act as the owner of the live database |
 | 400 `validation_failed` | `method` is missing or is neither `swap` nor `copy` |
-| 409 `snapshot_limit`, `insufficient_disk`, `standby_replay_too_long` | **method `copy` only**: the count, the share of the disk or the free space after the worst case would be exceeded by one more full copy, or a standby would replay the copy for longer than the limit (8.5); the plan shows these for `copy` and not for `swap` |
+| 409 `snapshot_limit`, `insufficient_disk`, `standby_replay_too_long` | **method `copy` only**: the count would be exceeded by one more snapshot, the share of the disk by the size of the **old live database** that becomes the kept state, the free space after the worst case by the size of the **snapshot** that is copied (the two sizes differ: `swap` and `copy` both add the kept state to the share, and only `copy` needs space for a copy), or a standby would replay the copy for longer than the limit (8.5); the plan shows these for `copy` and not for `swap` |
 | 409 `snapshot_not_ready` | the snapshot is not `ready` on **every** group (a database `kingres_snap_<...>` with the marker, owned by the service role, exists on each; read now) |
 | 409 `topology_changed` | the **stored fingerprint** (8.3: groups, primaries, nodes with host, port and role, catalog term) differs from the live one: a failover since, a server or a standby added or removed. The answer lists the differences. Going back to an older catalog would put back a catalog that names a primary that is not the primary any more (R14). **The map version is not compared**: a distributed table created, altered or rebalanced since does not stop a going back (C-k) |
 | 409 `settings_changed` | `sharding_enabled`, `bucket_count`, `ledger_mode`, or the extension set or any extension **version** of the live database differs from the snapshot's (R5: these only ever change one way, so the database cannot be put back to where they were without losing the change) |
@@ -914,12 +981,18 @@ of a clone; the console then says so in the plan.
 | 11 | Open the database | **the point of no return**: the commit mark `goback-committed:<id>` is written and read back (`Committed`/`Mark`, R9); then per group the connection limit of the live database, the comment and the stamp removed; `db_closure` removed; the caches of the control plane that name the database or its oid are dropped (the invalidations the end of an import makes, R8: **[Needs verification]** which they are, T12). **The catalog check is run once more immediately before the mark** (as `recheckImportCatalog` does after the last rename): a failover that raced steps 6 to 9 reverts the swap instead of opening a database that names a demoted primary | no |
 | 12 | Finish | audit, an event, the `beforeGoBack` snapshot announced | no |
 
-**Method `copy` (C-d) adds two steps after step 1 and changes two others; the rest is as written.** Step 1 also allocates the private name of the copy and runs the refusals of the `copy` column of 13.2. **Step 1a, copy:** on every group
-`CREATE DATABASE kingres_clone_<id>_<nonce> TEMPLATE <the snapshot's private name> STRATEGY ...` with the strategy the plan chose (section 16), **while the live database stays open** (the snapshot has no session by
-construction, P2 holds at once); interruptible; bounded by `clone.maxClosedSeconds`; a cancel, the deadline or a failover removes the copies and ends the task before anything was closed. **Step 1b, check the copy:** the
-copy exists on every group, with the size of the snapshot (N1, N2 of 12.5). Steps 2 to 5 are as written. In **step 6** the incoming database is the copy and not the snapshot. In **step 10** the
-`db_snapshot` row of the chosen snapshot **stays** `ready`, and the `beforeGoBack` row is added. The point of no return is still step 11; before it a cancel or a failure reverts the renames and removes the copy.
-The whole task is one subject, one task (KX010 to KX012 hold from step 1a, 5.4).
+**Method `copy` (C-d) adds steps and changes others; the rest is as written.** Step 1 also allocates the private name of the copy, runs the refusals of the `copy` column of 13.2, and records the
+estimate of the copy. Steps 2 to 4 (record the closure, close the door, wait for quiet) are as written. **Step 4a, copy:** on every group `CREATE DATABASE kingres_clone_<id>_<nonce> TEMPLATE <the
+snapshot's private name> STRATEGY ... ALLOW_CONNECTIONS false`, owned by the service role, with the marker comment, **while the live database is closed** (the snapshot has no session by
+construction, P2 holds at once). The copy is created closed at once, like the snapshot's own copy (12.1): a copy made as an ordinary database would be listed by the failover walk and by
+`CollectGlobals` (R3) and open to `CONNECT` for PUBLIC until step 6, and a session in it would make the rename of step 6 fail (`CountOtherDBBackends`, P8). It is interruptible and **inside the
+closure's deadline** (`db_closure.deadline_at`, 8.4: the closure started at step 3, so one clock bounds the quiet wait and the copy; no second clock exists and none has to be kept for a new leader);
+a cancel, the deadline or a failover cancels the statement, removes the copies, reopens the live database and ends the task. **Step 4b, check the copy:** the copy exists on every group with the
+size of the snapshot (N1, N2 of 12.5). Step 5 (verify) is as written. In **step 6** the incoming database is the copy and not the snapshot, and the step sets `ALLOW_CONNECTIONS true`,
+`CONNECTION LIMIT 0` and the markers on it as it does for the snapshot. In **step 10** the `db_snapshot` row of the chosen snapshot **stays** `ready`, and the `beforeGoBack` row is added with the
+size of the old live database (`sizes`, read at step 1 and recorded here, which the limits of 12.4 use). The point of no return is still step 11; before it a cancel or a failure reverts the renames and
+**removes the copy**. The whole task is one subject, one task (`KX-P23-A` to `KX-P23-C` hold from step 1, 5.4). The `/clone/step` kind `copy` of this method carries the snapshot as its template and refuses
+any other source: the template name is checked against the prefix `kingres_snap_` and its marker, so a fenced call cannot copy a live database that is open.
 
 The engine rule (R9): before step 11 a cancel or a failure **reverts a swap that was made**, reopens the live database and the task ends (`OnFail`); after step 11 a failure pauses
 the task as committed with the note "going back has passed its point of no return; it only goes forward", and `Resume` finishes it. `CanceledNote` for an operator that
@@ -934,7 +1007,7 @@ result is the state before the first going back and the kept state is consumed (
 
 The console and the CLI print this before they ask for the name of the database; the plan returns the pieces:
 
-0. **The method you chose, and what it costs.** `swap`: "snapshot #n becomes the live database and is no longer a snapshot; nothing is copied". `copy`: "a full copy of snapshot #n (`<size>` on every server and standby) becomes the live database; the snapshot stays; one more snapshot of `<size>` is kept on every server". The plan prints both texts, and the confirmation prints the one of the method chosen.
+0. **The method you chose, what it costs, and when it takes effect.** `swap`: "snapshot #n becomes the live database and is no longer a snapshot; nothing is copied; the database is closed for about `<seconds>` seconds from the moment you confirm". `copy`: "a full copy of snapshot #n (`<size>` on every server and standby) becomes the live database; the snapshot stays; one more snapshot of `<size>` is kept on every server; **the database is closed from the moment you confirm for about `<estimated copy seconds>` while the copy is made, and goes back at about `<time>`**". The plan returns `estimatedClosedSeconds` and `closureAt` for each method and prints both texts, and the confirmation prints the one of the method chosen. If the open-copy variant of 13.1 is ever built, its text says instead: "the database stays in use for about `<estimated copy seconds>` while the copy is made, and goes back at the closure after that, about `<time>`; **everything written until then is dropped as well**, and an application that must not write after your decision has to be stopped by you".
 1. **Every write since `<taken at>` (`<age>` ago) disappears from `<db>`.** It is kept in the snapshot "before going back", which **does not expire by itself**: it stays on every server and standby, at `<size>`, until you delete it (section 12.4);
    it is not in the database any more, and an application that saw it (an order number, an email) has seen something that is not there. The console says where the kept state is
    when the going back ends: it is the only copy of those writes, and it counts against the limits of 12.4 until it is deleted.
@@ -986,6 +1059,8 @@ The cost the owner must know first: **no cheap copy exists** (section 1): the sn
 | Ordinary, reference | one statement `INSERT INTO snap SELECT ... FROM src` in `READ COMMITTED`: one statement snapshot, a state the table really had on that node | no |
 | Hash-distributed | **a cut across groups with no distributed transaction half in it**: (1) an early look: every group reports no prepared transaction of the database, else the snapshot waits `clone.quietSeconds` for `kingres.recover_prepared_transactions()` **through every group's instance** and then refuses (`in_doubt_transactions`); (2) the leader raises the **barrier** of `create_restore_point` on every primary with `kingres.internal_restore_barrier('on', ttl)` in one session per group and waits until none is in flight (`'state'`); (3) **inside the barrier, in the same session of each group, `pg_prepared_xacts` of the database is read again before any snapshot is taken**: a transaction whose second phase failed or was deferred to recovery is "over for the barrier" (R13) and committed on one group while still prepared on another, so it would be in one group's copy and not in the other's; any row aborts the cut (the barriers are lowered, recovery is called, the cut is retried at most three times, then `in_doubt_transactions`); (4) in the same session each group starts a `REPEATABLE READ` transaction and takes its snapshot (`SELECT pg_catalog.txid_current_snapshot()`); (5) every barrier is lowered (`'off'` with its generation), a matter of milliseconds; (6) in each session, with `kingres_shard.enable_routing = off`, `INSERT INTO <snap> SELECT * FROM <src>`: with routing off both read and write the group's own partitions only, which are the same buckets because the snapshot is colocated; the statement runs under the snapshot of step 4; the row counts of source and snapshot are compared in the same transaction | **no** for the copy; for the milliseconds of the barrier, transactions about to prepare on any table of the database wait (the barrier is database-wide, R13) |
 | Fallback if T16 fails | `LOCK TABLE <src> IN EXCLUSIVE MODE` in each group's session in node order, as the blocking `create_distributed_table` does (R16 says `LOCK` is local, so the leader takes it per group), then the same copy | yes: writers of **this table** wait for the whole copy, and a writer that holds locks on the next node forms a distributed deadlock that the extension's detector cancels (`README` "Waiting") |
+
+**The barrier is cluster-wide and not exclusive.** `kingres.internal_restore_barrier('on')` does not wait for or refuse an existing barrier: it raises a new generation and takes the ownership (`ha.c:906-916`); the earlier owner's lowering then finds another generation and answers `held = false`. Four callers use the barrier (phase 19's restore point, phase 22's point before and after a backup, this cut, phase 24's cutover); two at once do not serialise, they invalidate the first. The wrapper of 24.1 therefore **uses the cut only if `held` was true on every group when it lowered its barrier** (the same check `create_restore_point` makes, README "the barrier was up the whole time"); otherwise the cut is dropped and retried, at most three times, then the task fails with `barrier_contended` and the snapshot is removed. Each caller stalls the commits that are about to prepare for the milliseconds it holds the barrier, and a second caller makes the first retry. A cluster test with two callers at once is in T16.
 
 The barrier belongs to the backend that raised it and falls when that session ends or aborts, and expires by itself (R13), so a leader that dies leaves no
 barrier up. The session that holds the `REPEATABLE READ` snapshot is a long transaction of the service role in the user's database for the copy: it holds back
@@ -1065,8 +1140,8 @@ kept copy is exact: a copy made before the lock would be wrong, because a row co
 
 ```
 BEGIN;                                         -- READ COMMITTED
-SET LOCAL lock_timeout = '<lockWaitSeconds>s';
-SET LOCAL statement_timeout = '<maxLockHoldSeconds>s';
+SET LOCAL lock_timeout = '<the short per-attempt wait>';       -- the task retries up to lockWaitSeconds
+SET LOCAL statement_timeout = '<maxLockHoldSeconds>s';        -- per statement; the task bounds the whole hold
 -- the lock, first:
 LOCK TABLE <table> IN ACCESS EXCLUSIVE MODE;              -- an ordinary table: its one node
 SELECT kingres.lock_table_everywhere('<table>'::regclass); -- a distributed or reference table instead (C-n): every node, see below
@@ -1081,11 +1156,38 @@ ANALYZE <table>;                               -- local, per group, best effort
 
 **The lock on every node (C-n).** `LOCK` is local (R16: the extension does not propagate it), so for a distributed or a reference table the first statement is the new function of `kingres_shard`,
 `kingres.lock_table_everywhere(relation regclass)`, which takes `ACCESS EXCLUSIVE` on the table here and on its partitions or its copy on every node, **inside the caller's transaction** (the locks are held
-to its end, in the same two-phase transaction as the later statements), and refuses outside a transaction block. For an ordinary table the first statement is the local `LOCK TABLE`. The no-op
-`ALTER TABLE ... OWNER TO` of the first draft is not used. The function is a new version of the extension (section 23); the plan of a table going back refuses a database whose `kingres_shard` is older
-(409 `extension_version_required`, naming the database and the version to update to). **[Needs verification]** T17 and T31: that the function takes the lock on every node before the first read, that a writer
-started before it waits and one started after it waits, that it runs in the same transaction as the later statements, that it is not rejected for a table that has dependent objects, and that on a
-standby it is refused. Because the function exists, the fallback of the first draft (a kept copy that is not exact) is gone: the kept copy is taken after the lock on every node and is exact, or the going back is refused.
+to its end, in the same two-phase transaction as the later statements), and refuses outside a transaction block and on a standby. For an ordinary table the first statement is the local `LOCK TABLE`.
+The no-op `ALTER TABLE ... OWNER TO` of the first draft is not used. How the function works matters as much as what it takes:
+
+- **A lost session must abort the transaction, never lose the lock silently.** A remote session that carries only a lock is not a writer and, at `READ COMMITTED`, not a snapshot holder, and
+  `discard_connection` tells the transaction that a session was lost ("the transaction must not commit", `note_session_lost`) only for a session that wrote as a user or runs at a snapshot
+  isolation level (`node_conn.c:1174-1186`; the lost-work test of `abort_savepoint_failed` and the node timeout is computed from the same flags, `:3549-3560`). Without more, a connection lost or a group that
+  failed over between the lock and the `TRUNCATE` would clear the cached session, the next statement would open a new one (`kingres_shard_begin_xact`, `:1459`), and the kept copy would be read on that node
+  without the lock: a row committed in that gap would be in neither the kept copy nor the reloaded table. **So the function registers each node's session as a user write**
+  (`kingres_shard_begin_write_xact`, which sets `wrote` and `wrote_user`, `:2622-2633`), so that a lost session aborts the transaction; this makes the lock participants two-phase writers
+  (`use_2pc`, `:3160`), one more `PREPARE` per node, which the estimate of the plan includes. The kept copy is then exact, or the transaction aborts and the table and the kept copy are unchanged.
+- **Short waits, no queueing while holding.** The extension's blocking calls do not queue for `ACCESS EXCLUSIVE` on one node while holding it on others: the bucket move sets a short `lock_timeout` and
+  `deadlock_timeout = 100 ms`, refuses when long holders exist, and uses `try_lock_phase` (`bucket_move.c:1342-1356`, `:1520`, `:1643`); the README says why ("Waiting": a writer that holds a lock on the
+  next node and waits for the call's lock on this one is a distributed deadlock PostgreSQL cannot see). The function follows that pattern: it tries each node with `NOWAIT` or a short
+  `lock_timeout`, and on a holder it **releases what it holds**, raises `lock_busy` naming the holder (a pid and a node), and the task retries the whole function until
+  `tableSnapshots.lockWaitSeconds` is over. Nothing queues on node 3 while node 1 and node 2 are locked against every reader and writer. The short `lock_timeout` is applied to the remote sessions too
+  (`fanout.c:1056` does it for writers).
+- **Order.** The local table first, then the other nodes in node-id order, the order the README promises for writes and the blocking calls. A user's propagated `ALTER TABLE`, the extension's
+  `table.alter` and a bucket move take theirs in that order; a different order is a distributed deadlock that only the detector resolves, with the user's transaction possibly the victim.
+- **Privilege.** `SECURITY INVOKER`, with the check of `LOCK TABLE ... IN ACCESS EXCLUSIVE MODE` (`UPDATE`, `DELETE` or `TRUNCATE` on the table); `EXECUTE` is not granted to PUBLIC. A role that can only read
+  a table cannot ask for a cluster-wide `ACCESS EXCLUSIVE` on it.
+- **The hold is bounded by the task, not by one setting.** `SET LOCAL statement_timeout` applies to each statement, so the kept copy, the `TRUNCATE` and the reload each start a fresh timer and the whole
+  hold from the lock to the commit could be about three times `tableSnapshots.maxLockHoldSeconds`. The task keeps the start of the transaction and cancels the session when the hold passes the setting;
+  the plan says "per statement" for the individual timeouts and states the whole hold as the bound.
+- **Version.** The plan refuses (409 `extension_version_required`, naming the database, the group and the version to update to) unless the `kingres_shard` of **every group the function reaches** has it,
+  not only the map group's.
+
+The function is a new version of the extension (section 23). **[Needs verification]** T17 and T31: that the function takes the lock on every node before the first read, that a writer started before it
+waits and one started after it waits, that it runs in the same transaction as the later statements, that it is not rejected for a table that has dependent objects, that on a standby it is refused,
+and **that a session killed, a connection dropped or a group failed over after the lock and before the first read aborts the transaction at `READ COMMITTED` and leaves the table and the kept copy unchanged**.
+T31 also runs the function against a concurrent propagated `ALTER TABLE`, a `TRUNCATE` and a bucket move, in both start orders, and a lock followed by a distributed read of the same table in the same
+transaction (the colocated `INSERT ... SELECT` and the scan fragments must reuse the session that holds the lock; `fragment_scan.c` and `dist_scan.c` were not read for this). Because the function exists, the fallback of the
+first draft (a kept copy that is not exact) is gone: the kept copy is taken after the lock on every node and is exact, or the going back is refused.
 
 `keepBefore` makes a second snapshot (label "before going back to #n") **inside** the lock so that it is the state that was replaced; its table is made
 (distributed, colocated) **before** the transaction, empty, and removed by `OnFail` if the transaction does not commit. The lock lasts for two copies instead of
@@ -1170,9 +1272,10 @@ and the replication lag it will see (P6); what the clone will not carry (7); war
 On the plan request, and not otherwise, each server's `kingresd` creates two files below the instance's own data directory (`<data>/base/pgsql_tmp/kingres_probe_<pid>_a`,
 8 MiB, written with `O_EXCL`), calls `ioctl(FICLONE)` from one to the other (`unix.IoctlFileClone`), and removes both at once, and at its start removes any
 `kingres_probe_*` it finds. A success means the extents can be shared (F1); `EOPNOTSUPP`, `EINVAL` and `EXDEV` mean they cannot; another error is `unknown`. It
-also writes 64 MiB, copies it with `copy_file_range` and records the time as the copy speed for the estimate. The service user owns the directory (it runs
+also measures the copy speed: it writes a sample larger than the memory the page cache can hold for it (the larger of 1 GiB and a quarter of the server's memory, capped at 4 GiB), `fsync`s it, copies it with `copy_file_range`, `fsync`s the copy and records the time, so that the figure is the disk's and not the cache's (a 64 MiB sample would be served from memory and give a speed far above what a database of tens of gigabytes with many files sustains);
+the estimate then applies a safety factor of 2 (8.5). The sample files are removed at once. The service user owns the directory (it runs
 `initdb`), so **no privilege is added**; non-Linux servers answer `unknown`. The result is shown with its date; it is a measurement, kept for ten minutes in
-memory only so that a plan screen does not probe twice; it is never a switch. **[Needs verification]** T1: the verdict against the real behaviour of
+memory only so that a plan screen does not probe twice; it is never a switch. **The plan call is a `GET` with a side effect** (it writes and removes these files on every server): it is limited to one probe per server per ten minutes and one plan per database per ten seconds (429 `rate_limited`). **[Needs verification]** T1: the verdict against the real behaviour of
 `CREATE DATABASE ... STRATEGY file_copy` with `file_copy_method = clone` on ext4, XFS with and without reflink, Btrfs, OpenZFS 2.2 and NFS 4.2, by free-space
 delta and by time; that `IoctlFileClone` is in the vendored `golang.org/x/sys`; that a file in `pgsql_tmp` is on the same file system as `base/<oid>` on every
 supported layout (the default tablespace is `base/`; a tablespace elsewhere is out of scope: a database with a user tablespace is refused,
@@ -1186,7 +1289,7 @@ install-time check; the probe and the plan are what tell an administrator which 
 
 ## 17. REST contract draft
 
-Additive to 0.35.0, revision **0.NN.0**, following the conventions of `openapi.yaml` (R25): paths under `/databases/{databaseName}`, `x-required-role`, 202 with a
+Additive to 0.35.0, revision **0.x.0 (taken at merge)**, following the conventions of `openapi.yaml` (R25): paths under `/databases/{databaseName}`, `x-required-role`, 202 with a
 `Task` and `Location`, problem bodies with the codes below, `confirm` typed names for destructive operations, closed enums for audit actions and task kinds.
 Roles: `kingres_admin` > `kingres_ops` > `kingres_readonly` (each includes the one below); the roles of every operation are in the table.
 
@@ -1218,7 +1321,7 @@ Roles: `kingres_admin` > `kingres_ops` > `kingres_readonly` (each includes the o
 the `status` enum gets the value `closed` (a client that does not know it shows the raw value, as with `creating`); `listTables` and `getTable` never show the schema
 `kingres_snapshot`, and `getTable` gets `snapshotCount`; the requests of `alterTableDistribution`, `undistributeTable`, `distributeTable`, `setTablePartitioning`,
 `setTableStorage` get the optional `deleteSnapshots` (14.5); `listTasks` and the task-kind table of `api/README.md` get the new kinds; the audit enum gets the new
-operation ids; the alert-kind enum gets the new alerts (section 22).
+operation ids; the alert-kind enum gets the new alerts of section 22 (`databaseClosedStale`, `cloneOverDeadline`, `snapshotSpaceHigh`, `snapshotExpiring`, `snapshotKeptStateOld`, `snapshotIncomplete`).
 
 ### 17.2 Schemas (central types, sketched)
 
@@ -1271,8 +1374,8 @@ TableSnapshot:   { id, schema, table, label, note, state: [creating, ready, fail
 | 400 | `validation_failed` (existing) | name, owner, label, flags; per-field errors |
 | 409 | `already_exists` (existing) | the new database name exists on a server or in the registry |
 | 409 | `operation_in_progress` (existing) | a task on the same subject |
-| 409 | `source_busy` | a layout task of `S` (5.4) is unfinished; names it (KX010 and KX011 map to this) |
-| 409 | `database_task_running`, `database_closed`, `closure_task_running` | another task on the database (KX012 maps to the first); the database is already closed; the closure's task is still alive |
+| 409 | `source_busy` | a layout task of `S` (5.4) is unfinished; names it (`KX-P23-A` and `KX-P23-B` map to this) |
+| 409 | `database_task_running`, `database_closed`, `closure_task_running` | another task on the database (`KX-P23-C` maps to the first); the database is already closed; the closure's task is still alive |
 | 409 | `closure_deadline` | the copy passed `clone.maxClosedSeconds` and was cancelled (section 25) |
 | 409 | `plan_changed` | the plan now says the closed time is more than twice what the request confirmed |
 | 409 | `insufficient_disk` (existing) | names the server and the instance (rule 7) |
@@ -1319,7 +1422,7 @@ The per-group calls reach the instance that is the primary of the group **by ins
 |---|---|---|---|---|---|---|
 | `database.clone` | `database/<new name>` | 10.2 (12 steps) | the closure and copy steps | until the opening (step 11) | after the point of no return a failure **pauses** as committed and `Resume` goes forward (`Committed`, `Mark`: `clone-committed:<private>`) | before: nothing (source open, copies removed). After: a named database that is whole, a paused task |
 | `database.snapshot.create` | `database/<name>` | 12.1 | the closure and copy | throughout | no point of no return | nothing (the snapshot is removed on a failure, the row `failed`) |
-| `database.snapshot.revert` | `database/<name>` | 13.3 (12 steps) | until step 11 | until step 11 | after step 11 (the opening) a failure pauses as committed; `Resume` rolls forward | before: the swap reverted and the live database reopened. After: the opening finishes on the others |
+| `database.snapshot.revert` | `database/<name>` | 13.3 (12 steps; 14 with method `copy`: 4a copy, 4b check the copy) | until step 11 | until step 11 | after step 11 (the opening) a failure pauses as committed; `Resume` rolls forward | before: the swap reverted, the copy of method `copy` removed and the live database reopened. After: the opening finishes on the others |
 | `database.snapshot.delete` | `snapshot/db:<id>` | Check; Drop on server `<id>` (one per server; a server that has left the cluster is skipped and named); Remove the record | no | yes | resumable | `incomplete` snapshot, deletable again |
 | `database.reopen` | `database/<name>` | Read the closure; Open on every group; Remove the record | no | no | | a stale closure and its alert |
 | `table.snapshot.create` | `table/<db>/<schema>.<table>` | 14.4 | the copy | throughout | | the snapshot table removed |
@@ -1378,7 +1481,7 @@ codes, and the coverage test. Packaging (`kingres/packaging`) needs no change: t
 
 - **Alerts** (the closed alert-kind enum grows): `databaseClosedStale` (critical: a closure row whose task is not active; cleared when the database is open),
   `cloneOverDeadline` (warning: a closure past 80 percent of `maxClosedSeconds`), `snapshotSpaceHigh` (warning: snapshots at 80 percent of `maxBytesPercent`),
-  `snapshotExpiring` (info: 14 days before the expiry that an administrator gave to a snapshot; **there is no expiry of a `beforeGoBack` snapshot, so no warning of one**, C-j), `snapshotKeptStateOld` (info: a `beforeGoBack` snapshot older than 90 days that still holds a full copy; it only tells, it deletes nothing), `snapshotIncomplete` (warning). The usual "unreachable database" alert is suppressed for a database with a `db_closure` row, so a
+  `snapshotExpiring` (info: 14 days before the expiry that an administrator gave to a snapshot; **there is no expiry of a `beforeGoBack` snapshot, so no warning of one**, C-j), `snapshotKeptStateOld` (info: a `beforeGoBack` snapshot older than 90 days that still holds a full copy; it only tells, it deletes nothing), `snapshotIncomplete` (warning). The existing `diskSpaceLow` names the kept states and snapshots of the server with their sizes in its detail (12.4). The usual "unreachable database" alert is suppressed for a database with a `db_closure` row, so a
   planned closure is not a page.
 - **Metrics** (the leader's `GET /metrics`): the closed window of the last operation per database (gauge), a histogram of closed windows, snapshot count and bytes per database,
   the number of closures now.
@@ -1394,10 +1497,9 @@ codes, and the coverage test. Packaging (`kingres/packaging`) needs no change: t
 
 - **From the previous release.** The migration adds five tables, a function and a trigger; nothing in an existing table changes (no new column of `database_setting`).
   The three switches are off after the upgrade (rule 1). No PostgreSQL parameter is changed and no instance is restarted. **Two extensions get a new version (C-n):**
-  `kingres_shard` (now 0.10) the function `kingres.lock_table_everywhere`, and `kingres_ledger` (now 0.3) the function `kingres.ledger_renew_chain`, each with its update script (`kingres_shard--0.10--NEXT.sql`,
-  `kingres_ledger--0.3--NEXT.sql`), its full install script and its tests on both majors from one source. The new versions are the next free numbers at the merge. An existing database keeps its
+  `kingres_shard <next>` the function `kingres.lock_table_everywhere`, and `kingres_ledger <next>` the function `kingres.ledger_renew_chain`, each with its update script (from the version in the tree at the merge to the next one), its full install script and its tests on both majors from one source. The new versions are written as placeholders because phase 8 also plans a version of each extension: **this design relies on phase 8 gating its mode on the presence of its own objects (a capability), not on a version number**, so that a node that has `lock_table_everywhere` and none of phase 8's objects does not open its gate; the owners of the extensions go one at a time (phase 20's header, then phase 22 only if its scratch restore needs a change, then this phase, then phase 8), each taking the next version at its merge. An existing database keeps its
   version until an administrator updates the extension by the existing way; the clone, the database snapshot and the going back of a database **need nothing from either function**, and only the
-  going back of a table needs `lock_table_everywhere` (409 `extension_version_required` otherwise). The barrier of 14.3 uses what 0.10 has. Packages and the extension registry carry the new versions.
+  going back of a table needs `lock_table_everywhere` (409 `extension_version_required` otherwise). The barrier of 14.3 uses what the extension has today. Packages and the extension registry carry the new versions.
 - **Mixed versions.** The new internal calls exist only on servers of the new version; a plan or a task that needs them first reads `InternalVersion` of every server
   (`/state`, R24) and refuses with 409 `servers_mixed_versions` naming the first server that does not report it (rule 14). A server of the old version that joins
   later is not asked to take part (a snapshot of the old topology, 13.2, is then refused as `topology_changed` for a going back). An old `kingresd` that is the leader
@@ -1406,21 +1508,57 @@ codes, and the coverage test. Packaging (`kingres/packaging`) needs no change: t
 - **Downgrade.** A closure row or a snapshot row left by a newer version is ignored by an older one; a **closed database** left behind would stay closed: the
   procedure (guide) is `ALTER DATABASE ... CONNECTION LIMIT <the limit written in the stamp>` and clearing the comment by hand, and a note in the release says to reopen before a downgrade.
 
+### 23.1 In a container (a cluster formed by the operator of phase 21)
+
+Phase 23 ships after phase 21. On a cluster that the operator forms, each instance writes to the volume claim of its pod, the instance ports (5432 and 6432 upward) and the internal port are reachable
+only from the cluster's own pods, and a pod's address can change when it is recreated. What that means here, and what is refused:
+
+- **The copy is inside each pod's own volume and needs no port from outside.** `CREATE DATABASE ... TEMPLATE` runs in each instance and copies files of its own claim; the leader reaches the instances through
+  the internal port, which pods already use; no new port is opened and nothing is routed through a service. The standby copies on its own claim.
+- **The volume must hold the copies.** A clone, a snapshot and a going back by `copy` need a full copy per instance on its claim, and the claims of phase 21 are sized for "headroom for WAL, logs, a base
+  backup in progress and a rebuild", not for snapshots. The storage report reads the free space of the claim (`statfs` of the data directory, which is the volume), so **the plan refuses with
+  `insufficient_disk` rather than fill a claim**; the chart (phase 21) must offer a claim allowance for clone and snapshot headroom, which this design relies on and which is for that phase's guide to say. A
+  network volume that cannot share blocks is shown as such by the probe (16.4), and the closed window is the full copy; a volume class that does share (a clone-capable CSI driver) is used when the probe says
+  so.
+- **A pod that restarts during a closure is an instance restart:** the statement fails, the task reopens and fails, and the closure's stamp (rule 2) and record survive the pod; the startup scan of the
+  leader handles a closure left by a pod that never came back. A recreated pod with a **new address** changes the node list that the catalog holds, which the strict fingerprint reads as a change of topology
+  (8.3): the task stops, and a snapshot made before the change is refused for going back (`topology_changed`) unless the operator keeps the names stable. **[Needs verification]** how phase 21 keeps the host
+  recorded in `kingres.node` across a pod's recreation (its design says the addresses are re-resolved every few seconds); if the host is the pod's own name and stays, snapshots survive a pod
+  recreation, and if it is an address they do not.
+- **The probe's files** are written below the instance's data directory, which is the claim: no other volume is touched, and the container's file system is not written (the unit's `ProtectSystem=strict`
+  equivalent in the image is the read-only root).
+- **Refused in a container:** nothing is refused outright; what cannot be known is shown as "unknown" (a claim whose `statfs` is not trusted refuses the plan as `server_unreachable`). The console says
+  "this volume does not share blocks" or "unknown" and does not hide a button that can succeed.
+
 ## 24. Relation to phases 20, 22 and 24
 
 - **Phase 20 (warm tables).** A policy keeps `bound_database_oid` and `bound_table_oid` (R21). A **clone** is another database with other tables: **no policy is copied**, the clone starts cold
   with Warm-up off for it; the console offers "Add the same tables to Warm-up" after the clone (an action of the administrator, not of the task). **Going back** for a database gives the
   live name another `pg_database.oid`: every policy of the database would become `tableChanged`, so step 10 of 13.3 calls `warmup.Rebind(database)`, best effort, and the phase's
   keeper re-warms. **Going back for a table** keeps the oid, so no policy changes; the keeper sees the pages cold. A snapshot database is never warmed: the keeper's list of databases
-  filters by `datallowconn` and by the prefixes of 12.2. The keeper of phase 20 gives way to a closure (it reads `db_closure` and stops probing a closed database).
+  filters by `datallowconn` and by the prefixes of 12.2. The keeper of phase 20 gives way to a closure **by its own rule**: it waits for an unfinished task whose kind is in its `giveWayKinds` list, and **every task kind of this phase (`database.clone`, `database.reopen`, `database.snapshot.create`, `.delete`, `.revert`, `table.snapshot.create`, `.delete`, `.revert`) is added to `giveWayKinds`** in the commit that adds the kind (the exhaustive test of phase 20 fails until it is); the keeper does not read `db_closure`. A closure that outlives its task (the startup scan, section 9) is the `databaseClosedStale` alert and the keeper's pass of that database fails its connection and is retried, as for any database that does not accept connections.
 - **Phase 22 (backup).** A snapshot is quick and on the same servers; a backup is slow and survives them. The restore of one database or table of phase 22 "loaded under a new name"
-  needs the same registration as a clone: `adoptCopy` (7.6) is one function the two phases share, and so are the private prefixes and the generalised rename (build step 4). A backup
+  needs the same registration as a clone: `adoptCopy` (7.6) is one function the two phases share, and so are the private prefixes and the generalised rename (build step 4, the helpers named in 24.1); phase 22's first step keeps the import path as it is and is rebased on step 4 when that merges. A backup
   that takes a base backup of an instance copies the snapshot databases with it (they are in the data directory) and says so; **a snapshot is not part of any backup's logic** and a
   restore of an instance brings back the snapshots it had, whose registry rows may then be wrong, which is why the table snapshot is self-describing (14.2) and the database
   snapshot is found by its marker (`reconcile` on the leader's start lists `kingres_snap_*` databases whose marker has no row and raises an alert instead of deleting anything).
   A snapshot of a database too large to copy is a restore point of phase 22 (roadmap).
-- **Phase 24 (live transfer).** An incoming transfer creates a database from outside and registers it like a clone (`adoptCopy` steps N1 to N12); an outgoing transfer reads a
+- **Phase 24 (live transfer).** An incoming transfer creates a database from outside and registers it like a clone (`adoptCopy` steps N1 to N12, or its own mechanism with the reason said in its design; 24.1); an outgoing transfer reads a
   consistent source and is, for the closure and the cut, in the position of 10.5.
+
+### 24.1 The code that phases 22 and 24 reuse, by name
+
+Phase 23 defines these pieces once; phases 22 and 24 are told to use them by these names, or to say why they do not (the integration plan checks both sides):
+
+| Name | What it is | Used by |
+|---|---|---|
+| `importdb.IsPrivate` and the four private prefixes | `kingres_import_` (today), `kingres_clone_`, `kingres_snap_` and `kingres_transfer_` (phase 24), each with its marker and the owner test; the lists, the failover walk, the rebalance, the monitor and the export collector skip a database that matches | 23, 24; phase 22's restore under a new name uses the import path in its first step and is rebased on it |
+| `adoptCopy` (7.6, N1 to N12) | the steps that make a copied database new: new secret, registry row, policies off, no table snapshots, the catalog check, the rename and the opening | 23; 22 for a database or table restored under a new name; 24 for an incoming transfer's registration |
+| `renameFinal`, `importForwardOnce`, `importRollForward` generalised | the rename on every group, repeated safely by the marker, and its roll-forward after the point of no return | 23, 24; 22's restore |
+| `checkImportCatalog` and `recheckImportCatalog` generalised | the comparison of a named database's catalog with the system database's, refused while a failover is unfinished, run again after the last rename with a revert | 23; 22's and 24's registration of a database made outside the cluster |
+| the closure (phases A to D of section 8, the record `db_closure`, the stamp, the startup scan, `reopenDatabase`) | closing a database to clients on every group, resolving in-doubt transactions, and always reopening | 23; 24's cutover may use it for its last short window instead of its own |
+| the barrier wrapper (14.3) | raising `kingres.internal_restore_barrier` on every primary from the control plane, reading `held`, lowering | 23; 19's restore point, 22's before-and-after-backup point and 24's cutover call the same wrapper, so that its rule below is written once |
+| `kingres_cp.task_databases(task)` (5.4) | the databases a task acts in, from the subject and the input field `database` | every exclusion that names a database |
 
 ## 25. Failure modes
 
@@ -1442,9 +1580,11 @@ codes, and the coverage test. Packaging (`kingres/packaging`) needs no change: t
 | The clone's rename fails on one server | before the opening: the renames are reverted and the copies removed; after it: rolled forward by `Resume` (the import's rule, R8) | | none or resume |
 | Another database is created by hand under the target name between the check and the rename | the rename step fails before it commits; the copies are removed | | choose another name |
 | `rotate_secret` fails in the clone | the clone is removed (a clone with the source's secret is not opened) | | retry |
-| A going back fails before step 11 | the swap, if made, is reverted on every group and the live database reopens | | retry |
+| A going back fails before step 11 | the swap, if made, is reverted on every group, the copy of method `copy` is removed, and the live database reopens | | retry |
 | A going back fails after step 11 on some groups | paused as committed; `Resume` finishes the opening on the others; an operator who cancels gets the `CanceledNote` | a mixed state only while paused | resume |
 | The kept `beforeGoBack` snapshot is deleted by an administrator (it never expires by itself, C-j; an expiry an administrator set by hand is the other cause) | the way to undo is gone; the console said where it was and the deletion asks for its label | | take a snapshot first |
+| The chosen snapshot is deleted while a going back by `copy` copies it | refused: the delete is excluded while a revert or a clone from that snapshot is unfinished (5.4) | | wait for the task |
+| A table going back loses a node's session after the lock | the transaction aborts (the lock function registered the session as a write, 15.3); the table and the kept copy are unchanged | the empty `keepBefore` table, removed by `OnFail` | retry |
 | A user drops the table of a snapshot | the snapshot is `sourceMissing`; deletable only | | delete |
 | A table reload hits a constraint violation | the whole transaction rolls back on every node (`restore_violates_constraints`) | the table as it was; the empty `keepBefore` snapshot table removed by `OnFail` | change the data or the constraint |
 | A node dies between `TRUNCATE` and commit of a table reload | the extension's two-phase recovery finishes or rolls back (`recover_prepared_transactions`) | the table whole, old or new | the recovery worker does it |
@@ -1469,13 +1609,13 @@ file system that shares blocks (XFS with reflink, or Btrfs) in scratch loop file
 | T7 | A failover during every phase: the failover's own time is measured with and without a clone running and the difference is bounded by the watch interval plus the rollback of the half copy; the task reopens; the source's catalog names the new primary afterwards (`check_cluster`); a standby registered during the window is registered in the source; private and snapshot databases are not touched by the walk | cluster | 6 |
 | T8 | The new secret: tokens of the clone differ from the source's; the source's sessions are unaffected; after the rename a distributed query works in the clone; `rotate_secret` with a prepared transaction refuses; **`rotate_secret` while the clone's standbys still replay the copy** (it needs the standbys' confirmation of an earlier rotation); the workers of the extensions that start in the private clone before N4 do nothing harmful | cluster | 5 |
 | T9 | The clone's catalog equals the source's on every group; `check_cluster` clean; after a failover and a bucket move (clone made after them) | cluster | 5 |
-| T10 | The exclusion triggers both ways (KX010 to KX012), a failover not refused, the source's own `database.*` tasks refused while a clone runs, `task_one_active_per_subject` | SQL and cluster | 6 |
+| T10 | The exclusion triggers both ways (`KX-P23-A` to `KX-P23-C`), `backup.*`, `transfer.*`, `wal.move` and `cluster.upgrade` rows of 5.4, a failover not refused, the source's own `database.*` tasks refused while a clone runs, `task_one_active_per_subject` | SQL and cluster | 6 |
 | T11 | A snapshot is hidden (lists, `CollectGlobals`), survives a failover, is absent on a server added later, is vacuumed for wraparound, protects a role from `DROP ROLE` | cluster | 8 |
 | T12 | Going back, method `swap`: the swap, two renames and the comments in one transaction, properties follow the name (owner, ACL, settings incl. durability, comment, connection limit), policies re-bound, the `beforeGoBack` snapshot, going back to it, each refusal of 13.2; the chosen snapshot is consumed and the count is unchanged | cluster | 9, 10 |
 | T13 | Going back with a crash at every step including after the point of no return; `Committed`/`Mark`; `Resume`; the `CanceledNote` | fault matrix | 2, 9 |
 | T14 | Structure-only: one `TRUNCATE` per group with routing off, `RESTART IDENTITY`, reference tables empty on every node, partitions kept, large objects removed, **`kingres_old_*` and `kingres.orphan_*` dropped**, non-empty tables of extension schemas listed, `check_cluster` clean, the size limit, refusals (ledger extension, `TRUNCATE` trigger) | cluster | 5 |
 | T15 | The ledger: a clone, a clone from a snapshot and a going back are refused for any database that has the extension, empty chain included; a snapshot of one is allowed; the publication of the original is unaffected; nothing changes `ledger_chain` | cluster | 5 |
-| T16 | The barrier cut for a distributed table snapshot (invariant under load, a hundred snapshots), **a transaction whose second phase is deferred to recovery inside the barrier aborts the cut instead of being half in it**, the service role's use of `internal_restore_barrier`, the fallback by locks, the long transaction's effect on vacuum | cluster, both majors | 11 |
+| T16 | The barrier cut for a distributed table snapshot (invariant under load, a hundred snapshots, **two callers of the barrier at once: the first cut is dropped and retried, never used**), **a transaction whose second phase is deferred to recovery inside the barrier aborts the cut instead of being half in it**, the service role's use of `internal_restore_barrier`, the fallback by locks, the long transaction's effect on vacuum | cluster, both majors | 11 |
 | T17 | The statements of 15.3 per class (the first-statement lock on every node: `kingres.lock_table_everywhere` takes `ACCESS EXCLUSIVE` on every node and a writer waits before and after it; colocated `INSERT ... SELECT`, `OVERRIDING SYSTEM VALUE`, reference snapshot as reference table, `TRUNCATE` + `INSERT` in one distributed transaction), **a writer inserting continuously during a reload with `keepBefore`: the rows lost are zero**, rollback at each fault point, a node dying before the commit, oid kept across `TRUNCATE` | cluster | 11 |
 | T18 | User-partitioned and columnar tables: take and go back (decides whether they enter the first step) | cluster | 11 |
 | T19 | The three switches: off means no task, session, statement, job (a statement log of the whole system with the parts off); a part off still allows delete and reopen | cluster | 1 |
@@ -1489,28 +1629,28 @@ file system that shares blocks (XFS with reflink, or Btrfs) in scratch loop file
 | T27 | A clone running and a failover started at each second of the copy: the failover's catalog step is delayed by no more than the watch and the rollback; a planned switchover while a standby replays a copy is refused with `CodeStandbyBehind` and succeeds afterwards; `standby_replay_too_long` is raised by the plan | cluster, both majors | 6 |
 | T28 | A failover racing the rename of a clone and the swap of a going back at every step: the names are reverted, no database that names a demoted primary is opened, `check_cluster` clean after the retry | cluster, fault points | 9, 16 |
 | T29 | The closure stamp: the system database's closure row deleted by hand at every phase, the leader restarted, the stamp found, `databaseClosedStale` raised, `reopenDatabase` restores the connection limit | cluster | 2 |
-| T30 | Going back, method `copy` (C-d): the copy is made while the live database stays open and its writes are dropped like the rest; the snapshot stays `ready` and the count grows by one; `snapshot_limit`, `insufficient_disk` and `standby_replay_too_long` refuse only this method; a method missing or unknown is refused; a cancel, the deadline or a failover during the copy removes the copy on every group and closes nothing; a crash at every step, the point of no return as in T13; **whether a copy made while the live database works disturbs it (decides whether the copy moves under the closure, 13.1)**; going back to the kept state with each method | cluster, fault matrix | 9 |
-| T31 | The two extension functions (C-n), on both majors: `kingres.lock_table_everywhere` (the lock on every node before the first read, a writer before and after waits, one transaction, refused outside a transaction block and on a standby, a table with dependents) and `kingres.ledger_renew_chain` (a fresh identity, refused on a non-empty chain and for another role, the guard still refuses every other change of `ledger_chain`); the update scripts from 0.10 and from 0.3 keep every existing catalog and chain; the install from scratch equals the upgrade | pg_regress, cluster | 3 |
+| T30 | Going back, method `copy` (C-d): the copy is made while the live database is closed and nothing is written meanwhile; the snapshot stays `ready` and the count grows by one; `snapshot_limit`, `insufficient_disk` and `standby_replay_too_long` refuse only this method; a method missing or unknown is refused; a cancel, the deadline or a failover during the copy removes the copy on every group and closes nothing; a crash at every step, the point of no return as in T13; the copy is made **under the closure** and the closed window is the copy time within `maxClosedSeconds`; the copy is created closed (`ALLOW_CONNECTIONS false`) and no failover walk lists it; the template check refuses any source but a `kingres_snap_` database; **if the open-copy variant of 13.1 is ever built, this test decides it**: the commit latency of the open database under load during the copy, the two checkpoints, a `remote_apply` database stalled by the standby's replay, a standby at ENOSPC; going back to the kept state with each method | cluster, fault matrix | 9 |
+| T31 | The two extension functions (C-n), on both majors: `kingres.lock_table_everywhere` (the lock on every node before the first read, a writer before and after waits, one transaction, refused outside a transaction block and on a standby, a table with dependents; **a session killed, a connection dropped or a group failed over after the lock and before the first read aborts the transaction at `READ COMMITTED` and the table and the kept copy are unchanged**; the short waits and `lock_busy` with nothing queued on other nodes; a concurrent propagated `ALTER TABLE`, `TRUNCATE` and bucket move in both start orders; a lock followed by a distributed read in the same transaction; a role that can only read the table is refused) and `kingres.ledger_renew_chain` (a fresh identity; refused on a non-empty chain and after **every removal recipe of the README** (a row above the head, a removed block, emptied by hand); a superuser that does `SET` of every `kingres_ledger.*` name and then `UPDATE ledger_chain` is refused; the triggers for `TRUNCATE` and `INSERT` refuse while the function runs; the old identity is in `ledger_removed` and `ledger_verify` reports it; `EXECUTE` is held by nobody but a superuser; a concurrent `ledger_enable` and the renewal; the guard still refuses every other change of `ledger_chain`); the update scripts from the versions in the tree at the merge keep every existing catalog and chain; the install from scratch equals the upgrade | pg_regress, cluster | 3 |
 
 ## 27. Build order and taking turns
 
-1. **This design, reviewed; the contract revision 0.NN.0** (paths of section 17, schemas, codes, the README task-kind table, the changelog) **and three ADRs**: a copy by
+1. **This design, reviewed; the contract revision 0.x.0 (taken at merge)** (paths of section 17, schemas, codes, the README task-kind table, the changelog) **and three ADRs**: a copy by
    closure and file copy, not by dump (7.5 and 11.2); a table snapshot is a colocated table and going back is a reload (14, 15); a snapshot is a database that nobody connects to
    (12). Verified by the contract linter and the review.
 2. **Spikes** (they may change the design): T1 (probe and file systems), T3 (the closure ladder), T12 (two renames in one transaction), T16 (barrier cut), T17
    (statements). Delivers a written result in section 29 of this document, as phase 14 did.
-3. **Migration `00NN`, the exclusion triggers, the settings store, the two internal calls as skeletons** with their contract tests. Verified by T10 and T21. **Also the two extension increments (C-n):** `kingres.lock_table_everywhere`
+3. **Migration `NNNN_p23_clone_snapshot`, the exclusion triggers, the settings store, the two internal calls as skeletons** with their contract tests. Verified by T10 and T21. **Also the two extension increments (C-n):** `kingres.lock_table_everywhere`
    in `kingres_shard` and `kingres.ledger_renew_chain` in `kingres_ledger`, each its own small change with its update script and its tests (T31), on both majors, **made only when no other line of work has that
    extension open** (the rule of one line of work at a time on a contrib extension, architecture "Phases 9 to 12"; phase 20 task 8 regenerates a header of `kingres_shard` and adds no SQL object by M7, so the two are
    ordered at the time and the later one rebases). The lock function is needed by step 13 and the ledger function by nothing in this release; both ship in the same release as the rest of the phase.
-4. **Generalise the import's private-database code**: `importdb.IsPrivate` for three prefixes, the rename and roll-forward (`renameFinal` and neighbours), `withdrawLocal`'s rounds,
+4. **Generalise the import's private-database code**: `importdb.IsPrivate` for four prefixes (`kingres_import_`, `kingres_clone_`, `kingres_snap_`, `kingres_transfer_`) and the shared helpers named in 24.1, the rename and roll-forward (`renameFinal` and neighbours), `withdrawLocal`'s rounds,
    into functions that both tasks use; the import's own tests keep passing unchanged. **Takes turns with phases 22 and 24**, which use the same functions: one of the three phases
    does the refactor and the others rebase.
 5. **Storage report, probe, plan** (`getDatabaseClonePlan` with the refusals). Verified by T1, T2, T24.
 6. **The closure engine**: phases A to D, the record and the stamp, the startup scan, the one-second watch of a failover, `reopenDatabase`, the fingerprint. Delivers `database.reopen` and a test-only closure task. Verified by T3, T4, T6, T7, T27, T29.
 7. **Clone with data**: `database.clone` (10.2), `adoptCopy`, the CLI and a minimal console tab. Verified by T5, T8, T9, T6, T7, T15.
 8. **Database snapshots**: create, list, show, update, delete, the expiry job, the console tab. Verified by T11, T25.
-9. **Going back for a database**, both methods (C-d: `swap` first, then `copy`, which reuses the copy of step 11, so step 11 is done before the `copy` part of this step), and the `beforeGoBack` snapshot; the **export collector skips `kingres_snapshot`** and the lists filter it. Verified by T12, T13, T28, T30.
+9. **Going back for a database**, both methods (C-d: `swap` first, then `copy`, which reuses the copy of step 11 and is made under the closure, so step 11 is done before the `copy` part of this step), and the `beforeGoBack` snapshot; the **export collector skips `kingres_snapshot`** and the lists filter it. Verified by T12, T13, T28, T30.
 10. **Structure-only clone** (11.3). Verified by T14.
 11. **Clone from a snapshot** (12.5). Verified by T5, T9 on the clone of a snapshot.
 12. **Table snapshots**: ordinary, reference, distributed (create, list, delete, the console refusals of 14.5, the bucket-move behaviour). Verified by T16, T22.
@@ -1522,7 +1662,7 @@ file system that shares blocks (XFS with reflink, or Btrfs) in scratch loop file
 
 **The release (C-f).** The phase ships in release 0.4.0 ([ADR 0058](../adr/0058-release-0-4-0-carries-phases-22-23-24-and-17.md)). Phase 22 is the first item of 0.4.0 and this phase follows it; phase 24 follows phase 22, and phase 17 is the last item, run before 0.4.0 is released; the shared code of step 4 is refactored once, early, by whichever of the phases 22, 23 and 24 comes first. Table snapshots are in the same release as the database snapshots (C-e); if their tests are not finished when the database parts are, the owner's wish (one release) is held and the release waits for them, except that partitioned and columnar tables may follow in the next one.
 
-**Taking turns.** The contract revision number (0.NN.0), the migration number (00NN), the ADR numbers, the rows of the task-kind table of `api/README.md`, the audit enum and the
+**Taking turns.** The contract revision number (0.x.0), the migration number (NNNN), the exclusion codes (`KX-P23-*`), the extension versions, the ADR numbers, the rows of the task-kind table of `api/README.md`, the audit enum and the
 alert-kind enum are shared with phases 19 to 22 and 24: each phase takes the next free number **at its merge** and rebases its schema additions; no step above is blocked by
 another phase's design, but steps 3 and 4 touch files that phases 22 and 24 touch (`internalapi.go`, `fanout.go`, `importdb`), and are merged first so that those phases build on them.
 
@@ -1534,6 +1674,8 @@ Every question of the first draft was decided on 2026-11-30 (the table "Owner de
 
 | Id | Question | Why it is open |
 |---|---|---|
+| **R-P23-1** | Whether going back by `copy` may copy the snapshot **before** the closure, while the live database keeps working (13.1) | The owner chose the per-going-back choice after being told that `copy` closes the database for as long as a clone. The design builds that. The open-copy variant is described with its costs on the open database and not built. |
+| **R-P23-2** | Whether the ledger function ships in this release or in the release that calls it | The owner decided to add both functions (C-n); the function can be called by nobody until L-1 is decided, which makes it untestable end to end (7.4). |
 | **L-1** | Whether a database whose **ledger is empty** may be cloned, now that `kingres.ledger_renew_chain` exists (C-c refuses every ledger database, C-n adds the function) | Not decided on 2026-11-30. Until it is, the function ships and is tested but nothing calls it, and a customer with the ledger cannot clone. Lifting it needs the control plane to call the function in the adoption (7.6) and a test of the publisher with the clone's new identity. |
 
 ### 28.2 Points the design leaves to a test (all marked [Needs verification] above)
@@ -1541,7 +1683,7 @@ Every question of the first draft was decided on 2026-11-30 (the table "Owner de
 The probe against the real file systems (T1); the standby's replay (T2); the closure's message and order, and that the failover and the standby registration open the source throughout (T3); the
 two renames, the connection settings and the comments in one transaction (T12); the bucket map and a new distributed table after a snapshot (T12); the barrier cut driven from the control plane,
 the deferred-second-phase abort and the fallback (T16); the lock function on every node (T17, T31), the ledger function and its guard (T31), the rows lost during a reload, the statements of the reload and the oid across `TRUNCATE` (T17);
-user-partitioned and columnar tables (T18); whether a copy made while the live database works disturbs it (T30); the name of the task-input column and the complete list of kinds that act in a database (T10); the invalidations that the end of an import makes and that
+user-partitioned and columnar tables (T18); the costs of a copy made while the live database works, if that variant is ever built (T2, T30); the name of the task-input column and the complete list of kinds that act in a database (T10); the invalidations that the end of an import makes and that
 going back must also make (T12); the fence header of a clone task on the `/clone/step` destructive kinds (T21); the call that lists and disables the policies of `kingres_timepart`, as the import does (T14).
 
 ### 28.3 Details settled here that are not the owner's to settle
@@ -1578,6 +1720,8 @@ leftover copies of moves and operations.
   back (7.4, C-c); a snapshot is refused for going back after a failover or a change of servers (8.3, C-k); a table whose rows a foreign key references cannot be gone back (15.2, C-l); the
   database being copied is closed to every client, and a standby that would replay a copy for more than a minute makes the plan refuse (8.5, C-a).
 - **Changed by the owner's decisions of 2026-11-30:** going back has two methods chosen at each going back (C-d); no snapshot expires unless an administrator says so, and the limits that remain are the count, the share of the disk and the free space (C-j); the two extension functions are added (C-n), which removes the no-op `OWNER TO` lock of 15.3 and its fallback, adds two tests (T30, T31) and a new problem code (`extension_version_required`); the ledger refusal stands (C-c) and its lifting is the open point L-1.
+- **Corrected after the review of 2026-11-30:** `copy` is again made under the closure, as the owner was told, and the open-copy variant waits for the owner (13.1); the ledger function passes the guard by the C counter, not a setting, is checked for emptiness by data under the locks, writes `ledger_removed`, and is executable by nobody (7.4); the table lock function registers its sessions as writes so that a lost session aborts the transaction, waits briefly and retries, has a fixed order, a privilege check and a hold bounded by the task (15.3); the standby limit and the closure limit are explained together and the estimate is measured on a large sample with a safety factor (8.5, 16.4); the limits act only at creation and what follows is stated, with the emergency delete, the sizes and the costs of `pg_upgrade` and backups (12.4); the plan names when a going back takes effect (13.5).
+- **Corrected after the cross-phase review:** the numbers are placeholders (contract, migration, exclusion codes `KX-P23-*`, extension versions) and phase 8 is relied on to gate on capability; `D(db)` and `S` now list the kinds of phases 19, 20, 22 and 24 and the input field `database` is named (5.4); the shared helpers are named and the private prefixes are four (24.1); the barrier is described as cluster-wide and not exclusive, with the rule that a cut is used only if `held` was true (14.3); a section for clusters formed by the operator (23.1).
 - **Changed from the first draft by the review:** the live source is never marked as not accepting connections (the failover walks would skip it, R26); the catalog check of the import and its
   revert are reused for a clone and for a going back, and the point of no return moved to the opening (R27, rules 9 and 16); the kept copy of a table reload is taken after the table's lock;
   the new chain identity for an empty ledger is removed (R28); the closure is stamped in PostgreSQL; prepared transactions are resolved through every group and checked inside the table cut;

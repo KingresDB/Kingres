@@ -12,8 +12,9 @@ the questions Q1, Q2, Q3, Q6, Q7 and LDAP9B were decided on 2026-11-30 (the tabl
 [ADR 0044](../adr/0044-untrusted-languages-are-registry-entries-that-need-their-package-and-are-audited.md),
 [ADR 0045](../adr/0045-every-server-of-a-cluster-has-the-same-package-set-and-a-difference-is-an-alert.md) and
 [ADR 0046](../adr/0046-the-unit-of-a-package-installation-is-a-set-and-phase-19s-helper-must-take-one.md). What stays a **[Recommendation]** of the design
-are the sizes in section 9, Q4, Q5 and Q8 (section 11), and the three points of increment 9b (section 4.3), which are decisions of the design to be
-confirmed by the security review and not decisions of the owner.
+are the sizes in section 9, Q4, Q5 and Q8 (section 11). **Search and bind with a stored bind password (increment 9b) waits for the owner**: after a review the
+design found that the password must stand in clear in a file that PostgreSQL reads, which the owner was not told when LDAP9B was answered (section 4.3,
+question R-P16-1). Until the owner answers, nothing that stores a bind password is built.
 
 The three kinds of statement of architecture.md are kept apart: sourced facts cite a file, **[Recommendation]** items are proposals,
 **[Needs verification]** items are figures or behaviours that nothing in the repository settles and that a build will measure (the plan is
@@ -29,7 +30,7 @@ section 6).
 | D6 | Phase 16 ships in release 0.3.0 with phases 19, 20 and 21 (not in its own release after 0.3.0) | Status, 7.2, 9, ADR 0057 |
 | ADR0045 | The alert on a different package set is accepted as proposed; a mixed set is not refused at `add_node` beyond the existing KE004 path | 3.4, 4.5, ADR 0045 |
 | ADR0046 | Installation by set and the ordering rule are accepted as proposed | 3.3, 7.2 item 8, ADR 0046 |
-| LDAP9B | LDAP **simple bind and search and bind both ship in the first release**; increment 9b is part of the phase and starts when increment 4 is ready | 4.1, 4.3, 7.3, 8, 9 |
+| LDAP9B | LDAP **simple bind and search and bind both ship in the first release**. Read after the review of 2026-11-30: simple bind, and search and bind with an anonymous search or a search by the user's own bind (no stored password), are in increment 4; **search and bind with a stored bind password (increment 9b) waits for the owner's answer to R-P16-1**, because the exposure of that password was not told to the owner when LDAP9B was answered | 4.1, 4.3, 7.3, 8, 9, 11 |
 | Q1 | The limits of the rule for "unusual" are accepted as proposed (20 packages, 50 MB, 10 percent, 10 MB download, twice the median, no repository outside the distribution's own, a compatible licence) | 6.2 |
 | Q3 | Two images per major: the plain tag without interpreters and JIT, and `-full` with the three optional packages | 3.5 |
 | Q6 | LDAP, PAM and Kerberos work for SQL clients only; the sign-in of the console is unchanged | 4.1 items 6 and 7 |
@@ -39,10 +40,11 @@ section 6).
 
 - *D6 and ADR 0046 together.* Phase 16 does not stand alone in 0.3.0. Its packages cannot ship unless the helper of phase 19 (built by another team) installs a
   set, so a late helper delays phase 16 and the release; the release also carries five packages for each of five platforms per major and two images per
-  major, `kingres-dev`, three new authentication methods with their tests on five platforms, and increment 9b, on top of phases 19, 20 and 21. The date of
+  major, `kingres-dev`, three new authentication methods with their tests on five platforms, and, if the owner approves it, increment 9b, on top of phases 19, 20 and 21. The date of
   0.3.0 is that of the slowest of the four phases.
-- *LDAP9B.* The first release holds a stored secret (the bind password), the three design points of 4.3, a longer security review (the delivery, the copies
-  of `pg_hba.conf`) and one more increment of medium size; a directory that needs only simple bind is not delayed by it, but the phase is.
+- *LDAP9B.* Search and bind with a stored bind password puts a directory password in clear in a file that PostgreSQL reads (section 4.3, which says exactly
+  where it can be read). That cost was not in the question the owner answered. The increment is held until the owner decides with the exposure in plain words
+  (R-P16-1); a directory that needs only simple bind, or an anonymous search, is not held up by it, and 0.3.0 does not wait for it unless the owner says so.
 - *D4 and Q2.* An administrator account of the console can switch on a language that runs code as the database user; the audit shows who and why.
 - *Q3.* One more image tag per major to build, test and push at each release.
 - *D5 and Q6.* A customer who needs `sepgsql`, OAuth login in libpq, XSLT, or Kerberos/LDAP/PAM sign-in to the console itself waits for a later release.
@@ -89,7 +91,7 @@ section 6).
 | D5 | SELinux, libcurl, libxslt: not in this phase | Decided 2026-11-30: off until a customer asks | none |
 | D6 | The release in which phase 16 ships | Decided 2026-11-30: release 0.3.0 with phases 19, 20 and 21 | [ADR 0057](../adr/0057-the-release-plan-after-0-2-0.md) |
 | ADR 0045, ADR 0046 | The alert on a different package set; installation by set and the ordering rule | Decided 2026-11-30: accepted as proposed | ADR 0045, ADR 0046 (Accepted) |
-| LDAP9B | LDAP search and bind | Decided 2026-11-30: in the first release together with simple bind | section 4.3, increment 9b |
+| LDAP9B | LDAP search and bind | Decided 2026-11-30: in the first release; read after the review: the stored bind password waits for the owner (R-P16-1) | section 4.3, increment 9b |
 
 ## 1. The build
 
@@ -246,6 +248,10 @@ run.
 **The rule.** An upgrade installs the main package and every optional package that is installed on that server, all of the new version, in **one
 transaction**. This is the unit everywhere: by hand, in the guide, in the release notes and in phase 19's helper (section 7.2, ADR 0046).
 
+**The commands depend on phase 19.** The commands in the table are the ones this design assumes (ADR 0046 names `apt-get`/`dnf`). The helper of phase 19, as designed on its own branch, installs with `dpkg` and `rpm` and its own question about that is still open; this phase does not change phase 19. The rule of the set (all files of the set, the same version, no optional package missing from it, none removed as a side effect, the result checked after the install) holds with either command line, but **this section, the `Breaks` and `%posttrans` rules below and the tests of item 5 depend on the commands that phase 19 decides**, and are written again to match them when it decides. A dated note on ADR 0046 says the same.
+
+**The first upgrade to a release with the three hard dependencies.** A server that does not have `libldap`, `libgssapi_krb5` and `libpam` (a minimal server image) cannot take the main package by a console upgrade that refuses unmet dependencies, whichever command line the helper uses. The guide and the release notes of 0.3.0 give a step to do first on such a server (install the three libraries from the distribution), and the preflight of phase 19 reports an unmet dependency before anything is installed; the same figure is condition 5 of section 6.2.
+
 | System | Command | What a single file does |
 |---|---|---|
 | Debian | `apt install --no-remove ./kingres_... ./kingres-plpython_... ./kingres-jit_...` (the main file and the optional files that are installed) | `apt install ./main.deb` alone: the installed optional packages need `kingres (= old)`, apt has no newer candidate (the files are local) and **proposes to remove them; with `-y` it does so**. `--no-remove` turns that into a refusal |
@@ -325,8 +331,10 @@ The rule "there is no tag without the major" is kept (the suffix follows the maj
 layers are shared and the main package's files are the same bytes in both. The run-time libraries of the `full` stage come from **its own** list: the
 `shlibs.depends` of the build is computed from the main package's files only (section 1.1), so the build also writes one list per optional package, and
 the `full` stage installs those plus the explicit Perl packages (the interpreter and the modules PL/Perl loads). The Docker Hub steps of
-`release.sh` move `latest-pg<M>` and a new `latest-pg<M>-full` with the plain and the `full` tag of a release. D4 holds for images: the plain image has no untrusted language. The image
-for building extensions that phase 15 mentions (`-build`) is that phase's decision; it needs `kingres-dev` and a compiler and is not added here.
+`release.sh` move `latest-pg<M>` and a new `latest-pg<M>-full` with the plain and the `full` tag of a release. D4 holds for images: the plain image has no untrusted language.
+**Phase 21 must know the two images.** The chart and the operator of phase 21 select the tag by a value `image.variant` (`plain` or `full`, default `plain`); the operator's update keeps the variant and never changes it; a cluster whose servers run different variants is shown by the existing package-set comparison (section 4.5), which this phase extends to compare the variant of the image. This design relies on phase 21 adding that value; the integrator checks both sides.
+
+The image for building extensions that phase 15 mentions (`-build`) is that phase's decision; it needs `kingres-dev` and a compiler and is not added here.
 
 ### 3.6 Preflights for operations that move objects or servers
 
@@ -361,7 +369,7 @@ Today (`render.go`, `api/network.go`): the method of a rule is one of `scram-sha
    | Method | Options (names are the console's; the file receives the PostgreSQL names) |
    |---|---|
    | `gss` | `includeRealm` (default true, as PostgreSQL's), `krbRealm`, `map` (a `pg_ident.conf` map name, as for `cert`) |
-   | `ldap` | `scheme` (`ldap` or `ldaps`), `servers` (list), `port`, `startTls` (`ldaptls`), and one of two modes (decision LDAP9B: both are in the first release). **Simple bind:** `prefix` and `suffix`. **Search and bind:** `baseDn`, `scope` (`base`, `one`, `sub`), either `searchAttribute` (default `uid`) or `searchFilter` (the two are exclusive in PostgreSQL), `bindDn` and `bindPasswordRef` (the name of a stored secret, section 4.3; without `bindDn` the search is anonymous and needs no secret). Option names and their exclusivity on 18 and 19 are **[Needs verification]** by the rule-rendering tests of increment 4 |
+   | `ldap` | `scheme` (`ldap` or `ldaps`), `servers` (list), `port`, `startTls` (`ldaptls`), and one of two modes (decision LDAP9B: both are in the first release). **Simple bind:** `prefix` and `suffix`. **Search and bind:** `baseDn`, `scope` (`base`, `one`, `sub`), either `searchAttribute` (default `uid`) or `searchFilter` (the two are exclusive in PostgreSQL), and `bindDn` with `bindPasswordRef` (a stored bind password: **waits for the owner**, section 4.3; the field is not in the contract until the owner answers; without `bindDn` the search is anonymous and needs no secret). Option names and their exclusivity on 18 and 19 are **[Needs verification]** by the rule-rendering tests of increment 4 |
    | `pam` | none (the renderer always writes `pamservice=kingres`; PostgreSQL's own default would be `postgresql`) |
 
 2. **A rule with a method is never written to a server whose build lacks it.** This is enforced where the file is written, not only when the rules
@@ -441,48 +449,83 @@ service principal `postgres/<fqdn>@REALM`: it is per server (the host name diffe
   the Servers page; it never reads the keys, never returns the file, and never stores it;
 - raises the alert `kerberosKeytabMissing` when a `gss` rule exists and a server has no usable keytab.
 
+**A restart takes every staged change of the instance.** The managed `krb_server_keyfile` is written to the instance's settings like any managed value, and an instance that starts again reads the whole file, so a restart that an administrator starts for another reason (for example the restart that takes up a staged memory change of phase 20, or the restart of a preload change) also takes up a changed keytab path, and the reverse. The confirmation of **every** restart in the console and in `kingres-cli` therefore lists all the changes that the instance will take up, not only the one that the restart was started for; this phase adds its managed settings to that list, and relies on phases 20 and 22 listing theirs in the same card.
+
 The alternative, an upload through the console, would put the key into the REST API, the task engine and the system database; it is rejected in
 section 10.
 
 ### 4.3 LDAP secrets and the PAM service file
 
-- **Decision (LDAP9B, 2026-11-30): both modes are in the first release.** **Simple bind** (`ldapprefix` and `ldapsuffix`, for example `uid=` and
-  `,ou=people,dc=example,dc=org`) stores **no secret**: the user's own password is the bind. **Search and bind** looks the user up first with a
-  service account (`ldapbinddn` and `ldapbindpasswd`, or an anonymous search when no `bindDn` is given) and therefore stores a secret. The cost the
-  owner accepted: the first release holds a stored secret, the phase gets increment 9b (section 9), and the security review is longer. The reason the
-  secret needs a design of its own is what the current flow does with a rule: `PrepareReplaceNetworkAccess` returns the whole rule list as the **task
-  input** (`ops/network.go`, `networkParams.Rules`), `stepStoreRules` writes it to the **system database**, and a rendered `pg_hba.conf` is copied by
-  more paths than the live file: `pg_hba.conf.kingres-quiesced` (`instance/quiesce.go`), the standby sync (`instance/standby.go`), base backups and
-  `pg_basebackup`, and `pg_hba_file_rules`, which shows `ldapbindpasswd` in clear to a superuser (`src/backend/utils/adt/hbafuncs.c`). A password in a
-  rule object would be in every one of them.
-- **How the secret is carried** (the earlier text of this section fixed the principles and held three points back for a decision; with 9b now in the
-  phase they are settled here as **decisions of the design, not of the owner, to be confirmed by the security review of section 8 before 9b is
-  merged**). The rule holds only `bindPasswordRef` (a name). The secret is a **separate per-cluster record**, sealed and held outside the rule list; it
-  travels to each server over the server-to-server API as a task step whose input names the reference and never the value; the renderer substitutes
-  it **only into the file**, written `0600`, owner `kingres`; rotation is a task; the REST field is write-only, the rule view returns
-  `bindPasswordSet`; the audit and the task never hold it. It still **stands in clear in `pg_hba.conf` on each server's disk** (PostgreSQL reads it
-  from there only), in the quiesce copy, in standby copies and in base backups, and a superuser reads it through `pg_hba_file_rules`; the guide says
-  so, and that the bind account must be able to read the user entries and nothing else. The anchor-credentials file (`internal/ledgeranchor/creds.go`)
-  is a per-node file and does not say how a secret reaches every server, so it is not the model for delivery. The three points:
-  1. **The key that seals the record, and how each server gets it.** **[Recommendation]** a per-cluster random 256-bit key, made by the manager leader
-     when the first reference is stored, kept as a file `/var/lib/kingres/secrets/ldap-seal.key` (`0600`, owner `kingres`; the service already writes
-     under `/var/lib/kingres`, so no new access) on every server, never in the system database and never in a dump or backup of it. The record is
-     sealed with AES-256-GCM of the Go standard library, with the reference name as additional data. The key reaches an existing server in a task
-     step over the mutual-TLS server-to-server API, and a new server at `add_node` in the join step, which already authenticates the new server
-     (**[Needs verification]** that the join path can carry it without a change of its contract). The honest limit: the key and the sealed copy are on
-     the same disk, so sealing protects the copy in the system database and in its backups, not a host that is read as `kingres` or root. The
-     alternative, a file the operator places on each server as for the keytab, is more manual and is not chosen for the first release.
-  2. **Availability at instance start.** The renderer needs the password every time it renders the file (4.1 item 2), but the system database may be
-     unreachable on a server whose map group is down. **[Recommendation]** each server keeps its own sealed copy of the record,
-     `/var/lib/kingres/secrets/ldap-bind-<ref>.sealed` (`0600`), written when the record is delivered, and the renderer reads that copy and not the
-     system database, so a restart with the database down renders the same file. The record carries a version; a server whose local version differs
-     from the cluster's raises an additive alert (`ldapBindSecretStale`) and keeps using its copy; removing a reference removes the local copies in a
-     task; rotation writes all copies, then re-renders.
-  3. **The request path.** The REST handler, the task engine (input and step records) and the failover journal must never carry the password: it enters
-     through a write-only call that stores the record and returns a reference and a version (one additive contract revision, with the matching
-     `kingres-cli` command that reads the password from a prompt or a file only, as `login` does), a rule carries only `bindPasswordRef`, a step
-     carries the reference and the version, and the request body of that call is never logged. A test greps the task tables, the journal, the audit and
-     the logs after a rule with a reference is applied and after a rotation.
+- **What the owner decided and what the review found (LDAP9B).** The owner answered "both in the first release" to a question that said search and bind
+  adds a stored secret, three design decisions and more review. **Simple bind** (`ldapprefix` and `ldapsuffix`, for example `uid=` and
+  `,ou=people,dc=example,dc=org`) stores no secret: the user's own password is the bind. **Search and bind** looks the user up first, either anonymously, or
+  with a service account (`ldapbinddn` and `ldapbindpasswd`). Only the second holds a secret, and its exposure was not in the question.
+- **The exposure, said plainly** (read in the tree, `src/backend/libpq/hba.c`, `src/backend/utils/adt/hbafuncs.c`, `src/backend/libpq/auth.c`, PostgreSQL 18;
+  **[Needs verification]** on 19). PostgreSQL reads the bind password from the option `ldapbindpasswd` of a line of `pg_hba.conf`: `hba.c` stores the text as
+  it is and `auth.c` passes it to the directory. So **the password stands in clear in a file that the server reads**, and no other way exists in the core: there
+  is no file, environment variable or secret store that the option can name. Where it can then be read:
+  1. in `pg_hba.conf` on the disk of every server (mode 0600, owner `kingres`; any code that runs as `kingres` reads it, an untrusted-language function included);
+  2. in every base backup and in the data directory of every standby, because `hba_file` is managed inside the data directory (`instance/managed.go`) and the
+     standby sync copies the rendered file (`instance/standby.go`, `SyncAccess`), and in the quiesce copy `pg_hba.conf.kingres-quiesced` (`instance/quiesce.go`);
+  3. **through SQL**: the view `pg_hba_file_rules` shows `ldapbindpasswd=<the password>` (`hbafuncs.c`), to a superuser (the view and its function are revoked from
+     PUBLIC, `system_views.sql`), which is "shown again" in the sense of the product's rule that credentials are never shown again.
+  Sealing the record that the control plane keeps does **not** change any of these three: they are copies of the rendered file. The password is therefore a
+  deliberate exception to "credentials are stored encrypted" for this one credential, and **no one has accepted it yet**.
+- **Ways to reduce it, found in the tree.**
+  - (a) **Accept it** and document it: the three places above, with the guide telling the administrator to give the bind account read access to the user entries and nothing else.
+  - (b) **A separate file outside the data directory**: the managed `pg_hba.conf` carries a line `include_if_exists` (the tokeniser of `hba.c` supports `include`
+    and `include_if_exists` in this tree; **[Needs verification]** on 19) to a file below `/var/lib/kingres/secrets` that holds only the LDAP rules with the password. Base
+    backups, the standby copies and the quiesce copy then carry no password (each server renders its own file), but the password still stands in clear on the disk
+    of every server and in `pg_hba_file_rules`.
+  - (c) **A decryption hook**: PostgreSQL has a hook that is applied to `ldapbindpasswd` before it is used (`ldap_password_hook`, `auth.h`, `auth.c`; no core patch
+    is needed). A small library of KingresDB loaded at start could decrypt a value that the file holds encrypted, so that the file, the backups and
+    `pg_hba_file_rules` carry only the ciphertext. The cost: new code in the server process, a new preload library and one restart of every instance, a key that the
+    server process reads (on the same disk as the file, so it protects copies and views, not the host), and a review of the library.
+  - (d) **Leave search and bind with a stored password out of 0.3.0**; ship simple bind and the anonymous search.
+- **What waits, and what does not.** Until the owner answers (question R-P16-1) **nothing that stores a bind password is built**: increment 9b does not start, the
+  field `bindPasswordRef`, the write-only call and the alert of 9b are not in the contract. Simple bind and search and bind with an anonymous search or the user's own bind
+  need no secret and are in increment 4.
+- **The requirements that apply when a stored password is approved** (all of them, whichever of (a) to (c) the owner chooses; the design of each is below
+  and is **to be reviewed before the code of 9b is merged**, an early review of this section and not the last increment, section 9):
+  1. **The secret is tied to what it may be sent to.** The write-only call that stores the password records the tuple (scheme, servers, port, `startTls`, `bindDn`,
+     `baseDn`). A rule that names `bindPasswordRef` must carry the same tuple or it is refused with 422; any change of the tuple needs a new write-only call with the
+     password; the renderer never substitutes a secret into a rule whose tuple differs from the record's. Without this, anyone who can edit an access rule (a stolen
+     administrator session) could point the stored password at a server they control. **A rule that uses a stored password is refused unless it uses `ldaps` or `startTls`**
+     and no server reports an effective `ldap.conf` that does not verify the certificate (`never`, `allow`, `try`; the alert `ldapTlsUnverified` below becomes a refusal at the request
+     for such a rule, and a critical alert if it turns so later). Every change of such a rule, and every use of the write-only call, is in the audit log with the
+     reference name (never the password).
+  2. **One mechanism for secrets, not a fifth.** The repository has the sealed credential file per secret on every server with a **generation** and a distribution by
+     generation (`internal/ledgeranchor/creds.go` and `credsync.go`, the anchor credentials; phase 22 section 8.5 for the repositories; phase 24 rule R4 for the
+     credentials of another server), sealed under a **per-server key** (phase 22: `backup.key`; the escrow of the CA key, `internal/pki/escrow.go`, uses a per-recipient key
+     for the same reason). Phase 16 uses **that** mechanism (called here "the shared credential store"): a sealed file per secret on every server, a per-server key, a generation, distribution by generation over
+     the mutual-TLS server-to-server API, and **no record in the system database** (the leader holds the reference, the tuple and the generation only), so a restored
+     system database cannot disclose the password. **Who builds it.** Phases 22 and 24 ship in release 0.4.0, after this phase's 0.3.0, so the store is built by the first phase that needs it: **by phase 16, as part of increment 9b, if the owner lets the stored LDAP password ship in 0.3.0 (R-P16-1); otherwise by phase 22**. If this phase builds it, it builds it for all three (the sealed file per secret, the per-server key, the generation, the distribution by generation, the reconcile loop, the redaction) and phases 22 and 24 add their own kinds of secret to it and describe only what they store; the integration plan of releases 0.3 and 0.4 lists it as one item. If the owner holds the stored password back, this phase builds no store and 9b waits. This replaces the per-cluster symmetric key of the earlier text, which was a fifth mechanism and weaker
+     (one key identical on every server).
+  3. **Key creation, join, removal.** Each server makes its own key file the first time it receives a secret (no cluster-wide key, so a change of the manager leader
+     cannot create a second one). A new server obtains the secrets by generation from the holders when it joins (`FetchFirst` of the same code), a standby that is
+     promoted already holds them. **`remove_node` removes nothing from the removed server**: the guide and the task say that the directory password must be changed
+     after a server is removed, and the removal records a reminder in its result.
+  4. **Reconciliation and failover.** A server that was down when the secret was stored or rotated brings itself up to date by generation at its start and at an
+     interval (the credsync loop); the alert `ldapBindSecretStale` is raised while the generation is behind. A **stale server that is promoted** keeps using its copy,
+     which works until the directory password changes; so the rotation (item 5) does not change the password in the directory until every server of the cluster holds
+     the new generation, which the task checks and shows. The failover code is not changed and never waits for this.
+  5. **Rotation.** The administrator stores the new password (write-only call); the task writes the new generation to every server and renders and reloads; only when
+     every server holds it does the console say that the directory may now change the account's password. For an unbroken window the guide advises two service accounts
+     (old and new) and a rule that changes from one to the other, which is the same operation. A server that cannot be reached blocks the "now change the directory" step
+     and says which.
+  6. **Disaster recovery.** A system database restored into a new cluster carries no secret (item 2): the administrator stores the password again. The guide says so.
+  7. **The render and the reload.** The password is rendered only into the file of its server (`0600`), and a change of the file needs a reload of every instance of the server
+     (the instances of other groups included): the task names the step, and an instance that fails to reload is shown. The path of a secret's file is built from a **safe
+     name** (letters, digits, `-` and `_`, at most 64 characters; a name with a separator is refused), never from free text.
+  8. **Characters.** The password is always written as a quoted token. In the tokeniser of this tree (`hba.c`) a literal double quote is written as two double quotes, a `#` inside
+     quotes is not a comment and a comma inside quotes is kept; **[Needs verification]** on 19. The write-only call nevertheless **refuses** a password that contains a double quote,
+     a backslash, a newline, a carriage return, a NUL or another control character, so that no version can read it as the end of a token or of a line or as an extra option,
+     and the guide says so and gives the cost (some passwords cannot be used). The same refusal applies to `bindDn`, `baseDn` and the filter. Test: a password with each refused
+     character is refused; an accepted one is rendered, read back by `pg_hba_file_rules` in a test and found to be exactly one rule with exactly the expected options.
+  9. **The request path.** The REST handler, the task engine (input and step records), the failover journal and the logs never carry the password: it enters through the
+     write-only call (one additive contract revision, with the matching `kingres-cli` command that reads the password from a prompt or a file only, as `login` does) and
+     the request body is never logged; a rule carries only `bindPasswordRef`; a step carries the reference and the generation. A test greps the task tables, the journal, the audit and
+     the logs after a rule is applied, after a rotation and after a failed request.
 - **LDAP TLS trust.** `ldaps` and `ldaptls` use the trust settings of the operating system's `ldap.conf`, not the cluster's CA. `TLS_REQCERT never` or
   `allow` (or `LDAPTLS_REQCERT` in the environment of the service, or `~/.ldaprc` of the user `kingres`, whose home is `/var/lib/kingres`) turns a rule
   that "requires TLS" into an unauthenticated channel. **[Recommendation]** `kingresd` reads the effective files read-only (`/etc/ldap/ldap.conf` on
@@ -534,19 +577,33 @@ names the package in the console and in the refusal text. This also holds for th
    per role". **The install task does that**: after `CREATE EXTENSION plperl` a step runs `REVOKE USAGE ON LANGUAGE plperl FROM PUBLIC` in each database
    (a registry flag `revokePublicUsage: true` on the entry, so that the generator and the test know about it), the console lists the roles that have
    USAGE, and the audit records the revoke. Test: after the install, a role without an explicit grant cannot create a `plperl` function.
+   **Which database role runs the install.** `CREATE EXTENSION plpython3u` and `plperlu` need a superuser, and no console role is a superuser (`RoleCreateRequest` has no
+   such field, `internal/api/security.go`). Today the install of an entry that is not `trustedOk` runs as the role that sent the request, so for these entries a
+   normal `kingres_admin` would be refused by PostgreSQL and the decision Q2 would do nothing. **To make Q2 work, the install task runs `CREATE EXTENSION` for an untrusted
+   language as the service role** (a superuser, in the safe session that checks the schema first, the mechanism of `extguard`), after the checks above. That is the
+   step up the owner was told of in Q2 (a console role switches on a language that runs code as the database user), and it is stated as a privilege in ADR 0044 and in
+   the guide: **a `kingres_admin` can thereby cause code to run as the operating-system user of `kingresd`**.
+   **The confirmation and the reason are part of the request, not only of the console.** `installDatabaseExtension` and the removal take `acknowledgeUntrustedLanguage`
+   (the identifier of the confirmation text, so that a script confirms the same words) and `reason` (1 to 500 characters), both required for these entries and checked by the
+   server (400 `validation_failed` when missing or wrong); `kingres-cli` has the matching flags (`--acknowledge-untrusted-language`, `--reason`), which print the text and
+   ask unless `--yes` is given.
 3. **The audit.** The audit action enum is closed. New actions (additive): `extension.install` already exists and is kept; **Decided with D4:**
    `language.untrusted.enable` and `language.untrusted.disable` are written **in addition**, so that the audit page can filter on them, with the
    language, the database, the role, the reason and the list of servers. A change of the package set seen by `kingresd` (a package that appears or
    disappears on a server) is an audit event of the system actor, `package.set.changed`, with the server and the names (section 4.5). The Security
    view of the console lists, per database, every untrusted language that is installed, so that the question "where can code run as the database user"
    has one answer.
-4. **Why the decision is sound.** What an untrusted language lets a superuser do, a superuser can already do in stock PostgreSQL with `COPY ... TO
-   PROGRAM` and the file functions, so PL/Python adds a larger surface (an interpreter and its libraries in the backend, an unrestricted network
-   client) and not a new privilege. Nothing in `kingresd` or the unit blocks `COPY ... PROGRAM` today (**[Needs verification]** by a test on a
-   superuser role that the console can create; `grep` of the guides found no rule against it). The ledger is the thing to check: a superuser's
-   function could read the key files of `kingresd` under `/var/lib/kingres`; that is the same exposure as `COPY ... FROM PROGRAM`. If the test finds
-   that the console can create a superuser at all, the threat model in the security review (section 8) says so and the owner is asked again; that is
-   the one condition under which D4 is reopened (the condition is also in ADR 0044).
+4. **What the language adds, said plainly.** What an untrusted language lets a superuser do, a superuser can already do in stock PostgreSQL with `COPY ... TO
+   PROGRAM` and the file functions, so for a superuser the language adds a larger surface (an interpreter and its libraries in the backend, an unrestricted network
+   client) and not a new capability. For a **`kingres_admin`** it is a step up (item 2): the install runs as the service role. The operating-system user of the
+   database is the user of `kingresd`, so code in the language can read what that user reads under `/var/lib/kingres`: the key of the certificate authority, the ledger
+   signing keys, the anchor and repository credentials and their sealed files and keys, the keytab if group-readable, and (when 9b is approved) the rendered LDAP rule. The
+   confirmation text says this in those words. This step is not new in kind: a `kingres_admin` can already cause code to run as the service role by switching on the
+   cluster setting `analytics.allowNonSuperuserOwners` and owning a table with an index expression (`internal/ops/owners.go`, the operator guide), and the guide and the
+   security review say so. **What a reviewer tests** is therefore not whether the console can create a superuser (it cannot) but whether any other cluster role than
+   `kingres_admin` can reach the install path, and whether the audit and the request fields of item 2 cannot be bypassed. **[Needs verification]** by a test on a superuser role
+   and on `COPY ... PROGRAM` today (nothing in `kingresd` or the unit blocks it). D4 is reopened to the owner if the test finds that a role other than `kingres_admin` reaches the
+   install path (the condition is also in ADR 0044).
 
 ### 4.5 Package state, the alert, `jit`
 
@@ -659,6 +716,8 @@ The raw outputs go under `kingres/packaging/measure/results/<date>/` (text files
 
 ### 7.2 Reproducibility, upgrade, and phase 19
 
+**Packaging in 0.3.0 takes turns.** Four phases change the packaging of 0.3.0: phase 19 (the helper, its socket and service units), this phase (five packages, the `%posttrans` restart, the `-full` image), phase 20 (two lines of the unit, a `tmpfiles.d` rule) and phase 21 (`Dockerfile`, `release.sh`). The order is: the helper of phase 19 takes a set, then this phase's packages are built (ADR 0046), then phase 20's unit lines go inside the new package set, then phase 21's image. The first upgrade to 0.3.0 is made **by hand** (the helper of 0.2.x cannot install the helper that carries the set), and because the unit gains lines (`RequiresMountsFor`), the service and its instances **restart with it**: the release notes say so, and the packaging test covers the unit lines and the restart.
+
 - **Reproducibility.** The main package's inputs now include the `libkrb5`, `libldap` and `libpam` development packages; the optional packages
   include the Python, Perl and LLVM versions of the builder. The RPM builders are pinned by digest. The Ubuntu stage pins the base image but not the
   apt packages ("apt packages are not pinned" in the Dockerfile), so the Debian build is reproducible only with the same package versions, which
@@ -689,7 +748,7 @@ The raw outputs go under `kingres/packaging/measure/results/<date>/` (text files
      0035 to 0037 are Accepted and speak of "a package file". Phase 19 is built in parallel and may ship first. **Whichever ships second must
      already work with the set**: the helper's design takes a set from the start, so that a release with optional packages never meets a
      helper that installs one file; if the helper ships first and is not set-aware, no release carries optional packages until it is. The helper
-     uses `apt-get install --no-remove` / `dnf upgrade` of the set (section 3.3), never `dpkg -i` of one file. **Phase 16 increment 3 does not start until the helper on the phase 19 branch takes a set**; ADR 0046 lists what the helper must do for a set. Since both phases ship in release 0.3.0 (decision D6, [ADR 0057](../adr/0057-the-release-plan-after-0-2-0.md)), the rule is now inside one release: the release is not made unless the helper installs a set, and phase 19, built by another team, is told this in its design review.
+     installs the set with the commands that phase 19 decides (section 3.3 says why the commands are not fixed here), never one file of a set alone. **Phase 16 increment 3 does not start until the helper on the phase 19 branch takes a set**; ADR 0046 lists what the helper must do for a set. Since both phases ship in release 0.3.0 (decision D6, [ADR 0057](../adr/0057-the-release-plan-after-0-2-0.md)), the rule is now inside one release: the release is not made unless the helper installs a set, and phase 19, built by another team, is told this in its design review.
 - **The extension digest sets.** Do the options change the ABI of an extension? The facts: (a) `ENABLE_GSS` changes `libpq-be.h`, but upstream keeps
   `Port` the same size "to keep struct offsets the same (for extension ABI compatibility)"; (b) `USE_LLVM` guards only the JIT headers, which no
   extension includes; (c) the language and the authentication options change no other header-visible struct (**[Needs verification]** by the ABI guard).
@@ -709,7 +768,7 @@ containers and the throw-away servers of `kingres/packaging/test/`. Each fails o
 | Option | The test that the feature works |
 |---|---|
 | GSSAPI | A throw-away KDC and a keytab for the instance's principal in a container (MIT `krb5-kdc`); a rule `hostssl ... gss` written by the control plane; `kingres-psql` with a ticket logs in as the mapped role; a wrong realm, an expired ticket and a missing keytab are refused; the instance still starts with the rule when the keytab is wrong (it must not fail to start) |
-| LDAP | A throw-away OpenLDAP (`slapd`) in a container with TLS; the simple-bind rule logs in a user, refuses a wrong password and an unknown user, and `ldaps` with a wrong certificate name fails; the search-and-bind rule (with a service account and anonymous) does the same, a user missing from the directory and a filter that matches two entries are refused, and the check that the bind password is in no task, audit record, REST answer, journal or log, also after a rotation, and that a restart with the system database down renders the same file (4.3) |
+| LDAP | A throw-away OpenLDAP (`slapd`) in a container with TLS; the simple-bind rule logs in a user, refuses a wrong password and an unknown user, and `ldaps` with a wrong certificate name fails; the search-and-bind rule with an anonymous search does the same, a user missing from the directory and a filter that matches two entries are refused. **When a stored bind password is approved (4.3, R-P16-1):** the password is in no task, audit record, REST answer, journal or log, also after a rotation and a failed request; a rule with another server list, port, bind DN or base DN and the old reference is refused (422) and the secret is never rendered into it; a rule with a stored password and plain `ldap://` or without `startTls` is refused; each refused character is refused; the rendered file parses back to one rule; a restart with the system database down renders the same file; the leader changes during a store and during a rotation; a stale server is promoted and the rotation did not change the directory early; `remove_node` leaves the reminder |
 | PAM | A stack in `/etc/pam.d/kingres` with `pam_exec` or a test module that accepts one known password; login works, a wrong password is refused, the default file denies; one test says what `pam_unix` does under the unit's hardening, so the limit of section 1.2 is a measured statement |
 | PL/Python | `CREATE EXTENSION plpython3u` as a superuser, a function that uses the standard library and SPI, a call through a distributed table's trigger path; the extension's transforms; refusal by a non-superuser; the package's removal leaves the server up; the main package alone has no interpreter dependency |
 | PL/Perl | The same for `plperl` and `plperlu`, on an image with only the packages' dependencies (the Perl module dependency of section 1.2 is the thing under test) |
@@ -741,17 +800,16 @@ These are the points the review of the implementation (an independent reader, as
    that `hbaName` already refuses and for the LDAP filter and DN syntax), the lock-out logic, and what a failed method does (a rule that does not
    match falls through to the next rule, so an `ldap` rule with a wrong filter must not fall through to a weaker method: the console shows the
    order).
-2. **Secrets:** the keytab (never read, stored or returned by `kingresd`); the LDAP bind password of search and bind (9b, decided LDAP9B) is delivered as in 4.3 (a sealed record, a sealed copy per server, the key kept apart from the system database), kept out of the rule list and the system database, and
-   the audit and the task inputs hold only a reference, the PAM stack (root-owned). No secret in logs: `log_statement` and the parameter logging are
-   already forced off by the managed list.
+2. **Secrets:** the keytab (never read, stored or returned by `kingresd`); the PAM stack (root-owned). No secret in logs: `log_statement` and the parameter logging are
+   already forced off by the managed list. The LDAP bind password, if approved, is reviewed against all of 4.3 (the exposure, the tuple, the TLS rule, the single mechanism, the characters, the request path).
 3. **Cleartext password methods:** `ldap` and `pam` receive the password in clear; the types and TLS requirements of section 4.1, and a test that no
    rule with them can be written for `host` or `hostnossl`.
 4. **The privilege of the service user:** PAM and Kerberos run as `kingres`; `NoNewPrivileges` stays; the keytab group read is the only widening
    (a keytab group-readable by `kingres` is readable by anything running as `kingres`, including an untrusted-language function; this is a stated
    consequence of D4 and of the keytab placement).
-5. **Untrusted languages (D4):** the interpreter runs inside the backend with the database user's rights; who may create functions (superuser), who may
-   enable the extension (`kingres_admin`), what is audited (4.4), what `COPY ... PROGRAM` already allows, and the check that the console cannot create
-   a superuser.
+5. **Untrusted languages (D4):** the interpreter runs inside the backend with the database user's rights, which are those of `kingresd`; the install runs as the service role
+   (4.4 item 2) so a `kingres_admin` can cause code to run as that user; which roles reach the install path; the required `acknowledgeUntrustedLanguage` and `reason` of the request; what is audited (4.4); what `COPY ... PROGRAM`
+   and `analytics.allowNonSuperuserOwners` already allow.
 6. **JIT:** LLVM compiles code at run time; the provider is a separate module, `jit_provider` stays refused, `jit_dump_bitcode` and
    `jit_debugging_support` are refused as developer settings, and JIT-compiled code is the same trust level as the server.
 7. **The packages:** the optional packages' maintainer scripts do nothing that needs root beyond placing files; their files are root-owned;
@@ -763,9 +821,10 @@ These are the points the review of the implementation (an independent reader, as
    Kerberos, LDAP and PAM from the service's domain. That domain is settled: `kingresd`, `pg_ctl` and `postgres` run in `unconfined_service_t`, there is
    no policy module, and SELinux enforcing has never been run (`rpm/README.md`, "SELinux"; `guide/limitations.md`). So the new accesses are not
    tested under enforcing either, and the guide says so.
-10. **The LDAP password and the other copies of `pg_hba.conf`:** with simple bind there is no secret in the file; with search and bind (4.3, built in
-    this phase) the checklist is the quiesce copy, the standby copies, base backups and `pg_hba_file_rules`, and the review covers each, together with the
-    three decisions of the design in 4.3 (the sealing key, the sealed copy at start, the request path) that the owner did not decide.
+10. **The LDAP password and the other copies of `pg_hba.conf`:** with simple bind and an anonymous search there is no secret in the file; with a stored bind password (4.3, held for the owner)
+    the checklist is the file, the quiesce copy, the standby copies, base backups and `pg_hba_file_rules`, and the review covers each.
+    **The review of 4.3 and 4.4 happens before the code that stores a bind password or runs an untrusted-language install is merged** (an early review of the design and of the first
+    version of that code, the same independent reader), and again with the rest in increment 11; it is not left to the last increment.
 11. **Package-removal order and the single-file upgrade** (3.3): the guide and the tests.
 
 ## 9. Increments
@@ -785,14 +844,14 @@ tested before.
 | 7 | **`kingres-dev` and the ABI guard.** The package, its test, `Port` in the ABI digest, `with_llvm=no` in the extension recipes, `building-extensions.md` | M | 3 | yes |
 | 8 | **Extension packages for the RPM targets** (part B.1): the hook of `make-rpm.sh`, per-platform digest sets, the install test per target | M | 3 and the extension packaging line of phase 15 | yes |
 | 9 | **The images.** `Dockerfile` for the two tags per major, `build-image.sh`, `test-image.sh`, `release.sh` and `test-release.sh` for the new files and gates, the release notes template, the Docker Hub steps | M | 3 | yes |
-| 9b | **LDAP search and bind** (decided LDAP9B: in the first release, so in 0.3.0): the secret record and its sealing key, `bindPasswordRef`, the write-only call, per-server delivery and the sealed copy per server, rotation, the alert `ldapBindSecretStale`, the review of the other copies of `pg_hba.conf` (4.3), the tests of 7.3 | M | 4; its three design points (4.3) are written and are confirmed by the security review before merge | partly |
+| 9b | **LDAP search and bind with a stored bind password: HELD until the owner answers R-P16-1.** If approved: the secret in the credential store that phases 16, 22 and 24 share (4.3 item 2), the tuple, the TLS rule, `bindPasswordRef`, the write-only call, delivery and rotation by generation, the alert `ldapBindSecretStale`, the include file or the hook library if the owner chose (b) or (c), the tests of 7.3 | M (L with (c)) | 4, the credential store, and the **early security review of 4.3 before its code merges**; release 0.3.0 is not held for it unless the owner says so | partly |
 | 10 | **JIT in the console and the config policy** (`jit_*` notes, developer-option refusals) | S | 6 | no |
 | 11 | **Documentation and the review.** The operator guide chapters (authentication, languages, JIT, package sets), `guide/limitations.md`, `packaging/README.md` ("What is not included"), the wiki, the independent security review of section 8 and its fixes | M | all | no |
 
-**Release.** All increments ship in release 0.3.0 (decision D6, [ADR 0057](../adr/0057-the-release-plan-after-0-2-0.md)); 3 starts only when the helper of phase 19 takes a set (ADR 0046), so the end of 3, and of 5, 7, 8 and 9 that wait for it, depends on phase 19 too. 9b is inside the phase and is no longer optional.
+**Release.** All increments except 9b ship in release 0.3.0 (decision D6, [ADR 0057](../adr/0057-the-release-plan-after-0-2-0.md)); 9b ships in 0.3.0 only if the owner approves a stored bind password in time and says that 0.3.0 waits for it; 3 starts only when the helper of phase 19 takes a set (ADR 0046), so the end of 3, and of 5, 7, 8 and 9 that wait for it, depends on phase 19 too. Increment 6 (registry, languages and package state) has the early security review of 4.4 item 2 before the untrusted-language install is merged.
 
-Order: 1 first (it decides D3's condition and costs nothing in the product); 4, 6, 9b (its code and unit tests; its cluster tests need 3) and 10 can be written in parallel with 2 and 3, because they do not
-need a package to exist (their unit and contract tests use fakes); 3 before 5, 7, 8 and 9; 9b after 4; 11 last. The line of work on `contrib/kingres_shard` is
+Order: 1 first (it decides D3's condition and costs nothing in the product); 4, 6 and 10 can be written in parallel with 2 and 3, because they do not
+need a package to exist (their unit and contract tests use fakes); 3 before 5, 7, 8 and 9; 11 last. The line of work on `contrib/kingres_shard` is
 not touched by any increment (no SQL object is added), so the "one line at a time" rule of that extension does not apply.
 
 ## 10. Alternatives considered and left
@@ -812,11 +871,12 @@ not touched by any increment (no SQL object is added), so the "one line at a tim
 
 ## 11. Open questions for the owner
 
-Q1, Q2, Q3, Q6, Q7 and LDAP9B were decided on 2026-11-30 and are in the table "Owner decisions of 2026-11-30". Three questions remain, each with a
+Q1, Q2, Q3, Q6, Q7 and LDAP9B were decided on 2026-11-30 and are in the table "Owner decisions of 2026-11-30". One question needs the owner and has **no default that may be acted on**: R-P16-1, below. Three questions remain, each with a
 recommended default; the work proceeds with the default unless the owner says otherwise.
 
 | Id | Question | Recommended default |
 |---|---|---|
+| R-P16-1 | May the first release hold the LDAP bind password in clear in a file that PostgreSQL reads (4.3: the file, base backups and standby copies, and the view `pg_hba_file_rules` for a superuser), or keep it out, or protect it with a decryption hook, or leave search and bind with a stored password for a later release | None until the owner answers; the design recommends (b), a separate file outside the data directory, with the exposure documented. Nothing that stores the password is built meanwhile |
 | Q4 | RPM name of the development package: `kingres-pg18-devel` (the RPM convention) or `kingres-dev` as named in D2 | `-devel` with `Provides: kingres-dev`; Debian `kingres-dev` |
 | Q5 | The default of `jit` when the package is installed: PostgreSQL's `on`, or `off` until phase 17's measurements | `on` (installing the package is the explicit act; a server without it is unchanged) **only if the forced-JIT run of the extension suites (increment 5) passes on both majors**; otherwise `off` until phase 17 |
 | Q8 | Are the transform modules (`hstore_plpython3u` and the others) in the first set of registry entries | Language entries first, transforms in a later step |
@@ -834,7 +894,8 @@ recommended default; the work proceeds with the default unless the owner says ot
 | `Makefile.global` content, builder paths (1.3) | Increment 7's package test |
 | Bitcode reproducibility (7.2) | `check-reproducible.sh` over the `jit` package |
 | That the console cannot create a superuser, and what `COPY ... PROGRAM` allows today (4.4) | A test on a role the console makes (increment 6) |
-| Delivery of an LDAP bind password, and whether the join path can carry the sealing key (4.3) | Increment 9b and its security review |
+| Whether `include_if_exists` and `ldap_password_hook` behave as read on PostgreSQL 19, and the tokenising of a quoted password there (4.3) | The rule-rendering and password tests on both majors, if 9b is approved |
+| Whether the credential store shared with phases 22 and 24 exists when 9b starts (4.3 item 2) | The build order of those phases |
 | Whether apt resolves the `Breaks` by removing the old optional package before the main `preinst` (3.3) | The upgrade tests of increment 3, with `apt` and with `dpkg -i` in both orders |
 | What libpq 18 and 19 do after a rejected GSS-encrypted attempt (4.1 item 3) | The `gss` type tests |
 | Whether the export archive lists extensions (3.6) | `internal/importdb` reading, increment 6 |
