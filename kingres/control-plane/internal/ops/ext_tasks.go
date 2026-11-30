@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -48,6 +49,8 @@ const (
 // (phase 5). Available says whether the sharding extension of the cluster has them.
 type clusterExt interface {
 	Available(ctx context.Context, db string) (bool, error)
+	// EnsureGrants checks the grants that the install of the extension makes (postInstallGrants) and makes the missing ones.
+	EnsureGrants(ctx context.Context, db, name string) error
 	SwitchOn(ctx context.Context, db, name, version, schema string) error
 	Update(ctx context.Context, db, name, version string) error
 	SwitchOff(ctx context.Context, db, name string) error
@@ -166,8 +169,82 @@ func (p pgClusterExt) Available(ctx context.Context, db string) (bool, error) {
 	return ok, err
 }
 
+// postInstallGrants are the statements that follow the creation of an extension, in the same transaction, because the extension makes a schema that no role but
+// its owner (the service role, a superuser) can use: pg_cron makes the schema cron and gives USAGE on it to nobody, so without this the cluster administrator
+// role could not schedule a job. They are fixed text, one entry for each extension, and they are undone by dropping the extension (the schema goes with its grants),
+// so switching off needs nothing. What the grant lets a member of kingres_admin do is in the limits of the registry entry and in the guide.
+var postInstallGrants = map[string][]postGrant{
+	"pg_cron": {{check: "SELECT has_schema_privilege('kingres_admin', 'cron', 'USAGE')", stmt: "GRANT USAGE ON SCHEMA cron TO kingres_admin"}},
+}
+
+// postGrant is one grant: the statement, and the query that says (true) that it holds.
+type postGrant struct{ check, stmt string }
+
+// EnsureGrants checks the grants of an extension and makes the ones that are missing (a grant is idempotent). switch_extension_on on an extension that exists at the
+// same version is itself a no-op that makes the other nodes follow (the sharding extension, kingres.switch_extension_on, "repeating what a node has already done"), so
+// a retried SwitchOn runs the grants again; this is the check after it.
+func (p pgClusterExt) EnsureGrants(ctx context.Context, db, name string) error {
+	grants := postInstallGrants[name]
+	if len(grants) == 0 {
+		return nil
+	}
+	if p.o.Service == nil {
+		return problem.New(problem.UnsupportedOp, "This server has no managed instance.")
+	}
+	c, err := p.o.Service.ServiceConn(ctx, db)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+	for _, g := range grants {
+		var ok bool
+		if err := c.QueryRow(ctx, g.check).Scan(&ok); err != nil {
+			return extErr(problem.ServerRequirementMissing, "the grant of %s cannot be checked: %s (SQLSTATE KE004)", name, clipText(err.Error()))
+		}
+		if ok {
+			continue
+		}
+		if _, err := c.Exec(ctx, g.stmt); err != nil {
+			return extErr(problem.ServerRequirementMissing, "the grant of %s is missing and cannot be made: %s (SQLSTATE KE004)", name, clipText(err.Error()))
+		}
+		if err := c.QueryRow(ctx, g.check).Scan(&ok); err != nil || !ok {
+			return extErr(problem.ServerRequirementMissing, "the grant of %s is still missing after it was made (SQLSTATE KE004)", name)
+		}
+	}
+	return nil
+}
+
 func (p pgClusterExt) SwitchOn(ctx context.Context, db, name, version, schema string) error {
-	return p.run(ctx, db, `SELECT kingres.switch_extension_on($1, NULLIF($2, ''), NULLIF($3, ''))`, name, version, schema)
+	const call = `SELECT kingres.switch_extension_on($1, NULLIF($2, ''), NULLIF($3, ''))`
+	grants := postInstallGrants[name]
+	if len(grants) == 0 {
+		return p.run(ctx, db, call, name, version, schema)
+	}
+	if p.o.Service == nil {
+		return problem.New(problem.UnsupportedOp, "This server has no managed instance.")
+	}
+	c, err := p.o.Service.ServiceConn(ctx, db)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+	if _, err := needExt(ctx, c, extguard.Shard, "The sharding extension is not installed in the database "+db+"; the extension functions of phase 15 are not there."); err != nil {
+		return err
+	}
+	tx, err := c.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := tx.Exec(ctx, call, name, version, schema); err != nil {
+		return keProblem(err)
+	}
+	for _, g := range grants {
+		if _, err := tx.Exec(ctx, g.stmt); err != nil {
+			return keProblem(err)
+		}
+	}
+	return keProblem(tx.Commit(ctx))
 }
 
 func (p pgClusterExt) Update(ctx context.Context, db, name, version string) error {
@@ -269,6 +346,9 @@ type extCheckOp struct {
 	// Present says, for the read back, whether the extension must be installed (false after a removal).
 	Present     bool `json:"present"`
 	Unsupported bool `json:"unsupported,omitempty"`
+	// Grants asks the read back to check the grants that the install makes (postInstallGrants) on the server that answers, and to make the missing ones there. The
+	// server that holds the extension makes them through its own service connection, so the task needs no leader that is the primary of the map group.
+	Grants bool `json:"grants,omitempty"`
 }
 
 // packagesLocal is ApplyExtensionPackages on this server: the package has the extension and its bundled files match the registry. A missing file or
@@ -350,6 +430,11 @@ func (o *Ops) readBackLocal(ctx context.Context, p extCheckOp) error {
 		return extErr(problem.ExtensionVersionMismatch, "server %s has %s %s, expected %s (SQLSTATE KE003)", o.ServerHost, p.Name, in.Version, p.Version)
 	case !p.Present && ok:
 		return extErr(problem.ExtensionHasDependents, "%s is still installed on server %s", p.Name, o.ServerHost)
+	}
+	if p.Grants && p.Present && len(postInstallGrants[p.Name]) > 0 {
+		if err := o.clusterExt().EnsureGrants(ctx, p.Database, p.Name); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -514,14 +599,47 @@ func (o *Ops) stepExtReadBack(ctx context.Context, env *task.Env, server string)
 		return err
 	}
 	present := env.Task.Kind != KindExtensionRemove
+	// An extension with the placement map group exists on the primary of the map group only (the other servers get it through the replication of the map group
+	// itself, when they hold a standby of it): the server that holds the primary of the map group is read back (it must have the extension, or lack it after a
+	// removal), the others are not asked to hold it or to lack it.
+	if e, listed := o.registry().Lookup(p.Name); listed && e.Placement == extregistry.PlacementMapGroup {
+		ms, merr := o.mapGroupServer(ctx, p.Servers)
+		if merr != nil {
+			return extErr(problem.ServerRequirementMissing, "%s: the read back cannot say where the extension must be, so it says nothing (SQLSTATE KE004)", clipText(merr.Error()))
+		}
+		if server != ms {
+			_ = env.SetDetail(ctx, "placement map group: the extension is on the primary of the map group only, read back on server "+ms)
+			return nil
+		}
+	}
 	op := o.extCheckOpOf(p, present)
 	if present && p.Version == "" {
 		op.Version = ""
 	}
-	return o.onEveryServer(ctx, env, []string{server}, "read the extension back",
-		func() error { return o.readBackLocal(ctx, op) },
-		func(s string) error { return o.Fanout.Apply(ctx, s, ApplyExtensionReadBack, op) })
+	// The grants that the install makes (USAGE on the schema cron for kingres_admin) are checked on the server that holds the extension, and made again when one is
+	// missing: an install that a retry found already created, or an extension that was made another way, would otherwise stay without the grant. When that server is
+	// not the one that runs the task (a failover or a switchover moved the map group), the check goes to it through the same call as the read back, and a server that
+	// cannot be reached fails the step by its name.
+	op.Grants = present && len(postInstallGrants[p.Name]) > 0
+	if !op.Grants || server == o.ServerHost {
+		return o.onEveryServer(ctx, env, []string{server}, "read the extension back",
+			func() error { return o.readBackLocal(ctx, op) },
+			func(s string) error { return o.Fanout.Apply(ctx, s, ApplyExtensionReadBack, op) })
+	}
+	if o.Fanout == nil {
+		return errNoInternalAPI(server)
+	}
+	err = o.onServerWithin(ctx, env, server, "read the extension back", grantServerWait,
+		func() error { return o.Fanout.Apply(ctx, server, ApplyExtensionReadBack, op) })
+	var wl *serverWaitError
+	if errors.As(err, &wl) {
+		return extErr(problem.ServerRequirementMissing, "the grants of %s cannot be checked: server %s, which holds the extension, did not answer for %s (%s) (SQLSTATE KE004)", p.Name, server, grantServerWait.Round(time.Second), clipText(wl.err.Error()))
+	}
+	return asExtError(server, err)
 }
+
+// grantServerWait is how long the check of the grants waits for the server that holds the extension when that is not the server that runs the task.
+var grantServerWait = 2 * time.Minute
 
 // stepExtRecord: the record is kept by the sharding extension (kingres.extension_registry) in the same transaction as the change; this step names it.
 func (o *Ops) stepExtRecord(ctx context.Context, env *task.Env) error {

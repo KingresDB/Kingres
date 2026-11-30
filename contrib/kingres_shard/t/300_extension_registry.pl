@@ -28,7 +28,7 @@ like($n1->safe_psql('postgres', q{SELECT reason FROM kingres.supported_extension
 	'a refused entry says what it duplicates');
 is($n1->safe_psql('postgres', q{SELECT overlaps_with FROM kingres.supported_extensions WHERE name = 'timescaledb'}), 'timePartitioning', '... and names the component');
 is($n1->safe_psql('postgres', q{SELECT string_agg(name, ',' ORDER BY name) FROM kingres.supported_extensions WHERE name IN ('vector', 'pg_cron', 'pgaudit', 'postgis', 'pg_partman', 'timescaledb')  AND status = 'supported'}),
-	'pgaudit,vector', 'of the third-party extensions the registry supports the two that ship in 0.2.0 (pgvector, pgaudit), and neither pg_cron (withheld from the release), PostGIS nor a refused one');
+	'pg_cron,pgaudit,vector', 'of the third-party extensions the registry supports the three that the owner approved on 2026-11-25 (pgvector, pg_cron, pgaudit), and neither PostGIS nor a refused one');
 is($n1->safe_psql('postgres', q{SELECT count(*) FROM kingres.supported_extensions WHERE name LIKE 'kingres_fx_%'}), '14', 'the fixtures named by the developer setting are in it');
 
 my $header = do { local (@ARGV, $/) = ("$FindBin::RealBin/../src/ext_registry.h"); <> };

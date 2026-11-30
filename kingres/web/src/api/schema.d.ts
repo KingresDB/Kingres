@@ -2883,7 +2883,7 @@ export interface paths {
          *     `validation_failed` (a value that is not valid for its parameter; `errors[]` names the change) and 422
          *     `config_parameter_managed`, `config_parameter_refused`, `config_level_not_allowed` and `config_value_below_floor`;
          *     404 `not_found` for an unknown server group, server or database; 409 `config_change_superseded` when `expectedRevision` is older than a change of a value the request changes (0.16.0); 409 `operation_in_progress` while another
-         *     configuration task runs. Nothing is written before every change has passed. A stored value can always be removed (`value: null`), also when its parameter has become managed or refused since it was set (0.16.0). The audit event has the checked changes with the old and the normalized new value, the servers and the task id; a refused request is audited with the names and levels only, never a value.
+         *     configuration task runs. **Settings of an extension that PostgreSQL hides from ordinary users** (pg_cron marks `cron.use_background_workers`, `cron.max_running_jobs` and `cron.database_name` superuser-only) are refused (`config_parameter_refused`) like every hidden parameter, except those that a supported, bundled entry of the extension registry names in its required settings (`listExtensionCatalog`): those can be set at the cluster level only (any other level is `config_level_not_allowed`), only to a value that the rule of the entry accepts (`validation_failed` otherwise: `cron.use_background_workers` on, `cron.max_running_jobs` at most 4, `cron.database_name` a user database that has sharding on), and they need a restart (`pendingRestart`). A parameter of a library exists only after the library is preloaded and the servers were restarted for it (404 `config_parameter_unknown` before). Nothing is written before every change has passed. A stored value can always be removed (`value: null`), also when its parameter has become managed or refused since it was set (0.16.0). The audit event has the checked changes with the old and the normalized new value, the servers and the task id; a refused request is audited with the names and levels only, never a value.
          */
         post: operations["applyConfigChange"];
         delete?: never;
@@ -7673,14 +7673,14 @@ export interface components {
         FeatureName: "sharding" | "moves" | "timepart" | "columnar" | "ledger" | "sketch" | "pushdown";
         /**
          * @description Added in 0.35.0. `supported`: allowed on local, reference and distributed tables as its classes say. `localOnly`: allowed for local tables only.
-         *     `refused`: never installed by `kingresd` or by the sharding extension (the entry carries the reason and the SQLSTATE). An entry is refused either because it duplicates a function of KingresDB (`overlaps` names the component) or because it is withheld from the release (no `overlaps`; its `reason` says why and when it returns).
+         *     `refused`: never installed by `kingresd` or by the sharding extension (the entry carries the reason and the SQLSTATE). An entry is refused because it duplicates a function of KingresDB (`overlaps` names the component).
          * @enum {string}
          */
         ExtensionStatus: "supported" | "localOnly" | "refused";
         /**
          * @description Added in 0.35.0. How the extension interacts with sharding (the classes A to G of the design): `pureTypes` (types and functions only), `indexMethods` (index access methods),
          *     `preload` (needs `shared_preload_libraries`), `hooks` (planner, executor or utility hooks), `logicalDecoding`, `conflicting` (takes over ground that KingresDB uses), `workers` (background workers).
-         *     The strictest rule of an entry's classes applies to each use. `refused` (the registry policy of the project owner) is the class of an extension that is never installed: either it duplicates a function of KingresDB, and its `reason` names the component it overlaps (`overlaps`), or it is withheld from the release, and it has no `overlaps` and its `reason` says it is not part of the release. Such an entry has no other class.
+         *     The strictest rule of an entry's classes applies to each use. `refused` (the registry policy of the project owner) is the class of an extension that is never installed: it duplicates a function of KingresDB, and its `reason` names the component it overlaps (`overlaps`). Such an entry has no other class.
          * @enum {string}
          */
         ExtensionClass: "pureTypes" | "indexMethods" | "preload" | "hooks" | "logicalDecoding" | "conflicting" | "workers" | "refused";
@@ -7737,7 +7737,7 @@ export interface components {
             /** @description Further text for the page of the extension, optional. */
             notes?: string[];
             /**
-             * @description For a refused entry that duplicates a component of KingresDB, that component (sharding, time partitioning, ledger, columnar storage, sketches, failover); null otherwise, also for a refused entry that is withheld from the release (its `reason` says why). An extension that duplicates a component is never added as supported.
+             * @description For a refused entry that duplicates a component of KingresDB, that component (sharding, time partitioning, ledger, columnar storage, sketches, failover); null otherwise. An extension that duplicates a component is never added as supported.
              * @enum {string|null}
              */
             overlaps: "sharding" | "timePartitioning" | "ledger" | "columnar" | "sketches" | "failover" | null;
@@ -7882,7 +7882,7 @@ export interface components {
             /** @description The SQLSTATE of the refusal; null for a supported entry. */
             sqlState: string | null;
             /**
-             * @description The component of KingresDB that a refused entry duplicates; null otherwise, also for a refused entry that is withheld from the release (its `reason` says why).
+             * @description The component of KingresDB that a refused entry duplicates; null otherwise.
              * @enum {string|null}
              */
             overlaps: "sharding" | "timePartitioning" | "ledger" | "columnar" | "sketches" | "failover" | null;

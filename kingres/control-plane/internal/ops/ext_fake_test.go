@@ -152,6 +152,13 @@ type fakeExtSide struct {
 	f        *fakeCP
 	failOn   string
 	restored []string
+	// ensureErr is what EnsureGrants answers
+	ensureErr error
+}
+
+func (x *fakeExtSide) EnsureGrants(_ context.Context, _, name string) error {
+	x.f.calls = append(x.f.calls, "grants "+name)
+	return x.ensureErr
 }
 
 func (x *fakeExtSide) Available(context.Context, string) (bool, error) { return x.f.extOn, nil }
@@ -382,7 +389,8 @@ func newExtCluster(t *testing.T, ids ...string) *extCluster {
 			},
 			preloadStoreOverride: c.store, preloadTopologyOverride: fakeTopology{ins: topo}, preloadBackendOverride: be,
 			preloadFailoverOverride: func(context.Context) (string, error) { return "", nil },
-			databaseNamesOverride:   func(context.Context) ([]string, error) { return []string{"postgres", "shop"}, nil }}
+			databaseNamesOverride:   func(context.Context) ([]string, error) { return []string{"postgres", "shop"}, nil },
+			storedConfigOverride:    func(context.Context, []string, bool) (map[string]string, error) { return map[string]string{}, nil }}
 		o.Fanout = extFanout{c: c, self: id}
 		c.ops[id] = o
 	}

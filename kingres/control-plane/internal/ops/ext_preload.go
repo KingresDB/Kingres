@@ -1073,6 +1073,9 @@ func (o *Ops) PreparePreloadUpdate(ctx context.Context, actor string, req api.Pr
 		if ierr != nil {
 			return nil, asProblem(ierr)
 		}
+		if gerr := o.guardRemovedLibrarySettings(ctx, removed); gerr != nil {
+			return nil, gerr
+		}
 		blocked := o.registry().RemovalBlockers(removed, installed)
 		if len(blocked) > 0 {
 			var reasons []api.SwitchBlocker

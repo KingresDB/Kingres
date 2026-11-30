@@ -94,36 +94,3 @@ func TestCheckFiles(t *testing.T) {
 		t.Error("a contrib entry has nothing to check")
 	}
 }
-
-// A withheld entry ships and configures nothing: each of these makes the validator refuse it, with a message that names the field, and the plain withheld
-// entry is accepted.
-func TestAWithheldEntryCarriesNothingToShipOrConfigure(t *testing.T) {
-	base := func() File {
-		return File{Revision: 1, Entries: []Entry{{Name: "x", Summary: "s", Status: StatusRefused, Classes: []string{"refused"}, Placement: PlacementEverywhere,
-			Reason: "not part of this release", SQLState: "KE002", Withheld: true}}}
-	}
-	if p := Validate(base()); len(p) != 0 {
-		t.Fatalf("a plain withheld entry was refused: %v", p)
-	}
-	for name, c := range map[string]struct {
-		mod  func(*Entry)
-		want string
-	}{
-		"required settings": {func(e *Entry) { e.Settings = []RequiredSetting{{Name: "x.mode", Value: "on", Why: "w"}} }, "a withheld entry has no required settings"},
-		"workerSlots":       {func(e *Entry) { e.WorkerSlots = 1 }, "a withheld entry has no workerSlots"},
-		"preload":           {func(e *Entry) { e.Preload = []string{"x"}; e.PreloadRank = 1 }, "a withheld entry has no preload library"},
-		"needsPreload":      {func(e *Entry) { e.NeedsPreload = true }, "a withheld entry has no needsPreload"},
-		"versions":          {func(e *Entry) { e.Versions = []MajorVersions{{Major: 18, Versions: []string{"1"}, Default: "1"}} }, "a withheld entry has no versions"},
-		"files":             {func(e *Entry) { e.Files = []BundledFile{{Major: 18, Path: "$extdir/x/x.so", SHA256: d1}} }, "a withheld entry has no files"},
-	} {
-		g := base()
-		c.mod(&g.Entries[0])
-		found := false
-		for _, p := range Validate(g) {
-			found = found || strings.Contains(p, c.want)
-		}
-		if !found {
-			t.Errorf("a withheld entry with %s was not refused with %q: %v", name, c.want, Validate(g))
-		}
-	}
-}

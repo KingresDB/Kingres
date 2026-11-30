@@ -64,7 +64,7 @@
 #   SOURCE_DATE_EPOCH               timestamp for the staged files (default:
 #                                   the commit time of the snapshot)
 #   KINGRES_EXT_CACHE=DIR           keeps the archives of the bundled third-party
-#                                   extensions (pgvector, pgaudit); an
+#                                   extensions (pgvector, pg_cron, pgaudit); an
 #                                   archive from the cache is checked against its
 #                                   pinned SHA-256 like a downloaded one
 #   KINGRES_EXT_NO_DOWNLOAD=1       the archives must already be in KINGRES_EXT_CACHE (put there by
@@ -255,7 +255,7 @@ log "staging the server into ${stage}"
 DESTDIR="${stage}" meson install -C "${build_dir}" --no-rebuild --strip >"${info}/meson-install.log"
 
 # ----------------------------------------------- bundled third-party extensions
-# The extensions of kingres/extensions (pgvector, pgaudit; phase 15, docs/dev/building-extensions.md) are built from their pinned upstream
+# The extensions of kingres/extensions (pgvector, pg_cron, pgaudit; phase 15, docs/dev/building-extensions.md) are built from their pinned upstream
 # releases against the server that was just staged, which still has the headers and the PGXS files, and the staged tree is checked against the SHA-256
 # of the registry.  They go to <prefix>/extensions/<project>/ with links where PostgreSQL looks for them; their licence notices and SBOMs are written to
 # WORK/info/doc/extensions, from which the package and the image take them.  KINGRES_EXT_CACHE keeps the downloaded archives (each is checked again before

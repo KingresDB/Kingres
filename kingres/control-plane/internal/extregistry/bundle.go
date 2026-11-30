@@ -191,33 +191,6 @@ func validRefusedClass(e Entry, w string, add func(string, ...any)) {
 	case isClass && len(e.Classes) != 1:
 		add("%s: a refused entry has the class refused and no other", w)
 	}
-	if e.Withheld {
-		switch {
-		case e.Status != StatusRefused:
-			add("%s: only a refused entry can be withheld", w)
-		case e.Overlaps != "":
-			add("%s: a withheld entry names no overlap (it is not refused for duplicating a component)", w)
-		case e.Reason == "":
-			add("%s: a withheld entry needs a reason", w)
-		}
-		// A withheld entry ships and configures nothing: whatever it would need to be installed or switched on is refused, each on its own so that every problem is listed.
-		for _, p := range []struct {
-			set  bool
-			what string
-		}{
-			{len(e.Settings) > 0, "required settings"},
-			{e.WorkerSlots != 0, "workerSlots"},
-			{len(e.Preload) > 0, "preload library"},
-			{e.NeedsPreload, "needsPreload"},
-			{len(e.Versions) > 0, "versions"},
-			{len(e.Files) > 0, "files"},
-		} {
-			if p.set {
-				add("%s: a withheld entry has no %s (it ships and configures nothing)", w, p.what)
-			}
-		}
-		return
-	}
 	if e.Status != StatusRefused {
 		if e.Overlaps != "" {
 			add("%s: only a refused entry names an overlap", w)
