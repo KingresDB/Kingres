@@ -26,10 +26,20 @@ func (c SysCatalog) Groups(ctx context.Context) ([]upgradesvc.GroupFacts, error)
 	if err := c.DB.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM kingres_cp.database_setting WHERE durability IN ('sync', 'syncApply'))`).Scan(&sync); err != nil {
 		return nil, err
 	}
+	// The groups are the ones of the sharding catalog (the primaries that are active), and the ones that the records of the leader know. A group that has no standby has no record
+	// of the leader at all, and is the one whose restart is an outage: the records alone would not list it.
+	var hasNode bool
+	if err := c.DB.QueryRow(ctx, `SELECT to_regclass('kingres.node') IS NOT NULL`).Scan(&hasNode); err != nil {
+		return nil, err
+	}
+	source := `SELECT group_id FROM kingres_cp.standby UNION SELECT group_id FROM kingres_cp.group_replication_state`
+	if hasNode {
+		source += ` UNION SELECT group_id FROM kingres.node WHERE is_active AND role = 'primary'`
+	}
 	rows, err := c.DB.Query(ctx, `SELECT g.group_id,
 			EXISTS (SELECT 1 FROM kingres_cp.standby s WHERE s.group_id = g.group_id AND s.state = 'ready' AND NOT s.needs_rebuild),
 			COALESCE((SELECT r.sync_streaming FROM kingres_cp.group_replication_state r WHERE r.group_id = g.group_id), false)
-		FROM (SELECT group_id FROM kingres_cp.standby UNION SELECT group_id FROM kingres_cp.group_replication_state) g ORDER BY g.group_id`)
+		FROM (`+source+`) g ORDER BY g.group_id`)
 	if err != nil {
 		return nil, err
 	}

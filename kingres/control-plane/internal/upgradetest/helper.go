@@ -91,6 +91,8 @@ type HelperOptions struct {
 	Release *Release
 	// Installed is what the stand-in has installed at the start.
 	Installed []Installed
+	// Socket is the path of the socket (default: helper.sock in dir); a unix socket path is at most about 100 characters, so a test that has a long directory gives a short one.
+	Socket string
 }
 
 // StartHelper starts the binary, with its files under dir, and waits until the socket accepts connections.
@@ -100,6 +102,9 @@ func StartHelper(bin, dir string, o HelperOptions) (*Helper, error) {
 	}
 	h := &Helper{Socket: filepath.Join(dir, "helper.sock"), State: filepath.Join(dir, "state"), StandInState: filepath.Join(dir, "standin-state.json"),
 		StandInCalls: filepath.Join(dir, "standin-calls.jsonl"), StandInFail: filepath.Join(dir, "standin-fail.json"), Manager: o.Manager}
+	if o.Socket != "" {
+		h.Socket = o.Socket
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}

@@ -293,7 +293,8 @@ func updateExtensions(o *ops.Ops) func(ctx context.Context, in clusterupgrade.In
 // used space of its volume (an upper bound of what a copy of it would need).
 func upgradeSpace(storeDir, dataDir string) func() upgradepeer.Space {
 	return func() upgradepeer.Space {
-		res := serverinfo.Resources(map[string]string{"store": storeDir, "opt": "/opt", "data": filepath.Join(dataDir, "instances")}, nil)
+		// a directory that does not exist yet (the store of a server that has received nothing) is measured by the nearest one that does: the same volume
+		res := serverinfo.Resources(map[string]string{"store": nearestDir(storeDir), "opt": nearestDir("/opt"), "data": nearestDir(filepath.Join(dataDir, "instances"))}, nil)
 		var sp upgradepeer.Space
 		for _, d := range res.Disks {
 			if d.TotalBytes == nil || d.UsedBytes == nil {
@@ -310,6 +311,20 @@ func upgradeSpace(storeDir, dataDir string) func() upgradepeer.Space {
 			}
 		}
 		return sp
+	}
+}
+
+// nearestDir is the path itself when it is a directory, else the nearest parent that is one (so that the free space of its volume can be read).
+func nearestDir(p string) string {
+	for {
+		if fi, err := os.Stat(p); err == nil && fi.IsDir() {
+			return p
+		}
+		parent := filepath.Dir(p)
+		if parent == p {
+			return p
+		}
+		p = parent
 	}
 }
 
@@ -332,7 +347,8 @@ func newUpgradeParts(configFile, dataDir, serverHost, version string, log *slog.
 	}
 	storeDir := filepath.Join(dataDir, upgradeDir)
 	store := &upgradestore.Store{Root: filepath.Join(storeDir, "releases"), Reserve: upgradeReserve}
-	agent := &upgradepeer.Agent{Helper: &helperclient.Client{Server: serverHost}, Store: store, Platform: platform, FromImage: fromImage(), Space: upgradeSpace(storeDir, dataDir), ConfigKeys: configKeysOf(configFile)}
+	_ = os.MkdirAll(store.Root, 0o700) // the store exists from the start: the status of a server that has received nothing can say how much room it has
+	agent := &upgradepeer.Agent{Helper: &helperclient.Client{Server: serverHost, Socket: upgradeHelperSocket(serverHost)}, Store: store, Platform: platform, FromImage: fromImage(), Space: upgradeSpace(storeDir, dataDir), ConfigKeys: configKeysOf(configFile)}
 	for _, key := range upgradepeer.Calls {
 		calls.Register(key, func(ctx context.Context, _ string, body []byte) (any, error) { return agent.Handle(ctx, key, body) })
 	}

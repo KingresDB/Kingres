@@ -53,6 +53,15 @@ func TestTheSystemCatalogReadsTheTablesOfTheLeader(t *testing.T) {
 	if err != nil || len(g) != 2 || !g[0].SynchronousCommit || !g[0].HasSynchronousStandby || !g[0].StandbyInSync || g[1].HasSynchronousStandby || g[1].StandbyInSync {
 		t.Fatalf("%+v %v", g, err)
 	}
+	// a group that the sharding catalog knows and the leader has no record of (no standby: the group whose restart is an outage) is listed too; a standby node and an inactive
+	// primary are not groups of their own
+	exec(`CREATE SCHEMA kingres`)
+	exec(`CREATE TABLE kingres.node (group_id integer NOT NULL, role text NOT NULL, is_active boolean NOT NULL)`)
+	exec(`INSERT INTO kingres.node VALUES (1, 'primary', true), (7, 'primary', true), (8, 'standby', true), (9, 'primary', false)`)
+	g, err = c.Groups(ctx)
+	if err != nil || len(g) != 3 || g[2].ID != 7 || g[2].HasSynchronousStandby || g[2].StandbyInSync {
+		t.Fatalf("with the sharding catalog: %+v %v", g, err)
+	}
 	// the replication of a server: a runs group 1 (streaming) and holds the standby of group 2 (to rebuild); b runs group 2 (not streaming)
 	if ok, held, detail, err := c.ServerReplication(ctx, "a"); err != nil || ok || !held || !strings.Contains(detail, "2") {
 		t.Errorf("a: %v %v %q %v", ok, held, detail, err)

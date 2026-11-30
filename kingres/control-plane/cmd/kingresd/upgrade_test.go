@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -162,5 +163,20 @@ func TestTheJobRunsOnlyOnTheLeader(t *testing.T) {
 	p.who = func(context.Context) (string, error) { return "", errors.New("no leader known") }
 	if p.pass(ctx) || ticks != 2 {
 		t.Error("the tick ran without a leader")
+	}
+}
+
+// The free space of a store that does not exist yet is the free space of its volume, not zero (a server that has received nothing blocked P8 of the first cluster run).
+func TestTheSpaceOfAStoreThatDoesNotExistYet(t *testing.T) {
+	dir := t.TempDir()
+	if got := nearestDir(filepath.Join(dir, "a", "b", "c")); got != dir {
+		t.Errorf("nearest %q, want %q", got, dir)
+	}
+	if got := nearestDir(dir); got != dir {
+		t.Errorf("an existing directory is itself: %q", got)
+	}
+	sp := upgradeSpace(filepath.Join(dir, "upgrade", "releases"), dir)()
+	if runtime.GOOS == "linux" && (sp.FreeStore <= 0 || sp.FreeData <= 0) {
+		t.Errorf("%+v", sp)
 	}
 }
