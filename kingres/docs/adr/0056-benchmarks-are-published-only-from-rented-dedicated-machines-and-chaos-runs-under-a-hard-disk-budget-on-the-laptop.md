@@ -126,3 +126,5 @@ stay with phase 20 and are made in 0.3.0. The facts of the design are re-checked
 - **A fixed release for the harness, the first campaign and the soak** (0.4.0 and 0.5.0). A commitment on cost and on what the release notes say about
   speed and failover. Not chosen; the phase comes last.
 - **Removing a feature that shows no gain.** Costs compatibility for anyone who uses it. Not chosen; it is labelled and reviewed.
+
+Note of 2026-11-30 (ADR 0058): the schedule (T1) is made concrete: phase 17 is the last item of release 0.4.0, run when phases 22, 23 and 24 and every earlier phase planned for a release are finished and before 0.4.0 is released, on 0.4.0's code ([ADR 0058](0058-release-0-4-0-carries-phases-22-23-24-and-17.md)). The words "no fixed release" above mean that no release was named when this record was made; 0.4.0 is named now. A regression it finds stays a finding the owner decides on (R1). All other decisions of this record stand.

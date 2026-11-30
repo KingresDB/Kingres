@@ -103,3 +103,5 @@ release 0.3.0, as the first item of the next release (0.4.0 unless the owner nam
   backup is off.
 - **A replace mode that deletes the old data first**, and **restore onto new addresses**, and **a manual-only exit from a full disk**. Not chosen or
   not in the first version (B-n, B-g, B-k).
+
+Note of 2026-11-30 (ADR 0058): the release is now fixed: phase 22 is the first item of release 0.4.0, which carries phases 22, 23, 24 and 17 in this order ([ADR 0058](0058-release-0-4-0-carries-phases-22-23-24-and-17.md)). The words "the next release (0.4.0 unless the owner names another number)" above are replaced by that; no decision of this record changes.

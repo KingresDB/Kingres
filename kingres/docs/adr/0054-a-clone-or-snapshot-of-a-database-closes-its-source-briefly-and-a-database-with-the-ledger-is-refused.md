@@ -81,3 +81,5 @@ records the decisions that change the shape of the code or the promise to a cust
 - **Table snapshots outside the user's database (C-m)** or no table snapshots in this release. PostgreSQL has no copy between databases and the project refuses the extensions that would add one. Not chosen.
 - **Table snapshots later (C-e) or in a later release than the database snapshots (C-f), and no extension change (C-n).** A smaller first release; the owner chose one release and both functions.
 - **The rebalance always wins, or the exclusion only while the database is closed (C-i).** Maintenance never delayed, but a clone killed after a long wait; or a shorter hold with a rule that is harder to test. Not chosen.
+
+Note of 2026-11-30 (ADR 0058): the release of this phase (C-f) is release 0.4.0, after phase 22 and before phase 24 and phase 17 ([ADR 0058](0058-release-0-4-0-carries-phases-22-23-24-and-17.md)). The words "the release after 0.3.0" above mean 0.4.0; no decision of this record changes.
