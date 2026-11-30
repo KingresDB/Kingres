@@ -50,3 +50,10 @@ Tests need no cluster and no network (the modules come from the module cache, wi
 - **Secrets that are not made again.** After the formation the operator never makes `<prefix>-operator` or `<prefix>-formation` again (a new password would lock it out of its own account): it is `Blocked` (`SecretMissing`) and says how to restore them.
 - **A Secret the operator may not read** (tls.mode secret with a Secret that the chart did not name, an unlisted `secretPrefix`) is `Blocked` (`SecretNotReadable`) and names what to set in `managedClusters`.
 - **Passes** are bounded to two minutes, four resources are reconciled at a time, a Blocked resource is looked at again every minute, and the session of the operator's account on a server is kept until the server says 401.
+
+## Alert counts
+
+`status.alerts.critical` and `status.alerts.warning` are read from at most 5000 open alerts
+(10 pages of 500). With more open alerts the counts are a lower bound, not the total. A
+cluster with any critical alert is never reported `Ready`, so the verdict stays right;
+only the number is not exact.

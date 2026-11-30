@@ -342,7 +342,9 @@ func (c *Client) Servers(ctx context.Context, id, bearer string) ([]formation.Se
 	return out, nil
 }
 
-// OpenAlerts counts the open alerts by severity (at most 5000 are read).
+// OpenAlerts counts the open alerts by severity. At most 5000 are read (10 pages of 500), so in an
+// alert storm the counts are a lower bound: they are never zero when an alert is open, and
+// health depends only on critical > 0, so the verdict is right; the number is not exact.
 func (c *Client) OpenAlerts(ctx context.Context, id, bearer string) (critical, warning int, err error) {
 	cursor := ""
 	for page := 0; page < 10; page++ {

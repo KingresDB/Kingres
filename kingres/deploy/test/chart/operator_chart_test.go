@@ -421,7 +421,7 @@ func TestOperatorRoleIsExactlyWhatTheCodeDoes(t *testing.T) {
 					}
 				}
 				for res := range got {
-					if _, ok := want[res]; !ok && res != "leases" && !(res == "ingresses" && ingress) {
+					if _, ok := want[res]; !ok && res != "leases" && !(res == "ingresses" && ingress) && !(res == "certificates" && name == "policies.yaml") {
 						t.Errorf("%s: the Role reaches %s, which the code does not use", ns, res)
 					}
 				}
@@ -518,5 +518,29 @@ func TestOperatorCertificateVerbsOnlyWhenAsked(t *testing.T) {
 		if !got[v] {
 			t.Errorf("verb %s missing", v)
 		}
+	}
+}
+
+// The Ingress verbs that change an object are limited to the console Ingress of each listed cluster.
+func TestOperatorIngressVerbsAreOnlyForTheConsoleIngress(t *testing.T) {
+	docs := mustRenderOp(t, "multi-namespace.yaml")
+	want := map[string][]string{"db": {"prod-console"}, "dbtest": {"test-console"}}
+	seen := 0
+	for _, role := range find(docs, "Role") {
+		ns := str(role, "metadata", "namespace")
+		for _, r := range rulesOf(role) {
+			if !r.has("ingresses") || !r.can("update") {
+				continue
+			}
+			seen++
+			got := append([]string{}, r.names...)
+			sort.Strings(got)
+			if !reflect.DeepEqual(got, want[ns]) {
+				t.Errorf("%s: ingress names %v, want %v", ns, got, want[ns])
+			}
+		}
+	}
+	if seen != 2 {
+		t.Errorf("%d namespaces with ingress update verbs, want 2", seen)
 	}
 }

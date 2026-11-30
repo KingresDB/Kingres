@@ -1100,7 +1100,7 @@ rules:
     verbs: ["get", "list", "watch", "create"]
   - apiGroups: ["networking.k8s.io"]
     resources: ["ingresses"]
-    resourceNames: ["kingres-hl","prod-client","prod-console"]
+    resourceNames: ["prod-console"]
     verbs: ["update", "patch", "delete"]
   # Secrets: by name only, no list and no watch. create cannot be limited by name.
   - apiGroups: [""]
@@ -1206,7 +1206,7 @@ rules:
     verbs: ["get", "list", "watch", "create"]
   - apiGroups: ["networking.k8s.io"]
     resources: ["ingresses"]
-    resourceNames: ["kingres-hl","test-client","test-console"]
+    resourceNames: ["test-console"]
     verbs: ["update", "patch", "delete"]
   # Secrets: by name only, no list and no watch. create cannot be limited by name.
   - apiGroups: [""]

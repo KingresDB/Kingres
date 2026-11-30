@@ -35,6 +35,7 @@ checks this file against a table of exactly these verbs.
 {{- $upd := list -}}
 {{- $del := list -}}
 {{- $certs := list -}}
+{{- $cons := list -}}
 {{- range $c := $cs -}}
 {{- $p := default $c.name $c.secretPrefix -}}
 {{- $names = append $names $c.name -}}
@@ -45,11 +46,13 @@ checks this file against a table of exactly these verbs.
 {{- $upd = concat $upd (list (printf "%s-rest-tls" $c.name) (printf "%s-rest-ca" $c.name) (printf "%s-operator" $p) (printf "%s-ca-bundle" $c.name)) -}}
 {{- $del = append $del (printf "%s-admin-bootstrap" $p) -}}
 {{- $certs = append $certs (printf "%s-rest" $c.name) -}}
+{{- $cons = append $cons (printf "%s-console" $c.name) -}}
 {{- end -}}
 {{- $names = $names | uniq | sortAlpha -}}
 {{- $svc = $svc | uniq | sortAlpha -}}
 {{- $cm = $cm | uniq | sortAlpha -}}
 {{- $certs = $certs | uniq | sortAlpha -}}
+{{- $cons = $cons | uniq | sortAlpha -}}
 {{- $get = $get | uniq | sortAlpha -}}
 {{- $upd = $upd | uniq | sortAlpha -}}
 {{- $del = $del | uniq | sortAlpha }}
@@ -145,7 +148,7 @@ rules:
     verbs: ["get", "list", "watch", "create"]
   - apiGroups: ["networking.k8s.io"]
     resources: ["ingresses"]
-    resourceNames: {{ $svc | toJson }}
+    resourceNames: {{ $cons | toJson }}
     verbs: ["update", "patch", "delete"]
   {{- end }}
   # Secrets: by name only, no list and no watch. create cannot be limited by name.
