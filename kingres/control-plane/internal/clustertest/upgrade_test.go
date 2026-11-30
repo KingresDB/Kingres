@@ -393,3 +393,100 @@ func TestUpgradeUploadThenFetchGivesEveryServerItsFiles(t *testing.T) {
 		}
 	}
 }
+
+// Test 9, the first form: while the state of the cluster is mixed the tasks that the design refuses are refused with cluster_upgrade_in_progress (KX010 against the real
+// task table), the state says so, and clearing it by hand is refused while the servers are not at the target and while a server that answers is named as left out.
+func TestUpgradeTheMixedStateExcludesAndIsNotClearedByHand(t *testing.T) {
+	r := newUpgradeRig(t, 2, upgradetest.Spec{})
+	leader := r.c.Leader()
+	sys := leader.ServicePG("kingres_system")
+	ctx := context.Background()
+	if _, err := sys.Exec(ctx, `UPDATE kingres_cp.cluster_upgrade_state SET state = 'mixed', target = '0.3.0', started_at = now()`); err != nil {
+		t.Fatal(err)
+	}
+	code, body := leader.Do("POST", "/databases", map[string]any{"name": "excluded"}, nil)
+	t.Logf("database.create while mixed: %d %v", code, body["code"])
+	if code != 409 || fmt.Sprint(body["code"]) != "cluster_upgrade_in_progress" {
+		t.Errorf("a database was created while the cluster is mixed: %d %v", code, body)
+	}
+	_, status := leader.Do("GET", "/upgrade", nil, nil)
+	if status["state"] != "mixed" || status["targetVersion"] != "0.3.0" {
+		t.Errorf("the state: %v", status)
+	}
+	code, body = leader.Do("POST", "/upgrade/state/clear", map[string]any{}, nil)
+	if code != 409 || fmt.Sprint(body["code"]) != "upgrade_not_consistent" {
+		t.Errorf("the state was cleared by hand with servers below the target: %d %v", code, body)
+	}
+	code, body = leader.Do("POST", "/upgrade/state/clear", map[string]any{"force": true, "confirm": "0.3.0", "servers": []string{r.c.Nodes[1].Host}}, nil)
+	if code != 409 {
+		t.Errorf("a server that answers was left out: %d %v", code, body)
+	}
+	// a second run to another target is refused by the state; the same target is not
+	code, body = leader.Do("POST", "/upgrade/runs", map[string]any{"version": "0.4.0", "confirm": "0.4.0", "confirmBackup": true}, nil)
+	if code == 202 || code == 200 {
+		t.Errorf("a run to another target started while the cluster is mixed: %d %v", code, body)
+	}
+	if _, err := sys.Exec(ctx, `UPDATE kingres_cp.cluster_upgrade_state SET state = 'none', target = NULL, started_at = NULL`); err != nil {
+		t.Fatal(err)
+	}
+	if code, body = leader.Do("POST", "/databases", map[string]any{"name": "allowed"}, nil); code != 202 {
+		t.Errorf("a database was refused after the state was cleared: %d %v", code, body)
+	}
+}
+
+// Test 7, the first form: a pause that is asked for is taken at a step boundary ("paused at the request of an administrator"), nothing is installed, and a paused run that is
+// cancelled leaves the cluster as it was.
+func TestUpgradePauseAtAStepBoundaryAndCancelWhilePaused(t *testing.T) {
+	r := newUpgradeRig(t, 3, upgradetest.Spec{})
+	leader := r.c.Leader()
+	body := leader.Expect(202, "POST", "/upgrade/releases/"+r.rel.Spec.Version+"/fetch", nil)
+	leader.WaitTaskDone(clustertest.TaskID(body), 5*time.Minute)
+	body = leader.Expect(202, "POST", "/upgrade/runs", map[string]any{"version": r.rel.Spec.Version, "confirm": r.rel.Spec.Version, "confirmBackup": true, "acceptOutageGroups": []int{0, 1, 2}})
+	id := clustertest.TaskID(body)
+	leader.Expect(200, "POST", fmt.Sprintf("/upgrade/runs/%v/pause", id), nil)
+	var tb map[string]any
+	for end := time.Now().Add(3 * time.Minute); time.Now().Before(end); time.Sleep(300 * time.Millisecond) {
+		_, tb = leader.Do("GET", fmt.Sprintf("/tasks/%v", id), nil, nil)
+		if tb["state"] == "paused" || tb["state"] == "failed" || tb["state"] == "done" {
+			break
+		}
+	}
+	if tb["state"] != "paused" {
+		t.Fatalf("the run is %v: %v\n%s", tb["state"], tb["error"], leader.LogTail(3000))
+	}
+	t.Logf("paused: %v; steps %v", tb["detail"], stepStatesByName(tb))
+	if !strings.Contains(fmt.Sprint(tb["detail"]), "request of an administrator") {
+		t.Errorf("the pause says %v", tb["detail"])
+	}
+	// resume then pause again is a request that is consumed once: a second pause call while paused is a conflict
+	if code, _ := leader.Do("POST", fmt.Sprintf("/upgrade/runs/%v/pause", id), nil, nil); code != 409 {
+		t.Errorf("a pause of a paused run: %d", code)
+	}
+	leader.Expect(200, "POST", fmt.Sprintf("/upgrade/runs/%v/cancel", id), map[string]any{"confirm": r.rel.Spec.Version})
+	for end := time.Now().Add(2 * time.Minute); time.Now().Before(end); time.Sleep(time.Second) {
+		_, tb = leader.Do("GET", fmt.Sprintf("/tasks/%v", id), nil, nil)
+		if tb["state"] == "failed" || tb["state"] == "done" {
+			break
+		}
+	}
+	if tb["state"] != "failed" {
+		t.Errorf("the cancelled run is %v", tb["state"])
+	}
+	_, status := leader.Do("GET", "/upgrade", nil, nil)
+	if status["state"] != "none" {
+		t.Errorf("the state after the cancel: %v", status["state"])
+	}
+	for h, v := range routingValues(t, leader, "kingres_shard.enable_routing") {
+		if v != "on" {
+			t.Errorf("server %s: %q", h, v)
+		}
+	}
+	for h, hp := range r.helpers {
+		calls, _ := hp.Calls()
+		for _, c := range calls {
+			if len(c) > 1 && c[1] == "--install" && !containsArg(c, "--dry-run") {
+				t.Errorf("server %s: an install was made: %v", h, c)
+			}
+		}
+	}
+}
