@@ -101,12 +101,14 @@ func (s *Store) isHeld(version string, major int) bool {
 // reserve grants room for a write: size when it is known (ErrQuota when it does not fit), else what is left up to MaxFile. The room counts against every other write until
 // the returned function is called.
 func (s *Store) reserve(size int64) (int64, func(), error) {
+	// The size of the store is read under the lock: a snapshot taken before the lock may predate a write that finished and released its reservation, and the bytes of that write
+	// would then be counted nowhere.
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	used, err := s.Usage()
 	if err != nil {
 		return 0, nil, err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	free := s.quota() - used - s.reserved
 	if free <= 0 || (size >= 0 && size > free) {
 		return 0, nil, ErrQuota
@@ -302,7 +304,8 @@ func (s *Store) Usage() (int64, error) {
 			}
 			return err
 		}
-		if d.Type().IsRegular() {
+		// a temporary file is not counted: the reservation of the write that makes it covers it, and the hard link that makes it final would count it twice
+		if d.Type().IsRegular() && !strings.HasPrefix(d.Name(), ".tmp-") {
 			if fi, e := d.Info(); e == nil {
 				n += fi.Size()
 			}
