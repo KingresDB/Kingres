@@ -148,9 +148,33 @@ func TestOldPrimaryRunningUnfenced(t *testing.T) {
 	if msg, _ := op["message"].(string); !strings.Contains(msg, "parted at") && func() bool { db, _ := op["divergenceBytes"].(float64); return db <= 0 }() {
 		t.Errorf("the report does not state the window of the writes the old primary took: %v", op)
 	}
+	// The connection of the first check is minutes old: the leader's instance may have been fenced or restarted since (a loaded machine, a broken pipe), and the keeper
+	// clears the alert on its own pass after the rebuild. So the alert is read on a fresh connection each time and waited for up to a minute; what the last
+	// attempt read (the count or the error) is in the failure.
+	pw, perr := os.ReadFile(filepath.Join(leader.DataDir, "service-credentials"))
+	if perr != nil {
+		t.Fatalf("service credentials of the leader: %v", perr)
+	}
 	var open int
-	if err := sys.QueryRow(ctx, `SELECT count(*) FROM kingres_cp.alert WHERE kind = 'oldPrimaryRunning' AND subject LIKE '%group:'||$1 AND cleared_at IS NULL`, strconv.Itoa(g)).Scan(&open); err != nil || open != 0 {
-		t.Errorf("%d alerts oldPrimaryRunning are still open after the old primary was rebuilt (%v)", open, err)
+	lastErr := fmt.Errorf("not read")
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(2 * time.Second) {
+		lastErr = func() error {
+			cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+			defer cancel()
+			c, err := leader.PG(cctx, "kingresd", strings.TrimSpace(string(pw)), "kingres_system")
+			if err != nil {
+				return err
+			}
+			defer func() { _ = c.Close(ctx) }()
+			return c.QueryRow(cctx, `SELECT count(*) FROM kingres_cp.alert WHERE kind = 'oldPrimaryRunning' AND subject LIKE '%group:'||$1 AND cleared_at IS NULL`, strconv.Itoa(g)).Scan(&open)
+		}()
+		if lastErr == nil && open == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Errorf("%d alerts oldPrimaryRunning are still open a minute after the old primary was rebuilt (last read: %v)", open, lastErr)
+			break
+		}
 	}
 	_ = nw
 }
