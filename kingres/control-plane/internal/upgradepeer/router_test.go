@@ -130,7 +130,8 @@ func TestCleanKeepsOnlyTheNamedReleases(t *testing.T) {
 }
 
 func TestStatusCarriesTheKeysOfTheConfigurationFile(t *testing.T) {
-	a, _ := newAgent(t)
+	a, h := newAgent(t)
+	h.status = &helperclient.Response{OK: true}
 	a.ConfigKeys = func() []string { return []string{"listen", "data_dir"} }
 	got, err := a.Handle(context.Background(), CallStatus, nil)
 	if err != nil || len(got.(StatusResult).ConfigKeys) != 2 {
