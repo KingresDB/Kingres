@@ -171,7 +171,13 @@ func (c *Cluster) InstallStatus(ctx context.Context, s clusterupgrade.Server, ke
 	if !st.HelperPresent {
 		return "", fmt.Errorf("the helper of server %s does not answer", s.ID)
 	}
+	// what the helper says of a key that it has no record of is "unknown", and of an install that left its marker without a record of the key is "install-interrupted"
+	// (found by the first run of the whole upgrade on a cluster: the first install failed on "unknown")
 	switch st.State {
+	case "unknown":
+		return clusterupgrade.InstallUnknown, nil
+	case "install-interrupted":
+		return clusterupgrade.InstallInterrupted, nil
 	case "", clusterupgrade.InstallRunning, clusterupgrade.InstallDone, clusterupgrade.InstallInterrupted, clusterupgrade.InstallFailed:
 		return st.State, nil
 	}

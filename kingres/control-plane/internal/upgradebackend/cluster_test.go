@@ -187,6 +187,13 @@ func TestInstallStatusAndInstall(t *testing.T) {
 			t.Errorf("%q: %q %v", state, got, err)
 		}
 	}
+	// the words of the helper that are not the words of the run
+	for said, want := range map[string]string{"unknown": clusterupgrade.InstallUnknown, "install-interrupted": clusterupgrade.InstallInterrupted} {
+		g.r.servers["10.0.0.1"].status.State = said
+		if got, err := g.c.InstallStatus(ctx, s, "k"); err != nil || got != want {
+			t.Errorf("%q: %q %v, want %q", said, got, err, want)
+		}
+	}
 	g.r.servers["10.0.0.1"].status.State = "bizarre"
 	if _, err := g.c.InstallStatus(ctx, s, "k"); err == nil {
 		t.Error("a state that is not known")
