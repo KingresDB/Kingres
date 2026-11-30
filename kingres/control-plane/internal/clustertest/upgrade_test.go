@@ -31,6 +31,12 @@ type upgradeRig struct {
 // newUpgradeRig forms a cluster of n servers with a test helper on each, and puts a synthetic release 0.3.0 in the store of the leader, with its record and the key that signed
 // it (the fixture writes the record and the key: the fetch and the upload are tested on their own).
 func newUpgradeRig(t *testing.T, n int, spec upgradetest.Spec) *upgradeRig {
+	return newUpgradeRigWith(t, n, spec, true)
+}
+
+// newUpgradeRigWith is newUpgradeRig that puts the release in the store and its record in the repository only when withRelease says so (the upload test brings it through the
+// REST operations); the key that signed it is trusted in both cases.
+func newUpgradeRigWith(t *testing.T, n int, spec upgradetest.Spec, withRelease bool) *upgradeRig {
 	t.Helper()
 	stub := os.Getenv("KINGRES_UPGRADE_STUB")
 	if !clustertest.Available() {
@@ -66,17 +72,21 @@ func newUpgradeRig(t *testing.T, n int, spec upgradetest.Spec) *upgradeRig {
 		r.helpers[nd.Host] = h
 	}
 	// the leader's store, the record of the release and the key that the control plane trusts
-	st := &upgradestore.Store{Root: filepath.Join(c.Leader().DataDir, "upgrade", "releases")}
-	if err := r.rel.PutInStore(st); err != nil {
-		t.Fatal(err)
+	if withRelease {
+		st := &upgradestore.Store{Root: filepath.Join(c.Leader().DataDir, "upgrade", "releases")}
+		if err := r.rel.PutInStore(st); err != nil {
+			t.Fatal(err)
+		}
 	}
 	sys := c.Leader().ServicePG("kingres_system")
 	ctx := context.Background()
 	if _, err := sys.Exec(ctx, `INSERT INTO kingres_cp.upgrade_key (fingerprint, key_string, endorsed, state, added_by) VALUES ($1, $2, true, 'trusted', 'cluster test')`, r.rel.Fingerprint, r.rel.Key); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sys.Exec(ctx, `INSERT INTO kingres_cp.upgrade_release (version, source, stored, verified, signed_by) VALUES ($1, 'upload', true, true, $2)`, r.rel.Spec.Version, r.rel.Fingerprint); err != nil {
-		t.Fatal(err)
+	if withRelease {
+		if _, err := sys.Exec(ctx, `INSERT INTO kingres_cp.upgrade_release (version, source, stored, verified, signed_by) VALUES ($1, 'upload', true, true, $2)`, r.rel.Spec.Version, r.rel.Fingerprint); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return r
 }
@@ -312,4 +322,74 @@ func containsArg(l []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// upload sends one file of the release through the REST operations (create, one chunk, which is the last: the files are small), and returns the status of the last answer.
+func upload(t *testing.T, n *clustertest.Node, name string, data []byte) {
+	t.Helper()
+	body := n.Expect(201, "POST", "/upgrade/uploads", map[string]any{"fileName": name, "sizeBytes": len(data)})
+	id := fmt.Sprint(body["uploadId"])
+	st, resp, _ := n.DoBytes("PATCH", "/upgrade/uploads/"+id, data, map[string]string{"Upload-Offset": "0", "Content-Type": "application/octet-stream", "Content-Length": fmt.Sprint(len(data))})
+	if st != 200 && st != 201 && st != 204 {
+		t.Fatalf("the chunk of %s: %d %v", name, st, resp)
+	}
+}
+
+// Test 3: the release comes through the upload of the console, in the order that the design requires (the sums, their signed note, then the files that they list), and the fetch
+// sends every server its own files and has its helper check them. A file that the signed sums do not list, a file with another hash and a note that no trusted key signed are
+// refused before anything is kept.
+func TestUpgradeUploadThenFetchGivesEveryServerItsFiles(t *testing.T) {
+	r := newUpgradeRigWith(t, 3, upgradetest.Spec{}, false)
+	leader := r.c.Leader()
+	// out of order: a package before the sums
+	main := r.rel.Set["deb-amd64"][0]
+	code, body := leader.Do("POST", "/upgrade/uploads", map[string]any{"fileName": main, "sizeBytes": len(r.rel.Files[main])}, nil)
+	if code != 409 {
+		t.Errorf("a package before the sums: %d %v", code, body)
+	}
+	upload(t, leader, upgradetest.SumsName, r.rel.Files[upgradetest.SumsName])
+	// a note that no trusted key signed is refused and the upload is deleted
+	other, _ := upgradetest.NewRelease(upgradetest.Spec{})
+	body = leader.Expect(201, "POST", "/upgrade/uploads", map[string]any{"fileName": upgradetest.NoteName, "sizeBytes": len(other.Files[upgradetest.NoteName])})
+	code, resp, _ := leader.DoBytes("PATCH", "/upgrade/uploads/"+fmt.Sprint(body["uploadId"]), other.Files[upgradetest.NoteName],
+		map[string]string{"Upload-Offset": "0", "Content-Type": "application/octet-stream", "Content-Length": fmt.Sprint(len(other.Files[upgradetest.NoteName]))})
+	if code < 400 {
+		t.Errorf("a note of another key was accepted: %d %v", code, resp)
+	}
+	upload(t, leader, upgradetest.NoteName, r.rel.Files[upgradetest.NoteName])
+	// a file with another hash than the signed sums list
+	bad := append([]byte(nil), r.rel.Files[main]...)
+	bad[0] ^= 0xff
+	body = leader.Expect(201, "POST", "/upgrade/uploads", map[string]any{"fileName": main, "sizeBytes": len(bad)})
+	code, resp, _ = leader.DoBytes("PATCH", "/upgrade/uploads/"+fmt.Sprint(body["uploadId"]), bad,
+		map[string]string{"Upload-Offset": "0", "Content-Type": "application/octet-stream", "Content-Length": fmt.Sprint(len(bad))})
+	if code < 400 {
+		t.Errorf("a package with another hash was accepted: %d %v", code, resp)
+	}
+	for _, n := range r.rel.Names() {
+		if n == upgradetest.SumsName || n == upgradetest.NoteName {
+			continue
+		}
+		upload(t, leader, n, r.rel.Files[n])
+	}
+	rels := leader.Expect(200, "GET", "/upgrade/releases", nil)
+	items, _ := rels["items"].([]any)
+	if len(items) != 1 || items[0].(map[string]any)["stored"] != true || items[0].(map[string]any)["verified"] != true || items[0].(map[string]any)["source"] != "upload" {
+		t.Fatalf("the release after the upload: %v", rels)
+	}
+	body = leader.Expect(202, "POST", "/upgrade/releases/"+r.rel.Spec.Version+"/fetch", nil)
+	leader.WaitTaskDone(clustertest.TaskID(body), 5*time.Minute)
+	checks, _ := r.preflight(t)
+	if checks["P3"].Status != "ok" || checks["P2"].Status != "ok" {
+		t.Errorf("P2 %+v P3 %+v", checks["P2"], checks["P3"])
+	}
+	// every server has the files in its own store
+	for _, nd := range r.c.Nodes {
+		dir := filepath.Join(nd.DataDir, "upgrade", "releases", fmt.Sprintf("%s-pg%d", r.rel.Spec.Version, r.major))
+		for _, n := range []string{main, upgradetest.SumsName, upgradetest.NoteName} {
+			if b, err := os.ReadFile(filepath.Join(dir, n)); err != nil || len(b) != len(r.rel.Files[n]) {
+				t.Errorf("server %s: %s: %v", nd.Host, n, err)
+			}
+		}
+	}
 }
