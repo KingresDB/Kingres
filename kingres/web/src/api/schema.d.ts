@@ -3239,7 +3239,7 @@ export interface paths {
         get: operations["getPreloadLibraries"];
         /**
          * Set the extra preload libraries of the cluster
-         * @description Added in 0.35.0. Starts the task `preload.update` (subject type `cluster`, id `preload`). `libraries` is the complete list of extra libraries (the fixed head is never sent). Steps: `Check the libraries on server <id>` (the file in `pkglibdir`, its digest against the registry, a scratch instance started with the new list, the settings the library needs), `Write the list on server <id>` (atomic; the list is the same when it is written again, and a write that fails puts the previous list back on every server with `preload_rolled_back`), `Record the list`, then with `restart` true `Restart instance <n> (<role>) on server <id>` in the safe order, and `Read back`. Nothing is written until every server answers ok. The order of a restart is **standbys first, then primaries, the map group last** when a library is added, and **primaries first, then standbys** when one is removed; one server at a time per group; an instance that does not come back (a standby must stream again, a primary must have its standbys back) gets the previous list and the task ends with the code `preload_rolled_back` naming it; an instance whose role changed since the task was made (a failover) is not restarted, the task rolls back. A server that joins the cluster gets the cluster's list before its instance is created. `restart` false writes the lists and leaves the restart to `restartPendingInstances` or to a later call; `acknowledgeDowntime` must be true with `restart` true. 400 `validation_failed` for a name that is not a registry library, a duplicate or a fixed library; 409 `extension_has_dependents` when a removed library is needed by an extension installed in any database (`reasons` has one entry for each extension and database, with the extension and the databases as the `object`); 409 `server_requirement_missing` with the server when a check fails; 409 `operation_in_progress` while a configuration or preload task runs.
+         * @description Added in 0.35.0. Starts the task `preload.update` (subject type `cluster`, id `preload`). `libraries` is the complete list of extra libraries (the fixed head is never sent). Steps: `Check the libraries on server <id>` (the file in `pkglibdir`, its digest against the registry, a scratch instance started with the new list, the settings the library needs), `Write the list on server <id>` (atomic; the list is the same when it is written again, and a write that fails puts the previous list back on every server with `preload_rolled_back`), `Record the list`, then with `restart` true `Restart instance <n> (<role>) on server <id>` in the safe order, and `Read back`. Nothing is written until every server answers ok. The order of a restart is **standbys first, then primaries, the map group last** when a library is added, and **primaries first, then standbys** when one is removed; one server at a time per group; an instance that does not come back (a standby must stream again, a primary must have its standbys back) gets the previous list and the task ends with the code `preload_rolled_back` naming it; an instance whose role changed since the task was made (a failover) is not restarted, the task rolls back. A server that joins the cluster gets the cluster's list before its instance is created. `restart` false writes the lists and leaves the restart to `restartPendingInstances` or to a later call; `acknowledgeDowntime` must be true with `restart` true. 400 `validation_failed` for a name that is not a registry library, a duplicate or a fixed library; 409 `extension_has_dependents` when a removed library is needed by an extension installed in any database (`reasons` has one entry for each extension and database, with the extension and the databases as the `object`); 409 `server_requirement_missing` with the server when a check fails; 409 `operation_in_progress` while a configuration or preload task runs, and (0.39.0) while a standby is being created or rebuilt (the problem names the instance, the group and the server: change the list when it streams). The step `Read back` (0.39.0) covers EVERY instance of every server, the catalogue and the standby records included, not only the primary instance: an instance that runs another list than the new one is restarted (standbys first when a library is added), a standby that is still being copied is waited for (up to 30 minutes), and when the wait is over the task is paused naming the instance (the list is written and recorded everywhere; resume it when the copy has finished). A server whose instance directory has no managed configuration yet (a copy in progress) is skipped by the write, never an error.
          */
         put: operations["setPreloadLibraries"];
         post?: never;
@@ -7900,7 +7900,7 @@ export interface components {
             partial?: boolean;
             missingServers?: components["schemas"]["MissingServer"][];
         };
-        /** @description Added in 0.35.0. The preload list of one server. */
+        /** @description Added in 0.35.0; `instances` and the wider meaning of `differs` are 0.39.0. The preload list of one server. */
         PreloadServerState: {
             serverId: components["schemas"]["ServerId"];
             /** @description The list in the managed file of the server's primary instance. */
@@ -7909,8 +7909,33 @@ export interface components {
             running: string[];
             /** @description True when an instance of the server runs another list than the one in its file. */
             pendingRestart: boolean;
-            /** @description True when the configured list is not the cluster's effective list. */
+            /** @description True when the configured list of the server's primary instance is not the cluster's effective list, or (0.39.0) when ANY instance of the server, standbys and the instances of the other groups included, has or runs another list. */
             differs: boolean;
+            /** @description Added in 0.39.0. Every instance of the server, the ones that are behind first. A standby that is being copied is listed with the state `copying`. */
+            instances: components["schemas"]["PreloadInstanceState"][];
+        };
+        /** @description Added in 0.39.0. The preload list of one instance of a server. */
+        PreloadInstanceState: {
+            /**
+             * Format: int32
+             * @description The directory id of the instance on its server.
+             */
+            instanceId: number;
+            /** @enum {string} */
+            role: "primary" | "standby";
+            /** Format: int32 */
+            shardGroupId: number;
+            /**
+             * @description `copying` is a standby that is being created or rebuilt (or has no postmaster.pid yet); `unknown` is an instance of a server that cannot be read.
+             * @enum {string}
+             */
+            state: "running" | "stopped" | "copying" | "unknown";
+            /** @description The list in the managed file of the instance (empty while it is being copied). */
+            configured: string[];
+            /** @description `shared_preload_libraries` as the instance runs it; null when it does not run or cannot be read. */
+            running: string[] | null;
+            /** @description True when the list it runs is not the one in its file. */
+            pendingRestart: boolean;
         };
         /** @description Added in 0.35.0. The cluster-wide preload list. */
         PreloadLibraries: {

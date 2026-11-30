@@ -136,7 +136,7 @@ arguments and flags of one. A table is written `DATABASE/SCHEMA.TABLE`, a schema
 | roles | `role list`, `show`, `create`, `delete`, `set-cluster-roles`, `set-members`, `grant list`, `cluster-roles`, `network show` |
 | this server | `instance list`, `show`, `start`, `stop`, `restart` (the server the CLI talks to) |
 | SQL | `query` (runs as the signed-in role) |
-| extensions (phase 15) | `extension catalog`, `extension show`, `extension packages`; `database extension list`, `install`, `update`, `remove`, `plan-switch`; `database extension-catalogue`, `database feature-set`; `preload show`, `plan`, `check`, `set` |
+| extensions (phase 15) | `extension catalog`, `extension show`, `extension packages`; `database extension list`, `install`, `update`, `remove`, `plan-switch`; `database extension-catalogue`, `database feature-set`; `preload show`, `servers`, `plan`, `check`, `set` |
 | any operation | `api list`, `api call OPERATION` |
 
 Examples:

@@ -8,7 +8,9 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ## [Unreleased]
 
-Nothing yet.
+### Fixed
+
+- **A standby that is copied while the preload list changes no longer keeps the old list** (the known issue of 0.2.0; contract 0.39.0 is a placeholder number). A request is refused with 409 `operation_in_progress` while a standby is being created or rebuilt; the write of the list skips a copy in progress instead of failing (the task no longer ends `retryable:false`, the rollback no longer fails for it); the last step of the task reads every instance of every server, restarts the ones that run another list (standbys first when a library is added), waits for a copy for up to 30 minutes and then pauses the task naming the instance; `GET /cluster/preload` lists the instances of each server and a server differs when any instance does; the alert `preloadDiffers` is raised per instance; the console and `kingres-cli preload servers` show it.
 
 ## [0.2.0] - 2026-11-30
 

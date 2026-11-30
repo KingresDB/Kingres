@@ -139,8 +139,13 @@ type Ops struct {
 	// preloadFailoverOverride answers "is a failover or an instance restart unfinished?" for the tests of the preload restarts: the kind of the task, or "".
 	preloadFailoverOverride func(context.Context) (string, error)
 	preloadBackendOverride  preloadBackend
-	databaseNamesOverride   func(context.Context) ([]string, error)
-	clusterExtOverride      clusterExt
+	// preloadInstancesOverride answers "which instances does this server have?" and preloadStandbysOverride "which standby records are there?" (tests).
+	preloadInstancesOverride func(ctx context.Context, server string) ([]PreloadInstance, error)
+	preloadStandbysOverride  func(ctx context.Context) ([]preloadStandbyRec, error)
+	// preloadGrace counts the evaluations of the alert of an instance that runs another list than the record.
+	preloadGrace          preloadGrace
+	databaseNamesOverride func(context.Context) ([]string, error)
+	clusterExtOverride    clusterExt
 	// extBackendOverride replaces the local PostgreSQL side of the extension steps (tests).
 	extBackendOverride extBackend
 	// metrics counts the runs of time-partitioning policies (maintain.go).

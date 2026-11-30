@@ -19,7 +19,7 @@ import { endpoints } from '@/api/endpoints'
 import { keys, useExtensionCatalog, useExtensionPackages, usePreloadLibraries } from '@/api/queries'
 import { completenessOf } from '@/lib/partial'
 import { useCompletenessAnnouncement } from '@/composables/useCompletenessAnnouncement'
-import type { ExtensionCatalogEntry, PreloadPlan } from '@/api/types'
+import type { ExtensionCatalogEntry, PreloadInstanceState, PreloadPlan } from '@/api/types'
 
 const preload = usePreloadLibraries()
 const catalog = useExtensionCatalog()
@@ -28,6 +28,16 @@ const completeness = computed(() => completenessOf(preload.data.value))
 useCompletenessAnnouncement(completeness, 'preload list')
 
 const extra = computed(() => preload.data.value?.extra ?? [])
+
+/** The instances of a server that are not as the list is (a standby that runs the old list, a copy that is still being made), the ones to show under it. */
+const behind = (instances: PreloadInstanceState[]): PreloadInstanceState[] =>
+  instances.filter((i) => i.state !== 'running' || i.pendingRestart)
+const instanceText = (i: PreloadInstanceState): string => {
+  if (i.state === 'copying') return 'being copied'
+  if (i.state === 'unknown') return 'cannot be read'
+  if (i.state === 'stopped') return 'stopped'
+  return 'runs another list than its file: restart pending'
+}
 
 /** The libraries of the registry that can be added: not in the list yet, with why one cannot be. */
 const candidates = computed(() => {
@@ -157,6 +167,16 @@ function rank(a: string, b: string): number {
                   <span v-else class="badge tone-ok"
                     ><span aria-hidden="true">&#10003;</span> Same list</span
                   >
+                  <ul
+                    v-if="behind(s.instances).length > 0"
+                    class="muted"
+                    :data-testid="`preload-instances-${s.serverId}`"
+                  >
+                    <li v-for="i in behind(s.instances)" :key="i.instanceId">
+                      Instance {{ i.instanceId }} ({{ i.role }}, group {{ i.shardGroupId }}):
+                      {{ instanceText(i) }}
+                    </li>
+                  </ul>
                 </td>
               </tr>
             </tbody>

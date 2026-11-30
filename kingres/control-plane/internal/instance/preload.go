@@ -347,3 +347,64 @@ func (m *Manager) ExtensionFile(rel string) (sha string, exists bool, err error)
 }
 
 var extFileRE = regexp.MustCompile(`^[A-Za-z0-9._+/-]+$`)
+
+// ManagedPreload reads the shared_preload_libraries line of the managed configuration of instance id. present is false when the instance has no managed
+// configuration (yet): a standby whose copy is still being made has a directory and no pgdata, and nothing in it can be read or written.
+func (m *Manager) ManagedPreload(id int) (libs []string, present bool, err error) {
+	data, err := m.DataDir(id)
+	if err != nil {
+		return nil, false, err
+	}
+	b, err := os.ReadFile(filepath.Join(data, "kingres-managed.conf")) //nolint:gosec // path below the manager root
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	for _, l := range strings.Split(preloadOf(string(b)), ",") {
+		if l = strings.TrimSpace(l); l != "" {
+			libs = append(libs, l)
+		}
+	}
+	return libs, true, nil
+}
+
+// HasDataDir says whether the data directory of instance id exists: a standby that is being copied has not got one until the base backup has begun.
+func (m *Manager) HasDataDir(id int) bool {
+	data, err := m.DataDir(id)
+	if err != nil {
+		return false
+	}
+	st, err := os.Stat(data)
+	return err == nil && st.IsDir()
+}
+
+// CopyInProgress says that the instance is a copy that is not complete: the mark of an unfinished copy is there, or there is no data directory yet, or no
+// managed configuration in it. Nothing is written into such an instance by the preload task; the copy reads the list itself when it is done.
+func (m *Manager) CopyInProgress(id int) bool {
+	if m.CopyUnfinished(id) || !m.HasDataDir(id) {
+		return true
+	}
+	data, _ := m.DataDir(id)
+	_, err := os.Stat(filepath.Join(data, "kingres-managed.conf"))
+	return errors.Is(err, fs.ErrNotExist)
+}
+
+// EnsureAllConfigs brings the managed configuration of every instance of this server up to date with the preload list. An instance that is a copy in progress
+// (CopyInProgress: a standby that is being made has no data directory or no managed configuration yet) is left out: it is not there yet, and it reads the list
+// itself when its copy is done. The read back of the preload task finds it and waits for it. A directory that goes away while the list is written is a copy too.
+func (m *Manager) EnsureAllConfigs() error {
+	for _, id := range m.IDs() {
+		if m.CopyInProgress(id) {
+			continue
+		}
+		if _, err := m.EnsureConfig(id); err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			return fmt.Errorf("instance %d: %w", id, err)
+		}
+	}
+	return nil
+}

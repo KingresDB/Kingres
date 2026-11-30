@@ -85,6 +85,9 @@ type Spec struct {
 	PreloadRestartCoverSeconds int `json:"preloadRestartCoverSeconds,omitempty"`
 	// InstanceStopTimeoutSeconds replaces the timeout of `pg_ctl stop` of a stop or restart of an instance (tests only: a shutdown that outlasts it).
 	InstanceStopTimeoutSeconds int `json:"instanceStopTimeoutSeconds,omitempty"`
+	// PreloadWriteDelaySeconds makes the write of the preload list on a server wait that many seconds before it begins (tests only: it keeps the write step open while a
+	// standby is copied, the window of the standby/preload race).
+	PreloadWriteDelaySeconds int `json:"preloadWriteDelaySeconds,omitempty"`
 }
 
 // Hook reads the fault file. A nil *Hook means "no faults" and is valid.
@@ -321,4 +324,12 @@ func (h *Hook) InstanceStopTimeout() time.Duration {
 		return 0
 	}
 	return time.Duration(h.load().InstanceStopTimeoutSeconds) * time.Second
+}
+
+// PreloadWriteDelay is PreloadWriteDelaySeconds (zero: no delay).
+func (h *Hook) PreloadWriteDelay() time.Duration {
+	if h == nil {
+		return 0
+	}
+	return time.Duration(h.load().PreloadWriteDelaySeconds) * time.Second
 }

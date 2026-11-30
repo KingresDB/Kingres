@@ -1,0 +1,382 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 RooyeKhat Media Co
+
+package ops
+
+import (
+	"context"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
+)
+
+// The standby/preload race, part ii: the read back of the preload task, the state page and the alert look at EVERY instance, the copies included.
+
+var (
+	fixedHead = []string{"kingres_shard", "kingres_ledger", "kingres_columnar", "pg_stat_statements"}
+	oldList   = append(append([]string(nil), fixedHead...), "fxlib")
+	newList   = append(append([]string(nil), fixedHead...), "fxlib", "fxlib2")
+)
+
+// instModel is the instances of the servers of a fake cluster: the fixture's four (ports 0, as the fixture's topology has them) and the ones a test adds.
+type instModel struct {
+	mu      sync.Mutex
+	byHost  map[string][]*PreloadInstance
+	records []preloadStandbyRec
+	// later are the records that exist once the request has been accepted (armed): a copy that begins after the check of the request.
+	later []preloadStandbyRec
+	armed bool
+	polls int
+	// readyAfter: a copying instance becomes a running one with the OLD list in its file after that many reads of its server (0: never).
+	readyAfter int
+}
+
+func (m *instModel) read(_ context.Context, server string) ([]PreloadInstance, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []PreloadInstance
+	for _, in := range m.byHost[server] {
+		if in.Copying && m.readyAfter > 0 {
+			m.polls++
+			if m.polls >= m.readyAfter {
+				in.Copying, in.Running, in.Port = false, true, 6001
+				in.HasConfig, in.Configured, in.LoadedKnown, in.Loaded = true, oldList, true, oldList
+				m.later = nil
+			}
+		}
+		out = append(out, *in)
+	}
+	return out, nil
+}
+
+func (m *instModel) standbys(context.Context) ([]preloadStandbyRec, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := append([]preloadStandbyRec(nil), m.records...)
+	if m.armed {
+		out = append(out, m.later...)
+	}
+	return out, nil
+}
+
+// modelBackend is the fake backend that keeps the model true: a restart loads what the file has, a write puts the list into the files that are not copies.
+type modelBackend struct {
+	*fakePreloadBackend
+	m *instModel
+}
+
+func (b modelBackend) Refresh(ctx context.Context) error {
+	if err := b.fakePreloadBackend.Refresh(ctx); err != nil {
+		return err
+	}
+	b.m.mu.Lock()
+	defer b.m.mu.Unlock()
+	cur := append(append([]string(nil), fixedHead...), b.extra...)
+	for _, in := range b.m.byHost[b.server] {
+		if !in.Copying && in.HasConfig {
+			in.Configured = cur
+		}
+	}
+	return nil
+}
+
+func (b modelBackend) Restart(ctx context.Context, id int) error {
+	if err := b.fakePreloadBackend.Restart(ctx, id); err != nil {
+		return err
+	}
+	b.m.mu.Lock()
+	defer b.m.mu.Unlock()
+	for _, in := range b.m.byHost[b.server] {
+		if in.ID == id {
+			in.Running, in.LoadedKnown, in.Loaded = true, true, in.Configured
+		}
+	}
+	return nil
+}
+
+func fixtureInstance(id int, role string, group int) *PreloadInstance {
+	return &PreloadInstance{ID: id, Role: role, Group: group, Running: true, HasConfig: true, Configured: oldList, LoadedKnown: true, Loaded: oldList}
+}
+
+// withInstances gives every Ops of the cluster the model: the four instances of the fixture, and the extra ones that the test adds to server a.
+func withInstances(c *extCluster, extra ...*PreloadInstance) *instModel {
+	m := &instModel{byHost: map[string][]*PreloadInstance{}}
+	m.byHost["a"] = append([]*PreloadInstance{fixtureInstance(1, "primary", 0), fixtureInstance(10, "standby", 1)}, extra...)
+	m.byHost["b"] = []*PreloadInstance{fixtureInstance(2, "primary", 1), fixtureInstance(11, "standby", 0)}
+	for id, o := range c.ops {
+		o.preloadInstancesOverride = m.read
+		o.preloadStandbysOverride = m.standbys
+		o.preloadBackendOverride = modelBackend{fakePreloadBackend: c.backends[id], m: m}
+	}
+	return m
+}
+
+func quickReadBack(t *testing.T, wait time.Duration) {
+	t.Helper()
+	w, p := preloadCopyWait, preloadReadPoll
+	preloadCopyWait, preloadReadPoll = wait, time.Millisecond
+	t.Cleanup(func() { preloadCopyWait, preloadReadPoll = w, p })
+}
+
+func countLog(c *extCluster, want string) int {
+	n := 0
+	for _, l := range c.log {
+		if l == want {
+			n++
+		}
+	}
+	return n
+}
+
+// A standby that is not in the catalog and runs the old list (it was copied while the list changed): the restart order of the task does not name it, the read
+// back finds it and restarts it, after the instances of the order.
+func TestReadBackRestartsAStandbyThatRunsTheOldList(t *testing.T) {
+	c := preloadCluster(t, "a", "b")
+	withInstances(c, &PreloadInstance{ID: 100, Port: 6001, Role: "standby", Group: 1, Running: true, HasConfig: true, Configured: oldList, LoadedKnown: true, Loaded: oldList})
+	in, err := c.preloadIn(t, []string{"fxlib", "fxlib2"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := c.run(t, KindPreloadUpdate, "cluster", "preload", in)
+	if got.State != task.Done {
+		t.Fatalf("%s %+v", got.State, got.Error)
+	}
+	if n := countLog(c, "restart a 100"); n != 1 {
+		t.Fatalf("the standby that was not in the order was restarted %d times, want once: %v", n, c.log)
+	}
+	last := ""
+	for _, l := range c.log {
+		if strings.HasPrefix(l, "restart") {
+			last = l
+		}
+	}
+	if last != "restart a 100" {
+		t.Errorf("the instances of the order come first, the read back after them: last restart %q in %v", last, c.log)
+	}
+}
+
+// The standby is being copied when the read back begins: the step waits, and when the copy is over it has the old list in its file (it was rendered before the
+// list was written): the list is written again and the standby is restarted. The task ends done.
+func TestReadBackWaitsForTheCopyAndRepairsIt(t *testing.T) {
+	quickReadBack(t, time.Minute)
+	c := preloadCluster(t, "a", "b")
+	m := withInstances(c, &PreloadInstance{ID: 100, Role: "standby", Group: 1, Copying: true})
+	m.readyAfter = 3
+	m.later = []preloadStandbyRec{{Group: 1, Server: "a", InstanceID: 100, State: "creating"}}
+	in, err := c.preloadIn(t, []string{"fxlib", "fxlib2"}, true)
+	m.armed = true
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := c.run(t, KindPreloadUpdate, "cluster", "preload", in)
+	if got.State != task.Done {
+		t.Fatalf("%s %+v %q", got.State, got.Error, got.Detail)
+	}
+	if countLog(c, "restart a 100") != 1 {
+		t.Errorf("the copied standby was not restarted once: %v", c.log)
+	}
+	if countLog(c, "write a fxlib,fxlib2 (unchanged)") < 1 {
+		t.Errorf("the list was not written again on the server of the copy: %v", c.log)
+	}
+}
+
+// A copy that does not finish within the bound: the task PAUSES and names the instance; it is neither done nor failed. The same for a standby that a record names
+// and that its server does not report (the copy has not begun there).
+func TestReadBackPausesWhenTheCopyDoesNotFinish(t *testing.T) {
+	quickReadBack(t, 30*time.Millisecond)
+	for name, setup := range map[string]func(*extCluster) *instModel{
+		"copying": func(c *extCluster) *instModel {
+			m := withInstances(c, &PreloadInstance{ID: 100, Role: "standby", Group: 1, Copying: true})
+			m.later = []preloadStandbyRec{{Group: 1, Server: "a", InstanceID: 100, State: "rebuilding"}}
+			return m
+		},
+		"recorded only": func(c *extCluster) *instModel {
+			m := withInstances(c)
+			m.later = []preloadStandbyRec{{Group: 1, Server: "a", InstanceID: 100, State: "creating"}}
+			return m
+		},
+	} {
+		c := preloadCluster(t, "a", "b")
+		m := setup(c)
+		in, err := c.preloadIn(t, []string{"fxlib", "fxlib2"}, true)
+		m.armed = true
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := c.run(t, KindPreloadUpdate, "cluster", "preload", in)
+		if got.State != task.Paused {
+			t.Fatalf("%s: the task is %s, want paused: %+v", name, got.State, got.Error)
+		}
+		if !strings.Contains(got.Detail, "instance 100") || !strings.Contains(got.Detail, "server a") || !strings.Contains(got.Detail, "group 1") {
+			t.Errorf("%s: the pause does not name the instance: %q", name, got.Detail)
+		}
+		if strings.Join(c.store.libs, ",") != "fxlib,fxlib2" {
+			t.Errorf("%s: the list is recorded: %v", name, c.store.libs)
+		}
+	}
+}
+
+// Without a restart the read back does not wait for a copy and does not restart anything: it only sees that the files have the list.
+func TestReadBackOfATaskWithoutRestartLeavesTheInstancesAlone(t *testing.T) {
+	quickReadBack(t, 30*time.Millisecond)
+	c := preloadCluster(t, "a", "b")
+	m := withInstances(c, &PreloadInstance{ID: 100, Role: "standby", Group: 1, Copying: true},
+		&PreloadInstance{ID: 101, Port: 6002, Role: "standby", Group: 1, Running: true, HasConfig: true, Configured: oldList, LoadedKnown: true, Loaded: oldList})
+	m.later = []preloadStandbyRec{{Group: 1, Server: "a", InstanceID: 100, State: "creating"}}
+	in, _ := c.preloadIn(t, []string{"fxlib", "fxlib2"}, false)
+	m.armed = true
+	got := c.run(t, KindPreloadUpdate, "cluster", "preload", in)
+	if got.State != task.Done {
+		t.Fatalf("%s %+v", got.State, got.Error)
+	}
+	for _, l := range c.log {
+		if strings.HasPrefix(l, "restart") {
+			t.Errorf("a task without restart restarted something: %v", c.log)
+		}
+	}
+}
+
+// The file of a running instance has another list after the write (a write that did not reach it) and the repeated write does not help: the task fails and says which.
+func TestReadBackFailsForAnInstanceThatKeepsTheOldFile(t *testing.T) {
+	quickReadBack(t, 30*time.Millisecond)
+	c := preloadCluster(t, "a", "b")
+	m := withInstances(c)
+	// an instance that the write never reaches (no config line is rewritten for it): it says it has no copy in progress but keeps the old list
+	m.byHost["b"] = append(m.byHost["b"], &PreloadInstance{ID: 100, Port: 6001, Role: "standby", Group: 0, Running: true, HasConfig: true, Configured: oldList, LoadedKnown: true, Loaded: oldList, Copying: false})
+	for _, o := range c.ops {
+		be := o.preloadBackendOverride.(modelBackend)
+		o.preloadBackendOverride = stubbornBackend{modelBackend: be}
+	}
+	in, _ := c.preloadIn(t, []string{"fxlib", "fxlib2"}, true)
+	got := c.run(t, KindPreloadUpdate, "cluster", "preload", in)
+	if got.State != task.Failed || got.Error == nil || !strings.Contains(got.Error.Message, "instance 100") {
+		t.Fatalf("%s %+v", got.State, got.Error)
+	}
+}
+
+// stubbornBackend does not bring the file of instance 100 up to date.
+type stubbornBackend struct{ modelBackend }
+
+func (b stubbornBackend) Refresh(ctx context.Context) error {
+	b.m.mu.Lock()
+	var keep []*PreloadInstance
+	for _, in := range b.m.byHost[b.server] {
+		if in.ID == 100 {
+			in.Copying = true // out of the way of the model's refresh
+			keep = append(keep, in)
+		}
+	}
+	b.m.mu.Unlock()
+	err := b.modelBackend.Refresh(ctx)
+	b.m.mu.Lock()
+	for _, in := range keep {
+		in.Copying = false
+	}
+	b.m.mu.Unlock()
+	return err
+}
+
+// The request is refused while a standby record is creating or rebuilding, and not when every standby is ready.
+func TestPrepareRefusesWhileAStandbyIsBeingCopied(t *testing.T) {
+	for _, state := range []string{"creating", "rebuilding"} {
+		c := preloadCluster(t, "a", "b")
+		m := withInstances(c)
+		m.records = []preloadStandbyRec{{Group: 1, Server: "b", InstanceID: 12, State: state}}
+		_, err := c.preloadIn(t, []string{"fxlib", "fxlib2"}, true)
+		p := wantCode(t, err, problem.OperationInProgress)
+		if !strings.Contains(p.Detail, "instance 12") || !strings.Contains(p.Detail, "group 1") || !strings.Contains(p.Detail, "server b") {
+			t.Errorf("%s: the refusal does not name the copy: %q", state, p.Detail)
+		}
+	}
+	c := preloadCluster(t, "a", "b")
+	m := withInstances(c)
+	m.records = []preloadStandbyRec{{Group: 1, Server: "b", InstanceID: 12, State: "ready"}}
+	if _, err := c.preloadIn(t, []string{"fxlib", "fxlib2"}, true); err != nil {
+		t.Fatalf("a streaming standby does not stop the change: %v", err)
+	}
+}
+
+// GET /cluster/preload: a standby that runs another list than the record makes the server differ, and the instances are listed, the ones that are behind first.
+func TestPreloadStateListsEveryInstanceAndDiffersForAStandby(t *testing.T) {
+	c := preloadCluster(t, "a", "b")
+	standby := &PreloadInstance{ID: 100, Port: 6001, Role: "standby", Group: 1, Running: true, HasConfig: true, Configured: oldList, LoadedKnown: true, Loaded: fixedHead}
+	m := withInstances(c, standby, &PreloadInstance{ID: 101, Role: "standby", Group: 0, Copying: true})
+	m.records = []preloadStandbyRec{{Group: 0, Server: "a", InstanceID: 101, State: "creating"}}
+	out, err := c.leader().GetPreloadLibraries(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var a, b = out.Servers[0], out.Servers[1]
+	if a.ServerID != "a" {
+		a, b = b, a
+	}
+	if !a.Differs {
+		t.Errorf("server a runs a standby with another list, and says it does not differ: %+v", a)
+	}
+	if b.Differs || len(b.Instances) != 2 {
+		t.Errorf("server b is as the record says: %+v", b)
+	}
+	if len(a.Instances) != 4 {
+		t.Fatalf("server a has 4 instances: %+v", a.Instances)
+	}
+	states := map[int32]string{}
+	for _, in := range a.Instances {
+		states[in.InstanceID] = in.State
+	}
+	if states[100] != "running" || states[101] != "copying" || states[1] != "running" {
+		t.Errorf("states %v", states)
+	}
+	if first := a.Instances[0]; first.InstanceID == 1 || first.InstanceID == 10 {
+		t.Errorf("the instances that are behind come first: %+v", a.Instances)
+	}
+	for _, in := range a.Instances {
+		if in.InstanceID == 100 && (!in.PendingRestart || strings.Join(in.Running, ",") != strings.Join(fixedHead, ",") || strings.Join(in.Configured, ",") != strings.Join(oldList, ",")) {
+			t.Errorf("instance 100: %+v", in)
+		}
+		if in.InstanceID == 101 && in.Running != nil {
+			t.Errorf("a copy runs nothing: %+v", in)
+		}
+	}
+}
+
+// The alert: an instance that runs another list than the record is reported at the second evaluation in a row, with its own subject; its file with another list at
+// the first; a copy is not reported.
+func TestPreloadDiffersAlertLooksAtEveryInstance(t *testing.T) {
+	c := preloadCluster(t, "a", "b")
+	m := withInstances(c,
+		&PreloadInstance{ID: 100, Port: 6001, Role: "standby", Group: 1, Running: true, HasConfig: true, Configured: oldList, LoadedKnown: true, Loaded: fixedHead},
+		&PreloadInstance{ID: 101, Port: 6002, Role: "standby", Group: 0, Running: true, HasConfig: true, Configured: fixedHead, LoadedKnown: true, Loaded: fixedHead},
+		&PreloadInstance{ID: 102, Role: "standby", Group: 0, Copying: true})
+	subjects := func() []string {
+		f, _, _, err := c.leader().extFindings(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var s []string
+		for _, x := range f {
+			if x.kind == AlertPreloadDiffers {
+				s = append(s, x.subject)
+			}
+		}
+		return s
+	}
+	first := strings.Join(subjects(), ",")
+	if first != "server:a|aspect:instance:101" {
+		t.Errorf("first evaluation: the file with another list is reported, the running list waits: %q", first)
+	}
+	second := strings.Join(subjects(), ",")
+	if second != "server:a|aspect:instance:100,server:a|aspect:instance:101" {
+		t.Errorf("second evaluation: %q", second)
+	}
+	// the standby is restarted: its alert is gone at the next evaluation, and one evaluation without a difference forgets the count
+	m.mu.Lock()
+	m.byHost["a"][2].Loaded = oldList
+	m.mu.Unlock()
+	if got := strings.Join(subjects(), ","); got != "server:a|aspect:instance:101" {
+		t.Errorf("after the restart: %q", got)
+	}
+}
