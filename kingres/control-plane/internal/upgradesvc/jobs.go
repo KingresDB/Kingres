@@ -29,6 +29,7 @@ func (s *Service) Tick(ctx context.Context) ([]string, error) {
 	if err := s.reconcileStored(ctx); err != nil {
 		return did, err
 	}
+	s.reconcileKeys(ctx)
 	if set.CheckEnabled && !s.heldOff() && (checked == nil || s.now().Sub(*checked) >= time.Duration(set.CheckIntervalSeconds)*time.Second) {
 		if _, err := s.Check(ctx); err != nil {
 			did = append(did, "check failed: "+cut(err.Error(), 120))

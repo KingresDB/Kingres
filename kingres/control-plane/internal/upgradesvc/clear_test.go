@@ -127,3 +127,49 @@ func (forcedTopo) Servers(context.Context) ([]ServerInfo, error) {
 	return []ServerInfo{{ID: "a", Version: "0.3.0"}, {ID: "b", Version: "0.3.0"}, {ID: "c", Version: ""}}, nil
 }
 func (forcedTopo) Major(context.Context) (int, error) { return 18, nil }
+
+type statesKeys struct {
+	states map[string][]KeyServer
+	fail   error
+}
+
+func (k statesKeys) Add(context.Context, string, []byte) error    { return k.fail }
+func (k statesKeys) Retire(context.Context, string, []byte) error { return k.fail }
+func (k statesKeys) States(context.Context) (map[string][]KeyServer, error) {
+	return k.states, nil
+}
+
+// A key is trusted when every server lists it and pending until then, whichever way it came: an endorsed key that one server of two accepted is pending, and becomes trusted when
+// the other has it; a key without an endorsement that root added on every server becomes trusted; a retired key stays retired.
+func TestAKeyIsTrustedWhenEveryServerHasIt(t *testing.T) {
+	ctx := context.Background()
+	s, _, _, repo, _ := jobService(t)
+	s.Topo = forcedTopo{} // three servers
+	fp1, fp2, fp3 := strings.Repeat("a", 64), strings.Repeat("b", 64), strings.Repeat("c", 64)
+	for _, k := range []KeyRec{{Fingerprint: fp1, KeyString: "k1", State: "trusted", AddedBy: "t"}, {Fingerprint: fp2, KeyString: "k2", State: "pending", AddedBy: "t"}, {Fingerprint: fp3, KeyString: "k3", State: "retired", AddedBy: "t"}} {
+		_ = repo.PutKey(ctx, k)
+	}
+	tr := func(ids ...string) []KeyServer {
+		var out []KeyServer
+		for _, id := range ids {
+			out = append(out, KeyServer{ServerID: id, State: "trusted"})
+		}
+		return out
+	}
+	s.Keys = statesKeys{states: map[string][]KeyServer{fp1: append(tr("a", "b"), KeyServer{ServerID: "c", State: "absent"}), fp2: tr("a", "b", "c"), fp3: tr("a", "b", "c")}}
+	s.reconcileKeys(ctx)
+	got := map[string]string{}
+	recs, _ := repo.Keys(ctx)
+	for _, k := range recs {
+		got[k.Fingerprint] = k.State
+	}
+	if got[fp1] != "pending" || got[fp2] != "trusted" || got[fp3] != "retired" {
+		t.Errorf("%v", got)
+	}
+	// the helpers do not answer for a key: nothing changes
+	s.Keys = statesKeys{states: map[string][]KeyServer{}}
+	s.reconcileKeys(ctx)
+	if recs, _ := repo.Keys(ctx); recs[0].State == "" {
+		t.Error("a key lost its state")
+	}
+}

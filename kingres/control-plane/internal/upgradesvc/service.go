@@ -537,8 +537,48 @@ func (s *Service) trustedKeys(ctx context.Context) ([]upgradestore.Key, error) {
 	return out, nil
 }
 
+// reconcileKeys makes the state of each key what the servers say: trusted when every server lists it and none has retired it, pending until then (a key that root added on the
+// last server becomes trusted here, and one that a server lost goes back to pending). A key that was retired stays retired. With no answer from the helpers nothing changes.
+func (s *Service) reconcileKeys(ctx context.Context) {
+	if s.Keys == nil {
+		return
+	}
+	states, err := s.Keys.States(ctx)
+	if err != nil {
+		return
+	}
+	servers, err := s.Topo.Servers(ctx)
+	if err != nil {
+		return
+	}
+	recs, err := s.Repo.Keys(ctx)
+	if err != nil {
+		return
+	}
+	for _, k := range recs {
+		list := states[k.Fingerprint]
+		if k.State == "retired" || len(list) == 0 {
+			continue
+		}
+		all := len(list) >= len(servers)
+		for _, ks := range list {
+			if ks.State != "trusted" {
+				all = false
+			}
+		}
+		want := "pending"
+		if all {
+			want = "trusted"
+		}
+		if want != k.State {
+			_ = s.Repo.SetKeyState(ctx, k.Fingerprint, want)
+		}
+	}
+}
+
 // ListKeys lists the keys with their state on every server, from the helpers.
 func (s *Service) ListKeys(ctx context.Context) (KeyList, error) {
+	s.reconcileKeys(ctx)
 	recs, err := s.Repo.Keys(ctx)
 	if err != nil {
 		return KeyList{}, err
@@ -588,7 +628,21 @@ func (s *Service) AddKey(ctx context.Context, keyString, endorsement, actor stri
 			}
 			return Key{}, problem.New(problem.StatementInvalid, "No server accepted the endorsement: "+cut(err.Error(), 200))
 		}
+		// accepted by a server is not trusted by the cluster: trusted needs every server, which reconcileKeys finds out from the helpers (a fake without states trusts the answer)
 		rec.State, rec.Endorsed = "trusted", true
+		if st, err := s.Keys.States(ctx); err == nil {
+			if list := st[fp]; len(list) > 0 {
+				servers, _ := s.Topo.Servers(ctx)
+				if len(list) < len(servers) {
+					rec.State = "pending"
+				}
+				for _, ks := range list {
+					if ks.State != "trusted" {
+						rec.State = "pending"
+					}
+				}
+			}
+		}
 	}
 	if err := s.Repo.PutKey(ctx, rec); err != nil {
 		if errors.Is(err, ErrKeyExists) {
