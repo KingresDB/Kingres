@@ -377,12 +377,20 @@ func (o *Ops) ListDatabaseExtensions(ctx context.Context, db string) (api.Databa
 		d := api.DatabaseExtension{Name: n, Nodes: []api.DatabaseExtensionNode{}}
 		versions, schemas := map[string]bool{}, map[string]bool{}
 		missingSomewhere := false
+		e, listed := reg.Lookup(n)
+		mapOnly := listed && e.Placement == extregistry.PlacementMapGroup
+		mapServer := ""
+		if mapOnly {
+			mapServer = o.mapGroupServer(ctx, servers(g))
+		}
 		for _, s := range g.states {
 			node := api.DatabaseExtensionNode{ServerID: s.Server}
 			if in, ok := s.Installed[n]; s.Reachable && ok {
 				node.Version, node.Schema = strp(in.Version), strp(in.Schema)
 				versions[in.Version], schemas[in.Schema] = true, true
-			} else if s.Reachable {
+			} else if s.Reachable && (!mapOnly || s.Server == mapServer) {
+				// an extension of the placement map group is on the primary of the map group only: another server without it is not a partial install,
+				// the primary without it is
 				missingSomewhere = true
 			}
 			d.Nodes = append(d.Nodes, node)
@@ -396,10 +404,6 @@ func (o *Ops) ListDatabaseExtensions(ctx context.Context, db string) (api.Databa
 			for v := range schemas {
 				d.Schema = strp(v)
 			}
-		}
-		e, listed := reg.Lookup(n)
-		if listed && e.Placement == extregistry.PlacementMapGroup {
-			missingSomewhere = false // it is on the primary of the map group only: a server without it is not a partial install
 		}
 		switch {
 		case len(versions) > 1 || len(schemas) > 1 || missingSomewhere:
@@ -1001,4 +1005,31 @@ func worseDigest(a, b string) string {
 		return b
 	}
 	return a
+}
+
+// servers lists the servers of a gathered state.
+func servers(g gathered) []string {
+	out := make([]string, 0, len(g.states))
+	for _, s := range g.states {
+		out = append(out, s.Server)
+	}
+	return out
+}
+
+// mapGroupServer is the server that holds the primary of the map group (group 0), read from the catalog of the instances. When the catalog does not say (a cluster
+// without the sharding catalog, or a map group primary that is not among the given servers), it is this server: the task of an extension of the placement map group
+// runs through the map group primary, so that is where the change was made.
+func (o *Ops) mapGroupServer(ctx context.Context, among []string) string {
+	if ins, err := o.topology().Instances(ctx); err == nil {
+		for _, in := range ins {
+			if in.Group == 0 && in.Role == "primary" {
+				for _, s := range among {
+					if s == in.Server {
+						return in.Server
+					}
+				}
+			}
+		}
+	}
+	return o.ServerHost
 }

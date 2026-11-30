@@ -5,11 +5,15 @@ package clustertest_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clustertest"
 )
@@ -264,12 +268,7 @@ func swSwitchOn(t *testing.T, leader *clustertest.Node, all []*clustertest.Node)
 	if err := rc.QueryRow(ctx, `SELECT count(DISTINCT username) FROM cron.job`).Scan(&users); err != nil || users != 1 {
 		t.Errorf("cron.job shows %d users to the administrator role: %v", users, err)
 	}
-	if _, err := rc.Exec(ctx, `SELECT cron.schedule_in_database('sw_other', '1 seconds', 'SELECT 1', 'postgres', 'kingresd')`); err == nil {
-		t.Error("the administrator role scheduled a job for another role")
-	}
-	if _, err := rc.Exec(ctx, `SELECT cron.alter_job($1::bigint, schedule => '5 seconds')`, jobID); err == nil {
-		t.Error("the administrator role can call cron.alter_job")
-	}
+	swBoundary(t, leader, rc, jobID)
 	if _, err := rc.Exec(ctx, `SELECT cron.unschedule($1::bigint)`, jobID); err != nil {
 		t.Errorf("unschedule: %v", err)
 	}
@@ -283,11 +282,21 @@ func swSwitchOn(t *testing.T, leader *clustertest.Node, all []*clustertest.Node)
 		t.Error("a role without kingres_admin scheduled a job")
 	}
 
+	// the database of pg_cron is not dropped while the setting names it (and the setting is not removed while the library is preloaded and a job could run)
+	if st, pr := leader.Do("DELETE", "/databases/cr", nil, nil); st != 409 || !strings.Contains(fmt.Sprint(pr["detail"]), "cron.database_name") {
+		t.Errorf("dropping the database of pg_cron: %d %v", st, pr)
+	}
+
 	// 6. switch both off; the schema and with it the grant are gone
 	swSwitch(t, leader, "cr", "pg_cron", false)
 	swSwitch(t, leader, "cr", "pgaudit", false)
 	if got := psScalar(t, leader, "cr", `(SELECT count(*) FROM pg_namespace WHERE nspname = 'cron')::text || ' ' || (SELECT count(*) FROM pg_extension WHERE extname IN ('pg_cron', 'pgaudit'))::text`); got != "0 0" {
 		t.Errorf("after switching off: %s", got)
+	}
+
+	// the library is not removed while values are stored for its settings; the order is the values first
+	if st, pr := leader.Do("PUT", "/cluster/preload", map[string]any{"libraries": []string{}, "restart": true, "acknowledgeDowntime": true}, nil); st != 409 || !strings.Contains(fmt.Sprint(pr["detail"]), "cron.database_name") {
+		t.Errorf("removing the libraries while cron.* values are stored: %d %v", st, pr)
 	}
 
 	// 7. undo the settings and the preload list; nothing stays pending, nothing stays stored
@@ -325,4 +334,104 @@ func TestPgCronAndPgauditSwitchOnThroughTheAPIOnAOneServerInstall(t *testing.T) 
 	n.Start()
 	n.InitCluster("single-switchon")
 	swSwitchOn(t, n, []*clustertest.Node{n})
+}
+
+// pgErr returns the SQLSTATE and the message of a PostgreSQL error ("" when err is not one).
+func pgErr(err error) (string, string) {
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) {
+		return pe.Code, pe.Message
+	}
+	return "", fmt.Sprint(err)
+}
+
+// swBoundary proves the boundary that the guide claims for the grant, with real roles and the real error texts, not with "some error": a member of kingres_admin
+//   - cannot call cron.schedule_in_database (it is revoked from public in pg_cron 1.6, 42501 "permission denied for function schedule_in_database") for another
+//     existing ordinary login role in the right database, and cannot call cron.alter_job (42501 likewise);
+//   - schedules with cron.schedule as the role that is the CURRENT role of the session: after SET ROLE to a role of which it is a member and that has USAGE on the schema
+//     cron (a member of kingres_admin too), the job belongs to that role (cron.job.username) and RUNS as that role: the job writes current_user and session_user into a
+//     table, and those are what are asserted, not the username that pg_cron records itself;
+//   - after SET ROLE to a role that has no USAGE on the schema cron, cron.schedule is refused (42501 "permission denied for schema cron"): the grant is the role's.
+func swBoundary(t *testing.T, leader *clustertest.Node, rc *pgx.Conn, ownJob int64) {
+	t.Helper()
+	ctx := context.Background()
+	const innerPass = "Inner-Role-Passw0rd-1"
+	// the roles: an ordinary login role to schedule for, a member of kingres_admin to SET ROLE to (the grant of the right to SET is a setup step of the test, made by
+	// the service role), and a role without kingres_admin to SET ROLE to
+	leader.Expect(201, "POST", "/roles", map[string]any{"name": "sw_target", "password": innerPass, "clusterRoles": []string{"kingres_readonly"}})
+	leader.Expect(201, "POST", "/roles", map[string]any{"name": "sw_inner", "password": innerPass, "clusterRoles": []string{"kingres_admin"}})
+	leader.Expect(201, "POST", "/roles", map[string]any{"name": "sw_plain", "password": innerPass, "clusterRoles": []string{"kingres_readonly"}})
+	sc := leader.ServicePG("cr")
+	defer func() { _ = sc.Close(ctx) }()
+	for _, s := range []string{
+		`GRANT sw_inner TO root_admin WITH SET TRUE`, `GRANT sw_plain TO root_admin WITH SET TRUE`,
+		`CREATE TABLE sw_who (job text, cu text, su text)`, `GRANT INSERT, SELECT ON sw_who TO root_admin, sw_inner`,
+	} {
+		if _, err := sc.Exec(ctx, s); err != nil {
+			t.Fatalf("%s: %v", s, err)
+		}
+	}
+	// 1. another existing ordinary role, in the right database
+	_, err := rc.Exec(ctx, `SELECT cron.schedule_in_database('sw_for_other', '1 seconds', 'SELECT 1', 'cr', 'sw_target')`)
+	if code, msg := pgErr(err); code != "42501" || !strings.Contains(msg, "permission denied for function schedule_in_database") {
+		t.Errorf("schedule_in_database for another role: %q %q", code, msg)
+	}
+	_, err = rc.Exec(ctx, `SELECT cron.alter_job($1::bigint, schedule => '5 seconds')`, ownJob)
+	if code, msg := pgErr(err); code != "42501" || !strings.Contains(msg, "permission denied for function alter_job") {
+		t.Errorf("alter_job: %q %q", code, msg)
+	}
+	// 2. SET ROLE to a role without USAGE on the schema cron
+	if _, err := rc.Exec(ctx, `SET ROLE sw_plain`); err != nil {
+		t.Fatal(err)
+	}
+	_, err = rc.Exec(ctx, `SELECT cron.schedule('sw_as_plain', '1 seconds', 'SELECT 1')`)
+	if code, msg := pgErr(err); code != "42501" || !strings.Contains(msg, "permission denied for schema cron") {
+		t.Errorf("cron.schedule after SET ROLE to a role without the grant: %q %q", code, msg)
+	}
+	if _, err := rc.Exec(ctx, `RESET ROLE`); err != nil {
+		t.Fatal(err)
+	}
+	// 3. SET ROLE to a member of kingres_admin: the job is that role's, and runs as that role
+	if _, err := rc.Exec(ctx, `SET ROLE sw_inner`); err != nil {
+		t.Fatal(err)
+	}
+	var innerJob int64
+	if err := rc.QueryRow(ctx, `SELECT cron.schedule('sw_as_inner', '1 seconds', $$INSERT INTO sw_who SELECT 'inner', current_user, session_user$$)`).Scan(&innerJob); err != nil {
+		t.Fatalf("cron.schedule after SET ROLE to a member of kingres_admin: %v", err)
+	}
+	if _, err := rc.Exec(ctx, `RESET ROLE`); err != nil {
+		t.Fatal(err)
+	}
+	var ownJob2 int64
+	if err := rc.QueryRow(ctx, `SELECT cron.schedule('sw_as_self', '1 seconds', $$INSERT INTO sw_who SELECT 'self', current_user, session_user$$)`).Scan(&ownJob2); err != nil {
+		t.Fatal(err)
+	}
+	until(t, 90*time.Second, "both jobs to have written who they ran as", func() bool {
+		var n int
+		return sc.QueryRow(ctx, `SELECT count(DISTINCT job) FROM sw_who`).Scan(&n) == nil && n == 2
+	})
+	rows, err := sc.Query(ctx, `SELECT DISTINCT job, cu, su FROM sw_who ORDER BY job`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for rows.Next() {
+		var j, cu, su string
+		_ = rows.Scan(&j, &cu, &su)
+		got[j] = cu + "/" + su
+	}
+	rows.Close()
+	if got["inner"] != "sw_inner/sw_inner" || got["self"] != "root_admin/root_admin" {
+		t.Errorf("the jobs ran as %v, want inner = sw_inner/sw_inner (the role of the SET ROLE) and self = root_admin/root_admin", got)
+	}
+	// the job belongs to the role that was current: the recorded owner (which only the owner sees, row security) and the superuser's view agree with what ran
+	var owner string
+	if err := sc.QueryRow(ctx, `SELECT username FROM cron.job WHERE jobid = $1::bigint`, innerJob).Scan(&owner); err != nil || owner != "sw_inner" {
+		t.Errorf("the owner of the job scheduled after SET ROLE: %q %v", owner, err)
+	}
+	for _, id := range []int64{innerJob, ownJob2} {
+		if _, err := sc.Exec(ctx, `SELECT cron.unschedule($1::bigint)`, id); err != nil {
+			t.Errorf("unschedule %d: %v", id, err)
+		}
+	}
 }

@@ -371,7 +371,8 @@ func newExtCluster(t *testing.T, ids ...string) *extCluster {
 			},
 			preloadStoreOverride: c.store, preloadTopologyOverride: fakeTopology{ins: topo}, preloadBackendOverride: be,
 			preloadFailoverOverride: func(context.Context) (string, error) { return "", nil },
-			databaseNamesOverride:   func(context.Context) ([]string, error) { return []string{"postgres", "shop"}, nil }}
+			databaseNamesOverride:   func(context.Context) ([]string, error) { return []string{"postgres", "shop"}, nil },
+			storedConfigOverride:    func(context.Context, []string) (map[string]string, error) { return map[string]string{}, nil }}
 		o.Fanout = extFanout{c: c, self: id}
 		c.ops[id] = o
 	}

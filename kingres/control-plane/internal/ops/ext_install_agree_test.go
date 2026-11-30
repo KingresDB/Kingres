@@ -262,3 +262,33 @@ func TestMapGroupExtensionIsOnOneServerOnly(t *testing.T) {
 		t.Fatalf("remove: %s %+v", got.State, got.Error)
 	}
 }
+
+// The read-back of an extension of the placement map group is made on the server that holds the primary of the map group, and fails when it is not there; the list
+// of the extensions of the database calls it partial then (L2 of the review).
+func TestMapGroupReadBackLooksAtThePrimaryOfTheMapGroup(t *testing.T) {
+	c := cronLikeCluster(t, "shop")
+	// the topology of the fakes: server a holds the primary of group 0 (the map group). The change lands on b: not where the extension must be.
+	c.leader().clusterExtOverride = mapOnlyExt{c.ext, "b"}
+	in, err := c.install1(t, "fx_cron", "1.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.run(t, KindExtensionInstall, "extension", "shop/fx_cron", in); got.State != task.Failed {
+		t.Fatalf("the extension is on a server that is not the map group primary, and the install ended %s", got.State)
+	}
+	list, err := c.leader().ListDatabaseExtensions(context.Background(), "shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range list.Items {
+		if it.Name == "fx_cron" && it.State != "partial" {
+			t.Errorf("the primary of the map group lacks the extension and the state is %q", it.State)
+		}
+	}
+	if got := c.leader().mapGroupServer(context.Background(), []string{"a", "b"}); got != "a" {
+		t.Errorf("mapGroupServer %q", got)
+	}
+	if got := c.leader().mapGroupServer(context.Background(), []string{"b"}); got != "a" { // not among the servers: this server
+		t.Errorf("mapGroupServer outside the list %q", got)
+	}
+}

@@ -459,6 +459,9 @@ func (o *Ops) PrepareDropDatabase(ctx context.Context, name string) (any, error)
 	if !dbNameRE.MatchString(name) || protectedDB[name] {
 		return nil, problem.New(problem.Conflict, "This database cannot be dropped.")
 	}
+	if err := o.guardCronDatabase(ctx, name); err != nil {
+		return nil, err
+	}
 	err := o.asService(ctx, "postgres", func(tx pgx.Tx) error {
 		if ok, err := dbExists(ctx, tx, name); err != nil {
 			return err

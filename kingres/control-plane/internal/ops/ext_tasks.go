@@ -552,10 +552,13 @@ func (o *Ops) stepExtReadBack(ctx context.Context, env *task.Env, server string)
 	}
 	present := env.Task.Kind != KindExtensionRemove
 	// An extension with the placement map group exists on the primary of the map group only (the other servers get it through the replication of the map group
-	// itself, when they hold a standby of it): the server that ran the change is the one that is read back, the others are not asked to hold it or to lack it.
-	if e, listed := o.registry().Lookup(p.Name); listed && e.Placement == extregistry.PlacementMapGroup && server != o.ServerHost {
-		_ = env.SetDetail(ctx, "placement map group: the extension is on the primary of the map group only, read back on server "+o.ServerHost)
-		return nil
+	// itself, when they hold a standby of it): the server that holds the primary of the map group is read back (it must have the extension, or lack it after a
+	// removal), the others are not asked to hold it or to lack it.
+	if e, listed := o.registry().Lookup(p.Name); listed && e.Placement == extregistry.PlacementMapGroup {
+		if ms := o.mapGroupServer(ctx, p.Servers); server != ms {
+			_ = env.SetDetail(ctx, "placement map group: the extension is on the primary of the map group only, read back on server "+ms)
+			return nil
+		}
 	}
 	op := o.extCheckOpOf(p, present)
 	if present && p.Version == "" {

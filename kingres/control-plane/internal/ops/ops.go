@@ -140,7 +140,9 @@ type Ops struct {
 	preloadFailoverOverride func(context.Context) (string, error)
 	preloadBackendOverride  preloadBackend
 	databaseNamesOverride   func(context.Context) ([]string, error)
-	clusterExtOverride      clusterExt
+	// storedConfigOverride answers storedConfig (the stored cluster-level values of the named parameters) for the tests.
+	storedConfigOverride func(ctx context.Context, names []string) (map[string]string, error)
+	clusterExtOverride   clusterExt
 	// extBackendOverride replaces the local PostgreSQL side of the extension steps (tests).
 	extBackendOverride extBackend
 	// metrics counts the runs of time-partitioning policies (maintain.go).
