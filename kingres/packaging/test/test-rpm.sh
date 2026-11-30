@@ -117,6 +117,7 @@ x() { docker exec "${name}" "$@"; }
 sh_() { docker exec "${name}" bash -c "$1" "${@:2}"; }
 
 cleanup() {
+    finish_check
     if [ "${keep}" -eq 0 ]; then docker rm -f "${name}" >/dev/null 2>&1 || true; fi
     rm -rf "${tmp}"
 }
@@ -168,7 +169,7 @@ if x dnf -y install --downloadonly /var/tmp/kingres.rpm >"${tmp}/download.log" 2
     pass "dnf downloads the RPM's dependencies from the distribution's repositories"
 else
     fail "dnf downloads the RPM's dependencies"
-    tail -20 "${tmp}/download.log"
+    tail -20 "${tmp}/download.log" || true
 fi
 docker network disconnect bridge "${name}" >/dev/null 2>&1 || true
 check "the container has no network now (neither a name nor an address answers)" sh_ '! curl -sS -m 5 -o /dev/null https://github.com/ 2>/dev/null && ! curl -sS -m 5 -o /dev/null https://1.1.1.1/ 2>/dev/null'
@@ -176,7 +177,7 @@ if x dnf -y --cacheonly install /var/tmp/kingres.rpm >"${tmp}/install.log" 2>&1;
     pass "dnf install of the package (no network)"
 else
     fail "dnf install of the package (no network)"
-    tail -30 "${tmp}/install.log"
+    tail -30 "${tmp}/install.log" || true
 fi
 docker network connect bridge "${name}" >/dev/null 2>&1 || true
 grep -A8 'KingresDB is installed' "${tmp}/install.log" || true
@@ -233,7 +234,7 @@ node_down=0
 if ! x curl -fsS http://127.0.0.1:8091/api/v1/readyz >/dev/null 2>&1; then
     node_down=1
     echo "info: the service does not answer; its journal:"
-    x journalctl -u kingres --no-pager -n 12 2>&1 | cut -c1-240
+    x journalctl -u kingres --no-pager -n 12 2>&1 | cut -c1-240 || true
 fi
 
 note "command-line names and the distribution's names"
@@ -521,7 +522,7 @@ else
     else
         pass "dnf install of the package of the other major fails"
     fi
-    echo "--- what dnf printed:"; grep -v '^$' "${tmp}/other-install.log" | tail -12
+    echo "--- what dnf printed:"; grep -v '^$' "${tmp}/other-install.log" | tail -12 || true
     check "the message says the two packages conflict, naming this one" refused "${tmp}/other-install.log" "${pkg}"
     check_eq "installed version is unchanged" "${cur_version}" "$(rpm_state "${pkg}")"
     check_eq "the other package is not installed" not-installed "$(rpm_state "${other_pkg}")"
@@ -572,7 +573,7 @@ if [ "${no_other}" -eq 0 ]; then
     else
         pass "the package of the other major is refused over the data of a removed package"
     fi
-    echo "--- what dnf printed:"; grep -v '^$' "${tmp}/other-removed.log" | tail -14
+    echo "--- what dnf printed:"; grep -v '^$' "${tmp}/other-removed.log" | tail -14 || true
     check "the message says what was refused and why" bash -c 'grep -q "refusing to install KingresDB for PostgreSQL $1" "$2" && grep -q "cannot be moved between PostgreSQL majors" "$2"' _ "${other_major}" "${tmp}/other-removed.log"
     check "the message names the data directory and its major" grep -q "is a PostgreSQL ${major} cluster" "${tmp}/other-removed.log"
     check_eq "the other package is not installed" not-installed "$(rpm_state "${other_pkg}")"
@@ -626,7 +627,7 @@ if [ "${no_other}" -eq 0 ]; then
         pass "dnf install of the other major after the data was removed"
     else
         fail "dnf install of the other major after the data was removed"
-        tail -20 "${tmp}/other-clean.log"
+        tail -20 "${tmp}/other-clean.log" || true
     fi
     check "installed package is the other major's" sh_ "rpm -q ${other_pkg}"
     check "kingres-psql is that major's" sh_ "kingres-psql --version | grep -q 'psql (PostgreSQL) ${other_major}'"
@@ -634,7 +635,7 @@ if [ "${no_other}" -eq 0 ]; then
     wait_ready
     if ! x curl -fsS http://127.0.0.1:8091/api/v1/readyz >/dev/null 2>&1; then
         echo "info: the service of the other major did not come up; its journal:"
-        x journalctl -u kingres --no-pager -n 25 2>&1 | cut -c1-220
+        x journalctl -u kingres --no-pager -n 25 2>&1 | cut -c1-220 || true
     fi
     check_eq "setup state" uninitialized "$(setup_state)"
     if x dnf -y install /var/tmp/kingres.rpm >"${tmp}/back.log" 2>&1; then

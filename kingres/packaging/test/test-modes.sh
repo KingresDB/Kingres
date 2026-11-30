@@ -17,7 +17,7 @@
 #   - after "git archive" of that revision the same files are executable.
 #
 # Usage:
-#   test-modes.sh [--rev REV]     (default HEAD)
+#   test-modes.sh [--rev REV] [--repo DIR]     (default HEAD of the repository of this script)
 # Needs: git, tar.  It writes nothing.
 
 set -euo pipefail
@@ -28,6 +28,7 @@ rev=HEAD
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --rev) rev="$2"; shift 2 ;;
+        --repo) repo="$2"; shift 2 ;;
         *) echo "test-modes.sh: unknown argument '$1'" >&2; exit 2 ;;
     esac
 done

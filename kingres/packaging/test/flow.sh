@@ -243,9 +243,24 @@ flow_check_extension_versions() {
 # update it to TO, and fail unless the catalog says TO; the extension is dropped
 # again.
 flow_update_step() {
-    svc -d ext_steps -v ON_ERROR_STOP=1 -c "create extension $1 version '$2'" -c "alter extension $1 update to '$3'" || return 1
-    [ "$(svc -d ext_steps -Atc "select extversion from pg_extension where extname = '$1'")" = "$3" ] || return 1
-    svc -d ext_steps -v ON_ERROR_STOP=1 -c "drop extension $1"
+    local o v
+    # The output of a failed step is printed (check shows it under the FAIL line); a step that passes prints nothing.
+    # A step that failed leaves nothing behind for the next one: the extension is dropped again.
+    if ! o="$(svc -d ext_steps -v ON_ERROR_STOP=1 -c "create extension $1 version '$2'" -c "alter extension $1 update to '$3'" 2>&1)"; then
+        printf 'step %s %s -> %s failed (create or alter), psql said:\n%s\n' "$1" "$2" "$3" "${o}"
+        svc -d ext_steps -c "drop extension if exists $1" >/dev/null 2>&1 || true
+        return 1
+    fi
+    v="$(svc -d ext_steps -Atc "select extversion from pg_extension where extname = '$1'" 2>&1)" || true
+    if [ "${v}" != "$3" ]; then
+        printf 'step %s %s -> %s: the catalog says [%s], expected [%s]\n' "$1" "$2" "$3" "${v}" "$3"
+        svc -d ext_steps -c "drop extension if exists $1" >/dev/null 2>&1 || true
+        return 1
+    fi
+    if ! o="$(svc -d ext_steps -v ON_ERROR_STOP=1 -c "drop extension $1" 2>&1)"; then
+        printf 'step %s %s -> %s failed (drop), psql said:\n%s\n' "$1" "$2" "$3" "${o}"
+        return 1
+    fi
 }
 
 # flow_check_distribute_rows PREFIX: create_distributed_table of a table that

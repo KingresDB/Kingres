@@ -53,11 +53,13 @@ ARG SOURCE_DATE_EPOCH
 # the registry; "--build-arg KINGRES_EXT_ALLOW_UNPINNED=1" reads the digests of a new version instead of failing (never an image that is released; see
 # docs/dev/building-extensions.md, "Pinning the digests").
 ARG KINGRES_EXT_ALLOW_UNPINNED=
+# The number of parallel compile jobs (default: every CPU); KINGRES_IMAGE_JOBS=8 build-image.sh keeps a shared machine usable.
+ARG JOBS=
 # The unprivileged user that builds and tests the bundled extensions (build.sh runs that step as this user when it is root; KINGRES_EXT_OFFLINE cuts the build from the network where
 # the kernel allows a user namespace).
 RUN useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin kingres-ext
 RUN KINGRES_EXT_BUILD_USER=kingres-ext KINGRES_EXT_OFFLINE=1 KINGRES_BUILD_AS_ROOT=1 bash /src/kingres/packaging/build/build.sh \
-        --src /src --work /work --jobs "$(nproc)"
+        --src /src --work /work --jobs "${JOBS:-$(nproc)}"
 
 # The identity the caller states (build-image.sh derives it from the same
 # tree) must be what the recipe found.  Declared after the build so that it
@@ -136,6 +138,8 @@ ARG PG_VERSION
 ARG PG_MAJOR
 ARG REVISION=unknown
 ARG KINGRES_EXT_ALLOW_UNPINNED=
+# The number of parallel compile jobs (default: every CPU); KINGRES_IMAGE_JOBS=8 build-image.sh keeps a shared machine usable.
+ARG JOBS=
 LABEL org.opencontainers.image.title="KingresDB" \
       org.opencontainers.image.description="KingresDB node with the management panel, on PostgreSQL ${PG_MAJOR}" \
       org.opencontainers.image.version="${VERSION}-pg${PG_MAJOR}" \
