@@ -495,3 +495,31 @@ func TestPlannedRestartStepPausesForAHeldInstance(t *testing.T) {
 		}
 	}
 }
+
+// The rollback does not start an instance that has been stopped by an operator (or whose service is stopping) since its restart: the old list is written for
+// it and the error names it; the others are restarted with the old list as before.
+func TestRollbackDoesNotStartAHeldInstance(t *testing.T) {
+	for name, held := range map[string]string{"operator": "operator", "service": "service"} {
+		c := preloadCluster(t, "a", "b")
+		m := withInstances(c)
+		c.backends["b"].failWith[11] = "fxlib2"
+		c.backends["b"].onRestartFail = func() { m.byHost["a"][1].Held = held } // after the standby 10 of a was restarted, before the rollback
+		in, _ := c.preloadIn(t, []string{"fxlib", "fxlib2"}, true)
+		got := c.run(t, KindPreloadUpdate, "cluster", "preload", in)
+		if got.State != task.Failed || got.Error == nil || got.Error.Code != string(problem.PreloadRolledBack) {
+			t.Fatalf("%s: %s %+v", name, got.State, got.Error)
+		}
+		if !strings.Contains(got.Error.Message, "instance 10 on server a (not restarted:") || !strings.Contains(got.Error.Message, "starts with the previous list when it is started") {
+			t.Errorf("%s: the error does not name the held instance: %q", name, got.Error.Message)
+		}
+		if n := countLog(c, "restart a 10"); n != 1 {
+			t.Errorf("%s: the held instance was restarted by the rollback (%d restarts): %v", name, n, c.log)
+		}
+		if n := countLog(c, "restart b 11"); n != 2 {
+			t.Errorf("%s: the other instance was not restarted with the old list (%d): %v", name, n, c.log)
+		}
+		if strings.Join(c.store.libs, ",") != "fxlib" {
+			t.Errorf("%s: the record is %v", name, c.store.libs)
+		}
+	}
+}

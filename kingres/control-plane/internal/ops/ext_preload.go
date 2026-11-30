@@ -972,7 +972,7 @@ func (o *Ops) rollbackRestart(ctx context.Context, env *task.Env, p preloadParam
 		}
 		set = append(set, extregistry.Instance{Server: x.Server, ID: x.Instance, Role: role, Group: x.Group, Port: x.Port})
 	}
-	var notBack []string
+	var notBack, notStarted []string
 	for _, in := range extregistry.RestartOrder(opposite, set) {
 		if prog.rolledBack(in.ID) {
 			continue
@@ -986,6 +986,20 @@ func (o *Ops) rollbackRestart(ctx context.Context, env *task.Env, p preloadParam
 			return perr
 		}
 		x := preloadStep{Server: in.Server, Instance: in.ID, Role: in.Role, Group: in.Group, Port: in.Port}
+		// An instance that an operator stopped on purpose, or on a server whose service is being stopped, is not started by the rollback either: the old list is
+		// written for it as for the others (it starts with it when it is started), and the error names it.
+		if h, held := o.heldStep(rctx, x); held {
+			why := "stopped by the operator"
+			if h.Held == "service" {
+				why = "service stopping"
+			}
+			notStarted = append(notStarted, fmt.Sprintf("instance %d on server %s (not restarted: %s; it starts with the previous list when it is started)", in.ID, in.Server, why))
+			prog.RolledBack = append(prog.RolledBack, in.ID)
+			if e := store.SetProgress(rctx, prog); e != nil {
+				rbErr = append(rbErr, "progress: "+e.Error())
+			}
+			continue
+		}
 		if e := o.restartStepCovered(rctx, env, x, false); e != nil {
 			if isServiceStopping(e) {
 				return fmt.Errorf("%w: %s", task.ErrLeaseLost, e.Error()) // nothing is started behind the stop of the service; the next run goes on
@@ -1001,6 +1015,9 @@ func (o *Ops) rollbackRestart(ctx context.Context, env *task.Env, p preloadParam
 	msg := fmt.Sprintf("instance %d on server %s did not come back with the new preload list (%s); the previous list was written on every server and %d instances were restarted with it", st.Instance, st.Server, clipText(cause.Error()), len(set))
 	if len(notBack) > 0 {
 		msg += ", but they did not all come back with it: " + strings.Join(notBack, ", ") + ": start them by hand"
+	}
+	if len(notStarted) > 0 {
+		msg += "; " + strings.Join(notStarted, ", ")
 	}
 	if len(rbErr) > 0 {
 		msg += "; the rollback itself failed on: " + strings.Join(rbErr, ", ")
