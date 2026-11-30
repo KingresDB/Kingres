@@ -65,11 +65,20 @@ esac
 ( umask 077 && mkdir -p "${cache}" ) || die "cannot create the cache directory ${cache}"
 cache="$(cd "${cache}" && pwd)"
 [ -w "${cache}" ] || die "the cache directory ${cache} is not writable"
+# The cache must be the caller's own and closed to others: a directory that someone else owns or can write to could be filled or swapped under the checks.
+# (Every file is hashed anyway; this keeps a hostile directory from making the build fail or fill the disk.)
+cache_owner="$(stat -c %u "${cache}")"; cache_mode="$(stat -c %a "${cache}")"
+[ "${cache_owner}" = "$(id -u)" ] || die "the cache directory ${cache} is owned by uid ${cache_owner}, not by the user that runs this (uid $(id -u))"
+[ $((8#${cache_mode} & 8#022)) -eq 0 ] || die "the cache directory ${cache} has mode ${cache_mode}: group or others can write to it (chmod go-w)"
+# A download directory left by an interrupted run (older than two hours) is removed; the one of this run is removed by the trap.
+dl=""
+trap '[ -z "${dl}" ] || rm -rf "${dl}"' EXIT
+find "${cache}" -mindepth 1 -maxdepth 1 -type d -name '.dl.??????' -user "$(id -u)" -mmin +120 -exec rm -rf {} + 2>/dev/null || true
 
 # source.yaml -> "<majors> <url> <sha256>" per source entry (the format is fixed: docs/dev/building-extensions.md; extbuild checks the rest at build time).
 parse_source() {
-    awk '
-        function val(s) { sub(/^[^:]*:[ \t]*/, "", s); sub(/[ \t]*#.*$/, "", s); gsub(/^["\x27]|["\x27]$/, "", s); return s }
+    awk -v q="'" '
+        function val(s) { sub(/^[^:]*:[ \t]*/, "", s); sub(/[ \t]*#.*$/, "", s); gsub("^[\"" q "]|[\"" q "]$", "", s); return s }
         function flush() { if (url != "" || sha != "") print (majors == "" ? "-" : majors), url, sha; url = ""; sha = ""; majors = "" }
         /^[ \t]*-[ \t]*majors:/ { flush(); m = $0; sub(/^[^\[]*\[/, "", m); sub(/\].*$/, "", m); gsub(/[ \t]/, "", m); majors = "," m ","; next }
         /^[ \t]+url:/    { url = val($0); next }
@@ -126,8 +135,11 @@ for e in "${sources[@]}"; do
         while [ "${n}" -lt "${retries}" ]; do
             n=$((n + 1))
             rm -f "${dl}/archive.tar.gz"
-            if err="$(curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location --max-redirs 5 --connect-timeout 30 --max-time 300 \
-                    --max-filesize 209715200 --output "${dl}/archive.tar.gz" "${url}" 2>&1)"; then
+            code=""
+            if code="$(curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location --max-redirs 5 --connect-timeout 30 --max-time 300 \
+                    --max-filesize 209715200 --write-out '%{http_code}' --output "${dl}/archive.tar.gz" "${url}" 2>"${dl}/curl.err")"; then
+                # --max-filesize only counts when the server says how long the file is: bound the size that arrived as well.
+                if [ "$(wc -c <"${dl}/archive.tar.gz")" -gt 209715200 ]; then why="the archive is larger than 200 MiB"; break; fi
                 got="$(hash_of "${dl}/archive.tar.gz")"
                 if [ "${got}" = "${sha}" ]; then ok=1; break; fi
                 why="the SHA-256 is ${got}, not ${sha}: the pin in source.yaml or the archive upstream changed; this is not a network error and is not worked around"
@@ -135,10 +147,13 @@ for e in "${sources[@]}"; do
                 # A wrong digest is not a network flake: the pin or the upstream archive changed.  Retrying cannot help.
                 break
             fi
-            why="${err}"
+            why="$(tr '\n' ' ' <"${dl}/curl.err")(HTTP status ${code:-none})"
+            # A client error (404, 403, ...) is the answer of the server, not a flake: retrying cannot help.  429 and the 5xx errors and every network error are retried.
+            case "${code}" in 4[0-9][0-9]) [ "${code}" = 429 ] || break ;; esac
             if [ "${n}" -lt "${retries}" ]; then
-                say "retry  ${proj}: attempt ${n} of ${retries} failed (${why}); waiting $((n * 3)) s"
-                sleep $((n * 3))
+                pause=$((n * ${KINGRES_EXT_FETCH_PAUSE:-3}))
+                say "retry  ${proj}: attempt ${n} of ${retries} failed (${why}); waiting ${pause} s"
+                sleep "${pause}"
             fi
         done
         if [ "${ok}" != 1 ]; then

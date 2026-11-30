@@ -46,7 +46,9 @@ if [ "$#" -ge 2 ] && [ "$1" = --record ]; then record="$2"; shift 2; fi
 pins_mode="${BUILDER_PINS:-enforce}"
 [ -z "${record}" ] || pins_mode=off
 case "${pins_mode}" in enforce|off) ;; *) echo "builder-packages.sh: BUILDER_PINS must be enforce or off" >&2; exit 2 ;; esac
-pins_file="${KINGRES_BUILDER_PINS:-/opt/kingres-build/builder-pins.txt}"
+bdir="${KINGRES_BUILD_DIR:-/opt/kingres-build}"        # the work folder of the builder (a test points it elsewhere)
+repos_dir="${KINGRES_YUM_REPOS_DIR:-/etc/yum.repos.d}"
+pins_file="${KINGRES_BUILDER_PINS:-${bdir}/builder-pins.txt}"
 
 nevra_list() { # every installed package as name-epoch:version-release.arch, sorted; the key pseudo packages are not packages
     rpm -qa --qf '%{NAME}-%{EPOCH}:%{VERSION}-%{RELEASE}.%{ARCH}\n' | sed 's/-(none):/-0:/' | grep -v '^gpg-pubkey-' | LC_ALL=C sort -u
@@ -69,7 +71,7 @@ esac
 case "${target}" in
     el9|fc[0-9]*) common+=(rpmlint) ;;
 esac
-mkdir -p /opt/kingres-build
+mkdir -p ${bdir}
 die() { echo "builder-packages.sh: error: $*" >&2; exit 1; }
 
 # ------------------------------------------------------------ pinned install
@@ -84,47 +86,70 @@ if [ "${pins_mode}" = enforce ]; then
     pin_of() { printf '%s\n' "${pins[@]}" | grep -E "^$1-[0-9]+:" | head -1; } # the pin of one package name
     opts=(-y --setopt=install_weak_deps=False)
 
+    # The AlmaLinux vault of the minor release that the pin file records is written BEFORE the first install, disabled, and is the fallback of every install below
+    # (not only the last one).  It is removed on every exit, so that no layer keeps it.  Every repository is skip_if_unavailable: a path that the vault does not have
+    # for this minor (a 404) must not fail the whole fallback.  What the vault can and cannot give is in docs/dev/building-extensions.md, "Pinning the builder packages".
+    vault=0
     case "${target}" in
         el9|el10)
-            p="$(pin_of dnf-plugins-core)"; [ -n "${p}" ] || die "the pin file has no dnf-plugins-core"
-            dnf "${opts[@]}" install "${p}"
-            dnf config-manager --set-enabled crb
-            ;;
-    esac
-    extra=()
-    if [ "${target}" = el10 ]; then
-        p="$(pin_of epel-release)"; [ -n "${p}" ] || die "the pin file has no epel-release"
-        dnf "${opts[@]}" install "${p}"
-        dnf config-manager --set-disabled epel
-        extra=(--enablerepo=epel)   # for the install below only (rpmlint); the repository is disabled again afterwards
-    fi
-    nevra_list >/opt/kingres-build/packages-before-pins.txt
-    printf '%s\n' "${pins[@]}" >/opt/kingres-build/packages-pinned.txt
-    mapfile -t todo < <(comm -13 /opt/kingres-build/packages-before-pins.txt /opt/kingres-build/packages-pinned.txt)
-    echo "pinned install for ${target}: ${#pins[@]} packages pinned, ${#todo[@]} to install or change"
-    if [ "${#todo[@]}" -gt 0 ] && ! dnf "${opts[@]}" "${extra[@]}" install "${todo[@]}"; then
-        case "${target}" in
-            el9|el10)
-                [ -n "${minor}" ] || die "a pinned package is gone from the mirrors and the pin file has no '# minor:' line for the AlmaLinux vault"
-                echo "builder-packages.sh: a pinned package is not on the mirrors; trying the AlmaLinux vault of ${minor} (vault.almalinux.org)" >&2
+            if [ -n "${minor}" ]; then
+                trap 'rm -f "${repos_dir}/kingres-vault.repo"' EXIT
+                arch="$(uname -m)"
                 {
                     for r in BaseOS AppStream CRB extras; do
-                        printf '[kingres-vault-%s]\nname=AlmaLinux vault %s %s\nbaseurl=https://vault.almalinux.org/%s/%s/x86_64/os/\nenabled=0\ngpgcheck=1\ngpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-AlmaLinux-%s\n\n' \
-                            "${r}" "${minor}" "${r}" "${minor}" "${r}" "${target#el}"
+                        printf '[kingres-vault-%s]\nname=AlmaLinux vault %s %s\nbaseurl=https://vault.almalinux.org/%s/%s/%s/os/\nenabled=0\ngpgcheck=1\nskip_if_unavailable=1\ngpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-AlmaLinux-%s\n\n' \
+                            "${r}" "${minor}" "${r}" "${minor}" "${r}" "${arch}" "${target#el}"
                     done
-                } >/etc/yum.repos.d/kingres-vault.repo
-                dnf "${opts[@]}" "${extra[@]}" --enablerepo='kingres-vault-*' install "${todo[@]}" ||
+                } >"${repos_dir}/kingres-vault.repo"
+                vault=1
+            fi
+            ;;
+    esac
+
+    # pinned_install REPOS PACKAGE...: one dnf transaction of exact versions; REPOS is a comma list of repositories to enable for it (crb, epel) or empty.  When it
+    # fails, the same transaction is tried once more with the vault enabled (RHEL family), and then the build stops: nothing is ever installed unpinned.
+    pinned_install() {
+        local repos="$1"; shift
+        local ro=()
+        [ -z "${repos}" ] || ro=(--enablerepo="${repos}")
+        if dnf "${opts[@]}" "${ro[@]}" install "$@"; then return 0; fi
+        case "${target}" in
+            el9|el10)
+                [ "${vault}" = 1 ] || die "a pinned package is not on the mirrors and the pin file has no '# minor:' line for the AlmaLinux vault"
+                echo "builder-packages.sh: a pinned package is not on the mirrors; trying the AlmaLinux vault of ${minor} (vault.almalinux.org)" >&2
+                dnf "${opts[@]}" "${ro[@]}" --enablerepo='kingres-vault-*' install "$@" ||
                     die "a pinned package is on neither the mirrors nor the vault of ${minor}: the pins must be made again (docs/dev/building-extensions.md, \"Pinning the builder packages\")"
-                rm -f /etc/yum.repos.d/kingres-vault.repo
                 ;;
             *) die "a pinned package is no longer on the Fedora mirrors (Fedora keeps only the newest build of a package and has no dated archive of its updates): the pins of ${target} must be made again (docs/dev/building-extensions.md, \"Pinning the builder packages\")" ;;
         esac
-    fi
+    }
+
+    # CRB is enabled for the one transaction (--enablerepo=crb), without dnf-plugins-core, so that the plugin is installed IN the pinned transaction like every other
+    # package.  On el10 the EPEL repository comes with epel-release: that one package (it has no dependencies of its own that matter) is the only separate install, and
+    # it is pinned and has the vault fallback too; EPEL is then enabled for the main transaction only.
+    repos=""
+    case "${target}" in
+        el9)  repos="crb" ;;
+        el10)
+            p="$(pin_of epel-release || true)"; [ -n "${p}" ] || die "the pin file has no epel-release"
+            pinned_install "" "${p}"
+            repos="crb,epel"
+            ;;
+    esac
+    nevra_list >"${bdir}/packages-before-pins.txt"
+    printf '%s\n' "${pins[@]}" >"${bdir}/packages-pinned.txt"
+    mapfile -t todo < <(comm -13 "${bdir}/packages-before-pins.txt" "${bdir}/packages-pinned.txt")
+    echo "pinned install for ${target}: ${#pins[@]} packages pinned, ${#todo[@]} to install or change"
+    if [ "${#todo[@]}" -gt 0 ]; then pinned_install "${repos}" "${todo[@]}"; fi
+    # The state the unpinned builder had: CRB enabled, EPEL (el10) disabled again.  The plugin that does it is part of the pinned set now.
+    case "${target}" in
+        el9|el10) dnf config-manager --set-enabled crb ;;
+    esac
     [ "${target}" != el10 ] || dnf config-manager --set-disabled epel
-    nevra_list >/opt/kingres-build/packages-after-pins.txt
-    if ! diff -u /opt/kingres-build/packages-pinned.txt /opt/kingres-build/packages-after-pins.txt >/opt/kingres-build/packages-diff.txt; then
+    nevra_list >"${bdir}/packages-after-pins.txt"
+    if ! diff -u "${bdir}/packages-pinned.txt" "${bdir}/packages-after-pins.txt" >"${bdir}/packages-diff.txt"; then
         echo "builder-packages.sh: the installed packages are not the pinned set (- pinned, + installed):" >&2
-        cat /opt/kingres-build/packages-diff.txt >&2
+        cat "${bdir}/packages-diff.txt" >&2
         die "the builder is not the pinned one: the base image of ${target} (targets.txt) and its pin file disagree, or a dependency moved; make the pins again"
     fi
     echo "the installed packages are exactly the ${#pins[@]} pinned ones"
@@ -142,13 +167,13 @@ else
         dnf config-manager --set-disabled epel
         # What the install of rpmlint adds is logged, and no package that was there before (every build tool is) may
         # be replaced or removed by it: the list of name-version-release before must be a subset of the list after.
-        rpm -qa --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}\n' | sort >/opt/kingres-build/packages-before-epel.txt
+        rpm -qa --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}\n' | sort >${bdir}/packages-before-epel.txt
         dnf -y --setopt=install_weak_deps=False --enablerepo=epel install rpmlint
         dnf config-manager --set-disabled epel
-        rpm -qa --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}\n' | sort >/opt/kingres-build/packages-after-epel.txt
+        rpm -qa --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}\n' | sort >${bdir}/packages-after-epel.txt
         echo "packages the EPEL step added:"
-        comm -13 /opt/kingres-build/packages-before-epel.txt /opt/kingres-build/packages-after-epel.txt | sed 's/^/  /'
-        replaced="$(comm -23 /opt/kingres-build/packages-before-epel.txt /opt/kingres-build/packages-after-epel.txt)"
+        comm -13 ${bdir}/packages-before-epel.txt ${bdir}/packages-after-epel.txt | sed 's/^/  /'
+        replaced="$(comm -23 ${bdir}/packages-before-epel.txt ${bdir}/packages-after-epel.txt)"
         if [ -n "${replaced}" ]; then
             echo "builder-packages.sh: the EPEL step replaced or removed builder packages:" >&2
             printf '  %s\n' "${replaced}" >&2
@@ -163,7 +188,7 @@ fi
 # The compiler settings of the target, sourced by the Dockerfile before build.sh: the defaults of the target's compiler (gcc 11 on el9, 14 on el10,
 # 15 and 16 on Fedora).  Fedora needed -std=gnu17 while the extensions of KingresDB wrote "extern pg_noreturn void", which the C23 default of GCC 15
 # refuses on PostgreSQL 19; the source has "pg_noreturn extern void" since 150fb4cf2d, and the flag is gone.
-printf '# the default compiler settings of the target\n' >/opt/kingres-build/compiler-env.sh
+printf '# the default compiler settings of the target\n' >${bdir}/compiler-env.sh
 dnf clean all
 
 if [ -n "${record}" ]; then
