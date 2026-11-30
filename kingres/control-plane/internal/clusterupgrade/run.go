@@ -125,6 +125,8 @@ func (r *run) steps() []task.Step {
 	for i := range out {
 		inner, name := out[i].Run, out[i].Name
 		out[i].Run = func(ctx context.Context, env *task.Env) error {
+			// the real backend reads the run it serves (the target version, the servers) from the context: the methods of Cluster that take no input need it
+			ctx = WithInput(ctx, r.in)
 			if want, err := r.d.Cluster.PauseRequested(ctx); err == nil && want {
 				if err := r.d.Cluster.ClearPauseRequest(ctx); err != nil {
 					return fmt.Errorf("clearing the request to pause: %w", err)

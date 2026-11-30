@@ -13,6 +13,7 @@
 package clusterupgrade
 
 import (
+	"context"
 	"fmt"
 	"regexp"
 	"sort"
@@ -115,4 +116,18 @@ func RequestKey(taskID int64, position int, serverID string) string {
 		k = k[:96]
 	}
 	return strings.TrimRight(k, "-._+")
+}
+
+type inputKey struct{}
+
+// WithInput returns a context that carries the input of the run that makes the call. Every step of the run is given such a context, so a Cluster whose methods take no input
+// (the verify of a server, the clean of the store) still knows which release and which servers the run is about; it never reads them from anywhere else.
+func WithInput(ctx context.Context, in Input) context.Context {
+	return context.WithValue(ctx, inputKey{}, in)
+}
+
+// InputFrom returns the input of the run that makes the call.
+func InputFrom(ctx context.Context) (Input, bool) {
+	in, ok := ctx.Value(inputKey{}).(Input)
+	return in, ok
 }

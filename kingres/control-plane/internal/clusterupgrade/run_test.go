@@ -108,6 +108,9 @@ func TestAHappyRunDoesEveryStepInOrder(t *testing.T) {
 	if f.mixed {
 		t.Error("the state is still mixed")
 	}
+	if f.noInput != 0 {
+		t.Errorf("%d steps ran with a context that does not carry the input of the run", f.noInput)
+	}
 	if !strings.HasPrefix(got.Mark, "committed:0.3.0") {
 		t.Errorf("mark %q", got.Mark)
 	}

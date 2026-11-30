@@ -54,6 +54,12 @@ type Repo interface {
 	RequestPause(ctx context.Context) error
 	PausePending(ctx context.Context) (bool, error)
 	ClearPause(ctx context.Context) error
+	// RoutingRecord returns the values of the routing settings that the upgrade found and switched off (name -> old value), empty when none is recorded.
+	// RecordRouting writes them once: when a record exists it changes nothing and returns false (first writer wins, so a second run after a cancel never reads the 'off' it set
+	// itself as the old value). ClearRoutingRecord removes the record.
+	RoutingRecord(ctx context.Context) (map[string]string, error)
+	RecordRouting(ctx context.Context, old map[string]string) (bool, error)
+	ClearRoutingRecord(ctx context.Context) error
 	Settings(ctx context.Context) (Settings, *time.Time, string, error)
 	PutSettings(ctx context.Context, s Settings) error
 	MarkChecked(ctx context.Context, at time.Time, etag string) error
@@ -77,6 +83,7 @@ type MemRepo struct {
 	etag     string
 	releases map[string]ReleaseRec
 	keys     map[string]KeyRec
+	routing  map[string]string
 }
 
 // NewMemRepo returns an empty repository: the state none, the default settings.
@@ -104,6 +111,36 @@ func (m *MemRepo) ClearState(context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.state, m.target = "none", ""
+	return nil
+}
+
+func (m *MemRepo) RoutingRecord(context.Context) (map[string]string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := map[string]string{}
+	for k, v := range m.routing {
+		out[k] = v
+	}
+	return out, nil
+}
+
+func (m *MemRepo) RecordRouting(_ context.Context, old map[string]string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.routing) > 0 || len(old) == 0 {
+		return false, nil
+	}
+	m.routing = map[string]string{}
+	for k, v := range old {
+		m.routing[k] = v
+	}
+	return true, nil
+}
+
+func (m *MemRepo) ClearRoutingRecord(context.Context) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.routing = nil
 	return nil
 }
 
@@ -253,6 +290,47 @@ func (p PGRepo) PausePending(ctx context.Context) (bool, error) {
 
 func (p PGRepo) ClearPause(ctx context.Context) error {
 	_, err := p.DB.Exec(ctx, `UPDATE kingres_cp.cluster_upgrade_state SET pause_requested = false`)
+	return err
+}
+
+func (p PGRepo) RoutingRecord(ctx context.Context) (map[string]string, error) {
+	rows, err := p.DB.Query(ctx, `SELECT name, old_value FROM kingres_cp.upgrade_routing_record`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var k, v string
+		if err := rows.Scan(&k, &v); err != nil {
+			return nil, err
+		}
+		out[k] = v
+	}
+	return out, rows.Err()
+}
+
+// RecordRouting writes the record only when there is none: the insert is one statement that selects nothing when a row exists, so two writers cannot both record.
+func (p PGRepo) RecordRouting(ctx context.Context, old map[string]string) (bool, error) {
+	if len(old) == 0 {
+		return false, nil
+	}
+	names, values := make([]string, 0, len(old)), make([]string, 0, len(old))
+	for k, v := range old {
+		names, values = append(names, k), append(values, v)
+	}
+	tag, err := p.DB.Exec(ctx, `WITH l AS (SELECT kingres_cp.lock_operations())
+		INSERT INTO kingres_cp.upgrade_routing_record (name, old_value)
+		SELECT n, v FROM unnest($1::text[], $2::text[]) AS t(n, v), l
+		WHERE NOT EXISTS (SELECT 1 FROM kingres_cp.upgrade_routing_record)`, names, values)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
+func (p PGRepo) ClearRoutingRecord(ctx context.Context) error {
+	_, err := p.DB.Exec(ctx, `DELETE FROM kingres_cp.upgrade_routing_record`)
 	return err
 }
 

@@ -19,6 +19,8 @@ import (
 type fake struct {
 	mu  sync.Mutex
 	log []string
+	// noInput counts the steps that were given a context without the input of the run.
+	noInput int
 
 	checks     []Check
 	preErr     error
@@ -207,9 +209,12 @@ func (f *fake) Observe(_ context.Context, s Server) (Health, error) {
 	return h, nil
 }
 
-func (f *fake) PauseRequested(context.Context) (bool, error) {
+func (f *fake) PauseRequested(ctx context.Context) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if in, ok := InputFrom(ctx); !ok || in.Version == "" {
+		f.noInput++
+	}
 	return f.pause, nil
 }
 
