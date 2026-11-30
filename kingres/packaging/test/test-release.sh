@@ -536,6 +536,10 @@ check "the notes carry both commits" bash -c "grep -q '${c18}' '${out1}/RELEASE-
 check "the notes carry both PostgreSQL versions" grep -q "PostgreSQL 18.7 and 19.0" "${out1}/RELEASE-NOTES.md"
 check "no placeholder is left in the notes" bash -c "! grep -q '@[A-Z0-9_]*@' '${out1}/RELEASE-NOTES.md'"
 check "the notes carry the checks table" grep -q "| 19 | package-deb | pass |" "${out1}/RELEASE-NOTES.md"
+# the real template of the release notes (the test repository has its own): it says the checksums are signed and how to check them
+tpl="${pkg}/../docs/release-notes-template.md"
+check "the release-notes template tells how to check the signed checksums (kingres-verify release verify, the note, VERIFIED, the key from the verifier README)" bash -c 'grep -q "kingres-verify release verify --sums kingres-SHA256SUMS --note kingres-SHA256SUMS.note" "$1" && grep -q VERIFIED "$1" && grep -q "The release key" "$1" && grep -q "kingres/verifier/README.md" "$1"' _ "${tpl}"
+check "the release-notes template no longer says the checksums are unsigned" bash -c '! grep -qi "not signed in this release" "$1"' _ "${tpl}"
 check_eq "the tag of pg18 is on kingres-18" "${c18}" "$(tg rev-parse 'kingres-0.1.0-pg18^{commit}')"
 check_eq "the tag of pg19 is on kingres-19" "${c19}" "$(tg rev-parse 'kingres-0.1.0-pg19^{commit}')"
 check "the tags are annotated" bash -c "[ \"\$(git -c safe.directory='*' -C '${repo}' cat-file -t kingres-0.1.0-pg18)\" = tag ]"

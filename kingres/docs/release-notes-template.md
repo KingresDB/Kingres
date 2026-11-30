@@ -36,7 +36,15 @@ The user guide is in `kingres/docs/guide/` of the tagged tree: start with `quick
 
 ## Verifying what you downloaded
 
-The checksums are not signed in this release unless the files say otherwise. To check that the files are the ones the tag describes, build from the tagged tree (`kingres/packaging/build/build.sh --rev <tag>`) and compare. The standalone ledger verifier is built from the same tag with `kingres/verifier/scripts/build-one.sh`; an auditor must not use a verifier that came from the cluster they check.
+The checksums of the packages and images of both majors are signed with the project's release key. `kingres-SHA256SUMS` lists the files by their plain names and `kingres-SHA256SUMS.note` is a signed note over it. Put the files you downloaded in one folder with those two and check them:
+
+```
+sha256sum -c --ignore-missing kingres-SHA256SUMS
+kingres-verify release verify --sums kingres-SHA256SUMS --note kingres-SHA256SUMS.note \
+    --key <the release key> --binary <a file you downloaded>
+```
+
+Look for `VERIFIED`. Take the release key from the project's documentation (`kingres/verifier/README.md` of the tagged tree, section "The release key"), not from this page, and use a `kingres-verify` built from the tag `@TAG18@` or `@TAG19@` (`kingres/verifier/scripts/build-one.sh`). The packages and images themselves are not signed; the note over their checksums is. The standalone ledger verifier is built the same way, and an auditor must not use a verifier that came from the cluster they check.
 
 ## Licence
 

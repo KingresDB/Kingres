@@ -14,6 +14,7 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ### Changed
 
+- **The release notes say the checksums are signed.** The section "Verifying what you downloaded" of `docs/release-notes-template.md` told that the checksums are not signed; it now gives the check with `kingres-verify release verify` and the release key from the verifier README, as the pages of 0.2.0 do, and `test-release.sh` asserts it.
 - **The release script checks the executable bit of the packaging scripts.** `packaging/release/release.sh` runs `packaging/test/test-modes.sh` on both release commits before anything is built and refuses the release, naming the files, when a `*.sh` file or Debian maintainer script of `kingres/packaging` is not committed as 100755; `packaging-modes` is a required check of the record of the final checks ([docs/dev/releases.md](docs/dev/releases.md)).
 - **The package tests always end with their summary.** A diagnostic read that fails (for example `watchdog.log` missing in a container) no longer ends `test-compose.sh`, `test-deb.sh`, `test-rpm.sh` or `test-image.sh` under `set -e`, and a test script that stops early prints its counts and the command that ended it.
 - **The extension registry validator is stricter for a withheld entry.** An entry with `withheld: true` is refused when it carries required settings, `workerSlots`, a preload library, `needsPreload`, versions or files. No entry of the registry changes.
