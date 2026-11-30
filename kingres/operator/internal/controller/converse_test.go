@@ -708,3 +708,41 @@ func TestFormedConditionFollowsACompleteFormationRecord(t *testing.T) {
 		t.Errorf("formed condition %+v", c)
 	}
 }
+
+// A server of the catalog that has no pod (the resource was made again with fewer servers over the
+// claims and the record of a deleted one; found on kind) is said so: the phase is Degraded and not
+// Scaling, the condition names the server and what a person does, and nothing is drained.
+func TestACatalogServerWithoutAPodIsReported(t *testing.T) {
+	l := formedCluster(t, 4, nil)
+	kc := l.get()
+	kc.Spec.Servers = 3
+	if err := l.c.Update(context.Background(), kc); err != nil {
+		t.Fatal(err)
+	}
+	// The StatefulSet is already at 3 (an earlier scale-down lowered it), but the dead server stays listed.
+	l.setReplicas(3)
+	l.f.Catalog[id(3)] = "dead"
+	for i := 0; i < 3; i++ {
+		l.reconcile()
+	}
+	kc = l.get()
+	if kc.Status.Phase != v1.PhaseDegraded {
+		t.Errorf("phase %s", kc.Status.Phase)
+	}
+	if c := cond(kc, v1.ConditionProgressing); c == nil || c.Reason != "ServerWithoutPod" || !strings.Contains(c.Message, "kdb-3") {
+		t.Errorf("progressing %+v", c)
+	}
+	if len(l.f.Drains) != 0 || len(l.f.Removed) != 0 {
+		t.Errorf("the operator drained or removed it: %v %v", l.f.Drains, l.f.Removed)
+	}
+}
+
+func (l *live) setReplicas(n int32) {
+	l.t.Helper()
+	var s appsv1.StatefulSet
+	l.mustGet("kdb", &s)
+	s.Spec.Replicas = &n
+	if err := l.c.Update(context.Background(), &s); err != nil {
+		l.t.Fatal(err)
+	}
+}

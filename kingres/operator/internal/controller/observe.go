@@ -475,8 +475,12 @@ func (r *Reconciler) setPhase(kc *v1.KingresCluster, o *observation) {
 		st.Phase = v1.PhaseBlocked
 	case updateRunning(kc):
 		st.Phase = v1.PhaseUpdating
-	case st.Scale.Phase != "" || len(o.servers) != int(kc.Spec.Servers) || o.replicas != int(kc.Spec.Servers):
+	case st.Scale.Phase != "" || len(o.servers) < int(kc.Spec.Servers) || o.replicas != int(kc.Spec.Servers):
 		st.Phase = v1.PhaseScaling
+	case len(o.servers) > int(kc.Spec.Servers):
+		// A server of the catalog that has no pod (see scale): nothing is being scaled, the cluster
+		// is not whole and a person has to act.
+		st.Phase = v1.PhaseDegraded
 	case o.activity.Failover != "idle":
 		st.Phase = v1.PhaseDegraded // a failover that runs, waits for a person or failed
 	case o.activity.Rebalance != "idle":
@@ -508,6 +512,18 @@ func (r *Reconciler) scale(ctx context.Context, kc *v1.KingresCluster, cl Cluste
 		inCatalog[s.ID] = true
 	}
 	busy := o.busy || updateRunning(kc)
+
+	// A server in the catalog that has no pod slot (a pod above the replicas of the StatefulSet): it
+	// is dead or removed there and nothing in this operator may remove it (a dead server cannot be
+	// drained; failing it over is a person's decision, K1). Say so, and go on with the rest.
+	if st.Scale.Phase == "" {
+		for _, s := range o.servers {
+			if n := ordinalOf(kc.Name, s.ID); n >= o.replicas && n >= desired {
+				r.progress(ctx, kc, "ServerWithoutPod", fmt.Sprintf("the catalog lists %s (%s), which has no pod: kingresd does not remove it by itself; fail it over and remove it with the console or kingres-cli, or raise spec.servers", s.ID, s.Status))
+				break
+			}
+		}
+	}
 
 	// Scale up, and a server that left the cluster and is empty: the formation joins
 	// every pod below spec.servers that is not a member (13.1 step 5). It is held
