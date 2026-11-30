@@ -746,3 +746,45 @@ func (l *live) setReplicas(n int32) {
 		l.t.Fatal(err)
 	}
 }
+
+// A change that needs a restart is staged and the status says so: the pods that run an older
+// template than the StatefulSet make RestartRequired (found on kind: the condition was never set).
+func TestRestartRequiredWhenPodsRunAnOlderTemplate(t *testing.T) {
+	l := formedCluster(t, 3, nil)
+	var s appsv1.StatefulSet
+	l.mustGet("kdb", &s)
+	s.Status.UpdateRevision = "kdb-rev2"
+	if err := l.c.Status().Update(context.Background(), &s); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"kdb-0", "kdb-1", "kdb-2"} {
+		var p corev1.Pod
+		l.mustGet(n, &p)
+		p.Labels["controller-revision-hash"] = "kdb-rev1"
+		if err := l.c.Update(context.Background(), &p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l.reconcile()
+	if c := cond(l.get(), v1.ConditionRestartRequired); c == nil || c.Status != metav1.ConditionTrue || !strings.Contains(c.Message, "3 of 3") {
+		t.Fatalf("restart required %+v", c)
+	}
+	// A person restarts them: the new pods carry the new revision, and the condition goes.
+	for _, n := range []string{"kdb-0", "kdb-1", "kdb-2"} {
+		var p corev1.Pod
+		l.mustGet(n, &p)
+		p.Labels["controller-revision-hash"] = "kdb-rev2"
+		if err := l.c.Update(context.Background(), &p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l.reconcile()
+	if c := cond(l.get(), v1.ConditionRestartRequired); c != nil {
+		t.Errorf("the condition stays: %+v", c)
+	}
+	// And the operator restarted nothing.
+	var pods corev1.PodList
+	if err := l.c.List(context.Background(), &pods); err != nil || len(pods.Items) != 3 {
+		t.Errorf("pods %d %v", len(pods.Items), err)
+	}
+}

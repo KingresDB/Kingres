@@ -429,6 +429,7 @@ func (r *Reconciler) fillStatus(ctx context.Context, kc *v1.KingresCluster, o *o
 		msg = strings.Join(why, "; ")
 	}
 	r.setCondition(kc, v1.ConditionHealthy, cond(o.healthy), "Observed", msg)
+	r.restartRequired(ctx, kc)
 
 	if o.busy || st.Scale.Phase != "" || updateRunning(kc) {
 		r.progress(ctx, kc, "Busy", busyMessage(kc, o))
@@ -850,4 +851,32 @@ func allTransient(blockers []string) bool {
 		}
 	}
 	return true
+}
+
+// restartRequired says which pods run an older template than the StatefulSet has: a change of the
+// memory limit, the image or the extra environment is staged (K8) and the pods keep running until a
+// person restarts them. The operator never restarts one, so the condition is the only sign (found on
+// kind: it was never set).
+func (r *Reconciler) restartRequired(ctx context.Context, kc *v1.KingresCluster) {
+	var s appsv1.StatefulSet
+	if err := r.reader().Get(ctx, client.ObjectKey{Namespace: kc.Namespace, Name: kc.Name}, &s); err != nil || s.Status.UpdateRevision == "" {
+		meta.RemoveStatusCondition(&kc.Status.Conditions, v1.ConditionRestartRequired)
+		return
+	}
+	var l corev1.PodList
+	if err := r.List(ctx, &l, client.InNamespace(kc.Namespace), client.MatchingLabels(builder.SelectorLabels(kc.Name))); err != nil {
+		return
+	}
+	stale := 0
+	for _, p := range l.Items {
+		if h := p.Labels["controller-revision-hash"]; h != "" && h != s.Status.UpdateRevision {
+			stale++
+		}
+	}
+	if stale == 0 {
+		meta.RemoveStatusCondition(&kc.Status.Conditions, v1.ConditionRestartRequired)
+		return
+	}
+	r.setCondition(kc, v1.ConditionRestartRequired, metav1.ConditionTrue, "OlderTemplate",
+		fmt.Sprintf("%d of %d pods run an older template than the StatefulSet (a staged change of the memory limit, the image or the environment): restart them one at a time by the manual procedure of the guide, the operator never restarts a pod (K8)", stale, len(l.Items)))
 }
