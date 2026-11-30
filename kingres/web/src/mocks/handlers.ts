@@ -2587,6 +2587,13 @@ export function createHandlers(): HttpHandler[] {
       )
     },
     getTask: (c) => ok(requireTask(c.s, num(c, 'taskId')).task),
+    resumeTask: (c) => {
+      const rec = requireTask(c.s, num(c, 'taskId'))
+      if (rec.task.kind !== 'preload.update') throw problem('unsupported_operation')
+      if (rec.task.state !== 'paused') throw problem('operation_in_progress')
+      rec.task.state = 'running'
+      return ok(rec.task)
+    },
     cancelTask: (c) => {
       settleStop(c.s)
       const rec = requireTask(c.s, num(c, 'taskId'))

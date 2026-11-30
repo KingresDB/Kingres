@@ -162,7 +162,7 @@ func TestPreloadChangeWhileStandbysAreBeingCopied(t *testing.T) {
 // REGRESSION: a second standby for every group is copied from servers that hold data while the list changes (the copy begins AFTER the request was accepted, so
 // the guard of the request cannot see it): the write of the list meets directories that are being copied (the write used to fail there, and the task ended
 // retryable:false), and the standby that comes up with the list of the moment its configuration was rendered is found by the read back and restarted.
-// The task ends done, or is paused naming a copy that outlasts the wait; after the copy (a paused task is cancelled and the request repeated) every instance of
+// The task ends done, or is paused naming a copy that outlasts the wait; after the copy (a paused task is resumed) every instance of
 // every server runs the new list, and no step ended retryable:false.
 func TestPreloadChangeDuringTheCopyOfAStandby(t *testing.T) {
 	if os.Getenv("KINGRES_TEST_REAL_EXTENSIONS") == "" {
@@ -248,13 +248,8 @@ func TestPreloadChangeDuringTheCopyOfAStandby(t *testing.T) {
 			t.Errorf("the pause does not name the instance: %q", d)
 		}
 		waitStandbysFor(t, c, 2, 10*time.Minute)
-		leader.Expect(202, "POST", fmt.Sprintf("/tasks/%v/cancel", id), nil)
-		leader.WaitTask(id, 2*time.Minute)
-		st, b := leader.Do("PUT", "/cluster/preload", request, nil)
-		if st != 202 {
-			t.Fatalf("the repeated request: %d %v", st, b)
-		}
-		id = clustertest.TaskID(b)
+		// The task goes on from where it paused (resumeTask).
+		leader.Expect(200, "POST", fmt.Sprintf("/tasks/%v/resume", id), nil)
 		task = settledTask(t, leader, id, 10*time.Minute)
 		lg("repeated task: %v %v", task["state"], task["error"])
 		if task["state"] == "failed" {

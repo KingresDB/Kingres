@@ -44,6 +44,9 @@ type PreloadInstance struct {
 	// LoadedKnown says that Loaded (shared_preload_libraries as the instance runs it) could be read.
 	LoadedKnown bool     `json:"loadedKnown"`
 	Loaded      []string `json:"loaded"`
+	// Held says why a preload change must not start or restart this instance: "operator" (an operator stopped it on purpose) or "service" (the service of its
+	// server is being stopped). Empty: it may be restarted.
+	Held string `json:"held,omitempty"`
 }
 
 // PreloadInstances is the answer of the internal call POST /preload/instances.
@@ -76,6 +79,7 @@ type preloadInst struct {
 	Configured  []string
 	LoadedKnown bool
 	Loaded      []string
+	Held        string
 }
 
 func (v preloadInst) key() string { return fmt.Sprintf("%s/%d", v.Server, v.Port) }
@@ -169,6 +173,7 @@ func (o *Ops) localPreloadInstances(ctx context.Context) ([]PreloadInstance, err
 			pi.Role = "standby"
 		}
 		pi.Copying = li.Unfinished || m.CopyInProgress(li.ID)
+		pi.Held = o.heldReason(m.ServiceStopping(), li.Role.Writable())
 		if libs, present, err := m.ManagedPreload(li.ID); err == nil && present {
 			pi.HasConfig, pi.Configured = true, libs
 		}
@@ -258,7 +263,7 @@ func (o *Ops) preloadCluster(ctx context.Context, servers []string, states map[s
 		}
 		read[s] = true
 		for _, pi := range list {
-			in := preloadInst{Server: s, ID: pi.ID, Port: pi.Port, Role: pi.Role, Group: pi.Group, HasConfig: pi.HasConfig, Configured: pi.Configured, LoadedKnown: pi.LoadedKnown, Loaded: pi.Loaded}
+			in := preloadInst{Server: s, ID: pi.ID, Port: pi.Port, Role: pi.Role, Group: pi.Group, HasConfig: pi.HasConfig, Configured: pi.Configured, LoadedKnown: pi.LoadedKnown, Loaded: pi.Loaded, Held: pi.Held}
 			switch {
 			case pi.Copying:
 				in.State = instCopying
@@ -448,6 +453,14 @@ func (o *Ops) stepPreloadRead(ctx context.Context, env *task.Env) error {
 				view = o.preloadCluster(ctx, servers, nil)
 			}
 		}
+		if p.Restart {
+			// An instance that an operator stopped on purpose, or whose server is being stopped, is never started by this task: it pauses and names it.
+			for _, in := range view.Instances {
+				if in.Held != "" && behindOf(in, p.Effective) {
+					return task.Pause(heldText(in) + ". The list is written and recorded everywhere. Start the instance (or let the service start) and resume the task, or leave it stopped and cancel the task.")
+				}
+			}
+		}
 		if p.Restart && len(view.Unreadable) == 0 {
 			restarted, err := o.restartBehind(ctx, env, p, view)
 			if err != nil {
@@ -466,7 +479,7 @@ func (o *Ops) stepPreloadRead(ctx context.Context, env *task.Env) error {
 			}
 			if len(copying) > 0 {
 				if time.Now().After(deadline) {
-					return task.Pause(fmt.Sprintf("The list is written and recorded everywhere; %s is still being copied, so it has not been read back. When the copy has finished, cancel this task and send the same request again: the read back then restarts the instance if it came up with the old list.", copying[0].label()))
+					return task.Pause(fmt.Sprintf("The list is written and recorded everywhere; %s is still being copied, so it has not been read back. When the copy has finished, resume the task (POST /api/v1/tasks/{id}/resume, or cancel it and send the same request again): the read back then restarts the instance if it came up with the old list.", copying[0].label()))
 				}
 				_ = env.SetDetail(ctx, fmt.Sprintf("Waiting for the copy of %s.", copying[0].label()))
 				select {
@@ -491,7 +504,7 @@ func (o *Ops) restartBehind(ctx context.Context, env *task.Env, p preloadParams,
 	var set []extregistry.Instance
 	byKey := map[string]preloadInst{}
 	for _, in := range view.Instances {
-		if in.Port == 0 || (in.State != instStopped && !(in.State == instRunning && in.LoadedKnown && !equalLists(in.Loaded, p.Effective))) {
+		if in.Held != "" || !behindOf(in, p.Effective) {
 			continue
 		}
 		if in.State == instStopped && !in.HasConfig {
@@ -583,4 +596,33 @@ func (g *preloadGrace) observe(now []string) map[string]bool {
 	}
 	g.seen = next
 	return out
+}
+
+// heldReason says why a preload change must leave an instance of this server as it is: the service is being stopped (nothing is started behind the stop), or an
+// operator stopped the server's primaries on purpose (the lifecycle state of the server; an instance stopped that way stays stopped until the operator starts it).
+func (o *Ops) heldReason(serviceStopping, primary bool) string {
+	if serviceStopping {
+		return "service"
+	}
+	if primary {
+		o.life.mu.Lock()
+		defer o.life.mu.Unlock()
+		if o.life.mem == StateStopped {
+			return "operator"
+		}
+	}
+	return ""
+}
+
+// heldText is the reason of a held instance in the words of the pause.
+func heldText(in preloadInst) string {
+	if in.Held == "operator" {
+		return fmt.Sprintf("%s was stopped on purpose by an operator, so the task does not start it", in.label())
+	}
+	return fmt.Sprintf("the service of server %s is being stopped, so the task does not restart %s", in.Server, in.label())
+}
+
+// behindOf says that the instance has to be restarted for the list: it does not run, or it runs another list than eff.
+func behindOf(in preloadInst, eff []string) bool {
+	return in.Port != 0 && (in.State == instStopped || (in.State == instRunning && in.LoadedKnown && !equalLists(in.Loaded, eff)))
 }

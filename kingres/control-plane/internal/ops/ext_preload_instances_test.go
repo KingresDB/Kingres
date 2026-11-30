@@ -380,3 +380,91 @@ func TestPreloadDiffersAlertLooksAtEveryInstance(t *testing.T) {
 		t.Errorf("after the restart: %q", got)
 	}
 }
+
+// An instance that an operator stopped on purpose, and an instance whose server's service is being stopped, are never started by the read back: the task pauses and
+// names it (and nothing was restarted for it). An instance that merely does not run is started.
+func TestReadBackDoesNotStartWhatAnOperatorStoppedOrWhatTheServiceStops(t *testing.T) {
+	for name, tc := range map[string]struct {
+		in   PreloadInstance
+		want string
+	}{
+		"operator": {PreloadInstance{ID: 100, Port: 6001, Role: "standby", Group: 1, Running: false, HasConfig: true, Configured: oldList, Held: "operator"}, "stopped on purpose"},
+		"service":  {PreloadInstance{ID: 100, Port: 6001, Role: "standby", Group: 1, Running: true, HasConfig: true, Configured: oldList, LoadedKnown: true, Loaded: oldList, Held: "service"}, "being stopped"},
+	} {
+		c := preloadCluster(t, "a", "b")
+		in := tc.in
+		withInstances(c, &in)
+		task1, err := c.preloadIn(t, []string{"fxlib", "fxlib2"}, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := c.run(t, KindPreloadUpdate, "cluster", "preload", task1)
+		if got.State != task.Paused {
+			t.Fatalf("%s: the task is %s, want paused: %+v", name, got.State, got.Error)
+		}
+		if !strings.Contains(got.Detail, "instance 100") || !strings.Contains(got.Detail, tc.want) {
+			t.Errorf("%s: the pause does not name the instance and the reason: %q", name, got.Detail)
+		}
+		if countLog(c, "restart a 100") != 0 {
+			t.Errorf("%s: the held instance was restarted: %v", name, c.log)
+		}
+	}
+	// the same instance, stopped and not held (it crashed): it is started by the read back
+	c := preloadCluster(t, "a", "b")
+	withInstances(c, &PreloadInstance{ID: 100, Port: 6001, Role: "standby", Group: 1, Running: false, HasConfig: true, Configured: oldList})
+	in, _ := c.preloadIn(t, []string{"fxlib", "fxlib2"}, true)
+	if got := c.run(t, KindPreloadUpdate, "cluster", "preload", in); got.State != task.Done || countLog(c, "restart a 100") != 1 {
+		t.Fatalf("%s %+v %v", got.State, got.Error, c.log)
+	}
+}
+
+func TestHeldReason(t *testing.T) {
+	o := &Ops{}
+	if r := o.heldReason(false, true); r != "" {
+		t.Errorf("a running server: %q", r)
+	}
+	o.life.set(StateStopped, true)
+	if r := o.heldReason(false, true); r != "operator" {
+		t.Errorf("the primaries of a server that an operator stopped: %q", r)
+	}
+	if r := o.heldReason(false, false); r != "" {
+		t.Errorf("a standby is not held by the stop of the server's primaries: %q", r)
+	}
+	if r := o.heldReason(true, false); r != "service" {
+		t.Errorf("a service that stops holds every instance: %q", r)
+	}
+}
+
+// A paused preload task is resumed by resumeTask and goes on from where it paused; another kind and a task that is not paused are refused.
+func TestResumeTaskContinuesAPausedPreloadChange(t *testing.T) {
+	c := preloadCluster(t, "a", "b")
+	in, _ := c.preloadIn(t, []string{"fxlib", "fxlib2"}, true)
+	hazard := true
+	for _, o := range c.ops {
+		o.preloadFailoverOverride = func(context.Context) (string, error) {
+			if hazard {
+				return "server.failover", nil
+			}
+			return "", nil
+		}
+	}
+	tk, _ := c.engine.Submit(context.Background(), KindPreloadUpdate, task.Subject{Type: "cluster", ID: "preload"}, in, "admin")
+	if got := runTask(t, c.engine, tk.ID); got.State != task.Paused {
+		t.Fatalf("%s %+v", got.State, got.Error)
+	}
+	hazard = false
+	if _, err := c.leader().ResumeTask(context.Background(), tk.ID); err != nil {
+		t.Fatal(err)
+	}
+	c.leader().wg.Wait()
+	got, _ := c.engine.Get(context.Background(), tk.ID)
+	if got.State != task.Done {
+		t.Fatalf("after the resume: %s %+v", got.State, got.Error)
+	}
+	_, err := c.leader().ResumeTask(context.Background(), tk.ID)
+	wantCode(t, err, problem.OperationInProgress)
+	// another kind of task
+	other, _ := c.engine.Submit(context.Background(), KindPreloadCheck, task.Subject{Type: "cluster", ID: "preload"}, in, "admin")
+	_, err = c.leader().ResumeTask(context.Background(), other.ID)
+	wantCode(t, err, problem.UnsupportedOp)
+}

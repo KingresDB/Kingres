@@ -45,6 +45,7 @@ func (s *Server) opsHandlers() map[string]handlerFunc {
 		"executeQuery":              s.executeQuery,
 		"cancelStatement":           s.cancelStatement,
 		"cancelTask":                s.cancelTask,
+		"resumeTask":                s.resumeTask,
 		"restartThisServerInstance": s.restartThisServerInstance,
 		"updateClusterSettings":     s.updateClusterSettings,
 		"resetAutoFailoverCounter":  s.resetAutoFailoverCounter,
@@ -771,5 +772,27 @@ func (s *Server) resetAutoFailoverCounter(c *call, w http.ResponseWriter, r *htt
 		return s.storeProblem(r, err, "")
 	}
 	s.writeJSON(w, r, http.StatusOK, out)
+	return nil
+}
+
+// resumeTask is resumeTask (contract 0.39.0, a placeholder number): a paused change of the preload list goes on.
+func (s *Server) resumeTask(_ *call, w http.ResponseWriter, r *http.Request) error {
+	o, err := s.needOps()
+	if err != nil {
+		return err
+	}
+	pp := newParams(r)
+	id := pp.pathInt64("taskId")
+	if p := pp.err(); p != nil {
+		return p
+	}
+	if _, err := o.ResumeTask(r.Context(), id); err != nil {
+		return s.taskProblem(r, err)
+	}
+	t, err := s.deps.Store.Task(r.Context(), id)
+	if err != nil {
+		return s.storeProblem(r, err, "No such task.")
+	}
+	s.writeJSON(w, r, http.StatusOK, withCancelGuard(t))
 	return nil
 }

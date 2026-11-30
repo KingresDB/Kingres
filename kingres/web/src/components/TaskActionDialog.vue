@@ -97,6 +97,20 @@ const shownTask = computed(
   () => (wasCancelled.value ? afterCancel.value : null) ?? action.task.value,
 )
 
+async function resumeTask(): Promise<void> {
+  const t = action.task.value
+  if (!t) return
+  cancelling.value = true
+  cancelError.value = null
+  try {
+    await endpoints.resumeTask(t.id)
+  } catch (e) {
+    cancelError.value = e
+  } finally {
+    cancelling.value = false
+  }
+}
+
 async function cancelTask(): Promise<void> {
   const t = action.task.value
   if (!t) return
@@ -189,6 +203,19 @@ async function confirm(): Promise<void> {
           {{ confirmLabel }}
         </button>
       </template>
+      <GateButton
+        v-if="
+          started &&
+          action.task.value?.state === 'paused' &&
+          action.task.value?.kind === 'preload.update'
+        "
+        op="resumeTask"
+        data-testid="resume-task"
+        :disabled="cancelling"
+        @click="resumeTask"
+      >
+        Resume the task
+      </GateButton>
       <GateButton
         v-if="started && canCancel"
         op="cancelTask"

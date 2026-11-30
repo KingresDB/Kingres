@@ -418,7 +418,7 @@ Tag `Extensions`: fourteen operations for phase 15 (`kingres/docs/design/extensi
 ### 0.39.0
 
 **Placeholder number** (revision written by the branch `preload-standby`; the coordinator renumbers it at landing). Full fix of the standby/preload race: the preload list is read and shown for every instance, not only the primary instance of each server. Summary for the panel:
-0 operations added (192 operations, 153 paths); one schema added, one member added to an existing schema; **no change that is not additive**.
+1 operation added (193 operations, 154 paths): `resumeTask`; one schema added, one member added to an existing schema; **no change that is not additive**.
 
 #### Breaking
 
@@ -426,6 +426,7 @@ None.
 
 #### Additive
 
+- Tag `Tasks` has `resumeTask` (`POST /tasks/{taskId}/resume`, `kingres_ops`, audit action `resumeTask`): a paused `preload.update` goes on (409 `operation_in_progress`, 422 `unsupported_operation` for another kind).
 - `PreloadServerState.instances` (always present, may be empty): `PreloadInstanceState` for every instance of the server (`instanceId`, `role`, `shardGroupId`, `state` of `running`, `stopped`, `copying`, `unknown`, `configured`, `running` (null when the instance does not run), `pendingRestart`), the ones that are behind first. `PreloadServerState.differs` is true when ANY instance of the server has or runs another list than the cluster's.
 - `setPreloadLibraries` answers 409 `operation_in_progress` while a standby is being created or rebuilt, and its step `Read back` covers every instance (it restarts an instance that runs another list, waits for a copy, and pauses the task naming the instance when the wait is over). The alert `preloadDiffers` is raised for an instance (subject `server:<id>|aspect:instance:<n>`) whose file or running list differs from the record.
 
