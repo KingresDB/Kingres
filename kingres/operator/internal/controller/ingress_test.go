@@ -5,6 +5,7 @@ package controller
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -185,5 +186,34 @@ func TestAForeignIngressDoesNotStopTheScaleDown(t *testing.T) {
 	l.mustGet("kdb-ca-bundle", &got)
 	if string(got.Data["x"]) != "y" {
 		t.Errorf("the foreign Secret was changed")
+	}
+}
+
+// The chart without ingress.enabled gives no verb on Ingresses. A resource that asks for an Ingress
+// then has its own condition and goes on (found on kind: the whole resource was Blocked with a
+// message about Secrets), and a running scale-down still finishes.
+func TestIngressAskedWithoutTheRightIsAConditionOfItsOwn(t *testing.T) {
+	l := fourServerCluster(t, withIngress("nginx"))
+	l.f.DrainTicks = 0
+	l.wrap(interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*networkingv1.Ingress); ok {
+				return apierrors.NewForbidden(schema.GroupResource{Group: "networking.k8s.io", Resource: "ingresses"}, key.Name, nil)
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
+	for i := 0; i < 10 && l.replicas() != 3; i++ {
+		l.reconcile()
+	}
+	kc := l.get()
+	if c := cond(kc, v1.ConditionConsoleBlocked); c == nil || c.Status != metav1.ConditionTrue || c.Reason != "NotAllowed" || !strings.Contains(c.Message, "ingress.enabled=true") {
+		t.Errorf("console condition %+v", c)
+	}
+	if meta.IsStatusConditionTrue(kc.Status.Conditions, v1.ConditionBlocked) {
+		t.Errorf("the whole resource is blocked")
+	}
+	if l.replicas() != 3 {
+		t.Errorf("the scale-down did not finish: replicas %d", l.replicas())
 	}
 }

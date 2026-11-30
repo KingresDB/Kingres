@@ -9,6 +9,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -31,7 +32,18 @@ func specIngress(o client.Object) any {
 // calls must not be reachable from outside. When the Ingress is switched off, an
 // Ingress that the operator made is deleted; one that is not its own never is (K13).
 func (r *Reconciler) ensureIngress(ctx context.Context, kc *v1.KingresCluster) error {
-	return r.soft(kc, v1.ConditionConsoleBlocked, r.consoleIngress(ctx, kc))
+	err := r.consoleIngress(ctx, kc)
+	if apierrors.IsForbidden(err) {
+		// The chart was installed without ingress.enabled: the operator has no verb on Ingresses. The
+		// console Ingress is the only thing that is missing, so say so and let the pass go on (found
+		// on kind: the whole resource was Blocked with a message about Secrets).
+		if !meta.IsStatusConditionTrue(kc.Status.Conditions, v1.ConditionConsoleBlocked) {
+			r.event(kc, corev1.EventTypeWarning, v1.ConditionConsoleBlocked, "the operator may not manage Ingresses")
+		}
+		r.setCondition(kc, v1.ConditionConsoleBlocked, metav1.ConditionTrue, "NotAllowed", "the console Ingress is not made: the operator may not manage Ingresses; install or upgrade the operator chart with ingress.enabled=true ("+err.Error()+")")
+		return nil
+	}
+	return r.soft(kc, v1.ConditionConsoleBlocked, err)
 }
 
 func (r *Reconciler) consoleIngress(ctx context.Context, kc *v1.KingresCluster) error {
