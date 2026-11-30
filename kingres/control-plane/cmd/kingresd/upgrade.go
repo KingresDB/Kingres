@@ -386,6 +386,8 @@ func newUpgradeParts(configFile, dataDir, serverHost, version string, log *slog.
 	p.svc = &upgradesvc.Service{Repo: repo, Topo: upgradebackend.Topology{Members: mem, Peers: peers, Repo: repo}, Tasks: tasks, Source: gh, Restore: restoreOf(fo),
 		Keys: upgradebackend.Keys{Members: mem, Peers: peers}, Planner: planner, Uploads: &upgradesvc.Uploads{Root: filepath.Join(storeDir, "uploads")}, Store: store}
 	p.svc.WireUploads()
+	p.svc.FinalCheck = obs.Consistency
+	p.svc.RestoreRouting = p.cluster.RestoreRouting
 	p.svc.Clean = upgradebackend.Cleaner{Members: mem, Peers: peers, Repo: repo}.Clean
 	return p
 }

@@ -82,6 +82,10 @@ type Service struct {
 	Restore func(ctx context.Context, actor string) (task.Task, error)
 	// Clean has the servers other than the one that runs the job remove the releases that keep says no unfinished task uses (nil: the stores of the other servers are not cleaned).
 	Clean func(ctx context.Context, keep func(version string, major int) bool) error
+	// FinalCheck is the final check of the run, for a clear by hand: the servers that are left out are not asked (nil: no check, for tests).
+	FinalCheck func(ctx context.Context, target string, left []string) error
+	// RestoreRouting sets the recorded routing settings back and clears the record (nil: nothing is recorded, for tests).
+	RestoreRouting func(ctx context.Context) error
 }
 
 var versionRE = regexp.MustCompile(`^(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})$`)
@@ -428,6 +432,12 @@ func (s *Service) Clear(ctx context.Context, req ClearRequest) (Status, error) {
 	if st != "mixed" {
 		return s.Status(ctx)
 	}
+	// A run that is unfinished still has steps to do (the migration, the extensions): clearing the state under it would lift the exclusion while it goes on.
+	if t, err := s.Tasks.Unfinished(ctx, clusterupgrade.Kind); err != nil {
+		return Status{}, err
+	} else if t != nil {
+		return Status{}, problem.New(problem.UpgradeInProgress, fmt.Sprintf("The upgrade of task %d is unfinished: let it finish or cancel it first.", t.ID))
+	}
 	servers, err := s.Topo.Servers(ctx)
 	if err != nil {
 		return Status{}, err
@@ -447,6 +457,12 @@ func (s *Service) Clear(ctx context.Context, req ClearRequest) (Status, error) {
 		for _, n := range req.Servers {
 			left[n] = true
 		}
+		// a server that answers is not left out: it is upgraded or the run is resumed
+		for _, x := range servers {
+			if left[x.ID] && x.Version != "" {
+				return Status{}, problem.New(problem.UpgradeNotConsistent, "Server "+x.ID+" answers (it runs "+x.Version+"): only a server that is unreachable or no longer a member may be left out.")
+			}
+		}
 	}
 	var differ []string
 	for _, x := range servers {
@@ -460,6 +476,21 @@ func (s *Service) Clear(ctx context.Context, req ClearRequest) (Status, error) {
 	if len(differ) > 0 {
 		sort.Strings(differ)
 		return Status{}, problem.New(problem.UpgradeNotConsistent, "These servers do not run "+target+": "+strings.Join(differ, ", "))
+	}
+	if s.FinalCheck != nil {
+		var skip []string
+		for n := range left {
+			skip = append(skip, n)
+		}
+		sort.Strings(skip)
+		if err := s.FinalCheck(ctx, target, skip); err != nil {
+			return Status{}, problem.New(problem.UpgradeNotConsistent, "The final check does not pass: "+cut(err.Error(), 400))
+		}
+	}
+	if s.RestoreRouting != nil {
+		if err := s.RestoreRouting(ctx); err != nil {
+			return Status{}, problem.New(problem.UpgradeNotConsistent, "The routing settings cannot be set back: "+cut(err.Error(), 300))
+		}
 	}
 	if err := s.Repo.ClearState(ctx); err != nil {
 		return Status{}, err

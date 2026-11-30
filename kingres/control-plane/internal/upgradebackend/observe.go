@@ -204,12 +204,25 @@ func (o ClusterObserver) Health(ctx context.Context, server, target string) (clu
 // FinalCheck reads the whole cluster directly: every member at the target, check_cluster() clean in every database, every extension at the version of the release, every
 // instance and standby healthy. The error lists what is wrong.
 func (o ClusterObserver) FinalCheck(ctx context.Context, in clusterupgrade.Input) error {
+	return o.Consistency(ctx, in.Version, nil)
+}
+
+// Consistency is the final check of a version, without the servers named in skip (a clear by hand leaves out the servers that never return).
+func (o ClusterObserver) Consistency(ctx context.Context, version string, skip []string) error {
+	in := clusterupgrade.Input{Version: version}
+	left := map[string]bool{}
+	for _, s := range skip {
+		left[s] = true
+	}
 	var bad []string
 	members, err := o.Members.Servers(ctx)
 	if err != nil {
 		return err
 	}
 	for _, m := range members {
+		if left[m.ID] {
+			continue
+		}
 		h, err := o.Health(ctx, m.ID, in.Version)
 		switch {
 		case err != nil:

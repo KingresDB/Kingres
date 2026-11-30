@@ -284,7 +284,7 @@ func TestCheckingForReleasesAndTheSettings(t *testing.T) {
 }
 
 func TestClearingTheMixedState(t *testing.T) {
-	e, _, _, repo := upgradeEnv(t, "0.2.0")
+	e, svc, _, repo := upgradeEnv(t, "0.2.0")
 	admin := e.token(auth.RoleAdmin)
 	if err := repo.SetMixed(context.Background(), "0.3.0"); err != nil {
 		t.Fatal(err)
@@ -296,6 +296,7 @@ func TestClearingTheMixedState(t *testing.T) {
 	}
 	wantProblem(t, e.do(req{method: "POST", path: "/api/v1/upgrade/state/clear", body: map[string]any{"force": true}, bearer: admin}), 400, "validation_failed")
 	wantProblem(t, e.do(req{method: "POST", path: "/api/v1/upgrade/state/clear", body: map[string]any{"force": true, "confirm": "0.3.0", "servers": []string{"10.0.0.1"}}, bearer: admin}), 409, "upgrade_not_consistent")
+	svc.Topo = upTopo{version: ""} // now neither server answers: both may be left out
 	w := e.do(req{method: "POST", path: "/api/v1/upgrade/state/clear", body: map[string]any{"force": true, "confirm": "0.3.0", "servers": []string{"10.0.0.1", "10.0.0.2"}}, bearer: admin})
 	if w.Code != 200 || decode(t, w)["state"] != "none" {
 		t.Fatalf("%d %s", w.Code, w.Body.String())
