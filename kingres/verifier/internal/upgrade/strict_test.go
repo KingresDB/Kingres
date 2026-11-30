@@ -33,3 +33,18 @@ func TestDecodeRequestIsStrict(t *testing.T) {
 		}
 	}
 }
+
+// The decoder of the wire knows the field of the check and reads it byte for byte: the first cluster run found that the field was in the struct and not in the list of names,
+// which the tests that build a request in memory cannot see.
+func TestTheWireDecoderKnowsTheCheck(t *testing.T) {
+	r, err := DecodeRequest([]byte(`{"op":"verify","files":["a"],"check":true}`))
+	if err != nil || !r.Check || r.Op != "verify" {
+		t.Fatalf("%+v %v", r, err)
+	}
+	if _, err := DecodeRequest([]byte(`{"op":"verify","Check":true}`)); err == nil {
+		t.Error("a field name in another case was accepted")
+	}
+	if _, err := DecodeRequest([]byte(`{"op":"verify","check":true,"check":false}`)); err == nil {
+		t.Error("a name twice was accepted")
+	}
+}

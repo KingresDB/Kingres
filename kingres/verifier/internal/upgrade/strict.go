@@ -13,7 +13,7 @@ import (
 // requestFields are the exact names of the fields of a request. Go's decoder matches names without regard to case, which a strict reader must not:
 // the names are compared here, byte for byte, before the decoder fills the struct.
 var requestFields = map[string]bool{
-	"op": true, "request_key": true, "files": true, "sums": true, "note": true, "key": true, "endorsement": true, "statement": true, "fingerprint": true,
+	"op": true, "request_key": true, "files": true, "sums": true, "note": true, "key": true, "endorsement": true, "statement": true, "fingerprint": true, "check": true,
 }
 
 // DecodeRequest reads one request from body: a single JSON object, with field names that match exactly, no name twice, no unknown name, and nothing

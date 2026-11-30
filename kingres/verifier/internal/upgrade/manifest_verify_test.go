@@ -83,3 +83,22 @@ func TestTheManifestIsNeverInstalled(t *testing.T) {
 		t.Fatalf("%q", e.run.commands())
 	}
 }
+
+// The check and the manifest together, as the control plane asks: the set, the manifest last, and the package manager's check on the set (the manifest is never copied or
+// installed).
+func TestVerifyWithTheCheckAndTheManifest(t *testing.T) {
+	e := newEnv(t)
+	r, name := e.manifestRelease("0.2.0", manifestFor("0.2.0"))
+	req, fs := e.req(OpVerify, "", r, debName, name)
+	req.Check = true
+	resp := e.h.Handle(context.Background(), Peer{UID: serviceUID}, req, fs)
+	mustCode(t, resp, CodeOK)
+	if e.run.installCalls() != 0 {
+		t.Fatalf("the check installed: %q", e.run.commands())
+	}
+	for _, c := range e.run.commands() {
+		if strings.Contains(c, name) {
+			t.Errorf("the manifest was given to the package manager: %q", c)
+		}
+	}
+}
