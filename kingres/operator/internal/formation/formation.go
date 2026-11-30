@@ -527,6 +527,12 @@ func (f *Former) addServer(ctx context.Context, leader int, bearer string, i int
 	if err != nil {
 		return fmt.Errorf("reading the setup state of %s: %w", id, err)
 	}
+	if t := st.SetupTask; t != nil && (t.State == "running" || t.State == "pending") {
+		// A join of this server is under way (the task of an earlier pass did not end in time): the
+		// server serves another certificate now, so the pins would differ. Nothing is sent; wait for
+		// the task. (Found on kind: a PinMismatch right after every join.)
+		return fmt.Errorf("%w: the join of %s is under way", ErrNotReady, id)
+	}
 	pinB := NormalizePin(st.InternalFingerprint)
 	if pinA == "" || pinB == "" || pinA != pinB {
 		return fmt.Errorf("server %s: %w", id, ErrPinMismatch)

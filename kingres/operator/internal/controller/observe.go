@@ -585,6 +585,12 @@ func (r *Reconciler) scaleDown(ctx context.Context, kc *v1.KingresCluster, cl Cl
 			r.progress(ctx, kc, "ScalePreviewFailed", err.Error())
 			return RequeueWaiting, nil
 		}
+		if !pv.LocalData && len(pv.Blockers) > 0 && allTransient(pv.Blockers) {
+			// A standby that is still being built (found on kind, right after a join) is not a reason
+			// for a person to act: say so and look again.
+			r.progress(ctx, kc, "ScaleWaiting", fmt.Sprintf("the scale-down of %s waits: %s", server, strings.Join(pv.Blockers, "; ")))
+			return RequeueWaiting, nil
+		}
 		if !pv.CanDrain || len(pv.Blockers) > 0 || pv.LocalData {
 			why := append([]string(nil), pv.Blockers...)
 			if pv.LocalData {
@@ -809,4 +815,17 @@ func (r *Reconciler) togglePDB(ctx context.Context, kc *v1.KingresCluster, o *ob
 func apiRefusal(err error) bool {
 	var ae *kingres.APIError
 	return errors.As(err, &ae) && (ae.Status == http.StatusConflict || ae.Status == http.StatusUnprocessableEntity)
+}
+
+// allTransient is true when every blocker of a drain preview is one that goes away by itself: a
+// shard group that has fewer healthy standbys than the replica count, which the reconcile of the
+// standbys repairs (after a join, a failover or a rebuild). The others (the last server, the map
+// group, replicas that cannot be kept, a pinned schema) need a person.
+func allTransient(blockers []string) bool {
+	for _, b := range blockers {
+		if !strings.HasPrefix(b, "group_degraded") {
+			return false
+		}
+	}
+	return true
 }

@@ -72,6 +72,8 @@ type Fake struct {
 	RemoveErr        error
 	OperatorPassword string // the password of the operator account; empty is the default of NewFake
 	PasswordErr      error
+	// JoinStays keeps a running setup task running across reads (a join that takes long).
+	JoinStays map[string]bool
 	// NothingToRebalance makes Drain answer as kingresd does for a cluster without distributed tables.
 	NothingToRebalance bool
 	// SecretFunc, when set, answers Secret for the names it knows (a test reads the Secrets of
@@ -228,7 +230,7 @@ func (f *Fake) NodeState(_ context.Context, id, token string) (NodeState, error)
 		ns.InternalFingerprint = strings.ToUpper(f.Pins[id]) // an upper-case answer: it is normalised
 	}
 	// A setup task that ran ends at the next read.
-	if t := f.Tasks[id]; t != nil && t.State == "running" {
+	if t := f.Tasks[id]; t != nil && t.State == "running" && !f.JoinStays[id] {
 		t.State = "done"
 		f.State[id] = "clustered"
 		f.ClusterID[id] = "cluster-1"

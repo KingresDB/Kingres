@@ -453,7 +453,7 @@ func TestScaleDownDrainsFirstAndLowersReplicasAfter(t *testing.T) {
 
 func TestScaleDownBlockedIsNeverAcknowledged(t *testing.T) {
 	cases := map[string]formation.DrainPreview{
-		"a blocker":  {CanDrain: false, Blockers: []string{"group_degraded: a group has fewer standbys"}},
+		"a blocker":  {CanDrain: false, Blockers: []string{"replicas_cannot_be_kept: fewer servers than the replica count would remain"}},
 		"local data": {CanDrain: true, LocalData: true},
 		"cannot":     {CanDrain: false},
 	}
@@ -663,5 +663,34 @@ func TestScaleDownRefusedByTheRemovalIsBlockedAndNothingIsLowered(t *testing.T) 
 	}
 	if c := cond(l.get(), v1.ConditionBlocked); c == nil || c.Status != metav1.ConditionTrue || c.Reason != v1.ReasonScaleBlocked {
 		t.Errorf("blocked %+v", c)
+	}
+}
+
+// A shard group with a standby that is still being built (group_degraded) is waited for, not Blocked:
+// found on kind, where it showed as Blocked for a minute after every join.
+func TestScaleDownWaitsForAStandbyThatIsBeingBuilt(t *testing.T) {
+	l := fourServerCluster(t, nil)
+	l.f.DrainTicks = 0
+	l.f.Previews[id(3)] = formation.DrainPreview{CanDrain: false, Blockers: []string{"group_degraded: Shard group [3] has fewer healthy standbys than the replica count"}}
+	for i := 0; i < 3; i++ {
+		l.reconcile()
+	}
+	kc := l.get()
+	if meta.IsStatusConditionTrue(kc.Status.Conditions, v1.ConditionBlocked) || kc.Status.Phase == v1.PhaseBlocked {
+		t.Fatalf("blocked for a transient reason: phase %s", kc.Status.Phase)
+	}
+	if c := cond(kc, v1.ConditionProgressing); c == nil || c.Reason != "ScaleWaiting" {
+		t.Errorf("progressing %+v", c)
+	}
+	if len(l.f.Drains) != 0 || l.replicas() != 4 {
+		t.Errorf("a drain started on a degraded group: %v %d", l.f.Drains, l.replicas())
+	}
+	// The standby is built: the preview is clean and the scale-down goes on.
+	delete(l.f.Previews, id(3))
+	for i := 0; i < 10 && l.replicas() != 3; i++ {
+		l.reconcile()
+	}
+	if l.replicas() != 3 {
+		t.Errorf("the scale-down did not go on: replicas %d", l.replicas())
 	}
 }

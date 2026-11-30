@@ -375,3 +375,29 @@ func TestOperatorAccountIsMadeWithItsClusterRoleInOneCall(t *testing.T) {
 		t.Errorf("setRoleClusterRoles was called %d times for a new account", f.Calls["setRoles"])
 	}
 }
+
+// A join that is under way (the task of an earlier pass did not end in time) is waited for: the
+// server serves its new certificate meanwhile, so the pins differ, and that is no PinMismatch.
+func TestAJoinUnderWayIsWaitedForAndIsNoPinMismatch(t *testing.T) {
+	f := NewFake(4)
+	if err := f.NewFormer(3).Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	id1 := "kdb-3.kingres-hl.db.svc"
+	f.Pins[id1] = pin2 // the REST side serves another certificate than the log says
+	f.Tasks[id1] = &SetupTask{State: "running"}
+	f.JoinStays = map[string]bool{id1: true}
+	adds := f.Calls["addServer"]
+	err := f.NewFormer(4).Run(context.Background())
+	if !errors.Is(err, ErrNotReady) || errors.Is(err, ErrPinMismatch) {
+		t.Fatalf("%v", err)
+	}
+	if f.Calls["addServer"] != adds {
+		t.Errorf("addServer was called again for a server that is joining")
+	}
+	// A failed task is not waited for: the pins are compared again.
+	f.Tasks[id1] = &SetupTask{State: "failed"}
+	if err := f.NewFormer(4).Run(context.Background()); !errors.Is(err, ErrPinMismatch) {
+		t.Errorf("a failed task: %v", err)
+	}
+}
