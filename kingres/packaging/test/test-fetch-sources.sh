@@ -211,8 +211,8 @@ fi
 # ---- the apt steps of the image Dockerfile ----------------------------------------------------
 note "docker/Dockerfile: every apt-get update and install retries, and none skips a missing package"
 df="${pkg}/docker/Dockerfile"
-apt_total="$(grep -c 'apt-get .*\(update\|install -y\)' "${df}" || true)"
-apt_retry="$(grep 'apt-get .*\(update\|install -y\)' "${df}" | grep -c 'retry apt-get -o Acquire::Retries=5 ' || true)"
+apt_total="$(grep -o 'apt-get [^&]*\(update\|install -y\)' "${df}" | wc -l)"
+apt_retry="$(grep -o 'retry apt-get -o Acquire::Retries=5 \(update\|install -y\)' "${df}" | wc -l)"
 check "the Dockerfile has apt steps" test "${apt_total}" -ge 4
 check_eq "every apt-get update and install is wrapped in retry with Acquire::Retries=5" "${apt_total}" "${apt_retry}"
 check "the apt configuration of the snapshot sets Acquire::Retries" grep -q 'Acquire::Retries "5"' "${df}"
