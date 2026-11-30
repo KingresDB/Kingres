@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -17,10 +18,13 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/upgradestore"
 )
 
+// jt is the version that the server of the test runs.
+var jt = "0.2.0"
+
 type jTopo struct{}
 
 func (jTopo) Servers(context.Context) ([]ServerInfo, error) {
-	return []ServerInfo{{ID: "10.0.0.1", Version: "0.2.0", Platform: "deb-amd64"}}, nil
+	return []ServerInfo{{ID: "10.0.0.1", Version: jt, Platform: "deb-amd64"}}, nil
 }
 func (jTopo) Major(context.Context) (int, error) { return 18, nil }
 
@@ -132,6 +136,9 @@ func TestTheFetchRunsOnlyWhenEnabledAndNothingIsUnfinished(t *testing.T) {
 		t.Fatalf("%v %v", tasks.started, did)
 	}
 	// stored: nothing to fetch
+	if _, err := s.Store.Put("0.3.0", 18, "f", strings.NewReader("x"), -1); err != nil {
+		t.Fatal(err)
+	}
 	_ = repo.PutRelease(ctx, ReleaseRec{Version: "0.3.0", Source: "github", Stored: true})
 	tasks.started = nil
 	s.Tick(ctx)
@@ -141,40 +148,97 @@ func TestTheFetchRunsOnlyWhenEnabledAndNothingIsUnfinished(t *testing.T) {
 }
 
 func TestTheJanitorKeepsWhatIsUsedAndEverythingWhileMixed(t *testing.T) {
+	defer func() { jt = "0.2.0" }()
 	ctx := context.Background()
 	s, tasks, _, repo, _ := jobService(t)
-	for _, v := range []string{"0.3.0", "0.4.0", "0.5.0"} {
+	// 0.1.0 is older than the oldest server (0.2.0): installed already, nothing to upgrade to. The others are newer.
+	for _, v := range []string{"0.1.0", "0.3.0", "0.4.0", "0.5.0"} {
 		if _, err := s.Store.Put(v, 18, "f", strings.NewReader("x"), -1); err != nil {
 			t.Fatal(err)
 		}
+		old(t, s, v)
 	}
-	tasks.open[clusterupgrade.Kind] = &task.Task{ID: 5, Kind: clusterupgrade.Kind, Input: []byte(`{"version":"0.4.0"}`)}
-	tasks.open[clusterupgrade.KindFetch] = &task.Task{ID: 6, Kind: clusterupgrade.KindFetch, Input: []byte(`{"version":"0.5.0"}`)}
-	s.Tick(context.Background())
-	if got, _ := s.Store.List("0.3.0", 18); len(got) != 0 {
-		t.Errorf("an unused release was kept: %v", got)
+	s.Tick(ctx)
+	if got, _ := s.Store.List("0.1.0", 18); len(got) != 0 {
+		t.Errorf("a release that every server runs already was kept: %v", got)
 	}
-	for _, v := range []string{"0.4.0", "0.5.0"} {
+	for _, v := range []string{"0.3.0", "0.4.0", "0.5.0"} {
 		if got, _ := s.Store.List(v, 18); len(got) != 1 {
-			t.Errorf("the release of an unfinished task was removed: %s", v)
+			t.Errorf("a release that the cluster can still be upgraded to was removed: %s", v)
 		}
+	}
+	// the cluster is at 0.4.0: what is not newer goes, unless a task uses it
+	jt = "0.4.0"
+	tasks.open[clusterupgrade.Kind] = &task.Task{ID: 5, Kind: clusterupgrade.Kind, Input: []byte(`{"version":"0.3.0"}`)}
+	s.Tick(ctx)
+	if got, _ := s.Store.List("0.3.0", 18); len(got) != 1 {
+		t.Error("the release of an unfinished run was removed")
+	}
+	if got, _ := s.Store.List("0.4.0", 18); len(got) != 0 {
+		t.Error("a release that is installed everywhere stays for ever")
 	}
 	// mixed: everything stays
 	delete(tasks.open, clusterupgrade.Kind)
-	delete(tasks.open, clusterupgrade.KindFetch)
-	if err := repo.SetMixed(ctx, "0.4.0"); err != nil {
+	if err := repo.SetMixed(ctx, "0.5.0"); err != nil {
 		t.Fatal(err)
 	}
 	s.Tick(ctx)
-	for _, v := range []string{"0.4.0", "0.5.0"} {
+	for _, v := range []string{"0.3.0", "0.5.0"} {
 		if got, _ := s.Store.List(v, 18); len(got) != 1 {
 			t.Errorf("a release was removed while the cluster is mixed: %s", v)
 		}
 	}
 	_ = repo.ClearState(ctx)
+	jt = "0.5.0"
 	s.Tick(ctx)
 	if got, _ := s.Store.List("0.5.0", 18); len(got) != 0 {
-		t.Errorf("a release stayed after the state was cleared: %v", got)
+		t.Errorf("a release stayed after the state was cleared and every server runs it: %v", got)
+	}
+}
+
+// old makes the files of a release a few days old: a release that was written a moment ago is never removed.
+func old(t *testing.T, s *Service, v string) {
+	t.Helper()
+	dir, _ := s.Store.Dir(v, 18)
+	past := time.Now().Add(-72 * time.Hour)
+	ents, _ := os.ReadDir(dir)
+	for _, e := range ents {
+		_ = os.Chtimes(filepath.Join(dir, e.Name()), past, past)
+	}
+	_ = os.Chtimes(dir, past, past)
+}
+
+// The flow of the console: fetch, look, start. The release that a fetch brought is there when the administrator starts, however many ticks pass, and one that was written a
+// moment ago is never taken; a release whose files are gone is marked so and fetched again.
+func TestAFetchedReleaseIsStillThereWhenTheRunStarts(t *testing.T) {
+	defer func() { jt = "0.2.0" }()
+	ctx := context.Background()
+	s, _, _, repo, _ := jobService(t)
+	jt = "0.2.0"
+	if _, err := s.Store.Put("0.3.0", 18, "f", strings.NewReader("x"), -1); err != nil {
+		t.Fatal(err)
+	}
+	_ = repo.PutRelease(ctx, ReleaseRec{Version: "0.3.0", Source: "github", Stored: true, Verified: true})
+	for i := 0; i < 3; i++ {
+		if _, err := s.Tick(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, _ := s.Store.List("0.3.0", 18); len(got) != 1 {
+		t.Fatalf("the fetched release was removed by the janitor: %v", got)
+	}
+	// a release that is as old as the oldest server is not an upgrade; one that a few days of waiting made old is still newer than the cluster
+	old(t, s, "0.3.0")
+	_, _ = s.Tick(ctx)
+	if got, _ := s.Store.List("0.3.0", 18); len(got) != 1 {
+		t.Error("a release that is newer than the cluster was removed for its age")
+	}
+	// the files are removed by hand: the record follows
+	_ = s.Store.Delete("0.3.0", 18)
+	_, _ = s.Tick(ctx)
+	recs, _ := repo.Releases(ctx)
+	if len(recs) != 1 || recs[0].Stored || recs[0].Verified {
+		t.Errorf("a release without files is still marked stored: %+v", recs)
 	}
 }
 
@@ -202,6 +266,8 @@ func TestTheJanitorOfTheUploadsRemovesTheOnesThatReceivedNothing(t *testing.T) {
 
 // The janitor tells the other servers which releases stay: the same rule as for the own store, and a failure of one is told in the answer of the job, not an error.
 func TestTheJanitorAsksTheOtherServersToCleanWithTheSameRule(t *testing.T) {
+	jt = "0.5.0"
+	defer func() { jt = "0.2.0" }()
 	ctx := context.Background()
 	s, tasks, _, repo, _ := jobService(t)
 	_ = repo.PutRelease(ctx, ReleaseRec{Version: "0.4.0", Source: "github"})

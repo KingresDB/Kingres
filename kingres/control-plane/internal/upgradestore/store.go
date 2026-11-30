@@ -481,3 +481,26 @@ func (m Manifest) Files(major int, platform string) ([]string, error) {
 	}
 	return append([]string{p.Main}, p.Optional...), nil
 }
+
+// Age is how long ago the newest file of a release was written (zero and false when the release has no directory). A release that was written a moment ago may be the half of an
+// upload, or a fetch that ended a minute ago: the janitor leaves it alone.
+func (s *Store) Age(version string, major int) (time.Duration, bool) {
+	dir, err := s.Dir(version, major)
+	if err != nil {
+		return 0, false
+	}
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return 0, false
+	}
+	newest := time.Time{}
+	if fi, err := os.Stat(dir); err == nil {
+		newest = fi.ModTime()
+	}
+	for _, e := range ents {
+		if fi, err := e.Info(); err == nil && fi.ModTime().After(newest) {
+			newest = fi.ModTime()
+		}
+	}
+	return time.Since(newest), true
+}
