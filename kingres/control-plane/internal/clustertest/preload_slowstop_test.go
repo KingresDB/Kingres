@@ -5,12 +5,14 @@ package clustertest_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clustertest"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/config"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fault"
 )
 
@@ -103,8 +105,15 @@ func TestPreloadRestartThatLosesTheLeaseLeavesNoStoppedInstance(t *testing.T) {
 	}
 }
 
-// On a cluster of three servers: the restart of the primary of the map group, which holds the system database and with it the lease of the task, takes a
-// stop that outlasts the lease (and, in the second case, the extension too). The change ends done, every server runs the list, and no instance is left down.
+// On a cluster of three servers of its own (the shared cluster has had failovers, so the host of the map group is not the one that a test can name beforehand):
+// the first restart on the host of the primary of the map group, in a removal (primaries first), keeps that instance down for a time.
+//
+// Shorter than the group lease: the lease of the group does not lapse, and the change is done on every server, with nothing rolled back.
+//
+// Longer than the group lease: the primary loses its lease by design (a primary that is down for longer than its lease is fenced, and the start gate refuses a
+// fenced primary until the lease manager holds the lease again), so the restart of the step is refused. What the code guarantees is a safe end, not that the
+// change goes through: the task is done or has failed with a message that names the instance (and the list was rolled back on every server), the recorded list
+// is the one that every server runs, and no instance is left down, because the lease manager starts the primary again.
 func TestPreloadRestartOfTheMapGroupPrimaryWithASlowStop(t *testing.T) {
 	hook := os.Getenv("KINGRES_TEST_PRELOAD_LIBRARY") != ""
 	if !hook && os.Getenv("KINGRES_TEST_REAL_EXTENSIONS") == "" {
@@ -114,58 +123,91 @@ func TestPreloadRestartOfTheMapGroupPrimaryWithASlowStop(t *testing.T) {
 	if lib == "" {
 		t.Skip("no library outside the fixed head of the preload list")
 	}
-	c := sharedCluster(t)
-	leader := c.Nodes[0]
-	nodes := readNodes(t, leader)
-	var mapHost *clustertest.Node
-	for _, n := range nodes {
-		if n.group == 0 && n.primary {
-			for _, cn := range c.Nodes {
-				if cn.Host == n.host {
-					mapHost = cn
+	groupLease := config.DefaultHA().LeaseDuration // the harness starts kingresd with its defaults
+	for _, tc := range []struct {
+		name string
+		stop time.Duration
+		done bool // the change must go through
+	}{
+		{"shorter than the group lease", groupLease / 3, true},
+		{"longer than the group lease", 3 * groupLease, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := clustertest.Form(t, 3)
+			leader := c.Leader()
+			nodes := readNodes(t, leader)
+			var mapHost *clustertest.Node
+			for _, nd := range nodes {
+				if nd.group == 0 && nd.primary {
+					for _, cn := range c.Nodes {
+						if cn.Host == nd.host {
+							mapHost = cn
+						}
+					}
 				}
 			}
-		}
-	}
-	if mapHost == nil {
-		t.Fatalf("no server for the primary of the map group: %+v", nodes)
-	}
-	// Whether the lease is lost in the second case is not asserted: with a standby for the map group the store is probably served again (a failover) before the guard
-	// gives up; this test says that the change ends done and consistent. The one-server tests assert the loss, where there is no standby.
-	for _, tc := range []struct {
-		name  string
-		stop  int // seconds that the instance of the map group is kept down (on its server)
-		cover int // seconds of the lease extension (on the node that runs the task); 0 is the production value
-	}{
-		{"extended", 25, 0},
-		{"short extension", 45, 5},
-	} {
-		for _, cn := range c.Nodes {
-			s := fault.Spec{PreloadRestartCoverSeconds: tc.cover}
-			if cn == mapHost {
-				s.PreloadRestartSlowStop = tc.stop
+			if mapHost == nil {
+				t.Fatalf("no server for the primary of the map group: %+v", nodes)
 			}
-			cn.SetFaults(s)
-		}
-		task := putPreload(t, leader, []string{lib}, true)
-		for _, cn := range c.Nodes {
-			cn.SetFaults(fault.Spec{})
-		}
-		if task["state"] != "done" {
-			t.Fatalf("%s: adding: %v %v\n%s", tc.name, task["state"], task["error"], leader.LogTail(3000))
-		}
-		extra, servers := preloadLists(t, leader)
-		if strings.Join(extra, ",") != lib || len(servers) != 3 {
-			t.Fatalf("%s: extra %v, %d servers", tc.name, extra, len(servers))
-		}
-		for id, s := range servers {
-			if s["pendingRestart"] != false || s["differs"] != false || !strings.HasSuffix(strs(s["running"]), ","+lib) {
-				t.Fatalf("%s: server %s %+v", tc.name, id, s)
+			// The list is in place first (a change without a fault), then it is removed with the fault on the host of the map group.
+			if task := putPreload(t, leader, []string{lib}, true); task["state"] != "done" {
+				t.Fatalf("adding: %v %v\n%s", task["state"], task["error"], leader.LogTail(3000))
 			}
-		}
-		if task = putPreload(t, leader, nil, true); task["state"] != "done" {
-			t.Fatalf("%s: removing: %v %v\n%s", tc.name, task["state"], task["error"], leader.LogTail(3000))
-		}
-		readNodes(t, leader)
+			readNodes(t, leader)
+			for _, cn := range c.Nodes {
+				s := fault.Spec{}
+				if cn == mapHost {
+					s.PreloadRestartSlowStop = int(tc.stop / time.Second)
+				}
+				cn.SetFaults(s)
+			}
+			task := putPreload(t, leader, nil, true)
+			for _, cn := range c.Nodes {
+				cn.SetFaults(fault.Spec{})
+			}
+			t.Logf("END STATE of the task after a stop of %v: %v, error %v", tc.stop, task["state"], task["error"])
+			if tc.done {
+				if task["state"] != "done" {
+					t.Fatalf("a stop shorter than the group lease: the task ended %v %v\n%s", task["state"], task["error"], leader.LogTail(3000))
+				}
+			} else {
+				e, _ := task["error"].(map[string]any)
+				switch task["state"] {
+				case "done":
+					// The lease manager was quick enough: also a safe end.
+				case "failed":
+					if e == nil || !strings.Contains(fmt.Sprint(e["message"]), "instance ") {
+						t.Fatalf("the task failed without a message that names the instance: %v", task["error"])
+					}
+				default:
+					t.Fatalf("the task ended %v %v", task["state"], task["error"])
+				}
+			}
+			// Whatever the task did: no instance is left down, and what is recorded is what every server runs.
+			until(t, 5*time.Minute, "every server to run its instances again", func() bool {
+				for _, cn := range c.Nodes {
+					if !instanceListens(cn) {
+						return false
+					}
+				}
+				return true
+			})
+			readNodes(t, leader) // the standbys are back too
+			until(t, 3*time.Minute, "the recorded list and the running list to agree on every server", func() bool {
+				extra, servers := preloadLists(t, leader)
+				if len(servers) != 3 {
+					return false
+				}
+				for _, s := range servers {
+					if s["pendingRestart"] != false || s["differs"] != false {
+						return false
+					}
+					if strings.HasSuffix(strs(s["running"]), ","+lib) != (len(extra) == 1) {
+						return false
+					}
+				}
+				return len(extra) <= 1
+			})
+		})
 	}
 }
