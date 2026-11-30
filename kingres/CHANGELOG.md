@@ -97,6 +97,10 @@ The second release, for PostgreSQL 18.7 and PostgreSQL 19.0. It adds the managem
 
 - Go 1.27.4 fixes GO-2026-6859 (net/http, `MaxBytesReader` header race); it is the pinned toolchain of every Go program of this release (see "Changed").
 
+### Known issues
+
+- **A standby that is copied while the preload list changes keeps the old list** (cluster creation, adding a server, raising the replica count, a rebuild after a failover). The preload task, `GET /api/v1/cluster/preload` and the switch plan do not see it, and the alert `preloadDiffers` does not fire; `kingres.check_cluster()` reports `preload_differs`. A later change of a pgaudit setting fails on that server, and if that standby is promoted before its instance is restarted, auditing is off and every DDL statement fails with "pgaudit must be loaded via shared_preload_libraries". Change the preload list only when every standby is ready, check `check_cluster()` after any standby copy, and restart the instance that is reported (`POST /api/v1/this-server/instances/{instanceId}/restart`). Described in [docs/guide/limitations.md](docs/guide/limitations.md); fixed in a later release.
+
 ### Upgrade
 
 How a 0.1.x installation moves to 0.2.0 is written in [docs/guide/upgrade.md](docs/guide/upgrade.md); in short, from what the entries of this section say:
