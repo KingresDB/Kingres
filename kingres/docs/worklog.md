@@ -123,6 +123,25 @@ The independent review (2 high, 6 medium, 9 low, read only) was taken one findin
 ---
 
 
+## 2026-12-01 (branch p19-upgrade), twelfth part: the cheap lows, the durable audit of the start, the fixtures of the first cluster run
+
+Code and unit tests; no cluster test (the lanes wait for the go); placeholders unchanged (contract 0.38.0, migration 0071).
+
+### What was done
+
+- **The janitor rule is in the design** (section 4, "The store"): a release stays while it is newer than the oldest server, until it is installed or superseded; the other conditions and the reserve are written there too.
+- **The start is audited once per run, durably.** `cluster_upgrade_state.start_audited_task` (migration 0071, still a placeholder, so the file was changed in place) records the run whose start was written; `Repo.MarkStartAudited` answers true only the first time for a run, in memory and on the table (the PostgreSQL test runs the same contract). A leader that restarts or changes in the middle of the run no longer writes the event again.
+- **The lows of review-p19-d.md.** L3: `Store.Delete` checks the hold and removes under one lock. L4: `Uploads.Chunk` takes the lock of its own upload and reads the bytes outside the lock of all uploads (a slow client no longer blocks the others; tested with a pipe). L5: a completed upload of a name is replaced by the next create of that name, and the completed sums and note go after 14 days. L6: a check keeps the source of an uploaded release. L7: a body that is longer than the frame announced is not a quota error. L8: the restore point is named by the version, so a repeated step makes the same one. L10: the job loop is `pass`, tested (not the leader: nothing; the leader: the tick; a failing tick does not stop it). **Left, with the reason:** L2 (the own server's path of the router has no fence: the only caller is a step of the run on the leader, which the engine fences, and a check of the leader there would read the catalog on every call for a window of one step; to be decided with the fence of the agent calls), and the three files without the comma in the licence line (not mine; released migrations must stay byte-identical).
+- **The fixtures of the first cluster run**, as code with unit tests.
+  - `kingres/verifier/internal/upgrade/standin`: a stand-in for dpkg and rpm behind the `Runner` of the helper. It answers the commands that the helper gives (`dpkg-query`, `dpkg-deb`, `dpkg --compare-versions`, `dpkg --install` with and without `--dry-run`, `rpm --query`, `rpm --upgrade` with and without `--test`) in the formats of the real ones, keeps what is installed in a file, refuses a downgrade, records every call, and fails on demand by rules read at every call (`fail`, `half` which leaves the packages unpacked and fails, `slow`). Tested through the real parsers of the helper.
+  - `kingres/verifier/cmd/kingres-upgrade-helper-teststub`: the real helper code (the wire, the descriptors, the checks of the set and the sums, the key set, the request keys) on a Unix socket of its own, run by an ordinary user, with the stand-in behind it; the places come from flags and the ownership check of the key files is off. It is never part of a package.
+  - `control-plane/internal/upgradetest`: `NewRelease` makes a synthetic release signed with a key made for the run (never the project key), with a `Spec` for what a release can change (the version, the major, the platforms, the optional packages, the schema version, the internal API version, a preload change, the keys of `kingresd.json`, the routing settings, the extension versions); it goes into a store or a directory. `BuildHelper`, `StartHelper` and the methods of `Helper` build and run the test binary, set what is installed, set the rules and read the calls. `TestTheHelperAsATestBinaryOverTheRealWire` runs a verify, a refused tampered file, a failed install and a good one through the real wire with the `helperclient` of the control plane (Linux).
+  - Not done of the fixtures: the second trust path (an endorsement through `key-add`) for test 20: the stub trusts the per-run key as a shipped key, which is the path of a key that a package ships; the fake GitHub; the write load. They belong to the tests that need them.
+
+### How it was verified
+
+See the end of the entry.
+
 ## 2026-12-01 (branch p19-upgrade), eleventh part: the fixes of the re-check review (review-p19-d.md)
 
 Code and unit tests; no cluster test; placeholders unchanged (contract 0.38.0, migration 0071).
