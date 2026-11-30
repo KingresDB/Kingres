@@ -123,6 +123,41 @@ The independent review (2 high, 6 medium, 9 low, read only) was taken one findin
 ---
 
 
+## 2026-12-01 (branch p19-upgrade), thirteenth part: the first cluster run, on PostgreSQL 18 and 19
+
+The go for the lanes p191 (PostgreSQL 18) and p192 (PostgreSQL 19) was given; the placeholders are unchanged (contract 0.38.0, migration 0071).
+
+### What was done
+
+- **The rig.** Private installs of both majors by `cp -a` of the shared installs (`~/kw-p19run/pg18/install`, `~/kw-p19run/pg19/install`; 114 and 152 MB), the extensions built into them from the commit of this branch with `install-extensions.sh`, removed at the end. `run-integration.ps1` builds the test binary of the upgrade helper next to kingresd and `run-wsl-tests.sh` names it (`KINGRES_UPGRADE_STUB`); a hook of the test build (tag `kingres_testhooks`) gives each server the socket `<host>.sock` in a directory of the test, so that servers that are not root each have a helper of their own. The cluster tests are in `internal/clustertest/upgrade_test.go`: a cluster of 2 or 3 real kingresd processes with real instances, a test helper on each (the real helper code, a stand-in for dpkg), a synthetic release 0.3.0 signed with a key made for the run.
+- **The seven tests that the fixtures allow, all passing on both majors** (last run at the tip, durations of the run of the two lanes side by side with other lanes on the machine):
+
+| Test (list number) | PostgreSQL 18 | PostgreSQL 19 |
+|---|---|---|
+| `TestUpgradePreflightAgainstARealCluster` (2: every fact from the real thing; no check P0; the fetch sends and verifies every server's files; a server whose instances were stopped is named) | pass 23.9 s | pass 23.8 s |
+| `TestUpgradeRestoreOfThePrimariesIsWired` (9, the restore as a nested path) | pass 19.5 s | pass 19.3 s |
+| `TestUpgradeCancelBeforeTheFirstInstallPutsTheRoutingSettingsBack` (8, and the configuration push as a nested task) | pass 149.1 s | pass 150.0 s |
+| `TestUpgradeAHelperThatRefusesStopsTheRunBeforeAnythingChanges` (10) | pass 29.3 s | pass 30.8 s |
+| `TestUpgradeUploadThenFetchGivesEveryServerItsFiles` (3) | pass 31.2 s | pass 30.0 s |
+| `TestUpgradeTheMixedStateExcludesAndIsNotClearedByHand` (9, KX010 against the real task table) | pass 13.4 s | pass 16.9 s |
+| `TestUpgradePauseAtAStepBoundaryAndCancelWhilePaused` (7) | pass 40.2 s | pass 41.7 s |
+
+  The cancel test takes the time of its stand-in that is made slow on purpose and then cancelled. The run reached the routing step 3 s after its start; the five routing settings were switched off on every server through `config.apply` (a task of its own inside the step) and, after the cancel, put back through the hook of the failed run (`on` on every server).
+- **Defects the run found, each fixed on the branch with a unit test before the cluster test was run again.**
+  1. P8 blocked every server that had received nothing yet: the free space of a store whose directory does not exist was read as zero (`upgradeSpace` measures the nearest directory that exists; the store is made at start).
+  2. P9 passed a cluster without standbys: the groups were taken from the records of the leader only, and a group without a standby has none (`SysCatalog.Groups` also reads the active primaries of the sharding catalog).
+  3. The restore point step failed on a new cluster: it ran in the database `postgres`, which has no sharding extension (it is taken in the system database now).
+  4. The page of the upgrade answered 500 while one helper was stuck: the status of a server is waited for 20 s at most.
+  5. The preflight never made the dry run of the package manager: a plain verify of the helper does not (it reads the descriptors and the sums), so a server whose dependencies were not met passed P3. A verify can now ask for the check (`check`: the private copy, the dependency check and the dry run under the lock, nothing recorded), and the preflight, the fetch and the verify of a run ask for it. The decoder of the wire did not know the field: every verify with the check was `E_REQUEST` (the tests that build a request in memory cannot see this; the cluster test did).
+  6. (Earlier, found by the real helper over the real wire in the unit run:) an install must not carry the manifest.
+- **Decided and written:** the own-server path of the router stays unfenced (comment at the call and a section of the design: "Fencing of the upgrade calls").
+
+Not run: the happy run to the end (the servers' kingresd would have to be replaced by one of the new version in the install step of the stand-in, which the stand-in does not do), the leader's own install, the fault at each step, disk full, the key tests and the timing tests: each needs a part of the fixtures that does not exist yet (a stand-in that swaps the binary, a fake GitHub, a write load).
+
+### How it was verified
+
+The cluster tests: two lanes side by side (p191 on PostgreSQL 18.7, p192 on PostgreSQL 19.0), each with a private install copy, `-p` one package, with the other lanes of the machine running (no Docker build at any start; at the starts one to three other lanes ran). Every defect above was fixed with a unit test first (the helper, the agent, the backend, kingresd, the catalog against the tables) and the cluster test was run again; the last run of all seven tests on both majors is at the tip. Unit tests at the tip, Linux (WSL, private caches, `-p 2`): verifier module passes, `go vet ./...` clean, control-plane without PostgreSQL 799 tests and 223 subtests, 0 fail, 238 skipped (PostgreSQL tests); the PostgreSQL tests pass; `TestTheHelperAsATestBinaryOverTheRealWire` passes. Not rerun: the web suite and the contract checker (nothing they read changed).
+
 ## 2026-12-01 (branch p19-upgrade), twelfth part: the cheap lows, the durable audit of the start, the fixtures of the first cluster run
 
 Code and unit tests; no cluster test (the lanes wait for the go); placeholders unchanged (contract 0.38.0, migration 0071).

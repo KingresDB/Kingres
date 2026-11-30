@@ -12,6 +12,10 @@ Status: a list, written 2026-12-01 with the real backend of increment C1/C2 (uni
 
 What a fake cannot answer: whether the real helper, the real package manager, the real instances, the real configuration push and the real system database behave as the code assumes. That is the whole list below.
 
+## Run status (2026-12-01)
+
+The first cluster run was made on the lanes p191 (PostgreSQL 18) and p192 (PostgreSQL 19) with the tests 2, 3, 7, 8, 9 (the first form of each), 10 and the restore of the primaries: all pass on both majors; the work log, thirteenth part, has the durations and the defects that the run found. Not run yet: 1, 4, 5, 6, 11 to 23 (they need a stand-in that replaces the binary of the server in the install step, a fake GitHub, a write load and the second trust path).
+
 ## Parts that were connected before the list (2026-12-01)
 
 Every fact and operation of the run is now read or done by a port in `cmd/kingresd` (the groups, standbys, failover and lease state from the records of the leader, `check_cluster()` and the extensions of each database, the alerts, the service state and the instance and replication health of each server, the final check, the routing settings through the configuration push, the displaced primaries and their restore, the janitor of the other servers, the keys of `kingresd.json` in the status of each server), and a unit test asserts that the list of facts that are not read is empty for a normal cluster. The unit tests run them against fakes and the catalog against the tables of the system database; none has run against a real cluster, so the first run of test 1 is also their first real test. What stays outside: no atomic visibility mode exists in this tree (phase 8 is not merged), so its port answers "none"; test 17 waits for phase 8.
