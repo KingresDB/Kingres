@@ -8,6 +8,38 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-11-30 (branch kingres-18): the designs of phases 17, 21, 22, 23 and 24
+
+### What was done
+
+- Five design documents, written at the owner's request that every planned phase be designed before the owner answers all open questions at once: [design/benchmark-chaos-phase17.md](design/benchmark-chaos-phase17.md) (benchmarking against PostgreSQL and PostgreSQL with Patroni, chaos testing of failover, measurements of bucket moves, performance work), [design/kubernetes-phase21.md](design/kubernetes-phase21.md) (a Helm chart and an operator; `kingresd` stays the authority for failover, fencing and membership), [design/backup-restore-phase22.md](design/backup-restore-phase22.md) (incremental backups, a WAL archive, repositories, a cluster restored to a coordinated restore point, one database or one table restored through a scratch restore), [design/clone-snapshot-phase23.md](design/clone-snapshot-phase23.md) (a clone of a database as a template or with data, snapshots of a database and of a table, going back) and [design/live-transfer-phase24.md](design/live-transfer-phase24.md) (a live transfer from another PostgreSQL into KingresDB and from KingresDB into another PostgreSQL).
+- Each phase section of `architecture.md` links its design, and the status rows 17 and 21 to 24 of `kingres/README.md` say designed, reviewed and awaiting the owner's decisions.
+
+### How it was verified
+
+Documents only; no code was changed and nothing was built or run. Each design cites the file and line of every fact it states about the repository and about PostgreSQL in this tree (18.7, and the 19 variant where it matters), and marks every claim it could not check by reading as needing verification, with the test or trial that settles it. Each design was then reviewed by an independent reviewer for its facts and its safety; the reviews found blocking defects in every design (among them: a soak that would hardly exercise automatic failover and write workloads shorter than a checkpoint; operator rights wider than claimed and a certificate authority key on one volume; a `restore_command` without an exit-code contract, a restored cluster promoted with archiving off, standbys that do not archive what they receive, a failing archive that stops a primary; a closure of the source that held up failover and a table reload that could lose rows; a replication role that can drop any slot of its group, an exactly-once rule without a fence, and a stream without fixed date and number formats). Every design was corrected and then checked for internal consistency. The relative links of the designs were checked, and the files hold only ASCII with LF line endings.
+
+### Needs-verification items
+
+Listed in each design with the trial or test that settles it; among them: pgBackRest on the PostgreSQL 19 of this fork, a scratch restore that touches no live node, the apply worker of a native subscription and the router, failover-safe slots on 18 and 19, file systems that share blocks for a clone, Kubernetes behaviours (DNS of a terminating pod, pod disruption budgets), and the tooling of a benchmark rig.
+
+### Decisions and deviations
+
+- What each design recommends is not decided. The owner's open questions of phases 16, 17, 18, 20, 21, 22, 23 and 24 (96 questions) were collected, each with its context, an example, the options with their consequences and a recommendation, for the owner to answer at once; the answers will be recorded in the phase sections and in ADRs.
+- The designs add things the roadmap sections did not have, and say where they narrow what the owner asked for (for example the outgoing transfer is pulled by the other server in its first version; a database with ledger tables is not cloned and does not go back to a snapshot; the operator does not upgrade a cluster until phase 19 supports containers).
+- Contract revisions, migration numbers and ADR numbers in the designs are written as placeholders and are taken when a phase is built.
+
+### Still open
+
+- The owner's answers.
+- The trials and tests named as needing verification, which come first in each build order.
+
+### Core patches
+
+None.
+
+---
+
 ## 2026-11-29 (branch kingres-18): phases 21 to 24 added to the roadmap
 
 ### What was done
