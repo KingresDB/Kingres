@@ -9,11 +9,15 @@ import (
 	"fmt"
 	"math/big"
 	"sort"
+	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
+
+// restartLeaseCover is how long the lease of a restart task is lengthened for the restart of a primary (a stop of 60 s, a start of 90 s and the wait of the agent for the instance of 2 minutes: 270 s).
+const restartLeaseCover = 5 * time.Minute
 
 type restartInput struct {
 	Actor string         `json:"actor"`
@@ -24,6 +28,8 @@ type restartEntry struct {
 	Server   string `json:"server"`
 	Instance int    `json:"instance"`
 	Role     string `json:"role"`
+	// StoreHost says that the instance holds the system database (the primary of the map group), whose lease row the restart task depends on.
+	StoreHost bool `json:"storeHost,omitempty"`
 }
 
 // StartRestart starts the task config.restart: it restarts the instances that wait for a restart,
@@ -65,7 +71,8 @@ func (l *Leader) StartRestart(ctx context.Context, actor string, req api.Restart
 		if !instancePending(sn, st.Server, st.Instance) {
 			continue
 		}
-		in.Order = append(in.Order, restartEntry{Server: st.Server, Instance: st.Instance, Role: st.Role})
+		in.Order = append(in.Order, restartEntry{Server: st.Server, Instance: st.Instance, Role: st.Role,
+			StoreHost: st.Role == "primary" && st.Group == 0 && (sn.primaries[0] == st.Server || len(sn.primaries) == 0)})
 	}
 	return l.startConfigTask(ctx, KindRestart, SubjectType, SubjectRestart, in, actor)
 }
@@ -125,6 +132,15 @@ func (l *Leader) restartSteps(input json.RawMessage) ([]task.Step, error) {
 				// Not idempotent in effect but safe to repeat: an instance that restarted already has nothing pending.
 				if !l.pendingNow(ctx, e.Server, e.Instance) {
 					return nil
+				}
+				if e.StoreHost {
+					// The lease of this task is a row of the system database, which the primary of the map group holds: a stop with a long shutdown checkpoint
+					// would lose it. It is lengthened while the database still answers, for the longest that a stop and a start may take.
+					restore, lerr := env.ExtendLease(ctx, restartLeaseCover)
+					if lerr != nil {
+						return fmt.Errorf("instance %d on server %s: the lease of the task could not be lengthened, nothing was restarted: %w", e.Instance, e.Server, lerr)
+					}
+					defer restore()
 				}
 				if err := l.callServer(ctx, e.Server, CallRestart, RestartRequest{Instance: e.Instance, IfPending: true}, nil); err != nil {
 					return fmt.Errorf("instance %d on server %s: %w", e.Instance, e.Server, err)

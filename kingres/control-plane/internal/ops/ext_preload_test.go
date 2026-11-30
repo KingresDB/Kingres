@@ -6,10 +6,12 @@ package ops
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/internalapi"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
@@ -539,5 +541,129 @@ func TestOnEveryServerWithoutFanoutReturnsAnError(t *testing.T) {
 	}
 	if called {
 		t.Error("the remote call was made")
+	}
+}
+
+// A task that wrote the record and did not finish the restarts leaves servers that run another list than the record holds. A repeated request of the same
+// list (and the undo) must restart what runs the other list, not find "nothing to change" and fail at the read back for ever.
+func TestPreloadRequestWhoseRecordIsAlreadyThereRestartsWhatRunsAnotherList(t *testing.T) {
+	c := preloadCluster(t, "a", "b")
+	fixed := c.leader().fixedPreload()
+	c.cp.mu.Lock()
+	for _, s := range []string{"a", "b"} {
+		c.cp.states[s].Preload = append([]string(nil), fixed...) // runs the fixed head only; the record holds fxlib
+	}
+	c.cp.mu.Unlock()
+	in, err := c.preloadIn(t, []string{"fxlib"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := in.(preloadParams)
+	if p.Direction != "add" || len(p.Order) == 0 {
+		t.Fatalf("direction %q, %d restart steps: a record that is already there must still restart what runs another list", p.Direction, len(p.Order))
+	}
+	// When every server runs the list there is nothing to restart.
+	c.cp.mu.Lock()
+	for _, s := range []string{"a", "b"} {
+		c.cp.states[s].Preload = append(append([]string(nil), fixed...), "fxlib")
+	}
+	c.cp.mu.Unlock()
+	in, err = c.preloadIn(t, []string{"fxlib"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p = in.(preloadParams); len(p.Order) != 0 {
+		t.Fatalf("%d restart steps although every server runs the list", len(p.Order))
+	}
+}
+
+func (c *extCluster) runs(server string, libs ...string) {
+	c.cp.mu.Lock()
+	defer c.cp.mu.Unlock()
+	c.cp.states[server].Preload = append(append([]string(nil), c.leader().fixedPreload()...), libs...)
+}
+
+// Only the servers that run another list are restarted, and a server that cannot be read is a refusal.
+func TestPreloadRepeatedRequestRestartsOnlyWhatDiffersAndRefusesWhatItCannotRead(t *testing.T) {
+	c := preloadCluster(t, "a", "b")
+	c.runs("a", "fxlib")
+	c.runs("b")
+	in, err := c.preloadIn(t, []string{"fxlib"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := in.(preloadParams)
+	if len(p.Order) == 0 {
+		t.Fatal("nothing to restart although b runs another list")
+	}
+	for _, st := range p.Order {
+		if st.Server != "b" {
+			t.Fatalf("server %s is restarted although it runs the list: %+v", st.Server, p.Order)
+		}
+	}
+	c.cp.mu.Lock()
+	c.cp.down["b"] = true
+	c.cp.mu.Unlock()
+	if _, err = c.preloadIn(t, []string{"fxlib"}, true); err == nil || !strings.Contains(err.Error(), "cannot be read") {
+		var pr *problem.Problem
+		if !errors.As(err, &pr) || len(pr.Errors) == 0 || !strings.Contains(pr.Errors[0].Message, "cannot be read") {
+			t.Fatalf("an unreadable server must be a refusal: %v", err)
+		}
+	}
+}
+
+// The removal check for dependent extensions also runs when the record already holds the list and the direction comes from what the servers run.
+func TestPreloadRepeatedRemovalIsBlockedByAnInstalledExtension(t *testing.T) {
+	c := preloadCluster(t, "a")
+	c.store.libs = nil
+	c.runs("a", "fxlib")
+	c.cp.states["a"].Installed["fx_preload"] = extInstalled{Version: "1.0", Schema: "public"}
+	_, err := c.preloadIn(t, nil, true)
+	wantCode(t, err, problem.ExtensionHasDependents)
+}
+
+// The service of the server that holds an instance was told to stop: the instance is not started, the change is not rolled back (a rollback restarts
+// instances, and would start this one behind the stop), and the task stands down as for a lost lease, to be run again.
+func TestPreloadRestartRefusedBecauseTheServiceIsStoppingDoesNotRollBack(t *testing.T) {
+	// The instance is on the other server (the answer crosses the internal API as a code) or on the server that runs the task (the sentinel).
+	for name, at := range map[string]struct {
+		server string
+		id     int
+	}{"another server": {"b", 11}, "this server": {"a", 10}} {
+		c := preloadCluster(t, "a", "b")
+		in, _ := c.preloadIn(t, []string{"fxlib", "fxlib2"}, true)
+		c.backends[at.server].restartErr = map[int]error{at.id: fmt.Errorf("the instance did not come back: %w", instance.ErrServiceStopping)}
+		got := c.run(t, KindPreloadUpdate, "cluster", "preload", in)
+		if got.State == task.Failed || got.State == task.Done || got.Error != nil {
+			t.Fatalf("%s: the task is %s %+v: it must stand down, not fail and not finish", name, got.State, got.Error)
+		}
+		if strings.Join(c.store.libs, ",") != "fxlib,fxlib2" {
+			t.Errorf("%s: the record was rolled back: %v", name, c.store.libs)
+		}
+		for _, l := range c.log {
+			if strings.HasPrefix(l, "rollback") || strings.Contains(l, "previous") {
+				t.Errorf("%s: a rollback ran: %v", name, c.log)
+			}
+		}
+		after := false
+		for _, l := range c.log {
+			if l == fmt.Sprintf("restart %s %d", at.server, at.id) {
+				after = true
+			} else if after && strings.HasPrefix(l, "restart") {
+				t.Errorf("%s: an instance was restarted after the refusal: %v", name, c.log)
+			}
+		}
+	}
+}
+
+// The rollback of a failed restart meets the stop of the service: the instance that must come back with the old list is not started, and the run stands down
+// (no failure that says "start them by hand", which would be wrong: the next start of the service starts it).
+func TestPreloadRollbackMeetingTheStopOfTheServiceStandsDown(t *testing.T) {
+	c := preloadCluster(t, "a", "b")
+	in, _ := c.preloadIn(t, []string{"fxlib", "fxlib2"}, true)
+	c.backends["b"].restartErrs = map[int][]error{11: {errors.New("the instance did not come back"), fmt.Errorf("x: %w", instance.ErrServiceStopping)}}
+	got := c.run(t, KindPreloadUpdate, "cluster", "preload", in)
+	if got.State == task.Failed || got.State == task.Done || got.Error != nil {
+		t.Fatalf("the task is %s %+v: it must stand down", got.State, got.Error)
 	}
 }
