@@ -8,7 +8,16 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ## [Unreleased]
 
-Nothing yet.
+### Added
+
+- **`KINGRES_IMAGE_JOBS` for the image build** ([packaging/README.md](packaging/README.md)): `KINGRES_IMAGE_JOBS=8 packaging/docker/build-image.sh` holds the compile jobs of the image build to 8, the way `KINGRES_RPM_JOBS` does for the RPMs (build argument `JOBS` of `docker/Dockerfile`; the default is still every CPU).
+
+### Changed
+
+- **The release script checks the executable bit of the packaging scripts.** `packaging/release/release.sh` runs `packaging/test/test-modes.sh` on both release commits before anything is built and refuses the release, naming the files, when a `*.sh` file or Debian maintainer script of `kingres/packaging` is not committed as 100755; `packaging-modes` is a required check of the record of the final checks ([docs/dev/releases.md](docs/dev/releases.md)).
+- **The package tests always end with their summary.** A diagnostic read that fails (for example `watchdog.log` missing in a container) no longer ends `test-compose.sh`, `test-deb.sh`, `test-rpm.sh` or `test-image.sh` under `set -e`, and a test script that stops early prints its counts and the command that ended it.
+- **The extension registry validator is stricter for a withheld entry.** An entry with `withheld: true` is refused when it carries required settings, `workerSlots`, a preload library, `needsPreload`, versions or files. No entry of the registry changes.
+- **The REST contract text of `refused` is corrected** (description text only; the contract stays at 0.35.0 and no schema, operation or enum changes): the descriptions of `ExtensionStatus`, `ExtensionClass` and `overlaps` say that a refused entry either duplicates a component of KingresDB (with `overlaps`) or is withheld from the release (no `overlaps`; its reason says why), as `pg_cron` is in 0.2.0. The generated console types carry the new text.
 
 ## [0.2.0] - 2026-11-30
 
