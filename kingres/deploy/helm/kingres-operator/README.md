@@ -1,0 +1,38 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!-- Copyright (c) 2026, RooyeKhat Media Co -->
+# kingres-operator: the operator of KingresDB on Kubernetes
+
+**Not released; planned for 0.3.0.** Phase 21, design section 16 ([design](../../../docs/design/kubernetes-phase21.md)). It installs the `KingresCluster` CRD and the controller. The controller in this version is the first increment (see [kingres/operator/README.md](../../../operator/README.md)): it validates the resource and writes its status, and it does not yet make the objects of a cluster. Nothing here has run on a cluster; it is rendered, linted, checked against the Kubernetes schemas and tested by `kingres/deploy/test/chart`.
+
+The operator is optional. The chart `kingres-cluster` works without it, and a cluster that the chart made is never touched by an operator unless a person labels it (K13). The operator is not on the path of the data: with it stopped, a cluster serves and fails over as before.
+
+## What it creates
+
+| Object | Notes |
+|---|---|
+| CustomResourceDefinition `kingresclusters.db.kingresdb.com` | a template guarded by `crds.install` (Helm does not upgrade a `crds/` directory); generated from the types by `kingres/operator/scripts/generate.sh`, and a test checks that the chart carries exactly the generated file |
+| ServiceAccount, Deployment `kingres-operator` | non-root (10001), read-only root file system, no capabilities, `RuntimeDefault` seccomp, leader election by a Lease, probes on `/healthz` and `/readyz` |
+| Role and RoleBinding in each namespace of a managed cluster | namespaced only; there is no ClusterRole |
+
+## Values you must give
+
+```yaml
+managedClusters:
+  - name: prod            # the KingresCluster
+    namespace: db         # default: the namespace of the release
+    secretPrefix: prod    # default: the name
+```
+
+`managedClusters` is required. RBAC cannot limit a Secret by label, so the Role gives `get`, `update` and `delete` on the Secrets of the listed clusters **by name** (`<prefix>-admin-bootstrap`, `-operator`, `-formation`, `-metrics`, `<name>-rest-tls`, `<name>-ca-bundle`), and `create` (which cannot be limited by name). A cluster that is not listed is not managed until you extend the list with `helm upgrade`. A namespace in which no cluster is listed gets no Secret rule at all, because an empty list of names would mean every Secret.
+
+## What the Role grants, and what it does not
+
+Granted: `kingresclusters` (and `/status`, `/finalizers`), StatefulSets (no delete), pods (get, list, watch, delete; and `pods/log` get), Services, ConfigMaps, PodDisruptionBudgets and NetworkPolicies, events, and the Lease. Ingress verbs only with `ingress.enabled`.
+
+Not granted: any verb on volume claims beyond reading (the operator can never delete or change a claim, K4), `pods/exec`, `pods/create`, `list` or `watch` on Secrets, anything on nodes, and anything cluster-wide.
+
+**What this really allows, said plainly (Th10):** an operator that may write StatefulSets, delete pods and read `pods/log` can run any pod in its namespace, mount any Secret of the namespace and read it back from a log. No RBAC rule narrows that. The namespace is the operator's trust boundary: use a namespace of its own for each cluster, and treat a person who can create a `KingresCluster` there as a person who can run pods there.
+
+## Values
+
+See [values.yaml](values.yaml) and [values.schema.json](values.schema.json).

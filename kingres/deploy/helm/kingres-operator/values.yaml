@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+#
+# Values of the kingres-operator chart (phase 21; not released, planned for
+# 0.3.0). See README.md.
+
+image:
+  repository: kingres/operator
+  tag: ""                 # default: appVersion
+  digest: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# One replica is enough: leader election makes a second one a standby.
+replicas: 1
+
+# REQUIRED. The clusters this operator may manage. RBAC cannot limit a Secret
+# by label, so the operator is given get, update and delete on the Secrets of
+# these clusters BY NAME and no list or watch (design 16.7). A cluster that is
+# not listed here is not managed until the list is extended with helm upgrade.
+#   - name: prod            # the name of the KingresCluster
+#     namespace: db         # default: the namespace of this release
+#     secretPrefix: prod    # default: the name
+managedClusters: []
+
+crds:
+  # Helm does not upgrade the crds/ directory, so the CRD is a template (design
+  # 15.4). Set false to manage it with kubectl apply --server-side.
+  install: true
+
+# The verbs of Ingresses are given only when you say so: RBAC cannot grant
+# them "only when a resource enables an Ingress", and with them the operator can
+# publish any Service of its namespaces (design 10.1).
+ingress:
+  enabled: false
+
+resources:
+  requests: {cpu: 50m, memory: 64Mi}
+  limits: {memory: 256Mi}
+
+podAnnotations: {}
+nodeSelector: {}
+tolerations: []
+priorityClassName: ""

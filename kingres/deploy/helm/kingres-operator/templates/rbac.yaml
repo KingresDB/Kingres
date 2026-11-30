@@ -1,0 +1,115 @@
+{{- /*
+SPDX-License-Identifier: AGPL-3.0-only
+Copyright (c) 2026, RooyeKhat Media Co
+
+The RBAC of the operator (design 16.7): a namespaced Role and RoleBinding in each
+namespace of a managed cluster, and nothing cluster-wide. What the Role does not
+grant: delete, create or patch of volume claims, pods/exec, pods/create, list or
+watch of Secrets, any verb on nodes or on other namespaces. What it grants and
+what that really allows (it can run any pod of its namespace through the
+StatefulSet verb and read any log through pods/log) is said in README.md and in
+the design, Th10: the namespace is the operator's trust boundary.
+*/ -}}
+{{- if not .Values.managedClusters -}}
+{{- fail "managedClusters is required: list the KingresClusters this operator may manage (name, and namespace and secretPrefix if they differ); RBAC gives it their Secrets by name and nothing else" -}}
+{{- end -}}
+{{- $byNs := dict -}}
+{{- $_ := set $byNs .Release.Namespace (list) -}}
+{{- range .Values.managedClusters -}}
+{{- if not .name -}}{{- fail "every entry of managedClusters needs a name" -}}{{- end -}}
+{{- $ns := default $.Release.Namespace .namespace -}}
+{{- $p := default .name .secretPrefix -}}
+{{- $names := list (printf "%s-admin-bootstrap" $p) (printf "%s-operator" $p) (printf "%s-formation" $p) (printf "%s-metrics" $p) (printf "%s-rest-tls" .name) (printf "%s-ca-bundle" .name) -}}
+{{- $cur := get $byNs $ns | default (list) -}}
+{{- $_ := set $byNs $ns (concat $cur $names | uniq) -}}
+{{- end -}}
+{{- range $ns := (keys $byNs | sortAlpha) }}
+{{- $names := get $byNs $ns }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: kingres-operator
+  namespace: {{ $ns }}
+  labels:
+    {{- include "kingres-operator.labels" $ | nindent 4 }}
+rules:
+  - apiGroups: ["db.kingresdb.com"]
+    resources: ["kingresclusters"]
+    verbs: ["get", "list", "watch", "update", "patch"]
+  - apiGroups: ["db.kingresdb.com"]
+    resources: ["kingresclusters/status"]
+    verbs: ["get", "update", "patch"]
+  - apiGroups: ["db.kingresdb.com"]
+    resources: ["kingresclusters/finalizers"]
+    verbs: ["update"]
+  # No delete: the finalizer of the resource leaves pods and claims in place (K4).
+  - apiGroups: ["apps"]
+    resources: ["statefulsets"]
+    verbs: ["get", "list", "watch", "create", "update", "patch"]
+  # Delete only for the reasons of K4; no pods/exec; no pods/create.
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+  # Read only: the operator never creates, patches or deletes a claim (K4).
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["services", "configmaps"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["policy"]
+    resources: ["poddisruptionbudgets"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  {{- if $.Values.ingress.enabled }}
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["ingresses"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  {{- end }}
+  # Secrets: by name only, no list and no watch. create cannot be limited by name.
+  # An empty resourceNames would mean every Secret, so the rule is not rendered
+  # for a namespace in which no cluster is listed.
+  {{- if $names }}
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames:
+      {{- range $names }}
+      - {{ . | quote }}
+      {{- end }}
+    verbs: ["get", "update", "delete"]
+  {{- end }}
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create", "patch"]
+  {{- if eq $ns $.Release.Namespace }}
+  # Leader election.
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "create", "update"]
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: kingres-operator
+  namespace: {{ $ns }}
+  labels:
+    {{- include "kingres-operator.labels" $ | nindent 4 }}
+subjects:
+  - kind: ServiceAccount
+    name: kingres-operator
+    namespace: {{ $.Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: kingres-operator
+{{- end }}

@@ -18,6 +18,9 @@ echo "== helm lint"
 for f in "${here}"/values/*.yaml; do
     "${helm}" lint "${here}/../../helm/kingres-cluster" -n db -f "$f" | grep -v 'icon is recommended' | grep -E 'linted|ERROR|WARNING'
 done
+for f in "${here}"/values-operator/*.yaml; do
+    "${helm}" lint "${here}/../../helm/kingres-operator" -n db -f "$f" | grep -v 'icon is recommended' | grep -E 'linted|ERROR|WARNING'
+done
 echo "== render tests"
 (cd "${here}" && "${go}" test -count=1 .)
 echo "== kubeconform"
