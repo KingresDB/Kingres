@@ -55,6 +55,9 @@ type Request struct {
 	Endorsement []byte   `json:"endorsement,omitempty"` // key-add: the signed endorsement
 	Statement   []byte   `json:"statement,omitempty"`   // key-retire: the signed retirement statement
 	Fingerprint string   `json:"fingerprint,omitempty"` // key-retire
+	// Check, on a verify only: also copy the set to the private directory and have the package manager check it (the dependency check and the dry run), under the lock, as an
+	// install does before it changes anything; nothing is recorded and nothing is installed. Without it a verify reads the descriptors and the sums only.
+	Check bool `json:"check,omitempty"`
 }
 
 // Response is the answer. Message is a fixed text of the helper; names that were checked may be in it, text of a request is not.
@@ -460,6 +463,7 @@ func (p *plan) hashes() string {
 
 func (h *Helper) pkg(ctx context.Context, req *Request, files []*os.File, a *auditLine) *Response {
 	install := req.Op == OpInstall
+	checkOnly := !install && req.Check
 	// A verify may carry the upgrade manifest of the release as its last file: it is checked against the signed sums and read as the control plane will read it, and it is
 	// never installed. The names of the packages go through the checks of a set as before.
 	var manName string
@@ -534,6 +538,8 @@ func (h *Helper) pkg(ctx context.Context, req *Request, files []*os.File, a *aud
 				return r
 			}
 		}
+	}
+	if !install && !checkOnly {
 		err := withDeadline(h.c.CopyTimeout(total), func() error {
 			for i, f := range files {
 				sum, _, err := CopyHash(io.Discard, f, sizes[i])
@@ -556,7 +562,7 @@ func (h *Helper) pkg(ctx context.Context, req *Request, files []*os.File, a *aud
 		resp.OK, resp.Code, resp.Message = true, CodeOK, "the files are the ones the signed sums list; nothing was installed"
 		return resp
 	}
-	return h.install(ctx, req, files, sizes, total, p, resp, a)
+	return h.install(ctx, req, files, sizes, total, p, resp, a, checkOnly)
 }
 
 func setText(c []Pkg) string {
@@ -657,7 +663,7 @@ func (h *Helper) cleanIncoming() {
 	}
 }
 
-func (h *Helper) install(ctx context.Context, req *Request, files []*os.File, sizes []int64, total int64, p *plan, resp *Response, a *auditLine) *Response {
+func (h *Helper) install(ctx context.Context, req *Request, files []*os.File, sizes []int64, total int64, p *plan, resp *Response, a *auditLine, checkOnly bool) *Response {
 	if err := h.checkState(); err != nil {
 		return refuse(CodeInternal, "the state directory of the helper is not safe")
 	}
@@ -767,6 +773,11 @@ func (h *Helper) install(ctx context.Context, req *Request, files []*os.File, si
 		r := refuse(CodeDependencies, "the package manager would not install the set (a dependency that is not met, or a conflict); nothing was changed")
 		r.Output = excerpt(out)
 		return r
+	}
+	if checkOnly {
+		// a verify with the package manager's check: it passed, nothing was recorded, no marker was written and nothing was installed
+		resp.OK, resp.Code, resp.Message = true, CodeOK, "the package manager would install the set; nothing was changed"
+		return resp
 	}
 	rec := Record{Key: req.RequestKey, File: strings.Join(req.Files, ","), SHA256: p.hashes(), State: "running", From: a.From, To: a.To, Started: h.c.Now().UTC().Format(time.RFC3339)}
 	if err := h.writeRecord(rec); err != nil {

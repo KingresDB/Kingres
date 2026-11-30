@@ -179,7 +179,7 @@ func (p *Planner) serverFacts(ctx context.Context, r serverRead, rel Release, ha
 		}
 	}
 	s.StoreVerified = true
-	_, err = p.Peers.Verify(ctx, s.ID, upgradepeer.SetRequest{ReleaseRef: upgradepeer.ReleaseRef{Version: version, Major: major}, Names: names})
+	_, err = p.Peers.Verify(ctx, s.ID, upgradepeer.SetRequest{ReleaseRef: upgradepeer.ReleaseRef{Version: version, Major: major}, Names: names, Check: true})
 	var he *helperclient.Error
 	switch {
 	case err == nil:

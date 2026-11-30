@@ -1213,3 +1213,60 @@ func (f *fakeRunner) hook(fn func()) {
 	defer f.mu.Lock()
 	fn()
 }
+
+// A verify with the check (phase 19, found by the first cluster run: the preflight needs the dry run of the package manager, which a plain verify does not make): the set is
+// copied, the package manager's dependency check and dry run run on the copy under the lock, and nothing is installed, recorded or marked; a dry run that refuses is E_DEPENDENCIES
+// and leaves the system as it was.
+func TestVerifyWithTheCheckRunsTheDryRunAndChangesNothing(t *testing.T) {
+	e := newEnv(t)
+	r := e.goodRelease()
+	req, fs := e.req(OpVerify, "", r, debName)
+	req.Check = true
+	resp := e.h.Handle(context.Background(), Peer{UID: serviceUID}, req, fs)
+	mustCode(t, resp, CodeOK)
+	if e.run.installCalls() != 0 {
+		t.Fatalf("the check installed: %q", e.run.commands())
+	}
+	dry := 0
+	for _, c := range e.run.commands() {
+		if strings.Contains(c, "--dry-run") {
+			dry++
+		}
+	}
+	if dry != 1 {
+		t.Errorf("%d dry runs: %q", dry, e.run.commands())
+	}
+	if _, err := os.Stat(e.h.markerPath()); err == nil {
+		t.Error("the check left the marker of an install")
+	}
+	// a plain verify makes no dry run
+	e2 := newEnv(t)
+	req, fs = e2.req(OpVerify, "", e2.goodRelease(), debName)
+	mustCode(t, e2.h.Handle(context.Background(), Peer{UID: serviceUID}, req, fs), CodeOK)
+	for _, c := range e2.run.commands() {
+		if strings.Contains(c, "--dry-run") {
+			t.Errorf("a plain verify made a dry run: %q", c)
+		}
+	}
+	// the dry run refuses: E_DEPENDENCIES, nothing installed, nothing marked, and the next check is not blocked
+	e3 := newEnv(t)
+	r3 := e3.goodRelease()
+	e3.run.failOn = "dry"
+	req, fs = e3.req(OpVerify, "", r3, debName)
+	req.Check = true
+	mustCode(t, e3.h.Handle(context.Background(), Peer{UID: serviceUID}, req, fs), CodeDependencies)
+	if e3.run.installCalls() != 0 {
+		t.Error("an install was made after a refused check")
+	}
+	if _, err := os.Stat(e3.h.markerPath()); err == nil {
+		t.Error("a refused check left a marker")
+	}
+	e3.run.failOn = ""
+	req, fs = e3.req(OpVerify, "", r3, debName)
+	req.Check = true
+	mustCode(t, e3.h.Handle(context.Background(), Peer{UID: serviceUID}, req, fs), CodeOK)
+	// a request key is still not for a verify, and a check is not for an install
+	req, fs = e3.req(OpVerify, "abcdefgh", r3, debName)
+	req.Check = true
+	mustCode(t, e3.h.Handle(context.Background(), Peer{UID: serviceUID}, req, fs), CodeRequest)
+}

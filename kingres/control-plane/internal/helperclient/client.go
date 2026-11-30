@@ -54,6 +54,8 @@ type Request struct {
 	Endorsement []byte   `json:"endorsement,omitempty"`
 	Statement   []byte   `json:"statement,omitempty"`
 	Fingerprint string   `json:"fingerprint,omitempty"`
+	// Check, on a verify only: the helper also has the package manager check the set (the dependency check and the dry run) on a private copy; nothing is installed.
+	Check bool `json:"check,omitempty"`
 }
 
 // KeyInfo is one key of the set of a server, as the helper reports it.
@@ -153,6 +155,11 @@ func (c *Client) Status(ctx context.Context, requestKey string) (*Response, erro
 // Verify asks the helper to check the files against the signed sums without installing. names and files are the set (and, last, the manifest).
 func (c *Client) Verify(ctx context.Context, names []string, files []*os.File, sums, note []byte) (*Response, error) {
 	return c.Do(ctx, Request{Op: OpVerify, Files: names, Sums: sums, Note: note}, files)
+}
+
+// Check is Verify that also has the package manager check the set (the dependency check and the dry run): E_DEPENDENCIES when it would not install it.
+func (c *Client) Check(ctx context.Context, names []string, files []*os.File, sums, note []byte) (*Response, error) {
+	return c.Do(ctx, Request{Op: OpVerify, Files: names, Sums: sums, Note: note, Check: true}, files)
 }
 
 // Install asks the helper to install the set under the request key.

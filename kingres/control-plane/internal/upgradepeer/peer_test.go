@@ -31,6 +31,7 @@ type fakeHelper struct {
 	status              *helperclient.Response
 	statusErr           error
 	did                 []helperclient.Request
+	checked             int
 }
 
 func (h *fakeHelper) read(names []string, files []*os.File, sums, note []byte) {
@@ -52,6 +53,10 @@ func (h *fakeHelper) Verify(_ context.Context, names []string, files []*os.File,
 		return nil, h.err
 	}
 	return &helperclient.Response{OK: true, Installed: "0.2.0", Candidate: "0.3.0", SignedBy: []string{"ab"}}, nil
+}
+func (h *fakeHelper) Check(ctx context.Context, names []string, files []*os.File, sums, note []byte) (*helperclient.Response, error) {
+	h.checked++
+	return h.Verify(ctx, names, files, sums, note)
 }
 func (h *fakeHelper) Install(_ context.Context, key string, names []string, files []*os.File, sums, note []byte) (*helperclient.Response, error) {
 	h.installed, h.key = names, key
@@ -507,5 +512,27 @@ func TestAFileWithAnotherHashIsReplacedOnlyOnOrder(t *testing.T) {
 	}
 	if err := a.Store.Verify("0.3.0", 18, pkg, sha256.Sum256(good)); err != nil {
 		t.Errorf("the stored file is not the signed one: %v", err)
+	}
+}
+
+// A verify with the check goes to the helper as a check (the dependency check and the dry run), a plain verify does not, and an install takes no check.
+func TestAVerifyWithTheCheckIsACheck(t *testing.T) {
+	a, h := newAgent(t)
+	for _, n := range []string{SumsName, NoteName, upgradestore.ManifestName("0.3.0"), pkg} {
+		put(t, a, n, "x")
+	}
+	ctx := context.Background()
+	body := func(check bool, key string) []byte {
+		b, _ := json.Marshal(SetRequest{ReleaseRef: ReleaseRef{"0.3.0", 18}, Names: []string{pkg}, Check: check, RequestKey: key})
+		return b
+	}
+	if _, err := a.Handle(ctx, CallVerify, body(false, "")); err != nil || h.checked != 0 {
+		t.Fatalf("a plain verify: %v, %d checks", err, h.checked)
+	}
+	if _, err := a.Handle(ctx, CallVerify, body(true, "")); err != nil || h.checked != 1 {
+		t.Fatalf("a verify with the check: %v, %d checks", err, h.checked)
+	}
+	if _, err := a.Handle(ctx, CallInstall, body(true, "upgrade-1-s0-x")); err == nil {
+		t.Error("an install with a check was accepted")
 	}
 }

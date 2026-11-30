@@ -150,6 +150,9 @@ func (r *remote) Receive(_ context.Context, server string, fr internalapi.Upgrad
 
 func (r *remote) Verify(_ context.Context, server string, q upgradepeer.SetRequest) (upgradepeer.HelperAnswer, error) {
 	r.log("verify %s %s", server, strings.Join(q.Names, ","))
+	if q.Check {
+		r.log("check %s", server)
+	}
 	if err := r.verifyOnce[server]; err != nil {
 		delete(r.verifyOnce, server)
 		return upgradepeer.HelperAnswer{}, err

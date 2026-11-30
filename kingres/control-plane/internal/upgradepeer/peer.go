@@ -65,6 +65,8 @@ type SetRequest struct {
 	ReleaseRef
 	Names      []string `json:"names"`
 	RequestKey string   `json:"requestKey,omitempty"`
+	// Check, on a verify: the package manager's dependency check and dry run as well (what the preflight and the verify of a run ask).
+	Check bool `json:"check,omitempty"`
 }
 
 // HelperAnswer is what the helper said, as the leader reads it.
@@ -129,6 +131,7 @@ type StatusResult struct {
 type Helper interface {
 	Status(ctx context.Context, requestKey string) (*helperclient.Response, error)
 	Verify(ctx context.Context, names []string, files []*os.File, sums, note []byte) (*helperclient.Response, error)
+	Check(ctx context.Context, names []string, files []*os.File, sums, note []byte) (*helperclient.Response, error)
 	Install(ctx context.Context, requestKey string, names []string, files []*os.File, sums, note []byte) (*helperclient.Response, error)
 	Do(ctx context.Context, req helperclient.Request, files []*os.File) (*helperclient.Response, error)
 }
@@ -306,6 +309,9 @@ func (a *Agent) Handle(ctx context.Context, key string, body []byte) (any, error
 		if key == CallInstall && !requestKeyRE.MatchString(r.RequestKey) {
 			return nil, refuse(http.StatusBadRequest, "bad_request", "An install needs a request key of letters, digits and . _ : -.")
 		}
+		if key == CallInstall && r.Check {
+			return nil, refuse(http.StatusBadRequest, "bad_request", "A check is for a verify.")
+		}
 		if key == CallVerify && r.RequestKey != "" {
 			return nil, refuse(http.StatusBadRequest, "bad_request", "A verify takes no request key.")
 		}
@@ -323,7 +329,11 @@ func (a *Agent) Handle(ctx context.Context, key string, body []byte) (any, error
 		}()
 		var resp *helperclient.Response
 		if key == CallVerify {
-			resp, err = a.Helper.Verify(ctx, names, files, sums, note)
+			if r.Check {
+				resp, err = a.Helper.Check(ctx, names, files, sums, note)
+			} else {
+				resp, err = a.Helper.Verify(ctx, names, files, sums, note)
+			}
 		} else {
 			resp, err = a.Helper.Install(ctx, r.RequestKey, names, files, sums, note)
 		}

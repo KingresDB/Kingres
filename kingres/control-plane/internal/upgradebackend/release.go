@@ -192,7 +192,7 @@ func Distribute(ctx context.Context, st *upgradestore.Store, peers upgradepeer.R
 // DistributeAndVerify sends the server what it lacks and has its helper verify the set. A file that the helper finds damaged (E_HASH: a leftover of a failed copy, a disk fault)
 // is sent again with the order to replace it, once, and the set is verified again; a second refusal is the answer.
 func DistributeAndVerify(ctx context.Context, st *upgradestore.Store, peers upgradepeer.Remote, rel Release, server string, names []string) error {
-	req := upgradepeer.SetRequest{ReleaseRef: upgradepeer.ReleaseRef{Version: rel.Version, Major: rel.Major}, Names: names}
+	req := upgradepeer.SetRequest{ReleaseRef: upgradepeer.ReleaseRef{Version: rel.Version, Major: rel.Major}, Names: names, Check: true}
 	if err := Distribute(ctx, st, peers, rel, server, names, false); err != nil {
 		return err
 	}

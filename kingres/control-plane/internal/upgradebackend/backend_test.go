@@ -511,3 +511,40 @@ func TestAServerThatDoesNotAnswerDoesNotHoldUpTheTopology(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// The dry run of the package manager is what the preflight, the fetch and the verify of a run ask the helper for: every verify of the backend is a check (the first cluster run
+// found that a plain verify never made the dry run, so a server whose dependencies were not met passed P3).
+func TestEveryVerifyOfTheBackendAsksForTheCheck(t *testing.T) {
+	f := newFx(t)
+	f.install()
+	r := newRemote("10.0.0.1", "10.0.0.2", "10.0.0.3")
+	for _, s := range r.servers {
+		for _, n := range []string{debMain, upgradestore.ManifestName("0.3.0"), upgradepeer.SumsName, upgradepeer.NoteName} {
+			s.files[n] = true
+		}
+	}
+	obs, _, _, _ := allPorts(f)
+	p := &Planner{Repo: f.repo, Store: f.store, Members: threeMembers(), Obs: obs, Peers: r, Keys: f.keys}
+	if _, err := p.Preflight(context.Background(), "0.3.0"); err != nil {
+		t.Fatal(err)
+	}
+	if r.count("verify") != 3 || r.count("check") != 3 {
+		t.Errorf("the preflight made %d verifies and %d checks: %v", r.count("verify"), r.count("check"), r.calls)
+	}
+	g := newCrig(t)
+	if err := g.c.Verify(g.ctx(), g.in.Servers[0]); err != nil {
+		t.Fatal(err)
+	}
+	if g.r.count("check 10.0.0.1") != 1 {
+		t.Errorf("the verify of a run made no check: %v", g.r.calls)
+	}
+	in := clusterupgrade.FetchInput{Version: "0.3.0", Major: 18, Servers: []clusterupgrade.Server{{ID: "10.0.0.1", Platform: "deb-amd64"}}}
+	fe := newFetcher(f, nil, r)
+	before := r.count("check")
+	if err := fe.VerifyOn(context.Background(), in, in.Servers[0]); err != nil {
+		t.Fatal(err)
+	}
+	if r.count("check") != before+1 {
+		t.Errorf("the verify of the fetch made no check")
+	}
+}
