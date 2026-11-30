@@ -195,14 +195,19 @@ func TestTheHelperAsATestBinaryOverTheRealWire(t *testing.T) {
 		t.Errorf("%+v %v", s, err)
 	}
 	calls, _ := h.Calls()
-	var installs int
+	var installs, dry int
 	for _, c := range calls {
-		if len(c) > 1 && c[1] == "--install" && !contains(c, "--dry-run") {
-			installs++
+		if len(c) > 1 && c[1] == "--install" {
+			if contains(c, "--dry-run") {
+				dry++
+			} else {
+				installs++
+			}
 		}
 	}
-	if installs != 2 {
-		t.Errorf("the stand-in saw %d installs: %v", installs, calls)
+	// the rule matched the dry run of the first install, which the helper makes before the real one: that install never began; the retry made both
+	if installs != 1 || dry != 2 {
+		t.Errorf("the stand-in saw %d installs and %d dry runs: %v", installs, dry, calls)
 	}
 }
 
