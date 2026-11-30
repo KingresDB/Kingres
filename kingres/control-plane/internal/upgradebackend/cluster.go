@@ -1,0 +1,273 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package upgradebackend
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clusterupgrade"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/upgradepeer"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/upgradestore"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/upgradesvc"
+)
+
+// Preflighter reads the checks for a version (Planner).
+type Preflighter interface {
+	Preflight(ctx context.Context, version string) (upgradesvc.Preflight, error)
+}
+
+// Cluster is the clusterupgrade.Cluster of a build with a backend. It owns the order and the idempotence of what a step asks and where each fact lives (the repository for the
+// state, the pause request and the record of the routing settings; the helpers for the installs; the store for the files); the changes that the rest of kingresd already
+// knows how to make go through the Operator, and the readings through the Observer.
+type Cluster struct {
+	Repo    upgradesvc.Repo
+	Store   *upgradestore.Store
+	Members Members
+	Obs     Observer
+	Op      Operator
+	Peers   upgradepeer.Remote
+	Plan    Preflighter
+	Keys    func(ctx context.Context) ([]upgradestore.Key, error)
+}
+
+var _ clusterupgrade.Cluster = (*Cluster)(nil)
+
+func runOf(ctx context.Context) (clusterupgrade.Input, error) {
+	in, ok := clusterupgrade.InputFrom(ctx)
+	if !ok {
+		return in, errors.New("the call does not belong to a run of the upgrade")
+	}
+	return in, nil
+}
+
+func (c *Cluster) ref(ctx context.Context, version string) (upgradepeer.ReleaseRef, error) {
+	major, err := c.Members.Major(ctx)
+	return upgradepeer.ReleaseRef{Version: version, Major: major}, err
+}
+
+func (c *Cluster) release(ctx context.Context, version string) (Release, error) {
+	ref, err := c.ref(ctx, version)
+	if err != nil {
+		return Release{}, err
+	}
+	var keys []upgradestore.Key
+	if c.Keys != nil {
+		if keys, err = c.Keys(ctx); err != nil {
+			return Release{}, err
+		}
+	}
+	return LoadRelease(c.Store, keys, ref.Version, ref.Major)
+}
+
+// Preflight evaluates the checks and adds what the administrator had to accept at the start: a group without a synchronous standby whose outage was not accepted, and a
+// database in an atomic visibility mode when the gap was not accepted. The first step of the run is authoritative, so it asks again what the start asked.
+func (c *Cluster) Preflight(ctx context.Context, in clusterupgrade.Input) ([]clusterupgrade.Check, error) {
+	pf, err := c.Plan.Preflight(ctx, in.Version)
+	if err != nil {
+		return nil, err
+	}
+	var out []clusterupgrade.Check
+	for _, k := range pf.Checks {
+		out = append(out, clusterupgrade.Check{ID: k.ID, Status: k.Status, Reason: k.Reason})
+	}
+	accepted := map[int64]bool{}
+	for _, g := range in.AcceptOutageGroups {
+		accepted[g] = true
+	}
+	var un []string
+	for _, g := range pf.Groups {
+		if !g.SynchronousStandby && !accepted[g.GroupID] {
+			un = append(un, fmt.Sprint(g.GroupID))
+		}
+	}
+	if len(un) > 0 {
+		out = append(out, clusterupgrade.Check{ID: "P9", Status: clusterupgrade.CheckBlocked,
+			Reason: "group(s) " + strings.Join(un, ", ") + " have no synchronous standby and their outage was not accepted at the start"})
+	}
+	if len(pf.VisibilityDatabases) > 0 && !in.AcceptVisibilityGap {
+		out = append(out, clusterupgrade.Check{ID: "P13", Status: clusterupgrade.CheckBlocked,
+			Reason: "databases in an atomic visibility mode: " + strings.Join(pf.VisibilityDatabases, ", ") + "; the gap was not accepted at the start"})
+	}
+	return out, nil
+}
+
+// RecordStart writes the audit event of the start, once.
+func (c *Cluster) RecordStart(ctx context.Context, taskID int64, in clusterupgrade.Input) error {
+	return c.Op.RecordStart(ctx, taskID, in)
+}
+
+// Verify has the helper of the server verify its set; the files that are not on the server (its store was cleaned since the fetch) are sent first.
+func (c *Cluster) Verify(ctx context.Context, s clusterupgrade.Server) error {
+	in, err := runOf(ctx)
+	if err != nil {
+		return err
+	}
+	rel, err := c.release(ctx, in.Version)
+	if err != nil {
+		return err
+	}
+	if err := Distribute(ctx, c.Store, c.Peers, rel, s.ID, s.Files); err != nil {
+		return err
+	}
+	_, err = c.Peers.Verify(ctx, s.ID, upgradepeer.SetRequest{ReleaseRef: upgradepeer.ReleaseRef{Version: rel.Version, Major: rel.Major}, Names: s.Files})
+	return err
+}
+
+// RestorePoint writes the restore point.
+func (c *Cluster) RestorePoint(ctx context.Context) error { return c.Op.RestorePoint(ctx) }
+
+// SwitchRoutingOff records the values of the routing settings of the release once, outside the task, and then sets them off. A second call finds the record and sets off again,
+// which changes nothing. The visibility modes go off in the same step when the start accepted the gap.
+func (c *Cluster) SwitchRoutingOff(ctx context.Context, in clusterupgrade.Input) error {
+	rel, err := c.release(ctx, in.Version)
+	if err != nil {
+		return err
+	}
+	names := append([]string(nil), rel.Manifest.RoutingSettings...)
+	sort.Strings(names)
+	if len(names) > 0 {
+		have, err := c.Repo.RoutingRecord(ctx)
+		if err != nil {
+			return err
+		}
+		if len(have) == 0 {
+			old, err := c.Op.ReadSettings(ctx, names)
+			if err != nil {
+				return fmt.Errorf("the routing settings cannot be read: %w", err)
+			}
+			if _, err := c.Repo.RecordRouting(ctx, old); err != nil {
+				return err
+			}
+		}
+		off := map[string]string{}
+		for _, n := range names {
+			off[n] = "off"
+		}
+		if err := c.Op.WriteSettings(ctx, off); err != nil {
+			return fmt.Errorf("the routing settings cannot be switched off: %w", err)
+		}
+	}
+	if in.AcceptVisibilityGap {
+		if err := c.Op.SwitchVisibilityOff(ctx); err != nil {
+			return fmt.Errorf("the atomic visibility modes cannot be switched off: %w", err)
+		}
+	}
+	return nil
+}
+
+// InstallStatus asks the helper of the server for the state of an install key.
+func (c *Cluster) InstallStatus(ctx context.Context, s clusterupgrade.Server, key string) (string, error) {
+	st, err := c.Peers.Status(ctx, s.ID, nil, key)
+	if err != nil {
+		return "", err
+	}
+	if !st.HelperPresent {
+		return "", fmt.Errorf("the helper of server %s does not answer", s.ID)
+	}
+	switch st.State {
+	case "", clusterupgrade.InstallRunning, clusterupgrade.InstallDone, clusterupgrade.InstallInterrupted, clusterupgrade.InstallFailed:
+		return st.State, nil
+	}
+	return "", fmt.Errorf("the helper of server %s reports an install state that is not known: %q", s.ID, st.State)
+}
+
+// MarkMixed sets the state of the cluster to mixed with the target.
+func (c *Cluster) MarkMixed(ctx context.Context, target string) error {
+	return c.Repo.SetMixed(ctx, target)
+}
+
+// Install asks the helper of the server to install its set under the key.
+func (c *Cluster) Install(ctx context.Context, s clusterupgrade.Server, key string) error {
+	in, err := runOf(ctx)
+	if err != nil {
+		return err
+	}
+	ref, err := c.ref(ctx, in.Version)
+	if err != nil {
+		return err
+	}
+	_, err = c.Peers.Install(ctx, s.ID, upgradepeer.SetRequest{ReleaseRef: ref, Names: s.Files, RequestKey: key})
+	return err
+}
+
+// PauseRequested and ClearPauseRequest are the flag in the repository.
+func (c *Cluster) PauseRequested(ctx context.Context) (bool, error) { return c.Repo.PausePending(ctx) }
+func (c *Cluster) ClearPauseRequest(ctx context.Context) error      { return c.Repo.ClearPause(ctx) }
+
+// LeaderServer returns the server that holds the manager leader now.
+func (c *Cluster) LeaderServer(ctx context.Context) (string, error) { return c.Members.Leader(ctx) }
+
+// Observe reads the health of one server directly.
+func (c *Cluster) Observe(ctx context.Context, s clusterupgrade.Server) (clusterupgrade.Health, error) {
+	in, err := runOf(ctx)
+	if err != nil {
+		return clusterupgrade.Health{}, err
+	}
+	return c.Obs.Health(ctx, s.ID, in.Version)
+}
+
+// MigrateSystem migrates the system database on the current primary of group 0.
+func (c *Cluster) MigrateSystem(ctx context.Context) (int, error) { return c.Op.MigrateSystem(ctx) }
+
+// UpdateExtensions runs ALTER EXTENSION ... UPDATE everywhere.
+func (c *Cluster) UpdateExtensions(ctx context.Context, in clusterupgrade.Input) error {
+	return c.Op.UpdateExtensions(ctx, in)
+}
+
+// RestoreRouting sets the recorded values back and clears the record. The write is idempotent, so a crash between the write and the clear repeats harmlessly; with no record
+// there is nothing to restore.
+func (c *Cluster) RestoreRouting(ctx context.Context) error {
+	rec, err := c.Repo.RoutingRecord(ctx)
+	if err != nil {
+		return err
+	}
+	if len(rec) == 0 {
+		return nil
+	}
+	if err := c.Op.WriteSettings(ctx, rec); err != nil {
+		return fmt.Errorf("the routing settings cannot be set back: %w", err)
+	}
+	return c.Repo.ClearRoutingRecord(ctx)
+}
+
+// RestoreVisibility restores the recorded visibility modes. A mode that cannot be restored does not fail the run: the operation keeps it recorded and raises its alert.
+func (c *Cluster) RestoreVisibility(ctx context.Context) error {
+	_, err := c.Op.RestoreVisibility(ctx)
+	return err
+}
+
+// PrimariesDisplaced and RestorePrimaries are the operation of the replication code.
+func (c *Cluster) PrimariesDisplaced(ctx context.Context) (bool, error) {
+	return c.Op.PrimariesDisplaced(ctx)
+}
+func (c *Cluster) RestorePrimaries(ctx context.Context) error { return c.Op.RestorePrimaries(ctx) }
+
+// FinalCheck reads the whole cluster directly.
+func (c *Cluster) FinalCheck(ctx context.Context, in clusterupgrade.Input) error {
+	return c.Obs.FinalCheck(ctx, in)
+}
+
+// ClearMixed sets the state of the cluster back to none.
+func (c *Cluster) ClearMixed(ctx context.Context) error { return c.Repo.ClearState(ctx) }
+
+// CleanStore deletes the files of the release from the store of the leader. (The files on the other servers stay until their own janitors take them; see the design.)
+func (c *Cluster) CleanStore(ctx context.Context) error {
+	in, err := runOf(ctx)
+	if err != nil {
+		return err
+	}
+	ref, err := c.ref(ctx, in.Version)
+	if err != nil {
+		return err
+	}
+	err = c.Store.Delete(ref.Version, ref.Major)
+	if errors.Is(err, upgradestore.ErrHeld) {
+		return nil // another task holds it; the janitor takes it later
+	}
+	return err
+}
