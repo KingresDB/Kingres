@@ -48,8 +48,18 @@ var resourceOf = map[string][2]string{
 // recorder notes the kind of every object that the controller reads through its (cached)
 // client; reads of the uncached reader do not pass here.
 type recorder struct {
-	mu    sync.Mutex
-	kinds map[string]bool
+	mu     sync.Mutex
+	kinds  map[string]bool
+	writes map[string]map[string]bool // kind -> verb -> done
+}
+
+func (rc *recorder) write(kind, verb string) {
+	rc.mu.Lock()
+	defer rc.mu.Unlock()
+	if rc.writes[kind] == nil {
+		rc.writes[kind] = map[string]bool{}
+	}
+	rc.writes[kind][verb] = true
 }
 
 func (rc *recorder) funcs(l *live) interceptor.Funcs {
@@ -64,7 +74,32 @@ func (rc *recorder) funcs(l *live) interceptor.Funcs {
 		rc.kinds[k] = true
 		rc.mu.Unlock()
 	}
+	kindOf := func(obj client.Object) string {
+		if u, ok := obj.(*unstructured.Unstructured); ok {
+			return "unstructured:" + u.GetKind()
+		}
+		if gvk, err := apiutil.GVKForObject(obj, l.r.Scheme); err == nil {
+			return gvk.Kind
+		}
+		return ""
+	}
 	return interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			rc.write(kindOf(obj), "create")
+			return c.Create(ctx, obj, opts...)
+		},
+		Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			rc.write(kindOf(obj), "update")
+			return c.Update(ctx, obj, opts...)
+		},
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			rc.write(kindOf(obj), "patch")
+			return c.Patch(ctx, obj, patch, opts...)
+		},
+		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			rc.write(kindOf(obj), "delete")
+			return c.Delete(ctx, obj, opts...)
+		},
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 			add(obj)
 			return c.Get(ctx, key, obj, opts...)
@@ -99,7 +134,7 @@ func TestEveryCachedKindHasListAndWatchInEveryValuesSet(t *testing.T) {
 		}
 		helm = p
 	}
-	rec := &recorder{kinds: map[string]bool{}}
+	rec := &recorder{kinds: map[string]bool{}, writes: map[string]map[string]bool{}}
 	for _, mut := range []func(*v1.KingresCluster){
 		func(kc *v1.KingresCluster) { withIngress("nginx")(kc) },
 		certManagerMode,
@@ -116,6 +151,9 @@ func TestEveryCachedKindHasListAndWatchInEveryValuesSet(t *testing.T) {
 			t.Fatal(err)
 		}
 		l.reconcile()
+	}
+	if !rec.writes["StatefulSet"]["delete"] || !rec.writes["Service"]["delete"] {
+		t.Fatalf("the deletion scenario did not reach the finalizer: writes %v", rec.writes)
 	}
 	if len(rec.kinds) < 6 {
 		t.Fatalf("only %v were read: the scenario does not reach the code", rec.kinds)
@@ -161,6 +199,51 @@ func TestEveryCachedKindHasListAndWatchInEveryValuesSet(t *testing.T) {
 					}
 				}
 				return false
+			}
+			// Every verb that the controller used to change an object (create, update, patch, delete)
+			// is granted on its resource, by name or not. The Ingress and the Certificate are optional:
+			// a Role with no rule on them at all belongs to a set of values that does not switch them on.
+			has := func(group, res, verb string) bool {
+				for _, r := range role.Rules {
+					if contains(r.APIGroups, group) && contains(r.Resources, res) && contains(r.Verbs, verb) {
+						return true
+					}
+				}
+				return false
+			}
+			mentions := func(group, res string) bool {
+				for _, r := range role.Rules {
+					if contains(r.APIGroups, group) && contains(r.Resources, res) {
+						return true
+					}
+				}
+				return false
+			}
+			var wkinds []string
+			for k := range rec.writes {
+				wkinds = append(wkinds, k)
+			}
+			sort.Strings(wkinds)
+			for _, k := range wkinds {
+				group, res := "", ""
+				if k == "unstructured:Certificate" {
+					group, res = "cert-manager.io", "certificates"
+				} else {
+					gr, ok := resourceOf[k]
+					if !ok {
+						t.Errorf("the controller writes %s and this test does not know its resource", k)
+						continue
+					}
+					group, res = gr[0], gr[1]
+				}
+				if (k == "Ingress" || k == "unstructured:Certificate") && !mentions(group, res) {
+					continue
+				}
+				for verb := range rec.writes[k] {
+					if !has(group, res, verb) {
+						t.Errorf("%s, namespace %s: the controller uses %s on %s but the Role has no such rule", filepath.Base(set), role.Metadata.Namespace, verb, k)
+					}
+				}
 			}
 			var kinds []string
 			for k := range rec.kinds {

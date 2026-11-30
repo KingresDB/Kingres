@@ -189,8 +189,8 @@ func TestOperatorRoleIsLeastPrivilege(t *testing.T) {
 					if r.has("persistentvolumeclaims") && (r.can("create") || r.can("delete") || r.can("patch") || r.can("update") || r.can("deletecollection")) {
 						t.Errorf("%s: the operator may change a volume claim (K4)", ns)
 					}
-					if r.has("statefulsets") && (r.can("delete") || r.can("deletecollection")) {
-						t.Errorf("%s: the operator may delete a StatefulSet", ns)
+					if r.has("statefulsets") && (r.can("delete") && len(r.names) == 0 || r.can("deletecollection")) {
+						t.Errorf("%s: the operator may delete a StatefulSet without a name (the finalizer needs delete by name, found on kind)", ns)
 					}
 					if r.has("kingresclusters") && r.can("delete") {
 						t.Errorf("%s: the operator may delete a KingresCluster", ns)
@@ -367,7 +367,7 @@ func TestOperatorRoleIsExactlyWhatTheCodeDoes(t *testing.T) {
 		"kingresclusters":            {"get", "list", "patch", "update", "watch"},
 		"kingresclusters/status":     {"get", "patch", "update"},
 		"kingresclusters/finalizers": {"update"},
-		"statefulsets":               {"create", "get", "list", "patch", "update", "watch"},
+		"statefulsets":               {"create", "delete", "get", "list", "patch", "update", "watch"},
 		"pods":                       {"get", "list", "watch"},
 		"persistentvolumeclaims":     {"get", "list", "watch"},
 		"pods/log":                   {"get"},

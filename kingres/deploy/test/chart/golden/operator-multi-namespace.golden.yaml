@@ -1044,14 +1044,14 @@ rules:
     resources: ["kingresclusters/finalizers"]
     resourceNames: ["prod"]
     verbs: ["update"]
-  # No delete of a StatefulSet or a claim: the finalizer leaves pods and claims in place (K4).
+  # The finalizer deletes the StatefulSet by name (its pods go with it); it never deletes a claim (K4).
   - apiGroups: ["apps"]
     resources: ["statefulsets"]
     verbs: ["get", "list", "watch", "create"]
   - apiGroups: ["apps"]
     resources: ["statefulsets"]
     resourceNames: ["prod"]
-    verbs: ["update", "patch"]
+    verbs: ["update", "patch", "delete"]
   # Read only: the operator deletes no pod and creates none in this version (an update run
   # of phase 19 will need pods delete, and the chart will grant it then).
   - apiGroups: [""]
@@ -1150,14 +1150,14 @@ rules:
     resources: ["kingresclusters/finalizers"]
     resourceNames: ["test"]
     verbs: ["update"]
-  # No delete of a StatefulSet or a claim: the finalizer leaves pods and claims in place (K4).
+  # The finalizer deletes the StatefulSet by name (its pods go with it); it never deletes a claim (K4).
   - apiGroups: ["apps"]
     resources: ["statefulsets"]
     verbs: ["get", "list", "watch", "create"]
   - apiGroups: ["apps"]
     resources: ["statefulsets"]
     resourceNames: ["test"]
-    verbs: ["update", "patch"]
+    verbs: ["update", "patch", "delete"]
   # Read only: the operator deletes no pod and creates none in this version (an update run
   # of phase 19 will need pods delete, and the chart will grant it then).
   - apiGroups: [""]
