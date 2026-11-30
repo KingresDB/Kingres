@@ -111,3 +111,28 @@ func indexOf(l []string, s string) int {
 	}
 	return len(l) - 1
 }
+
+// The restore point of the upgrade is taken in the system database, which has the sharding extension; the override of the tests is still honoured.
+func TestTheRestorePointOfTheUpgradeIsTakenInTheSystemDatabase(t *testing.T) {
+	if UpgradeRestorePointDatabase != "kingres_system" {
+		t.Errorf("the restore point is taken in %q", UpgradeRestorePointDatabase)
+	}
+	rec := &recordingClusterExt{}
+	o := &Ops{clusterExtOverride: rec}
+	if got, err := o.UpgradeRestorePoint(context.Background(), "upgrade-0_3_0"); err != nil || got != "upgrade-0_3_0" || rec.name != "upgrade-0_3_0" {
+		t.Errorf("%q %v %q", got, err, rec.name)
+	}
+}
+
+type recordingClusterExt struct{ name string }
+
+func (r *recordingClusterExt) Available(context.Context, string) (bool, error) { return true, nil }
+func (r *recordingClusterExt) SwitchOn(context.Context, string, string, string, string) error {
+	return nil
+}
+func (r *recordingClusterExt) Update(context.Context, string, string, string) error { return nil }
+func (r *recordingClusterExt) SwitchOff(context.Context, string, string) error      { return nil }
+func (r *recordingClusterExt) RestorePoint(_ context.Context, name string) (string, error) {
+	r.name = name
+	return name, nil
+}

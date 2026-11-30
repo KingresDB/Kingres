@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
 )
 
 // The extensions of a release in the order of the guide (design section 9, step 8): the shard extension first, the columnar one before the time partitions, the sketch one, and the
@@ -90,9 +92,19 @@ func (o *Ops) UpgradeDatabases(ctx context.Context) ([]string, error) {
 	return PartitionBackend{O: o}.allDatabases(ctx)
 }
 
+// UpgradeRestorePointDatabase is the database that the restore point of the upgrade is taken in: the system database, which has the sharding extension and the catalog of every
+// group (the database "postgres", which the extension tasks use, has no extension in a cluster that was just made: the first cluster run found it).
+const UpgradeRestorePointDatabase = sysdb.Database
+
 // UpgradeRestorePoint writes the restore point of the upgrade (a WAL marker of this cluster's own instances, not a backup).
 func (o *Ops) UpgradeRestorePoint(ctx context.Context, name string) (string, error) {
-	return o.clusterExt().RestorePoint(ctx, name)
+	if o.clusterExtOverride != nil {
+		return o.clusterExtOverride.RestorePoint(ctx, name)
+	}
+	if err := (pgClusterExt{o: o}).run(ctx, UpgradeRestorePointDatabase, `SELECT kingres.create_restore_point($1)`, name); err != nil {
+		return "", err
+	}
+	return name, nil
 }
 
 // UpgradeThirdParty is the part of the extension step for the extensions of the registry of phase 15 (pgvector and the others): for each installed one, on every server, the package
