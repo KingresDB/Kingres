@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -30,8 +31,13 @@ type cliRun struct {
 	vars map[string]string
 }
 
+// do runs the CLI. A command that follows a task (--wait) or ends a session (logout) is given --retry 3: the server answers 503 with Retry-After while its own
+// instance restarts (a loaded machine makes that last longer than the 10 s the server waits), and the default of the CLI is not to repeat.
 func (r *cliRun) do(args ...string) (int, string, string) {
 	r.t.Helper()
+	if len(args) > 0 && (args[0] == "logout" || slices.Contains(args, "--wait")) {
+		args = append(slices.Clone(args), "--retry", "3")
+	}
 	var out, errb bytes.Buffer
 	app := &cli.App{Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errb, Getenv: func(k string) string { return r.vars[k] }, PollInterval: 500 * time.Millisecond}
 	code := cli.Main(context.Background(), app, args)
