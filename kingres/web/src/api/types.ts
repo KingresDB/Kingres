@@ -126,7 +126,7 @@ export type LedgerAnchorTest = S['LedgerAnchorTest']
 export type LedgerAnchor = S['LedgerAnchor']
 // Client keys (contract 0.11.0)
 export type LedgerClientKey = S['LedgerClientKey']
-// Checks and the audit of the publication (contract 0.37.0)
+// Checks and the audit of the publication (contract 0.36.0)
 export type LedgerCheckReport = S['LedgerCheckReport']
 export type LedgerAnchorCheckItem = S['LedgerAnchorCheckItem']
 export type LedgerPublicationLogCheck = S['LedgerPublicationLogCheck']

@@ -28,7 +28,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/scheduler"
 )
 
-// Alert kinds of the audit (contract 0.37.0; ledgerPublicationBehind is the kind of contract 0.11.0 that no code raised before).
+// Alert kinds of the audit (contract 0.36.0; ledgerPublicationBehind is the kind of contract 0.11.0 that no code raised before).
 const (
 	AlertAltered    = "ledgerPublicationAltered"
 	AlertBehind     = "ledgerPublicationBehind"

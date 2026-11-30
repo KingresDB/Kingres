@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026, RooyeKhat Media Co
 //
-// The words of the check `anchors` and of the scheduled audit of the publication (contract 0.37.0, phase 18 task 1): how a result looks,
+// The words of the check `anchors` and of the scheduled audit of the publication (contract 0.36.0, phase 18 task 1): how a result looks,
 // what a finding means, and the whole of what a result does not prove. The texts of a report (details, sentences of what was checked) are
 // the server's and are drawn through SafeName; nothing here parses them.
 import type { StatusMeta } from './status'

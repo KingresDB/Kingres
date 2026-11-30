@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # KingresDB management REST API
 
-`openapi.yaml` (OpenAPI 3.1, version 0.37.0) is the contract between the Go backend (`kingresd`) and the
+`openapi.yaml` (OpenAPI 3.1, version 0.36.0) is the contract between the Go backend (`kingresd`) and the
 Vue/TypeScript panel and `kingres-cli` (`kingres/control-plane/cmd/kingres-cli`). Lint it and run the mechanical rule check with:
 
 ```
@@ -415,9 +415,9 @@ Tag `Extensions`: fourteen operations for phase 15 (`kingres/docs/design/extensi
 
 ## Changelog
 
-### 0.37.0
+### 0.36.0
 
-Revision (a placeholder number; renumbered when the line of work is merged) for phase 18 task 1: the check `anchors` of a ledger verification and the scheduled audit of the ledger publication. Summary for the panel:
+Revision for phase 18 task 1: the check `anchors` of a ledger verification and the scheduled audit of the ledger publication. Summary for the panel:
 6 operations added (198 operations, 158 paths); two alert kinds and three audit actions added; **no change that is not additive**.
 
 #### Breaking

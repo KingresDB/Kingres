@@ -15,7 +15,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/scheduler"
 )
 
-// PGStore is the Store in kingres_cp (migration 0070).
+// PGStore is the Store in kingres_cp (migration 0047).
 type PGStore struct{ Sys ledgerreport.SysFunc }
 
 func (s PGStore) write(ctx context.Context, term scheduler.Term, f func(tx pgx.Tx) error) error {
@@ -305,7 +305,7 @@ func (s PGStore) LinkAcks(ctx context.Context, term scheduler.Term, ids []int64,
 	})
 }
 
-// Check implements Store: the tables must have the columns of the form of migration 0070 that this version reads. A development database that applied an
+// Check implements Store: the tables must have the columns of the form of migration 0047 that this version reads. A development database that applied an
 // earlier form of the migration lacks them; the error says so instead of every pass failing on a SQL error.
 func (s PGStore) Check(ctx context.Context) error {
 	var missing []string
@@ -325,7 +325,7 @@ func (s PGStore) Check(ctx context.Context) error {
 		return err
 	}
 	if len(missing) > 0 {
-		return fmt.Errorf("the system database has an older form of the migration of the ledger audit (missing %s): it was made by a development build; recreate those tables (migration 0070 is a placeholder number that is assigned when the branch is merged)", strings.Join(missing, ", "))
+		return fmt.Errorf("the system database has an older form of the migration of the ledger audit (missing %s): it was made by a development build; recreate those tables (migration 0047 of the system database)", strings.Join(missing, ", "))
 	}
 	return nil
 }

@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 <script setup lang="ts">
-// The stored results of the checks of a database (contract 0.37.0): the check `anchors` of a verification task and the scheduled or
+// The stored results of the checks of a database (contract 0.36.0): the check `anchors` of a verification task and the scheduled or
 // requested audit of the publication, newest first, each with its evidence in the dialog.
 import { ref } from 'vue'
 import CheckReportDialog from '@/components/ledger/CheckReportDialog.vue'

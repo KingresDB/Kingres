@@ -45,7 +45,6 @@ An ADR records one decision: the context, the decision, its consequences and the
 | [0035](0035-a-cluster-upgrade-takes-its-package-from-github-releases-or-an-upload-and-starts-only-at-an-administrators-request.md) | A cluster upgrade takes its package from the GitHub releases of the project, or from an upload, and starts only at an administrator's request | Accepted | 2026-11-29 | - |
 | [0036](0036-a-root-owned-helper-installs-only-packages-signed-by-a-trusted-release-key.md) | A small root-owned helper installs packages, and only packages signed by a trusted release key | Accepted | 2026-11-29 | - |
 | [0037](0037-the-cluster-trusts-a-set-of-release-keys-rotated-in-the-standard-way-and-added-by-an-administrator.md) | The cluster trusts a set of release keys, rotated in the standard way and added by an administrator | Accepted | 2026-11-29 | - |
-| [0040](0040-the-server-checks-its-own-anchors-and-audits-its-own-publication-and-says-what-that-does-not-prove.md) | The server checks its own anchors and audits its own publication, and says what that does not prove | Proposed | 2026-11-29 | - |
 | [0041](0041-the-released-packages-switch-on-gssapi-ldap-pam-pl-python-pl-perl-and-jit.md) | The released packages switch on GSSAPI, LDAP, PAM, PL/Python, PL/Perl and JIT; PL/Tcl and NLS only on request | Accepted | 2026-11-29 | - |
 | [0042](0042-authentication-in-the-main-package-languages-and-jit-as-optional-packages-and-kingres-dev-separate.md) | Authentication is in the main package; each language and JIT are optional packages of the same version; `kingres-dev` is separate | Accepted | 2026-11-29 | - |
 | [0043](0043-the-authentication-libraries-become-hard-dependencies-after-their-size-and-dependencies-are-measured.md) | The authentication libraries become hard dependencies of the main package after their size and dependencies are measured; an unusual figure goes back to the owner | Accepted | 2026-11-29 | - |
@@ -64,6 +63,7 @@ An ADR records one decision: the context, the decision, its consequences and the
 | [0056](0056-benchmarks-are-published-only-from-rented-dedicated-machines-and-chaos-runs-under-a-hard-disk-budget-on-the-laptop.md) | Benchmarks are published only from rented dedicated machines, and chaos runs under a hard disk budget on the laptop | Accepted | 2026-11-30 | - |
 | [0057](0057-the-release-plan-after-0-2-0.md) | The release plan after 0.2.0: 0.2.1 carries phase 18 task 1; 0.3.0 carries phases 16, 19, 20 and 21; then phase 22, 23 and 24; phase 17 last | Accepted; its plan after 0.3.0 is superseded by 0058 | 2026-11-30 | - |
 | [0058](0058-release-0-4-0-carries-phases-22-23-24-and-17.md) | Release 0.4.0 carries phases 22, 23, 24 and 17, in this order, phase 17 last and before the release | Accepted | 2026-11-30 | Supersedes the plan after 0.3.0 of 0057 |
+| [0059](0059-the-server-checks-its-own-anchors-and-audits-its-own-publication-and-says-what-that-does-not-prove.md) | The server checks its own anchors and audits its own publication, and says what that does not prove | Proposed | 2026-11-29 | - |
 "Open decision #" refers to the table "Open decisions" in architecture.md.
 
 ## Statuses

@@ -5,7 +5,7 @@ package api
 
 import "time"
 
-// The schemas of the checks of a ledger verification and of the audit of the publication (contract 0.37.0, phase 18 task 1).
+// The schemas of the checks of a ledger verification and of the audit of the publication (contract 0.36.0, phase 18 task 1).
 
 // The results of a check and of one of its items. "incomplete" is never "ok": it says that an input that the check needs was not there.
 const (

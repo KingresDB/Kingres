@@ -6,7 +6,7 @@
 // publication (its tiles and entry bundles, its stored checkpoints and their signatures) and compares it with the database's own chain (every block
 // of every shard group, from block 0), and it raises an alert when the publication was altered, is behind the database, or could not be read.
 //
-// The state of an audit (the settings, the cycle of each database, the progress and the finding of each log) is in kingres_cp (migration 0070), so a
+// The state of an audit (the settings, the cycle of each database, the progress and the finding of each log) is in kingres_cp (migration 0047), so a
 // new leader continues the cycle that the old one left, and an alert is derived from the rows: it survives a restart and a leader change. Every write
 // is made under the term of the leader (scheduler.Term.Guard); a deposed leader writes nothing.
 package ledgeraudit
@@ -122,7 +122,7 @@ type Store interface {
 	// UnreportedAcks lists the acknowledgements that have no report yet, and LinkAcks gives them the report that was written for them.
 	UnreportedAcks(ctx context.Context) ([]AckRecord, error)
 	LinkAcks(ctx context.Context, term scheduler.Term, ids []int64, report int64) error
-	// Check says whether the tables have the form that this version expects (a development database that applied an earlier form of migration 0070 does not).
+	// Check says whether the tables have the form that this version expects (a development database that applied an earlier form of migration 0047 does not).
 	Check(ctx context.Context) error
 	DeleteLogs(ctx context.Context, term scheduler.Term, ids []int64) error
 }

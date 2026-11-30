@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 <script setup lang="ts">
-// The scheduled audit of the publication (contract 0.37.0, design 6.7 "ledger.publication.audit"): on or off, how often, a run now, and
+// The scheduled audit of the publication (contract 0.36.0, design 6.7 "ledger.publication.audit"): on or off, how often, a run now, and
 // for every database the state of its cycle, the result of the last complete one (with its report) and what is altered, behind or
 // unreadable now. The audit reads the published logs again and compares them with the database's own chain, in passes of bounded work.
 import { computed, ref, watch } from 'vue'

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026, RooyeKhat Media Co
 //
-// The check `anchors` and the scheduled audit of the publication in the console (contract 0.37.0, phase 18 task 1): the words of a
+// The check `anchors` and the scheduled audit of the publication in the console (contract 0.36.0, phase 18 task 1): the words of a
 // result (an incomplete check is never shown as a pass), the report with its evidence, the audit state of every database, the
 // settings and the request of a run, the roles, the alert kinds, and hostile text.
 import { describe, expect, it } from 'vitest'

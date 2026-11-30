@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
-# ADR 0040: The server checks its own anchors and audits its own publication, and says what that does not prove
+# ADR 0059: The server checks its own anchors and audits its own publication, and says what that does not prove
 
 - Status: Proposed
 - Date: 2026-11-29
@@ -25,7 +25,7 @@ The standalone verifier is a separate module whose packages are `internal` and s
 - The operator sees, with evidence, whether the anchors still match what is published and whether the publication is intact; the limitations that said "not built" can be removed for exactly this, and the statements about what the real authorities were not tested against stay (task 2).
 - The check has a cost: one HEAD and one GET of the anchored object per WORM record per run, at most 200 records (the newest) per run; the audit reads the whole publication and the whole chain once per cycle, in passes, so a large ledger is audited over many passes and a cycle that never finishes is visible as a `running` state.
 - The report can be wrong only in the way the server can be wrong: a superuser who controls the cluster, its key files and the system database can change the publication, the key set and the audit together. Anchors and mirrors are what tell; the report says so.
-- New tables (migration 0070, a placeholder number), five operations (contract 0.37.0, a placeholder), two alert kinds, two audit actions, console and `kingres-cli` commands.
+- New tables (migration 0047), five operations (contract 0.36.0), two alert kinds, two audit actions, console and `kingres-cli` commands.
 
 ## Alternatives considered
 

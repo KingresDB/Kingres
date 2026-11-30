@@ -105,7 +105,7 @@ export interface Ledger7State {
   policies: string[]
   bundles: { id: number; databaseName: string; createdAt: string }[]
   nextBundleId: number
-  /** 0.37.0: the scheduled audit of the publication and the stored reports of the ledger checks. */
+  /** 0.36.0: the scheduled audit of the publication and the stored reports of the ledger checks. */
   audit: {
     enabled: boolean
     intervalSeconds: number

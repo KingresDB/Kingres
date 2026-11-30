@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 <script setup lang="ts">
-// Acknowledges an altered finding of the audit of the publication (contract 0.37.0). The finding and its critical alert stay whatever a later audit
+// Acknowledges an altered finding of the audit of the publication (contract 0.36.0). The finding and its critical alert stay whatever a later audit
 // finds; this is the only way out. The dialog says what it means before anything is typed and asks for a reason (1 to 200 characters), which is part of
 // the audit entry.
 import { ref } from 'vue'

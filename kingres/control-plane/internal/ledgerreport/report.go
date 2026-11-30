@@ -2,7 +2,7 @@
 // Copyright (c) 2026, RooyeKhat Media Co
 
 // Package ledgerreport stores the results of the checks of a ledger verification ("anchors") and of the scheduled audit of the publication
-// (kingres_cp.ledger_check_report, migration 0070) and reads them for the REST operations. A report holds what a check compared and found, never a
+// (kingres_cp.ledger_check_report, migration 0047) and reads them for the REST operations. A report holds what a check compared and found, never a
 // secret and never a row of a user database; it is written once and never changed.
 package ledgerreport
 

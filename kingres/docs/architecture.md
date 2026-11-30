@@ -660,7 +660,7 @@ Requested by the project owner after the critique that "tamper-evident is not ta
 | Gap | Where it is tracked |
 |---|---|
 | 1. Anchoring to RFC 3161 authorities and to OpenTimestamps was tested against local fakes only | **Here**, task 2 |
-| 2. The check `anchors` inside `startLedgerVerification` and the scheduled audit of the publication were not built | **Here**, task 1: **built**. The design of phase 7 lists them in step 20; the server answered 422 `unsupported_operation` for both. See [ADR 0040](adr/0040-the-server-checks-its-own-anchors-and-audits-its-own-publication-and-says-what-that-does-not-prove.md) |
+| 2. The check `anchors` inside `startLedgerVerification` and the scheduled audit of the publication were not built | **Here**, task 1: **built**. The design of phase 7 lists them in step 20; the server answered 422 `unsupported_operation` for both. See [ADR 0059](adr/0059-the-server-checks-its-own-anchors-and-audits-its-own-publication-and-says-what-that-does-not-prove.md) |
 | 3. An external signer command is not built, so the signing key is on the server | **Not copied.** Phase 7, step 24 (external signer `command`, publication mirrors, `ledger/anchor/probe`), an optional step of [design/ledger-phase7.md](design/ledger-phase7.md) |
 | 4. A third-party witness | **Not copied.** Phase 8, in design: [design/phase8-multinode-ledger.md](design/phase8-multinode-ledger.md) and [ADR 0033](adr/0033-multi-node-ledger-witnesses-then-a-bft-notary-of-checkpoints.md) (witnesses, then a notary of checkpoints) |
 

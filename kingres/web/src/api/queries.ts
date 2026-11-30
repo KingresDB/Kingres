@@ -704,7 +704,7 @@ export const useLedgerPublication = (enabled: MaybeRefOrGetter<boolean> = true) 
     enabled: computed(() => toValue(enabled)),
   })
 
-/** 0.37.0: the scheduled audit of the publication (settings and the state of every database; 422 on a server without a publication). */
+/** 0.36.0: the scheduled audit of the publication (settings and the state of every database; 422 on a server without a publication). */
 export const useLedgerPublicationAudit = (enabled: MaybeRefOrGetter<boolean> = true) =>
   useQuery({
     queryKey: keys.ledgerAudit,

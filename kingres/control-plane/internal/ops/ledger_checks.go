@@ -17,7 +17,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
 
-// The check "anchors" of a verification task and the reports of the checks (contract 0.37.0, phase 18 task 1).
+// The check "anchors" of a verification task and the reports of the checks (contract 0.36.0, phase 18 task 1).
 
 // anchorsResult is the overall result of the items of a check: failed when one failed, incomplete when one is, ok only when every item is.
 func anchorsResult(items []api.LedgerAnchorCheckItem) string {

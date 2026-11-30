@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 <script setup lang="ts">
-// One report of a ledger check (contract 0.37.0): the check `anchors` of a verification task, with its evidence per anchor (which
+// One report of a ledger check (contract 0.36.0): the check `anchors` of a verification task, with its evidence per anchor (which
 // checkpoint, which anchor, what was compared, what was not, and the problems with their codes), or the audit of the publication, with
 // the finding of each log. `incomplete` is shown as such and never as a pass. The sentences are the server's and are drawn as text.
 import { computed } from 'vue'

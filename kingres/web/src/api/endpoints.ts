@@ -822,7 +822,7 @@ export const endpoints = {
   getLedgerTrustFile: (): Promise<string> =>
     j(api.GET('/ledger/signing/trust-file', { parseAs: 'text' })) as Promise<string>,
   getLedgerPublication: () => j(api.GET('/ledger/publication')),
-  // --- the check anchors and the audit of the publication (0.37.0, phase 18)
+  // --- the check anchors and the audit of the publication (0.36.0, phase 18)
   getLedgerPublicationAudit: () => j(api.GET('/ledger/publication/audit')),
   updateLedgerPublicationAudit: (body: S['LedgerPublicationAuditUpdate']) =>
     j(api.PATCH('/ledger/publication/audit', { body })),

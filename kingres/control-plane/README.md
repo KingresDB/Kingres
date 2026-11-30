@@ -466,7 +466,7 @@ and "Results of the spikes and changes made by the code (phase 14c)").
 
 ## What is implemented
 
-The server implements revision **0.37.0** of the contract (198 operations, 158
+The server implements revision **0.36.0** of the contract (198 operations, 158
 paths). "Real" means the operation works against PostgreSQL or the local node
 state. An operation that a server does not implement answers, after authentication, CSRF and role checks,
 **HTTP 422 with `code: unsupported_operation`**, which every authenticated operation lists. **198 of 198 operations are real; 0 answer "not yet".**
@@ -3416,9 +3416,9 @@ the public key the API shows (the cluster test), the scheduler restarts its loop
 cluster test), and a new service over the same store and key files signs (`Signers` after `rebuild` in `TestTheKeyLifecycleOnTheDatabaseStore`): nothing but the
 store, the key files and the clock is needed. The test of a real leader change is to be written with the failover of the map group.
 
-## The check `anchors` and the scheduled audit of the publication (phase 18 task 1, contract 0.37.0)
+## The check `anchors` and the scheduled audit of the publication (phase 18 task 1, contract 0.36.0)
 
-Design: step 20 of [ledger-phase7.md](../docs/design/ledger-phase7.md); decision: [ADR 0040](../docs/adr/0040-the-server-checks-its-own-anchors-and-audits-its-own-publication-and-says-what-that-does-not-prove.md). The contract number, the migration (`0070_ledger_checks.sql`) and the ADR number are placeholders until the merge.
+Design: step 20 of [ledger-phase7.md](../docs/design/ledger-phase7.md); decision: [ADR 0059](../docs/adr/0059-the-server-checks-its-own-anchors-and-audits-its-own-publication-and-says-what-that-does-not-prove.md).
 
 - **`internal/ledgeranchor/check.go`**: `Service.CheckAnchors(ctx, db, CheckOptions)`. One item per anchor record (the newest 200, newest first; `sinceLastVerified` keeps the records above the largest size of the last `ok` report and the newest of each target) and one per enabled target whose newest checkpoint has no anchor. It calls the library of each kind: `worm.VerifyNote` and the new `worm.Target.ReadBack` (HEAD and GET by version id with the credentials of the target), `tsa.VerifyEvidence` with the roots of the CA bundle of the target, `ots.CheckEvidence` with no header of its own. The inputs that this package does not own are in `CheckSources` (the stored checkpoint of the publication, the WORM reader, the TSA roots, the OpenTimestamps check) and a test replaces each. It reads, never writes the anchoring tables. The codes of the problems are the constants `Code...`; `incomplete` problems are an input that was missing.
 - **`internal/ops/ledger_checks.go`**: the step of the task `ledger.verify` for the check `anchors`: runs the check, stores the report (`internal/ledgerreport`, table `ledger_check_report`, linked to the task id), sets the detail of the task and returns the findings that fail the task (the problems with the result `failed`; an `incomplete` item does not fail it). `listLedgerCheckReports` and `getLedgerCheckReport` read the reports.
