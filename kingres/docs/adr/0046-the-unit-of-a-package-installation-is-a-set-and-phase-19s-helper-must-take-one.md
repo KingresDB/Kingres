@@ -2,9 +2,9 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # ADR 0046: The unit of a package installation is a set, and the upgrade helper of phase 19 must take one
 
-- Status: Proposed
-- Date: 2026-11-29
-- Source in architecture.md: "Phase 16: build options of the released packages and extension packages" (decision D2) and "Phase 19: upgrade of a cluster from the console" (decisions U2 and U1); not decided by the owner
+- Status: Accepted
+- Date: 2026-11-30
+- Source in architecture.md: "Phase 16: build options of the released packages and extension packages" (decision D2) and "Phase 19: upgrade of a cluster from the console" (decisions U2 and U1); accepted as proposed by the project owner on 2026-11-30
 
 ## Context
 
@@ -14,7 +14,7 @@ file cannot be installed: on Debian `apt install ./main.deb` proposes to remove 
 fails ([../design/build-options-phase16.md](../design/build-options-phase16.md), section 3.3). Phase 19 is built in parallel with phase 16 and may
 ship first.
 
-## Decision (proposed)
+## Decision
 
 1. The unit of installation, by hand and by the helper, is the **set** of the main package and every optional package installed on that server, all at
    the new version, installed in one transaction (`apt-get install --no-remove` of the files, `dnf upgrade` of the files). The helper never installs one
@@ -45,3 +45,7 @@ ship first.
   is not installable.
 - **Optional packages that depend on a version range:** the modules are PostgreSQL contrib code and are ABI-compatible within a major, but the owner
   decided "the same version" (D2) so that the module and the server are one build.
+
+## Notes
+
+- 2026-11-30: accepted by the project owner as proposed, with the ordering rule. The owner decided the same day (D6) that phase 16 ships in release 0.3.0 together with phase 19, so the ordering rule now binds inside one release: increment 3 of phase 16 (the packages) does not start until the helper on the phase 19 branch takes a set, and release 0.3.0 is not made unless the helper of phase 19 installs a set ([ADR 0057](0057-the-release-plan-after-0-2-0.md)). Phase 19 is built by another team; this ADR is the contract it takes over.

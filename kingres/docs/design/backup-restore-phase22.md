@@ -2,26 +2,58 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # Backup and restore: design of phase 22
 
-Status: first draft written 2026-11-29, revised the same day after an independent review (the `restore_command` exit codes, the archive of a restored cluster, `always` on the standbys, the exit from a full `pg_wal`, topology and timelines, the workers at promotion, sequences, the stream upload, retention, the key checks, deadlines, the pgBackRest claims), on the kingres-18 tree, for review; nothing of it is built. This document is the first task of phase 22
+Status: first draft written 2026-11-29, revised the same day after an independent review (the `restore_command` exit codes, the archive of a restored cluster, `always` on the standbys, the exit from a full `pg_wal`, topology and timelines, the workers at promotion, sequences, the stream upload, retention, the key checks, deadlines, the pgBackRest claims), and revised again on 2026-11-30 with the owner's decisions B-a to B-q (the section "Owner decisions of 2026-11-30" below, and [ADR 0052](../adr/0052-backups-are-made-with-postgresql-incremental-backup-and-a-wal-archive-managed-by-kingresd.md)), on the kingres-18 tree; nothing of it is built. This document is the first task of phase 22
 ([architecture.md](../architecture.md), section "Phase 22: backup and restore"), the design and the REST contract before any code
 ([ADR 0016](../adr/0016-go-backend-react-frontend-openapi-first.md)). The roadmap text of phase 22 is the requirement; this document implements it and
-settles what it left open, except the owner's decisions B-a to B-f and the new ones B-g to B-q of section 29, which are laid out with their options and
-their recommendation and are **not** decided here. What is marked **[Recommendation]** is not decided; what is marked **[Needs verification]** was not
-checked in this tree or against the tool in question, and names the trial that settles it (the trials are numbered T1 to T22, T25 and T26 in section 3.5, T23 and T24 in section 26).
+settles what it left open. The owner decided every question B-a to B-q on 2026-11-30; what is marked **[Needs verification]** was not
+checked in this tree or against the tool in question, and names the trial that settles it (the trials that remain are T3, T4, T6 to T8, T14 to T22, T25 and T26 in section 3.5, and T23 and T24 in section 26; the numbers of the trials of the alternative that was not chosen are not reused).
 The facts about this repository were read on 2026-11-29 in the tree read for it; the facts about PostgreSQL were read in the source
-of this tree (18.7, `src/`, `doc/`) and, where marked, in the variant of 19 (`git show origin/kingres-19:<path>`); the facts about pgBackRest are from
-general knowledge, none was run, and each is marked.
+of this tree (18.7, `src/`, `doc/`) and, where marked, in the variant of 19 (`git show origin/kingres-19:<path>`); the facts about pgBackRest, an alternative that was not chosen (section 3.2), are from
+general knowledge and none was run.
 
 In the text, the numbers of the REST contract revision (`0.NN.0`), of the migrations (`00NN`) and of the ADRs are written with `NN`: they are taken at the
 merge (section 28, "Taking turns with other phases"). The last contract revision in this tree is 0.35.0 (`kingres/api/openapi.yaml:4`) and the last
-migration is 0046 (`kingres/control-plane/internal/sysdb/migrations/0046_preload_task_exclusion.sql`); phase 20 and phase 19 are designed for the same
-release and take numbers before this phase can.
+migration is 0046 (`kingres/control-plane/internal/sysdb/migrations/0046_preload_task_exclusion.sql`); phases 19, 20 and 21 ship with release 0.3.0 and take their numbers before this phase can, because this phase ships after
+0.3.0 (the first item of the release after it).
+
+## Owner decisions of 2026-11-30
+
+The owner answered the seventeen questions of this phase on 2026-11-30 and settled one contradiction the same day (the release, last row). The decisions are recorded in [ADR 0052](../adr/0052-backups-are-made-with-postgresql-incremental-backup-and-a-wal-archive-managed-by-kingresd.md). Where a decision differs from what this document had recommended, the text below says what changed and what it costs.
+
+| Id | Decision | Where it applies |
+|---|---|---|
+| B-a | **PostgreSQL's native incremental backup** is the engine (`pg_basebackup --incremental`, WAL summaries, `pg_combinebackup`), with a repository layer written by the project: the helper `kingres-backup`, the repository format, an S3 client built on the existing `sigv4`, chain-aware retention and verification. pgBackRest is not used (the design had recommended it if trials passed) | 3 (rewritten), 5, 6.1, 8, 9.2, 10, 12, 28 |
+| B-b | **Everything in one release**: restore of a cluster, of one instance, of a database and of a table ship together | 28, 1 |
+| B-c | The repositories of the first version are **S3-compatible and a directory** (NFS and an attached disk are directories); Azure, Google Cloud and SFTP come later | 8 |
+| B-d | **Phase 24 is the answer** to "another PostgreSQL as a target": no repository inside a database | 8.4 |
+| B-e | **Both key custodies are offered**: the cluster holds the key with a recovery sheet (the default), or the administrator holds it (public-key, available because the engine is native); no key manager (KMS or Vault) in the first version | 8.5, 17 |
+| B-f | Restore points **only around backups**: no schedule of its own by default. The owner's note: the schedule can be adjusted in the console after the feature is switched on | 11.2, 11.1, 21 |
+| B-g | A lost cluster is restored **onto the same addresses only**; a move to new addresses is a documented manual procedure | 13.1, 13.7 |
+| B-h | **One offered restart, no prepared option**: switching backup on stages the change and offers the restart of every instance; nothing prepares new clusters in advance | 9.3 |
+| B-i | Verification **only on request**: no schedule, the product never starts a test restore itself. Consequence for the alert, below | 12, 7, 21, 23, 24 |
+| B-j | A ledger table **may be restored alone**, labelled "not a ledger" | 15.5 |
+| B-k | **Manual exit** (the local abandon, which works without the control plane) **and an optional automatic exit**, off by default, enabled only with a typed acknowledgement | 9.5, 7 |
+| B-l | **`archive_mode = always` on every instance**; there is no `on` mode | 9.1, 9.2, 10.1, 25 |
+| B-m | `archive_timeout` is **300 seconds** while backup is on | 7, 9.2, 14 |
+| B-n | A cluster restore **always keeps the old data directories** side by side; there is no replace mode | 13.2 steps 5a and 6, 13.5, 13.3 |
+| B-o | An unencrypted repository is **allowed**, behind a plain warning in the console and the audit log; the default in the dialog is encrypted | 17 |
+| B-p | **A full backup of every group starts automatically** as the last act of every restore | 13.2 step 16b, R19 |
+| B-q | A restore point is taken **immediately before and after every backup run** | 11.2 |
+| Release | Phase 22 ships **after release 0.3.0, as the first item of the next release** (0.4.0 unless the owner names another number) | 28 |
+
+**What B-a changed in this document.** The engine was a choice with two implementations behind one interface, and the recommendation was pgBackRest if its trials passed. Now the native engine is the only engine: the repository layer of the former section 3.1 is the plan and not the fallback, section 3.2 describes pgBackRest as an alternative that was not chosen, the trials that were only about pgBackRest (T1, T2, T5, T9 to T13) left the build order, the column `engine` and the problem code `engine_mismatch` are gone, the helper never runs another tool, and every statement of the form "native only" is now simply true. **The cost, plainly:** the project writes and must prove, before the first backup can be trusted, the archiving helper, the repository format and its atomic publication, the S3 client (multipart, ranged read, list, delete, retries), chain-aware retention and verification. There is no tool with years of use under the project's backups; the defence against a backup that cannot be restored is the project's own test plan (section 26: a restore test of every kind on both majors, a restore under a write load, faults at every step) and the verification that an administrator asks for (B-i).
+
+**What B-i changed, and the alert.** With no schedule, a backup is **unverified** until someone runs a test restore, and the product does not run one. The alert `noVerifiedBackup` ("the newest verified backup is older than N days", default 14) would then be open on every cluster that never asked for a verification, for ever: an alert that is always open teaches people to ignore alerts. **Decision: the alert is kept as a setting and not raised by default.** `alerts.noVerifiedBackupDays` has the default 0 (off); an administrator who runs verifications on a rhythm of their own (for example from a job outside the product that calls `kingres-cli backup verify`) sets it to 1..365 and then gets the alert. What replaces it as the default: the Overview shows the last verified backup, or "none", as plain information; every backup carries an "unverified" badge until it has been verified; the restore plan says whether a verified backup precedes the chosen point; the guide states that no backup is shown as verified unless someone has run a test restore, and how to ask for one. The alert `backupVerificationFailed` (critical) is unchanged: a verification that was asked for and failed is loud. Two things that depended on a verified backup were changed with it: the finishing of a major upgrade no longer requires a verified backup of the new major (it requires a complete one and offers "verify now", section 24), and there is no `verify` schedule kind (section 11.1).
+
+**What B-f and B-q changed.** The default of 6 hours is gone: a cluster has **no schedule of restore points of its own**; its consistent targets are the two points around every backup run (B-q), and the one before an extension update. A cluster that takes one incremental backup a day has two restore points a day, close together in time around the run, and none between them: a cluster can be restored only to those moments (a time of day is never a target for a cluster, R6). The owner's note is kept: after the feature is switched on, an administrator can add, change and remove a schedule of restore points in the console (kind `restorePoint`, validated minimum 5 minutes), so a site that needs finer targets adds one.
+
+**What B-l, B-n and B-h removed.** The `on` mode and the hole check after a promotion are not built (`archive.standbyMode` is gone as a setting). The `replace` mode of a restore is not built; the plan refuses a server without room for the old copy beside the restored one, and the administrator frees disk first. The `backup.prepare` option for new clusters is not built.
 
 ## Sources read
 
 | Source | What it gave |
 |---|---|
-| `kingres/docs/architecture.md` (the section of phase 22 as it will be added) | The requirements, the facts that shape the phase, B-a to B-f |
+| `kingres/docs/architecture.md` (the section of phase 22 as it will be added) | The requirements, the facts that shape the phase, the owner's decisions B-a to B-q |
 | `kingres/docs/guide/operator-guide.md` section 7, `guide/limitations.md` | What an operator does by hand today; what to back up outside the cluster; ADR 0025 flow |
 | `kingres/control-plane/internal/pgconfig/policy.go`, `internal/instance/render.go`, `instance/quiesce.go`, `instance/preload.go`, `instance/standby.go`, `instance/manager.go` | The refused parameters, the managed file and its fixed block, the access rules, the scratch instance, the standby base backup, the instance directories |
 | `kingres/packaging/deb/kingres.service`, `deb/build-deb.sh`, `rpm/` | The sandbox and what the packages carry |
@@ -34,8 +66,9 @@ release and take numbers before this phase can.
 ## Contents
 
 1. Scope, decisions, what the phase does not do
-2. Facts checked (this repository, PostgreSQL, third-party tools)
-3. The engine (B-a): both ways, what differs, the trials
+0. Owner decisions of 2026-11-30 (above)
+1. Scope, decisions, what the phase does not do
+3. The engine (B-a): PostgreSQL's native incremental backup, pgBackRest as an alternative, the trials
 4. The rules: mechanism and test
 5. Pieces and where they live
 6. Data model (system database)
@@ -80,10 +113,8 @@ pgBackRest; per database and per table; all of it in the console); the standing 
 itself; gives way to moves, rebalances, table operations, failovers and upgrades; credentials encrypted and never shown again; audited; roles; the
 command-line client kept current; both majors from one source; no core patch; no duplicate of a job KingresDB already does; no hosted CI).
 
-**Decisions it does not take** (section 29): the engine (B-a), the order and the release (B-b), the repositories of the first version (B-c), the meaning of
-"another PostgreSQL as a target" (B-d), the holder of the encryption key (B-e), the default frequency of restore points (B-f), whether a cluster may be
-restored onto servers with other addresses in the first version (B-g), the restart that archiving needs (B-h), the default frequency of verification
-(B-i), whether a ledger table may be restored by itself (B-j), the cost an unfinished archive may have for a disk (B-k), `always` or `on` on the standbys (B-l), the recovery point objective (B-m), whether a restore may replace the old directory (B-n), and whether an unencrypted repository is allowed (B-o), whether a full backup follows every restore automatically (B-p), and whether restore points surround every backup run (B-q).
+**Decisions it takes from the owner** (the section "Owner decisions of 2026-11-30" above, [ADR 0052](../adr/0052-backups-are-made-with-postgresql-incremental-backup-and-a-wal-archive-managed-by-kingresd.md)): the engine (B-a: PostgreSQL's native incremental backup), the order and the release (B-b: everything in one release, after 0.3.0), the repositories of the first version (B-c: S3-compatible and a directory), the meaning of
+"another PostgreSQL as a target" (B-d: phase 24), the holder of the encryption key (B-e: both are offered), the restore points (B-f: only around backups, adjustable in the console; B-q: before and after every backup run), restore onto servers with other addresses (B-g: not in the first version), the restart that archiving needs (B-h: one offered restart, no prepared option), the verification (B-i: only on request), whether a ledger table may be restored by itself (B-j: yes, labelled), the cost an unfinished archive may have for a disk (B-k: a manual exit and an optional automatic one), `always` on the standbys (B-l: yes), the recovery point objective (B-m: 300 seconds), whether a restore may replace the old directory (B-n: never), whether an unencrypted repository is allowed (B-o: yes, default encrypted) and whether a full backup follows every restore automatically (B-p: yes). **No decision is left to the owner**; the technical items that need a trial are in section 29.
 
 **What it does not do.**
 
@@ -169,19 +200,16 @@ Each fact has an identifier used in the rest of the text. Paths are below `kingr
 
 ### 2.3 Third-party tools (general knowledge, none run; each is marked)
 
-pgBackRest is described in section 3.2 with every claim marked. Nothing else is assumed about a tool: the S3 store is spoken to by the project's own
-signature code or by pgBackRest, and an NFS share is a directory.
+The S3 store is spoken to by the project's own client built on its signature code (K14), and an NFS share is a directory. Nothing else is assumed about a tool. pgBackRest, an alternative that was not chosen, is described in section 3.2 from general knowledge, with every claim marked.
 
-## 3. The engine (B-a)
+## 3. The engine (B-a, decided: PostgreSQL's native incremental backup)
 
-The roadmap offers two engines: **pgBackRest packaged with KingresDB and driven by `kingresd`**, or **PostgreSQL's own incremental backup with a
-repository layer written for KingresDB**. This section lays out both so that the owner can choose, then says what the rest of the design does about the
-choice: **everything else is written once, against one interface (3.4), and the table in 3.5 says exactly which parts differ**.
+The owner decided on 2026-11-30 (B-a) that backups are made with **PostgreSQL's own incremental backup** (`pg_basebackup --incremental`, WAL summaries, `pg_combinebackup`, all from the same source tree as the server) and a **repository layer written by the project**, and not with pgBackRest. The first draft of this document laid out both ways and recommended pgBackRest if its trials passed; that recommendation is **withdrawn**. This section says what the layer is, what pgBackRest would have been and why it was not chosen, what the choice costs and how the cost is met, and which trials remain.
 
-### 3.1 What the repository layer of the native way would have to be
+### 3.1 The repository layer of KingresDB
 
 PostgreSQL gives the **blocks** (P3, P4), the **manifest** (P8) and the **recombination** (P7), and nothing else (P6). A product that stops there has no backup system. The
-layer KingresDB would write is, in full:
+layer KingresDB writes is, in full, and **is the plan, not a fallback**:
 
 1. **WAL archiving**: a helper that is the `archive_command` and the `restore_command`: compress, encrypt, checksum, upload with retries, confirm
    before it returns success, refuse a different content under the same name, fetch with a prefetch, handle `.partial`, `.history` and `.backup` files like segments
@@ -204,69 +232,32 @@ layer KingresDB would write is, in full:
 8. **Encryption** (AES-256-GCM per object with a data key; the choice of the key's custody, section 17), including a way for the administrator to hold the
    private key (not possible with a symmetric key that the archiver must also have).
 
-### 3.2 What pgBackRest would be, and what it needs (every claim **[Needs verification]**)
+### 3.2 pgBackRest, an alternative that was not chosen
 
-pgBackRest is an open-source (MIT) backup tool for PostgreSQL written in C. What follows is general knowledge; each line is a claim to confirm by the
-trial named, not a fact of this tree.
+pgBackRest is an open-source (MIT) backup tool written in C. What follows is general knowledge, not a fact of this tree; none of it was run, and nothing in the design depends on it any more (each claim would have needed a trial; the trials are dropped, 3.5).
 
-| # | Claim **[Needs verification]** | Trial |
-|---|---|---|
-| G1 | It is configured by one file (default `/etc/pgbackrest/pgbackrest.conf`; any path with `--config`, so a path below `/var/lib/kingres`) with a `[global]` section (repository, retention, compression, process count, log, lock and spool paths) and one **stanza** section per PostgreSQL cluster with `pg1-path`, `pg1-port`, `pg1-socket-path`, `pg1-user` | T1 |
-| G2 | A stanza is the unit of a **cluster** (one system identifier). The primary and its physical standbys of a group share the system identifier (they are copies), so **one stanza per shard group**, with `pg1` the primary and `pg2` the standby for backups from a standby (`backup-standby`), and not one stanza per instance. `stanza-create` records the system identifier and version; a stanza whose cluster is replaced (new `initdb`) must be upgraded or recreated | T1, T2 |
-| G3 | WAL is archived by `archive_command = 'pgbackrest --config=... --stanza=<s> archive-push %p'` and read back by `restore_command = '... archive-get %f "%p"'`; `archive-async` spools segments in a spool path (must be writable: below `/var/lib/kingres`) and pushes in parallel; `archive-push` refuses a different content under a name that exists | T2, T3 |
-| G4 | The repository is `posix` (a local path, also an NFS mount), `s3` (endpoint, region, bucket, key and secret or an instance role, path or virtual-host style, CA file), and also Azure, GCS and SFTP; a **repository host** reached over ssh or over a TLS server (`pgbackrest server`) is the way to keep the repository on another machine than the database; a repository on the same host as the database needs no host. Its locks live in a `lock-path` local to each host and not in the repository, so two servers can run `backup`, `expire` or `stanza` commands on one stanza at once: only KingresDB's own task exclusion guards that (T5). | T4, T5 |
-| G5 | Backup types: `full`, `diff` (since the last full) and `incr` (since the last backup), at the **file** level by timestamp and checksum; **block-level incremental** was added in a later release (2.46 and after, enabled by a setting) | T6 |
-| G6 | Backup from a standby needs the primary reachable too (to start and stop the backup and switch the WAL); the standby supplies the files; it cannot work with a standby that lags | T7 |
-| G7 | Restore: `restore --type=name --target=<name> --target-action=pause|promote --delta --db-include=<db>` (a selective restore of **databases**: the databases not named are restored as sparse zero-filled files that cannot be used), `--link-all`, `--tablespace-map`, `--recovery-option` to add settings; it resolves an incremental chain itself (**no recombination step and no second copy of the data**), and a **delta** restore reuses the files that are already right | T8, T9 |
-| G8 | Encryption is `repo1-cipher-type=aes-256-cbc` with `repo1-cipher-pass` (a **symmetric** pass in the configuration or the environment; the archiver needs it, so the key cannot be held only by an administrator); the stanza must be created with encryption from the start (an unencrypted repository is not converted) | T10 |
-| G9 | `expire` applies `repo1-retention-full`, `-diff` and `-archive`; it removes a full with the incrementals that depend on it and the WAL no backup needs; `check` verifies the configuration of the archive; `verify` checks the checksums of the repository | T11 |
-| G10 | The same binary has `repo-ls`, `repo-get`, `repo-put` and `repo-rm` for raw repository files (used here for the write-read-delete test of a repository) | T4 |
-| G11 | It is packaged by the PGDG repositories for the Debian and RPM families as a package that depends on the system `libpq`, `openssl`, `lz4`, `zstd`, `bzip2`, `libyaml`, `libxml2`; building it from source needs a C toolchain and those libraries (a **bundled** build in `/opt/kingres/bin` is what KingresDB would need so that it matches the bundled PostgreSQL) | T12 |
-| G12 | It supports a PostgreSQL major only after a release that knows it: the control-file version, the catalog version and the WAL page magic are tables inside it; **19 is the version of a fork under development**, with its own catalog version (`202610061` against `202506291` for 18, from `src/include/catalog/catversion.h`); `pg-version-force` exists for an unknown version but is a refusal to check | T13 |
-| G13 | Only `backup` (and `check`) connect to PostgreSQL with libpq, as `pg1-user` through `pg1-socket-path`, to start and stop the backup; `archive-push` reads `pg_control` from `pg1-path` and the WAL header, and `restore` does not connect at all. So `archive_command` needs **no** access rule or password, and only the backup connection needs the role and, with a password, the existing rule; **not** the replication line of 9.1, which only the native engine needs | T14 |
-| G14 | It does **not** take the **repository's credentials** from a secret store of its own: the S3 secret is in the configuration file or in an environment variable. The tool also has `repo-s3-key-type=auto` and `web-id` (instance roles); not offering them is a choice of the first version, not a limit of the tool. | T4 |
+**What it would have given.** A repository format, resuming, parallel transfer, retention and a `verify` with years of use; a restore that resolves an incremental chain itself (no recombination step and no second copy of the data) and a delta restore that reuses the files already right; a selective restore of databases (`--db-include`); repositories on Azure, Google Cloud and SFTP besides S3 and a directory; backup types at the file level by timestamp and checksum, with block-level incremental in a later release.
 
-**What it would need from the product** (fits and gaps, each to be confirmed by the trials):
+**What it would have needed.** A bundled build per PostgreSQL major in `/opt/kingres/bin` (a new third-party component with its licence, its source pin and its release cadence, in the Debian and RPM trees and in `DEPENDENCIES.md`); one stanza per shard group, with a configuration file written by `kingresd` and rewritten at every failover; its own locks, which are local to each host and not shared by the servers of a cluster; a symmetric repository pass on every server; and a release of the tool that knows the control-file version, the catalog version and the WAL page magic of the major (PostgreSQL 19 of this fork has its own catalog version, `202610061` against `202506291` for 18, from `src/include/catalog/catversion.h`).
 
-- **Several instances on one server.** One server runs the primary of its own group and standbys of other groups (K6). pgBackRest is a tool run per
-  call, not a daemon, so many stanzas in one file are nothing special (G1, G2). The things to get right are **per stanza**: the `pg1-socket-path`
-  (`/run/kingres/<id>`) and the port, the paths of the lock and the spool (below `/var/lib/kingres/backup/<stanza>/`), and **which server holds the
-  primary now** (a failover moves `pg1`; the archiver runs on whichever instance is primary, with `archive_mode = always` on every instance of the group, section 9). The configuration file
-  is written by `kingresd` from the topology and rewritten at a failover (a file write, no reload of PostgreSQL).
-- **The sandbox.** It writes only where it is told to: the configuration, lock, log, spool and (for a posix repository) the repository paths all below
-  `/var/lib/kingres`; outbound HTTPS and ssh are allowed (K5). No capability is needed [T15].
-- **The connection and the roles** (K3, K4): there is no replication rule for the service role (K3), and pgBackRest uses a normal connection with
-  `pg_backup_start` (not the replication protocol), so a normal role with the right to call the backup functions (a superuser, or a role with
-  `pg_backup`... privileges) and an authentication line (`local all kingresd scram-sha-256` needs a password: pgBackRest takes it from `PGPASSWORD`,
-  which the wrapper of 3.4 supplies from the sealed file) [T14].
-- **Both majors.** G12 is the largest risk: PostgreSQL 19 is built from this fork; a pgBackRest that does not know it will refuse. This is a reason for T13 to be the first trial, before any other work on the engine.
-- **The packages.** A bundled build per major (G11), a new third-party component in `kingres/packaging` with its own licence file, its checksums and its source
-  pin (the way `anchor/sigv4/testdata/third_party` is pinned: K14's doc says the third-party data is fetched from a pinned commit and verified), added to
-  the Debian and RPM trees and to `DEPENDENCIES.md`.
-- **What it does not know**: the groups, the restore points, the databases and tables, the console, the ledger, the system database of the control plane,
-  `kingresd`'s own files. All of that is the same in both ways (3.4).
+**Why it was not chosen** (the owner's choice, B-a): (1) **no new dependency and both majors from one source**: the product's second major would have waited for a third party's release, or shipped the other way; (2) **the key held by the administrator** (B-e) is possible only with an object format of the project's own, because pgBackRest's encryption is a symmetric pass that the archiver on every server must hold; (3) the repository credentials, the helper and the archive stay one sealed system of the project, with one set of tests; (4) the incremental backup of PostgreSQL finds the changed blocks from the server's WAL summaries without reading every file, where pgBackRest's incremental is file-level by default.
 
-### 3.3 The two ways side by side
+**What was given up** (the cost of the choice, section 3.3): maturity of the storage layer, Azure, Google Cloud and SFTP repositories (B-c), a delta restore, a selective restore of databases, and a restore of a chain without a second copy of the data.
 
-| | Native incremental backup and a repository layer of KingresDB | pgBackRest under `kingresd` |
-|---|---|---|
-| Repository format, resume, parallelism, retention, `verify` | **Written here** (3.1, items 2, 3, 5, 6, 7): the largest cost and the place where years of use count | Present (G4, G9) **[Needs verification]** |
-| Incremental | **Block level** from WAL summaries (P3, P4): the server finds the changed blocks without reading the files; it needs `summarize_wal = on` (a reload, P1) and 10 days of summaries (P2); fails if a summary is missing; FSM always full | File level by timestamp and checksum (G5), block level only in a later version **[Needs verification]**; reads the whole data directory to decide (no server help) |
-| Restore of an incremental chain | `pg_combinebackup` over a **downloaded** chain, disk of the chain plus the output (P7) | Resolves the chain itself, one copy (G7) |
-| Restore of **one database** to scratch | The whole instance is restored (every database); with a layer that only fetches `global/` and `base/<oid>/` it is an **optimisation** that needs `ignore_invalid_pages` for the missing files (a trial, T16; not promised; **never offered for a cluster restore, and only after every file of `global/` and of the target database was fetched and verified against the manifest**, because the switch can hide a missing page of the target database) | `--db-include` is a feature of the tool (G7) **[Needs verification]**, with the same limits for the other databases |
-| Encryption | Per object with a data key; a public key may be used so that **only the administrator can read** (B-e option) | Symmetric pass that must be on every server (G8) |
-| Where credentials are | In the sealed file of 8.5, read by the helper only | In the configuration file or the environment of the process (G14): the wrapper of 3.4 keeps them sealed on disk and gives them to the process at its start |
-| Second repository kinds (another PostgreSQL as a repository, B-d) | Possible (a driver) | Not possible |
-| Third-party code in the product | None new (the PostgreSQL tools of the same tree) | One more binary per major, its packaging and its release cadence; **a possible blocker for 19 (G12)** |
-| PostgreSQL major dependence | The same source as the server (P13) | Needs a release that knows the major (G12) |
-| Packaging and `RPM`/`deb` | Two helper binaries of our own | A bundled build, its libraries, licence and pin (G11) |
-| Size of the first version | Large: items 1 to 8 of 3.1 are all needed before the first backup is trusted | Smaller: the integration, the wrapper, the configuration writer |
-| Failure of "a backup that cannot be restored" | Our code carries the whole risk; mitigated by the verification restore (section 12), which is the same in both | The tool's years of use carry most of it; the same verification restore still runs |
+### 3.3 What the choice costs and how the cost is met
 
-### 3.4 One interface, written once
+| Cost of the native engine | How the design meets it |
+|---|---|
+| A large piece of new code (the helper, the repository format and its atomic publication, retention that knows chains, verification, an S3 client) that must be proven before the first backup is trusted | Built in steps 4 to 11 of section 28, each with its own tests (R4, R5, R10 and R11 have fault and property tests); the restore tests of every kind on both majors, the restore under a write load and the fault matrix (steps 12 to 15, 21) are release conditions |
+| No tool with years of use under the project's backups: "a backup that cannot be restored" is the worst failure of a database product, and the project's code carries the whole risk | The project's own test plan (section 26); the **verification that an administrator asks for** (B-i), whose level 2 is a real restore and recovery to a scratch place, and the guide says to use it. With verification only on request, **no backup is shown as verified unless someone has run a test restore** |
+| `pg_combinebackup` reads directories: a restore downloads the whole chain and needs disk for the chain plus the output (P7) | The plan computes the disk per server; `--link` on one file system when the downloaded chain is thrown away (T20); the plan refuses a server without room |
+| No delta restore and no selective restore of databases | A table or database restore is a scratch restore of the whole instance (15); the optimisation of T16 is not promised |
+| Only S3-compatible stores and directories in the first version (B-c) | Azure, Google Cloud and SFTP are later additions; a directory covers NFS and an attached disk |
+| The S3 client is new (K15: the existing client holds whole bodies in memory and has no list, delete or multipart) | Built on `sigv4` (K14), tested against a fake and a real store (T4) |
 
-Everything outside the engine talks to an interface of `kingresd` (package `internal/backup/engine`, one Go interface with two implementations; the
-implementation is chosen at build time or by a package, never by a setting that could differ between servers: mixed engines in one cluster are refused, section 24):
+### 3.4 The interface of the engine
+
+Everything outside the engine talks to an interface of `kingresd` (package `internal/backup/engine`, one Go interface with **one implementation, `native`, and a fake that the unit tests use**; the interface keeps the rest of the design free of the details of the tools and is the seam for the tests):
 
 ```
 type Engine interface {
@@ -289,42 +280,18 @@ type Engine interface {
 Everything that the rest of this document describes (the topology, the restore points, the sequence of a cluster restore, the scratch instance, the
 loading of a table, the ledger, the console, the REST contract, the alerts, the tasks) is written against these calls. A **helper** `kingres-backup`
 (a small binary of the product, `/opt/kingres/bin/kingres-backup`; K27 says the package carries what is in the prefix) is the one program that `archive_command` and
-`restore_command` name in both engines: it reads the sealed credentials and the state file of its instance (section 9.2), checks that the feature is
-on for the instance, and then does the push or the fetch itself (native) or `exec`s `pgbackrest` with the secrets in its environment (pgBackRest). It
-has no network input and takes no text from a user. A server without it refuses to be part of a backup (section 24).
+`restore_command` name: it reads the sealed credentials and the state file of its instance (section 9.2), checks that the feature is
+on for the instance, and does the push or the fetch itself. It has no network input and takes no text from a user. A server without it refuses to be part of a backup (section 24).
 
-### 3.5 What differs, exactly, and the trials that settle the choice
+### 3.5 The trials that remain
 
-| Part | Same in both | Differs |
-|---|---|---|
-| Section 6 data model, section 7 settings | yes (the `engine` of a repository is a column, the per-engine options are in `options jsonb`) | the options |
-| Section 8 repositories | the identity file, the probe's steps, the credential files and their holders, the directory checks, the egress guard | who speaks S3 (our client or the tool); the layout below the root |
-| Section 9 archiving | the managed block, the one restart, the helper, the state file, the alerts | the second half of the command (the helper does the work, or `exec`s the tool) |
-| Section 10 backups | the tasks, the choice of the instance, the rate limit, the control files, the check of the WAL range | the call (`pg_basebackup --incremental` and our upload, or `pgbackrest backup --type=incr`); the repository of a standby's backup needs the primary reachable in pgBackRest (G6) |
-| Section 11 restore points, schedules | yes | retention's arithmetic (our chain rules, P6, or `expire`) |
-| Section 12 verification | the scratch restore and its checks | the extra repository check (`Verify`) |
-| Sections 13 to 16 restores and the ledger | yes, entirely (they use `Restore` into a directory and then PostgreSQL's own recovery and the kingres_shard calls) | disk need of a restore (G7 against P7) and the size of what is fetched (`--db-include`, T16) |
-| Section 17 encryption | the key files, the recovery sheet, the audit | public-key custody exists only in the native way; the object format |
-| Packaging | the helper, the unit, the tmpfiles | the bundled third-party build (pgBackRest only) |
+Each is a script under `kingres/packaging/test` or a cluster test; **none has been run**. The numbers are kept from the first draft so that every reference stays valid. **Dropped with pgBackRest: T1, T2, T5, T9, T10, T11, T12 and T13** (several stanzas in one file, a stanza across a failover, a shared repository host or TLS server, `--delta`, encryption from the start of a stanza, `expire` against a chain, a bundled build, PostgreSQL 19 against the tool's version table); what they asked of the product is now asked of the project's own code by unit and cluster tests (R4, R10, R11, section 26). The risk that T13 was to settle, that the tool does not know the PostgreSQL 19 of this fork, does not exist for the native engine, which is built from the same source as the server (P13).
 
-**Trials** (each is a script under `kingres/packaging/test` or a cluster test; **none has been run**): T1 several stanzas in one file under a
-sandboxed unit, two instances of different groups on one server archive and back up at once; T2 a stanza per group across a failover (the new primary
-archives on a new timeline into the same stanza; the old primary rebuilt as a standby); T3 the archive after a failover with `archive_mode = on` (P11 says it does not, so the trial
-sizes the cost of the default `always`: upload volume and backlog of a standby); T4 an S3-compatible store (the one the ledger tests use) and a directory repository
-on an NFS mount, `check`, `repo-put/get/rm`; T5 the TLS server or the posix repository shared by several servers; T6 block-level incremental of a
-large table; T7 backup from a standby; T8 restore of an incremental chain and recovery to a named restore point with `--target-action=pause`; T9 `--delta`; T10
-encryption from the start of a stanza; T11 `expire` against a chain; T12 a bundled build on Debian and RPM; **T13 PostgreSQL 19 of this fork against pgBackRest's
-version table**; T14 the connection and the roles under the rules of K3; T15 a full run under the unit with no capability; T16 a restore with only the
-files of one database and `ignore_invalid_pages`; T17 columnar tables in an incremental chain (K28: backup, incremental, restore, compare); T18 a
-restore point taken under a bucket move in each phase (K18, K21); T19 the scratch instance at a paused recovery runs no worker that acts outside; T20 the
-time of a scratch restore against the size; T21 NFS: the user id of the service on several servers; T22 the restart of archiving (section 9.3); **T25** the tar stream of `pg_basebackup` uploaded member by member (memory, order, the manifest last); **T26** a restore with a store that drops connections at random never ends early or promotes short (P14, 9.2).
+**Kept**, now about the native tools and the project's helper and client: **T3** the archive after a failover with `always` and with `on` (P11 says `on` does not archive what a standby received; the trial sizes the cost of `always`: upload volume and backlog of a standby); **T4** an S3-compatible store (the one the ledger tests use) and a directory repository on an NFS mount, with the new client: multipart, ranged reads, list pagination, delete; **T6** block-level incremental of a large table (stored size against the change); **T7** backup from a standby; **T8** restore of an incremental chain with `pg_combinebackup` and recovery to a named restore point with the pause action, and the timeline numbers against the archive's history; **T14** the replication connection of the service role with the access rule of 9.1, on both majors; **T15** a full run under the unit with no capability; **T16** a restore with only the files of one database and `ignore_invalid_pages`, an **optimisation** that is not promised, **never offered for a cluster restore, and only after every file of `global/` and of the target database was fetched and verified against the manifest**, because the switch can hide a missing page of the target database; **T17** columnar tables in an incremental chain (K28: backup, incremental, restore, compare); **T18** a restore point taken under a bucket move in each phase (K18, K21); **T19** the scratch instance at a paused recovery runs no worker that acts outside; **T20** the time of a scratch restore against the size; **T21** NFS: the user id of the service on several servers; **T22** the restart of archiving (section 9.3); **T25** the tar stream of `pg_basebackup` uploaded member by member (memory, order, the manifest last); **T26** a restore with a store that drops connections at random never ends early or promotes short (P14, 9.2).
 
-**[Recommendation]** (B-a): **pgBackRest, if T13 and T1 to T4, T8, T14 and T15 pass**; otherwise the native way. The reasoning is the
-roadmap's: a backup that cannot be restored is the worst failure a database product has, and the repository format, resuming, parallel transfer,
-retention and verification are where years of use count; section 3.1 lists what the other way would have to write before the first backup could be trusted. The
-price is a dependency whose support for 19 is outside the project's control (G12): if it does not know the major, the product's second major would have to
-wait for it or ship the native way. Because everything outside the engine is written against one interface, the choice can be taken now and
-corrected later at the price of one implementation, not of the whole phase.
+**The variant of 19.** P13 says the interface of the incremental backup is the same in 19; step 1 of the build reads the few dozen lines that differ and runs T6 and T8 on both majors.
+
+**Decision (B-a):** the native engine, with the costs of 3.3.
 
 ## 4. The rules: mechanism and test
 
@@ -360,7 +327,7 @@ task goes on to its next safe point; archiving, which does not depend on the sys
 
 | Piece | Place | New or changed |
 |---|---|---|
-| Engine interface and two implementations | `internal/backup/engine`, `internal/backup/native`, `internal/backup/pgbr` | New |
+| Engine interface (one implementation, `native`, and a fake for the tests) | `internal/backup/engine`, `internal/backup/native` | New |
 | Repository clients | `internal/backup/repo` (S3 client on `anchor/sigv4`; directory client); the identity file; the probe | New |
 | The helper `kingres-backup` (archive push, restore fetch, state file, sealed credentials) | `cmd/kingres-backup` | New; packaged in `/opt/kingres/bin` (K27) |
 | Credential files and their synchronisation by generation | `internal/backup/creds` (the pattern of `ledgeranchor/creds.go` and `credsync.go`) | New, patterned |
@@ -372,7 +339,7 @@ task goes on to its next safe point; archiving, which does not depend on the sys
 | Restore journal and fence | `internal/backup/restorejournal` (the pattern of `failover/journal`), a file marker read by `failover` and the leader election | New, patterned |
 | REST, internal API, console, CLI | `kingres/api/openapi.yaml`, `internal/httpapi`, `internal/internalapi`, `kingres/web/src/pages/BackupPage.vue` and components, `internal/cli/commands_backup.go` | New |
 | The coordinated restore point as a REST operation | `internal/ops` calls `kingres.create_restore_point` through a safe session | New use of an existing function |
-| Packaging | the helper; for pgBackRest a bundled build, licence, pin; no `tmpfiles.d` rule is needed (`kingresd` makes the directories below its data directory, as for the instances) | Changed |
+| Packaging | the helper (no third-party component); no `tmpfiles.d` rule is needed (`kingresd` makes the directories below its data directory, as for the instances) | Changed |
 
 ## 6. Data model (system database)
 
@@ -383,7 +350,7 @@ Migrations of `kingres_cp`, written here as `00NN_backup.sql` and `00NN_backup_e
 
 ```
 backup_repository(
-  id bigserial pk, name text unique, kind text check (kind in ('s3','directory')), engine text check (engine in ('native','pgbackrest')),
+  id bigserial pk, name text unique, kind text check (kind in ('s3','directory')), engine text check (engine in ('native')),
   config jsonb not null,            -- endpoint, region, bucket, prefix, path style, CA bundle id | directory path; no secret
   cred_generation bigint not null default 0,        -- the generation of the sealed credential files (8.5); 0: none
   encryption jsonb not null,        -- {mode: 'none'|'shared-key'|'public-key', key_id text, created_at}; no key
@@ -416,7 +383,7 @@ backup_restore_point(
   state text check (state in ('taken','failed','expired')), repository_id bigint)
 backup_schedule(
   id bigserial pk, name text unique, enabled boolean, cron text, timezone text,
-  kind text,                        -- 'full','incremental','restorePoint','verify','expire'
+  kind text,                        -- 'full','incremental','restorePoint','expire'
   repository_id bigint, options jsonb, next_run_at timestamptz, last_run_at timestamptz, last_run_id bigint)
 backup_retention(repository_id bigint pk, policy jsonb)   -- fullCount, fullDays, incrementalPerFull, archiveDays, keepRestorePoints, keepVerified
 backup_verification(id bigserial pk, backup_id bigint, mode text, state text, scratch jsonb, result jsonb, started_at, finished_at)
@@ -470,10 +437,9 @@ and a part that is switched off does nothing. Defaults are provisional and are t
 | `archive.compression` | enum | none, lz4, zstd, gzip | zstd | cluster | next segment | no |
 | `archive.compressionLevel` | int | 1..19 | 3 | cluster | next segment | no |
 | `archive.pushParallelism` | int | 1..8 | 2 | server | next segment | no |
-| `archive.standbyMode` | enum | always, on | always (B-l) | cluster | at the next restart of the instance (`archive_mode` is a restart setting) | yes |
 | `archive.autoAbandonAtPercentOfWalDisk` | int | 0 (off), 50..95 | 0 (B-k) | server | at once | no |
 | `archive.helperDeadlineSeconds` | int | 10..3600 | 120 | server | next file | no |
-| `alerts.noVerifiedBackupDays` | int | 1..365 | 14 | cluster | at once | no |
+| `alerts.noVerifiedBackupDays` | int | 0 (off), 1..365 | 0 (off, B-i) | cluster | at once | no |
 | `alerts.keySheetDays` | int | 7..365 | 90 | cluster | at once | no |
 | `backup.fallbackToFull` | bool | | true for scheduled runs, false for a manual incremental (a request option) | cluster | next run | no |
 | `repository.fullPercentFree` | int | 1..50 | 5 | repository | at once | no |
@@ -498,8 +464,8 @@ and a part that is switched off does nothing. Defaults are provisional and are t
 | `restore.scratchReservePercent` | int | 5..50 | 10 | server | next start | no |
 | `restore.keepScratchOnFailure` | bool | | false | cluster | next start | no |
 
-The frequencies (full, incremental, restore point, verification) are **schedules** (`backup_schedule`, section 11.1), not settings; their defaults are the
-subject of B-f and B-i. Per-server overrides exist for the rate, the parallelism, the scratch memory and the reserve (`PUT
+The frequencies (full, incremental, restore point) are **schedules** (`backup_schedule`, section 11.1), not settings; by the owner's decisions no schedule of restore points exists until an administrator adds one (B-f) and verification has no schedule at all (B-i); the
+others are the subject of the measurement step (section 27). Per-server overrides exist for the rate, the parallelism, the scratch memory and the reserve (`PUT
 /backup/servers/{serverId}/settings`); `null` removes one. Values are validated against each other (a critical level above the warning; a retention that
 keeps at least one full).
 
@@ -519,11 +485,11 @@ directory (B-c); "another PostgreSQL database" is analysed in 8.4 (B-d).
 - **The catalogue objects.** Beside every backup, every restore point and every new timeline the feature writes a small JSON object under
   `kingres/catalog/` (sealed when the repository is encrypted, named by time and kind): the label, kind and parent, the WAL range, the restore point's name
   and `nodes`, the topology of the cluster at that moment (groups, servers, databases with their extension lists, no secret). They are what a restore into an empty
-  cluster reads (13.2) and what `backup.catalog.rebuild` rebuilds the rows of 6.1 from. They are written by the project's own small client in
-  **both** engines (they are small objects: the existing S3 code is adequate for them in kind, K15) next to the tree of the engine.
-- **The layout of the engine** is below `archive/` and `backup/` (native: `archive/<group>-<system identifier>/<timeline>/<segment>.<ext>`,
-  `backup/<group>-<system identifier>/<label>/...` with the manifest, the files and a `complete` marker written last) or below `pgbackrest/` (the tool's own
-  tree). The root holds nothing else.
+  cluster reads (13.2) and what `backup.catalog.rebuild` rebuilds the rows of 6.1 from. They are written by the project's own repository client (8.6) in
+  one object each, next to the tree of the engine.
+- **The layout** is below `archive/`, `backup/` and `control/` (`archive/<group>-<system identifier>/<timeline>/<segment>.<ext>`,
+  `backup/<group>-<system identifier>/<label>/...` with the manifest, the files and a `complete` marker written last).
+  The root holds nothing else.
 - **No overwriting.** A segment or a backup file that already exists with **different** content is an error (R4); the same content is a success (a repeated push
   after a lost answer). An S3 object is written whole (single PUT or multipart completed) and **published by a final small object** (`complete`), so a reader
   never sees a half backup; a directory repository publishes by `rename` after `fsync` of the file and of the directory.
@@ -535,8 +501,8 @@ For **each server that has or may have a primary** (every server of the cluster,
 internal API (section 19) to do, in this order, and records each step with its time and the first error:
 
 1. reach the endpoint (S3: the egress guard of the anchoring, K16: only the configured `host:port` is dialled, redirects are not followed, a name that resolves to
-   a loopback, link-local or multicast address is refused; with pgBackRest the same check is done **when the repository is saved and at each probe**, and the tool
-   itself dials by name at run time, which is a difference of the engine: DNS rebinding after the check is not prevented by the project; the endpoint
+   a loopback, link-local or multicast address is refused, and the same check is done **when the repository is saved**, as well as at each probe, and the client dials the address it checked,
+   so that a rebinding of the name after the check changes nothing; the endpoint
    is named only by a `kingres_admin`);
 2. write a marker object `probe/<server>-<nonce>` of 1 MiB (S3: PUT, single part; directory: file, `fsync`, `rename`), read it back and compare its digest, list
    the prefix and see it, delete it, and see that it is gone; for S3 additionally a **multipart** upload of two small parts is done and aborted or completed
@@ -598,12 +564,10 @@ restore from**. What can be meant, with what each can and cannot do:
 |---|---|---|---|
 | (a) A **continuous logical copy** of a database or a table to a PostgreSQL on another server | the outgoing live transfer of phase 24 | a second, live, queryable copy; selected tables; across versions | it is **not a backup** in the sense of an earlier point (it follows every change, including a bad `DELETE`, unless paused), it carries no WAL, no incremental history, no restore point; the ledger tables are not carried by logical tools (K22) |
 | (b) A **physical replica** in a PostgreSQL that is not part of the cluster (a standby of one group's primary, or a copy fed from the archive) | `pg_basebackup` plus streaming or restore from the archive | a hot copy of one group, for disaster recovery of that group | one group only, not a consistent cluster; it follows damage like any standby; the replica is a KingresDB-compatible instance, not "any PostgreSQL" (the extensions and the library list must match); it is outside this phase |
-| (c) A **repository kept inside a PostgreSQL database** (large objects or `bytea` rows written by a repository driver) | a third repository kind | the target can be any reachable PostgreSQL | PostgreSQL is not an object store: large objects are limited and slow to delete, the WAL and the vacuum of the target carry every byte twice, a 16 MiB segment per object is fine and a 500 GiB backup is not, and **the backup of the backup** becomes the problem of the target; possible only in the native engine (pgBackRest has no such repository, G4); no tool restores from it without our driver |
+| (c) A **repository kept inside a PostgreSQL database** (large objects or `bytea` rows written by a repository driver) | a third repository kind | the target can be any reachable PostgreSQL | PostgreSQL is not an object store: large objects are limited and slow to delete, the WAL and the vacuum of the target carry every byte twice, a 16 MiB segment per object is fine and a 500 GiB backup is not, and **the backup of the backup** becomes the problem of the target; possible with the native engine, which is the engine; no tool restores from it without our driver |
 | (d) A **restore target**: restoring a table or a database into another PostgreSQL | the scratch restore of section 15 plus a load into another server | what is asked in (a) for one point in time | needs a loader that reaches that server (credentials: the same sealed-file rules) |
 
-**[Recommendation]** (B-d): (a) is the answer and phase 22 has **no** repository in a database; the restore of a table or database to another PostgreSQL (d)
-is a later addition to section 15 that reuses the phase 24 transfer for the load, and is not in the first version. The question is the owner's
-because (c) is possible and has a real use for a small installation that has a PostgreSQL and no object storage.
+**Decided** (B-d, 2026-11-30): (a) is the answer and phase 22 has **no** repository in a database. Another PostgreSQL gets a live copy through the transfer of phase 24. The restore of a table or database to another PostgreSQL (d) is a later addition to section 15 that reuses the phase 24 transfer for the load, and is not in the first version. The cost: a site that has a PostgreSQL and no storage must add a directory or an S3 store; the option (c), a repository driver for a PostgreSQL, is not built.
 
 ### 8.5 Credentials (R8)
 
@@ -638,8 +602,8 @@ because (c) is possible and has a real use for a small installation that has a P
 - The store's **consistency and conditional writes** (`If-None-Match`) are not relied on: the identity file and the `complete` marker are enough
   (8.1). **[Needs verification]** (T4) per store (AWS S3, MinIO, Ceph RGW, Wasabi, Backblaze B2 in S3 mode): multipart, ranged reads, list pagination.
 - The existing `worm` client is **not reused** (it holds the whole body in memory and has no list, delete or multipart, K15); `sigv4` **is** reused as it
-  is (K14: the payload hash is the caller's, `UNSIGNED-PAYLOAD` over TLS or the hash of a part that is in memory, one part at a time). **With pgBackRest the project writes only the
-  small catalogue objects and the probe; the tool speaks S3 for the data.**
+  is (K14: the payload hash is the caller's, `UNSIGNED-PAYLOAD` over TLS or the hash of a part that is in memory, one part at a time). The client built on it is new code of the project (B-a): PutObject by parts (multipart and its abort), a ranged GetObject, a paginated list, DeleteObject, retries with back-off and the digest checks above, and
+  no credential discovery (8.5).
 
 ### 8.7 Deadlines and hung mounts
 
@@ -657,7 +621,7 @@ The Configuration page keeps refusing `archive_mode`, `archive_command`, `archiv
 type BackupBlock struct {
     Instance    int      // the instance directory id: the helper reads its state file by this id
     Helper      string   // a fixed absolute path under the product prefix, validated against the package layout
-    ArchiveMode string   // "always" (or "on" if B-l chooses it, section 9.2) while on, "hold" states are in the state file; absent otherwise
+    ArchiveMode string   // "always" (B-l, section 9.2) while on, "hold" states are in the state file; absent otherwise
     Timeout     int      // archive_timeout is NOT here: it stays a Configuration page parameter (K1)
 }
 ```
@@ -665,9 +629,9 @@ type BackupBlock struct {
 rendered **after** the include of the override file, in the fixed block (K2: a fixed block beats an override), as:
 
 ```
-archive_mode = 'always'            (every instance of the group, 9.2; 'on' only if B-l chooses it)
+archive_mode = 'always'            (every instance of the group, 9.2, B-l)
 archive_command = '/opt/kingres/bin/kingres-backup push --instance <id> %p'
-summarize_wal = 'on'              (native engine only)
+summarize_wal = 'on'
 ```
 
 There is **no text of a user** in these lines: the helper path is a constant of the package, the id is an integer, `%p` is PostgreSQL's own. The restore
@@ -679,11 +643,10 @@ The managed block exists **only while the switch is on and the instance's server
 that every start of the instance reads (K2), so a new standby, a rebuilt old primary and a restarted instance all carry it: the state of archiving is a
 property of the instance's file, not of a one-time action. Removing the block is the switch-off (9.6).
 
-An **access rule** is added to the fixed rules of `pg_hba.conf` for the backup connection of a native or pgBackRest run: `local replication kingresd
+An **access rule** is added to the fixed rules of `pg_hba.conf` for the backup connection: `local replication kingresd
 scram-sha-256` (K3: today no rule matches a replication connection of the service role; K4: the service role has the privilege), placed with the service
 role's other fixed lines and kept by a planned switchover's hold rules because they keep `local` lines (K3). It is a **reload** of `pg_hba.conf` of each instance, listed in the dialog of R2.
-For the pgBackRest engine the connection is an ordinary one (G13) and the rule that exists suffices; which of the two is used is a property of the engine,
-and the line is rendered only for the engine that needs it. (**[Needs verification]** T14.)
+(**[Needs verification]** T14: that the service role opens the replication connection with this line, on both majors.)
 
 ### 9.2 The helper, its state file and what it does
 
@@ -693,7 +656,7 @@ reference, the lineage, the compression, the encryption key id, the state `activ
 - **The file name is the one input.** `%f` is validated against the fixed forms (24 hexadecimal digits, with `.partial`, or `<8 hex>.history`, or a segment name followed by `.<8 hex>.backup`), and any `/`, `..` or other form is refused before a repository key is built. `.partial`, `.history` and `.backup` files are **pushed and fetched like segments** (PostgreSQL needs them: a `.partial` is archived at promotion and never requested; a `.history` is requested at every timeline switch); "skip" means only that a fetch of a name that is not there answers "does not exist".
 - state `hold`: **exits 1 without reading the segment** (PostgreSQL keeps it `.ready` and retries); this is the state of a restored instance until its restore releases it (13.2), so nothing is pushed before the lineage is ready for it;
 - state `off`: exits 0 **only for a segment that the administrator has abandoned** (9.5), counting every segment it drops in the state file and logging the last 64 names, so that an `off` set by mistake shows as a growing counter in the alert; a missing state file is an **error** (exit 1), because a segment that PostgreSQL believes archived is gone for ever (R4);
-- otherwise pushes the segment (compress, seal, upload with explicit connect and total timeouts, confirm; or `exec`s `pgbackrest archive-push`), and exits 0 only after the confirmation.
+- otherwise pushes the segment (compress, seal, upload with explicit connect and total timeouts, confirm), and exits 0 only after the confirmation.
 
 `kingres-backup fetch` (the `restore_command`, given only as a start option of a restore, 13.2 step 6, never written to a file, 9.1) has this **exit-code contract** (P14):
 
@@ -707,7 +670,7 @@ PostgreSQL treats 126 and above as FATAL, so a failure of the repository stops t
 
 It runs in the archiver of the instance, in the unit's sandbox (K5); its log is one line per segment in `<data-dir>/backup/log/<id>.log` with a rotation, never a secret and never the path of the data directory's contents. One process per segment: **the cost of an idle cluster is one process start per `archive_timeout` period or per 16 MiB of WAL**; `archive_timeout` defaults to 300 s while the feature is on (0 = off) and the **recovery point objective** that follows is B-m.
 
-**Mode `always` on every instance of a group, not `on`** (P11, verified): with `on` a standby marks every segment it receives as done and never archives it; after a failover the segments that the old primary completed but had not archived (the whole backlog during an archive outage) are held only by the new primary, marked done, deletable, **never archived**: a hole that no scan of the helper can close (the first push happens at the first segment of the new timeline, and the files may already be recycled). With `always` the standby notifies each received segment, the helper pushes it, and **the old primary and the standby may push the same segment**: the helper accepts the same content under a known name and refuses a different one (R4), so a double push is harmless. **The cost, stated plainly**: every standby uploads its group's whole WAL as well (twice the upload and twice the requests for a group with one standby), keeps its own backlog during an outage and needs the same credentials and the same restart; a group with two standbys uploads three times. The owner may choose `on` (B-l); then the design **adds** a check at every promotion: the failover task (step added at the end of `server.failover` by an exclusion-safe hook, not a new task) lists the archive against the segment that the new primary's timeline starts from, and a proven hole marks the lineage `chain_broken` and **starts a full backup at once** (a hole is never left unmarked). The backup of a standby (10.1) also needs `always` to wait for the end segment (P16), and with `on` it forces and awaits the segment through the primary (10.1).
+**Mode `always` on every instance of a group, not `on`** (B-l, decided; P11, verified): with `on` a standby marks every segment it receives as done and never archives it; after a failover the segments that the old primary completed but had not archived (the whole backlog during an archive outage) would be held only by the new primary, marked done, deletable, **never archived**: a hole that no scan of the helper can close (the first push happens at the first segment of the new timeline, and the files may already be recycled). With `always` the standby notifies each received segment, the helper pushes it, and **the old primary and the standby may push the same segment**: the helper accepts the same content under a known name and refuses a different one (R4), so a double push is harmless. **The cost, stated plainly**: every standby uploads its group's whole WAL as well (twice the upload and twice the requests for a group with one standby), keeps its own backlog during an outage and needs the same credentials and the same restart; a group with two standbys uploads three times. **There is no `on` mode and no setting for it**, and therefore no hole check after a promotion: the cheaper mode, with a check at every promotion that marks the chain broken and starts a full backup when a hole is proven, was offered and not chosen. A hole that is nevertheless there (a repository that lost an object) is found by the planner of a restore (`archive_gap`, 13.1) and by level 1 of a verification (12), never silently. The backup of a standby (10.1) also needs `always` to wait for the end segment (P16).
 
 ### 9.3 The one restart (R2, B-h)
 
@@ -734,9 +697,7 @@ The order matters for the standbys: a standby restarted first picks up `archive_
 has the downtime. For the **map group**, whose primary holds the system database that the task engine uses, the restart follows the existing refusal and order of `config.restart` (K26).
 
 **Instances created after the switch** (a new server, a new standby, a rebuilt old primary) are created with the block in their managed file from the first start; they never need
-the restart. **A cluster created by this release or later** can be created with `backup.prepare = true` (a setup option, off by default), which renders the block with the helper
-`off` from the beginning so that the later switch-on is a reload only; that option **does** cost one helper process start per segment while backup is off, which is the
-exception to R1 and is therefore **not the default and not enabled by this design** (B-h asks whether to offer it).
+the restart. **There is no option that prepares a cluster in advance** (B-h, decided): such an option would run the helper at every WAL segment while backup is off, an exception to R1 ("off means nothing"). An existing cluster needs one planned restart window, and so does a cluster that is created now and switched on later; the restart is offered and taken by an administrator, as above.
 
 ### 9.4 Monitoring the archive
 
@@ -752,7 +713,7 @@ A full `pg_wal` stops the primary (PostgreSQL PANICs when it cannot extend the W
 2. **Local abandon**, with no system database: `kingres-cli backup archive abandon --local --instance <id>` (also `kingresd -abandon-archive <id>` as the same code, for a host where only the binary runs) on the **server of the instance**, a typed confirmation (the instance id and the word `abandon`) and a reason, run as the service user (the file is the service's): it writes the instance's state file `off`, **reloads that instance directly over its private socket** (no REST, no task, no system database: the instance's own `pg_ctl reload`), appends a record to a journal on disk (`<data-dir>/backup/abandoned.json`), and returns. PostgreSQL then recycles the held segments at the next checkpoint (the helper exits 0 for them and counts them). When the control plane is back it **reads the journal** (a leader step of the monitor) and marks the lineage `chain_broken`, raises `archiveAbandoned` (critical), audits the act with the actor and reason from the journal, and requires a new full backup. **The bound**: the act needs a person with a shell as the service user on that server (or root), and the data of the segments dropped is not in the archive (the chain is broken, the backups of the lineage are restorable to their own end only).
 3. **The administrator's remote abandon** `backup.archive.abandon` (REST, `kingres_admin`, typed): the same effect through the task engine, for the case when the control plane is healthy; it calls the local exit on each server of the group.
 
-**The automatic exit, off by default** (`archive.autoAbandonAtPercentOfWalDisk`, 0 = off, 50..95; an administrator who sets it **types an acknowledgement that a chain break will happen by itself**, audited): when the file system of `pg_wal` reaches that level and the backlog is not shrinking, **the monitor on that server itself** (a loop of `kingresd` that reads only local state, so it needs no system database and no leader) performs the local abandon, raises the critical alert `archiveAbandoned` that says the chain is broken and which segments were dropped, and the next full backup is started as soon as the repository answers. The level must be above the critical alert's (validated). It trades a **silent-by-policy chain break** for a **primary that keeps running**, and B-k asks the owner to choose. **Whatever the choice, no exit ever drops WAL without a record that says so.**
+**The automatic exit, off by default** (`archive.autoAbandonAtPercentOfWalDisk`, 0 = off, 50..95; an administrator who sets it **types an acknowledgement that a chain break will happen by itself**, audited): when the file system of `pg_wal` reaches that level and the backlog is not shrinking, **the monitor on that server itself** (a loop of `kingresd` that reads only local state, so it needs no system database and no leader) performs the local abandon, raises the critical alert `archiveAbandoned` that says the chain is broken and which segments were dropped, and the next full backup is started as soon as the repository answers. The level must be above the critical alert's (validated). It trades a **silent-by-policy chain break** for a **primary that keeps running**, and the owner chose to offer it (B-k): off by default, enabled only with a typed acknowledgement. **Whatever the choice, no exit ever drops WAL without a record that says so.**
 
 Every backup of an abandoned lineage is "restorable to its own end only"; the console says so and requires a new full backup after the repository is repaired or replaced.
 
@@ -775,17 +736,17 @@ group the source is:
 - `standbyPreferred` (default): a **ready standby** of the group (state of the standby registry), preferring the one on the least loaded server; the primary only when
   there is none; the label records which. The backup from a standby does not touch the primary's I/O but needs the standby to have replayed recently (P5: an
   incremental backup of a standby can fail when there was little activity, and a failed one is **retried from the primary**, recorded, because the failure
-  means no new restartpoint, not damage); with pgBackRest the primary must also be reachable (G6);
+  means no new restartpoint, not damage);
 - the instance is chosen **at the start of the group's step and checked again at its end** (the role file, K6): a failover during the backup ends that group's backup
   `failed` with `instance_role_changed` when the source was the primary that was demoted, and **is not a failure** when the source was a standby that stays a standby
   (its replay continues).
 
-The connection is a replication connection on the instance's private socket (native: `pg_basebackup` with the access rule of 9.1; the task runs it as a
-child of `kingresd`, with its output read for progress; with pgBackRest: the tool). **A backup does not use the system database's backup role or a client role**: it uses the service role.
+The connection is a replication connection on the instance's private socket (`pg_basebackup` with the access rule of 9.1; the task runs it as a
+child of `kingresd`, with its output read for progress). **A backup does not use the system database's backup role or a client role**: it uses the service role.
 
 **Source rules (the standby and the end segment).**
 
-- **A backup from a standby needs the end segment archived by someone else.** On a standby `pg_backup_stop` does not wait for archiving unless `archive_mode = always` (P16) and a standby cannot switch WAL. With `always` (9.2) the standby archives what it receives and the task waits for the end segment in the repository; with `on` the task **calls `pg_switch_wal()` on the primary of the group** (the safe session of the leader, only after the backup's stop LSN is known) and waits for the segment, with a time limit, and a backup whose end segment never arrives is `failed` with `wal_missing`.
+- **A backup from a standby needs the end segment archived by someone else.** On a standby `pg_backup_stop` does not wait for archiving unless `archive_mode = always` (P16) and a standby cannot switch WAL. With `always` (9.2, B-l) the standby archives what it receives; after the backup's stop LSN is known the task **calls `pg_switch_wal()` on the primary of the group** (the safe session of the leader), so that the end segment is complete and reaches the standby, and waits for it in the repository, with a time limit, and a backup whose end segment never arrives is `failed` with `wal_missing`.
 - **The source is sticky.** WAL summaries are kept **per instance** and are not in a base backup (the contents of `pg_wal` are excluded), so an incremental backup needs the summaries of **the instance that takes it** from the parent's start LSN (P3). An incremental is therefore taken **from the instance that took its parent** whenever that instance still exists, is a ready standby or the primary, and has `summarize_wal` on from the parent's start (the monitor records the first LSN covered by each instance's summaries); when the source has changed (a failover, a rebuilt standby, a deleted instance) the run takes a **full backup** and says why. `standbyPreferred` chooses the least loaded standby only for a **full** backup, and the choice is then kept for the chain.
 
 ### 10.2 Full and incremental
@@ -801,7 +762,6 @@ child of `kingresd`, with its output read for progress; with pgBackRest: the too
   is not `complete`.
 - Files that PostgreSQL sends whole in an incremental (P4: the free-space map, non-relation files, files created since the parent) are the reason an incremental of a write-heavy
   database is not small; the console shows the stored size and the ratio, not a promise.
-- With **pgBackRest** the incremental is file-level by default (G5), the stored size can be larger, and the chain rules are the tool's.
 
 ### 10.3 The map group and the system database
 
@@ -837,7 +797,7 @@ lists them as "not included: back them up with your configuration management", a
 
 ### 11.1 Schedules
 
-`backup_schedule` rows (kinds `full`, `incremental`, `restorePoint`, `verify`, `expire`) are created, edited, enabled and deleted in the console and the CLI. One scheduler **tick** (K13: `Every` is fixed at `Add`, so a
+`backup_schedule` rows (kinds `full`, `incremental`, `restorePoint`, `expire`; there is no schedule of verification, B-i) are created, edited, enabled and deleted in the console and the CLI. One scheduler **tick** (K13: `Every` is fixed at `Add`, so a
 job with a period per schedule is impossible) runs every minute on the leader, reads the switch, and for each enabled schedule whose `next_run_at` is due **submits the task and runs it in a
 goroutine** (`SubmitHeld` then the returned function, K9, so that the poll loop cannot take it); a task that cannot start (excluded, KX011) is skipped with a recorded reason and the schedule is tried at its next time (a schedule never queues a
 backlog: a run that was missed by an hour is one run, not sixty). The cron expression has a time zone (default UTC) and a validated minimum interval (restore points: 5 minutes).
@@ -868,9 +828,7 @@ no verified backup precedes can still be restored to if any backup of each group
 **What a restore point does not give** (K18, shown on its page): standbys have no point (they are rebuilt); the sequences' values after the point are issued again (13.5); a bucket move in progress comes back mid-way (13.5); the nodes' points are at slightly different moments, so a
 statement that touched one node only and committed between the first and last is in one node's state and not another's, which is not a half-committed transaction; transactions whose second phase failed or was deferred are in the restored state as prepared (13.5).
 
-**Frequency** (B-f): the default is a restore point **every 6 hours** when the feature is on, a **[Recommendation]** for a first version, with the cost stated: each is a short barrier on distributed commits (measured in step 24) and a repository object; a cluster
-that cannot afford the barrier more often than daily sets it so, and a cluster that needs finer targets raises it down to the validated 5 minutes. The restore points are also taken (unless B-q changes it) **immediately before and after** every backup run of the cluster (so that every backup has a restore point
-just after it, and a restore of the backup's end state is always possible) and **before an extension update** (the use that exists today, K19, which the control plane keeps as it is).
+**Frequency** (B-f and B-q, decided): the cluster has **no schedule of restore points of its own**. The restore points are taken **immediately before and after every backup run** (full or incremental; so that every backup has a consistent target next to it and a restore of the backup's end state is always possible) and **before an extension update** (the use that exists today, K19, which the control plane keeps as it is). The owner's note: the schedule is adjustable in the console after the feature is switched on: the Schedules tab adds a schedule of kind `restorePoint` (validated minimum 5 minutes), changes it or removes it; none exists until an administrator makes one. **The cost, stated plainly:** a cluster has as many consistent targets as it has backup runs, two for each, close together around the run; a cluster that takes one incremental backup a day can be restored only to about those two moments a day and to nothing between them (a time of day is never a target for a cluster, R6), and a cluster that needs finer targets adds a schedule in the console. Each point is a short barrier on distributed commits (K18; measured in step 24), two more for every run. **A point that cannot be taken around a run** (the preconditions of the list above, `moves_switching`, a timeout) is retried inside the run for up to `restorePoints.waitForMovesSeconds`; if it still fails the run goes on, is recorded "without a point before" or "without a point after", `restorePointFailing` counts the failure, and the report says that the backup has no consistent target next to it.
 
 ### 11.3 Retention (R11)
 
@@ -878,27 +836,27 @@ just after it, and a restore of the backup's end state is always possible) and *
 
 `backup.expire` (subject `repository/<id>`, scheduled daily and on demand) computes the plan from the catalogue, **re-reads the repository's listing and refuses if the two differ** (`catalogue_stale`, then runs `backup.catalog.rebuild` and tries once more), writes the plan into the task detail (what will go, what is kept and why), and deletes **the `complete` marker of a backup first** (so that no planner or restore ever sees a backup whose files are partly gone), then its objects, then, last, the WAL that no kept thing needs (the reverse order of creation, so an interrupted expire leaves extra objects, never a backup without its WAL). It
 does not run while a backup, a verification or a restore reads the lineage (`KX011` and the subject), and deletes nothing during the 30 minutes after a failed verification of the newest backup (a data point: something is wrong, and the old backups are the evidence).
-A **dry run** (`POST .../expire?dryRun=true`) shows the plan. With pgBackRest `expire` does the deletion and the plan is the tool's, shown from its dry run **[Needs verification]** (T11).
+A **dry run** (`POST .../expire?dryRun=true`) shows the plan.
 
 ## 12. Verification by test restores
 
-**[Recommendation]** adopted from the roadmap: **a backup counts as good only after a test restore to a scratch place**; the console shows the **last verified backup**, not only the last backup.
+**Decided** (B-i, 2026-11-30): **a backup counts as good only after a test restore to a scratch place**; the console shows the **last verified backup**, not only the last backup; and **verification runs only on request**, with no schedule: the product never starts a test restore itself.
 
-Task `backup.verify` (subject `backup/<id>`), by schedule (`verification` schedule; default weekly, B-i) and on demand. Levels, each includes the one before:
+Task `backup.verify` (subject `backup/<id>`), on request only (B-i): there is no schedule of verification and the product never starts one itself. Levels, each includes the one before:
 
-1. **Repository check** (cheap, no scratch instance): the engine's `Verify` (native: every object of the chain against its recorded checksum, the manifest's checksum, the presence of the WAL range's segments and **of every segment between
-   this backup's end and the lineage's latest**, the chain's completeness; pgBackRest: `verify`, G9) and the catalogue object against the database row.
+1. **Repository check** (cheap, no scratch instance): the engine's `Verify` (every object of the chain against its recorded checksum, the manifest's checksum, the presence of the WAL range's segments and **of every segment between
+   this backup's end and the lineage's latest**, the chain's completeness) and the catalogue object against the database row.
 2. **Restore and recover** (the scratch restore of 15.3, the same code as a table restore): `Restore` into a scratch directory with an **explicit end**: `recovery_target_name` the restore point that follows the backup, or, when none follows, `recovery_target_lsn` computed from the archive's listing (9.2), always with `recovery_target_action = pause` (a **scratch never promotes** and never runs without a target: a no-target recovery ends in promotion, R19), start as a paused hot standby (P10), wait until it
    reaches the target, then run **checks through a loader session**: the manifest checksum of **every file** is verified while the files are restored, `pg_amcheck` on a bounded sample (the system catalogs and the N largest relations, a setting), a count of the databases and their sizes against the manifest, for each distributed table the number of partitions present against the catalogue of
    that group (K20), a read of every ledger registry (`ledger_chain` rows exist), and `SELECT 1` in each database. With the restore point of a full cluster, the same is done **for every group in turn, never together** (the disk and the memory of the scratch place decide: one scratch instance at a time per server, default). **What the report says it proves**: the backup restores **to the tested point**; WAL beyond that point is checked only for **presence** (level 1), not for content.
-3. **Full check** (`pg_verifybackup` on the combined directory, an expensive level run less often): the manifest against the files; because the backup was taken with `-X none` the check runs with `--no-parse-wal` **and** the WAL range is checked separately by level 1 and by the restore of level 2; native only (`pg_verifybackup` reads a backup directory); with pgBackRest the tool's `verify` plus the restore of level 2.
+3. **Full check** (`pg_verifybackup` on the combined directory, an expensive level run less often): the manifest against the files; because the backup was taken with `-X none` the check runs with `--no-parse-wal` **and** the WAL range is checked separately by level 1 and by the restore of level 2 (`pg_verifybackup` reads a backup directory).
 
 The result is recorded in `backup_verification` (steps, times, the sizes, the first failure) and sets the backup `verified` or `verify_failed` (6.1); a `verify_failed` backup raises `backupVerificationFailed` (critical), is **kept** (R11: it is evidence) and the **next** backup of the lineage is a full one. The alert
-`noVerifiedBackup` (warning) fires when the newest verified backup of any lineage is older than `alerts.noVerifiedBackupDays` (default 14). The scratch restore of a verification **is limited in size and in the time** (`verification.maxGigabytes`, a time limit derived from the probe's measured throughput), refuses when the free space on the server
+`noVerifiedBackup` (warning) is **not raised by default** (B-i): `alerts.noVerifiedBackupDays` has the default 0 (off), and an administrator who runs verifications on a rhythm of their own sets it to 1..365 and then gets the alert when the newest verified backup of any lineage is older than that. The reason: with verification only on request, an alert that fires when none was ever asked for would be open on every cluster for ever. What shows the state instead is in section 21 (the Overview and the badge) and in the restore plan. The scratch restore of a verification **is limited in size and in the time** (`verification.maxGigabytes`, a time limit derived from the probe's measured throughput), refuses when the free space on the server
 that was chosen cannot hold it with the reserve (a refusal that the console shows as "no server has room for a verification of N GiB"), and **gives way** (R7) to every task that the exclusion names; it runs on a server **chosen by free space and load, the least loaded first, never the host of the primary
 that a failover would most want** (a verification is paused, not cancelled, while a failover runs on that server's group).
 
-A backup that is never verified is shown as **unverified** (not as good); the guide says that this is the point of the feature.
+A backup that is never verified is shown as **unverified** (not as good), and with verification only on request (B-i) **every backup is unverified until someone asks for a test restore**; the guide says that this is the point of the feature and how to ask for one, from the console and from `kingres-cli backup verify`.
 
 ## 13. Restore of a cluster
 
@@ -935,8 +893,8 @@ Subject `cluster/backup-restore`. **Typed confirmation** in the request: the wor
 | 3 | Sequences snapshot (first reading) | If the cluster still answers: reads `last_value` of every sequence of every user database on every primary through safe sessions (K29) into the journal, with the time; used only to compute the rate of use (13.5) | Cancellable |
 | 4 | Hold | Puts the hold rules on every instance (`HoldRules`, K3: new clients cannot connect; the service and replication can) **and ends every existing client session** (`pg_terminate_backend` of the sessions that are not the service's or replication), so that nothing writes between here and the stop | Cancellable; **last cancellable step** |
 | 5 | Stop | Stops every instance, standbys first, then primaries, then the map group, with a fast stop; kingresd stays up; marks each instance `restoring` in its role file so that the supervisor does not restart it (and a kingresd that restarts reads the marker at boot and does the same). **From here the task is committed** (`Committed`, a mark written with `SetMark`, K10): a failure pauses it instead of failing it | **Point of no return** |
-| 5a | Final sequence values | Starts a **read-only copy of each old data directory** as a scratch (15.3) with `recovery_target = 'immediate'` and `recovery_target_action = pause` as a paused hot standby (an explicit end: a cleanly stopped directory is consistent at once, and the instance cannot promote): the old directory is intact and is kept side by side and reads the final `last_value` of every sequence into the journal; **`replace` mode is refused without a readable old directory** | Interruptible; repeatable |
-| 6 | Restore the primaries | For each group in turn (`maxParallelGroups`), `Restore` (the engine) the chain into `pgdata.restore-<id>` beside the old data directory (**side by side**; `replace` exists only if the owner allows it, B-n), on the **server that the point's catalogue names for that group** (13.1), with the **settings given as options of the start command and not in any file that survives** (`-c recovery_target_name=<point>`, `-c recovery_target_timeline=<the numeric timeline of the point>`, `recovery_target_action = pause`, `restore_command` = the helper's fetch, `hot_standby = on`, **`archive_mode = always` with the helper in state `hold`** (R20), `kingres_shard.recovery_interval = 0` and `deadlock_check_interval = 0` (P17); any restored `postgresql.auto.conf` is **deleted**, because it is read after `postgresql.conf` and would beat the managed block) | Interruptible (kills the restore in hand; the old directory is untouched) |
+| 5a | Final sequence values | Starts a **read-only copy of each old data directory** as a scratch (15.3) with `recovery_target = 'immediate'` and `recovery_target_action = pause` as a paused hot standby (an explicit end: a cleanly stopped directory is consistent at once, and the instance cannot promote): the old directory is intact and is kept side by side and reads the final `last_value` of every sequence into the journal; the old directory is always kept (B-n) | Interruptible; repeatable |
+| 6 | Restore the primaries | For each group in turn (`maxParallelGroups`), `Restore` (the engine) the chain into `pgdata.restore-<id>` beside the old data directory (**side by side**; there is no replace mode, B-n; a server without room for both copies is refused at the plan), on the **server that the point's catalogue names for that group** (13.1), with the **settings given as options of the start command and not in any file that survives** (`-c recovery_target_name=<point>`, `-c recovery_target_timeline=<the numeric timeline of the point>`, `recovery_target_action = pause`, `restore_command` = the helper's fetch, `hot_standby = on`, **`archive_mode = always` with the helper in state `hold`** (R20), `kingres_shard.recovery_interval = 0` and `deadlock_check_interval = 0` (P17); any restored `postgresql.auto.conf` is **deleted**, because it is read after `postgresql.conf` and would beat the managed block) | Interruptible (kills the restore in hand; the old directory is untouched) |
 | 7 | Swap | Renames `pgdata` to `pgdata.before-restore-<id>` and `pgdata.restore-<id>` to `pgdata`; writes the managed files for the restored instance **with the archive block present and the state `hold`** (the helper exits 1 until step 12 releases it, so the instance can start and promote with archiving **on** and nothing pushed too early; P15), and re-applies what phase 20 keeps beside `pg_wal` (K31) | Repeatable |
 | 8 | Start paused | Starts every restored primary (they replay to the named point and **pause**, P10), waits until each has **reached its own `restore_lsn`** (`pg_last_wal_replay_lsn()` against the point; a group that stops short of it, or goes past it, fails the step with the group's name) | Interruptible; a timeout per group derived from the WAL size |
 | 9 | Promote | **The groups other than the map group first**, then the map group, with `pg_promote()` (the history files in the repository decide the new timeline number, **[Needs verification]** T8); the new timeline's `.history` file and its first segments are **held** in `pg_wal` as `.ready` (R20); `max_logical_replication_workers = 0`, **and the recovery and deadlock workers stay off** (`recovery_interval = 0`, `deadlock_check_interval = 0`, P17: the recovery worker would otherwise resolve prepared transactions and move bucket moves on its own schedule against the catalogue's addresses while other groups are still paused) | Repeatable |
@@ -983,7 +941,7 @@ that is replaced) and are restored from the control files only in the empty-clus
   resolved by `recover_prepared_transactions()` in step 12 after every group is up (it needs every primary). The report shows the count against `backup_restore_point.prepared` and what was committed or rolled back. A prepared transaction with no coordinator record (an in-doubt
   one from before the point whose coordinator was on a group that is restored to an earlier time) is left prepared and **listed**, never resolved by guess (the extension's own rule; **[Needs verification]** T18's variant).
 - **Sequences** (K18: "the values handed out after that point are handed out again"; the sequences behind a distributed table's columns are node-local, fact F18 of `docs/design/data-export-import.md`): this is a real risk when something outside the database
-  (an order number printed on a receipt) holds a value issued after the point. For an **in-place** restore the task reads every sequence's `last_value` **after the stop**, from the old data directory that is kept side by side and started read-only (step 5a: writers cannot move it any more, because every client session was ended at step 4 and the instance is stopped), and sets each restored sequence to `max(restored, final + margin)` in step 13; the margin comes from the **rate observed** between the first reading (step 3) and the final one and is at least the 32 values that a sequence pre-logs, so a value is not issued twice even on a busy cluster; **`replace` mode, which keeps no old directory, is refused when a final reading is wanted** (B-n). In the **empty-cluster** case there is nothing to read, and **the dialog and the report say in plain words that the values after the point will be issued again**. **[Needs verification]** (T18) that the kingres_shard
+  (an order number printed on a receipt) holds a value issued after the point. For an **in-place** restore the task reads every sequence's `last_value` **after the stop**, from the old data directory that is kept side by side and started read-only (step 5a: writers cannot move it any more, because every client session was ended at step 4 and the instance is stopped), and sets each restored sequence to `max(restored, final + margin)` in step 13; the margin comes from the **rate observed** between the first reading (step 3) and the final one and is at least the 32 values that a sequence pre-logs, so a value is not issued twice even on a busy cluster; There is no `replace` mode that keeps no old directory (B-n), so the final reading is always possible in an in-place restore. In the **empty-cluster** case there is nothing to read, and **the dialog and the report say in plain words that the values after the point will be issued again**. **[Needs verification]** (T18) that the kingres_shard
   sequences of distributed tables and the extension's own counters are all reachable through `pg_sequences` and that `setval` on a node-local sequence does not disturb the router.
 - **Bucket moves in progress** (K18, K21): a move that was in `copying`/`catching_up`/`switching` at the point comes back mid-way **but its logical replication slot does not** (P9: slots are not in a backup), and the **subscription** on the target is a catalogue row that
   came back with the target's data and would start an apply worker as soon as the promoted instance runs. Step 9 therefore starts with the apply workers off (`max_logical_replication_workers = 0`), step 12 calls `resume_bucket_moves()` (which undoes a move that had not reached its switch and
@@ -1010,8 +968,8 @@ existing authority and existing server identities; if they cannot, the first ver
 
 ### 13.8 What it takes, in time and space
 
-`time(restore) = download(chain) + (combine, native only) + replay(WAL since the backup) + start + checks`, per group, groups in turn. `download` is `size / min(repository read, network, disk write)`; `replay` is `WAL bytes / replay rate`, the part that depends on the write pattern since the backup (an incremental
-every day and a restore point every 6 hours keep it to hours of WAL, not days); the plan's estimate uses the probe's measured read rate and a **conservative** replay rate that is a setting until step 24 measures it. **No figure is promised here** (27): a 500 GB group over a 1 Gbit/s link is about 70 minutes of download alone, and the whole is "hours
+`time(restore) = download(chain) + (combine) + replay(WAL since the backup) + start + checks`, per group, groups in turn. `download` is `size / min(repository read, network, disk write)`; `replay` is `WAL bytes / replay rate`, the part that depends on the write pattern since the backup (an incremental
+every day and a restore point around each backup run keep it to hours of WAL, not days); the plan's estimate uses the probe's measured read rate and a **conservative** replay rate that is a setting until step 24 measures it. **No figure is promised here** (27): a 500 GB group over a 1 Gbit/s link is about 70 minutes of download alone, and the whole is "hours
 for a large cluster, minutes for a small one", which the console shows as an estimate with its inputs.
 
 ## 14. Restore of one instance (to the end of its WAL)
@@ -1080,8 +1038,7 @@ export code can be driven from the scratch or whether a thin reader over the sam
 
 ### 15.5 Ledger tables in a table restore (B-j)
 
-The ledger tables are **not carried by logical tools** (K22): a restored ledger table is a plain table with its rows and **no chain, no capture trigger, no registry entry** (the import design drops the policy as it does for a restored database, K22), and the report labels it **"restored as an ordinary table: not a ledger"**. The administrator who needs the chain back restores the **database or the cluster** (a physical restore carries the ledger tables, K22). B-j
-asks whether a ledger table may be restored by itself at all.
+The ledger tables are **not carried by logical tools** (K22): a restored ledger table is a plain table with its rows and **no chain, no capture trigger, no registry entry** (the import design drops the policy as it does for a restored database, K22), and the report labels it **"restored as an ordinary table: not a ledger"**. The administrator who needs the chain back restores the **database or the cluster** (a physical restore carries the ledger tables, K22). **Decided** (B-j, 2026-11-30): restoring a ledger table by itself **is allowed**, and the label above is shown in the plan, the report and the console.
 
 ## 16. The ledger
 
@@ -1099,14 +1056,14 @@ What the ledger records and what a restore to an earlier point means (K22, K23, 
 
 ## 17. Encryption and the key (B-e)
 
-- **What is encrypted**: every object of the repository (segments, backup files, manifests, catalogue objects, control files) when the repository's `encryption.mode` is not `none`; the identity file is **not** (it must be readable first) and holds nothing secret. A repository is created with its mode and **cannot change it afterwards** (pgBackRest cannot convert, G8; the native
-  layout is the same by rule): a new repository is a new full backup.
-- **Authenticity and binding.** Every encrypted object is sealed with AES-256-GCM whose **associated data names the repository id, the object's path and, for a backup file, the backup label**, and a streamed object is framed in **authenticated chunks with an authenticated final chunk**, so that an object swapped from elsewhere in the repository or a truncated stream **fails to open** (the credential file of K16 binds only its own name; this is stronger). **A repository with `encryption.mode = none` has no authenticity at all**: the checksums beside the data are integrity against accidents and prove nothing against anyone who can write to the bucket or share, who can substitute WAL or backup files, and replay of crafted WAL is write access to the data directory with the server's code; the console says so in one sentence and **the creation dialog's default is `shared-key`**; whether `none` is allowed at all is B-o (the design assumes it is).
+- **What is encrypted**: every object of the repository (segments, backup files, manifests, catalogue objects, control files) when the repository's `encryption.mode` is not `none`; the identity file is **not** (it must be readable first) and holds nothing secret. A repository is created with its mode and **cannot change it afterwards** (all the objects of a repository are of one format, so it is not converted in place;
+  a repository's mode is part of its identity): a new repository is a new full backup.
+- **Authenticity and binding.** Every encrypted object is sealed with AES-256-GCM whose **associated data names the repository id, the object's path and, for a backup file, the backup label**, and a streamed object is framed in **authenticated chunks with an authenticated final chunk**, so that an object swapped from elsewhere in the repository or a truncated stream **fails to open** (the credential file of K16 binds only its own name; this is stronger). **A repository with `encryption.mode = none` has no authenticity at all**: the checksums beside the data are integrity against accidents and prove nothing against anyone who can write to the bucket or share, who can substitute WAL or backup files, and replay of crafted WAL is write access to the data directory with the server's code; the console says so in one sentence and **the creation dialog's default is `shared-key`**; `none` is allowed (B-o, decided) behind a plain warning in the console and the audit log, and the default of the dialog is `shared-key`.
 - **The recovery sheet is checked.** A verification restore proves the key that **the servers hold**, not that the **printed sheet** is right (a typo, a sheet from before a rotation, the wrong repository), and after the loss of the cluster the sheet is the only copy. So there is an operation **"check the key sheet"** (`POST /backup/repositories/{id}/check-key`, `kingres_ops`, the administrator types or uploads the key as written on the sheet; the product decrypts the repository's identity canary and one segment and answers yes or no, and stores nothing of the key): the creation dialog requires it before the repository is accepted, and the alert `keySheetUnchecked` (warning) repeats every `alerts.keySheetDays` (default 90) until it has been done again.
-- **Modes**: `none` (allowed unless B-o refuses it, with the console's warning and the rules of 10.5: the control files that hold secrets are not included); `shared-key`: AES-256 with a key that every server holds (the key is generated by the leader at the repository's creation and distributed with the credentials, 8.5, **sealed per server**), the same seal and the same bound as the credentials; `public-key` (**native engine only**): each object is
+- **Modes**: `none` (allowed, B-o, with the console's warning and the rules of 10.5: the control files that hold secrets are not included); `shared-key`: AES-256 with a key that every server holds (the key is generated by the leader at the repository's creation and distributed with the credentials, 8.5, **sealed per server**), the same seal and the same bound as the credentials; `public-key`: each object is
   sealed with a data key that is encrypted to an administrator's **public** key; the servers hold only the public key, the **private key is held by the administrator** (a file or a hardware token), and a restore asks for it. Under `public-key` no server can read its own repository, which is the property that protects a backup from a stolen server, and the price is that **a lost private key is a lost backup**.
-- **Who holds the key is the owner's decision (B-e)**: (1) **the cluster holds it** (`shared-key`, the default of both engines): simple, restorable by the product, **lost with the cluster unless the administrator keeps the recovery sheet** that the console shows **once** at the creation (the key as text, the cluster id, the repository) and that the guide tells the administrator to print and keep in a safe; (2) **the administrator holds it** (`public-key`, native only): safest against theft, unrecoverable
-  if lost; (3) a key manager (KMS/Vault) is **not** in the first version, and "both modes available" is the recommendation of B-e. The console's creation dialog says what each choice means in one sentence each, and asks for an acknowledgement that the sheet was saved. **A restore into an empty cluster always asks for the key** (13.7), and **a verification restore uses the cluster's key** (it is how an unverifiable-because-the-key-is-lost repository is found before the disaster).
+- **Who holds the key is the owner's decision (B-e, decided: both are offered)**: (1) **the cluster holds it** (`shared-key`, **the default** of the creation dialog): simple, restorable by the product, **lost with the cluster unless the administrator keeps the recovery sheet** that the console shows **once** at the creation (the key as text, the cluster id, the repository) and that the guide tells the administrator to print and keep in a safe; (2) **the administrator holds it** (`public-key`, available because the engine is native): safest against theft, unrecoverable
+  if lost; (3) a key manager (KMS/Vault) is **not** in the first version and is a later addition. The console's creation dialog says what each choice means in one sentence each, and asks for an acknowledgement that the sheet was saved (for `public-key`: that the private key is kept). **The cost of offering both:** two paths to build and test (the object format of `shared-key` and of `public-key`, the restore that asks for the private key). **A restore into an empty cluster always asks for the key** (13.7), and **a verification restore uses the cluster's key** (it is how an unverifiable-because-the-key-is-lost repository is found before the disaster; under `public-key` the verification asks for the private key from the administrator who starts it).
 - **Rotation**: a key is **not rotated in place**; a new repository (a new key) takes over at the next full backup, and the old one is kept for retention and then retired (`backup_repository.state = retired`, never deleted by the feature without a typed act).
 - **In flight**: every connection to S3 is TLS (8.6); the internal API is mutual TLS; credentials and keys are in no log, no audit detail, no alert text and no task input (R8: the types print as placeholders).
 - **At rest on the servers**: the credential files and the shared key are sealed under the per-server `backup.key` (8.5): a **copy of the file** is not the secret, the **service user** can read both, which is the stated bound.
@@ -1122,15 +1079,15 @@ the overview and the settings answers 409 `backup_disabled` (R1).
 
 | Method and path | operationId | Role | Answer | Notes |
 |---|---|---|---|---|
-| `GET /backup` | `getBackupOverview` | readonly | 200 `BackupOverview` | Works while off: `{enabled: false}` only; otherwise state, engine, repositories, archive summary, last backup, **last verified backup**, next scheduled runs, `restartPending` instances, open restores |
+| `GET /backup` | `getBackupOverview` | readonly | 200 `BackupOverview` | Works while off: `{enabled: false}` only; otherwise state, repositories, archive summary, last backup, **last verified backup**, next scheduled runs, `restartPending` instances, open restores |
 | `GET /backup/settings` | `getBackupSettings` | readonly | 200 `BackupSettings` | Section 7, with per-server overrides |
 | `PATCH /backup/settings` | `updateBackupSettings` | admin | 200 `BackupSettings` | Partial; 400 with pointers; 422 `backup_setting_conflict` |
 | `PUT /backup/servers/{serverId}/settings` | `setServerBackupSettings` | admin | 200 | Rate, parallelism, scratch memory and reserve; `null` removes |
 | `GET /backup/servers` | `listBackupServers` | readonly | 200 `BackupServerPage` | Per server: helper present and version, engine, credential generation per repository, free space of the scratch place, scratch in use, `archiveState` per instance |
-| `POST /backup/enable` | `enableBackup` | admin | 202 `Task` (`backup.enable`) | Body `{repositoryId?, acknowledgeReload: true}`; 409 `server_requirement_missing` (a server lacks the helper or the engine), 409 `operation_in_progress`; the response lists the **effects** (R2) and that **a restart is offered, not taken** |
+| `POST /backup/enable` | `enableBackup` | admin | 202 `Task` (`backup.enable`) | Body `{repositoryId?, acknowledgeReload: true}`; 409 `server_requirement_missing` (a server lacks the helper), 409 `operation_in_progress`; the response lists the **effects** (R2) and that **a restart is offered, not taken** |
 | `POST /backup/disable` | `disableBackup` | admin | 202 `Task` | Body `{confirm: "disable", acknowledgeChainBreak: true}`; section 9.6 |
 | `GET /backup/repositories` | `listBackupRepositories` | readonly | 200 `BackupRepositoryPage` | No secret; state, last probe per server, credential generation and fingerprint (short, salted), encryption mode and key id |
-| `POST /backup/repositories` | `createBackupRepository` | admin | 201 `BackupRepository` | Body `{name, kind, config, encryption: {mode}, acknowledgePlainDirectory?, acknowledgeInsecureTransport?}`; 409 `repository_belongs_to_another_cluster`, `repository_on_data_disk` (unless acknowledged), `engine_mismatch`; state `new` until probed |
+| `POST /backup/repositories` | `createBackupRepository` | admin | 201 `BackupRepository` | Body `{name, kind, config, encryption: {mode}, acknowledgePlainDirectory?, acknowledgeInsecureTransport?}`; 409 `repository_belongs_to_another_cluster`, `repository_on_data_disk` (unless acknowledged); state `new` until probed |
 | `PUT /backup/repositories/{repositoryId}/credentials` | `setBackupRepositoryCredentials` | admin | 202 `Task` (`backup.repository.credentials`) | **Write-only** body `{accessKeyId, secretAccessKey, sessionToken?}`; the answer has no secret; 409 `older_generation`; the secret is sealed and sent to every server (8.5) |
 | `GET /backup/repositories/{repositoryId}` | `getBackupRepository` | readonly | 200 | 404 |
 | `PATCH /backup/repositories/{repositoryId}` | `updateBackupRepository` | admin | 200 | Name, config fields that may change (endpoint, prefix are **not** changeable once a lineage uses it: 409 `repository_in_use`) |
@@ -1148,7 +1105,7 @@ the overview and the settings answers 409 `backup_disabled` (R1).
 | `GET /backup/runs`, `GET /backup/runs/{runId}` | `listBackupRuns`, `getBackupRun` | readonly | 200 | Items per group, control-file report (included, left out, why) |
 | `POST /backup/restore-points` | `createRestorePoint` | ops | 202 `Task` | Body `{label?}`; 409 `moves_switching` (waited and gave up), `operation_in_progress`; the first REST use of `kingres.create_restore_point` (K19) |
 | `GET /backup/restore-points`, `GET /backup/restore-points/{id}` | `listRestorePoints`, `getRestorePoint` | readonly | 200 | Groups and LSNs, moves at the point, WAL arrival, preceding verified backup |
-| `GET /backup/schedules`, `POST /backup/schedules`, `GET/PUT/DELETE /backup/schedules/{scheduleId}` | `listBackupSchedules`, `createBackupSchedule`, `getBackupSchedule`, `updateBackupSchedule`, `deleteBackupSchedule` | readonly / admin | 200/201/204 | Kinds `full`, `incremental`, `restorePoint`, `verify`, `expire`; cron with time zone; 422 `schedule_interval_too_short` |
+| `GET /backup/schedules`, `POST /backup/schedules`, `GET/PUT/DELETE /backup/schedules/{scheduleId}` | `listBackupSchedules`, `createBackupSchedule`, `getBackupSchedule`, `updateBackupSchedule`, `deleteBackupSchedule` | readonly / admin | 200/201/204 | Kinds `full`, `incremental`, `restorePoint`, `expire`; cron with time zone; 422 `schedule_interval_too_short` |
 | `POST /backup/backups/{backupId}/verify` | `verifyBackup` | ops | 202 `Task` | Body `{level: repository|restore|full}`; 409 `scratch_no_room` (no server has room: the answer names the sizes) |
 | `GET /backup/verifications` | `listBackupVerifications` | readonly | 200 | |
 | `POST /backup/restores/plan` | `planRestore` | ops | 200 `RestorePlan` | Body `{kind, target, ...}`; **a read**: asks the repository and the servers, changes nothing; the plan has a digest; 409 `archive_gap`, `topology_changed`, 422 `target_not_allowed` (R6) |
@@ -1162,8 +1119,8 @@ the overview and the settings answers 409 `backup_disabled` (R1).
 
 ### Schemas (in brief)
 
-- `BackupSettings`: the document of section 7. `BackupOverview`: `{enabled, paused, engine, repositories: [{id, name, state}], archive: {groups, behind, worst}, lastBackup, lastVerifiedBackup, nextRuns: [...], restartPending: [{serverId, instanceId, role, groupId}], restores: [...]}`.
-- `BackupRepository`: `{id, name, kind, config, engine, encryption: {mode, keyId}, credentials: {generation, fingerprint, servers: [{serverId, state: ok|missing|older}]}, identity, state, stateDetail, lastProbe: {at, servers: [{serverId, steps: [{name, ok, millis, error?}], writeMegabytesPerSecond, readMegabytesPerSecond}]}, warnings: [string]}`. **No field holds a secret or a key.**
+- `BackupSettings`: the document of section 7. `BackupOverview`: `{enabled, paused, repositories: [{id, name, state}], archive: {groups, behind, worst}, lastBackup, lastVerifiedBackup, nextRuns: [...], restartPending: [{serverId, instanceId, role, groupId}], restores: [...]}`.
+- `BackupRepository`: `{id, name, kind, config, encryption: {mode, keyId}, credentials: {generation, fingerprint, servers: [{serverId, state: ok|missing|older}]}, identity, state, stateDetail, lastProbe: {at, servers: [{serverId, steps: [{name, ok, millis, error?}], writeMegabytesPerSecond, readMegabytesPerSecond}]}, warnings: [string]}`. **No field holds a secret or a key.**
 - `BackupArchiveState`: `{lineages: [{groupId, state, timeline, instances: [{instanceId, serverId, role, mode: off|waitingForRestart|hold|active, lastArchivedWal, lastArchivedAt, waiting, lastFailure|null, walDiskFreeBytes}]}]}`.
 - `Backup`: `{id, runId, groupId, label, kind, parentLabel, pgMajor, sourceInstance, sourceRole, startLsn, endLsn, timeline, sizeBytes, storedBytes, files, state, failure|null, verifiedAt|null, restorable: {toEnd: bool, restorePoints: [string]}}`.
 - `RestorePoint`: `{id, name, takenAt, trigger, mapVersion, nodes: [{nodeId, groupId, restoreLsn, timeline, walArrived}], moves: [{id, phase}], prepared: {total, byNode}, precedingVerifiedBackup|null}`.
@@ -1173,7 +1130,7 @@ the overview and the settings answers 409 `backup_disabled` (R1).
 ### Problem codes added (all additive)
 
 `backup_disabled` (409), `backup_paused` (409), `backup_setting_conflict` (422), `repository_belongs_to_another_cluster` (409), `repository_unreachable` (409), `repository_not_shared` (409), `repository_owner_mismatch` (409), `repository_nfs_unsafe` (409),
-`repository_on_data_disk` (409), `repository_in_use` (409), `engine_mismatch` (409), `older_generation` (409), `credentials_missing` (409), `archive_not_ready` (409), `archive_gap` (409), `moves_switching` (409), `catalogue_stale` (409), `plan_stale` (409), `restore_in_progress` (409),
+`repository_on_data_disk` (409), `repository_in_use` (409), `older_generation` (409), `credentials_missing` (409), `archive_not_ready` (409), `archive_gap` (409), `moves_switching` (409), `catalogue_stale` (409), `plan_stale` (409), `restore_in_progress` (409),
 `target_not_allowed` (422), `engine_major_mismatch` (409), `topology_changed` (409), `new_name_exists` (409), `scratch_no_room` (409), `schedule_interval_too_short` (422), `topology_changed` (409), `key_check_failed` (422). Existing codes reused: `not_found`, `validation_failed`, `operation_in_progress`, `server_requirement_missing`, `unsupported_operation`.
 
 ## 19. Internal API
@@ -1187,7 +1144,7 @@ New calls of the mutual-TLS internal API (a block appended to `internal-api.md` 
 | `backup/managed/apply` | leader to server | Renders the managed block (9.1) for the server's instances, reloads each instance, reports `pending_restart` per instance (read back from `pg_settings`) |
 | `backup/probe` | leader to server | The steps of 8.2 for this server and the cross-server markers |
 | `backup/archive/inspect` | leader to server | `pg_stat_archiver`, `.ready` count, WAL disk free for the server's primaries (9.4) |
-| `backup/instance/run` and `backup/instance/status` | leader to server | Starts and follows the native `pg_basebackup` (or the tool) for one instance, streaming to the repository, with the rate limit; returns progress, the manifest digest and the label |
+| `backup/instance/run` and `backup/instance/status` | leader to server | Starts and follows `pg_basebackup` for one instance, streaming to the repository, with the rate limit; returns progress, the manifest digest and the label |
 | `backup/control/run` | leader to server | The sealed tar of the control files (10.5) |
 | `backup/restore/instance` | leader to server | Restores a chain into a directory (13.2 step 6, 15.3) with the recovery settings; progress and cancel |
 | `restore/fence/put`, `get`, `delete` | leader to server | The marker and the journal mirror (13.3) |
@@ -1224,15 +1181,15 @@ Every task is a `task.Definition` of the engine (K10); **a long step begins with
 
 A page **Backup** (`BackupPage.vue`, a route and a navigation entry, cards as components so that other phases' edits of shared pages stay one line each, section 28), with tabs; every tab has an **off state** (the feature is off: one sentence, the switch, and what switching on does, as the dialog of R2), an **error state** (the API answer shown with its code) and an **empty state** (what to do first).
 
-1. **Overview**: the switch; engine; the **last verified backup** (not only the last backup) and its age in red when over the threshold; the archive's worst lag; the next scheduled runs; the card **"Archiving needs a restart of N instances"** (9.3) with the downtime of each, the order and the button that starts `config.restart` for exactly them (with the acknowledgement);
+1. **Overview**: the switch; the **last verified backup** (not only the last backup; "none" is shown as plain information while no verification has been asked for, and its age is shown in red only when `alerts.noVerifiedBackupDays` is set and exceeded, B-i); the archive's worst lag; the next scheduled runs; the card **"Archiving needs a restart of N instances"** (9.3) with the downtime of each, the order and the button that starts `config.restart` for exactly them (with the acknowledgement);
    open restores; open ledger acknowledgements after a restore.
 2. **Repositories**: create (kind, endpoint or path, prefix, encryption mode with the one-sentence meaning of each, the recovery sheet shown **once**), credentials (a write-only form, `set on 4 of 4 servers, generation 3`), probe with per-server steps and throughput, warnings (on the data disk, NFS version, not shared, owner mismatch), retire (typed), and **"check the key sheet"** (the administrator pastes the key from the printed sheet; required at creation; the alert `keySheetUnchecked` links to it). Nothing shows a secret.
 3. **Archive**: per group and instance, the mode, the last segment and time, the waiting count, the lag against the thresholds, a failure with its redacted text; the **abandon** action (typed).
 4. **Backups**: the list per group with the chain drawn (full and its incrementals), sizes and ratio, source (primary or standby), WAL range, state, **verified** badge, a "verify now" and "restore from here"; a run dialog (kind, groups, source, repository, fallback).
-5. **Restore points and schedules**: the points (time, groups, moves in progress, WAL arrival, preceding verified backup) with "create now"; schedules (cron with time zone and the validated minimum), retention per repository with a **dry run** that shows what would be deleted and why.
+5. **Restore points and schedules**: the points (time, groups, moves in progress, WAL arrival, preceding verified backup) with "create now"; schedules (cron with time zone and the validated minimum; a schedule of restore points can be added, changed and removed here after the feature is switched on, B-f, and none exists by default), retention per repository with a **dry run** that shows what would be deleted and why.
 6. **Restore**: the **assistant**: choose what (cluster, one group, a database, a table), the target (a restore point list; a time field only where the planner allows it, with the reason where it does not), the destination (new name), the **plan** (per group backups, WAL proof, disk and memory per server, estimate **with its inputs**, what is lost, rewound and re-issued, the refusals), the confirmations (typed words and the booleans), then **progress** with the steps of 13.2, the pause
    or failure with the choices, and the **report**. A cluster restore shows a banner on every page while it runs (the fence: failovers and server operations are refused, with the reason).
-7. **Verification**: the history, the scratch use, the failures.
+7. **Verification**: the history, the scratch use, the failures, and the "verify now" action, which is the only way a verification starts (B-i).
 8. **Settings**: section 7, with the per-server overrides.
 
 Other pages: the Servers page shows `archiveState` per instance and the helper version; the Dashboard gets the alerts of section 23; the Ledger page links the open acknowledgements after a restore. The web tests (component tests and one end-to-end flow against the fake backend) cover every state above.
@@ -1251,11 +1208,11 @@ Tests: the existing table of command tests (request shape, exit codes, JSON outp
 ### Alerts (new `AlertKind` members; one open alert per kind and subject)
 
 `backupRepositoryUnreachable` (critical; subject `repository:<id>`, the server), `backupCredentialsMissing` (warning; the server), `archiveBehind` (warning), `archiveBehindCritical` (critical), `archiveFailing` (warning, then critical with the failed count), `archiveWalDiskLow` (critical), `backupFailed` (warning; critical after two in a row),
-`backupOverdue` (warning: no complete backup within the schedule's period and a half), `noVerifiedBackup` (warning), `backupVerificationFailed` (critical), `restorePointFailing` (warning), `repositoryFull` (critical), `repositoryOnDataDisk` (warning), `backupRestartPending` (info: archiving waits for the restart), `restoreNeedsAttention` (critical: a committed restore is paused), `restoreRunning` (info), `archiveStuck` (warning), `archiveAbandoned` (critical), `keySheetUnchecked` (warning).
+`backupOverdue` (warning: no complete backup within the schedule's period and a half), `noVerifiedBackup` (warning; **off by default**, B-i: raised only when `alerts.noVerifiedBackupDays` is set above 0), `backupVerificationFailed` (critical), `restorePointFailing` (warning), `repositoryFull` (critical), `repositoryOnDataDisk` (warning), `backupRestartPending` (info: archiving waits for the restart), `restoreNeedsAttention` (critical: a committed restore is paused), `restoreRunning` (info), `archiveStuck` (warning), `archiveAbandoned` (critical), `keySheetUnchecked` (warning).
 
 ### Metrics (Prometheus text of `kingresd`, registered when the service starts **only while on**, so absent while off)
 
-`kingres_backup_last_complete_timestamp_seconds{group}`, `kingres_backup_last_verified_timestamp_seconds{group}`, `kingres_backup_archive_behind_segments{group}`, `kingres_backup_archive_last_success_timestamp_seconds{group}`, `kingres_backup_bytes{repository,kind}`, `kingres_backup_runs_failed_total`, `kingres_backup_restore_point_age_seconds`, `kingres_backup_scratch_bytes{server}`.
+`kingres_backup_last_complete_timestamp_seconds{group}`, `kingres_backup_last_verified_timestamp_seconds{group}` (absent until a verification has run), `kingres_backup_archive_behind_segments{group}`, `kingres_backup_archive_last_success_timestamp_seconds{group}`, `kingres_backup_bytes{repository,kind}`, `kingres_backup_runs_failed_total`, `kingres_backup_restore_point_age_seconds`, `kingres_backup_scratch_bytes{server}`.
 
 ### Audit (closed `AuditAction` members)
 
@@ -1268,11 +1225,11 @@ Tests: the existing table of command tests (request shape, exit codes, JSON outp
 
 ## 24. Upgrade and mixed versions
 
-- **From the previous release**: nothing changes until the feature is switched on. The migrations are additive tables and one trigger function (the exclusions, 6.3, replace `task_exclusion` and `task_exclusion_preload` and **take the text of whichever phase merged first**, section 28); the contract is additive; the package adds the helper `kingres-backup` (and, with pgBackRest, its bundled build) and changes no existing file or line of the unit (R14).
-- **Mixed versions**: `enableBackup` is refused (`server_requirement_missing`) while any server lacks the helper or runs another package set; the existing alert for a server whose package set differs (ADR 0045's) covers the case after the switch. **A cluster has one engine** (a column of the repository and a check at the first repository): a server whose
-  package carries the other engine is refused at enable and raises the alert afterwards; a server that **joins** after the switch gets the credentials and the state files before its first instance is started (9.1) or it is refused with the same code.
+- **From the previous release**: nothing changes until the feature is switched on. The migrations are additive tables and one trigger function (the exclusions, 6.3, replace `task_exclusion` and `task_exclusion_preload` and **take the text of whichever phase merged first**, section 28); the contract is additive; the package adds the helper `kingres-backup` and changes no existing file or line of the unit (R14).
+- **Mixed versions**: `enableBackup` is refused (`server_requirement_missing`) while any server lacks the helper or runs another package set; the existing alert for a server whose package set differs (ADR 0045's) covers the case after the switch. A server that
+  **joins** after the switch gets the credentials and the state files before its first instance is started (9.1) or it is refused with the same code.
 - **A major upgrade of PostgreSQL** (`pg_upgrade`): `pg_upgrade` builds a new cluster with `initdb`, which is expected to give it **a new system identifier** (**[Needs verification]** T24), and the **WAL and the timeline history of one major are not usable by another** whatever the identifier: an upgrade ends a lineage (`chain_broken`) and the first backup after it is a new full on a new lineage;
-  the restore of a backup of the **old major** needs the **old major's binaries**, which the package of the new major does not carry (it ships one major, K30): the guide says that a backup is restored by the major that made it, and the console shows the major of each backup. This is the largest compatibility limit of the feature and is stated, not hidden; **the finishing of a major upgrade is refused until the administrator acknowledges a warning, and while no verified backup of the new major exists**, because the old package may be removed and a backup of the old major is then unrestorable; keeping the old package installed side by side is the administrator's.
+  the restore of a backup of the **old major** needs the **old major's binaries**, which the package of the new major does not carry (it ships one major, K30): the guide says that a backup is restored by the major that made it, and the console shows the major of each backup. This is the largest compatibility limit of the feature and is stated, not hidden; **the finishing of a major upgrade, while the feature is on, is refused until the administrator acknowledges a warning and a complete backup of the new major exists** (a verified one is offered with "verify now" and is not required, because verification runs only on request, B-i), because the old package may be removed and a backup of the old major is then unrestorable; keeping the old package installed side by side is the administrator's.
 - **Extension updates**: the control plane already takes a restore point before an extension update (K19); with the feature on that point is the one this design records, and the update waits for it (a bounded wait), not holding up the update when it fails.
 
 ## 25. Failure modes
@@ -1308,12 +1265,11 @@ Tests: the existing table of command tests (request shape, exit codes, JSON outp
 | 27 | A backup of the old major is to be restored by the new major | The plan refuses (`engine_major_mismatch` in the refusals): the backup's PostgreSQL major is recorded and the package carries one (24) | Nothing | Planner test |
 | 28 | A table to restore exists under the new name | Refused at the plan (`new_name_exists`) and again at the final step (R12) | Nothing | `TestNewNameOnly` |
 | 29 | A restored cluster's ledger acknowledgements are not made | The chains stay `diverged` and `ledgerChainDiverged` stays open; nothing signs the diverged logs (K23) | Alerts that do not close | `TestRestoreRaisesDivergence` |
-| 30 | The engine does not support PostgreSQL 19 of this fork (pgBackRest, G12) | The choice B-a is decided by T13 before any code; with the native engine this row does not exist | n/a | T13 |
 | 31 | A server's clock is far from the others | Schedules use the leader's clock; a **time** target is PostgreSQL's own timestamp of the source (the clock of that server); the plan warns when the servers' clock skew (the existing tracker) is above a bound | Nothing | Plan test |
 | 32 | The unit's mount namespace does not see a share mounted later | The probe fails on that server; the guide says to mount before the start (8.3, T21) | Nothing | T21 |
 | 33 | A recovery fetch meets a transient error (a dropped connection, a 5xx, a refused key, a checksum failure) | The helper exits above 125, PostgreSQL stops the recovery **FATAL**; the restore step fails and the old directories are intact; **it never reads as "no more WAL"** (R19, P14) | Nothing promoted | `TestFetchExitCodes`, T26 |
 | 34 | The new timeline's archive after a restore would lack its `.history` file | Prevented: archiving is on and held at promotion and released at step 12; step 16a waits for the history file and the first segment before the restore ends (R20, P15) | None | `TestHistoryFileArchivedAfterRestore` |
-| 35 | A failover during an archive outage (the old primary's backlog is held by the standby) | With `always` (default) the standby has pushed or holds the segments **as `.ready`** and drains them; with `on` (B-l) the failover's hook lists the archive against the new timeline's start and a proven hole marks the lineage `chain_broken` and starts a full backup | No unmarked hole | The failover-during-outage cluster test on both majors |
+| 35 | A failover during an archive outage (the old primary's backlog is held by the standby) | With `always` (B-l) the standby has pushed or holds the segments **as `.ready`** and drains them; there is no `on` mode | No unmarked hole; a hole that nevertheless exists is found by the planner (`archive_gap`) or level 1 of a verification | The failover-during-outage cluster test on both majors |
 | 36 | The map group's primary fills its `pg_wal` and the system database is unreachable | The local abandon (9.5) works with no system database; the server's own alarm exists without the leader; the optional automatic abandon acts by itself at its level | A broken chain, recorded in the journal and recovered into the catalogue later | `TestAbandonWithSystemDatabaseDown` |
 | 37 | The group's topology changed since the restore point (a failover, a server added or removed) | The plan lists what will be done per group and server or refuses with `topology_changed` (13.1) | Nothing until confirmed | The failover-and-server-add cluster test |
 | 38 | A backup on an abandoned timeline branch passes an LSN test | The planner uses the timeline path, not LSNs alone (13.1) | Nothing | The fork test |
@@ -1337,20 +1293,20 @@ Tests: the existing table of command tests (request shape, exit codes, JSON outp
 - **A restore under a write load** (the requirement of task 11): a multi-node write load with unique keys and a **ledger of acknowledged commits** kept outside the cluster; after a restore to a point, **every acknowledged commit before the point is present, none after it, no key duplicated**; the load includes distributed transactions, a bucket move in each phase, a rebalance, a failover before the point and, for the table restore, writes to the live table during the scratch restore (which must not be disturbed).
 - **Fault tests at every step** of every task: a kill of kingresd, a lost server, a full disk, a repository error, a lease loss; each leaves what the failure table says.
 - **Console**: every state of section 21, the typed confirmations, the banner during a restore, the recovery sheet shown once. **CLI**: every command, the redaction canary.
-- **Packaging**: the unit file is unchanged (R14); the helper is in the package; with pgBackRest the bundled build and its licence file are present and its checksum matches the pin; a Debian and an RPM install, enable, backup and restore on a clean machine.
+- **Packaging**: the unit file is unchanged (R14); the helper is in the package; a Debian and an RPM install, enable, backup and restore on a clean machine.
 
-**The trials T1 to T22, T25 and T26** of section 3.5, and T23 and T24 defined here are scripts under `kingres/packaging/test` and the cluster tests; T23 is the empty-cluster restore on three fresh machines; T24 is the system identifier and the archive across `pg_upgrade` (24). Nothing runs on a hosted service (the project's rule): all on a developer's machine, which is why the measurements of section 27 say which machine.
+**The trials of section 3.5 (T3, T4, T6 to T8, T14 to T22, T25 and T26)**, and T23 and T24 defined here are scripts under `kingres/packaging/test` and the cluster tests; T23 is the empty-cluster restore on three fresh machines; T24 is the system identifier and the archive across `pg_upgrade` (24). Nothing runs on a hosted service (the project's rule): all on a developer's machine, which is why the measurements of section 27 say which machine.
 
 ## 27. Measurement plan
 
 Numbers decide the defaults and the estimates; none is assumed here. Measured on a stated machine and written into the guide with it:
 
 1. **Archive**: the cost of the helper per segment (process start, compression at each level, upload) and the sustained segments per second, on S3 (a local store and a remote one) and on NFS; the effect of `archive_timeout`.
-2. **Backup**: full and incremental throughput against the rate limit, the **stored size ratio** of an incremental after a day of a typical write load (the native block-level against pgBackRest's file-level, T6), and the CPU and I/O cost to the source (primary against standby) in a running cluster, measured as the latency of a read-write benchmark with and without a backup.
-3. **The restore point barrier**: the stall of distributed commits at 1, 10 and 100 distributed transactions per second, and the frequency at which a cluster of N groups starts to notice it (the basis of B-f).
-4. **Restore time** against size, WAL since the backup, the chain length (the native recombination against the tool's direct restore, T20), and the **scratch restore time of a table** against the instance size (`--link`, `--copy-file-range`, the `--db-include`-style optimisation of T16).
+2. **Backup**: full and incremental throughput against the rate limit, the **stored size ratio** of an incremental after a day of a typical write load (block-level, T6), and the CPU and I/O cost to the source (primary against standby) in a running cluster, measured as the latency of a read-write benchmark with and without a backup.
+3. **The restore point barrier**: the stall of distributed commits at 1, 10 and 100 distributed transactions per second, and the frequency at which a cluster of N groups starts to notice it (what an administrator weighs before adding a schedule of restore points, B-f).
+4. **Restore time** against size, WAL since the backup, the chain length (the recombination, T20), and the **scratch restore time of a table** against the instance size (`--link`, `--copy-file-range`, the optimisation of T16).
 5. **The table load**: the reader, the staging and the import (and the direct loader) in MB/s for a distributed table across 1, 3 and 6 groups.
-6. **Verification cost**: the time and disk of a level-2 verification per 100 GB, the basis of B-i.
+6. **Verification cost**: the time and disk of a level-2 verification per 100 GB, what the plan shows before an administrator asks for one, B-i.
 7. **The default thresholds** of the archive alerts against the disk sizes in use.
 The estimate in the plan (13.8) is **replaced by a formula calibrated on these figures** before the first release; until then it uses the probe's throughput and a deliberately conservative replay rate and says so.
 
@@ -1360,11 +1316,11 @@ Each step is a commit set with its own tests; "verified" says how. **Taking turn
 
 | # | Step | Delivers | Verified by |
 |---|---|---|---|
-| 1 | **Spikes and the engine record**: read the 19 variant (P13); run T13, T1 to T4, T14, T15 and T21 on a developer machine; write the ADR of the engine (B-a) and of the repository's identity and layout | The decision record of the owner's B-a, the list of settled facts | The trial logs attached to the ADR |
+| 1 | **Spikes and the record**: read the 19 variant (P13); run T3, T4, T14, T15 and T21 on a developer machine; write the ADR of the repository's identity and layout (the ADR of the engine, B-a, is [ADR 0052](../adr/0052-backups-are-made-with-postgresql-incremental-backup-and-a-wal-archive-managed-by-kingresd.md), already written) | The list of settled facts | The trial logs attached to the ADR |
 | 2 | Contract revision 0.NN.0 (section 18), problem codes, audit, alert and task kinds, the generated types, the CLI skeleton | The contract with fake handlers | `check-contract.mjs`, the contract tests, `schema.d.ts` regenerated |
 | 3 | Migrations 6.1 to 6.4 and the exclusion triggers | The tables, `KX011` to `KX014` | pg tests of every direction |
 | 4 | The engine interface, the helper `kingres-backup` (push and fetch against a fake repository), the sealed credential files and their sync | The helper and the files | Unit tests, R4 and R8 tests, `TestFetchExitCodes`, T26 |
-| 5 | Repository clients (directory; S3 on `sigv4` or the tool's), the identity file, the probe and its tasks | A repository can be created and proven | R5 and R10 tests, T4, T5, T21, a real S3-compatible store |
+| 5 | Repository clients (directory; S3 on `sigv4`), the identity file, the probe and its tasks | A repository can be created and proven | R5 and R10 tests, T4, T21, a real S3-compatible store |
 | 6 | Settings, `backup.enable`/`disable`, the managed block, the hba line, state files, the reload, `pending_restart` | Archiving configured, not active | R1, R2, `TestUnitUnchanged`, K1's refusal still passes |
 | 7 | The archive monitor and alerts, the local abandon and the optional automatic abandon; the restart card through the existing `config.restart`; the first archive end to end | WAL archived on both majors, across a failover | T3, T22, the archive fault tests, `TestAbandonWithSystemDatabaseDown` |
 | 8 | `backup.run` full: choice of source, the tar stream upload (T25), the child, WAL-end proof, control files, the sweep | A full backup of every group | T7, the crash tests |
@@ -1379,49 +1335,30 @@ Each step is a commit set with its own tests; "verified" says how. **Taking turn
 | 17 | Restore into an empty cluster: the setup mode, the control files, the join in restore-member mode | Disaster recovery | T23 on three machines |
 | 18 | The console | The Backup page | Component and end-to-end tests |
 | 19 | The CLI, the guide chapter (backup and disaster recovery, the limits), the wiki | Documentation | The CLI tests, the document checks of `dev/documentation.md` |
-| 20 | Packaging (helper, the bundled build if pgBackRest), upgrade and mixed-version tests | Packages | The packaging tests, a clean Debian and RPM run |
+| 20 | Packaging (the helper), upgrade and mixed-version tests | Packages | The packaging tests, a clean Debian and RPM run |
 | 21 | The write-load restore test and the fault matrix on both majors | The proof of the requirement of task 11 | The results kept in the review |
 | 22 | The full run on both majors | | The gate of the project, once, at the end |
 | 23 | The independent reviews (facts against the code, safety, operability) and their corrections | | The reviews' records |
 | 24 | The measurements of section 27, the defaults and the figures of the guide | The calibrated estimate | The measurement report |
 
-**Taking turns with phases 18 to 21 and 23 and 24** (the same release): the **contract revision**, the **migration numbers** (the next free at the merge; the trigger functions `task_exclusion` and `task_exclusion_preload` may be replaced by phase 19 and by phase 20 too: the second to merge takes the first's text and adds its kinds), the **internal API block** (each phase adds its calls at the end of the table), the **lists of kinds**
+**Taking turns with other phases.** Phases 19, 20 and 21 ship with release 0.3.0, before this phase, so their contract revisions, migrations, exclusion triggers and internal API blocks are already in the tree when this phase starts; this phase takes the next free numbers at its merge. Phases 23 and 24 follow it (phase 23 after 0.3.0, phase 24 after this phase with both directions together) and take turns with it at the same places. The shared places are: the **contract revision**, the **migration numbers** (the next free at the merge; the trigger functions `task_exclusion` and `task_exclusion_preload` may be replaced by another phase too: the second to merge takes the first's text and adds its kinds), the **internal API block** (each phase adds its calls at the end of the table), the **lists of kinds**
 in `internal/ops/ext_preload.go` (the backup kinds are added to the `ActiveFor` list and to `preloadHazardKinds`, one line each) and to `giveWayKinds` (the exhaustive test fails until they are in), `internal/instance/render.go` (this phase adds a typed field and one hba line; phase 20 changes the same file), `internal/instance/manager.go` (the `restoring` role state and a start check, with phase 20's and phase 19's checks), `internal/failover` and `internal/leader` (this phase only
 reads the marker), `kingres/packaging` (this phase changes **no** line of the unit; it adds files), `web/src/router`, the navigation and the Servers page (a card component, one line each), `internal/cli` (a file of its own and one line in the registry), the work log and the wiki. Each side announces in the work log the revision and migration numbers it takes before it merges, and after a merge the other runs only the tests that the rebase touched.
 
 ## 29. Open points
 
-### Needs the owner's decision (each with the recommendation; the options are in `questions-phase22.json`)
+### Decided by the owner (2026-11-30)
 
-| Id | Question | Recommendation |
-|---|---|---|
-| **B-a** | The engine: pgBackRest under `kingresd`, or PostgreSQL's own incremental backup with a repository layer of KingresDB | pgBackRest if T13 (PostgreSQL 19 of this fork) and the trials of 3.5 pass, otherwise native; the rest of the design is written for both |
-| **B-b** | The order and the release | Repositories, archive, cluster backup and restore first; the restore of one database and one table next |
-| **B-c** | The repositories of the first version | S3-compatible and a directory |
-| **B-d** | What "another PostgreSQL as a target" means | The outgoing transfer of phase 24; no repository in a database |
-| **B-e** | Who holds the key of an encrypted repository | The cluster holds it, with a recovery sheet; the administrator-held key is native only |
-| **B-f** | How often a restore point is taken by default | Every 6 hours |
-| **B-g** | Whether a cluster may be restored onto servers with other addresses in the first version | No: the same addresses |
-| **B-h** | The restart that archiving needs: only when an administrator takes it, or also an option that prepares new clusters | Only when an administrator takes it; no preparation option |
-| **B-i** | How often a verification restore runs by default | Weekly |
-| **B-j** | Whether a ledger table may be restored by itself, as an ordinary table | Yes, labelled "not a ledger" |
-| **B-k** | What an unfinished archive may cost a disk: keep every segment and rely on alerts, with the local abandon (needs no system database) as the exit, or also an automatic abandon at a level the administrator sets and acknowledges beforehand | Keep every segment; the local abandon is always available; the automatic abandon exists, off by default |
-| **B-l** | `archive_mode` on or always on the standbys: always (every standby uploads its group's WAL too) or on (cheaper, but a failover during an archive outage needs a hole check and may break the chain) | Always |
-| **B-m** | The recovery point objective: `archive_timeout` 0 (a quiet group may hold hours of writes outside the archive), 60 s or 300 s (one helper start and one 16 MiB object per period even when idle) | 300 s when the feature is on, 60 s as a choice |
-| **B-n** | Whether a restore may **replace** the old data directory (no way back, no final sequence reading) or always keep it side by side (needs the disk) | Side by side only |
-| **B-p** | Whether a full backup of every group is started automatically after every restore (R19) | Yes |
-| **B-q** | Whether a restore point is taken immediately before and after every backup run (11.2), each one a short barrier on distributed commits | Yes; the cost is measured (B-f) |
-| **B-o** | Whether a repository with no encryption may be created at all | Allowed, with the console's plain warning, default `shared-key` |
-
+All seventeen questions B-a to B-q are decided; they are listed in the section "Owner decisions of 2026-11-30" at the top and in [ADR 0052](../adr/0052-backups-are-made-with-postgresql-incremental-backup-and-a-wal-archive-managed-by-kingresd.md). Nothing in this document waits for the owner, except the number of the release that follows 0.3.0 (0.4.0 unless the owner names another).
 ### Needs verification (each names the test that settles it; none is presented as fact above)
 
-pgBackRest claims G1 to G14 (T1 to T15); the tar stream upload and the fetch under random failures (T25, T26); the cost of `always` on the standbys (T3: P11 is verified in this tree, a standby with `on` does not archive what it received, so T3 only sizes the cost); the 19 variant of the incremental backup tools (P13, step 1); that `pg_combinebackup` and the other binaries are in the staged tree (K27: read the tree); the restart of archiving and `config.restart` for exactly the pending instances (T22); NFS: user ids, soft mounts, version, mount propagation into the unit's namespace (T21); that every worker of `kingres_shard` and
+the tar stream upload and the fetch under random failures (T25, T26); the cost of `always` on the standbys (T3: P11 is verified in this tree, a standby with `on` does not archive what it received, so T3 only sizes the cost); the 19 variant of the incremental backup tools (P13, step 1); that `pg_combinebackup` and the other binaries are in the staged tree (K27: read the tree); the restart of archiving and `config.restart` for exactly the pending instances (T22); NFS: user ids, soft mounts, version, mount propagation into the unit's namespace (T21); that every worker of `kingres_shard` and
 `kingres_ledger` stays down in a paused hot standby and that nothing of the scratch connects to a live port (T19); the restore of a point taken in each phase of a bucket move with the slot gone, and sequences of distributed tables (T18); the promotion at a paused recovery and the timeline numbers against the archive's history (T8); columnar tables in an incremental chain (T17); the system identifier across `pg_upgrade` (T24); the reuse of the phase 14 export and import code for the scratch (S-R1); the setup's
 join and certificate steps with an existing authority (T23); the ledger verifier's inputs for the digests in the catalogue objects (step 16); the **phase 20 WAL directory** as built (13.6); the file-system checks of 8.3 under the unit's sandbox (`/proc/self/mountinfo`, `statfs`).
 
 ### In the requirements, said plainly
 
-- **Incremental restore** in the owner's sense (restoring only what changed) is not a thing PostgreSQL's physical restore does: a restore always rebuilds the **whole instance** from a chain (a full backup and its incrementals); what is incremental is the **backup**, and a **delta restore** (reusing files that are already right) exists in pgBackRest (G7) and not in the native way.
+- **Incremental restore** in the owner's sense (restoring only what changed) is not a thing PostgreSQL's physical restore does: a restore always rebuilds the **whole instance** from a chain (a full backup and its incrementals); what is incremental is the **backup**, and a delta restore (reusing files that are already right) is not offered by the native engine (3.2).
 - **Per database and per table** means "through a scratch restore of an instance", at the price of restoring an instance for every such restore (and an instance of every group for a distributed table); the time is the instance's, not the table's, unless the optimisation of T16 turns out to work.
 - **A cluster is restored to a restore point, never to a time of day**; a restore point costs a short barrier on distributed commits (K18).
 - **One group cannot go back alone**; a group restored to the end of its WAL may break the atomicity of distributed transactions at the edge of the loss (14).
@@ -1433,5 +1370,5 @@ join and certificate steps with an existing authority (T23); the ledger verifier
 ### Differences from the architecture section
 
 The roadmap's task 3 says the archive is "managed by the feature itself" and keeps the four parameters refused: this design does that with a **typed block of the managed file**, and says that `archive_mode` needs **one restart offered and taken by an administrator** (the roadmap did not say). Task 4's "taken from a standby where there is one" is kept with the fallback of P5. Task 7's "into an empty cluster and in place" is split: in place is full, an empty cluster is the **same addresses** (B-g). Task 9's "never over the live object
-unless the administrator asks for exactly that" is **narrower here**: the first version has no way to ask (R12). The roadmap's recommendation for B-a is kept and made conditional on named trials.
+unless the administrator asks for exactly that" is **narrower here**: the first version has no way to ask (R12). The roadmap's recommendation for B-a (pgBackRest if its trials pass) is **not followed**: the owner chose the native engine (B-a). Task 5's restore points "on a schedule" become restore points around every backup run, with a schedule that an administrator can add (B-f, B-q), and task 6's verification "on a schedule" becomes verification on request (B-i).
 
