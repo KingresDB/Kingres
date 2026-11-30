@@ -7541,14 +7541,14 @@ export interface components {
         FeatureName: "sharding" | "moves" | "timepart" | "columnar" | "ledger" | "sketch" | "pushdown";
         /**
          * @description Added in 0.35.0. `supported`: allowed on local, reference and distributed tables as its classes say. `localOnly`: allowed for local tables only.
-         *     `refused`: never installed by `kingresd` or by the sharding extension (the entry carries the reason and the SQLSTATE).
+         *     `refused`: never installed by `kingresd` or by the sharding extension (the entry carries the reason and the SQLSTATE). An entry is refused either because it duplicates a function of KingresDB (`overlaps` names the component) or because it is withheld from the release (no `overlaps`; its `reason` says why and when it returns).
          * @enum {string}
          */
         ExtensionStatus: "supported" | "localOnly" | "refused";
         /**
          * @description Added in 0.35.0. How the extension interacts with sharding (the classes A to G of the design): `pureTypes` (types and functions only), `indexMethods` (index access methods),
          *     `preload` (needs `shared_preload_libraries`), `hooks` (planner, executor or utility hooks), `logicalDecoding`, `conflicting` (takes over ground that KingresDB uses), `workers` (background workers).
-         *     The strictest rule of an entry's classes applies to each use. `refused` (the registry policy of the project owner) is the class of an extension that duplicates a function of KingresDB; such an entry has no other class and its `reason` names the component it overlaps (`overlaps`).
+         *     The strictest rule of an entry's classes applies to each use. `refused` (the registry policy of the project owner) is the class of an extension that is never installed: either it duplicates a function of KingresDB, and its `reason` names the component it overlaps (`overlaps`), or it is withheld from the release, and it has no `overlaps` and its `reason` says it is not part of the release. Such an entry has no other class.
          * @enum {string}
          */
         ExtensionClass: "pureTypes" | "indexMethods" | "preload" | "hooks" | "logicalDecoding" | "conflicting" | "workers" | "refused";
@@ -7605,7 +7605,7 @@ export interface components {
             /** @description Further text for the page of the extension, optional. */
             notes?: string[];
             /**
-             * @description For a refused entry, the component of KingresDB that the extension duplicates (sharding, time partitioning, ledger, columnar storage, sketches, failover); null otherwise. An extension that duplicates a component is never added as supported.
+             * @description For a refused entry that duplicates a component of KingresDB, that component (sharding, time partitioning, ledger, columnar storage, sketches, failover); null otherwise, also for a refused entry that is withheld from the release (its `reason` says why). An extension that duplicates a component is never added as supported.
              * @enum {string|null}
              */
             overlaps: "sharding" | "timePartitioning" | "ledger" | "columnar" | "sketches" | "failover" | null;
@@ -7750,7 +7750,7 @@ export interface components {
             /** @description The SQLSTATE of the refusal; null for a supported entry. */
             sqlState: string | null;
             /**
-             * @description The component of KingresDB that a refused entry duplicates; null otherwise.
+             * @description The component of KingresDB that a refused entry duplicates; null otherwise, also for a refused entry that is withheld from the release (its `reason` says why).
              * @enum {string|null}
              */
             overlaps: "sharding" | "timePartitioning" | "ledger" | "columnar" | "sketches" | "failover" | null;
