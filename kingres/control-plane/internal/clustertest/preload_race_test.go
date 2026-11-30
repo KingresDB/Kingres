@@ -387,7 +387,8 @@ func TestPreloadWaitingForACopyDoesNotKeepTheEngineFromMakingIt(t *testing.T) {
 		return epoch > epoch0
 	})
 	lg("the leases lapsed and the preload change was claimed again")
-	task := settledTask(t, leader, id, 6*time.Minute)
+	// The change ends in about 2.5 minutes (the copy, the restarts); a read back that holds the loop ends only when something else frees it, after about 6.
+	task := settledTask(t, leader, id, 4*time.Minute)
 	for _, n := range c.Nodes {
 		n.SetFaults(fault.Spec{})
 	}
