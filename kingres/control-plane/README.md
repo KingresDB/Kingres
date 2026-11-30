@@ -181,7 +181,7 @@ server at start. The DSN is never logged.
 | `trusted-proxies` | `KINGRES_TRUSTED_PROXIES` | empty | networks (CIDR, comma separated, at most 16) whose `X-Forwarded-For` is believed: the client address of a request is then the right-most entry that is not in a listed network. Refused at the start unless `orchestrator` is `kubernetes`, and never `0.0.0.0/0` or `::/0`. It changes the address used by the sign-in and setup limits, the audit log, the session and the lock-out check; a wrong list lets a sender in a listed network choose its address (K21-C10) |
 | `-version` | | | prints version, contract revision and build commit (`-ldflags "-X main.commit=..."`, else `unknown`) |
 | `-stop-instances` | | | stops the managed instances (fast shutdown) and exits |
-| `tls-cert-file`, `tls-key-file` | `KINGRES_TLS_CERT_FILE`, `KINGRES_TLS_KEY_FILE` | none | enable HTTPS (both or neither) |
+| `tls-cert-file`, `tls-key-file` | `KINGRES_TLS_CERT_FILE`, `KINGRES_TLS_KEY_FILE` | none | enable HTTPS (both or neither); the files are looked at once a minute and a renewed pair is served on new connections without a restart (a pair that does not load is not used and the old one stays; K21-C7) |
 
 The role in the DSN is the **service role**: it reads the catalogs. It needs
 `CONNECT` on the databases, `SELECT` on the `kingres` schema, and

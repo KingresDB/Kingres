@@ -28,6 +28,7 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/auth"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/certreload"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/config"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/failover"
@@ -705,7 +706,22 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	go func() {
 		var err error
 		if cfg.TLSCertFile != "" {
-			err = srv.ServeTLS(ln, cfg.TLSCertFile, cfg.TLSKeyFile)
+			// K21-C7: a renewed certificate (a Kubernetes Secret that changed) is served
+			// without a restart; the files are looked at once a minute.
+			rel, rerr := certreload.New(cfg.TLSCertFile, cfg.TLSKeyFile)
+			if rerr != nil {
+				serveErr <- rerr
+				return
+			}
+			rel.OnReload = func(e error) {
+				if e != nil {
+					log.Error("the TLS certificate of the REST port", "error", e)
+					return
+				}
+				log.Info("the TLS certificate of the REST port was renewed without a restart")
+			}
+			srv.TLSConfig = rel.Config()
+			err = srv.ServeTLS(ln, "", "")
 		} else {
 			err = srv.Serve(ln)
 		}
