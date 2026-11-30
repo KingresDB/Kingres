@@ -63,6 +63,7 @@ func TestACancelThatLosesEveryRaceAnswers409(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	e.mem.TaskList = append(e.mem.TaskList, api.Task{ID: tk.ID, Kind: "test.cancel", State: "pending"})
 	code, out := e.cancelRequest(tk.ID)
 	if code != 409 || out["code"] != "operation_in_progress" || !strings.Contains(fmt.Sprint(out["detail"]), "changed") {
 		t.Fatalf("%d %v", code, out)

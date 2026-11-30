@@ -581,6 +581,7 @@ func TestInstanceTasksAreNotCancellable(t *testing.T) {
 		return err == nil && got.State == task.Failed
 	})
 	eventually(t, "the gate to open again", func() bool { return !ie.ops.LocalInstanceDown() })
+	ie.env.mem.TaskList = append(ie.env.mem.TaskList, api.Task{ID: taskID(t, m), Kind: "instance.restart", State: "failed"})
 	wantProblem(t, ie.do(req{method: "POST", path: "/api/v1/tasks/" + itoa64(taskID(t, m)) + "/cancel", bearer: tok}), 409, "task_not_cancellable")
 }
 

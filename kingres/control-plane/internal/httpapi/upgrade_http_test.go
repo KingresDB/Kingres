@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/auth"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clusterupgrade"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/githubrel"
@@ -477,3 +478,25 @@ func TestWithoutTheServiceTheUpgradeAnswersUnsupported(t *testing.T) {
 }
 
 var _ = binary.BigEndian
+
+// M1 of the review: a task that cannot be read is not cancelled by cancelTask (the refusal of an upgrade run must not depend on a read that happened to work).
+func TestCancelTaskFailsClosedWhenTheTaskCannotBeRead(t *testing.T) {
+	e, eng := cancelEnv(t, task.NewMemStore(), nil)
+	ctx := context.Background()
+	tk, err := eng.Submit(ctx, "test.cancel", task.Subject{Type: "x", ID: "1"}, nil, "u")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// the engine knows the task, the read store does not: 404, and the task is not cancelled
+	if code, out := e.cancelRequest(tk.ID); code != 404 || out["code"] != "not_found" {
+		t.Fatalf("%d %v", code, out)
+	}
+	if got, _ := eng.Get(ctx, tk.ID); got.State != task.Pending || got.CancelRequested {
+		t.Errorf("the task was touched: %+v", got)
+	}
+	// an upgrade run the read store knows is refused whatever the engine says
+	e.mem.TaskList = append(e.mem.TaskList, api.Task{ID: tk.ID, Kind: "cluster.upgrade", State: "running"})
+	if code, out := e.cancelRequest(tk.ID); code != 422 || out["code"] != "use_cancel_upgrade" {
+		t.Fatalf("%d %v", code, out)
+	}
+}
