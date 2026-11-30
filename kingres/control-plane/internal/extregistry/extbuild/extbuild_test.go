@@ -46,6 +46,9 @@ func goodRecipe() Recipe {
 
 func TestTheRecipesOfTheRepositoryAreValid(t *testing.T) {
 	ents, err := os.ReadDir(extRoot)
+	if os.IsNotExist(err) {
+		t.Skip("the registry files of kingres/extensions are not beside a test binary that runs outside the source tree")
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,8 +75,8 @@ func TestTheRecipesOfTheRepositoryAreValid(t *testing.T) {
 			}
 		}
 	}
-	if n < 3 {
-		t.Errorf("only %d recipes with a source were found; pgvector, pg_cron and pgaudit are expected", n)
+	if n < 2 {
+		t.Errorf("only %d recipes with a source were found; pgvector and pgaudit are expected", n)
 	}
 }
 
@@ -81,6 +84,9 @@ func TestTheRecipesOfTheRepositoryAreValid(t *testing.T) {
 // pinned source, and the files that the registry lists for a major are exactly the files that the recipe ships.
 func TestTheRegistryAgreesWithTheRecipes(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join(extRoot, "extensions.yaml"))
+	if os.IsNotExist(err) {
+		t.Skip("the registry files of kingres/extensions are not beside a test binary that runs outside the source tree")
+	}
 	if err != nil {
 		t.Fatal(err)
 	}

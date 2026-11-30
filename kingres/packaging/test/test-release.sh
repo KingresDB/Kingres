@@ -407,7 +407,7 @@ if [ "${rc}" -eq 0 ]; then pass "with --skip-rpm the digest sets are not looked 
 rm -f "${KINGRES_TEST_LOG}"
 release --version "${version}" --commit18 "${c18_noset}" --commit19 "${c19_noset}" --checks-file "${checks}" --key-file "${keyfile}" --work "${run}/work" --out "${run}/o14e" --skip-images --rpm-without-extensions fc45
 check_eq "the real run for a target without extensions exits 0" 0 "${rc}"
-check "the notes name the target that ships without the extensions" grep -q 'ship \*\*without\*\* pgvector, pg_cron and pgaudit.*: fc45 ' "${run}/o14e/RELEASE-NOTES.md"
+check "the notes name the target that ships without the extensions" grep -q 'ship \*\*without\*\* pgvector and pgaudit.*: fc45 ' "${run}/o14e/RELEASE-NOTES.md"
 check "the other targets are in the notes as usual" grep -q 'kingres-pg18-.*\.el10\.x86_64\.rpm' "${run}/o14e/RELEASE-NOTES.md"
 tg tag -d "kingres-${version}-pg18" "kingres-${version}-pg19" >/dev/null 2>&1 || true
 rm -f "${KINGRES_TEST_LOG}"
@@ -646,10 +646,10 @@ entries:
       - {major: 18, path: "$extdir/pgvector/vector.so", sha256: "bb", platform: "el9"}
       - {major: 19, path: "$extdir/pgvector/vector.so", sha256: "cc", platform: el9}
       - {major: 18, path: "$extdir/pgvector/vector.so", sha256: "dd", platform: "el10"}
-  - name: pg_cron
+  - name: pgaudit
     files:
-      - {major: 18, path: "$extdir/pg_cron/pg_cron.so", sha256: "ee", platform: el9}
-      - {major: 19, path: "$extdir/pg_cron/pg_cron.so", sha256: "ff", platform: "el9"}
+      - {major: 18, path: "$extdir/pgaudit/pgaudit.so", sha256: "ee", platform: el9}
+      - {major: 19, path: "$extdir/pgaudit/pgaudit.so", sha256: "ff", platform: "el9"}
 REG
 check "a platform spelled with quotes is a set" "${ps}" has "${reg2}" el10
 check "a platform spelled without quotes is a set" "${ps}" has "${reg2}" el9
@@ -658,7 +658,7 @@ check "the unquoted spelling is a set for skip-platform.sh as well (builds the e
 miss="$("${ps}" missing "${reg2}" el9 18 || true)"
 check_eq "el9 PostgreSQL 18 lacks nothing" "" "${miss}"
 miss="$("${ps}" missing "${reg2}" el10 18 || true)"
-check_eq "el10 has a set of vector only: pg_cron is named as missing" "pg_cron" "${miss}"
+check_eq "el10 has a set of vector only: pgaudit is named as missing" "pgaudit" "${miss}"
 miss="$("${ps}" missing "${reg2}" el9 19 || true)"
 check_eq "el9 PostgreSQL 19 has both" "" "${miss}"
 summary

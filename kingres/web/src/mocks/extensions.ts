@@ -316,8 +316,10 @@ function blockersFor(
     out.push(
       blocker({
         code: 'unsupportedHere',
-        reason: 'The sharding extension of this cluster has no cluster-wide install yet.',
-        remedy: 'Upgrade the sharding extension on every server.',
+        reason:
+          'This database has no cluster-wide install of extensions: an extension is switched on, updated and off through the sharding extension of the database, on every node, and sharding is off in this database.',
+        remedy:
+          'Switch sharding on for the database (the sharding setting of the database), or use a database that has it on; then try again.',
         basis: 'servers',
       }),
     )

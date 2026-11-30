@@ -194,11 +194,29 @@ func dimDigest(t *testing.T, n *clustertest.Node, db, tb string) string {
 	return dimRows(t, n, db, "select count(*), coalesce(md5(string_agg(x::text, '|' order by x::text)), '') from "+tb+" x")
 }
 
+// expect200Retry is Expect(200, ...) that repeats while the server answers 503 (its own instance is starting up or is being fenced, which a loaded machine makes last
+// a minute or more: "the role of this session cannot be checked right now") for up to three minutes, and fails with the last answer. A one-shot call inside a polling
+// loop failed the test on the first 503 although the end state it looks for had been reached.
+func expect200Retry(t *testing.T, n *clustertest.Node, method, path string, body any) map[string]any {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Minute)
+	for {
+		st, out := n.Do(method, path, body, nil)
+		if st == 200 {
+			return out
+		}
+		if st != 503 || time.Now().After(deadline) {
+			t.Fatalf("node %d: %s %s: status %d, want 200: %v", n.Index, method, path, st, out)
+		}
+		time.Sleep(2 * time.Second)
+	}
+}
+
 // roles is what a failed import must leave as it found it, on one server: the roles with their attributes, the memberships and, when asked, the per-database settings
 // (a finished import has the settings of its new database).
 func (e *dimEnv) roles(t *testing.T, n *clustertest.Node, withSettings bool) string {
 	t.Helper()
-	r := e.asAdmin(n).Expect(200, "POST", "/query", map[string]any{"database": "postgres", "sql": `select 'role', rolname::text, rolsuper::text || rolcreaterole::text || rolcanlogin::text || rolinherit::text || rolbypassrls::text || rolreplication::text, '' from pg_roles
+	r := expect200Retry(t, e.asAdmin(n), "POST", "/query", map[string]any{"database": "postgres", "sql": `select 'role', rolname::text, rolsuper::text || rolcreaterole::text || rolcanlogin::text || rolinherit::text || rolbypassrls::text || rolreplication::text, '' from pg_roles
 		union all select 'member', roleid::regrole::text, member::regrole::text, '' from pg_auth_members
 		union all select 'setting', setdatabase::text, setrole::text, setconfig::text from pg_db_role_setting where ` + fmt.Sprint(withSettings) + ` order by 1, 2, 3`})
 	return fmt.Sprint(r["rows"])
@@ -207,7 +225,7 @@ func (e *dimEnv) roles(t *testing.T, n *clustertest.Node, withSettings bool) str
 // databases lists the databases of a server that carry the name or belong to an import (the private ones).
 func (e *dimEnv) databases(t *testing.T, n *clustertest.Node, name string) string {
 	t.Helper()
-	r := e.asAdmin(n).Expect(200, "POST", "/query", map[string]any{"database": "postgres", "sql": "select datname from pg_database where datname = '" + name + "' or datname like 'kingres_import_%' order by 1"})
+	r := expect200Retry(t, e.asAdmin(n), "POST", "/query", map[string]any{"database": "postgres", "sql": "select datname from pg_database where datname = '" + name + "' or datname like 'kingres_import_%' order by 1"})
 	return fmt.Sprint(r["rows"])
 }
 
@@ -265,7 +283,7 @@ func TestDatabaseImportWithALeaderChangeAtEveryStep(t *testing.T) {
 			if st == 202 {
 				tk = clustertest.TaskID(out)
 			} else { // the process ended before it answered: the task is the newest of its kind
-				items := anyList(leader.Expect(200, "GET", "/tasks?kind=database.import&limit=1", nil)["items"])
+				items := anyList(expect200Retry(t, leader, "GET", "/tasks?kind=database.import&limit=1", nil)["items"])
 				if len(items) == 0 || fmt.Sprint(items[0].(map[string]any)["id"]) == fmt.Sprint(base["id"]) {
 					t.Fatalf("the request answered %d %v and no import task was started", st, out)
 				}
@@ -328,7 +346,7 @@ func TestDatabaseImportOfADistributedSchemaRoundTrip(t *testing.T) {
 		t.Fatalf("import: %v", res["error"])
 	}
 	schemaGroup := func(db, schema string) any {
-		d, _ := e.asAdmin(leader).Expect(200, "GET", "/databases/"+db+"/schemas/"+schema, nil)["distribution"].(map[string]any)
+		d, _ := expect200Retry(t, e.asAdmin(leader), "GET", "/databases/"+db+"/schemas/"+schema, nil)["distribution"].(map[string]any)
 		if d == nil {
 			return nil
 		}
@@ -563,7 +581,7 @@ func TestDatabaseImportAfterTheFailoverOfTheLeader(t *testing.T) {
 			}()
 			var tk any
 			until(t, 3*time.Minute, "the import task to be listed on the new leader", func() bool {
-				items := anyList(cand.Expect(200, "GET", "/tasks?kind=database.import&limit=1", nil)["items"])
+				items := anyList(expect200Retry(t, cand, "GET", "/tasks?kind=database.import&limit=1", nil)["items"])
 				if len(items) == 0 {
 					return false
 				}

@@ -17,7 +17,7 @@ func TestSplitLibraries(t *testing.T) {
 		"":                                      nil,
 		"a":                                     {"a"},
 		"kingres_shard, kingres_ledger,pgaudit": {"kingres_shard", "kingres_ledger", "pgaudit"},
-		`"pg_stat_statements",pg_cron.so`:       {"pg_stat_statements", "pg_cron"},
+		`"pg_stat_statements",pgaudit.so`:       {"pg_stat_statements", "pgaudit"},
 		" , a ,, b ":                            {"a", "b"},
 	}
 	for in, want := range cases {

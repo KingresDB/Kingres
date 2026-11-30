@@ -159,8 +159,16 @@ func TestHardFailoverOfTheMapGroupWhoseOldPrimaryDoesNotStop(t *testing.T) {
 	leader.SetFaults(fault.Spec{FailoverPoint: "demote:nostop", FailoverMode: "skip"})
 	id := mapHardRequest(t, leader, nw, true)
 	mapHardDone(t, leader, nw, id)
-	if !strings.Contains(leader.LogTail(400000), "the old primary is not stopped (test fault demote:nostop)") {
-		t.Errorf("the fault did not take effect: the old primary was stopped by the fence")
+	// The whole log, not its tail: the warning is written once, at the start of the fence, and the last 400 kB of the log of a failover that takes minutes on a loaded
+	// machine no longer hold it (the marker only appears while the fault is in force).
+	if full := leader.Log(); !strings.Contains(full, "the old primary is not stopped (test fault demote:nostop)") {
+		var fl []string
+		for _, l := range strings.Split(full, "\n") {
+			if strings.Contains(l, "failover:") && !strings.Contains(l, `"msg":"request"`) {
+				fl = append(fl, l)
+			}
+		}
+		t.Errorf("the fault did not take effect: the old primary was stopped by the fence\n%s", strings.Join(fl, "\n"))
 	}
 	ps := probe()
 	checkProbe(t, ps, leader, nw)
