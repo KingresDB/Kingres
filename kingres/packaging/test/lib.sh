@@ -265,13 +265,15 @@ check_licence_files() {
 # the exit status).  A script that ends before its own summary (a command that
 # failed under set -e, an interrupt) still prints the counts so far and why it
 # ended, so that a run never ends without a summary line.
+# It always returns 0: in an EXIT trap under set -e a non-zero return would stop the
+# cleanup that follows it, and the exit status of the script is kept by the shell anyway.
 finish_check() {
     local rc=$?
-    [ "${summary_printed}" -eq 0 ] || return "${rc}"
+    [ "${summary_printed}" -eq 0 ] || return 0
     summary_printed=1
     printf '\nRUN ENDED EARLY (exit status %s)' "${rc}"
     [ -z "${early_where}" ] || printf ' after a failing command at %s' "${early_where}"
     printf '\n%s passed, %s failed\n' "${passed}" "${failed}"
     [ "${known}" -eq 0 ] || printf '%s known failures (documented defects, not counted as failed)\n' "${known}"
-    return "${rc}"
+    return 0
 }

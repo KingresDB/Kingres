@@ -540,6 +540,32 @@ check "the notes carry the checks table" grep -q "| 19 | package-deb | pass |" "
 tpl="${pkg}/../docs/release-notes-template.md"
 check "the release-notes template tells how to check the signed checksums (kingres-verify release verify, the note, VERIFIED, the key from the verifier README)" bash -c 'grep -q "kingres-verify release verify --sums kingres-SHA256SUMS --note kingres-SHA256SUMS.note" "$1" && grep -q VERIFIED "$1" && grep -q "The release key" "$1" && grep -q "kingres/verifier/README.md" "$1"' _ "${tpl}"
 check "the release-notes template no longer says the checksums are unsigned" bash -c '! grep -qi "not signed in this release" "$1"' _ "${tpl}"
+# the EXIT trap of a test script: finish_check must not stop the cleanup after it (under set -e a non-zero return would),
+# and the exit status of the script must stay non-zero when a check failed or the run ended early
+cat >"${run}/standin-cleanup.sh" <<'STANDIN'
+set -euo pipefail
+. "${LIB}"
+cleanup() { finish_check; echo "cleanup ran" >>"${MARKER}"; }
+trap cleanup EXIT
+check "a check that passes" true
+case "${MODE}" in
+    failed-check) check "a check that fails" sh -c 'echo why-it-failed; exit 1'; summary ;;
+    early-end) false; echo not-reached ;;
+esac
+STANDIN
+for mode in failed-check early-end; do
+    rm -f "${run}/standin-marker"
+    set +e
+    standin_out="$(LIB="${here}/lib.sh" MARKER="${run}/standin-marker" MODE="${mode}" bash "${run}/standin-cleanup.sh" 2>&1)"
+    standin_rc=$?
+    set -e
+    check_eq "a script with a ${mode}: its exit status stays non-zero" 1 "${standin_rc}"
+    check_eq "a script with a ${mode}: the cleanup after finish_check ran" "cleanup ran" "$(cat "${run}/standin-marker" 2>/dev/null || true)"
+    case "${mode}" in
+        failed-check) check "a failed check shows its output under the FAIL line" bash -c 'grep -q "why-it-failed" <<<"$1"' _ "${standin_out}" ;;
+        early-end) check "an early end prints the counts and why it ended" bash -c 'grep -q "RUN ENDED EARLY" <<<"$1" && grep -q "1 passed, 0 failed" <<<"$1"' _ "${standin_out}" ;;
+    esac
+done
 check_eq "the tag of pg18 is on kingres-18" "${c18}" "$(tg rev-parse 'kingres-0.1.0-pg18^{commit}')"
 check_eq "the tag of pg19 is on kingres-19" "${c19}" "$(tg rev-parse 'kingres-0.1.0-pg19^{commit}')"
 check "the tags are annotated" bash -c "[ \"\$(git -c safe.directory='*' -C '${repo}' cat-file -t kingres-0.1.0-pg18)\" = tag ]"
