@@ -8,7 +8,10 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ## [Unreleased]
 
-Nothing yet.
+### Changed
+
+- **The source archives of the bundled extensions are fetched before the build, not during it.** `packaging/extensions/fetch-sources.sh` reads the URL and SHA-256 of each `source.yaml`, fetches the archives once (retries, a clear error, `--offline`) into a cache outside the repository (`KINGRES_EXT_CACHE`, default `~/.cache/kingres/ext-sources`) and checks them; `build-image.sh` and `build-rpm.sh` give them to the Docker build through the build context (the build downloads nothing and checks each archive again), and `release.sh` fills the cache before its first build and refuses a release when it cannot. A dropped connection during a Docker build can no longer fail the release.
+- **The packages of the RPM builders are pinned.** `packaging/rpm/pins/<target>.txt` lists the exact version of every package of the el9, el10, fc44 and fc45 builders; `builder-packages.sh` installs them and checks that the installed set equals the list (AlmaLinux falls back to its vault when a pinned version has left the mirrors), `rpm/pin-builder.sh` makes and proves a pin file, and `build-rpm.sh` refuses a target without one. A builder rebuilt on another day no longer changes the bytes of the bundled extensions. See `docs/dev/building-extensions.md`.
 
 ## [0.2.0] - 2026-11-30
 

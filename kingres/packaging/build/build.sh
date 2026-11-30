@@ -67,6 +67,8 @@
 #                                   extensions (pgvector, pgaudit); an
 #                                   archive from the cache is checked against its
 #                                   pinned SHA-256 like a downloaded one
+#   KINGRES_EXT_NO_DOWNLOAD=1       the archives must already be in KINGRES_EXT_CACHE (put there by
+#                                   extensions/fetch-sources.sh); nothing is downloaded
 #   KINGRES_EXT_ALLOW_UNPINNED=1    a difference between the built extensions and
 #                                   the registry is reported and does not fail the
 #                                   build; for reading the digests of a new version
@@ -294,9 +296,11 @@ elif ls "${src}"/kingres/extensions/*/source.yaml >/dev/null 2>&1; then
         chown -R "${ext_user}" "${work}/extensions" "${work}/extstage" "${work}/extout"
         chmod -R a+rX "${src}" "${ext_bin}"
         runuser -u "${ext_user}" -- env PATH="${PATH}" HOME="${work}/extensions" KINGRES_BUILD_AS_ROOT= KINGRES_EXT_OFFLINE="${KINGRES_EXT_OFFLINE:-}" \
+            KINGRES_EXT_NO_DOWNLOAD="${KINGRES_EXT_NO_DOWNLOAD:-}" \
             KINGRES_FINAL_PREFIX="${prefix}" KINGRES_EXTREGISTRY_GEN="${ext_bin}/extregistry-gen" KINGRES_EXT_ALLOW_UNPINNED="${KINGRES_EXT_ALLOW_UNPINNED:-}" \
             bash "${src}/kingres/packaging/extensions/build-all.sh" --pg "${stage}${prefix}" --major "${pg_major}" --stage "${work}/extstage" --work "${work}/extensions" \
                 --doc-out "${work}/extout/doc" --info "${work}/extout/info" --epoch "${SOURCE_DATE_EPOCH}" --extbuild "${ext_bin}/extbuild" \
+                ${KINGRES_EXT_CACHE:+--cache "${KINGRES_EXT_CACHE}"} \
             || die "the bundled extensions did not build"
         # Back as root: what the user made is read, checked against the registry and copied; the user's tree is not used afterwards.
         mkdir -p "${work}/extfrom/doc"
