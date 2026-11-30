@@ -21,6 +21,9 @@ var (
 	ErrExists = errors.New("already exists")
 	// ErrNotFound is returned when an object does not exist.
 	ErrNotFound = errors.New("not found")
+	// ErrNothingToDrain is returned by Drain when kingresd answers 409 nothing_to_rebalance: the
+	// server owns no bucket, so there is nothing to move (a cluster without distributed tables).
+	ErrNothingToDrain = errors.New("nothing to drain: the server owns no bucket")
 
 	ErrRecordedButEmpty = errors.New("FormationRecordedButPodsEmpty: the formation was recorded but the pods are empty (the volumes were replaced or the data was lost); delete the record " + "only if you really want a new cluster in these pods")
 	ErrIdentityConflict = errors.New("ClusterIdentityConflict: the pods report different clusters or a standalone node; nothing was changed")

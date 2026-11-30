@@ -349,3 +349,19 @@ func TestAnswersFieldsExistInTheContract(t *testing.T) {
 	has("Task", "id", "state", "error")
 	has("TaskError", "message")
 }
+
+// kingresd answers drainServer with 409 nothing_to_rebalance for a cluster without distributed
+// tables: the client says so with a sentinel, and any other 409 stays an ordinary conflict.
+func TestDrainWithNothingToMoveIsASentinel(t *testing.T) {
+	c, _ := newServer(t, map[string]answer{
+		"POST /api/v1/servers/s1/drain": {409, `{"code":"nothing_to_rebalance","detail":"There is no database with distributed tables to rebalance."}`, nil},
+		"POST /api/v1/servers/s2/drain": {409, `{"code":"last_server","detail":"the only server"}`, nil},
+	})
+	ctx := context.Background()
+	if _, err := c.Drain(ctx, "x", "b", "s1"); !errors.Is(err, formation.ErrNothingToDrain) {
+		t.Errorf("nothing_to_rebalance: %v", err)
+	}
+	if _, err := c.Drain(ctx, "x", "b", "s2"); err == nil || errors.Is(err, formation.ErrNothingToDrain) || !errors.Is(err, formation.ErrConflict) {
+		t.Errorf("last_server: %v", err)
+	}
+}

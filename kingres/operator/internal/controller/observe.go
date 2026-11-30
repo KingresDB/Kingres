@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"sort"
 	"strconv"
 	"strings"
@@ -596,6 +597,23 @@ func (r *Reconciler) scaleDown(ctx context.Context, kc *v1.KingresCluster, cl Cl
 			return RequeueBlocked, nil
 		}
 		tid, err := cl.Drain(ctx, o.leader, o.bearer, server)
+		if errors.Is(err, formation.ErrNothingToDrain) {
+			// The server owns no bucket (a cluster without distributed tables, found on kind): there
+			// is nothing to move, so the removal is asked for directly. removeServer checks again that
+			// the server owns no bucket and hosts no map group, and refuses if it does.
+			rid, rerr := cl.RemoveServer(ctx, o.leader, o.bearer, server)
+			if rerr != nil {
+				if apiRefusal(rerr) {
+					r.setBlocked(kc, v1.ReasonScaleBlocked, fmt.Sprintf("the scale-down of %s is blocked: there is nothing to drain and the removal is refused: %s", server, rerr.Error()))
+					return RequeueBlocked, nil
+				}
+				r.progress(ctx, kc, "DrainNotStarted", rerr.Error())
+				return RequeueWaiting, nil
+			}
+			st.Scale = v1.ScaleStatus{Phase: ScaleDraining, Server: server, TaskID: rid}
+			r.event(kc, corev1.EventTypeNormal, "RemovalStarted", "nothing to drain on "+server+"; removing it before its pod is removed")
+			return RequeueWaiting, nil
+		}
 		if err != nil {
 			r.progress(ctx, kc, "DrainNotStarted", err.Error())
 			return RequeueWaiting, nil
@@ -784,4 +802,11 @@ func (r *Reconciler) togglePDB(ctx context.Context, kc *v1.KingresCluster, o *ob
 	m := intstr.FromInt32(int32(want)) //nolint:gosec // 0 or 1
 	pdb.Spec.MaxUnavailable = &m
 	return r.Update(ctx, &pdb)
+}
+
+// apiRefusal is true for an answer of kingresd that says no for a reason a person has to remove
+// (a 409 or a 422), as against a failure that the next pass may not meet again.
+func apiRefusal(err error) bool {
+	var ae *kingres.APIError
+	return errors.As(err, &ae) && (ae.Status == http.StatusConflict || ae.Status == http.StatusUnprocessableEntity)
 }

@@ -72,6 +72,8 @@ type Fake struct {
 	RemoveErr        error
 	OperatorPassword string // the password of the operator account; empty is the default of NewFake
 	PasswordErr      error
+	// NothingToRebalance makes Drain answer as kingresd does for a cluster without distributed tables.
+	NothingToRebalance bool
 	// SecretFunc, when set, answers Secret for the names it knows (a test reads the Secrets of
 	// the cluster it runs in, so that the Secret that the controller changes is the one read).
 	SecretFunc     func(name string) (map[string][]byte, bool)
@@ -476,6 +478,9 @@ func (f *Fake) Drain(_ context.Context, _, _, server string) (int64, error) {
 	}
 	if _, ok := f.Catalog[server]; !ok {
 		return 0, ErrNotFound
+	}
+	if f.NothingToRebalance {
+		return 0, ErrNothingToDrain
 	}
 	f.NextTask++
 	f.TaskState[f.NextTask] = "draining"

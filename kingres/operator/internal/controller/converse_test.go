@@ -22,6 +22,7 @@ import (
 	v1 "github.com/KingresDB/Kingres/kingres/operator/api/v1alpha1"
 	"github.com/KingresDB/Kingres/kingres/operator/internal/builder"
 	"github.com/KingresDB/Kingres/kingres/operator/internal/formation"
+	"github.com/KingresDB/Kingres/kingres/operator/internal/kingres"
 	"github.com/KingresDB/Kingres/kingres/operator/internal/upgrade"
 )
 
@@ -631,3 +632,36 @@ func TestBudgetOfAForeignObjectIsLeftAlone(t *testing.T) {
 
 var _ = client.ObjectKey{}
 var _ = meta.FindStatusCondition
+
+// A cluster without distributed tables: kingresd answers drainServer with 409 nothing_to_rebalance
+// (found on kind). The operator asks for the removal directly, and the scale-down finishes.
+func TestScaleDownOfAClusterWithNothingToDrainRemovesTheServer(t *testing.T) {
+	l := fourServerCluster(t, nil)
+	l.f.NothingToRebalance = true
+	for i := 0; i < 10 && l.replicas() != 3; i++ {
+		l.reconcile()
+	}
+	if l.replicas() != 3 {
+		t.Fatalf("replicas %d, scale %+v", l.replicas(), l.get().Status.Scale)
+	}
+	if len(l.f.Removed) != 1 || l.f.Removed[0] != id(3) || len(l.f.Drains) != 0 {
+		t.Errorf("removed %v drains %v", l.f.Removed, l.f.Drains)
+	}
+}
+
+// If the removal is refused (the server hosts the map group, or owns a bucket) the resource says
+// so and nothing is lowered.
+func TestScaleDownRefusedByTheRemovalIsBlockedAndNothingIsLowered(t *testing.T) {
+	l := fourServerCluster(t, nil)
+	l.f.NothingToRebalance = true
+	l.f.RemoveErr = &kingres.APIError{Op: "removeServer", Status: 409, Code: "server_hosts_map_group", Detail: "the server hosts the map group"}
+	for i := 0; i < 4; i++ {
+		l.reconcile()
+	}
+	if l.replicas() != 4 {
+		t.Errorf("replicas %d: lowered although the removal was refused", l.replicas())
+	}
+	if c := cond(l.get(), v1.ConditionBlocked); c == nil || c.Status != metav1.ConditionTrue || c.Reason != v1.ReasonScaleBlocked {
+		t.Errorf("blocked %+v", c)
+	}
+}

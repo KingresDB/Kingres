@@ -455,6 +455,10 @@ func (c *Client) Drain(ctx context.Context, id, bearer, server string) (int64, e
 	}
 	_, err := c.do(ctx, "drainServer", http.MethodPost, id, "/servers/"+url.PathEscape(server)+"/drain", reqOpts{bearer: bearer},
 		map[string]any{"removeWhenDone": true}, &t)
+	var ae *APIError
+	if errors.As(err, &ae) && ae.Status == http.StatusConflict && ae.Code == "nothing_to_rebalance" {
+		return 0, fmt.Errorf("%w (%s)", formation.ErrNothingToDrain, ae.Detail)
+	}
 	return t.ID, err
 }
 
