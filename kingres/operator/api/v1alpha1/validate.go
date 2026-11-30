@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package v1alpha1
+
+import (
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+// MaxServerIDLength is the longest server id kingresd accepts (design F9).
+const MaxServerIDLength = 63
+
+// HeadlessServiceName is the fixed name of the headless Service (design 6): a
+// namespace holds one cluster.
+const HeadlessServiceName = "kingres-hl"
+
+var memoryRE = regexp.MustCompile(`^([1-9][0-9]*)(Mi|Gi|Ti)$`)
+
+// MemoryMiB parses a memory quantity with the suffix Mi, Gi or Ti.
+func MemoryMiB(q string) (int64, error) {
+	m := memoryRE.FindStringSubmatch(q)
+	if m == nil {
+		return 0, fmt.Errorf("%q must be a whole number with the suffix Mi, Gi or Ti", q)
+	}
+	n, err := strconv.ParseInt(m[1], 10, 64)
+	if err != nil {
+		return 0, err
+	}
+	switch m[2] {
+	case "Ti":
+		return n * 1024 * 1024, nil
+	case "Gi":
+		return n * 1024, nil
+	}
+	return n, nil
+}
+
+// ServerID is the id of server i: <pod>.kingres-hl.<namespace>.svc (K2).
+func ServerID(name string, i int32, namespace string) string {
+	return fmt.Sprintf("%s-%d.%s.%s.svc", name, i, HeadlessServiceName, namespace)
+}
+
+// QuotaMiB is the memory quota given to initCluster and joinCluster (design
+// section 12): floor(limit x 0.5 / (1 + standbysPerGroup)), at least 512. It is
+// the same formula as the chart's.
+func QuotaMiB(limitMiB int64, standbysPerGroup int32) int64 {
+	q := limitMiB / 2 / int64(1+standbysPerGroup)
+	if q < 512 {
+		return 512
+	}
+	return q
+}
+
+// FormationComplete reports whether the formation record says Complete; after
+// that the values of initial and replication are frozen.
+func (c *KingresCluster) FormationComplete() bool {
+	return c.Status.Formation.Phase == "Complete"
+}
+
+// Validate re-checks the rules of the CRD (the CRD installed in a cluster can
+// be older than the operator) and the rules that the CRD cannot express: the
+// namespace is not visible to a CEL rule on the object, and the values frozen
+// by the formation need the status. old is the last accepted spec (the
+// operator keeps it in an annotation of the status; nil when there is none).
+// It returns every problem, so that the Blocked condition says them all.
+func (c *KingresCluster) Validate(old *KingresClusterSpec) []string {
+	var p []string
+	s := &c.Spec
+	add := func(f string, a ...any) { p = append(p, fmt.Sprintf(f, a...)) }
+
+	if s.Servers < 1 || s.Servers > 99 {
+		add("servers must be between 1 and 99")
+	}
+	if s.Servers == 2 && !s.AcceptTwoServers {
+		add("servers: 2 cannot survive the loss of one server; use 3, or set acceptTwoServers")
+	}
+	if s.PostgresMajor != 18 && s.PostgresMajor != 19 {
+		add("postgresMajor must be 18 or 19")
+	}
+	if !regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$`).MatchString(s.Version) {
+		add("version %q is not a KingresDB version", s.Version)
+	}
+	if s.Servers >= 1 {
+		if id := ServerID(c.Name, s.Servers-1, c.Namespace); len(id) > MaxServerIDLength {
+			add("the longest server id %q has %d characters; it may not exceed %d", id, len(id), MaxServerIDLength)
+		}
+	}
+	if s.Replication.StandbysPerGroup < 0 || s.Replication.StandbysPerGroup > 8 {
+		add("replication.standbysPerGroup must be between 0 and 8")
+	}
+	mem, err := MemoryMiB(s.Resources.Memory)
+	if err != nil {
+		add("resources.memory: %v", err)
+	} else if min := 1024 * int64(1+s.Replication.StandbysPerGroup); mem < min {
+		add("resources.memory %s is below 1 GiB x (1 + standbysPerGroup) = %d MiB", s.Resources.Memory, min)
+	}
+	if _, err := MemoryMiB(s.Storage.Size); err != nil {
+		add("storage.size: %v", err)
+	}
+	if s.Image.Digest != "" && !regexp.MustCompile(`^sha256:[0-9a-f]{64}$`).MatchString(s.Image.Digest) {
+		add("image.digest must be sha256: and 64 hexadecimal characters")
+	}
+	switch s.TLS.Mode {
+	case "", "operator":
+	case "secret":
+		if s.TLS.SecretName == "" {
+			add("tls.secretName is required with tls.mode secret")
+		}
+	case "certManager":
+		if s.TLS.IssuerRef == nil || s.TLS.IssuerRef.Name == "" {
+			add("tls.issuerRef.name is required with tls.mode certManager")
+		}
+	default:
+		add("tls.mode must be operator, certManager or secret")
+	}
+
+	ing := s.Services.Console.Ingress
+	if ing.Enabled {
+		if ing.ClassName == "" || ing.Host == "" || ing.TLSSecretName == "" {
+			add("the console Ingress needs className, host and tlsSecretName")
+		}
+		if len(ing.AllowedSourceRanges) == 0 {
+			add("the console Ingress needs allowedSourceRanges")
+		}
+		if len(ing.TrustedProxyRanges) == 0 {
+			add("the console Ingress needs trustedProxyRanges")
+		}
+		if !s.NetworkPolicy.Enabled {
+			add("the console Ingress with trustedProxyRanges needs the network policy")
+		}
+	}
+	for _, r := range ing.TrustedProxyRanges {
+		if r == "0.0.0.0/0" || r == "::/0" {
+			add("trustedProxyRanges may not hold %s", r)
+		}
+	}
+	if len(ing.TrustedProxyRanges) > 16 {
+		add("trustedProxyRanges has more than 16 entries")
+	}
+
+	// An update needs a digest (A3): a tag alone is refused.
+	if a := s.Update.Approve; a.Revision > 0 && a.ImageDigest == "" {
+		add("update.approve.imageDigest is required: a tag alone is refused")
+	}
+
+	if old != nil {
+		if old.PostgresMajor != 0 && old.PostgresMajor != s.PostgresMajor {
+			add("postgresMajor is immutable (%d to %d): there is no move between majors", old.PostgresMajor, s.PostgresMajor)
+		}
+		if old.Image.Variant != "" && old.Image.Variant != s.Image.Variant {
+			add("image.variant is immutable")
+		}
+		if oldMem, err := MemoryMiB(old.Storage.Size); err == nil {
+			if newMem, err := MemoryMiB(s.Storage.Size); err == nil && newMem < oldMem {
+				add("storage.size cannot be lowered")
+			}
+		}
+		if c.FormationComplete() {
+			if old.Replication != s.Replication {
+				add("replication is applied once at the formation and cannot change after it")
+			}
+			if !initialEqual(old.Initial, s.Initial) {
+				add("initial is applied once at the formation and cannot change after it")
+			}
+		}
+		if s.Servers < old.Servers && old.Servers-s.Servers > 1 {
+			add("servers cannot drop by more than one at a time (%d to %d): the operator drains one server per step", old.Servers, s.Servers)
+		}
+	}
+	return p
+}
+
+func initialEqual(a, b InitialSpec) bool {
+	if a.ClusterName != b.ClusterName || a.Durability != b.Durability || a.Sharding != b.Sharding ||
+		a.Ledger != b.Ledger || a.AutoFailover != b.AutoFailover || a.CAKeyEscrow != b.CAKeyEscrow ||
+		len(a.NetworkRules) != len(b.NetworkRules) {
+		return false
+	}
+	for i := range a.NetworkRules {
+		if a.NetworkRules[i] != b.NetworkRules[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// Summary joins problems for a condition message.
+func Summary(problems []string) string { return strings.Join(problems, "; ") }

@@ -1,0 +1,512 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package v1alpha1
+
+import (
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+// The rules of the CRD are CEL rules (x-kubernetes-validations), checked by the
+// API server without a webhook (design section 2 and 16.2). The same rules are
+// written again in Go (Validate) because the CRD installed in a cluster can be
+// older than the operator: the operator re-checks and reports Blocked.
+
+// KingresClusterSpec is the desired state. Only what the design lists is here
+// (K-g: no databases, roles or grants).
+//
+// +kubebuilder:validation:XValidation:rule="self.servers != 2 || (has(self.acceptTwoServers) && self.acceptTwoServers)",message="servers: 2 cannot survive the loss of one server; use 3, or set acceptTwoServers"
+// +kubebuilder:validation:XValidation:rule="!has(self.services) || !has(self.services.console) || !has(self.services.console.ingress) || !self.services.console.ingress.enabled || (has(self.services.console.ingress.allowedSourceRanges) && size(self.services.console.ingress.allowedSourceRanges) > 0)",message="the console Ingress needs allowedSourceRanges"
+// +kubebuilder:validation:XValidation:rule="!has(self.services) || !has(self.services.console) || !has(self.services.console.ingress) || !self.services.console.ingress.enabled || (has(self.services.console.ingress.trustedProxyRanges) && size(self.services.console.ingress.trustedProxyRanges) > 0)",message="the console Ingress needs trustedProxyRanges"
+// +kubebuilder:validation:XValidation:rule="int(self.resources.memory.substring(0, size(self.resources.memory) - 2)) * (self.resources.memory.endsWith('Ti') ? 1048576 : (self.resources.memory.endsWith('Gi') ? 1024 : 1)) >= 1024 * (1 + (has(self.replication) && has(self.replication.standbysPerGroup) ? self.replication.standbysPerGroup : 1))",message="resources.memory is below 1 GiB x (1 + standbysPerGroup)"
+type KingresClusterSpec struct {
+	// Servers is the number of pods; a pod is one KingresDB server (K-c). 1 is
+	// for a trial, 2 needs acceptTwoServers.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=99
+	// +kubebuilder:default=3
+	Servers int32 `json:"servers"`
+
+	// AcceptTwoServers allows servers: 2.
+	// +optional
+	AcceptTwoServers bool `json:"acceptTwoServers,omitempty"`
+
+	// PostgresMajor is the PostgreSQL major of the whole cluster. It is
+	// required, has no default and cannot change (K10).
+	// +kubebuilder:validation:Enum=18;19
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="postgresMajor is immutable: there is no move between majors"
+	PostgresMajor int32 `json:"postgresMajor"`
+
+	// Version is the KingresDB version; the image is
+	// <repository>:<version>-pg<major>.
+	// +kubebuilder:validation:Pattern=`^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$`
+	Version string `json:"version"`
+
+	// +optional
+	// +kubebuilder:default={}
+	Image ImageSpec `json:"image,omitempty"`
+
+	Resources ResourcesSpec `json:"resources"`
+	Storage   StorageSpec   `json:"storage"`
+
+	// Replication and Initial are applied once at the formation (13.1) and never
+	// again; the operator refuses a change after the formation (Validate).
+	// +optional
+	// +kubebuilder:default={}
+	Replication ReplicationSpec `json:"replication,omitempty"`
+	// +optional
+	// +kubebuilder:default={}
+	Initial InitialSpec `json:"initial,omitempty"`
+
+	// +optional
+	// +kubebuilder:default={}
+	Auth AuthSpec `json:"auth,omitempty"`
+	// +optional
+	// +kubebuilder:default={}
+	TLS TLSSpec `json:"tls,omitempty"`
+	// +optional
+	// +kubebuilder:default={}
+	Scheduling SchedulingSpec `json:"scheduling,omitempty"`
+	// +optional
+	// +kubebuilder:default={}
+	Services ServicesSpec `json:"services,omitempty"`
+	// +optional
+	// +kubebuilder:default={}
+	NetworkPolicy NetworkPolicySpec `json:"networkPolicy,omitempty"`
+	// +optional
+	// +kubebuilder:default={}
+	Update UpdateSpec `json:"update,omitempty"`
+}
+
+// ImageSpec names the image of the servers.
+type ImageSpec struct {
+	// +kubebuilder:default="kingres/kingres"
+	Repository string `json:"repository,omitempty"`
+	// Variant is plain or full (phase 16); it cannot change and an update
+	// never changes it.
+	// +kubebuilder:validation:Enum=plain;full
+	// +kubebuilder:default=plain
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="image.variant is immutable"
+	Variant string `json:"variant,omitempty"`
+	// Digest is required for an update (A3): a tag alone is refused.
+	// +kubebuilder:validation:Pattern=`^(sha256:[0-9a-f]{64})?$`
+	Digest string `json:"digest,omitempty"`
+	// +kubebuilder:validation:Enum=Always;IfNotPresent;Never
+	// +kubebuilder:default=IfNotPresent
+	PullPolicy string `json:"pullPolicy,omitempty"`
+	// PullSecrets names Secrets of the namespace.
+	// +optional
+	PullSecrets []string `json:"pullSecrets,omitempty"`
+}
+
+// ResourcesSpec is the container size; the memory quota is derived from the
+// limit (design section 12).
+type ResourcesSpec struct {
+	// Memory is the container limit and request, with the suffix Mi, Gi or Ti.
+	// +kubebuilder:validation:Pattern=`^[1-9][0-9]*(Mi|Gi|Ti)$`
+	// +kubebuilder:validation:MaxLength=12
+	Memory string `json:"memory"`
+	// CPU is the request; there is no limit by default.
+	// +kubebuilder:default="1"
+	CPU string `json:"cpu,omitempty"`
+	// +optional
+	CPULimit string `json:"cpuLimit,omitempty"`
+}
+
+// StorageSpec is the claim of each server.
+type StorageSpec struct {
+	// Size has no default: a database that fills its volume stops. It cannot
+	// be lowered; growing a claim is not done by the operator (K4).
+	// +kubebuilder:validation:Pattern=`^[1-9][0-9]*(Mi|Gi|Ti)$`
+	// +kubebuilder:validation:MaxLength=16
+	// +kubebuilder:validation:XValidation:rule="quantity(self).compareTo(quantity(oldSelf)) >= 0",message="storage.size cannot be lowered"
+	Size string `json:"size"`
+	// +optional
+	ClassName string `json:"className,omitempty"`
+	// +kubebuilder:default={"ReadWriteOnce"}
+	// +kubebuilder:validation:MinItems=1
+	AccessModes []string `json:"accessModes,omitempty"`
+}
+
+// ReplicationSpec is the initial replication.
+type ReplicationSpec struct {
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=8
+	// +kubebuilder:default=1
+	// +optional
+	StandbysPerGroup int32 `json:"standbysPerGroup"`
+}
+
+// InitialSpec holds the settings applied once at the formation.
+type InitialSpec struct {
+	// ClusterName defaults to the name of the resource.
+	// +optional
+	ClusterName string `json:"clusterName,omitempty"`
+	// +kubebuilder:validation:Enum=sync;async
+	// +kubebuilder:default=sync
+	Durability string `json:"durability,omitempty"`
+	// +kubebuilder:default=true
+	// +optional
+	Sharding bool `json:"sharding"`
+	// +kubebuilder:default=true
+	// +optional
+	Ledger bool `json:"ledger"`
+	// AutoFailover is off, as in the product (K-i).
+	// +kubebuilder:default=false
+	// +optional
+	AutoFailover bool `json:"autoFailover"`
+	// CAKeyEscrow switches the escrow of the certificate authority key on at the
+	// formation (K-n).
+	// +kubebuilder:default=true
+	// +optional
+	CAKeyEscrow bool `json:"caKeyEscrow"`
+	// NetworkRules are the rules of the network access page, applied once.
+	// +optional
+	NetworkRules []NetworkRule `json:"networkRules,omitempty"`
+}
+
+// NetworkRule is one rule of the network access page (applied once).
+type NetworkRule struct {
+	// Source is a network in CIDR form.
+	Source string `json:"source"`
+	// +optional
+	Description string `json:"description,omitempty"`
+}
+
+// AuthSpec names the Secrets of the cluster (design 13.3).
+type AuthSpec struct {
+	// SecretPrefix is the prefix of <prefix>-admin-bootstrap, -operator,
+	// -formation and -metrics; the default is the name of the resource. The
+	// operator makes the Secrets that are absent.
+	// +optional
+	SecretPrefix string `json:"secretPrefix,omitempty"`
+	// RotateOperatorPassword is a counter: raising it rotates the password of
+	// the operator's own account.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	RotateOperatorPassword int64 `json:"rotateOperatorPassword,omitempty"`
+}
+
+// TLSSpec says where the REST certificate comes from (design 8.3).
+type TLSSpec struct {
+	// +kubebuilder:validation:Enum=operator;certManager;secret
+	// +kubebuilder:default=operator
+	Mode string `json:"mode,omitempty"`
+	// SecretName names the Secret with the certificate (mode secret).
+	// +optional
+	SecretName string `json:"secretName,omitempty"`
+	// IssuerRef names the cert-manager issuer (mode certManager).
+	// +optional
+	IssuerRef *IssuerRef `json:"issuerRef,omitempty"`
+	// ExtraDNSNames are added to the certificate.
+	// +optional
+	ExtraDNSNames []string `json:"extraDnsNames,omitempty"`
+}
+
+// IssuerRef is a reference to a cert-manager issuer.
+type IssuerRef struct {
+	Name string `json:"name"`
+	// +optional
+	Kind string `json:"kind,omitempty"`
+	// +optional
+	Group string `json:"group,omitempty"`
+}
+
+// SchedulingSpec is the placement.
+type SchedulingSpec struct {
+	// +kubebuilder:validation:Enum=preferred;required
+	// +kubebuilder:default=preferred
+	AntiAffinity string `json:"antiAffinity,omitempty"`
+	// +kubebuilder:default=true
+	// +optional
+	TopologySpread bool `json:"topologySpread"`
+	// +optional
+	NodeSelector map[string]string `json:"nodeSelector,omitempty"`
+	// +optional
+	PriorityClassName string `json:"priorityClassName,omitempty"`
+}
+
+// ServicesSpec is the Services and the console Ingress (K-e).
+type ServicesSpec struct {
+	// +optional
+	// +kubebuilder:default={}
+	Client ServiceSpec `json:"client,omitempty"`
+	// +optional
+	// +kubebuilder:default={}
+	Console ConsoleServiceSpec `json:"console,omitempty"`
+}
+
+// ServiceSpec is one Service.
+type ServiceSpec struct {
+	// +kubebuilder:validation:Enum=ClusterIP;NodePort;LoadBalancer
+	// +kubebuilder:default=ClusterIP
+	Type string `json:"type,omitempty"`
+	// +optional
+	LoadBalancerSourceRanges []string `json:"loadBalancerSourceRanges,omitempty"`
+}
+
+// ConsoleServiceSpec is the console Service and its optional Ingress.
+type ConsoleServiceSpec struct {
+	// +kubebuilder:validation:Enum=ClusterIP;NodePort;LoadBalancer
+	// +kubebuilder:default=ClusterIP
+	Type string `json:"type,omitempty"`
+	// +optional
+	LoadBalancerSourceRanges []string `json:"loadBalancerSourceRanges,omitempty"`
+	// +optional
+	// +kubebuilder:default={}
+	Ingress IngressSpec `json:"ingress,omitempty"`
+}
+
+// IngressSpec is the optional console Ingress, off until switched on. The
+// operator creates it only after the formation is complete (10.1).
+type IngressSpec struct {
+	// +kubebuilder:default=false
+	// +optional
+	Enabled bool `json:"enabled"`
+	// +optional
+	ClassName string `json:"className,omitempty"`
+	// +optional
+	Host string `json:"host,omitempty"`
+	// +optional
+	Paths []IngressPath `json:"paths,omitempty"`
+	// +optional
+	TLSSecretName string `json:"tlsSecretName,omitempty"`
+	// +kubebuilder:validation:Enum=generic;nginx;traefik
+	// +kubebuilder:default=generic
+	Preset string `json:"preset,omitempty"`
+	// +kubebuilder:default=true
+	// +optional
+	VerifyBackend bool `json:"verifyBackend"`
+	// AllowedSourceRanges are required with the Ingress.
+	// +kubebuilder:validation:MaxItems=64
+	// +kubebuilder:validation:items:MaxLength=64
+	// +optional
+	AllowedSourceRanges []string `json:"allowedSourceRanges,omitempty"`
+	// TrustedProxyRanges becomes KINGRES_TRUSTED_PROXIES; 0.0.0.0/0 and ::/0
+	// are refused.
+	// +kubebuilder:validation:MaxItems=16
+	// +kubebuilder:validation:items:XValidation:rule="self != '0.0.0.0/0' && self != '::/0'",message="trustedProxyRanges may not hold 0.0.0.0/0 or ::/0"
+	// +optional
+	TrustedProxyRanges []string `json:"trustedProxyRanges,omitempty"`
+	// +optional
+	Annotations map[string]string `json:"annotations,omitempty"`
+}
+
+// IngressPath is one path of the Ingress.
+type IngressPath struct {
+	// +kubebuilder:default="/"
+	Path string `json:"path"`
+	// +kubebuilder:validation:Enum=Prefix;Exact
+	// +kubebuilder:default=Prefix
+	PathType string `json:"pathType"`
+}
+
+// NetworkPolicySpec is the network policy of the pods.
+type NetworkPolicySpec struct {
+	// +kubebuilder:default=true
+	// +optional
+	Enabled bool `json:"enabled"`
+}
+
+// UpdateSpec is the staged update (K-m: no automatic mode).
+type UpdateSpec struct {
+	// ImageCheck is Manual (the guide gives the command) or Pod (the operator
+	// runs a short-lived pod per node).
+	// +kubebuilder:validation:Enum=Manual;Pod
+	// +kubebuilder:default=Manual
+	ImageCheck string `json:"imageCheck,omitempty"`
+	// Approve is the person's approval of the staged revision with the
+	// confirmations that phase 19's run asks for. The operator passes them
+	// through unchanged and never supplies one (K8, A4).
+	// +optional
+	// +kubebuilder:default={}
+	Approve ApproveSpec `json:"approve,omitempty"`
+}
+
+// ApproveSpec is the approval of an update.
+type ApproveSpec struct {
+	// Revision names the staged revision that is approved; 0 approves nothing.
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:default=0
+	// +optional
+	Revision int64 `json:"revision"`
+	// ImageDigest is the digest of the target image; a tag alone is refused (A3).
+	// +kubebuilder:validation:Pattern=`^(sha256:[0-9a-f]{64})?$`
+	// +optional
+	ImageDigest string `json:"imageDigest,omitempty"`
+	// BackupConfirmed is the administrator's confirmation that a backup exists
+	// and is restorable.
+	// +kubebuilder:default=false
+	// +optional
+	BackupConfirmed bool `json:"backupConfirmed"`
+	// AcceptedOutages lists the groups whose outage the administrator accepted.
+	// +optional
+	AcceptedOutages []string `json:"acceptedOutages,omitempty"`
+	// AcceptVisibilityGap is the confirmation of the visibility gap.
+	// +kubebuilder:default=false
+	// +optional
+	AcceptVisibilityGap bool `json:"acceptVisibilityGap"`
+	// TypedVersion is the target version typed by the administrator.
+	// +optional
+	TypedVersion string `json:"typedVersion,omitempty"`
+}
+
+// ---------------------------------------------------------------------------
+// Status: ids, versions, counts and conditions; never a secret and never an
+// address that someone else could use as a destination (Th11, Th16).
+
+// Phases of a cluster.
+const (
+	PhaseForming  = "Forming"
+	PhaseReady    = "Ready"
+	PhaseDegraded = "Degraded"
+	PhaseUpdating = "Updating"
+	PhaseScaling  = "Scaling"
+	PhaseBlocked  = "Blocked"
+)
+
+// Condition types (design 16.2).
+const (
+	ConditionAvailable        = "Available"
+	ConditionFormed           = "Formed"
+	ConditionHealthy          = "Healthy"
+	ConditionProgressing      = "Progressing"
+	ConditionRestartRequired  = "RestartRequired"
+	ConditionUpdatePending    = "UpdatePending"
+	ConditionBlocked          = "Blocked"
+	ConditionCaKeyNotEscrowed = "CaKeyNotEscrowed"
+	ConditionPdbOverride      = "PdbOverrideNeeded"
+	ConditionCertExpiring     = "CertificateExpiring"
+	ConditionAutoFailoverOff  = "AutoFailoverOff"
+	// ConditionUpgradeUnsupported says that the operator does not upgrade a
+	// cluster: phase 19's image variant is not there (R-P21-4, design 15.3).
+	ConditionUpgradeUnsupported = "UpgradeUnsupported"
+)
+
+// Reasons of the Blocked condition.
+const (
+	ReasonInvalidSpec             = "InvalidSpec"
+	ReasonNameTooLong             = "NameTooLong"
+	ReasonFormationRecordedEmpty  = "FormationRecordedButPodsEmpty"
+	ReasonClusterIdentityConflict = "ClusterIdentityConflict"
+	ReasonPinMismatch             = "PinMismatch"
+	ReasonServerLost              = "ServerLost"
+	ReasonUnsupportedVersion      = "UnsupportedVersion"
+	ReasonImageCheckFailed        = "ImageCheckFailed"
+	ReasonFormationFailed         = "FormationFailed"
+)
+
+// KingresClusterStatus is the observed state.
+type KingresClusterStatus struct {
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+	// +kubebuilder:validation:Enum=Forming;Ready;Degraded;Updating;Scaling;Blocked
+	// +optional
+	Phase string `json:"phase,omitempty"`
+	// ClusterID is the UUID of the cluster once formed.
+	// +optional
+	ClusterID string `json:"clusterId,omitempty"`
+	// Version is the KingresDB version that all servers run.
+	// +optional
+	Version string `json:"version,omitempty"`
+	// +optional
+	Formation FormationStatus `json:"formation,omitempty"`
+	// +optional
+	Servers []ServerStatus `json:"servers,omitempty"`
+	// +optional
+	Scale ScaleStatus `json:"scale,omitempty"`
+	// +optional
+	Update UpdateStatus `json:"update,omitempty"`
+	// OrphanedVolumes lists the claims of removed servers; a person deletes
+	// them (K4).
+	// +optional
+	OrphanedVolumes []string `json:"orphanedVolumes,omitempty"`
+	// +optional
+	CertificateExpiresAt *metav1.Time `json:"certificateExpiresAt,omitempty"`
+	// +optional
+	AutoFailover AutoFailoverStatus `json:"autoFailover,omitempty"`
+	// +optional
+	Alerts AlertsStatus `json:"alerts,omitempty"`
+	// +listType=map
+	// +listMapKey=type
+	// +optional
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// FormationStatus mirrors the phase of the formation record (13.4).
+type FormationStatus struct {
+	// +kubebuilder:validation:Enum="";Initiating;Initialised;Complete
+	// +optional
+	Phase string `json:"phase,omitempty"`
+}
+
+// ServerStatus is one server; the state is kingresd's, the pod's own condition
+// is separate because a NotReady pod is not a dead server (8.2).
+type ServerStatus struct {
+	Name     string `json:"name"`
+	ServerID string `json:"serverId,omitempty"`
+	// +kubebuilder:validation:Enum=Ready;NotReady;Missing
+	Pod     string `json:"pod,omitempty"`
+	State   string `json:"state,omitempty"`
+	Version string `json:"version,omitempty"`
+	// +optional
+	ManagerLeader bool `json:"managerLeader,omitempty"`
+}
+
+// ScaleStatus is a scale-down in progress.
+type ScaleStatus struct {
+	Phase  string `json:"phase,omitempty"`
+	Server string `json:"server,omitempty"`
+	TaskID int64  `json:"taskId,omitempty"`
+}
+
+// UpdateStatus is the staged update.
+type UpdateStatus struct {
+	Target         string `json:"target,omitempty"`
+	Revision       int64  `json:"revision,omitempty"`
+	Phase          string `json:"phase,omitempty"`
+	AwaitingServer string `json:"awaitingServer,omitempty"`
+}
+
+// AutoFailoverStatus is the cluster's setting as read from kingresd.
+type AutoFailoverStatus struct {
+	// +optional
+	Enabled bool `json:"enabled"`
+}
+
+// AlertsStatus counts the alerts of kingresd.
+type AlertsStatus struct {
+	Critical int32 `json:"critical"`
+	Warning  int32 `json:"warning"`
+}
+
+// KingresCluster is a KingresDB cluster on Kubernetes.
+//
+// +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
+// +kubebuilder:resource:scope=Namespaced
+// +kubebuilder:printcolumn:name="Servers",type=integer,JSONPath=`.spec.servers`
+// +kubebuilder:printcolumn:name="Version",type=string,JSONPath=`.status.version`
+// +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
+// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
+// +kubebuilder:validation:XValidation:rule="self.metadata.name.size() + string(self.spec.servers - 1).size() <= 45",message="the name is too long: the server id <name>-<n>.kingres-hl.<namespace>.svc may not exceed 63 characters"
+type KingresCluster struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec   KingresClusterSpec   `json:"spec"`
+	Status KingresClusterStatus `json:"status,omitempty"`
+}
+
+// KingresClusterList is a list of clusters.
+//
+// +kubebuilder:object:root=true
+type KingresClusterList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []KingresCluster `json:"items"`
+}
+
+func init() {
+	SchemeBuilder.Register(&KingresCluster{}, &KingresClusterList{})
+}

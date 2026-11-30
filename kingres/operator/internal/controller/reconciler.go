@@ -1,0 +1,308 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+// Package controller is the reconcile loop of the operator (design 16.3).
+//
+// This is the skeleton of the first increment. It reads the resource, validates
+// it (16.2), computes the status that needs no call to kingresd (phase,
+// conditions that follow from the spec, the staged update) and writes it. It
+// makes no object, forms no cluster, calls no REST operation and starts no
+// upgrade: those are the next increments. The order of a full pass is kept in
+// the comments so that each increment fills one numbered step.
+package controller
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
+
+	v1 "github.com/KingresDB/Kingres/kingres/operator/api/v1alpha1"
+	"github.com/KingresDB/Kingres/kingres/operator/internal/upgrade"
+)
+
+// AcceptedSpecAnnotation holds the last spec that passed validation (JSON), so
+// that the next pass can refuse a change of what is immutable.
+const AcceptedSpecAnnotation = "db.kingresdb.com/accepted-spec"
+
+// PollInterval is how often the operator polls kingresd, whose own state changes
+// without Kubernetes noticing (16.3).
+const PollInterval = 30 * time.Second
+
+// Reconciler reconciles KingresCluster resources.
+type Reconciler struct {
+	client.Client
+	Scheme *runtime.Scheme
+	// Upgrade is phase 19's run for container clusters. In this increment it is
+	// upgrade.Unsupported{}; a test uses upgrade.Fake.
+	Upgrade upgrade.Driver
+	// Now is the clock; time.Now in production.
+	Now func() time.Time
+}
+
+// SetupWithManager registers the controller.
+func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
+	return ctrl.NewControllerManagedBy(mgr).For(&v1.KingresCluster{}).Complete(r)
+}
+
+// Reconcile makes one pass. It is level-based: it reads the world and makes it
+// equal to the resource, and keeps nothing in memory that is not in a Kubernetes
+// object (K5, K7).
+func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	lg := log.FromContext(ctx).WithValues("kingrescluster", req.NamespacedName)
+	var kc v1.KingresCluster
+	if err := r.Get(ctx, req.NamespacedName, &kc); err != nil {
+		// A deleted resource: the finalizer of a later increment removes the
+		// objects the operator owns; the claims, Secrets and the record stay (K4).
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	if !kc.DeletionTimestamp.IsZero() {
+		return ctrl.Result{}, nil
+	}
+
+	before := kc.Status.DeepCopy()
+	st := &kc.Status
+	st.ObservedGeneration = kc.Generation
+
+	// 1. Validate (design 16.3 step 1). A failure stops with Blocked and changes
+	// nothing else.
+	old := r.acceptedSpec(&kc)
+	if problems := kc.Validate(old); len(problems) > 0 {
+		reason := v1.ReasonInvalidSpec
+		if strings.Contains(strings.Join(problems, " "), "server id") {
+			reason = v1.ReasonNameTooLong
+		}
+		r.setBlocked(&kc, reason, v1.Summary(problems))
+		st.Phase = v1.PhaseBlocked
+		lg.Info("the resource is not valid", "reason", reason)
+		return ctrl.Result{}, r.writeStatus(ctx, &kc, before)
+	}
+	r.clearBlocked(&kc)
+
+	// 2. Own the objects (StatefulSet, Services, PodDisruptionBudget, NetworkPolicy,
+	//    Secrets of its own): next increment (the builders of K12).
+	// 3. TLS: next increment.
+	// 4. Form or adopt (13.1): next increment (internal/formation).
+	// 5. Observe kingresd through the closed table of REST operations: next increment.
+	// 6. Scale (16.4): next increment.
+
+	// Conditions that follow from the spec alone.
+	r.specConditions(&kc)
+
+	// 7. Update (design section 15): staged here; carried out by phase 19's run.
+	if res, err := r.stageUpdate(ctx, &kc); err != nil {
+		return res, err
+	}
+
+	// 8. PodDisruptionBudget toggle: next increment.
+
+	// The phase. Without the observation of kingresd (next increment) the
+	// operator never says Ready: a formed cluster is Degraded until it has read
+	// the servers, and the status does not claim what it did not see.
+	switch {
+	case meta.IsStatusConditionTrue(st.Conditions, v1.ConditionBlocked):
+		st.Phase = v1.PhaseBlocked
+	case !kc.FormationComplete():
+		st.Phase = v1.PhaseForming
+	case st.Phase == "" || st.Phase == v1.PhaseBlocked || st.Phase == v1.PhaseForming:
+		st.Phase = v1.PhaseDegraded
+	}
+
+	// The status first: a patch of the metadata reads the object back and would
+	// replace the status that was computed here.
+	if err := r.writeStatus(ctx, &kc, before); err != nil {
+		return ctrl.Result{}, err
+	}
+	// Remember the spec that passed validation, but only a spec that is not
+	// blocked (a blocked update keeps the last accepted spec).
+	if !meta.IsStatusConditionTrue(kc.Status.Conditions, v1.ConditionBlocked) {
+		if err := r.rememberSpec(ctx, &kc); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	return ctrl.Result{RequeueAfter: PollInterval}, nil
+}
+
+func (r *Reconciler) now() metav1.Time {
+	if r.Now != nil {
+		return metav1.NewTime(r.Now())
+	}
+	return metav1.Now()
+}
+
+func (r *Reconciler) acceptedSpec(kc *v1.KingresCluster) *v1.KingresClusterSpec {
+	raw, ok := kc.Annotations[AcceptedSpecAnnotation]
+	if !ok {
+		return nil
+	}
+	var s v1.KingresClusterSpec
+	if err := json.Unmarshal([]byte(raw), &s); err != nil {
+		return nil
+	}
+	return &s
+}
+
+func (r *Reconciler) rememberSpec(ctx context.Context, kc *v1.KingresCluster) error {
+	raw, err := json.Marshal(kc.Spec)
+	if err != nil {
+		return err
+	}
+	if kc.Annotations[AcceptedSpecAnnotation] == string(raw) {
+		return nil
+	}
+	patch := client.MergeFrom(kc.DeepCopy())
+	if kc.Annotations == nil {
+		kc.Annotations = map[string]string{}
+	}
+	kc.Annotations[AcceptedSpecAnnotation] = string(raw)
+	return r.Patch(ctx, kc, patch)
+}
+
+// writeStatus writes the status only when it changed.
+func (r *Reconciler) writeStatus(ctx context.Context, kc *v1.KingresCluster, before *v1.KingresClusterStatus) error {
+	if equality.Semantic.DeepEqual(before, &kc.Status) {
+		return nil
+	}
+	if err := r.Status().Update(ctx, kc); err != nil {
+		if apierrors.IsConflict(err) {
+			return err // the next pass reads the new version
+		}
+		return fmt.Errorf("writing the status: %w", err)
+	}
+	return nil
+}
+
+func (r *Reconciler) setCondition(kc *v1.KingresCluster, t string, status metav1.ConditionStatus, reason, msg string) {
+	meta.SetStatusCondition(&kc.Status.Conditions, metav1.Condition{
+		Type: t, Status: status, Reason: reason, Message: msg,
+		ObservedGeneration: kc.Generation,
+		LastTransitionTime: r.now(),
+	})
+}
+
+func (r *Reconciler) setBlocked(kc *v1.KingresCluster, reason, msg string) {
+	r.setCondition(kc, v1.ConditionBlocked, metav1.ConditionTrue, reason, msg)
+}
+
+func (r *Reconciler) clearBlocked(kc *v1.KingresCluster) {
+	r.setCondition(kc, v1.ConditionBlocked, metav1.ConditionFalse, "Valid", "the resource is valid")
+}
+
+// specConditions are the conditions that follow from the spec: nothing here
+// reads kingresd.
+func (r *Reconciler) specConditions(kc *v1.KingresCluster) {
+	s := &kc.Spec
+	if s.Initial.CAKeyEscrow {
+		// Whether the escrow is complete is read from kingresd (getCaEscrow) in a
+		// later increment; until then nothing claims it is a protection.
+		meta.RemoveStatusCondition(&kc.Status.Conditions, v1.ConditionCaKeyNotEscrowed)
+	} else {
+		r.setCondition(kc, v1.ConditionCaKeyNotEscrowed, metav1.ConditionTrue, "EscrowOff",
+			"the CA key escrow is off: copy pki/ca.key and pki/revoked.json off the cluster")
+	}
+	if s.Initial.AutoFailover {
+		meta.RemoveStatusCondition(&kc.Status.Conditions, v1.ConditionAutoFailoverOff)
+	} else {
+		r.setCondition(kc, v1.ConditionAutoFailoverOff, metav1.ConditionTrue, "Default",
+			"automatic failover is off, as in the product (K-i); switch it on in the console")
+	}
+	kc.Status.AutoFailover.Enabled = s.Initial.AutoFailover
+}
+
+// stageUpdate records a change of spec.version as a staged update and nothing
+// else (K8): no pod restarts, and the run is not started here. A target lower
+// than the running version is refused (no downgrade, K10, F26).
+func (r *Reconciler) stageUpdate(ctx context.Context, kc *v1.KingresCluster) (ctrl.Result, error) {
+	st := &kc.Status
+	target := kc.Spec.Version
+	if st.Version == "" {
+		// Not formed yet, or the version is not read yet: nothing to stage.
+		meta.RemoveStatusCondition(&st.Conditions, v1.ConditionUpdatePending)
+		meta.RemoveStatusCondition(&st.Conditions, v1.ConditionUpgradeUnsupported)
+		return ctrl.Result{}, nil
+	}
+	if st.Version == target {
+		st.Update = v1.UpdateStatus{}
+		meta.RemoveStatusCondition(&st.Conditions, v1.ConditionUpdatePending)
+		meta.RemoveStatusCondition(&st.Conditions, v1.ConditionUpgradeUnsupported)
+		return ctrl.Result{}, nil
+	}
+	if cmp, err := compareVersions(target, st.Version); err == nil && cmp < 0 {
+		r.setBlocked(kc, v1.ReasonUnsupportedVersion,
+			fmt.Sprintf("the target version %s is lower than the running version %s: there is no downgrade", target, st.Version))
+		return ctrl.Result{}, nil
+	}
+	if st.Update.Target != target {
+		st.Update.Target = target
+		st.Update.Revision++
+		st.Update.Phase = "Staged"
+		st.Update.AwaitingServer = ""
+	}
+	r.setCondition(kc, v1.ConditionUpdatePending, metav1.ConditionTrue, "Staged",
+		fmt.Sprintf("version %s is staged as revision %d; nothing restarts until it is approved", target, st.Update.Revision))
+
+	ok, err := r.Upgrade.Supported(ctx)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if !ok {
+		// The decided fallback (R-P21-4, design 15.3): say plainly that the
+		// operator does not upgrade this cluster.
+		r.setCondition(kc, v1.ConditionUpgradeUnsupported, metav1.ConditionTrue, "NoImageVariant",
+			"the operator does not upgrade this cluster: use the manual procedure of the guide (docs/guide/upgrade.md)")
+		return ctrl.Result{}, nil
+	}
+	meta.RemoveStatusCondition(&st.Conditions, v1.ConditionUpgradeUnsupported)
+	// Approval, preflight and the start of the run: next increment (design 15.2).
+	return ctrl.Result{}, nil
+}
+
+// compareVersions compares X.Y.Z[-suffix] versions: negative when a < b. The
+// suffix is ignored; a release has none.
+func compareVersions(a, b string) (int, error) {
+	pa, err := parseVersion(a)
+	if err != nil {
+		return 0, err
+	}
+	pb, err := parseVersion(b)
+	if err != nil {
+		return 0, err
+	}
+	for i := range pa {
+		switch {
+		case pa[i] < pb[i]:
+			return -1, nil
+		case pa[i] > pb[i]:
+			return 1, nil
+		}
+	}
+	return 0, nil
+}
+
+func parseVersion(v string) ([3]int, error) {
+	var out [3]int
+	core, _, _ := strings.Cut(v, "-")
+	parts := strings.Split(core, ".")
+	if len(parts) != 3 {
+		return out, fmt.Errorf("%q is not X.Y.Z", v)
+	}
+	for i, p := range parts {
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 0 {
+			return out, fmt.Errorf("%q is not X.Y.Z", v)
+		}
+		out[i] = n
+	}
+	return out, nil
+}
