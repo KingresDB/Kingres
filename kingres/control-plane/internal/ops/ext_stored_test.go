@@ -6,6 +6,7 @@ package ops
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -147,5 +148,30 @@ func TestPreloadRemovalIsRefusedWhileSettingsAreStored(t *testing.T) {
 	c.leader().storedConfigOverride = stored(map[string]string{"fxlib.mode": "on"})
 	if _, err := c.preloadIn(t, []string{"fxlib"}, false); err != nil {
 		t.Errorf("a list that keeps the library: %v", err)
+	}
+}
+
+// A server whose settings cannot be read is a server that cannot be read (N-M3 of the third review): the guard of the database of pg_cron must not take an empty
+// answer for "it does not run the value".
+func TestAFailedSettingsReadMakesTheServerUnreadable(t *testing.T) {
+	o := &Ops{ServerHost: "a"}
+	o.extQueryOverride = func(_ context.Context, _, _, sql string) (string, error) {
+		if strings.Contains(sql, "WHERE name IN (") {
+			return "", errors.New("the query failed")
+		}
+		return `{"major":18,"available":{},"installed":{},"preload":"pg_cron","configured":null,"pending":false}`, nil
+	}
+	st, err := pgExtReader{o: o}.ServerState(context.Background(), "a", "postgres", nil)
+	if err == nil || st.Reachable || !strings.Contains(err.Error(), "settings of server a") {
+		t.Fatalf("a failed read of pg_settings: %+v %v", st, err)
+	}
+	o.extQueryOverride = func(_ context.Context, _, _, sql string) (string, error) {
+		if strings.Contains(sql, "WHERE name IN (") {
+			return "not json", nil
+		}
+		return `{"major":18,"available":{},"installed":{},"preload":"","configured":null,"pending":false}`, nil
+	}
+	if _, err := (pgExtReader{o: o}).ServerState(context.Background(), "a", "postgres", nil); err == nil {
+		t.Error("an answer that is not JSON must fail the read")
 	}
 }

@@ -369,3 +369,30 @@ func TestInstallReadBackEnsuresTheGrants(t *testing.T) {
 		t.Errorf("a removal checked the grants: %v", c3.cp.calls)
 	}
 }
+
+// The grants cannot be checked where the task does not run (M-3 of the third review): the install does not end as a success without the check.
+func TestInstallReadBackFailsWhenTheLeaderIsNotTheMapGroupPrimary(t *testing.T) {
+	save := postInstallGrants
+	postInstallGrants = map[string][]postGrant{"fx_cron": {{check: "SELECT true", stmt: "SELECT 1"}}}
+	defer func() { postInstallGrants = save }()
+	c := cronLikeCluster(t, "shop")
+	// the catalog says that the primary of the map group is on b, while the task runs on a, and the extension is there
+	topo := fakeTopology{ins: []extregistry.Instance{{Server: "b", ID: 1, Role: "primary", Group: 0}, {Server: "a", ID: 2, Role: "primary", Group: 1}}}
+	for _, o := range c.ops {
+		o.preloadTopologyOverride = topo
+	}
+	c.leader().clusterExtOverride = mapOnlyExt{c.ext, "b"}
+	in, err := c.install1(t, "fx_cron", "1.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := c.run(t, KindExtensionInstall, "extension", "shop/fx_cron", in)
+	if got.State != task.Failed || !strings.Contains(fmt.Sprint(got.Error), "grants of fx_cron") {
+		t.Fatalf("the install ended %s %+v", got.State, got.Error)
+	}
+	for _, call := range c.cp.calls {
+		if strings.HasPrefix(call, "grants") {
+			t.Errorf("the grants were checked on the wrong server: %v", c.cp.calls)
+		}
+	}
+}

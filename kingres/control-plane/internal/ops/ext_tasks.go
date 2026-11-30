@@ -614,7 +614,12 @@ func (o *Ops) stepExtReadBack(ctx context.Context, env *task.Env, server string)
 	}
 	// The grants that the install makes (USAGE on the schema cron for kingres_admin) are checked on the server that made them, and made again when one is missing: an
 	// install that a retry found already created, or an extension that was made another way, would otherwise stay without the grant.
-	if present && server == o.ServerHost && len(postInstallGrants[p.Name]) > 0 {
+	if present && len(postInstallGrants[p.Name]) > 0 {
+		if server != o.ServerHost {
+			// the grant is made and checked through the service connection of THIS server, which is the primary of the map group when the task runs where it should; a task
+			// that runs elsewhere (a failover in the middle of it) must not end as a success without the check
+			return extErr(problem.ServerRequirementMissing, "the grants of %s can be checked on the server that runs this task only, and the extension is on server %s: run the install again from the manager leader (SQLSTATE KE004)", p.Name, server)
+		}
 		if err := o.clusterExt().EnsureGrants(ctx, p.Database, p.Name); err != nil {
 			return err
 		}
