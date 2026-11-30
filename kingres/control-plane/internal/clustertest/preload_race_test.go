@@ -173,14 +173,19 @@ func TestPreloadChangeDuringTheCopyOfAStandby(t *testing.T) {
 	c := clustertest.Form(t, 3)
 	waitStandbys(t, c, 1)
 	leader := c.Leader()
-	chunks := 4 // 100 MB each, on every server (more makes the copies outlast the restarts of the primaries, which stalls a copy by itself: see the known issue in the report)
+	chunks := 4     // 100 MB each, on every server (more makes the copies outlast the restarts of the primaries, which stalls a copy by itself: see the known issue in the report)
+	writeDelay := 5 // seconds that the write of the list waits on every server (KINGRES_TEST_WRITE_DELAY; the long form of the proof uses 15 with 8 chunks)
+	if v, err := strconv.Atoi(os.Getenv("KINGRES_TEST_WRITE_DELAY")); err == nil && v > 0 {
+		writeDelay = v
+	}
 	if v, err := strconv.Atoi(os.Getenv("KINGRES_TEST_BALLAST_CHUNKS")); err == nil && v > 0 {
 		chunks = v
 	}
 	for _, n := range c.Nodes {
 		psExec(t, n, "postgres", `CREATE TABLE ballast (i int, pad text)`)
-		for k := 0; k < chunks; k++ {
-			ballastExec(t, n, `INSERT INTO ballast SELECT g, repeat('x', 1000) FROM generate_series(1, 100000) g`)
+		for k := 0; k < chunks*4; k++ { // 25 MB at a time with a pause: a burst of 100 MB makes the lease rounds of a loaded machine miss their time and fences the primary
+			ballastExec(t, n, `INSERT INTO ballast SELECT g, repeat('x', 1000) FROM generate_series(1, 25000) g`)
+			time.Sleep(time.Second)
 		}
 	}
 	lg("ballast made: %d MB on every server", chunks*100)
@@ -197,7 +202,7 @@ func TestPreloadChangeDuringTheCopyOfAStandby(t *testing.T) {
 	before := dirs()
 	// The write of the list on a server waits 5 s: the write steps then fall into the copy, or just after it.
 	for _, n := range c.Nodes {
-		n.SetFaults(fault.Spec{PreloadWriteDelaySeconds: 5})
+		n.SetFaults(fault.Spec{PreloadWriteDelaySeconds: writeDelay})
 	}
 	request := map[string]any{"libraries": []string{"pgaudit"}, "restart": true, "acknowledgeDowntime": true}
 	st, body := leader.Do("PUT", "/cluster/preload", request, nil)
@@ -239,8 +244,28 @@ func TestPreloadChangeDuringTheCopyOfAStandby(t *testing.T) {
 				}
 				rows.Close()
 			}
+			if rows, err := sc.Query(context.Background(), `SELECT substr(t::text, 1, 700) FROM kingres_cp.task t WHERE state IN ('running', 'paused', 'pending') OR id > (SELECT max(id) - 6 FROM kingres_cp.task) ORDER BY id DESC LIMIT 10`); err == nil {
+				for rows.Next() {
+					var s string
+					_ = rows.Scan(&s)
+					lg("task row: %s", s)
+				}
+				rows.Close()
+			}
 			for _, n := range c.Nodes {
-				lg("log of node %d:\n%s", n.Index, n.LogTail(2500))
+				var keep []string
+				for _, l := range strings.Split(n.Log(), "\n") {
+					if strings.Contains(l, `"msg":"request"`) || strings.Contains(l, "internal exec") {
+						continue
+					}
+					if strings.Contains(l, "standby") || strings.Contains(l, "task") || strings.Contains(l, "lease") || strings.Contains(l, "scheduler") || strings.Contains(l, "basebackup") || strings.Contains(l, "ERROR") || strings.Contains(l, "WARN") {
+						keep = append(keep, l)
+					}
+				}
+				if len(keep) > 90 {
+					keep = keep[len(keep)-90:]
+				}
+				lg("log of node %d (standby, task, lease, scheduler lines):\n%s", n.Index, strings.Join(keep, "\n"))
 			}
 			t.Fatalf("the task did not settle (detail %v)", task["detail"])
 		}

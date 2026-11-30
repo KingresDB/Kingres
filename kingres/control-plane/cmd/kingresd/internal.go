@@ -264,33 +264,62 @@ func execLocal(ctx context.Context, svc *cluster.Service, r internalapi.ExecRequ
 	return res, nil
 }
 
+// engineWorkers is how many tasks the poll of the engine runs at the same time. One was not enough: a task that is claimed by the poll (it was interrupted when
+// the lease of its holder was lost, for example by a restart of the instance that holds the system database) runs on the goroutine that claimed it, and a task
+// that waits for work of another task (the read back of a preload change waits for the copy of a standby that a standby.reconcile task makes) kept the one goroutine
+// busy while the task that it waited for was claimable but never claimed, for as long as the wait lasted (the stalled copy of the standby/preload race).
+const engineWorkers = 4
+
 // runEngineOnLeader runs the task engine on the manager leader only: tasks are
 // rows of the leader's system database, and a follower's copy holds none. A
 // leader that stops being the leader finishes the step in hand (its lease
 // protects the row) and then stops claiming. The leader also sweeps abandoned
-// pending servers at start and then hourly.
+// pending servers at start and then hourly. Up to engineWorkers tasks run at once.
 func runEngineOnLeader(ctx context.Context, eng *task.Engine, leaders *leader.Resolver, self string, members *membership.Manager, log *slog.Logger) {
-	var lastSweep time.Time
-	for ctx.Err() == nil {
+	isLeader := func(ctx context.Context) bool {
 		lctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
 		id, err := leaders.Get(lctx)
-		cancel()
-		if err == nil && id == self {
-			if members != nil && time.Since(lastSweep) > time.Hour {
-				members.SweepAbandoned(ctx)
-				lastSweep = time.Now()
-			}
-			if ran, rerr := eng.RunOnce(ctx); rerr != nil && ctx.Err() == nil {
-				log.Error("task engine", "error", rerr)
-			} else if ran {
-				continue
-			}
-		}
-		select {
-		case <-ctx.Done():
-		case <-time.After(2 * time.Second):
+		return err == nil && id == self
+	}
+	var lastSweep time.Time
+	sweep := func() {
+		if members != nil && time.Since(lastSweep) > time.Hour {
+			members.SweepAbandoned(ctx)
+			lastSweep = time.Now()
 		}
 	}
+	runEngineWorkers(ctx, engineWorkers, eng, isLeader, sweep, 2*time.Second, log)
+}
+
+// runEngineWorkers runs n polling loops of the engine: each claims one task at a time while isLeader says so, and sleeps idle seconds when there is none. The
+// first loop also calls onTick (the sweep of abandoned servers) before every claim. It returns when ctx ends and every run has returned.
+func runEngineWorkers(ctx context.Context, n int, eng *task.Engine, isLeader func(context.Context) bool, onTick func(), idle time.Duration, log *slog.Logger) {
+	var wg sync.WaitGroup
+	loop := func(first bool) {
+		defer wg.Done()
+		for ctx.Err() == nil {
+			if isLeader(ctx) {
+				if first && onTick != nil {
+					onTick()
+				}
+				if ran, rerr := eng.RunOnce(ctx); rerr != nil && ctx.Err() == nil {
+					log.Error("task engine", "error", rerr)
+				} else if ran {
+					continue
+				}
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(idle):
+			}
+		}
+	}
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go loop(i == 0)
+	}
+	wg.Wait()
 }
 
 // leaderOf is the leader the internal API authorizes with: the catalog's, and
