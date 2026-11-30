@@ -104,7 +104,9 @@ func (k Keys) States(ctx context.Context) (map[string][]upgradesvc.KeyServer, er
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			st, err := k.Peers.Status(ctx, m.ID, nil, "")
+			sctx, cancel := context.WithTimeout(ctx, StatusTimeout)
+			defer cancel()
+			st, err := k.Peers.Status(sctx, m.ID, nil, "")
 			if err != nil || !st.HelperPresent {
 				return
 			}

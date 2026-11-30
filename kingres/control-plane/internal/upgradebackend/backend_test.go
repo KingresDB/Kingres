@@ -8,6 +8,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clusterupgrade"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/githubrel"
@@ -469,5 +470,44 @@ func TestADamagedFileOnAServerIsReplacedOnce(t *testing.T) {
 	var he *helperclient.Error
 	if err := fe.VerifyOn(context.Background(), in, in.Servers[0]); !errors.As(err, &he) {
 		t.Errorf("%v", err)
+	}
+}
+
+type blockingRemote struct {
+	*remote
+	slow string
+}
+
+func (b blockingRemote) Status(ctx context.Context, server string, ref *upgradepeer.ReleaseRef, key string) (upgradepeer.StatusResult, error) {
+	if server == b.slow {
+		<-ctx.Done() // a helper that never answers
+		return upgradepeer.StatusResult{}, ctx.Err()
+	}
+	return b.remote.Status(ctx, server, ref, key)
+}
+
+// A helper that does not answer holds up the page for the time of the timeout and no longer: the other servers are listed with what they say, and the one that is silent is
+// listed without a helper (the page of the first cluster run answered 500 while one helper was stuck).
+func TestAServerThatDoesNotAnswerDoesNotHoldUpTheTopology(t *testing.T) {
+	old := StatusTimeout
+	StatusTimeout = 100 * time.Millisecond
+	defer func() { StatusTimeout = old }()
+	f := newFx(t)
+	r := blockingRemote{remote: newRemote("10.0.0.1", "10.0.0.2", "10.0.0.3"), slow: "10.0.0.2"}
+	top := Topology{Members: threeMembers(), Peers: r, Repo: f.repo}
+	start := time.Now()
+	list, err := top.Servers(context.Background())
+	if err != nil || len(list) != 3 {
+		t.Fatalf("%v %v", list, err)
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Errorf("the page waited %s", time.Since(start))
+	}
+	if !list[0].HelperPresent || list[1].HelperPresent || !list[2].HelperPresent {
+		t.Errorf("%+v", list)
+	}
+	k := Keys{Members: threeMembers(), Peers: r}
+	if _, err := k.States(context.Background()); err != nil {
+		t.Error(err)
 	}
 }

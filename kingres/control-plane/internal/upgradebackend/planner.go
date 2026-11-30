@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clusterupgrade"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/helperclient"
@@ -30,6 +31,9 @@ type Planner struct {
 
 var _ upgradesvc.Planner = (*Planner)(nil)
 
+// StatusTimeout is how long the status of one server is waited for (a variable so that tests can shorten it).
+var StatusTimeout = 20 * time.Second
+
 // serverRead is what one server answered.
 type serverRead struct {
 	m      Member
@@ -50,7 +54,10 @@ func (p *Planner) readServers(ctx context.Context, ref *upgradepeer.ReleaseRef) 
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			out[i].status, out[i].err = p.Peers.Status(ctx, m.ID, ref, "")
+			// one server whose helper does not answer must not hold up the page for every other: the status of a helper is a read of a few files
+			sctx, cancel := context.WithTimeout(ctx, StatusTimeout)
+			defer cancel()
+			out[i].status, out[i].err = p.Peers.Status(sctx, m.ID, ref, "")
 		}()
 	}
 	wg.Wait()
