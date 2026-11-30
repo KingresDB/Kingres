@@ -1,0 +1,22 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!-- Copyright (c) 2026, RooyeKhat Media Co -->
+# Pinned tools of the chart checks
+
+The checks of `kingres/deploy/helm/kingres-cluster` use two programs that are not in the repository. Each is a published release archive with the SHA-256 that its project publishes; check it before use and put each archive in a new directory of its own.
+
+| Tool | Version | Archive | SHA-256 | Where the digest is published |
+|---|---|---|---|---|
+| helm | v3.22.1 | `helm-v3.22.1-linux-amd64.tar.gz` | `896cf63684a42a723d61c980369d6e588330927deb13676ca0d85006dd6da0ea` | the release notes of `github.com/helm/helm` at `v3.22.1` (the line "Linux amd64"), and `<archive>.sha256sum` at `get.helm.sh` |
+| kubeconform | v0.8.0 | `kubeconform-linux-amd64.tar.gz` | `9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883` | the file `CHECKSUMS` of the release `v0.8.0` of `github.com/yannh/kubeconform` |
+| Kubernetes JSON schemas | commit `e62c03bd5a52fd34ff6ac28d083e2a300e0ae7c1` of `yannh/kubernetes-json-schema` | files `v<k8s>-standalone-strict/<kind>.json` for 1.35.0, 1.36.0, 1.37.0 | pinned by the commit (git's own hashing) | `fetch-schemas.sh` |
+
+Record of the fetch (2026-11-30): `get.helm.sh` did not answer from the build machine, so the helm archive came from the mirror `repo.huaweicloud.com/helm/v3.22.1/` and was accepted only because its SHA-256 equals the one published in the release notes of the project (the mirror is not trusted, the digest is). The kubeconform archive came from the project's release page. Both were checked with `sha256sum -c` before they were unpacked; the check printed `OK`.
+
+Check: `sha256sum -c` with the lines
+
+```
+896cf63684a42a723d61c980369d6e588330927deb13676ca0d85006dd6da0ea  helm-v3.22.1-linux-amd64.tar.gz
+9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883  kubeconform-linux-amd64.tar.gz
+```
+
+The Kubernetes range of the checks (1.35 to 1.37) is the assumption "the three newest minor versions" of decision K-d while 0.3.0 is not released; the chart's `kubeVersion` is `>=1.35.0-0`. Change the range in `Chart.yaml`, `check-schemas.sh` and `fetch-schemas.sh` together when the release date is fixed.
