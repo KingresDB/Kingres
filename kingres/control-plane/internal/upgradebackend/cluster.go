@@ -135,8 +135,14 @@ func (c *Cluster) SwitchRoutingOff(ctx context.Context, in clusterupgrade.Input)
 		if err != nil {
 			return err
 		}
-		if len(have) == 0 {
-			old, err := c.Op.ReadSettings(ctx, names)
+		var fresh []string // the names that no run has recorded yet: a setting that a later release added to the list is recorded beside the others
+		for _, n := range names {
+			if _, there := have[n]; !there {
+				fresh = append(fresh, n)
+			}
+		}
+		if len(fresh) > 0 {
+			old, err := c.Op.ReadSettings(ctx, fresh)
 			if err != nil {
 				return fmt.Errorf("the routing settings cannot be read: %w", err)
 			}
@@ -270,4 +276,18 @@ func (c *Cluster) CleanStore(ctx context.Context) error {
 		return nil // another task holds it; the janitor takes it later
 	}
 	return err
+}
+
+// Abandon is what the engine calls when a run ends in failure or is cancelled before the point of no return: when no server was installed yet (the state is none) the routing
+// settings that the run switched off are set back, so that a cancel before the first install leaves the cluster as it was. In the state mixed they stay off: the run is to be
+// finished or cancelled by the administrator, and a new run restores them.
+func (c *Cluster) Abandon(ctx context.Context) error {
+	st, _, err := c.Repo.State(ctx)
+	if err != nil {
+		return err
+	}
+	if st != "none" {
+		return nil
+	}
+	return c.RestoreRouting(ctx)
 }

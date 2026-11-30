@@ -55,7 +55,8 @@ type Repo interface {
 	PausePending(ctx context.Context) (bool, error)
 	ClearPause(ctx context.Context) error
 	// RoutingRecord returns the values of the routing settings that the upgrade found and switched off (name -> old value), empty when none is recorded.
-	// RecordRouting writes them once: when a record exists it changes nothing and returns false (first writer wins, so a second run after a cancel never reads the 'off' it set
+	// RecordRouting records the names that are not recorded yet, each once: a name that has a record keeps it (first writer wins, so a second run after a cancel never reads the
+	// 'off' it set itself as the old value), and a setting that a later release adds to the list is recorded beside the others. It returns whether it recorded any.
 	// itself as the old value). ClearRoutingRecord removes the record.
 	RoutingRecord(ctx context.Context) (map[string]string, error)
 	RecordRouting(ctx context.Context, old map[string]string) (bool, error)
@@ -127,14 +128,17 @@ func (m *MemRepo) RoutingRecord(context.Context) (map[string]string, error) {
 func (m *MemRepo) RecordRouting(_ context.Context, old map[string]string) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if len(m.routing) > 0 || len(old) == 0 {
-		return false, nil
+	if m.routing == nil {
+		m.routing = map[string]string{}
 	}
-	m.routing = map[string]string{}
+	any := false
 	for k, v := range old {
-		m.routing[k] = v
+		if _, there := m.routing[k]; !there {
+			m.routing[k] = v
+			any = true
+		}
 	}
-	return true, nil
+	return any, nil
 }
 
 func (m *MemRepo) ClearRoutingRecord(context.Context) error {
@@ -310,7 +314,7 @@ func (p PGRepo) RoutingRecord(ctx context.Context) (map[string]string, error) {
 	return out, rows.Err()
 }
 
-// RecordRouting writes the record only when there is none: the insert is one statement that selects nothing when a row exists, so two writers cannot both record.
+// RecordRouting records the names that have no record: one statement under the lock of the operations, so two writers cannot both record a name.
 func (p PGRepo) RecordRouting(ctx context.Context, old map[string]string) (bool, error) {
 	if len(old) == 0 {
 		return false, nil
@@ -322,7 +326,7 @@ func (p PGRepo) RecordRouting(ctx context.Context, old map[string]string) (bool,
 	tag, err := p.DB.Exec(ctx, `WITH l AS (SELECT kingres_cp.lock_operations())
 		INSERT INTO kingres_cp.upgrade_routing_record (name, old_value)
 		SELECT n, v FROM unnest($1::text[], $2::text[]) AS t(n, v), l
-		WHERE NOT EXISTS (SELECT 1 FROM kingres_cp.upgrade_routing_record)`, names, values)
+		ON CONFLICT (name) DO NOTHING`, names, values)
 	if err != nil {
 		return false, err
 	}

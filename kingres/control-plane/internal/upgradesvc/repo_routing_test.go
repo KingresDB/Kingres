@@ -25,12 +25,15 @@ func CheckRoutingRecord(t *testing.T, r upgradesvc.Repo) {
 	if ok, err := r.RecordRouting(ctx, first); err != nil || !ok {
 		t.Fatalf("the first record: %v %v", ok, err)
 	}
-	// the second writer finds the record and changes nothing: it would otherwise record the off that the first one set
-	if ok, err := r.RecordRouting(ctx, map[string]string{"enable_pushdown_a": "off", "other": "x"}); err != nil || ok {
-		t.Errorf("the second record: %v %v", ok, err)
+	// a name that has a record keeps it (the second writer would otherwise record the off that the first one set); a name that has none is recorded beside the others
+	if ok, err := r.RecordRouting(ctx, map[string]string{"enable_pushdown_a": "off"}); err != nil || ok {
+		t.Errorf("a name that is recorded was recorded again: %v %v", ok, err)
+	}
+	if ok, err := r.RecordRouting(ctx, map[string]string{"enable_pushdown_a": "off", "other": "x"}); err != nil || !ok {
+		t.Errorf("the new name: %v %v", ok, err)
 	}
 	got, err := r.RoutingRecord(ctx)
-	if err != nil || len(got) != 2 || got["enable_pushdown_a"] != "on" || got["enable_pushdown_b"] != "off" {
+	if err != nil || len(got) != 3 || got["enable_pushdown_a"] != "on" || got["enable_pushdown_b"] != "off" || got["other"] != "x" {
 		t.Errorf("the record is %v %v", got, err)
 	}
 	got["enable_pushdown_a"] = "changed" // a copy: the repository is not changed by the caller

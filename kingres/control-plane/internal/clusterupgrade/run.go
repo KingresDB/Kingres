@@ -69,6 +69,12 @@ func Definition(d Deps) task.Definition {
 		},
 		// A cancel that comes after the point of no return pauses the task instead of ending it (Committed); before it the cancel ends the run, and the REST
 		// layer decides what the cluster state is (it stays mixed once a server was installed). OnFail touches nothing.
+		// A run that ends before its first install puts back what its early steps changed (the routing settings); after the point of no return the engine runs nothing.
+		OnFail: func(ctx context.Context, _ task.Task) {
+			if a, ok := d.Cluster.(interface{ Abandon(context.Context) error }); ok {
+				_ = a.Abandon(ctx)
+			}
+		},
 		Committed:    committed,
 		CanceledNote: func(context.Context, task.Task) string { return committedCanceled },
 	}
