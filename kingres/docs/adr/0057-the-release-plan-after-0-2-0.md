@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # ADR 0057: The release plan after 0.2.0
 
-- Status: Accepted
+- Status: Accepted; its plan after 0.3.0 (decisions 3 and 4) is superseded by [ADR 0058](0058-release-0-4-0-carries-phases-22-23-24-and-17.md) (2026-11-30)
 - Date: 2026-11-30
 - Source in architecture.md: "Phase 16", "Phase 18", "Phase 19", "Phase 20", "Phases 21 to 24" and "Phase 17"; decided by the project owner on 2026-11-30 through the answers D6 (phase 16), L2 (phase 18), K-b and K-a (phase 21), C-f (phase 23), T-f (phase 24), the note on P17-T1 (phase 17) and the correction that phase 22 is the first item of the release after 0.3.0
 

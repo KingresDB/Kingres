@@ -99,3 +99,5 @@ phase 22 has no such repository.
 - **Outgoing first, then incoming; or live transfer before backup (T-f).** An early outgoing release, or earlier transfers while the missing backup stays the largest production gap. Not chosen.
 - **A patch of the PostgreSQL core so that a replication login can touch only its own slots.** It would remove the residual risk of push but breaks the rule of no core patch
   ([ADR 0001](0001-thin-fork-with-extensions.md)) and is not planned.
+
+Note of 2026-11-30 (ADR 0058): the release of this phase (T-f) is release 0.4.0: both directions together, after phase 22, and with phase 17 as the last item of 0.4.0 ([ADR 0058](0058-release-0-4-0-carries-phases-22-23-24-and-17.md)). The words "the release number is not named" above are replaced by that; no decision of this record changes.

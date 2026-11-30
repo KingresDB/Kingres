@@ -8,6 +8,40 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-11-30 (branch release-040): release 0.4.0 carries phases 22, 23, 24 and 17
+
+### What was done
+
+- **Phase 8** has no fixed release, by the owner's decision of the same day: it ships in the next release once all its increments are finished (ADR 0058, the status row, the roadmap paragraph on phase 8). The content of 0.3.0 is now stated in the phase 19 section, which still said it was undefined.
+- The project owner decided, on 2026-11-30, that release 0.4.0 carries phases 22, 23, 24 and 17: phase 22 first, then phases 23 and 24 (24 after 22, both directions together), and phase 17 last, run when all the phases are finished and before 0.4.0 is released. Recorded as the new Accepted [ADR 0058](adr/0058-release-0-4-0-carries-phases-22-23-24-and-17.md), which states the whole plan after 0.2.0: 0.2.1 carries phase 18 task 1, 0.3.0 carries phases 16, 19, 20 and 21, 0.4.0 carries phases 22, 23, 24 and 17.
+- [ADR 0057](adr/0057-the-release-plan-after-0-2-0.md) keeps its text; its status and its row in the index say that its plan after 0.3.0 is superseded by 0058. ADRs 0052, 0054, 0055 and 0056 got a dated note at the end where their text names the release.
+- `architecture.md` (the sections of phases 17, 21 to 24, 22, 23 and 24), the designs of phases 17, 22, 23 and 24 and the status rows 17, 22, 23 and 24 of `kingres/README.md` name release 0.4.0 and the order. Phase 17's design now says it runs at the end of 0.4.0 on 0.4.0's code.
+- The owner's earlier note on phase 17 ("at the end of all phases, in the last version") is read as: the last version is 0.4.0 and phase 17 runs at its end; "the main version is released" is read as: every other phase of 0.4.0 is finished.
+
+### How it was verified
+
+Documents only; nothing was built or run. Every statement of a release for phases 17, 22, 23 and 24 was searched for in the architecture, the designs, the ADRs and the README (the words 0.4.0, 0.3.0, next release, release after, last of all, no fixed release) and checked against the new plan; the relative links of the changed files were checked.
+
+### Needs-verification items
+
+None: no fact about code or about third-party tools was added.
+
+### Decisions and deviations
+
+- Phase 8 still has no release; none was invented.
+- The old internal version numbers of the control plane in `docs/reviews/` and `docs/design/control-plane-3.md` and `CHANGELOG.md` were not changed.
+- Phase 17's own decisions (4 GiB on the laptop, rented machines within the ceiling, regressions as findings the owner decides on) were not changed; a regression can hold 0.4.0 only if the owner says so.
+
+### Still open
+
+- 0.4.0 is a large release; its date depends on the slowest of its phases and on the machine time of phase 17's campaign (its design and ADR 0056).
+
+### Core patches
+
+None.
+
+---
+
 ## 2026-11-30 (branch owner-decisions-1130): the owner's decisions on the open questions of phases 16, 17, 18, 20, 21, 22, 23 and 24
 
 ### What was done

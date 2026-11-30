@@ -26,7 +26,7 @@ The owner answered the questions of this phase on 2026-11-30, and corrected one 
 | T-c | The versions PostgreSQL still maintains, **15 to 19**, on the other side in both directions, each tested both ways; an older server is refused with a message that says which versions are supported | sections 11, 19, 21 |
 | T-d | A structure change on the other server is **detected, the transfer stops and reports**; nothing is installed on the source and no freeze is asked | sections 11, 13 |
 | T-e | User-made publications and subscriptions are **watched, alert only**: foreign logical slots are listed with the WAL they hold, a warning above the limit, never dropped | sections 15, 18 |
-| T-f | **Both directions together**, in one release after phase 22 (phase 22 ships after release 0.3.0 as the first item of the next release; phase 24 follows it; the number of its release is not named) | sections 23, 24 |
+| T-f | **Both directions together**, in release 0.4.0 after phase 22 (phase 22 is the first item of 0.4.0, phase 23 and phase 24 follow it, and phase 17 is last; [ADR 0058](../adr/0058-release-0-4-0-carries-phases-22-23-24-and-17.md)) | sections 23, 24 |
 | T-g | Failover-safe slots are **off by default** and an administrator can switch them on, which prepares the standbys of every group one at a time with a reload and never a restart | sections 7, 15 |
 | T-h | A bucket move, split, rebalance, schema move or removal of a server on a database with an outgoing transfer is **refused, with a way to end the transfer** (a confirmation ends the transfer and the operation goes on); the automatic rebalance skips the database | sections 8, 15 |
 | T-i | **Pull is not offered until push exists.** No person outside the cluster is handed a login that PostgreSQL cannot narrow to its own stream; in push `kingresd` connects to the target itself | sections 1, 4, 12, 18, 23 |
@@ -108,7 +108,7 @@ switches `liveTransfer.enabled` on:
 | T-c | The versions of the other side: **15 to 19 in both directions** (decided) | sections 11, 12, 19 |
 | T-d | Structure changes on the source: **detected, stopped and reported** (decided); the source is never required to freeze | sections 11, 12 |
 | T-e | User publications and subscriptions: **not restricted; watched, with alerts only** (decided) | sections 15, 18 |
-| T-f | The release: **both directions together, after phase 22** (decided) | section 23 |
+| T-f | The release: **both directions together, in release 0.4.0 after phase 22** (decided; [ADR 0058](../adr/0058-release-0-4-0-carries-phases-22-23-24-and-17.md)) | section 23 |
 | T-g | Whether the slots of an outgoing transfer follow a failover (a cluster setting that changes the settings of the standbys): **off by default, an administrator can switch it on** (decided) | sections 7, 15 |
 | T-h | What an outgoing transfer does to bucket moves and rebalances: **refused, with a way to end the transfer** (decided) | sections 8, 15 |
 | T-i | Whether a `REPLICATION` credential that can drop, advance and create any slot of the group may be handed to another server's administrator: **no; pull is not offered until push exists** (decided) | sections 4, 12, 18 |
@@ -996,7 +996,7 @@ Numbers are provisional until measured; a result is written into this document a
 
 Each step ends with what it delivers and how it is verified. The REST contract revision (0.NN.0) and the migration (00NN) are **taken at the merge**, in turn with phases 19, 20 and the others that add to both (21 to 23 also add operations): this phase writes its contract part and its migration against the last revision on the branch when it merges, never against a number written here, and adds only; a conflict is a rebase, not a renumbering of the others.
 
-**The release (T-f, decided 2026-11-30).** Both directions ship **together**, in one release after phase 22: release 0.2.1 carries phase 18 task 1; 0.3.0 carries phases 16, 19, 20 and 21; phase 22 is the first item of the release after 0.3.0 (0.4.0 unless the owner names another); phase 23 follows 0.3.0; phase 24 follows phase 22, and the number of its release is not named. Inside the phase the build order is free of that: the outgoing side is built first (push, step 5) because it is the smaller, but nothing of it is released alone, and phase 17 comes last of all. Pull (step 9) is built after push and the incoming direction; whether it is part of this release is not decided (section 24).
+**The release (T-f, decided 2026-11-30).** Both directions ship **together**, in release 0.4.0 after phase 22: release 0.2.1 carries phase 18 task 1; 0.3.0 carries phases 16, 19, 20 and 21; 0.4.0 carries phases 22, 23, 24 and 17, in this order ([ADR 0058](../adr/0058-release-0-4-0-carries-phases-22-23-24-and-17.md)); phase 24 follows phase 22. Inside the phase the build order is free of that: the outgoing side is built first (push, step 5) because it is the smaller, but nothing of it is released alone, and phase 17 is the last item of 0.4.0. Pull (step 9) is built after push and the incoming direction; whether it is part of this release is not decided (section 24).
 
 | # | Step | Delivers | Verified by |
 |---|---|---|---|

@@ -42,7 +42,7 @@ the table says where each decision applies. The design below builds these decisi
 | **C-c** | A clone, a clone from a snapshot and a going back are refused for any database that has the ledger extension, an empty ledger included. Taking a snapshot stays allowed. | 7.4, 13.2 |
 | **C-d** | **The administrator chooses at each going back**: `swap` (swap names, keep the old state, the chosen snapshot is consumed) or `copy` (copy the snapshot into place, the snapshot stays). No default and no setting chooses for them. | 13 (all), 17, 20, 21, 26 |
 | **C-e** | Table snapshots ship in the same release as database snapshots, for ordinary, reference and distributed tables; partitioned and columnar tables follow when T18 passes. | 14, 27 |
-| **C-f** | The release after 0.3.0 (phase 22 comes first in that line of releases). | 27 |
+| **C-f** | Release 0.4.0, after phase 22 (the first item of 0.4.0); phase 24 follows, and phase 17 is last ([ADR 0058](../adr/0058-release-0-4-0-carries-phases-22-23-24-and-17.md)). | 27 |
 | **C-g** | A structure-only clone is a copy, then emptied, with a size limit (`clone.templateMaxBytes`, 10 GiB); above it the console offers a clone from a snapshot. | 6, 11 |
 | **C-i** | A running clone, snapshot or going back and a rebalance or a change of servers hold each other back; a failover is never held back and stops the copy. | 5.4 |
 | **C-j** | **The kept state never expires by itself.** No default expiry for a `beforeGoBack` snapshot. The limits that remain: the count per database, the share of the disk, the free space after the worst case. | 6, 12.4, 13, 22 |
@@ -1520,7 +1520,7 @@ file system that shares blocks (XFS with reflink, or Btrfs) in scratch loop file
     guide, the wiki, `CHANGELOG`, the kingres-cli reference. Verified by the documentation checks of `dev/documentation.md`.
 16. **The release gate**: T1 to T31 on both majors; the cluster tests with the parts on and off; the upgrade test.
 
-**The release (C-f).** The phase ships in the release after 0.3.0. Phase 22 is the first item of that line of releases (0.4.0 unless the owner names another number) and this phase follows it; the shared code of step 4 is refactored once, early, by whichever of the phases 22, 23 and 24 comes first. Table snapshots are in the same release as the database snapshots (C-e); if their tests are not finished when the database parts are, the owner's wish (one release) is held and the release waits for them, except that partitioned and columnar tables may follow in the next one.
+**The release (C-f).** The phase ships in release 0.4.0 ([ADR 0058](../adr/0058-release-0-4-0-carries-phases-22-23-24-and-17.md)). Phase 22 is the first item of 0.4.0 and this phase follows it; phase 24 follows phase 22, and phase 17 is the last item, run before 0.4.0 is released; the shared code of step 4 is refactored once, early, by whichever of the phases 22, 23 and 24 comes first. Table snapshots are in the same release as the database snapshots (C-e); if their tests are not finished when the database parts are, the owner's wish (one release) is held and the release waits for them, except that partitioned and columnar tables may follow in the next one.
 
 **Taking turns.** The contract revision number (0.NN.0), the migration number (00NN), the ADR numbers, the rows of the task-kind table of `api/README.md`, the audit enum and the
 alert-kind enum are shared with phases 19 to 22 and 24: each phase takes the next free number **at its merge** and rebases its schema additions; no step above is blocked by
