@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) 2026 RooyeKhat Media Co
+// Copyright (c) 2026, RooyeKhat Media Co
 
 package clusterupgrade
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/helperclient"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
 
@@ -583,5 +585,89 @@ func TestAPauseRequestStopsTheRunAtAStepBoundary(t *testing.T) {
 	}
 	if f.count("Preflight") != 1 || f.count("Install 10.0.0.1") != 1 {
 		t.Errorf("%v", f.calls())
+	}
+}
+
+// M2 of the review: a mark that cannot be read is not "not stopped". A server whose kingresd does not answer (the state of a server whose service the operator stopped) is
+// not installed: the run pauses with the reason and nothing is changed.
+func TestAServerThatCannotBeReadIsNotInstalled(t *testing.T) {
+	for name, set := range map[string]func(f *fake){
+		"an error":      func(f *fake) { f.observeErr = map[string]error{"10.0.0.2": errors.New("connection refused")} },
+		"not reachable": func(f *fake) { f.health["10.0.0.2"] = []Health{{Reachable: false}} },
+	} {
+		f := newFake("10.0.0.1", "10.0.0.2", "10.0.0.3")
+		set(f)
+		r := newRig(t, f, nil)
+		got := r.run()
+		if got.State != task.Paused || !strings.Contains(got.Detail, "10.0.0.2") || !strings.Contains(got.Detail, "Nothing was installed") {
+			t.Fatalf("%s: %s %q", name, got.State, got.Detail)
+		}
+		if f.count("Install 10.0.0.2") != 0 || f.count("Install 10.0.0.3") != 0 {
+			t.Errorf("%s: a server that cannot be read was installed: %v", name, f.calls())
+		}
+	}
+}
+
+// L8 of the review: the pause for a leader that moved is decided by the mark of the task: a later pause or a message that replaces the detail does not bring it back, and
+// a resume that goes on to the next server is not stopped for the one before.
+func TestTheLeaderPauseIsOnceEvenWhenTheDetailChanges(t *testing.T) {
+	f := newFake("10.0.0.1", "10.0.0.2", "10.0.0.3")
+	f.leader = "10.0.0.2"
+	// the server before it does not come back at the first look: a pause with another detail comes first
+	r := newRig(t, f, nil)
+	if got := r.run(); got.State != task.Paused || !strings.Contains(got.Detail, "manager leader") {
+		t.Fatalf("%s %q", got.State, got.Detail)
+	}
+	if got := r.get(); got.Mark != "leader-ok:1" {
+		t.Errorf("mark %q", got.Mark)
+	}
+	f.health["10.0.0.2"] = []Health{{Reachable: true, InstancesRunning: true, VersionIsTarget: false, StandbysInSync: true, LeasesHeld: true, Detail: "still the old version"}, ready()}
+	r.resume()
+	got := r.run()
+	// the wait for the leader's server pauses (a timeout) with another detail; a resume must not pause for the leader again
+	if got.State == task.Paused && strings.Contains(got.Detail, "manager leader") {
+		t.Fatalf("paused for the leader twice: %q", got.Detail)
+	}
+	for got.State == task.Paused {
+		f.health["10.0.0.2"] = []Health{ready()}
+		r.resume()
+		got = r.run()
+		if strings.Contains(got.Detail, "manager leader") {
+			t.Fatalf("paused for the leader again: %q", got.Detail)
+		}
+	}
+	if got.State != task.Done {
+		t.Fatalf("%s %+v", got.State, got.Error)
+	}
+}
+
+// L7 of the review: a refusal in the type of the client of the helper is a refusal: an E_HASH ends the run with its own code, an E_BUSY is waited for.
+func TestARefusalOfTheHelperClientIsARefusal(t *testing.T) {
+	f := newFake()
+	f.verifyErrs["10.0.0.1"] = []error{fmt.Errorf("asking the helper: %w", &helperclient.Error{Server: "10.0.0.1", Code: CodeHash, Message: "x"})}
+	got := newRig(t, f, nil).run()
+	if got.State != task.Failed || got.Error.Code != CodeHashMismatch {
+		t.Fatalf("%s %+v", got.State, got.Error)
+	}
+	f = newFake()
+	f.verifyErrs["10.0.0.1"] = []error{&helperclient.Error{Server: "10.0.0.1", Code: CodeBusy, Message: "copying"}}
+	if got := newRig(t, f, nil).run(); got.State != task.Done {
+		t.Fatalf("a busy helper of the client type: %s %+v", got.State, got.Error)
+	}
+}
+
+// L9 of the review: a system database that cannot be migrated now is a wait, not the end of a cluster that is installed and mixed.
+func TestAMigrationThatCannotRunPausesTheRun(t *testing.T) {
+	f := newFake()
+	f.migErr = errors.New("no primary for group 0")
+	r := newRig(t, f, nil)
+	got := r.run()
+	if got.State != task.Paused || !strings.Contains(got.Detail, "no primary for group 0") || got.Mark != "" {
+		t.Fatalf("%s %q mark %q", got.State, got.Detail, got.Mark)
+	}
+	f.migErr = nil
+	r.resume()
+	if got := r.run(); got.State != task.Done || f.count("Install 10.0.0.1") != 1 {
+		t.Fatalf("%s %+v %v", got.State, got.Error, f.calls())
 	}
 }

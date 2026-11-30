@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) 2026 RooyeKhat Media Co
+// Copyright (c) 2026, RooyeKhat Media Co
 
 package clusterupgrade
 
@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
@@ -222,9 +223,15 @@ func (r *run) install(ctx context.Context, env *task.Env, position int, s Server
 		return err
 	}
 	// A server that is stopped on purpose is not started, and not upgraded behind the operator's back: the run waits for the operator.
+	// A mark that cannot be read is not "not stopped": a server whose service the operator stopped answers nothing, which is exactly when this must not go on.
 	h, herr := r.d.Cluster.Observe(ctx, s)
-	if herr == nil && h.StoppedOnPurpose {
+	switch {
+	case herr != nil:
+		return task.Pause(fmt.Sprintf("cannot read whether server %s was stopped on purpose (%v). Nothing was installed. Resume when the server answers.", s.ID, herr))
+	case h.StoppedOnPurpose:
 		return task.Pause(fmt.Sprintf("server %s is stopped on purpose. An upgrade does not start it. Start it, then resume the run.", s.ID))
+	case !h.Reachable:
+		return task.Pause(fmt.Sprintf("server %s does not answer, so it is not known whether it was stopped on purpose. Nothing was installed. Resume when it answers.", s.ID))
 	}
 	if err := r.d.Cluster.MarkMixed(ctx, r.in.Version); err != nil {
 		return fmt.Errorf("recording the state of the cluster: %w", err)
@@ -299,7 +306,8 @@ func (r *run) wait(ctx context.Context, env *task.Env, s Server) error {
 func (r *run) migrate(ctx context.Context, env *task.Env) error {
 	v, err := r.d.Cluster.MigrateSystem(ctx)
 	if err != nil {
-		return fmt.Errorf("migrating the system database: %w", err)
+		// A failover of group 0 or a primary that is not there yet is a wait, not the end of a cluster that is fully installed and mixed: the run pauses and the step runs again.
+		return task.Pause(fmt.Sprintf("the system database could not be migrated (%v). Nothing else was changed. Resume to try again.", err))
 	}
 	if v != r.in.SysdbVersion {
 		return fail(CodeSchemaMismatch, "the system database is at schema version %d after the migration, the release needs %d", v, r.in.SysdbVersion)
@@ -307,7 +315,7 @@ func (r *run) migrate(ctx context.Context, env *task.Env) error {
 	return nil
 }
 
-// extensions marks the point of no return and updates the extensions. The mark is written immediately before the first ALTER EXTENSION, in the same step, and read back;
+// extensions marks the point of no return and updates the extensions. The mark is written immediately before the first ALTER EXTENSION, in the same step, and Env.SetMark reads it back and fails if the store does not hold it;
 // from then on the engine never fails or cancels the task (Committed). A resume finds the mark and goes on: the update is idempotent.
 func (r *run) extensions(ctx context.Context, env *task.Env) error {
 	if !strings.HasPrefix(env.Task.Mark, markCommittedPrefix) {
@@ -374,9 +382,13 @@ func (r *run) leaderOrder(ctx context.Context, env *task.Env, position int, s Se
 			later = true
 		}
 	}
-	marker := "leader-on-" + s.ID
-	if !later || strings.Contains(env.Task.Detail, marker) {
+	// The decision is in the mark of the task, not in the detail: a later pause or a message of a step replaces the detail, and a position is a number, so no id is a prefix of another.
+	marker := "leader-ok:" + strconv.Itoa(position)
+	if !later || env.Task.Mark == marker {
 		return nil
 	}
-	return task.Pause(fmt.Sprintf("%s: the manager leader is now on server %s, which is installed before the servers that follow it (a failover moved it after the run began). Its restart ends this run's process and a new leader takes the run over. Resume to go on, or move the leader first.", marker, s.ID))
+	if err := env.SetMark(ctx, marker); err != nil {
+		return fmt.Errorf("recording that the leader was told about: %w", err)
+	}
+	return task.Pause(fmt.Sprintf("the manager leader is now on server %s, which is installed before the servers that follow it (a failover moved it after the run began). Its restart ends this run's process and a new leader takes the run over. Resume to go on, or move the leader first.", s.ID))
 }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) 2026 RooyeKhat Media Co
+// Copyright (c) 2026, RooyeKhat Media Co
 
 // Package clusterupgrade is the task `cluster.upgrade` of phase 19: the run that upgrades every server of a cluster, one at a time, through the root helper of each
 // server, and then migrates the system database and updates the extensions (design `cluster-upgrade-phase19.md`, section 9; ADR 0038 and 0039).

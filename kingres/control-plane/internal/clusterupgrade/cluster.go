@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) 2026 RooyeKhat Media Co
+// Copyright (c) 2026, RooyeKhat Media Co
 
 package clusterupgrade
 
@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/helperclient"
 )
 
 // Check is one line of the preflight (P1 to P14 of the design).
@@ -214,10 +216,16 @@ func fail(code, format string, a ...any) error {
 }
 
 // asHelper extracts a HelperError from an error chain.
+// asHelper extracts a refusal of a helper from an error chain: the type of this package, and the one of the client of the helper (a refusal that the adapter did not translate is
+// still a refusal, never a transport error: an E_HASH must not be read as "the call broke").
 func asHelper(err error) (*HelperError, bool) {
 	var he *HelperError
 	if errors.As(err, &he) {
 		return he, true
+	}
+	var hc *helperclient.Error
+	if errors.As(err, &hc) {
+		return &HelperError{Server: hc.Server, Code: hc.Code, Msg: hc.Message}, true
 	}
 	return nil, false
 }

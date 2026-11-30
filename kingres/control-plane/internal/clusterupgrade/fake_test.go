@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) 2026 RooyeKhat Media Co
+// Copyright (c) 2026, RooyeKhat Media Co
 
 package clusterupgrade
 
@@ -41,10 +41,11 @@ type fake struct {
 	display bool
 	finalErr,
 	routingErr error
-	leader string // the server of the manager leader now; leaderAfter changes it after n asks
-	mixed  bool
-	pause  bool
-	target string
+	leader     string // the server of the manager leader now; leaderAfter changes it after n asks
+	mixed      bool
+	pause      bool
+	observeErr map[string]error
+	target     string
 }
 
 func newFake(servers ...string) *fake {
@@ -192,6 +193,9 @@ func (f *fake) Observe(_ context.Context, s Server) (Health, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.log = append(f.log, "Observe "+s.ID)
+	if err := f.observeErr[s.ID]; err != nil {
+		return Health{}, err
+	}
 	q := f.health[s.ID]
 	if len(q) == 0 {
 		return ready(), nil
