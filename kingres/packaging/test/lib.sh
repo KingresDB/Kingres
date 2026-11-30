@@ -17,6 +17,14 @@
 passed=0
 failed=0
 known=0
+summary_printed=0
+early_where=""
+
+# Where the last command that failed under set -e was (set -E lets the trap
+# reach functions and subshells); finish_check names it when a script ends
+# before its summary.
+set -E
+trap 'early_where="${BASH_SOURCE[0]##*/}:${LINENO}: ${BASH_COMMAND}"' ERR
 
 note() { printf '\n--- %s\n' "$*"; }
 
@@ -55,6 +63,7 @@ check_eq() {
 }
 
 summary() {
+    summary_printed=1
     printf '\n%s passed, %s failed\n' "${passed}" "${failed}"
     [ "${known}" -eq 0 ] || printf '%s known failures (documented defects, not counted as failed)\n' "${known}"
     [ "${failed}" -eq 0 ]
@@ -241,4 +250,19 @@ check_licence_files() {
     check "${p}: the copyright file no longer puts kingresd under the PostgreSQL License" "$@" sh -c \
         "! sed -n '/^Files: opt\/kingres\/bin\/kingresd/,/^$/p' ${doc}/copyright | grep -q '^License: PostgreSQL'"
     check "${p}: the lists of third-party modules are there" "$@" sh -c "test -s ${doc}/DEPENDENCIES.control-plane.md && test -s ${doc}/DEPENDENCIES.web.md"
+}
+
+# finish_check: call it first in the EXIT trap of every test script (it keeps
+# the exit status).  A script that ends before its own summary (a command that
+# failed under set -e, an interrupt) still prints the counts so far and why it
+# ended, so that a run never ends without a summary line.
+finish_check() {
+    local rc=$?
+    [ "${summary_printed}" -eq 0 ] || return "${rc}"
+    summary_printed=1
+    printf '\nRUN ENDED EARLY (exit status %s)' "${rc}"
+    [ -z "${early_where}" ] || printf ' after a failing command at %s' "${early_where}"
+    printf '\n%s passed, %s failed\n' "${passed}" "${failed}"
+    [ "${known}" -eq 0 ] || printf '%s known failures (documented defects, not counted as failed)\n' "${known}"
+    return "${rc}"
 }

@@ -92,6 +92,7 @@ x() { docker exec "${name}" "$@"; }
 sh_() { docker exec "${name}" bash -c "$1" "${@:2}"; }
 
 cleanup() {
+    finish_check
     if [ "${keep}" -eq 0 ]; then docker rm -f "${name}" >/dev/null 2>&1 || true; fi
     rm -rf "${tmp}"
 }
@@ -137,7 +138,7 @@ if x apt-get install -y --no-install-recommends /tmp/kingres.deb >"${tmp}/instal
     pass "apt-get install of the package"
 else
     fail "apt-get install of the package"
-    tail -30 "${tmp}/install.log"
+    tail -30 "${tmp}/install.log" || true
 fi
 grep -A8 'KingresDB is installed' "${tmp}/install.log" || true
 
@@ -182,7 +183,7 @@ node_down=0
 if ! x curl -fsS http://127.0.0.1:8091/api/v1/readyz >/dev/null 2>&1; then
     node_down=1
     echo "info: the service does not answer; its journal:"
-    x journalctl -u kingres --no-pager -n 12 2>&1 | cut -c1-240
+    x journalctl -u kingres --no-pager -n 12 2>&1 | cut -c1-240 || true
 fi
 
 note "command-line names and the distribution's names"
@@ -369,7 +370,7 @@ else
         pass "apt-get install of the package of the other major fails"
     fi
     # (--allow-downgrades: without it apt itself refuses a downgrade from 19 to 18 before the package is looked at)
-    echo "--- what apt printed:"; grep -v '^$' "${tmp}/other-install.log" | tail -14
+    echo "--- what apt printed:"; grep -v '^$' "${tmp}/other-install.log" | tail -14 || true
     check "the message says what was refused and why" refused "${tmp}/other-install.log"
     check "the message names the installed version" grep -q "Version ${cur_version}" "${tmp}/other-install.log"
     check_eq "installed version is unchanged" "${cur_version}" "$(x dpkg-query -W -f '${Version}' kingres)"
@@ -462,7 +463,7 @@ if [ "${no_other}" -eq 0 ]; then
         pass "apt-get install of the other major after the purge"
     else
         fail "apt-get install of the other major after the purge"
-        tail -20 "${tmp}/other-clean.log"
+        tail -20 "${tmp}/other-clean.log" || true
     fi
     check_eq "installed version is the other major" "${other_major}" \
         "$(x dpkg-query -W -f '${Version}' kingres | sed -n 's/^[0-9.]*+pg\([0-9][0-9]*\)-.*/\1/p')"
@@ -471,7 +472,7 @@ if [ "${no_other}" -eq 0 ]; then
     wait_ready
     if ! x curl -fsS http://127.0.0.1:8091/api/v1/readyz >/dev/null 2>&1; then
         echo "info: the service of the other major did not come up; its journal:"
-        x journalctl -u kingres --no-pager -n 25 2>&1 | cut -c1-220
+        x journalctl -u kingres --no-pager -n 25 2>&1 | cut -c1-220 || true
     fi
     check_eq "setup state" uninitialized \
         "$(x curl -fsS http://127.0.0.1:8091/api/v1/setup/state | sed -n 's/^{"state":"\([a-z]*\)".*/\1/p')"
