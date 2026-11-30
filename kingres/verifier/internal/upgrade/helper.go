@@ -39,6 +39,9 @@ const (
 // MaxSetFiles is the most files in one request: the main package and the optional packages (kingres-plpython, -plperl, -jit, -dev: four).
 const MaxSetFiles = 8
 
+// MaxRequestFiles is the most descriptors of one request: the files of the set and, for a verify only, the upgrade manifest of the release (ADR 0039).
+const MaxRequestFiles = MaxSetFiles + 1
+
 // Request is what the unprivileged service sends. Every field is checked; there is no field that names a path, a program or an argument of a package
 // manager. The package files themselves are not in the request: they are file descriptors that come with it, one for each name of Files, in the
 // same order (wire_linux.go).
@@ -329,6 +332,7 @@ type plan struct {
 	entries  []release.Entry // the signed line of each file
 	main     Pkg
 	inv      Inventory
+	sums     []release.Entry // every line of the signed sums (the manifest of a verify is looked up here)
 	signedBy []string
 }
 
@@ -398,6 +402,7 @@ func (h *Helper) prepare(ctx context.Context, req *Request, afterSums func(*plan
 	case err != nil:
 		return nil, refuse(CodeSums, "the sums file is not well formed")
 	}
+	p.sums = entries
 	for _, k := range signers {
 		p.signedBy = append(p.signedBy, Fingerprint(k))
 	}
@@ -455,6 +460,17 @@ func (p *plan) hashes() string {
 
 func (h *Helper) pkg(ctx context.Context, req *Request, files []*os.File, a *auditLine) *Response {
 	install := req.Op == OpInstall
+	// A verify may carry the upgrade manifest of the release as its last file: it is checked against the signed sums and read as the control plane will read it, and it is
+	// never installed. The names of the packages go through the checks of a set as before.
+	var manName string
+	var manFile *os.File
+	if !install && len(req.Files) > 1 && len(files) == len(req.Files) && manifestNameRE.MatchString(req.Files[len(req.Files)-1]) {
+		manName, manFile = req.Files[len(req.Files)-1], files[len(files)-1]
+		r2 := *req
+		r2.Files = req.Files[:len(req.Files)-1]
+		req = &r2
+		files = files[:len(files)-1]
+	}
 	if len(req.Files) == 0 || len(files) != len(req.Files) || req.Key != "" || len(req.Endorsement) != 0 || len(req.Statement) != 0 || req.Fingerprint != "" {
 		return refuse(CodeRequest, "verify and install take one file descriptor for each name of the set, the sums and the note, and nothing else")
 	}
@@ -513,6 +529,11 @@ func (h *Helper) pkg(ctx context.Context, req *Request, files []*os.File, a *aud
 	}
 	resp = &Response{Installed: p.inv.Text(), Candidate: setText(p.cands), SignedBy: p.signedBy}
 	if !install {
+		if manFile != nil {
+			if r := h.checkManifest(manName, manFile, p); r != nil {
+				return r
+			}
+		}
 		err := withDeadline(h.c.CopyTimeout(total), func() error {
 			for i, f := range files {
 				sum, _, err := CopyHash(io.Discard, f, sizes[i])
@@ -1169,3 +1190,42 @@ func readCount(p string) int {
 
 // Hash is a helper of the tests and the command: the SHA-256 of b in hex.
 func Hash(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
+
+// manifestNameRE is the name of the upgrade manifest of a release: kingres-upgrade-<version>.json.
+var manifestNameRE = regexp.MustCompile(`^kingres-upgrade-(?:0|[1-9][0-9]{0,3})\.(?:0|[1-9][0-9]{0,3})\.(?:0|[1-9][0-9]{0,3})\.json$`)
+
+// checkManifest checks the upgrade manifest that came with a verify: the signed sums list its name, its bytes are the listed ones, it reads as a manifest of format 1, and
+// its version is the version of the packages of the set and of its own name. It installs nothing and keeps nothing.
+func (h *Helper) checkManifest(name string, f *os.File, p *plan) *Response {
+	e, ok := release.Find(p.sums, name)
+	if !ok {
+		return refuse(CodeNotListed, "the manifest is not listed in the signed sums")
+	}
+	fi, err := h.c.Stat(f)
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() == 0 {
+		return refuse(CodeFile, "the manifest is not a regular file, or it is empty")
+	}
+	if fi.Size() > MaxManifest {
+		return refuse(CodeTooLarge, "the manifest is larger than the limit")
+	}
+	var data []byte
+	err = withDeadline(h.c.CopyTimeout(fi.Size()), func() error {
+		var rerr error
+		data, rerr = io.ReadAll(io.LimitReader(f, MaxManifest+1))
+		return rerr
+	}, func() { f.Close() })
+	if r := h.copyFailure(err); r != nil {
+		return r
+	}
+	if int64(len(data)) != fi.Size() || sha256.Sum256(data) != e.Hash {
+		return refuse(CodeHash, "the SHA-256 of the manifest is not the one in the signed sums")
+	}
+	m, err := ParseManifest(data)
+	if err != nil {
+		return refuse(CodeMetadata, "the manifest does not read: "+cleanLine(err.Error()))
+	}
+	if name != ManifestName(m.Version) || m.Version != p.main.Version.String() {
+		return refuse(CodeMetadata, "the version of the manifest is not the version of its name and of the packages")
+	}
+	return nil
+}

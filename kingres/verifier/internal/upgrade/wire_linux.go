@@ -30,7 +30,7 @@ const (
 	// long and no longer (review M6).
 	FirstByteTimeout = 3 * time.Second
 	// maxFDs is the most descriptors that come with a request: one for each file of the largest set.
-	maxFDs = MaxSetFiles
+	maxFDs = MaxRequestFiles
 )
 
 // listenFD is the descriptor that systemd passes (LISTEN_FDS=1); for a socket unit with Accept=yes it is the connection.

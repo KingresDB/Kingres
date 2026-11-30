@@ -19,7 +19,7 @@ One connection to the Unix socket `/run/kingres-upgrade/helper.sock` is one requ
 | Operation | Takes | Does |
 |---|---|---|
 | `status` | optionally a request key | Reads the installed packages, the key set, the state of a request and of an interrupted install. Changes nothing. |
-| `verify` | descriptors, `files`, `sums`, `note` | All the checks of an install, then the SHA-256 of each file; installs nothing. |
+| `verify` | descriptors, `files`, `sums`, `note` | All the checks of an install, then the SHA-256 of each file; installs nothing. A verify may name the upgrade manifest of the release (`kingres-upgrade-<version>.json`) as its last file (one more descriptor, nine at most): the sums must list it, its bytes must be the listed ones, it must read as a manifest of format 1 and carry the version of the packages (`E_NOT_LISTED`, `E_HASH`, `E_METADATA`); an install never takes it. |
 | `install` | the same and a `request_key` | The checks, a private copy of the files, the checks of the copy, a dry run, one install command for the set, a check of the result. |
 | `key-add` | `key`, `endorsement` | Adds a key that a trusted key that is not retired has endorsed (a signed statement, valid today). |
 | `key-retire` | `fingerprint`, `statement` | Retires a key on the strength of a retirement statement of the project, signed by **another** trusted key. Without a statement a key is retired locally, by root. |
