@@ -202,7 +202,7 @@ printf '%s\n' "${keystring}" >"${repo}/kingres/packaging/release-keys/${keyfp}.k
 cat >"${repo}/kingres/packaging/release/upgrade-manifest.in.json" <<'JSON'
 {
   "min_from": "0.0.1",
-  "packages": {"pg18": {"deb": {"system": ["libssl3"]}}},
+  "packages": {"pg18": {"deb-amd64": {"system": ["libssl3"]}}},
   "extensions": {"kingres_shard": {"default_version": "0.10", "updates_from": "0.1"}},
   "routing_settings": ["kingres.routing"],
   "conffile_changes": {"removed": [], "renamed": {}, "new_mandatory": []},
@@ -666,7 +666,7 @@ check "without images the build gets no extension tree" bash -c "grep -q '^build
 note "which platforms build the third-party extensions"
 skip="${pkg}/extensions/skip-platform.sh"
 reg="${run}/skip-registry.yaml"
-printf '    files:\n      - {major: 18, path: "$extdir/x/x.so", sha256: "%064d"}\n      - {major: 18, path: "$extdir/x/x.so", sha256: "%064d", platform: "el9"}\n' 0 1 >"${reg}"
+printf '    files:\n      - {major: 18, path: "$extdir/x/x.so", sha256: "%064d"}\n      - {major: 18, path: "$extdir/x/x.so", sha256: "%064d", platform: "el9-amd64"}\n' 0 1 >"${reg}"
 check "the default platform builds them" bash -c "! '${skip}' ubuntu2404-amd64 '${reg}'"
 check "a platform that has a set builds them" bash -c "! '${skip}' el9 '${reg}'"
 check "a platform without a set builds none" "${skip}" el10 "${reg}"
@@ -680,13 +680,13 @@ entries:
   - name: vector
     files:
       - {major: 18, path: "$extdir/pgvector/vector.so", sha256: "aa"}
-      - {major: 18, path: "$extdir/pgvector/vector.so", sha256: "bb", platform: "el9"}
+      - {major: 18, path: "$extdir/pgvector/vector.so", sha256: "bb", platform: "el9-amd64"}
       - {major: 19, path: "$extdir/pgvector/vector.so", sha256: "cc", platform: el9}
       - {major: 18, path: "$extdir/pgvector/vector.so", sha256: "dd", platform: "el10"}
   - name: pgaudit
     files:
       - {major: 18, path: "$extdir/pgaudit/pgaudit.so", sha256: "ee", platform: el9}
-      - {major: 19, path: "$extdir/pgaudit/pgaudit.so", sha256: "ff", platform: "el9"}
+      - {major: 19, path: "$extdir/pgaudit/pgaudit.so", sha256: "ff", platform: "el9-amd64"}
 REG
 check "a platform spelled with quotes is a set" "${ps}" has "${reg2}" el10
 check "a platform spelled without quotes is a set" "${ps}" has "${reg2}" el9

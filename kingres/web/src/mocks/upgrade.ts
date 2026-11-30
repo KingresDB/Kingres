@@ -68,7 +68,7 @@ function status(s: MockState): S['UpgradeStatus'] {
       serverId: x.id,
       name: x.id,
       version: '0.2.0',
-      platform: 'debian-amd64',
+      platform: 'deb-amd64',
       packages: ['kingres-pg18 0.2.0'],
       helperVersion: '0.2.0',
       helperPresent: true,

@@ -36,7 +36,7 @@ const MaxFilesPerServer = 8
 type Server struct {
 	// ID is the server id of the cluster (an address, as everywhere in the contract).
 	ID string `json:"id"`
-	// Platform is the distribution family and architecture ("debian-amd64"); the files of the set belong to it.
+	// Platform is the key of the upgrade manifest for this server: the distribution family and the architecture ("deb-amd64", "el9-amd64", "fc45-amd64"); the files of the set are what the manifest lists under it.
 	Platform string `json:"platform"`
 	// Files are the names of the files of the set, as they are in the store (at most MaxFilesPerServer).
 	Files []string `json:"files"`

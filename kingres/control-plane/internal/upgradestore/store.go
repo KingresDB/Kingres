@@ -418,8 +418,8 @@ func ParseManifest(data []byte) (Manifest, error) {
 	if err := dec.Decode(&m); err != nil || dec.More() {
 		return Manifest{}, fmt.Errorf("the manifest does not read: %v", err)
 	}
-	if !versionRE.MatchString(m.Version) || !versionRE.MatchString(m.MinFrom) || m.SysdbVersion < 1 || len(m.Packages) == 0 {
-		return Manifest{}, errors.New("the manifest lacks a version, a lowest version, a schema version or the packages")
+	if err := m.Validate(); err != nil {
+		return Manifest{}, err
 	}
 	return m, nil
 }

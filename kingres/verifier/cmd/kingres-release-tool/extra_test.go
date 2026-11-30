@@ -212,7 +212,7 @@ func TestKeysCheck(t *testing.T) {
 
 const mIn = `{
   "min_from": "0.2.0",
-  "packages": {"pg18": {"deb": {"system": ["libssl3"]}}},
+  "packages": {"pg18": {"deb-amd64": {"system": ["libssl3"]}}},
   "extensions": {"kingres_shard": {"default_version": "0.12", "updates_from": "0.9"}},
   "routing_settings": ["kingres.shard_routing"],
   "conffile_changes": {"removed": [], "renamed": {}, "new_mandatory": []},
@@ -255,8 +255,8 @@ func TestManifestBuildAndVerify(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	deb := m.Packages["pg18"]["deb"]
-	if deb.Main != "kingres_0.3.0+pg18-1_amd64.deb" || len(deb.Optional) != 1 || deb.System[0] != "libssl3" || m.Packages["pg19"]["el9"].Main == "" || m.SysdbVersion != 61 {
+	deb := m.Packages["pg18"]["deb-amd64"]
+	if deb.Main != "kingres_0.3.0+pg18-1_amd64.deb" || len(deb.Optional) != 1 || deb.System[0] != "libssl3" || m.Packages["pg19"]["el9-amd64"].Main == "" || m.SysdbVersion != 61 {
 		t.Errorf("%+v", m)
 	}
 	// Again with the same input: the same bytes.
@@ -323,7 +323,7 @@ func TestManifestRefusesWhatItCannotFill(t *testing.T) {
 	try("says-version", strings.Replace(mIn, `"min_from"`, `"version": "0.3.0", "min_from"`, 1), pkgs...)
 	try("says-files", strings.Replace(mIn, `"system": ["libssl3"]`, `"main": "kingres_0.3.0+pg18-1_amd64.deb"`, 1), pkgs...)
 	try("unknown-member", strings.Replace(mIn, `"min_from"`, `"surprise": 1, "min_from"`, 1), pkgs...)
-	try("system-without-files", strings.Replace(mIn, `"pg18": {"deb"`, `"pg19": {"fc45"`, 1), pkgs...)
+	try("system-without-files", strings.Replace(mIn, `"pg18": {"deb-amd64"`, `"pg19": {"fc45"`, 1), pkgs...)
 	try("not-a-package", mIn, filepath.Join(dir, "notes.txt"))
 	try("two-mains", mIn, append(append([]string{}, pkgs...), filepath.Join(dir, "kingres_0.3.0+pg18-2_amd64.deb"))...)
 	try("no-files", mIn)

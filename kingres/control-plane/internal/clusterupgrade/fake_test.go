@@ -294,9 +294,9 @@ type rig struct {
 
 func servers3() []Server {
 	return []Server{
-		{ID: "10.0.0.1", Platform: "debian-amd64", Files: []string{"kingres-pg18_0.3.0_amd64.deb"}},
-		{ID: "10.0.0.2", Platform: "debian-amd64", Files: []string{"kingres-pg18_0.3.0_amd64.deb"}},
-		{ID: "10.0.0.3", Platform: "debian-amd64", Files: []string{"kingres-pg18_0.3.0_amd64.deb"}},
+		{ID: "10.0.0.1", Platform: "deb-amd64", Files: []string{"kingres-pg18_0.3.0_amd64.deb"}},
+		{ID: "10.0.0.2", Platform: "deb-amd64", Files: []string{"kingres-pg18_0.3.0_amd64.deb"}},
+		{ID: "10.0.0.3", Platform: "deb-amd64", Files: []string{"kingres-pg18_0.3.0_amd64.deb"}},
 	}
 }
 

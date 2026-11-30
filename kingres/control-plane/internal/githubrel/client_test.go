@@ -164,7 +164,7 @@ func makeRelease(t *testing.T, g *fakeGitHub, mod func(files map[string][]byte, 
 	files := map[string][]byte{deb: []byte("main package"), jit: []byte("jit package")}
 	man := map[string]any{
 		"format": 1, "version": "0.3.0", "min_from": "0.2.0", "sysdb_version": 61, "internal_version": "1",
-		"packages":         map[string]any{"pg18": map[string]any{"deb": map[string]any{"main": deb, "optional": []string{jit}}}},
+		"packages":         map[string]any{"pg18": map[string]any{"deb-amd64": map[string]any{"main": deb, "optional": []string{jit}}}},
 		"extensions":       map[string]any{"kingres_shard": map[string]any{"default_version": "0.10", "updates_from": "0.1"}},
 		"routing_settings": []string{}, "preload_changes": false,
 		"conffile_changes": map[string]any{"removed": []string{}, "renamed": map[string]string{}, "new_mandatory": []string{}},
@@ -201,7 +201,7 @@ func TestFetchStagesAVerifiedRelease(t *testing.T) {
 	g := newGitHub(t)
 	r := makeRelease(t, g, nil)
 	st := &upgradestore.Store{Root: t.TempDir()}
-	m, names, signers, err := g.client().Fetch(context.Background(), r.rel, []string{"deb"}, []upgradestore.Key{r.key}, st)
+	m, names, signers, err := g.client().Fetch(context.Background(), r.rel, []string{"deb-amd64"}, []upgradestore.Key{r.key}, st)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -240,7 +240,7 @@ func TestFetchStagesNothingWhenSomethingDoesNotVerify(t *testing.T) {
 		"no package for the platform":   {mod: func(_ map[string][]byte, m map[string]any) { m["packages"] = map[string]any{"pg19": map[string]any{}} }, want: "no package"},
 		"a package the sums do not list": {mod: func(f map[string][]byte, m map[string]any) {
 			f["kingres-plperl_0.3.0+pg18-1_amd64.deb"] = []byte("x")
-			p := m["packages"].(map[string]any)["pg18"].(map[string]any)["deb"].(map[string]any)
+			p := m["packages"].(map[string]any)["pg18"].(map[string]any)["deb-amd64"].(map[string]any)
 			p["optional"] = []string{"kingres-plperl_0.3.0+pg18-1_amd64.deb"}
 		}, want: "signed sums"},
 	}
@@ -261,7 +261,7 @@ func TestFetchStagesNothingWhenSomethingDoesNotVerify(t *testing.T) {
 				keys = c.keys(r)
 			}
 			st := &upgradestore.Store{Root: t.TempDir()}
-			_, _, _, err := g.client().Fetch(context.Background(), r.rel, []string{"deb"}, keys, st)
+			_, _, _, err := g.client().Fetch(context.Background(), r.rel, []string{"deb-amd64"}, keys, st)
 			if err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("want an error with %q, got %v", c.want, err)
 			}
@@ -418,7 +418,7 @@ func TestAFetchNeverRemovesWhatItDidNotWrite(t *testing.T) {
 	r := makeRelease(t, g, nil)
 	st := &upgradestore.Store{Root: t.TempDir()}
 	c := g.client()
-	if _, _, _, err := c.Fetch(context.Background(), r.rel, []string{"deb"}, []upgradestore.Key{r.key}, st); err != nil {
+	if _, _, _, err := c.Fetch(context.Background(), r.rel, []string{"deb-amd64"}, []upgradestore.Key{r.key}, st); err != nil {
 		t.Fatal(err)
 	}
 	before, _ := st.List("0.3.0", 18)
@@ -429,7 +429,7 @@ func TestAFetchNeverRemovesWhatItDidNotWrite(t *testing.T) {
 	g.mu.Lock()
 	g.reqs = nil
 	g.mu.Unlock()
-	if _, _, _, err := c.Fetch(context.Background(), r.rel, []string{"deb"}, []upgradestore.Key{r.key}, st); err != nil {
+	if _, _, _, err := c.Fetch(context.Background(), r.rel, []string{"deb-amd64"}, []upgradestore.Key{r.key}, st); err != nil {
 		t.Fatalf("the second fetch: %v", err)
 	}
 	after, _ := st.List("0.3.0", 18)
@@ -443,7 +443,7 @@ func TestAFetchNeverRemovesWhatItDidNotWrite(t *testing.T) {
 	}
 	// a fetch that fails on the signature leaves the staged release whole
 	_, other := testKey(2)
-	if _, _, _, err := c.Fetch(context.Background(), r.rel, []string{"deb"}, []upgradestore.Key{other}, st); err == nil {
+	if _, _, _, err := c.Fetch(context.Background(), r.rel, []string{"deb-amd64"}, []upgradestore.Key{other}, st); err == nil {
 		t.Fatal("a wrong key was accepted")
 	}
 	if got, _ := st.List("0.3.0", 18); strings.Join(got, ",") != strings.Join(before, ",") {
@@ -455,7 +455,7 @@ func TestAFetchNeverRemovesWhatItDidNotWrite(t *testing.T) {
 	if err := os.WriteFile(bad, []byte("not the release"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := c.Fetch(context.Background(), r.rel, []string{"deb"}, []upgradestore.Key{r.key}, st); err == nil || !strings.Contains(err.Error(), "left as it is") {
+	if _, _, _, err := c.Fetch(context.Background(), r.rel, []string{"deb-amd64"}, []upgradestore.Key{r.key}, st); err == nil || !strings.Contains(err.Error(), "left as it is") {
 		t.Errorf("a different file in the store: %v", err)
 	}
 	if b, _ := os.ReadFile(bad); string(b) != "not the release" {
@@ -474,7 +474,7 @@ func TestAFetchNeverRemovesWhatItDidNotWrite(t *testing.T) {
 	g2.files["kingres-jit_0.3.0+pg18-1_amd64.deb"] = []byte("damaged")
 	// the main package is created, then the jit package is already there with the right bytes: no failure; damage the main one instead
 	g2.files["kingres_0.3.0+pg18-1_amd64.deb"] = []byte("damaged main")
-	if _, _, _, err := g2.client().Fetch(context.Background(), r2.rel, []string{"deb"}, []upgradestore.Key{r2.key}, st2); err == nil {
+	if _, _, _, err := g2.client().Fetch(context.Background(), r2.rel, []string{"deb-amd64"}, []upgradestore.Key{r2.key}, st2); err == nil {
 		t.Fatal("a damaged package was accepted")
 	}
 	if got, _ := st2.List("0.3.0", 18); strings.Join(got, ",") != "kingres-jit_0.3.0+pg18-1_amd64.deb" {

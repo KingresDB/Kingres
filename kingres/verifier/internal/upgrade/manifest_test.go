@@ -17,10 +17,10 @@ func goodManifest() Manifest {
 		Format: ManifestFormat, Version: "0.3.0", MinFrom: "0.2.0", SysdbVersion: 61, InternalVersion: "1",
 		Packages: map[string]map[string]ManifestPlatform{
 			"pg18": {
-				"deb": {Main: "kingres_0.3.0+pg18-1_amd64.deb", Optional: []string{"kingres-plpython_0.3.0+pg18-1_amd64.deb"}, System: []string{"libssl3"}},
-				"el9": {Main: "kingres-pg18-0.3.0-1.el9.x86_64.rpm"},
+				"deb-amd64": {Main: "kingres_0.3.0+pg18-1_amd64.deb", Optional: []string{"kingres-plpython_0.3.0+pg18-1_amd64.deb"}, System: []string{"libssl3"}},
+				"el9-amd64": {Main: "kingres-pg18-0.3.0-1.el9.x86_64.rpm"},
 			},
-			"pg19": {"deb": {Main: "kingres_0.3.0+pg19-1_amd64.deb"}},
+			"pg19": {"deb-amd64": {Main: "kingres_0.3.0+pg19-1_amd64.deb"}},
 		},
 		Extensions:      map[string]ManifestExtension{"kingres_shard": {DefaultVersion: "0.12", UpdatesFrom: "0.9"}, "kingres_ledger": {DefaultVersion: "0.9", UpdatesFrom: "0.7"}},
 		RoutingSettings: []string{"kingres.shard_routing", "kingres.pushdown"},
@@ -48,7 +48,7 @@ func TestAManifestRoundTripsAndIsDeterministic(t *testing.T) {
 	if string(b1) != string(b3) {
 		t.Errorf("a parsed manifest does not marshal to the same bytes:\n%s\n%s", b1, b3)
 	}
-	if got.Packages["pg18"]["deb"].Optional[0] != "kingres-plpython_0.3.0+pg18-1_amd64.deb" || got.SysdbVersion != 61 {
+	if got.Packages["pg18"]["deb-amd64"].Optional[0] != "kingres-plpython_0.3.0+pg18-1_amd64.deb" || got.SysdbVersion != 61 {
 		t.Errorf("%+v", got)
 	}
 }
@@ -80,40 +80,44 @@ func TestAManifestIsStrict(t *testing.T) {
 		t.Error("an oversized manifest")
 	}
 	for name, mod := range map[string]func(*Manifest){
-		"version":                 func(m *Manifest) { m.Version = "0.3" },
-		"min_from not lower":      func(m *Manifest) { m.MinFrom = "0.3.0" },
-		"min_from above":          func(m *Manifest) { m.MinFrom = "0.4.0" },
-		"min_from text":           func(m *Manifest) { m.MinFrom = "latest" },
-		"no schema":               func(m *Manifest) { m.SysdbVersion = 0 },
-		"internal version":        func(m *Manifest) { m.InternalVersion = "v1" },
-		"no packages":             func(m *Manifest) { m.Packages = nil },
-		"major pg17":              func(m *Manifest) { m.Packages["pg17"] = m.Packages["pg18"] },
-		"platform":                func(m *Manifest) { setPlat(m, "pg18", "suse", m.Packages["pg18"]["deb"]) },
-		"file of another major":   func(m *Manifest) { setPlat(m, "pg18", "deb", ManifestPlatform{Main: "kingres_0.3.0+pg19-1_amd64.deb"}) },
-		"file of another version": func(m *Manifest) { setPlat(m, "pg18", "deb", ManifestPlatform{Main: "kingres_0.2.0+pg18-1_amd64.deb"}) },
+		"version":            func(m *Manifest) { m.Version = "0.3" },
+		"min_from not lower": func(m *Manifest) { m.MinFrom = "0.3.0" },
+		"min_from above":     func(m *Manifest) { m.MinFrom = "0.4.0" },
+		"min_from text":      func(m *Manifest) { m.MinFrom = "latest" },
+		"no schema":          func(m *Manifest) { m.SysdbVersion = 0 },
+		"internal version":   func(m *Manifest) { m.InternalVersion = "v1" },
+		"no packages":        func(m *Manifest) { m.Packages = nil },
+		"major pg17":         func(m *Manifest) { m.Packages["pg17"] = m.Packages["pg18"] },
+		"platform":           func(m *Manifest) { setPlat(m, "pg18", "suse", m.Packages["pg18"]["deb-amd64"]) },
+		"file of another major": func(m *Manifest) {
+			setPlat(m, "pg18", "deb-amd64", ManifestPlatform{Main: "kingres_0.3.0+pg19-1_amd64.deb"})
+		},
+		"file of another version": func(m *Manifest) {
+			setPlat(m, "pg18", "deb-amd64", ManifestPlatform{Main: "kingres_0.2.0+pg18-1_amd64.deb"})
+		},
 		"rpm in the deb list": func(m *Manifest) {
-			setPlat(m, "pg18", "deb", ManifestPlatform{Main: "kingres-pg18-0.3.0-1.el9.x86_64.rpm"})
+			setPlat(m, "pg18", "deb-amd64", ManifestPlatform{Main: "kingres-pg18-0.3.0-1.el9.x86_64.rpm"})
 		},
 		"rpm of another target": func(m *Manifest) {
-			setPlat(m, "pg18", "el9", ManifestPlatform{Main: "kingres-pg18-0.3.0-1.fc45.x86_64.rpm"})
+			setPlat(m, "pg18", "el9-amd64", ManifestPlatform{Main: "kingres-pg18-0.3.0-1.fc45.x86_64.rpm"})
 		},
 		"optional as main": func(m *Manifest) {
-			setPlat(m, "pg18", "deb", ManifestPlatform{Main: "kingres-plpython_0.3.0+pg18-1_amd64.deb"})
+			setPlat(m, "pg18", "deb-amd64", ManifestPlatform{Main: "kingres-plpython_0.3.0+pg18-1_amd64.deb"})
 		},
 		"main as optional": func(m *Manifest) {
-			p := m.Packages["pg18"]["deb"]
+			p := m.Packages["pg18"]["deb-amd64"]
 			p.Optional = []string{p.Main}
-			setPlat(m, "pg18", "deb", p)
+			setPlat(m, "pg18", "deb-amd64", p)
 		},
 		"optional twice": func(m *Manifest) {
-			p := m.Packages["pg18"]["deb"]
+			p := m.Packages["pg18"]["deb-amd64"]
 			p.Optional = append(p.Optional, p.Optional[0])
-			setPlat(m, "pg18", "deb", p)
+			setPlat(m, "pg18", "deb-amd64", p)
 		},
 		"system package": func(m *Manifest) {
-			p := m.Packages["pg18"]["deb"]
+			p := m.Packages["pg18"]["deb-amd64"]
 			p.System = []string{"Bad Name"}
-			setPlat(m, "pg18", "deb", p)
+			setPlat(m, "pg18", "deb-amd64", p)
 		},
 		"no extensions":  func(m *Manifest) { m.Extensions = nil },
 		"extension name": func(m *Manifest) { m.Extensions["Bad"] = ManifestExtension{DefaultVersion: "1", UpdatesFrom: "1"} },

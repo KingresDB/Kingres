@@ -183,10 +183,10 @@ func manifest(args []string) error {
 		name := filepath.Base(f)
 		var pkg upgrade.Pkg
 		var perr error
-		plat := "deb"
+		plat := "deb-amd64"
 		if strings.HasSuffix(name, ".rpm") {
 			pkg, perr = upgrade.ParseRPMName(name)
-			plat = strings.TrimPrefix(pkg.Dist, ".")
+			plat = strings.TrimPrefix(pkg.Dist, ".") + "-amd64"
 		} else {
 			pkg, perr = upgrade.ParseDebName(name)
 		}

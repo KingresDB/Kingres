@@ -33,7 +33,7 @@ type upTopo struct{ version string }
 func (t upTopo) Servers(context.Context) ([]upgradesvc.ServerInfo, error) {
 	var out []upgradesvc.ServerInfo
 	for _, id := range []string{"10.0.0.1", "10.0.0.2"} {
-		out = append(out, upgradesvc.ServerInfo{ID: id, Version: t.version, Platform: "debian-amd64", HelperPresent: true, HelperVersion: "0.2.0"})
+		out = append(out, upgradesvc.ServerInfo{ID: id, Version: t.version, Platform: "deb-amd64", HelperPresent: true, HelperVersion: "0.2.0"})
 	}
 	return out, nil
 }
@@ -97,10 +97,10 @@ func (p upPlanner) Preflight(context.Context, string) (upgradesvc.Preflight, err
 		VisibilityDatabases: []string{}}, nil
 }
 func (upPlanner) BuildInput(_ context.Context, req upgradesvc.StartRequest) (clusterupgrade.Input, error) {
-	return clusterupgrade.Input{Version: req.Version, Servers: []clusterupgrade.Server{{ID: "10.0.0.1", Platform: "debian-amd64", Files: []string{"f"}}}, SysdbVersion: 1}, nil
+	return clusterupgrade.Input{Version: req.Version, Servers: []clusterupgrade.Server{{ID: "10.0.0.1", Platform: "deb-amd64", Files: []string{"f"}}}, SysdbVersion: 1}, nil
 }
 func (upPlanner) FetchInput(_ context.Context, v string) (clusterupgrade.FetchInput, error) {
-	return clusterupgrade.FetchInput{Version: v, Major: 18, Servers: []clusterupgrade.Server{{ID: "10.0.0.1", Platform: "debian-amd64"}}}, nil
+	return clusterupgrade.FetchInput{Version: v, Major: 18, Servers: []clusterupgrade.Server{{ID: "10.0.0.1", Platform: "deb-amd64"}}}, nil
 }
 
 type upSource struct{ fail error }
@@ -373,7 +373,7 @@ func TestTheUploadOfAReleaseInOrder(t *testing.T) {
 	}
 	deb := "kingres_0.3.0+pg18-1_amd64.deb"
 	pkg := bytes.Repeat([]byte("p"), 70000) // two chunks: 65536 and the rest
-	manifest := []byte(`{"format":1,"version":"0.3.0","min_from":"0.2.0","sysdb_version":61,"internal_version":"1","packages":{"pg18":{"deb":{"main":"` + deb + `"}}},` +
+	manifest := []byte(`{"format":1,"version":"0.3.0","min_from":"0.2.0","sysdb_version":61,"internal_version":"1","packages":{"pg18":{"deb-amd64":{"main":"` + deb + `"}}},` +
 		`"extensions":{"kingres_shard":{"default_version":"0.10","updates_from":"0.1"}},"routing_settings":[],"preload_changes":false,` +
 		`"conffile_changes":{"removed":[],"renamed":{},"new_mandatory":[]},"notes_url":"https://example.org/n"}` + "\n")
 	h := func(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }

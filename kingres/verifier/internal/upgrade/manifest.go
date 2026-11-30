@@ -42,7 +42,7 @@ type Manifest struct {
 	Version string `json:"version"`
 	// MinFrom is the lowest version that may be upgraded from (P4).
 	MinFrom string `json:"min_from"`
-	// Packages are the files of the release: for each PostgreSQL major ("pg18", "pg19") and each platform ("deb", "el9", "el10", "fc44", "fc45") the main package,
+	// Packages are the files of the release: for each PostgreSQL major ("pg18", "pg19") and each platform ("deb-amd64", "el9-amd64", "el10-amd64", "fc44-amd64", "fc45-amd64"; the family and the architecture, so that a release that builds another architecture can say which package a server needs) the main package,
 	// the optional packages and the system packages the release needs.
 	Packages map[string]map[string]ManifestPlatform `json:"packages"`
 	// SysdbVersion is the schema version of the system database that the release migrates to.
@@ -90,7 +90,7 @@ var (
 var (
 	manVersionRE  = regexp.MustCompile(`^(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})$`)
 	manNameRE     = regexp.MustCompile(`^[a-z][a-z0-9_.]{0,63}$`)
-	manPlatformRE = regexp.MustCompile(`^(deb|(el|fc)[0-9]{1,3})$`)
+	manPlatformRE = regexp.MustCompile(`^(deb|(el|fc)[0-9]{1,3})-amd64$`)
 	manExtVerRE   = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z._-]{0,31}$`)
 	manInternalRE = regexp.MustCompile(`^[0-9]{1,4}$`)
 	manKeyRE      = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.]{0,63}$`)
@@ -219,7 +219,8 @@ func checkPlatform(version, major, plat string, p ManifestPlatform) error {
 	check := func(name string, wantMain bool) error {
 		var pkg Pkg
 		var err error
-		if plat == "deb" {
+		family := strings.TrimSuffix(plat, "-amd64")
+		if family == "deb" {
 			pkg, err = ParseDebName(name)
 		} else {
 			pkg, err = ParseRPMName(name)
@@ -231,7 +232,7 @@ func checkPlatform(version, major, plat string, p ManifestPlatform) error {
 			return manErr("%s %s: %q is of another major", major, plat, name)
 		case pkg.Version.String() != version:
 			return manErr("%s %s: %q is not of version %s", major, plat, name, version)
-		case plat != "deb" && strings.TrimPrefix(pkg.Dist, ".") != plat:
+		case family != "deb" && strings.TrimPrefix(pkg.Dist, ".") != family:
 			return manErr("%s %s: %q is of another target", major, plat, name)
 		case (pkg.Part == "") != wantMain:
 			return manErr("%s %s: %q is in the wrong list (main or optional)", major, plat, name)

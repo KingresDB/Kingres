@@ -17,7 +17,7 @@ describe('the Upgrade page', () => {
     const rows = within(table).getAllByRole('row')
     expect(rows.length).toBeGreaterThan(1)
     expect(within(rows[1]!).getAllByText('0.2.0').length).toBeGreaterThan(0)
-    expect(within(table).getAllByText('debian-amd64').length).toBeGreaterThan(0)
+    expect(within(table).getAllByText('deb-amd64').length).toBeGreaterThan(0)
     expect(screen.queryByTestId('upgrade-mixed')).not.toBeInTheDocument()
     expect(screen.queryByTestId('banner-upgrade')).not.toBeInTheDocument()
   })

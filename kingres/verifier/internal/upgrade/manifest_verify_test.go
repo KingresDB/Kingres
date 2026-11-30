@@ -16,7 +16,7 @@ func manifestFor(version string) []byte {
 	m := goodManifest()
 	m.Version = version
 	m.MinFrom = "0.1.0"
-	m.Packages = map[string]map[string]ManifestPlatform{"pg18": {"deb": {Main: "kingres_" + version + "+pg18-1_amd64.deb"}}}
+	m.Packages = map[string]map[string]ManifestPlatform{"pg18": {"deb-amd64": {Main: "kingres_" + version + "+pg18-1_amd64.deb"}}}
 	b, err := m.Marshal()
 	if err != nil {
 		panic(err)

@@ -248,7 +248,7 @@ func TestJanitorKeepsWhatATaskUsesAndRemovesTheRest(t *testing.T) {
 func goodManifest() map[string]any {
 	return map[string]any{
 		"format": 1, "version": "0.3.0", "min_from": "0.2.0", "sysdb_version": 61, "internal_version": "1",
-		"packages":         map[string]any{"pg18": map[string]any{"deb": map[string]any{"main": "kingres_0.3.0+pg18-1_amd64.deb", "optional": []string{"kingres-jit_0.3.0+pg18-1_amd64.deb"}}}},
+		"packages":         map[string]any{"pg18": map[string]any{"deb-amd64": map[string]any{"main": "kingres_0.3.0+pg18-1_amd64.deb", "optional": []string{"kingres-jit_0.3.0+pg18-1_amd64.deb"}}}},
 		"extensions":       map[string]any{"kingres_shard": map[string]any{"default_version": "0.10", "updates_from": "0.1"}},
 		"routing_settings": []string{"kingres_shard.enable_routing"}, "preload_changes": false,
 		"conffile_changes": map[string]any{"removed": []string{}, "renamed": map[string]string{}, "new_mandatory": []string{}},
@@ -264,11 +264,11 @@ func TestManifestChecks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	files, err := m.Files(18, "deb")
+	files, err := m.Files(18, "deb-amd64")
 	if err != nil || strings.Join(files, ",") != "kingres_0.3.0+pg18-1_amd64.deb,kingres-jit_0.3.0+pg18-1_amd64.deb" {
 		t.Errorf("%v %v", files, err)
 	}
-	if _, err := m.Files(19, "deb"); err == nil {
+	if _, err := m.Files(19, "deb-amd64"); err == nil {
 		t.Error("a major that the release does not build")
 	}
 	if _, err := CheckManifest(entries, "0.3.0", append(data, ' ')); err == nil {
