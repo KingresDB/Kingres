@@ -103,6 +103,9 @@ type PodInfo struct {
 	UID  string
 	// OwnerUID is the uid of the controller owner reference of kind StatefulSet.
 	OwnerUID string
+	// Terminating is true while the pod is being deleted (deletionTimestamp set): its log and its
+	// certificate belong to a process that is going away, so nothing is read from it or sent to it.
+	Terminating bool
 }
 
 // K8s is the small part of the Kubernetes API the formation uses.
@@ -363,6 +366,9 @@ func (f *Former) checkOwner(ctx context.Context, i int, sts StatefulSetInfo) err
 	}
 	if sts.UID == "" || pod.OwnerUID != sts.UID {
 		return fmt.Errorf("%s: %w", pod.Name, ErrNotOwned)
+	}
+	if pod.Terminating {
+		return fmt.Errorf("%w: pod %s is being deleted", ErrNotReady, pod.Name)
 	}
 	return nil
 }

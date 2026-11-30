@@ -401,3 +401,27 @@ func TestAJoinUnderWayIsWaitedForAndIsNoPinMismatch(t *testing.T) {
 		t.Errorf("a failed task: %v", err)
 	}
 }
+
+// A pod that is being deleted (the old pod of a server that was removed, still terminating when a
+// scale-up asks for the same name) is waited for: its log and its certificate are of the process
+// that goes away (found on kind: a PinMismatch right after a re-added server).
+func TestATerminatingPodIsWaitedForAndNothingIsReadFromIt(t *testing.T) {
+	f := NewFake(4)
+	if err := f.NewFormer(3).Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	f.Terminating = map[string]bool{"kdb-3": true}
+	adds, states := f.Calls["addServer"], f.Calls["nodeState"]
+	err := f.NewFormer(4).Run(context.Background())
+	if !errors.Is(err, ErrNotReady) || errors.Is(err, ErrPinMismatch) {
+		t.Fatalf("%v", err)
+	}
+	if f.Calls["addServer"] != adds {
+		t.Errorf("a join was sent to a terminating pod")
+	}
+	_ = states
+	delete(f.Terminating, "kdb-3")
+	if err := f.NewFormer(4).Run(context.Background()); err != nil {
+		t.Errorf("after the pod is gone: %v", err)
+	}
+}

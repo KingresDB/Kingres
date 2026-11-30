@@ -58,7 +58,7 @@ func (a *KubeAdapter) Pod(ctx context.Context, name string) (formation.PodInfo, 
 	if err := a.Client.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: name}, &p); err != nil {
 		return formation.PodInfo{}, notFound(err)
 	}
-	info := formation.PodInfo{Name: name, UID: string(p.UID)}
+	info := formation.PodInfo{Name: name, UID: string(p.UID), Terminating: p.DeletionTimestamp != nil}
 	for _, o := range p.OwnerReferences {
 		if o.Kind == "StatefulSet" && o.Controller != nil && *o.Controller {
 			info.OwnerUID = string(o.UID)
