@@ -339,3 +339,78 @@ func ballastExec(t *testing.T, n *clustertest.Node, q string) {
 	}
 	t.Fatalf("node %d: %s: %v", n.Index, q, err)
 }
+
+// REGRESSION (the stalled copy): the read back of the preload change waits for the copy of a standby, and the leases of the unfinished tasks lapse meanwhile (the
+// restart of the instance that holds the system database does that; here the leases are set into the past by the test). The tasks are then claimed again by the
+// polling loop of the engine, which runs ONE task at a time and claims the oldest first: the preload change (older) before the standby task that makes the copy.
+// A read back that waits inside its run kept the loop for the whole wait (30 minutes at most) and the copy was never made; since the wait ends the run (task.Later)
+// the standby task is claimed meanwhile and the change ends done. The copy is held back by a fault (the first creation of a standby on every server waits 120 s),
+// so that it is in progress when the leases lapse, and the default lease of the group is used.
+func TestPreloadWaitingForACopyDoesNotKeepTheEngineFromMakingIt(t *testing.T) {
+	if os.Getenv("KINGRES_TEST_REAL_EXTENSIONS") == "" {
+		t.Skip("REAL-EXTENSION TESTS SKIPPED: the installation of this run has no files of the bundled extensions of a release build (KINGRES_TEST_REAL_EXTENSIONS=1 is not set); the release gate runs this test with it")
+	}
+	start := time.Now()
+	lg := func(f string, a ...any) { t.Logf("[+%5.1fs] "+f, append([]any{time.Since(start).Seconds()}, a...)...) }
+	c := clustertest.Form(t, 3)
+	waitStandbys(t, c, 1)
+	leader := c.Leader()
+	for _, n := range c.Nodes {
+		n.SetFaults(fault.Spec{StandbyCreateDelaySeconds: 120})
+	}
+	request := map[string]any{"libraries": []string{"pgaudit"}, "restart": true, "acknowledgeDowntime": true}
+	st, body := leader.Do("PUT", "/cluster/preload", request, nil)
+	if st != 202 {
+		t.Fatalf("PUT /cluster/preload: %d %v", st, body)
+	}
+	id := clustertest.TaskID(body)
+	if st, task, _ := leader.DoH("PATCH", "/settings/cluster", map[string]any{"defaultReplicaCount": 2}, map[string]string{"Prefer": "respond-async"}); st != 202 {
+		t.Fatalf("raising the replica count: %d %v", st, task)
+	}
+	until(t, 4*time.Minute, "the read back of the preload change to wait for a copy", func() bool {
+		_, b := leader.Do("GET", fmt.Sprintf("/tasks/%v", id), nil, nil)
+		return strings.HasPrefix(fmt.Sprint(b["detail"]), "Waiting for the copy")
+	})
+	lg("the read back waits for a copy")
+	sc := leader.ServicePG("kingres_system")
+	var epoch0 int64
+	if err := sc.QueryRow(context.Background(), `SELECT lease_epoch FROM kingres_cp.task WHERE id = $1`, id).Scan(&epoch0); err != nil {
+		t.Fatalf("the epoch of the task: %v", err)
+	}
+	// The leases lapse: the polling loop claims the unfinished tasks again, the oldest first.
+	until(t, 30*time.Second, "the preload change to be claimed again by the polling loop", func() bool {
+		_, _ = sc.Exec(context.Background(), `UPDATE kingres_cp.task SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE state = 'running' AND kind IN ('preload.update', 'standby.reconcile')`)
+		var epoch int64
+		if err := sc.QueryRow(context.Background(), `SELECT lease_epoch FROM kingres_cp.task WHERE id = $1`, id).Scan(&epoch); err != nil {
+			return false
+		}
+		return epoch > epoch0
+	})
+	lg("the leases lapsed and the preload change was claimed again")
+	task := settledTask(t, leader, id, 6*time.Minute)
+	for _, n := range c.Nodes {
+		n.SetFaults(fault.Spec{})
+	}
+	lg("preload task: %v %v | %v", task["state"], task["error"], task["detail"])
+	if task["state"] != "done" {
+		rows, err := sc.Query(context.Background(), `SELECT standby_id, group_id, server_id, state FROM kingres_cp.standby ORDER BY standby_id`)
+		if err == nil {
+			for rows.Next() {
+				var a, b int
+				var s1, s2 string
+				_ = rows.Scan(&a, &b, &s1, &s2)
+				lg("standby record %d: group %d server %s state %s", a, b, s1, s2)
+			}
+			rows.Close()
+		}
+		t.Fatalf("the preload change ended %v: %v (the copy was not made while the change waited for it)", task["state"], task["error"])
+	}
+	waitStandbysFor(t, c, 2, 8*time.Minute)
+	until(t, 3*time.Minute, "every instance to run the new list", func() bool {
+		behind, _ := preloadBehind(t, leader)
+		return len(behind) == 0
+	})
+	if missing := everyStandbyLoadsPgaudit(t, c, lg); missing > 0 {
+		t.Fatalf("%d standby instance(s) run without the library", missing)
+	}
+}

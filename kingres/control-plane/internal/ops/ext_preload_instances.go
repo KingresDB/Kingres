@@ -438,9 +438,8 @@ func (o *Ops) stepPreloadRead(ctx context.Context, env *task.Env) error {
 		return err
 	}
 	servers := p.Servers
-	deadline := time.Now().Add(preloadCopyWait)
 	var rewroteOnce bool
-	for {
+	{ // one pass: the wait for a copy ends the run (task.Later) and the step begins again
 		view := o.preloadCluster(ctx, servers, nil)
 		var bad []string
 		if len(view.Unreadable) == 0 && !rewroteOnce {
@@ -479,16 +478,21 @@ func (o *Ops) stepPreloadRead(ctx context.Context, env *task.Env) error {
 				}
 			}
 			if len(copying) > 0 {
-				if time.Now().After(deadline) {
+				// The wait does not hold the polling loop of the engine: the run ends with task.Later and the step begins again in a few seconds, from the
+				// recorded start of the wait. The loop meanwhile claims the task that makes the copy (it can only be claimed by the poll when its lease has
+				// lapsed, for example when the instance that holds the system database was restarted).
+				since, err := o.markCopyWait(ctx, env, true)
+				if err != nil {
+					return err
+				}
+				if time.Since(since) > preloadCopyWait {
+					_, _ = o.markCopyWait(ctx, env, false) // a resumed task begins a new wait
 					return task.Pause(fmt.Sprintf("The list is written and recorded everywhere; %s is still being copied, so it has not been read back. When the copy has finished, resume the task (POST /api/v1/tasks/{id}/resume, or cancel it and send the same request again): the read back then restarts the instance if it came up with the old list.", copying[0].label()))
 				}
-				_ = env.SetDetail(ctx, fmt.Sprintf("Waiting for the copy of %s.", copying[0].label()))
-				select {
-				case <-ctx.Done():
-					return ctx.Err()
-				case <-time.After(preloadReadPoll):
-				}
-				continue
+				return task.Later(preloadReadPoll, fmt.Sprintf("Waiting for the copy of %s.", copying[0].label()))
+			}
+			if p.Restart {
+				_, _ = o.markCopyWait(ctx, env, false)
 			}
 		}
 		bad = append(bad, readBackProblems(view, p.Effective, p.Restart)...)
@@ -644,4 +648,31 @@ func (o *Ops) heldStep(ctx context.Context, st preloadStep) (preloadInst, bool) 
 		}
 	}
 	return preloadInst{}, false
+}
+
+// markCopyWait keeps the start of the wait of this task for the copy of a standby in the progress record, so that the bound of the wait is measured from the first
+// time the read back met a copy and not from the start of a run (a run ends at every pass, see task.Later). With set it returns the start (and records it when there
+// is none); without set it clears it.
+func (o *Ops) markCopyWait(ctx context.Context, env *task.Env, set bool) (time.Time, error) {
+	store := o.preloadStore()
+	prog, err := store.Progress(ctx)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if prog.Task != env.Task.ID {
+		prog = preloadProgress{Task: env.Task.ID}
+	}
+	if !set {
+		if prog.WaitSince == "" {
+			return time.Time{}, nil
+		}
+		prog.WaitSince = ""
+		return time.Time{}, store.SetProgress(ctx, prog)
+	}
+	if t, perr := time.Parse(time.RFC3339Nano, prog.WaitSince); perr == nil {
+		return t, nil
+	}
+	now := time.Now()
+	prog.WaitSince = now.Format(time.RFC3339Nano)
+	return now, store.SetProgress(ctx, prog)
 }

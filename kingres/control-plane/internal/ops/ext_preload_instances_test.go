@@ -172,7 +172,7 @@ func TestReadBackWaitsForTheCopyAndRepairsIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := c.run(t, KindPreloadUpdate, "cluster", "preload", in)
+	got := c.runSettled(t, KindPreloadUpdate, "cluster", "preload", in)
 	if got.State != task.Done {
 		t.Fatalf("%s %+v %q", got.State, got.Error, got.Detail)
 	}
@@ -207,7 +207,7 @@ func TestReadBackPausesWhenTheCopyDoesNotFinish(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got := c.run(t, KindPreloadUpdate, "cluster", "preload", in)
+		got := c.runSettled(t, KindPreloadUpdate, "cluster", "preload", in)
 		if got.State != task.Paused {
 			t.Fatalf("%s: the task is %s, want paused: %+v", name, got.State, got.Error)
 		}
@@ -521,5 +521,72 @@ func TestRollbackDoesNotStartAHeldInstance(t *testing.T) {
 		if strings.Join(c.store.libs, ",") != "fxlib" {
 			t.Errorf("%s: the record is %v", name, c.store.libs)
 		}
+	}
+}
+
+// runSettled runs a task the way the polling loop does: a run that ends with task.Later leaves the task running with a short lease, and the next claim (after
+// the lease has run out by the clock of the store) runs the step again. It returns the task when it is done, failed or paused.
+func (c *extCluster) runSettled(t *testing.T, kind, subjType, subjID string, in any) task.Task {
+	t.Helper()
+	tk, err := c.engine.Submit(context.Background(), kind, task.Subject{Type: subjType, ID: subjID}, in, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 600; i++ {
+		_ = c.engine.RunNow(context.Background(), tk.ID, nil)
+		got, gerr := c.engine.Get(context.Background(), tk.ID)
+		if gerr != nil {
+			t.Fatal(gerr)
+		}
+		if got.State != task.Running && got.State != task.Pending {
+			return got
+		}
+		c.clk.Add(10 * time.Second)
+		time.Sleep(2 * time.Millisecond)
+	}
+	t.Fatal("the task did not settle")
+	return task.Task{}
+}
+
+// The wait for a copy does not hold the polling loop: a run of the read back that meets a copy ENDS with the task still running, the step pending and the
+// detail naming the copy, and the bound of the wait is measured from the recorded start (a second pass finds the same start).
+func TestReadBackEndsItsRunWhileItWaitsForACopy(t *testing.T) {
+	quickReadBack(t, 300*time.Millisecond)
+	c := preloadCluster(t, "a", "b")
+	m := withInstances(c, &PreloadInstance{ID: 100, Role: "standby", Group: 1, Copying: true})
+	in, err := c.preloadIn(t, []string{"fxlib", "fxlib2"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.later = []preloadStandbyRec{{Group: 1, Server: "a", InstanceID: 100, State: "creating"}}
+	m.armed = true
+	tk, _ := c.engine.Submit(context.Background(), KindPreloadUpdate, task.Subject{Type: "cluster", ID: "preload"}, in, "admin")
+	started := time.Now()
+	_ = c.engine.RunNow(context.Background(), tk.ID, nil)
+	if time.Since(started) > 200*time.Millisecond {
+		t.Fatalf("the run lasted %v: it waited inside the run", time.Since(started))
+	}
+	got, _ := c.engine.Get(context.Background(), tk.ID)
+	last := got.Steps[len(got.Steps)-1]
+	if got.State != task.Running || last.State != task.StepPending || !strings.Contains(got.Detail, "Waiting for the copy of instance 100") {
+		t.Fatalf("after the first pass: %s, last step %s, detail %q", got.State, last.State, got.Detail)
+	}
+	since1 := c.store.prog.WaitSince
+	if since1 == "" {
+		t.Fatal("the start of the wait is not recorded")
+	}
+	c.clk.Add(10 * time.Second)
+	_ = c.engine.RunNow(context.Background(), tk.ID, nil)
+	if c.store.prog.WaitSince != since1 {
+		t.Errorf("the start of the wait moved: %q then %q", since1, c.store.prog.WaitSince)
+	}
+	time.Sleep(350 * time.Millisecond)
+	c.clk.Add(10 * time.Second)
+	_ = c.engine.RunNow(context.Background(), tk.ID, nil)
+	if got, _ = c.engine.Get(context.Background(), tk.ID); got.State != task.Paused {
+		t.Fatalf("after the bound: %s, want paused", got.State)
+	}
+	if c.store.prog.WaitSince != "" {
+		t.Errorf("a paused task keeps the start of the wait: %q", c.store.prog.WaitSince)
 	}
 }

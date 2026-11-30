@@ -88,6 +88,9 @@ type Spec struct {
 	// PreloadWriteDelaySeconds makes the write of the preload list on a server wait that many seconds before it begins (tests only: it keeps the write step open while a
 	// standby is copied, the window of the standby/preload race).
 	PreloadWriteDelaySeconds int `json:"preloadWriteDelaySeconds,omitempty"`
+	// StandbyCreateDelaySeconds makes the first creation of a standby that this process makes wait that many seconds before the copy begins (tests only: it keeps
+	// the record of a standby in the state creating for a known time). It fires once per process, and again after the fault was cleared.
+	StandbyCreateDelaySeconds int `json:"standbyCreateDelaySeconds,omitempty"`
 }
 
 // Hook reads the fault file. A nil *Hook means "no faults" and is valid.
@@ -100,10 +103,11 @@ type Hook struct {
 	info    os.FileInfo // of the file that spec was read from
 	spec    Spec
 	// ledgerSeen counts the writes of the kind of the fault, from the moment the fault was first read.
-	ledgerFor     string
-	ledgerSkip    int
-	ledgerSeen    int
-	slowStopFired bool
+	ledgerFor        string
+	ledgerSkip       int
+	ledgerSeen       int
+	slowStopFired    bool
+	createDelayFired bool
 	// onceKey and onceFired count the firings of FailoverInjectionOnce for the fault that is in force.
 	onceKey   string
 	onceFired int
@@ -332,4 +336,23 @@ func (h *Hook) PreloadWriteDelay() time.Duration {
 		return 0
 	}
 	return time.Duration(h.load().PreloadWriteDelaySeconds) * time.Second
+}
+
+// StandbyCreateDelay is StandbyCreateDelaySeconds, returned once per process (zero afterwards and when the fault is not set).
+func (h *Hook) StandbyCreateDelay() time.Duration {
+	if h == nil {
+		return 0
+	}
+	s := h.load().StandbyCreateDelaySeconds
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if s <= 0 {
+		h.createDelayFired = false
+		return 0
+	}
+	if h.createDelayFired {
+		return 0
+	}
+	h.createDelayFired = true
+	return time.Duration(s) * time.Second
 }

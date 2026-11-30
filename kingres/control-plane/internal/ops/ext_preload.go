@@ -67,6 +67,8 @@ type preloadProgress struct {
 	RolledBack  []int `json:"rolledBack"`
 	// ReadBack are the instances (server/port) that the read back of the task restarted: it restarts one only once.
 	ReadBack []string `json:"readBack,omitempty"`
+	// WaitSince is when the read back of the task began to wait for the copy of a standby (empty: it does not wait); the wait is bounded from this moment, not by a timer of a run.
+	WaitSince string `json:"waitSince,omitempty"`
 }
 
 func (p preloadProgress) restarted(id int) bool  { return containsInt(p.Restarted, id) }
