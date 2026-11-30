@@ -302,8 +302,8 @@ func (o *Ops) PrepareVerification(ctx context.Context, db string, req api.Ledger
 		}
 		seen[ck] = true
 	}
-	if seen["anchors"] {
-		return nil, problem.New(problem.UnsupportedOp, "The check of the anchors is not supported by this server version yet.")
+	if seen["anchors"] && (o.LedgerAnchors == nil || o.LedgerReports == nil) {
+		return nil, problem.New(problem.UnsupportedOp, "This server does not anchor the ledger, so there are no anchors to check.")
 	}
 	if seen["publication"] && o.LedgerAudit == nil {
 		return nil, problem.New(problem.UnsupportedOp, "This server does not publish the ledger, so there is no publication to audit.")
@@ -406,22 +406,47 @@ func (o *Ops) stepVerifyLedger(ctx context.Context, env *task.Env) error {
 		return err
 	}
 	chainErr := o.stepVerifyChain(ctx, env)
+	var anchorFindings, runErrs []string
 	var findings []string
 	for _, ck := range p.Checks {
+		if ck == "anchors" {
+			f, err := o.stepAnchorsCheck(ctx, env, p)
+			if err != nil {
+				runErrs = append(runErrs, fmt.Sprintf("the check of the anchors could not run: %v", err))
+				continue
+			}
+			anchorFindings = append(anchorFindings, f...)
+			continue
+		}
 		if ck != "publication" {
 			continue
 		}
 		f, err := o.LedgerAudit(ctx, p.Database)
 		if err != nil {
-			return fmt.Errorf("the audit of the publication could not run: %w", err)
+			runErrs = append(runErrs, fmt.Sprintf("the audit of the publication could not run: %v", err))
+			continue
 		}
 		findings = append(findings, f...)
 	}
-	switch {
-	case chainErr != nil && len(findings) > 0:
-		return fmt.Errorf("%w; the audit of the publication found %d problem(s): %s", chainErr, len(findings), strings.Join(findings, "; "))
-	case len(findings) > 0:
-		return fmt.Errorf("the audit of the publication found %d problem(s): %s", len(findings), strings.Join(findings, "; "))
+	var parts []string
+	// what could not run is told with what was found, never instead of it
+	if chainErr != nil {
+		parts = append(parts, chainErr.Error())
 	}
-	return chainErr
+	parts = append(parts, runErrs...)
+	if len(findings) > 0 {
+		parts = append(parts, fmt.Sprintf("the audit of the publication found %d problem(s): %s", len(findings), strings.Join(findings, "; ")))
+	}
+	if len(anchorFindings) > 0 {
+		parts = append(parts, fmt.Sprintf("the check of the anchors found %d problem(s): %s", len(anchorFindings), strings.Join(anchorFindings, "; ")))
+	}
+	switch {
+	case len(parts) == 0:
+		return nil
+	case chainErr != nil && len(parts) == 1:
+		return chainErr
+	case chainErr != nil:
+		return fmt.Errorf("%w; %s", chainErr, strings.Join(parts[1:], "; "))
+	}
+	return errors.New(strings.Join(parts, "; "))
 }

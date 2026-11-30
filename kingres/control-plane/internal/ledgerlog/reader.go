@@ -309,14 +309,26 @@ func (r *Reader) subproof(m, lo, hi uint64, b bool) ([]Hash, error) {
 // path only, and no entry bundle). It looks at ctx at the start and at least once
 // per tile (see the package documentation).
 func Audit(ctx context.Context, src TileGetter, size uint64, wantRoot Hash) error {
+	_, err := AuditResume(ctx, src, size, wantRoot, Frontier{}, 0, size)
+	return err
+}
+
+// AuditResume is Audit in steps: it audits the leaves from to to (to is at most size) of the tree of the given size, starting from fr, the frontier of the
+// first from leaves (the zero Frontier for from 0), and returns the frontier of the first to leaves, to be saved and passed again with the next range. Every
+// check of Audit is made on the leaves of the range and on the hashes of the upper tiles that they complete; when to is size the root is compared with
+// wantRoot. A frontier that is not the one of from leaves is refused. The state between two calls is the frontier alone, so a range can be audited by
+// another process after a restart.
+func AuditResume(ctx context.Context, src TileGetter, size uint64, wantRoot Hash, fr Frontier, from, to uint64) (Frontier, error) {
 	if size >= MaxTreeSize {
-		return fmt.Errorf("%w: size %d", ErrTooLarge, size)
+		return fr, fmt.Errorf("%w: size %d", ErrTooLarge, size)
+	}
+	if from > to || to > size || fr.Size() != from {
+		return fr, fmt.Errorf("ledgerlog: the range %d to %d of a tree of size %d does not follow a frontier of size %d", from, to, size, fr.Size())
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return fr, err
 	}
 	r := &Reader{ctx: ctx, src: src, size: size}
-	var fr Frontier
 	var cur [maxLevel + 1][]Hash // the tile being compared at each level
 	var curN [maxLevel + 1]uint64
 	var bundle [][]byte
@@ -354,37 +366,37 @@ func Audit(ctx context.Context, src TileGetter, size uint64, wantRoot Hash) erro
 	}
 	var leafTile []Hash
 	var leafTileN uint64
-	for i := uint64(0); i < size; i++ {
+	for i := from; i < to; i++ {
 		n := i / TileWidth
 		if leafTile == nil || leafTileN != n {
 			if err := ctx.Err(); err != nil { // once per tile of leaves, which also covers its bundle
-				return err
+				return fr, err
 			}
 			hs, err := load(0, n)
 			if err != nil {
-				return err
+				return fr, err
 			}
 			leafTile, leafTileN = hs, n
 			w, _ := r.widthAt(0, n)
 			es, err := r.bundle(n, w)
 			if err != nil {
-				return err
+				return fr, err
 			}
 			bundle = es
 		}
 		leaf := leafTile[i%TileWidth]
 		if LeafHash(bundle[i%TileWidth]) != leaf {
-			return fmt.Errorf("%w: entry %d does not have the leaf hash of the tile", ErrTilesMismatch, i)
+			return fr, fmt.Errorf("%w: entry %d does not have the leaf hash of the tile", ErrTilesMismatch, i)
 		}
 		if err := fr.appendLeaf(leaf, emit); err != nil {
-			return err
+			return fr, err
 		}
 		if bad != nil {
-			return bad
+			return fr, bad
 		}
 	}
-	if fr.Root() != wantRoot {
-		return fmt.Errorf("%w: the tiles of size %d give another root than the checkpoint", ErrTilesMismatch, size)
+	if to == size && fr.Root() != wantRoot {
+		return fr, fmt.Errorf("%w: the tiles of size %d give another root than the checkpoint", ErrTilesMismatch, size)
 	}
-	return nil
+	return fr, nil
 }
