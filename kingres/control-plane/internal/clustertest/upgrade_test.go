@@ -159,3 +159,104 @@ func TestUpgradeRestoreOfThePrimariesIsWired(t *testing.T) {
 		t.Errorf("status %d: %v", code, body)
 	}
 }
+
+// stepStates returns the state of each step of a task by name.
+func stepStatesByName(body map[string]any) map[string]string {
+	out := map[string]string{}
+	prog, _ := body["progress"].(map[string]any)
+	steps, _ := prog["steps"].([]any)
+	for _, s := range steps {
+		m, _ := s.(map[string]any)
+		out[fmt.Sprint(m["name"])] = fmt.Sprint(m["state"])
+	}
+	return out
+}
+
+// routingValues reads the value of a setting on every server through the configuration API.
+func routingValues(t *testing.T, n *clustertest.Node, name string) map[string]string {
+	t.Helper()
+	body := n.Expect(200, "GET", "/config/parameters/"+name, nil)
+	out := map[string]string{}
+	servers, _ := body["servers"].([]any)
+	for _, s := range servers {
+		m, _ := s.(map[string]any)
+		out[fmt.Sprint(m["serverId"])] = fmt.Sprint(m["value"])
+	}
+	return out
+}
+
+// Test 8 in its first form, which also settles "the configuration push as a nested task" and "the restore as a nested task": a run is started, passes the preflight, the
+// verify of every server and the restore point, switches the routing settings off through config.apply (a task of its own, nested in the step), and then waits in the install
+// of the first server (the stand-in package manager is made slow, so the state is still none and nothing is installed). The settings are off on every server. The run is
+// cancelled: the hook of the failed run puts the settings back through config.apply again, and the record is gone.
+func TestUpgradeCancelBeforeTheFirstInstallPutsTheRoutingSettingsBack(t *testing.T) {
+	r := newUpgradeRig(t, 3, upgradetest.Spec{})
+	leader := r.c.Leader()
+	body := leader.Expect(202, "POST", "/upgrade/releases/"+r.rel.Spec.Version+"/fetch", nil)
+	leader.WaitTaskDone(clustertest.TaskID(body), 5*time.Minute)
+	const setting = "kingres_shard.enable_routing"
+	before := routingValues(t, leader, setting)
+	t.Logf("before: %v", before)
+	for _, v := range before {
+		if v != "on" {
+			t.Fatalf("the routing setting is not on at the start: %v", before)
+		}
+	}
+	started := time.Now()
+	body = leader.Expect(202, "POST", "/upgrade/runs", map[string]any{"version": r.rel.Spec.Version, "confirm": r.rel.Spec.Version, "confirmBackup": true,
+		"acceptOutageGroups": []int{0, 1, 2}, "acceptVisibilityGap": false})
+	id := clustertest.TaskID(body)
+	// the first server of the run is the first that is not the leader; its package manager becomes slow once the restore point is taken
+	first := r.c.Nodes[1].Host
+	var slowed bool
+	deadline := time.Now().Add(4 * time.Minute)
+	var steps map[string]string
+	for time.Now().Before(deadline) {
+		_, tb := leader.Do("GET", fmt.Sprintf("/tasks/%v", id), nil, nil)
+		steps = stepStatesByName(tb)
+		if tb["state"] == "failed" || tb["state"] == "done" {
+			t.Fatalf("the run ended early: %v %v", tb["state"], tb["error"])
+		}
+		if !slowed && steps["Take a restore point"] == "done" {
+			if err := r.helpers[first].SetRules(upgradetest.Rule{Match: "dpkg-query", Mode: "slow", DelayMS: 120000}); err != nil {
+				t.Fatal(err)
+			}
+			slowed = true
+		}
+		if steps["Switch the routing settings off"] == "done" {
+			break
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+	if steps["Switch the routing settings off"] != "done" {
+		t.Fatalf("the routing step did not end: %v\n%s", steps, leader.LogTail(4000))
+	}
+	t.Logf("the routing settings were switched off %s after the start; steps %v", time.Since(started).Round(time.Second), steps)
+	off := routingValues(t, leader, setting)
+	for h, v := range off {
+		if v != "off" {
+			t.Errorf("server %s: the setting is %q after the step, want off", h, v)
+		}
+	}
+	if st, _ := leader.Do("GET", "/upgrade", nil, nil); st != 200 {
+		t.Errorf("status %d", st)
+	}
+	_, status := leader.Do("GET", "/upgrade", nil, nil)
+	if status["state"] != "none" {
+		t.Errorf("the state before the first install is %v, want none", status["state"])
+	}
+	leader.Expect(200, "POST", fmt.Sprintf("/upgrade/runs/%v/cancel", id), map[string]any{"confirm": r.rel.Spec.Version})
+	var after map[string]string
+	for end := time.Now().Add(4 * time.Minute); time.Now().Before(end); time.Sleep(time.Second) {
+		after = routingValues(t, leader, setting)
+		ok := len(after) == len(before)
+		for _, v := range after {
+			ok = ok && v == "on"
+		}
+		if ok {
+			t.Logf("the settings are back after the cancel: %v", after)
+			return
+		}
+	}
+	t.Fatalf("the routing settings were not put back after the cancel: %v\n%s", after, leader.LogTail(4000))
+}
