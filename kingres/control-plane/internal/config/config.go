@@ -81,6 +81,13 @@ type Config struct {
 	// AllowRemoteSetup lets setup operations come from non-loopback
 	// addresses while the node is uninitialized (default false: safe).
 	AllowRemoteSetup bool
+	// Orchestrator says whether a Kubernetes controller restarts and reschedules
+	// this server's pod: "none" (default) or "kubernetes". It is set by the
+	// chart and the operator of phase 21 and by nobody else. It changes nothing by
+	// itself; the settings that depend on it (the refresh of peer addresses, the
+	// trusted proxies of the console Ingress) are separate changes and are off
+	// unless it says "kubernetes".
+	Orchestrator string
 	// InternalListen is the address of the mutual-TLS listener of the internal
 	// API; empty disables it.
 	InternalListen string
@@ -292,6 +299,8 @@ var settings = []setting{
 			c.AllowRemoteSetup = b
 			return nil
 		}},
+	{key: "orchestrator", env: "KINGRES_ORCHESTRATOR", usage: "none (default) or kubernetes: whether a Kubernetes controller restarts and reschedules this server's pod; set by the Helm chart and the operator",
+		apply: str(func(c *Config) *string { return &c.Orchestrator })},
 	{key: "extensions-allow-unlisted", env: "KINGRES_EXTENSIONS_ALLOW_UNLISTED", fileOnly: true, usage: "config file only: true accepts extensions that the registry does not list as unsupported (default false; a restart changes it; it never overrides a refused extension or a lock)",
 		apply: func(c *Config, v string) error {
 			b, err := strconv.ParseBool(v)
@@ -352,6 +361,7 @@ func Defaults() Config {
 		DataDir:             "kingresd-data",
 		LogLevel:            "info",
 		LogFormat:           "text",
+		Orchestrator:        "none",
 		SessionTTL:          8 * time.Hour,
 		MaxSessions:         10000,
 		ReadHeaderTimeout:   10 * time.Second,
@@ -488,6 +498,11 @@ func (c *Config) Validate() error {
 	case "text", "json":
 	default:
 		errs = append(errs, fmt.Errorf("log-format %q must be text or json", c.LogFormat))
+	}
+	switch c.Orchestrator {
+	case "none", "kubernetes":
+	default:
+		errs = append(errs, fmt.Errorf("orchestrator %q must be none or kubernetes", c.Orchestrator))
 	}
 	if c.DataDir == "" {
 		errs = append(errs, errors.New("data-dir must not be empty"))
