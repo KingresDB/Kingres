@@ -7,6 +7,23 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-11-30 (branch p18-anchors): the third review of phase 18 task 1, four lows fixed
+
+### What was done
+
+- **Start check for the form of the tables.** The migration `0070_ledger_checks.sql` is a placeholder number that is assigned when the branch is merged (one migration; it is not split into a second file). A development cluster that applied an earlier form of it lacks `audit_signed`, `ack_epoch`, `ledger_audit_ack` or its `report_id`. The audit now checks the columns once, before any other work of a pass, and the pass fails with a clear error that names what is missing and says to recreate those tables; nothing is written or raised.
+- **Acknowledgement and its report.** The acknowledgement itself is one statement (the records, the cleared findings and the new epochs together). Its report is written after it and linked to the records by `report_id`; when that write fails, the acknowledgement stands, the next pass writes exactly one report for the records that have none, and a retry cannot write it twice.
+- **A finding that an acknowledgement overtook.** The report of such a log now says `incomplete` with the problem `acknowledged_meanwhile` and no finding, and the report of the cycle is `incomplete` too (it was `failed` for a finding that was not recorded and raised no alert). While doing this a first audit of a log that ends in its first step (a signature that is invalid) was found not to record its sticky finding because the row of the log did not exist yet; the row is now saved before the finding is raised.
+- **A checkpoint signed only by a revoked key** stays `behind` (a warning). Decided and written down as a known limit in the limitations: the audit reads the key set as the trust file lists it, which says that a key is revoked and not since when, and the time a checkpoint says it was signed is a column that whoever can write the publication also writes, so it cannot be the basis of a finding that is critical and sticky.
+- **Operator guide:** what dropping a database and creating one of the same name does to the audit state.
+
+### How it was verified
+
+Unit tests of `ledgeraudit` (new: start check, report written by the next pass, the overtaken finding, the sticky first finding, the revoked key) and of the touched packages; no cluster test was run (the release gate has priority).
+
+### Open
+
+- The number of the migration and of the contract version are assigned at the merge.
 
 ## 2026-11-29 (branch p18-anchors): the second review of phase 18 task 1, findings fixed
 

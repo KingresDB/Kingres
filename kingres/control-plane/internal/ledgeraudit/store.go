@@ -119,6 +119,11 @@ type Store interface {
 	Acknowledge(ctx context.Context, term scheduler.Term, db string, group *int32, by, reason string, at time.Time) ([]AckRecord, error)
 	// Acks lists the newest acknowledgements first.
 	Acks(ctx context.Context, limit int) ([]AckRecord, error)
+	// UnreportedAcks lists the acknowledgements that have no report yet, and LinkAcks gives them the report that was written for them.
+	UnreportedAcks(ctx context.Context) ([]AckRecord, error)
+	LinkAcks(ctx context.Context, term scheduler.Term, ids []int64, report int64) error
+	// Check says whether the tables have the form that this version expects (a development database that applied an earlier form of migration 0070 does not).
+	Check(ctx context.Context) error
 	DeleteLogs(ctx context.Context, term scheduler.Term, ids []int64) error
 }
 
@@ -133,6 +138,8 @@ type Mem struct {
 	logs    map[int64]LogState
 	acks    []AckRecord
 	nextAck int64
+	// CheckErr is what Check returns (tests).
+	CheckErr error
 	// Fail, when set, is returned by every write (a deposed term).
 	Fail error
 }
@@ -274,6 +281,7 @@ type AckRecord struct {
 	Finding     string
 	OldHighSize int64
 	OldHighRoot []byte
+	ReportID    int64
 }
 
 // SaveLog implements Store.
@@ -364,3 +372,36 @@ func (m *Mem) Acks(_ context.Context, limit int) ([]AckRecord, error) {
 	}
 	return out, nil
 }
+
+// UnreportedAcks implements Store.
+func (m *Mem) UnreportedAcks(context.Context) ([]AckRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []AckRecord
+	for _, a := range m.acks {
+		if a.ReportID == 0 {
+			out = append(out, a)
+		}
+	}
+	return out, nil
+}
+
+// LinkAcks implements Store.
+func (m *Mem) LinkAcks(_ context.Context, _ scheduler.Term, ids []int64, report int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.Fail != nil {
+		return m.Fail
+	}
+	for i := range m.acks {
+		for _, id := range ids {
+			if m.acks[i].ID == id {
+				m.acks[i].ReportID = report
+			}
+		}
+	}
+	return nil
+}
+
+// Check implements Store.
+func (m *Mem) Check(context.Context) error { return m.CheckErr }

@@ -200,6 +200,8 @@ type env struct {
 	chains  map[string]*chain
 	logs    map[string]ledgerpub.LogRow
 	budget  int64
+	// repWrap, when set, is the report store the service uses (a store that fails).
+	repWrap ledgerreport.Store
 }
 
 // pubView lets a test make the publication unreadable.
@@ -245,8 +247,12 @@ func newEnv(t *testing.T, budget int64) *env {
 
 // build makes the service again over the same stores (a restart, or another server that became the leader).
 func (e *env) build() {
+	var rs ledgerreport.Store = e.reports
+	if e.repWrap != nil {
+		rs = e.repWrap
+	}
 	cfg := Config{
-		Store: e.store, Pub: &e.pubView, Source: e.src, Reports: e.reports,
+		Store: e.store, Pub: &e.pubView, Source: e.src, Reports: rs,
 		Databases:      func(context.Context) ([]string, error) { return e.dbs, nil },
 		DatabaseExists: func(_ context.Context, db string) (bool, error) { return !e.gone[db], nil },
 		Keys:           func(context.Context) ([]ledgerkeys.TrustKey, error) { return e.keys, e.keysErr },

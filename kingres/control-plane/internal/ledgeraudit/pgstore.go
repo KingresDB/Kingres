@@ -5,6 +5,8 @@ package ledgeraudit
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -271,4 +273,59 @@ func (s PGStore) Acks(ctx context.Context, limit int) ([]AckRecord, error) {
 		return rows.Err()
 	})
 	return out, err
+}
+
+// UnreportedAcks implements Store.
+func (s PGStore) UnreportedAcks(ctx context.Context) ([]AckRecord, error) {
+	var out []AckRecord
+	err := s.Sys(ctx, func(c *pgx.Conn) error {
+		rows, err := c.Query(ctx, `SELECT id, database_name, log_id, origin, shard_group, acked_at, acked_by, reason, finding, old_high_size, old_high_root FROM kingres_cp.ledger_audit_ack WHERE report_id IS NULL ORDER BY id LIMIT 500`)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var a AckRecord
+			if err := rows.Scan(&a.ID, &a.Database, &a.LogID, &a.Origin, &a.Group, &a.At, &a.By, &a.Reason, &a.Finding, &a.OldHighSize, &a.OldHighRoot); err != nil {
+				return err
+			}
+			a.At = a.At.UTC()
+			out = append(out, a)
+		}
+		return rows.Err()
+	})
+	return out, err
+}
+
+// LinkAcks implements Store.
+func (s PGStore) LinkAcks(ctx context.Context, term scheduler.Term, ids []int64, report int64) error {
+	return s.write(ctx, term, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE kingres_cp.ledger_audit_ack SET report_id = $2 WHERE id = ANY($1) AND report_id IS NULL`, ids, report)
+		return err
+	})
+}
+
+// Check implements Store: the tables must have the columns of the form of migration 0070 that this version reads. A development database that applied an
+// earlier form of the migration lacks them; the error says so instead of every pass failing on a SQL error.
+func (s PGStore) Check(ctx context.Context) error {
+	var missing []string
+	err := s.Sys(ctx, func(c *pgx.Conn) error {
+		for _, want := range [][2]string{{"ledger_audit_log", "audit_signed"}, {"ledger_audit_log", "ack_epoch"}, {"ledger_audit_log", "high_size"}, {"ledger_audit_ack", "report_id"}, {"ledger_check_report", "source"}} {
+			var n int
+			if err := c.QueryRow(ctx, `SELECT count(*) FROM information_schema.columns WHERE table_schema = 'kingres_cp' AND table_name = $1 AND column_name = $2`, want[0], want[1]).Scan(&n); err != nil {
+				return err
+			}
+			if n == 0 {
+				missing = append(missing, want[0]+"."+want[1])
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("the system database has an older form of the migration of the ledger audit (missing %s): it was made by a development build; recreate those tables (migration 0070 is a placeholder number that is assigned when the branch is merged)", strings.Join(missing, ", "))
+	}
+	return nil
 }

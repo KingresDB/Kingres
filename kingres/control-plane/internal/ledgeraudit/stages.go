@@ -84,7 +84,12 @@ func (s *Service) auditLog(ctx context.Context, term scheduler.Term, l ledgerpub
 // (Service.Acknowledge): a later clean, unreadable or behind cycle is recorded beside it and never replaces it.
 func (s *Service) finish(ctx context.Context, term scheduler.Term, st LogState, w *logWork) (LogState, error) {
 	now := s.now()
+	discarded := false
 	if w.finding == FindingAltered && st.AlteredDetail == "" {
+		// the row of the log has to exist (a first audit that ends in its first step has saved nothing yet); saving never writes a finding, a mark or an epoch
+		if err := s.cfg.Store.SaveLog(ctx, term, st); err != nil {
+			return st, err
+		}
 		// the finding is written by a statement of its own that applies only while no acknowledgement came after this pass read the state
 		ok, err := s.cfg.Store.RaiseAltered(ctx, term, st.LogID, st.AckEpoch, w.detail, now)
 		if err != nil {
@@ -102,6 +107,8 @@ func (s *Service) finish(ctx context.Context, term scheduler.Term, st LogState, 
 		} else {
 			w.doc.Problems = append(w.doc.Problems, api.LedgerCheckProblem{Code: "acknowledged_meanwhile", Result: api.CheckIncomplete,
 				Detail: "an administrator acknowledged this log while it was being audited, so this finding was not recorded; the next audit starts from the new baseline"})
+			// the report says what it is: this log was not found altered by an audit that the acknowledgement overtook, and no alert follows from it
+			w.finding, w.detail, discarded = FindingNone, "", true
 		}
 	}
 	switch w.finding {
@@ -116,6 +123,9 @@ func (s *Service) finish(ctx context.Context, term scheduler.Term, st LogState, 
 		w.doc.Result, _ = api.CheckIncomplete, s.unread.Add(1)
 	}
 	w.doc.Finding = w.finding
+	if discarded {
+		w.doc.Result = api.CheckIncomplete // an audit that an acknowledgement overtook is not a pass either
+	}
 	if st.AlteredDetail != "" && w.finding != FindingAltered {
 		w.doc.Problems = append(w.doc.Problems, api.LedgerCheckProblem{Code: "altered_unacknowledged", Result: api.CheckFailed,
 			Detail: "an earlier audit found the publication altered (" + st.AlteredDetail + ") and no administrator has acknowledged it, so the alert stays"})

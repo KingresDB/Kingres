@@ -100,6 +100,7 @@ type Service struct {
 	unread   atomic.Int64
 	failures atomic.Int64
 	timeouts atomic.Int64
+	schemaOK atomic.Bool
 }
 
 // New builds a Service.
@@ -166,6 +167,9 @@ func (s *Service) Pass(ctx context.Context, term scheduler.Term) error {
 }
 
 func (s *Service) pass(ctx context.Context, term scheduler.Term) error {
+	if err := s.checkSchema(ctx); err != nil {
+		return err
+	}
 	set, err := s.cfg.Store.Setting(ctx)
 	if err != nil {
 		return err
@@ -188,6 +192,9 @@ func (s *Service) pass(ctx context.Context, term scheduler.Term) error {
 		return err
 	}
 	if err := s.handleVanished(ctx, term, logs); err != nil {
+		return err
+	}
+	if err := s.repairAckReports(ctx, term); err != nil {
 		return err
 	}
 	now := s.now()
@@ -312,6 +319,7 @@ func (s *Service) runCycle(ctx context.Context, term scheduler.Term, cy Cycle, l
 	rep := api.LedgerCheckReport{DatabaseName: cy.Database, Kind: api.CheckKindPublication, Source: cy.Source, Result: api.CheckOK,
 		StartedAt: *cy.StartedAt, FinishedAt: s.now(), Publication: &api.LedgerPublicationCheck{Logs: []api.LedgerPublicationLogCheck{}, NotProved: NotProvedByAudit}}
 	worst := FindingNone
+	incomplete := false
 	counts := map[string]int{}
 	for _, l := range logs {
 		st := byLog[l.ID]
@@ -325,6 +333,9 @@ func (s *Service) runCycle(ctx context.Context, term scheduler.Term, cy Cycle, l
 				Problems: []api.LedgerCheckProblem{{Code: "report_unreadable", Result: api.CheckIncomplete, Detail: "the stored result of this log could not be read"}}}
 		}
 		rep.Publication.Logs = append(rep.Publication.Logs, lc)
+		if lc.Result == api.CheckIncomplete {
+			incomplete = true // a log that was audited incompletely (an acknowledgement overtook it) is not a pass, whatever its finding
+		}
 		counts[eff]++
 		if rank(eff) > rank(worst) {
 			worst = eff
@@ -334,6 +345,9 @@ func (s *Service) runCycle(ctx context.Context, term scheduler.Term, cy Cycle, l
 	case FindingAltered:
 		rep.Result = api.CheckFailed
 	case FindingUnreadable, FindingBehind:
+		rep.Result = api.CheckIncomplete
+	}
+	if incomplete && rep.Result == api.CheckOK {
 		rep.Result = api.CheckIncomplete
 	}
 	rep.Summary = fmt.Sprintf("%d log(s) audited: %d intact, %d altered, %d behind the database, %d could not be read", len(logs), counts[FindingNone], counts[FindingAltered], counts[FindingBehind], counts[FindingUnreadable])
@@ -675,25 +689,81 @@ func (s *Service) Acknowledge(ctx context.Context, db string, group *int32, reas
 		live[l.ID] = true
 	}
 	var gone []int64
-	rep := api.LedgerCheckReport{DatabaseName: db, Kind: api.CheckKindPublication, Source: api.CheckSourceAcknowledged, Result: api.CheckIncomplete, StartedAt: now, FinishedAt: now,
-		Summary:     fmt.Sprintf("%d altered finding(s) acknowledged by %s: %s (this is not an audit result; the next audit takes the publication as it is now for the baseline)", len(acks), clean(by), clean(reason)),
-		Publication: &api.LedgerPublicationCheck{Logs: []api.LedgerPublicationLogCheck{}, NotProved: NotProvedByAudit}}
 	for _, a := range acks {
 		if !live[a.LogID] {
 			gone = append(gone, a.LogID)
 		}
-		rep.Publication.Acknowledgements = append(rep.Publication.Acknowledgements, api.LedgerAuditAcknowledgement{Origin: a.Origin, ShardGroupID: a.Group, By: a.By, At: a.At, Reason: a.Reason, Finding: a.Finding, OldHighSize: a.OldHighSize})
 	}
 	if err := s.cfg.Store.DeleteLogs(ctx, term, gone); err != nil {
 		return api.LedgerPublicationAudit{}, deposedProblem(err)
 	}
-	if _, err := s.cfg.Reports.Put(ctx, term, rep); err != nil {
-		return api.LedgerPublicationAudit{}, deposedProblem(err)
+	// The acknowledgement is recorded; its report is written now, and written again by the next pass when this fails (the records without a report are what a
+	// pass looks for), so a failure between the two never leaves an acknowledgement that the history does not show.
+	if err := s.reportAcks(ctx, term, acks); err != nil {
+		s.log.Warn("the report of an acknowledgement could not be written; the next pass writes it", "error", err)
 	}
 	if err := s.cfg.Store.RequestRun(ctx, term, s.now()); err != nil {
 		return api.LedgerPublicationAudit{}, deposedProblem(err)
 	}
 	return s.Status(ctx)
+}
+
+// reportAcks writes the report of each acknowledgement (the logs that one call acknowledged are one report) and links the records to it.
+func (s *Service) reportAcks(ctx context.Context, term scheduler.Term, acks []AckRecord) error {
+	type key struct {
+		db, by, reason string
+		at             time.Time
+	}
+	groups := map[key][]AckRecord{}
+	var order []key
+	for _, a := range acks {
+		k := key{a.Database, a.By, a.Reason, a.At}
+		if _, ok := groups[k]; !ok {
+			order = append(order, k)
+		}
+		groups[k] = append(groups[k], a)
+	}
+	var first error
+	for _, k := range order {
+		list := groups[k]
+		rep := api.LedgerCheckReport{DatabaseName: k.db, Kind: api.CheckKindPublication, Source: api.CheckSourceAcknowledged, Result: api.CheckIncomplete, StartedAt: k.at, FinishedAt: k.at,
+			Summary:     fmt.Sprintf("%d altered finding(s) acknowledged by %s: %s (this is not an audit result; the next audit takes the publication as it is now for the baseline)", len(list), clean(k.by), clean(k.reason)),
+			Publication: &api.LedgerPublicationCheck{Logs: []api.LedgerPublicationLogCheck{}, NotProved: NotProvedByAudit}}
+		var ids []int64
+		for _, a := range list {
+			ids = append(ids, a.ID)
+			rep.Publication.Acknowledgements = append(rep.Publication.Acknowledgements, api.LedgerAuditAcknowledgement{Origin: a.Origin, ShardGroupID: a.Group, By: a.By, At: a.At, Reason: a.Reason, Finding: a.Finding, OldHighSize: a.OldHighSize})
+		}
+		stored, err := s.cfg.Reports.Put(ctx, term, rep)
+		if err == nil {
+			err = s.cfg.Store.LinkAcks(ctx, term, ids, stored.ID)
+		}
+		if err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
+}
+
+// repairAckReports writes the reports of the acknowledgements that have none.
+func (s *Service) repairAckReports(ctx context.Context, term scheduler.Term) error {
+	missing, err := s.cfg.Store.UnreportedAcks(ctx)
+	if err != nil || len(missing) == 0 {
+		return err
+	}
+	return s.reportAcks(ctx, term, missing)
+}
+
+// checkSchema makes a pass fail with a clear error, once per pass, when the tables are not in the form this version reads.
+func (s *Service) checkSchema(ctx context.Context) error {
+	if s.schemaOK.Load() {
+		return nil
+	}
+	if err := s.cfg.Store.Check(ctx); err != nil {
+		return err
+	}
+	s.schemaOK.Store(true)
+	return nil
 }
 
 // handleVanished deals with the states of logs that are no longer in the publication. When the database itself is gone (it is not in the catalogue of
@@ -727,7 +797,7 @@ func (s *Service) handleVanished(ctx context.Context, term scheduler.Term, logs 
 			continue
 		}
 		if st.AlteredDetail == "" {
-			if _, err := s.cfg.Store.RaiseAltered(ctx, term, st.LogID, st.AckEpoch, fmt.Sprintf("the log %s is no longer in the publication: its row was deleted from kingres_cp, and an earlier audit had verified %d leaves of it (publication_log_missing)", st.Origin, st.HighSize), now); err != nil {
+			if _, err := s.cfg.Store.RaiseAltered(ctx, term, st.LogID, st.AckEpoch, fmt.Sprintf("the log %s is no longer in the publication: its row was deleted from kingres_cp%s (publication_log_missing)", st.Origin, verifiedText(st.HighSize)), now); err != nil {
 				return err
 			}
 		}
@@ -741,4 +811,11 @@ func (s *Service) handleVanished(ctx context.Context, term scheduler.Term, logs 
 		}
 	}
 	return nil
+}
+
+func verifiedText(high int64) string {
+	if high <= 0 {
+		return ""
+	}
+	return fmt.Sprintf(", and an earlier audit had verified %d leaves of it", high)
 }
