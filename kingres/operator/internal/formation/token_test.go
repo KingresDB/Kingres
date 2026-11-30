@@ -9,7 +9,7 @@ import (
 )
 
 // The vector is shared with the chart's test (deploy/test/chart/render_test.go,
-// TestSetupTokenVector), which computes it with the init container's script.
+// TestSetupTokenScript), which computes it with the init container's script.
 func TestSetupTokenVector(t *testing.T) {
 	key := strings.Repeat("k", 48)
 	const id = "rel-1.kingres-hl.db.svc"

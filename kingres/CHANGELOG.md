@@ -8,7 +8,9 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ## [Unreleased]
 
-Nothing yet.
+### Added
+
+- **KingresDB on Kubernetes (phase 21, first increment; not released, planned for 0.3.0).** The Helm chart `kingres-cluster` (`kingres/deploy/helm/kingres-cluster`: a StatefulSet with one pod per server, the headless, client and console Services, a claim per pod, the pod security of the compose file, probes, a 180 s stop, a PodDisruptionBudget, a NetworkPolicy, the setup token seeded by an init container, the formation Job and the optional console Ingress) with offline checks (`kingres/deploy/test/chart`: render tests, `kubeconform` against Kubernetes 1.35 to 1.37); the operator module `kingres/operator` (the `KingresCluster` resource of `db.kingresdb.com/v1alpha1`, its CRD with CEL rules, a reconcile skeleton, the closed table of REST operations); and the `kingresd` setting `orchestrator` (`KINGRES_ORCHESTRATOR`, `none` or `kubernetes`, default `none`; it only names the deployment). The chart has not been run on a cluster and the operator does not form or manage one yet; see [docs/guide/kubernetes.md](docs/guide/kubernetes.md).
 
 ## [0.2.0] - 2026-11-30
 

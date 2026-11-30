@@ -10,6 +10,7 @@ This guide is for the people who install and run KingresDB. It says what to do a
 | [install.md](install.md) | Download a release and check it, install from the Debian package, a container image or source, for PostgreSQL 18 and 19 |
 | [operator-guide.md](operator-guide.md) | The control plane and the console, servers, rebalance, failover and switchover, backups and the system database, ledger anchoring and the verifier, analytics, export and import of a table and of a database, query statistics, extensions |
 | [upgrade.md](upgrade.md) | Updating the extensions (`ALTER EXTENSION ... UPDATE`), `kingresd` and the package |
+| [kubernetes.md](kubernetes.md) | **Not released; planned for 0.3.0.** KingresDB on Kubernetes: the Helm chart and the operator, what the chart alone cannot do, and what is tested |
 | [limitations.md](limitations.md) | What KingresDB does not do, in release 0.2.0 |
 
 Also useful: [../../CHANGELOG.md](../../CHANGELOG.md) (what changed), [../../README.md](../../README.md) (the state of every phase), [../architecture.md](../architecture.md) (the design), [../dev/releases.md](../dev/releases.md) (how a release is made) and [../../packaging/README.md](../../packaging/README.md) (the packages and images in full detail).

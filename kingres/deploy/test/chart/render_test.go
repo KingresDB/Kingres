@@ -831,6 +831,11 @@ func TestSetupTokenScript(t *testing.T) {
 	h := sha256.New()
 	h.Write([]byte("kingres-setup-token/1\x00" + key + "\x00" + serverID))
 	want := hex.EncodeToString(h.Sum(nil))
+	// The same vector as TestSetupTokenVector of kingres/operator/internal/formation:
+	// the init container, this test and the operator derive one token.
+	if want != "f16eb6f3d0e3a88f22fa0a7312f535e996a067d4308f6c108075d77cdd7f919d" {
+		t.Fatalf("the derivation changed: %s", want)
+	}
 
 	run := func(t *testing.T, state string) (token string, failed bool) {
 		dir := t.TempDir()
