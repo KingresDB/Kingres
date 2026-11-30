@@ -396,3 +396,30 @@ func TestVerifyAndRemove(t *testing.T) {
 		t.Error("the empty release directory stayed")
 	}
 }
+
+// The room of a write and its file are never counted together: a write that has just become a file gives its room back in the same critical section, so a write that is
+// being admitted at that moment is not refused with room left. The window is a few microseconds, so the scenario of the test above is repeated until it would show.
+func TestAFinishedWriteIsNotCountedTwiceByAWriteThatIsAdmitted(t *testing.T) {
+	for round := 0; round < 60; round++ {
+		s := &Store{Root: t.TempDir(), Quota: 1000}
+		var wg sync.WaitGroup
+		var mu sync.Mutex
+		ok := 0
+		for i := 0; i < 6; i++ {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				if _, err := s.Put("0.3.0", 18, "f"+strconv.Itoa(i), strings.NewReader(strings.Repeat("x", 300)), 300); err == nil {
+					mu.Lock()
+					ok++
+					mu.Unlock()
+				}
+			}(i)
+		}
+		wg.Wait()
+		// three fit; the others come after the first ones have finished, so a refusal is right only when the store is full
+		if n, _ := s.Usage(); n > 1000 || (ok < 3 && n < 700) {
+			t.Fatalf("round %d: %d writes accepted, %d bytes stored", round, ok, n)
+		}
+	}
+}

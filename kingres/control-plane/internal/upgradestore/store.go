@@ -100,7 +100,37 @@ func (s *Store) isHeld(version string, major int) bool {
 
 // reserve grants room for a write: size when it is known (ErrQuota when it does not fit), else what is left up to MaxFile. The room counts against every other write until
 // the returned function is called.
-func (s *Store) reserve(size int64) (int64, func(), error) {
+// reservation is the room that a write holds until it is settled or released.
+type reservation struct {
+	s     *Store
+	grant int64
+	done  bool
+}
+
+// release gives the room back; it may be called again (the deferred call of a write that was settled).
+func (r *reservation) release() {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	r.giveBack()
+}
+
+func (r *reservation) giveBack() {
+	if !r.done {
+		r.done = true
+		r.s.reserved -= r.grant
+	}
+}
+
+// settle makes the file final and gives the room back in one critical section: a write that reads the size of the store (reserve) sees either the room or the file, never both
+// (counted twice it would be refused with room left) and never neither.
+func (r *reservation) settle(link func() error) error {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	defer r.giveBack()
+	return link()
+}
+
+func (s *Store) reserve(size int64) (int64, *reservation, error) {
 	// The size of the store is read under the lock: a snapshot taken before the lock may predate a write that finished and released its reservation, and the bytes of that write
 	// would then be counted nowhere.
 	s.mu.Lock()
@@ -121,11 +151,7 @@ func (s *Store) reserve(size int64) (int64, func(), error) {
 		grant = free
 	}
 	s.reserved += grant
-	return grant, func() {
-		s.mu.Lock()
-		s.reserved -= grant
-		s.mu.Unlock()
-	}, nil
+	return grant, &reservation{s: s, grant: grant}, nil
 }
 
 // Put stores a file under its plain name. The bytes are written to a temporary name, checked against size (when size >= 0) and the quota, and linked into place; a file that
@@ -153,11 +179,11 @@ func (s *Store) put(version string, major int, name string, r io.Reader, size in
 	if size > MaxFile {
 		return sum, fmt.Errorf("%s is larger than %d bytes", name, MaxFile)
 	}
-	limit, release, err := s.reserve(size)
+	limit, room, err := s.reserve(size)
 	if err != nil {
 		return sum, err
 	}
-	defer release()
+	defer room.release()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return sum, err
 	}
@@ -192,7 +218,7 @@ func (s *Store) put(version string, major int, name string, r io.Reader, size in
 		return sum, err
 	}
 	// a hard link fails when the name exists, so two writers of one name cannot replace each other (a rename would)
-	if err := os.Link(tmp.Name(), final); err != nil {
+	if err := room.settle(func() error { return os.Link(tmp.Name(), final) }); err != nil {
 		if errors.Is(err, fs.ErrExist) {
 			return sum, ErrExists
 		}
