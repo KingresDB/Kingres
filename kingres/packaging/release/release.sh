@@ -712,7 +712,7 @@ if [ -n "${prev_tag}" ]; then
         printf 'Preload list against %s: %s\n' "${prev_tag}" "${dir}"
     else
         preload_old=""
-        die " has no preload list in kingres/control-plane/internal/instance/render.go: the comparison cannot be made (nothing was built or tagged)"
+        die "${prev_tag} has no preload list in kingres/control-plane/internal/instance/render.go: the comparison cannot be made (nothing was built or tagged)"
     fi
 elif [ "${first_release}" -eq 1 ]; then
     printf 'NOTE: --first-release: there is no earlier release tag, so the preload list is not compared; the manifest says it does not change\n'

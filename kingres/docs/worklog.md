@@ -123,6 +123,27 @@ The independent review (2 high, 6 medium, 9 low, read only) was taken one findin
 ---
 
 
+## 2026-12-01 (branch p19-upgrade), eleventh part: the fixes of the re-check review (review-p19-d.md)
+
+Code and unit tests; no cluster test; placeholders unchanged (contract 0.38.0, migration 0071).
+
+### What was done
+
+- **H1, the extension step could not update `kingres_shard` or `kingres_ledger`.** A new apply kind `extension.upgrade` (callee and caller side) accepts the five extensions of the project, each through its own path: the ledger through the operation of the ledger client that the task `ledger.upgrade` uses (`ALTER EXTENSION kingres_ledger UPDATE` when the library is newer), the others through the update path of the extension steps (the trust check of the schema, `ALTER EXTENSION ... UPDATE` to the default version of the package of that server); a database that does not have an extension is left alone and an extension is never created. The test covers all five on three servers, asserts the order of the calls (not a constant), a server that is down, a second run, and the refusal of an extension that is not of the project.
+- **H2, the janitor deleted a fetched release within a minute.** A release stays while it is newer than the oldest server (the cluster can still be upgraded to it), while an unfinished task names it, while the cluster is mixed, and for a day after its last file was written (the half of an upload). One that every server runs is removed. The record of a release whose files are gone is marked not stored on every tick, so the scheduled fetch brings it back. The test that asserted the removal is replaced by tests of the console flow (fetch, wait, start), of the age and of the record.
+- **M1, `declareUpgradeConsistent`.** Refused under an unfinished run, the final check is required (it asks every server but the ones left out), a forced server must not answer or must not be a member, and the routing settings are set back before the state is cleared (a failure of either keeps the state).
+- **M2, the routing settings after a cancel or a failure.** The definition has an `OnFail` hook: when no server was installed (the state is none) the settings are put back. A setting that a later release adds to the list is recorded beside the ones recorded before (the record is per name, `ON CONFLICT DO NOTHING`). A whole-run test with a failing step shows the settings and the record as they were.
+- **M3, a reserve of free space.** The store and the uploads refuse a file that would leave less than the reserve on the volume (4 GiB in kingresd, `FreeBytes` through `statfs`), counting the room that other writes hold.
+- **M4, a damaged file on a server.** The helper's `E_HASH` on a verify makes the leader send the set again with `replace`, once; the receiving agent replaces a file with another hash only on that order and not for a release in use.
+- **M5, M6.** The notes are cut on a character boundary in the service (the same function cuts every text). The scheduled check and fetch wait for the time that GitHub names (`Retry-After`, `X-RateLimit-Reset`, capped at a day), and a scheduled fetch of a version that is still not stored waits twice as long each time, from ten minutes to six hours.
+- **M7, the key states.** A key is trusted when every server lists it and pending until then, computed from the helpers on every list, on every tick and at the add; a key that root added on the last server becomes trusted; a retired key stays retired.
+- **M8, the extension step and the registry.** The extensions of the registry of phase 15 that are installed get the package check on every server (KE003, KE004) and are updated to the default version of the package through the cluster-wide function of the extension steps; one whose package is not as the registry says is not updated and is named.
+- **Lows.** L1 (a pause that nobody consumed no longer pauses the next run), L11 (the dots of the target regexp, the typo of migration 0071, the tag in the message of `release.sh`), L12 (the order test), L13 (CHANGELOG), L9 (the restore of the primaries is wired). Not done: L2 (the own server's path of the router has no fence), L3, L4 (the lock held while a chunk is read), L5 (the completed uploads of the sums stay), L6 (a re-check rewrites the source of an uploaded release), L7 (an overlong body is told as store full), L8 (the restore point has the clock in its name), L10 (no test of the job loop), and the three files without the comma in the licence line (outside the new files of this branch, not touched).
+
+### How it was verified
+
+See the end of the entry.
+
 ## 2026-12-01 (branch p19-upgrade), tenth part: the ports of the run are connected
 
 Code and unit tests on fakes (the catalog also against the tables of the system database); no Docker, no cluster test; the placeholders stay: contract 0.38.0, migration 0071.
