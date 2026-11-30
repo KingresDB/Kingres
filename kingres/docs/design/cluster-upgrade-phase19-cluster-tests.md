@@ -12,21 +12,9 @@ Status: a list, written 2026-12-01 with the real backend of increment C1/C2 (uni
 
 What a fake cannot answer: whether the real helper, the real package manager, the real instances, the real configuration push and the real system database behave as the code assumes. That is the whole list below.
 
-## Parts that must be connected before the list can run
+## Parts that were connected before the list (2026-12-01)
 
-The build wires the service, the store, the agent, the Cluster and the Fetcher. These parts of `cmd/kingresd/upgrade.go` answer `ErrNotWired` or `Unread` (the preflight is blocked by check P0 with their names) and are the first work of the next increment; every test below that starts a run needs them:
-
-| Part | Where it ends today | What it must do |
-|---|---|---|
-| The groups, their standbys, the failover and lease state | `upgradeObserver.Cluster` (`Unread`) | `GroupFacts` (synchronous, standby in sync, expected pause), `FailoverRunning`, `LeaseLost` |
-| `check_cluster()` of every distributed database, the critical alerts, the extensions of each database, the atomic visibility modes, the service state of the other servers | `upgradeObserver.Cluster` (`Unread`) | `CheckClusterBad`, `CriticalAlerts`, `Extensions`, `Visibility`, `Servers[id]` |
-| The health of a server in the wait step | `upgradeObserver.Health` | instances running, standbys streaming and back in `synchronous_standby_names`, leases held, version is the target |
-| The final check | `upgradeObserver.FinalCheck` | versions, `check_cluster()`, extension packages, instances, standbys |
-| The routing settings through the configuration push | `upgradeOperator.ReadSettings`, `WriteSettings` | the five settings of `kingres_shard` (the manifest's list), cluster level, tagged "set by the upgrade", wait until every server holds them |
-| The atomic visibility modes | `upgradeOperator.SwitchVisibilityOff`, `RestoreVisibility` | phase 8's own operation and its readiness check |
-| The displaced primaries | `upgradeOperator.PrimariesDisplaced`, `RestorePrimaries` | `replication.restorePreferredPrimaries` and the alert when the load does not allow it |
-| The restore of the preferred primaries from the Upgrade page | `Service.Restore` (nil: the operation answers `unsupported_operation`) | the same task |
-| The store of the receiving servers | no janitor on a server that is not the leader | keep the files while `mixed`, remove them after |
+Every fact and operation of the run is now read or done by a port in `cmd/kingresd` (the groups, standbys, failover and lease state from the records of the leader, `check_cluster()` and the extensions of each database, the alerts, the service state and the instance and replication health of each server, the final check, the routing settings through the configuration push, the displaced primaries and their restore, the janitor of the other servers, the keys of `kingresd.json` in the status of each server), and a unit test asserts that the list of facts that are not read is empty for a normal cluster. The unit tests run them against fakes and the catalog against the tables of the system database; none has run against a real cluster, so the first run of test 1 is also their first real test. What stays outside: no atomic visibility mode exists in this tree (phase 8 is not merged), so its port answers "none"; test 17 waits for phase 8.
 
 ## The fixtures
 
@@ -69,7 +57,5 @@ Each says what it proves and what it needs beyond the fixtures.
 
 1. **Where the real helper lives in the tests.** The lane tests use the real helper code built as a test binary, running unprivileged with a stand-in package manager (dpkg and rpm stand-ins that record the calls and can fail on demand), over the real Unix socket and file-descriptor wire. Real `dpkg` and `rpm` installs are covered only by the container tests (H1). Tests 1, 4, 10, 11, 13 and 20 therefore run on the lanes with the stand-ins; what they cannot show (the real package manager, the units, SELinux) is H1's.
 
-## Open (decide before the first run)
-
-2. **The synthetic release's key.** The clusters under test must trust a test key; the code that adds a trusted key at start is a test hook that must never be in a release build (the pattern of `testregistry.go`).
-3. **The size of each cluster.** Two servers is the least that shows the order (the leader last) and a standby; three show a group whose primary is neither the first nor the last. Start with two and add the third for tests 5 and 15.
+2. **The key of the synthetic release.** It is generated per test run and is never the project release key. The test trusts it through the same key-store path that a real endorsement uses (the repository record and the key-add of the helper), so no start hook is needed in a release build.
+3. **The size of the lane clusters.** Three servers: one group with a standby plus one more. One two-server case covers the rule that the leader is upgraded last.
