@@ -24,12 +24,14 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clusterupgrade"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/failover"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/githubrel"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/helperclient"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/internalapi"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/leader"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/membership"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ops"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pgconfig"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/serverinfo"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
@@ -210,85 +212,16 @@ func (u upgradeMembers) Major(ctx context.Context) (int, error) {
 
 func (u upgradeMembers) Leader(ctx context.Context) (string, error) { return u.leaders.Get(ctx) }
 
-// ---- the observer: what this build reads of the cluster
+// ---- the audit of the start
 
-// upgradeObserver reads what the existing code of kingresd gives without a new reading: the unfinished task kinds, the versions of the code. The rest of the preflight (the groups
-// and their standbys, the failover and the leases, check_cluster(), the alerts, the extensions of each database, the atomic visibility modes, the service state of the other servers)
-// is named in Unread, so that the start is refused with that list and never decided on a guess; the health of a server in the wait step is read the same way (Detail says what is
-// not read). The parts that read them are the next increment.
-type upgradeObserver struct {
-	db      *lateDB
-	svc     *cluster.Service
-	self    string
-	members upgradeMembers
-}
-
-var upgradeUnread = []string{"the groups, their standbys and the failover and lease state", "check_cluster() of the databases", "the critical alerts", "the extensions of each database",
-	"the atomic visibility modes", "the service state of the other servers"}
-
-func (o upgradeObserver) Cluster(ctx context.Context) (upgradebackend.ClusterFacts, error) {
-	f := upgradebackend.ClusterFacts{InternalVersion: internalapi.Version, Servers: map[string]upgradebackend.ServerFlags{}, Unread: upgradeUnread}
-	ms, err := sysdb.Embedded()
-	if err != nil {
-		return f, err
-	}
-	for _, m := range ms {
-		if m.Version > f.SysdbReadableMax {
-			f.SysdbReadableMax = m.Version
-		}
-	}
-	rows, err := o.db.Query(ctx, `SELECT DISTINCT kind FROM kingres_cp.task WHERE state IN ('pending', 'running', 'paused')`)
-	if err != nil {
-		return f, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var k string
-		if err := rows.Scan(&k); err != nil {
-			return f, err
-		}
-		f.ActiveTaskKinds = append(f.ActiveTaskKinds, k)
-	}
-	if err := rows.Err(); err != nil {
-		return f, err
-	}
-	// this server: its instances are running when the manager says so
-	if m := o.svc.Manager(); m != nil {
-		running, _ := m.Running(ctx, cluster.NodeID)
-		f.Servers[o.self] = upgradebackend.ServerFlags{ServiceRunning: true, InstancesRunning: running}
-	}
-	return f, nil
-}
-
-func (o upgradeObserver) Health(ctx context.Context, server, target string) (clusterupgrade.Health, error) {
-	servers, err := o.members.Servers(ctx)
-	if err != nil {
-		return clusterupgrade.Health{}, err
-	}
-	for _, s := range servers {
-		if s.ID == server {
-			return clusterupgrade.Health{Reachable: s.Reachable, VersionIsTarget: s.Version == target,
-				Detail: "the instances, the standbys and the leases of the server are not read by this build"}, nil
-		}
-	}
-	return clusterupgrade.Health{Detail: "the server is not a member"}, nil
-}
-
-func (o upgradeObserver) FinalCheck(context.Context, clusterupgrade.Input) error {
-	return fmt.Errorf("%w: the final check (versions, check_cluster(), the extension packages, the instances and the standbys)", upgradebackend.ErrNotWired)
-}
-
-// ---- the operator: what this build can do
-
-type upgradeOperator struct {
-	o     *ops.Ops
-	svc   *cluster.Service
+// upgradeStart writes the audit event of the start of a run once per task and process.
+type upgradeStart struct {
 	audit func(context.Context, audit.Event)
 	mu    sync.Mutex
 	did   map[int64]bool
 }
 
-func (u *upgradeOperator) RecordStart(ctx context.Context, id int64, in clusterupgrade.Input) error {
+func (u *upgradeStart) RecordStart(ctx context.Context, id int64, in clusterupgrade.Input) error {
 	u.mu.Lock()
 	done := u.did[id]
 	if u.did == nil {
@@ -309,55 +242,41 @@ func (u *upgradeOperator) RecordStart(ctx context.Context, id int64, in clusteru
 	return nil
 }
 
-func (u *upgradeOperator) RestorePoint(ctx context.Context) error {
-	in, ok := clusterupgrade.InputFrom(ctx)
-	if !ok {
-		return errors.New("the call does not belong to a run of the upgrade")
-	}
-	name := "upgrade-" + strings.ReplaceAll(in.Version, ".", "_") + "-" + strconv.FormatInt(time.Now().Unix(), 10)
-	_, err := u.o.UpgradeRestorePoint(ctx, name)
-	return err
-}
-
-func (u *upgradeOperator) ReadSettings(context.Context, []string) (map[string]string, error) {
-	return nil, fmt.Errorf("%w: reading the routing settings of the cluster", upgradebackend.ErrNotWired)
-}
-func (u *upgradeOperator) WriteSettings(context.Context, map[string]string) error {
-	return fmt.Errorf("%w: the configuration push of the routing settings", upgradebackend.ErrNotWired)
-}
-func (u *upgradeOperator) SwitchVisibilityOff(context.Context) error {
-	return fmt.Errorf("%w: the atomic visibility modes", upgradebackend.ErrNotWired)
-}
-func (u *upgradeOperator) RestoreVisibility(context.Context) ([]string, error) {
-	return nil, fmt.Errorf("%w: the atomic visibility modes", upgradebackend.ErrNotWired)
-}
-
-// MigrateSystem migrates the system database of this server, which is the manager leader's (the run asks it of the leader), and returns the schema version it reads back.
-func (u *upgradeOperator) MigrateSystem(ctx context.Context) (int, error) {
-	if err := u.svc.MigrateSystem(ctx); err != nil {
-		return 0, err
-	}
-	c, err := u.svc.SystemConn(ctx)
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
-	return sysdb.Migrate(ctx, c)
-}
-
-func (u *upgradeOperator) UpdateExtensions(ctx context.Context, _ clusterupgrade.Input) error {
-	dbs, err := u.o.UpgradeDatabases(ctx)
-	if err != nil {
+// restorePoint writes the restore point of the run (a WAL marker, not a backup).
+func restorePoint(o *ops.Ops) func(ctx context.Context) error {
+	return func(ctx context.Context) error {
+		in, ok := clusterupgrade.InputFrom(ctx)
+		if !ok {
+			return errors.New("the call does not belong to a run of the upgrade")
+		}
+		_, err := o.UpgradeRestorePoint(ctx, "upgrade-"+strings.ReplaceAll(in.Version, ".", "_")+"-"+strconv.FormatInt(time.Now().Unix(), 10))
 		return err
 	}
-	return u.o.UpgradeExtensions(ctx, dbs, ops.UpgradeExtensionOrder)
 }
 
-func (u *upgradeOperator) PrimariesDisplaced(context.Context) (bool, error) {
-	return false, fmt.Errorf("%w: the displaced primaries", upgradebackend.ErrNotWired)
+// migrateSystem migrates the system database of this server, which is the manager leader's (the run asks it of the leader), and returns the schema version it reads back.
+func migrateSystem(svc *cluster.Service) func(ctx context.Context) (int, error) {
+	return func(ctx context.Context) (int, error) {
+		if err := svc.MigrateSystem(ctx); err != nil {
+			return 0, err
+		}
+		c, err := svc.SystemConn(ctx)
+		if err != nil {
+			return 0, err
+		}
+		defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+		return sysdb.Migrate(ctx, c)
+	}
 }
-func (u *upgradeOperator) RestorePrimaries(context.Context) error {
-	return fmt.Errorf("%w: the restore of the preferred primaries", upgradebackend.ErrNotWired)
+
+func updateExtensions(o *ops.Ops) func(ctx context.Context, in clusterupgrade.Input) error {
+	return func(ctx context.Context, _ clusterupgrade.Input) error {
+		dbs, err := o.UpgradeDatabases(ctx)
+		if err != nil {
+			return err
+		}
+		return o.UpgradeExtensions(ctx, dbs, ops.UpgradeExtensionOrder)
+	}
 }
 
 // ---- the parts
@@ -395,7 +314,7 @@ func fromImage() bool {
 }
 
 // newUpgradeParts builds the upgrade of this server. It returns nil where the feature has no backend: no internal API, or a platform without Unix sockets.
-func newUpgradeParts(dataDir, serverHost, version string, log *slog.Logger, svc *cluster.Service, members *membership.Manager, leaders *leader.Resolver, o *ops.Ops, auditEvent func(context.Context, audit.Event), calls *callTable) *upgradeParts {
+func newUpgradeParts(configFile, dataDir, serverHost, version string, log *slog.Logger, svc *cluster.Service, members *membership.Manager, leaders *leader.Resolver, o *ops.Ops, cfgLeader *pgconfig.Leader, fo *failover.Service, auditEvent func(context.Context, audit.Event), calls *callTable) *upgradeParts {
 	if members == nil || o == nil || runtime.GOOS != "linux" {
 		return nil
 	}
@@ -405,7 +324,7 @@ func newUpgradeParts(dataDir, serverHost, version string, log *slog.Logger, svc 
 	}
 	storeDir := filepath.Join(dataDir, upgradeDir)
 	store := &upgradestore.Store{Root: filepath.Join(storeDir, "releases")}
-	agent := &upgradepeer.Agent{Helper: &helperclient.Client{Server: serverHost}, Store: store, Platform: platform, FromImage: fromImage(), Space: upgradeSpace(storeDir, dataDir)}
+	agent := &upgradepeer.Agent{Helper: &helperclient.Client{Server: serverHost}, Store: store, Platform: platform, FromImage: fromImage(), Space: upgradeSpace(storeDir, dataDir), ConfigKeys: configKeysOf(configFile)}
 	for _, key := range upgradepeer.Calls {
 		calls.Register(key, func(ctx context.Context, _ string, body []byte) (any, error) { return agent.Handle(ctx, key, body) })
 	}
@@ -413,7 +332,24 @@ func newUpgradeParts(dataDir, serverHost, version string, log *slog.Logger, svc 
 	repo := upgradesvc.PGRepo{DB: db}
 	peers := upgradepeer.Router{Self: serverHost, Local: agent, Remote: upgradepeer.Client{Peer: members.Client}}
 	mem := upgradeMembers{m: members, leaders: leaders, self: serverHost, version: version}
-	obs := upgradeObserver{db: db, svc: svc, self: serverHost, members: mem}
+	tasks := upgradeTasks{o: o, db: db}
+	cat := upgradebackend.SysCatalog{DB: db}
+	obs := upgradebackend.ClusterObserver{Catalog: cat, Databases: upgradeDatabases{svc: svc, o: o}, Visibility: noVisibility{}, Members: mem, InternalVersion: internalapi.Version,
+		Servers: upgradeServers{svc: svc, members: members, self: serverHost, cat: cat}}
+	if ms, err := sysdb.Embedded(); err == nil {
+		for _, m := range ms {
+			obs.SysdbReadableMax = max(obs.SysdbReadableMax, m.Version)
+		}
+	}
+	var vis upgradebackend.VisibilityPort = noVisibility{}
+	start := &upgradeStart{audit: auditEvent}
+	op := upgradebackend.OperatorImpl{Visibility: vis, Start: start.RecordStart, Point: restorePoint(o), Migrate: migrateSystem(svc), Extensions: updateExtensions(o)}
+	if cfgLeader != nil {
+		op.Settings = upgradeSettings{l: cfgLeader, tasks: tasks}
+	}
+	if fo != nil {
+		op.Primaries = upgradePrimaries{fo: fo, tasks: tasks}
+	}
 	trusted := func(ctx context.Context) ([]upgradestore.Key, error) {
 		recs, err := repo.Keys(ctx)
 		if err != nil {
@@ -430,15 +366,27 @@ func newUpgradeParts(dataDir, serverHost, version string, log *slog.Logger, svc 
 		}
 		return out, nil
 	}
+	obs.Release = func(ctx context.Context, v string) (upgradebackend.Release, error) {
+		major, err := mem.Major(ctx)
+		if err != nil {
+			return upgradebackend.Release{}, err
+		}
+		keys, err := trusted(ctx)
+		if err != nil {
+			return upgradebackend.Release{}, err
+		}
+		return upgradebackend.LoadRelease(store, keys, v, major)
+	}
 	gh := githubrel.New()
 	planner := &upgradebackend.Planner{Repo: repo, Store: store, Members: mem, Obs: obs, Peers: peers, Keys: trusted}
 	p := &upgradeParts{agent: agent, db: db, self: serverHost, leaders: leaders, log: log.With("component", "upgrade")}
 	p.fetch = &upgradebackend.Fetcher{Repo: repo, Store: store, GitHub: gh, Keys: trusted, Peers: peers}
 	p.cluster = &upgradebackend.Cluster{Repo: repo, Store: store, Members: mem, Obs: obs, Peers: peers, Plan: planner, Keys: trusted,
-		Op: &upgradeOperator{o: o, svc: svc, audit: auditEvent}}
-	p.svc = &upgradesvc.Service{Repo: repo, Topo: upgradebackend.Topology{Members: mem, Peers: peers, Repo: repo}, Tasks: upgradeTasks{o: o, db: db}, Source: gh,
+		Op: op}
+	p.svc = &upgradesvc.Service{Repo: repo, Topo: upgradebackend.Topology{Members: mem, Peers: peers, Repo: repo}, Tasks: tasks, Source: gh, Restore: restoreOf(fo),
 		Keys: upgradebackend.Keys{Members: mem, Peers: peers}, Planner: planner, Uploads: &upgradesvc.Uploads{Root: filepath.Join(storeDir, "uploads")}, Store: store}
 	p.svc.WireUploads()
+	p.svc.Clean = upgradebackend.Cleaner{Members: mem, Peers: peers, Repo: repo}.Clean
 	return p
 }
 
@@ -481,4 +429,12 @@ func upgradeReceiveOf(p *upgradeParts) func(context.Context, string, internalapi
 		return nil
 	}
 	return p.receive
+}
+
+// cfgLeaderOf is the configuration leader of the parts (nil without configuration parts).
+func cfgLeaderOf(p *configParts) *pgconfig.Leader {
+	if p == nil {
+		return nil
+	}
+	return p.leader
 }

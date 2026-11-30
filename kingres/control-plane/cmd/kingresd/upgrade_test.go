@@ -6,6 +6,8 @@ package main
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -14,7 +16,7 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clusterupgrade"
-	"github.com/KingresDB/Kingres/kingres/control-plane/internal/upgradebackend"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ops"
 )
 
 type countDB struct{ execs, queries, rows int }
@@ -56,7 +58,7 @@ func TestTheUpgradeDatabaseIsLateButSafe(t *testing.T) {
 // The audit event of the start is written once for a task, however often the step runs again.
 func TestTheStartOfARunIsAuditedOnce(t *testing.T) {
 	var events []audit.Event
-	op := &upgradeOperator{audit: func(_ context.Context, ev audit.Event) { events = append(events, ev) }}
+	op := &upgradeStart{audit: func(_ context.Context, ev audit.Event) { events = append(events, ev) }}
 	in := clusterupgrade.Input{Version: "0.3.0", Servers: []clusterupgrade.Server{{ID: "10.0.0.1", Platform: "deb-amd64", Files: []string{"a"}}}}
 	for i := 0; i < 3; i++ {
 		if err := op.RecordStart(context.Background(), 42, in); err != nil {
@@ -71,30 +73,45 @@ func TestTheStartOfARunIsAuditedOnce(t *testing.T) {
 	}
 }
 
-// What this build does not do yet answers with the name of the part, so that a step that needs it ends with a reason and a start is refused before.
-func TestThePartsThatAreNotConnectedSayWhichTheyAre(t *testing.T) {
-	op := &upgradeOperator{}
+func TestTheGlueOutsideARunOrWithoutItsParts(t *testing.T) {
 	ctx := context.Background()
-	errs := []error{
-		func() error { _, err := op.ReadSettings(ctx, nil); return err }(),
-		op.WriteSettings(ctx, nil), op.SwitchVisibilityOff(ctx),
-		func() error { _, err := op.RestoreVisibility(ctx); return err }(),
-		func() error { _, err := op.PrimariesDisplaced(ctx); return err }(),
-		op.RestorePrimaries(ctx),
-		upgradeObserver{}.FinalCheck(ctx, clusterupgrade.Input{}),
-	}
-	for i, err := range errs {
-		if !errors.Is(err, upgradebackend.ErrNotWired) {
-			t.Errorf("part %d: %v", i, err)
-		}
-	}
-	if len(upgradeUnread) == 0 || !strings.Contains(strings.Join(upgradeUnread, ";"), "check_cluster()") {
-		t.Errorf("the unread facts: %v", upgradeUnread)
-	}
 	if upgradeReceiveOf(nil) != nil {
 		t.Error("a server without the upgrade answers the receive call")
 	}
-	if err := op.RestorePoint(ctx); err == nil {
+	if restoreOf(nil) != nil {
+		t.Error("a server without the failover service restores primaries")
+	}
+	if err := restorePoint(&ops.Ops{})(ctx); err == nil {
 		t.Error("a restore point outside a run")
+	}
+	if cfgLeaderOf(nil) != nil {
+		t.Error("a configuration leader without the configuration parts")
+	}
+	// no phase 8 in this tree: no mode, nothing to lower or restore
+	var v noVisibility
+	if m, err := v.Modes(ctx); err != nil || len(m) != 0 {
+		t.Errorf("%v %v", m, err)
+	}
+	if left, err := v.Restore(ctx); err != nil || len(left) != 0 || v.SetOff(ctx) != nil {
+		t.Errorf("%v %v", left, err)
+	}
+}
+
+// The preflight compares the keys of kingresd.json with the changes of the release: the keys are the top-level ones of the file, none when there is no usable file.
+func TestTheKeysOfTheConfigurationFile(t *testing.T) {
+	dir := t.TempDir()
+	good := filepath.Join(dir, "kingresd.json")
+	if err := os.WriteFile(good, []byte(`{"listen": ":8080", "data-dir": "/var/lib/kingres", "internal-listen": ":9443"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(configKeysOf(good)(), ","); got != "data-dir,internal-listen,listen" {
+		t.Errorf("%q", got)
+	}
+	bad := filepath.Join(dir, "bad.json")
+	_ = os.WriteFile(bad, []byte(`[1, 2]`), 0o600)
+	for _, p := range []string{"", filepath.Join(dir, "missing.json"), bad} {
+		if got := configKeysOf(p)(); len(got) != 0 {
+			t.Errorf("%q: %v", p, got)
+		}
 	}
 }
