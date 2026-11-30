@@ -323,6 +323,23 @@ func (s *Service) Start(ctx context.Context, req StartRequest, actor string) (ta
 		}
 		return task.Task{}, problem.New(problem.UpgradeBlocked, "The preflight blocks the upgrade: "+strings.Join(why, "; "))
 	}
+	// What the administrator must accept in the start: the outage of a group without a synchronous standby (each by number), and the gap of atomic visibility.
+	accepted := map[int64]bool{}
+	for _, g := range req.AcceptOutageGroups {
+		accepted[g] = true
+	}
+	var unaccepted []string
+	for _, g := range pf.Groups {
+		if !g.SynchronousStandby && !accepted[g.GroupID] {
+			unaccepted = append(unaccepted, fmt.Sprint(g.GroupID))
+		}
+	}
+	if len(unaccepted) > 0 {
+		return task.Task{}, problem.New(problem.UpgradeBlocked, "Group(s) "+strings.Join(unaccepted, ", ")+" have no synchronous standby: their restart is an outage. Name them in acceptOutageGroups to accept it.")
+	}
+	if len(pf.VisibilityDatabases) > 0 && !req.AcceptVisibilityGap {
+		return task.Task{}, problem.New(problem.UpgradeBlocked, "These databases use atomic visibility and run unprotected during the upgrade: "+strings.Join(pf.VisibilityDatabases, ", ")+". Set acceptVisibilityGap to accept it.")
+	}
 	in, err := s.Planner.BuildInput(ctx, req)
 	if err != nil {
 		return task.Task{}, err

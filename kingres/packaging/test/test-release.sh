@@ -430,7 +430,7 @@ release --version "${version}" --commit18 "${c18_noset}" --commit19 "${c19_noset
 if [ "${rc}" -eq 0 ]; then pass "with --skip-rpm the digest sets are not looked for"; else fail "skip-rpm and a missing digest set: rc ${rc}"; fi
 # a real run (stand-in builders) for the target that ships without the extensions on purpose: the release notes say so, and no fc45 RPM is built
 rm -f "${KINGRES_TEST_LOG}"
-release --version "${version}" --commit18 "${c18_noset}" --commit19 "${c19_noset}" --checks-file "${checks}" --key-file "${keyfile}" --work "${run}/work" --out "${run}/o14e" --skip-images --rpm-without-extensions fc45
+release --version "${version}" --commit18 "${c18_noset}" --commit19 "${c19_noset}" --checks-file "${checks}" --key-file "${keyfile}" --work "${run}/work" --out "${run}/o14e" --skip-images --first-release --rpm-without-extensions fc45
 check_eq "the real run for a target without extensions exits 0" 0 "${rc}"
 check "the notes name the target that ships without the extensions" grep -q 'ship \*\*without\*\* pgvector and pgaudit.*: fc45 ' "${run}/o14e/RELEASE-NOTES.md"
 check "the other targets are in the notes as usual" grep -q 'kingres-pg18-.*\.el10\.x86_64\.rpm' "${run}/o14e/RELEASE-NOTES.md"
@@ -512,6 +512,25 @@ if [ "${rc}" -ne 0 ] && has "check package-rpm-selinux-el9 on PostgreSQL 18: mis
 rm -f "${checks}.nosel"
 rm -f "${checks}.norpm" "${checks}.rpmfail"
 
+# a missing previous tag is an error unless --first-release says this is the first release (a real run; nothing is built or tagged)
+note "the previous release"
+rm -f "${KINGRES_TEST_LOG}"
+release --version "${version}" --commit18 "${c18}" --commit19 "${c19}" --checks-file "${checks}" --key-file "${keyfile}" --work "${run}/work" --out "${run}/o50" --skip-images
+if [ "${rc}" -ne 0 ] && has "no earlier release tag" && has "first-release" && no_tags && [ ! -e "${KINGRES_TEST_LOG}" ]; then pass "refused: no previous tag and no --first-release"; else fail "no previous tag: rc ${rc}: $(printf "%s" "${text}" | tail -3 | tr "
+" " ")"; fi
+# the pg19 package must carry the same release keys as the pg18 one
+tg checkout -q kingres-19
+tg rm -q -r kingres/packaging/release-keys
+tg commit -q -m "kingres-19 without the release keys"
+c19_nokeys="$(tg rev-parse HEAD)"
+tg checkout -q kingres-18
+write_checks "${c18}" "${c19_nokeys}"
+release --version "${version}" --commit18 "${c18}" --commit19 "${c19_nokeys}" --checks-file "${checks}" --work "${run}/work" --out "${run}/o51" --dry-run
+if [ "${rc}" -ne 0 ] && has "kingres-19 does not have the directory kingres/packaging/release-keys"; then pass "refused: kingres-19 without the release keys"; else fail "kingres-19 without keys: rc ${rc}"; fi
+tg checkout -q kingres-19
+tg reset -q --hard "${c19}"
+tg checkout -q kingres-18
+write_checks "${c18}" "${c19}"
 note "release with --skip-images --skip-rpm and no docker"
 out1="${run}/release-noimg"
 KINGRES_REL_DOCKER="${stubs}/no-such-docker" release "${good_args[@]}" --out "${out1}" --skip-images --skip-rpm
@@ -666,7 +685,7 @@ check "without images the build gets no extension tree" bash -c "grep -q '^build
 note "which platforms build the third-party extensions"
 skip="${pkg}/extensions/skip-platform.sh"
 reg="${run}/skip-registry.yaml"
-printf '    files:\n      - {major: 18, path: "$extdir/x/x.so", sha256: "%064d"}\n      - {major: 18, path: "$extdir/x/x.so", sha256: "%064d", platform: "el9-amd64"}\n' 0 1 >"${reg}"
+printf '    files:\n      - {major: 18, path: "$extdir/x/x.so", sha256: "%064d"}\n      - {major: 18, path: "$extdir/x/x.so", sha256: "%064d", platform: "el9"}\n' 0 1 >"${reg}"
 check "the default platform builds them" bash -c "! '${skip}' ubuntu2404-amd64 '${reg}'"
 check "a platform that has a set builds them" bash -c "! '${skip}' el9 '${reg}'"
 check "a platform without a set builds none" "${skip}" el10 "${reg}"
@@ -680,13 +699,13 @@ entries:
   - name: vector
     files:
       - {major: 18, path: "$extdir/pgvector/vector.so", sha256: "aa"}
-      - {major: 18, path: "$extdir/pgvector/vector.so", sha256: "bb", platform: "el9-amd64"}
+      - {major: 18, path: "$extdir/pgvector/vector.so", sha256: "bb", platform: "el9"}
       - {major: 19, path: "$extdir/pgvector/vector.so", sha256: "cc", platform: el9}
       - {major: 18, path: "$extdir/pgvector/vector.so", sha256: "dd", platform: "el10"}
   - name: pgaudit
     files:
       - {major: 18, path: "$extdir/pgaudit/pgaudit.so", sha256: "ee", platform: el9}
-      - {major: 19, path: "$extdir/pgaudit/pgaudit.so", sha256: "ff", platform: "el9-amd64"}
+      - {major: 19, path: "$extdir/pgaudit/pgaudit.so", sha256: "ff", platform: "el9"}
 REG
 check "a platform spelled with quotes is a set" "${ps}" has "${reg2}" el10
 check "a platform spelled without quotes is a set" "${ps}" has "${reg2}" el9
@@ -698,22 +717,5 @@ miss="$("${ps}" missing "${reg2}" el10 18 || true)"
 check_eq "el10 has a set of vector only: pgaudit is named as missing" "pgaudit" "${miss}"
 miss="$("${ps}" missing "${reg2}" el9 19 || true)"
 check_eq "el9 PostgreSQL 19 has both" "" "${miss}"
-# a missing previous tag is an error unless --first-release says this is the first release (a real run; nothing is built or tagged)
-note "the previous release"
-release --version "${version}" --commit18 "${c18}" --commit19 "${c19}" --checks-file "${checks}" --key-file "${keyfile}" --work "${run}/work" --out "${run}/o50" --skip-images
-if [ "${rc}" -ne 0 ] && has "no earlier release tag" && has "--first-release" && no_tags && [ ! -e "${KINGRES_TEST_LOG}" ]; then pass "refused: no previous tag and no --first-release"; else fail "no previous tag: rc ${rc}"; fi
-# the pg19 package must carry the same release keys as the pg18 one
-tg checkout -q kingres-19
-tg rm -q -r kingres/packaging/release-keys
-tg commit -q -m "kingres-19 without the release keys"
-c19_nokeys="$(tg rev-parse HEAD)"
-tg checkout -q kingres-18
-write_checks "${c18}" "${c19_nokeys}"
-release --version "${version}" --commit18 "${c18}" --commit19 "${c19_nokeys}" --checks-file "${checks}" --work "${run}/work" --out "${run}/o51" --dry-run
-if [ "${rc}" -ne 0 ] && has "kingres-19 does not have the directory kingres/packaging/release-keys"; then pass "refused: kingres-19 without the release keys"; else fail "kingres-19 without keys: rc ${rc}"; fi
-tg checkout -q kingres-19
-tg reset -q --hard "${c19}"
-tg checkout -q kingres-18
-write_checks "${c18}" "${c19}"
 
 summary

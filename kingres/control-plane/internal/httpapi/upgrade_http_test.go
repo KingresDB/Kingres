@@ -500,3 +500,34 @@ func TestCancelTaskFailsClosedWhenTheTaskCannotBeRead(t *testing.T) {
 		t.Fatalf("%d %v", code, out)
 	}
 }
+
+// P9 and P13: the start must accept the outage of a group without a synchronous standby and the gap of atomic visibility; naming them is the acceptance.
+func TestTheStartMustAcceptTheOutageAndTheGap(t *testing.T) {
+	e, svc, _, _ := upgradeEnv(t, "0.2.0")
+	admin := e.token(auth.RoleAdmin)
+	e.do(req{method: "POST", path: "/api/v1/upgrade/check", bearer: admin})
+	svc.Planner = acceptPlanner{}
+	body := func(groups []int, gap bool) map[string]any {
+		return map[string]any{"version": "0.3.0", "confirm": "0.3.0", "confirmBackup": true, "acceptOutageGroups": groups, "acceptVisibilityGap": gap}
+	}
+	start := func(m map[string]any) *httptest.ResponseRecorder {
+		return e.do(req{method: "POST", path: "/api/v1/upgrade/runs", body: m, bearer: admin})
+	}
+	if m := wantProblem(t, start(body([]int{}, true)), 409, "upgrade_blocked"); !strings.Contains(fmt.Sprint(m["detail"]), "acceptOutageGroups") {
+		t.Errorf("%v", m["detail"])
+	}
+	if m := wantProblem(t, start(body([]int{2}, false)), 409, "upgrade_blocked"); !strings.Contains(fmt.Sprint(m["detail"]), "acceptVisibilityGap") {
+		t.Errorf("%v", m["detail"])
+	}
+	wantProblem(t, start(body([]int{3}, true)), 409, "upgrade_blocked")
+	if w := start(body([]int{2}, true)); w.Code != 202 {
+		t.Fatalf("%d %s", w.Code, w.Body.String())
+	}
+}
+
+type acceptPlanner struct{ upPlanner }
+
+func (acceptPlanner) Preflight(context.Context, string) (upgradesvc.Preflight, error) {
+	return upgradesvc.Preflight{Checks: []upgradesvc.Check{{ID: "P1", Status: "ok", Reason: "r"}}, Groups: []upgradesvc.GroupPause{{GroupID: 0, SynchronousStandby: true}, {GroupID: 2}},
+		VisibilityDatabases: []string{"ledgerdb"}}, nil
+}
