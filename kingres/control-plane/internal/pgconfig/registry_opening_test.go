@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) 2026 RooyeKhat Media Co
+// Copyright (c) 2026, RooyeKhat Media Co
 
 package pgconfig
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -128,6 +129,9 @@ func TestVisibleRegistrySettingsAreOrdinary(t *testing.T) {
 	}
 }
 
+// noDrop says that no database is being dropped.
+func noDrop(context.Context, string) (bool, error) { return false, nil }
+
 func shardedOf(names ...string) func() (map[string]bool, error) {
 	m := map[string]bool{}
 	for _, n := range names {
@@ -157,7 +161,7 @@ func TestRegistryValueRules(t *testing.T) {
 		r, err := Check(c.s, c.value)
 		msg := ""
 		if err == nil {
-			msg = registryRuleProblem(c.s, cl, r.Text, shardedOf("shop", "other", "kingres_system", "postgres"))
+			msg = registryRuleProblem(c.s, cl, r.Text, noDrop, shardedOf("shop", "other", "kingres_system", "postgres"))
 		} else {
 			msg = err.Error()
 		}
@@ -167,15 +171,15 @@ func TestRegistryValueRules(t *testing.T) {
 	}
 	// The database that cannot be read is never taken as one that has sharding on.
 	cl := Classify(dbS, true)
-	if msg := registryRuleProblem(dbS, cl, "shop", func() (map[string]bool, error) { return nil, errors.New("down") }); msg == "" {
+	if msg := registryRuleProblem(dbS, cl, "shop", noDrop, func() (map[string]bool, error) { return nil, errors.New("down") }); msg == "" {
 		t.Error("a database list that cannot be read must refuse the value")
 	}
 	// A database that has no sharding is refused, and so is one that is not listed.
-	if msg := registryRuleProblem(dbS, cl, "plain", shardedOf("shop")); !strings.Contains(msg, "sharding on") {
+	if msg := registryRuleProblem(dbS, cl, "plain", noDrop, shardedOf("shop")); !strings.Contains(msg, "sharding on") {
 		t.Errorf("a database without sharding: %q", msg)
 	}
 	// The rule is not asked for a setting without one.
-	if msg := registryRuleProblem(Setting{Name: "work_mem"}, Class{}, "x", nil); msg != "" {
+	if msg := registryRuleProblem(Setting{Name: "work_mem"}, Class{}, "x", noDrop, nil); msg != "" {
 		t.Errorf("no rule: %q", msg)
 	}
 }
@@ -185,5 +189,22 @@ func TestHiddenRefusalReasonIsUnchanged(t *testing.T) {
 	c := Classify(Setting{Name: "cron.log_run", Context: "postmaster"}, true)
 	if c.Kind != KindRefused || c.Reason.Code != instance.ReasonSuperuserOnly {
 		t.Errorf("%+v", c)
+	}
+}
+
+// A database that a drop task holds is not named by cron.database_name (the other order of the drop guard): refused, also when the lookup fails.
+func TestADatabaseThatIsBeingDroppedIsNotNamed(t *testing.T) {
+	dbS := cronSetting("cron.database_name", "string", "postmaster")
+	cl := Classify(dbS, true)
+	dropping := func(_ context.Context, db string) (bool, error) { return db == "shop", nil }
+	if msg := registryRuleProblem(dbS, cl, "shop", dropping, shardedOf("shop", "other")); !strings.Contains(msg, "drops that database") {
+		t.Errorf("a database that is being dropped: %q", msg)
+	}
+	if msg := registryRuleProblem(dbS, cl, "other", dropping, shardedOf("shop", "other")); msg != "" {
+		t.Errorf("another database: %q", msg)
+	}
+	failing := func(context.Context, string) (bool, error) { return false, errors.New("down") }
+	if msg := registryRuleProblem(dbS, cl, "other", failing, shardedOf("other")); msg == "" {
+		t.Error("a lookup that fails must refuse the value")
 	}
 }

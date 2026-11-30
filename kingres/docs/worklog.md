@@ -7,6 +7,20 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-01 (branch cron-enable): pg_cron back for 0.2.1, the digests proved again, the findings of the second review
+
+### What was done
+
+- **pg_cron is bundled again** (the recipe folder, the registry entry without `withheld`, the packaging scripts and tests, the documents). The changes that make it switchable are in the CHANGELOG, [Unreleased].
+- **The second review** (0 critical, 1 high, 3 medium, 7 low) is answered: the drop guard also looks at the value that a server runs and at a drop task of the same database (and the step looks again before `DROP DATABASE`); the map group primary is determined or the read-back and the list say so (fail closed); the install read-back checks `USAGE` on the schema `cron` and makes the grant again when it is missing (`switch_extension_on` on an extension that exists at the same version is a no-op that makes the other nodes follow, so a retried install also runs the grant again); the removal guard of a preload library reads every level; the dead `withheld` machinery is removed; the registry validator ties the prefix of a setting to its extension; the smoke test of pgaudit in `check-bundled.sh` writes to a table that the job does not write; the licence lines of the new files have the comma.
+
+### How it was verified
+
+- **The digests of pg_cron, pgvector and pgaudit were proved again on 2026-12-01 with the pinned builders.** Discovery builds (`KINGRES_EXT_ALLOW_UNPINNED=1`) of all three extensions: the Ubuntu image of PostgreSQL 18 and 19 (the `build` stage of `docker/Dockerfile`, with the apt retry of repro-021) and the RPMs of el9, el10, fc44 and fc45 for both majors (`rpm/build-rpm.sh`, the builder packages pinned by `rpm/pins/<target>.txt`): **ten digest sets of each extension; every one equals the set that the registry holds** (compared line by line; `extbuild registry` for the three extensions left `extensions/extensions.yaml` unchanged). Logs of the builds: `~/kw-cron/pin/rpm-<target>-<major>.log` and `img<major>.log` on the build machine. Proof builds without the variable and without the Docker cache for el9 (PostgreSQL 18), fc45 (19) and el10 (18): they passed (the registry check of the build), each with one install transaction of the pinned list ("the installed packages are exactly the 496, 555 and 482 pinned ones"). `test-rpm.sh` on the proof RPMs of el9 PostgreSQL 18 and fc45 PostgreSQL 19: 394 passed, 0 failed (not run: SELinux enforcing, the upgrade steps). `check-bundled.sh` on the Ubuntu images: see the entry below if it is there, else it was not run when this was written.
+- **Cluster tests with the real files** (`KINGRES_TEST_REAL_EXTENSIONS=1`, lanes ce1 and ce2): `TestPgCronAndPgauditSwitchOnThroughTheAPIOnThreeServers` and `...OnAOneServerInstall` on both majors. TAP `t/300` and `t/350` (178 tests) and the `kingres_shard` regress on both majors. Unit tests of `ops`, `pgconfig`, `extregistry`.
+- Placeholders: none (the contract text changed in descriptions only; no migration).
+
+---
 ## 2026-11-30 (branch p18-anchors): the real numbers are assigned for the landing in release 0.2.1
 
 ### What was done

@@ -252,7 +252,7 @@ Pin from the release build, in the release environment:
 2. Write them into the registry and regenerate:
    `extbuild registry -registry kingres/extensions/extensions.yaml -name vector -digests ext-digests-pgvector-pg18.yaml -digests ext-digests-pgvector-pg19.yaml`, then `go generate ./internal/extregistry` in `kingres/control-plane`.
 3. Pin the ABI digests of the release profile (`abi-digest.sh --pin`) when they are new.
-4. Build again **without** the variable: it must pass. That second build is the proof that the build is reproducible and that the registry is what the package carries.
+4. Build again **without** the variable: it must pass. That second build is the proof that the build is reproducible and that the registry is what the package carries. (The pins of pgvector, pg_cron and pgaudit were proved again this way on 2026-12-01 with the pinned builders of the Ubuntu image and of the four RPM targets, both majors: every set equalled the registry; see the work log.)
 5. Run the matrix (part 8) on both majors.
 
 To change a version: change `source.yaml` (version, controlVersion, url, sha256 and commit together), the `versions` and `testedVersion` of the entry, and the `omit`/`files` patterns if the upstream release added a file; build; pin; run the matrix. A version that cannot be installed fresh (upstream ships no install script for it) can still be listed if a package upgrade makes it reachable; `ALTER EXTENSION ... UPDATE` goes along the scripts that ship.

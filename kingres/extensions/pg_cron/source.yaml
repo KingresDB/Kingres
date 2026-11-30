@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) 2026 RooyeKhat Media Co
+# Copyright (c) 2026, RooyeKhat Media Co
 #
 # The pinned upstream source of pg_cron (the job scheduler of PostgreSQL). Format: docs/dev/building-extensions.md. The tag v1.6.8 is an annotated
 # tag; the commit is the one it points to.

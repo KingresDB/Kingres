@@ -26,8 +26,6 @@
 #                has the class refused and only that class
 #   alsoRefuses  for a refused entry: further names that it refuses, an exact name or a prefix with a trailing * (a part of the extension, such as
 #                pg_partman_bgw); the escape hatch for unlisted extensions never lets such a name through
-#   withheld     true for a refused entry that duplicates no component of KingresDB but is not part of this release (pg_cron in 0.2.0): it names no overlap, and
-#                its reason says why and that it is planned to return; it is refused everywhere (KE002) like any refused entry
 #   overlaps     for a refused entry: the component of KingresDB it duplicates (sharding timePartitioning ledger columnar sketches failover); the
 #                reason must name it
 #   placement    everywhere | mapGroup | perNode
@@ -142,6 +140,7 @@ entries:
       - {major: 19, path: "$extdir/pgvector/vector--0.8.7.sql", sha256: "a4ceca5931cb614b40bec09ce6994a57058513d9af612c15b1458a338134609d", platform: "fc45"}
       - {major: 19, path: "$extdir/pgvector/vector.control", sha256: "9f7d0fcada5e68aa41adf9d5b3ab3fd43c83f2edd462c391a0f715d72a9941ec", platform: "fc45"}
       - {major: 19, path: "$extdir/pgvector/vector.so", sha256: "e90d411dea6b9b0d1f5a1642d9003f8b6e9823f6d2521e7ee0c1e122578061a2", platform: "fc45"}
+  # The digest sets of this entry (the Ubuntu image and el9, el10, fc44, fc45, both majors) were re-proved on 2026-12-01 by builds in the pinned builders (work log).
   - name: pg_cron
     summary: Job scheduler of PostgreSQL with cron syntax (pg_cron).
     status: supported
@@ -163,7 +162,7 @@ entries:
       - "One scheduler for the cluster: the extension exists on the primary of the map group only, the scheduler runs there, and every job runs on that node. After a failover the scheduler runs on the promoted primary of the map group."
       - "The scheduler works in one database, the one named by cron.database_name (its default, postgres, cannot be used: kingresd installs no extension there). Set it on the configuration page, at the cluster level, to a user database that has sharding on, and switch pg_cron on in that database; the plan refuses any other. The three settings of this entry (cron.use_background_workers, cron.max_running_jobs, cron.database_name) need a restart of every server, and they can be set only after the library is preloaded and the servers were restarted for it, so a first switch-on takes two restarts."
       - "A job is a session of the role that scheduled it. A statement of a job that touches a distributed table is routed like the statement of any session; the job itself is not distributed."
-      - "A job runs as a background worker, as the role that scheduled it (cron.use_background_workers = on is required before the extension is switched on): the rules of pg_hba.conf do not apply to it (pg_cron itself refuses to schedule a job for a role that cannot log in). The switch-on gives USAGE on the schema cron to the role kingres_admin: a member of it can schedule, see and unschedule its own jobs (cron.schedule, cron.unschedule, cron.job and cron.job_run_details show only its own rows) and cannot schedule a job for another role (cron.schedule_in_database and cron.alter_job stay with the superuser). The launcher and up to four jobs at once use five slots of max_worker_processes."
+      - "A job runs as a background worker, as the role that scheduled it (cron.use_background_workers = on is required before the extension is switched on): the rules of pg_hba.conf and the password checks of that role (VALID UNTIL) do not apply to it, because it does not log in over the network (pg_cron itself refuses to schedule a job for a role that cannot log in, but a job that exists keeps running for a role that was changed later). The switch-on gives USAGE on the schema cron to the role kingres_admin: a member of it can schedule, see and unschedule its own jobs (cron.schedule, cron.unschedule, cron.job and cron.job_run_details show only its own rows) and cannot schedule a job for another role (cron.schedule_in_database and cron.alter_job stay with the superuser). The launcher and up to four jobs at once use five slots of max_worker_processes."
       - "A job does not run while the node is in recovery or while the library is not loaded: the library must be in the preload list of every server, standbys included, before the extension is created."
     files:
       - {major: 18, path: "$extdir/pg_cron/pg_cron--1.0--1.1.sql", sha256: "b6d3be0320445018d9ded3189a15427a9474167c6a3910a35f4ccefb4ff17a87"}

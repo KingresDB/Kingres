@@ -238,33 +238,6 @@ func TestRequiredSettingsOfTheBundledEntries(t *testing.T) {
 	}
 }
 
-// A withheld entry (a refused entry that is not refused for duplicating a component: it is not part of this release) needs a reason and no overlap, and only a
-// refused entry can be withheld. No entry of the registry is withheld now (pg_cron was in 0.2.0).
-func TestAWithheldEntryIsValidated(t *testing.T) {
-	for _, x := range Default().Entries() {
-		if x.Withheld {
-			t.Errorf("%s is withheld", x.Name)
-		}
-	}
-	base := func() File {
-		return File{Revision: 1, Entries: []Entry{{Name: "x", Summary: "s", Status: StatusRefused, Classes: []string{"refused"}, Placement: PlacementEverywhere, Reason: "r", SQLState: "KE002", Withheld: true}}}
-	}
-	if p := Validate(base()); len(p) != 0 {
-		t.Fatalf("a withheld entry was refused: %v", p)
-	}
-	for name, mod := range map[string]func(*File){
-		"with an overlap":      func(f *File) { f.Entries[0].Overlaps = "sharding" },
-		"without a reason":     func(f *File) { f.Entries[0].Reason = "" },
-		"on a supported entry": func(f *File) { f.Entries[0].Status = StatusSupported },
-	} {
-		g := base()
-		mod(&g)
-		if p := Validate(g); len(p) == 0 {
-			t.Errorf("a withheld entry %s was accepted", name)
-		}
-	}
-}
-
 func TestARequiredSettingIsChecked(t *testing.T) {
 	four := 4
 	base := func() File {
@@ -277,13 +250,14 @@ func TestARequiredSettingIsChecked(t *testing.T) {
 		t.Fatalf("%v", p)
 	}
 	for name, s := range map[string]RequiredSetting{
-		"no name":                {Value: "on", Why: "w"},
-		"no dot":                 {Name: "mode", Value: "on", Why: "w"},
-		"two conditions":         {Name: "x.m", Value: "on", NotValue: "off", Why: "w"},
-		"no condition":           {Name: "x.m", Why: "w"},
-		"no reason":              {Name: "x.m", Value: "on"},
-		"a value and max":        {Name: "x.m", Value: "on", AtMost: &four, Why: "w"},
-		"a value and a database": {Name: "x.m", Value: "on", DatabaseName: true, Why: "w"},
+		"no name":                     {Value: "on", Why: "w"},
+		"no dot":                      {Name: "mode", Value: "on", Why: "w"},
+		"two conditions":              {Name: "x.m", Value: "on", NotValue: "off", Why: "w"},
+		"no condition":                {Name: "x.m", Why: "w"},
+		"no reason":                   {Name: "x.m", Value: "on"},
+		"a prefix of another library": {Name: "other.m", Value: "on", Why: "w"},
+		"a value and max":             {Name: "x.m", Value: "on", AtMost: &four, Why: "w"},
+		"a value and a database":      {Name: "x.m", Value: "on", DatabaseName: true, Why: "w"},
 	} {
 		f := base()
 		f.Entries[0].Settings = []RequiredSetting{s}

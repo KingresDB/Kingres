@@ -224,9 +224,6 @@ type Entry struct {
 	AlsoRefuses []string `yaml:"alsoRefuses" json:"alsoRefuses"`
 	// Overlaps is the component of KingresDB that a refused entry duplicates; its reason names it.
 	Overlaps string `yaml:"overlaps" json:"overlaps"`
-	// Withheld marks a refused entry that is not refused for duplicating a component of KingresDB: the extension is known, and is not part of this release (its reason says why and
-	// when it returns). It names no overlap. The registry still refuses it everywhere (KE002), also with the escape hatch for unlisted extensions.
-	Withheld bool `yaml:"withheld" json:"withheld"`
 	// Bundled: the extension ships inside the KingresDB package or image. Contrib: it belongs to the PostgreSQL contrib tree, ships with the server
 	// package and needs no list of files. TestedVersion is the tested version of the PostgreSQL 18 line. Files lists the files of a bundled entry that is
 	// not contrib, per major.
@@ -384,6 +381,9 @@ func Validate(f File) []string {
 				add("%s: the required setting %q is already listed by %s (a setting has one rule)", w, s.Name, o)
 			}
 			settingOwner[s.Name] = e.Name
+			if !settingPrefixOK(e, s.Name) {
+				add("%s: the required setting %q does not belong to the extension: its prefix must be the name of the extension or of one of its preload libraries (with or without a leading pg_)", w, s.Name)
+			}
 			n := 0
 			for _, set := range []bool{s.Value != "", s.NotValue != "", s.AtMost != nil, s.AuditList, s.DatabaseName} {
 				if set {
@@ -532,6 +532,19 @@ func (r *Registry) SettingNames() []string {
 		}
 	}
 	return out
+}
+
+// settingPrefixOK says whether the part of a setting name before the dot is the extension, or one of its preload libraries, with or without a leading pg_ (pg_cron
+// has the settings cron.*). The name decides what the configuration API may set of what PostgreSQL hides, so an entry cannot name the settings of another library.
+func settingPrefixOK(e Entry, name string) bool {
+	prefix, _, _ := strings.Cut(name, ".")
+	names := append([]string{e.Name}, e.Preload...)
+	for _, n := range names {
+		if prefix == n || prefix == strings.TrimPrefix(n, "pg_") {
+			return true
+		}
+	}
+	return false
 }
 
 // BundledSetting returns the rule of a required setting and the name of the entry that lists it, when the entry is supported and bundled (its files ship in

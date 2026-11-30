@@ -379,9 +379,12 @@ func (o *Ops) ListDatabaseExtensions(ctx context.Context, db string) (api.Databa
 		missingSomewhere := false
 		e, listed := reg.Lookup(n)
 		mapOnly := listed && e.Placement == extregistry.PlacementMapGroup
-		mapServer := ""
+		mapServer, mapErr := "", error(nil)
 		if mapOnly {
-			mapServer = o.mapGroupServer(ctx, servers(g))
+			mapServer, mapErr = o.mapGroupServer(ctx, servers(g))
+			if mapErr != nil {
+				missingSomewhere = true // not known where the extension must be: never "managed"
+			}
 		}
 		for _, s := range g.states {
 			node := api.DatabaseExtensionNode{ServerID: s.Server}
@@ -532,7 +535,7 @@ func (o *Ops) onBlockers(name string, e extregistry.Entry, listed bool, f switch
 		return []api.SwitchBlocker{mkBlocker(blkNotListed, fmt.Sprintf("The extension %s is not in the registry of supported extensions.", name),
 			"Ask an administrator to have it reviewed and added to the registry.", ke001, "registry")}
 	case e.Status == extregistry.StatusRefused:
-		return []api.SwitchBlocker{mkBlocker(blkRefused, e.Reason, refusedRemedy(e), ke002, "registry")}
+		return []api.SwitchBlocker{mkBlocker(blkRefused, e.Reason, "It cannot be switched on: it duplicates a function of KingresDB.", ke002, "registry")}
 	}
 	if len(f.g.missing) > 0 {
 		ids := make([]string, 0, len(f.g.missing))
@@ -1016,29 +1019,22 @@ func servers(g gathered) []string {
 	return out
 }
 
-// mapGroupServer is the server that holds the primary of the map group (group 0), read from the catalog of the instances. When the catalog does not say (a cluster
-// without the sharding catalog, or a map group primary that is not among the given servers), it is this server: the task of an extension of the placement map group
-// runs through the map group primary, so that is where the change was made.
-func (o *Ops) mapGroupServer(ctx context.Context, among []string) string {
-	if ins, err := o.topology().Instances(ctx); err == nil {
-		for _, in := range ins {
-			if in.Group == 0 && in.Role == "primary" {
-				for _, s := range among {
-					if s == in.Server {
-						return in.Server
-					}
+// mapGroupServer is the server that holds the primary of the map group (group 0), read from the catalog of the instances. It FAILS CLOSED: when the catalog cannot be
+// read, or names no primary of group 0 among the given servers, the answer is an error and never this server, because a read-back or a list that guessed would say
+// "installed" about a node that is not the one that must have the extension.
+func (o *Ops) mapGroupServer(ctx context.Context, among []string) (string, error) {
+	ins, err := o.topology().Instances(ctx)
+	if err != nil {
+		return "", fmt.Errorf("the primary of the map group cannot be determined: %w", err)
+	}
+	for _, in := range ins {
+		if in.Group == 0 && in.Role == "primary" {
+			for _, s := range among {
+				if s == in.Server {
+					return in.Server, nil
 				}
 			}
 		}
 	}
-	return o.ServerHost
-}
-
-// refusedRemedy is the text after a refusal. An extension that is refused because it duplicates a function of KingresDB cannot be switched on at all; an entry that
-// is withheld from the release (pg_cron in 0.2.0) is not refused for that: it is not part of this release and is planned to return, and no setting or library step helps.
-func refusedRemedy(e extregistry.Entry) string {
-	if e.Withheld {
-		return "It cannot be switched on in this release: it is not part of it and is planned for a later release. No setting, library or package change helps."
-	}
-	return "It cannot be switched on: it duplicates a function of KingresDB."
+	return "", errors.New("the primary of the map group cannot be determined: the catalog names none among the servers of the task")
 }

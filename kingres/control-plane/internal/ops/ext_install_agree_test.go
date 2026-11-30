@@ -6,6 +6,7 @@ package ops
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -285,10 +286,86 @@ func TestMapGroupReadBackLooksAtThePrimaryOfTheMapGroup(t *testing.T) {
 			t.Errorf("the primary of the map group lacks the extension and the state is %q", it.State)
 		}
 	}
-	if got := c.leader().mapGroupServer(context.Background(), []string{"a", "b"}); got != "a" {
-		t.Errorf("mapGroupServer %q", got)
+	if got, err := c.leader().mapGroupServer(context.Background(), []string{"a", "b"}); got != "a" || err != nil {
+		t.Errorf("mapGroupServer %q %v", got, err)
 	}
-	if got := c.leader().mapGroupServer(context.Background(), []string{"b"}); got != "a" { // not among the servers: this server
-		t.Errorf("mapGroupServer outside the list %q", got)
+	if got, err := c.leader().mapGroupServer(context.Background(), []string{"b"}); err == nil { // not among the servers: no guess
+		t.Errorf("mapGroupServer outside the list answered %q", got)
+	}
+}
+
+type failingTopology struct{ err error }
+
+func (f failingTopology) Instances(context.Context) ([]extregistry.Instance, error) {
+	return nil, f.err
+}
+
+// The map group primary cannot be determined (N-M2): the read-back fails, it does not guess this server; the list says partial, never managed.
+func TestMapGroupReadBackFailsClosedWithoutATopology(t *testing.T) {
+	for name, topo := range map[string]preloadTopology{
+		"an error":         failingTopology{err: errors.New("the catalog cannot be read")},
+		"no group 0 there": fakeTopology{ins: []extregistry.Instance{{Server: "z", ID: 1, Role: "primary", Group: 0}}},
+		"only a standby":   fakeTopology{ins: []extregistry.Instance{{Server: "a", ID: 1, Role: "standby", Group: 0}, {Server: "b", ID: 2, Role: "primary", Group: 1}}},
+	} {
+		c := cronLikeCluster(t, "shop")
+		for _, o := range c.ops {
+			o.preloadTopologyOverride = topo
+		}
+		c.leader().clusterExtOverride = mapOnlyExt{c.ext, "a"}
+		in, err := c.install1(t, "fx_cron", "1.0")
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got := c.run(t, KindExtensionInstall, "extension", "shop/fx_cron", in); got.State != task.Failed || !strings.Contains(fmt.Sprint(got.Error), "map group") {
+			t.Fatalf("%s: the install ended %s %+v", name, got.State, got.Error)
+		}
+		list, err := c.leader().ListDatabaseExtensions(context.Background(), "shop")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, it := range list.Items {
+			if it.Name == "fx_cron" && it.State != "partial" {
+				t.Errorf("%s: the list says %q for an extension whose place is not known", name, it.State)
+			}
+		}
+	}
+}
+
+// The grants of an install are checked at the read-back and made again when one is missing (N-M3); an error of that check fails the task.
+func TestInstallReadBackEnsuresTheGrants(t *testing.T) {
+	save := postInstallGrants
+	postInstallGrants = map[string][]postGrant{"fx_cron": {{check: "SELECT true", stmt: "SELECT 1"}}}
+	defer func() { postInstallGrants = save }()
+	c := cronLikeCluster(t, "shop")
+	c.leader().clusterExtOverride = mapOnlyExt{c.ext, "a"}
+	in, err := c.install1(t, "fx_cron", "1.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.run(t, KindExtensionInstall, "extension", "shop/fx_cron", in); got.State != task.Done {
+		t.Fatalf("install: %s %+v", got.State, got.Error)
+	}
+	if strings.Join(c.cp.calls, ",") != "grants fx_cron" {
+		t.Errorf("the grants were not checked once: %v", c.cp.calls)
+	}
+	// a check that cannot be made, or a grant that cannot be made, fails the step
+	c2 := cronLikeCluster(t, "shop")
+	c2.ext.ensureErr = extErr(problem.ServerRequirementMissing, "the grant of fx_cron is missing and cannot be made (SQLSTATE KE004)")
+	c2.leader().clusterExtOverride = mapOnlyExt{c2.ext, "a"}
+	in, _ = c2.install1(t, "fx_cron", "1.0")
+	if got := c2.run(t, KindExtensionInstall, "extension", "shop/fx_cron", in); got.State != task.Failed {
+		t.Errorf("a grant that cannot be made: %s", got.State)
+	}
+	// a removal makes no grant
+	c3 := cronLikeCluster(t, "shop")
+	c3.install("fx_cron", "1.0")
+	c3.leader().clusterExtOverride = mapOnlyExt{c3.ext, "a"}
+	rm, err := c3.leader().PrepareRemoveExtension(context.Background(), "admin", "shop", "fx_cron")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c3.run(t, KindExtensionRemove, "extension", "shop/fx_cron", rm)
+	if len(c3.cp.calls) != 0 {
+		t.Errorf("a removal checked the grants: %v", c3.cp.calls)
 	}
 }

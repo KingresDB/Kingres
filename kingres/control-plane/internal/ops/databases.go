@@ -481,6 +481,11 @@ func (o *Ops) stepDropDB(ctx context.Context, env *task.Env) error {
 	if err != nil {
 		return err
 	}
+	// The guard is asked again here: a configuration change between the request and this step may have named the database (the configuration check refuses a
+	// database that a drop task holds, so the two cannot both pass; this is the second look).
+	if err := o.guardCronDatabase(ctx, p.Name); err != nil {
+		return err
+	}
 	return o.dropDB(ctx, p)
 }
 

@@ -178,9 +178,9 @@ EOF
     psqlc -c "CREATE TABLE public.j (n int); SELECT cron.schedule('t', '1 seconds', \$\$INSERT INTO public.j VALUES (1)\$\$)" >/dev/null 2>&1
     n=0; for _ in $(seq 1 20); do n="$(psqlc -c 'SELECT count(*) FROM public.j')"; [ "${n}" -ge 1 ] && break; sleep 1; done
     check "a pg_cron job runs" test "${n}" -ge 1
-    psqlc -c "INSERT INTO public.j VALUES (2)" >/dev/null 2>&1
+    psqlc -c "CREATE TABLE public.k (n int); INSERT INTO public.k VALUES (2)" >/dev/null 2>&1
     sleep 1
-    check "pgaudit writes an audit line for a write" grep -q 'AUDIT: SESSION,[0-9]*,[0-9]*,WRITE,INSERT,TABLE,public.j,' "${sd}/server.log"
+    check "pgaudit writes an audit line for a write of this session (a table that the job does not write)" grep -q 'AUDIT: SESSION,[0-9]*,[0-9]*,WRITE,INSERT,TABLE,public.k,' "${sd}/server.log"
 fi
 
 finish

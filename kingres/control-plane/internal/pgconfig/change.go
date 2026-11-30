@@ -140,7 +140,7 @@ func (l *Leader) check(ctx context.Context, sn *snapshot, req api.ConfigChangeRe
 			}
 			// A hidden parameter that the registry opens takes the value that the registry allows, and nothing else.
 			if cl.Rule != nil {
-				if msg := registryRuleProblem(meta, cl, r.Text, func() (map[string]bool, error) {
+				if msg := registryRuleProblem(meta, cl, r.Text, l.st.dropping, func() (map[string]bool, error) {
 					if shardedDBs == nil {
 						m, err := l.st.shardedDatabases(ctx)
 						if err != nil {
@@ -183,7 +183,7 @@ func (l *Leader) check(ctx context.Context, sn *snapshot, req api.ConfigChangeRe
 // registryRuleProblem checks a value of a hidden parameter that the registry opens against the rule of the registry. A rule that names a database also needs the
 // database to exist (dbSet is checked by the caller for a scope, not for a value, so it is read here) and to have sharding on, because the extension can be
 // switched on only in such a database. It returns the sentence of the refusal, "" when the value is allowed.
-func registryRuleProblem(meta Setting, cl Class, value string, sharded func() (map[string]bool, error)) string {
+func registryRuleProblem(meta Setting, cl Class, value string, dropping func(context.Context, string) (bool, error), sharded func() (map[string]bool, error)) string {
 	rs := cl.Rule
 	if rs == nil {
 		return ""
@@ -197,6 +197,9 @@ func registryRuleProblem(meta Setting, cl Class, value string, sharded func() (m
 	m, err := sharded()
 	if err != nil {
 		return fmt.Sprintf("%s cannot be checked now: the databases of the cluster could not be read", meta.Name)
+	}
+	if d, derr := dropping(context.Background(), value); derr != nil || d {
+		return fmt.Sprintf("%s cannot name %s now: a task that drops that database is unfinished (or could not be looked up)", meta.Name, trunc(value))
 	}
 	if !m[value] {
 		return fmt.Sprintf("%s must name a user database of the cluster that has sharding on, and %s is not one: %s", meta.Name, trunc(value), rs.Why)
