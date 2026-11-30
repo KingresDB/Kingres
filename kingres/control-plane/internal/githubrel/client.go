@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) 2026 RooyeKhat Media Co
+// Copyright (c) 2026, RooyeKhat Media Co
 
 // Package githubrel is the client of the GitHub releases of KingresDB for the upgrade of a cluster (phase 19, design section 4). It reads public releases and downloads
 // public files, and nothing else: it sends no credentials (there is no token anywhere in the program, its files or its log), it speaks HTTPS only, it follows at most five
@@ -19,6 +19,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"regexp"
@@ -27,6 +28,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/upgradestore"
 )
@@ -85,6 +87,9 @@ var DefaultHosts = []string{"api.github.com", "github.com", "objects.githubuserc
 
 // New makes the client of production: the address of every connection is checked at connect time unless a proxy is configured (then the proxy connects, and the proxy is
 // set in kingresd.env, which only root writes).
+// With a proxy the proxy is what connects: the address rule cannot see the host behind it, so it is not applied to the dial (the proxy is named in kingresd.env, which only root
+// writes); the host allowlist and TLS against the host name still hold. A direct connection (no proxy set) is always checked, including the connections to a host that NO_PROXY names
+// only when no proxy is set at all.
 func New() *Client {
 	proxy := http.ProxyFromEnvironment
 	usesProxy := false
@@ -104,6 +109,17 @@ func New() *Client {
 // lookup reads an environment variable; it is a variable so that tests of New need no environment.
 var lookup = func(k string) string { return os.Getenv(k) }
 
+// specialRanges are the ranges that are not public and that net/ip does not name: this host on this network, carrier-grade NAT, the protocol assignments, the benchmarks, the
+// documentation ranges, the reserved block, and the IPv6 forms that carry an IPv4 address (NAT64, 6to4, Teredo).
+var specialRanges = func() []netip.Prefix {
+	var out []netip.Prefix
+	for _, s := range []string{"0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "192.0.2.0/24", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4", "255.255.255.255/32",
+		"64:ff9b::/96", "2002::/16", "2001::/32", "2001:db8::/32", "100::/64"} {
+		out = append(out, netip.MustParsePrefix(s))
+	}
+	return out
+}()
+
 // CheckAddress refuses a connection to a loopback, private, link-local, unique-local, multicast or unspecified address. It is called with "ip:port" by the dialer after the
 // name was resolved, so it holds for the address that is really used (a check before the resolution can be raced by DNS rebinding).
 func CheckAddress(address string) error {
@@ -114,6 +130,14 @@ func CheckAddress(address string) error {
 	ip := net.ParseIP(host)
 	if ip == nil {
 		return fmt.Errorf("%q is not an address", host)
+	}
+	if a, ok := netip.AddrFromSlice(ip); ok {
+		a = a.Unmap()
+		for _, p := range specialRanges {
+			if p.Contains(a) {
+				return fmt.Errorf("the address %s is not a public address", ip)
+			}
+		}
 	}
 	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() || ip.IsInterfaceLocalMulticast() {
 		return fmt.Errorf("the address %s is not a public address", ip)
@@ -299,7 +323,7 @@ func (c *Client) List(ctx context.Context, major int, oldest, etag string) (rels
 		if mj != major || !newer(m[1], oldest) {
 			continue
 		}
-		rel := Release{Tag: r.TagName, Version: m[1], Major: mj, Notes: r.Body, Assets: map[string]Asset{}}
+		rel := Release{Tag: r.TagName, Version: m[1], Major: mj, Notes: clip(r.Body, 65536), Assets: map[string]Asset{}}
 		if r.PublishedAt != nil {
 			rel.PublishedAt = *r.PublishedAt
 		}
@@ -355,13 +379,20 @@ func nums(v string) []int {
 
 // Fetch brings the files of a release into the store: the sums and their note first, verified with the trusted keys; then the manifest, checked against the sums; then the
 // set of every platform that the manifest names, each file hashed while it is written and compared with its line of the sums before it is kept. Nothing is staged unless the
-// signature, the manifest and every hash hold: on any failure the release is removed from the store again. The version that is kept is the version of the manifest, which
-// must be the version of the tag.
-func (c *Client) Fetch(ctx context.Context, rel Release, platforms []string, keys []upgradestore.Key, st *upgradestore.Store) (upgradestore.Manifest, []string, error) {
-	var m upgradestore.Manifest
-	fail := func(err error) (upgradestore.Manifest, []string, error) {
-		_ = st.Delete(rel.Version, rel.Major)
-		return upgradestore.Manifest{}, nil, err
+// signature, the manifest and every hash hold. The version that is kept is the version of the manifest, which must be the version of the tag.
+//
+// Fetch never removes what it did not write in this call. A file that is in the store already is compared with the signed hash and left alone when it is the right one (a
+// retry, a resume of upgrade.fetch, a release that was uploaded, a release that a run is installing from), and is an error, left as it is, when it is not. On a failure
+// only the files that this call created are removed. The release is held while the call runs, so the janitor does not take it. The fingerprints of the keys that signed the
+// sums are returned, for the record of the release.
+func (c *Client) Fetch(ctx context.Context, rel Release, platforms []string, keys []upgradestore.Key, st *upgradestore.Store) (upgradestore.Manifest, []string, []string, error) {
+	defer st.Hold(rel.Version, rel.Major)()
+	var created []string
+	fail := func(err error) (upgradestore.Manifest, []string, []string, error) {
+		for _, n := range created {
+			_ = st.Remove(rel.Version, rel.Major, n)
+		}
+		return upgradestore.Manifest{}, nil, nil, err
 	}
 	small := func(name string) ([]byte, error) {
 		a, ok := rel.Assets[name]
@@ -391,15 +422,16 @@ func (c *Client) Fetch(ctx context.Context, rel Release, platforms []string, key
 		return fail(err)
 	}
 	mname := upgradestore.ManifestName(rel.Version)
-	var mb strings.Builder
 	ma, ok := rel.Assets[mname]
 	if !ok {
 		return fail(fmt.Errorf("the release %s has no %s: it cannot be evaluated", rel.Tag, mname))
 	}
+	var mb strings.Builder
 	if _, err := c.Download(ctx, ma, &mb, upgradestore.MaxManifest); err != nil {
 		return fail(err)
 	}
-	m, err = upgradestore.CheckManifest(entries, rel.Version, []byte(mb.String()))
+	manifest := []byte(mb.String())
+	m, err := upgradestore.CheckManifest(entries, rel.Version, manifest)
 	if err != nil {
 		return fail(err)
 	}
@@ -427,21 +459,43 @@ func (c *Client) Fetch(ctx context.Context, rel Release, platforms []string, key
 		if total += a.Size; total > MaxReleaseTot {
 			return fail(fmt.Errorf("the files of %s are larger than %d bytes together", rel.Tag, int64(MaxReleaseTot)))
 		}
-		if err := c.stage(ctx, st, rel, a, e.Hash); err != nil {
+		made, err := c.stage(ctx, st, rel, a, e.Hash)
+		if made {
+			created = append(created, n)
+		}
+		if err != nil {
 			return fail(err)
 		}
 	}
-	for name, data := range map[string][]byte{"kingres-SHA256SUMS": sums, "kingres-SHA256SUMS.note": note, mname: []byte(mb.String())} {
-		if _, err := st.Put(rel.Version, rel.Major, name, strings.NewReader(string(data)), int64(len(data))); err != nil {
+	for _, f := range []struct {
+		name string
+		data []byte
+	}{{"kingres-SHA256SUMS", sums}, {"kingres-SHA256SUMS.note", note}, {mname, manifest}} {
+		h := sha256.Sum256(f.data)
+		_, err := st.PutChecked(rel.Version, rel.Major, f.name, strings.NewReader(string(f.data)), int64(len(f.data)), h)
+		switch {
+		case err == nil:
+			created = append(created, f.name)
+		case errors.Is(err, upgradestore.ErrExists):
+			if verr := st.Verify(rel.Version, rel.Major, f.name, h); verr != nil {
+				return fail(fmt.Errorf("%s is in the store already and is not the file of the signed release: %w", f.name, verr))
+			}
+		default:
 			return fail(err)
 		}
 	}
-	_ = signers
-	return m, names, nil
+	return m, names, signers, nil
 }
 
-// stage downloads one file into the store and keeps it only if its SHA-256 is the signed one.
-func (c *Client) stage(ctx context.Context, st *upgradestore.Store, rel Release, a Asset, want [sha256.Size]byte) error {
+// stage downloads one file into the store and keeps it only if its SHA-256 is the signed one. A file that is in the store already is not downloaded: it is compared with the
+// signed hash, and left alone when it matches. made says that this call created the file.
+func (c *Client) stage(ctx context.Context, st *upgradestore.Store, rel Release, a Asset, want [sha256.Size]byte) (made bool, err error) {
+	switch verr := st.Verify(rel.Version, rel.Major, a.Name, want); {
+	case verr == nil:
+		return false, nil
+	case errors.Is(verr, upgradestore.ErrHash):
+		return false, fmt.Errorf("%s is in the store already and is not the file of the signed release (it is left as it is)", a.Name)
+	}
 	pr, pw := io.Pipe()
 	errc := make(chan error, 1)
 	go func() {
@@ -452,8 +506,28 @@ func (c *Client) stage(ctx context.Context, st *upgradestore.Store, rel Release,
 	_, perr := st.PutChecked(rel.Version, rel.Major, a.Name, pr, -1, want)
 	pr.CloseWithError(perr)
 	derr := <-errc
-	if perr != nil {
-		return perr
+	switch {
+	case perr == nil && derr == nil:
+		return true, nil
+	case errors.Is(perr, upgradestore.ErrExists):
+		// a writer that raced this one linked the name first: what it wrote is checked, not trusted
+		if verr := st.Verify(rel.Version, rel.Major, a.Name, want); verr == nil {
+			return false, nil
+		}
+		return false, perr
+	case perr != nil:
+		return false, perr
 	}
-	return derr
+	return false, derr
+}
+
+// clip cuts s to at most n bytes on a character boundary (the column of the notes holds 64 KiB).
+func clip(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }

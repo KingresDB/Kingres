@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) 2026 RooyeKhat Media Co
+// Copyright (c) 2026, RooyeKhat Media Co
 
 package githubrel
 
@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -200,11 +201,11 @@ func TestFetchStagesAVerifiedRelease(t *testing.T) {
 	g := newGitHub(t)
 	r := makeRelease(t, g, nil)
 	st := &upgradestore.Store{Root: t.TempDir()}
-	m, names, err := g.client().Fetch(context.Background(), r.rel, []string{"deb"}, []upgradestore.Key{r.key}, st)
+	m, names, signers, err := g.client().Fetch(context.Background(), r.rel, []string{"deb"}, []upgradestore.Key{r.key}, st)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m.Version != "0.3.0" || len(names) != 2 {
+	if m.Version != "0.3.0" || len(names) != 2 || len(signers) != 1 || signers[0] != r.key.Fingerprint() {
 		t.Errorf("%+v %v", m, names)
 	}
 	got, _ := st.List("0.3.0", 18)
@@ -260,7 +261,7 @@ func TestFetchStagesNothingWhenSomethingDoesNotVerify(t *testing.T) {
 				keys = c.keys(r)
 			}
 			st := &upgradestore.Store{Root: t.TempDir()}
-			_, _, err := g.client().Fetch(context.Background(), r.rel, []string{"deb"}, keys, st)
+			_, _, _, err := g.client().Fetch(context.Background(), r.rel, []string{"deb"}, keys, st)
 			if err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("want an error with %q, got %v", c.want, err)
 			}
@@ -407,5 +408,100 @@ func TestTheProductionClientChecksTheAddressUnlessAProxyIsSet(t *testing.T) {
 	var b strings.Builder
 	if _, err := c.Download(context.Background(), Asset{Name: "x", URL: srv.URL + "/x"}, &b, 10); err == nil || !strings.Contains(err.Error(), "not a public address") {
 		t.Errorf("a loopback address: %v", err)
+	}
+}
+
+// H1 of the review: a fetch never removes what it did not write. A second fetch of a staged release leaves every file as it was, a fetch that fails on top of a release
+// that is in the store (a wrong key, a damaged file) leaves that release whole, and a fetch that fails half way removes only the files it created.
+func TestAFetchNeverRemovesWhatItDidNotWrite(t *testing.T) {
+	g := newGitHub(t)
+	r := makeRelease(t, g, nil)
+	st := &upgradestore.Store{Root: t.TempDir()}
+	c := g.client()
+	if _, _, _, err := c.Fetch(context.Background(), r.rel, []string{"deb"}, []upgradestore.Key{r.key}, st); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := st.List("0.3.0", 18)
+	if len(before) != 5 {
+		t.Fatalf("%v", before)
+	}
+	// a second fetch (a retry, a resume): the same files, none rewritten, no package downloaded again
+	g.mu.Lock()
+	g.reqs = nil
+	g.mu.Unlock()
+	if _, _, _, err := c.Fetch(context.Background(), r.rel, []string{"deb"}, []upgradestore.Key{r.key}, st); err != nil {
+		t.Fatalf("the second fetch: %v", err)
+	}
+	after, _ := st.List("0.3.0", 18)
+	if strings.Join(before, ",") != strings.Join(after, ",") {
+		t.Errorf("before %v after %v", before, after)
+	}
+	for _, q := range g.reqs {
+		if strings.Contains(q.URL.Path, ".deb") {
+			t.Errorf("a package was downloaded again: %s", q.URL.Path)
+		}
+	}
+	// a fetch that fails on the signature leaves the staged release whole
+	_, other := testKey(2)
+	if _, _, _, err := c.Fetch(context.Background(), r.rel, []string{"deb"}, []upgradestore.Key{other}, st); err == nil {
+		t.Fatal("a wrong key was accepted")
+	}
+	if got, _ := st.List("0.3.0", 18); strings.Join(got, ",") != strings.Join(before, ",") {
+		t.Errorf("a failed fetch changed the store: %v", got)
+	}
+	// a file in the store that is not the signed one is an error and is left as it is
+	dir, _ := st.Dir("0.3.0", 18)
+	bad := dir + "/kingres_0.3.0+pg18-1_amd64.deb"
+	if err := os.WriteFile(bad, []byte("not the release"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := c.Fetch(context.Background(), r.rel, []string{"deb"}, []upgradestore.Key{r.key}, st); err == nil || !strings.Contains(err.Error(), "left as it is") {
+		t.Errorf("a different file in the store: %v", err)
+	}
+	if b, _ := os.ReadFile(bad); string(b) != "not the release" {
+		t.Error("the file that was there was replaced")
+	}
+	if got, _ := st.List("0.3.0", 18); len(got) != 5 {
+		t.Errorf("%v", got)
+	}
+	// half way: the first package is new, the second is damaged on the server; the new one is taken back, the old files stay
+	g2 := newGitHub(t)
+	r2 := makeRelease(t, g2, nil)
+	st2 := &upgradestore.Store{Root: t.TempDir()}
+	if _, err := st2.Put("0.3.0", 18, "kingres-jit_0.3.0+pg18-1_amd64.deb", strings.NewReader("jit package"), -1); err != nil {
+		t.Fatal(err)
+	}
+	g2.files["kingres-jit_0.3.0+pg18-1_amd64.deb"] = []byte("damaged")
+	// the main package is created, then the jit package is already there with the right bytes: no failure; damage the main one instead
+	g2.files["kingres_0.3.0+pg18-1_amd64.deb"] = []byte("damaged main")
+	if _, _, _, err := g2.client().Fetch(context.Background(), r2.rel, []string{"deb"}, []upgradestore.Key{r2.key}, st2); err == nil {
+		t.Fatal("a damaged package was accepted")
+	}
+	if got, _ := st2.List("0.3.0", 18); strings.Join(got, ",") != "kingres-jit_0.3.0+pg18-1_amd64.deb" {
+		t.Errorf("only what the call created is removed: %v", got)
+	}
+}
+
+func TestCheckAddressRefusesTheSpecialRanges(t *testing.T) {
+	for _, a := range []string{"100.64.0.1:443", "100.127.255.254:443", "0.1.2.3:443", "192.0.0.8:443", "192.0.2.1:443", "198.18.0.1:443", "198.19.255.255:443", "198.51.100.7:443", "203.0.113.9:443", "240.0.0.1:443",
+		"255.255.255.255:443", "[64:ff9b::a00:1]:443", "[2002:a00:1::1]:443", "[2001:0:4136:e378:8000:63bf:3fff:fdd2]:443", "[2001:db8::1]:443", "[::ffff:10.0.0.1]:443", "[::ffff:127.0.0.1]:443"} {
+		if err := CheckAddress(a); err == nil {
+			t.Errorf("%s accepted", a)
+		}
+	}
+	for _, a := range []string{"140.82.112.5:443", "185.199.108.133:443", "[2606:50c0:8000::154]:443", "100.63.255.255:443", "198.20.0.1:443"} {
+		if err := CheckAddress(a); err != nil {
+			t.Errorf("%s refused: %v", a, err)
+		}
+	}
+}
+
+func TestTheNotesAreClippedOnACharacterBoundary(t *testing.T) {
+	g := newGitHub(t)
+	g.releases = []map[string]any{rel("kingres-0.3.0-pg18", false, false)}
+	g.releases[0]["body"] = strings.Repeat("\u00e9", 40000) // 80000 bytes
+	rels, _, _, err := g.client().List(context.Background(), 18, "0.2.0", "")
+	if err != nil || len(rels) != 1 || len(rels[0].Notes) > 65536 || len(rels[0].Notes)%2 != 0 {
+		t.Fatalf("%v %d", err, len(rels[0].Notes))
 	}
 }

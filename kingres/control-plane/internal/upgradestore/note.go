@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) 2026 RooyeKhat Media Co
+// Copyright (c) 2026, RooyeKhat Media Co
 
 // Package upgradestore is the store of the files of a release for the upgrade of a cluster (phase 19, design section 4) and the early checks that the control plane
 // makes before it keeps a file: the signed sums, the manifest and the hash of each file.

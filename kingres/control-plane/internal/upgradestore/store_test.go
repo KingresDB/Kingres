@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) 2026 RooyeKhat Media Co
+// Copyright (c) 2026, RooyeKhat Media Co
 
 package upgradestore
 
@@ -15,8 +15,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func priv(b byte) ed25519.PrivateKey {
@@ -214,6 +217,13 @@ func TestJanitorKeepsWhatATaskUsesAndRemovesTheRest(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(s.Root, "0.3.0-pg18", ".tmp-dead"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	old := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(filepath.Join(s.Root, "0.3.0-pg18", ".tmp-dead"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.Root, "0.3.0-pg18", ".tmp-running"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.MkdirAll(filepath.Join(s.Root, "unrelated"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -223,6 +233,9 @@ func TestJanitorKeepsWhatATaskUsesAndRemovesTheRest(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(s.Root, "0.3.0-pg18", ".tmp-dead")); err == nil {
 		t.Error("a dead temporary file was kept")
+	}
+	if _, err := os.Stat(filepath.Join(s.Root, "0.3.0-pg18", ".tmp-running")); err != nil {
+		t.Error("the temporary file of a copy that runs now was removed")
 	}
 	if _, err := os.Stat(filepath.Join(s.Root, "unrelated")); err != nil {
 		t.Error("a directory that is not a release was touched")
@@ -284,5 +297,102 @@ func TestManifestChecks(t *testing.T) {
 	e4, _ := ParseSums(sumsOf(map[string][]byte{ManifestName("0.3.0"): d4}, ManifestName("0.3.0")))
 	if _, err := CheckManifest(e4, "0.3.0", d4); err == nil {
 		t.Error("the version of the file name")
+	}
+}
+
+// Two writers of one name: one wins, the other is told ErrExists, and what is in the store is the winner's bytes (a rename would have let the second replace the first).
+func TestTwoWritersOfOneNameCannotReplaceEachOther(t *testing.T) {
+	s := &Store{Root: t.TempDir()}
+	var wg sync.WaitGroup
+	results := make([]error, 8)
+	for i := range results {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, results[i] = s.Put("0.3.0", 18, "f", strings.NewReader(strings.Repeat(string(rune('a'+i)), 100)), 100)
+		}(i)
+	}
+	wg.Wait()
+	wins := 0
+	for _, e := range results {
+		switch {
+		case e == nil:
+			wins++
+		case !errors.Is(e, ErrExists):
+			t.Errorf("%v", e)
+		}
+	}
+	if wins != 1 {
+		t.Fatalf("%d writers won", wins)
+	}
+	if ents, _ := os.ReadDir(filepath.Join(s.Root, "0.3.0-pg18")); len(ents) != 1 {
+		t.Errorf("temporary files were left: %v", ents)
+	}
+}
+
+// The quota is taken under a lock before the copy: parallel writes that each fit alone do not pass it together.
+func TestTheQuotaHoldsForParallelWrites(t *testing.T) {
+	s := &Store{Root: t.TempDir(), Quota: 1000}
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	ok := 0
+	for i := 0; i < 10; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			if _, err := s.Put("0.3.0", 18, "f"+strconv.Itoa(i), strings.NewReader(strings.Repeat("x", 300)), 300); err == nil {
+				mu.Lock()
+				ok++
+				mu.Unlock()
+			} else if !errors.Is(err, ErrQuota) {
+				t.Errorf("%v", err)
+			}
+		}(i)
+	}
+	wg.Wait()
+	if n, _ := s.Usage(); ok != 3 || n != 900 {
+		t.Errorf("%d writes were accepted, %d bytes are stored", ok, n)
+	}
+}
+
+// A release that a fetch holds is not removed by the janitor or by Delete, and is again when the hold ends.
+func TestAHeldReleaseIsNotRemoved(t *testing.T) {
+	s := &Store{Root: t.TempDir()}
+	if _, err := s.Put("0.3.0", 18, "f", strings.NewReader("x"), -1); err != nil {
+		t.Fatal(err)
+	}
+	release := s.Hold("0.3.0", 18)
+	if removed, _ := s.Janitor(nil); len(removed) != 0 {
+		t.Errorf("a held release was removed: %v", removed)
+	}
+	if err := s.Delete("0.3.0", 18); !errors.Is(err, ErrHeld) {
+		t.Errorf("%v", err)
+	}
+	release()
+	if removed, _ := s.Janitor(nil); len(removed) != 1 {
+		t.Errorf("after the hold: %v", removed)
+	}
+}
+
+func TestVerifyAndRemove(t *testing.T) {
+	s := &Store{Root: t.TempDir()}
+	h, _ := s.Put("0.3.0", 18, "f", strings.NewReader("abc"), 3)
+	if err := s.Verify("0.3.0", 18, "f", h); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Verify("0.3.0", 18, "f", sha256.Sum256([]byte("x"))); !errors.Is(err, ErrHash) {
+		t.Errorf("%v", err)
+	}
+	if err := s.Verify("0.3.0", 18, "g", h); err == nil {
+		t.Error("a missing file")
+	}
+	if err := s.Remove("0.3.0", 18, "f"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Remove("0.3.0", 18, "f"); err != nil {
+		t.Errorf("removing what is gone: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(s.Root, "0.3.0-pg18")); err == nil {
+		t.Error("the empty release directory stayed")
 	}
 }

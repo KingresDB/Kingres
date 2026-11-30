@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) 2026 RooyeKhat Media Co
+// Copyright (c) 2026, RooyeKhat Media Co
 
 package upgradestore
 
@@ -17,6 +17,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 )
 
 // Limits of the store (design section 4).
@@ -38,10 +40,22 @@ var (
 )
 
 // Store keeps the files of releases under Root: <Root>/<version>-pg<major>/<plain name>, directories 0700 and files 0600. It never follows a link and takes a plain name only.
+// A file is written to a temporary name and linked to its final name, which fails when the name exists (a release is never written over, whoever races); the quota is
+// reserved under a lock before a byte is copied, so parallel writes cannot together pass it; a release that a fetch or a run holds is never removed by the janitor.
 type Store struct {
 	Root  string
 	Quota int64
+
+	mu       sync.Mutex
+	reserved int64
+	held     map[string]int
 }
+
+// ErrHeld: the release is held by a fetch or a run and is not removed.
+var ErrHeld = errors.New("the release is in use")
+
+// tempMaxAge is how old a temporary file must be before the janitor removes it: a copy of a 1 GiB file does not take that long, a copy that died does not come back.
+const tempMaxAge = time.Hour
 
 func (s *Store) quota() int64 {
 	if s.Quota > 0 {
@@ -58,8 +72,62 @@ func (s *Store) Dir(version string, major int) (string, error) {
 	return filepath.Join(s.Root, version+"-pg"+strconv.Itoa(major)), nil
 }
 
-// Put stores a file under its plain name. The bytes are written to a temporary name, checked against size (when size >= 0) and the quota, and renamed; a file that exists is
-// not replaced. The hash of what was written is returned.
+func holdKey(version string, major int) string { return version + "-pg" + strconv.Itoa(major) }
+
+// Hold marks a release as in use (a fetch is writing it, a run reads it) until the returned function is called. The janitor and Delete leave a held release alone.
+func (s *Store) Hold(version string, major int) func() {
+	k := holdKey(version, major)
+	s.mu.Lock()
+	if s.held == nil {
+		s.held = map[string]int{}
+	}
+	s.held[k]++
+	s.mu.Unlock()
+	return func() {
+		s.mu.Lock()
+		if s.held[k]--; s.held[k] <= 0 {
+			delete(s.held, k)
+		}
+		s.mu.Unlock()
+	}
+}
+
+func (s *Store) isHeld(version string, major int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.held[holdKey(version, major)] > 0
+}
+
+// reserve grants room for a write: size when it is known (ErrQuota when it does not fit), else what is left up to MaxFile. The room counts against every other write until
+// the returned function is called.
+func (s *Store) reserve(size int64) (int64, func(), error) {
+	used, err := s.Usage()
+	if err != nil {
+		return 0, nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	free := s.quota() - used - s.reserved
+	if free <= 0 || (size >= 0 && size > free) {
+		return 0, nil, ErrQuota
+	}
+	grant := int64(MaxFile)
+	if size >= 0 {
+		grant = size
+	}
+	if grant > free {
+		grant = free
+	}
+	s.reserved += grant
+	return grant, func() {
+		s.mu.Lock()
+		s.reserved -= grant
+		s.mu.Unlock()
+	}, nil
+}
+
+// Put stores a file under its plain name. The bytes are written to a temporary name, checked against size (when size >= 0) and the quota, and linked into place; a file that
+// exists is not replaced (ErrExists). The hash of what was written is returned.
 func (s *Store) Put(version string, major int, name string, r io.Reader, size int64) ([sha256.Size]byte, error) {
 	return s.put(version, major, name, r, size, nil)
 }
@@ -83,17 +151,11 @@ func (s *Store) put(version string, major int, name string, r io.Reader, size in
 	if size > MaxFile {
 		return sum, fmt.Errorf("%s is larger than %d bytes", name, MaxFile)
 	}
-	used, err := s.Usage()
+	limit, release, err := s.reserve(size)
 	if err != nil {
 		return sum, err
 	}
-	limit := int64(MaxFile)
-	if free := s.quota() - used; free < limit {
-		limit = free
-	}
-	if size >= 0 && size > limit {
-		return sum, ErrQuota
-	}
+	defer release()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return sum, err
 	}
@@ -127,10 +189,52 @@ func (s *Store) put(version string, major int, name string, r io.Reader, size in
 	if err := os.Chmod(tmp.Name(), 0o600); err != nil {
 		return sum, err
 	}
-	if err := os.Rename(tmp.Name(), final); err != nil {
+	// a hard link fails when the name exists, so two writers of one name cannot replace each other (a rename would)
+	if err := os.Link(tmp.Name(), final); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return sum, ErrExists
+		}
 		return sum, err
 	}
 	return sum, nil
+}
+
+// Verify reports whether the stored file has the hash want. A missing file is fs.ErrNotExist, another hash is ErrHash.
+func (s *Store) Verify(version string, major int, name string, want [sha256.Size]byte) error {
+	f, err := s.Open(version, major, name)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, io.LimitReader(f, MaxFile+1)); err != nil {
+		return err
+	}
+	var got [sha256.Size]byte
+	copy(got[:], h.Sum(nil))
+	if got != want {
+		return ErrHash
+	}
+	return nil
+}
+
+// Remove removes one stored file (what a call that wrote it takes back when it fails).
+func (s *Store) Remove(version string, major int, name string) error {
+	dir, err := s.Dir(version, major)
+	if err != nil {
+		return err
+	}
+	if !ValidName(name) {
+		return fmt.Errorf("%q is not a plain file name", name)
+	}
+	err = os.Remove(filepath.Join(dir, name))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err == nil {
+		_ = os.Remove(dir) // only when it is empty
+	}
+	return err
 }
 
 // Open opens a stored file for reading. A name that is not plain, a link and anything that is not a regular file are refused.
@@ -176,11 +280,14 @@ func (s *Store) List(version string, major int) ([]string, error) {
 	return out, nil
 }
 
-// Delete removes a release of a major.
+// Delete removes a release of a major; a release that is held is ErrHeld.
 func (s *Store) Delete(version string, major int) error {
 	dir, err := s.Dir(version, major)
 	if err != nil {
 		return err
+	}
+	if s.isHeld(version, major) {
+		return ErrHeld
 	}
 	return os.RemoveAll(dir)
 }
@@ -205,8 +312,9 @@ func (s *Store) Usage() (int64, error) {
 	return n, err
 }
 
-// Janitor removes the releases that keep says no unfinished task uses, and the temporary files of a copy that died. It runs before the preflight. The files are kept while
-// the cluster is mixed: the caller then keeps every release (a cancel followed by a new run, and an air-gapped cluster, need them).
+// Janitor removes the releases that keep says no unfinished task uses, and the temporary files of a copy that died. It never removes a release that is held (a fetch is
+// writing it, a run reads it) and removes a temporary file only when it is older than tempMaxAge. keep must say true for the releases of every unfinished task of the
+// kinds upgrade.fetch and cluster.upgrade, and for every release while the cluster is mixed (a cancel followed by a new run, and an air-gapped cluster, need the files).
 func (s *Store) Janitor(keep func(version string, major int) bool) (removed []string, err error) {
 	ents, err := os.ReadDir(s.Root)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -229,15 +337,21 @@ func (s *Store) Janitor(keep func(version string, major int) bool) (removed []st
 		dir := filepath.Join(s.Root, name)
 		if sub, _ := os.ReadDir(dir); sub != nil {
 			for _, f := range sub {
-				if strings.HasPrefix(f.Name(), ".tmp-") {
+				if !strings.HasPrefix(f.Name(), ".tmp-") {
+					continue
+				}
+				if fi, err := f.Info(); err == nil && time.Since(fi.ModTime()) > tempMaxAge {
 					_ = os.Remove(filepath.Join(dir, f.Name()))
 				}
 			}
 		}
-		if keep != nil && keep(version, major) {
+		if s.isHeld(version, major) || (keep != nil && keep(version, major)) {
 			continue
 		}
-		if err := os.RemoveAll(dir); err != nil {
+		if err := s.Delete(version, major); err != nil {
+			if errors.Is(err, ErrHeld) {
+				continue
+			}
 			return removed, err
 		}
 		removed = append(removed, name)
