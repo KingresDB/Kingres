@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extregistry"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/peerclient"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
@@ -370,29 +372,86 @@ func TestInstallReadBackEnsuresTheGrants(t *testing.T) {
 	}
 }
 
-// The grants cannot be checked where the task does not run (M-3 of the third review): the install does not end as a success without the check.
-func TestInstallReadBackFailsWhenTheLeaderIsNotTheMapGroupPrimary(t *testing.T) {
+// grantSide is the grant check of one server: it keeps what it did and whether the grant holds.
+type grantSide struct {
+	mapOnlyExt
+	server string
+	st     *grantState
+}
+
+type grantState struct {
+	has bool
+	log []string
+}
+
+func (g grantSide) EnsureGrants(_ context.Context, _, name string) error {
+	g.st.log = append(g.st.log, "check "+g.server)
+	if !g.st.has {
+		g.st.log = append(g.st.log, "grant "+g.server)
+		g.st.has = true
+	}
+	return nil
+}
+
+// readBackDown is a fan-out that cannot reach one server for the read back only.
+type readBackDown struct {
+	Fanout
+	server string
+}
+
+func (d readBackDown) Apply(ctx context.Context, server, kind string, params any) error {
+	if kind == ApplyExtensionReadBack && server == d.server {
+		return fmt.Errorf("server %s: %w", server, peerclient.ErrUnreachable)
+	}
+	return d.Fanout.Apply(ctx, server, kind, params)
+}
+
+// The grants of an install are checked on the server that holds the extension, the primary of the map group, wherever the task runs (the fourth review): a
+// failover or a switchover that moved the map group does not make the install fail, the check goes to that server, and only a server that cannot be reached fails it.
+func TestInstallReadBackChecksTheGrantsOnThePrimaryOfTheMapGroup(t *testing.T) {
 	save := postInstallGrants
 	postInstallGrants = map[string][]postGrant{"fx_cron": {{check: "SELECT true", stmt: "SELECT 1"}}}
 	defer func() { postInstallGrants = save }()
-	c := cronLikeCluster(t, "shop")
-	// the catalog says that the primary of the map group is on b, while the task runs on a, and the extension is there
-	topo := fakeTopology{ins: []extregistry.Instance{{Server: "b", ID: 1, Role: "primary", Group: 0}, {Server: "a", ID: 2, Role: "primary", Group: 1}}}
-	for _, o := range c.ops {
-		o.preloadTopologyOverride = topo
-	}
-	c.leader().clusterExtOverride = mapOnlyExt{c.ext, "b"}
-	in, err := c.install1(t, "fx_cron", "1.0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := c.run(t, KindExtensionInstall, "extension", "shop/fx_cron", in)
-	if got.State != task.Failed || !strings.Contains(fmt.Sprint(got.Error), "grants of fx_cron") {
-		t.Fatalf("the install ended %s %+v", got.State, got.Error)
-	}
-	for _, call := range c.cp.calls {
-		if strings.HasPrefix(call, "grants") {
-			t.Errorf("the grants were checked on the wrong server: %v", c.cp.calls)
+	for _, tc := range []struct {
+		name    string
+		primary string // the server of the map group; the task runs on a
+		has     bool
+		down    bool
+		want    string // the calls of the check, in order
+		fails   bool
+	}{
+		{name: "the leader is the primary", primary: "a", has: false, want: "check a,grant a"},
+		{name: "the leader is not the primary, the grant holds", primary: "b", has: true, want: "check b"},
+		{name: "the leader is not the primary, the grant is missing", primary: "b", has: false, want: "check b,grant b"},
+		{name: "the primary cannot be reached", primary: "b", has: true, down: true, want: "", fails: true},
+	} {
+		c := cronLikeCluster(t, "shop")
+		topo := fakeTopology{ins: []extregistry.Instance{{Server: tc.primary, ID: 1, Role: "primary", Group: 0}, {Server: "z", ID: 2, Role: "primary", Group: 1}}}
+		st := &grantState{has: tc.has}
+		oldWait := grantServerWait
+		grantServerWait = 50 * time.Millisecond
+		defer func() { grantServerWait = oldWait }()
+		for id, o := range c.ops {
+			o.preloadTopologyOverride = topo
+			o.clusterExtOverride = grantSide{mapOnlyExt{c.ext, tc.primary}, id, st}
+		}
+		if tc.down {
+			c.leader().Fanout = readBackDown{c.leader().Fanout, "b"}
+		}
+		in, err := c.install1(t, "fx_cron", "1.0")
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		got := c.run(t, KindExtensionInstall, "extension", "shop/fx_cron", in)
+		if tc.fails {
+			if got.State != task.Failed || !strings.Contains(fmt.Sprint(got.Error), "server b") || !strings.Contains(fmt.Sprint(got.Error), "grants of fx_cron") || !strings.Contains(fmt.Sprint(got.Error), "did not answer") {
+				t.Errorf("%s: the install ended %s %+v", tc.name, got.State, got.Error)
+			}
+		} else if got.State != task.Done {
+			t.Errorf("%s: the install ended %s %+v", tc.name, got.State, got.Error)
+		}
+		if g := strings.Join(st.log, ","); g != tc.want {
+			t.Errorf("%s: the grants were handled as %q, want %q", tc.name, g, tc.want)
 		}
 	}
 }
