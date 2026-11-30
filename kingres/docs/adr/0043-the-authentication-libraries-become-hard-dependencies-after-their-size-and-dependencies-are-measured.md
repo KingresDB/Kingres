@@ -38,3 +38,7 @@ figure for size or dependencies exists in the repository.
 - **Soft dependencies (Recommends) or a separate authentication package:** the methods would work on some servers and not on others, and a `pg_hba.conf`
   line for a method the server lacks stops it from starting (`hba.c`); the owner chose a hard dependency.
 - **Decide the dependency now without measuring:** declined by the owner; figures first.
+
+## Notes
+
+- 2026-11-30: the numbers of the rule for an unusual figure, which the Decision calls Proposed and open question Q1 of the design, were accepted by the project owner as proposed (20 packages, 50 MB installed, 10 MB download, 10 percent growth of the main package, twice the median closure, no repository outside the distribution's own, a compatible licence). A server that lacks the three libraries cannot take the main package by an upgrade that refuses unmet dependencies; the guide and the release notes give a step to do first, and the preflight of phase 19 reports it ([../design/build-options-phase16.md](../design/build-options-phase16.md), 3.3).

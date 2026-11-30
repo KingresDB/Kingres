@@ -47,14 +47,15 @@ The owner asked for this work to be done by the cluster, from the console, and s
 Points 6 and 7 of the decision use words that the design of the phase showed not to hold literally: point 6 says that while the feature is off the
 control plane does "no statement" and "no change of a setting"; point 7 says that a change that needs a restart "is written", and that warming "never makes
 another statement wait behind it" and "never evicts anything on purpose". The rules of the phase in architecture.md now say what is true; the decision
-itself stands, and so do the owner's later decisions M10 to M15 recorded there and in ADR 0049 and ADR 0050.
+itself stands, and so do the owner's later decisions M10 to M18 recorded there and in ADR 0049 and ADR 0051 (which supersedes ADR 0050).
 
 - **Rule 1, off means nothing.** While the feature is off the control plane runs no statement for it on any instance and changes no setting and no
   preload list; it does read its own switch from the system database (at the start of a leader term and when a request of the feature asks), and a few
   things of the release change whatever the switch says, each listed in the design with a test: the empty tables of the migration, the installation
   options of a server, the start check of an instance that has a separate WAL directory, the worker-slot warning of a preload change, a best-effort step at
-  the end of the table operations of the console, and the packaged unit of M14 (the mount roots and the capability `CAP_CHOWN`, which `kingresd` keeps out
-  of every process it starts). A switch stops starting and reading; it never stops finishing an operation that was started.
+  the end of the table operations of the console, and the packaging of the WAL root of M14 (a directory below `/var/lib/kingres`, a fixed `tmpfiles.d`
+  rule for its owner and a mount dependency of the unit, which give the service no new access). A switch stops starting and reading; it never stops
+  finishing an operation that was started.
 - **Rule 3, nothing restarts by itself.** A change that needs a restart is not "written" into the configuration of a running instance: it is staged, no
   instance reads it and none is reloaded, and only a restart that an administrator starts takes it up; any other start uses the values in force, and a
   staged change can be reverted.
@@ -67,3 +68,33 @@ itself stands, and so do the owner's later decisions M10 to M15 recorded there a
   not which pages are displaced; the automatic prewarm is not bounded by it.
 
 The mechanism, the conditions of each bound and their tests are in [design/memory-warmup-phase20.md](../design/memory-warmup-phase20.md), section 3.
+
+## Note of 2026-11-30: the stop of the automatic prewarm (M25)
+
+On 2026-11-30 the owner decided, against the recommendation of a documented manual stop, that the console gets a button that stops the automatic
+prewarm of an instance while it loads (M25). The automatic prewarm stays PostgreSQL's own worker, outside the budget and the rules of the keeper, as
+point 3 and rule 7 above say; the button only ends a load that is running, and the load runs again at the next start of the instance.
+
+A review of PostgreSQL's source the same day showed that the process that drives the load is not reachable by SQL: only an operating-system signal from
+`kingresd` to that one process stops it, and a stop that ends only the per-database worker would report "stopped" while the load goes on. Two questions
+went back to the owner: how the button stops that process, and whether it may run while the feature is off, which point 6 of the decision (nothing for
+the feature while it is off) does not allow. Until the owner answers, the button is not built, `kingresd` sends no signal, the console shows the state of
+the load with the guide's manual stop, and the action, once built, is behind the switch like every other action of the feature; point 6 is unchanged.
+The design ([design/memory-warmup-phase20.md](../design/memory-warmup-phase20.md), section 14) has the mechanism and its costs.
+
+## Note of 2026-11-30 (second round): the owner's answers on the stop and on noticing a loss
+
+The owner answered the questions of the note above the same day, as recommended:
+
+- **The stop of the automatic prewarm is made by a signal from `kingresd` (M30).** Only while a worker of the load exists, `kingresd` finds the
+  autoprewarm leader among the children of the instance's postmaster by its process title and owner, requires exactly one candidate, pins it with a
+  process handle, checks again, sends it `SIGTERM` through the handle, and then ends the per-database worker by SQL. `kingresd` and the instances run
+  as the same operating-system user in every packaging, so no new privilege is needed; a signal to a wrong process would end that process, which the
+  checks are there to prevent.
+- **The stop works only while the feature is on (M31).** Point 6 of the decision keeps no exception: while the feature or its automatic-prewarm part is
+  off, the button is not offered and the guide's manual stop is the way.
+- **A loss is noticed between two exact readings by a trigger only (M32).** The block-read counters of PostgreSQL's statistics bring the next exact
+  reading of the buffers forward when the disk reads of a warm table rise; the console never shows a figure estimated from them, so the consequence
+  above ("the console shows the measured share") holds unchanged.
+
+The design ([design/memory-warmup-phase20.md](../design/memory-warmup-phase20.md), sections 12 and 14) has the mechanisms and their costs.

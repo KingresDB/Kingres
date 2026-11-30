@@ -207,6 +207,9 @@ func GoSource(f extregistry.File) []byte {
 		if e.Overlaps != "" {
 			field("Overlaps", q(e.Overlaps))
 		}
+		if e.Withheld {
+			field("Withheld", "true")
+		}
 		if len(e.AlsoRefuses) > 0 {
 			field("AlsoRefuses", strs(e.AlsoRefuses))
 		}

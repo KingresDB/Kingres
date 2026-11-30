@@ -60,6 +60,13 @@ func TestIntegrationServerState(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "x.bin"), []byte("hello\n"), 0o644); err != nil { //nolint:gosec // a test file
 		t.Fatal(err)
 	}
+	// The digest of an entry is the one of the file that PostgreSQL loads or reads (the share directory, reached by a link in the installed layout) and of its
+	// verified copy in extensions/: both must exist and be equal, so the test puts the link where the query looks for the loaded file.
+	loaded := filepath.Join(filepath.Dir(bin), "share", "postgresql", "extension", "x.bin")
+	if err := os.Symlink(filepath.Join(dir, "x.bin"), loaded); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(loaded) })
 	const want = "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03" // sha256 of "hello\n"
 	st, err := pgExtReader{o: o}.ServerState(ctx, "a", "postgres", []string{"$extdir/p15test/x.bin", "$extdir/p15test/none.bin"})
 	if err != nil {

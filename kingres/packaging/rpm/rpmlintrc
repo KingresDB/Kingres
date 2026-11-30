@@ -56,6 +56,6 @@ addFilter("spelling-error .* distribution's")
 # rpmlint 1.11 (el9) opens the URL tag to check it, so the result depends on the network of the build
 # machine ("handshake operation timed out" was seen once); the URL is the project's repository.
 addFilter("invalid-url")
-# The three bundled extensions are built against the same installation, so their abi.txt (the digests of the struct layouts they were built
+# The bundled extensions are built against the same installation, so their abi.txt (the digests of the struct layouts they were built
 # against) is the same file for each; every extension keeps its own document directory, as in the Debian package (rpmlint 2 only).
 addFilter("files-duplicate /usr/share/doc/kingres/extensions/")

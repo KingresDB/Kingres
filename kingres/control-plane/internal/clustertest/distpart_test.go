@@ -280,7 +280,10 @@ func TestTimepartUpdatedOnEveryServer(t *testing.T) {
 		}
 		return strings.Join(out, ",")
 	}
-	if got := versions(); got != "0.3,0.3,0.3" {
+	// The version that the installation ships (the default version of its control file), so that the test follows the extension and not a number in this file.
+	shipped := stScalar(t, leader, "xu", `SELECT default_version FROM pg_available_extensions WHERE name = 'kingres_timepart'`)
+	want := strings.Join([]string{shipped, shipped, shipped}, ",")
+	if got := versions(); got != want {
 		t.Fatalf("a database that was made has %s", got)
 	}
 	// the state of a database from before: version 0.2 everywhere (the extension is dropped and made again at 0.2; it has no policy yet)
@@ -290,11 +293,11 @@ func TestTimepartUpdatedOnEveryServer(t *testing.T) {
 	// the leader updates it (the job runs every ten intervals of the scheduler, 30 s here)
 	var got string
 	for end := time.Now().Add(4 * time.Minute); time.Now().Before(end); time.Sleep(2 * time.Second) {
-		if got = versions(); got == "0.3,0.3,0.3" {
+		if got = versions(); got == want {
 			break
 		}
 	}
-	if got != "0.3,0.3,0.3" {
+	if got != want {
 		t.Fatalf("kingres_timepart was not updated on every server: %s\n%s", got, leader.LogTail(3000))
 	}
 	// the conversion of the leaves works on what was updated

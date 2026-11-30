@@ -453,13 +453,19 @@ func TestDatabaseImportCleansUp(t *testing.T) {
 // it removes the files: the call waits for the checkpointer to write and fsync everything the instance has dirty, which the load of the import has just made. On the
 // disk of the test machine that took 8 to 13 s alone and 20 to 33 s under the load of a full gate (measured: the drop sat in the wait event CheckpointDone, the
 // checkpointer in DataFileSync; the drop of an idle database on an idle instance takes 0.2 s). The wait is that time with a margin of three or more, not the 240 s that
-// hid the cause.
+// hid the cause. A full gate runs two majors and a cluster suite on one disk and was seen to take 2 minutes for the drop, so the bound is 300 s; when it runs out, the
+// sessions of the instance with their wait events are logged, so that a drop that is stuck (and not slow) shows what it waits for.
 func (e *cp) waitNoPrivate(t testing.TB) []string {
 	t.Helper()
 	var names []string
-	for deadline := time.Now().Add(120 * time.Second); time.Now().Before(deadline); time.Sleep(500 * time.Millisecond) {
+	for deadline := time.Now().Add(300 * time.Second); time.Now().Before(deadline); time.Sleep(500 * time.Millisecond) {
 		if names = e.privateDatabases(t); len(names) == 0 {
 			return nil
+		}
+	}
+	if out := e.expect(t, 200, "POST", "/query", map[string]any{"database": "postgres", "sql": "select pid, backend_type, datname, state, wait_event_type, wait_event, left(query, 80) from pg_stat_activity where pid <> pg_backend_pid() order by backend_type, pid"}); out != nil {
+		for _, r := range out["rows"].([]any) {
+			t.Logf("pg_stat_activity after 300 s: %v", r)
 		}
 	}
 	return names

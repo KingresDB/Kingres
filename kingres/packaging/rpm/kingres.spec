@@ -50,7 +50,7 @@
 #                     package carries it.  If the project decides on a package of its own
 #                     (kingres-cli), remove the "kingres-cli" lines of make-rpm.sh and add
 #                     "Recommends: kingres-cli" below.
-#   extensions        the bundled third-party extensions (pgvector, pg_cron, pgaudit) are part of
+#   extensions        the bundled third-party extensions (pgvector, pgaudit) are part of
 #                     THIS package, as in the Debian package and the image (ADR 0029): the files
 #                     below /opt/kingres/extensions/<project> with links in lib/postgresql and
 #                     share/postgresql/extension are in the /opt/kingres tree, and make-rpm.sh lists
