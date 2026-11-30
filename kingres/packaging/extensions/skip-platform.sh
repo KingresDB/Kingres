@@ -11,5 +11,6 @@ set -euo pipefail
 platform="${1:?platform}"; registry="${2:?registry}"
 [ "${platform}" != ubuntu2404-amd64 ] || exit 1
 [ "${KINGRES_EXT_ALLOW_UNPINNED:-}" != 1 ] || exit 1
-grep -q "platform: \"${platform}\"" "${registry}" && exit 1
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if bash "${here}/platform-sets.sh" has "${registry}" "${platform}"; then exit 1; fi
 exit 0

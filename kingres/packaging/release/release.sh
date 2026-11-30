@@ -49,6 +49,8 @@
 #   --skip-images      do not build the container images (the build machine has no
 #                      Docker); the package-image and package-compose checks are then
 #                      not required, and the notes say the images were not built
+#   --rpm-without-extensions NAME  say that the RPM of this target ships without pgvector and pgaudit on purpose (the registry has no digest
+#                      set for it); without it a target without a set is refused (repeatable; a warning is printed, the notes name it)
 #   --drop-rpm-target NAME  say that a target of rpm/targets-minimum.txt that is missing from targets.txt is dropped on purpose (repeatable);
 #                      without it the release is refused; with it a warning is printed and the notes name the drop
 #   --skip-rpm         do not build the RPMs (the build machine has no Docker, which the RPM
@@ -127,6 +129,8 @@ revision=1
 skip_images=0
 skip_rpm=0
 drop_rpm_targets=()
+no_ext_targets=()
+noext_notes=""
 dropped_notes=""
 sign_tags=0
 dry_run=0
@@ -148,6 +152,7 @@ while [ "$#" -gt 0 ]; do
         --skip-images) skip_images=1; shift ;;
         --skip-rpm)    skip_rpm=1; shift ;;
         --drop-rpm-target) need_value "$1" "$#"; drop_rpm_targets+=("$2"); shift 2 ;;
+        --rpm-without-extensions) need_value "$1" "$#"; no_ext_targets+=("$2"); shift 2 ;;
         --sign-tags)   sign_tags=1; shift ;;
         --dry-run)     dry_run=1; shift ;;
         *) die "unknown argument '$1' (see the header of this script)" ;;
@@ -405,6 +410,33 @@ if [ "${skip_rpm}" -eq 0 ] && [ -n "${actual18}" ]; then
         found=0
         for known in "${rpm_targets[@]}"; do [ "${known}" = "${dt}" ] && found=1; done
         [ "${found}" -eq 0 ] || gate_fail "--drop-rpm-target ${dt}: ${dt} is still in targets.txt; remove the line first, or do not drop it"
+    done
+    # The bundled third-party extensions of each target (pgvector, pgaudit): the registry must have a set of digests for the target and
+    # each major (files[].platform).  A target without one builds no extension and kingresd refuses to switch them on there, which is a package
+    # with less than the Debian package and the image: the release is refused, unless --rpm-without-extensions NAME says that target ships
+    # without them on purpose (a loud warning, and the notes say so).
+    g show "${actual18}:kingres/extensions/extensions.yaml" >"${tmp}/registry18.yaml" 2>/dev/null || : >"${tmp}/registry18.yaml"
+    for t in "${rpm_targets[@]}"; do
+        for m in 18 19; do
+            # one rule for every reader of the registry (extensions/platform-sets.sh, quoted platform or not): EACH bundled entry needs a set of the
+            # target for the major, not just one of them; no pipe into grep -q (a pipe under pipefail can fail on SIGPIPE although the set exists)
+            missing_entries="$(bash "${pkg}/extensions/platform-sets.sh" missing "${tmp}/registry18.yaml" "${t}" "${m}" 2>&1 | tr '\n' ' ' || true)"
+            if [ -z "${missing_entries}" ]; then has_set=1; else has_set=0; fi
+            allowed=0
+            for nt in "${no_ext_targets[@]}"; do [ "${nt}" = "${t}" ] && allowed=1; done
+            if [ "${has_set}" -eq 1 ] && [ "${allowed}" -eq 1 ]; then
+                gate_fail "--rpm-without-extensions ${t}: the registry has a set of digests for ${t} and PostgreSQL ${m}; do not say it ships without extensions"
+            elif [ "${has_set}" -eq 0 ] && [ "${allowed}" -eq 0 ]; then
+                gate_fail "the registry (kingres/extensions/extensions.yaml of kingres-18) has no digests of the bundled extensions for the target ${t} and PostgreSQL ${m} (no set for: ${missing_entries:-nothing readable}): its RPM would ship without pgvector and pgaudit (make the discovery build and pin the set, or give --rpm-without-extensions ${t} if that is meant)"
+            elif [ "${has_set}" -eq 0 ]; then
+                [ "${m}" -ne 18 ] || { printf 'WARNING  the RPM target %s ships WITHOUT the bundled extensions (--rpm-without-extensions): no digest set in the registry\n' "${t}"; noext_notes="${noext_notes}${t} "; }
+            fi
+        done
+    done
+    for nt in "${no_ext_targets[@]}"; do
+        found=0
+        for known in "${rpm_targets[@]}"; do [ "${known}" = "${nt}" ] && found=1; done
+        [ "${found}" -eq 1 ] || gate_fail "--rpm-without-extensions ${nt}: ${nt} is not a target of this release"
     done
 fi
 
@@ -681,6 +713,11 @@ for m in 18 19; do
         artifact_lines="${artifact_lines}- \`pg${m}/${tarball}\` (\`docker load\`, image \`${!img}\`)"$'\n'
     fi
 done
+if [ -n "${noext_notes}" ]; then
+    artifact_lines="${artifact_lines}- RPM targets that ship **without** pgvector and pgaudit for this release (--rpm-without-extensions): ${noext_notes}"$(printf "
+_")
+    artifact_lines="${artifact_lines%_}"
+fi
 if [ -n "${dropped_notes}" ]; then
     printf '
 WARNING: RPM targets dropped on purpose (--drop-rpm-target): %s

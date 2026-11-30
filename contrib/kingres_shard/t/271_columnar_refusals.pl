@@ -66,19 +66,61 @@ my $C = qs($n1, "SELECT colocation_id FROM kingres.dist_table WHERE relid = 'pub
 is($st, '0A000', 'split_bucket of a columnar table: feature_not_supported');
 like($msg, qr/^bucket split refused: table "public\.cc" is columnar; a split needs a primary key, row locks and update triggers/, '... with the words of the design');
 
-# every relation of a bucket is looked at, not the first: a leaf of another access method than columnar stops the move even when a
-# columnar leaf sorts before it (review P12S-05).  A second table access method over the heap handler stands for it.
+# A distributed table takes the table access methods heap and columnar only (phase 15, the table-level rules of the classes, KE005): a
+# partition over a second table access method (made here over the heap handler) is refused when the table is distributed, with
+# nothing made.
 $_->safe_psql('postgres', 'CREATE ACCESS METHOD heap2 TYPE TABLE HANDLER heap_tableam_handler') for ($n1, $n2);
+qs($n1, q{
+	CREATE TABLE public.up3 (id int, d date, v text, PRIMARY KEY (id, d)) PARTITION BY RANGE (d);
+	CREATE TABLE public.up3_a PARTITION OF public.up3 FOR VALUES FROM ('2020-01-01') TO ('2021-01-01') USING columnar;
+	CREATE TABLE public.up3_b PARTITION OF public.up3 FOR VALUES FROM ('2021-01-01') TO ('2022-01-01') USING heap2;
+});
+($st, $msg) = state_of(q{kingres.create_distributed_table('public.up3', 'id', bucket_count => 3)});
+is($st, 'KE005', 'a partition of another table access method than heap and columnar is refused at distribution (KE005)');
+like($msg, qr/^cannot distribute table "public\.up3": the table access method "heap2" of "public\.up3_b" is not supported on distributed and reference tables \(heap and columnar are\)$/, '... naming the partition and the access method');
+is(qs($n1, q{SELECT count(*) FROM kingres.dist_table WHERE relid = 'public.up3'::regclass}) . ',' . qs($n1, 'SELECT count(*) FROM kingres.table_operation'), '0,0', '... and nothing was distributed or started');
+qs($n1, 'DROP TABLE public.up3');
+
+# every relation of a bucket is looked at, not the first: a leaf of another access method than columnar stops the move even when a
+# columnar leaf sorts before it (review P12S-05).  A user cannot bring a leaf of another access method into a distributed table (each
+# statement that could is refused, below), so the leaf is changed on its node by hand, as an out-of-band change would, with the routing
+# of the extension off (a superuser only).
 qs($n1, q{
 	CREATE TABLE public.up2 (id int, d date, v text, PRIMARY KEY (id, d)) PARTITION BY RANGE (d);
 	CREATE TABLE public.up2_a PARTITION OF public.up2 FOR VALUES FROM ('2020-01-01') TO ('2021-01-01') USING columnar;
-	CREATE TABLE public.up2_b PARTITION OF public.up2 FOR VALUES FROM ('2021-01-01') TO ('2022-01-01') USING heap2;
+	CREATE TABLE public.up2_b PARTITION OF public.up2 FOR VALUES FROM ('2021-01-01') TO ('2022-01-01');
 	INSERT INTO public.up2 SELECT g, CASE WHEN g % 2 = 0 THEN '2020-06-01'::date ELSE '2021-06-01'::date END, 'u' || g FROM generate_series(1, 100) g;
 	SELECT kingres.create_distributed_table('public.up2', 'id', bucket_count => 3);
 });
 {
+	# the statements that could bring another table access method into a distributed table are all refused
+	my @refused = (
+		['ALTER TABLE <bucket leaf> SET ACCESS METHOD', q{ALTER TABLE public.up2_b_b0000 SET ACCESS METHOD heap2}, qr/ALTER TABLE is not supported on distributed tables yet/],
+		['ALTER TABLE <table> SET ACCESS METHOD', q{ALTER TABLE public.up2 SET ACCESS METHOD heap2}, qr/ALTER TABLE is not supported on distributed tables yet/],
+		['CREATE TABLE ... PARTITION OF ... USING', q{CREATE TABLE public.up2_c PARTITION OF public.up2 FOR VALUES FROM ('2022-01-01') TO ('2023-01-01') USING heap2}, qr/a partition of a distributed table is created with its bound only/],
+		['ATTACH PARTITION of a heap2 table', q{CREATE TABLE public.up2_x (id int, d date, v text, PRIMARY KEY (id, d)) USING heap2;
+			ALTER TABLE public.up2 ATTACH PARTITION public.up2_x FOR VALUES FROM ('2023-01-01') TO ('2024-01-01')}, qr/ATTACH PARTITION of a table that is not a distributed table of the group is not supported/],
+	);
+	for my $r (@refused)
+	{
+		my ($rc, undef, $err) = run_sql($n1, $r->[1]);
+		ok($rc != 0 && $err =~ $r->[2], "$r->[0] is refused on a distributed table") or diag($err);
+	}
+	qs($n1, 'DROP TABLE IF EXISTS public.up2_x');
+	my $heap2 = q{SELECT count(*) FROM pg_class c JOIN pg_am a ON a.oid = c.relam WHERE a.amname = 'heap2' AND c.relname LIKE 'up2%'};
+	is(qs($n1, $heap2) . ',' . qs($n2, $heap2), '0,0', '... and no leaf of the table has another access method');
+
 	my $U2 = qs($n1, "SELECT colocation_id FROM kingres.dist_table WHERE relid = 'public.up2'::regclass");
 	my $from2 = qs($n1, "SELECT group_id FROM kingres.bucket_map WHERE colocation_id = $U2 AND bucket = 0");
+	# the leaf is changed on the node that holds it (the other node does not have it)
+	my $changed = 0;
+	for my $n ($n1, $n2)
+	{
+		next unless qs($n, q{SELECT count(*) FROM pg_class WHERE relname = 'up2_b_b0000'}) eq '1';
+		run_sql($n, "SET kingres_shard.enable_routing = off;\nALTER TABLE public.up2_b_b0000 SET ACCESS METHOD heap2");
+		$changed++ if qs($n, $heap2) eq '1';
+	}
+	is($changed, 1, 'the leaf up2_b_b0000 is changed to heap2 by hand, on the node that holds it');
 	my ($st2, $msg2) = state_of("kingres.move_bucket($U2, 0, " . (1 - $from2) . ")");
 	is($st2, '0A000', 'a bucket with a columnar leaf and a leaf of another access method is refused');
 	like($msg2, qr/^bucket move refused: relation "public\.up2_b_b0000" uses the access method "heap2", which a bucket move does not carry$/, '... naming the leaf of the other access method');

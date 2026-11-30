@@ -69,6 +69,11 @@ rpm_version="${version//-/\~}"
 epoch="$(sed -n 's/^SOURCE_DATE_EPOCH: //p' "${stage}${prefix}/share/BUILD-INFO")"
 [ -n "${epoch}" ] || die "no SOURCE_DATE_EPOCH in the build info"
 export SOURCE_DATE_EPOCH="${epoch}"
+# The platform that build.sh wrote into BUILD-INFO (kingresd reads it to choose the digest set) must be the target this package is made for: a build outside
+# the Dockerfile with KINGRES_PLATFORM unset would write ubuntu2404-amd64 into an RPM, and kingresd would then check it against the Ubuntu set.
+bi_platform="$(sed -n 's/^platform: //p' "${stage}${prefix}/share/BUILD-INFO" | head -1)"
+[ -n "${KINGRES_PLATFORM:-}" ] || die "KINGRES_PLATFORM is not set: it names the target (el9, el10, fc44, fc45) and must be what build.sh was run with"
+[ "${bi_platform}" = "${KINGRES_PLATFORM}" ] || die "BUILD-INFO says the platform is ${bi_platform:-nothing}, KINGRES_PLATFORM is ${KINGRES_PLATFORM}: build.sh must run with the same KINGRES_PLATFORM"
 
 root="${work}/rpm-root"
 rm -rf "${root}"
@@ -97,7 +102,7 @@ if [ -x "${root}${prefix}/bin/kingres-verify" ]; then
     printf '%s\n' '/usr/bin/kingres-verify' '/usr/share/man/man1/kingres-verify.1*' >>"${optional}"
 fi
 # HOOK: extension packages and their digest sets, per platform.  A third-party extension
-# (pgvector, pg_cron, pgaudit; branch p15-pkg) is compiled against the staged pg_config of THIS
+# (pgvector, pgaudit; branch p15-pkg) is compiled against the staged pg_config of THIS
 # build, with this target's compiler, so its binary differs from the Debian package's and from
 # every other target's: the registry has one digest set per platform (files[].platform),
 # keyed by the target of rpm/targets.txt (el9, el10, fc44, fc45: $KINGRES_PLATFORM in the
@@ -168,6 +173,34 @@ for f in AGPL-3.0.txt DEPENDENCIES.control-plane.md DEPENDENCIES.web.md; do
     install -D -m 0644 "${info}/doc/${f}" "${doc}/${f}"
 done
 ln -s "${prefix}/share/BUILD-INFO" "${doc}/BUILD-INFO"
+
+# ---- the bundled third-party extensions ------------------------------------------
+# pgvector and pgaudit are part of THIS package, as in the Debian package and the image (ADR 0029; not separate kingres-pg<major>-<name>
+# packages).  build.sh staged the files below ${prefix}/extensions/<project>/ with links in lib/postgresql and share/postgresql/extension (the cp of the
+# staged tree above carried both), and wrote the licence notice, the licence text, the SBOM and the ABI digests of each to ${info}/doc/extensions.
+# A platform whose digests the registry does not have gets no extension (BUILD-INFO says so); the package is then what it was.  The spec lists the files
+# through the optional file list; the licence of each extension is %license.
+if [ -d "${root}${prefix}/extensions" ]; then
+    [ -d "${info}/doc/extensions" ] || die "the staged tree has extensions and ${info}/doc/extensions is missing; run build/build.sh again"
+    if [ -e "${info}/unpinned-extensions" ] && [ "${KINGRES_EXT_ALLOW_UNPINNED:-}" != 1 ]; then
+        die "the extensions of this build are not pinned (${info}/unpinned-extensions): not a package for a release"
+    fi
+    for d in "${info}/doc/extensions"/*/; do
+        p="$(basename "${d}")"
+        for f in NOTICE sbom.cdx.json abi.txt; do
+            [ -f "${d}${f}" ] || die "${d}${f} is missing; run build/build.sh again"
+        done
+        for f in "${d}"*; do
+            install -D -m 0644 "${f}" "${doc}/extensions/${p}/$(basename "${f}")"
+            case "$(basename "${f}")" in
+                LICENSE*|NOTICE) printf '%%license /usr/share/doc/kingres/extensions/%s/%s\n' "${p}" "$(basename "${f}")" >>"${optional}" ;;
+                *)               printf '%s\n' "/usr/share/doc/kingres/extensions/${p}/$(basename "${f}")" >>"${optional}" ;;
+            esac
+        done
+    done
+    printf '%s\n' '%dir /usr/share/doc/kingres/extensions' >>"${optional}"
+    for d in "${info}/doc/extensions"/*/; do printf '%%dir /usr/share/doc/kingres/extensions/%s\n' "$(basename "${d}")" >>"${optional}"; done
+fi
 
 # ---- manual pages ------------------------------------------------------------
 # shellcheck source=../build/man-pages.sh

@@ -34,6 +34,9 @@ ARG TARGET
 # fedora repository on Fedora; no EPEL), chosen by builder-packages.sh.
 COPY kingres/packaging/rpm/builder-packages.sh /opt/kingres-build/builder-packages.sh
 RUN bash /opt/kingres-build/builder-packages.sh "${TARGET}"
+# The unprivileged user that builds and tests the bundled third-party extensions (build.sh runs that step as this user
+# when it is root, as docker/Dockerfile does).
+RUN useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin kingres-ext
 
 # The pinned Go and Node.js (checksum-verified); a separate layer so that a source change
 # does not download them again.
@@ -43,11 +46,20 @@ ENV PATH=/opt/kingres-toolchain/go/bin:/opt/kingres-toolchain/node/bin:${PATH}
 
 COPY . /src
 ARG SOURCE_DATE_EPOCH
+# A discovery build of the bundled extensions reads the digests of this target (never a release; the result is marked):
+# kingres/docs/dev/building-extensions.md, "One set of digests per platform".
+ARG KINGRES_EXT_ALLOW_UNPINNED=
+# The number of parallel compile jobs (default: every CPU); KINGRES_RPM_JOBS=8 build-rpm.sh keeps the machine usable.
+ARG JOBS=
 # KINGRES_SKIP_SHLIBDEPS: there is no dpkg-shlibdeps here; rpmbuild finds the dependencies.
 # compiler-env.sh: the compiler settings of the target (builder-packages.sh says why Fedora needs one).
+# KINGRES_PLATFORM: the target is the platform key of the extension digest sets.
+# KINGRES_EXT_OFFLINE=1 asks the extension build to cut the network; inside `docker build` it cannot (unshare is denied there), so here
+# it changes nothing: the sources are pinned by SHA-256 and checked before they are extracted (building-extensions.md).
 RUN . /opt/kingres-build/compiler-env.sh \
- && KINGRES_BUILD_AS_ROOT=1 KINGRES_SKIP_SHLIBDEPS=1 bash /src/kingres/packaging/build/build.sh \
-        --src /src --work /work --jobs "$(nproc)"
+ && KINGRES_PLATFORM="${TARGET}" KINGRES_EXT_BUILD_USER=kingres-ext KINGRES_EXT_OFFLINE=1 \
+    KINGRES_BUILD_AS_ROOT=1 KINGRES_SKIP_SHLIBDEPS=1 bash /src/kingres/packaging/build/build.sh \
+        --src /src --work /work --jobs "${JOBS:-$(nproc)}"
 
 # The identity the caller states (build-rpm.sh derives it from the same tree) must be what
 # the recipe found.  Declared after the build so that it does not invalidate the cached build.
@@ -65,6 +77,7 @@ RUN if [ -z "${VERSION}" ] || [ -z "${PG_VERSION}" ] || [ -z "${PG_MAJOR}" ]; th
 ENV KINGRES_PLATFORM=${TARGET}
 RUN bash /src/kingres/packaging/rpm/make-rpm.sh --work /work --out /out --revision "${REVISION}" --lint \
  && cp /work/info/BUILD-INFO /out/BUILD-INFO \
+ && for f in /work/info/ext-digests-*.yaml; do if [ -e "$f" ]; then cp "$f" /out/; fi; done \
  && cd /out && sha256sum -- *.rpm >SHA256SUMS
 
 # -------------------------------------------------------------------- out
