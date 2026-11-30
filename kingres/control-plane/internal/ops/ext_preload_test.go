@@ -6,10 +6,12 @@ package ops
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/internalapi"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
@@ -618,4 +620,38 @@ func TestPreloadRepeatedRemovalIsBlockedByAnInstalledExtension(t *testing.T) {
 	c.cp.states["a"].Installed["fx_preload"] = extInstalled{Version: "1.0", Schema: "public"}
 	_, err := c.preloadIn(t, nil, true)
 	wantCode(t, err, problem.ExtensionHasDependents)
+}
+
+// The service of the server that holds an instance was told to stop: the instance is not started, the change is not rolled back (a rollback restarts
+// instances, and would start this one behind the stop), and the task stands down as for a lost lease, to be run again.
+func TestPreloadRestartRefusedBecauseTheServiceIsStoppingDoesNotRollBack(t *testing.T) {
+	// The instance is on the other server (the answer crosses the internal API as a code) or on the server that runs the task (the sentinel).
+	for name, at := range map[string]struct {
+		server string
+		id     int
+	}{"another server": {"b", 11}, "this server": {"a", 10}} {
+		c := preloadCluster(t, "a", "b")
+		in, _ := c.preloadIn(t, []string{"fxlib", "fxlib2"}, true)
+		c.backends[at.server].restartErr = map[int]error{at.id: fmt.Errorf("the instance did not come back: %w", instance.ErrServiceStopping)}
+		got := c.run(t, KindPreloadUpdate, "cluster", "preload", in)
+		if got.State == task.Failed || got.State == task.Done || got.Error != nil {
+			t.Fatalf("%s: the task is %s %+v: it must stand down, not fail and not finish", name, got.State, got.Error)
+		}
+		if strings.Join(c.store.libs, ",") != "fxlib,fxlib2" {
+			t.Errorf("%s: the record was rolled back: %v", name, c.store.libs)
+		}
+		for _, l := range c.log {
+			if strings.HasPrefix(l, "rollback") || strings.Contains(l, "previous") {
+				t.Errorf("%s: a rollback ran: %v", name, c.log)
+			}
+		}
+		after := false
+		for _, l := range c.log {
+			if l == fmt.Sprintf("restart %s %d", at.server, at.id) {
+				after = true
+			} else if after && strings.HasPrefix(l, "restart") {
+				t.Errorf("%s: an instance was restarted after the refusal: %v", name, c.log)
+			}
+		}
+	}
 }

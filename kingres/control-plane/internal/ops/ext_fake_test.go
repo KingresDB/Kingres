@@ -210,6 +210,7 @@ type fakePreloadBackend struct {
 	prev       []string
 	restarts   []int
 	failOld    map[int]bool   // instance -> it does not come back with a list that lacks fxlib2 (the old list)
+	restartErr map[int]error  // instance -> the error that its restart answers
 	failWith   map[int]string // instance -> a library that keeps it from coming back; "*" for always
 	// onRestartFail is called when a restart fails (a test starts its failover there).
 	onRestartFail func()
@@ -261,6 +262,9 @@ func (b *fakePreloadBackend) Refresh(context.Context) error {
 func (b *fakePreloadBackend) Restart(_ context.Context, id int) error {
 	*b.log = append(*b.log, fmt.Sprintf("restart %s %d", b.server, id))
 	b.restarts = append(b.restarts, id)
+	if e := b.restartErr[id]; e != nil {
+		return e
+	}
 	if b.failOld[id] && !containsLib(b.extra, "fxlib2") {
 		return errors.New("the instance did not come back with the old list")
 	}

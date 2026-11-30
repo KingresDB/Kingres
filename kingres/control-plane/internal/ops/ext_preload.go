@@ -580,6 +580,10 @@ func (o *Ops) restartLocal(ctx context.Context, node, port int) error {
 		return err
 	}
 	if err := b.Restart(ctx, id); err != nil {
+		if errors.Is(err, instance.ErrServiceStopping) {
+			// A code of its own: the answer crosses the internal API as a code, not as text, and the step of the leader stands down instead of rolling back.
+			return extErr(serviceStoppingCode, "server %s: the service is stopping, so instance %d was not started again; the next start of the service starts it", o.ServerHost, node)
+		}
 		return extErr(problem.ServerRequirementMissing, "instance %d on server %s did not come back: %s (SQLSTATE KE004)", node, o.ServerHost, clipText(err.Error()))
 	}
 	return nil
@@ -827,6 +831,12 @@ func (o *Ops) stepPreloadRestart(ctx context.Context, env *task.Env, idx int, st
 			// must not roll back). The manager has started the instance again; the next holder of the task runs this step again.
 			return err
 		}
+		if isServiceStopping(err) {
+			// The service of the server that holds the instance was told to stop (systemctl stop, a restart of the service): the instance was not started, and the
+			// change is not undone for it (a rollback would restart instances, and start this one behind the stop). The step stands down as for a lost lease; the next
+			// run of it finds the server again when its service has started.
+			return fmt.Errorf("%w: %s", task.ErrLeaseLost, err.Error())
+		}
 		return o.rollbackRestart(ctx, env, p, idx, st, prog, err)
 	}
 	prog.Restarted = append(prog.Restarted, st.Instance)
@@ -838,6 +848,19 @@ func (o *Ops) stepPreloadRestart(ctx context.Context, env *task.Env, idx int, st
 // a stop (pg_ctl -t 60 by default) and a start (90 s by default) may take, with room. A restart that takes longer loses the lease anyway and is then handled
 // as a lost lease: the manager starts the instance again, the step ends without a rollback and the next holder of the task runs it again.
 const preloadRestartCover = 5 * time.Minute
+
+// serviceStoppingCode is the code of the answer that the service of a server is being stopped (internal to the control plane: it crosses the internal API and ends in
+// the log, never in a response of the REST API).
+const serviceStoppingCode problem.Code = "service_stopping"
+
+// isServiceStopping says that err is the answer of a server whose service is being stopped, from this server (the sentinel of the manager) or from another one (the code).
+func isServiceStopping(err error) bool {
+	if errors.Is(err, instance.ErrServiceStopping) {
+		return true
+	}
+	var ee *extError
+	return errors.As(err, &ee) && ee.code == serviceStoppingCode
+}
 
 func (o *Ops) restartStep(ctx context.Context, env *task.Env, x preloadStep) error {
 	return o.restartStepCovered(ctx, env, x, true)
@@ -934,6 +957,9 @@ func (o *Ops) rollbackRestart(ctx context.Context, env *task.Env, p preloadParam
 		}
 		x := preloadStep{Server: in.Server, Instance: in.ID, Role: in.Role, Group: in.Group, Port: in.Port}
 		if e := o.restartStepCovered(rctx, env, x, false); e != nil {
+			if isServiceStopping(e) {
+				return fmt.Errorf("%w: %s", task.ErrLeaseLost, e.Error()) // nothing is started behind the stop of the service; the next run goes on
+			}
 			notBack = append(notBack, fmt.Sprintf("instance %d on server %s", in.ID, in.Server))
 			continue
 		}

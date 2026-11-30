@@ -7,6 +7,7 @@ package clustertest_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -107,4 +108,89 @@ func TestRestartWaitingForAShutdownDoesNotStartTheInstanceWhenTheServiceStops(t 
 	n.Start()
 	waitLogin(t, n)
 	until(t, 2*time.Minute, "the instance to run after the service started", func() bool { return instanceListens(n) })
+}
+
+// The store is on another server than the restarted instance, so the task keeps its lease and can act when the restart of an instance of server B is refused
+// because the service of B is being stopped: the instance on B stays down, the task is not rolled back (a rollback would start instances), and when the
+// service of B has started again the task goes on and finishes with the new list on every server.
+func TestPreloadRestartOnAServerWhoseServiceStopsKeepsItsInstancesDownAndDoesNotRollBack(t *testing.T) {
+	hook := os.Getenv("KINGRES_TEST_PRELOAD_LIBRARY") != ""
+	if !hook && os.Getenv("KINGRES_TEST_REAL_EXTENSIONS") == "" {
+		t.Skip("no test hook library and no files of the bundled extensions")
+	}
+	lib := extraLibrary()
+	if lib == "" {
+		t.Skip("no library outside the fixed head of the preload list")
+	}
+	c := clustertest.Form(t, 3)
+	leader := c.Leader()
+	nodes := readNodes(t, leader)
+	var mapHost, b *clustertest.Node
+	for _, nd := range nodes {
+		if nd.group == 0 && nd.primary {
+			for _, cn := range c.Nodes {
+				if cn.Host == nd.host {
+					mapHost = cn
+				}
+			}
+		}
+	}
+	for _, cn := range c.Nodes {
+		if cn != leader && cn != mapHost {
+			b = cn
+		}
+	}
+	if mapHost == nil || b == nil {
+		t.Fatalf("no server that is neither the leader nor the host of the store: %+v", nodes)
+	}
+	// The first restart on B keeps its instance down for 40 s (the instance is stopped, as for a slow shutdown); the orderly stop of the service of B comes meanwhile.
+	b.SetFaults(fault.Spec{PreloadRestartSlowStop: 40})
+	body := leader.Expect(202, "PUT", "/cluster/preload", map[string]any{"libraries": []string{lib}, "restart": true, "acknowledgeDowntime": true})
+	id := clustertest.TaskID(body)
+	until(t, 3*time.Minute, "the restart of an instance of server B to begin", func() bool {
+		st, tk := leader.Do("GET", fmt.Sprintf("/tasks/%v", id), nil, nil)
+		if st != 200 {
+			return false
+		}
+		prog, _ := tk["progress"].(map[string]any)
+		for _, s := range anyList(prog["steps"]) {
+			m := s.(map[string]any)
+			if strings.HasSuffix(m["name"].(string), "on server "+b.Host) && strings.HasPrefix(m["name"].(string), "Restart") && m["state"] == "running" {
+				return true
+			}
+		}
+		return false
+	})
+	time.Sleep(3 * time.Second)
+	if out, err := b.StopInstances(); err != nil {
+		t.Fatalf("stopping the instances of B: %v\n%s", err, out)
+	}
+	// Beyond the pause of the fault: the restart was refused (nothing is started behind the stop of the service) and the task is not rolled back. The standby agent of
+	// kingresd may start the standbys of B meanwhile, which is not what is tested; the instance that the restart stopped is not started by the restart.
+	time.Sleep(45 * time.Second)
+	if !strings.Contains(b.Log()+leader.Log(), "the service is stopping") {
+		t.Fatalf("the restart of the instance of B was not refused for the stop of the service\n%s", b.LogTail(3000))
+	}
+	st, tk := leader.Do("GET", fmt.Sprintf("/tasks/%v", id), nil, nil)
+	if st != 200 || tk["state"] == "failed" || tk["state"] == "done" {
+		t.Fatalf("the task is %v %v: it must wait for server B, not fail or finish\n%s", st, tk["state"], leader.LogTail(3000))
+	}
+	// The service of B goes away and comes back: its instances start, the task goes on.
+	b.Stop()
+	b.SetFaults(fault.Spec{})
+	b.Start()
+	waitLogin(t, b)
+	task := leader.WaitTask(id, 10*time.Minute)
+	if task["state"] != "done" {
+		t.Fatalf("the task ended %v: %v\n%s", task["state"], task["error"], leader.LogTail(4000))
+	}
+	extra, servers := preloadLists(t, leader)
+	if strings.Join(extra, ",") != lib || len(servers) != 3 {
+		t.Fatalf("extra %v, %d servers", extra, len(servers))
+	}
+	for sid, s := range servers {
+		if s["pendingRestart"] != false || s["differs"] != false || !strings.HasSuffix(strs(s["running"]), ","+lib) {
+			t.Fatalf("server %s %+v", sid, s)
+		}
+	}
 }

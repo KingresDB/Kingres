@@ -138,7 +138,7 @@ func TestPreloadRestartOfTheMapGroupPrimaryWithASlowStop(t *testing.T) {
 		cover int // seconds of the lease extension (on the node that runs the task); 0 is the production value
 	}{
 		{"extended", 25, 0},
-		{"lost", 45, 5},
+		{"short extension", 45, 5},
 	} {
 		for _, cn := range c.Nodes {
 			s := fault.Spec{PreloadRestartCoverSeconds: tc.cover}

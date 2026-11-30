@@ -88,9 +88,9 @@ type Manager struct {
 	log                 *slog.Logger
 	startTO             time.Duration
 	stopTO              time.Duration
-	serviceStopping     atomic.Bool                          // StopForShutdown was called: no start follows a wait for a shutdown
-	stopTOHook          func() time.Duration                 // tests only (SetStopTimeoutHook)
-	standDown           func(id int, postmaster string) bool // SetStandDownCheck
+	serviceStopping     atomic.Bool          // StopForShutdown was called: no start follows a wait for a shutdown
+	stopTOHook          func() time.Duration // tests only (SetStopTimeoutHook)
+	serviceStopCheck    func() bool          // SetServiceStopCheck
 	gate                func(id int) error
 	// runner replaces the execution of the PostgreSQL programs in a test (nil: run them).
 	runner func(ctx context.Context, prog string, args ...string) (string, error)
@@ -501,22 +501,25 @@ func (m *Manager) Restart(ctx context.Context, id int) error {
 		return err
 	}
 	defer unlock()
-	ident := postmasterIdentity(m.dataDirOf(id)) // the postmaster that this restart stops
 	stopErr := m.stop(ctx, id)
 	if stopErr != nil || ctx.Err() != nil {
 		// Slow or cut short: wait for the postmaster, if it is shutting down, before the instance is started again.
-		if !m.waitWhileStopping(id, ident, restartShutdownBound) {
-			return errors.Join(stopErr, errServiceStopping)
+		if !m.waitWhileStopping(id, restartShutdownBound) {
+			return errors.Join(stopErr, ErrServiceStopping)
 		}
 		if stopErr != nil {
 			if up, rerr := m.Running(context.WithoutCancel(ctx), id); rerr == nil && !up {
-				m.log.Warn("instance: the stop took longer than the stop timeout; the shutdown ended later and the instance is started", "instance", id, "error", stopErr)
+				if ctx.Err() != nil {
+					m.log.Warn("instance: the stop was cut short by its caller; the shutdown ended and the instance is started", "instance", id, "error", stopErr)
+				} else {
+					m.log.Warn("instance: the stop took longer than the stop timeout; the shutdown ended later and the instance is started", "instance", id, "error", stopErr)
+				}
 				stopErr = nil
 			}
 		}
 	}
-	if m.serviceAskedStop(id, ident) {
-		return errors.Join(stopErr, errServiceStopping)
+	if m.serviceAskedStop() {
+		return errors.Join(stopErr, ErrServiceStopping)
 	}
 	startCtx := ctx
 	if stopErr != nil || ctx.Err() != nil {
@@ -530,7 +533,8 @@ func (m *Manager) Restart(ctx context.Context, id int) error {
 	return stopErr // nil for a stop that ended late; the stop error when the instance still runs unchanged
 }
 
-var errServiceStopping = errors.New("instance: the service is stopping; the instance was not started")
+// ErrServiceStopping is the answer of Restart when it did not start the instance because the service is being stopped (the next start of the service starts it).
+var ErrServiceStopping = errors.New("instance: the service is stopping; the instance was not started")
 
 // lifecycleLocks serializes the starts and stops of one instance, by its data directory. `pg_ctl stop -w` waits until the
 // pid file of the instance is gone: a start by another caller between the shutdown and that check
@@ -983,31 +987,27 @@ const restartShutdownBound = 30 * time.Minute
 
 // waitWhileStopping waits until a postmaster that is shutting down (its pid file says "stopping") is gone, for at most bound. An instance that runs and is not
 // stopping is not waited for. It returns false when the service is asked to stop meanwhile (nothing is started then).
-func (m *Manager) waitWhileStopping(id int, ident string, bound time.Duration) bool {
+func (m *Manager) waitWhileStopping(id int, bound time.Duration) bool {
 	data := m.dataDirOf(id)
 	deadline := time.Now().Add(bound)
 	for postmasterStopping(data) && time.Now().Before(deadline) {
-		if m.serviceAskedStop(id, ident) {
+		if m.serviceAskedStop() {
 			return false
 		}
 		time.Sleep(250 * time.Millisecond)
 	}
-	return !m.serviceAskedStop(id, ident)
+	return !m.serviceAskedStop()
 }
 
 // SetStopTimeoutHook installs a function whose positive value replaces the timeout of the fast stop of Stop and Restart (tests only: a shutdown that outlasts
 // the timeout of pg_ctl). Call it before the first stop.
 func (m *Manager) SetStopTimeoutHook(f func() time.Duration) { m.stopTOHook = f }
 
-// SetStandDownCheck installs the check that tells whether the orderly stop of the service (kingresd -stop-instances, a separate process) asked the postmaster
-// with this identity to shut down: it is the stand-down mark that the stop writes after its request. A restart that waits for that postmaster to end does not
-// start the instance then; the next start of the service does.
-func (m *Manager) SetStandDownCheck(f func(id int, postmaster string) bool) { m.standDown = f }
+// SetServiceStopCheck installs the check that tells whether the service was asked to stop by the orderly stop of the service (kingresd -stop-instances, a
+// separate process, which leaves a mark that the next start of the service removes). While it is true, Restart does not start an instance.
+func (m *Manager) SetServiceStopCheck(f func() bool) { m.serviceStopCheck = f }
 
-// serviceAskedStop says that this process was asked to stop the service (RequestShutdown) or that the orderly stop of the service asked the postmaster ident.
-func (m *Manager) serviceAskedStop(id int, ident string) bool {
-	if m.serviceStopping.Load() {
-		return true
-	}
-	return ident != "" && m.standDown != nil && m.standDown(id, ident)
+// serviceAskedStop says that this process was asked to stop the service (RequestShutdown) or that the orderly stop of the service has begun.
+func (m *Manager) serviceAskedStop() bool {
+	return m.serviceStopping.Load() || (m.serviceStopCheck != nil && m.serviceStopCheck())
 }

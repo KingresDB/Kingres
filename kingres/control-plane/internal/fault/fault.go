@@ -76,6 +76,8 @@ type Spec struct {
 	// PreloadRestartKill lists instance ids of this server whose restart is cut short while the server has extra preload libraries: the instance is
 	// stopped and the restart fails (the test of the rollback of a preload change).
 	PreloadRestartKill []int `json:"preloadRestartKill,omitempty"`
+	// The three faults below are read like every other fault of this file: only when the setting fault-dir (tests only) names a directory with the fault file; a nil
+	// hook gives zero, so they do nothing in production (they are not behind the build tag kingres_testhooks).
 	// PreloadRestartSlowStop makes the restart of a preload change take the instance down and keep it down for that many seconds, once per process (a stop whose
 	// shutdown checkpoint is slow: the lease of the task, a row of the instance that is down, cannot be renewed meanwhile). PreloadRestartCoverSeconds, when set,
 	// replaces the time that the step extends the lease for (tests only: the extension is minutes in production).

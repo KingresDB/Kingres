@@ -19,7 +19,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -203,15 +202,20 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		// An instance that fenced itself (its group lease was lost) is not started as a
 		// primary again until the lease manager holds a lease (package lease).
 		svc.Manager().SetStartGate(lease.Gate(filepath.Join(cfg.DataDir, leaseDirName), svc.GateInfo))
-		// A restart that waits for a shutdown does not start an instance that the orderly stop of the service asked to stop (the stand-down mark names the postmaster).
-		svc.Manager().SetStandDownCheck(func(id int, postmaster string) bool {
-			b, _ := os.ReadFile(lease.StandDownPath(filepath.Join(cfg.DataDir, leaseDirName), id)) //nolint:gosec // the lease directory of this server
-			return strings.TrimSpace(string(b)) == postmaster
+		// A restart does not start an instance after the orderly stop of the service has begun (kingresd -stop-instances leaves the mark; the next start of the
+		// service removes it, below).
+		svc.Manager().SetServiceStopCheck(func() bool {
+			_, err := os.Stat(filepath.Join(cfg.DataDir, leaseDirName, serviceStoppingMark))
+			return err == nil
 		})
 	}
 	if stopOnly {
 		sctx, scancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 		defer scancel()
+		// First of all, before any instance is asked: a restart that runs in the kingresd of this service must not start an instance behind this stop.
+		if err := writeServiceStoppingMark(filepath.Join(cfg.DataDir, leaseDirName)); err != nil {
+			log.Warn("leaving the mark that the service is stopping", "error", err)
+		}
 		// The watchdog is told to stand down once the fast shutdown was requested, never
 		// before; only this path does it (see lease.StandDown).
 		return svc.StopInstanceForShutdown(sctx, func(id int, postmaster string) {
@@ -220,6 +224,8 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 			}
 		})
 	}
+	// A start of the service ends the stop that an earlier orderly stop began: instances may be started again.
+	_ = os.Remove(filepath.Join(cfg.DataDir, leaseDirName, serviceStoppingMark))
 	if svc.Enabled() && svc.Manager().Exists(cluster.NodeID) {
 		// A primary that is not running at the start waits for its group lease before
 		// kingresd starts it, when the lease of the group is enforced; one that runs
@@ -741,4 +747,16 @@ func reloadWritable(ctx context.Context, svc *cluster.Service) error {
 		}
 	}
 	return first
+}
+
+// serviceStoppingMark is the file that the orderly stop of the service (kingresd -stop-instances) leaves in the lease directory before it asks any instance to
+// shut down; Manager.Restart reads it (a restart that waits for a shutdown must not start the instance after the service was told to stop), and the next start
+// of the service removes it.
+const serviceStoppingMark = "service-stopping"
+
+func writeServiceStoppingMark(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, serviceStoppingMark), []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o600)
 }
