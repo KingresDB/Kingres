@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clusterupgrade"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/githubrel"
@@ -291,5 +292,105 @@ func TestTheJanitorAsksTheOtherServersToCleanWithTheSameRule(t *testing.T) {
 	did, err = s.Tick(ctx)
 	if err != nil || !strings.Contains(strings.Join(did, ";"), "10.0.0.3") {
 		t.Errorf("%v %v", did, err)
+	}
+}
+
+// A scheduled fetch that does not end with the release stored waits twice as long each time (ten minutes, twenty, ...), and starts from ten again when the release is stored.
+func TestAFailingScheduledFetchBacksOff(t *testing.T) {
+	ctx := context.Background()
+	s, tasks, _, repo, now := jobService(t)
+	_ = repo.PutRelease(ctx, ReleaseRec{Version: "0.3.0", Source: "github"})
+	_ = repo.PutSettings(ctx, Settings{CheckIntervalSeconds: 86400, FetchEnabled: true})
+	started := func() int { n := len(tasks.started); return n }
+	s.Tick(ctx)
+	if started() != 1 {
+		t.Fatalf("the first attempt: %v", tasks.started)
+	}
+	s.Tick(ctx) // the task was not unfinished and the release is not stored: the same minute
+	*now = now.Add(5 * time.Minute)
+	s.Tick(ctx)
+	if started() != 1 {
+		t.Errorf("an attempt after 5 minutes: %v", tasks.started)
+	}
+	*now = now.Add(6 * time.Minute) // 11 minutes since the first
+	s.Tick(ctx)
+	if started() != 2 {
+		t.Fatalf("the second attempt after 10 minutes: %v", tasks.started)
+	}
+	*now = now.Add(15 * time.Minute) // 15 since the second: it needs 20
+	s.Tick(ctx)
+	if started() != 2 {
+		t.Errorf("the third attempt came after 15 of 20 minutes: %v", tasks.started)
+	}
+	*now = now.Add(6 * time.Minute)
+	s.Tick(ctx)
+	if started() != 3 {
+		t.Errorf("the third attempt after 21 minutes: %v", tasks.started)
+	}
+	// stored: the failures are forgotten
+	if _, err := s.Store.Put("0.3.0", 18, "f", strings.NewReader("x"), -1); err != nil {
+		t.Fatal(err)
+	}
+	_ = repo.PutRelease(ctx, ReleaseRec{Version: "0.3.0", Source: "github", Stored: true})
+	s.Tick(ctx)
+	if s.back.fails["0.3.0"] != 0 {
+		t.Errorf("the failures stay: %v", s.back.fails)
+	}
+}
+
+type limitedSource struct {
+	calls int
+	until time.Time
+}
+
+func (l *limitedSource) List(context.Context, int, string, string) ([]githubrel.Release, string, bool, error) {
+	l.calls++
+	return nil, "", false, &githubrel.RateLimitError{Until: l.until}
+}
+
+// GitHub names the time of the next request: the scheduled check and fetch wait for it, and "check now" still asks.
+func TestTheScheduledJobsWaitForTheRateLimitOfGitHub(t *testing.T) {
+	ctx := context.Background()
+	s, _, _, repo, now := jobService(t)
+	src := &limitedSource{until: now.Add(40 * time.Minute)}
+	s.Source = src
+	_ = repo.PutSettings(ctx, Settings{CheckEnabled: true, CheckIntervalSeconds: 3600, FetchEnabled: true})
+	s.Tick(ctx)
+	if src.calls != 1 {
+		t.Fatalf("the first check: %d", src.calls)
+	}
+	*now = now.Add(2 * time.Hour) // the interval passed, the limit not yet over? it is: the limit was 40 minutes
+	src.until = now.Add(30 * time.Minute)
+	s.Tick(ctx)
+	if src.calls != 2 {
+		t.Fatalf("the check after the limit and the interval: %d", src.calls)
+	}
+	*now = now.Add(2 * time.Hour)
+	// held off again by the second answer until now-1.5h+30m: over. Make a fresh limit that has not passed.
+	s.holdOff(now.Add(time.Hour))
+	s.Tick(ctx)
+	if src.calls != 2 {
+		t.Errorf("a check while GitHub refuses: %d", src.calls)
+	}
+	if _, err := s.Check(ctx); err == nil {
+		t.Error("check now should report the refusal")
+	}
+	if src.calls != 3 {
+		t.Errorf("check now asked %d times", src.calls)
+	}
+}
+
+// The notes are cut on a character boundary: a three-byte character on the limit is dropped, never split.
+func TestTheNotesAreCutOnACharacterBoundary(t *testing.T) {
+	s := strings.Repeat("a", 59999) + "\u0627\u0628" // the first letter takes the bytes 59999 and 60000
+	got := cut(s, 60000)
+	if !utf8.ValidString(got) || len(got) > 60000 || len(got) != 59999 {
+		t.Errorf("%d bytes, valid %v", len(got), utf8.ValidString(got))
+	}
+	if cut("short", 60000) != "short" {
+		t.Error("a short text was changed")
+	}
+	if got := cut(strings.Repeat("\U0001F600", 20), 10); !utf8.ValidString(got) || len(got) != 8 {
+		t.Errorf("%q", got)
 	}
 }

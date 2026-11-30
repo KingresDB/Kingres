@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clusterupgrade"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/githubrel"
@@ -82,6 +83,7 @@ type Service struct {
 	Restore func(ctx context.Context, actor string) (task.Task, error)
 	// Clean has the servers other than the one that runs the job remove the releases that keep says no unfinished task uses (nil: the stores of the other servers are not cleaned).
 	Clean func(ctx context.Context, keep func(version string, major int) bool) error
+	back  backoff
 	// FinalCheck is the final check of the run, for a clear by hand: the servers that are left out are not asked (nil: no check, for tests).
 	FinalCheck func(ctx context.Context, target string, left []string) error
 	// RestoreRouting sets the recorded routing settings back and clears the record (nil: nothing is recorded, for tests).
@@ -210,6 +212,10 @@ func (s *Service) Check(ctx context.Context) (ReleaseList, error) {
 	// the ETag is not sent for "check now": the administrator asked for an answer
 	rels, etag, _, err := s.Source.List(ctx, major, oldest, "")
 	if err != nil {
+		var rl *githubrel.RateLimitError
+		if errors.As(err, &rl) {
+			s.holdOff(rl.Until)
+		}
 		return ReleaseList{}, problem.New(problem.UpgradeCheckUnavailable, "GitHub cannot be reached from the manager leader ("+cut(err.Error(), 200)+"). Upload the files of the release instead.")
 	}
 	for _, r := range rels {
@@ -242,9 +248,13 @@ func (s *Service) known(ctx context.Context, version string) (ReleaseRec, bool) 
 	return ReleaseRec{}, false
 }
 
+// cut shortens s to at most n bytes, never in the middle of a character (PostgreSQL refuses invalid UTF-8, and the text would then never be saved).
 func cut(s string, n int) string {
 	if len(s) <= n {
 		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
 	}
 	return s[:n]
 }

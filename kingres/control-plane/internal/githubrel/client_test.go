@@ -507,3 +507,29 @@ func TestTheNotesAreClippedOnACharacterBoundary(t *testing.T) {
 		t.Fatalf("%v %d", err, len(rels[0].Notes))
 	}
 }
+
+func TestTheRateLimitHeadersSayWhenToTryAgain(t *testing.T) {
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	h := func(kv ...string) http.Header {
+		out := http.Header{}
+		for i := 0; i < len(kv); i += 2 {
+			out.Set(kv[i], kv[i+1])
+		}
+		return out
+	}
+	if u, ok := rateLimitUntil(h("Retry-After", "90"), now); !ok || !u.Equal(now.Add(90*time.Second)) {
+		t.Errorf("retry-after: %v %v", u, ok)
+	}
+	if u, ok := rateLimitUntil(h("X-RateLimit-Remaining", "0", "X-RateLimit-Reset", "1796119200"), now); !ok || u.Unix() != 1796119200 {
+		t.Errorf("reset: %v %v", u, ok)
+	}
+	if _, ok := rateLimitUntil(h("X-RateLimit-Remaining", "5", "X-RateLimit-Reset", "1796119200"), now); ok {
+		t.Error("a forbidden answer with requests left is not a rate limit")
+	}
+	if u, _ := rateLimitUntil(h("Retry-After", "9999999"), now); !u.Equal(now.Add(24 * time.Hour)) {
+		t.Errorf("not capped at a day: %v", u)
+	}
+	if _, ok := rateLimitUntil(h(), now); ok {
+		t.Error("no header, no limit")
+	}
+}

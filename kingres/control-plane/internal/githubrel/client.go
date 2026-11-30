@@ -306,6 +306,9 @@ func (c *Client) List(ctx context.Context, major int, oldest, etag string) (rels
 		return nil, etag, true, nil
 	case http.StatusOK:
 	case http.StatusForbidden, http.StatusTooManyRequests:
+		if until, ok := rateLimitUntil(resp.Header, time.Now()); ok {
+			return nil, "", false, &RateLimitError{Until: until}
+		}
 		return nil, "", false, fmt.Errorf("GitHub refused the request (%d): the rate limit of requests without credentials may be reached; try later or upload the files", resp.StatusCode)
 	default:
 		return nil, "", false, fmt.Errorf("GitHub answered %d", resp.StatusCode)
@@ -530,4 +533,33 @@ func clip(s string, n int) string {
 		n--
 	}
 	return s[:n]
+}
+
+// RateLimitError is the answer of GitHub when the limit of requests is reached: Until is when it allows the next one. The scheduled jobs wait until then.
+type RateLimitError struct{ Until time.Time }
+
+func (e *RateLimitError) Error() string {
+	return "GitHub refused the request: the limit of requests is reached until " + e.Until.UTC().Format(time.RFC3339) + "; try later or upload the files"
+}
+
+// rateLimitUntil reads when a refused request may be repeated: Retry-After (seconds), else X-RateLimit-Reset (a Unix time) when no request is left. It is capped at a day.
+func rateLimitUntil(h http.Header, now time.Time) (time.Time, bool) {
+	var until time.Time
+	if v := h.Get("Retry-After"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+			until = now.Add(time.Duration(n) * time.Second)
+		}
+	}
+	if until.IsZero() && h.Get("X-RateLimit-Remaining") == "0" {
+		if n, err := strconv.ParseInt(h.Get("X-RateLimit-Reset"), 10, 64); err == nil && n > 0 {
+			until = time.Unix(n, 0)
+		}
+	}
+	if until.IsZero() {
+		return time.Time{}, false
+	}
+	if max := now.Add(24 * time.Hour); until.After(max) {
+		until = max
+	}
+	return until, true
 }

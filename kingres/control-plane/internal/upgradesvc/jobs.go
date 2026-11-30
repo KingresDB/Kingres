@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clusterupgrade"
@@ -28,7 +29,7 @@ func (s *Service) Tick(ctx context.Context) ([]string, error) {
 	if err := s.reconcileStored(ctx); err != nil {
 		return did, err
 	}
-	if set.CheckEnabled && (checked == nil || s.now().Sub(*checked) >= time.Duration(set.CheckIntervalSeconds)*time.Second) {
+	if set.CheckEnabled && !s.heldOff() && (checked == nil || s.now().Sub(*checked) >= time.Duration(set.CheckIntervalSeconds)*time.Second) {
 		if _, err := s.Check(ctx); err != nil {
 			did = append(did, "check failed: "+cut(err.Error(), 120))
 			// the time of the attempt counts: the next try is after the interval
@@ -37,10 +38,10 @@ func (s *Service) Tick(ctx context.Context) ([]string, error) {
 			did = append(did, "checked")
 		}
 	}
-	if set.FetchEnabled {
+	if set.FetchEnabled && !s.heldOff() {
 		if v, ok, err := s.nextToFetch(ctx); err != nil {
 			return did, err
-		} else if ok {
+		} else if ok && s.fetchDue(v) {
 			if _, err := s.Fetch(ctx, v, "system"); err != nil {
 				did = append(did, "fetch of "+v+" not started: "+cut(err.Error(), 120))
 			} else {
@@ -99,6 +100,7 @@ func (s *Service) nextToFetch(ctx context.Context) (string, bool, error) {
 			return r.Version, true, nil
 		}
 		if r.Stored {
+			s.fetchStored(r.Version)
 			return "", false, nil // the newest is there already
 		}
 	}
@@ -179,4 +181,64 @@ func (s *Service) reconcileStored(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// The back-off of the scheduled jobs. GitHub allows 60 requests an hour without credentials, and a fetch that fails for a reason that stays (a release without a manifest, a server of
+// a platform that no release is built for) would fail the same way every minute and make a task row each time. A refusal for the rate limit holds the jobs off until the time that
+// GitHub names; a scheduled fetch of a version that is still not stored after an attempt waits twice as long as before, from ten minutes to six hours, and starts again from ten
+// minutes when the release is stored.
+type backoff struct {
+	mu    sync.Mutex
+	until time.Time
+	fails map[string]int
+	last  map[string]time.Time
+}
+
+const (
+	fetchBackoffStart = 10 * time.Minute
+	fetchBackoffMax   = 6 * time.Hour
+)
+
+func (s *Service) holdOff(until time.Time) {
+	s.back.mu.Lock()
+	defer s.back.mu.Unlock()
+	if until.After(s.back.until) {
+		s.back.until = until
+	}
+}
+
+// heldOff says whether the scheduled jobs wait for the rate limit of GitHub.
+func (s *Service) heldOff() bool {
+	s.back.mu.Lock()
+	defer s.back.mu.Unlock()
+	return s.now().Before(s.back.until)
+}
+
+// fetchDue says whether a scheduled fetch of the version may start now, and notes the attempt when it may.
+func (s *Service) fetchDue(version string) bool {
+	s.back.mu.Lock()
+	defer s.back.mu.Unlock()
+	if s.back.fails == nil {
+		s.back.fails, s.back.last = map[string]int{}, map[string]time.Time{}
+	}
+	if n := s.back.fails[version]; n > 0 {
+		wait := fetchBackoffStart << (n - 1)
+		if wait > fetchBackoffMax || wait <= 0 {
+			wait = fetchBackoffMax
+		}
+		if s.now().Sub(s.back.last[version]) < wait {
+			return false
+		}
+	}
+	s.back.fails[version]++
+	s.back.last[version] = s.now()
+	return true
+}
+
+// fetchStored forgets the failures of a version that is stored.
+func (s *Service) fetchStored(version string) {
+	s.back.mu.Lock()
+	defer s.back.mu.Unlock()
+	delete(s.back.fails, version)
+	delete(s.back.last, version)
 }
