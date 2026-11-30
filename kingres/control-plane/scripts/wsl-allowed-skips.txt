@@ -37,3 +37,6 @@ TestPreloadChangeOrderAndRollbackOnACluster no test hook library and no real ext
 TestBundledExtensionsWithTheRealFiles REAL-EXTENSION TESTS SKIPPED: the installation has no files of the bundled extensions of a release build; the release gate runs it with KINGRES_TEST_REAL_EXTENSIONS=1 (docs/dev/releases.md)
 TestPgCronAndPgauditSwitchOnThroughTheAPIOnThreeServers REAL-EXTENSION TESTS SKIPPED: the installation has no files of the bundled extensions of a release build; the release gate runs it with KINGRES_TEST_REAL_EXTENSIONS=1 (docs/dev/releases.md)
 TestPgCronAndPgauditSwitchOnThroughTheAPIOnAOneServerInstall REAL-EXTENSION TESTS SKIPPED: the installation has no files of the bundled extensions of a release build; the release gate runs it with KINGRES_TEST_REAL_EXTENSIONS=1 (docs/dev/releases.md)
+TestPgauditSwitchOnThroughTheAPI REAL-EXTENSION TESTS SKIPPED: the installation has no files of the bundled extensions of a release build; the release gate runs it with KINGRES_TEST_REAL_EXTENSIONS=1 (docs/dev/releases.md)
+TestTheRecipesOfTheRepositoryAreValid the registry files of kingres/extensions are not beside a test binary that runs outside the source tree
+TestTheRegistryAgreesWithTheRecipes the registry files of kingres/extensions are not beside a test binary that runs outside the source tree

@@ -191,6 +191,17 @@ func validRefusedClass(e Entry, w string, add func(string, ...any)) {
 	case isClass && len(e.Classes) != 1:
 		add("%s: a refused entry has the class refused and no other", w)
 	}
+	if e.Withheld {
+		switch {
+		case e.Status != StatusRefused:
+			add("%s: only a refused entry can be withheld", w)
+		case e.Overlaps != "":
+			add("%s: a withheld entry names no overlap (it is not refused for duplicating a component)", w)
+		case e.Reason == "":
+			add("%s: a withheld entry needs a reason", w)
+		}
+		return
+	}
 	if e.Status != StatusRefused {
 		if e.Overlaps != "" {
 			add("%s: only a refused entry names an overlap", w)

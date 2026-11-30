@@ -532,7 +532,7 @@ func (o *Ops) onBlockers(name string, e extregistry.Entry, listed bool, f switch
 		return []api.SwitchBlocker{mkBlocker(blkNotListed, fmt.Sprintf("The extension %s is not in the registry of supported extensions.", name),
 			"Ask an administrator to have it reviewed and added to the registry.", ke001, "registry")}
 	case e.Status == extregistry.StatusRefused:
-		return []api.SwitchBlocker{mkBlocker(blkRefused, e.Reason, "It cannot be switched on: it duplicates a function of KingresDB.", ke002, "registry")}
+		return []api.SwitchBlocker{mkBlocker(blkRefused, e.Reason, refusedRemedy(e), ke002, "registry")}
 	}
 	if len(f.g.missing) > 0 {
 		ids := make([]string, 0, len(f.g.missing))
@@ -1032,4 +1032,13 @@ func (o *Ops) mapGroupServer(ctx context.Context, among []string) string {
 		}
 	}
 	return o.ServerHost
+}
+
+// refusedRemedy is the text after a refusal. An extension that is refused because it duplicates a function of KingresDB cannot be switched on at all; an entry that
+// is withheld from the release (pg_cron in 0.2.0) is not refused for that: it is not part of this release and is planned to return, and no setting or library step helps.
+func refusedRemedy(e extregistry.Entry) string {
+	if e.Withheld {
+		return "It cannot be switched on in this release: it is not part of it and is planned for a later release. No setting, library or package change helps."
+	}
+	return "It cannot be switched on: it duplicates a function of KingresDB."
 }

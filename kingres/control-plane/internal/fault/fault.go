@@ -76,6 +76,15 @@ type Spec struct {
 	// PreloadRestartKill lists instance ids of this server whose restart is cut short while the server has extra preload libraries: the instance is
 	// stopped and the restart fails (the test of the rollback of a preload change).
 	PreloadRestartKill []int `json:"preloadRestartKill,omitempty"`
+	// The three faults below are read like every other fault of this file: only when the setting fault-dir (tests only) names a directory with the fault file; a nil
+	// hook gives zero, so they do nothing in production (they are not behind the build tag kingres_testhooks).
+	// PreloadRestartSlowStop makes the restart of a preload change take the instance down and keep it down for that many seconds, once per process (a stop whose
+	// shutdown checkpoint is slow: the lease of the task, a row of the instance that is down, cannot be renewed meanwhile). PreloadRestartCoverSeconds, when set,
+	// replaces the time that the step extends the lease for (tests only: the extension is minutes in production).
+	PreloadRestartSlowStop     int `json:"preloadRestartSlowStop,omitempty"`
+	PreloadRestartCoverSeconds int `json:"preloadRestartCoverSeconds,omitempty"`
+	// InstanceStopTimeoutSeconds replaces the timeout of `pg_ctl stop` of a stop or restart of an instance (tests only: a shutdown that outlasts it).
+	InstanceStopTimeoutSeconds int `json:"instanceStopTimeoutSeconds,omitempty"`
 }
 
 // Hook reads the fault file. A nil *Hook means "no faults" and is valid.
@@ -88,9 +97,10 @@ type Hook struct {
 	info    os.FileInfo // of the file that spec was read from
 	spec    Spec
 	// ledgerSeen counts the writes of the kind of the fault, from the moment the fault was first read.
-	ledgerFor  string
-	ledgerSkip int
-	ledgerSeen int
+	ledgerFor     string
+	ledgerSkip    int
+	ledgerSeen    int
+	slowStopFired bool
 	// onceKey and onceFired count the firings of FailoverInjectionOnce for the fault that is in force.
 	onceKey   string
 	onceFired int
@@ -276,4 +286,39 @@ func (h *Hook) FailoverInjectionOnce(point string) string {
 	}
 	h.onceFired++
 	return sp.FailoverMode
+}
+
+// PreloadRestartSlowStopFor is the pause of PreloadRestartSlowStop, returned once per process (zero afterwards and when the fault is not set).
+func (h *Hook) PreloadRestartSlowStopFor() time.Duration {
+	if h == nil {
+		return 0
+	}
+	s := h.load().PreloadRestartSlowStop
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if s <= 0 {
+		h.slowStopFired = false // the fault is gone: the next one fires again
+		return 0
+	}
+	if h.slowStopFired {
+		return 0
+	}
+	h.slowStopFired = true
+	return time.Duration(s) * time.Second
+}
+
+// PreloadRestartCover is PreloadRestartCoverSeconds (zero: the production value).
+func (h *Hook) PreloadRestartCover() time.Duration {
+	if h == nil {
+		return 0
+	}
+	return time.Duration(h.load().PreloadRestartCoverSeconds) * time.Second
+}
+
+// InstanceStopTimeout is InstanceStopTimeoutSeconds (zero: the timeout of the manager).
+func (h *Hook) InstanceStopTimeout() time.Duration {
+	if h == nil {
+		return 0
+	}
+	return time.Duration(h.load().InstanceStopTimeoutSeconds) * time.Second
 }

@@ -224,6 +224,9 @@ type Entry struct {
 	AlsoRefuses []string `yaml:"alsoRefuses" json:"alsoRefuses"`
 	// Overlaps is the component of KingresDB that a refused entry duplicates; its reason names it.
 	Overlaps string `yaml:"overlaps" json:"overlaps"`
+	// Withheld marks a refused entry that is not refused for duplicating a component of KingresDB: the extension is known, and is not part of this release (its reason says why and
+	// when it returns). It names no overlap. The registry still refuses it everywhere (KE002), also with the escape hatch for unlisted extensions.
+	Withheld bool `yaml:"withheld" json:"withheld"`
 	// Bundled: the extension ships inside the KingresDB package or image. Contrib: it belongs to the PostgreSQL contrib tree, ships with the server
 	// package and needs no list of files. TestedVersion is the tested version of the PostgreSQL 18 line. Files lists the files of a bundled entry that is
 	// not contrib, per major.
