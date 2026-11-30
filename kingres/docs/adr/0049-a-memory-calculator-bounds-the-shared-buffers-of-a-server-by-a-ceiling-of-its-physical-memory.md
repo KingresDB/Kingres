@@ -82,3 +82,11 @@ A check of the design the same day showed four details of the decision to be inc
   above the ceiling could never get an advice that fits.
 - **The share of a new instance** keeps the server under its ceiling, within its physical memory with the backends and the reserve, and the sum of the
   shares within the memory less the reserve, down to the minimum of 512 MiB. A revert of a staged change does not pass the calculator.
+
+## Note of 2026-11-30: the physical memory in a container
+
+"The physical memory" of a server in the decision is the memory that `serverinfo.Resources` reports, the one function the calculator reads. Phase 21
+makes that function report the smaller of the machine's memory and the memory limit of the container (its change K21-C2), and that change is merged
+before the calculator, so that in a container the ceiling is a share of the container's memory and not of the node's. The memory of the operating system
+that is left over is then memory inside the container's limit. The design ([design/memory-warmup-phase20.md](../design/memory-warmup-phase20.md),
+section 13) says this.

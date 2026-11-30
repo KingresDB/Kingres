@@ -68,3 +68,16 @@ itself stands, and so do the owner's later decisions M10 to M18 recorded there a
   not which pages are displaced; the automatic prewarm is not bounded by it.
 
 The mechanism, the conditions of each bound and their tests are in [design/memory-warmup-phase20.md](../design/memory-warmup-phase20.md), section 3.
+
+## Note of 2026-11-30: the stop of the automatic prewarm (M25)
+
+On 2026-11-30 the owner decided, against the recommendation of a documented manual stop, that the console gets a button that stops the automatic
+prewarm of an instance while it loads (M25). The automatic prewarm stays PostgreSQL's own worker, outside the budget and the rules of the keeper, as
+point 3 and rule 7 above say; the button only ends a load that is running, and the load runs again at the next start of the instance.
+
+A review of PostgreSQL's source the same day showed that the process that drives the load is not reachable by SQL: only an operating-system signal from
+`kingresd` to that one process stops it, and a stop that ends only the per-database worker would report "stopped" while the load goes on. Two questions
+went back to the owner: how the button stops that process, and whether it may run while the feature is off, which point 6 of the decision (nothing for
+the feature while it is off) does not allow. Until the owner answers, the button is not built, `kingresd` sends no signal, the console shows the state of
+the load with the guide's manual stop, and the action, once built, is behind the switch like every other action of the feature; point 6 is unchanged.
+The design ([design/memory-warmup-phase20.md](../design/memory-warmup-phase20.md), section 14) has the mechanism and its costs.
