@@ -30,11 +30,17 @@ ENV DEBIAN_FRONTEND=noninteractive
 # and the libraries that make the bytes of the server and of the bundled extensions are the same in every build of one recipe.  Moving to a newer snapshot is a reviewed
 # change of this date, followed by a new run of the tests and, for the extensions, new digests in the registry (docs/dev/building-extensions.md).
 ARG UBUNTU_SNAPSHOT=20261128T000000Z
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/* \
+# The snapshot mirror answers 503 for single files now and then, and a 30-minute build must not die of it: apt retries every download five times (Acquire::Retries, in the
+# apt configuration that is written with the source, and on the command line of the first step, which runs before that file exists), and the update and the install are
+# repeated as a whole up to three times with a pause (an install is safe to repeat).  There is no --fix-missing: a package that cannot be had still fails the step, and the
+# set of packages is the one of the command line.
+RUN retry() { n=0; until "$@"; do n=$((n + 1)); if [ "${n}" -ge 3 ]; then return 1; fi; echo "retrying after a failed step (${n} of 2)" >&2; sleep 20; done; } \
+ && retry apt-get -o Acquire::Retries=5 update && retry apt-get -o Acquire::Retries=5 install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/* \
  && printf 'Types: deb\nURIs: https://snapshot.ubuntu.com/ubuntu/%s\nSuites: noble noble-updates noble-security\nComponents: main universe\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' "${UBUNTU_SNAPSHOT}" >/etc/apt/sources.list.d/ubuntu.sources \
- && echo 'Acquire::Check-Valid-Until "false";' >/etc/apt/apt.conf.d/99snapshot
-RUN apt-get update \
- && apt-get install -y --no-install-recommends \
+ && printf 'Acquire::Check-Valid-Until "false";\nAcquire::Retries "5";\n' >/etc/apt/apt.conf.d/99snapshot
+RUN retry() { n=0; until "$@"; do n=$((n + 1)); if [ "${n}" -ge 3 ]; then return 1; fi; echo "retrying after a failed step (${n} of 2)" >&2; sleep 20; done; } \
+ && retry apt-get -o Acquire::Retries=5 update \
+ && retry apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
         build-essential meson ninja-build pkg-config bison flex perl python3 \
         libreadline-dev zlib1g-dev libicu-dev libssl-dev liblz4-dev libzstd-dev \
         libsystemd-dev libxml2-dev liburing-dev libnuma-dev uuid-dev \
@@ -88,10 +94,11 @@ ENV DEBIAN_FRONTEND=noninteractive
 # programs (version constraints and alternatives removed), plus tzdata (time
 # zone rules), tini (reaps the instances kingresd starts) and CA certificates.
 COPY --from=build /work/info/shlibs.depends /tmp/shlibs.depends
-RUN ! grep -q '^#' /tmp/shlibs.depends \
- && apt-get update \
+RUN retry() { n=0; until "$@"; do n=$((n + 1)); if [ "${n}" -ge 3 ]; then return 1; fi; echo "retrying after a failed step (${n} of 2)" >&2; sleep 20; done; } \
+ && ! grep -q '^#' /tmp/shlibs.depends \
+ && retry apt-get -o Acquire::Retries=5 update \
  && packages="$(sed -e 's/([^)]*)//g' -e 's/|[^,]*//g' -e 's/,/ /g' /tmp/shlibs.depends)" \
- && apt-get install -y --no-install-recommends ${packages} tzdata tini ca-certificates \
+ && retry apt-get -o Acquire::Retries=5 install -y --no-install-recommends ${packages} tzdata tini ca-certificates \
  && rm -rf /var/lib/apt/lists/* /tmp/shlibs.depends
 
 # A fixed uid/gid so that bind-mounted volumes can be prepared on the host.
