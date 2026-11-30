@@ -289,7 +289,7 @@ type apiRelease struct {
 
 // List asks for the releases of the project and returns those the cluster may be upgraded to: published (not a draft, not a pre-release), a tag of the form
 // kingres-<version>-pg<major> with the cluster's major, and a version newer than oldest (the oldest server). etag is the one of the last answer; when GitHub says nothing
-// changed notModified is true. A release whose assets repeat a name is refused.
+// changed notModified is true. Only the newest 100 releases of the repository are read (all majors, drafts included): a cluster that is further behind than that uses an upload. A release whose assets repeat a name is refused.
 func (c *Client) List(ctx context.Context, major int, oldest, etag string) (rels []Release, newETag string, notModified bool, err error) {
 	hdr := map[string]string{"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
 	if etag != "" {

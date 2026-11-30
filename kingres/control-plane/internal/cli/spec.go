@@ -239,7 +239,11 @@ func parseSeconds(s string) (int64, error) {
 // readTextFile returns the content of the file at path, or the standard input for "-". The text is at most 64 KiB (a statement or an endorsement).
 func readTextFile(path string, stdin io.Reader) ([]byte, error) {
 	if path == "-" {
-		return io.ReadAll(io.LimitReader(stdin, 64<<10))
+		b, err := io.ReadAll(io.LimitReader(stdin, 64<<10+1))
+		if err == nil && len(b) > 64<<10 {
+			return nil, usagef("the standard input is larger than 64 KiB: a statement or an endorsement is not that long, so it was not cut and sent")
+		}
+		return b, err
 	}
 	b, err := os.ReadFile(path)
 	if err != nil {

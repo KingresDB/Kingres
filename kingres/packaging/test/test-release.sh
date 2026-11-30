@@ -273,7 +273,7 @@ release() {
     rc=$?
     set -e
 }
-good_args=(--version "${version}" --commit18 "${c18}" --commit19 "${c19}" --checks-file "${checks}" --key-file "${keyfile}" --work "${run}/work")
+good_args=(--version "${version}" --commit18 "${c18}" --commit19 "${c19}" --checks-file "${checks}" --key-file "${keyfile}" --work "${run}/work" --first-release)
 has() { printf '%s\n' "${text}" | grep -q -- "$1"; }
 no_tags() { [ -z "$(tg tag -l 'kingres-*')" ]; }
 remote_empty() { [ -z "$(git -c safe.directory='*' -C "${remote}" for-each-ref)" ]; }
@@ -698,4 +698,22 @@ miss="$("${ps}" missing "${reg2}" el10 18 || true)"
 check_eq "el10 has a set of vector only: pgaudit is named as missing" "pgaudit" "${miss}"
 miss="$("${ps}" missing "${reg2}" el9 19 || true)"
 check_eq "el9 PostgreSQL 19 has both" "" "${miss}"
+# a missing previous tag is an error unless --first-release says this is the first release (a real run; nothing is built or tagged)
+note "the previous release"
+release --version "${version}" --commit18 "${c18}" --commit19 "${c19}" --checks-file "${checks}" --key-file "${keyfile}" --work "${run}/work" --out "${run}/o50" --skip-images
+if [ "${rc}" -ne 0 ] && has "no earlier release tag" && has "--first-release" && no_tags && [ ! -e "${KINGRES_TEST_LOG}" ]; then pass "refused: no previous tag and no --first-release"; else fail "no previous tag: rc ${rc}"; fi
+# the pg19 package must carry the same release keys as the pg18 one
+tg checkout -q kingres-19
+tg rm -q -r kingres/packaging/release-keys
+tg commit -q -m "kingres-19 without the release keys"
+c19_nokeys="$(tg rev-parse HEAD)"
+tg checkout -q kingres-18
+write_checks "${c18}" "${c19_nokeys}"
+release --version "${version}" --commit18 "${c18}" --commit19 "${c19_nokeys}" --checks-file "${checks}" --work "${run}/work" --out "${run}/o51" --dry-run
+if [ "${rc}" -ne 0 ] && has "kingres-19 does not have the directory kingres/packaging/release-keys"; then pass "refused: kingres-19 without the release keys"; else fail "kingres-19 without keys: rc ${rc}"; fi
+tg checkout -q kingres-19
+tg reset -q --hard "${c19}"
+tg checkout -q kingres-18
+write_checks "${c18}" "${c19}"
+
 summary

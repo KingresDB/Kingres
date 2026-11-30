@@ -20,7 +20,7 @@
 #   release.sh --version V --commit18 SHA --commit19 SHA --out DIR
 #              --key-file FILE [--date YYYY-MM-DD]
 #              [--checks-file FILE] [--work DIR] [--revision N]
-#              [--skip-images] [--skip-rpm] [--sign-tags] [--dry-run]
+#              [--skip-images] [--skip-rpm] [--sign-tags] [--first-release] [--dry-run]
 #
 #   --version V        the release version. It must equal kingres_version in meson.build
 #                      on both branches; it is never guessed (source-info.sh reads it)
@@ -58,6 +58,7 @@
 #                      check is then not required, and the notes say the RPMs were not built
 #   --sign-tags        make the tags with git tag -s (a signing key is then needed);
 #                      default: annotated, unsigned
+#   --first-release    there is no earlier release tag, so the preload list cannot be compared with a previous release (without it a missing previous tag is an error)
 #   --dry-run          run every gate and print the plan; build nothing, write nothing,
 #                      create no tag. Exits non-zero when a gate fails
 #
@@ -134,6 +135,7 @@ noext_notes=""
 dropped_notes=""
 sign_tags=0
 dry_run=0
+first_release=0
 key_files=()
 
 die() { printf 'release.sh: error: %s\n' "$*" >&2; exit 1; }
@@ -156,6 +158,7 @@ while [ "$#" -gt 0 ]; do
         --rpm-without-extensions) need_value "$1" "$#"; no_ext_targets+=("$2"); shift 2 ;;
         --sign-tags)   sign_tags=1; shift ;;
         --dry-run)     dry_run=1; shift ;;
+        --first-release) first_release=1; shift ;;
         *) die "unknown argument '$1' (see the header of this script)" ;;
     esac
 done
@@ -291,6 +294,16 @@ if [ -n "${actual18}" ]; then
         gate_pass "kingres-18 ships release keys (${keys_dir_rel})"
     else
         gate_fail "kingres-18 has no key file in ${keys_dir_rel}: the packages ship the keys that servers trust (a file <fingerprint>.key for every key)"
+    fi
+    if [ -n "${actual19}" ]; then
+        # the package of kingres-19 is built from its own commit, which a sync can leave without the directory or with other keys: it must be the same tree
+        t18="$(g rev-parse --verify --quiet "${actual18}:${keys_dir_rel}" 2>/dev/null || true)"
+        t19="$(g rev-parse --verify --quiet "${actual19}:${keys_dir_rel}" 2>/dev/null || true)"
+        if [ -n "${t18}" ] && [ "${t18}" = "${t19}" ]; then
+            gate_pass "kingres-19 ships the same release keys as kingres-18"
+        else
+            gate_fail "kingres-19 does not have the directory ${keys_dir_rel} of kingres-18 (the pg19 package would ship other keys or none): sync it and check that the sync took the additions and the deletions"
+        fi
     fi
     if g cat-file -e "${actual18}:${manifest_in_rel}" 2>/dev/null; then
         gate_pass "kingres-18 has the hand written part of the upgrade manifest (${manifest_in_rel})"
@@ -699,10 +712,12 @@ if [ -n "${prev_tag}" ]; then
         printf 'Preload list against %s: %s\n' "${prev_tag}" "${dir}"
     else
         preload_old=""
-        printf 'WARNING: %s has no preload list in kingres/control-plane/internal/instance/render.go; the manifest says the preload list does not change and nothing checked it\n' "${prev_tag}"
+        die " has no preload list in kingres/control-plane/internal/instance/render.go: the comparison cannot be made (nothing was built or tagged)"
     fi
+elif [ "${first_release}" -eq 1 ]; then
+    printf 'NOTE: --first-release: there is no earlier release tag, so the preload list is not compared; the manifest says it does not change\n'
 else
-    printf 'WARNING: no earlier release tag: the preload list of the previous release cannot be compared; the manifest says it does not change\n'
+    die "no earlier release tag kingres-<x.y.z>-pg18 below ${version} was found, so the preload list cannot be compared with the previous release: fetch the tags, or give --first-release if this is the first release (nothing was built or tagged)"
 fi
 
 # release verify and the sums tool refuse a file above this size (release.MaxFile of kingres/verifier): a file that large is found right after it is

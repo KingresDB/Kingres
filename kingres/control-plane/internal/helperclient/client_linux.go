@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) 2026 RooyeKhat Media Co
+// Copyright (c) 2026, RooyeKhat Media Co
 
 //go:build linux
 
@@ -13,6 +13,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"runtime"
 	"syscall"
 	"time"
 )
@@ -32,11 +33,12 @@ func (c *Client) exchange(ctx context.Context, body []byte, files []*os.File) ([
 		return nil, errors.New("the helper socket is not a Unix socket")
 	}
 	defer uc.Close()
-	stop := context.AfterFunc(ctx, func() { _ = uc.SetDeadline(time.Unix(1, 0)) })
-	defer stop()
+	// the deadline first, then the function that moves it to the past when the context ends: the other order lets the late SetDeadline undo the early one
 	if dl, ok := ctx.Deadline(); ok {
 		_ = uc.SetDeadline(dl)
 	}
+	stop := context.AfterFunc(ctx, func() { _ = uc.SetDeadline(time.Unix(1, 0)) })
+	defer stop()
 	frame := make([]byte, 4, 4+len(body))
 	binary.BigEndian.PutUint32(frame, uint32(len(body)))
 	frame = append(frame, body...)
@@ -49,6 +51,7 @@ func (c *Client) exchange(ctx context.Context, body []byte, files []*os.File) ([
 		oob = syscall.UnixRights(fds...)
 	}
 	n, _, err := uc.WriteMsgUnix(frame, oob, nil)
+	runtime.KeepAlive(files) // Fd() does not keep the file; the descriptors must be open until the message is sent
 	if err != nil {
 		return nil, fmt.Errorf("writing the request: %w", err)
 	}

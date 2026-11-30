@@ -428,7 +428,7 @@ func (m *MemStore) excludedLocked(kind string) error {
 // upgradeRefused are the kinds that migration 0071 refuses while the state of the cluster is mixed.
 var upgradeRefused = map[string]bool{"rebalance": true, "bucket.split": true, "schema.distribute": true, "schema.move": true, "schema.undistribute": true, "table.distribute": true,
 	"table.undistribute": true, "table.alter": true, "table.partition": true, "table.setStorage": true, "partition.maintain": true, "database.approximateAggregates": true,
-	"table.export": true, "table.import": true, "database.export": true, "database.import": true, "server.add": true, "config.restart": true, "preload.update": true,
+	"table.export": true, "table.import": true, "database.export": true, "database.import": true, "database.create": true, "server.add": true, "config.restart": true, "preload.update": true,
 	"preload.check": true, "extension.install": true, "extension.update": true, "extension.remove": true, "ledger.upgrade": true}
 
 // upgradeExcludedLocked is the rule of the trigger of migration 0071 for a task that is created or resumed: while the state is mixed, a task of a kind of upgradeRefused is

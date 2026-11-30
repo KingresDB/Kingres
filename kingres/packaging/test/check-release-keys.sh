@@ -46,6 +46,10 @@ check "a stray file is refused" bash -c "! (set -euo pipefail; die() { exit 1; }
 cp -r "${work}/t1" "${work}/t3"
 rm -f "${work}"/t3/kingres/packaging/release-keys/*.key
 check "a directory without a key is refused" bash -c "! (set -euo pipefail; die() { exit 1; }; src='${work}/t3'; stage='${work}/s3'; prefix=/opt/kingres; info='${work}/info'; . '${block}') 2>/dev/null"
+cp -r "${work}/t1" "${work}/t4"
+rm -rf "${work}/t4/kingres/packaging/release-keys"
+check "a tree without the key directory is refused" bash -c "! (set -euo pipefail; die() { exit 1; }; src='${work}/t4'; stage='${work}/s4'; prefix=/opt/kingres; info='${work}/info'; . '${block}') 2>/dev/null"
+check "... unless the build says on purpose that it is not a release" bash -c "(set -euo pipefail; die() { exit 1; }; src='${work}/t4'; stage='${work}/s5'; prefix=/opt/kingres; info='${work}/info'; export KINGRES_ALLOW_NO_RELEASE_KEYS=1; . '${block}') 2>/dev/null"
 
 note "the package tests"
 check "test-deb.sh checks the installed keys" grep -q 'share/release-keys' "${here}/test-deb.sh"

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) 2026 RooyeKhat Media Co
+// Copyright (c) 2026, RooyeKhat Media Co
 
 package upgradesvc
 
@@ -221,8 +221,11 @@ func (p PGRepo) State(ctx context.Context) (string, string, error) {
 }
 
 func (p PGRepo) SetMixed(ctx context.Context, target string) error {
-	tag, err := p.DB.Exec(ctx, `UPDATE kingres_cp.cluster_upgrade_state SET state = 'mixed', target = $1, started_at = COALESCE(started_at, now()), updated_at = now()
-		WHERE state = 'none' OR target = $1`, target)
+	// The statement takes the lock of the operations first, as the trigger of the exclusion does, so that a task that is created at the same moment either sees the state mixed or is
+	// already in the table when the state is read (nothing slips between the two).
+	tag, err := p.DB.Exec(ctx, `WITH l AS (SELECT kingres_cp.lock_operations())
+		UPDATE kingres_cp.cluster_upgrade_state s SET state = 'mixed', target = $1, started_at = COALESCE(s.started_at, now()), updated_at = now()
+		FROM l WHERE s.state = 'none' OR s.target = $1`, target)
 	if err != nil {
 		return err
 	}

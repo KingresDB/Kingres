@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) 2026 RooyeKhat Media Co
+// Copyright (c) 2026, RooyeKhat Media Co
 
 package task_test
 
@@ -46,7 +46,7 @@ func TestTheUpgradeStateExcludesTasksInTheDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	var x *task.ExcludedError
-	for _, k := range []string{"rebalance", "bucket.split", "schema.move", "table.distribute", "table.alter", "table.import", "database.import", "server.add", "config.restart",
+	for _, k := range []string{"rebalance", "bucket.split", "schema.move", "table.distribute", "table.alter", "table.import", "database.import", "database.create", "server.add", "config.restart",
 		"preload.update", "extension.install", "extension.update", "extension.remove", "ledger.upgrade"} {
 		_, err := create(k, `{}`)
 		if !errors.As(err, &x) || x.Other != "0.3.0" || x.Problem().Code != "cluster_upgrade_in_progress" {

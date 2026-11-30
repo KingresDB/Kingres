@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) 2026 RooyeKhat Media Co
+// Copyright (c) 2026, RooyeKhat Media Co
 
 // Package helperclient is the client of the root-owned upgrade helper (phase 19, ADR 0038): one connection to the Unix socket is one request and one answer, a frame is a 4
 // byte big-endian length and that many bytes of JSON, and the package files go as open file descriptors in the same message as the first bytes (SCM_RIGHTS), one for each

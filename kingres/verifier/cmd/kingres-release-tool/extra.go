@@ -60,7 +60,7 @@ func validity(created string, days int, now time.Time) (time.Time, time.Time, er
 	return c, c.AddDate(0, 0, days), nil
 }
 
-// endorse makes the statement by which the key of --key-file endorses another key. A servers trusts the key after an administrator submits both; the statement is
+// endorse makes the statement by which the key of --key-file endorses another key. A server trusts the key after an administrator submits both; the statement is
 // valid for at most 400 days, so an old one cannot be replayed for ever.
 func endorse(args []string) error {
 	fs := flags("endorse")
@@ -143,6 +143,7 @@ func manifest(args []string) error {
 	sysdb := fs.Int("sysdb-version", 0, "the schema version of the system database (the highest migration of the tree)")
 	internal := fs.String("internal-version", "", "the version of the internal API (internalapi.Version)")
 	preload := fs.String("preload-changes", "", "true or false: the preload list differs from the previous release")
+	contrib := fs.String("contrib", "", "the contrib directory of the tree: the default_version of every kingres_* extension of --in is compared with its .control file")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -175,6 +176,11 @@ func manifest(args []string) error {
 				system[major] = map[string][]string{}
 			}
 			system[major][plat] = p.System
+		}
+	}
+	if *contrib != "" {
+		if err := checkControlFiles(*contrib, m.Extensions); err != nil {
+			return err
 		}
 	}
 	m.Format, m.Version, m.SysdbVersion, m.InternalVersion, m.PreloadChanges = upgrade.ManifestFormat, *version, *sysdb, *internal, *preload == "true"
@@ -435,4 +441,34 @@ func preloadDiff(args []string, stdout io.Writer) error {
 	}
 	_, err = fmt.Fprintln(stdout, preloadDirection(old, cur))
 	return err
+}
+
+var controlVersionRE = regexp.MustCompile(`(?m)^\s*default_version\s*=\s*'([^']+)'`)
+
+// checkControlFiles compares the default version that the hand written part of the manifest gives for each extension of the project with the default_version of its .control
+// file in the tree: a wrong value would be signed with the release. An extension that is not named kingres_* is a third party's and is not looked for; a kingres_* extension
+// without a control file in the tree is an error.
+func checkControlFiles(contrib string, exts map[string]upgrade.ManifestExtension) error {
+	var names []string
+	for n := range exts {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		if !strings.HasPrefix(n, "kingres_") {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(contrib, n, n+".control"))
+		if err != nil {
+			return fmt.Errorf("the extension %s of the manifest has no control file in the tree: %v", n, err)
+		}
+		m := controlVersionRE.FindSubmatch(b)
+		if m == nil {
+			return fmt.Errorf("%s.control has no default_version", n)
+		}
+		if got := string(m[1]); got != exts[n].DefaultVersion {
+			return fmt.Errorf("the manifest says default_version %s for %s, the control file of the tree says %s", exts[n].DefaultVersion, n, got)
+		}
+	}
+	return nil
 }

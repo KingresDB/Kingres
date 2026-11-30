@@ -77,3 +77,18 @@ func TestUpgradeUploadSendsTheSumsAndTheNoteFirst(t *testing.T) {
 		t.Errorf("resume with two files: %d", c)
 	}
 }
+
+// L12 of the review: a statement that is longer than the limit is refused, not cut.
+func TestAStatementFromStandardInputIsNotCutAt64KiB(t *testing.T) {
+	f := newFake(t, nil)
+	e := newEnv(t, f)
+	e.stdin = strings.Repeat("x", 64<<10+1)
+	code, _, errs := e.run("upgrade", "key", "retire", strings.Repeat("ab", 32), "--statement-file", "-")
+	if code != ExitUsage || !strings.Contains(errs, "larger than 64 KiB") {
+		t.Fatalf("%d %s", code, errs)
+	}
+	e.stdin = strings.Repeat("x", 64<<10)
+	if code, _, errs := e.run("upgrade", "key", "retire", strings.Repeat("ab", 32), "--statement-file", "-"); code != ExitOK {
+		t.Fatalf("a statement of exactly 64 KiB: %d %s", code, errs)
+	}
+}

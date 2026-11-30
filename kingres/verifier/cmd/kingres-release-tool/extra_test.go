@@ -6,6 +6,7 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -410,5 +411,64 @@ func TestFingerprintMatchesWhatThePublicationShows(t *testing.T) {
 	sum := sha256.Sum256(keyOfString(t, vkey).Public)
 	if fpOf(priv) != fp || hex.EncodeToString(sum[:]) != fp {
 		t.Errorf("%s %s", fpOf(priv), fp)
+	}
+}
+
+// A wrong default_version in the hand written part would be signed with the release: the tool compares it with the control files of the tree.
+func TestManifestComparesTheDefaultVersionsWithTheControlFiles(t *testing.T) {
+	dir := t.TempDir()
+	pkgs := writePkgs(t, dir)
+	contrib := filepath.Join(dir, "contrib")
+	ctl := func(name, version string) {
+		d := filepath.Join(contrib, name)
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, name+".control"), []byte("comment = 'x'\ndefault_version = '"+version+"'\nrelocatable = false\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	in := filepath.Join(dir, "in.json")
+	if err := os.WriteFile(in, []byte(mIn), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run := func(out string) int {
+		c, _, e := do(t, append([]string{"manifest", "--in", in, "--out", filepath.Join(dir, out), "--version", "0.3.0", "--sysdb-version", "61", "--internal-version", "1",
+			"--preload-changes", "false", "--contrib", contrib}, pkgs...)...)
+		if c != 0 {
+			t.Log(e)
+		}
+		return c
+	}
+	if run("a.json") == 0 {
+		t.Error("a kingres extension without a control file was accepted")
+	}
+	ctl("kingres_shard", "0.9")
+	if run("b.json") == 0 {
+		t.Error("a default_version that is not the one of the control file was accepted")
+	}
+	ctl("kingres_shard", "0.12")
+	if c := run("c.json"); c != 0 {
+		t.Errorf("the right version was refused: %d", c)
+	}
+}
+
+// The values in the tree: upgrade-manifest.in.json and the control files of contrib agree.
+func TestTheInputOfTheManifestMatchesTheTree(t *testing.T) {
+	in := filepath.Join("..", "..", "..", "packaging", "release", "upgrade-manifest.in.json")
+	contrib := filepath.Join("..", "..", "..", "..", "contrib")
+	if _, err := os.Stat(contrib); err != nil {
+		t.Skip("contrib is not in this checkout")
+	}
+	b, err := os.ReadFile(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m upgrade.Manifest
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkControlFiles(contrib, m.Extensions); err != nil {
+		t.Error(err)
 	}
 }

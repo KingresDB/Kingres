@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) 2026 RooyeKhat Media Co
+// Copyright (c) 2026, RooyeKhat Media Co
 
 package cli
 
@@ -12,7 +12,7 @@ import (
 
 // The commands of the upgrade of a cluster of phase 19 (contract 0.38.0, a placeholder number): the state and the settings, the check for a release and the fetch
 // of its files, the preflight, the run (start, show, pause, resume, cancel), the state "mixed" and the release keys. A change that starts a task answers with the
-// task, and --wait follows it as for every other command. The four operations of the chunked upload of the design are not in this contract and have no command yet.
+// task, and --wait follows it as for every other command.
 // The local commands of the helper on a server (keys add-local, recover) are run by root and are not part of this tool.
 
 var (

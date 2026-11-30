@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) 2026 RooyeKhat Media Co
+// Copyright (c) 2026, RooyeKhat Media Co
 
 package task_test
 
@@ -26,7 +26,7 @@ func TestMemStoreRefusesWhatTheUpgradeStateRefuses(t *testing.T) {
 	}
 	m.SetUpgradeState("mixed", "0.3.0")
 	var x *task.ExcludedError
-	for _, k := range []string{"rebalance", "bucket.split", "table.import", "server.add", "config.restart", "preload.update", "extension.install", "ledger.upgrade"} {
+	for _, k := range []string{"rebalance", "bucket.split", "table.import", "database.create", "server.add", "config.restart", "preload.update", "extension.install", "ledger.upgrade"} {
 		if _, err := create(k, `{}`); !errors.As(err, &x) || x.Other != "0.3.0" || x.Problem().Code != "cluster_upgrade_in_progress" {
 			t.Errorf("%s: %v", k, err)
 		}

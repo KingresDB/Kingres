@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
--- Copyright (c) 2026 RooyeKhat Media Co
+-- Copyright (c) 2026, RooyeKhat Media Co
 -- kingres_cp 71 (placeholder number of phase 19; renumbered when merged): the upgrade of a cluster from the console (contract 0.38.0, design cluster-upgrade-phase19.md).
 -- Applied inside one transaction by internal/sysdb; do not add BEGIN/COMMIT.
 --
@@ -58,10 +58,12 @@ CREATE TABLE kingres_cp.upgrade_key (
 -- tables, the extensions, the configuration that needs a restart or the membership by an addition is refused, whether the run is running, paused, failed or cancelled.
 --
 --   KX010: a task of one of the kinds below is refused while the state is mixed.
---   KX011: a task cluster.upgrade is refused while the state is mixed and its target is not the target of the unfinished upgrade (a run for the same target is the way
---          to finish it: a run is idempotent by target version); and any other task of the upgrade family is refused while a cluster.upgrade is unfinished and the kind
---          is cluster.upgrade (one run at a time is also task_one_active_per_subject).
+--   KX011: a task cluster.upgrade is refused while the state is mixed and its input names another version than the target (a run for the same target is the way to finish
+--          an upgrade: a run is idempotent by target version). One run at a time is task_one_active_per_subject.
 --
+-- server.add is refused outright while the state is mixed: the design lets a server be added once it runs the target, which is a check the database cannot make, so the
+-- administrator adds a replacement after the state is cleared. database.create is refused too: it would make the extensions of the new database at the version of the servers
+-- that have not been upgraded yet.--
 -- Allowed while the state is mixed (the allow-list of the design): server.failover (automatic and the operator's), replication.restorePreferredPrimaries,
 -- server.remove and server.leave, config.apply, the read-only ledger tasks, the certificates, the standby reconcile, instance start, stop and restart, and the
 -- upgrade tasks themselves. Whether a server that is removed or leaves is one that is not at the target version is a check of the control plane.
@@ -86,7 +88,7 @@ BEGIN
         END IF;
     ELSIF NEW.kind IN ('rebalance', 'bucket.split', 'schema.distribute', 'schema.move', 'schema.undistribute', 'table.distribute', 'table.undistribute',
                        'table.alter', 'table.partition', 'table.setStorage', 'partition.maintain', 'database.approximateAggregates', 'table.export', 'table.import',
-                       'database.export', 'database.import', 'server.add', 'config.restart', 'preload.update', 'preload.check', 'extension.install',
+                       'database.export', 'database.import', 'database.create', 'server.add', 'config.restart', 'preload.update', 'preload.check', 'extension.install',
                        'extension.update', 'extension.remove', 'ledger.upgrade') THEN
         PERFORM kingres_cp.lock_operations();
         SELECT state, target INTO st, tgt FROM kingres_cp.cluster_upgrade_state;

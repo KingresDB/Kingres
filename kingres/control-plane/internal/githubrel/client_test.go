@@ -237,7 +237,9 @@ func TestFetchStagesNothingWhenSomethingDoesNotVerify(t *testing.T) {
 		}, want: "not the file"},
 		"a manifest of another version": {mod: func(_ map[string][]byte, m map[string]any) { m["version"] = "0.3.1" }, want: "version"},
 		"a manifest of format 2":        {mod: func(_ map[string][]byte, m map[string]any) { m["format"] = 2 }, want: "format"},
-		"no package for the platform":   {mod: func(_ map[string][]byte, m map[string]any) { m["packages"] = map[string]any{"pg18": map[string]any{"el9-amd64": map[string]any{"main": "kingres-pg18-0.3.0-1.el9.x86_64.rpm"}}} }, want: "no package"},
+		"no package for the platform": {mod: func(_ map[string][]byte, m map[string]any) {
+			m["packages"] = map[string]any{"pg18": map[string]any{"el9-amd64": map[string]any{"main": "kingres-pg18-0.3.0-1.el9.x86_64.rpm"}}}
+		}, want: "no package"},
 		"a package the sums do not list": {mod: func(f map[string][]byte, m map[string]any) {
 			f["kingres-plperl_0.3.0+pg18-1_amd64.deb"] = []byte("x")
 			p := m["packages"].(map[string]any)["pg18"].(map[string]any)["deb-amd64"].(map[string]any)

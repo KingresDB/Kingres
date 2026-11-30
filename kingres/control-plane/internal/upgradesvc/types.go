@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) 2026 RooyeKhat Media Co
+// Copyright (c) 2026, RooyeKhat Media Co
 
 // Package upgradesvc is the service behind the 20 operations of the tag Upgrade (contract 0.38.0, a placeholder number of phase 19): the settings, the releases, the
 // keys, the preflight, the start and the control of a run, the state of the cluster, and the upload of release files. The HTTP layer is thin: it reads the request, asks

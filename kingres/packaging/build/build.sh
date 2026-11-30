@@ -509,7 +509,14 @@ fi
 # directory with the code of the helper at release time).
 keys_n=0
 keys_src="${src}/kingres/packaging/release-keys"
-if [ -d "${keys_src}" ]; then
+if [ ! -d "${keys_src}" ]; then
+    # A package without the keys leaves a server that trusts no shipped key, and the next upgrade cannot be verified: this is an error, not a skip. Only a build of an older
+    # revision that has no such directory, and that is not a release, says so on purpose.
+    if [ "${KINGRES_ALLOW_NO_RELEASE_KEYS:-}" != 1 ]; then
+        die "${keys_src} does not exist: the package would ship no release keys (KINGRES_ALLOW_NO_RELEASE_KEYS=1 for a build of an older revision that is not a release)"
+    fi
+    echo "release keys: NONE (KINGRES_ALLOW_NO_RELEASE_KEYS=1; not a release)" >"${info}/release-keys-note"
+else
     keys_dst="${stage}${prefix}/share/release-keys"
     mkdir -p "${keys_dst}"
     for f in "${keys_src}"/*; do
