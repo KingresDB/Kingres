@@ -9,7 +9,11 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	v1 "github.com/KingresDB/Kingres/kingres/operator/api/v1alpha1"
 )
@@ -109,5 +113,27 @@ func TestIngressFollowsTheSpec(t *testing.T) {
 	l.mustGet("kdb-console", &i)
 	if i.Spec.Rules[0].Host != "other.example.com" {
 		t.Errorf("host %s", i.Spec.Rules[0].Host)
+	}
+}
+
+// With the chart's default (no verb on Ingresses) the read answers Forbidden: the pass goes on,
+// the cluster forms and the finalizer finishes.
+func TestNoRightOnIngressesDoesNotStopThePassOrTheDeletion(t *testing.T) {
+	l := newLive(t, 3, 5, nil)
+	l.wrap(interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		if _, ok := obj.(*networkingv1.Ingress); ok {
+			return apierrors.NewForbidden(schema.GroupResource{Group: "networking.k8s.io", Resource: "ingresses"}, key.Name, nil)
+		}
+		return c.Get(ctx, key, obj, opts...)
+	}})
+	l.pods(3, true)
+	l.until(12, formed)
+	if err := l.c.Delete(context.Background(), l.get()); err != nil {
+		t.Fatal(err)
+	}
+	l.reconcile()
+	var kc v1.KingresCluster
+	if err := l.c.Get(context.Background(), l.key2("kdb"), &kc); err == nil && len(kc.Finalizers) != 0 {
+		t.Errorf("the finalizer stays: %v", kc.Finalizers)
 	}
 }

@@ -87,9 +87,10 @@ func runManager(args []string) int {
 	}
 	restCfg := ctrl.GetConfigOrDie()
 	mgr, err := ctrl.NewManager(restCfg, ctrl.Options{
-		// The operator has no list or watch on Secrets (design 16.7): they are read by
-		// name, straight from the API server, and never through the cache.
-		Client:                  client.Options{Cache: &client.CacheOptions{DisableFor: []client.Object{&corev1.Secret{}}}},
+		// The operator has no list or watch on Secrets (design 16.7), nor on Ingresses unless
+		// the chart is told so: they are read by
+		// name, straight from the API server, and never through the cache (controller.UncachedKinds).
+		Client:                  client.Options{Cache: &client.CacheOptions{DisableFor: controller.UncachedKinds()}},
 		Cache:                   cacheOpts,
 		Scheme:                  scheme,
 		Metrics:                 metricsserver.Options{BindAddress: *metricsAddr},
