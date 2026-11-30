@@ -129,8 +129,16 @@ func (r *Reconciler) applyForce(ctx context.Context, desired client.Object, spec
 }
 
 func specStatefulSet(o client.Object) any { return o.(*appsv1.StatefulSet).Spec.Template }
-func specService(o client.Object) any     { return o.(*corev1.Service).Spec }
-func specSA(o client.Object) any          { return o.GetLabels() }
+
+// specService hashes the spec and the cluster annotation, so that a headless Service made before
+// the annotation existed is updated with it (it names the cluster that owns the Service).
+func specService(o client.Object) any {
+	return struct {
+		Spec    corev1.ServiceSpec
+		Cluster string
+	}{o.(*corev1.Service).Spec, o.GetAnnotations()[ClusterAnnotation]}
+}
+func specSA(o client.Object) any { return o.GetLabels() }
 func specPDB(o client.Object) any {
 	s := o.(*policyv1.PodDisruptionBudget).Spec
 	s.MaxUnavailable = nil // the toggle is not part of what the operator wants here
@@ -181,7 +189,7 @@ func (r *Reconciler) ownObjects(ctx context.Context, kc *v1.KingresCluster) erro
 		}
 	}
 	// The budget starts at 1 and the operator keeps the value it finds: the toggle
-	// of design R6 needs the observation of kingresd (next increment).
+	// of design R6 is made by the observation (togglePDB).
 	if err := r.apply(ctx, builder.PodDisruptionBudget(kc, 1), specPDB, func(existing, desired client.Object) {
 		desired.(*policyv1.PodDisruptionBudget).Spec.MaxUnavailable = existing.(*policyv1.PodDisruptionBudget).Spec.MaxUnavailable
 	}); err != nil {
@@ -298,7 +306,7 @@ func (r *Reconciler) ensureTLS(ctx context.Context, kc *v1.KingresCluster) error
 	case "certManager":
 		return r.ensureCertManager(ctx, kc)
 	default:
-		r.setBlocked(kc, v1.ReasonInvalidSpec, "tls.mode "+kc.Spec.TLS.Mode+" is not built in this version of the operator: use operator or secret")
+		r.setBlocked(kc, v1.ReasonInvalidSpec, "tls.mode "+kc.Spec.TLS.Mode+" is not a mode of this operator: use operator, certManager or secret")
 		return nil
 	}
 	caName, leafName := kc.Name+"-rest-ca", kc.Name+"-rest-tls"

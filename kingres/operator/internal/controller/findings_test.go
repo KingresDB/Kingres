@@ -546,3 +546,21 @@ func TestTokenIsKeptUntilTheServerSays401(t *testing.T) {
 		t.Errorf("phase %s", l.get().Status.Phase)
 	}
 }
+
+// A headless Service made before the annotation existed is given it on the next pass.
+func TestHeadlessServiceWithoutTheAnnotationIsAnnotated(t *testing.T) {
+	l := newLive(t, 3, 3, nil)
+	l.reconcile()
+	var hl corev1.Service
+	l.mustGet(builder.HeadlessName, &hl)
+	delete(hl.Annotations, ClusterAnnotation)
+	hl.Annotations[HashAnnotation] = hashOf(hl.Spec) // what an operator without the annotation wrote
+	if err := l.c.Update(context.Background(), &hl); err != nil {
+		t.Fatal(err)
+	}
+	l.reconcile()
+	l.mustGet(builder.HeadlessName, &hl)
+	if hl.Annotations[ClusterAnnotation] != "kdb" {
+		t.Errorf("annotations %v", hl.Annotations)
+	}
+}

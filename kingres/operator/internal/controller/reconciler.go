@@ -3,12 +3,10 @@
 
 // Package controller is the reconcile loop of the operator (design 16.3).
 //
-// This is the skeleton of the first increment. It reads the resource, validates
-// it (16.2), computes the status that needs no call to kingresd (phase,
-// conditions that follow from the spec, the staged update) and writes it. It
-// makes no object, forms no cluster, calls no REST operation and starts no
-// upgrade: those are the next increments. The order of a full pass is kept in
-// the comments so that each increment fills one numbered step.
+// A pass reads the resource, validates it (16.2), makes the objects it owns and the TLS
+// material (steps 2 and 3), forms or adopts the cluster, observes kingresd, scales and sets the
+// budget (steps 4 to 8), stages an update (the run itself waits for phase 19) and writes
+// the status. The step numbers of the comments are those of design 16.3.
 package controller
 
 import (
@@ -54,7 +52,7 @@ type Reconciler struct {
 	// Now is the clock; time.Now in production.
 	Now func() time.Time
 	// Connect gives access to kingresd and to the Kubernetes objects of the formation
-	// (design 16.3 steps 4 to 8). nil switches those steps off, as in the skeleton.
+	// (design 16.3 steps 4 to 8). nil switches those steps off (a test of the validation alone does not need them).
 	Connect func(ctx context.Context, kc *v1.KingresCluster) (Cluster, error)
 	// Reader reads without the cache: the StatefulSet and the resource itself before a
 	// step that must not be taken twice (a scale-down), and Secrets. nil: Client.
@@ -88,8 +86,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	ctx = withPass(ctx)
 	var kc v1.KingresCluster
 	if err := r.Get(ctx, req.NamespacedName, &kc); err != nil {
-		// A deleted resource: the finalizer of a later increment removes the
-		// objects the operator owns; the claims, Secrets and the record stay (K4).
+		// A deleted resource: the finalizer (cleanup) removes the objects
+		// the operator owns; the claims, Secrets and the record stay (K4).
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	if !kc.DeletionTimestamp.IsZero() {
@@ -171,9 +169,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return res, err
 	}
 
-	// The phase. Without the observation of kingresd (next increment) the
-	// operator never says Ready: a formed cluster is Degraded until it has read
-	// the servers, and the status does not claim what it did not see.
+	// The phase. Ready is set only by the observation of kingresd (setPhase): a
+	// formed cluster is Degraded until the servers have been read, and the status
+	// does not claim what it did not see.
 	switch {
 	case meta.IsStatusConditionTrue(st.Conditions, v1.ConditionBlocked):
 		st.Phase = v1.PhaseBlocked
@@ -272,8 +270,8 @@ func (r *Reconciler) clearBlocked(kc *v1.KingresCluster) {
 func (r *Reconciler) specConditions(kc *v1.KingresCluster) {
 	s := &kc.Spec
 	if s.Initial.CAKeyEscrow {
-		// Whether the escrow is complete is read from kingresd (getCaEscrow) in a
-		// later increment; until then nothing claims it is a protection.
+		// Whether the escrow is complete is read from kingresd (getCaEscrow) by the
+		// observation, which sets CaKeyNotEscrowed with reason CaKeyEscrowPending until then.
 		meta.RemoveStatusCondition(&kc.Status.Conditions, v1.ConditionCaKeyNotEscrowed)
 	} else {
 		r.setCondition(kc, v1.ConditionCaKeyNotEscrowed, metav1.ConditionTrue, "EscrowOff",
@@ -334,7 +332,7 @@ func (r *Reconciler) stageUpdate(ctx context.Context, kc *v1.KingresCluster) (ct
 		return ctrl.Result{}, nil
 	}
 	meta.RemoveStatusCondition(&st.Conditions, v1.ConditionUpgradeUnsupported)
-	// Approval, preflight and the start of the run: next increment (design 15.2).
+	// Approval, preflight and the start of the run: the work of phase 19 (design 15.2).
 	return ctrl.Result{}, nil
 }
 

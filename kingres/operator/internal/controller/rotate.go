@@ -82,6 +82,11 @@ func (r *Reconciler) rotatePassword(ctx context.Context, kc *v1.KingresCluster, 
 		r.setToken(kc, s.ID, "") // sessions of the old password are not reused
 	}
 	kc.Status.OperatorPasswordRotation = want
+	// The counter is written at once: an error of a later step of this pass must not make the
+	// next pass rotate again with a new password.
+	if err := r.Status().Update(ctx, kc); err != nil {
+		return fmt.Errorf("writing the rotation counter: %w", err)
+	}
 	r.event(kc, corev1.EventTypeNormal, "OperatorPasswordRotated", "the password of the operator's account was rotated")
 	return nil
 }

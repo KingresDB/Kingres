@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -211,3 +212,28 @@ func TestRotationIsHeldWhileBusy(t *testing.T) {
 }
 
 var _ = formation.OperatorUser
+
+// An error of a later step of the pass that did the rotation does not make the next pass rotate again.
+func TestRotationCounterIsWrittenAtOnce(t *testing.T) {
+	l := rotating(t)
+	l.rotate(1)
+	// The pass fails after the rotation (the budget cannot be written).
+	l.wrap(interceptor.Funcs{Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+		if _, ok := obj.(*policyv1.PodDisruptionBudget); ok {
+			return errors.New("api unavailable")
+		}
+		return c.Update(ctx, obj, opts...)
+	}})
+	l.f.Calls["setPassword"] = 0
+	_, _ = l.r.Reconcile(context.Background(), reqOf(l))
+	if l.get().Status.OperatorPasswordRotation != 1 {
+		t.Fatalf("counter %d", l.get().Status.OperatorPasswordRotation)
+	}
+	n := l.f.Calls["setPassword"]
+	for i := 0; i < 3; i++ {
+		_, _ = l.r.Reconcile(context.Background(), reqOf(l))
+	}
+	if l.f.Calls["setPassword"] != n {
+		t.Errorf("the rotation was done again after an error of a later step")
+	}
+}

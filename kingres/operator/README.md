@@ -57,3 +57,10 @@ Tests need no cluster and no network (the modules come from the module cache, wi
 (10 pages of 500). With more open alerts the counts are a lower bound, not the total. A
 cluster with any critical alert is never reported `Ready`, so the verdict stays right;
 only the number is not exact.
+
+## The Secret of the operator's own account
+
+`<prefix>-operator` holds `password` (the current one) and `previous` (the one before the last
+rotation, kept so that a person can recover if a rotation is interrupted); delete `previous`
+when you no longer need it. The new password is first written to `next` and is never in a
+status, an event or a log.
