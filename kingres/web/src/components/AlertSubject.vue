@@ -68,6 +68,8 @@ const LEDGER_TAB: Record<string, string | undefined> = {
   ledgerAnchorFailed: 'anchoring',
   ledgerAnchorConflict: 'anchoring',
   ledgerPublicationBehind: 'publication',
+  ledgerPublicationAltered: 'publication',
+  ledgerPublicationUnreadable: 'publication',
   ledgerChainDiverged: 'overview',
   ledgerGroupUnread: 'publication',
 }

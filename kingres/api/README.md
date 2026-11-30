@@ -420,7 +420,7 @@ Tag `Extensions`: fourteen operations for phase 15 (`kingres/docs/design/extensi
 ### 0.38.0
 
 Placeholder revision of phase 19, the upgrade of a cluster from the console (`kingres/docs/design/cluster-upgrade-phase19.md`, ADR 0038 and 0039). The number is a placeholder: 0.36.0 and 0.37.0 belong to other lines of work and the
-number is renumbered when this revision merges. Summary for the panel: 20 operations added (212 operations, 169 paths); two task kinds, ten problem codes, five alert kinds and fourteen audit actions added; **no change that is not additive**.
+number is renumbered when this revision merges. Summary for the panel: 20 operations added (218 operations, 174 paths); two task kinds, ten problem codes, five alert kinds and fourteen audit actions added; **no change that is not additive**.
 The four operations of the chunked upload of release files (for a cluster that cannot reach GitHub) are in this revision: `createUpgradeUpload`, `getUpgradeUpload`, `uploadUpgradeChunk` (`x-streams: upload`, the third streaming operation) and `deleteUpgradeUpload`; the problem code `upgrade_upload_order` says that the sums and the note must be uploaded first.
 
 #### Breaking
@@ -441,6 +441,31 @@ None.
 #### Documentation
 
 - The task table has the two new kinds and the frozen step list of `cluster.upgrade`. While the cluster state is `mixed` the operations that the state refuses answer 409 `cluster_upgrade_in_progress` (the allow-list is in section 9 of the design).
+
+### 0.36.0
+
+Revision for phase 18 task 1: the check `anchors` of a ledger verification and the scheduled audit of the ledger publication. Summary for the panel:
+6 operations added (198 operations, 158 paths); two alert kinds and three audit actions added; **no change that is not additive**.
+
+#### Breaking
+
+None.
+
+#### Additive
+
+- Tag `Ledger` with `getLedgerPublicationAudit`, `updateLedgerPublicationAudit`, `runLedgerPublicationAudit`, `acknowledgeLedgerPublicationAlteration`, `listLedgerCheckReports` and `getLedgerCheckReport`. An altered finding of the audit is sticky until the acknowledgement.
+- `LedgerVerifyRequest.checks` `anchors` is implemented: the task verifies the anchors of the database on the server and stores a report with its evidence (`listLedgerCheckReports` with the `taskId`). It no longer answers 422
+  `unsupported_operation` on a server that anchors.
+- `AlertKind` has `ledgerPublicationAltered` and `ledgerPublicationUnreadable`; `ledgerPublicationBehind`, which was in the enum since 0.11.0 and never raised, is raised by the audit. `AuditAction` has the operation ids
+  `updateLedgerPublicationAudit`, `runLedgerPublicationAudit` and `acknowledgeLedgerPublicationAlteration`.
+- `LedgerCheckReport.source` has `acknowledged` (the report that an acknowledgement writes, with `publication.acknowledgements`), `acknowledgeLedgerPublicationAlteration` takes an optional `shardGroupId`, and every database of `LedgerPublicationAudit` says its newest acknowledgement (`lastAcknowledgedAt`, `lastAcknowledgedBy`, `lastAcknowledgedReason`).
+- Schemas: `LedgerCheckProblem`, `LedgerAnchorCheckItem`, `LedgerAnchorsCheck`, `LedgerPublicationLogCheck`, `LedgerPublicationCheck`, `LedgerCheckReport`, `LedgerCheckReportPage`, `LedgerAuditDatabase`,
+  `LedgerPublicationAudit`, `LedgerPublicationAuditUpdate` and `LedgerPublicationAcknowledge` (closed).
+
+#### Documentation
+
+- A result of `incomplete` is never `ok`: an input the check needs was missing (a store that cannot be reached, no CA bundle, no Bitcoin header, an anchor that is not final). Every item says what was checked and what was
+  not, and every report says what no result proves (`notProved`). The server's check is not the independent check: `kingres-verify anchors` run by an auditor with a trust file of their own is.
 
 ### 0.35.0
 

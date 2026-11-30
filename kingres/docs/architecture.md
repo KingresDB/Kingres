@@ -660,14 +660,14 @@ Requested by the project owner after the critique that "tamper-evident is not ta
 | Gap | Where it is tracked |
 |---|---|
 | 1. Anchoring to RFC 3161 authorities and to OpenTimestamps was tested against local fakes only | **Here**, task 2 |
-| 2. The check `anchors` inside `startLedgerVerification` and the scheduled audit of the publication are not built | **Here**, task 1. The design of phase 7 lists them in step 20 (`checks` of `startLedgerVerification`, "publication audit and anchor checks", and the `publication` audit job); the server answers 422 `unsupported_operation` for both. The status row of phase 7 in `README.md` said "done, except step 24", which was not exact for them, and is corrected |
+| 2. The check `anchors` inside `startLedgerVerification` and the scheduled audit of the publication were not built | **Here**, task 1: **built**. The design of phase 7 lists them in step 20; the server answered 422 `unsupported_operation` for both. See [ADR 0059](adr/0059-the-server-checks-its-own-anchors-and-audits-its-own-publication-and-says-what-that-does-not-prove.md) |
 | 3. An external signer command is not built, so the signing key is on the server | **Not copied.** Phase 7, step 24 (external signer `command`, publication mirrors, `ledger/anchor/probe`), an optional step of [design/ledger-phase7.md](design/ledger-phase7.md) |
 | 4. A third-party witness | **Not copied.** Phase 8, in design: [design/phase8-multinode-ledger.md](design/phase8-multinode-ledger.md) and [ADR 0033](adr/0033-multi-node-ledger-witnesses-then-a-bft-notary-of-checkpoints.md) (witnesses, then a notary of checkpoints) |
 
 Tasks.
 
-1. Build the check `anchors` of `startLedgerVerification` and the scheduled audit of the publication (step 20 of the phase 7 design). The standalone verifier already checks anchors offline; this task is the server side and the console. Verified by the cluster tests of the ledger with a published log that is altered, and by the check answering with evidence instead of `unsupported_operation`.
-2. Runs against real authorities: by decision L1 (taken earlier) only the public OpenTimestamps calendars; no RFC 3161 authority is chosen, so the RFC 3161 path stays tested against the local fake only, and the statement about it in the gap table stays true until an authority is chosen. A run needs network access, so it is a manual, recorded run (the date, the calendars, the evidence files, the verifier's result) in the work log, and not part of a local suite. The local fakes stay as the suite.
+1. **Built.** The check `anchors` of `startLedgerVerification` and the scheduled audit of the publication (step 20 of the phase 7 design). The standalone verifier already checks anchors offline; this task is the server side and the console. Verified by the cluster tests of the ledger with a published log that is altered afterwards (PostgreSQL 18 and 19) and by the check answering with evidence. What the check proves and does not prove is in [guide/limitations.md](guide/limitations.md); the server's own check is not the independent one.
+2. Runs against real authorities: the public OpenTimestamps calendars (decision L1 below: no RFC 3161 time-stamp authority is chosen for now). A run needs network access and possibly an account, so it is a manual, recorded run (the date, the authority, the evidence files, the verifier's result) in the work log, and not part of a local suite. The local fakes stay as the suite.
 
 **Decided (2026-11-30 and earlier, by the project owner).**
 

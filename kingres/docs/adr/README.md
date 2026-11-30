@@ -65,6 +65,7 @@ An ADR records one decision: the context, the decision, its consequences and the
 | [0056](0056-benchmarks-are-published-only-from-rented-dedicated-machines-and-chaos-runs-under-a-hard-disk-budget-on-the-laptop.md) | Benchmarks are published only from rented dedicated machines, and chaos runs under a hard disk budget on the laptop | Accepted | 2026-11-30 | - |
 | [0057](0057-the-release-plan-after-0-2-0.md) | The release plan after 0.2.0: 0.2.1 carries phase 18 task 1; 0.3.0 carries phases 16, 19, 20 and 21; then phase 22, 23 and 24; phase 17 last | Accepted; its plan after 0.3.0 is superseded by 0058 | 2026-11-30 | - |
 | [0058](0058-release-0-4-0-carries-phases-22-23-24-and-17.md) | Release 0.4.0 carries phases 22, 23, 24 and 17, in this order, phase 17 last and before the release | Accepted | 2026-11-30 | Supersedes the plan after 0.3.0 of 0057 |
+| [0059](0059-the-server-checks-its-own-anchors-and-audits-its-own-publication-and-says-what-that-does-not-prove.md) | The server checks its own anchors and audits its own publication, and says what that does not prove | Proposed | 2026-11-29 | - |
 "Open decision #" refers to the table "Open decisions" in architecture.md.
 
 ## Statuses

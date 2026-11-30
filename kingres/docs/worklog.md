@@ -7,6 +7,120 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-11-30 (branch p18-anchors): the real numbers are assigned for the landing in release 0.2.1
+
+### What was done
+
+- The placeholders are replaced by the numbers the coordinator assigned: REST contract 0.37.0 became **0.36.0** (main is at 0.35.0), migration `0070_ledger_checks.sql` became **`0047_ledger_checks.sql`** (main's last is 0046), and ADR 0040 became **ADR 0059** (main's last is 0058; the file, its title line, the index row and every link were renamed). The places are the ones the entry "merge of release 0.2.0 and the places of the placeholders" lists, and the test file `web/tests/ledger-checks-0-37.test.ts` is now `-0-36`.
+- **What still says the old numbers, on purpose:** the older entries of this work log (they record what was true on the day they were written, with the placeholder numbers; the one link that would have broken now points to the renamed ADR), and `design/releases-0.3-0.4-integration.md`, which belongs to the release plan and states the plan in the old numbers in two table rows.
+
+### How it was verified
+
+The contract checker, the regenerated operations and web types (no difference), the unit tests of `ops`, `sysdb`, `httpapi`, `contract` and `cli`, and `vue-tsc` and `vitest` of the console.
+
+## 2026-11-30 (branch p18-anchors): merge of release 0.2.0 and the places of the placeholders
+
+### What was done
+
+- The main branch at 3e5c5da47d (release 0.2.0) is merged; conflicts were only in the status table of `README.md` and in the phase 18 section of `architecture.md` (both sides kept: the owner's decision L2, task 1 ships in 0.2.1, and the statement that task 1 is built).
+- **Placeholders, all the places to change at landing.** Contract `0.37.0`: the one constant `ContractRevision` in `control-plane/internal/ops/dbexport_build.go` (the test `TestContractRevisionIsTheVersionOfTheContract` ties it to `api/openapi.yaml` `info.version`); `api/openapi.yaml` (`info.version` and the sentences "Added in 0.37.0" and "implemented since 0.37.0" of seven operations); `web/src/api/schema.d.ts` (regenerated: `npm run api:generate`); `api/scripts/check-contract.mjs` (the table entry `'0.37.0'`, the `info.version` check, the rules block "0.37.0 rules"); `api/README.md` (the heading and the sentence on the version); `control-plane/README.md` (the revision sentence); the counts tables of `web/tests/contract-0-4.test.ts`, `web/tests/ledger-0-11.test.ts`, `web/tests/kind-labels.test.ts` and the file `web/tests/ledger-checks-0-37.test.ts`; comments in `web/src/api/{endpoints,queries,types}.ts`, `web/src/mocks/ledger-data.ts`, the five `web/src/components/ledger` and `web/src/lib/ledger-checks.ts` files, `control-plane/internal/{api/ledgercheck.go,ledgeraudit/audit.go,ops/ledger_checks.go}`; `CHANGELOG.md`, `README.md` row 18, ADR 0040, `docs/worklog.md`. Migration `0070`: the file `control-plane/internal/sysdb/migrations/0070_ledger_checks.sql` (rename), and the mentions in `ledgeraudit/pgstore.go`, `ledgeraudit/store.go`, `ledgerreport/report.go`, `control-plane/README.md`, ADR 0040 and the worklog (the error text of the start check names "migration 0070" too).
+
+## 2026-11-30 (branch p18-anchors): the third review of phase 18 task 1, four lows fixed
+
+### What was done
+
+- **Start check for the form of the tables.** The migration `0070_ledger_checks.sql` is a placeholder number that is assigned when the branch is merged (one migration; it is not split into a second file). A development cluster that applied an earlier form of it lacks `audit_signed`, `ack_epoch`, `ledger_audit_ack` or its `report_id`. The audit now checks the columns once, before any other work of a pass, and the pass fails with a clear error that names what is missing and says to recreate those tables; nothing is written or raised.
+- **Acknowledgement and its report.** The acknowledgement itself is one statement (the records, the cleared findings and the new epochs together). Its report is written after it and linked to the records by `report_id`; when that write fails, the acknowledgement stands, the next pass writes exactly one report for the records that have none, and a retry cannot write it twice.
+- **A finding that an acknowledgement overtook.** The report of such a log now says `incomplete` with the problem `acknowledged_meanwhile` and no finding, and the report of the cycle is `incomplete` too (it was `failed` for a finding that was not recorded and raised no alert). While doing this a first audit of a log that ends in its first step (a signature that is invalid) was found not to record its sticky finding because the row of the log did not exist yet; the row is now saved before the finding is raised.
+- **A checkpoint signed only by a revoked key** stays `behind` (a warning). Decided and written down as a known limit in the limitations: the audit reads the key set as the trust file lists it, which says that a key is revoked and not since when, and the time a checkpoint says it was signed is a column that whoever can write the publication also writes, so it cannot be the basis of a finding that is critical and sticky.
+- **Operator guide:** what dropping a database and creating one of the same name does to the audit state.
+
+### How it was verified
+
+Unit tests of `ledgeraudit` (new: start check, report written by the next pass, the overtaken finding, the sticky first finding, the revoked key) and of the touched packages; no cluster test was run (the release gate has priority).
+
+### Open
+
+- The number of the migration and of the contract version are assigned at the merge.
+
+## 2026-11-29 (branch p18-anchors): the second review of phase 18 task 1, findings fixed
+
+### What was done
+
+Each finding of the re-review of 4fad03f529 was checked against the code first; none was disputed (the answer to my doubt about the repair path, that retention is applied only inside `Submit` before the evidence is built, is taken as stated).
+
+- **N1 (high).** `dropVanished` is replaced by `handleVanished`. The state of a log that is not in the publication is deleted only when its database is not in the catalogue of the cluster (`Config.DatabaseExists`, a query of `pg_database`, not a table of the publication); the reports of that database go too. A log that vanishes from a database that exists keeps its state and its mark and gets a sticky altered finding `publication_log_missing`; the alert follows it. Acknowledging it deletes the state of a log that is gone.
+- **N2.** The size of the log is read again where it is compared: in stage A the checkpoint is read first and the row after it (the collector appends before the signer checkpoints, so an honest row is at least as large), and stage B reads the row again at its start. A test appends between the start of the pass and the comparison, with a small and an unlimited budget.
+- **N3.** `SaveLog` no longer writes the finding, the mark or the epoch. They have statements of their own (`RaiseAltered`, `RaiseHigh`) that apply only while the `ack_epoch` of the log is the one the pass read; every acknowledgement raises the epoch, so a pass that began before it cannot write the old state back. The acknowledgement is per log (`shardGroupId`, `--shard-group`), is stored (`ledger_audit_ack`: who, when, why, the finding, the old mark), is written as a report with the source `acknowledged` (`publication.acknowledgements`), and the newest is in the state of each database (`lastAcknowledged*`), the console and the CLI JSON. The audit-log entry has the group.
+- **N4.** The mark is raised only after a signature that counts was verified on the checkpoint under audit (`audit_signed`). A forged checkpoint signed with a revoked key is `checkpoint_signature_not_trusted` and leaves the mark where it was. Not done: calling it altered when it is newer than the revocation, because the key set the audit reads does not carry the time of a revocation.
+- **Restore and import.** Read ADR 0028 and the collector: a restore from an older backup gives `chain_rolled_back` while the log is active, the round then stops the log, and the new epoch closes it; a dump and restore or an import gives `chain_replaced`, the round retires the old log and opens a log for the new chain (a new log id, so a new mark). The audit does not compare a stopped or closed log with the database, so one acknowledgement after the epoch settles it, and an acknowledgement before it is raised again (a test for each, and for the order). The dialog, the guide and the limitations say so.
+- **N5.** The previous sizes and the since-last-verified shortcut come from the newest report without a failed item and keep what verified: since is the largest size below the first record that did not verify. **N6.** Endpoints are compared normalised (scheme and host in lower case, default port, trailing slash); the detail says what to do after a legitimate move. **N7.** The unreadable stored result is shown as incomplete; the reports of a dropped database are removed; the staleness of the cursor and the time to detection are in the limitations. L1 and L8 as before (L8 is closed by N1's rule).
+
+### How it was verified
+
+- `ledgeraudit`: the tests of N1 (a vanished log, a dropped database), N2, N3 (an acknowledgement in a running cycle, per log, the record, the epoch guards), N4, a restore and a replaced chain; mutants killed for N1 (the existence test), N2 (the refresh), N3 (the preservation in `SaveLog`, the epoch of `RaiseAltered`), N4 (the signed condition). `ledgeranchor`: the normalisation and a cosmetic change of the endpoint; `ops`: the verified part. The HTTP and CLI tests for the group and the actor; the console tests for the display of the acknowledgement and of the restore text.
+
+### Open
+
+- Task 2 is not done. The revocation time of a key is not read by the audit.
+
+---
+
+## 2026-11-29 (branch p18-anchors): the review of phase 18 task 1, findings fixed
+
+### What was done
+
+The independent review (2 high, 6 medium, 9 low, read only) was taken one finding at a time; each was checked against the code before it was changed, and none was disputed. The merge of kingres-18 (Go 1.27.4 in `go.mod`) came first.
+
+- **H1 (no memory between cycles).** Each log has a high-water mark in kingres_cp (`ledger_audit_log.high_size`, `high_root`): the largest checkpoint that an audit verified. A log that holds no leaves after it held some (`publication_emptied`), has no checkpoint (`checkpoint_missing`), has a newest checkpoint below the mark (`publication_rolled_back`, at once, not after five intervals), has another root at the verified size (`checkpoint_root_changed`), whose tiles give another root for that size now (`older_checkpoint_mismatch`, "the history was rewritten"), or that shrinks while a cycle runs (`publication_shrunk`) is `altered`. `behindCheck` no longer swallows a read error. The report says exactly what was compared (blocks 0 to N-1 of the log of that size; the leaves above the newest checkpoint are named as covered by no checkpoint). Not done: the cross-check with the sizes of the anchor records (the mark is the log's own); the mark begins at the first audit, so what was wiped before it is not seen (said in the limitations).
+- **H2 (an altered finding was overwritten).** An altered finding is sticky (`altered_detail`): `finish` records a later clean, unreadable or behind cycle beside it, the report says `altered_unacknowledged`, the critical alert stays, and so does the count in the status. The way out is the new operation `acknowledgeLedgerPublicationAlteration` (`kingres_admin`, audited with the reason, `kingres-cli ledger audit-ack`, a button and a dialog in the console), which resets the mark and asks for an audit at once. The alerts follow the logs that exist, not the databases that have the ledger on, so switching the ledger off no longer clears it (L8).
+- **M1.** A checkpoint that an anchor record names and the publication does not store is `failed` (the thinning rule keeps every anchored checkpoint); a record marked superseded that nothing replaced is `failed`; the newest anchored size per target (read over all records) is compared with the one the last `ok` report saw (`anchor_records_missing`).
+- **M2.** The endpoint and the bucket of the evidence are compared with the target's configuration (`worm_target_changed`, incomplete, not read back); a HEAD that answers 404 is followed by a GET for the code, and only `NoSuchKey` and `NoSuchVersion` are a missing object (`NoSuchBucket` and a bare 404 are incomplete).
+- **M3.** A retention date that has passed is `worm_lock_expired`, incomplete (nothing differs, but the store no longer protects the object).
+- **M4.** More records than one run reads gives an item `records_not_checked`, so the overall result is incomplete; the summary and the console say so; `newest_not_anchored` is computed over every record (it was false for a slow target) and is not added for a target whose newest record the run read.
+- **M5.** The audit takes the keys as the trust file lists them (`ledgerkeys.TrustEntries`): a key set that is missing, empty or unreadable is `unreadable` (not a pass; the same alert rule after three cycles), and a signature counts only for a key that was not revoked, was active when the checkpoint was signed and is not retired below its size (otherwise `checkpoint_signature_not_trusted`, behind).
+- **M6.** Stage A is resumable (`ledgerlog.AuditResume`, a new exported function; `Audit` is unchanged in effect): chunks of 20000 leaves with the position and the frontier saved, the checkpoint under audit fixed for the cycle. A pass that is cut by its deadline is counted (`kingres_ledger_audit_pass_timeouts_total`) and logged, the progress is kept. The budget of a pass is shared by the databases that have work, the cycles in progress first.
+- **Lows.** L1: other attestations that failed their checks are named when an OpenTimestamps record is ok. L2: an unreachable store is tried once per target and run. L3: the errors of a check that could not run are told with the findings. L4: the report of a task is written under the term (the step fails when this server holds none) and reports are pruned (200 of each kind per database; the state of a log that no longer exists is deleted). L5: `run_requested_at` is cleared when its cycles have started, the interval is range checked before it is multiplied, the two settings bodies are closed (unknown members are 400), and the audited operations record their values. L6: a chain log with no shard group finishes its cycle, a read that returns more blocks than asked for is unreadable, an unreadable stored result is shown as incomplete. L7: pruning (above). L8: documented and fixed (above). L9: nothing to change; the rollback caveat of migration 0070 (an older binary refuses a newer schema) is for the release notes. The redaction of alert text: the audit's `clean` now redacts and cuts like the anchoring package.
+- **Contract 0.37.0** (still the placeholder; 198 operations, 158 paths): one more operation, one more audit action, one closed schema.
+
+### How it was verified
+
+- Unit: `ledgeraudit` 28 tests (the 13 of before changed where the semantics changed, 15 new: emptied, missing checkpoint, rollback, root changed, history rewritten, shrink in a cycle, altered then unreadable then clean then acknowledged, key set unreadable (3 forms) and keys that do not count (3), resumable stage A with a new leader and a cut pass, fair budget, no shard group, too many blocks, request cleared, interval overflow, pruning, redaction); `ledgeranchor` 26 tests of the check (9 new: superseded, deleted records, repointed target, 404 codes, expired lock, more records than a run reads, other claims, one try per target); `worm.Target.ReadBack` 4 tests with the fake store (ok, bytes, length, mode, retention, missing key, 503, failing GET, a cancelled context); `ledgerlog.AuditResume` 2 tests; the HTTP tests of the six operations; the CLI table.
+- Mutants killed: the high-water rollback and emptied branches, the sticky record in `finish`, the unreadable key set, the revoked key, the endpoint and bucket comparison, the expiry, the superseded skip, the truncation item (each by the test named for it).
+- Cluster tests on lanes a81 (PostgreSQL 18) and a82 (PostgreSQL 19), private installs built from this branch: the three tests (`TestLedgerAnchorsCheckAnswersWithEvidenceAndFindsWhatWasAltered`, `TestLedgerPublicationAuditRaisesTheAlertWhenThePublicationIsAltered` now with the sticky finding, the acknowledgement and a wiped checkpoint, and `TestVerificationOfThePublicationFindsAChangedTile`).
+- Console: vue-tsc, eslint, prettier, `api:check`, the whole vitest suite.
+
+### Open
+
+- Task 2 (runs against real authorities) is not done.
+- The anchor-record cross-check of H1 and the aggregate against the chain logs are not done.
+- Real S3 and MinIO were not tried for the read-back (the fake store only); a retention extension of the anchoring repair path after the evidence was recorded would show as `worm_object_changed`.
+
+---
+
+## 2026-11-29 (branch p18-anchors): phase 18 task 1, the check `anchors` and the scheduled audit of the publication
+
+### What was done
+
+- **The check `anchors`** of `startLedgerVerification` (`control-plane/internal/ledgeranchor/check.go`, new file; `worm/readback.go`, new file). For every anchor record of the database (the newest 200) it recomputes the digest from the stored note and compares it with the record and with the checkpoint the publication holds now; reads a WORM version back from the store (HEAD and GET by version id) and compares the bytes, the version id, the lock mode, the retention date and the length; verifies an RFC 3161 token against the CA bundle and the optional signer pin of its target; recomputes an OpenTimestamps proof from the digest and accepts a Bitcoin attestation only when the evidence carries a header that the library checked. It uses the control plane's own anchor library (the verifier's packages are `internal` to another module and standard library only; nothing was copied), says so in every report (`notProved`) and does not replace `kingres-verify anchors`. A result is `ok`, `failed` or `incomplete`; incomplete is never ok. Problem codes are stable (`worm_object_changed`, `checkpoint_mismatch`, `ots_no_bitcoin_header`, and so on).
+- **The scheduled audit** (`internal/ledgeraudit`, new package; job `ledger.publication.audit`, a tick every 10 s). A cycle per database in passes of at most 200000 leaves, with the cursor of each log, the findings and the cycle in kingres_cp (migration 0070, a placeholder number) under the term guard, so a new leader continues and a deposed one writes nothing. Stage A: tiles and bundles against the root of the newest checkpoint, the stored note, its signature under the cluster's key set, 16 older checkpoints; stage B: every block of the database from block 0 against the published leaf. Alerts `ledgerPublicationAltered` (critical), `ledgerPublicationBehind` (warning; the kind existed in the contract since 0.11.0 and no code raised it) and `ledgerPublicationUnreadable` (warning, critical after three cycles); derived from the stored findings, cleared by a later clean audit. Metrics `kingres_ledger_audit_*`. Settings: on, 24 hours (300 s to 7 days), "audit now".
+- **Reports** (`internal/ledgerreport`, new package): every check result is stored with its evidence and read by two operations. **REST** contract 0.37.0 (a placeholder; 0.35.0 is the main branch's): `getLedgerPublicationAudit`, `updateLedgerPublicationAudit`, `runLedgerPublicationAudit`, `listLedgerCheckReports`, `getLedgerCheckReport`; two alert kinds and two audit actions; `ops.ContractRevision`; the checker of the contract and the READMEs. **Console**: "Check reports" on the Overview tab (a report dialog with the evidence of each anchor), "Scheduled audit" on the Publication tab, labels and hints of the alert kinds. **`kingres-cli`**: `ledger check-reports`, `check-report`, `audit`, `audit-set`, `audit-now` and the flag `--checks` of `ledger verify`.
+- **Documents.** [ADR 0040, now ADR 0059](../adr/0059-the-server-checks-its-own-anchors-and-audits-its-own-publication-and-says-what-that-does-not-prove.md); the two "not built" statements are gone from the limitations and replaced by what the checks do and do not prove; the operator guide; the status note of step 20 in the phase 7 design; the phase 18 section of `architecture.md` and the row of `README.md` (task 1 built; task 2 not done, and the owner's decision L1 of 2026-11-29: only the public OpenTimestamps calendars, no RFC 3161 authority for now, so RFC 3161 stays tested against the local fake only); the changelog.
+- **Shared files touched** (small, local edits): `internal/ledgeranchor/service.go` (one field), `internal/ops/ledger.go` and `ops.go` (the step of the check, three fields), `internal/httpapi/server.go`, `handlers_core.go`, `forward.go`, `internal/monitor/alerts.go` (three titles), `cmd/kingresd/ledger_signing.go` and `main.go` (the wiring), `internal/cli/commands.go`, `web/src/lib/ledger-ops.ts`, `status.ts`, `ledger-signing.ts`, `AlertSubject.vue`, `OverviewTab.vue`, `PublicationTab.vue`, the mocks, and the tests that count operations and alert kinds. Not touched: `ledgerround`, `ledgerwitness`, `ledgerpub` and the verifier.
+
+### How it was verified
+
+- Unit tests with fakes: `ledgeranchor` 17 tests of the check (WORM ok, object changed, version gone, store down, target deleted, publication changed, checkpoint thinned, digest mismatch, evidence of another note, no targets, record not final, newest checkpoint not anchored, scope since last verified, TSA token with right and wrong roots, a pin, no roots, a token of another digest, OpenTimestamps pending, claimed without header, header checked, a proof that does not parse, a digest of another checkpoint); `ledgeraudit` 13 tests (intact, altered tile, deleted tile, unreadable store, database that differs, rolled back, chain replaced, behind, unreadable group with the alert turning critical, signature of no key, bounded work with a new leader continuing, a deposed leader, the schedule, the settings and the request, a database that is gone, metrics). Mutants killed: the comparison of the object bytes, the digest compare, the comparison of a block with the leaf, the signature check, the classification of a tile error.
+- Cluster tests on lanes a81 (PostgreSQL 18) and a82 (PostgreSQL 19), private installs built from this branch: `TestLedgerAnchorsCheckAnswersWithEvidenceAndFindsWhatWasAltered` (an intact WORM anchor answers with evidence; an object changed at the store; the checkpoint of the publication altered after it was anchored; the store unreachable is incomplete), `TestLedgerPublicationAuditRaisesTheAlertWhenThePublicationIsAltered` (the first cycle by itself, a tile changed behind the guard, "audit now", the critical alert and the report, the tile put back and the alert resolved, the settings and the audit log) and the older test of the changed tile, 3 of 3 on each major.
+- Console: 11 new vitest tests; the whole suite, `vue-tsc`, eslint, prettier and `api:check`; the contract checker (157 paths, 197 operations).
+
+### Open
+
+- Task 2 (runs against real authorities) is not done and needs the network. The server never fetches Bitcoin data, so an OpenTimestamps record is `ok` only when a header was checked; the console and the verifier tell how to finish the check.
+- The migration (0070), the contract (0.37.0) and ADR 0040 are numbered as placeholders; they are renumbered at the merge with the other lines.
+- The aggregate log is not compared with the chain logs by the audit (`kingres-verify aggregate` does it), and a stopped log is not compared with the database.
+
+---
 
 ## 2026-11-30 (branch p19-upgrade), sixth part: contract, CLI, the task core and the release side
 
