@@ -653,6 +653,19 @@ check_eq "a dry run is not stopped by a failing fetch" 0 "${rc}"
 check "a dry run fetches nothing" bash -c "! grep -q '^fetch' '${KINGRES_TEST_LOG}'"
 tg tag -d "kingres-${version}-pg18" "kingres-${version}-pg19" >/dev/null 2>&1 || true
 
+# the switches of the discovery builds are refused by a release (a dry run runs every gate)
+note "environment switches that a release refuses"
+KINGRES_RPM_UNPINNED_BUILDER=1 release "${good_args[@]}" --out "${run}/o-env1" --dry-run
+if [ "${rc}" -ne 0 ] && has "KINGRES_RPM_UNPINNED_BUILDER is set in the environment"; then pass "refused: the RPM builder may not be unpinned"; else fail "unpinned RPM builder accepted: rc ${rc}"; fi
+KINGRES_RPM_UNPINNED_BUILDER=0 release "${good_args[@]}" --out "${run}/o-env1b" --dry-run
+if [ "${rc}" -ne 0 ] && has "KINGRES_RPM_UNPINNED_BUILDER is set in the environment"; then pass "refused: the variable is refused with any value"; else fail "KINGRES_RPM_UNPINNED_BUILDER=0 accepted: rc ${rc}"; fi
+KINGRES_EXT_FETCH=0 release "${good_args[@]}" --out "${run}/o-env2" --dry-run
+if [ "${rc}" -ne 0 ] && has "KINGRES_EXT_FETCH=0 is set in the environment"; then pass "refused: the docker build may not download the extension sources"; else fail "KINGRES_EXT_FETCH=0 accepted: rc ${rc}"; fi
+KINGRES_EXT_FETCH=1 release "${good_args[@]}" --out "${run}/o-env3" --dry-run
+check_eq "KINGRES_EXT_FETCH=1 is the default and is not refused" 0 "${rc}"
+release "${good_args[@]}" --out "${run}/o-env4" --dry-run
+check "the gates that pass say so" has "PASS  KINGRES_RPM_UNPINNED_BUILDER is not set"
+
 # ---- the platform rule of build.sh for the bundled extensions (skip-platform.sh) -----------------------------
 note "which platforms build the third-party extensions"
 skip="${pkg}/extensions/skip-platform.sh"
