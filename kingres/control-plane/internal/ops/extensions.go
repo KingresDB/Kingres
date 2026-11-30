@@ -102,7 +102,7 @@ var extensionCodes = map[string]bool{
 	string(problem.ExtensionUnavailable): true, string(problem.ExtensionVersionMismatch): true,
 	string(problem.SketchHashMismatch): true, string(problem.ExtensionMissing): true,
 	string(problem.ExtensionNotListed): true, string(problem.ExtensionRefused): true, string(problem.ServerRequirementMissing): true,
-	string(problem.ExtensionHasDependents): true, string(problem.FeatureLocked): true, string(problem.PreloadRolledBack): true,
+	string(problem.ExtensionHasDependents): true, string(problem.FeatureLocked): true, string(problem.PreloadRolledBack): true, string(serviceStoppingCode): true,
 }
 
 // asExtError turns the answer of another server (or of this one) into an extError when it carries one of the codes, and returns any other error as it is.
