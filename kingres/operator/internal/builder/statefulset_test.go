@@ -209,3 +209,98 @@ func TestBuilderDecisions(t *testing.T) {
 		t.Errorf("tls secret %s", got)
 	}
 }
+
+// docsOf returns the objects of a golden file of the chart by kind and name.
+func docOf(t *testing.T, file, kind, name string) map[string]any {
+	t.Helper()
+	raw, err := os.ReadFile(goldenDir + file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, doc := range strings.Split(string(raw), "\n---\n") {
+		var m map[string]any
+		if err := yaml.Unmarshal([]byte(doc), &m); err != nil || m == nil {
+			continue
+		}
+		md, _ := m["metadata"].(map[string]any)
+		if m["kind"] == kind && md["name"] == name {
+			return m
+		}
+	}
+	t.Fatalf("%s has no %s %s", file, kind, name)
+	return nil
+}
+
+// K12 for the other objects: the Services, the account, the budget and the
+// policy are the chart's, except that the operator has no formation Job.
+func TestOwnedObjectsEqualTheChart(t *testing.T) {
+	kc := cluster(func(c *v1.KingresCluster) { c.Spec.NetworkPolicy.Enabled = true })
+	cases := []struct {
+		kind, name string
+		obj        any
+	}{
+		{"ServiceAccount", "rel", ServiceAccount(kc)},
+		{"Service", "kingres-hl", HeadlessService(kc)},
+		{"Service", "rel-client", ClientService(kc)},
+		{"Service", "rel-console", ConsoleService(kc)},
+		{"PodDisruptionBudget", "rel", PodDisruptionBudget(kc, 1)},
+		{"NetworkPolicy", "rel", NetworkPolicy(kc)},
+	}
+	for _, c := range cases {
+		t.Run(c.kind+"/"+c.name, func(t *testing.T) {
+			want := docOf(t, "default.golden.yaml", c.kind, c.name)
+			if c.kind == "NetworkPolicy" {
+				// The chart admits its formation Job to the console port; the operator has none.
+				rule := want["spec"].(map[string]any)["ingress"].([]any)[1].(map[string]any)
+				from := rule["from"].([]any)
+				rule["from"] = from[1:]
+			}
+			var d []string
+			diff(generic(t, c.obj), generic(t, want), "", &d)
+			if len(d) > 0 {
+				t.Errorf("differs from the chart:\n%s", strings.Join(d, "\n"))
+			}
+		})
+	}
+}
+
+func TestNetworkPolicyOffAndClients(t *testing.T) {
+	if NetworkPolicy(cluster(nil)) != nil {
+		t.Errorf("a policy with enabled false")
+	}
+	kc := cluster(func(c *v1.KingresCluster) {
+		c.Spec.NetworkPolicy.Enabled = true
+		c.Spec.NetworkPolicy.ClientSelectors = []v1.NetworkPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "web"}}}}
+	})
+	np := NetworkPolicy(kc)
+	if len(np.Spec.Ingress) != 3 || np.Spec.Ingress[2].Ports[0].Port.IntValue() != 5432 {
+		t.Errorf("%+v", np.Spec.Ingress)
+	}
+	for _, r := range np.Spec.Ingress {
+		if len(r.From) == 0 {
+			t.Errorf("a rule without peers admits everyone")
+		}
+	}
+}
+
+func TestPDBRule(t *testing.T) {
+	for _, c := range []struct {
+		healthy, busy bool
+		want          int
+	}{{true, false, 1}, {false, false, 0}, {true, true, 0}, {false, true, 0}} {
+		if got := PDBMaxUnavailable(c.healthy, c.busy); got != c.want {
+			t.Errorf("%+v: %d", c, got)
+		}
+	}
+}
+
+func TestConsoleServicePolicyForExternalTypes(t *testing.T) {
+	kc := cluster(func(c *v1.KingresCluster) {
+		c.Spec.Services.Console.Type = "LoadBalancer"
+		c.Spec.Services.Console.LoadBalancerSourceRanges = []string{"10.0.0.0/8"}
+	})
+	s := ConsoleService(kc)
+	if s.Spec.ExternalTrafficPolicy != "Local" || len(s.Spec.LoadBalancerSourceRanges) != 1 {
+		t.Errorf("%+v", s.Spec)
+	}
+}

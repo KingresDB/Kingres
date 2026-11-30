@@ -306,6 +306,27 @@ type NetworkPolicySpec struct {
 	// +kubebuilder:default=true
 	// +optional
 	Enabled bool `json:"enabled"`
+	// ClientSelectors are the peers that may reach the PostgreSQL port 5432.
+	// +kubebuilder:validation:MaxItems=32
+	// +optional
+	ClientSelectors []NetworkPeer `json:"clientSelectors,omitempty"`
+	// ConsoleSelectors are the peers that may reach the console and REST port
+	// 8091, besides the operator's pods.
+	// +kubebuilder:validation:MaxItems=32
+	// +optional
+	ConsoleSelectors []NetworkPeer `json:"consoleSelectors,omitempty"`
+	// OperatorSelector names the operator's pods; the default is the pods labelled
+	// app.kubernetes.io/name=kingres-operator in the namespace of the cluster.
+	// +optional
+	OperatorSelector *NetworkPeer `json:"operatorSelector,omitempty"`
+}
+
+// NetworkPeer is a peer of a network policy rule.
+type NetworkPeer struct {
+	// +optional
+	NamespaceSelector *metav1.LabelSelector `json:"namespaceSelector,omitempty"`
+	// +optional
+	PodSelector *metav1.LabelSelector `json:"podSelector,omitempty"`
 }
 
 // UpdateSpec is the staged update (K-m: no automatic mode).
