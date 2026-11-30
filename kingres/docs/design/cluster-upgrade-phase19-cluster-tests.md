@@ -65,8 +65,11 @@ Each says what it proves and what it needs beyond the fixtures.
 | 22 | **The pause of writes and the stall**, both durability levels, the grace expiring (section 10) | the numbers that P9 shows | M0 |
 | 23 | **One recorded manual run against a real GitHub release** | the whole chain with the real service | V1, by the owner |
 
+## Decided (coordinator, 2026-12-01)
+
+1. **Where the real helper lives in the tests.** The lane tests use the real helper code built as a test binary, running unprivileged with a stand-in package manager (dpkg and rpm stand-ins that record the calls and can fail on demand), over the real Unix socket and file-descriptor wire. Real `dpkg` and `rpm` installs are covered only by the container tests (H1). Tests 1, 4, 10, 11, 13 and 20 therefore run on the lanes with the stand-ins; what they cannot show (the real package manager, the units, SELinux) is H1's.
+
 ## Open (decide before the first run)
 
-1. **Where the real helper lives in the tests.** The lanes start `kingresd` from a tree, as one user, with no package and no systemd. The helper needs root, a socket unit and the package manager. Two ways: run the tests in the containers of `packaging/test` (a real package install, two servers per cluster, Docker and disk), or give the lanes a **test helper** that implements the wire of the helper over a directory and a counter (the wire is `kingres/verifier/internal/upgrade`) and have the container tests prove the real helper once (H1). The first way tests the real thing and costs Docker capacity; the second runs on the lanes and does not test the package manager. This list assumes the first for tests 1, 4, 10, 11, 13 and 20, and the second for the rest.
 2. **The synthetic release's key.** The clusters under test must trust a test key; the code that adds a trusted key at start is a test hook that must never be in a release build (the pattern of `testregistry.go`).
 3. **The size of each cluster.** Two servers is the least that shows the order (the leader last) and a standby; three show a group whose primary is neither the first nor the last. Start with two and add the third for tests 5 and 15.
