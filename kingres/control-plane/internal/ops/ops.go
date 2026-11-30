@@ -22,6 +22,7 @@ package ops
 import (
 	"context"
 	"errors"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clusterupgrade"
 	"io"
 	"log/slog"
 	"sync"
@@ -54,6 +55,10 @@ type RoleConnector interface {
 
 // Ops carries the dependencies of the operations.
 type Ops struct {
+	// UpgradeCluster and UpgradeFetch are the backend of the upgrade of the cluster from the console (phase 19): the helpers, the instances, the store and the GitHub client. nil is a
+	// build without the backend: the kinds cluster.upgrade and upgrade.fetch are registered all the same, the preflight is blocked with a reason, and no step can run.
+	UpgradeCluster clusterupgrade.Cluster
+	UpgradeFetch   clusterupgrade.Fetcher
 	// ImportServerWait is how long a step of a database import that can still be undone waits for one server (one that cannot be reached, or one that keeps
 	// refusing a change that a moment fixes) before the step fails and the import is undone. Zero is otherErrorBudget; tests set a short time.
 	ImportServerWait time.Duration

@@ -8,7 +8,13 @@ import { RouterLink } from 'vue-router'
 import { useQueryClient } from '@tanstack/vue-query'
 import SafeName from './SafeName.vue'
 import { ApiError } from '@/api/problem'
-import { keys, useCluster, useClusterSummary, useFailoverStatus } from '@/api/queries'
+import {
+  keys,
+  useCluster,
+  useClusterSummary,
+  useFailoverStatus,
+  useUpgradeStatus,
+} from '@/api/queries'
 import { failoverBanner } from '@/lib/failover'
 import { REBALANCE_REASON_LABEL } from '@/lib/status'
 import { useSessionStore } from '@/stores/session'
@@ -42,6 +48,12 @@ const canSeeAlerts = computed(() => session.can('listAlerts'))
 // and a server that does not know the operation yet shows nothing.
 const canSeeFailover = computed(() => session.isSignedIn && session.can('getFailoverStatus'))
 const failoverStatus = useFailoverStatus(canSeeFailover)
+// 0.38.0 (phase 19, placeholder): the cluster is mixed while an upgrade has started and has not ended. A role that may not read the state asks nothing.
+const canSeeUpgrade = computed(() => session.isSignedIn && session.can('getUpgradeStatus'))
+const upgradeStatus = useUpgradeStatus(canSeeUpgrade)
+const upgradeMixed = computed(
+  () => canSeeUpgrade.value && upgradeStatus.data.value?.state === 'mixed',
+)
 const failover = computed(() =>
   canSeeFailover.value ? failoverBanner(failoverStatus.data.value) : null,
 )
@@ -49,6 +61,14 @@ const failover = computed(() =>
 
 <template>
   <div aria-live="polite" class="banners">
+    <div v-if="upgradeMixed" class="banner tone-warning" data-testid="banner-upgrade">
+      <span aria-hidden="true">!</span>
+      <span>
+        <strong>The servers run different versions</strong> after an upgrade to
+        {{ upgradeStatus.data.value?.targetVersion }}. Some operations wait until it has ended.
+        <RouterLink to="/settings/upgrade">Open the upgrade</RouterLink>
+      </span>
+    </div>
     <div v-if="leaderLost" class="banner tone-danger" data-testid="banner-leader">
       <span aria-hidden="true">&#10006;</span>
       <span>

@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+//
+// The Upgrade page (contract 0.38.0, a placeholder number of phase 19): the servers, the check for a release, the preflight, the start with the version typed again, the
+// banner while the cluster is mixed, and what a read-only user can do.
+import { describe, expect, it } from 'vitest'
+import { screen, within, waitFor } from '@testing-library/vue'
+import userEvent from '@testing-library/user-event'
+import { getState } from '@/mocks/http'
+import { upgradeOf } from '@/mocks/upgrade'
+import { renderApp } from './helpers'
+
+describe('the Upgrade page', () => {
+  it('lists the servers with their version, platform and helper', async () => {
+    await renderApp('/settings/upgrade')
+    const table = await screen.findByTestId('upgrade-servers')
+    const rows = within(table).getAllByRole('row')
+    expect(rows.length).toBeGreaterThan(1)
+    expect(within(rows[1]!).getAllByText('0.2.0').length).toBeGreaterThan(0)
+    expect(within(table).getAllByText('debian-amd64').length).toBeGreaterThan(0)
+    expect(screen.queryByTestId('upgrade-mixed')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('banner-upgrade')).not.toBeInTheDocument()
+  })
+
+  it('finds a release with a check, and shows its notes as text', async () => {
+    const user = userEvent.setup()
+    await renderApp('/settings/upgrade')
+    expect(await screen.findByTestId('upgrade-none')).toBeInTheDocument()
+    await user.click(await screen.findByTestId('upgrade-check'))
+    const list = await screen.findByTestId('upgrade-releases')
+    expect(within(list).getByText('0.3.0')).toBeInTheDocument()
+    // text, never markup
+    const notes = within(list).getByTestId('upgrade-notes')
+    expect(notes.tagName).toBe('PRE')
+    expect(notes.children.length).toBe(0)
+  })
+
+  it('runs the checks, then starts only with the backup confirmed and the version typed', async () => {
+    const user = userEvent.setup()
+    await renderApp('/settings/upgrade')
+    await user.click(await screen.findByTestId('upgrade-check'))
+    await screen.findByTestId('upgrade-releases')
+    await waitFor(() => expect(screen.getByTestId('upgrade-version')).toHaveValue('0.3.0'))
+    const start = screen.getByTestId('upgrade-start')
+    expect(start).toHaveAttribute('aria-disabled', 'true')
+    await user.click(screen.getByTestId('upgrade-preflight'))
+    const checks = await screen.findByTestId('upgrade-checks')
+    expect(within(checks).getAllByText(/P11/).length).toBeGreaterThan(0)
+    expect(start).toHaveAttribute('aria-disabled', 'true')
+    await user.click(screen.getByTestId('upgrade-backup'))
+    await waitFor(() => expect(start).not.toHaveAttribute('aria-disabled'))
+    await user.click(start)
+    const dialog = await screen.findByRole('dialog')
+    const confirm = within(dialog).getByRole('button', { name: /start the upgrade/i })
+    expect(confirm).toBeDisabled()
+    await user.type(within(dialog).getByRole('textbox'), '0.3.0')
+    await waitFor(() => expect(confirm).toBeEnabled())
+    await user.click(confirm)
+    expect(await within(dialog).findByText(/finished|preflight/i)).toBeInTheDocument()
+  })
+
+  it('says that the servers run different versions, on every page, while the state is mixed', async () => {
+    const s = getState()
+    const u = upgradeOf(s)
+    u.state = 'mixed'
+    u.target = '0.3.0'
+    await renderApp('/settings/upgrade')
+    const banner = await screen.findByTestId('upgrade-mixed')
+    expect(banner).toHaveTextContent(/0\.3\.0/)
+    expect(await screen.findByTestId('banner-upgrade')).toHaveTextContent(/different versions/i)
+    expect(within(banner).getByTestId('upgrade-clear')).not.toHaveAttribute('aria-disabled')
+  })
+
+  it('shows the banner on another page too', async () => {
+    const u = upgradeOf(getState())
+    u.state = 'mixed'
+    u.target = '0.3.0'
+    await renderApp('/servers')
+    expect(await screen.findByTestId('banner-upgrade')).toBeInTheDocument()
+  })
+
+  it('lists the keys and adds one that is pending without an endorsement', async () => {
+    const user = userEvent.setup()
+    await renderApp('/settings/upgrade')
+    const keys = await screen.findByTestId('upgrade-keys')
+    expect(within(keys).getByText('trusted')).toBeInTheDocument()
+    await user.type(screen.getByTestId('upgrade-key'), 'kingres-verify-release+00000000+AAAA')
+    await user.click(screen.getByTestId('upgrade-addkey'))
+    await waitFor(() =>
+      expect(within(screen.getByTestId('upgrade-keys')).getByText('pending')).toBeInTheDocument(),
+    )
+  })
+
+  it('lets a read-only user read the page and gives the changes a reason', async () => {
+    await renderApp('/settings/upgrade', { user: 'viewer' })
+    expect(await screen.findByTestId('upgrade-servers')).toBeInTheDocument()
+    expect(screen.getByTestId('upgrade-check')).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.getByTestId('upgrade-start')).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.getByTestId('upgrade-addkey')).toHaveAttribute('aria-disabled', 'true')
+  })
+})

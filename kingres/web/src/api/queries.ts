@@ -938,3 +938,31 @@ export const usePreloadLibraries = () =>
     queryFn: endpoints.getPreloadLibraries,
     refetchInterval: every(POLL.normal),
   })
+
+// --- upgrade of the cluster from the console (0.38.0, phase 19, placeholder number) ---------------------------------
+
+const upgradeKeys = {
+  status: ['upgrade', 'status'] as const,
+  settings: ['upgrade', 'settings'] as const,
+  releases: ['upgrade', 'releases'] as const,
+  keys: ['upgrade', 'keys'] as const,
+}
+export { upgradeKeys }
+
+/** The state of the upgrade: the state of the cluster (none or mixed), the servers with their versions, the newer release, the run. */
+export const useUpgradeStatus = (enabled: MaybeRefOrGetter<boolean> = true) =>
+  useQuery({
+    enabled: computed(() => toValue(enabled)),
+    queryKey: upgradeKeys.status,
+    queryFn: endpoints.getUpgradeStatus,
+    refetchInterval: every(POLL.normal),
+  })
+
+export const useUpgradeSettings = () =>
+  useQuery({ queryKey: upgradeKeys.settings, queryFn: endpoints.getUpgradeSettings })
+
+export const useUpgradeReleases = () =>
+  useQuery({ queryKey: upgradeKeys.releases, queryFn: endpoints.listUpgradeReleases })
+
+export const useUpgradeKeys = () =>
+  useQuery({ queryKey: upgradeKeys.keys, queryFn: endpoints.listUpgradeKeys })

@@ -1,0 +1,503 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!-- Copyright (c) 2026, RooyeKhat Media Co -->
+<script setup lang="ts">
+// Upgrade of the cluster from the console (contract 0.38.0, a placeholder number of phase 19). One page: the state of the cluster and what every server runs, the
+// newer release and its verification, the checks of the preflight with the expected pause of every group, the start (the version typed again, the backup
+// confirmed), the progress of the run with pause, resume and cancel, and the release keys. Reading needs kingres_readonly; every change needs kingres_admin (the buttons
+// say so). The notes of a release are text from GitHub and are shown as text, never as markup.
+import { computed, ref, watch } from 'vue'
+import { useQueryClient } from '@tanstack/vue-query'
+import PageHeader from '@/components/PageHeader.vue'
+import QueryBoundary from '@/components/QueryBoundary.vue'
+import ProblemNotice from '@/components/ProblemNotice.vue'
+import GateButton from '@/components/GateButton.vue'
+import SafeName from '@/components/SafeName.vue'
+import AppDialog from '@/components/AppDialog.vue'
+import TaskActionDialog from '@/components/TaskActionDialog.vue'
+import TaskProgress from '@/components/TaskProgress.vue'
+import TypeToConfirm from '@/components/TypeToConfirm.vue'
+import { endpoints } from '@/api/endpoints'
+import { upgradeKeys, useUpgradeKeys, useUpgradeReleases, useUpgradeStatus } from '@/api/queries'
+import { useTask } from '@/composables/useTask'
+import type { components } from '@/api/schema'
+
+type S = components['schemas']
+const client = useQueryClient()
+const status = useUpgradeStatus()
+const releases = useUpgradeReleases()
+const keys = useUpgradeKeys()
+
+const mixed = computed(() => status.data.value?.state === 'mixed')
+const refresh = (): void => {
+  void client.invalidateQueries({ queryKey: ['upgrade'] })
+}
+
+// --- the check for a newer release
+const checking = ref(false)
+const checkError = ref<unknown>(null)
+async function checkNow(): Promise<void> {
+  checking.value = true
+  checkError.value = null
+  try {
+    await endpoints.checkUpgrade()
+    refresh()
+  } catch (e) {
+    checkError.value = e
+  } finally {
+    checking.value = false
+  }
+}
+const fetching = ref<string | null>(null)
+
+// --- the preflight and the start
+const version = ref('')
+watch(
+  () => releases.data.value?.items,
+  (items) => {
+    if (!version.value && items?.length) version.value = items[0]!.version
+  },
+  { immediate: true },
+)
+const preflight = ref<S['UpgradePreflight'] | null>(null)
+const preflightError = ref<unknown>(null)
+const preflighting = ref(false)
+async function runPreflight(): Promise<void> {
+  preflight.value = null
+  preflightError.value = null
+  preflighting.value = true
+  try {
+    preflight.value = (await endpoints.getUpgradePreflight(version.value)) as S['UpgradePreflight']
+  } catch (e) {
+    preflightError.value = e
+  } finally {
+    preflighting.value = false
+  }
+}
+const starting = ref(false)
+const confirmBackup = ref(false)
+const acceptGap = ref(false)
+const startBlocked = computed(() => {
+  if (preflight.value === null) return 'Run the checks first.'
+  if (preflight.value.startable === false) return 'A check is blocked.'
+  return ''
+})
+const startUpgrade = () =>
+  endpoints.startUpgrade({
+    version: version.value,
+    confirm: version.value,
+    confirmBackup: confirmBackup.value,
+    acceptOutageGroups: (preflight.value?.groups ?? [])
+      .filter((g) => g.synchronousStandby === false)
+      .map((g) => g.groupId),
+    acceptVisibilityGap: acceptGap.value,
+  })
+
+// --- the run
+const run = useTask()
+watch(
+  () => status.data.value?.taskId,
+  (id) => {
+    if (id !== undefined && run.task.value?.id !== id) run.track(id)
+  },
+  { immediate: true },
+)
+const runError = ref<unknown>(null)
+async function runAction(what: 'pause' | 'resume'): Promise<void> {
+  const t = run.task.value
+  if (!t) return
+  runError.value = null
+  try {
+    if (what === 'pause') await endpoints.pauseUpgrade(t.id)
+    else await endpoints.resumeUpgrade(t.id)
+    run.track(t.id)
+    refresh()
+  } catch (e) {
+    runError.value = e
+  }
+}
+const cancelling = ref(false)
+const cancelTyped = ref('')
+const cancelError = ref<unknown>(null)
+async function cancelRun(): Promise<void> {
+  const t = run.task.value
+  if (!t || !status.data.value?.targetVersion) return
+  cancelError.value = null
+  try {
+    await endpoints.cancelUpgrade(t.id, cancelTyped.value)
+    cancelling.value = false
+    cancelTyped.value = ''
+    run.track(t.id)
+    refresh()
+  } catch (e) {
+    cancelError.value = e
+  }
+}
+const clearing = ref(false)
+const clearError = ref<unknown>(null)
+async function clearState(): Promise<void> {
+  clearError.value = null
+  try {
+    await endpoints.declareUpgradeConsistent({})
+    clearing.value = false
+    refresh()
+  } catch (e) {
+    clearError.value = e
+  }
+}
+
+// --- the keys
+const keyString = ref('')
+const endorsement = ref('')
+const keyError = ref<unknown>(null)
+async function addKey(): Promise<void> {
+  keyError.value = null
+  try {
+    await endpoints.addUpgradeKey({
+      key: keyString.value.trim(),
+      ...(endorsement.value.trim() ? { endorsement: endorsement.value } : {}),
+    })
+    keyString.value = ''
+    endorsement.value = ''
+    void client.invalidateQueries({ queryKey: upgradeKeys.keys })
+  } catch (e) {
+    keyError.value = e
+  }
+}
+const statusTone = (s: string): string =>
+  s === 'ok' ? 'tone-ok' : s === 'warning' ? 'tone-warning' : 'tone-danger'
+const statusIcon = (s: string): string => (s === 'ok' ? '✓' : s === 'warning' ? '!' : '✖')
+</script>
+
+<template>
+  <PageHeader
+    title="Upgrade"
+    subtitle="Upgrade the servers of the cluster one at a time, from the releases of the project."
+  />
+  <QueryBoundary
+    :loading="status.isPending.value"
+    :error="status.error.value"
+    @retry="status.refetch()"
+  >
+    <div v-if="status.data.value" class="stack-lg" data-testid="upgrade-page">
+      <section
+        v-if="mixed"
+        class="banner tone-warning"
+        role="status"
+        aria-labelledby="up-mixed-h"
+        data-testid="upgrade-mixed"
+      >
+        <h2 id="up-mixed-h">The servers run different versions</h2>
+        <p>
+          An upgrade to
+          <strong><SafeName :value="status.data.value.targetVersion ?? ''" :max="20" /></strong>
+          has started and has not ended. Until the versions agree, the operations that change the
+          layout, the tables or the extensions are refused. Finish the run below, or clear the state
+          after every server runs the target version.
+        </p>
+        <GateButton
+          op="declareUpgradeConsistent"
+          small
+          data-testid="upgrade-clear"
+          @click="clearing = true"
+        >
+          Clear the state
+        </GateButton>
+      </section>
+
+      <section aria-labelledby="up-servers-h" class="stack">
+        <h2 id="up-servers-h">Servers</h2>
+        <table class="table" data-testid="upgrade-servers">
+          <caption class="sr-only">
+            Version, platform and upgrade helper of every server
+          </caption>
+          <thead>
+            <tr>
+              <th scope="col">Server</th>
+              <th scope="col">Version</th>
+              <th scope="col">Platform</th>
+              <th scope="col">Helper</th>
+              <th scope="col">Files verified</th>
+              <th scope="col" class="num">Trusted keys</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="s in status.data.value.servers" :key="s.serverId">
+              <th scope="row"><SafeName :value="s.serverId" :max="60" /></th>
+              <td><SafeName :value="s.version" :max="30" /></td>
+              <td><SafeName :value="s.platform" :max="40" /></td>
+              <td>{{ s.helperPresent ? s.helperVersion || 'present' : 'missing' }}</td>
+              <td>{{ s.storeVerified ? 'yes' : 'no' }}</td>
+              <td class="num">{{ s.keys?.length ?? 0 }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section aria-labelledby="up-rel-h" class="stack">
+        <div class="row-between">
+          <h2 id="up-rel-h">Releases</h2>
+          <GateButton
+            op="checkUpgrade"
+            small
+            :disabled="checking"
+            data-testid="upgrade-check"
+            @click="checkNow"
+          >
+            Check for a newer release
+          </GateButton>
+        </div>
+        <p class="muted">
+          The check asks GitHub, which sees the address of this cluster. Nothing is installed by a
+          check or a fetch.
+        </p>
+        <ProblemNotice v-if="checkError" :error="checkError" />
+        <p v-if="!releases.data.value?.items.length" class="muted" data-testid="upgrade-none">
+          No newer release is known.
+        </p>
+        <ul v-else class="stack" data-testid="upgrade-releases">
+          <li v-for="r in releases.data.value.items" :key="r.version" class="card">
+            <div class="row-between">
+              <strong><SafeName :value="r.version" :max="20" /></strong>
+              <span class="muted"
+                >{{ r.source }}, {{ r.stored ? 'files in the store' : 'files not fetched' }},
+                {{ r.verified ? 'verified' : 'not verified' }}</span
+              >
+              <GateButton
+                op="fetchUpgradeRelease"
+                small
+                :disabled="r.stored"
+                :data-testid="`upgrade-fetch-${r.version}`"
+                @click="fetching = r.version"
+              >
+                Fetch the files
+              </GateButton>
+            </div>
+            <pre v-if="r.notes" class="notes" data-testid="upgrade-notes">{{ r.notes }}</pre>
+          </li>
+        </ul>
+      </section>
+
+      <section aria-labelledby="up-pre-h" class="stack">
+        <h2 id="up-pre-h">Checks and start</h2>
+        <div class="row">
+          <label for="up-version">Target version</label>
+          <input
+            id="up-version"
+            v-model="version"
+            type="text"
+            inputmode="decimal"
+            data-testid="upgrade-version"
+          />
+          <GateButton
+            op="getUpgradePreflight"
+            small
+            :disabled="!/^[0-9]+\.[0-9]+\.[0-9]+$/.test(version) || preflighting"
+            data-testid="upgrade-preflight"
+            @click="runPreflight"
+          >
+            Run the checks
+          </GateButton>
+        </div>
+        <ProblemNotice v-if="preflightError" :error="preflightError" />
+        <div v-if="preflight" class="stack" data-testid="upgrade-checks">
+          <ul class="stack">
+            <li v-for="c in preflight.checks" :key="c.id" :class="statusTone(c.status)">
+              <span aria-hidden="true">{{ statusIcon(c.status) }}</span>
+              <strong>{{ c.id }}</strong> {{ c.status }}: <SafeName :value="c.reason" :max="300" />
+            </li>
+          </ul>
+          <p v-if="preflight.groups.length" class="muted">
+            Expected pause of writes when a primary restarts:
+            <template v-for="g in preflight.groups" :key="g.groupId"
+              >group {{ g.groupId }}:
+              {{
+                g.expectedPauseSeconds === undefined
+                  ? 'not measured'
+                  : `${g.expectedPauseSeconds} s`
+              }}{{ g.synchronousStandby === false ? ' (no synchronous standby: an outage)' : '' }};
+            </template>
+          </p>
+          <p class="muted">
+            While an upgrade runs, bulk inserts and copies into distributed tables are refused, and
+            the ledger writes no blocks from the first restart until its update has run.
+          </p>
+          <p v-if="preflight.visibilityDatabases.length" class="tone-warning">
+            These databases use atomic visibility and run unprotected during the upgrade:
+            <SafeName :value="preflight.visibilityDatabases.join(', ')" :max="200" />.
+          </p>
+        </div>
+        <div class="row">
+          <label
+            ><input v-model="confirmBackup" type="checkbox" data-testid="upgrade-backup" /> A backup
+            exists and can be restored (the upgrade does not check)</label
+          >
+          <label v-if="preflight?.visibilityDatabases.length"
+            ><input v-model="acceptGap" type="checkbox" data-testid="upgrade-gap" /> I accept the
+            gap of atomic visibility</label
+          >
+        </div>
+        <GateButton
+          op="startUpgrade"
+          :blocked-reason="startBlocked || (confirmBackup ? '' : 'Confirm the backup.')"
+          data-testid="upgrade-start"
+          @click="starting = true"
+        >
+          Start the upgrade
+        </GateButton>
+      </section>
+
+      <section v-if="run.task.value" aria-labelledby="up-run-h" class="stack">
+        <h2 id="up-run-h">The run</h2>
+        <TaskProgress :task="run.task.value" :poll-error="run.pollError.value" />
+        <ProblemNotice v-if="runError" :error="runError" />
+        <div class="row">
+          <GateButton
+            v-if="run.task.value.state === 'running' || run.task.value.state === 'pending'"
+            op="pauseUpgrade"
+            small
+            data-testid="upgrade-pause"
+            @click="runAction('pause')"
+          >
+            Pause at the next step
+          </GateButton>
+          <GateButton
+            v-if="run.task.value.state === 'paused'"
+            op="resumeUpgrade"
+            small
+            data-testid="upgrade-resume"
+            @click="runAction('resume')"
+          >
+            Resume
+          </GateButton>
+          <GateButton
+            v-if="run.isActive.value || run.task.value.state === 'paused'"
+            op="cancelUpgrade"
+            small
+            data-testid="upgrade-cancel"
+            @click="cancelling = true"
+          >
+            Cancel the upgrade
+          </GateButton>
+        </div>
+      </section>
+
+      <section aria-labelledby="up-keys-h" class="stack">
+        <h2 id="up-keys-h">Release keys</h2>
+        <QueryBoundary
+          :loading="keys.isPending.value"
+          :error="keys.error.value"
+          @retry="keys.refetch()"
+        >
+          <table v-if="keys.data.value" class="table" data-testid="upgrade-keys">
+            <caption class="sr-only">
+              The release keys that the servers trust
+            </caption>
+            <thead>
+              <tr>
+                <th scope="col">Fingerprint</th>
+                <th scope="col">State</th>
+                <th scope="col">Endorsed</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="k in keys.data.value.items" :key="k.fingerprint">
+                <td>
+                  <code>{{ k.fingerprint }}</code>
+                </td>
+                <td>{{ k.state }}</td>
+                <td>{{ k.endorsed ? 'yes' : 'no' }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </QueryBoundary>
+        <p class="muted">
+          A key with an endorsement of the project is added on every server. Without one it stays
+          pending until root adds it on each server with
+          <code>kingres-upgrade-helper keys add-local</code>; the fingerprint is then the only
+          check, so compare it with the one the project publishes.
+        </p>
+        <label for="up-key">Key string</label>
+        <input id="up-key" v-model="keyString" type="text" data-testid="upgrade-key" />
+        <label for="up-end">Endorsement (optional)</label>
+        <textarea id="up-end" v-model="endorsement" rows="4" data-testid="upgrade-endorsement" />
+        <ProblemNotice v-if="keyError" :error="keyError" />
+        <GateButton
+          op="addUpgradeKey"
+          small
+          :disabled="keyString.trim() === ''"
+          data-testid="upgrade-addkey"
+          @click="addKey"
+        >
+          Add the key
+        </GateButton>
+      </section>
+    </div>
+  </QueryBoundary>
+
+  <TaskActionDialog
+    v-if="starting"
+    title="Start the upgrade"
+    confirm-label="Start the upgrade"
+    danger
+    :type-to-confirm="version"
+    :start="startUpgrade"
+    :invalidate="[['upgrade']]"
+    @close="starting = false"
+    @done="refresh"
+  >
+    <p>
+      The servers are upgraded one at a time, the manager leader last. Each restart pauses the
+      writes of its groups for a short time. Type the version to confirm.
+    </p>
+  </TaskActionDialog>
+  <TaskActionDialog
+    v-if="fetching"
+    title="Fetch the release"
+    confirm-label="Fetch"
+    :start="() => endpoints.fetchUpgradeRelease(fetching!)"
+    :invalidate="[['upgrade']]"
+    @close="fetching = null"
+  >
+    <p>
+      The files of version {{ fetching }} are fetched into the store and every server verifies them.
+      Nothing is installed.
+    </p>
+  </TaskActionDialog>
+  <AppDialog v-if="cancelling" title="Cancel the upgrade" @close="cancelling = false">
+    <p>
+      Servers that were installed stay at the new version and the state stays mixed. After the first
+      extension update this only records a note. Type the target version to confirm.
+    </p>
+    <TypeToConfirm v-model="cancelTyped" :expected="status.data.value?.targetVersion ?? ''" />
+    <ProblemNotice v-if="cancelError" :error="cancelError" />
+    <template #footer>
+      <button type="button" class="btn" @click="cancelling = false">Keep going</button>
+      <button
+        type="button"
+        class="btn btn-danger"
+        :disabled="cancelTyped !== (status.data.value?.targetVersion ?? '')"
+        data-testid="upgrade-cancel-confirm"
+        @click="cancelRun"
+      >
+        Cancel the upgrade
+      </button>
+    </template>
+  </AppDialog>
+  <AppDialog v-if="clearing" title="Clear the state" @close="clearing = false">
+    <p>
+      The state is cleared when every server runs the target version and the final check is clean.
+    </p>
+    <ProblemNotice v-if="clearError" :error="clearError" />
+    <template #footer>
+      <button type="button" class="btn" @click="clearing = false">Close</button>
+      <button
+        type="button"
+        class="btn btn-primary"
+        data-testid="upgrade-clear-confirm"
+        @click="clearState"
+      >
+        Clear the state
+      </button>
+    </template>
+  </AppDialog>
+</template>

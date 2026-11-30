@@ -12,7 +12,7 @@ import { createTask, nowIso, type MockState } from './state'
 
 type S = components['schemas']
 
-interface UpgradeState {
+export interface UpgradeState {
   settings: S['UpgradeSettings']
   checked: boolean
   state: 'none' | 'mixed'
@@ -23,7 +23,7 @@ interface UpgradeState {
 
 const states = new WeakMap<MockState, UpgradeState>()
 
-function upgradeOf(s: MockState): UpgradeState {
+export function upgradeOf(s: MockState): UpgradeState {
   let u = states.get(s)
   if (!u) {
     u = {
