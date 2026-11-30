@@ -15,6 +15,7 @@ import (
 // KingresClusterSpec is the desired state. Only what the design lists is here
 // (K-g: no databases, roles or grants).
 //
+// +kubebuilder:validation:XValidation:rule="!has(self.tls) || !has(self.tls.mode) || self.tls.mode != 'certManager' || (has(self.tls.issuerRef) && has(self.tls.issuerRef.name) && size(self.tls.issuerRef.name) > 0)",message="tls.issuerRef.name is required with tls.mode certManager"
 // +kubebuilder:validation:XValidation:rule="self.servers != 2 || (has(self.acceptTwoServers) && self.acceptTwoServers)",message="servers: 2 cannot survive the loss of one server; use 3, or set acceptTwoServers"
 // +kubebuilder:validation:XValidation:rule="!has(self.services) || !has(self.services.console) || !has(self.services.console.ingress) || !self.services.console.ingress.enabled || (has(self.services.console.ingress.allowedSourceRanges) && size(self.services.console.ingress.allowedSourceRanges) > 0)",message="the console Ingress needs allowedSourceRanges"
 // +kubebuilder:validation:XValidation:rule="!has(self.services) || !has(self.services.console) || !has(self.services.console.ingress) || !self.services.console.ingress.enabled || (has(self.services.console.ingress.trustedProxyRanges) && size(self.services.console.ingress.trustedProxyRanges) > 0)",message="the console Ingress needs trustedProxyRanges"
