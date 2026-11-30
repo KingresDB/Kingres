@@ -76,6 +76,9 @@ type Uploads struct {
 	Root  string
 	Quota int64
 	Now   func() time.Time
+	// Reserve is the space that must stay free on the volume after an upload (0: not checked); Free reads it (nil: upgradestore.FreeBytes).
+	Reserve int64
+	Free    func(path string) (int64, bool)
 	// Sink receives a file that is complete, its SHA-256 already computed. It returns a problem when the file must be refused (the upload is then deleted).
 	Sink func(meta UploadFile) error
 	// Listed says whether the signed sums that were uploaded list a name: (listed, known). known is false while the sums and the note are not both complete.
@@ -197,6 +200,16 @@ func (u *Uploads) Create(req CreateUploadRequest) (Upload, error) {
 	}
 	if u.used()+req.SizeBytes > quota {
 		return Upload{}, problem.New(problem.TransferQuotaExceeded, "The file does not fit the quota of the upgrade store.")
+	}
+	if u.Reserve > 0 {
+		freeFn := u.Free
+		if freeFn == nil {
+			freeFn = upgradestore.FreeBytes
+		}
+		_ = os.MkdirAll(u.Root, 0o700)
+		if vol, ok := freeFn(u.Root); ok && vol-req.SizeBytes < u.Reserve {
+			return Upload{}, problem.New(problem.TransferQuotaExceeded, "The volume of the upgrade store would be left with less free space than the reserve: free space first.")
+		}
 	}
 	// one open upload for a name: a second would race for the same file
 	ents, _ := os.ReadDir(u.Root)

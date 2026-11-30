@@ -423,3 +423,31 @@ func TestAFinishedWriteIsNotCountedTwiceByAWriteThatIsAdmitted(t *testing.T) {
 		}
 	}
 }
+
+// A store on the volume of the data never fills it: a write that would leave less than the reserve is refused before a byte is copied, and the room that other writes hold counts.
+func TestTheStoreKeepsAReserveFreeOnItsVolume(t *testing.T) {
+	free := int64(1000)
+	s := &Store{Root: t.TempDir(), Reserve: 400, Free: func(string) (int64, bool) { return free, true }}
+	put := func(name string, n int) error {
+		_, err := s.Put("0.3.0", 18, name, strings.NewReader(strings.Repeat("x", n)), int64(n))
+		return err
+	}
+	if err := put("a", 500); err != nil {
+		t.Fatal(err)
+	}
+	free = 500 // the volume shows what the file took
+	if err := put("b", 101); !errors.Is(err, ErrQuota) {
+		t.Errorf("a write that leaves 399 of 400: %v", err)
+	}
+	if err := put("c", 100); err != nil {
+		t.Errorf("a write that leaves exactly the reserve: %v", err)
+	}
+	if names, _ := s.List("0.3.0", 18); len(names) != 2 {
+		t.Errorf("%v", names)
+	}
+	// a volume that cannot be read does not stop the store (the quota still holds)
+	s.Free = func(string) (int64, bool) { return 0, false }
+	if err := put("d", 10); err != nil {
+		t.Error(err)
+	}
+}

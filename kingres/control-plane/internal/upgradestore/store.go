@@ -45,6 +45,10 @@ var (
 type Store struct {
 	Root  string
 	Quota int64
+	// Reserve is the space that must stay free on the volume of the store after a write: a store on the volume of the data of the instances never fills it (0: not checked).
+	Reserve int64
+	// Free reads the free space of the volume of a path (nil: FreeBytes); tests give their own.
+	Free func(path string) (int64, bool)
 
 	mu       sync.Mutex
 	reserved int64
@@ -100,6 +104,22 @@ func (s *Store) isHeld(version string, major int) bool {
 
 // reserve grants room for a write: size when it is known (ErrQuota when it does not fit), else what is left up to MaxFile. The room counts against every other write until
 // the returned function is called.
+// volumePath is the nearest directory of the store that exists (the root may not be made yet).
+func (s *Store) volumePath() string {
+	p := s.Root
+	for p != "" {
+		if fi, err := os.Stat(p); err == nil && fi.IsDir() {
+			return p
+		}
+		parent := filepath.Dir(p)
+		if parent == p {
+			break
+		}
+		p = parent
+	}
+	return "."
+}
+
 // reservation is the room that a write holds until it is settled or released.
 type reservation struct {
 	s     *Store
@@ -138,6 +158,21 @@ func (s *Store) reserve(size int64) (int64, *reservation, error) {
 	used, err := s.Usage()
 	if err != nil {
 		return 0, nil, err
+	}
+	if s.Reserve > 0 {
+		freeFn := s.Free
+		if freeFn == nil {
+			freeFn = FreeBytes
+		}
+		if vol, ok := freeFn(s.volumePath()); ok {
+			need := size
+			if need < 0 {
+				need = 0
+			}
+			if vol-s.reserved-need < s.Reserve {
+				return 0, nil, ErrQuota
+			}
+		}
 	}
 	free := s.quota() - used - s.reserved
 	if free <= 0 || (size >= 0 && size > free) {

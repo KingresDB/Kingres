@@ -51,6 +51,9 @@ import (
 // upgradeDir is where the store of release files lives on every server.
 const upgradeDir = "upgrade"
 
+// upgradeReserve is the space that stays free on the volume of the store (which is the volume of the data of the instances) after a file of a release or an upload is written.
+const upgradeReserve = 4 << 30
+
 // upgradeTick is how often the manager leader runs the scheduled check, the fetch and the janitor (the settings decide whether the first two do anything).
 const upgradeTick = time.Minute
 
@@ -323,7 +326,7 @@ func newUpgradeParts(configFile, dataDir, serverHost, version string, log *slog.
 		platform, _ = upgradepeer.PlatformFromOSRelease(string(b), runtime.GOARCH)
 	}
 	storeDir := filepath.Join(dataDir, upgradeDir)
-	store := &upgradestore.Store{Root: filepath.Join(storeDir, "releases")}
+	store := &upgradestore.Store{Root: filepath.Join(storeDir, "releases"), Reserve: upgradeReserve}
 	agent := &upgradepeer.Agent{Helper: &helperclient.Client{Server: serverHost}, Store: store, Platform: platform, FromImage: fromImage(), Space: upgradeSpace(storeDir, dataDir), ConfigKeys: configKeysOf(configFile)}
 	for _, key := range upgradepeer.Calls {
 		calls.Register(key, func(ctx context.Context, _ string, body []byte) (any, error) { return agent.Handle(ctx, key, body) })
@@ -384,7 +387,7 @@ func newUpgradeParts(configFile, dataDir, serverHost, version string, log *slog.
 	p.cluster = &upgradebackend.Cluster{Repo: repo, Store: store, Members: mem, Obs: obs, Peers: peers, Plan: planner, Keys: trusted,
 		Op: op}
 	p.svc = &upgradesvc.Service{Repo: repo, Topo: upgradebackend.Topology{Members: mem, Peers: peers, Repo: repo}, Tasks: tasks, Source: gh, Restore: restoreOf(fo),
-		Keys: upgradebackend.Keys{Members: mem, Peers: peers}, Planner: planner, Uploads: &upgradesvc.Uploads{Root: filepath.Join(storeDir, "uploads")}, Store: store}
+		Keys: upgradebackend.Keys{Members: mem, Peers: peers}, Planner: planner, Uploads: &upgradesvc.Uploads{Root: filepath.Join(storeDir, "uploads"), Reserve: upgradeReserve}, Store: store}
 	p.svc.WireUploads()
 	p.svc.FinalCheck = obs.Consistency
 	p.svc.RestoreRouting = p.cluster.RestoreRouting
