@@ -21,6 +21,7 @@ replicas: 1
 #   - name: prod            # the name of the KingresCluster
 #     namespace: db         # default: the namespace of this release
 #     secretPrefix: prod    # default: the name
+#     tlsSecretName: x      # the Secret of tls.mode secret, if the resource uses one
 managedClusters: []
 
 crds:

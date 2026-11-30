@@ -4,6 +4,8 @@ Copyright (c) 2026, RooyeKhat Media Co
 */ -}}
 KingresDB {{ .Chart.AppVersion }} on PostgreSQL {{ include "kingres.major" . }}: {{ .Values.servers }} server(s) in the namespace {{ .Release.Namespace }}.
 
+BEFORE YOU LOWER servers: drain and remove the server first (kingres-cli server drain <id> --remove-when-done); this chart does not drain.
+
 THE CLUSTER IS FORMED BY THE JOB {{ include "kingres.name" . }}-formation, which runs after this install:
   kubectl -n {{ .Release.Namespace }} get job,pods -l app.kubernetes.io/instance={{ .Release.Name }}
 The pods start empty (uninitialized); the Job initialises server 0 and joins the others.

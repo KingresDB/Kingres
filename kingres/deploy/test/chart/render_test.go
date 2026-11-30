@@ -616,12 +616,12 @@ func TestMemoryQuota(t *testing.T) {
 		extra  []string
 		want   int
 	}{
-		{"default.yaml", nil, 2048},                                                  // 8 GiB, one standby: 8192/2/2
-		{"pg19-five.yaml", nil, 2730},                                                // 16 GiB, two standbys: 16384/2/3
-		{"one-server.yaml", nil, 1024},                                               // 2 GiB, no standby: 2048/2
-		{"default.yaml", []string{"--set", "resources.memory=2Gi"}, 512},             // the floor
-		{"default.yaml", []string{"--set", "resources.memory=1Ti"}, 262144},          // Ti
-		{"default.yaml", []string{"--set", "resources.memory=3000Mi"}, 750},          // Mi
+		{"default.yaml", nil, 2048},                                         // 8 GiB, one standby: 8192/2/2
+		{"pg19-five.yaml", nil, 2730},                                       // 16 GiB, two standbys: 16384/2/3
+		{"one-server.yaml", nil, 1024},                                      // 2 GiB, no standby: 2048/2
+		{"default.yaml", []string{"--set", "resources.memory=2Gi"}, 512},    // the floor
+		{"default.yaml", []string{"--set", "resources.memory=1Ti"}, 262144}, // Ti
+		{"default.yaml", []string{"--set", "resources.memory=3000Mi"}, 750}, // Mi
 	}
 	for _, c := range cases {
 		docs := mustRender(t, c.values, c.extra...)

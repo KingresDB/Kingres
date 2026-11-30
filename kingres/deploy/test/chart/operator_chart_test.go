@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 
@@ -216,8 +217,8 @@ func TestOperatorRoleIsLeastPrivilege(t *testing.T) {
 					}
 				}
 			}
-			if leases != 1 {
-				t.Errorf("leases rule appears %d times, want once (the operator's own namespace)", leases)
+			if leases != 2 {
+				t.Errorf("leases rules appear %d times, want 2 (create, and get and update by name) in the operator namespace only", leases)
 			}
 			if ingressOn {
 				found := false
@@ -255,11 +256,12 @@ func TestOperatorSecretsByNameOfTheListedClusters(t *testing.T) {
 		}
 	}
 	want := map[string][]string{
-		"db":            {"prodsecrets-admin-bootstrap", "prodsecrets-operator", "prodsecrets-formation", "prodsecrets-metrics", "prod-rest-tls", "prod-rest-ca", "prod-ca-bundle"},
-		"dbtest":        {"test-admin-bootstrap", "test-operator", "test-formation", "test-metrics", "test-rest-tls", "test-rest-ca", "test-ca-bundle"},
+		"db":             {"prod-ca-bundle", "prod-rest-ca", "prod-rest-tls", "prodsecrets-admin-bootstrap", "prodsecrets-formation", "prodsecrets-metrics", "prodsecrets-operator", "mine"},
+		"dbtest":         {"test-admin-bootstrap", "test-ca-bundle", "test-formation", "test-metrics", "test-operator", "test-rest-ca", "test-rest-tls"},
 		"kingres-system": nil,
 	}
 	for ns, names := range want {
+		sort.Strings(names)
 		if !reflect.DeepEqual(byNs[ns], names) && !(len(names) == 0 && len(byNs[ns]) == 0) {
 			t.Errorf("%s: secrets %v, want %v", ns, byNs[ns], names)
 		}
@@ -354,5 +356,93 @@ func TestOperatorChartHasNoSecretAndNoClusterObjects(t *testing.T) {
 				t.Errorf("%s: the chart renders a %s", name, k)
 			}
 		}
+	}
+}
+
+// The exact verbs of the Role of a cluster namespace (review M9): nothing the code does
+// not do. A verb that changes an object is limited to names; get, list and watch of
+// objects and create are not; a Secret is never listed or watched.
+func TestOperatorRoleIsExactlyWhatTheCodeDoes(t *testing.T) {
+	want := map[string][]string{ // resource -> the verbs, over all rules
+		"kingresclusters":            {"get", "list", "patch", "update", "watch"},
+		"kingresclusters/status":     {"get", "patch", "update"},
+		"kingresclusters/finalizers": {"update"},
+		"statefulsets":               {"create", "get", "list", "patch", "update", "watch"},
+		"pods":                       {"get", "list", "watch"},
+		"persistentvolumeclaims":     {"get", "list", "watch"},
+		"pods/log":                   {"get"},
+		"services":                   {"create", "delete", "get", "list", "patch", "update", "watch"},
+		"configmaps":                 {"create", "get", "list", "update", "watch"},
+		"serviceaccounts":            {"create", "delete", "get", "list", "patch", "update", "watch"},
+		"poddisruptionbudgets":       {"create", "delete", "get", "list", "patch", "update", "watch"},
+		"networkpolicies":            {"create", "delete", "get", "list", "patch", "update", "watch"},
+		"secrets":                    {"create", "delete", "get", "update"},
+		"events":                     {"create", "patch"},
+	}
+	for _, name := range opValueSets(t) {
+		t.Run(name, func(t *testing.T) {
+			docs := mustRenderOp(t, name)
+			ingress := name == "multi-namespace.yaml"
+			for _, role := range find(docs, "Role") {
+				ns := str(role, "metadata", "namespace")
+				got := map[string]map[string]bool{}
+				for _, r := range rulesOf(role) {
+					for _, res := range r.resources {
+						if got[res] == nil {
+							got[res] = map[string]bool{}
+						}
+						for _, v := range r.verbs {
+							got[res][v] = true
+							// A verb that changes an object has names; so has every verb on a Secret except create.
+							changes := v == "update" || v == "patch" || v == "delete" || v == "deletecollection"
+							if (changes || res == "secrets" && v != "create") && len(r.names) == 0 && res != "events" {
+								t.Errorf("%s: %s %s without resourceNames", ns, v, res)
+							}
+						}
+					}
+				}
+				if ns == "kingres-system" && len(got) > 0 {
+					// The operator namespace has a cluster only in default.yaml.
+					if name == "multi-namespace.yaml" {
+						if len(got) != 2 || !got["events"]["create"] || !got["leases"]["create"] {
+							t.Errorf("%s: a namespace without a listed cluster holds %v", ns, got)
+						}
+						continue
+					}
+				}
+				for res, verbs := range want {
+					var have []string
+					for v := range got[res] {
+						have = append(have, v)
+					}
+					sort.Strings(have)
+					if !reflect.DeepEqual(have, verbs) {
+						t.Errorf("%s %s: verbs %v, want %v", ns, res, have, verbs)
+					}
+				}
+				for res := range got {
+					if _, ok := want[res]; !ok && res != "leases" && !(res == "ingresses" && ingress) {
+						t.Errorf("%s: the Role reaches %s, which the code does not use", ns, res)
+					}
+				}
+			}
+		})
+	}
+}
+
+// The CRD is kept when the operator is uninstalled: its removal deletes every cluster.
+func TestOperatorCRDIsKeptOnUninstall(t *testing.T) {
+	crd := one(t, mustRenderOp(t, "default.yaml"), "CustomResourceDefinition")
+	if str(crd, "metadata", "annotations", "helm.sh/resource-policy") != "keep" {
+		t.Errorf("annotations %v", at(crd, "metadata", "annotations"))
+	}
+}
+
+// The network policy admits the operator from its own namespace.
+func TestOperatorIsToldItsNamespace(t *testing.T) {
+	d := one(t, mustRenderOp(t, "default.yaml"), "Deployment")
+	args := fmt.Sprint(at(d, "spec", "template", "spec", "containers", 0, "args"))
+	if !strings.Contains(args, "--operator-namespace=kingres-system") {
+		t.Errorf("args %s", args)
 	}
 }

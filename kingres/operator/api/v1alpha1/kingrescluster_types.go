@@ -513,6 +513,7 @@ type AlertsStatus struct {
 //
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
+// +kubebuilder:metadata:annotations="helm.sh/resource-policy=keep"
 // +kubebuilder:resource:scope=Namespaced
 // +kubebuilder:printcolumn:name="Servers",type=integer,JSONPath=`.spec.servers`
 // +kubebuilder:printcolumn:name="Version",type=string,JSONPath=`.status.version`

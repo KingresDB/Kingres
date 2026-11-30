@@ -19,7 +19,7 @@ chart_crd=../deploy/helm/kingres-operator/templates/crd.yaml
 
 gen() {
     go tool controller-gen object:headerFile=scripts/boilerplate.go.txt paths=./api/v1alpha1
-    go tool controller-gen crd:crdVersions=v1 paths=./api/v1alpha1 output:crd:dir="$1"
+    go tool controller-gen crd:crdVersions=v1,headerFile=scripts/boilerplate.yaml.txt paths=./api/v1alpha1 output:crd:dir="$1"
 }
 
 # wrap writes the CRD as a template of the chart (design 15.4: Helm does not

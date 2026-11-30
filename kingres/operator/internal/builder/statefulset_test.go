@@ -304,3 +304,20 @@ func TestConsoleServicePolicyForExternalTypes(t *testing.T) {
 		t.Errorf("%+v", s.Spec)
 	}
 }
+
+// M6: the operator may run in another namespace than the cluster; its pods are
+// matched in its own namespace.
+func TestNetworkPolicyAdmitsTheOperatorFromItsNamespace(t *testing.T) {
+	kc := cluster(func(c *v1.KingresCluster) { c.Spec.NetworkPolicy.Enabled = true })
+	np := NetworkPolicy(kc, "kingres-system")
+	peer := np.Spec.Ingress[1].From[0]
+	if peer.NamespaceSelector == nil || peer.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] != "kingres-system" || peer.PodSelector == nil {
+		t.Fatalf("%+v", peer)
+	}
+	// A selector that the user gave wins.
+	kc.Spec.NetworkPolicy.OperatorSelector = &v1.NetworkPeer{PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"x": "y"}}}
+	got := NetworkPolicy(kc, "kingres-system").Spec.Ingress[1].From[0]
+	if got.PodSelector.MatchLabels["x"] != "y" || got.NamespaceSelector != nil && got.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] != "kingres-system" {
+		t.Errorf("%+v", got)
+	}
+}

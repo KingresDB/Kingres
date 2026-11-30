@@ -74,6 +74,7 @@ spec:
             - manager
             - --leader-elect=true
             - --leader-election-namespace={{ .Release.Namespace }}
+            - --operator-namespace={{ .Release.Namespace }}
             - --watch-namespaces={{ join "," (uniq $watch | sortAlpha) }}
             - --metrics-bind-address=:8080
             - --health-probe-bind-address=:8081

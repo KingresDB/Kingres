@@ -18,6 +18,7 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     controller-gen.kubebuilder.io/version: v0.23.0
+    helm.sh/resource-policy: keep
   name: kingresclusters.db.kingresdb.com
 spec:
   group: db.kingresdb.com
@@ -1025,54 +1026,90 @@ metadata:
 rules:
   - apiGroups: ["db.kingresdb.com"]
     resources: ["kingresclusters"]
-    verbs: ["get", "list", "watch", "update", "patch"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["db.kingresdb.com"]
+    resources: ["kingresclusters"]
+    resourceNames: ["prod"]
+    verbs: ["update", "patch"]
   - apiGroups: ["db.kingresdb.com"]
     resources: ["kingresclusters/status"]
+    resourceNames: ["prod"]
     verbs: ["get", "update", "patch"]
   - apiGroups: ["db.kingresdb.com"]
     resources: ["kingresclusters/finalizers"]
+    resourceNames: ["prod"]
     verbs: ["update"]
-  # No delete: the finalizer of the resource leaves pods and claims in place (K4).
+  # No delete of a StatefulSet or a claim: the finalizer leaves pods and claims in place (K4).
   - apiGroups: ["apps"]
     resources: ["statefulsets"]
-    verbs: ["get", "list", "watch", "create", "update", "patch"]
-  # Delete only for the reasons of K4; no pods/exec; no pods/create.
+    verbs: ["get", "list", "watch", "create"]
+  - apiGroups: ["apps"]
+    resources: ["statefulsets"]
+    resourceNames: ["prod"]
+    verbs: ["update", "patch"]
+  # Read only: the operator deletes no pod and creates none in this version (an update run
+  # of phase 19 will need pods delete, and the chart will grant it then).
   - apiGroups: [""]
-    resources: ["pods"]
-    verbs: ["get", "list", "watch", "delete"]
+    resources: ["pods", "persistentvolumeclaims"]
+    verbs: ["get", "list", "watch"]
   - apiGroups: [""]
     resources: ["pods/log"]
     verbs: ["get"]
-  # Read only: the operator never creates, patches or deletes a claim (K4).
   - apiGroups: [""]
-    resources: ["persistentvolumeclaims"]
-    verbs: ["get", "list", "watch"]
+    resources: ["services"]
+    verbs: ["get", "list", "watch", "create"]
   - apiGroups: [""]
-    resources: ["services", "configmaps"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+    resources: ["services"]
+    resourceNames: ["kingres-hl","prod-client","prod-console"]
+    verbs: ["update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "list", "watch", "create"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["prod-ca","prod-formation-record"]
+    verbs: ["update"]
+  - apiGroups: [""]
+    resources: ["serviceaccounts"]
+    verbs: ["get", "list", "watch", "create"]
+  - apiGroups: [""]
+    resources: ["serviceaccounts"]
+    resourceNames: ["prod"]
+    verbs: ["update", "patch", "delete"]
   - apiGroups: ["policy"]
     resources: ["poddisruptionbudgets"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+    verbs: ["get", "list", "watch", "create"]
+  - apiGroups: ["policy"]
+    resources: ["poddisruptionbudgets"]
+    resourceNames: ["prod"]
+    verbs: ["update", "patch", "delete"]
   - apiGroups: ["networking.k8s.io"]
     resources: ["networkpolicies"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+    verbs: ["get", "list", "watch", "create"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    resourceNames: ["prod"]
+    verbs: ["update", "patch", "delete"]
   - apiGroups: ["networking.k8s.io"]
     resources: ["ingresses"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+    verbs: ["get", "list", "watch", "create"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["ingresses"]
+    resourceNames: ["kingres-hl","prod-client","prod-console"]
+    verbs: ["update", "patch", "delete"]
   # Secrets: by name only, no list and no watch. create cannot be limited by name.
-  # An empty resourceNames would mean every Secret, so the rule is not rendered
-  # for a namespace in which no cluster is listed.
   - apiGroups: [""]
     resources: ["secrets"]
-    resourceNames:
-      - "prodsecrets-admin-bootstrap"
-      - "prodsecrets-operator"
-      - "prodsecrets-formation"
-      - "prodsecrets-metrics"
-      - "prod-rest-tls"
-      - "prod-rest-ca"
-      - "prod-ca-bundle"
-    verbs: ["get", "update", "delete"]
+    resourceNames: ["mine","prod-ca-bundle","prod-rest-ca","prod-rest-tls","prodsecrets-admin-bootstrap","prodsecrets-formation","prodsecrets-metrics","prodsecrets-operator"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["prod-rest-ca","prod-rest-tls"]
+    verbs: ["update"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["prodsecrets-admin-bootstrap"]
+    verbs: ["delete"]
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["create"]
@@ -1095,54 +1132,90 @@ metadata:
 rules:
   - apiGroups: ["db.kingresdb.com"]
     resources: ["kingresclusters"]
-    verbs: ["get", "list", "watch", "update", "patch"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["db.kingresdb.com"]
+    resources: ["kingresclusters"]
+    resourceNames: ["test"]
+    verbs: ["update", "patch"]
   - apiGroups: ["db.kingresdb.com"]
     resources: ["kingresclusters/status"]
+    resourceNames: ["test"]
     verbs: ["get", "update", "patch"]
   - apiGroups: ["db.kingresdb.com"]
     resources: ["kingresclusters/finalizers"]
+    resourceNames: ["test"]
     verbs: ["update"]
-  # No delete: the finalizer of the resource leaves pods and claims in place (K4).
+  # No delete of a StatefulSet or a claim: the finalizer leaves pods and claims in place (K4).
   - apiGroups: ["apps"]
     resources: ["statefulsets"]
-    verbs: ["get", "list", "watch", "create", "update", "patch"]
-  # Delete only for the reasons of K4; no pods/exec; no pods/create.
+    verbs: ["get", "list", "watch", "create"]
+  - apiGroups: ["apps"]
+    resources: ["statefulsets"]
+    resourceNames: ["test"]
+    verbs: ["update", "patch"]
+  # Read only: the operator deletes no pod and creates none in this version (an update run
+  # of phase 19 will need pods delete, and the chart will grant it then).
   - apiGroups: [""]
-    resources: ["pods"]
-    verbs: ["get", "list", "watch", "delete"]
+    resources: ["pods", "persistentvolumeclaims"]
+    verbs: ["get", "list", "watch"]
   - apiGroups: [""]
     resources: ["pods/log"]
     verbs: ["get"]
-  # Read only: the operator never creates, patches or deletes a claim (K4).
   - apiGroups: [""]
-    resources: ["persistentvolumeclaims"]
-    verbs: ["get", "list", "watch"]
+    resources: ["services"]
+    verbs: ["get", "list", "watch", "create"]
   - apiGroups: [""]
-    resources: ["services", "configmaps"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+    resources: ["services"]
+    resourceNames: ["kingres-hl","test-client","test-console"]
+    verbs: ["update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "list", "watch", "create"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["test-ca","test-formation-record"]
+    verbs: ["update"]
+  - apiGroups: [""]
+    resources: ["serviceaccounts"]
+    verbs: ["get", "list", "watch", "create"]
+  - apiGroups: [""]
+    resources: ["serviceaccounts"]
+    resourceNames: ["test"]
+    verbs: ["update", "patch", "delete"]
   - apiGroups: ["policy"]
     resources: ["poddisruptionbudgets"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+    verbs: ["get", "list", "watch", "create"]
+  - apiGroups: ["policy"]
+    resources: ["poddisruptionbudgets"]
+    resourceNames: ["test"]
+    verbs: ["update", "patch", "delete"]
   - apiGroups: ["networking.k8s.io"]
     resources: ["networkpolicies"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+    verbs: ["get", "list", "watch", "create"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    resourceNames: ["test"]
+    verbs: ["update", "patch", "delete"]
   - apiGroups: ["networking.k8s.io"]
     resources: ["ingresses"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+    verbs: ["get", "list", "watch", "create"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["ingresses"]
+    resourceNames: ["kingres-hl","test-client","test-console"]
+    verbs: ["update", "patch", "delete"]
   # Secrets: by name only, no list and no watch. create cannot be limited by name.
-  # An empty resourceNames would mean every Secret, so the rule is not rendered
-  # for a namespace in which no cluster is listed.
   - apiGroups: [""]
     resources: ["secrets"]
-    resourceNames:
-      - "test-admin-bootstrap"
-      - "test-operator"
-      - "test-formation"
-      - "test-metrics"
-      - "test-rest-tls"
-      - "test-rest-ca"
-      - "test-ca-bundle"
-    verbs: ["get", "update", "delete"]
+    resourceNames: ["test-admin-bootstrap","test-ca-bundle","test-formation","test-metrics","test-operator","test-rest-ca","test-rest-tls"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["test-rest-ca","test-rest-tls"]
+    verbs: ["update"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["test-admin-bootstrap"]
+    verbs: ["delete"]
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["create"]
@@ -1163,55 +1236,17 @@ metadata:
     app.kubernetes.io/managed-by: "Helm"
     helm.sh/chart: "kingres-operator-0.3.0"
 rules:
-  - apiGroups: ["db.kingresdb.com"]
-    resources: ["kingresclusters"]
-    verbs: ["get", "list", "watch", "update", "patch"]
-  - apiGroups: ["db.kingresdb.com"]
-    resources: ["kingresclusters/status"]
-    verbs: ["get", "update", "patch"]
-  - apiGroups: ["db.kingresdb.com"]
-    resources: ["kingresclusters/finalizers"]
-    verbs: ["update"]
-  # No delete: the finalizer of the resource leaves pods and claims in place (K4).
-  - apiGroups: ["apps"]
-    resources: ["statefulsets"]
-    verbs: ["get", "list", "watch", "create", "update", "patch"]
-  # Delete only for the reasons of K4; no pods/exec; no pods/create.
-  - apiGroups: [""]
-    resources: ["pods"]
-    verbs: ["get", "list", "watch", "delete"]
-  - apiGroups: [""]
-    resources: ["pods/log"]
-    verbs: ["get"]
-  # Read only: the operator never creates, patches or deletes a claim (K4).
-  - apiGroups: [""]
-    resources: ["persistentvolumeclaims"]
-    verbs: ["get", "list", "watch"]
-  - apiGroups: [""]
-    resources: ["services", "configmaps"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-  - apiGroups: ["policy"]
-    resources: ["poddisruptionbudgets"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-  - apiGroups: ["networking.k8s.io"]
-    resources: ["networkpolicies"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-  - apiGroups: ["networking.k8s.io"]
-    resources: ["ingresses"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-  # Secrets: by name only, no list and no watch. create cannot be limited by name.
-  # An empty resourceNames would mean every Secret, so the rule is not rendered
-  # for a namespace in which no cluster is listed.
-  - apiGroups: [""]
-    resources: ["secrets"]
-    verbs: ["create"]
   - apiGroups: [""]
     resources: ["events"]
     verbs: ["create", "patch"]
   # Leader election.
   - apiGroups: ["coordination.k8s.io"]
     resources: ["leases"]
-    verbs: ["get", "create", "update"]
+    verbs: ["create"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    resourceNames: ["kingres-operator.db.kingresdb.com"]
+    verbs: ["get", "update"]
 ---
 # Source: kingres-operator/templates/rbac.yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -1326,6 +1361,7 @@ spec:
             - manager
             - --leader-elect=true
             - --leader-election-namespace=kingres-system
+            - --operator-namespace=kingres-system
             - --watch-namespaces=db,dbtest,kingres-system
             - --metrics-bind-address=:8080
             - --health-probe-bind-address=:8081
@@ -1363,3 +1399,7 @@ spec:
         - name: tmp
           emptyDir:
             sizeLimit: 64Mi
+---
+# Source: kingres-operator/templates/crd.yaml
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co

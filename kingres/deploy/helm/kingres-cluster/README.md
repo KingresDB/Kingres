@@ -6,6 +6,8 @@
 
 One pod is one KingresDB server (its primary and the standbys of other groups live inside it). The chart creates Kubernetes objects and nothing else: failover, fencing, standby building, membership and the settings of PostgreSQL stay in `kingresd` (ADR 0021). The chart never promotes, never restarts an instance and never deletes a pod or a volume claim.
 
+**Lowering `servers` is not guarded by a drain in this chart** (the chart alone cannot do it safely): drain and remove the server first, then lower `servers` by exactly one; `helm upgrade --set servers=N-1` removes the pod at once, and the volume claim stays. The operator drains first.
+
 ## What it creates
 
 | Object | Notes |

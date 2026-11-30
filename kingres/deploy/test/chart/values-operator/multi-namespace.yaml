@@ -5,6 +5,7 @@ managedClusters:
   - name: prod
     namespace: db
     secretPrefix: prodsecrets
+    tlsSecretName: mine
   - name: test
     namespace: dbtest
 ingress:
