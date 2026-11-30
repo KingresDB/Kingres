@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -58,7 +59,7 @@ func (a *KubeAdapter) Pod(ctx context.Context, name string) (formation.PodInfo, 
 	if err := a.Client.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: name}, &p); err != nil {
 		return formation.PodInfo{}, notFound(err)
 	}
-	info := formation.PodInfo{Name: name, UID: string(p.UID), Terminating: p.DeletionTimestamp != nil}
+	info := formation.PodInfo{Name: name, UID: string(p.UID), Terminating: p.DeletionTimestamp != nil, Age: time.Since(p.CreationTimestamp.Time)}
 	for _, o := range p.OwnerReferences {
 		if o.Kind == "StatefulSet" && o.Controller != nil && *o.Controller {
 			info.OwnerUID = string(o.UID)

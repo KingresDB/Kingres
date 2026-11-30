@@ -106,7 +106,16 @@ type PodInfo struct {
 	// Terminating is true while the pod is being deleted (deletionTimestamp set): its log and its
 	// certificate belong to a process that is going away, so nothing is read from it or sent to it.
 	Terminating bool
+	// Age is the time since the pod was created.
+	Age time.Duration
 }
+
+// PinGrace is how long after its creation a pod whose two pins differ is only waited for: a server
+// whose volume holds the certificate of a cluster it left shows that certificate over REST until it
+// has reset itself, while its log shows the new bootstrap certificate (found on kind, 10 to 20
+// seconds after the start of a re-added server). Nothing is sent to it meanwhile. A pod older than
+// this with differing pins is a PinMismatch for a person.
+const PinGrace = 2 * time.Minute
 
 // K8s is the small part of the Kubernetes API the formation uses.
 type K8s interface {
@@ -541,6 +550,9 @@ func (f *Former) addServer(ctx context.Context, leader int, bearer string, i int
 	}
 	pinB := NormalizePin(st.InternalFingerprint)
 	if pinA == "" || pinB == "" || pinA != pinB {
+		if pod, perr := f.K8s.Pod(ctx, f.podName(i)); perr == nil && pod.Age > 0 && pod.Age < PinGrace {
+			return fmt.Errorf("%w: the pins of %s differ (log %s, REST %s) and the pod is only %s old: the server may still be resetting itself", ErrNotReady, id, short(pinA), short(pinB), pod.Age.Round(time.Second))
+		}
 		return fmt.Errorf("server %s: %w (the log gives %s, the REST answer gives %s; the first 12 characters, a fingerprint is public)", id, ErrPinMismatch, short(pinA), short(pinB))
 	}
 	taskID, err := f.REST.AddServer(ctx, f.ServerID(leader), bearer, f.address(i), token, pinA)

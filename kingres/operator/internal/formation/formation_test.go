@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 // ---------------------------------------------------------------------------
@@ -423,5 +424,28 @@ func TestATerminatingPodIsWaitedForAndNothingIsReadFromIt(t *testing.T) {
 	delete(f.Terminating, "kdb-3")
 	if err := f.NewFormer(4).Run(context.Background()); err != nil {
 		t.Errorf("after the pod is gone: %v", err)
+	}
+}
+
+// A pod that is only seconds old and whose two pins differ is waited for (the server may still be
+// resetting itself: found on kind), and an older one is a PinMismatch. Nothing is sent either way.
+func TestDifferingPinsOfAYoungPodAreWaitedFor(t *testing.T) {
+	f := NewFake(4)
+	if err := f.NewFormer(3).Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	f.Pins["kdb-3.kingres-hl.db.svc"] = pin2
+	adds := f.Calls["addServer"]
+	f.PodAge = map[string]time.Duration{"kdb-3": 15 * time.Second}
+	err := f.NewFormer(4).Run(context.Background())
+	if !errors.Is(err, ErrNotReady) || errors.Is(err, ErrPinMismatch) {
+		t.Fatalf("a young pod: %v", err)
+	}
+	f.PodAge["kdb-3"] = PinGrace + time.Second
+	if err := f.NewFormer(4).Run(context.Background()); !errors.Is(err, ErrPinMismatch) {
+		t.Fatalf("an old pod: %v", err)
+	}
+	if f.Calls["addServer"] != adds {
+		t.Errorf("a join was sent although the pins differ")
 	}
 }

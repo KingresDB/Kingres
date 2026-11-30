@@ -76,6 +76,8 @@ type Fake struct {
 	JoinStays map[string]bool
 	// Terminating marks pods that are being deleted.
 	Terminating map[string]bool
+	// PodAge gives the age of a pod; a pod without an entry is an hour old.
+	PodAge map[string]time.Duration
 	// NothingToRebalance makes Drain answer as kingresd does for a cluster without distributed tables.
 	NothingToRebalance bool
 	// SecretFunc, when set, answers Secret for the names it knows (a test reads the Secrets of
@@ -162,7 +164,7 @@ func (f *Fake) Pod(_ context.Context, name string) (PodInfo, error) {
 	if f.Missing[name] {
 		return PodInfo{}, ErrNotFound
 	}
-	return PodInfo{Name: name, UID: "uid-" + name, OwnerUID: f.Owner[name], Terminating: f.Terminating[name]}, nil
+	return PodInfo{Name: name, UID: "uid-" + name, OwnerUID: f.Owner[name], Terminating: f.Terminating[name], Age: f.podAge(name)}, nil
 }
 func (f *Fake) PodLog(_ context.Context, name string) (string, error) {
 	if err := f.tick("log"); err != nil {
@@ -553,4 +555,11 @@ func (f *Fake) operatorPassword() string {
 		return f.OperatorPassword
 	}
 	return "operator-password-1"
+}
+
+func (f *Fake) podAge(name string) time.Duration {
+	if a, ok := f.PodAge[name]; ok {
+		return a
+	}
+	return time.Hour
 }

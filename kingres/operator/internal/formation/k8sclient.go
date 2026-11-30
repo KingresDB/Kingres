@@ -153,13 +153,14 @@ func (k *KubeClient) Pod(ctx context.Context, name string) (PodInfo, error) {
 				UID        string `json:"uid"`
 				Controller bool   `json:"controller"`
 			} `json:"ownerReferences"`
-			DeletionTimestamp *string `json:"deletionTimestamp"`
+			DeletionTimestamp *string   `json:"deletionTimestamp"`
+			CreationTimestamp time.Time `json:"creationTimestamp"`
 		} `json:"metadata"`
 	}
 	if err := json.Unmarshal(b, &o); err != nil {
 		return PodInfo{}, err
 	}
-	p := PodInfo{Name: name, UID: o.Metadata.UID, Terminating: o.Metadata.DeletionTimestamp != nil}
+	p := PodInfo{Name: name, UID: o.Metadata.UID, Terminating: o.Metadata.DeletionTimestamp != nil, Age: time.Since(o.Metadata.CreationTimestamp)}
 	for _, r := range o.Metadata.OwnerRefs {
 		if r.Kind == "StatefulSet" && r.Controller {
 			p.OwnerUID = r.UID
