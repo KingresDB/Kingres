@@ -171,6 +171,12 @@ func (r *Reconciler) converse(ctx context.Context, kc *v1.KingresCluster) (time.
 		}
 	}
 
+	// A formation that the record says is complete (adopted after a delete and a new resource, or a
+	// restart) is formed: a Formed condition left over from the time the pods did not exist must not stay
+	// (found on kind).
+	if kc.FormationComplete() && !meta.IsStatusConditionTrue(st.Conditions, v1.ConditionFormed) {
+		r.setCondition(kc, v1.ConditionFormed, metav1.ConditionTrue, "Formed", "the cluster is formed")
+	}
 	obs, err := r.observe(ctx, kc, cl)
 	if err != nil {
 		if reason, ok := blockedReason(err); ok && reason == v1.ReasonSecretNotReadable {

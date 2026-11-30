@@ -694,3 +694,17 @@ func TestScaleDownWaitsForAStandbyThatIsBeingBuilt(t *testing.T) {
 		t.Errorf("the scale-down did not go on: replicas %d", l.replicas())
 	}
 }
+
+// A Formed condition left over from the time when the pods did not exist (a resource made again over
+// the claims and the record of a deleted one) is made true once the record says the formation is
+// complete (found on kind: it stayed False/Waiting for ever).
+func TestFormedConditionFollowsACompleteFormationRecord(t *testing.T) {
+	l := formedCluster(t, 3, nil)
+	l.setStatus(func(s *v1.KingresClusterStatus) {
+		meta.SetStatusCondition(&s.Conditions, metav1.Condition{Type: v1.ConditionFormed, Status: metav1.ConditionFalse, Reason: "Waiting", Message: "not ready yet: pod kdb-0 does not exist"})
+	})
+	l.reconcile()
+	if c := cond(l.get(), v1.ConditionFormed); c == nil || c.Status != metav1.ConditionTrue {
+		t.Errorf("formed condition %+v", c)
+	}
+}
