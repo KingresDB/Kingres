@@ -36,6 +36,8 @@ type Router struct {
 
 var _ Remote = Router{}
 
+// local says whether the call is for this server. The own server is called through its agent in the same process, with no check of the leader and no fence header: the caller is a step
+// of the run on the leader, which the task engine fences, and the install is idempotent by request key (design, "Fencing of the upgrade calls"; review L2, decided 2026-12-01).
 func (r Router) local(server string) bool { return server == r.Self && r.Local != nil }
 
 // viaAgent runs a call of the agent as the HTTP layer would: the request is encoded as JSON, the answer decoded from JSON.
