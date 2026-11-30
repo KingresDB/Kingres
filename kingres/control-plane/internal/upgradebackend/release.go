@@ -12,6 +12,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/helperclient"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/internalapi"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/upgradepeer"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/upgradestore"
@@ -154,7 +155,7 @@ func sizeOfStored(st *upgradestore.Store, version string, major int, name string
 
 // Distribute makes sure that the server has the named files of the release and the signed files that the helper reads with them: it asks which are in the store of the server
 // and sends the others (a file that is there is not sent again: its transfer would be for nothing). A file in the store of the leader that is not the signed one is never sent.
-func Distribute(ctx context.Context, st *upgradestore.Store, peers upgradepeer.Remote, rel Release, server string, names []string) error {
+func Distribute(ctx context.Context, st *upgradestore.Store, peers upgradepeer.Remote, rel Release, server string, names []string, replace bool) error {
 	status, err := peers.Status(ctx, server, &upgradepeer.ReleaseRef{Version: rel.Version, Major: rel.Major}, "")
 	if err != nil {
 		return fmt.Errorf("server %s does not answer: %w", server, err)
@@ -168,7 +169,7 @@ func Distribute(ctx context.Context, st *upgradestore.Store, peers upgradepeer.R
 		return err
 	}
 	for _, n := range all {
-		if have[n] {
+		if have[n] && !replace {
 			continue
 		}
 		sum, size, err := hashOfStored(st, rel.Version, rel.Major, n)
@@ -179,11 +180,30 @@ func Distribute(ctx context.Context, st *upgradestore.Store, peers upgradepeer.R
 		if err != nil {
 			return err
 		}
-		_, err = peers.Receive(ctx, server, internalapi.UpgradeFrame{Version: rel.Version, Major: rel.Major, Name: n, Size: size, SHA256: hex.EncodeToString(sum[:])}, file)
+		_, err = peers.Receive(ctx, server, internalapi.UpgradeFrame{Version: rel.Version, Major: rel.Major, Name: n, Size: size, SHA256: hex.EncodeToString(sum[:]), Replace: replace}, file)
 		_ = file.Close()
 		if err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// DistributeAndVerify sends the server what it lacks and has its helper verify the set. A file that the helper finds damaged (E_HASH: a leftover of a failed copy, a disk fault)
+// is sent again with the order to replace it, once, and the set is verified again; a second refusal is the answer.
+func DistributeAndVerify(ctx context.Context, st *upgradestore.Store, peers upgradepeer.Remote, rel Release, server string, names []string) error {
+	req := upgradepeer.SetRequest{ReleaseRef: upgradepeer.ReleaseRef{Version: rel.Version, Major: rel.Major}, Names: names}
+	if err := Distribute(ctx, st, peers, rel, server, names, false); err != nil {
+		return err
+	}
+	_, err := peers.Verify(ctx, server, req)
+	var he *helperclient.Error
+	if !errors.As(err, &he) || he.Code != helperclient.CodeHash {
+		return err
+	}
+	if err := Distribute(ctx, st, peers, rel, server, names, true); err != nil {
+		return err
+	}
+	_, err = peers.Verify(ctx, server, req)
+	return err
 }

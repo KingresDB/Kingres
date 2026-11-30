@@ -449,3 +449,25 @@ func TestKeyStatesAreReadFromEveryHelper(t *testing.T) {
 		t.Errorf("%v", got)
 	}
 }
+
+// A file that the helper finds damaged on a server is sent again with the order to replace it, and the set is verified again; a second refusal ends the step.
+func TestADamagedFileOnAServerIsReplacedOnce(t *testing.T) {
+	f := newFx(t)
+	f.install()
+	r := newRemote("10.0.0.1")
+	fe := newFetcher(f, nil, r)
+	in := clusterupgrade.FetchInput{Version: "0.3.0", Major: 18, Servers: []clusterupgrade.Server{{ID: "10.0.0.1", Platform: "deb-amd64"}}}
+	r.verifyOnce["10.0.0.1"] = &helperclient.Error{Code: "E_HASH", Message: "damaged"}
+	if err := fe.VerifyOn(context.Background(), in, in.Servers[0]); err != nil {
+		t.Fatal(err)
+	}
+	if r.count("verify 10.0.0.1") != 2 || r.count("receive 10.0.0.1 "+debMain+" replace") != 1 {
+		t.Errorf("%v", r.calls)
+	}
+	// the helper refuses again: the answer is the refusal
+	r.verifyEr["10.0.0.1"] = &helperclient.Error{Code: "E_HASH", Message: "damaged"}
+	var he *helperclient.Error
+	if err := fe.VerifyOn(context.Background(), in, in.Servers[0]); !errors.As(err, &he) {
+		t.Errorf("%v", err)
+	}
+}

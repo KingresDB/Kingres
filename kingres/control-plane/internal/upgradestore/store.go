@@ -78,6 +78,9 @@ func (s *Store) Dir(version string, major int) (string, error) {
 
 func holdKey(version string, major int) string { return version + "-pg" + strconv.Itoa(major) }
 
+// Held says whether a fetch, a run or a receive holds the release now.
+func (s *Store) Held(version string, major int) bool { return s.isHeld(version, major) }
+
 // Hold marks a release as in use (a fetch is writing it, a run reads it) until the returned function is called. The janitor and Delete leave a held release alone.
 func (s *Store) Hold(version string, major int) func() {
 	k := holdKey(version, major)

@@ -192,7 +192,15 @@ func (a *Agent) Receive(_ context.Context, f internalapi.UpgradeFrame, body io.R
 	case err == nil:
 		return ReceiveResult{Skipped: true}, nil
 	case errors.Is(err, upgradestore.ErrHash):
-		return nil, refuse(http.StatusConflict, "file_differs", "A file of this name with another hash is in the store already.")
+		if !f.Replace {
+			return nil, refuse(http.StatusConflict, "file_differs", "A file of this name with another hash is in the store already.")
+		}
+		if a.Store.Held(f.Version, f.Major) {
+			return nil, refuse(http.StatusConflict, "release_in_use", "The release is in use on this server: the file cannot be replaced now.")
+		}
+		if err := a.Store.Remove(f.Version, f.Major, f.Name); err != nil {
+			return nil, refuse(http.StatusInternalServerError, "failed", "The damaged file could not be removed.")
+		}
 	case !errors.Is(err, fs.ErrNotExist):
 		return nil, refuse(http.StatusInternalServerError, "failed", "The store could not be read.")
 	}

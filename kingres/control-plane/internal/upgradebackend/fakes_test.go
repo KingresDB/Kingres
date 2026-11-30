@@ -87,11 +87,12 @@ func (f *fx) keys(context.Context) ([]upgradestore.Key, error) { return []upgrad
 // ---- the transport to the helpers
 
 type remote struct {
-	mu       sync.Mutex
-	calls    []string
-	servers  map[string]*srv
-	verifyEr map[string]error
-	instErr  map[string]error
+	mu         sync.Mutex
+	calls      []string
+	servers    map[string]*srv
+	verifyEr   map[string]error
+	verifyOnce map[string]error
+	instErr    map[string]error
 }
 
 type srv struct {
@@ -103,7 +104,7 @@ type srv struct {
 }
 
 func newRemote(ids ...string) *remote {
-	r := &remote{servers: map[string]*srv{}, verifyEr: map[string]error{}, instErr: map[string]error{}}
+	r := &remote{servers: map[string]*srv{}, verifyEr: map[string]error{}, verifyOnce: map[string]error{}, instErr: map[string]error{}}
 	for _, id := range ids {
 		r.servers[id] = &srv{files: map[string]bool{}, status: upgradepeer.StatusResult{Platform: "deb-amd64", HelperPresent: true, HelperVersion: "0.2.0", Installed: "kingres 0.2.0-1 pg18",
 			Space: upgradepeer.Space{FreeStore: 10 << 30, FreeOpt: 10 << 30, FreeData: 100 << 30, DataBytes: 1 << 30}}}
@@ -130,7 +131,11 @@ func (r *remote) count(prefix string) int {
 }
 
 func (r *remote) Receive(_ context.Context, server string, fr internalapi.UpgradeFrame, body io.Reader) (upgradepeer.ReceiveResult, error) {
-	r.log("receive %s %s", server, fr.Name)
+	if fr.Replace {
+		r.log("receive %s %s replace", server, fr.Name)
+	} else {
+		r.log("receive %s %s", server, fr.Name)
+	}
 	b, _ := io.ReadAll(body)
 	s := r.servers[server]
 	sum := sha256.Sum256(b)
@@ -145,6 +150,10 @@ func (r *remote) Receive(_ context.Context, server string, fr internalapi.Upgrad
 
 func (r *remote) Verify(_ context.Context, server string, q upgradepeer.SetRequest) (upgradepeer.HelperAnswer, error) {
 	r.log("verify %s %s", server, strings.Join(q.Names, ","))
+	if err := r.verifyOnce[server]; err != nil {
+		delete(r.verifyOnce, server)
+		return upgradepeer.HelperAnswer{}, err
+	}
 	return upgradepeer.HelperAnswer{}, r.verifyEr[server]
 }
 

@@ -21,6 +21,9 @@ type UpgradeFrame struct {
 	Size    int64  `json:"size"`
 	// SHA256 is the lower case hex of the hash the file must have.
 	SHA256 string `json:"sha256"`
+	// Replace says that a file of this name with another hash is to be replaced by this one (the leader sends it after the helper found the stored file damaged); without it a
+	// file with another hash is a conflict.
+	Replace bool `json:"replace,omitempty"`
 }
 
 // UpgradeIdle is how long a transfer of a release file may stand still before it is ended (the reads move the deadline of the connection, as for the streaming relay).

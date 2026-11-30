@@ -111,11 +111,7 @@ func (c *Cluster) Verify(ctx context.Context, s clusterupgrade.Server) error {
 	if err != nil {
 		return err
 	}
-	if err := Distribute(ctx, c.Store, c.Peers, rel, s.ID, s.Files); err != nil {
-		return err
-	}
-	_, err = c.Peers.Verify(ctx, s.ID, upgradepeer.SetRequest{ReleaseRef: upgradepeer.ReleaseRef{Version: rel.Version, Major: rel.Major}, Names: s.Files})
-	return err
+	return DistributeAndVerify(ctx, c.Store, c.Peers, rel, s.ID, s.Files)
 }
 
 // RestorePoint writes the restore point.

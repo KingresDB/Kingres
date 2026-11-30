@@ -144,9 +144,5 @@ func (f *Fetcher) VerifyOn(ctx context.Context, in clusterupgrade.FetchInput, s 
 	if err != nil {
 		return err
 	}
-	if err := Distribute(ctx, f.Store, f.Peers, rel, s.ID, names); err != nil {
-		return err
-	}
-	_, err = f.Peers.Verify(ctx, s.ID, upgradepeer.SetRequest{ReleaseRef: upgradepeer.ReleaseRef{Version: in.Version, Major: in.Major}, Names: names})
-	return err
+	return DistributeAndVerify(ctx, f.Store, f.Peers, rel, s.ID, names)
 }

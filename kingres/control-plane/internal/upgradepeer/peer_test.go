@@ -481,3 +481,31 @@ func TestTheLeaderSideReadsTheRefusalsOfTheHelperBack(t *testing.T) {
 		t.Errorf("the calls were %v", l.seen)
 	}
 }
+
+// A stored file with another hash is a conflict, unless the leader orders its replacement after the helper found it damaged; a release in use is not touched.
+func TestAFileWithAnotherHashIsReplacedOnlyOnOrder(t *testing.T) {
+	a, _ := newAgent(t)
+	ctx := context.Background()
+	put(t, a, pkg, "damaged")
+	good := []byte("the signed bytes")
+	f := frame(pkg, good)
+	if _, err := a.Receive(ctx, f, bytes.NewReader(good)); err == nil {
+		t.Fatal("replaced without the order")
+	} else if _, c := code(err); c != "file_differs" {
+		t.Errorf("%v", err)
+	}
+	f.Replace = true
+	release := a.Store.Hold("0.3.0", 18)
+	if _, err := a.Receive(ctx, f, bytes.NewReader(good)); err == nil {
+		t.Error("a file of a release in use was replaced")
+	} else if _, c := code(err); c != "release_in_use" {
+		t.Errorf("%v", err)
+	}
+	release()
+	if res, err := a.Receive(ctx, f, bytes.NewReader(good)); err != nil || res.(ReceiveResult).Skipped {
+		t.Fatalf("%v %v", res, err)
+	}
+	if err := a.Store.Verify("0.3.0", 18, pkg, sha256.Sum256(good)); err != nil {
+		t.Errorf("the stored file is not the signed one: %v", err)
+	}
+}
