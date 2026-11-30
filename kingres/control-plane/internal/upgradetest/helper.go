@@ -79,8 +79,8 @@ type Helper struct {
 	Socket, State, StandInState, StandInCalls, StandInFail string
 	// FreeFile holds the number of free bytes that the helper sees while it exists (SetFree, ClearFree).
 	FreeFile string
-	Manager                                                string
-	cmd                                                    *exec.Cmd
+	Manager  string
+	cmd      *exec.Cmd
 	// Client reaches the helper as kingresd does.
 	Client *helperclient.Client
 }
