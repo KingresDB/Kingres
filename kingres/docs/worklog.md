@@ -33,6 +33,12 @@ By the task numbers of [design/build-options-phase16.md](design/build-options-ph
 - **externalAuth in the role list** is read from pg_authid in a second statement after the role query, because pg_roles always masks the password and pg_authid is superuser-only. The connection of kingresd is the service role (a superuser), so the product sees it; a store opened with another role gets no answer and marks no role (nothing fails, nothing is widened, no hash is read: only names with a null verifier come back). A SECURITY DEFINER function was not chosen: it needs a migration, and the plan has none for phase 16.
 - The confirmation is the identifier of its text (`untrusted-language-v1`, `public-usage-language-v1`); the console shows the words.
 
+### Increment 9b, the parts the early reviews cleared (store, write path, tuple check, reject rendering)
+
+- `internal/secretstore`: the sealed store (design 4.3a A.1): the key (`O_EXCL`, 0600), two slots per secret with the slot kind in the associated data, the canonical tuple, staging that refuses an older or rival generation and a tuple change, promotion by a re-seal, tombstones, stale temp files removed first, `Password` that prints as [redacted]. Tests on Windows and, for the modes and the umask, on Linux (the Linux test binary run in WSL); mutants killed: older generation, tuple change, lost key, tombstone, slot kind. One equivalent mutant (an empty password is also refused by the character check).
+- `instance`: `bindDn` and `bindPasswordRef` only together, a filter must contain `$username`, `RenderHBAForBuildSecrets` writes the password of the active slot only when its authenticated tuple equals the tuple of the rule, and otherwise (missing, unreadable, another tuple, not writable) a reject line, never an empty password; the rest of the file is written.
+- **Not done yet:** the operations (set, delete, status, list, confirmation) and the contract members, activation and the catch-up, the reconcile loop, the TLS re-check and the role-name monitor, the CLI and console for them, the fetch of a slot between servers.
+
 ### Still open
 
 - Increment 9b (the stored LDAP bind password, the shared credential store, `ldapBindSecretStale`): not started; the design demands the early security review of 4.3 before its code merges.

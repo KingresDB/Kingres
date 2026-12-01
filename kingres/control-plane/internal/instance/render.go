@@ -111,6 +111,13 @@ func RenderHBAWithNodes(rules []HBARule, tlsRequired bool, nodes NodeTrust) (str
 // with the same type, databases, users and address (phase 16, section 4.1: the server does not start with the line, and a rule that is left out would
 // let a later rule admit the users). caps nil means that the build has every method (the validation of a request, which is not for one server).
 func RenderHBAForBuild(rules []HBARule, tlsRequired bool, nodes NodeTrust, caps *BuildOptions) (string, error) {
+	return RenderHBAForBuildSecrets(rules, tlsRequired, nodes, caps, nil)
+}
+
+// RenderHBAForBuildSecrets is RenderHBAForBuild for a server that holds stored bind passwords: res gives, for a reference, the canonical tuple and the password of the
+// ACTIVE slot of this server. A rule whose secret is missing, unreadable, of another tuple or not writable is written as a reject line for the same type, databases,
+// users and address, never with an empty or a placeholder password (design 4.3a A.2). res nil is the validation of a request: no password is written.
+func RenderHBAForBuildSecrets(rules []HBARule, tlsRequired bool, nodes NodeTrust, caps *BuildOptions, res SecretResolver) (string, error) {
 	if err := nodes.Validate(); err != nil {
 		return "", err
 	}
@@ -126,7 +133,17 @@ func RenderHBAForBuild(rules []HBARule, tlsRequired bool, nodes NodeTrust, caps 
 	// open connections as them over the unix socket without their password.
 	fmt.Fprintf(&sb, "local   all  all  peer map=%s\n", IdentMap)
 	for i, r := range rules {
-		line, err := renderRule(r, tlsRequired)
+		line, err := renderRuleWith(r, tlsRequired, res)
+		if errors.Is(err, errSecretUnavailable) {
+			as := r
+			as.Method, as.Options = "reject", nil
+			base, berr := renderRule(as, tlsRequired)
+			if berr != nil {
+				return "", fmt.Errorf("rule %d: %w", i+1, berr)
+			}
+			f := strings.Fields(base)
+			line, err = f[0]+" "+f[1]+" "+f[2]+" "+f[3]+" reject # kingresd: the stored bind password of this rule is not usable on this server", nil
+		}
 		if err != nil {
 			return "", fmt.Errorf("rule %d: %w", i+1, err)
 		}
@@ -141,6 +158,10 @@ func RenderHBAForBuild(rules []HBARule, tlsRequired bool, nodes NodeTrust, caps 
 }
 
 func renderRule(r HBARule, tlsRequired bool) (string, error) {
+	return renderRuleWith(r, tlsRequired, nil)
+}
+
+func renderRuleWith(r HBARule, tlsRequired bool, res SecretResolver) (string, error) {
 	if err := ruleType(r.Type, r.Method, tlsRequired); err != nil {
 		return "", err
 	}
@@ -169,7 +190,7 @@ func renderRule(r HBARule, tlsRequired bool) (string, error) {
 		}
 		addr = p.String() // canonical text, no zone, no surprises
 	}
-	opts, err := methodOptions(r.Method, r.Options)
+	opts, err := methodOptions(r.Method, r.Options, res)
 	if err != nil {
 		return "", err
 	}

@@ -4,10 +4,13 @@
 package instance
 
 import (
+	"errors"
 	"regexp"
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/secretstore"
 )
 
 // HBAOptions are the options of a rule whose method needs them (phase 16, section 4.1). Which members are valid depends on the method; renderRule refuses
@@ -26,6 +29,9 @@ type HBAOptions struct {
 	BaseDN          string
 	SearchAttribute string
 	SearchFilter    string
+	// BindDN and BindPasswordRef are the service account of a search and bind and the reference of its stored password (design 4.3a): only together, never one alone.
+	BindDN          string
+	BindPasswordRef string
 }
 
 // IsZero reports whether no option is set.
@@ -34,7 +40,7 @@ func (o *HBAOptions) IsZero() bool {
 		return true
 	}
 	return o.IncludeRealm == nil && o.KrbRealm == "" && o.Map == "" && o.Scheme == "" && len(o.Servers) == 0 && o.Port == 0 && !o.StartTLS &&
-		o.Prefix == "" && o.Suffix == "" && o.BaseDN == "" && o.SearchAttribute == "" && o.SearchFilter == ""
+		o.Prefix == "" && o.Suffix == "" && o.BaseDN == "" && o.SearchAttribute == "" && o.SearchFilter == "" && o.BindDN == "" && o.BindPasswordRef == ""
 }
 
 var (
@@ -65,12 +71,12 @@ func hbaValue(what, v string, allowEmpty bool) (string, error) {
 
 // methodOptions renders the options that follow the method on the line (with a leading space each), validated for the method. Methods without options
 // refuse any.
-func methodOptions(method string, o *HBAOptions) (string, error) {
+func methodOptions(method string, o *HBAOptions, res SecretResolver) (string, error) {
 	switch method {
 	case "gss":
 		return gssOptions(o)
 	case "ldap":
-		return ldapOptions(o)
+		return ldapOptions(o, res)
 	case "pam":
 		if !o.IsZero() {
 			return "", invalid("the method pam takes no options (the service is always %s)", PamService)
@@ -115,7 +121,7 @@ func gssOptions(o *HBAOptions) (string, error) {
 	return sb.String(), nil
 }
 
-func ldapOptions(o *HBAOptions) (string, error) {
+func ldapOptions(o *HBAOptions, res SecretResolver) (string, error) {
 	if o == nil {
 		return "", invalid("the method ldap needs its options (servers, and a simple bind or a search)")
 	}
@@ -151,8 +157,11 @@ func ldapOptions(o *HBAOptions) (string, error) {
 	if o.Port < 0 || o.Port > 65535 {
 		return "", invalid("port %d is out of range", o.Port)
 	}
+	if (o.BindDN == "") != (o.BindPasswordRef == "") {
+		return "", invalid("bindDn and bindPasswordRef are accepted only together")
+	}
 	simple := o.Prefix != "" || o.Suffix != ""
-	search := o.BaseDN != "" || o.SearchAttribute != "" || o.SearchFilter != ""
+	search := o.BaseDN != "" || o.SearchAttribute != "" || o.SearchFilter != "" || o.BindDN != ""
 	switch {
 	case simple && search:
 		return "", invalid("simple bind (prefix, suffix) and search and bind (baseDn, searchAttribute, searchFilter) cannot be mixed")
@@ -162,6 +171,8 @@ func ldapOptions(o *HBAOptions) (string, error) {
 		return "", invalid("search and bind needs baseDn")
 	case o.SearchAttribute != "" && o.SearchFilter != "":
 		return "", invalid("searchAttribute and searchFilter cannot be used together")
+	case o.SearchFilter != "" && !hasUsername(o.SearchFilter):
+		return "", invalid("searchFilter must contain $username at least once and at most %d times", maxUsernameInFilter)
 	}
 	var sb strings.Builder
 	sb.WriteString(` ldapserver="` + strings.Join(o.Servers, " ") + `"`)
@@ -206,6 +217,22 @@ func ldapOptions(o *HBAOptions) (string, error) {
 			return "", err
 		}
 	}
+	if o.BindDN != "" {
+		if err := add("ldapbinddn", "bindDn", o.BindDN); err != nil {
+			return "", err
+		}
+		if res != nil { // a real render: the password of the active slot, only when it is the secret of exactly this tuple
+			pw, err := res.password(o, scheme)
+			if err != nil {
+				return "", err
+			}
+			q, err := hbaValue("the bind password", pw, false)
+			if err != nil {
+				return "", errSecretUnavailable // a stored value that the file cannot carry is never written
+			}
+			sb.WriteString(" ldapbindpasswd=" + q)
+		}
+	}
 	return sb.String(), nil
 }
 
@@ -239,4 +266,33 @@ func ruleType(typ, method string, tlsRequired bool) error {
 		return invalid("unknown connection type %q", trunc(typ))
 	}
 	return nil
+}
+
+// SecretResolver gives, for a reference, the canonical tuple and the password of the active slot of this server (design 4.3a). An error means that there is no usable
+// secret here: missing, unreadable, or stale.
+type SecretResolver func(ref string) (tuple, password string, err error)
+
+// errSecretUnavailable makes the renderer write a reject line for the rule.
+var errSecretUnavailable = errors.New("the stored bind password is not usable on this server")
+
+// password returns the password for the rule, only when the secret of the reference is the secret of exactly this tuple (checked here on every server, from the
+// authenticated data of the sealed file, and not at the leader only).
+func (r SecretResolver) password(o *HBAOptions, scheme string) (string, error) {
+	tuple, pw, err := r(o.BindPasswordRef)
+	if err != nil || pw == "" {
+		return "", errSecretUnavailable
+	}
+	want, err := secretstore.Tuple{SecretID: o.BindPasswordRef, Servers: o.Servers, Scheme: scheme, Port: o.Port, StartTLS: o.StartTLS, BindDN: o.BindDN, BaseDN: o.BaseDN}.Canonical()
+	if err != nil || want != tuple {
+		return "", errSecretUnavailable
+	}
+	return pw, nil
+}
+
+// maxUsernameInFilter is the most that a search filter may name $username (design 4.3a A.6, finding F6).
+const maxUsernameInFilter = 8
+
+func hasUsername(filter string) bool {
+	n := strings.Count(filter, "$username")
+	return n >= 1 && n <= maxUsernameInFilter
 }
