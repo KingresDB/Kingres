@@ -32,7 +32,8 @@ func TestTheTextOfAKeyReadsBackAndFindsATypo(t *testing.T) {
 	// one character changed: the check does not match
 	body := strings.TrimPrefix(text, KindShared+":")
 	i := strings.IndexAny(body, "ABCDEFGH")
-	bad := KindShared + ":" + body[:i] + string(rune('A'+('H'-body[i]+1)%8)) + body[i+1:]
+	other := map[byte]byte{'A': 'B', 'B': 'C', 'C': 'D', 'D': 'E', 'E': 'F', 'F': 'G', 'G': 'H', 'H': 'A'}[body[i]]
+	bad := KindShared + ":" + body[:i] + string(rune(other)) + body[i+1:]
 	if bad == text {
 		t.Fatal("the test did not change the key")
 	}
