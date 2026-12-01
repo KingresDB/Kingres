@@ -28,7 +28,7 @@ import (
 //     administrator, kingresd gives the grant back to a role that has the marker, clears the marker, and never to a role that has none: a role that a superuser made,
 //     a role made by 0.2.0 that lost kingres_admin, a role whose grant an operator removed on purpose all stay as they are. The record is kept per server because
 //     the grant itself is not replicated: a server that never had the grant records nothing and so never makes one. A role that is a superuser, has REPLICATION or
-//     BYPASSRLS, or leads to a predefined role that reaches the server's files or programs (DangerousRolesSQL) does not get the grant back; that is reported, and the
+//     BYPASSRLS, or leads to a predefined role that reaches the server's files or programs (DangerousTargetSQL) does not get the grant back; that is reported, and the
 //     marker stays.
 
 // adminGrantMarker is the text kingresd adds to the comment of a role whose administration grant it suspended.
@@ -184,7 +184,7 @@ func reconcileOne(ctx context.Context, q roleQuerier, role string, admin, giveBa
 		return nil, nil // never a grant that kingresd did not take away
 	}
 	var dangerous bool
-	if err := q.QueryRow(ctx, DangerousRolesSQL, DangerousPredefinedRoles, role).Scan(&dangerous); err != nil {
+	if err := q.QueryRow(ctx, DangerousTargetSQL, DangerousPredefinedRoles, role).Scan(&dangerous); err != nil {
 		return nil, err
 	}
 	if dangerous {

@@ -349,17 +349,14 @@ func acquireWorkbench(role string) (release func(), ok bool) {
 	}, true
 }
 
-// dangerousRolesSQL says whether the current role has an attribute or a
-// membership that gives the operating system's file system or programs
-// (CP-05): a superuser, replication or BYPASSRLS attribute, or membership,
-// direct or indirect and inherited or not (SET ROLE can use it), in a
-// predefined role that reads or writes server files, runs programs or reads
-// the server log. A membership that has neither the INHERIT nor the SET option
-// (PostgreSQL 16 and later give the creator of a role that bare ADMIN membership)
-// cannot use the role and does not count: counting it locked the administrator
-// that created a role out of the workbench as soon as that role was given a
-// dangerous predefined role in SQL.
-const dangerousRolesSQL = cluster.DangerousRolesSQL
+// dangerousActorSQL says whether the role of a session (the current role when the name is null) is one that the workbench and the imports refuse (CP-05): it has,
+// or can become or inherit from a role that has, the SUPERUSER, REPLICATION or BYPASSRLS attribute or one of the predefined roles that reach server files or
+// programs. Only the memberships with the INHERIT or the SET option count (a bare ADMIN membership cannot be used by the session: counting it locked the
+// administrator that created a role out of the workbench as soon as that role was made dangerous in SQL). dangerousTargetSQL asks it of a role that a membership is
+// to be granted in: every membership counts there (see cluster.DangerousTargetSQL).
+const dangerousActorSQL = cluster.DangerousActorSQL
+
+const dangerousTargetSQL = cluster.DangerousTargetSQL
 
 // DangerousPredefinedRoles are the predefined roles that no cluster API grants
 // and whose members the workbench refuses.
@@ -368,7 +365,7 @@ var DangerousPredefinedRoles = cluster.DangerousPredefinedRoles
 // dangerousRole answers whether the role is one that the workbench and the imports refuse; an error means that the question could not be asked.
 func dangerousRole(ctx context.Context, conn *pgx.Conn) (bool, error) {
 	var bad bool
-	if err := conn.QueryRow(ctx, dangerousRolesSQL, DangerousPredefinedRoles, nil).Scan(&bad); err != nil {
+	if err := conn.QueryRow(ctx, dangerousActorSQL, DangerousPredefinedRoles, nil).Scan(&bad); err != nil {
 		return false, PGProblem(err)
 	}
 	return bad, nil
@@ -407,7 +404,7 @@ func memberOfRefusal(name string) string {
 // itself lead to a dangerous predefined role.
 func refuseDangerousTarget(ctx context.Context, x execer, name string) error {
 	var bad bool
-	if err := x.QueryRow(ctx, dangerousRolesSQL, DangerousPredefinedRoles, name).Scan(&bad); err != nil {
+	if err := x.QueryRow(ctx, dangerousTargetSQL, DangerousPredefinedRoles, name).Scan(&bad); err != nil {
 		return err
 	}
 	if bad {

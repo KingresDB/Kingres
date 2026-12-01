@@ -178,3 +178,58 @@ func TestIntegrationRefuseDangerousTargetFollowsTheChain(t *testing.T) {
 		}
 	}
 }
+
+// An administrator is not made dangerous by the roles below it: kingres_admin is a member of every role the API made (ADMIN, no INHERIT, no SET), and the creator of a
+// role is a member of it with the bare ADMIN option. A superuser who makes one of those roles REPLICATION or BYPASSRLS must not lock the administrators out of the
+// workbench and the imports (the check of a session follows INHERIT and SET only), while the same role is still refused as a target of a membership.
+func TestIntegrationAnAdministratorIsNotDangerousBecauseOfTheRolesBelow(t *testing.T) {
+	_, in := pgOps(t)
+	ctx := context.Background()
+	c := in.Connect(t, "postgres")
+	for _, s := range []string{
+		`CREATE ROLE kingres_admin NOLOGIN`, `CREATE ROLE boss LOGIN CREATEROLE`, `GRANT kingres_admin TO boss`,
+		`CREATE ROLE api1 LOGIN`, `GRANT api1 TO kingres_admin WITH ADMIN OPTION, INHERIT FALSE, SET FALSE`, // what createRole makes
+		`SET ROLE boss`, `CREATE ROLE bc LOGIN`, `RESET ROLE`, // boss has the bare ADMIN option on bc
+		`ALTER ROLE api1 REPLICATION`, `ALTER ROLE bc BYPASSRLS`,
+	} {
+		if _, err := c.Exec(ctx, s); err != nil {
+			t.Fatalf("%s: %v", s, err)
+		}
+	}
+	for _, who := range []string{"boss", "kingres_admin"} {
+		var bad bool
+		if err := c.QueryRow(ctx, dangerousActorSQL, DangerousPredefinedRoles, who).Scan(&bad); err != nil || bad {
+			t.Errorf("%s is dangerous as a session (%v, %v)", who, bad, err)
+		}
+	}
+	// the session itself: boss signed in, the check of the workbench and of the imports
+	bc, err := pgx.Connect(ctx, in.DSN("postgres"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = bc.Close(ctx) }()
+	if _, err := bc.Exec(ctx, `SET ROLE boss`); err != nil {
+		t.Fatal(err)
+	}
+	if bad, err := dangerousRole(ctx, bc); err != nil || bad {
+		t.Errorf("the workbench refuses the administrator: %v %v", bad, err)
+	}
+	// as a target the two roles are refused
+	for _, r := range []string{"api1", "bc"} {
+		if err := refuseDangerousTarget(ctx, c, r); err == nil {
+			t.Errorf("%s is not refused as a target", r)
+		}
+	}
+	// (the administrator is refused as a target as well, by design: the members of a role inherit its ADMIN option on bc, so one of them could grant bc to himself)
+	// and a role that can really become a REPLICATION role is dangerous as a session
+	if _, err := c.Exec(ctx, `CREATE ROLE can_become LOGIN`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Exec(ctx, `GRANT api1 TO can_become WITH SET TRUE`); err != nil {
+		t.Fatal(err)
+	}
+	var bad bool
+	if err := c.QueryRow(ctx, dangerousActorSQL, DangerousPredefinedRoles, "can_become").Scan(&bad); err != nil || !bad {
+		t.Errorf("a role that can SET ROLE to a REPLICATION role is not dangerous (%v, %v)", bad, err)
+	}
+}
