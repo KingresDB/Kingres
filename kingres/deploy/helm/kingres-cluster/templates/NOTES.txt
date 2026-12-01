@@ -34,6 +34,8 @@ A snapshot of the volumes is not a backup of a cluster of several groups.
 Volume claims are never deleted by this chart; helm uninstall leaves them and the Secrets.
 {{- if .Values.ingress.console.enabled }}
 The console Ingress is a hook created after the formation; helm uninstall does not remove it: delete it with kubectl.
+{{- else }}
+The console Ingress is off. An Ingress that an earlier install or upgrade of this release made is a hook that Helm does not track; the formation Job of this upgrade removes it (check: kubectl get ingress).
 {{- end }}
 {{- if not .Values.networkPolicy.enabled }}
 WARNING: the network policy is off; only the setup token and TLS guard the pods.

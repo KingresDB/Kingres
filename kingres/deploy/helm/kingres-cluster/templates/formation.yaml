@@ -55,6 +55,10 @@ data:
         "formationKey" (printf "%s-formation" $prefix)
         "restTls" (include "kingres.tlsSecret" .))
       "formationRecord" (printf "%s-formation-record" $name) }}
+    {{- /* A release that does not publish the console: the Ingress that an earlier upgrade made as a hook is not tracked by Helm, so the Job removes it by name (and only if it carries this release's labels and a hook annotation) */ -}}
+    {{- if not .Values.ingress.console.enabled }}
+    {{- $_ := set $cfg "removeConsoleIngress" (dict "ingress" (printf "%s-console" $name) "middleware" (printf "%s-console-allow" $name) "release" .Release.Name) }}
+    {{- end }}
     {{- $cfg | toPrettyJson | nindent 4 }}
 ---
 apiVersion: v1
@@ -92,6 +96,19 @@ rules:
     resources: ["statefulsets"]
     resourceNames: [{{ $name | quote }}]
     verbs: ["get"]
+  {{- if not .Values.ingress.console.enabled }}
+  # Only while the console Ingress is off: the Job removes the Ingress (and the Middleware of the preset
+  # traefik) that an earlier upgrade of this release made as hooks, which Helm does not track. get and
+  # delete of exactly these two names, nothing more.
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["ingresses"]
+    resourceNames: [{{ printf "%s-console" $name | quote }}]
+    verbs: ["get", "delete"]
+  - apiGroups: ["traefik.io"]
+    resources: ["middlewares"]
+    resourceNames: [{{ printf "%s-console-allow" $name | quote }}]
+    verbs: ["get", "delete"]
+  {{- end }}
   - apiGroups: [""]
     resources: ["secrets"]
     resourceNames:

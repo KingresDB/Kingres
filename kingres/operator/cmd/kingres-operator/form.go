@@ -49,6 +49,14 @@ func runForm(args []string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "form:", err)
 		return 1
 	}
+	// A release that switched the console Ingress off: the Ingress that its hook made is not tracked by Helm and
+	// would stay published, so it is removed first (nothing else is touched).
+	if removed, err := kube.RemoveConsoleIngress(ctx); err != nil {
+		fmt.Fprintln(stderr, "form:", err)
+		return 1
+	} else if len(removed) > 0 {
+		fmt.Fprintln(stderr, "form: removed", removed, "(ingress.console.enabled is false)")
+	}
 	// The CA of the REST certificate is in the Secret of the certificate (ca.crt).
 	tlsSecret, err := kube.Secret(ctx, cfg.Secrets.RestTLS)
 	if err != nil {

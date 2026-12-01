@@ -273,3 +273,58 @@ func (k *KubeClient) UpdateRecord(ctx context.Context, r Record) error {
 }
 
 var _ K8s = (*KubeClient)(nil)
+
+// RemoveHookObject deletes the object that an earlier install or upgrade of the release made as a Helm
+// hook, by name, and only when it carries the labels of this release (app.kubernetes.io/instance and
+// managed-by Helm) and the annotation of a hook: an object of the same name that somebody else made is
+// never deleted. A missing object, or an API that the cluster does not serve, is done. The role of the Job
+// grants get and delete of these two names and nothing else. It reports whether something was deleted.
+func (k *KubeClient) RemoveHookObject(ctx context.Context, collection, name, release string) (bool, error) {
+	path := collection + "/" + url.PathEscape(name)
+	b, err := k.do(ctx, http.MethodGet, path, nil)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var o struct {
+		Metadata struct {
+			Labels      map[string]string `json:"labels"`
+			Annotations map[string]string `json:"annotations"`
+		} `json:"metadata"`
+	}
+	if err := json.Unmarshal(b, &o); err != nil {
+		return false, err
+	}
+	if o.Metadata.Labels["app.kubernetes.io/instance"] != release || o.Metadata.Labels["app.kubernetes.io/managed-by"] != "Helm" || o.Metadata.Annotations["helm.sh/hook"] == "" {
+		return false, nil
+	}
+	if _, err := k.do(ctx, http.MethodDelete, path, nil); err != nil && !errors.Is(err, ErrNotFound) {
+		return false, err
+	}
+	return true, nil
+}
+
+// RemoveConsoleIngress removes the console Ingress and the Middleware of the preset traefik that the
+// chart made as hooks (see RemoveHookObject), for a release whose ingress.console.enabled is false.
+func (k *KubeClient) RemoveConsoleIngress(ctx context.Context) (removed []string, err error) {
+	r := k.Cfg.RemoveConsoleIngress
+	if r == nil {
+		return nil, nil
+	}
+	ns := url.PathEscape(k.Cfg.Namespace)
+	for _, o := range []struct{ kind, collection, name string }{
+		{"Ingress", "/apis/networking.k8s.io/v1/namespaces/" + ns + "/ingresses", r.Ingress},
+		{"Middleware", "/apis/traefik.io/v1alpha1/namespaces/" + ns + "/middlewares", r.Middleware},
+	} {
+		done, err := k.RemoveHookObject(ctx, o.collection, o.name, r.Release)
+		if err != nil {
+			return removed, fmt.Errorf("removing the %s %s: %w", o.kind, o.name, err)
+		}
+		if done {
+			removed = append(removed, o.kind+" "+o.name)
+		}
+	}
+	return removed, nil
+}

@@ -150,3 +150,60 @@ func TestKubeClientErrorsAreNotSecrets(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 }
+
+// The Job removes the console Ingress and the Middleware that a hook of this release made, by name, and
+// never an object that somebody else made under the same name (review 3, M3).
+func TestRemoveConsoleIngressOnlyWhatTheReleaseMade(t *testing.T) {
+	type obj struct{ labels, annotations map[string]string }
+	mine := map[string]string{"app.kubernetes.io/instance": "rel", "app.kubernetes.io/managed-by": "Helm"}
+	hook := map[string]string{"helm.sh/hook": "post-install,post-upgrade"}
+	store := map[string]obj{
+		"/apis/networking.k8s.io/v1/namespaces/db/ingresses/rel-console":        {mine, hook},
+		"/apis/traefik.io/v1alpha1/namespaces/db/middlewares/rel-console-allow": {mine, hook},
+	}
+	var deleted []string
+	k := newKube(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		o, ok := store[r.URL.Path]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		switch r.Method {
+		case http.MethodGet:
+			json.NewEncoder(w).Encode(map[string]any{"metadata": map[string]any{"labels": o.labels, "annotations": o.annotations}})
+		case http.MethodDelete:
+			deleted = append(deleted, r.URL.Path)
+			delete(store, r.URL.Path)
+			io.WriteString(w, `{}`)
+		}
+	}))
+	k.Cfg.Namespace = "db"
+	if k.Cfg.RemoveConsoleIngress != nil {
+		t.Fatal("setup")
+	}
+	if got, err := k.RemoveConsoleIngress(context.Background()); err != nil || got != nil {
+		t.Fatalf("with nothing to remove: %v %v", got, err)
+	}
+	k.Cfg.RemoveConsoleIngress = &RemoveConsoleIngress{Ingress: "rel-console", Middleware: "rel-console-allow", Release: "rel"}
+	got, err := k.RemoveConsoleIngress(context.Background())
+	if err != nil || len(got) != 2 || len(deleted) != 2 {
+		t.Fatalf("removed %v deleted %v err %v", got, deleted, err)
+	}
+	// Again: nothing is left, nothing fails.
+	if got, err := k.RemoveConsoleIngress(context.Background()); err != nil || len(got) != 0 {
+		t.Errorf("a second run: %v %v", got, err)
+	}
+	// An Ingress of the same name that another release or a person made is left alone.
+	for name, o := range map[string]obj{
+		"another release": {map[string]string{"app.kubernetes.io/instance": "other", "app.kubernetes.io/managed-by": "Helm"}, hook},
+		"not a hook":      {mine, nil},
+		"not Helm":        {map[string]string{"app.kubernetes.io/instance": "rel"}, hook},
+		"by hand":         {nil, nil},
+	} {
+		deleted = nil
+		store["/apis/networking.k8s.io/v1/namespaces/db/ingresses/rel-console"] = o
+		if got, err := k.RemoveConsoleIngress(context.Background()); err != nil || len(got) != 0 || len(deleted) != 0 {
+			t.Errorf("%s: removed %v deleted %v err %v", name, got, deleted, err)
+		}
+	}
+}

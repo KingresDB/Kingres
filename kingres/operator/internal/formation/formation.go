@@ -61,6 +61,17 @@ type Config struct {
 		RestTLS        string `json:"restTls"`
 	} `json:"secrets"`
 	FormationRecord string `json:"formationRecord"`
+	// RemoveConsoleIngress is set by the chart when ingress.console.enabled is false: the Ingress (and the
+	// Middleware of the preset traefik) that an earlier install or upgrade of the release made as hooks, which
+	// Helm does not track, is deleted by name. Nil: nothing to remove.
+	RemoveConsoleIngress *RemoveConsoleIngress `json:"removeConsoleIngress,omitempty"`
+}
+
+// RemoveConsoleIngress names what the Job may remove: objects of this release only.
+type RemoveConsoleIngress struct {
+	Ingress    string `json:"ingress"`
+	Middleware string `json:"middleware"`
+	Release    string `json:"release"`
 }
 
 // Phases of the formation record (design 13.4).
