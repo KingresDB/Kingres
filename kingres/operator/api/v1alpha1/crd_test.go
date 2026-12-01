@@ -238,6 +238,18 @@ func TestCRDRules(t *testing.T) {
 		{"ingress annotation: the source restriction", minimal, func(m map[string]any) {
 			spec(m)["services"] = map[string]any{"console": map[string]any{"ingress": map[string]any{"enabled": true, "allowedSourceRanges": []any{"192.0.2.0/24"}, "trustedProxyRanges": []any{"10.0.0.0/8"}, "annotations": map[string]any{"traefik.ingress.kubernetes.io/router.middlewares": "x@kubernetescrd"}}}}
 		}, "snippet"},
+		{"ingress annotation: the redirect", minimal, func(m map[string]any) {
+			spec(m)["services"] = map[string]any{"console": map[string]any{"ingress": map[string]any{"enabled": true, "preset": "nginx", "allowedSourceRanges": []any{"192.0.2.0/24"}, "trustedProxyRanges": []any{"10.0.0.0/8"}, "annotations": map[string]any{"nginx.ingress.kubernetes.io/ssl-redirect": "false"}}}}
+		}, "snippet"},
+		{"ingress annotation: the entry points", minimal, func(m map[string]any) {
+			spec(m)["services"] = map[string]any{"console": map[string]any{"ingress": map[string]any{"enabled": true, "preset": "traefik", "allowedSourceRanges": []any{"192.0.2.0/24"}, "trustedProxyRanges": []any{"10.0.0.0/8"}, "annotations": map[string]any{"traefik.ingress.kubernetes.io/router.entrypoints": "web"}}}}
+		}, "snippet"},
+		{"ingress annotation: the router tls options", minimal, func(m map[string]any) {
+			spec(m)["services"] = map[string]any{"console": map[string]any{"ingress": map[string]any{"enabled": true, "preset": "traefik", "allowedSourceRanges": []any{"192.0.2.0/24"}, "trustedProxyRanges": []any{"10.0.0.0/8"}, "annotations": map[string]any{"traefik.ingress.kubernetes.io/router.tls.options": "x"}}}}
+		}, "snippet"},
+		{"ingress with a proxy range that is no CIDR", minimal, func(m map[string]any) {
+			spec(m)["services"] = map[string]any{"console": map[string]any{"ingress": map[string]any{"enabled": true, "preset": "nginx", "allowedSourceRanges": []any{"192.0.2.0/24"}, "trustedProxyRanges": []any{"10.0.0.1"}}}}
+		}, "CIDR"},
 		{"ingress annotation: an ordinary one", minimal, func(m map[string]any) {
 			spec(m)["services"] = map[string]any{"console": map[string]any{"ingress": map[string]any{"enabled": true, "allowedSourceRanges": []any{"192.0.2.0/24"}, "trustedProxyRanges": []any{"10.0.0.0/8"}, "preset": "nginx", "annotations": map[string]any{"cert-manager.io/cluster-issuer": "x", "traefik.ingress.kubernetes.io/service.serverstransport": "t@kubernetescrd"}}}}
 		}, ""},

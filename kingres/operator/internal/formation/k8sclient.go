@@ -307,7 +307,8 @@ func (k *KubeClient) RemoveHookObject(ctx context.Context, collection, name, rel
 }
 
 // RemoveConsoleIngress removes the console Ingress and the Middleware of the preset traefik that the
-// chart made as hooks (see RemoveHookObject), for a release whose ingress.console.enabled is false.
+// chart made as hooks (see RemoveHookObject): both for a release whose ingress.console.enabled is false, the Middleware
+// alone (the name of the Ingress is empty) for a release that left the preset traefik.
 func (k *KubeClient) RemoveConsoleIngress(ctx context.Context) (removed []string, err error) {
 	r := k.Cfg.RemoveConsoleIngress
 	if r == nil {
@@ -318,6 +319,9 @@ func (k *KubeClient) RemoveConsoleIngress(ctx context.Context) (removed []string
 		{"Ingress", "/apis/networking.k8s.io/v1/namespaces/" + ns + "/ingresses", r.Ingress},
 		{"Middleware", "/apis/traefik.io/v1alpha1/namespaces/" + ns + "/middlewares", r.Middleware},
 	} {
+		if o.name == "" {
+			continue // not asked for
+		}
 		done, err := k.RemoveHookObject(ctx, o.collection, o.name, r.Release)
 		if err != nil {
 			return removed, fmt.Errorf("removing the %s %s: %w", o.kind, o.name, err)

@@ -81,3 +81,7 @@ kubectl -n db patch kingresclusters.db.kingresdb.com prod --type=merge -p '{"met
 ```
 
 The operator does not finish a cleanup by itself when a delete is forbidden: that would leave a running cluster that nothing manages. It keeps the finalizer and says so in an event.
+
+## Known limits
+
+Drift is found by a hash of what the operator wants, not by comparing the live object; the metrics and health ports are plain HTTP without authentication and the operator pod has no NetworkPolicy of its own; a replacement of its CA has no overlap; the previous password is dropped only when every server is live; its rights inside a namespace stay wide where Kubernetes cannot name them. The list, with the NetworkPolicy to add for the operator pod, is "Known limits of the first version" in [docs/guide/kubernetes.md](../docs/guide/kubernetes.md).

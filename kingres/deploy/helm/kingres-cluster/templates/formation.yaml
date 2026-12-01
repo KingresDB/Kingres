@@ -58,6 +58,9 @@ data:
     {{- /* A release that does not publish the console: the Ingress that an earlier upgrade made as a hook is not tracked by Helm, so the Job removes it by name (and only if it carries this release's labels and a hook annotation) */ -}}
     {{- if not .Values.ingress.console.enabled }}
     {{- $_ := set $cfg "removeConsoleIngress" (dict "ingress" (printf "%s-console" $name) "middleware" (printf "%s-console-allow" $name) "release" .Release.Name) }}
+    {{- else if ne .Values.ingress.console.preset "traefik" }}
+    {{- /* a Middleware left by an earlier release with the preset traefik */ -}}
+    {{- $_ := set $cfg "removeConsoleIngress" (dict "middleware" (printf "%s-console-allow" $name) "release" .Release.Name) }}
     {{- end }}
     {{- $cfg | toPrettyJson | nindent 4 }}
 ---
@@ -104,6 +107,10 @@ rules:
     resources: ["ingresses"]
     resourceNames: [{{ printf "%s-console" $name | quote }}]
     verbs: ["get", "delete"]
+  {{- end }}
+  {{- if or (not .Values.ingress.console.enabled) (ne .Values.ingress.console.preset "traefik") }}
+  # While the Ingress is off or the preset is not traefik: a Middleware that an earlier release with the
+  # preset traefik left (get and delete of that one name).
   - apiGroups: ["traefik.io"]
     resources: ["middlewares"]
     resourceNames: [{{ printf "%s-console-allow" $name | quote }}]

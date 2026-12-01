@@ -645,7 +645,10 @@ spec:
                                 && !(k.lowerAscii() in ['nginx.ingress.kubernetes.io/backend-protocol',
                                 'nginx.ingress.kubernetes.io/ssl-passthrough', 'nginx.ingress.kubernetes.io/whitelist-source-range',
                                 'nginx.ingress.kubernetes.io/allowlist-source-range',
-                                'traefik.ingress.kubernetes.io/router.middlewares'])
+                                'nginx.ingress.kubernetes.io/ssl-redirect', 'nginx.ingress.kubernetes.io/force-ssl-redirect',
+                                'traefik.ingress.kubernetes.io/router.middlewares',
+                                'traefik.ingress.kubernetes.io/router.entrypoints',
+                                'traefik.ingress.kubernetes.io/router.tls']) && !k.lowerAscii().startsWith('traefik.ingress.kubernetes.io/router.tls.')
                                 && !(k.lowerAscii().startsWith('traefik.ingress.kubernetes.io/service.')
                                 && k.lowerAscii() != 'traefik.ingress.kubernetes.io/service.serverstransport'))
                           className:
@@ -696,6 +699,9 @@ spec:
                               maxLength: 64
                               type: string
                               x-kubernetes-validations:
+                              - message: trustedProxyRanges must be networks in CIDR
+                                  form, for example 10.42.0.0/16
+                                rule: isCIDR(self)
                               - message: 'trustedProxyRanges may not be wider than
                                   /8 (IPv4) or /32 (IPv6), and never 0.0.0.0/0 or
                                   ::/0: name the network of the controller pods'

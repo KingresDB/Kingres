@@ -255,6 +255,11 @@ func TestRefusals(t *testing.T) {
 		{"ingress without trusted proxies", "ingress-nginx.yaml", []string{"--set", "ingress.console.trustedProxyRanges=null"}, "trustedProxyRanges"},
 		{"ingress with every proxy trusted", "ingress-nginx.yaml", []string{"--set", "ingress.console.trustedProxyRanges={0.0.0.0/0}"}, "0.0.0.0/0"},
 		{"generic preset without the acknowledgement", "ingress-generic.yaml", []string{"--set", "ingress.console.sourceRangesEnforcedExternally=false"}, "enforces no source range"},
+		{"ingress annotation: the redirect", "ingress-nginx.yaml", []string{"--set-json", `ingress.console.annotations={"nginx.ingress.kubernetes.io/ssl-redirect":"false"}`}, "plain HTTP"},
+		{"ingress annotation: the entry points", "ingress-traefik.yaml", []string{"--set-json", `ingress.console.annotations={"traefik.ingress.kubernetes.io/router.entrypoints":"web"}`}, "plain HTTP"},
+		{"ingress annotation: the router tls options", "ingress-traefik.yaml", []string{"--set-json", `ingress.console.annotations={"traefik.ingress.kubernetes.io/router.tls.options":"x"}`}, "plain HTTP"},
+		{"a trusted proxy that is no CIDR", "ingress-nginx.yaml", []string{"--set", "ingress.console.trustedProxyRanges={10.0.0.1}"}, "CIDR"},
+		{"a trusted proxy that is a name", "ingress-nginx.yaml", []string{"--set", "ingress.console.trustedProxyRanges={ingress.example.com/16}"}, "CIDR"},
 		{"ingress annotation: a snippet", "ingress-nginx.yaml", []string{"--set-json", `ingress.console.annotations={"nginx.ingress.kubernetes.io/configuration-snippet":"x"}`}, "snippet"},
 		{"ingress annotation: server snippet of another controller", "ingress-nginx.yaml", []string{"--set-json", `ingress.console.annotations={"example.com/my-Server-Snippet":"x"}`}, "snippet"},
 		{"ingress annotation: the check of the backend off", "ingress-nginx.yaml", []string{"--set-json", `ingress.console.annotations={"nginx.ingress.kubernetes.io/proxy-ssl-verify":"off"}`}, "preset"},
@@ -990,12 +995,25 @@ func TestFormationJobRemovesTheConsoleIngressOnlyWhenItIsOff(t *testing.T) {
 	}
 	on := mustRender(t, "ingress-nginx.yaml")
 	ing, mw = rules(on)
-	if len(ing) != 0 || len(mw) != 0 {
-		t.Errorf("the Job may delete an Ingress while the Ingress is on: %v %v", ing, mw)
+	if len(ing) != 0 {
+		t.Errorf("the Job may delete an Ingress while the Ingress is on: %v", ing)
+	}
+	// A release that left the preset traefik: only the Middleware may go (review 4, N-L5).
+	if len(mw) != 1 || fmt.Sprint(at(mw[0].(map[string]any), "resourceNames")) != "[rel-console-allow]" {
+		t.Errorf("the rule for a stale Middleware with the preset nginx: %v", mw)
+	}
+	tr := mustRender(t, "ingress-traefik.yaml")
+	if ing, mw = rules(tr); len(ing) != 0 || len(mw) != 0 {
+		t.Errorf("the Job may delete something while the preset is traefik: %v %v", ing, mw)
 	}
 	for _, d := range find(on, "ConfigMap") {
+		if s := str(d, "data", "formation.json"); strings.Contains(s, "removeConsoleIngress") && (strings.Contains(s, `"ingress"`) || !strings.Contains(s, `"middleware": "rel-console-allow"`)) {
+			t.Errorf("with the preset nginx only the stale Middleware may be asked for: %s", s)
+		}
+	}
+	for _, d := range find(tr, "ConfigMap") {
 		if strings.Contains(str(d, "data", "formation.json"), "removeConsoleIngress") {
-			t.Errorf("removeConsoleIngress while the Ingress is on")
+			t.Errorf("removeConsoleIngress while the preset is traefik")
 		}
 	}
 }

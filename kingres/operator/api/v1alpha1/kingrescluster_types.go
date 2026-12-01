@@ -296,6 +296,7 @@ type IngressSpec struct {
 	// are refused.
 	// +kubebuilder:validation:MaxItems=16
 	// +kubebuilder:validation:items:MaxLength=64
+	// +kubebuilder:validation:items:XValidation:rule="isCIDR(self)",message="trustedProxyRanges must be networks in CIDR form, for example 10.42.0.0/16"
 	// +kubebuilder:validation:items:XValidation:rule="size(self.split('/')) != 2 || int(self.split('/')[1]) >= (self.contains(':') ? 32 : 8)",message="trustedProxyRanges may not be wider than /8 (IPv4) or /32 (IPv6), and never 0.0.0.0/0 or ::/0: name the network of the controller pods"
 	// +optional
 	TrustedProxyRanges []string `json:"trustedProxyRanges,omitempty"`
@@ -307,7 +308,7 @@ type IngressSpec struct {
 	// traefik.ingress.kubernetes.io/service. go to the console Service instead, because Traefik reads them
 	// from the Service (the servers transport of the preset traefik is the one that may be given).
 	// +kubebuilder:validation:MaxProperties=32
-	// +kubebuilder:validation:XValidation:rule="self.all(k, !k.lowerAscii().contains('snippet') && !k.lowerAscii().startsWith('nginx.ingress.kubernetes.io/proxy-ssl-') && !k.lowerAscii().startsWith('nginx.ingress.kubernetes.io/session-cookie-') && !k.lowerAscii().startsWith('nginx.ingress.kubernetes.io/affinity') && !(k.lowerAscii() in ['nginx.ingress.kubernetes.io/backend-protocol', 'nginx.ingress.kubernetes.io/ssl-passthrough', 'nginx.ingress.kubernetes.io/whitelist-source-range', 'nginx.ingress.kubernetes.io/allowlist-source-range', 'traefik.ingress.kubernetes.io/router.middlewares']) && !(k.lowerAscii().startsWith('traefik.ingress.kubernetes.io/service.') && k.lowerAscii() != 'traefik.ingress.kubernetes.io/service.serverstransport'))",message="an annotation of the console Ingress may not be a snippet, may not set what the preset sets, and may not touch the check of the backend or the restriction of the source"
+	// +kubebuilder:validation:XValidation:rule="self.all(k, !k.lowerAscii().contains('snippet') && !k.lowerAscii().startsWith('nginx.ingress.kubernetes.io/proxy-ssl-') && !k.lowerAscii().startsWith('nginx.ingress.kubernetes.io/session-cookie-') && !k.lowerAscii().startsWith('nginx.ingress.kubernetes.io/affinity') && !(k.lowerAscii() in ['nginx.ingress.kubernetes.io/backend-protocol', 'nginx.ingress.kubernetes.io/ssl-passthrough', 'nginx.ingress.kubernetes.io/whitelist-source-range', 'nginx.ingress.kubernetes.io/allowlist-source-range', 'nginx.ingress.kubernetes.io/ssl-redirect', 'nginx.ingress.kubernetes.io/force-ssl-redirect', 'traefik.ingress.kubernetes.io/router.middlewares', 'traefik.ingress.kubernetes.io/router.entrypoints', 'traefik.ingress.kubernetes.io/router.tls']) && !k.lowerAscii().startsWith('traefik.ingress.kubernetes.io/router.tls.') && !(k.lowerAscii().startsWith('traefik.ingress.kubernetes.io/service.') && k.lowerAscii() != 'traefik.ingress.kubernetes.io/service.serverstransport'))",message="an annotation of the console Ingress may not be a snippet, may not set what the preset sets, and may not touch the check of the backend or the restriction of the source"
 	// +optional
 	Annotations map[string]string `json:"annotations,omitempty"`
 }

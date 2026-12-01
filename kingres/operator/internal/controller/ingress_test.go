@@ -360,3 +360,41 @@ func TestTraefikPresetWithoutItsAPIMakesNoIngress(t *testing.T) {
 		t.Errorf("the whole resource is blocked")
 	}
 }
+
+// After a switch from the preset traefik to another one the Middleware that the operator made is removed; one
+// that is not the operator's is never touched (review 4, N-L5).
+func TestMiddlewareIsRemovedAfterASwitchAwayFromTraefik(t *testing.T) {
+	l := newLive(t, 3, 5, withIngress("traefik"))
+	l.pods(3, true)
+	l.until(12, formed)
+	l.reconcile()
+	if l.middleware() == nil {
+		t.Fatalf("no Middleware to begin with")
+	}
+	kc := l.get()
+	kc.Spec.Services.Console.Ingress.Preset = "nginx"
+	kc.Spec.Services.Console.Ingress.VerifyBackend = false
+	if err := l.c.Update(context.Background(), kc); err != nil {
+		t.Fatal(err)
+	}
+	l.reconcile()
+	if l.middleware() != nil {
+		t.Errorf("the Middleware stays after the switch to nginx")
+	}
+	if !l.hasIngress() {
+		t.Errorf("the Ingress went with it")
+	}
+	// A Middleware of that name that somebody else made is left alone.
+	u := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "traefik.io/v1alpha1", "kind": "Middleware",
+		"metadata": map[string]any{"name": "kdb-console-allow", "namespace": "db"},
+		"spec":     map[string]any{},
+	}}
+	if err := l.c.Create(context.Background(), u); err != nil {
+		t.Fatal(err)
+	}
+	l.reconcile()
+	if l.middleware() == nil {
+		t.Errorf("a foreign Middleware was deleted")
+	}
+}

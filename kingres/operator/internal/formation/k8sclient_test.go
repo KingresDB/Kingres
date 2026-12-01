@@ -207,3 +207,25 @@ func TestRemoveConsoleIngressOnlyWhatTheReleaseMade(t *testing.T) {
 		}
 	}
 }
+
+// A release that left the preset traefik asks for the Middleware alone: the Ingress, named empty, is not touched.
+func TestRemoveConsoleIngressWithoutAnIngressNameRemovesOnlyTheMiddleware(t *testing.T) {
+	mine := map[string]string{"app.kubernetes.io/instance": "rel", "app.kubernetes.io/managed-by": "Helm"}
+	hook := map[string]string{"helm.sh/hook": "post-install,post-upgrade"}
+	var deleted []string
+	k := newKube(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			json.NewEncoder(w).Encode(map[string]any{"metadata": map[string]any{"labels": mine, "annotations": hook}})
+		case http.MethodDelete:
+			deleted = append(deleted, r.URL.Path)
+			io.WriteString(w, `{}`)
+		}
+	}))
+	k.Cfg.Namespace = "db"
+	k.Cfg.RemoveConsoleIngress = &RemoveConsoleIngress{Middleware: "rel-console-allow", Release: "rel"}
+	got, err := k.RemoveConsoleIngress(context.Background())
+	if err != nil || len(got) != 1 || len(deleted) != 1 || !strings.Contains(deleted[0], "/middlewares/rel-console-allow") {
+		t.Errorf("removed %v deleted %v err %v", got, deleted, err)
+	}
+}

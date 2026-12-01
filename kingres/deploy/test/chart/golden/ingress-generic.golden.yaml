@@ -489,6 +489,10 @@ data:
       "memoryQuotaMiB": 2048,
       "namespace": "db",
       "postgresMajor": 18,
+      "removeConsoleIngress": {
+        "middleware": "rel-console-allow",
+        "release": "rel"
+      },
       "restPort": 8091,
       "secrets": {
         "adminBootstrap": "kdb-admin-bootstrap",
@@ -529,6 +533,12 @@ rules:
     resources: ["statefulsets"]
     resourceNames: ["rel"]
     verbs: ["get"]
+  # While the Ingress is off or the preset is not traefik: a Middleware that an earlier release with the
+  # preset traefik left (get and delete of that one name).
+  - apiGroups: ["traefik.io"]
+    resources: ["middlewares"]
+    resourceNames: ["rel-console-allow"]
+    verbs: ["get", "delete"]
   - apiGroups: [""]
     resources: ["secrets"]
     resourceNames:

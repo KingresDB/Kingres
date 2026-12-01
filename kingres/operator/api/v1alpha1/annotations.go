@@ -27,6 +27,8 @@ func ForbiddenIngressAnnotation(key string) string {
 			return "the affinity is the preset's"
 		case rest == "whitelist-source-range", rest == "allowlist-source-range":
 			return "the restriction of the source is allowedSourceRanges"
+		case rest == "ssl-redirect", rest == "force-ssl-redirect":
+			return "the redirect to HTTPS is the preset's: the console is never served over plain HTTP"
 		}
 	}
 	const traefik = "traefik.ingress.kubernetes.io/"
@@ -34,6 +36,8 @@ func ForbiddenIngressAnnotation(key string) string {
 		switch {
 		case rest == "router.middlewares":
 			return "the middlewares (the restriction of the source) are the preset's"
+		case rest == "router.entrypoints", rest == "router.tls", strings.HasPrefix(rest, "router.tls."):
+			return "the entry points and the TLS of the router are the preset's: the console is never served over plain HTTP"
 		case strings.HasPrefix(rest, "service.") && rest != "service.serverstransport":
 			return "the scheme and the cookie of the backend are the preset's (only service.serverstransport may be given)"
 		}

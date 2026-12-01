@@ -64,6 +64,8 @@ func (r *Reconciler) consoleIngress(ctx context.Context, kc *v1.KingresCluster) 
 		if err := r.apply(ctx, mw, specCertificate, nil); err != nil {
 			return err
 		}
+	} else if err := r.dropMiddleware(ctx, kc); err != nil {
+		return err // a Middleware left by the preset traefik before a switch to another preset
 	}
 	if kc.Spec.Services.Console.Ingress.Preset == "nginx" && kc.Spec.Services.Console.Ingress.VerifyBackend {
 		if err := r.putCABundle(ctx, kc); err != nil {
@@ -75,10 +77,20 @@ func (r *Reconciler) consoleIngress(ctx context.Context, kc *v1.KingresCluster) 
 
 // dropIngress deletes the Ingress of the operator; a Forbidden answer means the chart
 // was installed without ingress.enabled and so the operator never made one.
-func (r *Reconciler) dropIngress(ctx context.Context, kc *v1.KingresCluster) error {
-	// The Middleware of the preset traefik goes with the Ingress (nothing: the API may be absent, or the verb not given).
+// dropMiddleware deletes the Middleware of the preset traefik if the operator made it (the same label guard as
+// every object): with the Ingress switched off, or after a switch to another preset, so that it does not stay
+// behind. The API may be absent and the verb not given: neither is an error.
+func (r *Reconciler) dropMiddleware(ctx context.Context, kc *v1.KingresCluster) error {
 	mwc := builder.Middleware(&v1.KingresCluster{ObjectMeta: kc.ObjectMeta, Spec: v1.KingresClusterSpec{Services: v1.ServicesSpec{Console: v1.ConsoleServiceSpec{Ingress: v1.IngressSpec{Enabled: true, Preset: "traefik"}}}}})
 	if err := r.deleteIfManaged(ctx, mwc); err != nil && !apierrors.IsForbidden(err) && !meta.IsNoMatchError(err) {
+		return err
+	}
+	return nil
+}
+
+func (r *Reconciler) dropIngress(ctx context.Context, kc *v1.KingresCluster) error {
+	// The Middleware of the preset traefik goes with the Ingress.
+	if err := r.dropMiddleware(ctx, kc); err != nil {
 		return err
 	}
 	for _, o := range []client.Object{

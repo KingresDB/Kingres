@@ -530,6 +530,8 @@ rules:
     resources: ["ingresses"]
     resourceNames: ["rel-console"]
     verbs: ["get", "delete"]
+  # While the Ingress is off or the preset is not traefik: a Middleware that an earlier release with the
+  # preset traefik left (get and delete of that one name).
   - apiGroups: ["traefik.io"]
     resources: ["middlewares"]
     resourceNames: ["rel-console-allow"]

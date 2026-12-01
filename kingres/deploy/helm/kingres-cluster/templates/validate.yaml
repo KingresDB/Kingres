@@ -98,6 +98,10 @@ kingres/deploy/test/chart/render_test.go.
 {{- if not $ing.trustedProxyRanges -}}{{- fail "ingress.console.trustedProxyRanges is required with the console Ingress (the networks the controller's pods come from; it becomes KINGRES_TRUSTED_PROXIES)" -}}{{- end -}}
 {{- range $ing.trustedProxyRanges -}}
 {{- if or (eq . "0.0.0.0/0") (eq . "::/0") -}}{{- fail "ingress.console.trustedProxyRanges may not hold 0.0.0.0/0 or ::/0" -}}{{- end -}}
+{{- /* A CIDR: kingresd refuses to start with anything else (review 4, N-L4) */ -}}
+{{- if not (or (regexMatch "^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.]){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])/(3[0-2]|[12]?[0-9])$" .) (regexMatch "^[0-9a-fA-F:.]*:[0-9a-fA-F:.]*/(12[0-8]|1[01][0-9]|[1-9]?[0-9])$" .)) -}}
+{{- fail (printf "ingress.console.trustedProxyRanges: %s is not a network in CIDR form (for example 10.42.0.0/16)" .) -}}
+{{- end -}}
 {{- $parts := splitList "/" . -}}
 {{- if eq (len $parts) 2 -}}
 {{- $len := atoi (index $parts 1) -}}
@@ -114,6 +118,8 @@ kingres/deploy/test/chart/render_test.go.
 {{- else if or (eq $k "nginx.ingress.kubernetes.io/backend-protocol") (eq $k "nginx.ingress.kubernetes.io/ssl-passthrough") -}}{{- $why = "the HTTPS to the pods is the preset's" -}}
 {{- else if or (eq $k "nginx.ingress.kubernetes.io/affinity") (hasPrefix "nginx.ingress.kubernetes.io/affinity-" $k) (hasPrefix "nginx.ingress.kubernetes.io/session-cookie-" $k) -}}{{- $why = "the affinity is the preset's" -}}
 {{- else if or (eq $k "nginx.ingress.kubernetes.io/whitelist-source-range") (eq $k "nginx.ingress.kubernetes.io/allowlist-source-range") -}}{{- $why = "the restriction of the source is allowedSourceRanges" -}}
+{{- else if or (eq $k "nginx.ingress.kubernetes.io/ssl-redirect") (eq $k "nginx.ingress.kubernetes.io/force-ssl-redirect") -}}{{- $why = "the redirect to HTTPS is the preset's: the console is never served over plain HTTP" -}}
+{{- else if or (eq $k "traefik.ingress.kubernetes.io/router.entrypoints") (eq $k "traefik.ingress.kubernetes.io/router.tls") (hasPrefix "traefik.ingress.kubernetes.io/router.tls." $k) -}}{{- $why = "the entry points and the TLS of the router are the preset's: the console is never served over plain HTTP" -}}
 {{- else if eq $k "traefik.ingress.kubernetes.io/router.middlewares" -}}{{- $why = "the middlewares (the restriction of the source) are the preset's" -}}
 {{- else if and (hasPrefix "traefik.ingress.kubernetes.io/service." $k) (ne $k "traefik.ingress.kubernetes.io/service.serverstransport") -}}{{- $why = "the scheme and the cookie of the backend are the preset's" -}}
 {{- end -}}

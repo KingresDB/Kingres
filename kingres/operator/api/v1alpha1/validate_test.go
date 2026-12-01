@@ -81,11 +81,15 @@ func TestIngressRules(t *testing.T) {
 		t.Fatalf("a complete Ingress is refused: %v", p)
 	}
 	for name, mut := range map[string]func(*KingresCluster){
-		"no source ranges":                    func(c *KingresCluster) { c.Spec.Services.Console.Ingress.AllowedSourceRanges = nil },
-		"no trusted proxies":                  func(c *KingresCluster) { c.Spec.Services.Console.Ingress.TrustedProxyRanges = nil },
-		"every proxy trusted":                 func(c *KingresCluster) { c.Spec.Services.Console.Ingress.TrustedProxyRanges = []string{"0.0.0.0/0"} },
-		"every v6 proxy":                      func(c *KingresCluster) { c.Spec.Services.Console.Ingress.TrustedProxyRanges = []string{"::/0"} },
-		"a wide v4 proxy":                     func(c *KingresCluster) { c.Spec.Services.Console.Ingress.TrustedProxyRanges = []string{"10.0.0.0/7"} },
+		"no source ranges":    func(c *KingresCluster) { c.Spec.Services.Console.Ingress.AllowedSourceRanges = nil },
+		"no trusted proxies":  func(c *KingresCluster) { c.Spec.Services.Console.Ingress.TrustedProxyRanges = nil },
+		"every proxy trusted": func(c *KingresCluster) { c.Spec.Services.Console.Ingress.TrustedProxyRanges = []string{"0.0.0.0/0"} },
+		"every v6 proxy":      func(c *KingresCluster) { c.Spec.Services.Console.Ingress.TrustedProxyRanges = []string{"::/0"} },
+		"a wide v4 proxy":     func(c *KingresCluster) { c.Spec.Services.Console.Ingress.TrustedProxyRanges = []string{"10.0.0.0/7"} },
+		"not a CIDR":          func(c *KingresCluster) { c.Spec.Services.Console.Ingress.TrustedProxyRanges = []string{"10.0.0.1"} },
+		"not an address": func(c *KingresCluster) {
+			c.Spec.Services.Console.Ingress.TrustedProxyRanges = []string{"controller.example.com/16"}
+		},
 		"a wide v6 proxy":                     func(c *KingresCluster) { c.Spec.Services.Console.Ingress.TrustedProxyRanges = []string{"fd00::/16"} },
 		"generic without the acknowledgement": func(c *KingresCluster) { c.Spec.Services.Console.Ingress.Preset = "generic" },
 		"no policy":                           func(c *KingresCluster) { c.Spec.NetworkPolicy.Enabled = false },
