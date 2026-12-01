@@ -15,6 +15,8 @@ OBJS = \
 	src/count_distinct.o \
 	src/dist_scan.o \
 	src/dist_table.o \
+	src/ext_manage.o \
+	src/feature_guard.o \
 	src/fanout.o \
 	src/failover.o \
 	src/fault.o \
@@ -38,7 +40,8 @@ OBJS = \
 	src/schema_ddl.o \
 	src/shippable.o \
 	src/term.o \
-	src/utility.o
+	src/utility.o \
+	src/write_from.o
 PGFILEDESC = "kingres_shard - KingresDB sharding extension"
 
 # A call of a function that no header declares must stop the build, not print a
@@ -53,9 +56,10 @@ DATA = kingres_shard--0.1.sql kingres_shard--0.2.sql kingres_shard--0.3.sql \
 	kingres_shard--0.6.sql kingres_shard--0.5--0.6.sql \
 	kingres_shard--0.6--0.7.sql kingres_shard--0.7.sql \
 	kingres_shard--0.7--0.8.sql kingres_shard--0.8.sql \
-	kingres_shard--0.8--0.9.sql kingres_shard--0.9.sql
+	kingres_shard--0.8--0.9.sql kingres_shard--0.9.sql \
+	kingres_shard--0.9--0.10.sql kingres_shard--0.10.sql
 
-REGRESS = version catalog bucket_for bucket_lookup bucket_layout distribute distribute_rows sequence_options online_refusals routing_single security \
+REGRESS = version catalog ext_registry bucket_for bucket_lookup bucket_layout distribute distribute_rows sequence_options online_refusals routing_single security \
 	utility_guard routing_decisions reference ddl_single rebalance_plan plan_strategies bulk_plans pushdown_shippable pushdown_plans repartition_plans merge_plans schema_catalog upgrade pg_facts
 # The tests need the extension preloaded (see kingres_shard.conf).
 REGRESS_OPTS = --temp-config $(srcdir)/kingres_shard.conf

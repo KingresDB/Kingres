@@ -1,0 +1,14 @@
+{
+  "items": [
+    {
+      "id": 3,
+      "severity": "critical",
+      "state": "open",
+      "title": "Group without standby",
+      "serverId": null,
+      "databaseName": "sales",
+      "raisedAt": "2026-11-28T08:00:00Z"
+    }
+  ],
+  "nextCursor": null
+}

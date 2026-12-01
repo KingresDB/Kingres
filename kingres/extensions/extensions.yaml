@@ -1,0 +1,699 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026 RooyeKhat Media Co
+#
+# The extension registry of phase 15 (docs/design/extension-management-phase15.md, ADR 0029). It is reviewed like code: a change of this file is a
+# change of what KingresDB allows. "go generate ./internal/extregistry" (in kingres/control-plane) writes
+#   control-plane/internal/extregistry/registry_gen.go   (embedded in kingresd)
+#   contrib/kingres_shard/src/ext_registry.h            (compiled into the sharding extension)
+# and a test fails when either generated file differs from this one.
+#
+# POLICY. The registry holds only entries that the project owner approved. Until the owner approves a list, it has the entries of the first release
+# (plpgsql and pg_stat_statements) and the refused entries. An extension that duplicates a function of KingresDB (sharding, time partitioning, ledger,
+# columnar, sketches, failover) is never added: it is listed as refused, with the component it overlaps. An extension that is not in this file is not
+# supported (KE001). Only tested versions ship, inside the KingresDB package or image, in the extensions directory of the installed layout; nothing is
+# downloaded. Each supported entry has a directory next to this file with its recipe (recipe.yaml: the pinned source, its sha256 and the build steps); no
+# binary is kept in git.
+#
+# pg_cron was refused in release 0.2.0 (its required settings could not be set through the configuration API) and is supported again from 0.2.1.
+#
+# Fields of an entry:
+#   name         the extension name as pg_extension spells it
+#   summary      one line for the console
+#   status       supported | local-only | refused
+#   classes      pureTypes indexMethods preload hooks logicalDecoding conflicting workers refused (design, "Compatibility classes"); a refused entry
+#                has the class refused and only that class
+#   alsoRefuses  for a refused entry: further names that it refuses, an exact name or a prefix with a trailing * (a part of the extension, such as
+#                pg_partman_bgw); the escape hatch for unlisted extensions never lets such a name through
+#   overlaps     for a refused entry: the component of KingresDB it duplicates (sharding timePartitioning ledger columnar sketches failover); the
+#                reason must name it
+#   placement    everywhere | mapGroup | perNode
+#   accessMethods  index access methods that the extension provides and that a distributed or reference table may use (hnsw, ivfflat, bloom); an index
+#                through any other access method of an extension is refused (KE005), and so is a unique index or an exclusion constraint through any of them
+#   forwardedSettings  settings of the extension that change what a statement answers (hnsw.ef_search); the sender applies them on the session of the group
+#   distributionKeys   types of the extension that may be the distribution column
+#   versions     per PostgreSQL major: major, versions (tested, oldest first), default
+#   schema       fixed schema, or omitted for any
+#   trustedOk    true when a database owner may install it (reviewed pure types and functions); an entry that has locks cannot be trustedOk (the generator refuses it)
+#   preload      libraries that must be in shared_preload_libraries; preloadRank orders them (lower is earlier); needsPreload
+#                says CREATE EXTENSION needs the library loaded first
+#   needsWalLevel, workerSlots, requires   requirements of the install
+#   locks        features that are locked in a database while the extension is installed in it
+#   needsFree    features that must not be in use when it is switched on
+#   settings     settings of the extension that must hold on every server before it is switched on (a blocker, requirementMissing): name and exactly one rule
+#                (value, notValue, atMost, auditList, databaseName) and a reason. THE SAME LIST IS WHAT THE CONFIGURATION API MAY SET OF WHAT PostgreSQL HIDES
+#                from ordinary users: a setting that the extension marks superuser-only (cron.use_background_workers, cron.max_running_jobs, cron.database_name)
+#                is refused by the configuration policy unless it is named here, by a supported and bundled entry; then it can be set at the cluster level only, and
+#                only to a value that the rule accepts (the rule is checked at the preview and at the apply). Adding a name here is therefore a decision about what
+#                an administrator may set on every server: review it as such. A setting has one rule: no two entries list the same name.
+#   conflicts    lines of the conflict matrix: feature and text (each gives the entry the colour red)
+#   limits       lines of text, one per limit (each gives the entry the colour amber)
+#   reason, sqlState   for a refused or local-only entry: why, and the KE code (KE001 not verified, KE002 refused, KE005 refused use)
+#   verified     false while the matrix of the entry has not passed: its versions are placeholders
+#   network      the extension calls out to the network at run time
+#   bundled      true when the extension ships inside the KingresDB package or image. contrib: true marks an extension of the PostgreSQL contrib tree,
+#                which ships with the server package and needs no list of files; every other bundled entry lists its files.
+#   testedVersion  the tested version of the PostgreSQL 18 line (the default of that major)
+#   files        for a bundled entry that is not contrib: per major, path ($extdir/<file>, below the extensions directory of the installed layout) and
+#                sha256 of the file. kingresd checks them before an extension is switched on.
+#
+# Features: sharding moves timepart columnar ledger sketch pushdown.
+# The three libraries of KingresDB itself (kingres_shard, kingres_ledger, kingres_columnar) are not entries: they are the fixed head of the preload list.
+
+revision: 1
+
+entries:
+  # ------------------------------------------------------------------ the first release
+  - name: plpgsql
+    summary: The PL/pgSQL procedural language.
+    status: supported
+    bundled: true
+    contrib: true
+    testedVersion: "1.0"
+    classes: [pureTypes]
+    placement: everywhere
+    trustedOk: true
+    versions: [{major: 18, versions: ["1.0"], default: "1.0"}, {major: 19, versions: ["1.0"], default: "1.0"}]
+    schema: pg_catalog
+  - name: pg_stat_statements
+    summary: Statistics of the statements that run on a node.
+    status: supported
+    bundled: true
+    contrib: true
+    testedVersion: "1.12"
+    classes: [preload, hooks]
+    placement: perNode
+    preload: [pg_stat_statements]
+    preloadRank: 10
+    needsPreload: true
+    versions: [{major: 18, versions: ["1.12"], default: "1.12"}, {major: 19, versions: ["1.13"], default: "1.13"}]
+    limits:
+      - "A fragment that is sent to a group is a statement of its own on that node, so it is counted there."
+
+  # ------------------------------------------------------------------ the first list of third-party extensions (approved 2026-11-25)
+  # Built by kingres/packaging/extensions/build-extension.sh from the pinned source of the folder <name>/ (source.yaml, recipe.yaml, NOTICE). The files
+  # lists are written by "extbuild registry" from the digests of the release build (docs/dev/building-extensions.md, "Pinning the digests").
+  - name: vector
+    summary: Vector types, distance operators and the HNSW and IVFFlat index methods (pgvector).
+    status: supported
+    bundled: true
+    testedVersion: "0.8.7"
+    classes: [pureTypes, indexMethods]
+    placement: everywhere
+    accessMethods: [hnsw, ivfflat]
+    forwardedSettings: [hnsw.ef_search, hnsw.iterative_scan, hnsw.max_scan_tuples, hnsw.scan_mem_multiplier, ivfflat.probes, ivfflat.iterative_scan, ivfflat.max_probes]
+    versions: [{major: 18, versions: ["0.8.7"], default: "0.8.7"}, {major: 19, versions: ["0.8.7"], default: "0.8.7"}]
+    limits:
+      - "A statement that orders by a distance operator on a distributed table is answered by the complete scan until the pushdown of pgvector is built: every group sends its rows, and the order and the limit are applied on the node that was asked. The answer is exact, and slow on large tables."
+      - "The HNSW and IVFFlat indexes serve the statements that go to one group (a condition on the distribution column) and the local, reference and schema-distributed tables, and their answers can be approximate; their recall settings (hnsw.ef_search, hnsw.iterative_scan, ivfflat.probes and the others of the extension) are the settings of the session that sends the statement, and the sender applies them on the session of the group that runs it."
+      - "A write to a reference table that uses the vector type (a literal cast to it, a function of the extension) is refused as not shippable until the pushdown of pgvector is built."
+      - "A bucket move builds the indexes of the leaf again at the destination: moving a table with a large HNSW index takes as long as building it. The group that gave the bucket away keeps an orphan table, and so keeps the type in use, until the cleanup of the move has run."
+    files:
+      - {major: 18, path: "$extdir/pgvector/vector--0.8.7.sql", sha256: "a4ceca5931cb614b40bec09ce6994a57058513d9af612c15b1458a338134609d"}
+      - {major: 18, path: "$extdir/pgvector/vector.control", sha256: "9f7d0fcada5e68aa41adf9d5b3ab3fd43c83f2edd462c391a0f715d72a9941ec"}
+      - {major: 18, path: "$extdir/pgvector/vector.so", sha256: "7c0fdbeaa68846bef087738966cac846a2d52ba5447dee259bb94d19c5603613"}
+      - {major: 19, path: "$extdir/pgvector/vector--0.8.7.sql", sha256: "a4ceca5931cb614b40bec09ce6994a57058513d9af612c15b1458a338134609d"}
+      - {major: 19, path: "$extdir/pgvector/vector.control", sha256: "9f7d0fcada5e68aa41adf9d5b3ab3fd43c83f2edd462c391a0f715d72a9941ec"}
+      - {major: 19, path: "$extdir/pgvector/vector.so", sha256: "47e9b6b026aaaed0d28b9bcc9d28073b94da319d21c3390eaf9f714678754585"}
+      - {major: 18, path: "$extdir/pgvector/vector--0.8.7.sql", sha256: "a4ceca5931cb614b40bec09ce6994a57058513d9af612c15b1458a338134609d", platform: "el10"}
+      - {major: 18, path: "$extdir/pgvector/vector.control", sha256: "9f7d0fcada5e68aa41adf9d5b3ab3fd43c83f2edd462c391a0f715d72a9941ec", platform: "el10"}
+      - {major: 18, path: "$extdir/pgvector/vector.so", sha256: "3b5083d8f9e00a4022c7f97c80f92f6b3cc949cdd5119454189e07c06fcc810a", platform: "el10"}
+      - {major: 19, path: "$extdir/pgvector/vector--0.8.7.sql", sha256: "a4ceca5931cb614b40bec09ce6994a57058513d9af612c15b1458a338134609d", platform: "el10"}
+      - {major: 19, path: "$extdir/pgvector/vector.control", sha256: "9f7d0fcada5e68aa41adf9d5b3ab3fd43c83f2edd462c391a0f715d72a9941ec", platform: "el10"}
+      - {major: 19, path: "$extdir/pgvector/vector.so", sha256: "4b99aaa9d9f38086867489809f8240175a713e6f0274bab8423141f325e90c7d", platform: "el10"}
+      - {major: 18, path: "$extdir/pgvector/vector--0.8.7.sql", sha256: "a4ceca5931cb614b40bec09ce6994a57058513d9af612c15b1458a338134609d", platform: "el9"}
+      - {major: 18, path: "$extdir/pgvector/vector.control", sha256: "9f7d0fcada5e68aa41adf9d5b3ab3fd43c83f2edd462c391a0f715d72a9941ec", platform: "el9"}
+      - {major: 18, path: "$extdir/pgvector/vector.so", sha256: "e62842886080b993e15f4a4b7d37adc379f9b6c6e2fab939d1f90b364ae46f20", platform: "el9"}
+      - {major: 19, path: "$extdir/pgvector/vector--0.8.7.sql", sha256: "a4ceca5931cb614b40bec09ce6994a57058513d9af612c15b1458a338134609d", platform: "el9"}
+      - {major: 19, path: "$extdir/pgvector/vector.control", sha256: "9f7d0fcada5e68aa41adf9d5b3ab3fd43c83f2edd462c391a0f715d72a9941ec", platform: "el9"}
+      - {major: 19, path: "$extdir/pgvector/vector.so", sha256: "dfc41438ff844ff501fb799a5ac0eee366b52ab4babfa33bd6f5d264f93dc668", platform: "el9"}
+      - {major: 18, path: "$extdir/pgvector/vector--0.8.7.sql", sha256: "a4ceca5931cb614b40bec09ce6994a57058513d9af612c15b1458a338134609d", platform: "fc44"}
+      - {major: 18, path: "$extdir/pgvector/vector.control", sha256: "9f7d0fcada5e68aa41adf9d5b3ab3fd43c83f2edd462c391a0f715d72a9941ec", platform: "fc44"}
+      - {major: 18, path: "$extdir/pgvector/vector.so", sha256: "4683a80ae01c539cb4fb5bf4e26756cf6f714fa5f189b0a7589cc52320c0444c", platform: "fc44"}
+      - {major: 19, path: "$extdir/pgvector/vector--0.8.7.sql", sha256: "a4ceca5931cb614b40bec09ce6994a57058513d9af612c15b1458a338134609d", platform: "fc44"}
+      - {major: 19, path: "$extdir/pgvector/vector.control", sha256: "9f7d0fcada5e68aa41adf9d5b3ab3fd43c83f2edd462c391a0f715d72a9941ec", platform: "fc44"}
+      - {major: 19, path: "$extdir/pgvector/vector.so", sha256: "388dfac371b05f029cbc71a5793665636411b68a0855ea6a4e7a4d97b2983820", platform: "fc44"}
+      - {major: 18, path: "$extdir/pgvector/vector--0.8.7.sql", sha256: "a4ceca5931cb614b40bec09ce6994a57058513d9af612c15b1458a338134609d", platform: "fc45"}
+      - {major: 18, path: "$extdir/pgvector/vector.control", sha256: "9f7d0fcada5e68aa41adf9d5b3ab3fd43c83f2edd462c391a0f715d72a9941ec", platform: "fc45"}
+      - {major: 18, path: "$extdir/pgvector/vector.so", sha256: "ffeedd6cf1eca55d200e631b5db55980d098f83d4213a89ccde897e12fded43f", platform: "fc45"}
+      - {major: 19, path: "$extdir/pgvector/vector--0.8.7.sql", sha256: "a4ceca5931cb614b40bec09ce6994a57058513d9af612c15b1458a338134609d", platform: "fc45"}
+      - {major: 19, path: "$extdir/pgvector/vector.control", sha256: "9f7d0fcada5e68aa41adf9d5b3ab3fd43c83f2edd462c391a0f715d72a9941ec", platform: "fc45"}
+      - {major: 19, path: "$extdir/pgvector/vector.so", sha256: "e90d411dea6b9b0d1f5a1642d9003f8b6e9823f6d2521e7ee0c1e122578061a2", platform: "fc45"}
+  # The digest sets of this entry (the Ubuntu image and el9, el10, fc44, fc45, both majors) were re-proved on 2026-12-01 by builds in the pinned builders (work log).
+  - name: pg_cron
+    summary: Job scheduler of PostgreSQL with cron syntax (pg_cron).
+    status: supported
+    bundled: true
+    testedVersion: "1.6"
+    classes: [preload, workers]
+    placement: mapGroup
+    preload: [pg_cron]
+    preloadRank: 30
+    needsPreload: true
+    workerSlots: 5
+    settings:
+      - {name: cron.use_background_workers, value: "on", why: "With the managed pg_hba.conf a job that connects over TCP as its role is refused (only the service role is admitted on localhost); as background workers the jobs need no login."}
+      - {name: cron.max_running_jobs, atMost: 4, why: "Each running job is a background worker: the launcher and four jobs at once are the five slots of this entry; raise the setting only together with max_worker_processes."}
+      - {name: cron.database_name, databaseName: true, why: "pg_cron works in one database and can be created in that one only (its default is postgres, where kingresd installs nothing): name the user database that has sharding on and in which the extension is switched on."}
+    schema: pg_catalog
+    versions: [{major: 18, versions: ["1.5", "1.6"], default: "1.6"}, {major: 19, versions: ["1.5", "1.6"], default: "1.6"}]
+    limits:
+      - "One scheduler for the cluster: the extension exists on the primary of the map group only, the scheduler runs there, and every job runs on that node. After a failover the scheduler runs on the promoted primary of the map group."
+      - "The scheduler works in one database, the one named by cron.database_name (its default, postgres, cannot be used: kingresd installs no extension there). Set it on the configuration page, at the cluster level, to a user database that has sharding on, and switch pg_cron on in that database; the plan refuses any other. The three settings of this entry (cron.use_background_workers, cron.max_running_jobs, cron.database_name) need a restart of every server, and they can be set only after the library is preloaded and the servers were restarted for it, so a first switch-on takes two restarts."
+      - "A job is a session of the role that scheduled it. A statement of a job that touches a distributed table is routed like the statement of any session; the job itself is not distributed."
+      - "A job runs as a background worker, as the role that scheduled it (cron.use_background_workers = on is required before the extension is switched on): the rules of pg_hba.conf and the password checks of that role (VALID UNTIL) do not apply to it, because it does not log in over the network (pg_cron itself refuses to schedule a job for a role that cannot log in, but a job that exists keeps running for a role that was changed later). The switch-on gives USAGE on the schema cron to the role kingres_admin: a member of it can schedule, see and unschedule its own jobs (cron.schedule, cron.unschedule, cron.job and cron.job_run_details show only its own rows) and cannot schedule a job for another role (cron.schedule_in_database and cron.alter_job stay with the superuser). The launcher and up to four jobs at once use five slots of max_worker_processes."
+      - "A job does not run while the node is in recovery or while the library is not loaded: the library must be in the preload list of every server, standbys included, before the extension is created."
+    files:
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.0--1.1.sql", sha256: "b6d3be0320445018d9ded3189a15427a9474167c6a3910a35f4ccefb4ff17a87"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.0.sql", sha256: "48528d84b1cf07780207969169397ffbce2a16a3b723f1a4ac6021a2c8236fc5"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.1--1.2.sql", sha256: "9308d2a5676e80f15dc8f7b255bfe022f06555440e7d7ae8c7869ff33266fca1"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.2--1.3.sql", sha256: "0a04001d6aeeb254d6a9a89ed186ed7173b19ff1d806fd55b1f723902d742e73"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.3--1.4.sql", sha256: "20b341896e5b9fb7c339a955c3d6b1803eb461d4f808f9f60cb3df5231f4b210"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.4--1.4-1.sql", sha256: "2cdff5f65840cd535afad4a16d4f6392d3b515376b17e7e94b6a3605250085dd"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.4-1--1.5.sql", sha256: "a30958dc15b57919a63343c4ccc51d26c4df7a2716cc51787811bacd9e5adbaa"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.5--1.6.sql", sha256: "af8553b6dcbaa7de25e340fc6967a1a12ebd910d42874f8e882208a795510bfa"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron.control", sha256: "4f040fceed11594458269d3c0db688fd4164f92bae0455c047323d68a3f71e1b"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron.so", sha256: "d05883af75738dbc506de8fa42c33a06fe6cbe003fbfa523bcd1cb0e813f4743"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.0--1.1.sql", sha256: "b6d3be0320445018d9ded3189a15427a9474167c6a3910a35f4ccefb4ff17a87"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.0.sql", sha256: "48528d84b1cf07780207969169397ffbce2a16a3b723f1a4ac6021a2c8236fc5"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.1--1.2.sql", sha256: "9308d2a5676e80f15dc8f7b255bfe022f06555440e7d7ae8c7869ff33266fca1"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.2--1.3.sql", sha256: "0a04001d6aeeb254d6a9a89ed186ed7173b19ff1d806fd55b1f723902d742e73"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.3--1.4.sql", sha256: "20b341896e5b9fb7c339a955c3d6b1803eb461d4f808f9f60cb3df5231f4b210"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.4--1.4-1.sql", sha256: "2cdff5f65840cd535afad4a16d4f6392d3b515376b17e7e94b6a3605250085dd"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.4-1--1.5.sql", sha256: "a30958dc15b57919a63343c4ccc51d26c4df7a2716cc51787811bacd9e5adbaa"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.5--1.6.sql", sha256: "af8553b6dcbaa7de25e340fc6967a1a12ebd910d42874f8e882208a795510bfa"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron.control", sha256: "4f040fceed11594458269d3c0db688fd4164f92bae0455c047323d68a3f71e1b"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron.so", sha256: "392c159d9ec72162caee3c6f5148fedbf446d701ef71c764aab0de00edc9c389"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.0--1.1.sql", sha256: "b6d3be0320445018d9ded3189a15427a9474167c6a3910a35f4ccefb4ff17a87", platform: "el10"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.0.sql", sha256: "48528d84b1cf07780207969169397ffbce2a16a3b723f1a4ac6021a2c8236fc5", platform: "el10"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.1--1.2.sql", sha256: "9308d2a5676e80f15dc8f7b255bfe022f06555440e7d7ae8c7869ff33266fca1", platform: "el10"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.2--1.3.sql", sha256: "0a04001d6aeeb254d6a9a89ed186ed7173b19ff1d806fd55b1f723902d742e73", platform: "el10"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.3--1.4.sql", sha256: "20b341896e5b9fb7c339a955c3d6b1803eb461d4f808f9f60cb3df5231f4b210", platform: "el10"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.4--1.4-1.sql", sha256: "2cdff5f65840cd535afad4a16d4f6392d3b515376b17e7e94b6a3605250085dd", platform: "el10"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.4-1--1.5.sql", sha256: "a30958dc15b57919a63343c4ccc51d26c4df7a2716cc51787811bacd9e5adbaa", platform: "el10"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.5--1.6.sql", sha256: "af8553b6dcbaa7de25e340fc6967a1a12ebd910d42874f8e882208a795510bfa", platform: "el10"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron.control", sha256: "4f040fceed11594458269d3c0db688fd4164f92bae0455c047323d68a3f71e1b", platform: "el10"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron.so", sha256: "0532237e3b06e212be47b764e11a276c565c411b556703409a09776bff5ab8b6", platform: "el10"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.0--1.1.sql", sha256: "b6d3be0320445018d9ded3189a15427a9474167c6a3910a35f4ccefb4ff17a87", platform: "el10"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.0.sql", sha256: "48528d84b1cf07780207969169397ffbce2a16a3b723f1a4ac6021a2c8236fc5", platform: "el10"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.1--1.2.sql", sha256: "9308d2a5676e80f15dc8f7b255bfe022f06555440e7d7ae8c7869ff33266fca1", platform: "el10"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.2--1.3.sql", sha256: "0a04001d6aeeb254d6a9a89ed186ed7173b19ff1d806fd55b1f723902d742e73", platform: "el10"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.3--1.4.sql", sha256: "20b341896e5b9fb7c339a955c3d6b1803eb461d4f808f9f60cb3df5231f4b210", platform: "el10"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.4--1.4-1.sql", sha256: "2cdff5f65840cd535afad4a16d4f6392d3b515376b17e7e94b6a3605250085dd", platform: "el10"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.4-1--1.5.sql", sha256: "a30958dc15b57919a63343c4ccc51d26c4df7a2716cc51787811bacd9e5adbaa", platform: "el10"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.5--1.6.sql", sha256: "af8553b6dcbaa7de25e340fc6967a1a12ebd910d42874f8e882208a795510bfa", platform: "el10"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron.control", sha256: "4f040fceed11594458269d3c0db688fd4164f92bae0455c047323d68a3f71e1b", platform: "el10"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron.so", sha256: "8b6ba97a7bd13cd192033eefd4c4a05145e89e6b936f7e3a3a43b98032329c93", platform: "el10"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.0--1.1.sql", sha256: "b6d3be0320445018d9ded3189a15427a9474167c6a3910a35f4ccefb4ff17a87", platform: "el9"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.0.sql", sha256: "48528d84b1cf07780207969169397ffbce2a16a3b723f1a4ac6021a2c8236fc5", platform: "el9"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.1--1.2.sql", sha256: "9308d2a5676e80f15dc8f7b255bfe022f06555440e7d7ae8c7869ff33266fca1", platform: "el9"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.2--1.3.sql", sha256: "0a04001d6aeeb254d6a9a89ed186ed7173b19ff1d806fd55b1f723902d742e73", platform: "el9"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.3--1.4.sql", sha256: "20b341896e5b9fb7c339a955c3d6b1803eb461d4f808f9f60cb3df5231f4b210", platform: "el9"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.4--1.4-1.sql", sha256: "2cdff5f65840cd535afad4a16d4f6392d3b515376b17e7e94b6a3605250085dd", platform: "el9"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.4-1--1.5.sql", sha256: "a30958dc15b57919a63343c4ccc51d26c4df7a2716cc51787811bacd9e5adbaa", platform: "el9"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.5--1.6.sql", sha256: "af8553b6dcbaa7de25e340fc6967a1a12ebd910d42874f8e882208a795510bfa", platform: "el9"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron.control", sha256: "4f040fceed11594458269d3c0db688fd4164f92bae0455c047323d68a3f71e1b", platform: "el9"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron.so", sha256: "ae98278ebb2bb0d23197d2c435d3ea57909c45aaabffc031fcd8f76cea3c0f5a", platform: "el9"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.0--1.1.sql", sha256: "b6d3be0320445018d9ded3189a15427a9474167c6a3910a35f4ccefb4ff17a87", platform: "el9"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.0.sql", sha256: "48528d84b1cf07780207969169397ffbce2a16a3b723f1a4ac6021a2c8236fc5", platform: "el9"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.1--1.2.sql", sha256: "9308d2a5676e80f15dc8f7b255bfe022f06555440e7d7ae8c7869ff33266fca1", platform: "el9"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.2--1.3.sql", sha256: "0a04001d6aeeb254d6a9a89ed186ed7173b19ff1d806fd55b1f723902d742e73", platform: "el9"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.3--1.4.sql", sha256: "20b341896e5b9fb7c339a955c3d6b1803eb461d4f808f9f60cb3df5231f4b210", platform: "el9"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.4--1.4-1.sql", sha256: "2cdff5f65840cd535afad4a16d4f6392d3b515376b17e7e94b6a3605250085dd", platform: "el9"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.4-1--1.5.sql", sha256: "a30958dc15b57919a63343c4ccc51d26c4df7a2716cc51787811bacd9e5adbaa", platform: "el9"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.5--1.6.sql", sha256: "af8553b6dcbaa7de25e340fc6967a1a12ebd910d42874f8e882208a795510bfa", platform: "el9"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron.control", sha256: "4f040fceed11594458269d3c0db688fd4164f92bae0455c047323d68a3f71e1b", platform: "el9"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron.so", sha256: "fb851920ed97e936fc0bdddfd1789949df77f1d839bb2d72bd15d5db9a6f3872", platform: "el9"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.0--1.1.sql", sha256: "b6d3be0320445018d9ded3189a15427a9474167c6a3910a35f4ccefb4ff17a87", platform: "fc44"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.0.sql", sha256: "48528d84b1cf07780207969169397ffbce2a16a3b723f1a4ac6021a2c8236fc5", platform: "fc44"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.1--1.2.sql", sha256: "9308d2a5676e80f15dc8f7b255bfe022f06555440e7d7ae8c7869ff33266fca1", platform: "fc44"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.2--1.3.sql", sha256: "0a04001d6aeeb254d6a9a89ed186ed7173b19ff1d806fd55b1f723902d742e73", platform: "fc44"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.3--1.4.sql", sha256: "20b341896e5b9fb7c339a955c3d6b1803eb461d4f808f9f60cb3df5231f4b210", platform: "fc44"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.4--1.4-1.sql", sha256: "2cdff5f65840cd535afad4a16d4f6392d3b515376b17e7e94b6a3605250085dd", platform: "fc44"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.4-1--1.5.sql", sha256: "a30958dc15b57919a63343c4ccc51d26c4df7a2716cc51787811bacd9e5adbaa", platform: "fc44"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.5--1.6.sql", sha256: "af8553b6dcbaa7de25e340fc6967a1a12ebd910d42874f8e882208a795510bfa", platform: "fc44"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron.control", sha256: "4f040fceed11594458269d3c0db688fd4164f92bae0455c047323d68a3f71e1b", platform: "fc44"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron.so", sha256: "225f8f2759a07bf548dd9edcdbf45643e77029ae8daaf631c4f11cb809a11fce", platform: "fc44"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.0--1.1.sql", sha256: "b6d3be0320445018d9ded3189a15427a9474167c6a3910a35f4ccefb4ff17a87", platform: "fc44"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.0.sql", sha256: "48528d84b1cf07780207969169397ffbce2a16a3b723f1a4ac6021a2c8236fc5", platform: "fc44"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.1--1.2.sql", sha256: "9308d2a5676e80f15dc8f7b255bfe022f06555440e7d7ae8c7869ff33266fca1", platform: "fc44"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.2--1.3.sql", sha256: "0a04001d6aeeb254d6a9a89ed186ed7173b19ff1d806fd55b1f723902d742e73", platform: "fc44"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.3--1.4.sql", sha256: "20b341896e5b9fb7c339a955c3d6b1803eb461d4f808f9f60cb3df5231f4b210", platform: "fc44"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.4--1.4-1.sql", sha256: "2cdff5f65840cd535afad4a16d4f6392d3b515376b17e7e94b6a3605250085dd", platform: "fc44"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.4-1--1.5.sql", sha256: "a30958dc15b57919a63343c4ccc51d26c4df7a2716cc51787811bacd9e5adbaa", platform: "fc44"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.5--1.6.sql", sha256: "af8553b6dcbaa7de25e340fc6967a1a12ebd910d42874f8e882208a795510bfa", platform: "fc44"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron.control", sha256: "4f040fceed11594458269d3c0db688fd4164f92bae0455c047323d68a3f71e1b", platform: "fc44"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron.so", sha256: "5268e5a00970e3c21274a480ecef7726ecb9a7fbcac095bfbbe9cb80ebd39eba", platform: "fc44"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.0--1.1.sql", sha256: "b6d3be0320445018d9ded3189a15427a9474167c6a3910a35f4ccefb4ff17a87", platform: "fc45"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.0.sql", sha256: "48528d84b1cf07780207969169397ffbce2a16a3b723f1a4ac6021a2c8236fc5", platform: "fc45"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.1--1.2.sql", sha256: "9308d2a5676e80f15dc8f7b255bfe022f06555440e7d7ae8c7869ff33266fca1", platform: "fc45"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.2--1.3.sql", sha256: "0a04001d6aeeb254d6a9a89ed186ed7173b19ff1d806fd55b1f723902d742e73", platform: "fc45"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.3--1.4.sql", sha256: "20b341896e5b9fb7c339a955c3d6b1803eb461d4f808f9f60cb3df5231f4b210", platform: "fc45"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.4--1.4-1.sql", sha256: "2cdff5f65840cd535afad4a16d4f6392d3b515376b17e7e94b6a3605250085dd", platform: "fc45"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.4-1--1.5.sql", sha256: "a30958dc15b57919a63343c4ccc51d26c4df7a2716cc51787811bacd9e5adbaa", platform: "fc45"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.5--1.6.sql", sha256: "af8553b6dcbaa7de25e340fc6967a1a12ebd910d42874f8e882208a795510bfa", platform: "fc45"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron.control", sha256: "4f040fceed11594458269d3c0db688fd4164f92bae0455c047323d68a3f71e1b", platform: "fc45"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron.so", sha256: "aaab0f44bd9199ee340ae8b733cb8df9dbc018417d5c83ed68f77104c4a8f92e", platform: "fc45"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.0--1.1.sql", sha256: "b6d3be0320445018d9ded3189a15427a9474167c6a3910a35f4ccefb4ff17a87", platform: "fc45"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.0.sql", sha256: "48528d84b1cf07780207969169397ffbce2a16a3b723f1a4ac6021a2c8236fc5", platform: "fc45"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.1--1.2.sql", sha256: "9308d2a5676e80f15dc8f7b255bfe022f06555440e7d7ae8c7869ff33266fca1", platform: "fc45"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.2--1.3.sql", sha256: "0a04001d6aeeb254d6a9a89ed186ed7173b19ff1d806fd55b1f723902d742e73", platform: "fc45"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.3--1.4.sql", sha256: "20b341896e5b9fb7c339a955c3d6b1803eb461d4f808f9f60cb3df5231f4b210", platform: "fc45"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.4--1.4-1.sql", sha256: "2cdff5f65840cd535afad4a16d4f6392d3b515376b17e7e94b6a3605250085dd", platform: "fc45"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.4-1--1.5.sql", sha256: "a30958dc15b57919a63343c4ccc51d26c4df7a2716cc51787811bacd9e5adbaa", platform: "fc45"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.5--1.6.sql", sha256: "af8553b6dcbaa7de25e340fc6967a1a12ebd910d42874f8e882208a795510bfa", platform: "fc45"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron.control", sha256: "4f040fceed11594458269d3c0db688fd4164f92bae0455c047323d68a3f71e1b", platform: "fc45"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron.so", sha256: "537d6576d2a4e1277be6a85460fb25ed873d7e85c77f9ab3147a8e466854bccc", platform: "fc45"}
+  - name: pgaudit
+    summary: Session and object audit logging (pgaudit).
+    status: supported
+    bundled: true
+    testedVersion: "18.1"
+    classes: [preload, hooks]
+    placement: perNode
+    preload: [pgaudit]
+    preloadRank: 20
+    needsPreload: true
+    settings:
+      - {name: pgaudit.log, auditList: true, why: "With pgaudit.log = none (the default), or a list that resolves to no class (none, or -x subtractions of all), the extension audits nothing; set the classes to audit (write, ddl, role, ...) on the configuration page before it is switched on. Settings of a role or a database (ALTER ROLE ... SET pgaudit.log) are not seen by this check, and the check is made when the extension is switched on only."}
+    versions: [{major: 18, versions: ["18.1"], default: "18.1"}, {major: 19, versions: ["19.0"], default: "19.0"}]
+    limits:
+      - "Every node writes the audit lines of the statements it runs, into its own log. A statement that is sent to the groups is audited on each node that runs a part of it, but there it is the statement that the sharding extension sent (the shipped fragment, with the application name kingres_shard): the user and the text of the client appear only in the log of the node that received the statement. The logs of the nodes together are an audit trail of what ran where, not of who asked for it."
+      - "The audit settings (pgaudit.log and the others) are settings of the nodes; set them for the cluster on the configuration page so that every node audits the same. They exist only after the library is preloaded and the servers were restarted, so set them after the preload step and before the switch-on."
+    files:
+      - {major: 18, path: "$extdir/pgaudit/pgaudit--18.1.sql", sha256: "3a8625a1f51de20e43ef8c7bd85bf042d5e41fed1df81b4a89418411a13770f1"}
+      - {major: 18, path: "$extdir/pgaudit/pgaudit.control", sha256: "c2960abbc65ce99cf2d6cdf73815d80108cd48f2a2cd057f35f133caee0a978e"}
+      - {major: 18, path: "$extdir/pgaudit/pgaudit.so", sha256: "970323e72614f2ab7d18015614442524cfb3e06d165970f636187f95efc31c7b"}
+      - {major: 19, path: "$extdir/pgaudit/pgaudit--19.0.sql", sha256: "3a8625a1f51de20e43ef8c7bd85bf042d5e41fed1df81b4a89418411a13770f1"}
+      - {major: 19, path: "$extdir/pgaudit/pgaudit.control", sha256: "c0bcd05e5565a4844436ed69f49db3a5ccfcf2cc066004d42ff8f616c7a5d63b"}
+      - {major: 19, path: "$extdir/pgaudit/pgaudit.so", sha256: "02c31f999b7b25e14ad04bcce2f843db46b17f2ea3f4a483bd740c9f0f1aa1a3"}
+      - {major: 18, path: "$extdir/pgaudit/pgaudit--18.1.sql", sha256: "3a8625a1f51de20e43ef8c7bd85bf042d5e41fed1df81b4a89418411a13770f1", platform: "el10"}
+      - {major: 18, path: "$extdir/pgaudit/pgaudit.control", sha256: "c2960abbc65ce99cf2d6cdf73815d80108cd48f2a2cd057f35f133caee0a978e", platform: "el10"}
+      - {major: 18, path: "$extdir/pgaudit/pgaudit.so", sha256: "487e0bf0ecadb85be74b88b1e7dd5ddb7df0e92d6cc26baf46e80cf7bc844006", platform: "el10"}
+      - {major: 19, path: "$extdir/pgaudit/pgaudit--19.0.sql", sha256: "3a8625a1f51de20e43ef8c7bd85bf042d5e41fed1df81b4a89418411a13770f1", platform: "el10"}
+      - {major: 19, path: "$extdir/pgaudit/pgaudit.control", sha256: "c0bcd05e5565a4844436ed69f49db3a5ccfcf2cc066004d42ff8f616c7a5d63b", platform: "el10"}
+      - {major: 19, path: "$extdir/pgaudit/pgaudit.so", sha256: "9b883bd8bbe057437dcd5cf2fa4d56bce792900e3eaeb2955850d2c03df81e2f", platform: "el10"}
+      - {major: 18, path: "$extdir/pgaudit/pgaudit--18.1.sql", sha256: "3a8625a1f51de20e43ef8c7bd85bf042d5e41fed1df81b4a89418411a13770f1", platform: "el9"}
+      - {major: 18, path: "$extdir/pgaudit/pgaudit.control", sha256: "c2960abbc65ce99cf2d6cdf73815d80108cd48f2a2cd057f35f133caee0a978e", platform: "el9"}
+      - {major: 18, path: "$extdir/pgaudit/pgaudit.so", sha256: "6c936d1a848d3b2391cbcebf852e18e62482cf090f31c9f77be81d5c8163a890", platform: "el9"}
+      - {major: 19, path: "$extdir/pgaudit/pgaudit--19.0.sql", sha256: "3a8625a1f51de20e43ef8c7bd85bf042d5e41fed1df81b4a89418411a13770f1", platform: "el9"}
+      - {major: 19, path: "$extdir/pgaudit/pgaudit.control", sha256: "c0bcd05e5565a4844436ed69f49db3a5ccfcf2cc066004d42ff8f616c7a5d63b", platform: "el9"}
+      - {major: 19, path: "$extdir/pgaudit/pgaudit.so", sha256: "f7a27ebd29087b74a4f52377b22e51425e56d580f8758f646dbffc57abd43419", platform: "el9"}
+      - {major: 18, path: "$extdir/pgaudit/pgaudit--18.1.sql", sha256: "3a8625a1f51de20e43ef8c7bd85bf042d5e41fed1df81b4a89418411a13770f1", platform: "fc44"}
+      - {major: 18, path: "$extdir/pgaudit/pgaudit.control", sha256: "c2960abbc65ce99cf2d6cdf73815d80108cd48f2a2cd057f35f133caee0a978e", platform: "fc44"}
+      - {major: 18, path: "$extdir/pgaudit/pgaudit.so", sha256: "faf629fc55339c34cfb5b6e65f9f6148421e9a4cc89b6af8d1c4bfdee8ded33e", platform: "fc44"}
+      - {major: 19, path: "$extdir/pgaudit/pgaudit--19.0.sql", sha256: "3a8625a1f51de20e43ef8c7bd85bf042d5e41fed1df81b4a89418411a13770f1", platform: "fc44"}
+      - {major: 19, path: "$extdir/pgaudit/pgaudit.control", sha256: "c0bcd05e5565a4844436ed69f49db3a5ccfcf2cc066004d42ff8f616c7a5d63b", platform: "fc44"}
+      - {major: 19, path: "$extdir/pgaudit/pgaudit.so", sha256: "ca6592b1a7ebe29742517d0fd591bbe18421f0d03fe8bec3b1f54e7c9dd9b45f", platform: "fc44"}
+      - {major: 18, path: "$extdir/pgaudit/pgaudit--18.1.sql", sha256: "3a8625a1f51de20e43ef8c7bd85bf042d5e41fed1df81b4a89418411a13770f1", platform: "fc45"}
+      - {major: 18, path: "$extdir/pgaudit/pgaudit.control", sha256: "c2960abbc65ce99cf2d6cdf73815d80108cd48f2a2cd057f35f133caee0a978e", platform: "fc45"}
+      - {major: 18, path: "$extdir/pgaudit/pgaudit.so", sha256: "ad7cb3ab2230ff0a593c448319746d49708176137dd61e0b3ef9d872aed06499", platform: "fc45"}
+      - {major: 19, path: "$extdir/pgaudit/pgaudit--19.0.sql", sha256: "3a8625a1f51de20e43ef8c7bd85bf042d5e41fed1df81b4a89418411a13770f1", platform: "fc45"}
+      - {major: 19, path: "$extdir/pgaudit/pgaudit.control", sha256: "c0bcd05e5565a4844436ed69f49db3a5ccfcf2cc066004d42ff8f616c7a5d63b", platform: "fc45"}
+      - {major: 19, path: "$extdir/pgaudit/pgaudit.so", sha256: "0b0a07db2141fd9f1f75aa5cfcb8661aca04e983479d22a3a65f4c8e6959be07", platform: "fc45"}
+
+  # ------------------------------------------------------------------ refused: they duplicate a function of KingresDB
+  - name: citus
+    summary: Distributed PostgreSQL (Citus).
+    status: refused
+    classes: [refused]
+    overlaps: sharding
+    alsoRefuses: ["citus_*"]
+    placement: everywhere
+    reason: "Duplicates KingresDB sharding: same hooks, same catalog idea and same job as kingres_shard."
+    sqlState: KE002
+    conflicts:
+      - {feature: sharding, text: "Takes over the planner, executor and utility hooks of every backend."}
+  - name: citus_columnar
+    summary: The columnar storage of Citus.
+    status: refused
+    classes: [refused]
+    overlaps: columnar
+    placement: everywhere
+    reason: "Duplicates KingresDB columnar storage (kingres_columnar); a table access method other than heap and kingres_columnar cannot be moved or split."
+    sqlState: KE002
+    conflicts:
+      - {feature: columnar, text: "A second columnar engine."}
+  - name: timescaledb
+    summary: Time-series extension.
+    status: refused
+    classes: [refused]
+    overlaps: timePartitioning
+    alsoRefuses: ["timescaledb_*"]
+    placement: everywhere
+    reason: "Duplicates KingresDB time partitioning (kingres_timepart) and replaces planner and utility paths with its own chunk catalog."
+    sqlState: KE002
+    conflicts:
+      - {feature: timepart, text: "A second creator of partitions."}
+      - {feature: sharding, text: "A hypertable cannot be distributed, referenced or moved."}
+  - name: pg_partman
+    summary: Partition creation and retention by function and background worker.
+    status: refused
+    classes: [refused]
+    overlaps: timePartitioning
+    alsoRefuses: ["pg_partman_*"]
+    placement: everywhere
+    reason: "Duplicates KingresDB time partitioning (kingres_timepart): two creators of partitions would race."
+    sqlState: KE002
+    conflicts:
+      - {feature: timepart, text: "A second creator of partitions."}
+  - name: pg_mooncake
+    summary: A second columnar storage engine.
+    status: refused
+    classes: [refused]
+    overlaps: columnar
+    alsoRefuses: ["pg_mooncake_*"]
+    placement: everywhere
+    reason: "Duplicates KingresDB columnar storage (kingres_columnar): one access method per table."
+    sqlState: KE002
+    conflicts:
+      - {feature: columnar, text: "kingres_columnar cannot own the same table."}
+  - name: pglogical
+    summary: Logical replication between PostgreSQL servers.
+    status: refused
+    classes: [refused]
+    overlaps: failover
+    alsoRefuses: ["pglogical_*"]
+    placement: everywhere
+    reason: "Duplicates KingresDB failover and replication: it takes the replication slots and origins that bucket moves and failover use."
+    sqlState: KE002
+
+  # ---- the approved contrib set (owner decision of 2026-11-28): modules of the PostgreSQL contrib tree, built and shipped by the main package, so they have
+  # no list of files. Types, functions and index methods are on every node; the administration tools read one node. None needs its library preloaded.
+  - name: pgcrypto
+    summary: Hash, HMAC, encryption and random-bytes functions.
+    status: supported
+    bundled: true
+    contrib: true
+    testedVersion: "1.4"
+    classes: [pureTypes]
+    placement: everywhere
+    trustedOk: true
+    versions: [{major: 18, versions: ["1.4"], default: "1.4"}, {major: 19, versions: ["1.4"], default: "1.4"}]
+  - name: uuid-ossp
+    summary: Functions that make UUIDs (libuuid).
+    status: supported
+    bundled: true
+    contrib: true
+    testedVersion: "1.1"
+    classes: [pureTypes]
+    placement: everywhere
+    trustedOk: true
+    versions: [{major: 18, versions: ["1.1"], default: "1.1"}, {major: 19, versions: ["1.1"], default: "1.1"}]
+  - name: citext
+    summary: Case-insensitive text type.
+    status: supported
+    bundled: true
+    contrib: true
+    testedVersion: "1.8"
+    classes: [pureTypes, indexMethods]
+    placement: everywhere
+    trustedOk: true
+    versions: [{major: 18, versions: ["1.8"], default: "1.8"}, {major: 19, versions: ["1.8"], default: "1.8"}]
+    limits:
+      - "A citext column is a distribution column only when its collation is deterministic; the hash of the value must be the same on every node."
+  - name: hstore
+    summary: Key-value type with GiST and GIN operator classes.
+    status: supported
+    bundled: true
+    contrib: true
+    testedVersion: "1.8"
+    classes: [pureTypes, indexMethods]
+    placement: everywhere
+    trustedOk: true
+    versions: [{major: 18, versions: ["1.8"], default: "1.8"}, {major: 19, versions: ["1.8"], default: "1.8"}]
+  - name: pg_trgm
+    summary: Trigram similarity with GiST and GIN operator classes.
+    status: supported
+    bundled: true
+    contrib: true
+    testedVersion: "1.6"
+    classes: [pureTypes, indexMethods]
+    placement: everywhere
+    trustedOk: true
+    versions: [{major: 18, versions: ["1.6"], default: "1.6"}, {major: 19, versions: ["1.6"], default: "1.6"}]
+  - name: btree_gin
+    summary: Scalar types in GIN indexes.
+    status: supported
+    bundled: true
+    contrib: true
+    testedVersion: "1.3"
+    classes: [indexMethods]
+    placement: everywhere
+    trustedOk: true
+    versions: [{major: 18, versions: ["1.3"], default: "1.3"}, {major: 19, versions: ["1.4"], default: "1.4"}]
+  - name: btree_gist
+    summary: Scalar types in GiST indexes and exclusion constraints.
+    status: supported
+    bundled: true
+    contrib: true
+    testedVersion: "1.8"
+    classes: [indexMethods]
+    placement: everywhere
+    trustedOk: true
+    versions: [{major: 18, versions: ["1.8"], default: "1.8"}, {major: 19, versions: ["1.9"], default: "1.9"}]
+    limits:
+      - "The table-level rules for exclusion constraints on a distributed table (increment 3 of phase 15) are not built: a constraint is enforced inside one bucket."
+  - name: fuzzystrmatch
+    summary: Soundex, Levenshtein and metaphone functions.
+    status: supported
+    bundled: true
+    contrib: true
+    testedVersion: "1.2"
+    classes: [pureTypes]
+    placement: everywhere
+    trustedOk: true
+    versions: [{major: 18, versions: ["1.2"], default: "1.2"}, {major: 19, versions: ["1.2"], default: "1.2"}]
+  - name: unaccent
+    summary: Text search dictionary and function that remove accents.
+    status: supported
+    bundled: true
+    contrib: true
+    testedVersion: "1.1"
+    classes: [pureTypes]
+    placement: everywhere
+    trustedOk: true
+    versions: [{major: 18, versions: ["1.1"], default: "1.1"}, {major: 19, versions: ["1.1"], default: "1.1"}]
+  - name: intarray
+    summary: Functions and GiST and GIN operator classes for arrays of integers.
+    status: supported
+    bundled: true
+    contrib: true
+    testedVersion: "1.5"
+    classes: [pureTypes, indexMethods]
+    placement: everywhere
+    trustedOk: true
+    versions: [{major: 18, versions: ["1.5"], default: "1.5"}, {major: 19, versions: ["1.5"], default: "1.5"}]
+  - name: ltree
+    summary: Tree-path type with GiST and B-tree operator classes.
+    status: supported
+    bundled: true
+    contrib: true
+    testedVersion: "1.3"
+    classes: [pureTypes, indexMethods]
+    placement: everywhere
+    trustedOk: true
+    versions: [{major: 18, versions: ["1.3"], default: "1.3"}, {major: 19, versions: ["1.3"], default: "1.3"}]
+  - name: cube
+    summary: Multi-dimensional cube type with a GiST operator class.
+    status: supported
+    bundled: true
+    contrib: true
+    testedVersion: "1.5"
+    classes: [pureTypes, indexMethods]
+    placement: everywhere
+    trustedOk: true
+    versions: [{major: 18, versions: ["1.5"], default: "1.5"}, {major: 19, versions: ["1.5"], default: "1.5"}]
+  - name: earthdistance
+    summary: Great-circle distance on the earth (needs cube).
+    status: supported
+    bundled: true
+    contrib: true
+    testedVersion: "1.2"
+    classes: [pureTypes]
+    placement: everywhere
+    requires: [cube]
+    versions: [{major: 18, versions: ["1.2"], default: "1.2"}, {major: 19, versions: ["1.2"], default: "1.2"}]
+  - name: isn
+    summary: International product numbers (ISBN, ISSN, EAN).
+    status: supported
+    bundled: true
+    contrib: true
+    testedVersion: "1.3"
+    classes: [pureTypes]
+    placement: everywhere
+    trustedOk: true
+    versions: [{major: 18, versions: ["1.3"], default: "1.3"}, {major: 19, versions: ["1.3"], default: "1.3"}]
+  - name: seg
+    summary: Line segments and floating-point intervals with a GiST operator class.
+    status: supported
+    bundled: true
+    contrib: true
+    testedVersion: "1.4"
+    classes: [pureTypes, indexMethods]
+    placement: everywhere
+    trustedOk: true
+    versions: [{major: 18, versions: ["1.4"], default: "1.4"}, {major: 19, versions: ["1.4"], default: "1.4"}]
+  - name: tablefunc
+    summary: Crosstab and tree-walking table functions.
+    status: supported
+    bundled: true
+    contrib: true
+    testedVersion: "1.0"
+    classes: [pureTypes]
+    placement: everywhere
+    trustedOk: true
+    versions: [{major: 18, versions: ["1.0"], default: "1.0"}, {major: 19, versions: ["1.0"], default: "1.0"}]
+  - name: bloom
+    summary: Bloom filter index access method.
+    status: supported
+    bundled: true
+    contrib: true
+    testedVersion: "1.0"
+    classes: [indexMethods]
+    placement: everywhere
+    accessMethods: [bloom]
+    versions: [{major: 18, versions: ["1.0"], default: "1.0"}, {major: 19, versions: ["1.0"], default: "1.0"}]
+  - name: lo
+    summary: Large-object maintenance trigger and type.
+    status: supported
+    bundled: true
+    contrib: true
+    testedVersion: "1.2"
+    classes: [pureTypes]
+    placement: perNode
+    trustedOk: true
+    versions: [{major: 18, versions: ["1.2"], default: "1.2"}, {major: 19, versions: ["1.2"], default: "1.2"}]
+    limits:
+      - "Large objects belong to the node they were made on: the module is a copy on every node and each copy works on the large objects of its own node; a large object is not copied or moved by the cluster."
+  - name: tsm_system_rows
+    summary: TABLESAMPLE method that takes a number of rows.
+    status: supported
+    bundled: true
+    contrib: true
+    testedVersion: "1.0"
+    classes: [pureTypes]
+    placement: everywhere
+    trustedOk: true
+    versions: [{major: 18, versions: ["1.0"], default: "1.0"}, {major: 19, versions: ["1.0"], default: "1.0"}]
+  - name: tsm_system_time
+    summary: TABLESAMPLE method that samples for a time.
+    status: supported
+    bundled: true
+    contrib: true
+    testedVersion: "1.0"
+    classes: [pureTypes]
+    placement: everywhere
+    trustedOk: true
+    versions: [{major: 18, versions: ["1.0"], default: "1.0"}, {major: 19, versions: ["1.0"], default: "1.0"}]
+  - name: dict_int
+    summary: Text search dictionary template for integers.
+    status: supported
+    bundled: true
+    contrib: true
+    testedVersion: "1.0"
+    classes: [pureTypes]
+    placement: everywhere
+    trustedOk: true
+    versions: [{major: 18, versions: ["1.0"], default: "1.0"}, {major: 19, versions: ["1.0"], default: "1.0"}]
+  - name: amcheck
+    summary: Checks the structure of the tables and B-tree indexes of a node.
+    status: supported
+    bundled: true
+    contrib: true
+    testedVersion: "1.5"
+    classes: [pureTypes]
+    placement: perNode
+    versions: [{major: 18, versions: ["1.5"], default: "1.5"}, {major: 19, versions: ["1.5"], default: "1.5"}]
+    limits:
+      - "Reads the node it runs on: run it on each node that is to be checked."
+  - name: pgstattuple
+    summary: Tuple-level statistics of the tables and indexes of a node.
+    status: supported
+    bundled: true
+    contrib: true
+    testedVersion: "1.5"
+    classes: [pureTypes]
+    placement: perNode
+    versions: [{major: 18, versions: ["1.5"], default: "1.5"}, {major: 19, versions: ["1.5"], default: "1.5"}]
+    limits:
+      - "Reads the node it runs on: run it on each node that is to be examined."
+  - name: pg_buffercache
+    summary: Views of the shared buffers of a node.
+    status: supported
+    bundled: true
+    contrib: true
+    testedVersion: "1.6"
+    classes: [pureTypes]
+    placement: perNode
+    versions: [{major: 18, versions: ["1.6"], default: "1.6"}, {major: 19, versions: ["1.7"], default: "1.7"}]
+    limits:
+      - "Reads the node it runs on: run it on each node that is to be examined."
+  - name: pg_visibility
+    summary: Visibility map and page-level visibility of a node.
+    status: supported
+    bundled: true
+    contrib: true
+    testedVersion: "1.2"
+    classes: [pureTypes]
+    placement: perNode
+    versions: [{major: 18, versions: ["1.2"], default: "1.2"}, {major: 19, versions: ["1.2"], default: "1.2"}]
+    limits:
+      - "Reads the node it runs on: run it on each node that is to be examined."
+  - name: pg_prewarm
+    summary: Loads relation data into the buffers of a node.
+    status: supported
+    bundled: true
+    contrib: true
+    testedVersion: "1.2"
+    classes: [pureTypes]
+    placement: perNode
+    versions: [{major: 18, versions: ["1.2"], default: "1.2"}, {major: 19, versions: ["1.2"], default: "1.2"}]
+    limits:
+      - "Acts on the node it runs on; the automatic prewarm of the library is not part of this entry (the library is not preloaded)."
+
+  # ---- refused by the owner on 2026-11-28: they reach other servers around the router, or rewrite tables that the ledger and the moves track
+  - name: postgres_fdw
+    summary: Foreign tables on other PostgreSQL servers.
+    status: refused
+    classes: [refused]
+    overlaps: sharding
+    alsoRefuses: ["postgres_fdw_*"]
+    placement: everywhere
+    reason: "Duplicates KingresDB sharding: a foreign table reaches the data of another server around the router, the bucket map and the two-phase commit, and a pushed-down statement runs where the router does not see it."
+    sqlState: KE002
+    conflicts:
+      - {feature: sharding, text: "A second way to reach the rows of other servers."}
+  - name: dblink
+    summary: Queries on other PostgreSQL servers from SQL.
+    status: refused
+    classes: [refused]
+    overlaps: sharding
+    alsoRefuses: ["dblink_*"]
+    placement: everywhere
+    reason: "Duplicates KingresDB sharding: a statement sent by dblink reaches another server around the router, the bucket map and the two-phase commit."
+    sqlState: KE002
+    conflicts:
+      - {feature: sharding, text: "A second way to reach the rows of other servers."}
+  - name: pg_repack
+    summary: Online reorganisation of tables and indexes.
+    status: refused
+    classes: [refused]
+    overlaps: ledger
+    alsoRefuses: ["pg_repack_*"]
+    placement: everywhere
+    reason: "Conflicts with the ledger: it rewrites a table by copying it and swapping the files, which a ledger table must never do, and it does the same to the bucket tables that a move or a split tracks."
+    sqlState: KE002
+    conflicts:
+      - {feature: ledger, text: "A rewrite of a ledger table breaks its chain."}
+      - {feature: moves, text: "A rewrite of a bucket table under a move."}
+  - name: pg_ivm
+    summary: Incrementally maintained materialised views.
+    status: refused
+    classes: [refused]
+    overlaps: ledger
+    alsoRefuses: ["pg_ivm_*"]
+    placement: everywhere
+    reason: "Conflicts with the ledger: it adds triggers to the tables it reads, and the ledger forbids triggers of this kind on a ledger table."
+    sqlState: KE002
+    conflicts:
+      - {feature: ledger, text: "A trigger on a ledger table."}

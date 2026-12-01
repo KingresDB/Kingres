@@ -1,0 +1,24 @@
+{
+  "name": "prod",
+  "health": "degraded",
+  "version": "0.1.0",
+  "databaseCount": 2,
+  "openAlerts": 1,
+  "managerLeader": {
+    "serverId": "10.0.0.2",
+    "address": "10.0.0.2:8091"
+  },
+  "mapGroupAvailable": true,
+  "servers": {
+    "live": 1,
+    "draining": 1
+  },
+  "rebalance": {
+    "needed": true,
+    "running": false,
+    "reasons": [
+      "serverAdded"
+    ]
+  },
+  "updatedAt": "2026-11-28T10:00:00Z"
+}

@@ -20,6 +20,15 @@ embedding, TLS) is the standard library.
 | `golang.org/x/sync` | v0.22.0 | BSD-3-Clause | Dependency of puddle (semaphore). |
 | `golang.org/x/text` | v0.41.0 | BSD-3-Clause | Dependency of pgx and used directly by `internal/scram` (`precis`, the SASLprep of SCRAM password verifiers). |
 
+## Linked into the `kingres-cli` binary only
+
+`kingres-cli` links the standard library, the operation table of the contract (`internal/contract`) and these two modules; it does not link pgx or any other module of the table above.
+
+| Module | Version | License | Why the standard library is not enough |
+|---|---|---|---|
+| `golang.org/x/term` | v0.38.0 | BSD-3-Clause | Reads the password from the terminal without echo (`term.ReadPassword`) on Linux, macOS and Windows; the standard library has no way to switch the echo off. It is also used to tell a terminal from a pipe, so that a question is asked only where someone can answer. Added 2026-11-28 with `kingres-cli`; the hashes in `go.sum` were taken from the module cache (no network), so run `go mod verify` once with network access. |
+| `golang.org/x/sys` | v0.44.0 | BSD-3-Clause | Dependency of `x/term` (the system calls); `kingres-cli` also imports `x/sys/windows` on Windows to write the access list of its config file (a file with only the current user in it) and to check it. |
+
 ## Build and test only (not linked into the binary)
 
 | Module | Version | License | Use |

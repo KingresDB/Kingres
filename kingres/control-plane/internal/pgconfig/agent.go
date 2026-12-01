@@ -549,7 +549,8 @@ func (a *Agent) Apply(ctx context.Context, req ApplyRequest) (ApplyResponse, err
 					worse(name, StateFailed, "", "", "PostgreSQL on this server has no parameter "+name)
 					continue
 				}
-				if cl := Classify(s, hiddenSet[name]); cl.Kind != KindSettable {
+				cl := Classify(s, hiddenSet[name])
+				if cl.Kind != KindSettable {
 					// Not written, and the apply goes on (P13R-05): the stored value is reported, and the
 					// operator removes it. The file is rendered again without it.
 					a.log().Warn("a stored configuration value is not settable on this server and is not written", "parameter", name)
@@ -557,8 +558,11 @@ func (a *Agent) Apply(ctx context.Context, req ApplyRequest) (ApplyResponse, err
 					delete(req.Values, name)
 					continue
 				}
-				if _, err := Check(s, v); err != nil {
+				if r, err := Check(s, v); err != nil {
 					worse(name, StateFailed, "", "", err.Error())
+				} else if cl.Rule != nil && !cl.Rule.Holds(r.Text) {
+					// A hidden parameter that the registry opens takes the value of its rule only (a leader that lets another value through is stopped here).
+					worse(name, StateFailed, "", "", name+" must be "+cl.Rule.Want())
 				}
 				if f, why, ok := Floor(name, req.Replicas); ok {
 					if r, err := Check(s, v); err == nil && r.BaseOK {

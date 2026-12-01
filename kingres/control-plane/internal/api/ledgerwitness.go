@@ -5,7 +5,7 @@ package api
 
 import "time"
 
-// The schemas of the witnesses of the ledger (contract 0.35.0; design phase8-multinode-ledger.md, ADR 0033). A witness is public information: its
+// The schemas of the witnesses of the ledger (contract 0.80.0; design phase8-multinode-ledger.md, ADR 0033). A witness is public information: its
 // verifier key is public and no secret is part of any of these types.
 
 // LedgerWitness is a witness as the API shows it, with what the leader knows of it over the aggregate logs.
@@ -120,7 +120,7 @@ type LedgerAggregateWitnesses struct {
 }
 
 // LedgerAggregateEpoch is the answer of getLedgerAggregateEpoch: the origins of the aggregate log of a database now and in the next epoch, which an
-// operator declares at every witness before a new epoch is started (contract 0.35.0).
+// operator declares at every witness before a new epoch is started (contract 0.80.0).
 type LedgerAggregateEpoch struct {
 	Database   string `json:"database"`
 	Epoch      int    `json:"epoch"`

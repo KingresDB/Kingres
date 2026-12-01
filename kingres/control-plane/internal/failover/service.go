@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
@@ -347,11 +346,7 @@ func (s *Service) resume(ctx context.Context, eng *task.Engine, a *activeRun, ac
 		tag, err := tx.Exec(ctx, `UPDATE kingres_cp.task SET state = 'pending', cancel_requested = false, updated_at = clock_timestamp()
 			WHERE id = $1 AND state = 'paused'`, a.ID)
 		if err != nil {
-			var pe *pgconn.PgError
-			if errors.As(err, &pe) && (pe.Code == "KX001" || pe.Code == "KX002" || pe.Code == "KX003" || pe.Code == "KX006") {
-				return &task.ExcludedError{Kind: KindFailover, Other: pe.Detail}
-			}
-			return err
+			return resumeExclusion(KindFailover, err)
 		}
 		if tag.RowsAffected() != 1 {
 			return task.ErrNotPaused

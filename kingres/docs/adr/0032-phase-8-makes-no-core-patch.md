@@ -30,3 +30,7 @@ The first design of phase 8 proposed two core patches, KP-0005 (a commit and pre
 - Two core hooks (KP-0005, KP-0006), per branch: declined by the owner.
 - A full CSN patch: declined with the same decision.
 - Hacks on exported internals (setting the replication-origin timestamp of every commit): not safe, and it changes what logical replication decodes (design 2).
+
+## Amendment of 2026-11-28 (after the spike)
+
+The spike on PG18.7 and PG19.0 with assertions enabled (branch `p8-impl`, commit `1d43048977`) showed that the no-core-patch swap of the local snapshot needs **more than replacing `queryDesc->snapshot`**: `standard_ExecutorStart` asserts `GetActiveSnapshot() == queryDesc->snapshot` (`execMain.c:151` PG18, `:153` PG19) and `ExecutorRun` asserts it equals `es_snapshot` (`:325`, `:336`). The `ExecutorStart_hook` therefore must **register the candidate snapshot, pop the active-stack entry the caller pushed, unregister the old snapshot and push the candidate**, then call the standard start; the stack stays balanced for the caller's own pop (`PortalStart`, `ExplainOnePlan`), and the hook does nothing (and counts it) when the active snapshot is not `queryDesc->snapshot`. With this, parallel query, `EXPLAIN`, `EXPLAIN ANALYZE` and a portal run in pieces work with no server change. This sequence is the contract on PostgreSQL internals that the table in `dev/upstream-sync.md` (row 2) lists and that the harness checks on every upgrade.

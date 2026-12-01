@@ -52,6 +52,8 @@ type Agent struct {
 	FormerPrimary func(group int32) error
 	// FailRewind makes pg_rewind count as failed (the fault hook of the tests; nil: never).
 	FailRewind func() bool
+	// CreateDelay is the pause before the copy of a new standby begins (the fault hook of the tests; nil: none).
+	CreateDelay func() time.Duration
 	// BecameStandby is called when the directory id is a standby of the group, before it starts: the markers and the
 	// lease manager's memory of the old primary are cleared (nil: nothing).
 	BecameStandby func(group int32, id int)

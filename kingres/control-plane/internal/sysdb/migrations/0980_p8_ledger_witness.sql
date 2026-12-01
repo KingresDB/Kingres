@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Copyright (c) 2026 RooyeKhat Media Co
--- kingres_cp 46: witnesses of the ledger (design phase8-multinode-ledger.md 3.3 and 5.1, ADR 0033; increment L-3).
+-- kingres_cp 980 (a placeholder: the file and the number are renamed to the next free migration when the ledger line lands): witnesses of the ledger (design phase8-multinode-ledger.md 3.3 and 5.1, ADR 0033; increment L-3).
 -- Applied inside one transaction by internal/sysdb; do not add BEGIN/COMMIT.
 --
 -- A witness is an independent service (kingres-witness, C2SP tlog-witness) that follows the aggregate log, checks that each new checkpoint extends

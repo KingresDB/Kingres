@@ -20,7 +20,7 @@ type LedgerPublisher interface {
 	Aggregate(ctx context.Context, db string, size *int64) (api.LedgerAggregate, error)
 	Aggregates(ctx context.Context, db string, p store.Page) (api.LedgerAggregatePage, error)
 	Publication(ctx context.Context) (api.LedgerPublication, error)
-	// AggregateEpoch and StartAggregateEpochRequest serve the new epoch of the aggregate log after a restore (contract 0.35.0).
+	// AggregateEpoch and StartAggregateEpochRequest serve the new epoch of the aggregate log after a restore (contract 0.80.0).
 	AggregateEpoch(ctx context.Context, db string) (api.LedgerAggregateEpoch, error)
 	StartAggregateEpochRequest(ctx context.Context, db, actor string, in api.LedgerAggregateEpochRequest) (api.LedgerAggregateEpochResult, error)
 	// AbandonAggregateEpochRequest and ResendAggregateEpochRequest end the freeze of a start that did not complete, and send the closing statement again.

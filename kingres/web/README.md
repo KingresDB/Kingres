@@ -439,7 +439,7 @@ and talk to the mock API through MSW in Node, so the same handlers serve `npm ru
 | `failover-views-0-10.test.ts`                                                                                                  | The verdict in words for every verdict, the readiness line of a group, every refusal code with words of its own, the plan table, the Tasks page and the alerts, what each role sees and does (8.6), hostile text                                                                                                                                                                             |
 | `failover-mock-0-10.test.ts`                                                                                                   | The mock states of the design (8.7): every URL switch reaches its state, and what the mock answers satisfies the schemas of the contract; what the server of that time refused is refused                                                                                                                                                                                                    |
 | `failover-console-part2.test.ts`                                                                                               | The failover console, part 2: the banner, the settings and the counter with its reset, the limit on the dashboard and in the alerts, the roles, the new mock states                                                                                                                                                                                                                          |
-| `ledger-witnesses-0-35.test.ts`                                                                                                | The Witnesses tab of 0.35.0: every state of the list, `witnesses: N, independent: M` and the text for M = 0, add, edit, turn on and off, remove, the settings and the policy member, the aggregate view, roles, the alert links, hostile text, axe                                                                                                                                           |
+| `ledger-witnesses-0-35.test.ts`                                                                                                | The Witnesses tab of 0.80.0: every state of the list, `witnesses: N, independent: M` and the text for M = 0, add, edit, turn on and off, remove, the settings and the policy member, the aggregate view, roles, the alert links, hostile text, axe                                                                                                                                           |
 | `ledger-anchor-lib-0-11.test.ts`, `ledger-anchoring-0-11.test.ts`, `ledger-anchoring-mock-0-11.test.ts`                        | Console B: the words and forms of the three kinds of target, the Anchoring tab in every state, the dialogs, write-only credentials, the test, records, retry, evidence, each problem code, roles, the settings of anchoring, alerts and card, the mock switches and `?phase7=today`                                                                                                          |
 | `failover-a11y-0-10.test.ts`                                                                                                   | axe on the dialog in each step, the progress card running, waiting and failed, the report, the Replication and Tasks pages                                                                                                                                                                                                                                                                   |
 | `contract-0-4.test.ts`                                                                                                         | Contract 0.4.0: every problem code has words and a mock status, new required properties of Task and Server                                                                                                                                                                                                                                                                                   |
@@ -504,7 +504,7 @@ The sections from here to the end are the record of how the console was built, p
   `failover_in_progress` while a failover runs and with the blocker's code; `?unsupported=restorePreferredPrimaries` is the server of today for the restore; the switchover
   is "not available" until `?failover=graceful`. Tests: `failover-console-part3.test.ts`; browser states: the switchover plan, the switchover not available, the restore plan.
 
-### The Ledger console, witnesses (contract 0.35.0, increment L-3 of the multi-node ledger of phase 8: the Witnesses tab)
+### The Ledger console, witnesses (contract 0.80.0, increment L-3 of the multi-node ledger of phase 8: the Witnesses tab)
 
 The Ledger page has a **Witnesses** tab (`?tab=witnesses`, after Anchoring; about the cluster, no database choice). Components under `src/components/ledger/`, words, numbers and
 checks in `lib/ledger-witness.ts`, the mock in `src/mocks/ledger-witness.ts`. Design: `kingres/docs/design/phase8-multinode-ledger.md` sections 3.3, 5.1 and 18.
@@ -583,6 +583,63 @@ _Import database_ sits in the header of the Databases page, next to _Create data
 3. **The task** `database.import` with its thirteen steps (and a step for each other server after the second). On failure the dialog names the step and says whether the private database was removed or kept; on success it links to the new database and lists the lines of the task's detail (the policies that were imported disabled, the ledger chains that started again, the constraints that stay NOT VALID). A role the server refuses as dangerous (superuser, replication, bypass of row-level security, access to server files) is told to sign in as another administrator.
 
 The server reads the archive again whatever the validation said; the dialog only shows what the import will do. **Mock:** `importDatabase` behaves like the server. Fixtures by file name: `ledger.kdx.zip` (needs the acknowledgement), `code.kdx.zip` (`archive_statement_refused`), `hostile.kdx.zip` (`archive_invalid`), `old.kdx.zip` (`archive_incompatible`), `failload.kdx.zip` (fails in _Load the data_ with `row_count_mismatch`), `fkviolation.kdx.zip` (`foreign_key_violation`, or finished with `keepNotValid`). The switch `?transfer=superuser` makes the role dangerous (403 `forbidden`; `ordinaryrole` undoes it). Tests: `tests/import-mock-0-30.test.ts`, `tests/import-ui-0-30.test.ts`, `browser-tests/import-0-30.test.ts`.
+
+## What the panel does for contract 0.35.0 (extension management, phase 15)
+
+Contract 0.35.0 adds 14 operations under the tag `Extensions`: the registry
+(`listExtensionCatalog`, `getExtensionCatalogEntry`, `getExtensionPackages`), the extensions of a database
+(`listDatabaseExtensions`, `getDatabaseExtensionCatalogue`, `getDatabaseFeatureSet`), the read-only plan of a switch
+(`planDatabaseExtensionSwitch`), the tasks (`installDatabaseExtension`, `updateDatabaseExtension`, `removeDatabaseExtension`) and the
+preload list (`getPreloadLibraries`, `planPreloadLibraries`, `setPreloadLibraries`, `checkPreloadLibraries`). The design is
+`docs/design/extension-management-phase15.md`. Every problem code is snake_case (`feature_locked`, `extension_has_dependents`, ...).
+
+- **Extensions page of the cluster** (`/settings/extensions`, under Settings; `kingres_readonly` reads, `kingres_admin` changes). Three tabs.
+  _Catalogue_: the registry with status (supported, local tables only, refused with the reason), classes, placement, the bundled
+  version per PostgreSQL major, the state of the files on every server from the digest check (Verified, Files changed, Files
+  missing, Not checked) and the compatibility chip. _Preload_: the three fixed libraries (locked), the extra ones in the registry's
+  order, what each server runs (Pending restart), "Add (restart needed)" and "Remove" with the restart plan of the plan operation
+  shown first (standbys first when adding, the map group last; primaries first when removing), the acknowledgement of an outage
+  (a group with no standby) and "Check on every server". _History_: the changes from the audit log.
+- **Extensions tab of a database** (`/databases/<name>?tab=extensions`). The catalogue as switches. Every change is planned with
+  `planDatabaseExtensionSwitch` first. A plan with blockers opens a dialog with the reason and remedy of each; a plan that turns
+  off, locks features or restarts instances opens a confirmation; a plain turning on is applied at once and its task is followed
+  under the table. A switch is disabled, with the reason and the remedy next to it, when the server names a blocker: a feature in use
+  ("This database has 4 distributed tables. Undistribute them first.", with links to the tables), dependents (listed, never a
+  cascade), a missing package, files that changed, a server that cannot be read. A refused entry shows its switch disabled with
+  "Overlaps <component>: KingresDB already provides this". A preload extension whose library is not loaded keeps its switch usable:
+  the plan dialog offers "Add the library (restart needed)" first.
+- **Feature locks across the console.** `getDatabaseFeatureSet` decides. While an extension locks a feature in a database,
+  Distribute table (sharding), Distribute schema (sharding), Move schema and Split bucket (moves), Enable ledger (ledger), Convert
+  storage to columnar (columnar; a columnar table can still be converted back), Time partitioning (timepart) and turning on the
+  approximate aggregates (sketch) are disabled and say "Locked by <extension> in this database". A server that cannot give the feature
+  set (422 `unsupported_operation`) locks nothing; the SQL level (`KE007`) is the guard, the button is a courtesy.
+- **Final contract answers (061787d344).** The Preload tab asks `planPreloadLibraries` (read-only, no database needed): direction, blockers
+  (`mixedDirection`, `hasDependents`) and the restart order; a blocked change cannot be confirmed. The catalogue uses the entry's `reason`,
+  `sqlState`, `overlaps` and `preloadLibraries`. `restartPlan` of a switch plan is set only for state on (the library step); the files
+  state is the contract's `digestState` (match, mismatch, missing, notApplicable, unknown; `libraryPresent` is null for a built-in).
+  `Problem.reasons` ({code, object, message}) is listed in every error notice. The History tab links an event to its task (`taskId`).
+  The dashboard card "Extensions" counts the three alerts and the alert rows name the extension.
+- **Mock.** The registry holds `plpgsql`, `pg_stat_statements`, the refused `citus`, `timescaledb` and `pg_mooncake`, and fixtures
+  named `fixture_*` (types, index with dependents, preload library, and `fixture_lock`, which locks sharding, moves, time
+  partitions and columnar storage). It is not a curated list. The feature operations refuse with 409 `feature_locked` (KE007) while
+  a lock holds. Tests: `extensions-lib-0-30.test.ts` (the rules), `extensions-mock-0-30.test.ts` (the 13 operations and the locks),
+  `extensions-ui-0-30.test.ts` (the pages); browser tests: `browser-tests/extensions-0-30.test.ts`; mutants of the lock and plan rules:
+  `node scripts/mutants-extensions.mjs [lib|mock|page]`.
+
+| Switch (`?extensions=a,b,...`) | State                                                                                                                                          |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `alerts`                       | the three alerts of extension management are open: `extensionDiffers`, `extensionUnmanaged`, `preloadDiffers` (the dashboard card counts them) |
+| `locked`                       | `fixture_lock` is on in `reports`: sharding, moves, time partitions and columnar are locked there                                              |
+| `pending`                      | the library of `fixture_preload` is configured and one server has not restarted yet (Pending restart)                                          |
+| `outage`                       | group 2 has no standby: the restart of its primary is an outage                                                                                |
+| `dependents`                   | `fixture_types` in `reports` has a dependent column (it cannot be turned off)                                                                  |
+| `nopkg:<ext>@<server>`         | the files are missing on that server (`packageMissing`, KE004; Files missing)                                                                  |
+| `changed:<ext>@<server>`       | the files differ from the tested build (`versionDiffers`, KE003; Files changed)                                                                |
+| `mismatch:<ext>`               | the servers disagree on the version (KE003)                                                                                                    |
+| `unreachable:<server>`         | that server cannot be read: partial answers, no switch can be turned on                                                                        |
+| `old`                          | the sharding extension has no cluster-wide install: 422 `unsupported_operation`, blocker `unsupportedHere`                                     |
+| `nofeatures`                   | the feature set answers 422 `unsupported_operation`: no lock is known                                                                          |
+| `fail:<code>`                  | the next extension or preload task ends failed with that code (`preload_rolled_back`, ...)                                                     |
 
 ## What the panel does for contract 0.19.0 (data transfer, phase 14a)
 

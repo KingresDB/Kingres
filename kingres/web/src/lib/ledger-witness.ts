@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026, RooyeKhat Media Co
 //
-// The Witnesses tab of the Ledger page (contract 0.35.0, design phase8-multinode-ledger.md 3.3, 5.1 and 18): the words, the
+// The Witnesses tab of the Ledger page (contract 0.80.0, design phase8-multinode-ledger.md 3.3, 5.1 and 18): the words, the
 // states of a witness, the policy numbers and the validation of the forms. Nothing here claims more than the design does: a
 // witness that the operator of the cluster (or the project) runs is one trust domain with the operator, and what it shows
 // is that the mechanism works.

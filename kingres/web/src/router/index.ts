@@ -145,6 +145,13 @@ export const routes: RouteRecordRaw[] = [
         meta: { title: 'Settings', operation: 'getClusterSettings', nav: 'cluster' },
       },
       {
+        path: 'settings/extensions',
+        name: 'extensions',
+        component: () => import('@/pages/ExtensionsPage.vue'),
+        // Reading needs kingres_readonly; changing the preload list needs kingres_admin (the buttons say so).
+        meta: { title: 'Extensions', operation: 'listExtensionCatalog', nav: 'cluster' },
+      },
+      {
         path: 'configuration',
         name: 'configuration',
         component: () => import('@/pages/ConfigurationPage.vue'),

@@ -42,6 +42,8 @@ const isPublishedState = computed(() => subject.value.aspect === 'published-stat
 const aspectText = computed(() => {
   const a = subject.value.aspect
   if (a === null || a === undefined) return null
+  if (props.alert.kind === 'extensionDiffers' || props.alert.kind === 'extensionUnmanaged')
+    return `Extension ${a}`
   const target = /^target:(\d{1,18})$/.exec(a)
   return target ? `Anchor target ${target[1]}` : (ASPECT[a] ?? null)
 })
@@ -69,6 +71,8 @@ const LEDGER_TAB: Record<string, string | undefined> = {
   ledgerWitnessBelowThreshold: 'witnesses',
   ledgerWitnessStale: 'witnesses',
   ledgerPublicationBehind: 'publication',
+  ledgerPublicationAltered: 'publication',
+  ledgerPublicationUnreadable: 'publication',
   ledgerChainDiverged: 'overview',
   ledgerGroupUnread: 'publication',
 }

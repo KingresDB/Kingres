@@ -45,10 +45,13 @@
 #include "utils/guc.h"
 
 #include "catalog.h"
+#include "ext_manage.h"
+#include "feature_guard_shard.h"
 #include "count_distinct.h"
 #include "dist_scan.h"
 #include "fragment_scan.h"
 #include "merge.h"
+#include "write_from.h"
 #include "repartition.h"
 #include "fanout.h"
 #include "forward_auth.h"
@@ -121,6 +124,9 @@ check_shippable_extensions(char **newval, void **extra, GucSource source)
 	char	   *copy;
 	char	   *tok;
 
+	/* a setting other than none turns the pushdown of extension objects on: the feature "pushdown" can be locked by an extension (KE007) */
+	if (*newval == NULL || strcmp(*newval, "none") != 0)
+		kingres_shard_feature_guard_on_set("pushdown", source);
 	if (*newval == NULL || strcmp(*newval, "all") == 0 || strcmp(*newval, "none") == 0)
 		return true;
 	copy = pstrdup(*newval);
@@ -202,6 +208,7 @@ _PG_init(void)
 
 	kingres_shard_forward_auth_init();
 	kingres_shard_term_init();
+	kingres_shard_ext_manage_init();
 
 	/*
 	 * The longest a wait on a node may last where nothing may be left waiting
@@ -502,6 +509,7 @@ _PG_init(void)
 
 	kingres_shard_repartition_init();
 	kingres_shard_merge_init();
+	kingres_shard_write_from_init();
 	MarkGUCPrefixReserved("kingres_shard");
 
 	/* Two-phase commit needs prepared transactions on every node. */

@@ -71,6 +71,8 @@ var leaderBoundReads = map[string]bool{
 	"getLedgerSettings": true, "getLedgerSigning": true, "getLedgerTrustFile": true,
 	// The logs, the aggregates and the digests of the publication are in the leader's system database (phase 7, steps 5 and 6).
 	"getLedgerPublication": true, "getLedgerAggregate": true, "listLedgerAggregates": true, "listLedgerDigests": true,
+	// The audit of the publication and the reports of the ledger checks are state of the leader's system database (phase 18).
+	"getLedgerPublicationAudit": true, "listLedgerCheckReports": true, "getLedgerCheckReport": true,
 	// The anchor targets and records are in the leader's system database too (phase 7, step 10).
 	"listLedgerWitnesses": true, "getLedgerWitnessPolicy": true, "getLedgerAggregateEpoch": true, "listLedgerAnchorTargets": true, "getLedgerAnchorTarget": true, "listLedgerAnchors": true, "downloadLedgerAnchor": true, "getLedgerBundle": true,
 	// The staged files of the data transfer and their records are on the leader (contract 0.19.0). The other operations of the tag

@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 <script setup lang="ts">
-// Adds or edits a witness of the ledger (contract 0.35.0, design 5.1). The verifier key is public information and cannot be
+// Adds or edits a witness of the ledger (contract 0.80.0, design 5.1). The verifier key is public information and cannot be
 // changed on an edit (a witness with another key is another witness). The checkbox "independent" is the statement of the
 // person who will read the trust file; it is explained next to it and nothing checks it.
 import { computed, reactive, ref } from 'vue'

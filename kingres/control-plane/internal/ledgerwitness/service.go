@@ -44,7 +44,7 @@ const (
 	RefusedBackoffMax  = 15 * time.Minute
 )
 
-// Alert kinds of this package (contract 0.35.0).
+// Alert kinds of this package (contract 0.80.0).
 const (
 	AlertRefused        = "ledgerWitnessRefused"
 	AlertBelowThreshold = "ledgerWitnessBelowThreshold"

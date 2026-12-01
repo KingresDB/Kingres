@@ -137,7 +137,7 @@ func TestRefusedSetMatchesVersion(t *testing.T) {
 		"jit_provider", "krb_server_keyfile", "log_directory", "log_filename", "oauth_validator_libraries", "output_plugin_libraries",
 		"primary_conninfo", "session_preload_libraries", "shared_preload_libraries", "ssl_ciphers", "ssl_dh_params_file", "ssl_groups",
 		"ssl_max_protocol_version", "ssl_min_protocol_version", "ssl_passphrase_command", "ssl_tls13_ciphers", "unix_socket_directories",
-		"kingres_shard.node_conninfo", "kingres_shard.fault_injection",
+		"kingres_shard.node_conninfo", "kingres_shard.fault_injection", "kingres_shard.fixture_extensions",
 	}
 	since19 := []string{"ssl_sni", "hosts_file"}
 	if pgtest.Major(t, c) >= 19 {

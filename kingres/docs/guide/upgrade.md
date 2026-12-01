@@ -4,7 +4,20 @@
 
 Three things change when you upgrade: the package (the programs, including `kingresd` and the console), the extensions in each database (SQL objects), and the cluster's own state in the system database. The package does the first and the third by itself. The second you do by hand.
 
-Before you begin: back up ([operator-guide.md](operator-guide.md), section 7), and read the release notes and the [CHANGELOG](../../CHANGELOG.md) for the version. This is the first release, so no earlier release exists to upgrade from; the paths below are the ones the code and the tests support for the steps between its versions.
+Before you begin: back up ([operator-guide.md](operator-guide.md), section 7), and read the release notes and the [CHANGELOG](../../CHANGELOG.md) for the version. The first release was 0.1.0, and 0.1.1, 0.2.0 and 0.2.1 followed: the paths below are the ones the code and the tests support for the steps between versions, including 0.1.x to 0.2.0 (see the `[0.2.0]` section "Upgrade" of the CHANGELOG) and [0.2.0 to 0.2.1](#from-020-to-021).
+
+## From 0.2.0 to 0.2.1
+
+0.2.1 is a patch release: no extension has a new version, the REST contract is additive, and nothing has to be done by hand in a database. What the release changes is in the `[0.2.1]` section of the [CHANGELOG](../../CHANGELOG.md).
+
+1. **Upgrade by package or by image, one server at a time.** Replace the package (or the image) of the same major on each server and wait for it to come back (Servers page) before the next one, as in "The package" below. A rolling upgrade is allowed: servers of 0.2.0 and of 0.2.1 work together while it lasts, and the alert `versionMismatch` shows the progress. The system database migration 0047 (the checks of a ledger verification and the audit of the publication) is applied by the control plane.
+2. **Send no change of the preload list until every server runs 0.2.1.** A change of the list (`PUT /api/v1/cluster/preload`, the Preload page, the switch-on of pgaudit or pg_cron) that is sent to an upgraded server while another server still runs 0.2.0 is refused with 409 `server_requirement_missing` ("finish the upgrade of every server first"); a task that was already started fails at its first step with that code, before anything is written or restarted. A server that still runs 0.2.0 has no such check, so send the change only after every server is upgraded.
+3. **pg_cron is bundled again, and it is off.** 0.2.0 shipped without it. The package and the image of 0.2.1 carry it (with pgvector and pgaudit), and it does nothing until you switch it on with the steps of the operator guide, chapter 15: its library goes into the preload list with a restart, its three cluster-level settings (`cron.use_background_workers`, `cron.max_running_jobs`, `cron.database_name`) are set with a second restart, and it is then switched on in the one user database that `cron.database_name` names (sharding on, not `postgres` or a system database, no drop task; every other database is refused). The upgrade changes no setting, starts no job and adds nothing to the preload list.
+4. **The contract is additive, 0.35.0 to 0.37.0.** New: the checks of a ledger verification (`anchors`) and the audit of the publication (0.36.0), `resumeTask` for a paused preload task and the `instances` of a server in the preload list (0.37.0). A client or a script written for 0.35.0 keeps working; use the console and `kingres-cli` of the same package as `kingresd`.
+5. **Roles that 0.2.0 broke are not healed automatically.** A role that was made an administrator under 0.2.0 and later lost `kingres_admin` has no administration grant, and 0.2.1 does not change it: `kingresd` gives the grant back only for a role it took it from itself. For such a role a superuser runs the SQL of the operator guide, chapter 1 ("Giving the administration grant back to a role"), after the check that the guide shows.
+6. **There is no rollback.** Back up first ([operator-guide.md](operator-guide.md), section 7).
+
+When the last server runs 0.2.1, check the alert list (the Alerts page or `GET /api/v1/alerts`) and see that `versionMismatch` is gone, and run `SELECT * FROM kingres.check_cluster()` on the map group primary. If the preload list was changed under 0.2.0 while a standby was being copied, the standby can still have the old list: `GET /api/v1/cluster/preload` shows it (`differs`), and sending the list again with `restart` true repairs it.
 
 ## What cannot be done
 
@@ -20,7 +33,7 @@ sudo apt install ./kingres_<new version>+pg<same major>-<revision>_amd64.deb
 - Your changes to `/etc/kingres/kingresd.json` and `kingresd.env` are kept (conffiles). Data in `/var/lib/kingres` is untouched.
 - The upgrade restarts the service, and with it the database: new server programs must not run under old processes. Upgrade one server at a time, and wait for it to come back (Servers page) before the next. A server of the new version next to servers of the old one raises the alert `versionMismatch` until the last one is upgraded; treat that as the progress of an upgrade, and finish it before you do anything else (no rebalance, no failover drill, no change of tables). In particular make no planned switchover and no restore of preferred primaries while the versions are mixed: a server of the older version does not honour the request to read the proof of a stop alone, and a repeated read can then release a lease that the switchover just took; the leader logs the warning "failover: the server of the old primary did not honour the request for the proof alone" when it happens; search the log for it.
 - A package upgrade was tested for a revision bump of the same version (`+pg18-1` to `+pg18-2`). Upgrades between different KingresDB versions are exercised by the extension tests and the cluster tests, not by the package tests.
-- Nothing in the package updates the extensions of your databases. Do that next.
+- Nothing in the package updates the extensions of your databases. Do that next. Phase 19 plans an upgrade of the whole cluster from the console ([../architecture.md](../architecture.md#phase-19-upgrade-of-a-cluster-from-the-console-added-2026-11-29)); until it is built the procedure below is manual.
 
 ## The extensions: `ALTER EXTENSION ... UPDATE`
 
@@ -28,10 +41,10 @@ A database keeps the SQL objects of the version it was created with. After the n
 
 | Extension | Default version of this release | Update paths | Notes |
 |---|---|---|---|
-| `kingres_shard` | 0.9 | 0.1 to 0.2 to 0.3 to 0.4 to 0.5 to 0.6 to 0.7 to 0.8 to 0.9, one `ALTER EXTENSION kingres_shard UPDATE` takes any of them to 0.9 | See the order below |
+| `kingres_shard` | 0.10 | 0.1 to 0.2 to 0.3 to 0.4 to 0.5 to 0.6 to 0.7 to 0.8 to 0.9 to 0.10, one `ALTER EXTENSION kingres_shard UPDATE` takes any of them to 0.10 | See the order below |
 | `kingres_ledger` | 0.3 | 0.1 to 0.2, 0.2 to 0.3, and 0.1 to 0.3 in one step | See the note below |
 | `kingres_columnar` | 0.2 | 0.1 to 0.2 | Update it before `kingres_timepart` converts an indexed partition |
-| `kingres_timepart` | 0.3 | 0.1 to 0.2, 0.2 to 0.3; one `ALTER EXTENSION kingres_timepart UPDATE` takes any of them to 0.3 | 0.2 adds the conversion of old partitions to columnar storage; 0.3 adds policies on user-partitioned distributed tables, which need `kingres_shard` 0.9 |
+| `kingres_timepart` | 0.4 | 0.1 to 0.2, 0.2 to 0.3, 0.3 to 0.4; one `ALTER EXTENSION kingres_timepart UPDATE` takes any of them to 0.4 | 0.4 honours the feature locks of extension management (`KE007`); 0.2 adds the conversion of old partitions to columnar storage; 0.3 adds policies on user-partitioned distributed tables, which need `kingres_shard` 0.9 |
 | `kingres_sketch` | 1.0 | none (one version) | |
 
 `kingres_shard` 0.8 is phases 10 and 11 (splitting a bucket, weights, plans by disk size, distributed schemas); 0.9 adds columnar tables, the refusal of ledger tables by `create_distributed_table`, approximate `count(DISTINCT)`, and schemas in the rebalance plan and in `check_cluster`. Repartitioned joins and `MERGE` on distributed tables add no SQL object. The version check of a bucket move asks for 0.9 on every active primary.

@@ -42,10 +42,11 @@ WITH ext_functions AS (
 SELECT fn AS unexpected_security_definer
   FROM ext_functions
  WHERE prosecdef
-   AND fn NOT IN ('kingres.forget_dropped_tables()', 'kingres.internal_capture_trigger()')
+   AND fn NOT IN ('kingres.forget_dropped_tables()', 'kingres.internal_capture_trigger()', 'kingres.internal_ext_sync(text)')
  ORDER BY fn;
 
--- Exactly two functions are SECURITY DEFINER: the guard of dropped tables and the trigger function of the
+-- Exactly three functions are SECURITY DEFINER: the guard of dropped tables, the mirror of an extension into kingres.extension_registry (phase 15; it reads
+-- pg_extension and the compiled registry only, so a caller cannot make it write anything else) and the trigger function of the
 -- capture of an online table operation (it writes the key of a changed row into a log table that the
 -- writer has no privilege on; EXECUTE is revoked from PUBLIC, so only a superuser can make a trigger of it).
 SELECT p.oid::regprocedure::text AS security_definer_function
@@ -159,7 +160,7 @@ SELECT * FROM kingres.partitions;
 SELECT nextval('kingres.colocation_id_seq');
 SELECT * FROM kingres.table_change_report('distribute', 'sec_t', '{"column":"id"}');
 SELECT kingres.internal_copy_routed('sec_t', 'public', 'sec_t', 'every_node');
-SELECT kingres.internal_require_version('0.9');
+SELECT kingres.internal_require_version('0.10');
 SELECT kingres.create_distributed_table('sec_t', 'id');
 SELECT kingres.create_reference_table('sec_t');
 RESET ROLE;

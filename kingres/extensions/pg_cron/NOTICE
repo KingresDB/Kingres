@@ -1,0 +1,11 @@
+pg_cron 1.6.8 (extension "pg_cron", SQL version 1.6)
+
+Job scheduler for PostgreSQL (cron syntax, jobs run by a background worker).
+Upstream: https://github.com/citusdata/pg_cron
+Licence: PostgreSQL License (SPDX: PostgreSQL)
+
+Copyright (c) 2015, Citus Data
+
+The files in /opt/kingres/extensions/pg_cron were built by the KingresDB project from the release above against KingresDB
+(docs/dev/building-extensions.md); they are not the files of another distribution of pg_cron. The licence text of the release,
+which must appear in all copies, is installed beside this notice (LICENSE).

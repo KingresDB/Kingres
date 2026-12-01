@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026, RooyeKhat Media Co
 //
-// The six operations that contract 0.35.0 added for the witnesses of the ledger, for the mock API: the list with the settings and the
+// The six operations that contract 0.80.0 added for the witnesses of the ledger, for the mock API: the list with the settings and the
 // summary, add, change, remove, the settings and the policy member of a trust file. The answers validate against the schemas of the
 // contract. A witness here is public information only (a verifier key); no secret is part of any answer.
 import type { components } from '@/api/schema'
@@ -229,7 +229,7 @@ export function witnessHandlers(): Partial<Record<OperationId, Handler>> {
 }
 
 /**
- * The members of an aggregate view that the witnesses add (contract 0.35.0). The mock has no checkpoint to cosign: every enabled witness
+ * The members of an aggregate view that the witnesses add (contract 0.80.0). The mock has no checkpoint to cosign: every enabled witness
  * counts as having cosigned the one it shows, which is enough to draw the section; nothing is added while no witness is enabled.
  */
 export function aggregateWitnesses(

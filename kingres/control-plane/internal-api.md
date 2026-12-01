@@ -79,6 +79,7 @@ version 1, the caller \"2\"."}` when the number is missing or different.
 | `POST /internal/v1/node/finish` | leader, or any peer while joining | the server becomes clustered and its setup token is removed |
 | `POST /internal/v1/node/reset` | leader | delete the instance, certificates and key; the server is uninitialized again with a new setup token |
 | `POST /internal/v1/apply` | leader | one cluster-wide operation from a closed set (create or drop a database, network rules, role sync and drop, grant, `role.changed`: end the sessions of a changed role and forget cached role checks) with structured parameters |
+| `POST /internal/v1/preload/instances` | leader | the instances of this server for the preload list (no body): for each one its directory id, port, role, group, whether it runs, whether it is a copy that is not complete, the list in its managed file and the list it runs; the leader reads every server with it for the read back of the preload task, the state page and the alert |
 | `POST /internal/v1/standby/plan` | leader (or, while this server is held back, the server the others name as the leader) | the complete list of the cluster's standbys with a version; stored by every server, applied at once by the server that runs a group's primary; see "Standbys" |
 | `POST /internal/v1/standby/create`, `/remove`, `/rebuild` | leader; `/rebuild` also while this server is held back, from the server the others name as the leader | create (slot on the primary, `pg_basebackup`, start in recovery), delete, or make again the standby instance of a group on this server |
 | `GET /internal/v1/standby/status` | leader (or, while this server is held back, the server the others name as the leader) | the standby instances of this server and, for the group whose primary it runs, the synchronous setting, streaming standbys, slots and the standbys whose slot was lost |
@@ -566,7 +567,7 @@ fence token; a client time limit that ended after the connection was made is not
 
 | Call | Second execution |
 |---|---|
-| `POST /instance/create` | no-op when the instance exists (it trusts, starts, waits) |
+| `POST /instance/create` | no-op when the instance exists (it trusts, starts, waits); the optional `preloadExtra` is the cluster's list of extra preload libraries, written before the instance is made so that a joining server starts with the same list as the others |
 | `POST /instance/start`, `/stop` | no-op (under the lifecycle lock; the wait for the lock ends with the caller's context) |
 | `POST /instance/remove`, `/node/finish`, `/node/reset` | no-op, or answered as done / certificate refused |
 | `POST /instance/trust`, `/pki/install`, `/peers`, `/config/apply`, `/standby/plan`, `/globals/apply` | rewrite the same files or rows and reload |
@@ -586,3 +587,7 @@ fence token; a client time limit that ended after the connection was made is not
 The failover steps (increment 3) are no-ops on a second execution in the same way: each checks what exists before it acts (the pinned standby in
 `failover_group`, the state of the callee from `GET /failover/state`, the catalog from `kingres.node`), and a client time-out is read as "the call did not
 finish": the step asks the callee what it did and then decides, it does not repeat blindly.
+
+## Extension management (phase 15)
+
+Seven more closed kinds of `POST /internal/v1/apply` (parameters are structured values, never SQL or free paths): `extension.package-check` (`{database, name, version?, unsupported?}`: the package of this server has the extension and its bundled files have the digests of the registry), `extension.requirements` (the libraries the extension needs are loaded, the extensions it requires are installed), `extension.readback` (`{database, name, version?, present}`: the extension is, or is not, installed at the version), `preload.check` (`{effective}`: the library files exist and a scratch instance starts with the list), `preload.write` (`{extra}`: this server's list of extra libraries is replaced (the same list again changes nothing), the previous one kept, and the managed file of every instance brought up to date), `preload.rollback` (`{extra}`: the previous list, as the task recorded it, is written; the kept copy of the file is not read) and `preload.restart` (`{instance}`: one instance is restarted, bracketed like the restarts of the configuration). A refusal comes back with the status and the code of the problem (`409 server_requirement_missing`, `409 extension_version_mismatch`, `422 extension_not_listed`, `422 extension_refused`, `409 extension_has_dependents`); the step does not try again for these. The leader reads the state of another server (`pg_available_extensions`, `pg_extension`, the preload lists, the digests of the bundled files through `pg_read_binary_file`) with the existing `POST /internal/v1/exec`.

@@ -877,6 +877,42 @@ export function seedClientKeys(s: MockState): void {
 
 // --- the handlers --------------------------------------------------------------------------------
 
+/** The audit as getLedgerPublicationAudit shows it: one entry for every database that has ledger tables. */
+function auditView(s: MockState): S['LedgerPublicationAudit'] {
+  const a = l7(s).audit
+  const reports = l7(s).reports
+  const last = (name: string) =>
+    reports.find((r) => r.databaseName === name && r.kind === 'publication')
+  const dbs = s.databases.filter((d) => d.info.ledger.mode !== 'off')
+  return {
+    enabled: a.enabled,
+    intervalSeconds: a.intervalSeconds,
+    runRequestedAt: a.runRequestedAt,
+    nextRunAt:
+      a.enabled && !a.runRequestedAt ? new Date(Date.now() + 3_600_000).toISOString() : null,
+    databases: dbs.map((d) => {
+      const r = last(d.info.name)
+      const logs = r?.publication?.logs ?? []
+      return {
+        databaseName: d.info.name,
+        state: a.enabled ? 'idle' : 'disabled',
+        lastStartedAt: r?.startedAt ?? null,
+        lastFinishedAt: r?.finishedAt ?? null,
+        lastResult: r?.result ?? '',
+        lastReportId: r?.id ?? null,
+        logsChecked: 0,
+        logsTotal: logs.length,
+        altered: logs.filter((x) => x.finding === 'altered').length,
+        behind: logs.filter((x) => x.finding === 'behind').length,
+        unreadable: logs.filter((x) => x.finding === 'unreadable').length,
+        lastAcknowledgedAt: a.acks.find((k) => k.databaseName === d.info.name)?.at ?? null,
+        lastAcknowledgedBy: a.acks.find((k) => k.databaseName === d.info.name)?.by ?? null,
+        lastAcknowledgedReason: a.acks.find((k) => k.databaseName === d.info.name)?.reason ?? null,
+      }
+    }),
+  }
+}
+
 export function ledgerHandlers(): Partial<Record<OperationId, Handler>> {
   return {
     ...witnessHandlers(),
@@ -887,6 +923,80 @@ export function ledgerHandlers(): Partial<Record<OperationId, Handler>> {
     retireLedgerSigningKey: retireKey,
     revokeLedgerSigningKey: revokeKey,
     getLedgerTrustFile: trustFile,
+    getLedgerPublicationAudit: (c) => ok(auditView(c.s)),
+    updateLedgerPublicationAudit: (c) => {
+      const b = body<S['LedgerPublicationAuditUpdate']>(c)
+      if (
+        b.intervalSeconds !== undefined &&
+        (!Number.isInteger(b.intervalSeconds) ||
+          b.intervalSeconds < 300 ||
+          b.intervalSeconds > 604800)
+      )
+        throw validationFailed([
+          {
+            field: 'intervalSeconds',
+            message: 'Enter a whole number of seconds from 300 to 604800.',
+          },
+        ])
+      const a = l7(c.s).audit
+      if (b.enabled !== undefined) a.enabled = b.enabled
+      if (b.intervalSeconds !== undefined) a.intervalSeconds = b.intervalSeconds
+      return ok(auditView(c.s))
+    },
+    acknowledgeLedgerPublicationAlteration: (c) => {
+      const b = body<S['LedgerPublicationAcknowledge']>(c)
+      const reason = (b.reason ?? '').trim()
+      if (reason.length < 1 || reason.length > 200)
+        throw validationFailed([
+          { field: 'reason', message: 'Give a reason of 1 to 200 characters.' },
+        ])
+      db(c.s, c.params.databaseName ?? '')
+      const last = l7(c.s).reports.find(
+        (r) => r.databaseName === c.params.databaseName && r.kind === 'publication',
+      )
+      const altered = (last?.publication?.logs ?? []).filter((x) => x.finding === 'altered')
+      if (altered.length === 0)
+        throw problem(
+          'conflict',
+          'No log of this database has an altered finding that waits for an acknowledgement.',
+        )
+      for (const x of altered) x.finding = ''
+      l7(c.s).audit.acks.unshift({
+        databaseName: c.params.databaseName ?? '',
+        at: nowIso(),
+        by: 'admin',
+        reason,
+      })
+      return ok(auditView(c.s))
+    },
+    runLedgerPublicationAudit: (c) => {
+      l7(c.s).audit.runRequestedAt = nowIso()
+      return ok(auditView(c.s))
+    },
+    listLedgerCheckReports: (c) => {
+      db(c.s, c.params.databaseName ?? '')
+      const kind = c.url.searchParams.get('kind')
+      const task = c.url.searchParams.get('taskId')
+      return ok(
+        paginate(
+          l7(c.s).reports.filter(
+            (r) =>
+              r.databaseName === c.params.databaseName &&
+              (!kind || r.kind === kind) &&
+              (!task || String(r.taskId) === task),
+          ),
+          c.url,
+        ),
+      )
+    },
+    getLedgerCheckReport: (c) => {
+      db(c.s, c.params.databaseName ?? '')
+      const r = l7(c.s).reports.find(
+        (x) => x.databaseName === c.params.databaseName && String(x.id) === c.params.reportId,
+      )
+      if (!r) throw problem('not_found', 'No such report.')
+      return ok(structuredClone(r))
+    },
     getLedgerPublication: (c) => {
       const l = l7(c.s)
       const p = l.settings.publication

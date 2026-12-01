@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026 RooyeKhat Media Co
+#
+# Build recipe of pgvector (docs/dev/building-extensions.md). It builds with PGXS against the pg_config of KingresDB; OPTFLAGS is empty because the
+# Makefile of pgvector defaults to -march=native, which makes a binary that runs only on the CPU that built it.
+name: pgvector
+extension: vector
+build: pgxs
+makeVars:
+  OPTFLAGS: ""
+libraries: [vector]
+files:
+  - vector.control
+  - "vector--${CONTROL_VERSION}.sql"
+omit:
+  - {pattern: "vector--*--*.sql", reason: "update scripts from earlier versions; the extension is installed at its bundled version only, and no earlier install script ships"}
+  - {pattern: "vector.h", reason: "development header; the package carries no development files"}
+  - {pattern: "halfvec.h", reason: "development header; the package carries no development files"}
+  - {pattern: "sparsevec.h", reason: "development header; the package carries no development files"}
+neededLibraries: [libc.so.6, libm.so.6]
+licenseFiles: [LICENSE]
+tests:
+  installcheck: true
+matrix: ext-pgvector

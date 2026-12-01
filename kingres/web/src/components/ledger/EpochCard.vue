@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 <script setup lang="ts">
-// The epoch of the aggregate log of one database (contract 0.35.0, design phase8-multinode-ledger.md 22): the origin and the origin of the
+// The epoch of the aggregate log of one database (contract 0.80.0, design phase8-multinode-ledger.md 22): the origin and the origin of the
 // next epoch, and, when a start of a new epoch froze the log and did not finish, what to do: send the closing statement again, or give
 // the start up (only while no witness recorded it; the server decides and says why not). Starting an epoch is a call of the API.
 import { computed, ref } from 'vue'

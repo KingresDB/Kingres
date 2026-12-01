@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026, RooyeKhat Media Co
 //
-// The Witnesses tab of the Ledger page (contract 0.35.0, design phase8-multinode-ledger.md 3.3, 5.1 and 18): the states of the
+// The Witnesses tab of the Ledger page (contract 0.80.0, design phase8-multinode-ledger.md 3.3, 5.1 and 18): the states of the
 // list, the line "witnesses: N, independent: M" and the text for M = 0, adding, editing, turning on and off and removing a
 // witness, the policy settings with the problem code of the server, the policy as a trust-file member, the aggregate view,
 // what each role sees, the alert links, hostile text and axe.

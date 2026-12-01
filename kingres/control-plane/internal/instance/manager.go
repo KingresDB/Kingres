@@ -88,7 +88,9 @@ type Manager struct {
 	log                 *slog.Logger
 	startTO             time.Duration
 	stopTO              time.Duration
-	serviceStopping     atomic.Bool // StopForShutdown was called: no start follows a wait for a shutdown
+	serviceStopping     atomic.Bool          // StopForShutdown was called: no start follows a wait for a shutdown
+	stopTOHook          func() time.Duration // tests only (SetStopTimeoutHook)
+	serviceStopCheck    func() bool          // SetServiceStopCheck
 	gate                func(id int) error
 	// runner replaces the execution of the PostgreSQL programs in a test (nil: run them).
 	runner func(ctx context.Context, prog string, args ...string) (string, error)
@@ -363,6 +365,11 @@ func (m *Manager) start(ctx context.Context, id int) error {
 	if err != nil {
 		return err
 	}
+	if !up && m.serviceAskedStop() {
+		// The orderly stop of the service has begun (this process was asked, or kingresd -stop-instances left its mark): nothing that runs in this kingresd starts an
+		// instance now (a restart, the standby agent, the lease manager, a failover); the next start of the service removes the mark and starts what is to run.
+		return ErrServiceStopping
+	}
 	if up {
 		// A postmaster that is shutting down is not a running instance: pg_ctl status still says so until the pid file is gone, and a start
 		// that took it for running would report success while the instance goes down (a rollback after a stop that outlasted its call).
@@ -376,8 +383,8 @@ func (m *Manager) start(ctx context.Context, id int) error {
 		if err := m.waitShutdown(ctx, id); err != nil {
 			return err
 		}
-		if m.serviceStopping.Load() {
-			return errors.New("instance: the service is stopping; the instance was not started")
+		if m.serviceAskedStop() {
+			return ErrServiceStopping
 		}
 	}
 	if m.gate != nil {
@@ -467,25 +474,72 @@ func (m *Manager) stop(ctx context.Context, id int) error {
 		return err
 	}
 	data, _ := m.DataDir(id)
-	out, err := m.run(ctx, "pg_ctl", "stop", "-D", data, "-m", "fast", "-w", "-t", secs(m.stopTO))
+	to := m.stopTO
+	if m.stopTOHook != nil {
+		if d := m.stopTOHook(); d > 0 {
+			to = d // tests only: a stop that outlasts its own timeout
+		}
+	}
+	out, err := m.run(ctx, "pg_ctl", "stop", "-D", data, "-m", "fast", "-w", "-t", secs(to))
 	if err != nil {
 		return fmt.Errorf("instance: pg_ctl stop: %w: %s", err, out)
 	}
 	return nil
 }
 
-// Restart stops (if running) and starts the instance.
+// Restart stops (if running) and starts the instance. Its result is about the instance: nil means that it runs again after a stop that was asked for, even when
+// pg_ctl gave up waiting for the shutdown (a shutdown checkpoint of a large instance takes minutes, and `pg_ctl stop -t` ends long before) and the postmaster went
+// on and ended it later: such a stop is slow, not failed, and the caller must not undo its change for it. An error means that the instance does not run with
+// the new configuration: the stop failed and the instance still runs, the start failed or was refused (the start gate: a fence, a lease that is not held),
+// or the service is stopping.
+//
+// Once the stop was begun the instance is always started again, also when the caller's context ends in the middle of it (the lease of the task was not confirmed
+// in time): an instance that finishes shutting down would otherwise stay down with nobody to start it. The wait for a postmaster that is still shutting down (at
+// most restartShutdownBound) and the start (startTO and some room) run under contexts of their own that the caller cannot cancel, with deadlines of their own.
+// A request to stop the service ends the wait and refuses the start: the next start of the service starts the instance.
+//
+// The lock of the instance is held for the whole of it, so another start, stop or restart of this instance waits behind a long shutdown (its own caller's
+// context ends that wait); the operator's restart task stays "running" for as long as the shutdown takes.
 func (m *Manager) Restart(ctx context.Context, id int) error {
 	unlock, err := m.lifecycle(ctx, id)
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	if err := m.stop(ctx, id); err != nil {
-		return err
+	stopErr := m.stop(ctx, id)
+	if stopErr != nil || ctx.Err() != nil {
+		// Slow or cut short: wait for the postmaster, if it is shutting down, before the instance is started again.
+		if !m.waitWhileStopping(id, restartShutdownBound) {
+			return errors.Join(stopErr, ErrServiceStopping)
+		}
+		if stopErr != nil {
+			if up, rerr := m.Running(context.WithoutCancel(ctx), id); rerr == nil && !up {
+				if ctx.Err() != nil {
+					m.log.Warn("instance: the stop was cut short by its caller; the shutdown ended and the instance is started", "instance", id, "error", stopErr)
+				} else {
+					m.log.Warn("instance: the stop took longer than the stop timeout; the shutdown ended later and the instance is started", "instance", id, "error", stopErr)
+				}
+				stopErr = nil
+			}
+		}
 	}
-	return m.start(ctx, id)
+	if m.serviceAskedStop() {
+		return errors.Join(stopErr, ErrServiceStopping)
+	}
+	startCtx := ctx
+	if stopErr != nil || ctx.Err() != nil {
+		var cancel context.CancelFunc
+		startCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), m.startTO+30*time.Second)
+		defer cancel()
+	}
+	if serr := m.start(startCtx, id); serr != nil {
+		return errors.Join(stopErr, serr)
+	}
+	return stopErr // nil for a stop that ended late; the stop error when the instance still runs unchanged
 }
+
+// ErrServiceStopping is the answer of Restart when it did not start the instance because the service is being stopped (the next start of the service starts it).
+var ErrServiceStopping = errors.New("instance: the service is stopping; the instance was not started")
 
 // lifecycleLocks serializes the starts and stops of one instance, by its data directory. `pg_ctl stop -w` waits until the
 // pid file of the instance is gone: a start by another caller between the shutdown and that check
@@ -931,3 +985,38 @@ func (m *Manager) waitShutdown(ctx context.Context, id int) error {
 		}
 	}
 }
+
+// restartShutdownBound is the longest that Restart waits, after a stop that did not finish in its own time or whose caller went away, for the postmaster to end
+// its shutdown before it starts the instance again.
+const restartShutdownBound = 30 * time.Minute
+
+// waitWhileStopping waits until a postmaster that is shutting down (its pid file says "stopping") is gone, for at most bound. An instance that runs and is not
+// stopping is not waited for. It returns false when the service is asked to stop meanwhile (nothing is started then).
+func (m *Manager) waitWhileStopping(id int, bound time.Duration) bool {
+	data := m.dataDirOf(id)
+	deadline := time.Now().Add(bound)
+	for postmasterStopping(data) && time.Now().Before(deadline) {
+		if m.serviceAskedStop() {
+			return false
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	return !m.serviceAskedStop()
+}
+
+// SetStopTimeoutHook installs a function whose positive value replaces the timeout of the fast stop of Stop and Restart (tests only: a shutdown that outlasts
+// the timeout of pg_ctl). Call it before the first stop.
+func (m *Manager) SetStopTimeoutHook(f func() time.Duration) { m.stopTOHook = f }
+
+// SetServiceStopCheck installs the check that tells whether the service was asked to stop by the orderly stop of the service (kingresd -stop-instances, a
+// separate process, which leaves a mark that the next start of the service removes). While it is true, Restart does not start an instance.
+func (m *Manager) SetServiceStopCheck(f func() bool) { m.serviceStopCheck = f }
+
+// serviceAskedStop says that this process was asked to stop the service (RequestShutdown) or that the orderly stop of the service has begun.
+func (m *Manager) serviceAskedStop() bool {
+	return m.serviceStopping.Load() || (m.serviceStopCheck != nil && m.serviceStopCheck())
+}
+
+// ServiceStopping says that the service of this server was asked to stop (this process, or the orderly stop of the service, which leaves a mark): an instance
+// is not started then, and a preload change leaves the instances of this server alone.
+func (m *Manager) ServiceStopping() bool { return m.serviceAskedStop() }

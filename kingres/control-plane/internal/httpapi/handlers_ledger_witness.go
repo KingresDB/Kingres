@@ -13,7 +13,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 )
 
-// LedgerWitnesses is what the HTTP layer needs of the witnesses of the ledger (internal/ledgerwitness, contract 0.35.0). Every operation runs
+// LedgerWitnesses is what the HTTP layer needs of the witnesses of the ledger (internal/ledgerwitness, contract 0.80.0). Every operation runs
 // on the manager leader (the guard forwards it): the witnesses, their states and the cosignatures are in its system database.
 type LedgerWitnesses interface {
 	List(ctx context.Context) (api.LedgerWitnessList, error)

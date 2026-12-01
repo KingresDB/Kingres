@@ -4,7 +4,7 @@
 
 These standards apply to all KingresDB code. Each rule names the tool or review step that enforces it. A rule without an enforcing tool is checked in code review.
 
-Tool versions on the current developer machine (checked 2026-11-14): Go `go1.27.3 windows/amd64`, Node.js `v24.22.1`. These are the versions the project is developed with today; they are not a promise about the minimum versions. The minimum versions will be pinned in `go.mod` (the `go` directive) and in `package.json` (the `engines` field) when those files are created.
+Tool versions on the current developer machine (checked 2026-11-14): Go `go1.27.4 windows/amd64`, Node.js `v24.22.1`. These are the versions the project is developed with today; they are not a promise about the minimum versions. The minimum versions will be pinned in `go.mod` (the `go` directive) and in `package.json` (the `engines` field) when those files are created.
 
 Commands that are not yet verified in this repository are marked "to be confirmed".
 
@@ -161,9 +161,9 @@ One source of each extension builds against every supported major, 18 and 19 (AD
 
 ## 3. Go (control plane)
 
-Tool version in use today: `go1.27.3`.
+Tool version in use today: `go1.27.4`.
 
-- Layout: `cmd/<binary>/main.go` for each executable (in the control plane today `kingresd` and `kingres-watchdog`; `kingres-cli` is planned and does not exist yet; the verifier is a separate module, `kingres/verifier/cmd/kingres-verify`), and `internal/` for everything else. Nothing is exported from the module unless another repository needs it; that decision is recorded in an ADR. One `go.mod` for the control plane. The exact module path is to be confirmed once the repository host exists.
+- Layout: `cmd/<binary>/main.go` for each executable (in the control plane `kingresd`, `kingres-watchdog` and `kingres-cli`; the verifier is a separate module, `kingres/verifier/cmd/kingres-verify`), and `internal/` for everything else. Nothing is exported from the module unless another repository needs it; that decision is recorded in an ADR. One `go.mod` for the control plane. The exact module path is to be confirmed once the repository host exists.
 - Formatting and static checks: `gofmt` (or `gofmt -s`) with no diff, `go vet ./...` clean, `golangci-lint run` clean. The `golangci-lint` configuration file is `kingres/control-plane/.golangci.yml`. Enforced by: `golangci-lint run` run locally (the configuration is `kingres/control-plane/.golangci.yml`).
 - `context.Context` is the first parameter of every function that does I/O, blocks or can be cancelled, named `ctx`. Never store a context in a struct.
 - Errors: return errors, do not panic for expected conditions. Wrap with `fmt.Errorf("doing X: %w", err)`; add the operation, not the word "failed". Compare with `errors.Is` / `errors.As`. Define sentinel errors or typed errors for conditions callers branch on.

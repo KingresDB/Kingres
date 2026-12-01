@@ -3,7 +3,7 @@
 # Phase 8, part 1: atomic visibility of distributed transactions (design)
 
 Status: Proposed design, 2026-11-28, written after the owner's decision that **no core patch to
-PostgreSQL is made**, and revised the same day after an independent review (section 19). It replaces the
+PostgreSQL is made**, and revised the same day after independent reviews (section 19) and after the model and the spike (19.2, branch `p8-impl`, commit `1d43048977`). It replaces the
 timestamp design, which is kept as a rejected alternative in
 [phase8-timestamp-snapshot-rejected.md](phase8-timestamp-snapshot-rejected.md). Not implemented. Where this
 document says "exists" it describes `kingres-18` at d1344c1aa9 and names the file.
@@ -47,9 +47,12 @@ for what it gives, and it is **off by default, enabled per database, with a kill
    one row per prepared remote in the origin's `kingres.dtx_log`, written by the origin's own local
    transaction (the row is the commit decision); `COMMIT PREPARED` after the local commit. The origin
    always has an xid (the `dtx_log` insert assigns it), so it is itself a participant that is never
-   prepared. The gid is `kingres_<origin node>_<origin pid>_<origin full xid>_<target node>`
-   (`recovery.c`, `parse_gid`): the part before the target is common to all participants, and it names
-   **nodes**, which change when a group fails over (5.2).
+   prepared. The gid is built in `precommit` (`node_conn.c`, about line 3156) as
+   `kingres_h<origin group>_<timeline>_<pid>_<origin full xid>_<target node>[_<n>]_<tag>`, where the tag is
+   a 16-hex keyed hash of the body (`forward_auth.c`, `kingres_shard_gid_tag`) so that recovery touches only
+   names the extension made, and `GIDSIZE` is 200 (`access/xact.h`). The part before the target is common to all
+   participants; it names the origin **group** but **not the other participants**, and the target is a
+   **node**, which changes when a group fails over.
 2. **[Fact]** `recovery.c` resolves prepared transactions the origin created (worker every
    `recovery_interval`, default 30 s, `kingres_shard.c`), keeps decisions for `decision_retention`
    (300 s), lists `pg_prepared_xacts` on every active primary, and records `kingres.dtx_incident` for the
@@ -76,13 +79,19 @@ for what it gives, and it is **off by default, enabled per database, with a kill
    `void (*)(QueryDesc *, int)` in both trees (`executor/executor.h`, called from `ExecutorStart`,
    `execMain.c`). `CreateQueryDesc` registers `queryDesc->snapshot` (`tcop/pquery.c`, `RegisterSnapshot`)
    and `FreeQueryDesc` unregisters it. `ExecutorStart` (`execMain.c`) sets
-   `estate->es_snapshot = RegisterSnapshot(queryDesc->snapshot)`, so **swapping `queryDesc->snapshot` in the
-   hook is what the executor uses**. `PortalRunSelect` pushes `queryDesc->snapshot` as the active snapshot
-   again before running (`pquery.c`), so replacing the active-stack top inside the hook is not what matters.
+   `estate->es_snapshot = RegisterSnapshot(queryDesc->snapshot)`, so the executor uses `queryDesc->snapshot`. **But swapping only `queryDesc->snapshot` is not enough (F-S1,
+   found by the spike):** `standard_ExecutorStart` asserts `GetActiveSnapshot() == queryDesc->snapshot`
+   (`execMain.c:151` PG18, `:153` PG19) and `ExecutorRun` asserts `GetActiveSnapshot() == estate->es_snapshot`
+   (`:325`, `:336`); the spike died on the first with a one-field swap. The working hook **registers the
+   candidate, pops the active-stack entry the caller pushed, unregisters the old snapshot, pushes the
+   candidate** (the stack stays balanced for the caller's own pop in `PortalStart` and `ExplainOnePlan`), then
+   calls the standard start; it first checks `GetActiveSnapshot() == queryDesc->snapshot` and does nothing
+   (counting the mismatch) otherwise. Verified on PG18.7 and PG19.0 with cassert, including parallel query
+   (`Workers Launched: 2`), `EXPLAIN`, `EXPLAIN ANALYZE` and a portal run in pieces (spike, 19.2).
    `ExecInitParallelPlan` asserts `GetActiveSnapshot() == estate->es_snapshot` (`execParallel.c:740` PG18,
    `:794` PG19): **the candidate snapshot must be registered (copied) before the hook returns**, or a
    cassert build fails. `portal->portalSnapshot` is set only for utility statements, so no dangling
-   pointer arises for `SELECT`. **[Needs verification]** by the spike (P8-S) with cassert and parallel query.
+   pointer arises for `SELECT`. Done by the spike (19.2).
 2. **[Fact] Read-committed snapshots are per statement.** `exec_simple_query` (`tcop/postgres.c`) takes
    a snapshot for analysis and pops it; `PortalStart` takes a fresh one for the executor. In
    `REPEATABLE READ` the transaction snapshot is fixed at the first query (`GetTransactionSnapshot`,
@@ -94,8 +103,10 @@ for what it gives, and it is **off by default, enabled per database, with a kill
    on the case "snapshot == InvalidSnapshot, read_only = true: do nothing for queries"). A function that
    pushes a candidate snapshot as the active one and calls SPI read-only reads under it.
 5. **[Fact] Prepared transactions are visible to snapshots as in progress.** `MarkAsPrepared`
-   (`twophase.c`) adds the dummy PGPROC to the procarray (`ProcArrayAdd`); a prepared transaction's xid is
-   in every concurrent snapshot's `xip`. `pg_prepared_xacts` is generated by `pg_prepared_xact`
+   (`twophase.c`) adds the dummy PGPROC to the procarray (`ProcArrayAdd`); a prepared transaction is **in progress for visibility**, but it is **in a snapshot's `xip` only when its
+   xid is below the snapshot's `xmax`** (`xmax` is the latest completed xid plus one): a prepared transaction
+   whose xid is at or above `xmax` is invisible and **not in `xip`** (F4 of the model, F-S2 of the spike, shown
+   on PG18 and PG19). `pg_prepared_xacts` is generated by `pg_prepared_xact`
    (`twophase.c`) with the columns `transaction, gid, prepared, ownerid, dbid` (`pg_proc.dat`); it shows
    the state at the time of the call, not a snapshot.
 6. **[Fact] Snapshot functions at SQL level.** `pg_current_snapshot()`, `pg_snapshot_xip(snapshot)` and
@@ -200,7 +211,13 @@ A statement is covered when **all** hold:
    repartitioned join** (8 of 1.1: the join ships rows through the origin's sessions to temporary
    relations in the target group's transaction session, which is not the helper snapshot).
 
-`EXPLAIN` shows the verdict (4.8). A statement that is not covered **runs exactly as today** and says
+`EXPLAIN` shows the verdict (4.8). **The planner can switch between a repartitioned plan and a complete scan with statistics**, so the same
+statement could be covered on one day and not the next; therefore (N3) the setting
+`kingres_shard.atomic_visibility_avoid_repartition` (default **on** in `enforce`) makes a statement that
+would be covered but for a repartitioned join be **planned without repartitioning** (the existing
+`enable_repartition_join` switch at `fragment_scan.c`, applied per statement; the complete scan answers,
+ADR 0022), and every statement that is not covered is counted in `av_statements_not_covered_total{reason}`.
+A statement that is not covered **runs exactly as today** and says
 why. (A statement that is covered but whose evidence is missing **fails**, section 7: that is not
 "not covered".)
 
@@ -213,7 +230,7 @@ New objects, in a new version of `kingres_shard` (0.9 and older scripts stay byt
 
 ```
 kingres.dtx_member(
-  dtx_id   text   primary key,   -- 'kingres_<origin>_<pid>_<origin full xid>' (the gid without the target)
+  dtx_id   text   primary key,   -- the gid body up to and including the participants component (F5), no target, no tag
   parts    int[]  not null,      -- the GROUP ids of every participant, origin's group included (H2)
   xid      xid8   not null,      -- this node's transaction id (pg_current_xact_id())
   boot_id  bigint not null,      -- random number chosen when the instance started
@@ -228,6 +245,23 @@ kingres.av_state(                -- one row per group, replicated with the group
 )
 ```
 
+**Where the participants of a prepared transaction come from (F5).** The member row of a prepared,
+not yet committed transaction is invisible to every other session, so the reader cannot read `parts` from
+it; the old gid does not carry them. **Decision: the origin writes the participant group ids into the gid**,
+as a component before the target: `kingres_h<og>_<tli>_<pid>_<fxid>_p<g1>.<g2>...<gk>_<target>[_<n>]_<tag>`
+(groups in ascending order; the keyed tag covers them, so a forged participant list is refused by
+recovery's tag check). `dtx_id` is the body up to and including the `p...` component, the same for
+every participant. The reader parses the participants from `pg_prepared_xacts.gid`; for a transaction that
+has committed since, from the visible member row, whose `parts` must equal the gid's (a test). The gid length
+bound is `GIDSIZE` 200: with a prefix of about 70 characters and 5 per group the limit is
+`kingres_shard.av_max_parts` (default **16** participants); an origin that would exceed it, with the
+mode `record` or above, **rolls the transaction back with a clear error** (never an unrecorded
+transaction). `recovery.c`'s `parse_gid` is extended to accept the component (0.11 only; the mode cannot
+be on in a mixed cluster). *Rejected:* reading the invisible row with a dirty snapshot in C (`SnapshotDirty`
+sees in-progress rows including prepared ones): it adds an internal API and a table access per pending
+transaction, while the gid is read without any table access, survives restart in the two-phase state file
+and is covered by the tag.
+
 **Writer side (record).** Every participant inserts its row **inside the distributed transaction,
 before `PREPARE`**: a remote participant in the same batch as `PREPARE TRANSACTION` (no extra round
 trip), the origin in its local transaction next to the `dtx_log` rows. `parts` lists **group ids**, built
@@ -241,14 +275,42 @@ transaction is visible at this group under that snapshot"**.
 on this node during the window.
 
 **Bounded prepare phase.** The origin measures (`CLOCK_BOOTTIME`) the time from sending the first
-`PREPARE` to having every answer. If it exceeds `kingres_shard.dtx_window` (default 1 s) the origin acts
+`PREPARE` to having every answer, **and evaluates the rule at the moment of the decision, not at the first
+prepare** (N2). If it exceeds `kingres_shard.dtx_window` (default 1 s) the origin acts
 according to `kingres_shard.dtx_window_action`: `count` (only the counter `dtx_window_overrun_total`;
 **the default in `record` and `observe`**: those modes change nothing for writers, M4) or `rollback` (roll
 the transaction back with an error before writing the decision; **the default in `enforce`**). The
 rollback happens before the decision row, so it cannot abort a transaction that any participant has
-committed.
+committed. **Switching to `enforce` while overruns exist is unsafe** (N2): in `record` and `observe` an overrun
+is only counted, so a transaction with a 3 s prepare phase may have been decided just before the switch and
+its rows at the first group are older than the seeds. The switch task therefore (a) refuses `enforce`
+unless `dtx_window_action = rollback` is in effect on **every** node, (b) first sets the action to
+`rollback` while the mode is still `observe`, then (c) waits until **no overrun was counted in the last
+`Wt + dtx_window` and no kingres prepared transaction older than `dtx_window` exists on any node**, and only
+then sets `enforce`. Mutant m23: an overrun transaction decided before the switch.
 
-**Recording watermark (H3).** `av_state.ready` is `true` only while **every distributed transaction that
+**Recording watermark (H3) and cluster-wide readiness (N1).** The rows of a transaction are written by
+the batches of its **origin**, which may be a node outside the statement's groups, so the evidence of every
+group depends on every node that can originate a distributed transaction: its version (a 0.10 origin sends
+no insert), `record`, `dtx_window`, `dtx_window_action`, and its own gaps. Readiness is therefore
+**cluster-wide**: `av_state.ready` of each group feeds a **cluster state in the catalog of the map group**
+(`kingres.av_cluster`: `ready`, the expected `settings_hash` of version, `record`, `dtx_window`,
+`dtx_window_action`, the mode, and the catalog version), pushed to every node with the catalog push. Every
+report carries `cluster_ready`, the node's own `settings_hash` and the expected one; **a statement fails as
+`evidence_missing` unless `cluster_ready` is true at every group of the statement and every `settings_hash`
+equals the expected one** (mutant m22: a gap or a different setting at a node outside the statement). Gaps
+are entered by **tasks that first set `cluster_ready = false`, push it and wait for every node to
+acknowledge the catalog version, and only then perform the gap action** (record off, restore, adding a
+node, a version change, a promotion that may have lost rows); an out-of-band gap (a restore by hand, a
+configuration file edited, rows deleted) is tampering (7.1). **The origin refuses to start a distributed
+transaction** when its database is in `observe` or `enforce` and its own `settings_hash` differs from the
+expected one (a local check of shared memory at precommit), so an origin that starts with wrong settings
+cannot write transactions without evidence. `av_state` is written only by the extension owner through
+functions that the `kingresd` service role (the tasks) and, for `av_reset_ready()`, a superuser can call,
+both audited; ordinary roles have no write privilege. A failover to a **lagging standby** can show a stale
+`ready = true` (the same class as `dtx_incident`, stated in 7.1): the failover task marks the promoted group
+not ready unless it proved that the new primary had everything (synchronous replication). A gap that falls
+inside one round's span is negligible (the round reads `ready` under its snapshot) and stated. `av_state.ready` is `true` only while **every distributed transaction that
 prepares at this group writes its row, and no prepared kingres transaction older than the last gap
 exists anywhere**. These events make a group not ready (a **gap**): `record` switched off and on again;
 an extension version change (upgrade or downgrade); a restore or point-in-time recovery of the group
@@ -261,17 +323,41 @@ removed by hand are tampering that the design cannot detect and says so (7.1). `
 by the setting's check hook while the database's mode is `observe` or `enforce`.
 
 **Clock.** `kingres.mono_us()` reads `clock_gettime(CLOCK_BOOTTIME)` and checks it against
-`CLOCK_MONOTONIC`: if the two diverge by more than 100 ms since the instance started, the node
-reports `clock_anomaly` (7.1). Nothing compares values of two nodes. `boot_id` changes at each instance
+`CLOCK_MONOTONIC`: the node measures the divergence **over a sliding window of `Wt`** (the change of the
+difference in the last `Wt`); if it exceeds 100 ms the node reports `clock_anomaly` and the alert
+`monotonicClockAnomaly`; it **recovers by itself after a full `Wt` without a further jump** (N3: one pause of
+a quarter of a second must not disable the node until restart), and a node that had an anomaly is `young`
+for `Wt + dtx_window` after the jump (rows measured across the pause have unreliable ages). Nothing compares values of two nodes. `boot_id` changes at each instance
 start, so a value is only compared within one boot.
 
 **Garbage (M1, M8).** A row is deleted only when **all** hold: it is older than
 `kingres_shard.dtx_member_retention` (default **60 s**, never less than `2 * Wt`); its transaction is not
-prepared on this node; and every other participant group (from `parts`) confirms, in the same pass of the
+prepared on this node; **its xid is below the oldest xmin of the open snapshots at EVERY participant group, not only at this
+node (F1, repaired after the model's `-text-horizon` trace: `GetOldestNonRemovableTransactionId`, the horizon
+vacuum uses)**. Reason: a reader's snapshot taken at one group can still have the transaction in progress
+while another group's own horizon has passed it; if that other group deletes its row, the reader's later
+snapshot of it sees D committed with no row, the lookup misses, and the group shows D while the first does
+not (19 steps in the model). **How the horizons are gathered:** in the same confirmation round trip of the
+garbage pass below, each participant answers for D one of: *prepared* (do not delete); *row present, its xid
+of D is below my current horizon* (a value read at the time of the answer; horizons only advance, so the
+answer stays true); *row present, xid not yet below my horizon* (do not delete); or *no row* (it already
+passed this test, because it deleted only after all answered; a missing row at a participant that was never
+ready is excluded by the readiness rule). **A node deletes its own row only when every participant, itself
+included, answered one of the two "passed" answers**; the deletion waits otherwise, so a long open snapshot
+at any group delays the deletion at all of them. A participant that does not answer (dead) is handled below
+(the cap and the removal task). Also
+every other participant group (from `parts`) confirms, in the same pass of the
 recovery worker, that it has no prepared transaction with that `dtx_id` (recovery already connects to
 every primary). A row is therefore never removed while its transaction is in doubt at any participant.
 Size: at 5 000 distributed transactions per second, 3 participants, 60 s, about 300 000 rows per node
-plus two indexes; checked in the rollout (9.2).
+plus two indexes; checked in the rollout (9.2). **A dead or removed participant (N4):** while a participant
+does not answer, rows of every transaction it took part in accumulate at the others. The bound:
+`kingres_shard.dtx_member_max_rows` (default 5 000 000 per node); the alert `dtxMemberBacklog` fires at half of
+it; **when the cap is hit the cluster is first marked not ready, and only then are the oldest rows removed** (F3: a
+report reads `ready` also at the call, and the mark must be committed before the removal) (readers fail with
+`evidence_missing`, never read without the evidence) until the participant is back or removed. The task that
+removes a group from the cluster clears the confirmations it owed and deletes the rows that waited for it.
+A row kept too long is safe; the cap is only the size bound.
 
 ### 4.2 The report
 
@@ -279,17 +365,24 @@ plus two indexes; checked in the rollout (9.2).
 `REPEATABLE READ READ ONLY`, or SPI read-only under a candidate snapshot at the local group) and
 returns, for this group:
 
-- `mono_now`, `boot_id`, **`ready`**, **`young`** (true when the instance started, or was promoted from
-  a standby, less than `Wt + dtx_window` ago, H1), `clock_anomaly`, `recording`;
+- `mono_now`, `boot_id`, **`ready`** (read under the snapshot **and** read at the call with the latest
+  snapshot; both must be true, F3) with **`ready_age`** (how long it has been ready: **a group counts only
+  when it has been ready for MORE than `slop` at the snapshot, strictly**, F2: a group re-marked ready inside a
+  round that began before the flip would otherwise give one snapshot before and one after the flip), **`cluster_ready`**, `settings_hash`, the expected hash, **`young`**
+  (true when the instance started, was promoted from a standby, or had a clock jump less than
+  `Wt + dtx_window` ago, H1; **promotion is detected by a worker of the extension that watches the
+  recovery state every 100 ms** (`RecoveryInProgress()` leaving true) and records the instant in shared
+  memory), `clock_anomaly`, `recording`;
 - **`cands`**: `(dtx_id, parts, age_us)` for every `dtx_member` row **visible under the snapshot**
   with `boot_id = current` and `mono_us >= mono_now - window_us`. If no distributed transaction has
   prepared on this node during the last `window_us` (`last_prepare_mono`), the table is not read;
-- **`pending`**: `(dtx_id, parts)` for every transaction whose xid is **in the snapshot's `xip`** and
-  that is a KingresDB distributed transaction: the function takes `xip` (`pg_snapshot_xip`) and maps each
-  xid to a `dtx_id` through (a) `pg_prepared_xacts` (the `dtx_id` is the prefix of the gid; transactions
-  still prepared at the time of the call: **no row is needed**) and (b) a lookup in `dtx_member` by `xid`
-  with `GetLatestSnapshot()` (transactions that committed after the snapshot and are no longer prepared,
-  the "gap"). A transaction in `xip` that is neither is not a prepared distributed transaction.
+- **`pending`** (F4: **not taken from `xip`**): `(dtx_id, parts)` for **every prepared kingres transaction
+  that is invisible in the snapshot** (`pg_prepared_xacts` joined with `pg_visible_in_snapshot(transaction,
+  snapshot)`; `dtx_id` and `parts` are in the gid, F5; **no row is needed**), plus **every `dtx_member` row that is
+  visible with the latest snapshot (`GetLatestSnapshot()`) and invisible in this one** (transactions that
+  committed after the snapshot and are no longer prepared, the "gap"; `parts` from the row). A prepared
+  transaction with an xid at or above the snapshot's `xmax` is invisible and not in `xip`; taking pending
+  from `xip` loses it.
 
 ### 4.3 The reader
 
@@ -304,9 +397,15 @@ acquisition at all groups in parallel**; the proof uses only the reports and sna
    (`CLOCK_BOOTTIME`) the **acquisition span**, from the first send to the last answer.
    `Wt = 2 * (dtx_window + slop)`, `slop = kingres_shard.av_slop` (default 500 ms), so 3 s by default.
    If the span is larger than `slop`, the round is **not trusted**: start a new round (step 4).
-2. **Evidence checks first.** If any report says `ready = false`, `young`, `clock_anomaly`, or
-   `recording = false`, or a `boot_id` differs from one seen earlier in the same statement, **the
-   statement fails** (7) after waiting for `young` to pass, within `av_wait_timeout`.
+2. **Evidence checks first.** If any report says `ready = false` (under the snapshot or at the call), a
+   `ready_age` of `slop` or less, `cluster_ready = false`, a
+   `settings_hash` different from the expected one, `young`, `clock_anomaly`, or `recording = false`, or a
+   `boot_id` differs from one seen earlier in the same statement, **the statement fails** (7), after waiting
+   for `young` to pass **within its own budget `av_young_wait` (default 6 s), separate from the round budget
+   `av_wait_timeout`** (N6). **Expected behaviour after a failover:** covered statements that include the
+   promoted group wait up to about `Wt + dtx_window` (4 s by default) and then proceed, or fail
+   `unavailable` if the budget is exceeded; the operator guide says so, and the alert
+   `atomicVisibilityGroupNotReady` names the group (and node) that blocks.
 3. **Validate** (at the coordinator, no further round trip in the common case). A violation is a pair
    `(D, g)`: "D is visible at some group of `G` and not visible at `g`, a participant in `G`".
    - **Seeds.** For each `g1` and each `D` in `cands_g1` with `age <= Wt / 2`: for every group `g2` among
@@ -335,22 +434,28 @@ acquisition at all groups in parallel**; the proof uses only the reports and sna
 
 The statement's fragments for each remote group `g` run **as cursors in the helper transaction of `g`
 of the validated round**, so every cursor of the statement sees `s_g` (anomaly C is gone). The local group
-reads with the candidate snapshot as `queryDesc->snapshot`: the hook registers it
-(`RegisterSnapshot`, **registered, not only pushed**: the assert of `execParallel.c`, 1.2 item 1),
-unregisters the old one and calls the standard start; the executor then uses it (`es_snapshot`) and
-pushes it again at run. Helper transactions are committed when the statement ends; the helper connection
+reads with the candidate snapshot: the hook registers it (`RegisterSnapshot`, **registered, not only
+pushed**: the assert of `execParallel.c`), **pops the caller's active-stack entry, unregisters the old
+snapshot and pushes the candidate** (1.2 item 1, F-S1), then calls the standard start; the executor uses it
+(`es_snapshot` and the active snapshot are one pointer). Helper transactions are committed when the statement ends; the helper connection
 stays open for the next statement (one per node per backend, which doubles the connection use of readers
 at the nodes: counted in 6.1). The existing complete scan and the pushdown paths are unchanged (ADR 0022):
 they are told which session to use.
 
 **Every sender goes through the helper (M5).** The point where a fragment obtains its connection is the
-pair `kingres_shard_get_conn` + `kingres_shard_begin_xact` (`node_conn.c`), used at `fragment_scan.c:521-522`
-and by the other senders (`batch_sender.c`, `copy_routed.c`, `fanout.c`; the list is to be completed in P8-S).
-Design: (1) a **session role** argument (`transaction` or `read helper`) in those two functions; a covered
-statement sets a per-statement context that makes them return the helper; (2) a **runtime guard**: while the
+pair `kingres_shard_get_conn` + `kingres_shard_begin_xact` (`node_conn.c`), and the spike's registry (read only; `GATE-REPORT.md` of `p8-impl`) says that a covered read has
+**two senders**: `fragment_scan.c:521-522` (the remote fragments of the distributed scan and its pushdown) and
+`remote_scan.c:581-584` (the remote scan). `kingres_shard_get_conn` has 31 call sites in 13 files; the others
+are **writes** through `kingres_shard_begin_write_xact` (`node_conn.c:2554`, 21 sites in 9 files: `batch_sender.c`,
+`bucket_move.c`, `copy_routed.c`, `dist_table.c`, `failover.c`, `fanout.c`, `node_admin.c`, `rebuild.c`,
+`utility.c`) or administration, failover, recovery, term and DDL paths that run outside a covered `SELECT`.
+Design: (1) a **session role** argument (`transaction` or `read helper`) in `kingres_shard_get_conn` and
+`kingres_shard_begin_xact`; a covered statement sets a per-statement context that makes the **two read
+senders** return the helper (the guard touches two call sites); (2) a **runtime guard**: while the
 context is active, any read through a connection that is not the helper is an error
 (`evidence_missing`); (3) a **build-time registry** of the call sites of `kingres_shard_begin_xact`, with
-a test that fails when a call site is added that is not in the registry. The **repartitioned join** is the
+a test that fails when a call site is added that is not in the registry (the list above is its first
+content; the runtime guard and the registry test are still to build in P8-2). The **repartitioned join** is the
 reason for the exclusion in 3.4: its shipped relation is written into the transaction session of the target
 group, so it is not covered; the joins line is changing repartitioning now, and the integration point to
 adapt later is the fragment start above.
@@ -382,9 +487,11 @@ consistent when, for every D and every pair of participants in `G`, `vis` is equ
 acquisition of span at most `slop`. Suppose a violation exists; D is decided before `s_g1` was taken (it
 committed at `g1`), and D was prepared at `g2` before the decision.
 
-1. **D has an xid at `g2` in `xip(s_g2)`**, so it is pending at `g2` and appears in `pending_g2`
-   if it is prepared at the time of the report (no row needed) or committed after (the gap lookup, which
-   needs the row: present because `g2` is ready). It is detected by the pending rule (`D` in `cands_g1`, or
+1. **D is prepared at `g2` and invisible in `s_g2`** (whether its xid is in `xip` or at or above `xmax`: F4),
+   so it appears in `pending_g2` if it is still prepared at the time of the report (no row needed, the
+   participants from the gid) or committed after (the gap: a row visible with the latest snapshot and invisible
+   in `s_g2`, which exists because `g2` has been ready for more than `slop`, F2, and the row has not been
+   removed, F1). It is detected by the pending rule (`D` in `cands_g1`, or
    the lookup at `g1`). If instead D is *running, not yet prepared* at the report time, then its prepare,
    decision and commit at `g1` all come after the report at `g2`, hence within the acquisition span, which
    is the next case.
@@ -463,7 +570,7 @@ measurement, with the protocol of 6.3.
 |---|---|---|
 | One `INSERT` into `dtx_member` per participant per distributed transaction, one row of about 100 bytes, plus its garbage | writers of 2PC transactions only | one more statement in the `PREPARE` batch; no extra round trip. Measured as the throughput of the existing 2PC benchmark with `record` on and off |
 | Origin's prepare-phase measurement | origin of 2PC | a clock read and a compare (`count`); a rollback only in `enforce` |
-| Acquisition and report round | every covered statement | one round trip to every group in parallel before the fragments start, plus the report function: an index range scan of the rows prepared in the last 3 s (`D rate x 3 s` entries; empty when none prepared in the window) |
+| Acquisition and report round (**also in `observe`, as the shadow**, which never waits or fails but adds the round trip and the helper connections) | every covered statement | one round trip to every group in parallel before the fragments start, plus the report function: an index range scan of the rows prepared in the last 3 s (`D rate x 3 s` entries; empty when none prepared in the window) |
 | Helper connections | readers | one more connection per node per backend; counted against `max_connections` of the nodes |
 | Unresolved lookups | covered statements while some old transaction is pending | a second round trip; rare |
 | New rounds | covered statements that overlap a distributed commit | one round trip per round **at all groups** (C1), more than a one-group retake; the probability grows with the distributed commit rate and the commit-phase skew; the metric `av_rounds` |
@@ -502,7 +609,7 @@ covered).
 | Acquisition span above `slop` in every round | `unavailable` |
 | A report is missing or a helper session breaks | the statement fails as a failed remote session does today |
 | `dtx_member`, `av_state` or `av_report` missing at a node (old version, not installed) | `evidence_missing` |
-| A group is `not ready`, `young`, or in `clock_anomaly`, or reports `recording = false` | `evidence_missing` (after waiting for `young`, within the bound) |
+| A group is `not ready`, the **cluster** is not ready, a node's settings differ from the expected ones, or a group is `young`, in `clock_anomaly` or reports `recording = false` | `evidence_missing` (after waiting for `young` within `av_young_wait`) |
 | `boot_id` of a report is not what the node reported before in the same statement | `unavailable` |
 | A monotonic value goes backward within one boot | `evidence_missing`, alert `monotonicClockAnomaly` |
 | A read through a non-helper session while a covered statement is active (M5) | `evidence_missing` (a bug, caught) |
@@ -515,8 +622,9 @@ The statement "an error rather than a fractured read" holds under these conditio
 model, the harness and the review must establish and the operator guide must state:
 
 1. The mode is `enforce` for the database and the kill switch is off.
-2. Every group in the statement is `ready`, not `young`, without `clock_anomaly`, and recording
-   (4.1).
+2. The **cluster** is ready with equal settings at every node, and every group in the statement is not
+   `young`, without `clock_anomaly`, and recording (4.1). Gaps are entered by tasks that mark the cluster
+   not ready first; a failover to a lagging standby is the `dtx_incident` class.
 3. The origin enforces `dtx_window` (`dtx_window_action = rollback`).
 4. The statement is one round with span at most `slop` (4.3).
 5. `dtx_member` rows are not deleted or truncated by hand (tampering is not detected; the setting is a
@@ -536,10 +644,10 @@ merged, the report lists the commands).
 | REST operation (new) | Purpose | `kingres-cli` |
 |---|---|---|
 | `getAtomicVisibility` | Per database: mode, scope, kill switch state, `ready` per group, counters (validations, rounds, waits, errors by SQLSTATE, shadow violations in `observe`), oldest decided-and-pending transaction | `kingres-cli atomic-visibility status [--database d]` |
-| `setAtomicVisibility` (task) | Change the mode of a database: `off`, `record`, `observe`, `enforce`, and the scope `autocommit` or `statements`; the task checks every node (version, record on, every group ready, no old transaction pending) and says what blocks; it also runs the readiness steps of 4.1 | `kingres-cli atomic-visibility set --database d --mode enforce --scope autocommit` |
+| `setAtomicVisibility` (task) | Change the mode of a database: `off`, `record`, `observe`, `enforce`, and the scope `autocommit` or `statements`; the task checks every node (version, record on, **cluster ready with equal settings**, no old transaction pending), runs the `enforce` preparation of 4.1 (action `rollback`, no overrun in the window) and says what blocks; it also runs the readiness steps of 4.1 | `kingres-cli atomic-visibility set --database d --mode enforce --scope autocommit` |
 | `killAtomicVisibility`, `unkillAtomicVisibility` | Cluster-wide kill switch, effective for new statements at once (9.2) | `kingres-cli atomic-visibility kill`, `unkill` |
-| Alerts (new kinds) | `atomicVisibilityWaitHigh`, `inDoubtDecidedTransaction` (critical after 60 s), `atomicVisibilityErrorsHigh`, `atomicVisibilityGroupNotReady`, `dtxWindowOverrun`, `dtxIncident`, `monotonicClockAnomaly`, `clockSkew` (information: wall clocks are not used for correctness) | `kingres-cli alerts` |
-| Metrics | `kingres_av_validations_total{result}`, `kingres_av_rounds`, `kingres_av_wait_seconds`, `kingres_av_errors_total{sqlstate}`, `kingres_av_shadow_violations_total`, `kingres_av_decided_pending_age_seconds`, `kingres_dtx_member_rows`, `kingres_dtx_window_overrun_total` | `kingres-cli metrics` |
+| Alerts (new kinds) | `dtxMemberBacklog`, `atomicVisibilityWaitHigh`, `inDoubtDecidedTransaction` (critical after 60 s), `atomicVisibilityErrorsHigh`, `atomicVisibilityGroupNotReady`, `dtxWindowOverrun`, `dtxIncident`, `monotonicClockAnomaly`, `clockSkew` (information: wall clocks are not used for correctness) | `kingres-cli alerts` |
+| Metrics | `kingres_av_validations_total{result}`, `kingres_av_statements_not_covered_total{reason}`, `kingres_av_rounds`, `kingres_av_wait_seconds`, `kingres_av_errors_total{sqlstate}`, `kingres_av_shadow_violations_total`, `kingres_av_decided_pending_age_seconds`, `kingres_dtx_member_rows`, `kingres_dtx_window_overrun_total` | `kingres-cli metrics` |
 
 Console: a card "Atomic visibility" on the Dashboard and a tab on the Databases page (mode, scope,
 kill, per group readiness, the counters, the examples of 3.3 in a help panel). `kingres-cli` prints the
@@ -556,7 +664,7 @@ same status.
    (to test the clock rule), failover in the middle of a transaction **and inside the prepare window**
    (H1), in-doubt 2PC at every `kingres_shard_fault_point` (`after_first_prepare`, `after_prepare`,
    `after_log`, and recovery's), **recording gaps** (record off and on, restore from backup, a node added,
-   an old extension version, rows deleted by hand: each must be detected or refused, H3), and a lock wait
+   an old extension version, rows deleted by hand: each must be detected or refused, H3; **a gap at an origin outside the statement's groups, N1**; a participant down for a long time, N4), and a lock wait
    between snapshot and executor start. The checker is the fractured-read detector of 11 plus the
    invariants of 4.6; **an increment merges only when the harness passes on PG18 and PG19 and its negative
    controls fail on the broken builds.**
@@ -590,6 +698,9 @@ same status.
      **protocol's cost and the rate at which it would have retaken**, not the fractures of the statement's
      own data; the harness's twin-row detector measures the latter in `off` and `enforce` and must agree
      with the shadow counts in order of magnitude. A writer is still not rolled back.
+  2b. **Before `enforce`:** the task sets `dtx_window_action = rollback` on every node while the mode is
+     still `observe`, waits until no overrun was counted for `Wt + dtx_window` and no kingres prepared
+     transaction older than `dtx_window` exists, and checks cluster readiness and equal settings (4.1).
   3. `enforce` with scope `autocommit` (read-only autocommit statements first). Reads come from the
      validated helper snapshots; slow prepare phases are rolled back at the origin.
   4. scope `statements` (read-only part of explicit transactions).
@@ -607,17 +718,19 @@ PG18 and PG19.
 | # | Internal | Where | Relied on for | How a change would show | Tests |
 |---|---|---|---|---|---|
 | 1 | `ExecutorStart_hook`, type `void (*)(QueryDesc *, int)` | `executor/executor.h`, `execMain.c` | taking the local snapshot and validating before the executor starts | compile error (type change); chain order with `fanout.c` | spike, twin-row test, `check_cluster` |
-| 2 | `QueryDesc.snapshot` replaced in the hook (registered before returning); `es_snapshot = RegisterSnapshot(queryDesc->snapshot)`; `CreateQueryDesc` registers and `FreeQueryDesc` unregisters; `ExecInitParallelPlan` asserts the active snapshot equals `es_snapshot` | `execMain.c`, `tcop/pquery.c`, `execParallel.c` | the statement's local scan and its parallel workers read the validated snapshot | leak, Assert (cassert build), wrong visibility | cassert run of the harness; parallel-query test |
+| 2 | `QueryDesc.snapshot` replaced in the hook **together with the active-stack entry** (register the candidate, pop the caller's entry, unregister the old snapshot, push the candidate; `standard_ExecutorStart` and `ExecutorRun` assert the active snapshot equals `queryDesc->snapshot` and `es_snapshot`); `es_snapshot = RegisterSnapshot(queryDesc->snapshot)`; `CreateQueryDesc` registers and `FreeQueryDesc` unregisters; `ExecInitParallelPlan` asserts the active snapshot equals `es_snapshot` | `execMain.c`, `tcop/pquery.c`, `execParallel.c` | the statement's local scan and its parallel workers read the validated snapshot | leak, Assert (cassert build), wrong visibility | cassert run of the harness; parallel-query test |
 | 3 | `PushActiveSnapshot`, `PopActiveSnapshot`, `RegisterSnapshot`, `UnregisterSnapshot`, `GetLatestSnapshot`, `GetActiveSnapshot` | `utils/time/snapmgr.c`, `snapmgr.h` | candidate and active snapshot | signature or semantics change | spike; cassert |
 | 4 | `SPI_execute(read_only = true)` uses the active snapshot | `executor/spi.c` | the local report under the candidate snapshot | the report reads a different snapshot: caught by the equality of the report with `pg_current_snapshot()` | unit test in the extension |
 | 5 | `pg_prepared_xacts` (`transaction`, `gid`, `prepared`, `ownerid`, `dbid`) | `twophase.c` `pg_prepared_xact`, `pg_proc.dat` | mapping pending xids to transactions without a row | a changed column list | SQL regress |
 | 6 | `pg_current_snapshot`, `pg_snapshot_xip`, `pg_visible_in_snapshot` | `utils/adt/xid8funcs.c` | reading `xip` and visibility in the report | changed behaviour | SQL regress |
 | 7 | `SnapshotData` fields `xmin`, `xmax`, `xip`, `xcnt` (only if C reads them; the SQL functions are preferred) | `utils/snapshot.h` | optional fast path | layout change | compile |
-| 8 | Prepared transactions are in the procarray and stay in `xip` until decided | `twophase.c` `MarkAsPrepared` | the pending rule | a change in how prepared transactions appear in snapshots | harness (in-doubt nemesis) |
+| 8 | A prepared transaction is in progress for visibility until decided, **and is invisible in a snapshot even when not in its `xip`** (xid at or above `xmax`) | `twophase.c` `MarkAsPrepared`, `utils/adt/xid8funcs.c` | the pending rule (by `pg_visible_in_snapshot`, not by `xip`) | a change in how prepared transactions appear in snapshots | harness (in-doubt nemesis) |
 | 9 | 2PC SQL commands and the gid being an opaque string up to 200 characters | `PREPARE TRANSACTION`, `COMMIT PREPARED` | the protocol and `dtx_id` | none expected | existing 2PC tests |
 | 10 | Transaction callbacks (`RegisterXactCallback`, events `PRE_PREPARE`, `PRE_COMMIT`, `COMMIT`, `ABORT`) | `access/xact.h` | writer side hooks (already used) | event semantics change | existing tests |
 | 11 | `GetTopTransactionIdIfAny`, `GetCurrentTransactionNestLevel`, `XactReadOnly`, `XactIsoLevel` | `access/xact.h` | which statements are covered | semantics | unit |
 | 12 | Background worker API | `postmaster/bgworker.h` | garbage collection in the recovery worker (existing) | none expected | existing |
+| 14 | `GetOldestNonRemovableTransactionId` (the vacuum horizon) | `storage/procarray.h`, `procarray.c` | deleting a member row only below every open snapshot's xmin (F1) | a changed signature or meaning | unit; retention test |
+| 15 | `GIDSIZE` (200) and the gid being an opaque string | `access/xact.h` | the participants carried in the gid (F5) | a changed limit | unit |
 | 13 | `clock_gettime(CLOCK_BOOTTIME)` and `CLOCK_MONOTONIC` | POSIX / Linux | `mono_us`, spans, anomaly check | none | unit, suspend nemesis |
 | Not used | `ProcArrayInstallRestoredXmin`, `SET TRANSACTION SNAPSHOT`/`pg_export_snapshot`, commit timestamps, replication origins, custom WAL resource managers, shared preload of a new library | | listed so that a reviewer knows they were considered | | |
 
@@ -663,7 +776,12 @@ conditions of 7.1. Every public statement of the guarantee is the sentence of se
    old version) with a lookup miss read as "invisible" (H3); (m18) a snapshot of level 3 older than the
    statement start (H4); (m19) retention deleting a row while the transaction is in doubt at another
    participant (M1); (m20) a clock freeze or suspend between acquisitions with `CLOCK_MONOTONIC` (M6);
-   (m21) the origin not updating `last_prepare_mono` (M7).**
+   (m21) the origin not updating `last_prepare_mono` (M7); (m22) a gap or a different setting (version, `record`, `dtx_window`, `dtx_window_action`) at a node that is not in the statement (N1); (m23) an overrun transaction decided before the switch to `enforce` (N2); (m24) a sticky clock anomaly never recovering, and the opposite, an anomaly ignored (N3); (m25) a row cap that removes evidence without making the cluster not ready (N4); (m26) a stale ready after a promotion to a lagging standby (N5); and the four findings of the model (named in its README F1 to F4; here as mutants of the repaired protocol) (m27) retention deleting a row while an open snapshot **at any participant group** still has the transaction in progress (F1, the horizon of one group only is the mutant `-text-horizon` of the model, a fracture in 19 steps); (m28) a group counted ready for exactly `slop` or less (F2); (m29) `ready` read only under the snapshot, and a row cap that removes before it marks not ready (F3); (m30) pending taken from `xip` (F4).** F5 is not a mutant but a specification (the gid).
+   **Notes from the model (branch `p8-impl`, `kingres/research/phase8-model`):** the protocol has no violation in any scenario
+   and 23 of the 26 mutants are caught alone. **m7, m11 and m16 are masked by redundant rules** (the
+   invisibility rule of F4 hides m7; `young` hides m11; readiness after a promotion hides m16) and are caught only together with the removal of the
+   other rule (`m7+m4`, `m11+m15`, `m16+m26`); **m26 is defence in depth** (a standby cannot hold the transaction's data and not its `av_state`, which share the WAL). The design keeps both rules of each pair on purpose. m18 is a
+   hazard only with the literal `xip` pending rule.
 2. **Differential tests on stock PG18 and PG19** (no kingres code needed): the twin-row test (each
    distributed transaction sets the same counter in rows of two groups; a covered statement must read
    equal counters) with the harness's own detector, in modes `off` (must fail: the anomaly is real and
@@ -712,10 +830,10 @@ an independent review** (9.1).
 
 | # | Increment | Size | Depends on | Touches `kingres_shard` files used by other lines? |
 |---|---|---|---|---|
-| P8-M | The model with its mutants m1 to m21 (11.1) | S to M | none | no |
+| P8-M | The model with its mutants m1 to m30 (11.1): **done** (`p8-impl`, `kingres/research/phase8-model`), its findings F1 to F5 are taken in this revision | S to M | none | no |
 | P8-T | The harness: nemeses, twin-row detector, negative controls, wall-clock step, process suspend, gap nemeses | L | P8-M (a fake store at first) | no (cluster test code) |
-| P8-S | **Spike** on stock PG18 and PG19 in a scratch extension (11.4); decision gate below | M | P8-M | no |
-| P8-1 | `kingres_shard` 0.11 SQL: `dtx_member`, `av_state`, `av_report`, `mono_us`, garbage with participant confirmation; **record mode** in the prepare batch and the origin; `dtx_window` and its action; recovery interval | M | P8-S and the model clean on C1, H1 to H3 | small commits in `node_conn.c`, `recovery.c` and the 0.11 SQL: after the phase 15 and joins merges |
+| P8-S | **Spike** on stock PG18 and PG19 in a scratch extension (11.4): **done** (`p8-impl`, `kingres/research/phase8-spike`), with the correction F-S1 and the registry of 4.4; decision gate below | M | P8-M | no |
+| P8-1 | `kingres_shard` 0.11 SQL: `dtx_member`, `av_state`, `av_report`, `mono_us`, garbage with participant confirmation; **record mode** in the prepare batch and the origin; `dtx_window` and its action; recovery interval | M | the model and the spike (done) and this revision (F1 to F5, F-S1) | small commits in `node_conn.c`, `recovery.c` and the 0.11 SQL: after the phase 15 and joins merges |
 | P8-2 | Reader: rounds, report, validate, retake-all, helper sessions with the session role and guard, snapshot swap, **observe (shadow)** mode, metrics, EXPLAIN (new files `atomic_read.c`, `atomic_report.c`) with small hook-ins at the fragment start (`fragment_scan.c`) and in `node_conn.c` | L | P8-1 | yes, small: after the merges |
 | P8-3 | **enforce**, waits, bounds, SQLSTATEs, scopes `autocommit` and `statements` | M | P8-2 | small |
 | P8-4 | `kingresd`: settings, readiness task, kill switch, alerts, metrics, REST, console, `kingres-cli`, docs | M | P8-1 (the SQL interface) | no |
@@ -734,8 +852,12 @@ server changes, the plan is **restricted**: only remote groups are validated and
 through a loopback helper session (slower), still without core change; if neither works, the feature is not
 built and the limitation stays documented (a new ADR, the owner informed).
 
-**P8-1 may not start until** the text of 4.3 (retake all), 4.1 (group ids, boot and promotion, readiness)
-is in the model and passes: those were the findings that held back code.
+**P8-1 may start** (this revision takes the model's findings F1 to F5 and the spike's F-S1 and the registry): the model passes
+with the repairs, and the report function (pending by invisibility, `ready` at the call and `ready_age`), the garbage
+collector (the xmin horizon), the gid (the participants) and the row format are now specified. **P8-2 and later still
+wait** for the harness P8-T with its negative controls and for the runtime sender guard; the model and the spike are to be
+re-run against this text (`go run . -all`, `test/run.sh`). The remaining mediums (clock recovery, retention cap,
+the `young` budget, the counters) are scheduled inside P8-2 to P8-4.
 
 ## 14. Relation to the ledger part
 
@@ -771,6 +893,8 @@ commits `3858bd7e0f`, `344375cc7f` and `f01ff9459a` (branch `p8-design`) and in
    "writers fail rather than readers" is conditional on the overrun rate measured in `record`.
 2. **Retention and window defaults** (`dtx_member_retention` 60 s, `slop` 500 ms, `av_wait_timeout` 5 s,
    `av_max_rounds` 20). Default: as stated.
+2b. **Added defaults** from the second re-review: `av_young_wait` 6 s, `dtx_member_max_rows` 5 000 000, the avoid-repartition setting
+   on in `enforce`, clock-anomaly window `Wt`. Default: as stated.
 3. **Posting the upstream proposal** (15): who and when. Default: after P8-S, so that the proposal can
    cite measurements.
 4. **Acceptance numbers of 6.2.** Default: as proposed.
@@ -843,3 +967,36 @@ in the text and the model. Each finding:
 | Low: ADR consistency | ADRs updated | ADRs 0030 to 0034 |
 | "never a wrong answer" wording | Weakened to "designed to", with the conditions of 7.1, restored only when they are established | 0, 7, 7.1 |
 | Mutants m14 to m21 | Added | 11.1 |
+
+### 19.1 Re-review of 6db41363bb
+
+Of the 19 earlier items, 17 were fixed and 2 partly (H3, M6); the re-review found 0 critical, 1 high, 5
+medium and 3 low new problems. P8-1 may start once the model passes, with N1 and N2 in the text. Each item:
+
+| Finding | Status | Answer | Where |
+|---|---|---|---|
+| N1 (high) evidence is written by the origin, readiness per group | fixed | Cluster-wide readiness and settings: a cluster state in the catalog (ready, expected settings hash), carried in every report; a statement fails unless the cluster is ready and every node's settings equal the expected ones; gaps are entered by tasks that set not-ready, push, wait for every node to acknowledge, then act; an origin with a different settings hash refuses to start a distributed transaction in `observe` or `enforce`; mutant m22. Finishes H3 | 4.1, 4.2, 4.3 step 2, 7, 7.1, 11.1 |
+| N2 switch to `enforce` with overrun transactions | fixed | The rule is evaluated at the decision; the switch task sets action `rollback` while in `observe`, waits for no overrun and no old prepared transaction, then sets `enforce`, and refuses otherwise; mutant m23 | 4.1, 9.2, 8, 11.1 |
+| N3 sticky `clock_anomaly`; coverage and repartition | fixed | Sliding-window divergence that recovers after `Wt`, `young` after a jump, an alert; counter `av_statements_not_covered_total{reason}`; `atomic_visibility_avoid_repartition` (default on in `enforce`) plans covered candidates without repartitioning (the existing `enable_repartition_join`); mutant m24. Finishes M6 | 4.1, 3.4, 8, 11.1 |
+| N4 retention with a dead or removed participant | fixed | A row cap (`dtx_member_max_rows`), an alert at half, the cluster becomes not ready when the cap removes rows, the removal task clears confirmations; mutant m25 | 4.1 Garbage, 8 |
+| N5 who writes `av_state`, promotion detection, stale ready | fixed | Only the owner's functions called by the `kingresd` tasks and `av_reset_ready()` (superuser), audited; a worker watches the recovery state for promotion; the failover task marks the group not ready unless synchronous replication proved completeness; a gap inside one round's span stated; mutant m26 | 4.1, 4.2 |
+| N6 `young` shares the round budget | fixed | Its own budget `av_young_wait` (6 s); the expected behaviour after a failover is stated | 4.3 step 2 |
+| Low: observe cost | fixed | The shadow's round trip and helper connections are counted | 6.1 |
+| Low: name the blocking group | fixed | The alert and the console name the group and node | 4.3 step 2, 8 |
+| Low: reads in `remote_scan.c` and `dist_scan.c` in the registry | fixed | Stated; the registry lists reads and is a spike output | 4.4 |
+
+### 19.2 The model and the spike (branch `p8-impl`, commit `1d43048977`)
+
+The model passes only with repairs; the spike corrects the hook. Each finding and its place:
+
+| Finding | Answer | Where |
+|---|---|---|
+| F4 / F-S2 pending from `xip` is unsound (a prepared transaction at or above `xmax` is invisible and not in `xip`) | Pending is every prepared transaction invisible in the snapshot (`pg_visible_in_snapshot`) plus every member row visible with the latest snapshot and invisible in this one; 1.2 item 5, 4.6 case 1 and 9.3 row 8 corrected; mutant m30 | 1.2, 4.2, 4.6, 9.3 |
+| F1 retention vs open snapshots | A row is deleted only when D's xid is below the oldest xmin of the open snapshots **at every participant group** (`GetOldestNonRemovableTransactionId` of each, gathered in the confirmation round trip; the deletion waits for all, with the dead-participant handling and the cap of 4.1); the first text (this node's horizon only) fractured in 19 steps in the model (`-text-horizon`, `p8-impl` 5484320f70); mutant m27 | 4.1 Garbage, 9.3 |
+| F2 a group re-marked ready inside a round that began before the flip | A group counts only when ready for **more than** `slop` at the snapshot (`ready_age`, strictly); mutant m28 | 4.2, 4.3 step 2 |
+| F3 the row cap removes a row after a snapshot while `ready` under the snapshot is still true | The report reads `ready` also at the call, both must be true; the cap marks not ready before it removes; mutant m29 | 4.1, 4.2 |
+| F5 where `parts` of a prepared transaction come from | The origin writes the participant group ids into the gid (a component before the target, covered by the tag, up to `av_max_parts` = 16, more is rolled back with an error); the dirty-read alternative is rejected with reasons; the real gid format is stated in 1.1 | 4.1, 1.1 |
+| F-S1 swapping only `queryDesc->snapshot` trips an assert | The hook registers the candidate, pops the caller's active-stack entry, unregisters the old snapshot, pushes the candidate; asserts at `execMain.c:151/153` and `:325/:336`; the earlier text that said the active stack does not matter is corrected | 1.2 item 1, 4.4, 9.3 row 2 |
+| Sender registry | A covered read has two senders (`fragment_scan.c:521-522`, `remote_scan.c:581-584`); the 21 other `begin_xact` sites are writes; the guard touches two call sites | 4.4 |
+| m11, m16 masked; m26 defence in depth | Stated; both rules of each pair are kept on purpose | 11.1 |
+| Not tested by the spike | `CLOCK_BOOTTIME` on suspend (needs a VM-pause nemesis in P8-T) | 1.2 item 9, 9.1 |

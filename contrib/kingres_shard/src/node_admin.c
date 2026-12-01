@@ -40,11 +40,13 @@
 #include "utils/builtins.h"
 #include "utils/guc.h"
 #include "utils/lsyscache.h"
+#include "utils/varlena.h"
 #include "utils/memutils.h"
 
 #include "catalog.h"
 #include "kingres_shard.h"
 #include "dist_table.h"
+#include "ext_manage.h"
 #include "fanout.h"
 #include "node_admin.h"
 #include "node_conn.h"
@@ -827,6 +829,104 @@ check_acl_roles_on_node(KsConn *kc, const char *host, int port)
 }
 
 /*
+ * precheck_new_node
+ *
+ * The checks that need nothing of kingres_shard on the new node, made before anything is changed on it (the managed extensions are committed on the node
+ * by their own session before the rest of add_node runs, review L-c): the PostgreSQL major, the encoding and collation, the version of kingres_shard where
+ * it is installed, and the roles that own or hold privileges on the tables of the cluster.  The same checks are made again, on the session of add_node,
+ * with the same messages.  A node that cannot be connected to is left to the code that follows, which says so.
+ */
+static void
+precheck_new_node(const char *host, int port)
+{
+	static const char *const idq =
+		"SELECT COALESCE(d.datcollate, '') OPERATOR(pg_catalog.||) '/' OPERATOR(pg_catalog.||) "
+		"COALESCE(d.datctype, '') OPERATOR(pg_catalog.||) '/' OPERATOR(pg_catalog.||) "
+		"d.datlocprovider::pg_catalog.text OPERATOR(pg_catalog.||) '/' OPERATOR(pg_catalog.||) "
+		"COALESCE(d.datcollversion, '') "
+		"FROM pg_catalog.pg_database d WHERE d.datname OPERATOR(pg_catalog.=) pg_catalog.current_database()";
+	static const char *const verq =
+		"SELECT COALESCE((SELECT e.extversion FROM pg_catalog.pg_extension e "
+		"WHERE e.extname OPERATOR(pg_catalog.=) 'kingres_shard'), '')";
+	char	   *err = NULL;
+	PGconn	   *conn = kingres_shard_connect_control(host, port, &err);
+	PGresult   *res;
+	char	   *remote_id;
+	char	   *local_id;
+	char	   *remote_ver;
+	char	   *local_ver;
+	List	   *roles;
+
+	if (conn == NULL)
+		return;
+	PG_TRY();
+	{
+		if (PQserverVersion(conn) / 10000 != kingres_shard_server_major())
+			ereport(ERROR,
+					(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+					 errmsg("node %s:%d runs PostgreSQL %d, this node runs PostgreSQL %d",
+							host, port, PQserverVersion(conn) / 10000, kingres_shard_server_major()),
+					 errdetail("All nodes of a cluster must run the same major version of PostgreSQL."),
+					 errhint("Install the major version of this node on the new node.")));
+		res = kingres_shard_bounded_exec(conn, idq, true);
+		if (res == NULL || PQresultStatus(res) != PGRES_TUPLES_OK || PQntuples(res) != 1)
+			ereport(ERROR, (errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE), errmsg("node %s:%d did not answer the question about its collation", host, port)));
+		remote_id = pstrdup(PQgetvalue(res, 0, 0));
+		PQclear(res);
+		spi_run(idq, SPI_OK_SELECT, 0, NULL, NULL);
+		local_id = pstrdup(SPI_getvalue(SPI_tuptable->vals[0], SPI_tuptable->tupdesc, 1));
+		if (strcmp(remote_id, local_id) != 0)
+			ereport(ERROR,
+					(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+					 errmsg("node %s:%d differs from this node in default collation or its library version", host, port),
+					 errdetail("This node: %s; the new node: %s (datcollate, datctype, provider, collation version).", local_id, remote_id),
+					 errhint("Create the database of the new node with the same encoding and collation as this one.")));
+		res = kingres_shard_bounded_exec(conn, verq, true);
+		if (res == NULL || PQresultStatus(res) != PGRES_TUPLES_OK || PQntuples(res) != 1)
+			ereport(ERROR, (errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE), errmsg("node %s:%d did not answer the question about kingres_shard", host, port)));
+		remote_ver = pstrdup(PQgetvalue(res, 0, 0));
+		PQclear(res);
+		spi_run(verq, SPI_OK_SELECT, 0, NULL, NULL);
+		local_ver = pstrdup(SPI_getvalue(SPI_tuptable->vals[0], SPI_tuptable->tupdesc, 1));
+		if (remote_ver[0] != '\0' && strcmp(remote_ver, local_ver) != 0)
+			ereport(ERROR,
+					(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+					 errmsg("node %s:%d has kingres_shard version \"%s\", this node has \"%s\"", host, port, remote_ver, local_ver),
+					 errhint("Run ALTER EXTENSION kingres_shard UPDATE on the node, or DROP EXTENSION kingres_shard there, before add_node().")));
+		roles = acl_query(ACL_ROLES_SQL);
+		if (roles != NIL)
+		{
+			StringInfoData array;
+			ListCell   *lc;
+
+			initStringInfo(&array);
+			foreach(lc, roles)
+				appendStringInfo(&array, "%s%s", array.len ? ", " : "", quote_literal_cstr((char *) lfirst(lc)));
+			res = kingres_shard_bounded_exec(conn,
+											 psprintf("SELECT pg_catalog.string_agg(r, ', ' ORDER BY r) "
+													  "FROM pg_catalog.unnest(ARRAY[%s]::pg_catalog.text[]) AS r "
+													  "WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles x "
+													  "WHERE x.rolname OPERATOR(pg_catalog.=) r)", array.data), true);
+			if (res != NULL && PQresultStatus(res) == PGRES_TUPLES_OK && PQntuples(res) == 1 && !PQgetisnull(res, 0, 0))
+				ereport(ERROR,
+						(errcode(ERRCODE_UNDEFINED_OBJECT),
+						 errmsg("cannot add node %s:%d: the roles %s own tables or hold privileges on them in this cluster and do not exist on the new node",
+								host, port, PQgetvalue(res, 0, 0)),
+						 errhint("Create the roles on the new node (CREATE ROLE, with the same names), then repeat add_node().")));
+			if (res != NULL)
+				PQclear(res);
+		}
+	}
+	PG_CATCH();
+	{
+		PQfinish(conn);
+		PG_RE_THROW();
+	}
+	PG_END_TRY();
+	PQfinish(conn);
+}
+
+/*
  * copy_acls_to_node
  *
  * Give the tables (and the sequences of their columns) that were just created
@@ -1309,6 +1409,119 @@ ask_node(const char *host, int port, const char *sql, char **err_out)
 }
 
 /*
+ * check_standby_packages
+ *
+ * The package check of a standby at its registration (design, "add_node and standbys"): a standby gets the extensions by physical replication, so what it can
+ * lack is the files and the libraries.  For every managed extension that is not placed on the map group only, the standby must offer the version that the
+ * cluster has (pg_available_extension_versions, so the control and script files are there) and its libraries must be the same files as those of this node
+ * (kingres.internal_ext_package: the SHA-256 of each library that a function of the extension names).  Every library that the primary of its group preloads must be
+ * in its shared_preload_libraries: a promoted standby that lacks one runs without the hook or the worker.  KE003 for files, KE004 for the preload list.
+ * A standby that cannot be asked was registered with a warning already and is not asked here.
+ */
+static void
+check_standby_packages(const char *host, int port, const KsNode *primary)
+{
+	List	   *names = NIL;
+	List	   *versions = NIL;
+	ListCell   *l1;
+	ListCell   *l2;
+	uint64		i;
+	char	   *ans;
+	char	   *err = NULL;
+
+	spi_run("SELECT name, version FROM " KINGRES_SHARD_SCHEMA ".internal_package_targets()", SPI_OK_SELECT, 0, NULL, NULL);
+	for (i = 0; i < SPI_processed; i++)
+	{
+		names = lappend(names, pstrdup(SPI_getvalue(SPI_tuptable->vals[i], SPI_tuptable->tupdesc, 1)));
+		versions = lappend(versions, pstrdup(SPI_getvalue(SPI_tuptable->vals[i], SPI_tuptable->tupdesc, 2)));
+	}
+	forboth(l1, names, l2, versions)
+	{
+		const char *name = (const char *) lfirst(l1);
+		const char *version = (const char *) lfirst(l2);
+		Oid			argtypes[1] = {TEXTOID};
+		Datum		values[1];
+		char	   *mine;
+		char	   *theirs;
+
+		ans = ask_node(host, port,
+					   psprintf("SELECT count(*) FROM pg_catalog.pg_available_extension_versions WHERE name OPERATOR(pg_catalog.=) %s AND version OPERATOR(pg_catalog.=) %s",
+								quote_literal_cstr(name), quote_literal_cstr(version)), &err);
+		if (ans == NULL)
+			ereport(ERROR,
+					(errcode(ERRCODE_KINGRES_EXT_NODES_DIFFER),
+					 errmsg("standby %s:%d could not be asked about extension \"%s\"", host, port, name),
+					 errdetail_internal("%s", err ? err : ""),
+					 errhint("Finish the package upgrade of the standby (the same KingresDB version as the primary) and register it again.")));
+		if (atoi(ans) == 0)
+			ereport(ERROR,
+					(errcode(ERRCODE_KINGRES_EXT_PREREQUISITE),
+					 errmsg("standby %s:%d does not have version %s of extension \"%s\"", host, port, version, name),
+					 errdetail("A promoted standby would hold the extension without its files."),
+					 errhint("Install the same KingresDB package on the standby as on the other servers, then register it again.")));
+		values[0] = CStringGetTextDatum(name);
+		spi_run("SELECT " KINGRES_SHARD_SCHEMA ".internal_ext_package($1)", SPI_OK_SELECT, 1, argtypes, values);
+		mine = pstrdup(SPI_getvalue(SPI_tuptable->vals[0], SPI_tuptable->tupdesc, 1));
+		theirs = ask_node(host, port, psprintf("SELECT " KINGRES_SHARD_SCHEMA ".internal_ext_package(%s)", quote_literal_cstr(name)), &err);
+		/* a library that is missing on both sides is not the same file, it is no file */
+		if (theirs == NULL || strcmp(mine, theirs) != 0 || strstr(mine, "=missing") != NULL)
+			ereport(ERROR,
+					(errcode(ERRCODE_KINGRES_EXT_NODES_DIFFER),
+					 errmsg("the libraries of extension \"%s\" on standby %s:%d are not those of this node", name, host, port),
+					 errdetail_internal("this node: %s; the standby: %s", mine[0] != '\0' ? mine : "(no library)", theirs != NULL ? (theirs[0] != '\0' ? theirs : "(no library)") : (err ? err : "no answer")),
+					 errhint("Install the same KingresDB package on the standby as on the other servers, then register it again.")));
+	}
+	if (primary != NULL)
+	{
+		/*
+		 * The libraries that the standby must preload: those of the primary of its group that belong to KingresDB (kingres_*), and those that a managed
+		 * extension needs (needsPreload in the registry).  Other libraries of the primary (auto_explain, a hook of the site) are its own business: a
+		 * standby of a cluster that was registered before phase 15 keeps working.  Names are compared without "$libdir/" and the suffix.
+		 */
+		char	   *plist = ask_node(primary->host, primary->port, "SELECT pg_catalog.current_setting('shared_preload_libraries')", NULL);
+		char	   *slist = ask_node(host, port, "SELECT pg_catalog.current_setting('shared_preload_libraries')", NULL);
+		List	   *want = NIL;
+		List	   *managed = NIL;
+		char	   *pcopy;
+		char	   *mcopy;
+		char	   *mlibs;
+
+		spi_run("SELECT COALESCE(pg_catalog.string_agg(l, ','), '') FROM " KINGRES_SHARD_SCHEMA ".internal_package_libraries() AS l", SPI_OK_SELECT, 0, NULL, NULL);
+		mlibs = pstrdup(SPI_getvalue(SPI_tuptable->vals[0], SPI_tuptable->tupdesc, 1));
+		/* an answer that is not there, or a list that cannot be read, is not "nothing to require": the standby is refused */
+		if (plist == NULL || slist == NULL)
+			ereport(ERROR,
+					(errcode(ERRCODE_KINGRES_EXT_PREREQUISITE),
+					 errmsg("the shared_preload_libraries of %s could not be read, so standby %s:%d is not registered", plist == NULL ? "the primary of its group" : "the standby", host, port),
+					 errhint("Register the standby again when both servers answer.")));
+		{
+			pcopy = pstrdup(plist);
+			mcopy = pstrdup(mlibs);
+			if (!SplitIdentifierString(pcopy, ',', &want) || !SplitIdentifierString(mcopy, ',', &managed))
+				ereport(ERROR,
+						(errcode(ERRCODE_KINGRES_EXT_PREREQUISITE),
+						 errmsg("the shared_preload_libraries of the primary of group could not be parsed, so standby %s:%d is not registered", host, port)));
+			{
+				foreach(l1, want)
+				{
+					char	   *lib = kingres_shard_normalize_library((const char *) lfirst(l1));
+					bool		needed = strncmp(lib, "kingres_", 8) == 0;
+
+					foreach(l2, managed)
+						needed = needed || strcmp(kingres_shard_normalize_library((const char *) lfirst(l2)), lib) == 0;
+					if (needed && !kingres_shard_preload_has(slist, lib))
+						ereport(ERROR,
+								(errcode(ERRCODE_KINGRES_EXT_PREREQUISITE),
+								 errmsg("standby %s:%d does not preload the library \"%s\", which the primary of its group does", host, port, lib),
+								 errdetail("The standby loads: %s.", slist[0] != '\0' ? slist : "(nothing)"),
+								 errhint("Set shared_preload_libraries on the standby to the list of its primary and restart it, then register it again.")));
+				}
+			}
+		}
+	}
+}
+
+/*
  * check_standby_node
  *
  * A standby is registered as a node that owns nothing and is skipped by
@@ -1375,6 +1588,7 @@ check_standby_node(const char *host, int port, int group_id)
 					 errdetail("The system identifier of the node is %s, that of the primary %s.",
 							   sysid_sb, sysid_pr)));
 	}
+	check_standby_packages(host, port, primary);
 }
 
 /*
@@ -1464,6 +1678,7 @@ kingres_add_node_body(PG_FUNCTION_ARGS)
 	int			node_id;
 	MemoryContext fcxt = CurrentMemoryContext;	/* the context of the call: what the staging returns must outlive the SPI connection of this function */
 	int			staged_schemas = 0;
+	List	   *managed_extensions = NIL;
 	bool		has_progress = false;
 	List	   *late_scripts = NIL;
 	int			nlate = 0;
@@ -1574,6 +1789,9 @@ kingres_add_node_body(PG_FUNCTION_ARGS)
 	if (is_primary)
 	{
 		record_pending_node(host, port, 0);
+		precheck_new_node(host, port);
+		/* the managed extensions first: a table or a schema of the cluster may use their types */
+		managed_extensions = kingres_shard_ext_new_node_install(host, port);
 		staged_schemas = stage_schemas_on_node(host, port, fcxt, &late_scripts, &nlate, &has_progress);
 		kingres_shard_fault_point("add_node_staged");
 		kc = kingres_shard_get_conn(host, port, false, NULL);
@@ -1593,6 +1811,7 @@ kingres_add_node_body(PG_FUNCTION_ARGS)
 					 errmsg("node %s:%d already belongs to a cluster", host, port)));
 		}
 		PQclear(res);
+		kingres_shard_ext_new_node_record(kc, managed_extensions);
 		/*
 		 * The nodes must agree on the encoding, the default collation and its
 		 * library version, and run the same version of the extension: shipped

@@ -86,12 +86,13 @@ if [ "${no_other}" -eq 0 ]; then
 fi
 
 name=kingres-deb-test
-image=kingres-systemd-test
+image="${KINGRES_TEST_IMAGE:-kingres-systemd-test}"
 tmp="$(mktemp -d)"
 x() { docker exec "${name}" "$@"; }
 sh_() { docker exec "${name}" bash -c "$1" "${@:2}"; }
 
 cleanup() {
+    finish_check
     if [ "${keep}" -eq 0 ]; then docker rm -f "${name}" >/dev/null 2>&1 || true; fi
     rm -rf "${tmp}"
 }
@@ -137,7 +138,7 @@ if x apt-get install -y --no-install-recommends /tmp/kingres.deb >"${tmp}/instal
     pass "apt-get install of the package"
 else
     fail "apt-get install of the package"
-    tail -30 "${tmp}/install.log"
+    tail -30 "${tmp}/install.log" || true
 fi
 grep -A8 'KingresDB is installed' "${tmp}/install.log" || true
 
@@ -182,13 +183,20 @@ node_down=0
 if ! x curl -fsS http://127.0.0.1:8091/api/v1/readyz >/dev/null 2>&1; then
     node_down=1
     echo "info: the service does not answer; its journal:"
-    x journalctl -u kingres --no-pager -n 12 2>&1 | cut -c1-240
+    x journalctl -u kingres --no-pager -n 12 2>&1 | cut -c1-240 || true
 fi
 
 note "command-line names and the distribution's names"
 check_eq "kingres-psql reports PostgreSQL ${pg_version}" "psql (PostgreSQL) ${pg_version}" "$(x kingres-psql --version)"
 check "kingres-pg_dump runs" x kingres-pg_dump --version
 check "kingres-pg_isready runs" sh_ 'kingres-pg_isready -p 1; [ $? -ne 127 ]'
+check "kingres-cli runs" sh_ 'kingres-cli version | grep -q "^kingres-cli "'
+check "kingres-cli is the file of /opt/kingres/bin, linked from /usr/bin" sh_ \
+    '[ "$(readlink /usr/bin/kingres-cli)" = /opt/kingres/bin/kingres-cli ] && [ -x /opt/kingres/bin/kingres-cli ]'
+check "every manual page of the commands is installed, has a NAME and a text" sh_ \
+    'for p in "1 kingres-cli" "1 kingres-verify" "8 kingresd" "1 kingres-psql"; do set -- $p; f=/usr/share/man/man$1/$2.$1.gz; zcat "$f" | grep -q "^\.SH NAME" || { echo "no page $f"; exit 1; }; [ "$(zcat "$f" | wc -c)" -gt 200 ] || { echo "short page $f"; exit 1; }; done'
+check "no manual page went to a wrongly named path" sh_ \
+    '[ -z "$(dpkg -L kingres | grep "^/usr/share/man/" | grep -vE "^/usr/share/man(/man[0-9](/[^/ ]+\.gz)?)?$")" ]'
 check "kingres-verify runs" x kingres-verify --help
 check "kingres-verify has the release subcommand" sh_ 'kingres-verify release --help | grep -q "release verify"'
 check "kingres-verify is the file of /opt/kingres/bin, linked from /usr/bin" sh_ \
@@ -310,11 +318,29 @@ if [ -n "${work}" ] && [ "${node_down}" -eq 0 ]; then
     "${here}/../deb/build-deb.sh" --work "${work}" --revision 2 --out "${tmp}/up" >/dev/null
     docker cp "${tmp}/up/kingres_"*"-2_amd64.deb" "${name}:/tmp/kingres2.deb"
     sh_ 'echo "# local change" >>/etc/kingres/kingresd.env'
+    # A service that was stopped on purpose stays stopped over an upgrade (try-restart).
+    x systemctl stop kingres
+    check_eq "service stopped for maintenance before the upgrade" inactive "$(x systemctl is-active kingres || true)"
     check "apt-get install of revision 2" x apt-get install -y --no-install-recommends -o Dpkg::Options::=--force-confold /tmp/kingres2.deb
     check_eq "version after upgrade" "${base_version}-2" "$(x dpkg-query -W -f '${Version}' kingres)"
-    check_eq "service active after upgrade" active "$(x systemctl is-active kingres)"
+    check_eq "a service that was stopped stays stopped over the upgrade" inactive "$(x systemctl is-active kingres || true)"
+    check "... and no database process was started by it" sh_ '! pgrep -x postgres && ! pgrep -x kingresd'
+    # an aborted upgrade, removal or deconfigure leaves the old package as it was: it starts nothing
+    for a in abort-upgrade abort-remove abort-deconfigure; do
+        check "the postinst called with ${a} does not start a service that was stopped on purpose" sh_ \
+            '/var/lib/dpkg/info/kingres.postinst "$1" 0.0.1 >/dev/null 2>&1; ! pgrep -x kingresd && [ "$(systemctl is-active kingres || true)" != active ]' _ "${a}"
+    done
+    x systemctl start kingres
+    check_eq "service active after start" active "$(x systemctl is-active kingres)"
     wait_ready
     wait_for "database is back after the upgrade" 60 db_up
+    # A running service is restarted by an upgrade (a reinstall runs the same maintainer scripts).
+    pm_before_up="$(postmaster_pid)"
+    check "apt-get install --reinstall of revision 2 while the service runs" x apt-get install -y --reinstall --no-install-recommends -o Dpkg::Options::=--force-confold /tmp/kingres2.deb
+    check_eq "service active after the reinstall" active "$(x systemctl is-active kingres)"
+    wait_ready
+    wait_for "database is back after the restart" 60 db_up
+    check "the database was restarted by the upgrade of a running service (a new postmaster)" test "$(postmaster_pid)" != "${pm_before_up}"
     flow_check_api "after upgrade"
     flow_check_data "after upgrade"
     check "local configuration change kept" sh_ 'grep -q "# local change" /etc/kingres/kingresd.env'
@@ -344,7 +370,7 @@ else
         pass "apt-get install of the package of the other major fails"
     fi
     # (--allow-downgrades: without it apt itself refuses a downgrade from 19 to 18 before the package is looked at)
-    echo "--- what apt printed:"; grep -v '^$' "${tmp}/other-install.log" | tail -14
+    echo "--- what apt printed:"; grep -v '^$' "${tmp}/other-install.log" | tail -14 || true
     check "the message says what was refused and why" refused "${tmp}/other-install.log"
     check "the message names the installed version" grep -q "Version ${cur_version}" "${tmp}/other-install.log"
     check_eq "installed version is unchanged" "${cur_version}" "$(x dpkg-query -W -f '${Version}' kingres)"
@@ -437,7 +463,7 @@ if [ "${no_other}" -eq 0 ]; then
         pass "apt-get install of the other major after the purge"
     else
         fail "apt-get install of the other major after the purge"
-        tail -20 "${tmp}/other-clean.log"
+        tail -20 "${tmp}/other-clean.log" || true
     fi
     check_eq "installed version is the other major" "${other_major}" \
         "$(x dpkg-query -W -f '${Version}' kingres | sed -n 's/^[0-9.]*+pg\([0-9][0-9]*\)-.*/\1/p')"
@@ -446,7 +472,7 @@ if [ "${no_other}" -eq 0 ]; then
     wait_ready
     if ! x curl -fsS http://127.0.0.1:8091/api/v1/readyz >/dev/null 2>&1; then
         echo "info: the service of the other major did not come up; its journal:"
-        x journalctl -u kingres --no-pager -n 25 2>&1 | cut -c1-220
+        x journalctl -u kingres --no-pager -n 25 2>&1 | cut -c1-220 || true
     fi
     check_eq "setup state" uninitialized \
         "$(x curl -fsS http://127.0.0.1:8091/api/v1/setup/state | sed -n 's/^{"state":"\([a-z]*\)".*/\1/p')"

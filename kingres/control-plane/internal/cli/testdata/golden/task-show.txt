@@ -1,0 +1,12 @@
+id          9
+kind        database.create
+state       failed
+progress    40%
+step        Create the tables
+subject     sales
+created by  root_admin
+created     2026-11-28T10:00:00Z
+updated     2026-11-28T10:01:00Z
+detail      -
+error code  sql_error
+error       relation "t" already exists

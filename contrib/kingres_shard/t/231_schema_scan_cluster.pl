@@ -180,8 +180,9 @@ for my $n ($n1, $n3)
 {
 	my ($rc, $out, $err) = run_sql($n1, q{SELECT count(*) FROM ten.a FOR UPDATE});
 	isnt($rc, 0, 'FOR UPDATE on a shell is refused');
-	($rc, $out, $err) = run_sql($n1, q{UPDATE public.loc l SET tag = a.v FROM ten.a a WHERE a.id = l.id});
-	isnt($rc, 0, 'UPDATE of a local table that reads a shell in FROM is refused (the scan has no row identifier)');
+	# 0.10 runs such a statement (a fence around each table that is read); the switch gives the refusal of 0.9
+	($rc, $out, $err) = run_sql($n1, q{SET kingres_shard.enable_write_from = off; UPDATE public.loc l SET tag = a.v FROM ten.a a WHERE a.id = l.id});
+	isnt($rc, 0, 'UPDATE of a local table that reads a shell in FROM is refused with the switch off (the scan has no row identifier)');
 	like($err, qr/UPDATE, DELETE and MERGE that read distributed table "a"/, '... with the message of the scan') or diag($err);
 }
 is(q1($n2, q{SELECT count(*) FROM ten.a}), 50, 'the refused writes changed nothing on the owner');

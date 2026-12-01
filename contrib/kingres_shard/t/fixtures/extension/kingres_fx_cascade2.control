@@ -1,0 +1,7 @@
+# Fixture of the tests of kingres_shard (phase 15): a pure SQL extension that stands for a third-party extension. It is in no registry
+# that is shipped; kingres_shard.fixture_extensions has to name it.
+comment = 'kingres_shard test fixture: cascade2'
+default_version = '1.0'
+relocatable = false
+schema = kingres_fx_cascade2
+requires = 'kingres_fx_refused'

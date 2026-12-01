@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 <script setup lang="ts">
-// The Witnesses tab of the Ledger page (contract 0.35.0, design phase8-multinode-ledger.md 3.3, 5.1 and 18): the witnesses of
+// The Witnesses tab of the Ledger page (contract 0.80.0, design phase8-multinode-ledger.md 3.3, 5.1 and 18): the witnesses of
 // the cluster with their state, the line "witnesses: N, independent: M", what witnesses run by the operator or by the project
 // do and do not prove, the policy and its settings, the policy as a trust-file member, and the actions Add, Edit, Turn on or
 // off and Remove. A reader sees everything; changing needs the admin role (GateButton).

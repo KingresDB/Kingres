@@ -53,6 +53,7 @@
 #include "utils/builtins.h"
 #include "utils/lsyscache.h"
 
+#include "feature_guard.h"
 #include "kingres_sketch.h"
 
 PG_FUNCTION_INFO_V1(kingres_sketch_tdigest_in);
@@ -790,7 +791,10 @@ check_fraction(double q)
 Datum
 kingres_sketch_tdigest_empty(PG_FUNCTION_ARGS)
 {
-	TdState    *st = td_new(check_compression(PG_GETARG_INT32(0)), CurrentMemoryContext);
+	TdState    *st;
+
+	kingres_feature_guard("sketch");
+	st = td_new(check_compression(PG_GETARG_INT32(0)), CurrentMemoryContext);
 
 	PG_RETURN_BYTEA_P(td_serialize(st));
 }
@@ -967,6 +971,8 @@ agg_state(FunctionCallInfo fcinfo, int compression, MemoryContext aggcontext)
 					 errhint("The compression must be the same in every row of a group.")));
 		return st;
 	}
+	/* a new sketch is an action of the feature "sketch", which a third-party extension can lock in this database (KE007) */
+	kingres_feature_guard("sketch");
 	return td_agg_new(compression, aggcontext);
 }
 

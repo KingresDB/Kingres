@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026 RooyeKhat Media Co
+#
+# The pinned upstream sources of pgaudit (session and object audit logging). pgaudit has one release line per PostgreSQL major: 18.x for
+# PostgreSQL 18 and 19.x for PostgreSQL 19. Format: docs/dev/building-extensions.md.
+name: pgaudit
+license: PostgreSQL
+homepage: https://github.com/pgaudit/pgaudit
+sources:
+  - majors: [18]
+    version: "18.1"
+    controlVersion: "18.1"
+    url: https://github.com/pgaudit/pgaudit/archive/refs/tags/18.1.tar.gz
+    sha256: f585ef3c741d7bad322b69c9c917b9ed79c800f15460f585be4cc96ef3f8ce0f
+    commit: 91b7db030d44c1b5585f851de1923eeec1b2d625
+    strip: 1
+    signature: "none: upstream publishes no signature for its releases; the SHA-256 of the archive and the commit of the tag are pinned"
+  - majors: [19]
+    version: "19.0"
+    controlVersion: "19.0"
+    url: https://github.com/pgaudit/pgaudit/archive/refs/tags/19.0.tar.gz
+    sha256: 92a54b2c0b62d60f6dfc91fa5e99ca5b74dac327d5e4fee4b100624e9caff9bd
+    commit: ee057ae20ec67997746aa10771d696c6406d7270
+    strip: 1
+    signature: "none: upstream publishes no signature for its releases; the SHA-256 of the archive and the commit of the tag are pinned"
