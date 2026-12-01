@@ -8,6 +8,21 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-12-02 (branch p20-impl): phase 20, thirteenth increment: step 16 first part, the local state machine of the WAL move and its recovery
+
+The numbers are still the placeholders. Nothing here is wired into a task or a REST operation yet, so no behaviour changes and the changelog has no line for it.
+
+### What was built
+`internal/walmove` (Linux tests): the state file `wal-move.json` (written atomically and fsynced, the phase written before the action it announces), the phases `prepared`, `stopping`, `stopped`, `copying`, `copied`, `swapping`, `swapped`, `starting` (the point of no return), `started`, `cleanup`, `done`; `Run` that does only what the state says is missing (a run again after a crash is safe); the stop checks (`checkStopped`: no postmaster, `pg_controldata` says shut down) before the recording of the stop, the copy and the swap; the copy of every file to a temporary name, fsynced and renamed, then the size of every file and the bytes of every segment compared; the swap (`pg_wal` renamed to `pg_wal.kingres-moved-<task>`, the link made, the data directory fsynced); `Recover`, the local recovery with nothing but the files: before the point of no return it refuses an instance whose control file shows another checkpoint than the stop (something started it), puts the old directory back only when the moved directory exists and `pg_wal` is a link at the target or a directory of empty `archive_status` and `summaries` (anything else is never touched), restores the previous `WalRoot` and token and removes the copy and the directory this move made (a directory with a foreign file stays); after the point it keeps the new directory and removes the moved one. The host side is an interface (`Stop`, `Running`, `Control`, `Start`, `SetWalRoot`).
+
+### How it was verified
+On Linux (WSL) against real files in a temporary directory: the move to the end; **every fault point of the move as a crash** (16 points: before each phase, after each file copied, between the rename and the link, before the removal of the state file), each ended two ways, by the local recovery (safe: the content of the WAL is intact byte for byte, the old directory back and the copy removed before the point, the link and the cleanup after it, and a second recovery changes nothing) and by a run again (the move reaches its end); the recovery refuses an instance that was started against the rules (changed checkpoint) and a running one after the stop; no step follows a stop that has not ended; a corrupt copy is refused before the swap; the rollback touches only what it made; a directory with a foreign file is left. Mutants, all killed: the point of no return one phase late, no check of the checkpoint, no check of the link target, no check of the directory contents, the removal of a directory with a foreign file, no running check in the recovery, no stop check before the swap, no comparison of the copy.
+
+### Not built, owed (step 16)
+The task `wal.move` and its steps of the leader (`PrepareWalMove`, the plan check, the refusals of the design, the order of the instances, the synchronous copy, the slot risk, the pause for `serverUnreachable`, the term hook), the guard of the manager and the standby agent (`wal_move_in_progress`), the exclusions (KX005 narrowed, `KX-P20-A`) in the sysdb function, the `walMoveIncomplete` and `walDirectoryUnrecognised` alerts, the audit event `walMoveLocalRecovery`, the call of `Recover` before the instances start in `kingresd`, the stop that waits for a shutdown that has not ended (`walMove.stopWaitMinutes`), and every cluster test (WAL move with every fault point on a cluster, WAL reboot, W-G1, W-S1, W-R1, 3.20 (e)).
+
+---
+
 ## 2026-12-02 (branch p20-impl): phase 20, twelfth increment: step 12 (the Warm-up page), step 13 first part (the WAL root checks and packaging), step 15 first part (guide, limitations, changelog)
 
 The numbers are still the placeholders (contract 0.40.0, migration 0920, KX012). No contract change.
