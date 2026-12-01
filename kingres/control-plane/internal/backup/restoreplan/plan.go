@@ -236,6 +236,8 @@ type GroupPlan struct {
 	RestoredBytes int64 `json:"restoredBytes"`
 	// LastArchivedSegment is the newest segment of the archive of the group (an instance restore ends there).
 	LastArchivedSegment string `json:"lastArchivedSegment,omitempty"`
+	// LastArchivedAt is when that segment reached the repository (an instance restore loses everything after it; the person types this time to confirm).
+	LastArchivedAt time.Time `json:"lastArchivedAt,omitempty"`
 }
 
 // WALRange names the segments.
@@ -741,8 +743,24 @@ func proveToEnd(ctx context.Context, st repo.Store, l repo.Lineage, rec repo.Bac
 	gp.WALRange.First = segName(rec.Timeline, startNo, seg)
 	gp.WALRange.Last = newest.Last
 	gp.LastArchivedSegment = newest.Last
+	gp.LastArchivedAt = archivedAt(ctx, st, l, newest.Last)
 	gp.ArchiveComplete = true
 	return nil
+}
+
+// archivedAt is the time the store gives the object of a segment (zero when it cannot be read: the confirmation then names the segment only).
+func archivedAt(ctx context.Context, st repo.Store, l repo.Lineage, segment string) time.Time {
+	objs, err := st.List(ctx, repo.ArchivePrefix(l))
+	if err != nil {
+		return time.Time{}
+	}
+	for _, o := range objs {
+		name := strings.TrimSuffix(o.Key[strings.LastIndex(o.Key, "/")+1:], ".gz")
+		if name == segment {
+			return o.Modified.UTC().Truncate(time.Second)
+		}
+	}
+	return time.Time{}
 }
 
 func readMaybeGzip(rc io.Reader, gz bool) ([]byte, error) {

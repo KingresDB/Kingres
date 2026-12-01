@@ -17,6 +17,7 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/engine"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repo"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restoreinst"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/internalapi"
 )
 
@@ -71,6 +72,9 @@ type Worker struct {
 
 	// Switch does the part of this server in the switch-on and the switch-off of the feature; nil on a server that cannot.
 	Switch Switcher
+
+	// Restore runs the steps of the restore of an instance on this server; nil on a server that cannot.
+	Restore *restoreinst.Server
 
 	// RemoteSwitch asks the server that runs the primary of a group to close its segment; it is what a backup of a standby whose primary is on another server uses.
 	RemoteSwitch func(ctx context.Context, server string, req SwitchRequest) error
@@ -309,6 +313,8 @@ func (w *Worker) handle(ctx context.Context, key string, body []byte) (any, erro
 		return map[string]any{"ok": true}, nil
 	case CallEnableCheck, CallEnable, CallDisable:
 		return w.handleSwitch(ctx, key, body)
+	case CallRestoreFence, CallRestoreStep:
+		return w.handleRestore(ctx, key, body)
 	case CallControl:
 		var req ControlRequest
 		if err := strict(body, &req); err != nil {

@@ -28,23 +28,29 @@ import (
 const restoreSeg = 16 << 20
 
 type recordingStarter struct {
-	kind  string
-	input jobs.RestoreInput
-	calls int
+	kind     string
+	input    jobs.RestoreInput
+	instance jobs.RestoreInstanceInput
+	calls    int
 }
 
 func (r *recordingStarter) Start(_ context.Context, kind, _, _ string, input any, _ string) (task.Task, error) {
 	r.calls++
 	r.kind = kind
-	r.input = input.(jobs.RestoreInput)
+	switch in := input.(type) {
+	case jobs.RestoreInput:
+		r.input = in
+	case jobs.RestoreInstanceInput:
+		r.instance = in
+	}
 	return task.Task{ID: 77, Kind: kind}, nil
 }
 
-type oneGroup struct{}
+type oneGroup struct{ g int }
 
 func (oneGroup) Servers(context.Context) ([]string, error) { return []string{"a"}, nil }
-func (oneGroup) Primaries(context.Context) (map[int]string, error) {
-	return map[int]string{0: "a"}, nil
+func (o oneGroup) Primaries(context.Context) (map[int]string, error) {
+	return map[int]string{o.g: "a"}, nil
 }
 
 type liveNames struct{ db, table map[string]bool }
@@ -57,6 +63,11 @@ func (l liveNames) TableExists(_ context.Context, db, s, t string) (bool, error)
 // restoreRig makes a repository with one lineage, a full backup that ends in segment 6, WAL from 1 to 12 and a restore point in segment 9, as records and empty objects (the
 // planner reads names and records, never the contents).
 func restoreRig(t *testing.T, backupSize int64) (*service.Service, *recordingStarter, int64, string, func(seg int)) {
+	t.Helper()
+	return restoreRigGroup(t, backupSize, 0)
+}
+
+func restoreRigGroup(t *testing.T, backupSize int64, group int) (*service.Service, *recordingStarter, int64, string, func(seg int)) {
 	t.Helper()
 	s, sys, dataDir := newService(t)
 	ctx := context.Background()
@@ -82,7 +93,7 @@ func restoreRig(t *testing.T, backupSize int64) (*service.Service, *recordingSta
 	if err != nil {
 		t.Fatal(err)
 	}
-	lin := repo.Lineage{GroupID: 0, SystemIdentifier: "42"}
+	lin := repo.Lineage{GroupID: group, SystemIdentifier: "42"}
 	cat, err := catalog.EnsureLineage(ctx, sys, repoID, lin, "t")
 	if err != nil {
 		t.Fatal(err)
@@ -108,12 +119,12 @@ func restoreRig(t *testing.T, backupSize int64) (*service.Service, *recordingSta
 	for n := 1; n <= 12; n++ {
 		put(n)
 	}
-	nodes, _ := json.Marshal([]map[string]any{{"nodeId": 1, "groupId": 0, "restoreLsn": repo.FormatLSN(9*restoreSeg + 500), "timeline": 1, "walArrived": true}})
+	nodes, _ := json.Marshal([]map[string]any{{"nodeId": 1, "groupId": group, "restoreLsn": repo.FormatLSN(9*restoreSeg + 500), "timeline": 1, "walArrived": true}})
 	if _, err := catalog.UpsertRestorePoint(ctx, sys, catalog.RestorePoint{Name: "rp-1", TakenAt: time.Now().Add(-2 * time.Hour), Trigger: "manual", Nodes: nodes, State: "taken", RepositoryID: &repoID}, "t"); err != nil {
 		t.Fatal(err)
 	}
 	rs := &recordingStarter{}
-	s.Tasks, s.Topology, s.ServerID = rs, oneGroup{}, "a"
+	s.Tasks, s.Topology, s.ServerID = rs, oneGroup{g: group}, "a"
 	// drop removes one WAL segment from the archive, so that the range has a hole
 	drop := func(n int) {
 		w, _ := repo.ParseWALName(repo.SegmentName(1, uint64(n)*restoreSeg, restoreSeg))
@@ -245,4 +256,64 @@ func TestARestoreThatNeedsMoreDiskThanTheServerHasIsRefused(t *testing.T) {
 		t.Errorf("%d restores are open", open)
 	}
 	_ = fmt.Sprint(engine.TargetLatest)
+}
+
+func instanceRequest(group int) restoreplan.Request {
+	return restoreplan.Request{Kind: restoreplan.KindInstance, Target: restoreplan.Target{Type: restoreplan.TargetLatest}, GroupID: &group}
+}
+
+// The restore of an instance starts only from a plan that the person confirmed by typing what the plan says: the word, the group, the time that the archive ends at, and the
+// acknowledgement; the map group is never restored alone.
+func TestStartOfAnInstanceRestoreNeedsTheTypedConfirmation(t *testing.T) {
+	s, rs, _, _, _ := restoreRigGroup(t, 1<<30, 1)
+	ctx := context.Background()
+	plan, err := s.PlanRestore(ctx, instanceRequest(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := plan.Groups[0]
+	if g.LastArchivedSegment == "" || g.LastArchivedAt.IsZero() {
+		t.Fatalf("the plan does not say where the archive ends: %+v", g)
+	}
+	good := func() service.RestoreRequest {
+		one := 1
+		return service.RestoreRequest{Request: instanceRequest(1), PlanDigest: plan.Digest, AcknowledgeDataLoss: true,
+			Confirm: &service.RestoreConfirm{Word: "restore", GroupID: &one, LastArchivedTime: g.LastArchivedAt.UTC().Format(time.RFC3339)}}
+	}
+	var ve *service.ValidationError
+	for name, mod := range map[string]func(r *service.RestoreRequest){
+		"no confirmation":    func(r *service.RestoreRequest) { r.Confirm = nil },
+		"another word":       func(r *service.RestoreRequest) { r.Confirm.Word = "yes" },
+		"another group":      func(r *service.RestoreRequest) { two := 2; r.Confirm.GroupID = &two },
+		"another time":       func(r *service.RestoreRequest) { r.Confirm.LastArchivedTime = "2020-01-01T00:00:00Z" },
+		"no acknowledgement": func(r *service.RestoreRequest) { r.AcknowledgeDataLoss = false },
+	} {
+		r := good()
+		mod(&r)
+		if _, _, err := s.StartRestore(ctx, r, "alice"); !errors.As(err, &ve) || rs.calls != 0 {
+			t.Errorf("%s: %v (%d tasks)", name, err, rs.calls)
+		}
+	}
+	tk, id, err := s.StartRestore(ctx, good(), "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tk.ID != 77 || rs.kind != jobs.KindRestoreInstance || rs.instance.RestoreID != id || rs.instance.GroupID != 1 || rs.instance.Plan.Digest != plan.Digest {
+		t.Fatalf("the task that was started: %s %+v", rs.kind, rs.instance)
+	}
+}
+
+func TestTheMapGroupIsNotRestoredAlone(t *testing.T) {
+	s, rs, _, _, _ := restoreRig(t, 1<<30)
+	ctx := context.Background()
+	plan, err := s.PlanRestore(ctx, instanceRequest(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	zero := 0
+	req := service.RestoreRequest{Request: instanceRequest(0), PlanDigest: plan.Digest, AcknowledgeDataLoss: true,
+		Confirm: &service.RestoreConfirm{Word: "restore", GroupID: &zero, LastArchivedTime: plan.Groups[0].LastArchivedAt.UTC().Format(time.RFC3339)}}
+	if _, _, err := s.StartRestore(ctx, req, "alice"); !isRefusal(err, restoreplan.CodeTargetNotAllowed) || rs.calls != 0 {
+		t.Fatalf("the map group: %v (%d tasks)", err, rs.calls)
+	}
 }

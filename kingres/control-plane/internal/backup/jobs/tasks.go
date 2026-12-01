@@ -45,6 +45,14 @@ type Tasks struct {
 	// Restorer and RoleConn restore a table or a database into the live cluster as the role of the person who asked; nil on a server that cannot.
 	Restorer Restorer
 	RoleConn RoleConnector
+	// Restore reaches the servers for the restore of an instance; Hooks is what the restore needs of the cluster (nil leaves those parts out and the report says
+	// so). Self is the name of this server (the executor of a restore), ArchiveWait the longest wait for the archive of the new timeline (default 10 minutes).
+	Restore     RestorePeers
+	Hooks       RestoreHooks
+	Self        string
+	ArchiveWait time.Duration
+	// CancelTask ends a task by cancelling it (the engine's Cancel); the rollback of a restore ends the paused restore with it.
+	CancelTask func(ctx context.Context, id int64) error
 	// Alerts raises and clears the alerts of the feature that the tasks own (restorePointFailing); nil raises none.
 	Alerts AlertSink
 	Now    func() time.Time
@@ -83,7 +91,7 @@ func (t *Tasks) pollEvery() time.Duration {
 
 // Definitions returns the definitions of the kinds of this package.
 func (t *Tasks) Definitions() []task.Definition {
-	return append([]task.Definition{t.probeDefinition(), t.expireDefinition(), t.runDefinition(), t.verifyDefinition(), t.restorePointDefinition(), t.rebuildDefinition(), t.enableDefinition(), t.disableDefinition()}, t.restoreDefinitions()...)
+	return append([]task.Definition{t.probeDefinition(), t.expireDefinition(), t.runDefinition(), t.verifyDefinition(), t.restorePointDefinition(), t.rebuildDefinition(), t.enableDefinition(), t.disableDefinition(), t.restoreInstanceDefinition()}, append(t.restoreEndDefinitions(), t.restoreDefinitions()...)...)
 }
 
 // failure is the error of a step that carries the code of the task's failure.

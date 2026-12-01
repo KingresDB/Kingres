@@ -1,0 +1,212 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package restoreinst
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/engine"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repo"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
+)
+
+// The steps that a server runs for a restore task, one call each (design 19: restore/instance/stop, swap, start, promote and the others). Every step can be repeated.
+const (
+	StepPreflight = "preflight"
+	StepStop      = "stop"
+	StepPrepare   = "prepare"
+	StepSwap      = "swap"
+	StepStart     = "start"
+	StepPromote   = "promote"
+	StepSettle    = "settle"
+	StepRollback  = "rollback"
+	// StepRelease takes the restoring mark off the instances of the group (Standbys only: the standbys are rebuilt next; otherwise every instance) and, for a rollback,
+	// starts the old instances.
+	StepRelease = "release"
+	StepCleanup = "cleanup"
+	// StepSize reads the size of the old data directory.
+	StepSize = "size"
+)
+
+// Located is an instance of a group that runs on this server.
+type Located struct {
+	ID   int
+	Role string
+}
+
+// Locator lists the instances of a group on this server, whether they run or not (the role files say which group an instance serves).
+type Locator func(group int) ([]Located, error)
+
+// StepRequest is one step for one group on this server.
+type StepRequest struct {
+	Step      string
+	RestoreID int64
+	Group     int
+	// Lineage and Label name the chain to restore; Target is where recovery ends and WantLSN what the replay must have reached.
+	Lineage engine.Lineage
+	Label   string
+	Target  engine.RecoveryTarget
+	WantLSN string
+	// NeedBytes is the disk that the plan counted for this server (preflight).
+	NeedBytes int64
+	// StandbysOnly limits StepRelease; Start asks StepRelease to start the instances after the marks are off (the rollback).
+	StandbysOnly bool
+	Start        bool
+	ExtraOptions []string
+}
+
+// StepReply is what a step answers.
+type StepReply struct {
+	Server string `json:"server,omitempty"`
+	// Instances are the instances of the group that the step acted on.
+	Instances []int `json:"instances,omitempty"`
+	// Reached is the replay LSN at the pause (StepStart); Timeline the timeline that the promotion made (StepPromote).
+	Reached  string `json:"reached,omitempty"`
+	Timeline uint32 `json:"timeline,omitempty"`
+	// FreeBytes is what the file system of the instance has free (StepPreflight); OldBytes the size of the old data directory that a cleanup would remove.
+	FreeBytes int64 `json:"freeBytes,omitempty"`
+	OldBytes  int64 `json:"oldBytes,omitempty"`
+}
+
+// ErrNoInstance is returned for a group that has no instance of the right role on this server.
+var ErrNoInstance = errors.New("no instance of this group runs on this server")
+
+// ErrNoRoom is returned by the preflight for a file system that cannot hold what the plan counted.
+var ErrNoRoom = errors.New("not enough free space for the restore")
+
+// Server runs the steps on one server.
+type Server struct {
+	Restorer *Restorer
+	Manager  *instance.Manager
+	Locate   Locator
+	// DataDir is the data directory of kingresd; Name the server's name for the replies.
+	DataDir string
+	Name    string
+	// BinDir holds the programs of the PostgreSQL major of this server.
+	BinDir string
+}
+
+func (s *Server) group(req StepRequest) ([]Located, error) {
+	all, err := s.Locate(req.Group)
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(all, func(i, j int) bool { return all[i].ID < all[j].ID })
+	return all, nil
+}
+
+func primaryOf(all []Located) (Located, bool) {
+	for _, l := range all {
+		if l.Role == instance.RolePrimary {
+			return l, true
+		}
+	}
+	return Located{}, false
+}
+
+// Run runs one step.
+func (s *Server) Run(ctx context.Context, req StepRequest) (StepReply, error) {
+	rep := StepReply{Server: s.Name}
+	all, err := s.group(req)
+	if err != nil {
+		return rep, err
+	}
+	// the standbys are not instances of the restore's own: the steps that act on the restored instance need the primary
+	needPrimary := func() (Located, error) {
+		p, ok := primaryOf(all)
+		if !ok {
+			return Located{}, fmt.Errorf("%w (group %d)", ErrNoInstance, req.Group)
+		}
+		return p, nil
+	}
+	lin := repo.Lineage{GroupID: req.Lineage.GroupID, SystemIdentifier: req.Lineage.SystemIdentifier}
+	params := func(p Located) Params {
+		return Params{InstanceID: p.ID, RestoreID: int(req.RestoreID), Backup: engine.BackupRef{Lineage: req.Lineage, Label: req.Label}, Target: req.Target, WantLSN: req.WantLSN,
+			BinDir: s.BinDir, ExtraOptions: req.ExtraOptions}
+	}
+	switch req.Step {
+	case StepPreflight:
+		p, err := needPrimary()
+		if err != nil {
+			return rep, err
+		}
+		dir, err := s.Restorer.Host.DataDir(p.ID)
+		if err != nil {
+			return rep, err
+		}
+		fi, err := repo.StatFS(dir)
+		if err != nil {
+			return rep, fmt.Errorf("reading the free space of %s: %w", dir, err)
+		}
+		rep.FreeBytes = int64(fi.FreeBytes) //nolint:gosec // a file system is smaller than 8 EiB
+		rep.Instances = []int{p.ID}
+		if req.NeedBytes > 0 && rep.FreeBytes < req.NeedBytes {
+			return rep, fmt.Errorf("%w: the plan counted %d bytes and %d are free", ErrNoRoom, req.NeedBytes, rep.FreeBytes)
+		}
+	case StepStop:
+		// every instance of the group on this server, the standbys first: marked, so that nothing starts them, then stopped
+		sort.SliceStable(all, func(i, j int) bool { return all[i].Role == instance.RoleStandby && all[j].Role != instance.RoleStandby })
+		for _, l := range all {
+			if err := s.Manager.SetRestoring(l.ID, req.RestoreID); err != nil {
+				return rep, err
+			}
+			if err := s.Restorer.Host.Stop(ctx, l.ID); err != nil {
+				return rep, fmt.Errorf("stopping instance %d: %w", l.ID, err)
+			}
+			rep.Instances = append(rep.Instances, l.ID)
+		}
+	case StepPrepare, StepSwap, StepStart, StepPromote, StepSettle, StepRollback, StepCleanup, StepSize:
+		p, err := needPrimary()
+		if err != nil {
+			return rep, err
+		}
+		rep.Instances = []int{p.ID}
+		switch req.Step {
+		case StepPrepare:
+			err = s.Restorer.Prepare(ctx, params(p))
+		case StepSwap:
+			err = s.Restorer.Swap(ctx, params(p), lin)
+		case StepStart:
+			rep.Reached, err = s.Restorer.StartPaused(ctx, params(p))
+		case StepPromote:
+			rep.Timeline, err = s.Restorer.Promote(ctx, params(p))
+		case StepSettle:
+			err = s.Restorer.Settle(ctx, params(p), lin, true)
+		case StepRollback:
+			err = s.Restorer.Rollback(ctx, params(p), lin, true)
+		case StepSize:
+			rep.OldBytes, err = s.Restorer.OldSize(params(p))
+		case StepCleanup:
+			if rep.OldBytes, err = s.Restorer.OldSize(params(p)); err == nil {
+				err = s.Restorer.Cleanup(ctx, params(p))
+			}
+		}
+		if err != nil {
+			return rep, err
+		}
+	case StepRelease:
+		for _, l := range all {
+			if req.StandbysOnly && l.Role != instance.RoleStandby {
+				continue
+			}
+			if err := s.Manager.ClearRestoring(l.ID, req.RestoreID); err != nil {
+				return rep, err
+			}
+			rep.Instances = append(rep.Instances, l.ID)
+		}
+		if req.Start {
+			for _, id := range rep.Instances {
+				if err := s.Manager.Start(ctx, id); err != nil {
+					return rep, fmt.Errorf("starting instance %d: %w", id, err)
+				}
+			}
+		}
+	default:
+		return rep, fmt.Errorf("the restore step %q is not known", req.Step)
+	}
+	return rep, nil
+}

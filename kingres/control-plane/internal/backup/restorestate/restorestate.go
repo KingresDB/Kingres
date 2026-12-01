@@ -204,6 +204,16 @@ func (j *Journal) Done(name string) bool {
 	return false
 }
 
+// StepDetail returns the detail recorded for a step ("" when the step is not done).
+func (j *Journal) StepDetail(name string) string {
+	for _, s := range j.Steps {
+		if s.Name == name && s.Done {
+			return s.Detail
+		}
+	}
+	return ""
+}
+
 // IsPromoted says whether the group's restored instance was promoted.
 func (j *Journal) IsPromoted(group int) bool {
 	for _, g := range j.Promoted {

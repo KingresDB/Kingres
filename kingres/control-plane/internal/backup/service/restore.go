@@ -221,17 +221,66 @@ func (s *Service) PlanRestore(ctx context.Context, req restoreplan.Request) (res
 	return out, err
 }
 
+// RestoreConfirm is the typed confirmation of the restore of an instance or a cluster (design 13.2 and 14): the word, and what the person read in the plan.
+type RestoreConfirm struct {
+	Word string `json:"word"`
+	// GroupID and LastArchivedTime are those of an instance restore: the group, and the time that the plan gives as the end of what survives (RFC 3339, UTC, to the
+	// second).
+	GroupID          *int   `json:"groupId,omitempty"`
+	LastArchivedTime string `json:"lastArchivedTime,omitempty"`
+	// ClusterName and RestorePoint are those of a cluster restore.
+	ClusterName  string `json:"clusterName,omitempty"`
+	RestorePoint string `json:"restorePoint,omitempty"`
+}
+
 // RestoreRequest is the body of startRestore.
 type RestoreRequest struct {
 	restoreplan.Request
-	PlanDigest string `json:"planDigest"`
+	PlanDigest string          `json:"planDigest"`
+	Confirm    *RestoreConfirm `json:"confirm,omitempty"`
+	// The acknowledgements of an instance (data loss) and of a cluster (all five); EndTransfers ends the live transfers of phase 24 that a cluster restore finds.
+	AcknowledgeDataLoss  bool `json:"acknowledgeDataLoss,omitempty"`
+	AcknowledgeDowntime  bool `json:"acknowledgeDowntime,omitempty"`
+	AcknowledgeLedger    bool `json:"acknowledgeLedger,omitempty"`
+	AcknowledgeSequences bool `json:"acknowledgeSequences,omitempty"`
+	AcknowledgeStandbys  bool `json:"acknowledgeStandbys,omitempty"`
+	EndTransfers         bool `json:"endTransfers,omitempty"`
+}
+
+// checkInstanceConfirm checks what a person typed against the plan the digest names.
+func checkInstanceConfirm(req RestoreRequest, plan restoreplan.Plan) error {
+	if req.GroupID != nil && *req.GroupID == 0 {
+		return &restoreplan.Refusal{Code: restoreplan.CodeTargetNotAllowed, Text: "the restore of the map group replaces the system database: it is a part of the restore of a cluster"}
+	}
+	c := req.Confirm
+	if c == nil || c.Word != "restore" {
+		return &ValidationError{"confirm.word", "type the word restore to confirm"}
+	}
+	if req.GroupID == nil || c.GroupID == nil || *c.GroupID != *req.GroupID {
+		return &ValidationError{"confirm.groupId", "type the number of the group that is restored"}
+	}
+	if len(plan.Groups) != 1 {
+		return &ValidationError{"planDigest", "the plan of an instance restore names one group"}
+	}
+	g := plan.Groups[0]
+	want := g.LastArchivedSegment
+	if !g.LastArchivedAt.IsZero() {
+		want = g.LastArchivedAt.UTC().Format(time.RFC3339)
+	}
+	if c.LastArchivedTime != want {
+		return &ValidationError{"confirm.lastArchivedTime", "type the time that the plan gives as the end of what survives: " + want}
+	}
+	if !req.AcknowledgeDataLoss {
+		return &ValidationError{"acknowledgeDataLoss", "acknowledge that the data after the last archived segment of the group is lost, and that a distributed transaction that touched this group and another may now be partly there"}
+	}
+	return nil
 }
 
 // StartRestore starts the restore of a table or a database from a plan that was confirmed with its digest. The role is the database role of the person who asked; the
 // load runs as it.
 func (s *Service) StartRestore(ctx context.Context, req RestoreRequest, actor string) (task.Task, int64, error) {
-	if req.Kind != restoreplan.KindTable && req.Kind != restoreplan.KindDatabase {
-		return task.Task{}, 0, fmt.Errorf("%w: the restore of a %s is not available in this build", ErrUnsupported, req.Kind)
+	if req.Kind == restoreplan.KindCluster {
+		return task.Task{}, 0, fmt.Errorf("%w: the restore of a cluster is not available in this build", ErrUnsupported)
 	}
 	if err := s.needTasks(); err != nil {
 		return task.Task{}, 0, err
@@ -241,6 +290,9 @@ func (s *Service) StartRestore(ctx context.Context, req RestoreRequest, actor st
 	}
 	if err := req.Validate(); err != nil {
 		return task.Task{}, 0, err
+	}
+	if req.Kind == restoreplan.KindInstance && req.GroupID == nil {
+		return task.Task{}, 0, &ValidationError{"groupId", "the restore of an instance names its group"}
 	}
 	// a name that is taken is refused before anything is recorded
 	if err := s.checkNameFree(ctx, req.Request); err != nil {
@@ -263,6 +315,11 @@ func (s *Service) StartRestore(ctx context.Context, req RestoreRequest, actor st
 		if len(plan.Refusals) > 0 {
 			return &ScratchNoRoomError{Text: plan.Refusals[0].Text}
 		}
+		if req.Kind == restoreplan.KindInstance {
+			if err := checkInstanceConfirm(req, plan); err != nil {
+				return err
+			}
+		}
 		open, err := catalog.OpenRestores(ctx, c)
 		if err != nil {
 			return err
@@ -277,10 +334,15 @@ func (s *Service) StartRestore(ctx context.Context, req RestoreRequest, actor st
 		return task.Task{}, 0, err
 	}
 	kind := jobs.KindRestoreTable
-	if req.Kind == restoreplan.KindDatabase {
+	var input any = jobs.RestoreInput{RestoreID: row.ID, RepositoryID: rep.ID, Plan: plan, Role: actor}
+	switch req.Kind {
+	case restoreplan.KindDatabase:
 		kind = jobs.KindRestoreDatabase
+	case restoreplan.KindInstance:
+		kind = jobs.KindRestoreInstance
+		input = jobs.RestoreInstanceInput{RestoreID: row.ID, RepositoryID: rep.ID, GroupID: *req.GroupID, Plan: plan, Role: actor}
 	}
-	t, err := s.Tasks.Start(ctx, kind, jobs.SubjectRestoreType, jobs.SubjectRestoreID, jobs.RestoreInput{RestoreID: row.ID, RepositoryID: rep.ID, Plan: plan, Role: actor}, actor)
+	t, err := s.Tasks.Start(ctx, kind, jobs.SubjectRestoreType, jobs.SubjectRestoreID, input, actor)
 	if err != nil {
 		s.dropRestoreRow(ctx, row.ID, err)
 		return task.Task{}, 0, err
