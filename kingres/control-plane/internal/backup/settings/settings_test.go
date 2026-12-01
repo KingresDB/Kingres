@@ -26,7 +26,7 @@ func TestDefaultsAreTheDocumentedOnes(t *testing.T) {
 		name      string
 		got, want any
 	}{
-		{"archive.compression", d.Archive.Compression, "zstd"},
+		{"archive.compression (owner, 2026-12-01: gzip)", d.Archive.Compression, "gzip"},
 		{"archive.compressionLevel", d.Archive.CompressionLevel, 3},
 		{"archive.pushParallelism", d.Archive.PushParallelism, 2},
 		{"archive.autoAbandonAtPercentOfWalDisk (B-k: off)", d.Archive.AutoAbandonPercent, 0},

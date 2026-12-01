@@ -32,7 +32,7 @@ const (
 )
 
 // ErrCompressionUnsupported means the compression asked for is not one this build writes.
-var ErrCompressionUnsupported = errors.New("compression not supported by this build")
+var ErrCompressionUnsupported = errors.New("this compression is not available in this release (use gzip or none)")
 
 // ErrCorrupt means an object of the archive does not have the content its metadata says.
 var ErrCorrupt = errors.New("archive object is corrupt")

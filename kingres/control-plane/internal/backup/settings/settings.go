@@ -17,7 +17,7 @@ import (
 	"strings"
 )
 
-// Compression values of the archive. The helper of this tree writes none and gzip; lz4 and zstd are accepted by the document (the default is zstd, as decided) and
+// Compression values of the archive. The helper of this release writes none and gzip (the default is gzip, owner decision of 2026-12-01); lz4 and zstd are accepted by the document and
 // need a codec that the module does not carry yet, see package archive.
 const (
 	CompressionNone = "none"
@@ -139,7 +139,7 @@ type Settings struct {
 // Defaults returns the document of a cluster that never changed a setting.
 func Defaults() Settings {
 	return Settings{
-		Archive: Archive{Compression: CompressionZstd, CompressionLevel: 3, PushParallelism: 2, AutoAbandonPercent: 0, HelperDeadlineSecs: 120, TimeoutSeconds: 300,
+		Archive: Archive{Compression: CompressionGzip, CompressionLevel: 3, PushParallelism: 2, AutoAbandonPercent: 0, HelperDeadlineSecs: 120, TimeoutSeconds: 300,
 			BehindWarnSegments: 8, BehindCritSegments: 64, BehindWarnPercent: 20, BehindCritPercent: 40, WalAllowanceSegment: 64},
 		Alerts: Alerts{NoVerifiedBackupDays: 0, KeySheetDays: 90},
 		Backup: Backup{FallbackToFull: true, SwitchWalSeconds: 30, EndSegmentDeadlineSecs: 900, Source: SourceStandbyPreferred, RateLimitMegabytesPerSec: 50,
