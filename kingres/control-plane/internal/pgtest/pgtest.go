@@ -185,6 +185,11 @@ func create(t testing.TB, hba []instance.HBARule, replication, cleanup bool) *In
 		}
 		if err := mgr.Start(ctx, 1); err != nil {
 			clash := instance.IsPortInUse(err) // reads the startup log and the log directory of the instance
+			// A start that timed out can leave a postmaster that is still coming up: stop it before its directory goes,
+			// so no orphan keeps a port of the test range (a stop of an instance that is not running is not an error).
+			sc, scancel := context.WithTimeout(context.Background(), time.Minute)
+			_ = mgr.Stop(sc, 1)
+			scancel()
 			_ = os.RemoveAll(root)
 			if clash {
 				t.Logf("the port %d was taken between the check and the start; trying another: %v", cand.Port, err)
