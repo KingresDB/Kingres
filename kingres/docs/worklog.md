@@ -7,6 +7,14 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-01 (branch p20-impl): phase 20, third increment: the server side of the chunk (step 6, first part)
+
+- `internal/warmup/local`: R1 (the root), R2 (the tree of an instance from its own pg_inherits, no relation lock; a test lists the locks of the session after a resolution and finds none on the user tables), R2b (indexes of the leaves, TOAST relations and their indexes), the order of the design (indexes, then the heap, then TOAST; leaves by OID), the plan signature, the refusals (unlogged table, another access method, too many relations, newest N not built), R3 (is a leaf still attached), R4 (size) and `Slice`: a cursor that follows the plan signature, the adaptive chunk, the token bucket, the stop flag, the deadline, and the outcome of a chunk (`locked` stops the slice at once and never retries inside it, `timeout` halves the chunk, `changed` when a leaf was detached). The statements name every object with its schema and cast every argument.
+- Tests on PostgreSQL 18.7 and 19 (a private copy of each install): resolution of a hash-partitioned table with indexes and TOAST, a plain table, the refusals, no relation lock, a slice that warms the plan (the blocks are resident, checked with pg_buffercache), the stop flag and the cursor, the read limit, a lock held by another session, a detached leaf. Mutants killed: the mapping of 55P03, the order of the relations.
+- **Not built of step 6:** the trust check with `extguard.Verify` at the start of a slice, the two-session semaphore and the stop session, the sessions through `ServiceConnAtApp`, the internal calls `/warmup/inspect`, `/warmup/slice`, `/warmup/stop`, R5 to R7 (residency, totals, the loss trigger), the newest-N choice, the `warmup.install` task. Steps 7 to 16 are not started.
+- Choice: an index of a TOAST table is planned with the TOAST relation (the design says its own index through the same query), so a table with TOAST and the options on has six indexes for three leaves.
+
+---
 ## 2026-12-01 (branch p20-impl): phase 20, second increment: the memory formula and calculator, pg_prewarm and the worker slots, the host report, the keeper job
 
 Numbers are still the placeholders of the first increment (contract 0.40.0, migration 0920, KX012).
