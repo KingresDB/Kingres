@@ -7,6 +7,39 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-01 (branch p22-impl): phase 22, first run: the foundations of backup and restore
+
+### What was done
+
+Build order steps 3 and 4 and the first halves of 5 and 8 of [backup-restore-phase22.md](design/backup-restore-phase22.md), local repositories only (no network object store, no credentials, no encryption). Nothing is wired into `kingresd` yet and nothing a user can reach changes (no REST operation, no console page, no CLI command, no CHANGELOG entry): the contract, the managed block and the tasks are later runs.
+
+- **Migrations `0090_p22_backup.sql` and `0091_p22_backup_exclusion.sql`** (placeholder numbers; the plan expects the next free ones at the landing, sections 6.1 and 6.3 of the design): the eleven tables of section 6.1 (no column can hold a secret), and the exclusion function `kingres_cp.backup_task_exclusion()` with its own trigger, SQLSTATE `KX013` to `KX016` (placeholder codes of the plan; `task_exclusion*` are not replaced). `internal/task` knows the four codes (`IsExclusionCode`), maps the refusal to a problem text, and mirrors the rules for the in-memory store (`BackupExclusion`), so that a test can hold the database trigger and the mirror to each other.
+- **`internal/backup/settings`**: the document `backup.settings` of section 7 with its ranges, the validation of the values against each other (critical above warning, the automatic exit above the critical alert, the barrier budget within its cap), the merge of a patch that refuses an unknown name, the per-server overrides and the default retention policy.
+- **`internal/backup/repo`**: the store interface (`Store`: put whole or not at all, `IfAbsent`, digest, list, children, delete), the directory store (fsync of file and directory, rename publication, a sidecar for the metadata, symbolic links resolved against a base, `ErrRepositoryGone` when the share is not mounted so that a missing object is never read from an unmounted directory, a bounded wrapper for a hung mount), an in-memory store with fault hooks, the layout (lineage, archive, backup and catalogue keys, the WAL name forms of PostgreSQL), the identity file and its adoption (R5, including two clusters adopting one empty path at the same time), the probe (R10: reach, write, read, list, delete, gone, identity, throughput; the shared markers between servers; the directory checks of 8.3 that one server can make: file-system type, NFS version and soft mounts from the mount table, mount point, same device as the data), the backup record and the `complete` marker written last, the sweep of incomplete backups, catalogue objects, the inspection of an archive (gaps) and the segments that a WAL range needs.
+- **`internal/backup/archive` and `cmd/kingres-backup`**: the WAL archive (push with the same-content rule of R4, fetch with the exit-code contract of P14: 1 only when the repository answers that the file does not exist and still proves that it is this cluster's repository, above 125 for everything else) and the helper with its state file (`active`; `hold`, which drains only what the repository has with the same content; `off`, which drops only after an abandon and counts).
+- **`internal/backup/engine`**: the interface of section 3.4 with its types, the error codes, the fixed archive and restore lines (a helper or data directory that is not a plain path gives no line), and a fake for the tests of what is written against it.
+- **`internal/backup/native`**: the engine. Repository init and probe, the archive status, `List`, `Backup` of one instance (full and incremental; `pg_basebackup -Ft -D - -X none --manifest-checksums=SHA256 [--incremental=...]`, the tar stream stored member by member as files, the manifest last, the WAL ranges of the manifest proved to be in the archive before the `complete` marker is written, `pg_switch_wal` on the primary while the stream is silent, the child killed at the deadline with `wal_missing`, the objects of a failed backup removed, the fallback to a full backup recorded), and `FetchChain` (the directories that `pg_combinebackup` takes). `Expire`, `Restore` and `Verify` return `ErrNotImplemented`.
+- **`internal/backup/catalog`**: the switch, the pause and the settings as rows of `cluster_setting` (read at each decision; an unreadable value is an error), repositories, lineages, runs, backups, and `Rebuild`, which fills the caches from the repository.
+
+### Choices taken (the design left them open)
+
+- Placeholders: migrations 0090 and 0091 (phase 19 uses 0071 and phase 8 0060 on their branches), codes `KX013` to `KX016`, contract 0.42.0 (not touched: no REST operation is added in this run).
+- **Compression**: the helper writes `none` and `gzip`. The default of the setting is `zstd` (decided in the design) and the module has no codec for it, nor for `lz4`; a push with one of them fails with `ErrCompressionUnsupported`. A codec is a new dependency, which is not a routine decision: it is reported to the owner. Until then a cluster has to set `archive.compression` to `gzip` or `none`.
+- **The files of a backup are stored as they come**, uncompressed (`stored_bytes` equals `size_bytes`); compression and encryption of the backup objects come with section 17.
+- **The archive and restore lines carry `--data-dir`** when the engine knows the data directory of `kingresd`, so that the helper finds its state file; the fixed line of the design has no such flag and the helper reads `/var/lib/kingres` by default.
+- **The stream is read once**: a file is stored while the tar stream is read (no spool on the disk of the source), and the rate limit is applied to the read of the stream, as the design says.
+- **A failed incremental falls back only when asked** (`FallbackToFull`); an incremental asked of a standby is refused (`incremental_needs_primary`) and is not turned into a full one behind the caller's back.
+- **The exclusion of a failover by an instance restore** reads `groups` of the failover's input and `groupId` of the restore's; a missing list or group means every group. The table of phase 19 (`cluster_upgrade_state`) does not exist in this tree, so the refusal for the state `mixed` is added when that phase lands (a note is in the migration).
+
+### How it was verified
+
+Unit tests without PostgreSQL: repo (the store suite on both stores, identity, probe, layout, inspection, records), archive (the R4 and P14 fault table, the helper states), settings (every range, the defaults one by one), engine (the fake, the command lines, the printing of a secret), task (the matrix of the exclusion). Tests with PostgreSQL on 18 and 19: the migrations, the switch and the settings, the catalogue, the exclusion triggers against the mirror for every pair (5890 pairs), and the backup line of the native engine (probe, a backup that never gets its end segment, a full and an incremental backup, the chain combined with `pg_combinebackup`, checked with `pg_verifybackup` and recovered from the archive with the restore command of the helper). The counts are in the report of the run.
+
+### Still open
+
+The contract revision and the generated types, the CLI, the console, the sealed credential store (phase 16 builds it), the S3 client, encryption, the managed block and `backup.enable`, the archive monitor and the abandon, the restore point and the barrier gate, retention, the scratch restore and the verification, and every restore (build order steps 2, 5 (S3), 6 to 24). Of the trials of section 3.5, only what the PostgreSQL-backed test shows is run: T6 in part (an incremental is smaller than the full backup) and T8 in part (a chain is combined and recovered to its end); T7 (a backup from a standby) is not run.
+
+---
 ## 2026-12-01 (branch rel-021-18): the preparation of release 0.2.1
 
 ### What was done
