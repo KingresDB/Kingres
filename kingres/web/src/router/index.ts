@@ -159,6 +159,13 @@ export const routes: RouteRecordRaw[] = [
         meta: { title: 'Configuration', operation: 'listConfigParameters', nav: 'cluster' },
       },
       {
+        path: 'warmup',
+        name: 'warmup',
+        component: () => import('@/pages/WarmupPage.vue'),
+        // Everybody who can read the cluster sees the page; the actions are gated by role and by the switches (409 warmup_disabled).
+        meta: { title: 'Warm-up', operation: 'getWarmup', nav: 'cluster' },
+      },
+      {
         path: 'this-server',
         name: 'this-server',
         component: () => import('@/pages/ThisServerPage.vue'),

@@ -101,6 +101,7 @@ fi
 grep -qx "LimitCORE=0" "${here}/kingres.service" || die "kingres.service has no LimitCORE=0 line"
 
 install -D -m 0644 "${here}/kingres.service" "${root}/usr/lib/systemd/system/kingres.service"
+install -D -m 0644 "${here}/kingres-wal.conf" "${root}/usr/lib/tmpfiles.d/kingres-wal.conf"
 install -D -m 0644 "${here}/kingresd.json" "${root}/etc/kingres/kingresd.json"
 install -D -m 0600 "${here}/kingresd.env" "${root}/etc/kingres/kingresd.env"
 doc="${root}/usr/share/doc/kingres"
