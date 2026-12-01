@@ -31,7 +31,7 @@ The sealed store (`internal/secretstore`), the bindDn/bindPasswordRef pairing, t
 - **The delete does not wait for a server that is down**: one try per server, then the record holds the tombstone generation and the reconcile of that server removes its file (design A.5); the reminder is raised for every member.
 - **An error text that comes from another layer** is checked against the password before it can reach a task row (`scrubSecret`) and keeps its HTTP class, so that a final refusal is not retried for ten minutes.
 - **`ldaps` with `startTls`, and `ldap` without `startTls`, are refused** at the request (finding F15).
-- **A server whose installation reads no TLS facts** (no `HostFacts`, a server without the files) counts as verified in the re-check; a facts reader that fails to read a file reports `unreadable`.
+- **A server whose TLS state cannot be established fails closed** (changed after the coordinator's review; it first counted as verified): with no facts reader, or with a missing or zero TLS state, the server is unverified at once and every `ldap` rule is rendered `reject` (at render, at start and at standby sync) until a verified read restores it; a facts reader that fails to read a file reports `unreadable` and keeps the hysteresis of two failed reads; a server with no `ldap` rule is not affected. A peer whose facts cannot be read (an older peer, or one that is down) makes a rule set fail with 422 `ldap_tls_unverified` naming it (test `TestLdapTlsFailsClosedWithoutAState`, two mutants killed). Open: no alert of its own yet for a peer whose facts cannot be read at all.
 
 ### How it was verified
 
