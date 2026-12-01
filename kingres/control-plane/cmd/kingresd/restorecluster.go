@@ -20,6 +20,8 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/seqmargin"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/failover"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
 
 // The cluster side of the restore of a cluster (design 13.2 steps 3, 4, 10, 11, 13 and 16): the hold of the clients over the quiesce call of the failover, the sequences of
@@ -255,3 +257,30 @@ var (
 	_ jobs.ClusterHooks     = (*restoreHooks)(nil)
 	_ jobs.ManagerRestarter = (*restoreHooks)(nil)
 )
+
+// The first line of the fence of a restore on this server (design 13.3): the marker in the data directory forbids, where the task engine takes a task and where it runs it, the
+// kinds that the exclusion rows of the system database refuse (that database is the one a restore replaces, so the rows are the second line).
+
+// restoreSubmitGuard refuses a task that the marker of this server forbids, as the 409 restore_in_progress of an exclusion.
+func restoreSubmitGuard(dataDir string) func(kind string, input json.RawMessage) error {
+	return func(kind string, input json.RawMessage) error {
+		if r := restorestate.ForbidsTask(dataDir, kind, input); r.Refused {
+			return &task.ExcludedError{Kind: kind, Other: r.Other}
+		}
+		return nil
+	}
+}
+
+// restoreTaskGate keeps a task that the marker forbids from running here, whatever its row says (a task that was claimed before the marker was written, a task that the
+// poll loop finds).
+func restoreTaskGate(dataDir string) func(task.Task) bool {
+	return func(t task.Task) bool { return !restorestate.ForbidsTask(dataDir, t.Kind, t.Input).Refused }
+}
+
+// restoreHolds refuses the start of a failover of the map group (the election of a new manager leader) while a restore holds the map group.
+func (m *mapFailover) restoreHolds() error {
+	if m.dataDir != "" && restorestate.HoldsGroup(m.dataDir, 0) {
+		return problem.New(problem.RestoreInProgress, "A restore is under way and holds the map group: no server takes the manager role until it has finished.")
+	}
+	return nil
+}

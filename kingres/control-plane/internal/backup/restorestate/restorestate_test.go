@@ -4,8 +4,10 @@
 package restorestate
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -124,5 +126,66 @@ func TestMarkerValidation(t *testing.T) {
 		if m.Validate() == nil {
 			t.Fatalf("%+v accepted", m)
 		}
+	}
+}
+
+// While a marker is on this server the first line of the fence refuses the kinds of the exclusion rows: a cluster restore every server-changing kind and every failover; an
+// instance restore the same server-changing kinds and a failover that concerns its group (or names none); the kinds of the restore itself and the kinds that are in no set
+// are never refused here; a marker that cannot be read refuses like a cluster restore.
+func TestTheMarkerForbidsTheKindsOfTheExclusionRows(t *testing.T) {
+	dir := t.TempDir()
+	if r := ForbidsTask(dir, "server.failover", nil); r.Refused {
+		t.Fatalf("no marker, and a failover is refused: %+v", r)
+	}
+	write := func(m Marker) {
+		t.Helper()
+		if cur, ok, _ := ReadMarker(dir); ok {
+			if err := RemoveMarker(dir, cur.RestoreID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := WriteMarker(dir, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	groups := func(g ...int) json.RawMessage { b, _ := json.Marshal(map[string]any{"groups": g}); return b }
+
+	write(Marker{RestoreID: 7, Scope: ScopeCluster})
+	for _, k := range []string{"server.add", "server.remove", "server.leave", "config.restart", "config.apply", "preload.update", "preload.check", "rebalance", "bucket.split",
+		"schema.move", "wal.move", "cluster.upgrade", "server.failover", "replication.restorePreferredPrimaries"} {
+		if r := ForbidsTask(dir, k, groups(3)); !r.Refused || r.Other != "backup.restore.cluster" {
+			t.Errorf("%s under a cluster restore: %+v", k, r)
+		}
+	}
+	for _, k := range []string{"backup.restore.cluster", "backup.restore.rollback", "backup.run", "database.create", "table.distribute", "ledger.verify", "instance.start"} {
+		if r := ForbidsTask(dir, k, nil); r.Refused {
+			t.Errorf("%s is refused by the marker of a restore: %+v", k, r)
+		}
+	}
+
+	write(Marker{RestoreID: 8, Scope: ScopeGroup, GroupID: 2})
+	if r := ForbidsTask(dir, "server.add", nil); !r.Refused || r.Other != "backup.restore.instance" {
+		t.Errorf("a server operation under an instance restore: %+v", r)
+	}
+	for name, c := range map[string]struct {
+		in   json.RawMessage
+		want bool
+	}{"its group": {groups(2), true}, "another group": {groups(1, 3), false}, "its group among others": {groups(1, 2), true}, "no group named": {nil, true}, "an empty list": {groups(), true}} {
+		if r := ForbidsTask(dir, "server.failover", c.in); r.Refused != c.want {
+			t.Errorf("a failover of %s: %+v", name, r)
+		}
+		if r := ForbidsTask(dir, "replication.restorePreferredPrimaries", c.in); r.Refused != c.want {
+			t.Errorf("a restore of the preferred primaries of %s: %+v", name, r)
+		}
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, "restore", "active.json"), []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r := ForbidsTask(dir, "server.failover", groups(1)); !r.Refused {
+		t.Errorf("a marker that cannot be read holds nothing back: %+v", r)
+	}
+	if r := ForbidsTask(dir, "database.create", nil); r.Refused {
+		t.Errorf("a marker that cannot be read refuses a kind that is in no set: %+v", r)
 	}
 }

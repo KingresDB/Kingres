@@ -550,7 +550,8 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 				defs = append(defs, lgs.svc.Definitions()...)
 			}
 			eng, err = task.NewEngine(task.NewPGStore(engSwap), defs, task.Options{
-				Holder: fmt.Sprintf("%s-%d", hostname, os.Getpid()), Logger: log, Fault: faultHook.TaskPoint, Gate: engineGate(foDeps)})
+				Holder: fmt.Sprintf("%s-%d", hostname, os.Getpid()), Logger: log, Fault: faultHook.TaskPoint, Gate: engineGate(foDeps),
+				SubmitGuard: restoreSubmitGuard(cfg.DataDir), TaskGate: restoreTaskGate(cfg.DataDir)})
 			if err != nil {
 				return
 			}

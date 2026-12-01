@@ -8,12 +8,14 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/auth"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/service"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
 
@@ -214,5 +216,17 @@ func TestTheCreationOfABucketIsAuditedWithItsModeAndTheAcknowledgementOfAPlainEn
 	}
 	if !seen {
 		t.Errorf("the audit entry names no mode or acknowledgement: %+v", e.audit.Events())
+	}
+}
+
+// A task that the marker of a restore refuses at the submission is the 409 restore_in_progress of the contract, for the operation that started it.
+func TestATaskRefusedByARestoreAnswersRestoreInProgress(t *testing.T) {
+	e := newEnv(t)
+	for _, kind := range []string{"server.failover", "replication.restorePreferredPrimaries", "server.add", "rebalance", "config.apply"} {
+		err := e.srv.taskProblem(nil, &task.ExcludedError{Kind: kind, Other: "backup.restore.cluster"})
+		var p *problem.Problem
+		if !errors.As(err, &p) || p.Code != problem.RestoreInProgress || p.Status != 409 {
+			t.Errorf("%s: %v", kind, err)
+		}
 	}
 }

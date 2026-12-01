@@ -7,6 +7,32 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-02 (branch p22-impl): phase 22, the fence of a restore enforced where tasks are taken and run, and at the election of the manager (design 13.3)
+
+### What was done
+
+- **The first line of the fence** (`internal/backup/restorestate/fence.go`): `Marker.Forbids(kind, input)` and `ForbidsTask(dataDir, kind, input)` say, from the marker of this server read at the moment of the decision, whether a task of a kind must not start or run: a cluster restore forbids every server-changing kind (`server.add`, `server.remove`, `server.leave`, `config.restart`, `config.apply`, `preload.update`, `preload.check`, `rebalance`, `bucket.split`, `schema.move`, `wal.move`, `cluster.upgrade`) and every failover (`server.failover`, `replication.restorePreferredPrimaries`); an instance restore forbids the same server-changing kinds and a failover whose `groups` include its group or name none; the kinds of the backup feature (the restore itself and its rollback and cleanup) and every kind in no set are never forbidden; a marker that cannot be read forbids like a cluster restore (it fails closed). The sets are those of the exclusion rows KX013 to KX016 of migration 0091, which stay as the second line (the system database is the one that is replaced).
+- **The task engine** (`internal/task`): `Options.SubmitGuard` is asked before a task is created (an error refuses it and comes back as it is; `Submit` and `SubmitHeld` both) and `Options.TaskGate` is asked when a task was claimed (`RunOnce`, `RunNow`) and between its steps (a closed gate stands the run down, as a closed `Gate` does, and the lease lapses). `ExcludedError.Problem()` answers 409 `restore_in_progress` when the other task is a restore (`backup.restore.*`) and this one is not part of the backup feature; a backup task refused by a restore keeps `operation_in_progress`.
+- **kingresd** (`cmd/kingresd/restorecluster.go`, `main.go`): the engine is made with `restoreSubmitGuard` and `restoreTaskGate` over the marker of this server. The manual failover (`startServerFailover` and the failover service, which submit `server.failover`), `restorePreferredPrimaries`, `addServer`, `removeServer`, `drain`, the configuration, the preload list, the rebalance, the split of a bucket and the move of a schema all go through `Engine.Submit`, so each answers 409 `restore_in_progress` while the marker holds, with no change to its own code.
+- **The election of the manager** is, in this product, the failover of the map group (the leader is the server that holds the primary of group 0): `mapFailover.Start` (the request) and `mapFailover.begin` (the call on the candidate, which a planned switchover of the old leader also makes) refuse with 409 `restore_in_progress` while the marker holds group 0 (a cluster restore always; an instance restore of group 0 is not allowed, the map group is part of the cluster restore). The automatic failover loop already stood down under a marker (earlier part).
+
+### Choices taken (the design left them open)
+
+- **Instance and standby tasks are not in the set** (`instance.start`, `instance.stop`, `instance.restart`): the supervisor and the restoring mark already keep a restored instance from being started, and the exclusion rows KX004 to KX014 do not list them.
+- **A task that is already running when the marker is written stands down at its next step** (the task gate), and is not cancelled: it goes on when the restore has ended, as a task of a closed `Gate` does.
+- **The gate is the same predicate as the guard** (what is forbidden to start is forbidden to run), so a task row that the restored system database brings back is held too.
+
+### How it was verified
+
+- Windows host: `restorestate` (every kind under a cluster scope and a group scope, the groups of a failover, no marker, an unreadable marker), `task` (the guard refuses before anything is created and the answer is restore_in_progress; a backup task keeps its answer; a closed task gate keeps a claimed task from running by id and by the poll and lets the others run), `cmd/kingresd` (the engine's guard and gate follow the marker; the failover of the map group is refused on the request and on the candidate), `httpapi` (the answer of an operation whose task is refused by a restore is 409 `restore_in_progress`).
+- Mutants killed: another group's failover refused; an unreadable marker holds nothing; a failover that names no group is not refused; the submit guard is not asked; server-changing kinds not refused; a restore answers `operation_in_progress`; the election is not held (the request and the candidate). One mutant that survived is equivalent: the check of the task gate at the claim (`RunNow`) is also made at the first step boundary, so removing it changes nothing observable but a claim that is not started.
+
+### Cluster tests owed (they wait for the gate)
+
+- With a marker on a real cluster: a manual failover, `restorePreferredPrimaries`, an `addServer`, a `drain` and a `config` change each answer 409 `restore_in_progress` on the leader; a failover of another group during an instance restore goes on; the failover of the map group is refused on the candidate; a server that was down when the marker was written reads it when it starts.
+- The marker on the map-group candidate after a restart of every kingresd (design 13.2 step 10): the executor goes on from the journal while no other server takes the manager role.
+
+---
 ## 2026-12-02 (branch p22-impl): phase 22, the cluster hooks of kingresd and the restart of every kingresd after the claim (design 13.2 steps 3, 4, 10, 11, 13 and 16)
 
 ### What was done
