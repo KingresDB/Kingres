@@ -555,6 +555,10 @@ func (t *Tasks) disableRecordStep(ctx context.Context, env *task.Env) error {
 				return err
 			}
 		}
+		if err := catalog.SetState(ctx, c, failuresKey, 0); err != nil {
+			return err
+		}
+		t.clearFailingAlert(ctx)
 		return catalog.SetEnabled(ctx, c, false)
 	})
 }

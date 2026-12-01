@@ -118,11 +118,40 @@ func (t *Tasks) takePoint(ctx context.Context, repositoryID int64, trigger strin
 func (t *Tasks) noteFailures(ctx context.Context, ok bool) {
 	_ = t.Sys(ctx, func(c *pgx.Conn) error {
 		if ok {
-			return catalog.SetState(ctx, c, failuresKey, 0)
+			if err := catalog.SetState(ctx, c, failuresKey, 0); err != nil {
+				return err
+			}
+			t.clearFailingAlert(ctx)
+			return nil
 		}
 		n, _ := catalog.GetStateInt(ctx, c, failuresKey)
-		return catalog.SetState(ctx, c, failuresKey, n+1)
+		if err := catalog.SetState(ctx, c, failuresKey, n+1); err != nil {
+			return err
+		}
+		if n+1 >= FailingAfter && t.Alerts != nil {
+			_ = t.Alerts.Raise(ctx, AlertRestorePointFailing, "warning", "cluster", fmt.Sprintf("%d restore points in a row could not be taken: the cluster has no consistent target newer than the last one that succeeded", n+1))
+		}
+		return nil
 	})
+}
+
+// The alert of a restore point that keeps failing (design 11.2 step 3, 23): raised when FailingAfter points in a row failed, cleared by the next one that succeeds and by the
+// switch-off.
+const (
+	AlertRestorePointFailing = "restorePointFailing"
+	FailingAfter             = 3
+)
+
+// AlertSink raises and clears the alerts of the tasks (one open alert for a kind and a subject).
+type AlertSink interface {
+	Raise(ctx context.Context, kind, severity, subject, message string) error
+	Clear(ctx context.Context, kind, subject string) error
+}
+
+func (t *Tasks) clearFailingAlert(ctx context.Context) {
+	if t.Alerts != nil {
+		_ = t.Alerts.Clear(ctx, AlertRestorePointFailing, "cluster")
+	}
 }
 
 // pointStep is the step of a run that takes the restore point before or after it. It never fails the run: a run whose point could not be taken goes on, and says so.

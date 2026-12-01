@@ -42,7 +42,9 @@ type Tasks struct {
 	// CancelRunning cancels the backup tasks that are running, except the task with the id given (the switch-off itself), and returns how many it cancelled; nil
 	// cancels nothing.
 	CancelRunning func(ctx context.Context, except int64) (int, error)
-	Now           func() time.Time
+	// Alerts raises and clears the alerts of the feature that the tasks own (restorePointFailing); nil raises none.
+	Alerts AlertSink
+	Now    func() time.Time
 }
 
 func (t *Tasks) now() time.Time {

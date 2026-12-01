@@ -257,3 +257,71 @@ func TestACronForAnIntervalIsOnlyOneThatCanBeSaid(t *testing.T) {
 		}
 	}
 }
+
+type sinkCall struct{ op, kind, severity, subject string }
+
+type fakeSink struct{ calls []sinkCall }
+
+func (f *fakeSink) Raise(_ context.Context, kind, severity, subject, _ string) error {
+	f.calls = append(f.calls, sinkCall{"raise", kind, severity, subject})
+	return nil
+}
+func (f *fakeSink) Clear(_ context.Context, kind, subject string) error {
+	f.calls = append(f.calls, sinkCall{"clear", kind, "", subject})
+	return nil
+}
+
+// Three restore points that failed in a row raise restorePointFailing (design 11.2 step 3), the next one that succeeds clears it, and so does the switch-off; two failures
+// raise nothing and a success in between starts the count again.
+func TestRestorePointFailingIsRaisedAfterThreeFailuresInARow(t *testing.T) {
+	r, _, _ := switchRig(t)
+	ctx := context.Background()
+	sink := &fakeSink{}
+	r.tasks.Alerts = sink
+	raised := func() int {
+		n := 0
+		for _, c := range sink.calls {
+			if c.op == "raise" {
+				n++
+			}
+		}
+		return n
+	}
+	r.tasks.noteFailures(ctx, false)
+	r.tasks.noteFailures(ctx, false)
+	if raised() != 0 {
+		t.Fatalf("raised after two failures: %+v", sink.calls)
+	}
+	r.tasks.noteFailures(ctx, true) // a success starts the count again
+	r.tasks.noteFailures(ctx, false)
+	r.tasks.noteFailures(ctx, false)
+	if raised() != 0 {
+		t.Fatalf("a success in between did not start the count again: %+v", sink.calls)
+	}
+	r.tasks.noteFailures(ctx, false)
+	if raised() != 1 || sink.calls[len(sink.calls)-1] != (sinkCall{"raise", "restorePointFailing", "warning", "cluster"}) {
+		t.Fatalf("%+v", sink.calls)
+	}
+	sink.calls = nil
+	r.tasks.noteFailures(ctx, true)
+	if len(sink.calls) != 1 || sink.calls[0] != (sinkCall{"clear", "restorePointFailing", "", "cluster"}) {
+		t.Fatalf("%+v", sink.calls)
+	}
+	// the switch-off clears it too and forgets the count
+	r.tasks.noteFailures(ctx, false)
+	r.tasks.noteFailures(ctx, false)
+	r.tasks.noteFailures(ctx, false)
+	if tk := r.run(KindEnable, SubjectSwitch, SwitchSubjectID, EnableInput{RepositoryID: r.repoID, RestorePoints: RestorePointChoice{Mode: "aroundBackupsOnly"}}); tk.State != task.Done {
+		t.Fatalf("%s %+v", tk.State, tk.Error)
+	}
+	sink.calls = nil
+	if tk := r.run(KindDisable, SubjectSwitch, SwitchSubjectID, struct{}{}); tk.State != task.Done {
+		t.Fatalf("%s %+v", tk.State, tk.Error)
+	}
+	if len(sink.calls) != 1 || sink.calls[0].op != "clear" {
+		t.Fatalf("%+v", sink.calls)
+	}
+	if n, err := catalog.GetStateInt(ctx, r.sys, "restorepoint.failures"); err != nil || n != 0 {
+		t.Fatalf("%d %v", n, err)
+	}
+}

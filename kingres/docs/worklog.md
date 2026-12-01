@@ -18,6 +18,8 @@ in [dev/documentation.md](dev/documentation.md).
 - **kingres-cli**: `backup enable` (`--restore-points`, `--every-minutes`, `--wal-device` as JSON, `--acknowledge-reload`) and `backup disable` (`--confirm disable`, `--acknowledge-chain-break`), with request-shape tests; internal API docs for the three calls.
 - **Console**: the off state of the Backup page has the switch (`EnableBackupDialog`: the repository, the restore points with no pre-filled answer and what each choice gives, one row per server for the shared WAL device, the reload acknowledgement); the Overview tab has the switch-off (`DisableBackupDialog`, typed word and acknowledgement). Mock handlers, words and tests follow.
 
+- **The alert `restorePointFailing`** (design 11.2 step 3, 23): `warning`, subject `cluster`, raised when three restore points in a row failed (the count is `backup_state` key `restorepoint.failures`, a busy cluster does not count), cleared by the next success and by the switch-off, which also resets the count; `jobs.Tasks.Alerts` is the sink (the alert table through `sysAlerts` in kingresd). The contract (`AlertKind`, 226 operations unchanged), the web label and `kind-labels` (62 alert kinds) follow.
+
 ### Choices taken (the design left them open)
 
 - **A repository is made and read while the feature is off** (`listBackupRepositories`, `getBackupRepository`, `createBackupRepository`). The design says every operation but the overview and the settings answers `backup_disabled` while off, but the switch-on needs an existing repository (`repositoryId?`) and a repository can only be made through that operation: the three operations of the repositories work while off, the other operations are unchanged. `enableBackup` probes the repository itself, so a repository in the state `new` is accepted.
@@ -29,8 +31,8 @@ in [dev/documentation.md](dev/documentation.md).
 ### How it was verified
 
 - Windows host: `internal/httpapi` (contract, routing, the new operations), `internal/cli`, `internal/problem`, `internal/contract`, `internal/backup/switcher` (3 tests), `check-contract.mjs`; web: `vue-tsc`, `eslint --max-warnings 0`, `prettier --check`, `backup-console-0-42` (22 tests, 5 of them new), `contract-0-4`, `kind-labels`, `ledger-0-11`.
-- PostgreSQL 18.7 and 19.0 (private copies in WSL, ports 57000-57199): the new tests of `jobs` (4) and `service` (1) pass on both majors, with the packages `jobs`, `service`, `switcher` and `enable` as a whole (counts in the report of the increment).
-- Mutants, each killed by a named test: the requirement check skipped, the choice for the shared device skipped, the feature not switched on by the task, a failing server ignored at the switch-off, the record of the switch-off made before the servers, the restore point choice not required by the service, the default repository not set, an interval of 7 minutes accepted, the summarizer in every instance.
+- PostgreSQL 18.7 and 19.0 (private copies in WSL, ports 57000-57199): the new tests of `jobs` (4) and `service` (1) pass on both majors, with the packages `jobs`, `service`, `switcher` and `enable` as a whole (whole packages `jobs`, `service`, `switcher` and `enable` pass on both majors; `TestRestorePointFailingIsRaisedAfterThreeFailuresInARow` on both).
+- Mutants, each killed by a named test: the alert after two failures and never cleared by a success (`TestRestorePointFailingIsRaisedAfterThreeFailuresInARow`), the requirement check skipped, the choice for the shared device skipped, the feature not switched on by the task, a failing server ignored at the switch-off, the record of the switch-off made before the servers, the restore point choice not required by the service, the default repository not set, an interval of 7 minutes accepted, the summarizer in every instance.
 
 ### Cluster tests owed (they wait for the gate)
 
@@ -38,7 +40,7 @@ in [dev/documentation.md](dev/documentation.md).
 
 ### Still open
 
-The alert `restorePointFailing`, `planRestore` and the restores, the roles and metrics of the design, the credentials of a repository, the S3 client and encryption.
+`planRestore` and the restores, the roles and metrics of the design, the credentials of a repository, the S3 client and encryption.
 
 ---
 ## 2026-12-01 (branch p22-impl): phase 22, the schedules, verifyBackup, the sweep, the restore points, the control files, the catalogue rebuild, the source of a backup and the console

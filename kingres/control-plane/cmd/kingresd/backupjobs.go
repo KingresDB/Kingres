@@ -94,6 +94,7 @@ func newBackupParts(svc *cluster.Service, node *setup.Manager, opsSvc *ops.Ops, 
 	p.starter = &jobs.Starter{Engine: opsSvc.Engine, BG: p.background, Log: log.With("component", "backup-tasks")}
 	p.worker.Switch = &switcher.Switcher{Host: serverHost, Helper: eng.Helper(), DataDir: dataDir, S: switchServer{Manager: svc.Manager(), svc: svc}, Pending: pendingSettings(svc)}
 	p.tasks.CancelRunning = cancelBackupTasks(opsSvc.Engine)
+	p.tasks.Alerts = sysAlerts{sys: sys}
 	return p
 }
 
