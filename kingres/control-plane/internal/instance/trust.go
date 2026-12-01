@@ -191,8 +191,19 @@ func (m *Manager) Remove(ctx context.Context, id int) error {
 		}
 		return err
 	}
+	if err := m.moveGuard(ctx, id, opRemove); err != nil {
+		return err
+	}
 	if err := m.Stop(ctx, id); err != nil {
 		return err
+	}
+	// The directory below the WAL root goes with the instance (phase 20): after the link of pg_wal was seen to point into it and the marker matched, never
+	// the root itself, and the root marker when the last instance directory of the server is gone. A leftover is reported, not deleted.
+	cur, serr := m.Settings(id)
+	if serr == nil && cur.WantsWal() {
+		if werr := m.removeWalOfInstance(id, cur); werr != nil {
+			m.log.Warn("the WAL directory of a removed instance is left in place", "instance", id, "reason", werr.Error())
+		}
 	}
 	dir, _ := m.Dir(id)
 	if err := os.RemoveAll(dir); err != nil {

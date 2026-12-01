@@ -217,6 +217,15 @@ type ManagedSettings struct {
 	// Staged is a memory change that waits for a restart an administrator starts (design section 13, "The apply"). It changes nothing in
 	// kingres-managed.conf and nothing in a running instance.
 	Staged *StagedMemory `json:",omitempty"`
+	// WalRoot is the fixed WAL root below which the WAL of this instance lives (phase 20, design section 17); empty is every instance of 0.2.0 (the WAL
+	// is in the data directory, or an operator's link that nothing here looks at). WalCluster and WalServer are the ids the markers of the root name,
+	// WalToken is the random token of the instance directory below the root, and WalDevice the mount source and file system type recorded when the root
+	// was accepted (for the report). Only the manager and the move write them; WriteManaged keeps them.
+	WalRoot    string `json:",omitempty"`
+	WalCluster string `json:",omitempty"`
+	WalServer  string `json:",omitempty"`
+	WalToken   string `json:",omitempty"`
+	WalDevice  string `json:",omitempty"`
 	// LogDirectory is log_directory: an absolute path, or empty for "log" below
 	// the data directory.
 	LogDirectory string

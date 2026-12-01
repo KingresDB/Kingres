@@ -200,6 +200,9 @@ var ErrStagedRolledBack = errors.New("instance: the staged memory change was rol
 // does not try it again). Every other start leaves the record pending.
 func (m *Manager) RestartAdoptStaged(ctx context.Context, id int) (RestartResult, error) {
 	var res RestartResult
+	if err := m.moveGuard(ctx, id, opStop); err != nil {
+		return res, err
+	}
 	err := m.restart(ctx, id, func() (func(error) error, error) {
 		cur, err := m.Settings(id)
 		if err != nil {

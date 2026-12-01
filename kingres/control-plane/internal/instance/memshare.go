@@ -118,6 +118,7 @@ func NewInstanceShare(in ShareInput) (shareMB int, constrained bool) {
 func (s ManagedSettings) ForNewInstance(old *ManagedSettings, shareMB int) ManagedSettings {
 	out := s
 	out.Staged = nil
+	out.WalToken = "" // the new instance makes its own directory below the WAL root and its own token (InitStandby)
 	out.Extra = map[string]string{}
 	for k, v := range s.Extra {
 		out.Extra[k] = v

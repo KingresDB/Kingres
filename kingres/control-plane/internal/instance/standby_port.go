@@ -102,7 +102,7 @@ func (m *Manager) setStandbyPort(id, port int) error {
 		return err
 	}
 	dir, _ := m.Dir(id)
-	b, _ := json.Marshal(Marker{NodeID: id, Port: port, CreatedAt: mk.CreatedAt, Magic: markerMagic})
+	b, _ := json.Marshal(Marker{NodeID: id, Port: port, CreatedAt: mk.CreatedAt, Magic: markerMagic, WalPath: mk.WalPath})
 	if err := writeAtomic(filepath.Join(dir, MarkerName), b); err != nil {
 		return err
 	}

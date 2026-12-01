@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package instance
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/walmove"
+)
+
+// The guard of the instances under a move of their WAL (phase 20, design section 17): while an instance has a wal-move.json in a phase before done, the
+// operations of the manager on it are limited, except the move's own steps and the local recovery (they carry WithMoveStep in their context).
+//
+//   - never refused: the stop of the shutdown of the service (StopForShutdown) and the fence of the lease manager (StopImmediate); they do not pass here.
+//   - before the point of no return: every start, restart, stop by request, rebuild, rewind and removal is refused.
+//   - after the point of no return (starting, started, cleanup): only a rebuild, a rewind and a removal are refused; a start is allowed, and the start of
+//     a primary goes through the lease manager's path, which the guard lets pass.
+//
+// A move that the local recovery has ended (Ended is set) refuses nothing.
+
+// ErrWalMoveInProgress means the WAL of the instance is being moved (the problem code wal_move_in_progress).
+var ErrWalMoveInProgress = errors.New("instance: the WAL of the instance is being moved")
+
+type moveOp int
+
+const (
+	opStart moveOp = iota
+	opStop
+	opRebuild
+	opRemove
+)
+
+type moveStepKey struct{}
+
+// WithMoveStep marks a context as the one of a step of the move itself (or of the local recovery): the guard lets it pass.
+func WithMoveStep(ctx context.Context) context.Context {
+	return context.WithValue(ctx, moveStepKey{}, true)
+}
+
+// MovePaths are the places of the move of instance id.
+func (m *Manager) MovePaths(id int) (walmove.Paths, error) {
+	dir, err := m.Dir(id)
+	if err != nil {
+		return walmove.Paths{}, err
+	}
+	return walmove.Paths{Dir: dir, Data: filepath.Join(dir, "pgdata")}, nil
+}
+
+// MoveState returns the state of the move of the instance; ok is false when it has none.
+func (m *Manager) MoveState(id int) (walmove.State, bool, error) {
+	p, err := m.MovePaths(id)
+	if err != nil {
+		return walmove.State{}, false, err
+	}
+	return walmove.Load(p)
+}
+
+func (m *Manager) moveGuard(ctx context.Context, id int, op moveOp) error {
+	if ctx != nil && ctx.Value(moveStepKey{}) != nil {
+		return nil
+	}
+	st, ok, err := m.MoveState(id)
+	if err != nil {
+		// A state file that cannot be read says a move is under way that nobody can describe: nothing touches the instance (the local recovery reads
+		// it again and says needsOperator).
+		return fmt.Errorf("%w: %v", ErrWalMoveInProgress, err)
+	}
+	if !ok || st.Ended != "" || st.Phase == walmove.Done {
+		return nil
+	}
+	past := st.Phase.PastNoReturn()
+	switch op {
+	case opStart, opStop:
+		if past {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: instance %d, phase %s", ErrWalMoveInProgress, id, st.Phase)
+}
+
+// SetWalPlacement writes the WalRoot and WalToken of the local settings of an instance (the writer of the move: it changes only these two fields; an empty
+// root puts the instance back to no WAL root). The cluster and server stay.
+func (m *Manager) SetWalPlacement(id int, root, token string) error {
+	s, err := m.Settings(id)
+	if err != nil {
+		return err
+	}
+	s.WalRoot, s.WalToken = root, token
+	if root == "" {
+		s.WalCluster, s.WalServer, s.WalDevice = "", "", ""
+	}
+	return m.saveSettings(id, s)
+}
+
+// SetWalDevice writes the WalDevice of the local settings (the writer of the end of a move or of the setup; it changes only this field).
+func (m *Manager) SetWalDevice(id int, device string) error {
+	s, err := m.Settings(id)
+	if err != nil {
+		return err
+	}
+	s.WalDevice = device
+	return m.saveSettings(id, s)
+}
+
+// SetWalCluster writes the cluster and server ids the root markers name, for an instance whose WAL a move brings into the root (a writer of those two
+// fields only).
+func (m *Manager) SetWalCluster(id int, cluster, server string) error {
+	s, err := m.Settings(id)
+	if err != nil {
+		return err
+	}
+	s.WalCluster, s.WalServer = cluster, server
+	return m.saveSettings(id, s)
+}
