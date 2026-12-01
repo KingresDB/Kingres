@@ -90,11 +90,24 @@ func WriteState(path string, st State) error {
 		return err
 	}
 	b, _ := json.MarshalIndent(st, "", "  ")
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	// a temporary file of its own: two writers of one state file (a repeated switch-on) never share it
+	tf, err := os.CreateTemp(filepath.Dir(path), ".state-*")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	defer func() { _ = os.Remove(tf.Name()) }()
+	if _, err := tf.Write(b); err != nil {
+		tf.Close()
+		return err
+	}
+	if err := tf.Sync(); err != nil {
+		tf.Close()
+		return err
+	}
+	if err := tf.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tf.Name(), path)
 }
 
 // Open returns the archive that a state file names.
@@ -289,6 +302,9 @@ func (h *Helper) Fetch(ctx context.Context, id int, name, dest string) int {
 
 // logf writes one line to <data-dir>/backup/log/<id>.log, rotated at 1 MiB; a line holds a name and a reason and never a secret or the path of a data file.
 func (h *Helper) logf(id int, format string, a ...any) {
+	if h.Stderr == nil {
+		h.Stderr = io.Discard
+	}
 	dir := filepath.Join(h.DataDir, "backup", "log")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		fmt.Fprintf(h.Stderr, format+"\n", a...)

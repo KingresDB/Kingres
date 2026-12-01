@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repo"
@@ -242,5 +243,42 @@ func TestStateFileRoundTripAndMode(t *testing.T) {
 	}
 	if _, _, err := (State{Repository: RepoRef{Kind: "s3"}}).Open(); err == nil {
 		t.Fatal("an S3 repository was opened by a build that has none")
+	}
+}
+
+// A helper used as a library (no Stderr set) logs to its file and never panics.
+func TestHelperWithoutAStderrDoesNotPanic(t *testing.T) {
+	r := newRig(t, StateActive)
+	h := &Helper{DataDir: r.dataDir}
+	if code := h.Push(context.Background(), 1, r.src(seg1, 4)); code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+}
+
+// Writers of one state file at the same time never trip over a shared temporary file.
+func TestStateFileWritersDoNotShareATemporaryFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows refuses a rename over a file that another goroutine has open; the product runs on Linux")
+	}
+	p := StatePath(t.TempDir(), false, 1)
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 30; j++ {
+				if err := WriteState(p, State{Instance: 1, State: StateActive, Repository: RepoRef{Kind: "directory", Path: "/x"}, Lineage: lin}); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if _, err := ReadState(p); err != nil {
+		t.Fatal(err)
+	}
+	if es, _ := os.ReadDir(filepath.Dir(p)); len(es) != 1 {
+		t.Fatalf("files left beside the state file: %v", es)
 	}
 }

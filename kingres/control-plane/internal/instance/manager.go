@@ -603,6 +603,8 @@ func (m *Manager) WriteHBA(id int, rules []HBARule, tlsRequired bool) error {
 	// A promoted standby is a copy of another server's data: its service role has that server's password, so kingresd reaches it over
 	// its private socket by peer authentication (StandbyIdentMap). The rule must survive the rewrite of the rules that a primary gets.
 	text = withStandbyAccessRule(text, m.IsCopy(id))
+	cur, _ := m.Settings(id)
+	text = withBackupAccessRule(text, cur.Backup != nil && !cur.Backup.Off)
 	data, _ := m.DataDir(id)
 	if !m.IsWritable(id) {
 		dropHold(data) // a standby has no hold: the rules written for it are the rules
@@ -614,6 +616,18 @@ func (m *Manager) WriteHBA(id int, rules []HBARule, tlsRequired bool) error {
 // WriteManaged replaces kingres-managed.conf atomically; changes of port,
 // listen addresses and preloaded libraries need a restart, others a reload.
 func (m *Manager) WriteManaged(id int, s ManagedSettings) error {
+	data, err := m.DataDir(id)
+	if err != nil {
+		return err
+	}
+	l := settingsLock(data)
+	l.Lock()
+	defer l.Unlock()
+	return m.writeManagedLocked(id, s)
+}
+
+// writeManagedLocked is WriteManaged for a caller that holds the lock of the settings.
+func (m *Manager) writeManagedLocked(id int, s ManagedSettings) error {
 	mk, err := m.Managed(id)
 	if err != nil {
 		return err
