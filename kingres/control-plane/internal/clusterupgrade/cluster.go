@@ -233,3 +233,13 @@ func asHelper(err error) (*HelperError, bool) {
 	}
 	return nil, false
 }
+
+// StandbysRebuilding is the answer of the final check when the only thing that is wrong is that the leader is still rebuilding standbys (a server that was failed over comes
+// back as a standby by itself, in minutes: the design of the failover hands it to the reconcile loop). The run waits for it; any other finding is an ordinary error.
+type StandbysRebuilding struct {
+	// Servers are the servers whose standbys are not ready yet, and Detail the whole finding.
+	Servers []string
+	Detail  string
+}
+
+func (e *StandbysRebuilding) Error() string { return e.Detail }

@@ -123,6 +123,12 @@ The independent review (2 high, 6 medium, 9 low, read only) was taken one findin
 ---
 
 
+## 2026-12-01 (branch p19-upgrade), eighteenth part: the final check waits for standbys that the leader is rebuilding
+
+Built from the analysis of the seventeenth part. `ClusterObserver.Consistency` returns `clusterupgrade.StandbysRebuilding` when the only finding is a server that answers, runs its instances, is at the target and holds its leases, but whose standbys are not ready; any other finding, alone or next to it, is an ordinary error. The step `finalCheck` (`clusterupgrade/run.go`) reads again every poll up to the wait timeout for the first kind, with the detail "waiting for the standbys of S to be rebuilt by the leader (automatic, it takes minutes)", and after the timeout pauses with the action (`GET /replication/topology`, or `POST /standby/rebuild`, then resume). Unit tests: waits and then passes when the standbys become ready; pauses with the action past the timeout and a resume ends it; a finding that is not a rebuild is not waited for (one read); the observer tells the two kinds apart. Mutants: the step treating the rebuild as an ordinary error fails the first two; the observer never classifying a rebuild fails the observer test. Design text: `docs/design/cluster-upgrade-phase19.md`, the section "The final check and the standbys that the leader is rebuilding". Cluster reruns (test 15 with the new final check, the PG 19 happy loop with the capture) wait for the end of the release gate.
+
+---
+
 ## 2026-12-01 (branch p19-upgrade), seventeenth part: analysis during the release gate (code and unit tests only)
 
 ### The capture of a run that does not end

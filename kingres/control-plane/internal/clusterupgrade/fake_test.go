@@ -42,7 +42,9 @@ type fake struct {
 	sysdb   int
 	migErr  error
 	extErrs []error
-	display bool
+	// finalErrs are the answers of the first final checks, one each; the single finalErr is the answer after them.
+	finalErrs []error
+	display   bool
 	finalErr,
 	routingErr error
 	leader     string // the server of the manager leader now; leaderAfter changes it after n asks
@@ -265,6 +267,11 @@ func (f *fake) PrimariesDisplaced(context.Context) (bool, error) {
 func (f *fake) RestorePrimaries(context.Context) error { f.rec("RestorePrimaries"); return nil }
 func (f *fake) FinalCheck(context.Context, Input) error {
 	f.rec("FinalCheck")
+	if len(f.finalErrs) > 0 {
+		e := f.finalErrs[0]
+		f.finalErrs = f.finalErrs[1:]
+		return e
+	}
 	return f.finalErr
 }
 func (f *fake) ClearMixed(context.Context) error {

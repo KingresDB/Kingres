@@ -215,6 +215,7 @@ func (o ClusterObserver) Consistency(ctx context.Context, version string, skip [
 		left[s] = true
 	}
 	var bad []string
+	var rebuilding []string // servers whose only gap is a standby that the leader is still rebuilding
 	members, err := o.Members.Servers(ctx)
 	if err != nil {
 		return err
@@ -227,6 +228,8 @@ func (o ClusterObserver) Consistency(ctx context.Context, version string, skip [
 		switch {
 		case err != nil:
 			bad = append(bad, m.ID+": "+err.Error())
+		case !h.Ready() && h.Reachable && h.InstancesRunning && h.VersionIsTarget && h.LeasesHeld && !h.StandbysInSync:
+			rebuilding = append(rebuilding, m.ID+" is not ready: "+h.Detail)
 		case !h.Ready():
 			bad = append(bad, m.ID+" is not ready: "+h.Detail)
 		}
@@ -269,7 +272,16 @@ func (o ClusterObserver) Consistency(ctx context.Context, version string, skip [
 	}
 	if len(bad) > 0 {
 		sort.Strings(bad)
-		return fmt.Errorf("the final check found: %s", strings.Join(bad, "; "))
+		sort.Strings(rebuilding)
+		return fmt.Errorf("the final check found: %s", strings.Join(append(bad, rebuilding...), "; "))
+	}
+	if len(rebuilding) > 0 {
+		sort.Strings(rebuilding)
+		var ids []string
+		for _, r := range rebuilding {
+			ids = append(ids, strings.SplitN(r, " ", 2)[0])
+		}
+		return &clusterupgrade.StandbysRebuilding{Servers: ids, Detail: "the final check found: " + strings.Join(rebuilding, "; ")}
 	}
 	return nil
 }

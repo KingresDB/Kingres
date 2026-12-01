@@ -366,9 +366,28 @@ func (r *run) primaries(ctx context.Context, env *task.Env) error {
 }
 
 // finalCheck reads every server directly and then clears the state of the cluster. A check that fails ends the step with the reason and does not clear the state.
+//
+// When the only finding is that the leader is still rebuilding standbys (a server that was failed over during the run comes back as a standby by itself, in minutes; the
+// failover hands it to the reconcile loop and does not wait for it), the check is made again every poll until the wait timeout, with the detail that says so. After the
+// timeout the run pauses and names what to do. Any other finding ends the step at once.
 func (r *run) finalCheck(ctx context.Context, env *task.Env) error {
-	if err := r.d.Cluster.FinalCheck(ctx, r.in); err != nil {
-		return fail(CodeCheckFailed, "the final check failed: %v", err)
+	deadline := r.d.Clock.Now().Add(r.d.Timing.WaitTimeout)
+	for {
+		err := r.d.Cluster.FinalCheck(ctx, r.in)
+		if err == nil {
+			break
+		}
+		var sr *StandbysRebuilding
+		if !errors.As(err, &sr) {
+			return fail(CodeCheckFailed, "the final check failed: %v", err)
+		}
+		_ = env.SetDetail(ctx, "waiting for the standbys of "+strings.Join(sr.Servers, ", ")+" to be rebuilt by the leader (automatic, it takes minutes): "+sr.Detail)
+		if !r.d.Clock.Now().Before(deadline) {
+			return task.Pause(fmt.Sprintf("the standbys of %s were not ready within %s (%s). The leader rebuilds them by itself: wait until GET /replication/topology shows them streaming, or start the rebuild by hand with POST /standby/rebuild on that server, then resume the run.", strings.Join(sr.Servers, ", "), r.d.Timing.WaitTimeout, sr.Detail))
+		}
+		if err := r.d.Clock.Sleep(ctx, r.d.Timing.Poll); err != nil {
+			return err
+		}
 	}
 	if err := r.d.Cluster.ClearMixed(ctx); err != nil {
 		return fmt.Errorf("clearing the state of the cluster: %w", err)

@@ -712,3 +712,58 @@ func TestACancelDuringTheStatusReadOfTheFirstInstallEndsTheRunBeforeTheInstall(t
 		t.Errorf("the run installed after the cancel: %v", f.calls())
 	}
 }
+
+// The standbys of a server that was failed over are rebuilt by the leader in minutes: a final check whose only finding is that waits, with the detail that says so, and the run
+// ends done when they are ready; the state is cleared only then.
+func TestTheFinalCheckWaitsForStandbysThatTheLeaderIsRebuilding(t *testing.T) {
+	f := newFake()
+	rebuilding := &StandbysRebuilding{Servers: []string{"10.0.0.2"}, Detail: "the final check found: 10.0.0.2 is not ready: the standbys of group(s) 1 are not ready"}
+	f.finalErrs = []error{rebuilding, rebuilding, rebuilding}
+	r := newRig(t, f, nil)
+	got := r.run()
+	if got.State != task.Done {
+		t.Fatalf("%s %q %+v", got.State, got.Detail, got.Error)
+	}
+	if f.count("FinalCheck") != 4 || f.count("ClearMixed") != 1 {
+		t.Errorf("the final check was made %d times: %v", f.count("FinalCheck"), f.calls())
+	}
+}
+
+// Past the wait timeout the run pauses and names the action; a resume goes on.
+func TestTheFinalCheckPausesWithTheActionWhenTheRebuildTakesTooLong(t *testing.T) {
+	f := newFake()
+	f.finalErr = &StandbysRebuilding{Servers: []string{"10.0.0.2"}, Detail: "the final check found: 10.0.0.2 is not ready: the standbys of group(s) 1 are not ready"}
+	r := newRig(t, f, nil)
+	got := r.run()
+	for _, want := range []string{"10.0.0.2", "GET /replication/topology", "POST /standby/rebuild", "resume"} {
+		if got.State != task.Paused || !strings.Contains(got.Detail, want) {
+			t.Fatalf("%s %q: missing %q", got.State, got.Detail, want)
+		}
+	}
+	var waited time.Duration
+	for _, d := range r.clk.sleeps {
+		waited += d
+	}
+	if waited < 15*time.Minute || f.count("ClearMixed") != 0 {
+		t.Errorf("waited %v, calls %v", waited, f.calls())
+	}
+	f.finalErr = nil
+	r.resume()
+	if got := r.run(); got.State != task.Done {
+		t.Fatalf("%s %+v", got.State, got.Error)
+	}
+}
+
+// Any other finding is not waited for: a mixed finding (a version below the target next to a standby that is being rebuilt) is an ordinary error and pauses at once.
+func TestTheFinalCheckDoesNotWaitWhenSomethingElseIsWrong(t *testing.T) {
+	f := newFake()
+	f.finalErr = errors.New("the final check found: 10.0.0.1 is not ready: its kingresd runs 0.2.0; 10.0.0.2 is not ready: the standbys of group(s) 1 are not ready")
+	r := newRig(t, f, nil)
+	got := r.run()
+	if got.State != task.Paused || !strings.Contains(got.Detail, "runs 0.2.0") {
+		t.Fatalf("%s %q", got.State, got.Detail)
+	}
+	if f.count("FinalCheck") != 1 {
+		t.Errorf("the final check was repeated %d times for a finding that does not go away by itself", f.count("FinalCheck"))
+	}
+}

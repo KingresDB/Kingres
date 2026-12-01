@@ -306,3 +306,30 @@ func TestTheCleanerNamesTheReleasesThatStayOnEveryServer(t *testing.T) {
 		t.Errorf("%v", r.calls)
 	}
 }
+
+// A final check whose only finding is a standby that the leader is still rebuilding says so by its type (the run waits for it); the same finding next to anything else is an
+// ordinary error (the run pauses at once).
+func TestTheFinalCheckTellsRebuildingStandbysFromOtherFindings(t *testing.T) {
+	f := newFx(t)
+	f.install()
+	obs, _, _, sp := allPorts(f)
+	ctx := context.Background()
+	in := clusterupgrade.Input{Version: "0.3.0"}
+	m := threeMembers()
+	for i := range m.list {
+		m.list[i].Version = "0.3.0"
+	}
+	obs.Members = m
+	sp.inst["10.0.0.3"] = InstanceHealth{InstancesRunning: true, StandbysInSync: false, LeasesHeld: true, Detail: "the standbys of group(s) 1 are not ready"}
+	var sr *clusterupgrade.StandbysRebuilding
+	err := obs.FinalCheck(ctx, in)
+	if !errors.As(err, &sr) || len(sr.Servers) != 1 || sr.Servers[0] != "10.0.0.3" || !strings.Contains(err.Error(), "the standbys of group(s) 1 are not ready") {
+		t.Fatalf("only a rebuilding standby: %T %v", err, err)
+	}
+	// a server whose instances are not running is not "rebuilding": it is an ordinary finding, and the standby finding is listed with it
+	sp.inst["10.0.0.1"] = InstanceHealth{InstancesRunning: false, StandbysInSync: true, LeasesHeld: true}
+	err = obs.FinalCheck(ctx, in)
+	if err == nil || errors.As(err, &sr) || !strings.Contains(err.Error(), "10.0.0.1 is not ready") || !strings.Contains(err.Error(), "10.0.0.3 is not ready") {
+		t.Fatalf("a mixed finding: %T %v", err, err)
+	}
+}
