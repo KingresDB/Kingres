@@ -167,13 +167,19 @@ func (e *ExcludedError) Error() string {
 	return "task of kind " + e.Kind + " excluded by " + e.Other
 }
 
-// IsExclusionCode says whether a SQLSTATE is one that an exclusion trigger of the system database raises (KX001 to KX009).
+// IsExclusionCode says whether a SQLSTATE is one that an exclusion trigger of the system database raises: the class KX and three digits (KX001 to KX009 of the
+// base, the codes that later phases take in merge order; the placeholders of phase 23 are KX017 to KX019). A closed list would turn a code that a phase forgot
+// to add into an HTTP 500 in the resume of a failover; the class rule means that no later phase touches this function.
 func IsExclusionCode(code string) bool {
-	switch code {
-	case "KX001", "KX002", "KX003", "KX004", "KX005", "KX006", "KX007", "KX008", "KX009":
-		return true
+	if len(code) != 5 || code[:2] != "KX" {
+		return false
 	}
-	return false
+	for _, c := range code[2:] {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // excluded maps the database error of the exclusion trigger, nil for any other error.

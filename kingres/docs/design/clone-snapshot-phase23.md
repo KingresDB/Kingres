@@ -90,6 +90,7 @@ the table says where each decision applies. The design below builds these decisi
 27. Build order and taking turns
 28. Open points
 29. Differences from the roadmap text
+30. Choices taken at the implementation
 
 ## 1. Scope, decisions, what the phase does not do
 
@@ -1741,3 +1742,21 @@ leftover copies of moves and operations.
   revert are reused for a clone and for a going back, and the point of no return moved to the opening (R27, rules 9 and 16); the kept copy of a table reload is taken after the table's lock;
   the new chain identity for an empty ledger is removed (R28); the closure is stamped in PostgreSQL; prepared transactions are resolved through every group and checked inside the table cut;
   the exclusion matrix covers every task that acts in the database; the space check counts the WAL and re-reads the standbys; the stored fingerprint of a snapshot omits the map version.
+
+## 30. Choices taken at the implementation (branch `p23-impl`, first increments)
+
+The owner wants no question for a routine choice: where this design left a decision, the recommended option was taken and is written here with its reason. A reader of the code finds each of these as written.
+
+| # | Choice | Reason |
+|---|---|---|
+| 1 | `kingres.lock_table_everywhere(relation regclass, wait_ms int DEFAULT 200)`: the second argument is new and optional; a call with the one argument of 15.3 is the same call. | 15.3 says the call tries each node for a short time and gives up; the time has to be somewhere, and a default keeps the signature of the design callable. The task passes `tableSnapshots.lockWaitSeconds` in pieces of its own retry, one call per try. |
+| 2 | The nodes are every active primary for a hash-distributed table, a reference table and a table of a distributed schema; any other table (and a call in a session that another node opened) is locked on this node only. | The table exists on every node in the first three cases; for an ordinary table a lock on the others would name a table that is not there. The design's "for an ordinary table the first statement is the local `LOCK TABLE`" is the same call. |
+| 3 | `kingres.internal_try_lock_table(regclass)` is executable by PUBLIC. | It is `SECURITY INVOKER` and runs `LOCK TABLE ... NOWAIT`, so it gives a role nothing that the role cannot do with `LOCK TABLE`. The remote session of a call is opened for the role of the caller, so the role must be able to call it on every node without a grant there. `lock_table_everywhere` itself is not granted to PUBLIC (15.3). |
+| 4 | A busy node ends the call with SQLSTATE `55P03` and a message that starts with `lock_busy:`; the transaction ends with the error. The call does not catch the error to release the locks of the nodes before: the error aborts the transaction, which releases them everywhere. | 15.3 says "releases what it holds, raises lock_busy"; the abort of the transaction is the one way that cannot leave a lock on a node whose session is slow to answer. The task retries with a new transaction. |
+| 5 | `kingres_shard` 0.11 asks, like every version, for the same version on every node (`kingres.internal_check_node_versions()` and the exact comparison of the library and the extension); the 409 `extension_version_required` of 17.3 is the answer of the control plane before it ever calls the function. | The rule of the extension since 0.2; a mixed cluster is refused by the handshake, so no node answers `function does not exist`. |
+| 6 | The exclusion codes are the plan's `KX017` (A), `KX018` (B) and `KX019` (C), written in the migration `0095_p23_clone_snapshot.sql` (the placeholder file number) and in `task.CodeClosureAgainstLayout`, `CodeLayoutAgainstClosure` and `CodeSameDatabase`; `task.IsExclusionCode` accepts the class `KX` and three digits (the rule of the plan, section 3.2). | One function that no phase edits again; a code that is missing from a closed list was an HTTP 500 in the resume of a failover. |
+| 7 | `server.remove` and `server.leave` of a server that is down are marked by the field `serverDown: true` in the task input and are in no row (5.4, limit (a)). | The trigger cannot know which servers have an instance running; the task that is made for a dead server says so. The code that makes those tasks sets the field when the integration with phase 21 and 19 lands (open). |
+| 8 | A paused closing task refuses a task of `S` only while its `db_closure` row exists (limit (b)), but a paused task counts for `KX019`, the rule of the same database. | The design states (b) for `S`; a half-made clone of a database is still a clone of it, and a second task in the same database would meet the private copy. |
+| 9 | `database.snapshot.delete` and `table.snapshot.delete` are not in `D(db)`: they are related only to the going back, the clone and the table going back that use the snapshot (input field `snapshot`), both ways. | The delete of a snapshot is the one task that a disk emergency starts while another snapshot is being made (12.4); making it wait for any task of the database would stop that. |
+| 10 | `backup.verify` is in the layout set `S` with `backup.run`, `backup.restore.cluster` and `backup.restore.instance`; `backup.restore.table`, `backup.restore.database` and every `transfer.*` kind are in `D(db)`. | The names of the integration plan (section 2.3, 5.4); phase 22 and 24 may rename them, and the two tests that classify the kinds (`TestP23EveryTaskKindOfTheContractIsClassified`, the scenarios of `exclusion_p23_test.go`) are where a rename is made. |
+| 11 | The settings document is read over the defaults, and a stored member that this version does not know is an error, not ignored. | An older document keeps working when a version adds a setting; a document from a newer version is not guessed at (no part is taken to be on or off by accident). |
