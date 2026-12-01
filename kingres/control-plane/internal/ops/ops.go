@@ -193,6 +193,9 @@ type Ops struct {
 	probes                  storageprobe.Cache
 	storageReportOverride   func(ctx context.Context, db string) ([]clonesnap.InstanceStorage, error)
 	storageReporterOverride StorageReporter
+	// cloneConnOverride replaces the connection of a step of the closure to an instance (tests); closureNetOverride replaces the cluster that the engine reaches (tests).
+	cloneConnOverride  func(ctx context.Context, instanceID int, db string) (*pgx.Conn, error)
+	closureNetOverride closureNet
 }
 
 // SetEngine installs the task engine once the system database exists.

@@ -85,6 +85,7 @@ func (o *Ops) baseDefinitions() []task.Definition {
 		o.archiveValidateDefinition(),
 		o.importDefinition(),
 		o.dbImportDefinition(),
+		o.reopenDefinition(),
 		{Kind: KindDatabaseCreate, Dynamic: func(in json.RawMessage) ([]task.Step, error) {
 			p, err := rawInput[createParams](in)
 			if err != nil {

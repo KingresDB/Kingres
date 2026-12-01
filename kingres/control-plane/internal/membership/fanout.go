@@ -68,6 +68,18 @@ func (m *Manager) StorageReport(ctx context.Context, server, database string) ([
 
 var _ ops.StorageReporter = (*Manager)(nil)
 
+// CloneStep makes the internal call POST /clone/step on a server: one operation of the quiet state of a database on one named instance (phase 23). The fence header of the
+// task run comes from the context (the engine puts it there for every step).
+func (m *Manager) CloneStep(ctx context.Context, server string, req clonesnap.StepRequest) (clonesnap.StepResult, error) {
+	var res clonesnap.StepResult
+	if err := m.do(ctx, server, "POST", "/clone/step", req, &res); err != nil {
+		return clonesnap.StepResult{}, err
+	}
+	return res, nil
+}
+
+var _ ops.CloneStepper = (*Manager)(nil)
+
 // Manager reads the instances of another server for the preload list (the internal call POST /preload/instances).
 var _ ops.PreloadInstanceReader = (*Manager)(nil)
 

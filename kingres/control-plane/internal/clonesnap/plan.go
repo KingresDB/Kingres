@@ -24,6 +24,8 @@ const (
 	CodeServerUnreachable  = "server_unreachable"
 	CodeTablespaceInUse    = "tablespace_in_use"
 	CodeUnprocessable      = "unprocessable"
+	CodeServersMixed       = "servers_mixed_versions"
+	CodeDatabaseClosed     = "database_closed"
 	WarnForcedClone        = "forcedCloneCopies"
 	WarnNoCloneInBuild     = "noCloneInBuild"
 	WarnEstimateAssumed    = "estimateAssumed"
@@ -91,6 +93,10 @@ type PlanInput struct {
 	Reports   []InstanceStorage
 	// Unreachable are the servers that did not answer the storage report: each is a refusal (16.1), never a skip.
 	Unreachable []string
+	// Mixed are the servers that do not know the internal call of the report (an earlier version of KingresDB): each is a refusal that names it (rule 14).
+	Mixed []string
+	// ClosedByTask is the task that holds a closure of the source (0: the source is open); a clone of a closed database is refused (409 database_closed).
+	ClosedByTask int64
 }
 
 // What a clone carries and what it leaves out (section 7, in the words of the plan).
@@ -145,6 +151,14 @@ func BuildPlan(p PlanInput) Plan {
 	for _, s := range p.Unreachable {
 		refusals = append(refusals, Refusal{Code: CodeServerUnreachable, ServerID: s,
 			Detail: fmt.Sprintf("server %s could not be asked for its storage report: a server that cannot be asked is a refusal, not a skip", s)})
+	}
+	for _, s := range p.Mixed {
+		refusals = append(refusals, Refusal{Code: CodeServersMixed, ServerID: s,
+			Detail: fmt.Sprintf("server %s does not know the calls of clone and snapshot (it runs an earlier version of KingresDB): finish the upgrade of every server first", s)})
+	}
+	if p.ClosedByTask > 0 {
+		refusals = append(refusals, Refusal{Code: CodeDatabaseClosed,
+			Detail: fmt.Sprintf("the database is closed by task %d: wait for it, or reopen the database if that task has ended", p.ClosedByTask)})
 	}
 	var largest int64
 	for k, i := range reports {

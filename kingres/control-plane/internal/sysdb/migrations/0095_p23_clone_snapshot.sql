@@ -71,7 +71,10 @@ CREATE TABLE kingres_cp.db_closure (
     reason         text        NOT NULL CHECK (reason IN ('clone', 'snapshot', 'goBack')),
     closed_at      timestamptz NOT NULL DEFAULT now(),
     deadline_at    timestamptz NOT NULL,
-    stage          text        NOT NULL CHECK (stage IN ('door', 'quiet', 'copying', 'copied', 'opening'))
+    stage          text        NOT NULL CHECK (stage IN ('door', 'quiet', 'copying', 'copied', 'opening')),
+    nonce          text        NOT NULL DEFAULT '',
+    -- the strict fingerprint of the topology at the closure (8.3), so that a resumed task compares against what the closure was made on
+    fingerprint    jsonb       NOT NULL DEFAULT '{}'
 );
 CREATE TABLE kingres_cp.db_closure_group (
     database_name  text        NOT NULL REFERENCES kingres_cp.db_closure (database_name) ON DELETE CASCADE,

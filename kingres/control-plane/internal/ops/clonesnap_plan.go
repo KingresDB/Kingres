@@ -117,13 +117,19 @@ func (o *Ops) DatabaseClonePlan(ctx context.Context, req ClonePlanRequest) (clon
 		secs := int(wait/time.Second) + 1
 		return clonesnap.Plan{}, problem.New(problem.RateLimited, fmt.Sprintf("The plan of this database was asked for less than %d seconds ago; the probe writes files on every server.", int(ClonePlanInterval/time.Second))).WithRetryAfter(secs)
 	}
-	reports, unreachable := o.collectStorageReports(ctx, req.Database)
-	return clonesnap.BuildPlan(clonesnap.PlanInput{Mode: req.Mode, Source: req.Database, From: req.From, Settings: s.Clone, Requested: req.Strategy, Reports: reports, Unreachable: unreachable}), nil
+	reports, unreachable, mixed := o.collectStorageReports(ctx, req.Database)
+	in := clonesnap.PlanInput{Mode: req.Mode, Source: req.Database, From: req.From, Settings: s.Clone, Requested: req.Strategy, Reports: reports, Unreachable: unreachable, Mixed: mixed}
+	if rec, err := o.readClosure(ctx, req.Database); err != nil {
+		return clonesnap.Plan{}, err
+	} else if rec != nil {
+		in.ClosedByTask = rec.Task
+	}
+	return clonesnap.BuildPlan(in), nil
 }
 
 // collectStorageReports asks this server and every other active server, all at once. A server that cannot be asked is returned in the second list (a refusal of the
 // plan, never a skip).
-func (o *Ops) collectStorageReports(ctx context.Context, db string) (reports []clonesnap.InstanceStorage, unreachable []string) {
+func (o *Ops) collectStorageReports(ctx context.Context, db string) (reports []clonesnap.InstanceStorage, unreachable, mixed []string) {
 	type answer struct {
 		server string
 		in     []clonesnap.InstanceStorage
@@ -133,7 +139,7 @@ func (o *Ops) collectStorageReports(ctx context.Context, db string) (reports []c
 	if o.Fanout != nil {
 		others, err := o.Fanout.Others(ctx)
 		if err != nil {
-			return nil, []string{"(the list of servers)"}
+			return nil, []string{"(the list of servers)"}, nil
 		}
 		for _, s := range others {
 			servers = append(servers, s.ID)
@@ -159,6 +165,10 @@ func (o *Ops) collectStorageReports(ctx context.Context, db string) (reports []c
 	for range servers {
 		a := <-out
 		if a.err != nil {
+			if unsupportedCall(a.err) {
+				mixed = append(mixed, a.server)
+				continue
+			}
 			unreachable = append(unreachable, a.server)
 			continue
 		}
@@ -168,7 +178,8 @@ func (o *Ops) collectStorageReports(ctx context.Context, db string) (reports []c
 		}
 	}
 	sort.Strings(unreachable)
-	return reports, unreachable
+	sort.Strings(mixed)
+	return reports, unreachable, mixed
 }
 
 func (o *Ops) storageReporter() StorageReporter {
