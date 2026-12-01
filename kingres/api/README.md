@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # KingresDB management REST API
 
-`openapi.yaml` (OpenAPI 3.1, version 0.37.0) is the contract between the Go backend (`kingresd`) and the
+`openapi.yaml` (OpenAPI 3.1, version 0.42.0) is the contract between the Go backend (`kingresd`) and the
 Vue/TypeScript panel and `kingres-cli` (`kingres/control-plane/cmd/kingres-cli`). Lint it and run the mechanical rule check with:
 
 ```
@@ -170,6 +170,7 @@ Each task kind has exactly one `subject.type`; `subject.id` is always a string.
 | `networkAccess.apply` | `networkAccess` | `network-access` |
 | `extension.install`, `extension.update`, `extension.remove` (0.35.0) | `extension` | `database/name`: one extension task at a time per database (a second is 409 `operation_in_progress`). `extension.install` steps: `Check the registry`, `Check the packages on server <id>` and `Check the requirements on server <id>` (one each per server), `Create the extension on every node`, `Read back on server <id>` (one per server), `Record the extension`. `extension.update` adds `Take a restore point` before the create step; `extension.remove` has `Check the dependents`, `Drop the extension on every node`, `Read back on server <id>`, `Record the removal`. The create, update and drop steps need the sharding extension of phase 15; a cluster that has not got it answers 422 `unsupported_operation` at the request |
 | `preload.update`, `preload.check` (0.35.0) | `cluster` | `preload`: the cluster-wide preload list; one preload or configuration task at a time. `preload.update` steps: `Check the libraries on server <id>`, `Write the list on server <id>`, `Record the list`, `Restart instance <n> (<role>) on server <id>` (with `restart`), `Read back`. `preload.check` has the first kind of step only and ends `failed` when any server failed, after all were checked |
+| `backup.run`, `backup.expire`, `backup.repository.probe` (0.42.0) | `cluster`, `repository`, `repository-probe` | `backup.run`: subject `cluster/backup`, one at a time. `backup.expire`: subject `repository/<id>`. `backup.repository.probe`: subject `repository-probe/<id>`. All give way to a failover, a server operation, a configuration task and a rebalance and never refuse one of them (SQLSTATE KX013 to KX016, placeholders). |
 | `config.apply` (0.8.0) | `config` | `cluster`: one configuration task at a time; one step per server (`TaskStep.detail` names the server a step waits for) |
 | `config.restart` (0.8.0) | `config` | `restart`: restarts the instances that wait for a restart, one server at a time |
 | `standby.reconcile` (0.7.0) | `replication` | `standbys`: adds, removes and rebuilds standby instances until every group has `defaultReplicaCount` of them; the step `standby.register_in_catalog` ends in the step state `skipped` (0.9.0; `done` before) with the task `detail` `skipped: needs kingres_shard 0.5` until `kingresd` registers standbys in the sharding catalog |
@@ -414,6 +415,25 @@ Tag `Extensions`: fourteen operations for phase 15 (`kingres/docs/design/extensi
   `KE` SQLSTATE of the sharding extension is in the `detail`.
 
 ## Changelog
+
+### 0.42.0
+
+Revision for phase 22 (placeholder number, taken at the merge): the first operations of backup and restore. Summary for the panel:
+13 operations added (212 operations, 170 paths): tag `Backup`; three task kinds, five audit actions and five problem codes added; **no change that is not additive**.
+
+#### Breaking
+
+None.
+
+#### Additive
+
+- Tag `Backup` has `getBackupOverview`, `getBackupSettings`, `updateBackupSettings`, `listBackupRepositories`, `createBackupRepository`, `getBackupRepository`, `probeBackupRepository`, `expireBackups` (`dryRun` answers 200 with the plan), `getBackupArchive`, `listBackupLineages`, `listBackups`, `getBackup` and `startBackupRun`. While the feature is off every one of them but the overview and the settings answers 409 `backup_disabled`.
+- `TaskKind` has `backup.run`, `backup.expire` and `backup.repository.probe`; `AuditAction` has `updateBackupSettings`, `createBackupRepository`, `probeBackupRepository`, `expireBackups` and `startBackupRun`; `ProblemCode` has `backup_disabled`, `backup_setting_conflict`, `repository_belongs_to_another_cluster`, `repository_unreachable` and `repository_on_data_disk`.
+- The default of `archive.compression` is `gzip`; `zstd` and `lz4` are in the enum but the helper of this release refuses them.
+
+#### Documentation
+
+The descriptions of the operations say what each does and which 409 it answers; the design is `docs/design/backup-restore-phase22.md`.
 
 ### 0.37.0
 

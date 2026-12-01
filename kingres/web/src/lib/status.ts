@@ -330,6 +330,9 @@ export const TASK_KIND_LABEL: Record<TaskKind, string> = {
   'extension.remove': 'Remove an extension from a database',
   'preload.update': 'Change the preload libraries of the cluster',
   'preload.check': 'Check the preload libraries on every server',
+  'backup.run': 'Back up the cluster',
+  'backup.expire': 'Expire old backups of a repository',
+  'backup.repository.probe': 'Probe a repository of backups',
 }
 
 /**
@@ -458,6 +461,11 @@ export const AUDIT_ACTION_LABEL: Record<AuditAction, string> = {
   stopRebalance: 'Stop a rebalance',
   cancelTask: 'Cancel a task',
   resumeTask: 'Resume a task',
+  updateBackupSettings: 'Change the settings of backup and restore',
+  createBackupRepository: 'Add a repository of backups',
+  probeBackupRepository: 'Probe a repository of backups',
+  expireBackups: 'Expire old backups',
+  startBackupRun: 'Start a backup run',
   createRole: 'Create a role',
   updateRole: 'Change a role',
   deleteRole: 'Delete a role',

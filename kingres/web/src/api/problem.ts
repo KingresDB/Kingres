@@ -492,6 +492,33 @@ const entries: Record<ProblemCode, Entry> = {
       'This database uses a feature that the extension cannot live next to, or the feature is locked by an extension that is on.',
     withDetail: true,
   },
+  backup_disabled: {
+    tone: 'warning',
+    heading: 'Backup is switched off',
+    message: 'Backup and restore is not switched on for this cluster, so this operation is not available.',
+  },
+  backup_setting_conflict: {
+    tone: 'danger',
+    heading: 'The stored backup settings are not valid',
+    message: 'The stored settings of backup and restore no longer pass their checks. Change them to valid values.',
+    withDetail: true,
+  },
+  repository_belongs_to_another_cluster: {
+    tone: 'danger',
+    heading: 'The repository belongs to another cluster',
+    message: 'The identity file of this repository names another cluster. Use an empty directory, or the directory of this cluster.',
+  },
+  repository_unreachable: {
+    tone: 'danger',
+    heading: 'The repository cannot be reached',
+    message: 'A server could not use the repository. Probe it to see which step failed.',
+    withDetail: true,
+  },
+  repository_on_data_disk: {
+    tone: 'warning',
+    heading: 'The repository is on the disk of the instances',
+    message: 'A copy beside the original is no protection against the loss of the disk or of the server. Confirm that the directory is a plain directory, or use a mounted disk or share.',
+  },
   preload_rolled_back: {
     tone: 'danger',
     heading: 'The preload change was rolled back',

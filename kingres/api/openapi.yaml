@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: KingresDB Management API
-  version: 0.37.0
+  version: 0.42.0
   summary: REST API of the KingresDB management panel, CLI and manager.
   description: |
     The single REST API served by `kingresd` on every KingresDB server. The web panel
@@ -99,6 +99,8 @@ tags:
     description: Export a table to a CSV file and import a CSV file into a table (0.19.0). Files are staged on the manager leader, encrypted at rest and kept for a limited time; every operation needs `kingres_admin` and the cluster setting `dataTransfer.enabled`.
   - name: Extensions
     description: Third-party PostgreSQL extensions and the preload list (0.35.0, phase 15). The reviewed registry, the switches of a database, its feature set, and the tasks that install, update and remove an extension on every server or change the cluster-wide `shared_preload_libraries`.
+  - name: Backup
+    description: Backup and restore (0.42.0, phase 22). The settings, the repositories, the WAL archive, the backups and their retention.
 paths:
   /healthz:
     get:
@@ -1296,6 +1298,330 @@ paths:
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
 
+  /backup:
+    get:
+      operationId: getBackupOverview
+      summary: The overview of backup and restore
+      description: |
+        Added in 0.42.0 (phase 22). Works while the feature is off: the answer is then `{enabled: false, paused: false}` and nothing else. While it is on it lists the repositories with their state. Reads only; changes nothing.
+      tags: [Backup]
+      x-required-role: kingres_readonly
+      responses:
+        '200':
+          description: The overview.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BackupOverview' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /backup/settings:
+    get:
+      operationId: getBackupSettings
+      summary: Read the settings of backup and restore
+      description: |
+        Added in 0.42.0 (phase 22). The document of the settings (section 7 of the design), with every value that is set or defaulted. Works while the feature is off.
+      tags: [Backup]
+      x-required-role: kingres_readonly
+      responses:
+        '200':
+          description: The settings.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BackupSettings' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+    patch:
+      operationId: updateBackupSettings
+      summary: Change settings of backup and restore
+      description: |
+        Added in 0.42.0 (phase 22). A partial document: only the values that are named change. A name that the document does not have, a value out of its range and a combination that is not allowed (a critical level not above the warning level, an automatic exit not above the critical alert, a barrier budget above its cap) are 400 `validation_failed` with a pointer for each; 422 `backup_setting_conflict` when the stored document no longer validates. Works while the feature is off.
+      tags: [Backup]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BackupSettings' }
+      responses:
+        '200':
+          description: The settings after the change.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BackupSettings' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /backup/repositories:
+    get:
+      operationId: listBackupRepositories
+      summary: List the repositories of backups
+      description: |
+        Added in 0.42.0 (phase 22). Every repository with its state and the result of its last probe. No field holds a secret. While the feature is off: 409 `backup_disabled`.
+      tags: [Backup]
+      x-required-role: kingres_readonly
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: A page of repositories.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BackupRepositoryPage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+    post:
+      operationId: createBackupRepository
+      summary: Add a repository of backups
+      description: |
+        Added in 0.42.0 (phase 22). Creates a repository of the kind `directory` (the only kind of this release; `s3` is refused with 422 `unsupported_operation`). The directory is a path below the data directory that the administrator has mounted before; the repository is made in the state `new` and is `ready` only after a probe. 409 `repository_belongs_to_another_cluster` when the path holds the identity of another cluster, 409 `repository_on_data_disk` when it is on the disk of the instances and `acknowledgePlainDirectory` is not true, 409 `backup_disabled` while the feature is off.
+      tags: [Backup]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BackupRepositoryCreateRequest' }
+      responses:
+        '201':
+          description: Created.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BackupRepository' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /backup/repositories/{repositoryId}:
+    parameters:
+      - name: repositoryId
+        in: path
+        required: true
+        description: Identifier of the repository.
+        schema: { type: integer, format: int64 }
+    get:
+      operationId: getBackupRepository
+      summary: Read one repository of backups
+      description: |
+        Added in 0.42.0 (phase 22). One repository with its state, its identity and the steps of its last probe for every server. 404 `not_found`; 409 `backup_disabled` while the feature is off.
+      tags: [Backup]
+      x-required-role: kingres_readonly
+      responses:
+        '200':
+          description: The repository.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BackupRepository' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /backup/repositories/{repositoryId}/probe:
+    parameters:
+      - name: repositoryId
+        in: path
+        required: true
+        description: Identifier of the repository.
+        schema: { type: integer, format: int64 }
+    post:
+      operationId: probeBackupRepository
+      summary: Probe a repository of backups
+      description: |
+        Added in 0.42.0 (phase 22). Starts the task `backup.repository.probe` (subject type `repository-probe`): every server writes a marker, reads it back, lists, deletes it, reads the identity file and measures the throughput; the repository is `ready` only when every server succeeded. A failed step makes it `unreachable` and names the step. 404 `not_found`; 409 `backup_disabled` while the feature is off.
+      tags: [Backup]
+      x-required-role: kingres_ops
+      responses:
+        '202': { $ref: '#/components/responses/AcceptedTask' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /backup/repositories/{repositoryId}/expire:
+    parameters:
+      - name: repositoryId
+        in: path
+        required: true
+        description: Identifier of the repository.
+        schema: { type: integer, format: int64 }
+    post:
+      operationId: expireBackups
+      summary: Expire old backups and WAL of a repository
+      description: |
+        Added in 0.42.0 (phase 22). Applies the retention policy of the repository. With `dryRun` true it changes nothing and answers 200 with the plan: the backups that would be kept and expired, why each kept chain is kept, and how many WAL files would go. Otherwise it starts the task `backup.expire` (subject type `repository`) and answers 202. A chain (a full backup and its incrementals) is kept or expired whole, the newest full backup is never expired, and no WAL that a kept backup needs is deleted. 404 `not_found`; 409 `backup_disabled` while the feature is off, 409 `operation_in_progress` while a backup, a verification or a restore runs.
+      tags: [Backup]
+      x-required-role: kingres_ops
+      parameters:
+        - name: dryRun
+          in: query
+          description: Only say what would be expired.
+          schema: { type: boolean, default: false }
+      responses:
+        '200':
+          description: The plan of a dry run.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BackupExpirePlan' }
+        '202': { $ref: '#/components/responses/AcceptedTask' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /backup/archive:
+    get:
+      operationId: getBackupArchive
+      summary: Read the state of the WAL archive
+      description: |
+        Added in 0.42.0 (phase 22). For every lineage (one shard group of one repository) the timelines that the archive holds, their first and last segment, and the segments that are missing between them. 409 `backup_disabled` while the feature is off.
+      tags: [Backup]
+      x-required-role: kingres_readonly
+      responses:
+        '200':
+          description: The state of the archive.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BackupArchiveState' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /backup/lineages:
+    get:
+      operationId: listBackupLineages
+      summary: List the lineages of backups
+      description: |
+        Added in 0.42.0 (phase 22). A lineage is one shard group with one system identifier in one repository; an instance that was made again is a new lineage. 409 `backup_disabled` while the feature is off.
+      tags: [Backup]
+      x-required-role: kingres_readonly
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: A page of lineages.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BackupLineagePage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /backup/backups:
+    get:
+      operationId: listBackups
+      summary: List backups
+      description: |
+        Added in 0.42.0 (phase 22). The backups of the lineages, newest first, with the chain (`parentLabel`), the sizes and the WAL range. 409 `backup_disabled` while the feature is off.
+      tags: [Backup]
+      x-required-role: kingres_readonly
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+        - name: lineageId
+          in: query
+          description: Only the backups of this lineage.
+          schema: { type: integer, format: int64 }
+        - name: kind
+          in: query
+          description: Only full or only incremental backups.
+          schema: { $ref: '#/components/schemas/BackupKind' }
+        - name: state
+          in: query
+          description: Only backups in this state.
+          schema: { $ref: '#/components/schemas/BackupState' }
+      responses:
+        '200':
+          description: A page of backups.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BackupPage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /backup/backups/{backupId}:
+    parameters:
+      - name: backupId
+        in: path
+        required: true
+        description: Identifier of the backup.
+        schema: { type: integer, format: int64 }
+    get:
+      operationId: getBackup
+      summary: Read one backup
+      description: |
+        Added in 0.42.0 (phase 22). One backup. 404 `not_found`; 409 `backup_disabled` while the feature is off.
+      tags: [Backup]
+      x-required-role: kingres_readonly
+      responses:
+        '200':
+          description: The backup.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Backup' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /backup/runs:
+    post:
+      operationId: startBackupRun
+      summary: Start a backup run
+      description: |
+        Added in 0.42.0 (phase 22). Starts the task `backup.run` (subject type `cluster`, id `backup`): a full or an incremental backup of every group, one after the other. A run gives way to a failover, a server operation, a configuration task and a rebalance, and never refuses one of them. An incremental backup is taken from the primary of its group; with `fallbackToFull` a failed incremental backup is taken again as a full one. 409 `backup_disabled` while the feature is off, 409 `operation_in_progress`, 409 `repository_unreachable` when the repository is not `ready`.
+      tags: [Backup]
+      x-required-role: kingres_ops
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BackupRunRequest' }
+      responses:
+        '202': { $ref: '#/components/responses/AcceptedTask' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
   /certificate-authority/escrow:
     get:
       operationId: getCaEscrow
@@ -7557,6 +7883,11 @@ components:
         - extension_has_dependents
         - feature_locked
         - preload_rolled_back
+        - backup_disabled
+        - backup_setting_conflict
+        - repository_belongs_to_another_cluster
+        - repository_unreachable
+        - repository_on_data_disk
     ValidationIssue:
       type: object
       description: One invalid field of a request.
@@ -11767,6 +12098,9 @@ components:
         - extension.remove
         - preload.update
         - preload.check
+        - backup.run
+        - backup.expire
+        - backup.repository.probe
     TaskStep:
       type: object
       description: One step of a task.
@@ -13083,6 +13417,11 @@ components:
         - distributeSchema
         - undistributeSchema
         - moveSchema
+        - updateBackupSettings
+        - createBackupRepository
+        - probeBackupRepository
+        - expireBackups
+        - startBackupRun
 
         - configureApproximateAggregates
         - setTableStorage
@@ -15833,6 +16172,270 @@ components:
             - 'null'
           format: int64
           description: Added in 0.9.0, optional (absent from a server of an older revision, null when the alert is not about a task). The task the alert is about; open it with `GET /tasks/{taskId}`.
+    BackupKind:
+      type: string
+      description: Added in 0.42.0. The kind of a backup.
+      enum: [full, incremental]
+    BackupState:
+      type: string
+      description: Added in 0.42.0. The state of a backup row; only `complete` and `verified` can be restored from.
+      enum: [running, complete, failed, expired, verifying, verified, verify_failed]
+    BackupSettings:
+      type: object
+      description: |
+        Added in 0.42.0 (phase 22). The settings of backup and restore, grouped as in section 7 of the design. As the request of `updateBackupSettings` every property is optional and only the named values change. A value of `0` where the description says "0 = off" turns the part off.
+      additionalProperties: false
+      properties:
+        archive:
+          type: object
+          additionalProperties: false
+          properties:
+            compression: { type: string, enum: [none, lz4, zstd, gzip], description: 'The default is gzip. zstd and lz4 are not available in this release: the helper refuses them.' }
+            compressionLevel: { type: integer, minimum: 1, maximum: 19 }
+            pushParallelism: { type: integer, minimum: 1, maximum: 8 }
+            autoAbandonAtPercentOfWalDisk: { type: integer, description: '0 = off, else 50 to 95; above behindCriticalPercentOfWalDisk.' }
+            helperDeadlineSeconds: { type: integer, minimum: 10, maximum: 3600 }
+            timeoutSeconds: { type: integer, description: 'archive_timeout; 0 = off, else 30 to 3600.' }
+            behindWarnSegments: { type: integer, minimum: 1, maximum: 10000 }
+            behindCriticalSegments: { type: integer, minimum: 1, maximum: 10000 }
+            behindWarnPercentOfWalDisk: { type: integer, minimum: 1, maximum: 99 }
+            behindCriticalPercentOfWalDisk: { type: integer, minimum: 1, maximum: 99 }
+            walAllowanceSegments: { type: integer, minimum: 1, maximum: 100000 }
+        alerts:
+          type: object
+          additionalProperties: false
+          properties:
+            noVerifiedBackupDays: { type: integer, description: '0 = off, else 1 to 365.' }
+            keySheetDays: { type: integer, minimum: 7, maximum: 365 }
+        backup:
+          type: object
+          additionalProperties: false
+          properties:
+            fallbackToFull: { type: boolean }
+            switchWalSeconds: { type: integer, minimum: 5, maximum: 600 }
+            endSegmentDeadlineSeconds: { type: integer, minimum: 60, maximum: 86400 }
+            source: { type: string, enum: [standbyPreferred, primaryOnly, standbyOnly] }
+            rateLimitMegabytesPerSecond: { type: integer, description: '0 = none, else 1 to 10000.' }
+            maxParallelGroups: { type: integer, minimum: 1, maximum: 16 }
+            checkpointFast: { type: boolean }
+            controlFilesEnabled: { type: boolean }
+        repository:
+          type: object
+          additionalProperties: false
+          properties:
+            fullPercentFree: { type: integer, minimum: 1, maximum: 50 }
+            hardFloorPercentFree: { type: integer, minimum: 1, maximum: 20 }
+        probe:
+          type: object
+          additionalProperties: false
+          properties:
+            megabytes: { type: integer, minimum: 1, maximum: 1024 }
+        verification:
+          type: object
+          additionalProperties: false
+          properties:
+            amcheckRelations: { type: integer, minimum: 0, maximum: 1000 }
+            maxGigabytes: { type: integer, minimum: 0, maximum: 100000 }
+        restore:
+          type: object
+          additionalProperties: false
+          properties:
+            assumedReplayMegabytesPerSecond: { type: integer, minimum: 1, maximum: 10000 }
+            scratchPerServer: { type: integer, minimum: 1, maximum: 4 }
+            scratchMemoryMegabytes: { type: integer, minimum: 128, maximum: 65536 }
+            scratchReservePercent: { type: integer, minimum: 5, maximum: 50 }
+            keepScratchOnFailure: { type: boolean }
+        restorePoints:
+          type: object
+          additionalProperties: false
+          properties:
+            waitForMovesSeconds: { type: integer, minimum: 0, maximum: 3600 }
+            barrierBudgetSeconds: { type: integer, minimum: 1, maximum: 120 }
+        summaries:
+          type: object
+          additionalProperties: false
+          properties:
+            keepDays: { type: integer, minimum: 1, maximum: 90 }
+        summarizer:
+          type: object
+          additionalProperties: false
+          properties:
+            behindWarnSegments: { type: integer, minimum: 1, maximum: 10000 }
+            behindCriticalSegments: { type: integer, minimum: 1, maximum: 10000 }
+        retention:
+          type: object
+          additionalProperties: false
+          properties:
+            keepVerifiedDays: { type: integer, minimum: 1, maximum: 365 }
+            abandonedBranchDays: { type: integer, minimum: 1, maximum: 365 }
+        barrier:
+          type: object
+          additionalProperties: false
+          properties:
+            capSecondsPerMinute: { type: integer, minimum: 1, maximum: 60 }
+    BackupOverview:
+      type: object
+      description: Added in 0.42.0. The overview; while the feature is off only `enabled` and `paused` are present.
+      required: [enabled, paused]
+      properties:
+        enabled: { type: boolean }
+        paused: { type: boolean }
+        repositories:
+          type: array
+          items:
+            type: object
+            required: [id, name, state]
+            properties:
+              id: { type: integer, format: int64 }
+              name: { type: string }
+              state: { $ref: '#/components/schemas/BackupRepositoryState' }
+    BackupRepositoryState:
+      type: string
+      description: Added in 0.42.0. `new` until probed, `ready` after a probe that every server passed, `unreachable` after a failed one.
+      enum: [new, probing, ready, unreachable, full, retired]
+    BackupRepositoryCreateRequest:
+      type: object
+      description: Added in 0.42.0. A repository to add.
+      required: [name, kind]
+      additionalProperties: false
+      properties:
+        name: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$' }
+        kind: { type: string, enum: [directory, s3], description: 'Only `directory` is available in this release.' }
+        directory: { type: string, description: 'Absolute path below the data directory, mounted by the administrator before the repository is made.' }
+        acknowledgePlainDirectory: { type: boolean, description: 'The administrator confirms that the path is a plain directory and not a mount.' }
+        encryption: { type: string, enum: [none], default: none, description: 'Only `none` is available in this release.' }
+    BackupProbeStep:
+      type: object
+      description: Added in 0.42.0. One step of a probe.
+      required: [name, ok, millis]
+      properties:
+        name: { type: string }
+        ok: { type: boolean }
+        millis: { type: integer, format: int64 }
+        error: { type: string }
+        detail: { type: string }
+    BackupRepository:
+      type: object
+      description: Added in 0.42.0. A repository. No field holds a secret or a key.
+      required: [id, name, kind, state]
+      properties:
+        id: { type: integer, format: int64 }
+        name: { type: string }
+        kind: { type: string, enum: [directory, s3] }
+        directory: { type: string }
+        encryption: { type: string, enum: [none, shared-key, public-key] }
+        state: { $ref: '#/components/schemas/BackupRepositoryState' }
+        stateDetail: { type: string }
+        identity: { type: string, description: 'The id of the cluster that the identity file of the repository names.' }
+        lastProbeAt: { type: [string, 'null'], format: date-time }
+        lastProbe:
+          type: array
+          description: The steps of the last probe, for every server.
+          items:
+            type: object
+            required: [serverId, ok, steps]
+            properties:
+              serverId: { type: string }
+              ok: { type: boolean }
+              steps: { type: array, items: { $ref: '#/components/schemas/BackupProbeStep' } }
+              writeBytesPerSecond: { type: number }
+              readBytesPerSecond: { type: number }
+        warnings: { type: array, items: { type: string } }
+    BackupRepositoryPage:
+      type: object
+      description: Added in 0.42.0. A page of repositories.
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/BackupRepository' } }
+        nextCursor: { $ref: '#/components/schemas/NextCursor' }
+    BackupLineage:
+      type: object
+      description: Added in 0.42.0. One shard group with one system identifier in one repository.
+      required: [id, repositoryId, groupId, systemIdentifier, state]
+      properties:
+        id: { type: integer, format: int64 }
+        repositoryId: { type: integer, format: int64 }
+        groupId: { type: integer }
+        systemIdentifier: { type: string }
+        state: { type: string, enum: [new, archiving, chain_broken, retired] }
+    BackupLineagePage:
+      type: object
+      description: Added in 0.42.0. A page of lineages.
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/BackupLineage' } }
+        nextCursor: { $ref: '#/components/schemas/NextCursor' }
+    Backup:
+      type: object
+      description: Added in 0.42.0. A backup of one group.
+      required: [id, lineageId, label, kind, state, pgMajor]
+      properties:
+        id: { type: integer, format: int64 }
+        lineageId: { type: integer, format: int64 }
+        runId: { type: [integer, 'null'], format: int64 }
+        label: { type: string }
+        kind: { $ref: '#/components/schemas/BackupKind' }
+        parentLabel: { type: [string, 'null'] }
+        state: { $ref: '#/components/schemas/BackupState' }
+        pgMajor: { type: integer }
+        timeline: { type: [integer, 'null'] }
+        startLsn: { type: [string, 'null'] }
+        endLsn: { type: [string, 'null'] }
+        sizeBytes: { type: integer, format: int64 }
+        storedBytes: { type: integer, format: int64 }
+        files: { type: integer, format: int64 }
+    BackupPage:
+      type: object
+      description: Added in 0.42.0. A page of backups.
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/Backup' } }
+        nextCursor: { $ref: '#/components/schemas/NextCursor' }
+    BackupArchiveState:
+      type: object
+      description: Added in 0.42.0. What the archive of each lineage holds.
+      required: [lineages]
+      properties:
+        lineages:
+          type: array
+          items:
+            type: object
+            required: [lineageId, groupId, hasGap, timelines]
+            properties:
+              lineageId: { type: integer, format: int64 }
+              groupId: { type: integer }
+              hasGap: { type: boolean }
+              lastArchived: { type: string }
+              timelines:
+                type: array
+                items:
+                  type: object
+                  required: [timeline, first, last, count]
+                  properties:
+                    timeline: { type: integer }
+                    first: { type: string }
+                    last: { type: string }
+                    count: { type: integer }
+                    gaps: { type: array, items: { type: string } }
+    BackupRunRequest:
+      type: object
+      description: Added in 0.42.0. A backup run.
+      required: [kind]
+      additionalProperties: false
+      properties:
+        kind: { $ref: '#/components/schemas/BackupKind' }
+        repositoryId: { type: integer, format: int64, description: 'The default repository when left out.' }
+        groups: { type: array, items: { type: integer }, description: 'The shard groups to back up; every group when left out.' }
+        fallbackToFull: { type: boolean, description: 'Take a failed incremental backup again as a full one.' }
+    BackupExpirePlan:
+      type: object
+      description: Added in 0.42.0. What an expiry keeps and what it removes.
+      required: [kept, expired, walFilesDeleted]
+      properties:
+        kept: { type: array, items: { type: string } }
+        expired: { type: array, items: { type: string } }
+        reasons: { type: object, additionalProperties: { type: string }, description: 'Why a chain is kept, by the label of its full backup.' }
+        walFilesDeleted: { type: integer }
     AlertPage:
       type: object
       description: A page of alerts.

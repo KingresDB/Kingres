@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package cli
+
+// The commands of backup and restore (phase 22, contract 0.42.0): the overview, the settings, the repositories, the archive, the lineages, the backups, a run and the
+// expiry. A change that starts a task (probe, expire, run) answers with the task, and --wait follows it as for every other command. No command prints or takes a
+// secret: the repositories of this release are directories and have none.
+
+var repoArg = ArgSpec{Name: "REPOSITORY", Path: "repositoryId"}
+
+// backupSettingGroups are the members of the settings document; each is a flag that takes a JSON object (or @file) with the values to change inside it.
+var backupSettingGroups = []string{"archive", "alerts", "backup", "repository", "probe", "verification", "restore", "restorePoints", "summaries", "summarizer", "retention", "barrier"}
+
+func backupSettingFlags() []FlagSpec {
+	var out []FlagSpec
+	for _, g := range backupSettingGroups {
+		out = append(out, FlagSpec{Name: g, Body: g, Kind: "json", Help: "the values of the group " + g + " to change, as a JSON object or @file, for example '{\"timeoutSeconds\":600}'"})
+	}
+	return out
+}
+
+var backupSpecs = []Spec{
+	{Name: "backup status", Short: "whether backup is on, and the repositories with their state", Op: "getBackupOverview", Items: "repositories",
+		Cols: []Col{{Head: "id", Path: "id"}, {Head: "name", Path: "name"}, {Head: "state", Path: "state"}}},
+	{Name: "backup settings show", Short: "the settings of backup and restore", Op: "getBackupSettings"},
+	{Name: "backup settings set", Short: "change settings of backup and restore: name a group and the values to change in it", Op: "updateBackupSettings", Flags: backupSettingFlags()},
+	{Name: "backup repository list", Short: "the repositories of backups", Op: "listBackupRepositories", Items: "items", Paged: true,
+		Cols: []Col{{Head: "id", Path: "id"}, {Head: "name", Path: "name"}, {Head: "kind", Path: "kind"}, {Head: "state", Path: "state"}, {Head: "directory", Path: "directory"}}},
+	{Name: "backup repository show", Short: "one repository: its state, its identity and the steps of its last probe", Op: "getBackupRepository", Args: []ArgSpec{repoArg}},
+	{Name: "backup repository create", Short: "add a repository of backups (a directory that the administrator has mounted)", Op: "createBackupRepository", Args: []ArgSpec{{Name: "NAME", Body: "name"}},
+		Fixed: map[string]any{"kind": "directory"},
+		Flags: []FlagSpec{{Name: "directory", Body: "directory", Kind: "string", Help: "the absolute path of the directory", Required: true},
+			bf("acknowledge-plain-directory", "acknowledgePlainDirectory", "bool", "confirm that the path is a plain directory and not a mount (a copy beside the original is no protection against the loss of the disk)")}},
+	{Name: "backup repository probe", Short: "prove that every server can use a repository (starts a task)", Op: "probeBackupRepository", Async: true, Args: []ArgSpec{repoArg}},
+	{Name: "backup archive status", Short: "what the WAL archive holds, for every lineage", Op: "getBackupArchive", Items: "lineages",
+		Cols: []Col{{Head: "lineage", Path: "lineageId"}, {Head: "group", Path: "groupId"}, {Head: "gap", Path: "hasGap"}, {Head: "last archived", Path: "lastArchived"}}},
+	{Name: "backup lineage list", Short: "the lineages: one shard group with one system identifier in one repository", Op: "listBackupLineages", Items: "items", Paged: true,
+		Cols: []Col{{Head: "id", Path: "id"}, {Head: "repository", Path: "repositoryId"}, {Head: "group", Path: "groupId"}, {Head: "system identifier", Path: "systemIdentifier"}, {Head: "state", Path: "state"}}},
+	{Name: "backup list", Short: "the backups, newest first", Op: "listBackups", Items: "items", Paged: true,
+		Flags: []FlagSpec{{Name: "lineage", Query: "lineageId", Kind: "int", Help: "only the backups of this lineage"}, {Name: "kind", Query: "kind", Kind: "string", Help: "full or incremental"},
+			{Name: "state", Query: "state", Kind: "string", Help: "only backups in this state"}},
+		Cols: []Col{{Head: "id", Path: "id"}, {Head: "label", Path: "label"}, {Head: "kind", Path: "kind"}, {Head: "parent", Path: "parentLabel"}, {Head: "state", Path: "state"}, {Head: "size", Path: "sizeBytes"}, {Head: "stored", Path: "storedBytes"}}},
+	{Name: "backup show", Short: "one backup", Op: "getBackup", Args: []ArgSpec{{Name: "BACKUP", Path: "backupId"}}},
+	{Name: "backup run", Short: "take a full or an incremental backup of every group (starts a task)", Op: "startBackupRun", Async: true,
+		Flags: []FlagSpec{{Name: "kind", Body: "kind", Kind: "string", Help: "full or incremental", Required: true}, bf("repository", "repositoryId", "int", "the repository (the default repository when left out)"),
+			bf("groups", "groups", "intlist", "the shard groups to back up (every group when left out)"), bf("fallback-to-full", "fallbackToFull", "bool", "take a failed incremental backup again as a full one")}},
+	{Name: "backup expire", Short: "expire old backups and WAL of a repository by its retention policy; --dry-run only says what would go", Op: "expireBackups", Async: true, Args: []ArgSpec{repoArg},
+		Flags: []FlagSpec{{Name: "dry-run", Query: "dryRun", Kind: "bool", Help: "only say what would be expired"}}},
+}
+
+func init() { specs = append(specs, backupSpecs...) }

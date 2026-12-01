@@ -344,7 +344,8 @@ func (s *Server) listTasks(_ *call, w http.ResponseWriter, r *http.Request) erro
 			"certificate.renew", "certificate.revoke", "standby.reconcile", "config.apply", "config.restart",
 			"ledger.key.create", "ledger.key.rotate", "ledger.key.retire", "ledger.key.revoke", "ledger.key.distribute",
 			"ledger.bundle.create", "ledger.epoch.start", "ledger.upgrade", "table.export", "table.import", "database.export", "archive.validate", "database.import",
-			"extension.install", "extension.update", "extension.remove", "preload.update", "preload.check"),
+			"extension.install", "extension.update", "extension.remove", "preload.update", "preload.check",
+			"backup.run", "backup.expire", "backup.repository.probe"),
 	}
 	page := pp.page()
 	if p := pp.err(); p != nil {
