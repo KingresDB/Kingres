@@ -247,3 +247,162 @@ func TestTheIntervalErrorIsTheOneOfTheSchedulePackage(t *testing.T) {
 		t.Fatal("the service has its own interval error: the mapping to 422 would miss the one the validation returns")
 	}
 }
+
+// The runs, the restore points and the rebuild of the catalogue.
+
+type pointsFake struct {
+	point   service.PointRequest
+	trigger string
+	rebuilt *int64
+}
+
+func fakePointJSON(id int64) map[string]any {
+	at := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	return map[string]any{"id": id, "name": "kingres-rp-c1-20261201T120000Z-1", "takenAt": at, "trigger": "beforeRun", "scheduleId": nil, "mapVersion": 7,
+		"nodes": []map[string]any{{"nodeId": 1, "groupId": 0, "restoreLsn": "0/4000028", "timeline": 1, "walArrived": true}},
+		"moves": []map[string]any{{"id": 3, "phase": "copying"}}, "prepared": map[string]any{"1": 0}, "state": "taken", "repositoryId": 1}
+}
+
+func (f *fakeBackup) Runs(_ context.Context, limit int, cursor string) (service.Page[map[string]any], error) {
+	if err := f.off(); err != nil {
+		return service.Page[map[string]any]{}, err
+	}
+	return service.Page[map[string]any]{Items: []map[string]any{fakeRunJSON(1)}}, nil
+}
+
+func fakeRunJSON(id int64) map[string]any {
+	at := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	return map[string]any{"id": id, "taskId": 41, "trigger": "schedule", "scheduleId": 2, "kind": "full", "repositoryId": 1, "restorePointId": 5, "state": "complete", "startedAt": at, "finishedAt": at,
+		"totals":       map[string]any{"groups": map[string]any{"0": map[string]any{"state": "complete"}}, "restorePointBefore": map[string]any{"state": "taken"}, "swept": []any{}},
+		"controlFiles": map[string]any{"s1": map[string]any{"server": "s1"}}}
+}
+
+func (f *fakeBackup) Run(_ context.Context, id int64) (map[string]any, error) {
+	if err := f.off(); err != nil {
+		return nil, err
+	}
+	if id == 9 {
+		return nil, service.ErrNotFound
+	}
+	return fakeRunJSON(id), nil
+}
+
+func (f *fakeBackup) StartRestorePoint(_ context.Context, req service.PointRequest, trigger string, scheduleID int64, actor string) (task.Task, error) {
+	f.point, f.trigger, f.actor = req, trigger, actor
+	if err := f.off(); err != nil {
+		return task.Task{}, err
+	}
+	if f.unreachable {
+		return task.Task{}, service.ErrUnreachable
+	}
+	if f.busy {
+		return task.Task{}, task.ErrSubjectBusy
+	}
+	return backupFakeTask("backup.restorepoint", "cluster", "backup-restorepoint"), nil
+}
+
+func (f *fakeBackup) RestorePoints(_ context.Context, limit int, cursor string) (service.Page[map[string]any], error) {
+	if err := f.off(); err != nil {
+		return service.Page[map[string]any]{}, err
+	}
+	return service.Page[map[string]any]{Items: []map[string]any{fakePointJSON(1)}}, nil
+}
+
+func (f *fakeBackup) RestorePoint(_ context.Context, id int64) (map[string]any, error) {
+	if err := f.off(); err != nil {
+		return nil, err
+	}
+	if id == 9 {
+		return nil, service.ErrNotFound
+	}
+	return fakePointJSON(id), nil
+}
+
+func (f *fakeBackup) StartCatalogRebuild(_ context.Context, repositoryID *int64, actor string) (task.Task, error) {
+	f.rebuilt, f.actor = repositoryID, actor
+	if err := f.off(); err != nil {
+		return task.Task{}, err
+	}
+	if f.unreachable {
+		return task.Task{}, service.ErrUnreachable
+	}
+	return backupFakeTask("backup.catalog.rebuild", "cluster", "backup-catalog"), nil
+}
+
+func TestRunsRestorePointsAndTheRebuildMatchTheContract(t *testing.T) {
+	fake := &fakeBackup{}
+	e := newEnv(t, func(d *Deps) { d.Backup = fake })
+	e.initialize()
+	chk := newSchemaChecker(t)
+	ro, opsTok, admin := e.token(auth.RoleReadonly), e.token(auth.RoleOps), e.token(auth.RoleAdmin)
+	for _, c := range []struct {
+		op, method, path, status string
+		code                     int
+		tok                      string
+		body                     any
+	}{
+		{"listBackupRuns", "GET", "/api/v1/backup/runs", "200", 200, ro, nil},
+		{"getBackupRun", "GET", "/api/v1/backup/runs/1", "200", 200, ro, nil},
+		{"listRestorePoints", "GET", "/api/v1/backup/restore-points", "200", 200, ro, nil},
+		{"getRestorePoint", "GET", "/api/v1/backup/restore-points/1", "200", 200, ro, nil},
+		{"createRestorePoint", "POST", "/api/v1/backup/restore-points", "202", 202, opsTok, map[string]any{"repositoryId": 1}},
+		{"rebuildBackupCatalog", "POST", "/api/v1/backup/catalog/rebuild", "202", 202, admin, map[string]any{}},
+	} {
+		w := e.do(req{method: c.method, path: c.path, bearer: c.tok, body: c.body})
+		if w.Code != c.code {
+			t.Fatalf("%s: %d %s", c.op, w.Code, w.Body.String())
+		}
+		if c.code == 202 {
+			if err := chk.validateSchema("Task", w.Body.Bytes()); err != nil {
+				t.Errorf("%s: %v", c.op, err)
+			}
+			if !forwardsToLeader(operationOf(t, c.op)) {
+				t.Errorf("%s is not forwarded to the leader", c.op)
+			}
+			continue
+		}
+		if err := chk.validateResponse(c.op, c.status, w.Body.Bytes()); err != nil {
+			t.Errorf("%s does not match the contract: %v\n%s", c.op, err, w.Body.String())
+		}
+	}
+	if fake.point.RepositoryID == nil || *fake.point.RepositoryID != 1 || fake.trigger != "manual" || fake.rebuilt != nil {
+		t.Fatalf("what the handlers passed on: %+v %q %v", fake.point, fake.trigger, fake.rebuilt)
+	}
+	t.Run("roles and problems", func(t *testing.T) {
+		if w := e.do(req{method: "POST", path: "/api/v1/backup/restore-points", bearer: ro, body: map[string]any{}}); w.Code != 403 {
+			t.Errorf("a readonly role takes a point: %d", w.Code)
+		}
+		if w := e.do(req{method: "POST", path: "/api/v1/backup/catalog/rebuild", bearer: opsTok, body: map[string]any{}}); w.Code != 403 {
+			t.Errorf("the rebuild is the administrator's: %d", w.Code)
+		}
+		for _, c := range []struct {
+			name, method, path string
+			tok                string
+			body               any
+			set                func()
+			code               int
+			problem            string
+		}{
+			{"no such run", "GET", "/api/v1/backup/runs/9", ro, nil, nil, 404, "not_found"},
+			{"no such point", "GET", "/api/v1/backup/restore-points/9", ro, nil, nil, 404, "not_found"},
+			{"a point while a point is under way", "POST", "/api/v1/backup/restore-points", opsTok, map[string]any{}, func() { fake.busy = true }, 409, "operation_in_progress"},
+			{"a repository that is not ready", "POST", "/api/v1/backup/restore-points", opsTok, map[string]any{}, func() { fake.unreachable = true }, 409, "repository_unreachable"},
+			{"a member the contract does not have", "POST", "/api/v1/backup/restore-points", opsTok, map[string]any{"label": "x"}, nil, 400, "validation_failed"},
+			{"the rebuild into a repository that is not ready", "POST", "/api/v1/backup/catalog/rebuild", admin, map[string]any{}, func() { fake.unreachable = true }, 409, "repository_unreachable"},
+			{"the list while off", "GET", "/api/v1/backup/restore-points", ro, nil, func() { fake.disabled = true }, 409, "backup_disabled"},
+			{"the runs while off", "GET", "/api/v1/backup/runs", ro, nil, func() { fake.disabled = true }, 409, "backup_disabled"},
+		} {
+			fake.busy, fake.unreachable, fake.disabled = false, false, false
+			if c.set != nil {
+				c.set()
+			}
+			w := e.do(req{method: c.method, path: c.path, bearer: c.tok, body: c.body})
+			var p struct{ Code string }
+			_ = json.Unmarshal(w.Body.Bytes(), &p)
+			if w.Code != c.code || p.Code != c.problem {
+				t.Errorf("%s: %d %s", c.name, w.Code, w.Body.String())
+			}
+		}
+		fake.busy, fake.unreachable, fake.disabled = false, false, false
+	})
+}

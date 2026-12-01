@@ -43,6 +43,12 @@ type BackupService interface {
 	CreateSchedule(ctx context.Context, req service.ScheduleRequest, actor string) (map[string]any, error)
 	UpdateSchedule(ctx context.Context, id int64, req service.ScheduleRequest, actor string) (map[string]any, error)
 	DeleteSchedule(ctx context.Context, id int64) error
+	Runs(ctx context.Context, limit int, cursor string) (service.Page[map[string]any], error)
+	Run(ctx context.Context, id int64) (map[string]any, error)
+	StartRestorePoint(ctx context.Context, req service.PointRequest, trigger string, scheduleID int64, actor string) (task.Task, error)
+	RestorePoints(ctx context.Context, limit int, cursor string) (service.Page[map[string]any], error)
+	RestorePoint(ctx context.Context, id int64) (map[string]any, error)
+	StartCatalogRebuild(ctx context.Context, repositoryID *int64, actor string) (task.Task, error)
 }
 
 func (s *Server) backupHandlers() map[string]handlerFunc {
@@ -66,6 +72,12 @@ func (s *Server) backupHandlers() map[string]handlerFunc {
 		"getBackupSchedule":      s.getBackupSchedule,
 		"updateBackupSchedule":   s.updateBackupSchedule,
 		"deleteBackupSchedule":   s.deleteBackupSchedule,
+		"listBackupRuns":         s.listBackupRuns,
+		"getBackupRun":           s.getBackupRun,
+		"createRestorePoint":     s.createRestorePoint,
+		"listRestorePoints":      s.listRestorePoints,
+		"getRestorePoint":        s.getRestorePoint,
+		"rebuildBackupCatalog":   s.rebuildBackupCatalog,
 	}
 }
 
@@ -480,5 +492,115 @@ func (s *Server) deleteBackupSchedule(c *call, w http.ResponseWriter, r *http.Re
 	}
 	c.addDetails(map[string]any{"scheduleId": id})
 	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+func (s *Server) listBackupRuns(_ *call, w http.ResponseWriter, r *http.Request) error {
+	b, err := s.needBackup()
+	if err != nil {
+		return err
+	}
+	pp := newParams(r)
+	pg := pp.page()
+	if p := pp.err(); p != nil {
+		return p
+	}
+	out, err := b.Runs(r.Context(), pg.Limit, pg.Cursor)
+	if err != nil {
+		return backupProblem(err)
+	}
+	s.writeJSON(w, r, http.StatusOK, out)
+	return nil
+}
+
+func (s *Server) getBackupRun(_ *call, w http.ResponseWriter, r *http.Request) error {
+	b, err := s.needBackup()
+	if err != nil {
+		return err
+	}
+	pp := newParams(r)
+	id := pp.pathInt64("runId")
+	if p := pp.err(); p != nil {
+		return p
+	}
+	out, err := b.Run(r.Context(), id)
+	if err != nil {
+		return backupProblem(err)
+	}
+	s.writeJSON(w, r, http.StatusOK, out)
+	return nil
+}
+
+func (s *Server) listRestorePoints(_ *call, w http.ResponseWriter, r *http.Request) error {
+	b, err := s.needBackup()
+	if err != nil {
+		return err
+	}
+	pp := newParams(r)
+	pg := pp.page()
+	if p := pp.err(); p != nil {
+		return p
+	}
+	out, err := b.RestorePoints(r.Context(), pg.Limit, pg.Cursor)
+	if err != nil {
+		return backupProblem(err)
+	}
+	s.writeJSON(w, r, http.StatusOK, out)
+	return nil
+}
+
+func (s *Server) getRestorePoint(_ *call, w http.ResponseWriter, r *http.Request) error {
+	b, err := s.needBackup()
+	if err != nil {
+		return err
+	}
+	pp := newParams(r)
+	id := pp.pathInt64("restorePointId")
+	if p := pp.err(); p != nil {
+		return p
+	}
+	out, err := b.RestorePoint(r.Context(), id)
+	if err != nil {
+		return backupProblem(err)
+	}
+	s.writeJSON(w, r, http.StatusOK, out)
+	return nil
+}
+
+func (s *Server) createRestorePoint(c *call, w http.ResponseWriter, r *http.Request) error {
+	b, err := s.needBackup()
+	if err != nil {
+		return err
+	}
+	var req service.PointRequest
+	if err := s.bodyClosed(w, r, &req); err != nil {
+		return err
+	}
+	c.addDetails(map[string]any{"repositoryId": req.RepositoryID})
+	t, err := b.StartRestorePoint(r.Context(), req, "manual", 0, c.session.Username)
+	if err != nil {
+		return backupProblem(err)
+	}
+	c.addDetails(map[string]any{"repositoryId": req.RepositoryID, "taskId": t.ID})
+	s.accepted(w, r, t)
+	return nil
+}
+
+func (s *Server) rebuildBackupCatalog(c *call, w http.ResponseWriter, r *http.Request) error {
+	b, err := s.needBackup()
+	if err != nil {
+		return err
+	}
+	var req service.PointRequest
+	if err := s.bodyClosed(w, r, &req); err != nil {
+		return err
+	}
+	c.addDetails(map[string]any{"repositoryId": req.RepositoryID})
+	t, err := b.StartCatalogRebuild(r.Context(), req.RepositoryID, c.session.Username)
+	if err != nil {
+		return backupProblem(err)
+	}
+	c.addDetails(map[string]any{"repositoryId": req.RepositoryID, "taskId": t.ID})
+	s.accepted(w, r, t)
 	return nil
 }

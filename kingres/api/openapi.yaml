@@ -1601,6 +1601,29 @@ paths:
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
   /backup/runs:
+    get:
+      operationId: listBackupRuns
+      summary: List the backup runs
+      description: |
+        Added in 0.42.0 (phase 22). The runs, newest first, with the outcome of every group, the restore points around each run and the report of the control files. 409 `backup_disabled` while the feature is off.
+      tags: [Backup]
+      x-required-role: kingres_readonly
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: A page of runs.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BackupRunPage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
     post:
       operationId: startBackupRun
       summary: Start a backup run
@@ -1765,6 +1788,127 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /backup/runs/{runId}:
+    parameters:
+      - name: runId
+        in: path
+        required: true
+        description: Identifier of the run.
+        schema: { type: integer, format: int64 }
+    get:
+      operationId: getBackupRun
+      summary: Read one backup run
+      description: |
+        Added in 0.42.0 (phase 22). One run with the outcome of every group (`totals.groups`), the restore point taken before it and after it (`totals.restorePointBefore`, `totals.restorePointAfter`; a run whose point could not be taken goes on and says so, and a backup without a point after it is not usable as the base of a cluster restore), what was swept from the repository, and the report of the control files of each server (`controlFiles`, when `backup.controlFilesEnabled` is on: what was included, what was left out and why). 404 `not_found`; 409 `backup_disabled` while the feature is off.
+      tags: [Backup]
+      x-required-role: kingres_readonly
+      responses:
+        '200':
+          description: The run.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BackupRun' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /backup/restore-points:
+    get:
+      operationId: listRestorePoints
+      summary: List the restore points
+      description: |
+        Added in 0.42.0 (phase 22). The coordinated restore points of the cluster, newest first: the time, the node and the LSN of every primary, the bucket moves that were under way, the prepared transactions at that moment, and whether the WAL that holds each point has arrived in the repository (a point is usable only when it has). 409 `backup_disabled` while the feature is off.
+      tags: [Backup]
+      x-required-role: kingres_readonly
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: A page of restore points.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RestorePointPage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+    post:
+      operationId: createRestorePoint
+      summary: Take a restore point
+      description: |
+        Added in 0.42.0 (phase 22). Starts the task `backup.restorepoint` (subject type `cluster`, id `backup-restorepoint`): `kingres.create_restore_point` on the primary of the map group, with the barrier of the distributed commits held for at most `restorePoints.barrierBudgetSeconds` and capped per minute across every caller (`barrier.capSecondsPerMinute`), then a switch of the WAL on every primary and the wait until the segment that holds the point is in the repository. The point is recorded in the repository and in the catalogue only when every primary answered and its WAL has arrived. The task fails with the code `moves_switching` when a bucket move stayed in its switch for `restorePoints.waitForMovesSeconds`, `barrier_gate` when the gate stayed busy, `point_incomplete`, `point_not_archived` or `no_sharding`. A restore point gives way to a failover, a server operation, a configuration task and a rebalance and never refuses one of them. 409 `backup_disabled`, 409 `operation_in_progress`, 409 `repository_unreachable`.
+      tags: [Backup]
+      x-required-role: kingres_ops
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BackupRestorePointRequest' }
+      responses:
+        '202': { $ref: '#/components/responses/AcceptedTask' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /backup/restore-points/{restorePointId}:
+    parameters:
+      - name: restorePointId
+        in: path
+        required: true
+        description: Identifier of the restore point.
+        schema: { type: integer, format: int64 }
+    get:
+      operationId: getRestorePoint
+      summary: Read one restore point
+      description: |
+        Added in 0.42.0 (phase 22). One restore point. 404 `not_found`; 409 `backup_disabled` while the feature is off.
+      tags: [Backup]
+      x-required-role: kingres_readonly
+      responses:
+        '200':
+          description: The restore point.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RestorePoint' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /backup/catalog/rebuild:
+    post:
+      operationId: rebuildBackupCatalog
+      summary: Fill the catalogue again from a repository
+      description: |
+        Added in 0.42.0 (phase 22). Starts the task `backup.catalog.rebuild` (subject type `cluster`, id `backup-catalog`): the lineages, the backups and the restore points of the catalogue are read again from the repository, which is the truth (the rows are only a cache of it). A backup or a point that the rows have and the repository no longer has is marked `expired`. It stops and changes no instance, and is never refused by another task. 409 `backup_disabled`, 409 `repository_unreachable`.
+      tags: [Backup]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BackupRestorePointRequest' }
+      responses:
+        '202': { $ref: '#/components/responses/AcceptedTask' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
         '409': { $ref: '#/components/responses/Conflict' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
@@ -12250,6 +12394,8 @@ components:
         - backup.expire
         - backup.repository.probe
         - backup.verify
+        - backup.restorepoint
+        - backup.catalog.rebuild
     TaskStep:
       type: object
       description: One step of a task.
@@ -13575,6 +13721,8 @@ components:
         - createBackupSchedule
         - updateBackupSchedule
         - deleteBackupSchedule
+        - createRestorePoint
+        - rebuildBackupCatalog
 
         - configureApproximateAggregates
         - setTableStorage
@@ -16700,6 +16848,77 @@ components:
       required: [items, nextCursor]
       properties:
         items: { type: array, items: { $ref: '#/components/schemas/BackupSchedule' } }
+        nextCursor: { $ref: '#/components/schemas/NextCursor' }
+    BackupRestorePointRequest:
+      type: object
+      description: Added in 0.42.0. The repository a restore point or a rebuild works on.
+      additionalProperties: false
+      properties:
+        repositoryId: { type: integer, format: int64, description: 'The default repository when left out.' }
+    RestorePointNode:
+      type: object
+      description: Added in 0.42.0. The restore point of one primary.
+      required: [nodeId, groupId, restoreLsn, timeline, walArrived]
+      properties:
+        nodeId: { type: integer }
+        groupId: { type: integer }
+        restoreLsn: { type: string, description: 'PostgreSQL X/Y form.' }
+        timeline: { type: integer }
+        walArrived: { type: boolean, description: 'The segment that holds the point is in the repository.' }
+    RestorePoint:
+      type: object
+      description: Added in 0.42.0. A coordinated restore point (kingres.create_restore_point).
+      required: [id, name, takenAt, trigger, state]
+      properties:
+        id: { type: integer, format: int64 }
+        name: { type: string }
+        takenAt: { type: string, format: date-time }
+        trigger: { type: string, description: 'manual, schedule, beforeRun or afterRun.' }
+        scheduleId: { type: [integer, 'null'], format: int64 }
+        mapVersion: { type: [integer, 'null'], format: int64 }
+        nodes: { type: [array, 'null'], items: { $ref: '#/components/schemas/RestorePointNode' } }
+        moves:
+          type: [array, 'null']
+          description: 'The bucket moves that were not over at the point, with their phase.'
+          items:
+            type: object
+            required: [id, phase]
+            properties:
+              id: { type: integer, format: int64 }
+              phase: { type: string }
+        prepared: { type: [object, 'null'], additionalProperties: { type: integer }, description: 'The prepared transactions per node at the point.' }
+        state: { type: string, enum: [taken, failed, expired] }
+        repositoryId: { type: [integer, 'null'], format: int64 }
+    RestorePointPage:
+      type: object
+      description: Added in 0.42.0. A page of restore points.
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/RestorePoint' } }
+        nextCursor: { $ref: '#/components/schemas/NextCursor' }
+    BackupRun:
+      type: object
+      description: Added in 0.42.0. A backup run over the groups of the cluster.
+      required: [id, trigger, kind, repositoryId, state, startedAt]
+      properties:
+        id: { type: integer, format: int64 }
+        taskId: { type: [integer, 'null'], format: int64 }
+        trigger: { type: string, enum: [manual, schedule] }
+        scheduleId: { type: [integer, 'null'], format: int64 }
+        kind: { $ref: '#/components/schemas/BackupKind' }
+        repositoryId: { type: integer, format: int64 }
+        restorePointId: { type: [integer, 'null'], format: int64, description: 'The restore point taken after the run, when there is one.' }
+        state: { type: string, enum: [running, complete, partial, failed, canceled] }
+        startedAt: { type: string, format: date-time }
+        finishedAt: { type: [string, 'null'], format: date-time }
+        totals: { type: [object, 'null'], additionalProperties: true, description: 'groups (the outcome of each group), restorePointBefore, restorePointAfter, swept, complete, failed.' }
+        controlFiles: { type: [object, 'null'], additionalProperties: true, description: 'By server: what the control files included and left out, and why.' }
+    BackupRunPage:
+      type: object
+      description: Added in 0.42.0. A page of backup runs.
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/BackupRun' } }
         nextCursor: { $ref: '#/components/schemas/NextCursor' }
     AlertPage:
       type: object

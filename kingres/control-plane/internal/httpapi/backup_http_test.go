@@ -24,6 +24,7 @@ type fakeBackup struct {
 	taskFake
 	scheduleFake
 	tooShort bool
+	pointsFake
 }
 
 func (f *fakeBackup) off() error {
