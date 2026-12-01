@@ -18,7 +18,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -116,7 +115,7 @@ const startAttempts = 5
 // the instance is created. Nil in every other test.
 var afterPortChosen func(port int)
 
-// portClash is a failed start whose server log names a bind failure on the TCP port.
+// portClash is a failed start that instance.IsPortInUse recognised: the server log names a bind failure on the TCP port.
 type portClash struct{ error }
 
 func (e portClash) Unwrap() error { return e.error }
@@ -124,28 +123,6 @@ func (e portClash) Unwrap() error { return e.error }
 func isPortClash(err error) bool {
 	var pc portClash
 	return errors.As(err, &pc)
-}
-
-// bindFailureInLogs reports whether a log file of the data directory shows that a TCP port could not be bound
-// because it was taken. The startup log of pg_ctl is not enough: the test instances run the logging collector, which
-// takes the messages of the postmaster before it binds, so the reason is in the files of the log directory. A
-// failure on the Unix-domain socket and every other failure is not a clash.
-func bindFailureInLogs(dataDir string) bool {
-	files, _ := filepath.Glob(filepath.Join(dataDir, "log", "*"))
-	files = append(files, filepath.Join(dataDir, "kingres-startup.log"))
-	for _, f := range files {
-		b, err := os.ReadFile(f) //nolint:gosec // a log of the test instance
-		if err != nil {
-			continue
-		}
-		for _, line := range strings.Split(string(b), "\n") {
-			if (strings.Contains(line, "could not bind IPv4 address") || strings.Contains(line, "could not bind IPv6 address")) &&
-				strings.Contains(line, "Address already in use") {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // retryOnClash runs attempt up to n times, as long as it fails with a port clash; any other error ends it at once.
@@ -207,7 +184,7 @@ func create(t testing.TB, hba []instance.HBARule, replication, cleanup bool) *In
 			}
 		}
 		if err := mgr.Start(ctx, 1); err != nil {
-			clash := instance.IsPortInUse(err) || bindFailureInLogs(filepath.Join(root, "1", "pgdata"))
+			clash := instance.IsPortInUse(err) // reads the startup log and the log directory of the instance
 			_ = os.RemoveAll(root)
 			if clash {
 				t.Logf("the port %d was taken between the check and the start; trying another: %v", cand.Port, err)

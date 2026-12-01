@@ -7,8 +7,6 @@ import (
 	"context"
 	"errors"
 	"net"
-	"os"
-	"path/filepath"
 	"strconv"
 	"testing"
 )
@@ -76,35 +74,5 @@ func TestStartSurvivesAPortTakenAfterTheCheck(t *testing.T) {
 	var one int
 	if err := c.QueryRow(context.Background(), "SELECT 1").Scan(&one); err != nil || one != 1 {
 		t.Fatalf("the instance on port %d does not answer: %v", in.Port, err)
-	}
-}
-
-// TestBindFailureInLogs: only a TCP bind failure with "Address already in use" is a clash; a Unix-socket failure
-// and an unrelated failure are not.
-func TestBindFailureInLogs(t *testing.T) {
-	cases := map[string]struct {
-		text string
-		want bool
-	}{
-		"ipv4":   {"LOG:  could not bind IPv4 address \"127.0.0.1\": Address already in use\nFATAL:  could not create any TCP/IP sockets\n", true},
-		"ipv6":   {"LOG:  could not bind IPv6 address \"::1\": Address already in use\n", true},
-		"unix":   {"LOG:  could not bind Unix address \"/x/.s.PGSQL.5\": Address already in use\n", false},
-		"other":  {"FATAL:  data directory has invalid permissions\n", false},
-		"denied": {"LOG:  could not bind IPv4 address \"127.0.0.1\": Permission denied\n", false},
-	}
-	for name, c := range cases {
-		dir := t.TempDir()
-		if err := os.MkdirAll(filepath.Join(dir, "log"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "log", "postgresql-Mon.log"), []byte(c.text), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if got := bindFailureInLogs(dir); got != c.want {
-			t.Errorf("%s: %v, want %v", name, got, c.want)
-		}
-	}
-	if bindFailureInLogs(t.TempDir()) {
-		t.Error("an empty data directory is no clash")
 	}
 }
