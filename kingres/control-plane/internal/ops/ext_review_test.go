@@ -387,6 +387,9 @@ func TestP3DigestsAreCachedAndReadsAreThrottled(t *testing.T) {
 			digestReads.Add(1)
 			return `{"$extdir/x/x.so": "` + dGood + `"}`, nil
 		}
+		if strings.Contains(sql, "WHERE name IN (") {
+			return `{}`, nil
+		}
 		return `{"major":18,"available":{},"installed":{},"preload":"","configured":null,"pending":false}`, nil
 	}
 	rd := pgExtReader{o: o}
@@ -413,6 +416,9 @@ func TestP3DigestsAreCachedAndReadsAreThrottled(t *testing.T) {
 				return "", errors.New("down")
 			}
 			return `{"$extdir/x/x.so": null}`, nil
+		}
+		if strings.Contains(sql, "WHERE name IN (") {
+			return `{}`, nil
 		}
 		return `{"major":18,"available":{},"installed":{},"preload":"","configured":null,"pending":false}`, nil
 	}

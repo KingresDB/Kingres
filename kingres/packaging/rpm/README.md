@@ -89,10 +89,10 @@ extensions (`-std=gnu17` in `extbuild/abi.go`: the debug information names `bool
 | Provides | `kingres`, `kingres-pg-major = 18` | `kingres`, `kingres-pg-major = 19` |
 | Conflicts with | `kingres-pg19` | `kingres-pg18` |
 
-`<version>` is `kingres_version` of `meson.build` (`0.2.0`; a `-` in it becomes `~`, so `0.2.0-rc1` is
-`0.2.0~rc1` and sorts before `0.2.0`); `<revision>` is the RPM release number (1 for the first build of a
+`<version>` is `kingres_version` of `meson.build` (`0.2.1`; a `-` in it becomes `~`, so `0.2.1-rc1` is
+`0.2.1~rc1` and sorts before `0.2.1`); `<revision>` is the RPM release number (1 for the first build of a
 version, `--revision N`), followed by the dist tag of the target (`.el9`, `.el10`, `.fc44`, `.fc45`). The package of one target is
-not an upgrade of another target's package for `dnf` by design: `kingres-pg18-0.2.0-1.el9` and `kingres-pg18-0.2.0-1.fc45` are
+not an upgrade of another target's package for `dnf` by design: `kingres-pg18-0.2.1-1.el9` and `kingres-pg18-0.2.1-1.fc45` are
 the same version of the same name, and a machine takes the file made for its own system.
 
 **Why the major is in the name and not in the version.** The Debian package is one name with `+pg18` or
@@ -111,7 +111,7 @@ the packages).
 ## Building
 
 ```
-kingres/packaging/rpm/build-rpm.sh --rev kingres-18 --out ~/out18                      # el9: kingres-pg18-0.2.0-1.el9.x86_64.rpm
+kingres/packaging/rpm/build-rpm.sh --rev kingres-18 --out ~/out18                      # el9: kingres-pg18-0.2.1-1.el9.x86_64.rpm
 kingres/packaging/rpm/build-rpm.sh --rev kingres-18 --target el10 --out ~/out18-el10   # ...-1.el10.x86_64.rpm
 kingres/packaging/rpm/build-rpm.sh --rev kingres-19 --target fc45 --out ~/out19-fc45 --revision 2
 kingres/packaging/rpm/build-rpm.sh --rev kingres-18 --list-targets                     # el9 el10 fc44 fc45
@@ -261,9 +261,8 @@ changelog are identical, only `kingresd`, `kingres-watchdog` (the commit is stam
 
 
 ### The bundled extensions in the RPMs
-**2026-11-29: pg_cron is not in the RPMs of release 0.2.0.** The sets and the test numbers below were made while the bundled list was pgvector, pg_cron and pgaudit; the owner took pg_cron out of 0.2.0 because it cannot be switched on through the control plane yet (it is a refused entry of the registry for this release, planned to return). Its digest lines are gone from the registry, `test-rpm.sh` checks that no pg_cron file is in the package, and the numbers below that say "the three" are the record of the earlier runs; the package matrix of the release is rebuilt and tested on the final commit.
 
-pgvector 0.8.7 and pgaudit (18.1 for PostgreSQL 18, 19.0 for 19) are in every RPM of the four targets, as in the Debian package and the image. How the sets were made
+pgvector 0.8.7, pg_cron 1.6.8 and pgaudit (18.1 for PostgreSQL 18, 19.0 for 19) are in every RPM of the four targets, as in the Debian package and the image. How the sets were made
 (2026-11-29, per target and major): a discovery build in the target's pinned builder (`KINGRES_PLATFORM=<target> KINGRES_EXT_ALLOW_UNPINNED=1 build-rpm.sh`, the extensions built and
 tested as the unprivileged user `kingres-ext`), the digests of the files read from that package with `extbuild files -platform <target>` and written with `extbuild registry`, the
 Go and C registry files regenerated, and a second build **without** the variable, which passed the registry check ("the staged extensions are what the registry says") on all
@@ -277,7 +276,7 @@ eight (target, major) pairs. The packages carry the files below `/opt/kingres/ex
 | fc44 | 415 passed, 0 failed, 5 known | 415 passed, 0 failed, 5 known | the same |
 | fc45 | 415 passed, 0 failed, 5 known | 418 passed, 0 failed, 5 known | the same |
 
-**The preload change.** `test-rpm.sh` requires that the preload change of pgaudit through the API (`PUT /cluster/preload` with a restart) ends `done`, that the server preloads the library, that the plan of pgaudit no longer says the library is not preloaded, and that the task that puts the list back ends `done`. The results of `test-rpm.sh` for every target and major are in the record of the final checks of release 0.2.0 (`docs/dev/releases.md`); the runs recorded above are those of earlier trees. The libraries themselves load: `check-bundled.sh` starts a server of the installed package with pgaudit and pg_cron preloaded and uses them.
+**The preload change.** `test-rpm.sh` requires that the preload change of pgaudit and pg_cron through the API (`PUT /cluster/preload` with a restart) ends `done`, that the server preloads both libraries, that the plan of pgaudit no longer says the library is not preloaded, and that the task that puts the list back ends `done`. The results of `test-rpm.sh` for every target and major are in the record of the final checks of release 0.2.0 (`docs/dev/releases.md`); the runs recorded above are those of earlier trees. The libraries themselves load: `check-bundled.sh` starts a server of the installed package with pgaudit and pg_cron preloaded and uses them.
 
 **Are the digests reproducible?** Within one builder, yes: the discovery build and the pinned build of every target and major gave the same files (the registry check passed), and the
 two majors of one day agree. `check-reproducible.sh` (two builds without the Docker cache) on el9: PostgreSQL 18, commit `15415dcdfb`: the two packages are IDENTICAL (SHA-256 `5e8c4b834c5e33cb06b9a2aa8d50596e06f793c9bca1f6114acf3a6c95919414`), which includes the three extensions, so the digests held across two cold builds of one day. What is **not** pinned: the dnf packages of the builder
@@ -299,7 +298,7 @@ The spec and `make-rpm.sh` take in two further parts of the product.
   `build/man-pages.sh` writes its manual page `kingres-cli(1)`; `make-rpm.sh` links the binary into `/usr/bin` and lists the binary
   and the page ("HOOK: kingres-cli" in `make-rpm.sh`), as the Debian package does. If the project prefers a package of its own,
   the same place says how to take it out.
-- **Third-party extensions** (pgvector, pgaudit) are part of this package, not packages of their own (ADR 0029; the Debian
+- **Third-party extensions** (pgvector, pg_cron, pgaudit) are part of this package, not packages of their own (ADR 0029; the Debian
   package and the image carry them the same way). `build.sh` builds them against the staged `pg_config` of the target, in the builder
   of that target, as the unprivileged user `kingres-ext`; the files are in `/opt/kingres/extensions/<project>/` with links in
   `/opt/kingres/lib/postgresql` and `/opt/kingres/share/postgresql/extension`, and `/usr/share/doc/kingres/extensions/<project>/` has

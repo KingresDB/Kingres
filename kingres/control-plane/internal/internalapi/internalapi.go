@@ -108,11 +108,12 @@ var Calls = map[string]Policy{
 	"POST /pki/install":       LeaderOrJoining,
 	"POST /peers":             LeaderOrJoining,
 	// A server that started asks the others to look up its address again (K21-C3, only used on Kubernetes).
-	"POST /peers/refresh": AnyPeer,
-	"POST /globals/apply": LeaderOrJoining,
-	"POST /node/finish":   LeaderOrJoining,
-	"POST /node/reset":    LeaderOrJoining,
-	"POST /apply":         LeaderOnly,
+	"POST /peers/refresh":     AnyPeer,
+	"POST /globals/apply":     LeaderOrJoining,
+	"POST /node/finish":       LeaderOrJoining,
+	"POST /node/reset":        LeaderOrJoining,
+	"POST /apply":             LeaderOnly,
+	"POST /preload/instances": LeaderOnly,
 
 	// Certificate renewal: a server asks the manager leader, which holds the CA, for a
 	// new certificate for itself; the leader asks a server for a certificate
@@ -222,7 +223,7 @@ var handled = map[string]bool{
 	"POST /leave-cluster": true, "POST /leave-status": true,
 	"POST /add-server": true, "GET /instance/status": true, "POST /instance/create": true, "POST /instance/start": true,
 	"POST /instance/stop": true, "POST /instance/remove": true, "POST /instance/trust": true, "POST /pki/install": true,
-	"POST /peers/refresh": true, "POST /peers": true, "POST /globals/apply": true, "POST /node/finish": true, "POST /node/reset": true, "POST /apply": true,
+	"POST /peers/refresh": true, "POST /peers": true, "POST /globals/apply": true, "POST /node/finish": true, "POST /node/reset": true, "POST /apply": true, "POST /preload/instances": true,
 	"POST /pki/renew": true, "GET /pki/csr": true,
 	"POST /pki/escrow/offer": true, "POST /pki/escrow/store": true, "POST /pki/escrow/drop": true,
 	"POST /heartbeat": true, "POST /lease/grant": true, "GET /lease/state": true, "POST /standby/plan": true,

@@ -2481,6 +2481,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/tasks/{taskId}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Task identifier. */
+                taskId: components["parameters"]["TaskId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resume a paused task
+         * @description Added in 0.37.0. Resumes a `paused` task of kind `preload.update`: it runs again from the step where it paused (every step of it can be run again). That task pauses when a failover or an instance task is unfinished, when a standby that is being copied outlasts the wait of its last step (30 minutes), and when its last step meets an instance that an operator stopped on purpose or a server whose service is being stopped (it names the instance; start the instance, or leave it stopped and cancel the task). The audit event is `resumeTask`. Returns 409 `operation_in_progress` for a task that is not paused or whose exclusion is still held by another task, and 422 `unsupported_operation` for another kind (a drain or a rebalance has its own request, a database import goes on when its request is repeated). A paused task can also be ended with `cancelTask` and the same request made again.
+         */
+        post: operations["resumeTask"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/cluster-roles": {
         parameters: {
             query?: never;
@@ -2883,7 +2906,7 @@ export interface paths {
          *     `validation_failed` (a value that is not valid for its parameter; `errors[]` names the change) and 422
          *     `config_parameter_managed`, `config_parameter_refused`, `config_level_not_allowed` and `config_value_below_floor`;
          *     404 `not_found` for an unknown server group, server or database; 409 `config_change_superseded` when `expectedRevision` is older than a change of a value the request changes (0.16.0); 409 `operation_in_progress` while another
-         *     configuration task runs. Nothing is written before every change has passed. A stored value can always be removed (`value: null`), also when its parameter has become managed or refused since it was set (0.16.0). The audit event has the checked changes with the old and the normalized new value, the servers and the task id; a refused request is audited with the names and levels only, never a value.
+         *     configuration task runs. **Settings of an extension that PostgreSQL hides from ordinary users** (pg_cron marks `cron.use_background_workers`, `cron.max_running_jobs` and `cron.database_name` superuser-only) are refused (`config_parameter_refused`) like every hidden parameter, except those that a supported, bundled entry of the extension registry names in its required settings (`listExtensionCatalog`): those can be set at the cluster level only (any other level is `config_level_not_allowed`), only to a value that the rule of the entry accepts (`validation_failed` otherwise: `cron.use_background_workers` on, `cron.max_running_jobs` at most 4, `cron.database_name` a user database that has sharding on), and they need a restart (`pendingRestart`). A parameter of a library exists only after the library is preloaded and the servers were restarted for it (404 `config_parameter_unknown` before). Nothing is written before every change has passed. A stored value can always be removed (`value: null`), also when its parameter has become managed or refused since it was set (0.16.0). The audit event has the checked changes with the old and the normalized new value, the servers and the task id; a refused request is audited with the names and levels only, never a value.
          */
         post: operations["applyConfigChange"];
         delete?: never;
@@ -3239,7 +3262,7 @@ export interface paths {
         get: operations["getPreloadLibraries"];
         /**
          * Set the extra preload libraries of the cluster
-         * @description Added in 0.35.0. Starts the task `preload.update` (subject type `cluster`, id `preload`). `libraries` is the complete list of extra libraries (the fixed head is never sent). Steps: `Check the libraries on server <id>` (the file in `pkglibdir`, its digest against the registry, a scratch instance started with the new list, the settings the library needs), `Write the list on server <id>` (atomic; the list is the same when it is written again, and a write that fails puts the previous list back on every server with `preload_rolled_back`), `Record the list`, then with `restart` true `Restart instance <n> (<role>) on server <id>` in the safe order, and `Read back`. Nothing is written until every server answers ok. The order of a restart is **standbys first, then primaries, the map group last** when a library is added, and **primaries first, then standbys** when one is removed; one server at a time per group; an instance that does not come back (a standby must stream again, a primary must have its standbys back) gets the previous list and the task ends with the code `preload_rolled_back` naming it; an instance whose role changed since the task was made (a failover) is not restarted, the task rolls back. A server that joins the cluster gets the cluster's list before its instance is created. `restart` false writes the lists and leaves the restart to `restartPendingInstances` or to a later call; `acknowledgeDowntime` must be true with `restart` true. 400 `validation_failed` for a name that is not a registry library, a duplicate or a fixed library; 409 `extension_has_dependents` when a removed library is needed by an extension installed in any database (`reasons` has one entry for each extension and database, with the extension and the databases as the `object`); 409 `server_requirement_missing` with the server when a check fails; 409 `operation_in_progress` while a configuration or preload task runs.
+         * @description Added in 0.35.0. Starts the task `preload.update` (subject type `cluster`, id `preload`). `libraries` is the complete list of extra libraries (the fixed head is never sent). Steps: `Check the libraries on server <id>` (the file in `pkglibdir`, its digest against the registry, a scratch instance started with the new list, the settings the library needs), `Write the list on server <id>` (atomic; the list is the same when it is written again, and a write that fails puts the previous list back on every server with `preload_rolled_back`), `Record the list`, then with `restart` true `Restart instance <n> (<role>) on server <id>` in the safe order, and `Read back`. Nothing is written until every server answers ok. The order of a restart is **standbys first, then primaries, the map group last** when a library is added, and **primaries first, then standbys** when one is removed; one server at a time per group; an instance that does not come back (a standby must stream again, a primary must have its standbys back) gets the previous list and the task ends with the code `preload_rolled_back` naming it; an instance whose role changed since the task was made (a failover) is not restarted, the task rolls back. A server that joins the cluster gets the cluster's list before its instance is created. `restart` false writes the lists and leaves the restart to `restartPendingInstances` or to a later call; `acknowledgeDowntime` must be true with `restart` true. 400 `validation_failed` for a name that is not a registry library, a duplicate or a fixed library; 409 `extension_has_dependents` when a removed library is needed by an extension installed in any database (`reasons` has one entry for each extension and database, with the extension and the databases as the `object`); 409 `server_requirement_missing` with the server when a check fails; 409 `operation_in_progress` while a configuration or preload task runs, and (0.37.0) while a standby is being created or rebuilt (the problem names the instance, the group and the server: change the list when it streams). The step `Read back` (0.37.0) covers EVERY instance of every server, the catalogue and the standby records included, not only the primary instance: an instance that runs another list than the new one is restarted (standbys first when a library is added), a standby that is still being copied is waited for (up to 30 minutes), and when the wait is over the task is paused naming the instance (the list is written and recorded everywhere; when the copy has finished, resume the task with `resumeTask` or cancel it and send the same request again). A server whose instance directory has no managed configuration yet (a copy in progress) is skipped by the write, never an error.
          */
         put: operations["setPreloadLibraries"];
         post?: never;
@@ -3411,6 +3434,7 @@ export interface paths {
          * Start a ledger verification
          * @description Starts `kingres.ledger_verify` as a task: recomputes block, Merkle and row hashes and compares
          *     them with a digest. The task's `subject` is the verification (`type` is `ledgerVerification`).
+         *     The check `anchors` of `checks` is implemented since 0.36.0: its result is a report with evidence (`listLedgerCheckReports`, `taskId` of the task); a difference fails the task, a missing input is `incomplete`.
          *     Returns 409 when a verification of this database is already running.
          */
         post: operations["startLedgerVerification"];
@@ -3729,6 +3753,137 @@ export interface paths {
          *     Whether publication is enabled, the listener (address, TLS, running), every published log with its size, state and last checkpoint time, and the last checks. Nothing is published before the collector exists; until then `logs` is empty.
          */
         get: operations["getLedgerPublication"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ledger/publication/audit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the state of the scheduled audit of the ledger publication
+         * @description Added in 0.36.0 (phase 18). The manager leader re-reads the published logs of every database with a ledger on a schedule (tiles, entry bundles, stored checkpoints and their signatures) and
+         *     compares them with the database's own chain, block by block from block 0, in passes of bounded work. This answer says whether the audit is on, its interval, whether a run was requested, when the
+         *     next one is due, and for every database the state of its cycle, the result of the last complete cycle (`lastReportId` names its report, see `getLedgerCheckReport`) and how many logs are
+         *     altered (unacknowledged), behind or unreadable now. The alerts `ledgerPublicationAltered` (`critical`, sticky until acknowledged), `ledgerPublicationBehind` (`warning`) and `ledgerPublicationUnreadable` (`warning`, `critical` after three
+         *     cycles in a row) follow these findings. The state is the leader's, so a request to another server is answered by the leader.
+         */
+        get: operations["getLedgerPublicationAudit"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Change the settings of the scheduled audit
+         * @description Added in 0.36.0. Every member is optional; a member that is absent is left as it is. `intervalSeconds` is 300 (5 minutes) to 604800 (7 days), default 86400; a value outside the range is 400
+         *     `validation_failed`. Switching the audit off stops new cycles; the alerts that are open stay until a later audit finds the log intact. The answer is the audit after the change.
+         */
+        patch: operations["updateLedgerPublicationAudit"];
+        trace?: never;
+    };
+    "/ledger/publication/audit/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Audit the publication now
+         * @description Added in 0.36.0. Asks the leader to start a cycle of the audit for every database with a published ledger without waiting for the interval, even when the scheduled audit is off. The cycle runs in
+         *     passes of bounded work and ends with a report (`listLedgerCheckReports`, kind `publication`, source `requested`); the answer is 200 with the audit as it is now (`runRequestedAt` is set),
+         *     and there is no task. The task of a verification with the check `publication` is the older, synchronous audit of the stored logs.
+         */
+        post: operations["runLedgerPublicationAudit"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/databases/{databaseName}/ledger/publication/audit/acknowledge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Database name. */
+                databaseName: components["parameters"]["DatabaseName"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Acknowledge an altered finding of the audit of the publication
+         * @description Added in 0.36.0. An `altered` finding of the audit (`ledgerPublicationAltered`, critical) is sticky: it stays, and so does the alert, whatever a later audit finds (clean,
+         *     unreadable or behind), until an administrator acknowledges it here. The acknowledgement clears the unacknowledged findings of the logs of the database and resets their
+         *     high-water marks, so the next audit (asked for at once) takes the publication as it is now for the baseline; it repairs nothing and hides nothing: the operation is audited by
+         *     its id with the reason, and the earlier reports stay. Use it after the cause is known (a restore, a repair), never to silence an alert whose cause is not. 409 `conflict`
+         *     when no log of the database has such a finding; 404 for an unknown database; 400 `validation_failed` for a reason that is empty or longer than 200 characters.
+         */
+        post: operations["acknowledgeLedgerPublicationAlteration"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/databases/{databaseName}/ledger/check-reports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Database name. */
+                databaseName: components["parameters"]["DatabaseName"];
+            };
+            cookie?: never;
+        };
+        /**
+         * List the reports of the ledger checks
+         * @description Added in 0.36.0. The stored results of the checks of a database, newest first: the check `anchors` of a verification task (source `task`, `taskId` set) and the scheduled or requested audit of the
+         *     publication (kind `publication`). Each report carries its evidence: which checkpoint and which anchor were compared, what was checked and what was not. Filter with `kind` and `taskId`.
+         *     Cursor paging as for every large list: `limit` 1 to 500 (default 50). 404 for an unknown database.
+         */
+        get: operations["listLedgerCheckReports"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/databases/{databaseName}/ledger/check-reports/{reportId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Database name. */
+                databaseName: components["parameters"]["DatabaseName"];
+                /** @description Identifier of a check report. */
+                reportId: number;
+            };
+            cookie?: never;
+        };
+        /**
+         * Get a report of a ledger check
+         * @description Added in 0.36.0. One report with its document. For kind `anchors`, `anchors.items` has one entry per anchor record that was checked (and one per enabled target whose newest checkpoint is not
+         *     anchored yet), each with `result` `ok`, `failed` or `incomplete`, the problems with their stable codes, what was `checked` and what was `notChecked`. `incomplete` is never `ok`: an input that the
+         *     check needs was missing (the store could not be reached, no CA bundle, no Bitcoin header, an anchor that is not final). For kind `publication`, `publication.logs` has one entry per log with its
+         *     finding. `notProved` says what no result proves. 404 when the database or the report does not exist, or the report belongs to another database.
+         */
+        get: operations["getLedgerCheckReport"];
         put?: never;
         post?: never;
         delete?: never;
@@ -7541,14 +7696,14 @@ export interface components {
         FeatureName: "sharding" | "moves" | "timepart" | "columnar" | "ledger" | "sketch" | "pushdown";
         /**
          * @description Added in 0.35.0. `supported`: allowed on local, reference and distributed tables as its classes say. `localOnly`: allowed for local tables only.
-         *     `refused`: never installed by `kingresd` or by the sharding extension (the entry carries the reason and the SQLSTATE).
+         *     `refused`: never installed by `kingresd` or by the sharding extension (the entry carries the reason and the SQLSTATE). An entry is refused because it duplicates a function of KingresDB (`overlaps` names the component).
          * @enum {string}
          */
         ExtensionStatus: "supported" | "localOnly" | "refused";
         /**
          * @description Added in 0.35.0. How the extension interacts with sharding (the classes A to G of the design): `pureTypes` (types and functions only), `indexMethods` (index access methods),
          *     `preload` (needs `shared_preload_libraries`), `hooks` (planner, executor or utility hooks), `logicalDecoding`, `conflicting` (takes over ground that KingresDB uses), `workers` (background workers).
-         *     The strictest rule of an entry's classes applies to each use. `refused` (the registry policy of the project owner) is the class of an extension that duplicates a function of KingresDB; such an entry has no other class and its `reason` names the component it overlaps (`overlaps`).
+         *     The strictest rule of an entry's classes applies to each use. `refused` (the registry policy of the project owner) is the class of an extension that is never installed: it duplicates a function of KingresDB, and its `reason` names the component it overlaps (`overlaps`). Such an entry has no other class.
          * @enum {string}
          */
         ExtensionClass: "pureTypes" | "indexMethods" | "preload" | "hooks" | "logicalDecoding" | "conflicting" | "workers" | "refused";
@@ -7605,7 +7760,7 @@ export interface components {
             /** @description Further text for the page of the extension, optional. */
             notes?: string[];
             /**
-             * @description For a refused entry, the component of KingresDB that the extension duplicates (sharding, time partitioning, ledger, columnar storage, sketches, failover); null otherwise. An extension that duplicates a component is never added as supported.
+             * @description For a refused entry that duplicates a component of KingresDB, that component (sharding, time partitioning, ledger, columnar storage, sketches, failover); null otherwise. An extension that duplicates a component is never added as supported.
              * @enum {string|null}
              */
             overlaps: "sharding" | "timePartitioning" | "ledger" | "columnar" | "sketches" | "failover" | null;
@@ -7900,7 +8055,7 @@ export interface components {
             partial?: boolean;
             missingServers?: components["schemas"]["MissingServer"][];
         };
-        /** @description Added in 0.35.0. The preload list of one server. */
+        /** @description Added in 0.35.0; `instances` and the wider meaning of `differs` are 0.37.0. The preload list of one server. */
         PreloadServerState: {
             serverId: components["schemas"]["ServerId"];
             /** @description The list in the managed file of the server's primary instance. */
@@ -7909,8 +8064,33 @@ export interface components {
             running: string[];
             /** @description True when an instance of the server runs another list than the one in its file. */
             pendingRestart: boolean;
-            /** @description True when the configured list is not the cluster's effective list. */
+            /** @description True when the configured list of the server's primary instance is not the cluster's effective list, or (0.37.0) when ANY instance of the server, standbys and the instances of the other groups included, has or runs another list. */
             differs: boolean;
+            /** @description Added in 0.37.0. Every instance of the server, the ones that are behind first. A standby that is being copied is listed with the state `copying`. */
+            instances: components["schemas"]["PreloadInstanceState"][];
+        };
+        /** @description Added in 0.37.0. The preload list of one instance of a server. */
+        PreloadInstanceState: {
+            /**
+             * Format: int32
+             * @description The directory id of the instance on its server.
+             */
+            instanceId: number;
+            /** @enum {string} */
+            role: "primary" | "standby";
+            /** Format: int32 */
+            shardGroupId: number;
+            /**
+             * @description `copying` is a standby that is being created or rebuilt (or has no postmaster.pid yet); `unknown` is an instance of a server that cannot be read.
+             * @enum {string}
+             */
+            state: "running" | "stopped" | "copying" | "unknown";
+            /** @description The list in the managed file of the instance (empty while it is being copied). */
+            configured: string[];
+            /** @description `shared_preload_libraries` as the instance runs it; null when it does not run or cannot be read. */
+            running: string[] | null;
+            /** @description True when the list it runs is not the one in its file. */
+            pendingRestart: boolean;
         };
         /** @description Added in 0.35.0. The cluster-wide preload list. */
         PreloadLibraries: {
@@ -8255,7 +8435,7 @@ export interface components {
          *     From 0.34.0 also `releaseMapGroupHold` (written by the local command `kingresd -release-map-hold`, which ends the hold of the primary of the map group on the server of the old leader when no server can: source `cli`, actor `system`, resource type `shardGroup`, resource id `0`; `details` name the lost server, the server the command ran on and the operating system user; `outcome` is `failure` when the command was refused after it began). From 0.35.0 also `installDatabaseExtension`, `updateDatabaseExtension`, `removeDatabaseExtension`, `planDatabaseExtensionSwitch`, `setPreloadLibraries` , `checkPreloadLibraries` and `planPreloadLibraries`; the entry names the extension, the versions and the libraries and never a statement.
          * @enum {string}
          */
-        AuditAction: "login" | "logout" | "loginFailed" | "setupTokenRejected" | "initCluster" | "joinCluster" | "updateThisServerSettings" | "restartThisServerInstance" | "stopThisServerInstance" | "startThisServerInstance" | "leaveCluster" | "addServer" | "updateServer" | "removeServer" | "failoverServer" | "abandonMapGroupBootstrap" | "releaseMapGroupHold" | "autoFailover" | "createServerGroup" | "deleteServerGroup" | "createDatabase" | "updateDatabase" | "dropDatabase" | "distributeTable" | "enableTableLedger" | "restorePreferredPrimaries" | "startRebalance" | "stopRebalance" | "cancelTask" | "createRole" | "updateRole" | "deleteRole" | "setRoleMemberships" | "setRoleClusterRoles" | "createGrant" | "revokeGrants" | "applyGrantTemplate" | "replaceNetworkAccess" | "updateClusterSettings" | "generateLedgerDigest" | "startLedgerVerification" | "executeQuery" | "acknowledgeAlert" | "renewServerCertificates" | "revokeServerCertificates" | "certificateRenewed" | "certificateRenewalFailed" | "cancelStatement" | "leaseLost" | "leaseFenced" | "leaseAcquired" | "standbyCreated" | "standbyRemoved" | "standbyRebuilt" | "standbyInstanceStarted" | "standbyInstanceRemoved" | "standbyInstanceRebuilt" | "synchronousStandbyNamesChanged" | "replicationSlotDropped" | "applyConfigChange" | "revertConfigChange" | "restartPendingInstances" | "resetAutoFailoverCounter" | "failoverGroupStarted" | "failoverGroupPromoted" | "failoverGroupFailed" | "oldPrimaryRebuilt" | "updateLedgerSettings" | "createLedgerSigningKey" | "retireLedgerSigningKey" | "revokeLedgerSigningKey" | "createLedgerAnchorTarget" | "updateLedgerAnchorTarget" | "deleteLedgerAnchorTarget" | "testLedgerAnchorTarget" | "anchorLedgerNow" | "retryLedgerAnchor" | "createLedgerBundle" | "registerLedgerClientKey" | "revokeLedgerClientKey" | "setTableSignaturePolicy" | "upgradeLedgerExtension" | "acknowledgeLedgerDivergence" | "previewTableChange" | "undistributeTable" | "alterTableDistribution" | "createTablePartition" | "attachTablePartition" | "detachTablePartition" | "dropTablePartition" | "drainServer" | "splitBucket" | "previewBucketSplit" | "distributeSchema" | "undistributeSchema" | "moveSchema" | "configureApproximateAggregates" | "setTableStorage" | "setPartitionStorage" | "putPartitionPolicy" | "deletePartitionPolicy" | "runPartitionPolicy" | "exportTable" | "importTable" | "createDataUpload" | "deleteDataUpload" | "downloadDataExport" | "deleteDataExport" | "exportDatabase" | "validateDatabaseArchive" | "importDatabase" | "dataTransfer.completed" | "dataTransfer.purged" | "setCaEscrow" | "rotateCaEscrow" | "installDatabaseExtension" | "updateDatabaseExtension" | "removeDatabaseExtension" | "planDatabaseExtensionSwitch" | "setPreloadLibraries" | "checkPreloadLibraries" | "planPreloadLibraries";
+        AuditAction: "login" | "logout" | "loginFailed" | "setupTokenRejected" | "initCluster" | "joinCluster" | "updateThisServerSettings" | "restartThisServerInstance" | "stopThisServerInstance" | "startThisServerInstance" | "leaveCluster" | "addServer" | "updateServer" | "removeServer" | "failoverServer" | "abandonMapGroupBootstrap" | "releaseMapGroupHold" | "autoFailover" | "createServerGroup" | "deleteServerGroup" | "createDatabase" | "updateDatabase" | "dropDatabase" | "distributeTable" | "enableTableLedger" | "restorePreferredPrimaries" | "startRebalance" | "stopRebalance" | "cancelTask" | "resumeTask" | "createRole" | "updateRole" | "deleteRole" | "setRoleMemberships" | "setRoleClusterRoles" | "createGrant" | "revokeGrants" | "applyGrantTemplate" | "replaceNetworkAccess" | "updateClusterSettings" | "generateLedgerDigest" | "startLedgerVerification" | "updateLedgerPublicationAudit" | "acknowledgeLedgerPublicationAlteration" | "runLedgerPublicationAudit" | "executeQuery" | "acknowledgeAlert" | "renewServerCertificates" | "revokeServerCertificates" | "certificateRenewed" | "certificateRenewalFailed" | "cancelStatement" | "leaseLost" | "leaseFenced" | "leaseAcquired" | "standbyCreated" | "standbyRemoved" | "standbyRebuilt" | "standbyInstanceStarted" | "standbyInstanceRemoved" | "standbyInstanceRebuilt" | "synchronousStandbyNamesChanged" | "replicationSlotDropped" | "applyConfigChange" | "revertConfigChange" | "restartPendingInstances" | "resetAutoFailoverCounter" | "failoverGroupStarted" | "failoverGroupPromoted" | "failoverGroupFailed" | "oldPrimaryRebuilt" | "updateLedgerSettings" | "createLedgerSigningKey" | "retireLedgerSigningKey" | "revokeLedgerSigningKey" | "createLedgerAnchorTarget" | "updateLedgerAnchorTarget" | "deleteLedgerAnchorTarget" | "testLedgerAnchorTarget" | "anchorLedgerNow" | "retryLedgerAnchor" | "createLedgerBundle" | "registerLedgerClientKey" | "revokeLedgerClientKey" | "setTableSignaturePolicy" | "upgradeLedgerExtension" | "acknowledgeLedgerDivergence" | "previewTableChange" | "undistributeTable" | "alterTableDistribution" | "createTablePartition" | "attachTablePartition" | "detachTablePartition" | "dropTablePartition" | "drainServer" | "splitBucket" | "previewBucketSplit" | "distributeSchema" | "undistributeSchema" | "moveSchema" | "configureApproximateAggregates" | "setTableStorage" | "setPartitionStorage" | "putPartitionPolicy" | "deletePartitionPolicy" | "runPartitionPolicy" | "exportTable" | "importTable" | "createDataUpload" | "deleteDataUpload" | "downloadDataExport" | "deleteDataExport" | "exportDatabase" | "validateDatabaseArchive" | "importDatabase" | "dataTransfer.completed" | "dataTransfer.purged" | "setCaEscrow" | "rotateCaEscrow" | "installDatabaseExtension" | "updateDatabaseExtension" | "removeDatabaseExtension" | "planDatabaseExtensionSwitch" | "setPreloadLibraries" | "checkPreloadLibraries" | "planPreloadLibraries";
         /** @description The escrow of the key of the cluster certificate authority (0.26.0). */
         CaEscrowStatus: {
             /** @description Whether the leader keeps sealed copies of the CA key on the servers that can become leader. */
@@ -9222,7 +9402,7 @@ export interface components {
              * @description Digest to verify against; null uses the latest digest.
              */
             digestId?: number | null;
-            /** @description Added in 0.11.0, optional. What to check: `chain` (the chain itself, the default), `publication` (re-read the chains from block 0, compare with the published leaves and verify the stored checkpoints) and `anchors`. A server that does not implement a check answers 422 `unsupported_operation` for it. */
+            /** @description Added in 0.11.0, optional. What to check: `chain` (the chain itself, the default), `publication` (re-read the chains from block 0, compare with the published leaves and verify the stored checkpoints) and `anchors`. A server that does not implement a check answers 422 `unsupported_operation` for it. Since 0.36.0 the check `anchors` is implemented: it verifies on the server what `kingres-verify anchors` verifies offline for every anchor record of the database (WORM object read back from the store, RFC 3161 token against the roots of its target, OpenTimestamps proof as far as it can be checked without a Bitcoin header), stores a report with its evidence (`listLedgerCheckReports` with the `taskId` of the task) and fails the task only for a difference; an input that is missing makes the result `incomplete`, never `ok`. A server that does not anchor answers 422 `unsupported_operation` for it. */
             checks?: ("chain" | "publication" | "anchors")[];
         };
         /** @description A discrepancy found by a verification. */
@@ -9567,6 +9747,224 @@ export interface components {
                 /** @description When true, the absence of anchors raises the alert `ledgerNotAnchored` as a warning instead of info. Nothing is blocked either way. */
                 required: boolean;
             };
+        };
+        /** @description One finding of a check, with a stable code. */
+        LedgerCheckProblem: {
+            /**
+             * @description Stable code. Anchors: `no_anchor_targets`, `newest_not_anchored`, `anchor_pending`, `anchor_failed`, `anchor_expired`, `evidence_missing`, `evidence_invalid`, `digest_mismatch`,
+             *     `checkpoint_mismatch`, `checkpoint_not_stored`, `worm_evidence_mismatch`, `worm_object_changed`, `worm_object_missing`, `worm_not_fetched`, `tsa_token_invalid`, `tsa_roots_missing`,
+             *     `ots_proof_invalid`, `ots_claim_invalid`, `ots_no_bitcoin_attestation`, `ots_no_bitcoin_header`. Publication: `no_checkpoint`, `checkpoint_unreadable`, `tiles_altered`, `tiles_unreadable`,
+             *     `checkpoint_note_mismatch`, `checkpoint_signature_invalid`, `older_checkpoint_mismatch`, `group_unreadable`, `chain_rolled_back`, `chain_replaced`, `block_mismatch`, `publication_behind`.
+             *     Clients must tolerate codes they do not know.
+             */
+            code: string;
+            /**
+             * @description `failed`: the evidence or the publication is not what it claims. `incomplete`: an input was missing, so the check could not say.
+             * @enum {string}
+             */
+            result: "failed" | "incomplete";
+            /** @description A sentence with what was compared (never a secret and never a row). */
+            detail: string;
+        };
+        /** @description The result of the check for one anchor record (one aggregate checkpoint at one target), or for a target that has none for the newest checkpoint. */
+        LedgerAnchorCheckItem: {
+            /**
+             * Format: int64
+             * @description The anchor record; null for a target that has none.
+             */
+            anchorId: number | null;
+            /**
+             * Format: int64
+             * @description The target; null when it was deleted.
+             */
+            targetId: number | null;
+            targetName: string;
+            /** @description `worm`, `tsa`, `ots`, or `none` when no target exists. */
+            kind: string;
+            /**
+             * Format: int64
+             * @description The size of the anchored aggregate checkpoint.
+             */
+            aggregateSize: number;
+            /** @description The origin of the aggregate log. */
+            origin: string;
+            /** @description The SHA-256 of the text of the checkpoint (lower case hex), recomputed from the stored note; empty when none. */
+            digest: string;
+            /**
+             * Format: date-time
+             * @description The time the outside party vouches for (the store, the authority, the Bitcoin block). It is that party's word, not the cluster's.
+             */
+            evidenceTime: string | null;
+            /** @enum {string} */
+            result: "ok" | "failed" | "incomplete";
+            /** @description What was compared. */
+            checked: string[];
+            /** @description What was not, and why. */
+            notChecked: string[];
+            problems: components["schemas"]["LedgerCheckProblem"][];
+        };
+        /** @description The document of the check `anchors`. */
+        LedgerAnchorsCheck: {
+            /** @enum {string} */
+            scope: "full" | "sinceLastVerified";
+            /** Format: int32 */
+            checkpointsChecked: number;
+            /** @description True when more anchor records existed than one run reads (the newest 200 are checked). */
+            truncated: boolean;
+            items: components["schemas"]["LedgerAnchorCheckItem"][];
+            /** @description What no result of this check proves. */
+            notProved: string[];
+        };
+        /** @description The result of the audit for one log of the publication. */
+        LedgerPublicationLogCheck: {
+            origin: string;
+            /** @enum {string} */
+            kind: "chain" | "aggregate";
+            /** Format: int32 */
+            shardGroupId: number | null;
+            /** @enum {string} */
+            result: "ok" | "failed" | "incomplete";
+            /**
+             * @description Empty when the log is intact.
+             * @enum {string}
+             */
+            finding: "" | "altered" | "behind" | "unreadable";
+            /**
+             * Format: int64
+             * @description The size of the checkpoint whose tiles were re-read.
+             */
+            checkedSize: number;
+            /**
+             * Format: int64
+             * @description The blocks of the database that were compared with the published leaves (chain logs).
+             */
+            blocksCompared: number;
+            checked: string[];
+            notChecked: string[];
+            problems: components["schemas"]["LedgerCheckProblem"][];
+        };
+        /** @description The document of the audit of the publication of one database. */
+        LedgerPublicationCheck: {
+            logs: components["schemas"]["LedgerPublicationLogCheck"][];
+            notProved: string[];
+            /** @description Only on the report of an acknowledgement. */
+            acknowledgements?: components["schemas"]["LedgerAuditAcknowledgement"][];
+        };
+        /** @description One log whose altered finding an administrator accepted. */
+        LedgerAuditAcknowledgement: {
+            origin: string;
+            /** Format: int32 */
+            shardGroupId: number | null;
+            by: string;
+            /** Format: date-time */
+            at: string;
+            reason: string;
+            /** @description What was accepted (the text of the finding). */
+            finding: string;
+            /**
+             * Format: int64
+             * @description The high-water mark that was reset.
+             */
+            oldHighSize: number;
+        };
+        /** @description One stored result of a check. Exactly one of `anchors` and `publication` is present, by `kind`. */
+        LedgerCheckReport: {
+            /** Format: int64 */
+            id: number;
+            databaseName: string;
+            /** @enum {string} */
+            kind: "anchors" | "publication";
+            /**
+             * @description `acknowledged` is the report that an acknowledgement writes (it is not an audit result; `publication.acknowledgements` says who accepted what).
+             * @enum {string}
+             */
+            source: "task" | "scheduled" | "requested" | "acknowledged";
+            /**
+             * Format: int64
+             * @description The task of the verification that made it; null for the audit.
+             */
+            taskId: number | null;
+            /** @enum {string} */
+            result: "ok" | "failed" | "incomplete";
+            summary: string;
+            /** Format: date-time */
+            startedAt: string;
+            /** Format: date-time */
+            finishedAt: string;
+            anchors?: components["schemas"]["LedgerAnchorsCheck"];
+            publication?: components["schemas"]["LedgerPublicationCheck"];
+        };
+        LedgerCheckReportPage: {
+            items: components["schemas"]["LedgerCheckReport"][];
+            nextCursor: string | null;
+        };
+        /** @description The state of the audit for one database. */
+        LedgerAuditDatabase: {
+            databaseName: string;
+            /** @enum {string} */
+            state: "idle" | "running" | "disabled";
+            /** Format: date-time */
+            lastStartedAt: string | null;
+            /** Format: date-time */
+            lastFinishedAt: string | null;
+            /**
+             * @description The result of the last complete cycle; empty before the first.
+             * @enum {string}
+             */
+            lastResult: "" | "ok" | "failed" | "incomplete";
+            /** Format: int64 */
+            lastReportId: number | null;
+            /**
+             * Format: date-time
+             * @description When the newest acknowledgement of a finding of this database was made.
+             */
+            lastAcknowledgedAt: string | null;
+            lastAcknowledgedBy: string | null;
+            lastAcknowledgedReason: string | null;
+            /**
+             * Format: int32
+             * @description The logs already audited in the cycle in progress.
+             */
+            logsChecked: number;
+            /** Format: int32 */
+            logsTotal: number;
+            /**
+             * Format: int32
+             * @description Logs with an altered finding that nobody has acknowledged (it stays until `acknowledgeLedgerPublicationAlteration`, whatever a later audit finds).
+             */
+            altered: number;
+            /** Format: int32 */
+            behind: number;
+            /** Format: int32 */
+            unreadable: number;
+        };
+        /** @description The scheduled audit of the publication. */
+        LedgerPublicationAudit: {
+            enabled: boolean;
+            /** Format: int32 */
+            intervalSeconds: number;
+            /** Format: date-time */
+            runRequestedAt: string | null;
+            /**
+             * Format: date-time
+             * @description Null when the audit is off or a run is requested.
+             */
+            nextRunAt: string | null;
+            databases: components["schemas"]["LedgerAuditDatabase"][];
+        };
+        LedgerPublicationAcknowledge: {
+            /**
+             * Format: int32
+             * @description Acknowledge the chain log of this shard group only; absent, every log of the database that has an unacknowledged finding.
+             */
+            shardGroupId?: number;
+            /** @description Why the finding is accepted (what happened); it is part of the audit entry. */
+            reason: string;
+        };
+        LedgerPublicationAuditUpdate: {
+            enabled?: boolean;
+            /** Format: int32 */
+            intervalSeconds?: number;
         };
         /** @description Added in 0.11.0. The same shape as `LedgerSettingsCluster`; every member is optional and a member that is absent is left as it is. `originPrefixLocked` is read-only and ignored. */
         LedgerSettingsUpdate: {
@@ -10089,7 +10487,7 @@ export interface components {
             confirm: string;
         };
         /**
-         * @description Alert type. Clients must tolerate kinds they do not know. Added in 0.35.0: `extensionDiffers` (an installed extension is not the same on every server: another version or schema, a server without it, or a bundled file that does not match the registry; subject `databaseName` and `aspect` the extension; `warning`), `extensionUnmanaged` (an extension that the registry does not list is installed in a database; same subject; `warning`) and `preloadDiffers` (the configured preload list of a server differs from the first server's; subject `serverId`; `warning`). The manager leader reads every server and raises or clears them; a server that cannot be read leaves them as they are. Added in 0.30.0: `extensionSkipped` (an extension of a database was not installed on a server because a role of the tenant made a schema of the extension its own, so its owner there differs from the owner on the leader; the operation that found it, adding a server among them, went on without that extension; `kingresd` raises it when it applies the database to the server, and clears it when a later apply of that extension on that server succeeds or when the database is dropped; the message names the extension, the schema and the two owners; one alert for each skipped extension; subject `server` and `database`, and `aspect` is `extension:<name>`; `warning`). Added in 0.24.0: `extensionSchemaUntrusted` (the schema of a KingresDB extension in a database is not owned by a superuser, or an object in it is not a member of an extension, or a role that is not a superuser can create objects in it, so the service role does not read or call anything in it; the monitor raises it for the database and the readings of that database that depend on the extension are not available; subject `server` and `database`; `critical`). Added in 0.19.0: `transferStagingLow` (the reservations of the staged files of the data transfer hold 90 percent of `dataTransfer.stagingQuotaBytes`, `critical` at 98 percent; subject `server`; raised by the server that holds the files, the manager leader). Added in 0.15.0: `rebalanceFailed` (the last automatic rebalance failed and the mode is suspended until an operator starts a rebalance; subject `cluster`; `warning`). Added in 0.13.0: `certificateAuthorityUnavailable` (the map group was failed over and the new manager leader holds no key of the certificate authority, so no certificate can be issued, renewed or revoked until the operator restores `pki/ca.key` and `pki/revoked.json` from the backup of the old leader; subject `cluster`; `critical`). Added in 0.11.0 (ledger phase 7; subjects at `AlertSubject`): `ledgerNotAnchored` (a database has ledger tables and no anchor target is enabled; `info`, `warning` when the setting `anchor.required` is on), `ledgerAnchorBehind` (`warning`, `critical`), `ledgerAnchorFailed` (an anchor record is `failed` or `expired`; `critical`), `ledgerAnchorConflict` (the store holds a different object under the name of an anchor; `critical`), `ledgerChainDiverged` (a chain no longer extends its published log; `critical`), `ledgerGroupUnread` (a shard group's chain could not be read; `warning`, `critical`), `ledgerPublicationBehind` (the newest signed checkpoint of a chain is older than five publication intervals while its head advanced; `warning`), `ledgerSignerUnavailable` (no checkpoint could be signed for two rounds, or the key set is damaged, or the key file is missing on the leader; `critical`) and `ledgerDigestOverdue` (no digest within twice `digestIntervalSeconds`; `warning`). Added in 0.8.0: `clockDifference` (a server's clock differs from the manager leader's by more than `ClusterSettings.clock.maxDifferenceMs`, less the uncertainty of the measurement; `warning`, `critical` at ten times the threshold; `kingresd` does not set the system clock, run NTP or chrony). Added in 0.7.0: `leaseLost` (the `kingresd` that
+         * @description Alert type. Clients must tolerate kinds they do not know. Added in 0.35.0: `extensionDiffers` (an installed extension is not the same on every server: another version or schema, a server without it, or a bundled file that does not match the registry; subject `databaseName` and `aspect` the extension; `warning`), `extensionUnmanaged` (an extension that the registry does not list is installed in a database; same subject; `warning`) and `preloadDiffers` (the configured preload list of a server differs from the first server's; subject `serverId`; `warning`). The manager leader reads every server and raises or clears them; a server that cannot be read leaves them as they are. Added in 0.30.0: `extensionSkipped` (an extension of a database was not installed on a server because a role of the tenant made a schema of the extension its own, so its owner there differs from the owner on the leader; the operation that found it, adding a server among them, went on without that extension; `kingresd` raises it when it applies the database to the server, and clears it when a later apply of that extension on that server succeeds or when the database is dropped; the message names the extension, the schema and the two owners; one alert for each skipped extension; subject `server` and `database`, and `aspect` is `extension:<name>`; `warning`). Added in 0.24.0: `extensionSchemaUntrusted` (the schema of a KingresDB extension in a database is not owned by a superuser, or an object in it is not a member of an extension, or a role that is not a superuser can create objects in it, so the service role does not read or call anything in it; the monitor raises it for the database and the readings of that database that depend on the extension are not available; subject `server` and `database`; `critical`). Added in 0.19.0: `transferStagingLow` (the reservations of the staged files of the data transfer hold 90 percent of `dataTransfer.stagingQuotaBytes`, `critical` at 98 percent; subject `server`; raised by the server that holds the files, the manager leader). Added in 0.15.0: `rebalanceFailed` (the last automatic rebalance failed and the mode is suspended until an operator starts a rebalance; subject `cluster`; `warning`). Added in 0.13.0: `certificateAuthorityUnavailable` (the map group was failed over and the new manager leader holds no key of the certificate authority, so no certificate can be issued, renewed or revoked until the operator restores `pki/ca.key` and `pki/revoked.json` from the backup of the old leader; subject `cluster`; `critical`). Added in 0.36.0 (phase 18): `ledgerPublicationAltered` (the scheduled audit found that a published log is not what its checkpoint, its signature or the database's own chain says; `critical`) and `ledgerPublicationUnreadable` (the audit could not read the publication, the key set or a shard group; `warning`, `critical` after three audits in a row); `ledgerPublicationBehind` is raised by the same audit from 0.36.0 (subjects `database:<name>|group:<n>`, and `database:<name>` for the aggregate). Added in 0.11.0 (ledger phase 7; subjects at `AlertSubject`): `ledgerNotAnchored` (a database has ledger tables and no anchor target is enabled; `info`, `warning` when the setting `anchor.required` is on), `ledgerAnchorBehind` (`warning`, `critical`), `ledgerAnchorFailed` (an anchor record is `failed` or `expired`; `critical`), `ledgerAnchorConflict` (the store holds a different object under the name of an anchor; `critical`), `ledgerChainDiverged` (a chain no longer extends its published log; `critical`), `ledgerGroupUnread` (a shard group's chain could not be read; `warning`, `critical`), `ledgerPublicationBehind` (the newest signed checkpoint of a chain is older than five publication intervals while its head advanced; `warning`), `ledgerSignerUnavailable` (no checkpoint could be signed for two rounds, or the key set is damaged, or the key file is missing on the leader; `critical`) and `ledgerDigestOverdue` (no digest within twice `digestIntervalSeconds`; `warning`). Added in 0.8.0: `clockDifference` (a server's clock differs from the manager leader's by more than `ClusterSettings.clock.maxDifferenceMs`, less the uncertainty of the measurement; `warning`, `critical` at ten times the threshold; `kingresd` does not set the system clock, run NTP or chrony). Added in 0.7.0: `leaseLost` (the `kingresd` that
          *     runs the primary of a shard group could not renew the group's lease in time; for a group with a standby the
          *     instance was stopped (fenced), for a group without one it keeps running and this alert is the only effect;
          *     `critical`), `groupWithoutSynchronousStandby` (the group's standby has been unreachable for longer than the
@@ -10103,7 +10501,7 @@ export interface components {
          *     `server:<leader>|behind:<server>`, `warning` after a minute, `critical` after ten).
          * @enum {string}
          */
-        AlertKind: "serverDown" | "serverSuspect" | "underReplicatedBuckets" | "unavailableBuckets" | "replicationLagHigh" | "diskSpaceLow" | "memoryPressure" | "rebalanceNeeded" | "autoFailoverTriggered" | "autoFailoverLimitReached" | "mapGroupUnavailable" | "ledgerVerificationFailed" | "ledgerPendingTooOld" | "versionMismatch" | "certificateExpiring" | "certificateRenewalFailed" | "replicationPending" | "taskFailed" | "rebalanceFailed" | "leaseLost" | "groupWithoutSynchronousStandby" | "groupUnderReplicated" | "clockDifference" | "failoverNeedsDecision" | "failoverBlocked" | "failoverDataLoss" | "splitPromotion" | "oldPrimaryRunning" | "oldPrimaryNotStopped" | "oldPrimaryNotRebuilt" | "ledgerNotAnchored" | "ledgerAnchorBehind" | "ledgerAnchorFailed" | "ledgerAnchorConflict" | "ledgerChainDiverged" | "ledgerGroupUnread" | "ledgerPublicationBehind" | "ledgerSignerUnavailable" | "ledgerDigestOverdue" | "certificateAuthorityUnavailable" | "partitionsAheadLow" | "partitionPolicyFailed" | "transferStagingLow" | "extensionSchemaUntrusted" | "extensionSkipped" | "extensionDiffers" | "extensionUnmanaged" | "preloadDiffers";
+        AlertKind: "serverDown" | "serverSuspect" | "underReplicatedBuckets" | "unavailableBuckets" | "replicationLagHigh" | "diskSpaceLow" | "memoryPressure" | "rebalanceNeeded" | "autoFailoverTriggered" | "autoFailoverLimitReached" | "mapGroupUnavailable" | "ledgerVerificationFailed" | "ledgerPendingTooOld" | "versionMismatch" | "certificateExpiring" | "certificateRenewalFailed" | "replicationPending" | "taskFailed" | "rebalanceFailed" | "leaseLost" | "groupWithoutSynchronousStandby" | "groupUnderReplicated" | "clockDifference" | "failoverNeedsDecision" | "failoverBlocked" | "failoverDataLoss" | "splitPromotion" | "oldPrimaryRunning" | "oldPrimaryNotStopped" | "oldPrimaryNotRebuilt" | "ledgerNotAnchored" | "ledgerAnchorBehind" | "ledgerAnchorFailed" | "ledgerAnchorConflict" | "ledgerChainDiverged" | "ledgerGroupUnread" | "ledgerPublicationBehind" | "ledgerSignerUnavailable" | "ledgerDigestOverdue" | "ledgerPublicationAltered" | "ledgerPublicationUnreadable" | "certificateAuthorityUnavailable" | "partitionsAheadLow" | "partitionPolicyFailed" | "transferStagingLow" | "extensionSchemaUntrusted" | "extensionSkipped" | "extensionDiffers" | "extensionUnmanaged" | "preloadDiffers";
         /** @description An alert. */
         Alert: {
             /**
@@ -13857,6 +14255,36 @@ export interface operations {
             503: components["responses"]["ServiceUnavailable"];
         };
     };
+    resumeTask: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Task identifier. */
+                taskId: components["parameters"]["TaskId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The task after the resume request. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Task"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
     listClusterRoles: {
         parameters: {
             query?: never;
@@ -15660,6 +16088,196 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getLedgerPublicationAudit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The audit. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LedgerPublicationAudit"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    updateLedgerPublicationAudit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LedgerPublicationAuditUpdate"];
+            };
+        };
+        responses: {
+            /** @description The audit after the change. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LedgerPublicationAudit"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    runLedgerPublicationAudit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["LedgerEmptyRequest"];
+            };
+        };
+        responses: {
+            /** @description The audit, with the request recorded. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LedgerPublicationAudit"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    acknowledgeLedgerPublicationAlteration: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Database name. */
+                databaseName: components["parameters"]["DatabaseName"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LedgerPublicationAcknowledge"];
+            };
+        };
+        responses: {
+            /** @description The audit after the acknowledgement. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LedgerPublicationAudit"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    listLedgerCheckReports: {
+        parameters: {
+            query?: {
+                /** @description Maximum number of items to return. */
+                limit?: components["parameters"]["Limit"];
+                /** @description Opaque cursor taken from `nextCursor` of the previous page. Omit for the first page. */
+                cursor?: components["parameters"]["Cursor"];
+                /** @description Only reports of this check. */
+                kind?: "anchors" | "publication";
+                /** @description Only the report of this verification task. */
+                taskId?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Database name. */
+                databaseName: components["parameters"]["DatabaseName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of reports. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LedgerCheckReportPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getLedgerCheckReport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Database name. */
+                databaseName: components["parameters"]["DatabaseName"];
+                /** @description Identifier of a check report. */
+                reportId: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The report. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LedgerCheckReport"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
             405: components["responses"]["MethodNotAllowed"];
             422: components["responses"]["UnprocessableEntity"];
             503: components["responses"]["ServiceUnavailable"];

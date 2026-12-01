@@ -377,12 +377,23 @@ func (o *Ops) ListDatabaseExtensions(ctx context.Context, db string) (api.Databa
 		d := api.DatabaseExtension{Name: n, Nodes: []api.DatabaseExtensionNode{}}
 		versions, schemas := map[string]bool{}, map[string]bool{}
 		missingSomewhere := false
+		e, listed := reg.Lookup(n)
+		mapOnly := listed && e.Placement == extregistry.PlacementMapGroup
+		mapServer, mapErr := "", error(nil)
+		if mapOnly {
+			mapServer, mapErr = o.mapGroupServer(ctx, servers(g))
+			if mapErr != nil {
+				missingSomewhere = true // not known where the extension must be: never "managed"
+			}
+		}
 		for _, s := range g.states {
 			node := api.DatabaseExtensionNode{ServerID: s.Server}
 			if in, ok := s.Installed[n]; s.Reachable && ok {
 				node.Version, node.Schema = strp(in.Version), strp(in.Schema)
 				versions[in.Version], schemas[in.Schema] = true, true
-			} else if s.Reachable {
+			} else if s.Reachable && (!mapOnly || s.Server == mapServer) {
+				// an extension of the placement map group is on the primary of the map group only: another server without it is not a partial install,
+				// the primary without it is
 				missingSomewhere = true
 			}
 			d.Nodes = append(d.Nodes, node)
@@ -397,7 +408,6 @@ func (o *Ops) ListDatabaseExtensions(ctx context.Context, db string) (api.Databa
 				d.Schema = strp(v)
 			}
 		}
-		e, listed := reg.Lookup(n)
 		switch {
 		case len(versions) > 1 || len(schemas) > 1 || missingSomewhere:
 			d.State = "partial"
@@ -488,8 +498,9 @@ type switchFacts struct {
 	// dependents of the extension in the database (for turning off).
 	dependents      int
 	dependentObject []string
-	// noInstall says that the database cannot take a cluster-wide install (the install, update and removal of an extension are made through the
+	// db is the database of the switch. noInstall says that it cannot take a cluster-wide install (the install, update and removal of an extension are made through the
 	// sharding extension of the database: with sharding off there is none), installErr that this could not be read.
+	db         string
 	noInstall  bool
 	installErr error
 	// featuresErr and dependentsErr say that the use of the features or the dependents could not be read on every server: nothing is allowed on that evidence.
@@ -524,7 +535,7 @@ func (o *Ops) onBlockers(name string, e extregistry.Entry, listed bool, f switch
 		return []api.SwitchBlocker{mkBlocker(blkNotListed, fmt.Sprintf("The extension %s is not in the registry of supported extensions.", name),
 			"Ask an administrator to have it reviewed and added to the registry.", ke001, "registry")}
 	case e.Status == extregistry.StatusRefused:
-		return []api.SwitchBlocker{mkBlocker(blkRefused, e.Reason, refusedRemedy(e), ke002, "registry")}
+		return []api.SwitchBlocker{mkBlocker(blkRefused, e.Reason, "It cannot be switched on: it duplicates a function of KingresDB.", ke002, "registry")}
 	}
 	if len(f.g.missing) > 0 {
 		ids := make([]string, 0, len(f.g.missing))
@@ -577,8 +588,8 @@ func (o *Ops) onBlockers(name string, e extregistry.Entry, listed bool, f switch
 		}
 	}
 	// The settings that the extension needs, on every server where its libraries are loaded (where they are not, the blocker above says it).
-	var badSettings []string
-	why := ""
+	var badSettings, wrongDB []string
+	why, whyDB := "", ""
 	for _, s := range f.g.reachable() {
 		loaded := true
 		for _, l := range e.Preload {
@@ -588,6 +599,14 @@ func (o *Ops) onBlockers(name string, e extregistry.Entry, listed bool, f switch
 			continue
 		}
 		for _, rs := range e.Settings {
+			// A setting that names a database must name the database that the extension is switched on in: it works in that one only.
+			if have, ok := s.Settings[rs.Name]; ok && rs.DatabaseName && f.db != "" && have != f.db {
+				wrongDB = append(wrongDB, fmt.Sprintf("%s: %s is %q, not %q", s.Server, rs.Name, have, f.db))
+				if whyDB == "" {
+					whyDB = rs.Why
+				}
+				continue
+			}
 			if have, ok := s.Settings[rs.Name]; !ok || !rs.Holds(have) {
 				badSettings = append(badSettings, fmt.Sprintf("%s: %s must be %s (is %q)", s.Server, rs.Name, rs.Want(), have))
 				if why == "" {
@@ -598,6 +617,10 @@ func (o *Ops) onBlockers(name string, e extregistry.Entry, listed bool, f switch
 	}
 	if len(badSettings) > 0 {
 		out = append(out, mkBlocker(blkRequirement, "A setting that the extension needs does not have the required value. "+why, settingRemedy, ke004, "servers", badSettings...))
+	}
+	if len(wrongDB) > 0 {
+		out = append(out, mkBlocker(blkRequirement, fmt.Sprintf("The extension works in one database, the one that its setting names, and that is not %s. %s", f.db, whyDB),
+			fmt.Sprintf("Set the setting to %s for the cluster on the Configuration page (the cluster level), restart the servers that wait for it, then try again; to use the extension in another database, name that database instead.", f.db), ke004, "servers", wrongDB...))
 	}
 	if len(missingPkg) > 0 {
 		out = append(out, mkBlocker(blkPackage, name+" is not in the package of a server.", "Install the KingresDB package that contains the extension on that server.", ke004, "servers", missingPkg...))
@@ -748,6 +771,7 @@ func installBlockers(f switchFacts) []api.SwitchBlocker {
 
 // installAvailable reads whether the database can take a cluster-wide install, into the facts of a switch.
 func (o *Ops) installAvailable(ctx context.Context, db string, f *switchFacts) {
+	f.db = db
 	ok, err := o.clusterExt().Available(ctx, db)
 	f.installErr, f.noInstall = err, err == nil && !ok
 }
@@ -954,7 +978,7 @@ func (o *Ops) GetDatabaseExtensionCatalogue(ctx context.Context, db string) (api
 				item.Version = strp(v)
 			}
 		}
-		f := switchFacts{g: g, major: major, features: features, featuresKnow: featuresErr == nil, featuresErr: featuresErr, noInstall: install.noInstall, installErr: install.installErr}
+		f := switchFacts{g: g, major: major, features: features, featuresKnow: featuresErr == nil, featuresErr: featuresErr, db: install.db, noInstall: install.noInstall, installErr: install.installErr}
 		if item.Installed {
 			if e.Installable() {
 				n, items, err := o.dependentsAll(ctx, db, e.Name, g)
@@ -986,11 +1010,31 @@ func worseDigest(a, b string) string {
 	return a
 }
 
-// refusedRemedy is the text after a refusal. An extension that is refused because it duplicates a function of KingresDB cannot be switched on at all; an entry that
-// is withheld from the release (pg_cron in 0.2.0) is not refused for that: it is not part of this release and is planned to return, and no setting or library step helps.
-func refusedRemedy(e extregistry.Entry) string {
-	if e.Withheld {
-		return "It cannot be switched on in this release: it is not part of it and is planned for a later release. No setting, library or package change helps."
+// servers lists the servers of a gathered state.
+func servers(g gathered) []string {
+	out := make([]string, 0, len(g.states))
+	for _, s := range g.states {
+		out = append(out, s.Server)
 	}
-	return "It cannot be switched on: it duplicates a function of KingresDB."
+	return out
+}
+
+// mapGroupServer is the server that holds the primary of the map group (group 0), read from the catalog of the instances. It FAILS CLOSED: when the catalog cannot be
+// read, or names no primary of group 0 among the given servers, the answer is an error and never this server, because a read-back or a list that guessed would say
+// "installed" about a node that is not the one that must have the extension.
+func (o *Ops) mapGroupServer(ctx context.Context, among []string) (string, error) {
+	ins, err := o.topology().Instances(ctx)
+	if err != nil {
+		return "", fmt.Errorf("the primary of the map group cannot be determined: %w", err)
+	}
+	for _, in := range ins {
+		if in.Group == 0 && in.Role == "primary" {
+			for _, s := range among {
+				if s == in.Server {
+					return in.Server, nil
+				}
+			}
+		}
+	}
+	return "", errors.New("the primary of the map group cannot be determined: the catalog names none among the servers of the task")
 }

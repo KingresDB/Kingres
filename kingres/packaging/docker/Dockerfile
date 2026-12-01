@@ -30,11 +30,17 @@ ENV DEBIAN_FRONTEND=noninteractive
 # and the libraries that make the bytes of the server and of the bundled extensions are the same in every build of one recipe.  Moving to a newer snapshot is a reviewed
 # change of this date, followed by a new run of the tests and, for the extensions, new digests in the registry (docs/dev/building-extensions.md).
 ARG UBUNTU_SNAPSHOT=20261128T000000Z
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/* \
+# The snapshot mirror answers 503 for single files now and then, and a 30-minute build must not die of it: apt retries every download five times (Acquire::Retries, in the
+# apt configuration that is written with the source, and on the command line of the first step, which runs before that file exists), and the update and the install are
+# repeated as a whole up to three times with a pause (an install is safe to repeat).  There is no --fix-missing: a package that cannot be had still fails the step, and the
+# set of packages is the one of the command line.
+RUN retry() { n=0; until "$@"; do n=$((n + 1)); if [ "${n}" -ge 3 ]; then return 1; fi; echo "retrying after a failed step (${n} of 2)" >&2; sleep 20; done; } \
+ && retry apt-get -o Acquire::Retries=5 update && retry apt-get -o Acquire::Retries=5 install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/* \
  && printf 'Types: deb\nURIs: https://snapshot.ubuntu.com/ubuntu/%s\nSuites: noble noble-updates noble-security\nComponents: main universe\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' "${UBUNTU_SNAPSHOT}" >/etc/apt/sources.list.d/ubuntu.sources \
- && echo 'Acquire::Check-Valid-Until "false";' >/etc/apt/apt.conf.d/99snapshot
-RUN apt-get update \
- && apt-get install -y --no-install-recommends \
+ && printf 'Acquire::Check-Valid-Until "false";\nAcquire::Retries "5";\n' >/etc/apt/apt.conf.d/99snapshot
+RUN retry() { n=0; until "$@"; do n=$((n + 1)); if [ "${n}" -ge 3 ]; then return 1; fi; echo "retrying after a failed step (${n} of 2)" >&2; sleep 20; done; } \
+ && retry apt-get -o Acquire::Retries=5 update \
+ && retry apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
         build-essential meson ninja-build pkg-config bison flex perl python3 \
         libreadline-dev zlib1g-dev libicu-dev libssl-dev liblz4-dev libzstd-dev \
         libsystemd-dev libxml2-dev liburing-dev libnuma-dev uuid-dev \
@@ -49,15 +55,25 @@ ENV PATH=/opt/kingres-toolchain/go/bin:/opt/kingres-toolchain/node/bin:${PATH}
 
 COPY . /src
 ARG SOURCE_DATE_EPOCH
-# The bundled third-party extensions (pgvector, pgaudit) are built inside this recipe, from their pinned sources, and their digests are the ones of
+# The bundled third-party extensions (pgvector, pg_cron, pgaudit) are built inside this recipe, from their pinned sources, and their digests are the ones of
 # the registry; "--build-arg KINGRES_EXT_ALLOW_UNPINNED=1" reads the digests of a new version instead of failing (never an image that is released; see
 # docs/dev/building-extensions.md, "Pinning the digests").
 ARG KINGRES_EXT_ALLOW_UNPINNED=
+# The number of parallel compile jobs (default: every CPU); KINGRES_IMAGE_JOBS=8 build-image.sh keeps a shared machine usable.
+ARG JOBS=
 # The unprivileged user that builds and tests the bundled extensions (build.sh runs that step as this user when it is root; KINGRES_EXT_OFFLINE cuts the build from the network where
 # the kernel allows a user namespace).
 RUN useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin kingres-ext
-RUN KINGRES_EXT_BUILD_USER=kingres-ext KINGRES_EXT_OFFLINE=1 KINGRES_BUILD_AS_ROOT=1 bash /src/kingres/packaging/build/build.sh \
-        --src /src --work /work --jobs "$(nproc)"
+# The source archives of those extensions: with EXT_SOURCES=cache (build-image.sh always says so) they are the files that
+# extensions/fetch-sources.sh fetched and checked on the build host BEFORE this build and that build-image.sh put into the context
+# (.kingres-ext-cache/<sha256>.tar.gz).  The build then downloads nothing for them and stops at once when one is missing, and
+# build-extension.sh checks every archive again (SHA-256, commit, entries) before it extracts it.  EXT_SOURCES=download (the
+# default of a plain "docker build") downloads them here, as before.
+ARG EXT_SOURCES=download
+RUN if [ "${EXT_SOURCES}" = cache ]; then export KINGRES_EXT_CACHE=/src/.kingres-ext-cache KINGRES_EXT_NO_DOWNLOAD=1; \
+    elif [ "${EXT_SOURCES}" != download ]; then echo "EXT_SOURCES must be cache or download" >&2; exit 1; fi \
+ && KINGRES_EXT_BUILD_USER=kingres-ext KINGRES_EXT_OFFLINE=1 KINGRES_BUILD_AS_ROOT=1 bash /src/kingres/packaging/build/build.sh \
+        --src /src --work /work --jobs "${JOBS:-$(nproc)}"
 
 # The identity the caller states (build-image.sh derives it from the same
 # tree) must be what the recipe found.  Declared after the build so that it
@@ -80,10 +96,11 @@ ENV DEBIAN_FRONTEND=noninteractive
 # programs (version constraints and alternatives removed), plus tzdata (time
 # zone rules), tini (reaps the instances kingresd starts) and CA certificates.
 COPY --from=build /work/info/shlibs.depends /tmp/shlibs.depends
-RUN ! grep -q '^#' /tmp/shlibs.depends \
- && apt-get update \
+RUN retry() { n=0; until "$@"; do n=$((n + 1)); if [ "${n}" -ge 3 ]; then return 1; fi; echo "retrying after a failed step (${n} of 2)" >&2; sleep 20; done; } \
+ && ! grep -q '^#' /tmp/shlibs.depends \
+ && retry apt-get -o Acquire::Retries=5 update \
  && packages="$(sed -e 's/([^)]*)//g' -e 's/|[^,]*//g' -e 's/,/ /g' /tmp/shlibs.depends)" \
- && apt-get install -y --no-install-recommends ${packages} tzdata tini ca-certificates \
+ && retry apt-get -o Acquire::Retries=5 install -y --no-install-recommends ${packages} tzdata tini ca-certificates \
  && rm -rf /var/lib/apt/lists/* /tmp/shlibs.depends
 
 # A fixed uid/gid so that bind-mounted volumes can be prepared on the host.
@@ -141,6 +158,8 @@ ARG PG_VERSION
 ARG PG_MAJOR
 ARG REVISION=unknown
 ARG KINGRES_EXT_ALLOW_UNPINNED=
+# The number of parallel compile jobs (default: every CPU); KINGRES_IMAGE_JOBS=8 build-image.sh keeps a shared machine usable.
+ARG JOBS=
 LABEL org.opencontainers.image.title="KingresDB" \
       org.opencontainers.image.description="KingresDB node with the management panel, on PostgreSQL ${PG_MAJOR}" \
       org.opencontainers.image.version="${VERSION}-pg${PG_MAJOR}" \

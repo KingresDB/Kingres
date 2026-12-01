@@ -256,6 +256,8 @@ export const ALERT_KIND_LABEL: Record<AlertKind, string> = {
   ledgerChainDiverged: 'A ledger chain no longer matches its published log',
   ledgerGroupUnread: 'A ledger chain could not be read',
   ledgerPublicationBehind: 'Ledger publication is behind',
+  ledgerPublicationAltered: 'The published ledger was altered',
+  ledgerPublicationUnreadable: 'The audit of the ledger publication cannot read it',
   ledgerSignerUnavailable: 'Ledger checkpoints cannot be signed',
   ledgerDigestOverdue: 'No ledger digest for too long',
   certificateAuthorityUnavailable: 'The certificate authority is unavailable',
@@ -379,7 +381,11 @@ const ALERT_KIND_HINT: Partial<Record<AlertKind, string>> = {
   ledgerGroupUnread:
     'The chain of this shard group could not be read in the last rounds, so the aggregate repeats its last good state for it.',
   ledgerPublicationBehind:
-    'The newest signed checkpoint of this chain is older than five publication intervals although its head has advanced.',
+    'The newest signed checkpoint of this chain is older than five publication intervals although its head has advanced, as the scheduled audit of the publication found.',
+  ledgerPublicationAltered:
+    'The scheduled audit found that a published log is not what its checkpoint, its signature or the database own chain says (a changed tile, a changed block, a rolled back chain). Do not trust the publication until the cause is known; the report of the audit says which log and what was compared.',
+  ledgerPublicationUnreadable:
+    'The scheduled audit could not read the publication, the key set or a shard group, so it could not say whether the publication is intact. It turns critical when this lasts for three audits in a row.',
   ledgerSignerUnavailable:
     'No checkpoint could be signed: the key set is damaged, a key file is missing on the leader, or the signer does not answer. Published history is not harmed, but nothing new is signed until this is fixed. See the Signing tab of the Ledger page.',
   ledgerDigestOverdue: 'No digest was made within twice the digest interval of this database.',
@@ -451,6 +457,7 @@ export const AUDIT_ACTION_LABEL: Record<AuditAction, string> = {
   startRebalance: 'Start a rebalance',
   stopRebalance: 'Stop a rebalance',
   cancelTask: 'Cancel a task',
+  resumeTask: 'Resume a task',
   createRole: 'Create a role',
   updateRole: 'Change a role',
   deleteRole: 'Delete a role',
@@ -463,6 +470,9 @@ export const AUDIT_ACTION_LABEL: Record<AuditAction, string> = {
   updateClusterSettings: 'Change the cluster settings',
   generateLedgerDigest: 'Generate a ledger digest',
   startLedgerVerification: 'Start a ledger verification',
+  updateLedgerPublicationAudit: 'Change the audit of the ledger publication',
+  runLedgerPublicationAudit: 'Audit the ledger publication now',
+  acknowledgeLedgerPublicationAlteration: 'Acknowledge an altered finding of the ledger audit',
   executeQuery: 'Run a workbench statement',
   acknowledgeAlert: 'Acknowledge an alert',
   renewServerCertificates: 'Renew server certificates',

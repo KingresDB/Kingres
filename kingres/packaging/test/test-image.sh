@@ -64,6 +64,7 @@ volume="kingres-image-test-data"
 tmp="$(mktemp -d)"
 
 cleanup() {
+    finish_check
     if [ "${keep}" -eq 0 ]; then
         docker rm -f "${name}" >/dev/null 2>&1 || true
         docker volume rm -f "${volume}" >/dev/null 2>&1 || true
@@ -116,7 +117,7 @@ node_down=0
 if [ "$(docker inspect --format '{{.State.Health.Status}}' "${name}")" != healthy ]; then
     node_down=1
     echo "info: the container is not healthy (state: $(docker inspect --format '{{.State.Status}}' "${name}")); its log:"
-    docker logs --tail 12 "${name}" 2>&1 | cut -c1-260
+    docker logs --tail 12 "${name}" 2>&1 | cut -c1-260 || true
 fi
 
 if [ "${node_down}" -eq 0 ]; then

@@ -40,6 +40,8 @@
 #   --epoch N       SOURCE_DATE_EPOCH for the build and the file times (default: the SOURCE_DATE_EPOCH of the environment, else 1)
 #
 # Network access is needed once, for the download, unless --cache has the archive.  Nothing else is fetched.
+# KINGRES_EXT_NO_DOWNLOAD=1 forbids even that: the archive must be in --cache (put there by fetch-sources.sh, which checks its SHA-256 before the
+# build); the archive of the cache is checked again below like a downloaded one.
 
 set -euo pipefail
 
@@ -140,6 +142,8 @@ archive=""
 if [ -n "${cache}" ] && [ -f "${cache}/${X_SHA256}.tar.gz" ]; then
     archive="${cache}/${X_SHA256}.tar.gz"
     log "using the cached archive ${archive}"
+elif [ "${KINGRES_EXT_NO_DOWNLOAD:-}" = 1 ]; then
+    die "KINGRES_EXT_NO_DOWNLOAD=1 and the archive ${X_SHA256}.tar.gz of ${X_URL} is not in the cache ${cache:-(no --cache given)}: run extensions/fetch-sources.sh before the build (docs/dev/building-extensions.md, \"Fetching the sources before the build\")"
 else
     log "downloading ${X_URL}"
     dl="$(mktemp -d "${wk}/dl.XXXXXX")"

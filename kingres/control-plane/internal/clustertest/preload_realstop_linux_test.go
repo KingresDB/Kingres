@@ -143,6 +143,7 @@ func TestPreloadRestartOnAServerWhoseServiceStopsKeepsItsInstancesDownAndDoesNot
 	}
 	c := clustertest.Form(t, 3)
 	leader := c.Leader()
+	waitStandbys(t, c, 1) // a change of the preload list is refused (409) while a standby is being copied
 	nodes := readNodes(t, leader)
 	var mapHost, b *clustertest.Node
 	for _, nd := range nodes {

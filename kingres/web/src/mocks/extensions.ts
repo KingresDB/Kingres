@@ -186,6 +186,17 @@ function preloadView(s: MockState): S['PreloadLibraries'] {
           running: run,
           pendingRestart: run.join() !== conf.join(),
           differs: conf.join() !== eff.join(),
+          instances: [
+            {
+              instanceId: 1,
+              role: 'primary' as const,
+              shardGroupId: 0,
+              state: 'running' as const,
+              configured: conf,
+              running: run,
+              pendingRestart: run.join() !== conf.join(),
+            },
+          ],
         }
       }),
     ...(missing.length > 0

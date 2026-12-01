@@ -117,6 +117,7 @@ x() { docker exec "${name}" "$@"; }
 sh_() { docker exec "${name}" bash -c "$1" "${@:2}"; }
 
 cleanup() {
+    finish_check
     if [ "${keep}" -eq 0 ]; then docker rm -f "${name}" >/dev/null 2>&1 || true; fi
     rm -rf "${tmp}"
 }
@@ -168,7 +169,7 @@ if x dnf -y install --downloadonly /var/tmp/kingres.rpm >"${tmp}/download.log" 2
     pass "dnf downloads the RPM's dependencies from the distribution's repositories"
 else
     fail "dnf downloads the RPM's dependencies"
-    tail -20 "${tmp}/download.log"
+    tail -20 "${tmp}/download.log" || true
 fi
 docker network disconnect bridge "${name}" >/dev/null 2>&1 || true
 check "the container has no network now (neither a name nor an address answers)" sh_ '! curl -sS -m 5 -o /dev/null https://github.com/ 2>/dev/null && ! curl -sS -m 5 -o /dev/null https://1.1.1.1/ 2>/dev/null'
@@ -176,7 +177,7 @@ if x dnf -y --cacheonly install /var/tmp/kingres.rpm >"${tmp}/install.log" 2>&1;
     pass "dnf install of the package (no network)"
 else
     fail "dnf install of the package (no network)"
-    tail -30 "${tmp}/install.log"
+    tail -30 "${tmp}/install.log" || true
 fi
 docker network connect bridge "${name}" >/dev/null 2>&1 || true
 grep -A8 'KingresDB is installed' "${tmp}/install.log" || true
@@ -233,7 +234,7 @@ node_down=0
 if ! x curl -fsS http://127.0.0.1:8091/api/v1/readyz >/dev/null 2>&1; then
     node_down=1
     echo "info: the service does not answer; its journal:"
-    x journalctl -u kingres --no-pager -n 12 2>&1 | cut -c1-240
+    x journalctl -u kingres --no-pager -n 12 2>&1 | cut -c1-240 || true
 fi
 
 note "command-line names and the distribution's names"
@@ -294,41 +295,41 @@ flow_check_data "after setup"
 flow_check_extensions "package"
 
 # ---------------------------------------------------------------- the bundled third-party extensions
-# pgvector and pgaudit are part of the package (ADR 0029).  A target whose digests are not in the registry builds none, and then
+# pgvector, pg_cron and pgaudit are part of the package (ADR 0029).  A target whose digests are not in the registry builds none, and then
 # nothing of this is run (said so, not skipped silently); release.sh refuses such a target unless it was named on purpose.
-note "the bundled third-party extensions (pgvector, pgaudit)"
+note "the bundled third-party extensions (pgvector, pg_cron, pgaudit)"
 if x test -d /opt/kingres/extensions; then
     # the files, the digests of the registry for this target's platform, the links, the documents, and a throw-away server of the package that
-    # preloads the libraries, creates the two extensions and uses them (check-bundled.sh runs as the service user, which may run a server)
+    # preloads the libraries, creates the three extensions and uses them (check-bundled.sh runs as the service user, which may run a server)
     docker cp "${here}/../extensions/test/check-bundled.sh" "${name}:/var/tmp/check-bundled.sh"
     docker cp "${here}/../../extensions/extensions.yaml" "${name}:/var/tmp/registry.yaml"
     x install -d -o kingres -g kingres -m 0700 /var/tmp/cbx
     cb="$(docker exec "${name}" runuser -u kingres -- env TMPDIR=/var/tmp/cbx bash /var/tmp/check-bundled.sh --tree /opt/kingres \
         --registry /var/tmp/registry.yaml --doc /usr/share/doc/kingres 2>&1 || true)"
     echo "${cb}" | grep -E '^(FAIL|[0-9]+ passed)' || true
-    check "check-bundled.sh: every file has the digest of the registry for this platform, the links and documents are right, the two extensions work (${cb##*$'\n'})" \
+    check "check-bundled.sh: every file has the digest of the registry for this platform, the links and documents are right, the three extensions work (${cb##*$'\n'})" \
         sh_ 'grep -qE "^[0-9]+ passed, 0 failed" <<<"$1"' _ "$(echo "${cb}" | tail -2)"
     check_eq "BUILD-INFO names the platform of the package" "${target}" "$(x sed -n 's/^platform: //p' /opt/kingres/share/BUILD-INFO)"
     check "BUILD-INFO does not say the extensions are unpinned" sh_ '! grep -q "^UNPINNED" /opt/kingres/share/BUILD-INFO'
-    check "rpm owns the files of the two extensions" sh_ '[ "$(rpm -qf /opt/kingres/extensions/pgvector/vector.so /opt/kingres/extensions/pgaudit/pgaudit.so | grep -c "^$1-")" = 2 ]' _ "${pkg}"
+    check "rpm owns the files of the three extensions" sh_ '[ "$(rpm -qf /opt/kingres/extensions/pgvector/vector.so /opt/kingres/extensions/pg_cron/pg_cron.so /opt/kingres/extensions/pgaudit/pgaudit.so | grep -c "^$1-")" = 3 ]' _ "${pkg}"
     check "rpm owns the links where PostgreSQL looks for the libraries and the control files" sh_ \
-        "for f in /opt/kingres/lib/postgresql/vector.so /opt/kingres/lib/postgresql/pgaudit.so /opt/kingres/share/postgresql/extension/vector.control /opt/kingres/share/postgresql/extension/pgaudit.control; do rpm -qf \$f | grep -q '^${pkg}-' || exit 1; done"
+        "for f in /opt/kingres/lib/postgresql/vector.so /opt/kingres/lib/postgresql/pg_cron.so /opt/kingres/lib/postgresql/pgaudit.so /opt/kingres/share/postgresql/extension/vector.control /opt/kingres/share/postgresql/extension/pg_cron.control /opt/kingres/share/postgresql/extension/pgaudit.control; do rpm -qf \$f | grep -q '^${pkg}-' || exit 1; done"
     check "the licence notice and text of each extension are in the package, as licence files" sh_ \
-        "for p in pgvector pgaudit; do rpm -qL ${pkg} | grep -q \"/usr/share/doc/kingres/extensions/\$p/NOTICE\" && rpm -qL ${pkg} | grep -q \"/usr/share/doc/kingres/extensions/\$p/LICENSE\" || exit 1; rpm -ql ${pkg} | grep -q \"/usr/share/doc/kingres/extensions/\$p/sbom.cdx.json\" && rpm -ql ${pkg} | grep -q \"/usr/share/doc/kingres/extensions/\$p/abi.txt\" || exit 1; done"
-    check "the License tag still names only the licences of the files (both extensions are PostgreSQL)" sh_ \
+        "for p in pgvector pg_cron pgaudit; do rpm -qL ${pkg} | grep -q \"/usr/share/doc/kingres/extensions/\$p/NOTICE\" && rpm -qL ${pkg} | grep -q \"/usr/share/doc/kingres/extensions/\$p/LICENSE\" || exit 1; rpm -ql ${pkg} | grep -q \"/usr/share/doc/kingres/extensions/\$p/sbom.cdx.json\" && rpm -ql ${pkg} | grep -q \"/usr/share/doc/kingres/extensions/\$p/abi.txt\" || exit 1; done"
+    check "the License tag still names only the licences of the files (all three extensions are PostgreSQL)" sh_ \
         "rpm -q --qf '%{LICENSE}' ${pkg} | grep -qx 'AGPL-3.0-only AND PostgreSQL' && ! grep -L 'PostgreSQL' /usr/share/doc/kingres/extensions/*/NOTICE | grep -q ."
     check "the files of the extensions are root-owned and not writable" sh_ \
         '[ -z "$(find /opt/kingres/extensions -type f \( ! -user root -o -perm /022 \))" ]'
-    check "rpm -V finds nothing changed in the files of the extensions" sh_ "! rpm -V ${pkg} 2>&1 | grep -E '/opt/kingres/(extensions|lib/postgresql/(vector|pgaudit)|share/postgresql/extension/(vector|pgaudit))' | grep -q ."
+    check "rpm -V finds nothing changed in the files of the extensions" sh_ "! rpm -V ${pkg} 2>&1 | grep -E '/opt/kingres/(extensions|lib/postgresql/(vector|pg_cron|pgaudit)|share/postgresql/extension/(vector|pg_cron|pgaudit))' | grep -q ."
     # kingresd's view: the files of every server against the registry, and the catalogue of a database
     pk="$(api GET /extensions/packages)"
     check_eq "kingresd: GET /extensions/packages answers" 200 "$(api_code "${pk}")"
-    for e in vector pgaudit; do
+    for e in vector pg_cron pgaudit; do
         check "kingresd: the files of ${e} on this server are a match for the registry" sh_ 'grep -Eq "\"name\":\"$1\"[^}]*\"digestState\":\"match\"" <<<"$2"' _ "${e}" "$(api_body "${pk}")"
     done
     cat_out="$(api GET /databases/shop/extensions/catalogue)"
     check_eq "kingresd: the catalogue of the database shop answers" 200 "$(api_code "${cat_out}")"
-    for e in vector pgaudit; do
+    for e in vector pg_cron pgaudit; do
         check "kingresd: the catalogue shows ${e} with the digestState match" sh_ 'grep -Eq "\"name\":\"$1\"[^}]*\"digestState\":\"match\"" <<<"$2"' _ "${e}" "$(api_body "${cat_out}")"
     done
     # vector: install through the API on the sharded database and use it
@@ -348,18 +349,18 @@ if x test -d /opt/kingres/extensions; then
         -c "create index items_hnsw on public.items using hnsw (e vector_l2_ops)"
     check_eq "the ten nearest rows come back" 10 "$(psql_run -d shop -Atc "select count(*) from (select id from public.items order by e <-> '[3,4,5]', id limit 10) s" 2>/dev/null)"
     check "drop the vector table" psql_run -d shop -v ON_ERROR_STOP=1 -c "drop table public.items"
-    # pgaudit after the preload change (the restart of every server is part of it)
+    # pgaudit and pg_cron after the preload change (the restart of every server is part of it)
     pl="$(api POST /databases/shop/extensions/pgaudit/switch-plan '{"state":"on"}')"
     check "kingresd: before the preload change the plan of pgaudit says the library is not preloaded" sh_ 'grep -q libraryNotPreloaded <<<"$1"' _ "$(api_body "${pl}")"
-    out="$(api PUT /cluster/preload '{"libraries":["pgaudit"],"restart":true,"acknowledgeDowntime":true}')"
-    case "$(api_code "${out}")" in 200 | 201 | 202) pass "kingresd: the preload list gets pgaudit, with the restart" ;; *) fail "preload: $(api_code "${out}") $(api_body "${out}" | cut -c1-200)" ;; esac
+    out="$(api PUT /cluster/preload '{"libraries":["pgaudit","pg_cron"],"restart":true,"acknowledgeDowntime":true}')"
+    case "$(api_code "${out}")" in 200 | 201 | 202) pass "kingresd: the preload list gets pgaudit and pg_cron, with the restart" ;; *) fail "preload: $(api_code "${out}") $(api_body "${out}" | cut -c1-200)" ;; esac
     pt="$(api_body "${out}" | sed -n 's/.*"taskId":\([0-9]*\).*/\1/p; s/^{"id":\([0-9]*\),.*/\1/p' | head -1)"
     [ -z "${pt}" ] || flow_wait_task "the task of the preload change is done" "${pt}" 300
     wait_for "the database answers after the preload restart" 120 db_up
     # the setting is read as the service role: root_admin has no pg_read_all_settings and may not examine shared_preload_libraries
     preload_now="$(svc -d postgres -Atc "show shared_preload_libraries" 2>&1)"
-    check "the server preloads pgaudit" sh_ 'grep -q pgaudit <<<"$1"' _ "${preload_now}"
-    check "no file of pg_cron is in the package (it is not part of this release)" sh_ '! rpm -ql "$1" | grep -q pg_cron && ! ls /opt/kingres/extensions | grep -q pg_cron' _ "${pkg}"
+    check "the server preloads pgaudit and pg_cron" sh_ 'grep -q pgaudit <<<"$1"' _ "${preload_now}"
+    check "pg_cron is preloaded too" sh_ 'grep -q pg_cron <<<"$1"' _ "${preload_now}"
     pl="$(api POST /databases/shop/extensions/pgaudit/switch-plan '{"state":"on"}')"
     check "kingresd: with the library loaded the plan of pgaudit no longer says it is not preloaded (the required setting is what is left)" sh_ \
         '! grep -q libraryNotPreloaded <<<"$1" && ! grep -q filesDiffer <<<"$1" && ! grep -q filesMissing <<<"$1"' _ "$(api_body "${pl}")"
@@ -521,7 +522,7 @@ else
     else
         pass "dnf install of the package of the other major fails"
     fi
-    echo "--- what dnf printed:"; grep -v '^$' "${tmp}/other-install.log" | tail -12
+    echo "--- what dnf printed:"; grep -v '^$' "${tmp}/other-install.log" | tail -12 || true
     check "the message says the two packages conflict, naming this one" refused "${tmp}/other-install.log" "${pkg}"
     check_eq "installed version is unchanged" "${cur_version}" "$(rpm_state "${pkg}")"
     check_eq "the other package is not installed" not-installed "$(rpm_state "${other_pkg}")"
@@ -572,7 +573,7 @@ if [ "${no_other}" -eq 0 ]; then
     else
         pass "the package of the other major is refused over the data of a removed package"
     fi
-    echo "--- what dnf printed:"; grep -v '^$' "${tmp}/other-removed.log" | tail -14
+    echo "--- what dnf printed:"; grep -v '^$' "${tmp}/other-removed.log" | tail -14 || true
     check "the message says what was refused and why" bash -c 'grep -q "refusing to install KingresDB for PostgreSQL $1" "$2" && grep -q "cannot be moved between PostgreSQL majors" "$2"' _ "${other_major}" "${tmp}/other-removed.log"
     check "the message names the data directory and its major" grep -q "is a PostgreSQL ${major} cluster" "${tmp}/other-removed.log"
     check_eq "the other package is not installed" not-installed "$(rpm_state "${other_pkg}")"
@@ -626,7 +627,7 @@ if [ "${no_other}" -eq 0 ]; then
         pass "dnf install of the other major after the data was removed"
     else
         fail "dnf install of the other major after the data was removed"
-        tail -20 "${tmp}/other-clean.log"
+        tail -20 "${tmp}/other-clean.log" || true
     fi
     check "installed package is the other major's" sh_ "rpm -q ${other_pkg}"
     check "kingres-psql is that major's" sh_ "kingres-psql --version | grep -q 'psql (PostgreSQL) ${other_major}'"
@@ -634,7 +635,7 @@ if [ "${no_other}" -eq 0 ]; then
     wait_ready
     if ! x curl -fsS http://127.0.0.1:8091/api/v1/readyz >/dev/null 2>&1; then
         echo "info: the service of the other major did not come up; its journal:"
-        x journalctl -u kingres --no-pager -n 25 2>&1 | cut -c1-220
+        x journalctl -u kingres --no-pager -n 25 2>&1 | cut -c1-220 || true
     fi
     check_eq "setup state" uninitialized "$(setup_state)"
     if x dnf -y install /var/tmp/kingres.rpm >"${tmp}/back.log" 2>&1; then

@@ -102,7 +102,7 @@ if [ -x "${root}${prefix}/bin/kingres-verify" ]; then
     printf '%s\n' '/usr/bin/kingres-verify' '/usr/share/man/man1/kingres-verify.1*' >>"${optional}"
 fi
 # HOOK: extension packages and their digest sets, per platform.  A third-party extension
-# (pgvector, pgaudit; branch p15-pkg) is compiled against the staged pg_config of THIS
+# (pgvector, pg_cron, pgaudit; branch p15-pkg) is compiled against the staged pg_config of THIS
 # build, with this target's compiler, so its binary differs from the Debian package's and from
 # every other target's: the registry has one digest set per platform (files[].platform),
 # keyed by the target of rpm/targets.txt (el9, el10, fc44, fc45: $KINGRES_PLATFORM in the
@@ -175,7 +175,7 @@ done
 ln -s "${prefix}/share/BUILD-INFO" "${doc}/BUILD-INFO"
 
 # ---- the bundled third-party extensions ------------------------------------------
-# pgvector and pgaudit are part of THIS package, as in the Debian package and the image (ADR 0029; not separate kingres-pg<major>-<name>
+# pgvector, pg_cron and pgaudit are part of THIS package, as in the Debian package and the image (ADR 0029; not separate kingres-pg<major>-<name>
 # packages).  build.sh staged the files below ${prefix}/extensions/<project>/ with links in lib/postgresql and share/postgresql/extension (the cp of the
 # staged tree above carried both), and wrote the licence notice, the licence text, the SBOM and the ABI digests of each to ${info}/doc/extensions.
 # A platform whose digests the registry does not have gets no extension (BUILD-INFO says so); the package is then what it was.  The spec lists the files

@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+#
+# Build recipe of pg_cron (docs/dev/building-extensions.md). The library links libpq (the one of the installation, in <prefix>/lib).
+# The install script of 1.0 and the whole chain of update scripts ship: the registry lists 1.5 and 1.6, and the chain is what makes
+# "ALTER EXTENSION pg_cron UPDATE" from 1.5 to 1.6 possible.
+name: pg_cron
+extension: pg_cron
+build: pgxs
+libraries: [pg_cron]
+files:
+  - pg_cron.control
+  - "pg_cron--*.sql"
+neededLibraries: [libc.so.6, libpq.so.5]
+licenseFiles: [LICENSE]
+tests:
+  installcheck: true
+  preload: [pg_cron]
+matrix: ext-pg_cron

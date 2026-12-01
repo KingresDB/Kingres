@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extregistry"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 )
 
@@ -40,7 +41,29 @@ type Class struct {
 	ClusterOnly string
 	// Hidden is true when PostgreSQL hides the value from an ordinary database user.
 	Hidden bool
+	// Rule is the rule of the registry that a value of the parameter must meet, set only for a parameter that PostgreSQL hides and that a supported, bundled entry of
+	// the extension registry names in its settings (see registryOpening). Entry is the name of that entry.
+	Rule  *extregistry.RequiredSetting
+	Entry string
 }
+
+// settingRegistry is the registry that decides which hidden parameters may be set (the embedded one; the tests put another in its place).
+var settingRegistry = extregistry.Default
+
+// registryOpening is the one way a parameter that PostgreSQL hides from ordinary users (GUC_SUPERUSER_ONLY) can be set from the console: a supported and bundled
+// entry of the extension registry names it in its settings. An extension marks harmless settings that way too (pg_cron: cron.use_background_workers,
+// cron.max_running_jobs, cron.database_name), and the registry is reviewed like code, so its list of names, with the rule of each, is the whole of the opening. Every
+// other hidden parameter stays refused. The level is the cluster, because the registry states what every server needs.
+func registryOpening(name string) (extregistry.RequiredSetting, string, bool) {
+	r := settingRegistry()
+	if r == nil {
+		return extregistry.RequiredSetting{}, "", false
+	}
+	return r.BundledSetting(name)
+}
+
+// registryOnly is why such a parameter is set for the cluster only.
+const registryOnly = "the extension that needs it needs the same value on every server (a standby that is promoted runs what the old primary ran)"
 
 // Allows reports whether a value may be set at the level.
 func (c Class) Allows(level string) bool {
@@ -241,6 +264,11 @@ func Classify(s Setting, hidden bool) Class {
 		return c
 	}
 	if hidden {
+		if rs, entry, ok := registryOpening(name); ok {
+			c.Kind, c.Levels, c.Hidden, c.ClusterOnly = KindSettable, []string{LevelCluster}, false, registryOnly
+			c.Rule, c.Entry = &rs, entry
+			return c
+		}
 		r, ok := refusedReason[name]
 		if !ok {
 			r = instance.Reason{Code: instance.ReasonSuperuserOnly, Text: "PostgreSQL hides it from ordinary database users (it can run commands, load code or name files); set it on the server."}

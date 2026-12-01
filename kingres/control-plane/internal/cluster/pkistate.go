@@ -110,23 +110,21 @@ func (s *Service) NodeTLSConfig(host string) (*tls.Config, error) {
 }
 
 // InternalFingerprint is the SHA-256 fingerprint (64 lower-case hex digits) of
-// the certificate the internal API of this server presents now: its cluster
-// certificate once it has one, before that its bootstrap certificate. An
-// uninitialized server that has none yet (it is made when the first call
-// arrives, and again after a reset) gets it made here, the same file the
-// internal listener would make. "" when there is none.
+// the certificate the internal API of this server presents now, chosen by the
+// rule of the listener (cmd/kingresd internalCertificate): the cluster
+// certificate when it and its key make a pair, otherwise, while the server is
+// uninitialized or resetting, its bootstrap certificate (made here when it is
+// missing or the files are no pair, the same file the listener would make). A
+// certificate file on the data volume that the listener cannot use (a leftover of
+// a cluster the server left, a missing or other key) is never reported. ""
+// when the server presents nothing.
 func (s *Service) InternalFingerprint() string {
-	for _, name := range []string{pki.ServerCertFile, pki.BootstrapCertFile} {
-		b, err := os.ReadFile(filepath.Join(s.PKIDir(), name))
-		if err != nil {
-			continue
-		}
-		if c, err := pki.ParseCertPEM(b); err == nil {
-			return pki.Fingerprint(c.Raw)
-		}
+	dir := s.PKIDir()
+	if pair, err := tls.LoadX509KeyPair(filepath.Join(dir, pki.ServerCertFile), filepath.Join(dir, pki.ServerKeyFile)); err == nil && len(pair.Certificate) > 0 {
+		return pki.Fingerprint(pair.Certificate[0])
 	}
-	if s.Enabled() && s.setup.State() == setup.Uninitialized {
-		if _, fp, err := pki.EnsureBootstrapCert(s.PKIDir(), s.ServerNames(), time.Now()); err == nil {
+	if s.Enabled() && (s.setup.State() == setup.Uninitialized || s.Resetting()) {
+		if _, fp, err := pki.EnsureBootstrapCert(dir, s.ServerNames(), time.Now()); err == nil {
 			return fp
 		}
 	}

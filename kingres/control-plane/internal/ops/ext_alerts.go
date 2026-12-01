@@ -176,15 +176,18 @@ func (o *Ops) preloadFindings(ctx context.Context, g gathered) []extFinding {
 	record, rerr := o.preloadStore().Get(ctx)
 	want := o.registry().SortedExtra(record)
 	var ref *extServerState
+	flagged := map[string]bool{}
 	for _, st := range g.reachable() {
 		st := st
 		subject := "server:" + api.SubjectEscape(st.Server)
 		if len(st.PreloadConfigured) == 0 {
+			flagged[st.Server] = true
 			out = append(out, extFinding{AlertPreloadDiffers, subject, fmt.Sprintf("Server %s has no configured preload list: its files could not be read or hold none.", st.Server)})
 			continue
 		}
 		if rerr == nil {
 			if got := extrasOf(st.PreloadConfigured); !equalLists(got, want) {
+				flagged[st.Server] = true
 				out = append(out, extFinding{AlertPreloadDiffers, subject, fmt.Sprintf("The preload list of server %s has the extra libraries [%s], the cluster's record has [%s].", st.Server, strings.Join(got, ","), strings.Join(want, ","))})
 			}
 			continue
@@ -195,10 +198,53 @@ func (o *Ops) preloadFindings(ctx context.Context, g gathered) []extFinding {
 			out = append(out, extFinding{AlertPreloadDiffers, subject, fmt.Sprintf("The preload list of server %s (%s) differs from that of server %s (%s).", st.Server, strings.Join(st.PreloadConfigured, ","), ref.Server, strings.Join(ref.PreloadConfigured, ","))})
 		}
 	}
+	if rerr == nil {
+		out = append(out, o.preloadInstanceFindings(ctx, g, want, extrasOf, flagged)...)
+	}
 	if b, err := o.preloadLocal(); err == nil {
 		if _, err := b.ExtraPreload(); err != nil {
 			out = append(out, extFinding{AlertPreloadDiffers, "server:" + api.SubjectEscape(o.ServerHost), fmt.Sprintf("The file of the extra preload libraries of server %s is not valid (%s): its instances start with the fixed libraries only.", o.ServerHost, clipText(err.Error()))})
 		}
 	}
+	return out
+}
+
+// preloadInstanceFindings compares every INSTANCE of every reachable server (standbys and the instances of the other groups included) with the cluster's record: an
+// instance whose managed file has other extra libraries is reported at once, one that runs other extra libraries after two evaluations in a row (a restart that
+// is going on, or the minutes between a write and a restart, must not raise it). The subject is server:<id>|aspect:instance:<n>. It also stands while a preload task waits or is paused (the alert is how the operator sees it).
+// A standby that is being copied has no list to compare and is left out; the state page shows it.
+func (o *Ops) preloadInstanceFindings(ctx context.Context, g gathered, want []string, extrasOf func([]string) []string, flagged map[string]bool) []extFinding {
+	var names []string
+	states := map[string]extServerState{}
+	for _, s := range g.reachable() {
+		names = append(names, s.Server)
+		states[s.Server] = s
+	}
+	view := o.preloadCluster(ctx, names, states)
+	var out []extFinding
+	var running []string
+	messages := map[string]string{}
+	for _, in := range view.Instances {
+		if in.State == instCopying || in.State == instUnknown {
+			continue
+		}
+		subject := "server:" + api.SubjectEscape(in.Server) + "|aspect:instance:" + fmt.Sprint(in.ID)
+		if in.HasConfig && !flagged[in.Server] {
+			if got := extrasOf(in.Configured); !equalLists(got, want) {
+				out = append(out, extFinding{AlertPreloadDiffers, subject, fmt.Sprintf("The preload list in the file of instance %d (%s of group %d) on server %s has the extra libraries [%s], the cluster's record has [%s].", in.ID, in.Role, in.Group, in.Server, strings.Join(got, ","), strings.Join(want, ","))})
+				continue
+			}
+		}
+		if in.State == instRunning && in.LoadedKnown {
+			if got := extrasOf(in.Loaded); !equalLists(got, want) {
+				running = append(running, subject)
+				messages[subject] = fmt.Sprintf("Instance %d (%s of group %d) on server %s runs the extra libraries [%s], the cluster's record has [%s]: it was started before the list changed or was copied while it changed. Restart it.", in.ID, in.Role, in.Group, in.Server, strings.Join(got, ","), strings.Join(want, ","))
+			}
+		}
+	}
+	for s := range o.preloadGrace.observe(running) {
+		out = append(out, extFinding{AlertPreloadDiffers, s, messages[s]})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].subject < out[j].subject })
 	return out
 }

@@ -21,7 +21,7 @@
 #
 # The base image is pinned by digest: it is the line of the target in rpm/targets.txt, which
 # build-rpm.sh passes in as BASE_IMAGE, as for the container image of the product.  The dnf
-# packages are not pinned: they are that release's updates.
+# packages are pinned by rpm/pins/<target>.txt (every package, exact version; see builder-packages.sh).
 # build-rpm.sh always passes the image of the target; "scratch" makes a forgotten one fail
 # in builder-packages.sh instead of building on something else.
 ARG BASE_IMAGE=scratch
@@ -32,8 +32,14 @@ FROM ${BASE_IMAGE} AS build
 ARG TARGET
 # Only packages of the distribution (BaseOS, AppStream and CRB on the RHEL family, the
 # fedora repository on Fedora; no EPEL), chosen by builder-packages.sh.
+# The packages are pinned: pins/<target>.txt has the exact name-epoch:version-release.arch of every package of the builder, builder-packages.sh installs
+# those and checks that the installed set equals them (BUILDER_PINS=enforce); build-rpm.sh passes BUILDER_PINS=off only for a discovery build
+# (KINGRES_RPM_UNPINNED_BUILDER=1), which is never a release.  Only the file of this target is copied, so that renewing the pins of one target does not
+# touch the layers of another.
+ARG BUILDER_PINS=enforce
 COPY kingres/packaging/rpm/builder-packages.sh /opt/kingres-build/builder-packages.sh
-RUN bash /opt/kingres-build/builder-packages.sh "${TARGET}"
+COPY kingres/packaging/rpm/pins/${TARGET}.txt /opt/kingres-build/builder-pins.txt
+RUN BUILDER_PINS="${BUILDER_PINS}" bash /opt/kingres-build/builder-packages.sh "${TARGET}"
 # The unprivileged user that builds and tests the bundled third-party extensions (build.sh runs that step as this user
 # when it is root, as docker/Dockerfile does).
 RUN useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin kingres-ext
@@ -56,7 +62,13 @@ ARG JOBS=
 # KINGRES_PLATFORM: the target is the platform key of the extension digest sets.
 # KINGRES_EXT_OFFLINE=1 asks the extension build to cut the network; inside `docker build` it cannot (unshare is denied there), so here
 # it changes nothing: the sources are pinned by SHA-256 and checked before they are extracted (building-extensions.md).
-RUN . /opt/kingres-build/compiler-env.sh \
+# EXT_SOURCES=cache (build-rpm.sh always says so): the source archives of the extensions are the files that extensions/fetch-sources.sh fetched and
+# checked on the build host before this build and that build-rpm.sh put into the context (.kingres-ext-cache/<sha256>.tar.gz); nothing is
+# downloaded for them, a missing one stops the build, and build-extension.sh checks each again before it extracts it.  "download" fetches them here.
+ARG EXT_SOURCES=download
+RUN if [ "${EXT_SOURCES}" = cache ]; then export KINGRES_EXT_CACHE=/src/.kingres-ext-cache KINGRES_EXT_NO_DOWNLOAD=1; \
+    elif [ "${EXT_SOURCES}" != download ]; then echo "EXT_SOURCES must be cache or download" >&2; exit 1; fi \
+ && . /opt/kingres-build/compiler-env.sh \
  && KINGRES_PLATFORM="${TARGET}" KINGRES_EXT_BUILD_USER=kingres-ext KINGRES_EXT_OFFLINE=1 \
     KINGRES_BUILD_AS_ROOT=1 KINGRES_SKIP_SHLIBDEPS=1 bash /src/kingres/packaging/build/build.sh \
         --src /src --work /work --jobs "${JOBS:-$(nproc)}"

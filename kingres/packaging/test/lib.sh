@@ -17,17 +17,34 @@
 passed=0
 failed=0
 known=0
+summary_printed=0
+early_where=""
+
+# Where the last command that failed under set -e was (set -E lets the trap
+# reach functions and subshells); finish_check names it when a script ends
+# before its summary.
+set -E
+trap 'early_where="${BASH_SOURCE[0]##*/}:${LINENO}: ${BASH_COMMAND}"' ERR
 
 note() { printf '\n--- %s\n' "$*"; }
 
+# show_failure_output TEXT: what a failed command printed (stdout and stderr), the
+# last 40 lines cut to 300 characters, under its FAIL line, so that a failure in a
+# long run can be explained afterwards.
+show_failure_output() {
+    [ -z "$1" ] || printf '%s\n' "$1" | tail -n 40 | cut -c1-300 | sed 's/^/      | /' || true
+}
+
+# A passing command stays silent; a failed one has its output printed.
 check() {
-    local what="$1"
+    local what="$1" check_output
     shift
-    if "$@" >/dev/null 2>&1; then
+    if check_output="$("$@" 2>&1)"; then
         printf 'PASS  %s\n' "${what}"
         passed=$((passed + 1))
     else
         printf 'FAIL  %s\n' "${what}"
+        show_failure_output "${check_output}"
         failed=$((failed + 1))
     fi
 }
@@ -55,6 +72,7 @@ check_eq() {
 }
 
 summary() {
+    summary_printed=1
     printf '\n%s passed, %s failed\n' "${passed}" "${failed}"
     [ "${known}" -eq 0 ] || printf '%s known failures (documented defects, not counted as failed)\n' "${known}"
     [ "${failed}" -eq 0 ]
@@ -241,4 +259,21 @@ check_licence_files() {
     check "${p}: the copyright file no longer puts kingresd under the PostgreSQL License" "$@" sh -c \
         "! sed -n '/^Files: opt\/kingres\/bin\/kingresd/,/^$/p' ${doc}/copyright | grep -q '^License: PostgreSQL'"
     check "${p}: the lists of third-party modules are there" "$@" sh -c "test -s ${doc}/DEPENDENCIES.control-plane.md && test -s ${doc}/DEPENDENCIES.web.md"
+}
+
+# finish_check: call it first in the EXIT trap of every test script (it keeps
+# the exit status).  A script that ends before its own summary (a command that
+# failed under set -e, an interrupt) still prints the counts so far and why it
+# ended, so that a run never ends without a summary line.
+# It always returns 0: in an EXIT trap under set -e a non-zero return would stop the
+# cleanup that follows it, and the exit status of the script is kept by the shell anyway.
+finish_check() {
+    local rc=$?
+    [ "${summary_printed}" -eq 0 ] || return 0
+    summary_printed=1
+    printf '\nRUN ENDED EARLY (exit status %s)' "${rc}"
+    [ -z "${early_where}" ] || printf ' after a failing command at %s' "${early_where}"
+    printf '\n%s passed, %s failed\n' "${passed}" "${failed}"
+    [ "${known}" -eq 0 ] || printf '%s known failures (documented defects, not counted as failed)\n' "${known}"
+    return 0
 }

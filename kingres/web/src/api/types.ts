@@ -126,6 +126,12 @@ export type LedgerAnchorTest = S['LedgerAnchorTest']
 export type LedgerAnchor = S['LedgerAnchor']
 // Client keys (contract 0.11.0)
 export type LedgerClientKey = S['LedgerClientKey']
+// Checks and the audit of the publication (contract 0.36.0)
+export type LedgerCheckReport = S['LedgerCheckReport']
+export type LedgerAnchorCheckItem = S['LedgerAnchorCheckItem']
+export type LedgerPublicationLogCheck = S['LedgerPublicationLogCheck']
+export type LedgerPublicationAudit = S['LedgerPublicationAudit']
+export type LedgerAuditDatabase = S['LedgerAuditDatabase']
 
 // Configuration (contract 0.8.0)
 export type ConfigLevel = S['ConfigLevel']
@@ -197,3 +203,4 @@ export type PreloadLibraries = S['PreloadLibraries']
 export type PreloadUpdateRequest = S['PreloadUpdateRequest']
 export type InstallExtensionRequest = S['InstallExtensionRequest']
 export type PreloadPlan = S['PreloadPlan']
+export type PreloadInstanceState = S['PreloadInstanceState']

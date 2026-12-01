@@ -646,6 +646,8 @@ export const endpoints = {
   listTasks: (q: Page & { state?: TaskState; kind?: TaskKind } = {}) =>
     j(api.GET('/tasks', { params: { query: q } })),
   getTask: (taskId: number) => j(api.GET('/tasks/{taskId}', { params: { path: { taskId } } })),
+  resumeTask: (taskId: number) =>
+    j(api.POST('/tasks/{taskId}/resume', { params: { path: { taskId } } })),
   cancelTask: (taskId: number) =>
     j(api.POST('/tasks/{taskId}/cancel', { params: { path: { taskId } } })),
 
@@ -822,6 +824,36 @@ export const endpoints = {
   getLedgerTrustFile: (): Promise<string> =>
     j(api.GET('/ledger/signing/trust-file', { parseAs: 'text' })) as Promise<string>,
   getLedgerPublication: () => j(api.GET('/ledger/publication')),
+  // --- the check anchors and the audit of the publication (0.36.0, phase 18)
+  getLedgerPublicationAudit: () => j(api.GET('/ledger/publication/audit')),
+  updateLedgerPublicationAudit: (body: S['LedgerPublicationAuditUpdate']) =>
+    j(api.PATCH('/ledger/publication/audit', { body })),
+  runLedgerPublicationAudit: () => j(api.POST('/ledger/publication/audit/runs', { body: {} })),
+  acknowledgeLedgerPublicationAlteration: (
+    databaseName: string,
+    body: S['LedgerPublicationAcknowledge'],
+  ) =>
+    j(
+      api.POST('/databases/{databaseName}/ledger/publication/audit/acknowledge', {
+        params: { path: { databaseName } },
+        body,
+      }),
+    ),
+  listLedgerCheckReports: (
+    databaseName: string,
+    q: Page & { kind?: 'anchors' | 'publication'; taskId?: number } = {},
+  ) =>
+    j(
+      api.GET('/databases/{databaseName}/ledger/check-reports', {
+        params: { path: { databaseName }, query: q },
+      }),
+    ),
+  getLedgerCheckReport: (databaseName: string, reportId: number) =>
+    j(
+      api.GET('/databases/{databaseName}/ledger/check-reports/{reportId}', {
+        params: { path: { databaseName, reportId } },
+      }),
+    ),
   listLedgerAnchorTargets: () => j(api.GET('/ledger/anchor-targets')),
   createLedgerAnchorTarget: (body: S['LedgerAnchorTargetCreate']) =>
     j(api.POST('/ledger/anchor-targets', { body })),

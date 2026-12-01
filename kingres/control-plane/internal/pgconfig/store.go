@@ -82,6 +82,37 @@ func (s store) servers(ctx context.Context) ([]srv, error) {
 	return out, err
 }
 
+// shardedDatabases returns the databases that have sharding on (kingres_cp.database_setting).
+func (s store) shardedDatabases(ctx context.Context) (map[string]bool, error) {
+	out := map[string]bool{}
+	err := s.sys(ctx, func(c *pgx.Conn) error {
+		rows, err := c.Query(ctx, `SELECT database_name FROM kingres_cp.database_setting WHERE sharding_enabled`)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var n string
+			if err := rows.Scan(&n); err != nil {
+				return err
+			}
+			out[n] = true
+		}
+		return rows.Err()
+	})
+	return out, err
+}
+
+// dropping says whether a task that drops the database is unfinished: a configuration value must not name a database that is being dropped (the drop of a
+// database that cron.database_name names is refused; this closes the other order of the same two actions).
+func (s store) dropping(ctx context.Context, database string) (bool, error) {
+	var found bool
+	err := s.sys(ctx, func(c *pgx.Conn) error {
+		return c.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM kingres_cp.task WHERE kind = 'database.drop' AND state IN ('pending', 'running', 'paused') AND subject_type = 'database' AND subject_id = $1)`, database).Scan(&found)
+	})
+	return found, err
+}
+
 func (s store) groups(ctx context.Context) (map[string]bool, error) {
 	out := map[string]bool{}
 	err := s.sys(ctx, func(c *pgx.Conn) error {
