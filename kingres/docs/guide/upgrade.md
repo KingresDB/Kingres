@@ -66,3 +66,46 @@ Until a node has been updated, `create_distributed_table` and `create_reference_
 3. When every server runs the new package, update the extensions in every database on every server (the order above), and check the alert list: `versionMismatch` must be gone.
 4. Run `SELECT * FROM kingres.check_cluster()` on the map group primary and look at the Dashboard.
 5. Only then resume rebalance and table changes.
+
+## The rolling upgrade from the console and `kingres-cli` (phase 19, not released yet)
+
+The steps above are what the console does for you, one server at a time, with the checks that the list asks you to remember. It needs a helper on every server (`kingres-upgrade-helper`, a root service that the package installs) and a release that the cluster trusts. It does **not** replace a backup: the run asks you to confirm that one exists and can be restored, and does not check it. A release that changes the internal API, the preload list or a key of `kingresd.json` that a server has is refused by the preflight; use the manual procedure for it.
+
+**The commands** (every one is also a REST operation under `/api/v1/upgrade`, and the Upgrade page of the console):
+
+| Step | Command |
+|---|---|
+| See the state, the version of every server and the newest release | `kingres-cli upgrade status` |
+| Ask GitHub for a newer release now (shows the address of the cluster to GitHub) | `kingres-cli upgrade check` |
+| Settings of the check (all three are given) | `kingres-cli upgrade settings show`, `upgrade settings set --check-enabled --check-interval 24h --fetch-enabled=false` |
+| Fetch a release and have every server verify its files (installs nothing) | `kingres-cli upgrade release fetch VERSION`; `upgrade release list` |
+| Or upload the files (a cluster with no way to GitHub) | `kingres-cli upgrade upload ...` |
+| The checks, P1 to P14, with the expected pause of every group | `kingres-cli upgrade preflight VERSION` |
+| Start | `kingres-cli upgrade start VERSION --confirm VERSION --confirm-backup [--accept-outage GROUPS]` |
+| Follow, pause, resume, cancel | `upgrade show TASK`, `upgrade pause TASK`, `upgrade resume TASK`, `upgrade cancel TASK --confirm VERSION` |
+| Keys | `upgrade key list`, `upgrade key add KEY [--endorsement FILE]`, `upgrade key retire FINGERPRINT --statement FILE` |
+| After a stop | `upgrade state clear [--force ...]`, `upgrade state restore-primaries` |
+
+**What the run does, in order.** The preflight again; every server receives and verifies its files; a restore point (a WAL marker, not a backup); the routing settings that refuse bulk writes are switched off; then, one server at a time with the manager leader last, the install and a wait until the server is back (instances running, standbys in sync, leases held, its kingresd at the new version); the migration of the system database; the extensions in every database; the routing settings back; the preferred primaries; the final check; the clean-up. The state of the cluster is `mixed` from the first install until the final check clears it. While it is `mixed`, rebalance, table operations, export and import, adding or removing servers, preload and extension changes and a configuration change that needs a restart are refused with `cluster_upgrade_in_progress`; an automatic or manual failover is not.
+
+**The groups that restart.** A group with no synchronous standby is unavailable while its server restarts. The preflight lists them; `--accept-outage` names the groups whose outage you accept. Bulk `INSERT ... SELECT`, `COPY` and rows whose key is not a constant into distributed tables are refused for the length of the run.
+
+**Pauses and what to do.** A run never goes on silently. It pauses, with the reason in the task's detail (`upgrade show TASK`), when:
+
+| The reason says | What to do |
+|---|---|
+| a server is stopped on purpose, or does not answer, before its install | start it or fix it, then `upgrade resume` |
+| a helper is busy, refuses the files (`E_HASH`, `E_DEPENDENCIES`, `E_SPACE`, `E_NOT_NEWER`) or the install was interrupted | read the code in the detail; for an interrupted install run `kingres-upgrade-helper recover` as root on that server, then resume |
+| a server did not come back within the wait timeout | look at it (the instance, its standbys, its leases); the next server is not touched; resume |
+| the leader's own server is next while another server leads | the leader is upgraded last; resume, or move the leadership first |
+| **the final check found only standbys that the leader is still rebuilding** | nothing for minutes: a server that was failed over during the run comes back as a standby by itself. The run waits and the detail says "waiting for the standbys of S to be rebuilt by the leader". After the wait timeout it pauses: wait until `GET /replication/topology` (or the Dashboard) shows them as streaming, or start the rebuild with `POST /standby/rebuild` on that server, then `upgrade resume` |
+| any other finding of the final check (a version below the target, an instance that does not run, a `check_cluster()` line, an extension at the wrong version) | fix what the detail lists, then resume; it is not waited for |
+| an extension update fails in a database | the detail names the extension and the database; fix the cause, resume |
+
+After the migration the run is past the point of no return: a failure there pauses the task, it does not end or undo it, and a cancel only records a note. Before the first install a cancel ends the run and puts the routing settings back. A run that stopped with some servers installed is finished by starting a new run to the same target: the servers that already run it are left out.
+
+**A server that never returns.** Remove it with `server remove` (allowed while the state is `mixed`), then the final check or `upgrade state clear --force --confirm VERSION --servers HOST` clears the state; the forced form requires every other server to be at the target.
+
+**Keys.** The run installs only files whose signed sums a trusted key signed. The project key is shipped in the package. A new key is added with an endorsement signed by a trusted key (`kingres-release-tool endorse`), or without one, and then it stays pending until root adds it on each server. A key is not retired while a run goes on.
+
+**The manual run against GitHub (test 23 of the cluster test list, the owner's).** On a cluster of two or more servers, on the old release, with a backup that was restored once: `upgrade check` shows the new release with `source: github`; `upgrade release fetch N+1` ends `done` and `upgrade release list` shows it `stored` and `verified`, signed by the project key; `upgrade preflight N+1` shows P1 to P14 with warnings only (P9, P11); `upgrade start` and `upgrade show` follow the steps above; each server restarts as it is installed; at the end every server reports N+1, the state is `none`, `check_cluster()` is clean and the routing settings are as they were. Record the date, the two versions, the duration of the steps and every warning or pause, with the task id and the log of the leader for anything that differs.
