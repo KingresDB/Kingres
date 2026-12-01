@@ -24,3 +24,14 @@ The Kubernetes range of the checks (1.35 to 1.37) is the assumption "the three n
 ## The mirror, and what to do next time
 
 The helm archive of v3.22.1 was fetched from the mirror `repo.huaweicloud.com` only because `get.helm.sh` did not answer from the build machine on 2026-11-30. A mirror is not trusted: the archive was used because its SHA-256 equals the digest in the release notes of the helm project. **Next time prefer the official URL** (`https://get.helm.sh/helm-<version>-linux-amd64.tar.gz`), fall back to a mirror only when it does not answer, and in both cases check the digest published by the project before unpacking. Public, pinned, verified files may be fetched; this does not allow a token, the GitHub API with a token, or any write to GitHub.
+
+## Cluster tools (added 2026-12-01)
+
+| Tool | Version | File | SHA-256 | Where the digest is published |
+|---|---|---|---|---|
+| kind | v0.33.0 | `kind-linux-amd64` | `aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d` | `kind-linux-amd64.sha256sum` next to the file in the release `v0.33.0` of `github.com/kubernetes-sigs/kind` |
+| kubectl | v1.37.3 | `kubectl` | `9a1b55af2795b25dd288dbef62387db9b5530087ab918d28c6ad067f2e3cb07c` | `https://dl.k8s.io/release/v1.37.3/bin/linux/amd64/kubectl.sha256` |
+| node image 1.35 | `kindest/node:v1.35.8` | image | `sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0` | the release notes of kind v0.33.0 |
+| node image 1.37 | `kindest/node:v1.37.0` | image | `sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5` | the release notes of kind v0.33.0 |
+
+Both binaries came from the official URLs (no mirror) and were checked with `sha256sum -c` before use. The cluster scripts (the ones that made the record in `CLUSTER-TEST-RECORD.md`) pull the node images by these digests.
