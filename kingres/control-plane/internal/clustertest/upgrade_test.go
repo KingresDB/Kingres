@@ -26,10 +26,11 @@ import (
 // run-integration.ps1); the release is a synthetic one signed with a key made for the run.
 
 type upgradeRig struct {
-	c       *clustertest.Cluster
-	rel     *upgradetest.Release
-	helpers map[string]*upgradetest.Helper // by server id
-	major   int
+	c         *clustertest.Cluster
+	rel       *upgradetest.Release
+	helpers   map[string]*upgradetest.Helper // by server id
+	major     int
+	restarted map[string]bool // the servers that were restarted as the target, for the whole test
 }
 
 // newUpgradeRig forms a cluster of n servers with a test helper on each, and puts a synthetic release 0.3.0 in the store of the leader, with its record and the key that signed
@@ -524,6 +525,10 @@ func TestUpgradePauseAtAStepBoundaryAndCancelWhilePaused(t *testing.T) {
 // pump restarts, in the test goroutine, every server whose stand-in package manager has installed the target: the restart stands for the new package that replaces kingresd,
 // and the server reports the target version from then on (-test-version, which only the build of the cluster tests knows). It returns how many servers it restarted.
 func (r *upgradeRig) pump(t *testing.T, target string, restarted map[string]bool) int {
+	if r.restarted == nil {
+		r.restarted = map[string]bool{}
+	}
+	restarted = r.restarted
 	t.Helper()
 	n := 0
 	for _, nd := range r.c.Nodes {

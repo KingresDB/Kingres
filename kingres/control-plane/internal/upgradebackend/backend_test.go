@@ -548,3 +548,42 @@ func TestEveryVerifyOfTheBackendAsksForTheCheck(t *testing.T) {
 		t.Errorf("the verify of the fetch made no check")
 	}
 }
+
+// A server that already runs the target (a run that stopped after it was installed) is not part of the next run to the same target: the run does not receive or install on it,
+// and the preflight does not make the dry run of a set that it would refuse as not newer.
+func TestAServerThatRunsTheTargetAlreadyIsLeftOutOfTheNextRun(t *testing.T) {
+	f := newFx(t)
+	f.install()
+	r := newRemote("10.0.0.1", "10.0.0.2", "10.0.0.3")
+	m := threeMembers()
+	m.list[0].Version = "0.3.0"
+	r.servers["10.0.0.1"].status.Installed = "kingres 0.3.0-1 pg18"
+	r.verifyEr["10.0.0.1"] = &helperclient.Error{Code: "E_NOT_NEWER", Message: "the package is not newer than the installed one"}
+	for _, s := range r.servers {
+		for _, n := range []string{debMain, upgradestore.ManifestName("0.3.0"), upgradepeer.SumsName, upgradepeer.NoteName} {
+			s.files[n] = true
+		}
+	}
+	p := newPlanner(f, m, &observer{facts: healthyFacts()}, r)
+	in, err := p.BuildInput(context.Background(), upgradesvc.StartRequest{Version: "0.3.0", AcceptOutageGroups: []int64{2}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range in.Servers {
+		if s.ID == "10.0.0.1" {
+			t.Errorf("a server that runs the target is in the run: %+v", in.Servers)
+		}
+	}
+	if len(in.Servers) != 2 {
+		t.Errorf("%d servers in the run", len(in.Servers))
+	}
+	facts, _ := p.Facts(context.Background(), "0.3.0")
+	for _, s := range facts.Servers {
+		if s.ID == "10.0.0.1" && (!s.DryRunOK || !s.StoreVerified) {
+			t.Errorf("a server at the target blocks P3: %+v", s)
+		}
+	}
+	if r.count("verify 10.0.0.1") != 0 {
+		t.Error("the dry run was made for a server that runs the target")
+	}
+}

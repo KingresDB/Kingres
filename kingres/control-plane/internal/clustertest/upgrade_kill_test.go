@@ -75,7 +75,13 @@ func TestUpgradeTheLeaderIsKilledBeforeItsOwnInstallAndTheRunResumes(t *testing.
 		t.Fatal("no sign in after the restart")
 	}
 	tb := r.waitRun(t, id, 12*time.Minute)
-	t.Logf("after the kill and the restart: %v %v", tb["state"], tb["error"])
+	t.Logf("after the kill and the restart: %v %v (%v)", tb["state"], tb["error"], tb["detail"])
+	// the engine may pause a task that its server left behind; the pause says what to do, and a resume goes on from the step
+	for i := 0; i < 3 && tb["state"] == "paused"; i++ {
+		leader.Expect(200, "POST", fmt.Sprintf("/upgrade/runs/%v/resume", id), nil)
+		tb = r.waitRun(t, id, 12*time.Minute)
+		t.Logf("after a resume: %v %v (%v)", tb["state"], tb["error"], tb["detail"])
+	}
 	if tb["state"] != "done" {
 		t.Fatalf("the run is %v: %v\n%s", tb["state"], tb["error"], leader.LogTail(4000))
 	}
@@ -139,34 +145,87 @@ func TestUpgradeAServerThatDiesAtItsInstallStopsTheRunAndTheNextRunFinishes(t *t
 	}
 }
 
-// Test 14: a database that cannot be opened when the extensions are updated. The run says which database when it fails, and once the database is open again a run finishes.
-func TestUpgradeADatabaseThatCannotBeOpenedAtTheExtensionStep(t *testing.T) {
-	r := newUpgradeRig(t, 3, upgradetest.Spec{})
-	leader := r.c.Leader()
-	ctx := context.Background()
-	r.fetched(t)
-	sys := leader.ServicePG("postgres")
-	if _, err := sys.Exec(ctx, `CREATE DATABASE blocked_db`); err != nil {
+// extensionUpdate gives the extension a new default version with an update path from the installed one, in the private PostgreSQL install of the test (a copy that no other run
+// uses; the control file is put back when the test ends). With failing the update script raises an error; the returned function makes the script work.
+func extensionUpdate(t *testing.T, ext string, failing bool) (newVersion string, fix func()) {
+	t.Helper()
+	pgbin := os.Getenv("KINGRES_PG_BIN")
+	if pgbin == "" {
+		t.Skip("KINGRES_PG_BIN is not set")
+	}
+	dir := filepath.Join(filepath.Dir(pgbin), "share", "postgresql", "extension")
+	control := filepath.Join(dir, ext+".control")
+	orig, err := os.ReadFile(control)
+	if err != nil {
+		t.Skipf("no control file of %s: %v", ext, err)
+	}
+	var old string
+	for _, l := range strings.Split(string(orig), "\n") {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(l), "default_version"); ok {
+			old = strings.Trim(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(v), "=")), "'")
+		}
+	}
+	if old == "" {
+		t.Fatalf("no default_version in %s", control)
+	}
+	newVersion = old + "-t"
+	script := filepath.Join(dir, fmt.Sprintf("%s--%s--%s.sql", ext, old, newVersion))
+	body := "SELECT 1;\n"
+	if failing {
+		body = "DO $$ BEGIN RAISE EXCEPTION 'the update script of the test fails'; END $$;\n"
+	}
+	if err := os.WriteFile(script, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sys.Exec(ctx, `ALTER DATABASE blocked_db ALLOW_CONNECTIONS false`); err != nil {
+	t.Cleanup(func() { _ = os.Remove(script); _ = os.WriteFile(control, orig, 0o644) })
+	changed := strings.Replace(string(orig), "'"+old+"'", "'"+newVersion+"'", 1)
+	if changed == string(orig) {
+		t.Fatalf("the control file of %s does not name its version in quotes", ext)
+	}
+	if err := os.WriteFile(control, []byte(changed), 0o644); err != nil {
 		t.Fatal(err)
+	}
+	return newVersion, func() { _ = os.WriteFile(script, []byte("SELECT 1;\n"), 0o644) }
+}
+
+// Test 14: an extension update that fails. The release has a new version of kingres_shard with an update path whose script fails: the preflight passes (the path exists), the run
+// reaches the step of the extensions after every server was installed, the step fails and says which extension, and the state stays mixed. With the script mended, a resume or
+// a new run of the same target ends it.
+func TestUpgradeAnExtensionUpdateThatFailsStopsAtTheStepAndSaysWhich(t *testing.T) {
+	ver, fix := extensionUpdate(t, "kingres_shard", true)
+	r := newUpgradeRig(t, 3, upgradetest.Spec{Extensions: map[string]string{"kingres_shard": ver}})
+	leader := r.c.Leader()
+	r.fetched(t)
+	if checks, _ := r.preflight(t); checks["P7"].Status == "blocked" {
+		t.Fatalf("P7 with an update path: %+v", checks["P7"])
 	}
 	id := r.startRun(t)
 	tb := r.waitRun(t, id, 12*time.Minute)
-	t.Logf("with a database that cannot be opened: %v %v", tb["state"], tb["error"])
-	t.Logf("the step of the extensions: %q", stepStatesByName(tb)[clusterupgrade.StepExtensions])
-	if tb["state"] == "failed" && !strings.Contains(fmt.Sprint(tb["error"]), "blocked_db") {
-		t.Errorf("the failure does not name the database: %v", tb["error"])
+	t.Logf("with a failing update script: %v %v (%v)", tb["state"], tb["error"], tb["detail"])
+	if tb["state"] == "done" {
+		t.Fatalf("the run ended done with a failing update script")
 	}
-	if _, err := sys.Exec(ctx, `ALTER DATABASE blocked_db ALLOW_CONNECTIONS true`); err != nil {
-		t.Fatal(err)
+	if !strings.Contains(fmt.Sprint(tb["error"])+fmt.Sprint(tb["detail"]), "kingres_shard") {
+		t.Errorf("the failure does not name the extension: %v", tb["error"])
 	}
-	if tb["state"] != "done" {
-		id = r.startRun(t)
-		if tb = r.waitRun(t, id, 12*time.Minute); tb["state"] != "done" {
-			t.Fatalf("the run after the database was opened: %v %v", tb["state"], tb["error"])
+	steps := stepStatesByName(tb)
+	t.Logf("steps: install of the leader %v, extensions %q", steps["Install on server "+leader.Host], steps[clusterupgrade.StepExtensions])
+	_, status := leader.Do("GET", "/upgrade", nil, nil)
+	t.Logf("the state: %v", status["state"])
+	fix()
+	if tb["state"] == "paused" {
+		leader.Expect(200, "POST", fmt.Sprintf("/upgrade/runs/%v/resume", id), nil)
+		tb = r.waitRun(t, id, 8*time.Minute)
+	} else {
+		code, body := leader.Do("POST", "/upgrade/runs", map[string]any{"version": r.rel.Spec.Version, "confirm": r.rel.Spec.Version, "confirmBackup": true, "acceptOutageGroups": []int{0, 1, 2}}, nil)
+		t.Logf("a new run to the same target after the script was mended: %d %v %v", code, body["code"], body["detail"])
+		if code == 202 {
+			tb = r.waitRun(t, clustertest.TaskID(body), 8*time.Minute)
 		}
+	}
+	t.Logf("after the script was mended: %v %v", tb["state"], tb["error"])
+	if tb["state"] != "done" {
+		t.Errorf("the extension step cannot be finished after the script was mended: %v %v", tb["state"], tb["error"])
 	}
 }
 
@@ -178,6 +237,9 @@ func TestUpgradeBulkWritesAreRefusedWhileTheRoutingSettingsAreOff(t *testing.T) 
 	ctx := context.Background()
 	r.fetched(t)
 	db := leader.ServicePG("postgres")
+	if _, err := db.Exec(ctx, `CREATE EXTENSION IF NOT EXISTS kingres_shard`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.Exec(ctx, `CREATE TABLE items (id bigint PRIMARY KEY, v text)`); err != nil {
 		t.Fatal(err)
 	}

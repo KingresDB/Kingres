@@ -162,6 +162,11 @@ func (p *Planner) serverFacts(ctx context.Context, r serverRead, rel Release, ha
 	if !haveRel || s.FromImage || !s.HelperPresent {
 		return s
 	}
+	if s.Version == version {
+		// it runs the target already (a run that stopped after it was installed): there is nothing to install on it, and the dry run of the set would say that it is not newer
+		s.StoreVerified, s.DryRunOK = true, true
+		return s
+	}
 	names, err := SetFor(rel.Manifest, major, s.Platform, s.InstalledOptional)
 	if err != nil {
 		s.DryRunReason = err.Error()
@@ -220,6 +225,9 @@ func (p *Planner) BuildInput(ctx context.Context, req upgradesvc.StartRequest) (
 	for _, r := range reads {
 		if r.err != nil || !r.m.Reachable {
 			return in, fmt.Errorf("server %s does not answer: the run is built from what every server says of itself", r.m.ID)
+		}
+		if r.m.Version == req.Version {
+			continue // the next run to the same target leaves out a server that runs it already
 		}
 		_, parts, _ := upgradepeer.Inventory(r.status.Installed)
 		files, err := SetFor(rel.Manifest, major, r.status.Platform, parts)
