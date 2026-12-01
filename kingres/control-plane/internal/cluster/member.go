@@ -329,35 +329,27 @@ func (s *Service) ApplyTrust(ctx context.Context, req wire.TrustRequest) error {
 			return err
 		}
 	}
-	cur, err := s.mgr.Settings(NodeID)
-	if errors.Is(err, os.ErrNotExist) {
-		// An instance made before the settings were recorded: start from the
-		// settings this server is configured with.
-		cur, err = instance.ManagedSettings{Port: s.cfg.PGPort, ListenAddresses: s.cfg.PGListen, ClusterName: s.setup.Snapshot().ClusterName}, nil
-	}
-	if err != nil {
-		return fmt.Errorf("reading the instance settings: %w", err)
-	}
-	next, err := s.withTLS(cur)
-	if err != nil {
-		return err
-	}
+	// The managed settings of an instance hold its own port and its own recovery settings (and, while backup is on, its archive block): only the certificate paths and
+	// the ones the cluster sets are written, on the settings as they are now, under the lock of the managed settings.
 	for _, id := range s.ruleIDs() {
-		// The managed settings of an instance hold its own port and its own recovery settings: only the
-		// certificate paths and the ones the cluster sets are taken from the home instance's.
-		w := next
-		if id != NodeID {
-			curID, err := s.mgr.Settings(id)
-			if err != nil {
-				return fmt.Errorf("reading the settings of instance %d: %w", id, err)
-			}
-			w, err = s.withTLS(curID)
+		err := s.mgr.Modify(id, func(m *instance.ManagedSettings) error {
+			w, err := s.withTLS(*m)
 			if err != nil {
 				return err
 			}
+			*m = w
+			return nil
+		})
+		if id == NodeID && errors.Is(err, os.ErrNotExist) {
+			// An instance made before the settings were recorded: start from the settings this server is configured with.
+			w, werr := s.withTLS(instance.ManagedSettings{Port: s.cfg.PGPort, ListenAddresses: s.cfg.PGListen, ClusterName: s.setup.Snapshot().ClusterName})
+			if werr != nil {
+				return werr
+			}
+			err = s.mgr.WriteManaged(id, w)
 		}
-		if err := s.mgr.WriteManaged(id, w); err != nil {
-			return err
+		if err != nil {
+			return fmt.Errorf("writing the settings of instance %d: %w", id, err)
 		}
 		if err := s.mgr.WriteHBA(id, HBARules(req.Rules), req.TLSRequired); err != nil {
 			return err

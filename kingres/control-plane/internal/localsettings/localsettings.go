@@ -30,6 +30,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -61,7 +62,8 @@ const (
 // Instances is what the settings need from the instance manager.
 type Instances interface {
 	Settings(id int) (instance.ManagedSettings, error)
-	WriteManaged(id int, s instance.ManagedSettings) error
+	// Modify changes the fields it names under the lock of the managed settings, so that a field that another writer set meanwhile (the backup block) is kept.
+	Modify(id int, f func(*instance.ManagedSettings) error) error
 	PostmasterToken(id int) string
 }
 
@@ -336,27 +338,28 @@ func (m *Manager) Update(body []byte) (api.LocalSettings, error) {
 	if err != nil {
 		return api.LocalSettings{}, fmt.Errorf("reading the managed settings: %w", err)
 	}
-	next := cur
-	next.Extra = map[string]string{}
-	for k, v := range cur.Extra {
-		next.Extra[k] = v
-	}
 	changed := false
-	if p.quota != nil && *p.quota != Quota(cur) {
-		next.MemoryMegabytes = *p.quota
-		// The derived settings replace the ones the setup wrote into Extra.
-		for k := range instance.MemorySettings(*p.quota) {
-			delete(next.Extra, k)
-		}
-		changed = true
-	}
-	if p.logDir != nil && *p.logDir != cur.LogDirectory {
-		next.LogDirectory = *p.logDir
-		changed = true
-	}
+	setQuota := p.quota != nil && *p.quota != Quota(cur)
+	setLogDir := p.logDir != nil && *p.logDir != cur.LogDirectory
+	changed = setQuota || setLogDir
 	newSt := m.st
 	if changed {
-		if err := m.o.Instances.WriteManaged(m.o.InstanceID, next); err != nil {
+		// Only the two fields this change names are written, on the settings as they are now: a block that another writer set meanwhile stays.
+		err := m.o.Instances.Modify(m.o.InstanceID, func(s *instance.ManagedSettings) error {
+			if setQuota {
+				s.MemoryMegabytes = *p.quota
+				s.Extra = maps.Clone(s.Extra)
+				// The derived settings replace the ones the setup wrote into Extra.
+				for k := range instance.MemorySettings(*p.quota) {
+					delete(s.Extra, k)
+				}
+			}
+			if setLogDir {
+				s.LogDirectory = *p.logDir
+			}
+			return nil
+		})
+		if err != nil {
 			return api.LocalSettings{}, fmt.Errorf("writing the managed configuration: %w", err)
 		}
 		// Pending until the postmaster that runs now has been replaced. A stopped

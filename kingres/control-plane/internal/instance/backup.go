@@ -135,3 +135,10 @@ func (m *Manager) SetBackupAccess(id int, on bool) error {
 	}
 	return writeRulesAt(data, withBackupAccessRule(string(b), on))
 }
+
+// Modify is UpdateManaged for a caller that has no context: it changes the fields it names and leaves every other field as another writer set it. It is the way to
+// write the managed settings from outside this package: a caller that reads the settings, changes them and calls WriteManaged with its copy writes back what it
+// read, and drops whatever another writer (the backup block, the memory settings of phase 20) wrote in between.
+func (m *Manager) Modify(id int, f func(*ManagedSettings) error) error {
+	return m.UpdateManaged(context.Background(), id, f)
+}

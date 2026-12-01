@@ -7,6 +7,19 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-01 (branch p22-impl): phase 22, the writers of the managed settings
+
+### What was done
+
+- **The old callers could lose a field.** `WriteManaged` replaces the whole record with the caller's copy. Seven callers read the settings, changed their copy and wrote it back (`localsettings`, `standby` (three places and the rebuild of an old primary), `instance/configfile.go`, `cluster/member.go`); a block set by another writer between the read and the write (the backup block, the memory settings of phase 20) was dropped by the write. They now use `Manager.Modify` (the lock of `UpdateManaged` without a context): each changes the fields it names on the settings as they are when it writes. The one remaining `WriteManaged` outside the instance package is the write for an instance made before its settings were recorded, where there is nothing to read.
+- **The rebuild of an old primary** keeps the backup block as it is now and sets its summarizer off (design 9.1a: a demoted primary is a standby from there on).
+- **Tests.** `TestAQuotaChangeKeepsWhatAnotherWriterSetMeanwhile` (localsettings) interleaves another writer between the read and the write of a quota change and fails when the caller writes back what it read (the mutant: `*s = cur`). `TestNoWriterOutsideThePackageWritesBackWhatItRead` scans the source and fails when production code outside the instance package calls `WriteManaged` again (the mutant: a call in `standby/failover.go`). On PostgreSQL 19 the whole `instance` and `standby` packages pass with the change; the `cluster` package passes on the host.
+
+### Still open
+
+The archive monitor and the abandon (with the flip of `summarize_wal` at a failover), the restart card, verification, the restore of a table and of a database, the handlers of the thirteen operations.
+
+---
 ## 2026-12-01 (branch p22-impl): phase 22, step 6: backup.enable and backup.disable on one server
 
 ### What was done
