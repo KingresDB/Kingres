@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -810,5 +811,48 @@ func TestUpgradeFetchFromTheFakeGitHub(t *testing.T) {
 		} else {
 			f.Close()
 		}
+	}
+}
+
+// Tests 21 and 22: a run beside a bounded write load (2 MB/s, 256 MB at most, stopped with the test). The run ends done, the load went on and wrote rows before, during and after,
+// and every row that was acknowledged is in the table at the end.
+func TestUpgradeUnderAWriteLoad(t *testing.T) {
+	r := newUpgradeRig(t, 3, upgradetest.Spec{})
+	leader := r.c.Leader()
+	ctx := context.Background()
+	pg := leader.ServicePG("postgres")
+	if _, err := pg.Exec(ctx, `CREATE TABLE IF NOT EXISTS upgrade_load (id bigserial PRIMARY KEY, payload text)`); err != nil {
+		t.Fatal(err)
+	}
+	writer := leader.ServicePG("postgres") // one connection, used only by the load
+	var acked atomic.Int64
+	load := clustertest.StartLoad(t, func(ctx context.Context, n int) error {
+		_, err := writer.Exec(ctx, `INSERT INTO upgrade_load (payload) VALUES (repeat('x', $1))`, n)
+		if err == nil {
+			acked.Add(1)
+		}
+		return err
+	}, 2<<20, 256<<20)
+	time.Sleep(2 * time.Second)
+	before := load.Rows()
+	body := leader.Expect(202, "POST", "/upgrade/releases/"+r.rel.Spec.Version+"/fetch", nil)
+	leader.WaitTaskDone(clustertest.TaskID(body), 5*time.Minute)
+	body = leader.Expect(202, "POST", "/upgrade/runs", map[string]any{"version": r.rel.Spec.Version, "confirm": r.rel.Spec.Version, "confirmBackup": true, "acceptOutageGroups": []int{0, 1, 2}})
+	tb := r.waitRun(t, clustertest.TaskID(body), 12*time.Minute)
+	if tb["state"] != "done" {
+		t.Fatalf("the run is %v: %v", tb["state"], tb["error"])
+	}
+	time.Sleep(2 * time.Second)
+	load.Stop()
+	t.Logf("the load: %d rows, %d failed writes (last: %q), %d rows before the run", load.Rows(), load.Errors(), load.LastError(), before)
+	if before == 0 || load.Rows() <= before {
+		t.Errorf("the load did not run before and after the run: %d before, %d in all", before, load.Rows())
+	}
+	var n int64
+	if err := leader.ServicePG("postgres").QueryRow(ctx, `SELECT count(*) FROM upgrade_load`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n < acked.Load() {
+		t.Errorf("%d rows were acknowledged and %d are in the table", acked.Load(), n)
 	}
 }
