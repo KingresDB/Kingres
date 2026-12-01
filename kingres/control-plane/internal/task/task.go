@@ -167,10 +167,11 @@ func (e *ExcludedError) Error() string {
 	return "task of kind " + e.Kind + " excluded by " + e.Other
 }
 
-// IsExclusionCode says whether a SQLSTATE is one that an exclusion trigger of the system database raises (KX001 to KX009).
+// IsExclusionCode says whether a SQLSTATE is one that an exclusion trigger of the system database raises (KX001 to KX009, and KX013 to KX016 of the backup
+// feature; the numbers between belong to other phases and are added by them).
 func IsExclusionCode(code string) bool {
 	switch code {
-	case "KX001", "KX002", "KX003", "KX004", "KX005", "KX006", "KX007", "KX008", "KX009":
+	case "KX001", "KX002", "KX003", "KX004", "KX005", "KX006", "KX007", "KX008", "KX009", "KX013", "KX014", "KX015", "KX016":
 		return true
 	}
 	return false
@@ -1426,6 +1427,10 @@ func (e *Engine) SubmitHeld(ctx context.Context, kind string, subj Subject, inpu
 // operation_in_progress (a rebalance refused by a change of the servers).
 func (e *ExcludedError) Problem() *problem.Problem {
 	switch {
+	case strings.HasPrefix(e.Kind, "backup."):
+		return problem.New(problem.OperationInProgress, "A task of the backup feature gives way to another operation ("+e.Other+"); wait until it has finished.")
+	case strings.HasPrefix(e.Other, "backup."):
+		return problem.New(problem.OperationInProgress, "A backup or a restore ("+e.Other+") is unfinished; this operation waits until it has finished.")
 	case e.Kind == "database.import":
 		return problem.New(problem.OperationInProgress, "A rebalance, a drain or the addition or removal of a server ("+e.Other+") is unfinished; the import starts when it has ended.")
 	case e.Other == "database.import":
