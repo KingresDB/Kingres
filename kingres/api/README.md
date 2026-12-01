@@ -396,7 +396,7 @@ Where the architecture document leaves something open, the simplest option was c
 ### 0.35.0
 
 Revision for the witnesses of the ledger (multi-node ledger, increment L-3). Summary for the panel and for `kingres-cli`:
-8 operations added (186 operations, 147 paths); **five audit actions, three alert kinds and two problem codes added**; two optional members added to
+10 operations added (188 operations, 149 paths); **seven audit actions, four alert kinds and two problem codes added**; two optional members added to
 `LedgerAggregate`.
 
 #### Breaking
@@ -409,6 +409,7 @@ This revision is additive.
 
 - `listLedgerWitnesses` (`GET /ledger/witnesses`), `addLedgerWitness` (`POST`), `updateLedgerWitness` (`PATCH /ledger/witnesses/{witnessId}`), `removeLedgerWitness` (`DELETE`), `updateLedgerWitnessSettings` (`PUT /ledger/witness-settings`) and `getLedgerWitnessPolicy` (`GET /ledger/witness-policy`). Tag `Ledger`; the reads are `kingres_readonly`, the changes `kingres_admin`; all run on the manager leader.
 - `LedgerAggregate` gains the optional `witnessCosignatures` and `witnessSummary`; they are absent when the cluster lists no witness. The checkpoint file of the publication carries the cosignature lines of the witnesses as extra signature lines after those of the log.
+- `abandonLedgerAggregateEpochStart` (`POST /databases/{databaseName}/ledger/aggregate-epoch/abandon`) and `resendLedgerAggregateEpochClosing` (`POST /databases/{databaseName}/ledger/aggregate-epoch/resend`), both `kingres_admin`: a start of a new epoch freezes the aggregate log at the head it chose; abandon removes the freeze when no witness recorded the closing statement, resend sends the statement again to the witnesses that are behind at any time. `LedgerAggregateEpoch` gains `frozen` and `frozenHead`. Alert kind `ledgerEpochStartFrozen` (a freeze that lasts more than five minutes). Audit actions `abandonLedgerAggregateEpochStart` and `resendLedgerAggregateEpochClosing`.
 - `getLedgerAggregateEpoch` (`GET /databases/{databaseName}/ledger/aggregate-epoch`) and `startLedgerAggregateEpoch` (`POST`, `kingres_admin`): after a restore of the system database that the operator accepted, the witnesses refuse the forked aggregate log; the operator reads the next origin, declares it as a successor at every witness and starts a new epoch (a new aggregate log under a new origin of the same prefix, accepted by the witnesses through a closing statement). The answer of the start lists the witnesses that recorded the statement and those that did not. The problem code `ledger_epoch_refused` (409) says that nothing was changed. `AuditAction` gains `startLedgerAggregateEpoch`.
 - `AuditAction` also gains `addLedgerWitness`, `updateLedgerWitness`, `removeLedgerWitness` and `updateLedgerWitnessSettings`. `AlertKind` gains `ledgerWitnessRefused`, `ledgerWitnessBelowThreshold` and `ledgerWitnessStale`. `ProblemCode` gains `ledger_witness_policy_invalid` (422).
 

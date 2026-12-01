@@ -74,8 +74,13 @@ type EpochHead struct {
 	// None: the witness has never cosigned the log. Err: the answer was not usable (not reached, not verified).
 	None bool
 	Err  string
-	Size int64
-	Root []byte
+	// Stale: the checkpoint it serves was cosigned longer ago than the maximum age. Size and Root are set. A stale head does not count when a head is
+	// chosen (finding N4), and counts for the completion of a start that froze the log at exactly that head (finding N14): the freeze fixes the
+	// head, so the age rule, which stops an old head from being chosen, has nothing left to decide; a witness that holds more refuses the
+	// statement itself.
+	Stale bool
+	Size  int64
+	Root  []byte
 }
 
 // EpochWitnesses is what the collector needs of the witnesses (implemented by internal/ledgerwitness).
@@ -240,6 +245,11 @@ func epochView(p AggregateEpochPlan) api.LedgerAggregateEpoch {
 		size, root := p.ClosingSize, hexOf(p.ClosingRoot)
 		v.ClosingSize, v.ClosingRoot = &size, &root
 	}
+	v.Frozen = p.Frozen
+	if p.Frozen {
+		h := p.FrozenHead
+		v.FrozenHead = &h
+	}
 	return v
 }
 
@@ -247,7 +257,7 @@ func epochProblem(err error) error {
 	switch {
 	case errors.Is(err, ErrNoAggregate):
 		return problem.New(problem.LedgerNotPublished, "The ledger of this database has no published aggregate yet.")
-	case errors.Is(err, ErrNoWitnesses), errors.Is(err, ErrNoHead), errors.Is(err, ErrHeadNotHeld), errors.Is(err, ErrEpochRefused):
+	case errors.Is(err, ErrNoWitnesses), errors.Is(err, ErrNotFrozen), errors.Is(err, ErrNoHead), errors.Is(err, ErrHeadNotHeld), errors.Is(err, ErrEpochRefused):
 		return problem.New(problem.LedgerEpochRefused, strings.TrimPrefix(err.Error(), "ledgerround: ")+". Nothing was changed.")
 	}
 	var p *problem.Problem
@@ -302,3 +312,40 @@ func (c *Collector) StartAggregateEpochRequest(ctx context.Context, db, actor st
 }
 
 var confirmHeadRE = regexp.MustCompile(`^[0-9]+:[0-9a-f]{64}$`)
+
+// usable tells whether the head can be counted: it was read, and it is not stale unless the start froze the log at its head.
+func (h EpochHead) usable(frozen bool) bool { return !h.None && h.Err == "" && (!h.Stale || frozen) }
+
+// AbandonAggregateEpochRequest is abandonLedgerAggregateEpochStart.
+func (c *Collector) AbandonAggregateEpochRequest(ctx context.Context, db, actor string, in api.LedgerAggregateEpochAbandonRequest) (api.LedgerAggregateEpoch, error) {
+	var fe []problem.FieldError
+	if in.Confirm != db {
+		fe = append(fe, problem.FieldError{Field: "/confirm", Message: "must equal the name of the database", Code: "confirm_mismatch"})
+	}
+	if n := len([]rune(in.Reason)); n < 1 || n > 200 {
+		fe = append(fe, problem.FieldError{Field: "/reason", Message: "1 to 200 characters", Code: "invalid_length"})
+	}
+	if len(fe) > 0 {
+		return api.LedgerAggregateEpoch{}, problem.Validation("The request is not valid.", fe...)
+	}
+	if err := c.AbandonAggregateEpochStart(ctx, db, actor+": "+in.Reason); err != nil {
+		return api.LedgerAggregateEpoch{}, epochProblem(err)
+	}
+	return c.AggregateEpoch(ctx, db)
+}
+
+// ResendAggregateEpochRequest is resendLedgerAggregateEpochClosing.
+func (c *Collector) ResendAggregateEpochRequest(ctx context.Context, db string) (api.LedgerAggregateEpochResult, error) {
+	res, err := c.ResendAggregateEpochClosing(ctx, db)
+	if err != nil {
+		return api.LedgerAggregateEpochResult{}, epochProblem(err)
+	}
+	out := api.LedgerAggregateEpochResult{LedgerAggregateEpoch: epochView(res.AggregateEpochPlan), Accepted: []string{}, Behind: res.Behind, Resent: res.Resent}
+	if out.Resent == nil {
+		out.Resent = []string{}
+	}
+	if out.Behind == nil {
+		out.Behind = []string{}
+	}
+	return out, nil
+}

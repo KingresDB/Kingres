@@ -75,7 +75,7 @@ func (s *Service) EpochHeads(ctx context.Context, origin string, keys []ed25519.
 			// a head that no witness cosigned recently says nothing about what the witness holds now: it does not count (finding N4); after a
 			// restore nothing refreshes it, so the epoch is started within the maximum age of the last cosignature, or the maximum age is raised
 			if age := time.Duration(set.MaxAgeSeconds) * time.Second; h.Err == "" && age > 0 && s.now().Sub(time.Unix(at, 0)) > age {
-				h.Err = "the checkpoint it serves was cosigned more than the maximum age of a cosignature ago"
+				h.Stale = true // it does not count when a head is chosen; it does for a start that froze the log at it (finding N14)
 			}
 		}
 		out = append(out, h)
@@ -148,9 +148,9 @@ func (s *Service) closeError(name string, err error) error {
 		s.log.Info("a witness refused a closing statement", "witness", name, "status", ref.Status, "text", ref.Text)
 		switch ref.Status {
 		case http.StatusForbidden:
-			return fmt.Errorf("the witness %s does not accept the new origin as a successor of this log: declare it under successors of the log in its configuration, and check that epochs are on for the log", name)
+			return fmt.Errorf("%w: the witness %s does not accept the new origin as a successor of this log: declare it under successors of the log in its configuration, and check that epochs are on for the log", ledgerround.ErrWitnessNotDeclared, name)
 		case http.StatusNotFound:
-			return fmt.Errorf("the witness %s does not follow this log (or it is too old to know the dry run of the closing statement)", name)
+			return fmt.Errorf("%w: the witness %s does not follow this log (or it is too old to know the dry run of the closing statement)", ledgerround.ErrWitnessNoLog, name)
 		case http.StatusUnprocessableEntity:
 			return fmt.Errorf("the witness %s refused the statement: it holds another head of the log, or it already closed the log with another successor", name)
 		}

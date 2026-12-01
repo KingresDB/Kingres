@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgerround"
 	"github.com/KingresDB/Kingres/kingres/verifier/witness"
 )
 
@@ -54,6 +55,16 @@ func (s *Service) wanted(ctx context.Context) ([]wanted, error) {
 		dbOf[w.log.ID] = w.log.Database
 	}
 	var out []wanted
+	if logs, lerr := s.cfg.Pub.Logs(ctx); lerr == nil {
+		for _, l := range logs {
+			if ledgerround.Frozen(l) && s.now().Sub(l.UpdatedAt) > FrozenAlertAfter {
+				out = append(out, wanted{AlertEpochStartFrozen, dbSubject(l.Database), "warning",
+					fmt.Sprintf("The start of a new epoch of the aggregate log of database %s began %s ago and has not finished: the log is frozen and nothing new is published for it, and the witnesses are not asked about it. "+
+						"To finish it, repeat the start (POST /databases/%s/ledger/aggregate-epoch) with the same head once the successor is declared at enough witnesses; to resend the closing statement to witnesses that are behind, POST /databases/%s/ledger/aggregate-epoch/resend; "+
+						"to give up, POST /databases/%s/ledger/aggregate-epoch/abandon, which is allowed only while no witness recorded the statement.", l.Database, s.now().Sub(l.UpdatedAt).Round(time.Minute), l.Database, l.Database, l.Database)})
+			}
+		}
+	}
 	byID := map[int64]Row{}
 	for _, r := range rows {
 		byID[r.ID] = r

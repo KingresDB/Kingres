@@ -155,7 +155,7 @@ const aboutDatabase = computed(() => tab.value === 'overview' || tab.value === '
     role="tabpanel"
     aria-labelledby="tab-witnesses"
   >
-    <WitnessesTab />
+    <WitnessesTab :database-name="dbName" />
   </div>
   <div
     v-else-if="tab === 'clients'"

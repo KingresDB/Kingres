@@ -103,6 +103,8 @@ type pubInputs struct {
 	deferWitness  bool
 	deferred      map[string]deferredLog
 	closedOrigins map[string]witness.Closing
+	// closeAt: the oldest counted cosignature (Unix seconds) of the witnessed successor that names the old origin, by old origin
+	closeAt map[string]int64
 }
 
 // loadPubInputs reads --trust and --now and opens the source. A problem is an input error.

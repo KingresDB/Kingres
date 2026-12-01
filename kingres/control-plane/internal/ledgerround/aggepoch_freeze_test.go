@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgerpub"
 )
 
@@ -193,9 +194,12 @@ func TestTheFreezeMarkerDoesNotChangeTheExtensionLinesOfALogThatBeganAnEpoch(t *
 	if len(want) != 2 {
 		t.Fatalf("%v", want)
 	}
-	row.Detail = withFreeze(row.Detail, "7:"+strings.Repeat("ab", 32))
+	row.Detail = withFreeze(row.Detail, "7:"+strings.Repeat("ab", 32), []string{"w1.example", "w 2,x"})
 	if !Frozen(row) {
 		t.Fatal("not frozen")
+	}
+	if s := frozenSent(row.Detail); len(s) != 2 || s[0] != "w1.example" || s[1] != "w 2,x" {
+		t.Fatalf("the record of the witnesses the statement went to: %v", s)
 	}
 	got := aggregateExtensions(row)
 	if len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
@@ -255,5 +259,141 @@ func TestAWitnessThatWasBehindIsCaughtUpAfterTheFirstCheckpointOfTheNewLog(t *te
 	}
 	if _, err := e.coll.ResendAggregateEpochClosing(bg, "nope"); !errors.Is(err, ErrNoAggregate) {
 		t.Fatalf("%v", err)
+	}
+}
+
+// partialStart makes a start that freezes the log and reaches only w1 (w2 and w3 do not get the statement).
+func partialStart(t *testing.T) (*env, *memWitnesses, ledgerpub.LogRow, AggregateEpochPlan) {
+	t.Helper()
+	e := newEnv(t, newChain(1, 3))
+	e.round()
+	m := e.witnessed(3)
+	m.threshold = 3
+	old := e.openAggregate()
+	m.cosignAll(old)
+	plan := e.plan()
+	declare(m, plan.NextOrigin)
+	m.failClose = map[string]bool{"w2.example": true, "w3.example": true}
+	if _, err := e.coll.StartAggregateEpoch(bg, "shop", "restore", "r", "admin"); !errors.Is(err, ErrTooFewAccepted) {
+		t.Fatalf("%v", err)
+	}
+	if !Frozen(e.openAggregate()) {
+		t.Fatal("not frozen")
+	}
+	return e, m, old, plan
+}
+
+// N14: a frozen log whose heads went stale (older than the maximum age) is completed with the frozen head; an unfrozen start with stale heads
+// still refuses them.
+func TestAFrozenStartIsCompletedWithTheFrozenHeadWhateverItsAge(t *testing.T) {
+	e, m, old, plan := partialStart(t)
+	m.failClose = nil
+	m.stale = true
+	res, err := e.coll.StartAggregateEpoch(bg, "shop", "restore", "r", "admin")
+	if err != nil || len(res.Accepted) != 3 || res.ClosingSize != old.Size {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if o := e.openAggregate(); o.Origin != plan.NextOrigin || Frozen(o) {
+		t.Fatalf("%+v", o)
+	}
+	// without a freeze the same stale heads are no heads
+	e2 := newEnv(t, newChain(1, 3))
+	e2.round()
+	m2 := e2.witnessed(3)
+	m2.cosignAll(e2.openAggregate())
+	declare(m2, e2.plan().NextOrigin)
+	m2.stale = true
+	if _, err := e2.coll.StartAggregateEpoch(bg, "shop", "restore", "r", "admin"); !errors.Is(err, ErrNoHead) {
+		t.Fatalf("%v", err)
+	}
+	if Frozen(e2.openAggregate()) {
+		t.Fatal("frozen")
+	}
+}
+
+// N15: the abandonment is blocked while a witness that was sent the statement is disabled (not asked), or now answers that it does not accept
+// the successor; a witness that was never sent it and refuses does not block.
+func TestAbandonIsBlockedWhenAWitnessThatWasSentTheStatementCannotBeAsked(t *testing.T) {
+	e, m, _, plan := partialStart(t)
+	m.failClose = nil
+	// w1 recorded the statement; its configuration changed afterwards: it no longer declares the successor
+	m.ws[0].declared = nil
+	err := e.coll.AbandonAggregateEpochStart(bg, "shop", "admin")
+	// w1 answers "already recorded" is no longer possible (CloseLog repeat is checked before the declaration), so make it refuse
+	if err == nil {
+		// the repeat of an accepted statement is answered before the declaration is looked at: it says recorded
+		t.Fatal("abandoned although w1 recorded the statement")
+	}
+	if !errors.Is(err, ErrAbandonRefused) {
+		t.Fatalf("%v", err)
+	}
+	// w1 disabled: not asked, so blocked, whatever the others say
+	m.disabled = map[string]bool{"w1.example": true}
+	err = e.coll.AbandonAggregateEpochStart(bg, "shop", "admin")
+	if !errors.Is(err, ErrAbandonRefused) || !strings.Contains(err.Error(), "disabled or removed") || !Frozen(e.openAggregate()) {
+		t.Fatalf("%v", err)
+	}
+	_ = plan
+}
+
+func TestAbandonTreatsARefusalOfAWitnessThatWasSentTheStatementAsUnknown(t *testing.T) {
+	// the start froze the log, sent to w1 only, and nothing was recorded (w1's close failed): w1 now does not declare the successor
+	e := newEnv(t, newChain(1, 3))
+	e.round()
+	m := e.witnessed(3)
+	m.threshold = 3
+	m.cosignAll(e.openAggregate())
+	plan := e.plan()
+	declare(m, plan.NextOrigin)
+	m.failClose = map[string]bool{"w1.example": true, "w2.example": true, "w3.example": true}
+	if _, err := e.coll.StartAggregateEpoch(bg, "shop", "restore", "r", "admin"); !errors.Is(err, ErrTooFewAccepted) {
+		t.Fatalf("%v", err)
+	}
+	if got := frozenSent(e.openAggregate().Detail); len(got) != 3 {
+		t.Fatalf("the record of the witnesses: %v", got)
+	}
+	m.failClose = nil
+	m.ws[1].declared = nil // w2 was sent the statement and now refuses the dry run with 403: not known whether it recorded it before
+	err := e.coll.AbandonAggregateEpochStart(bg, "shop", "admin")
+	if !errors.Is(err, ErrAbandonRefused) || !strings.Contains(err.Error(), "w2.example") || !Frozen(e.openAggregate()) {
+		t.Fatalf("%v", err)
+	}
+	m.ws[1].declared = []string{plan.NextOrigin}
+	if err := e.coll.AbandonAggregateEpochStart(bg, "shop", "admin"); err != nil {
+		t.Fatal(err)
+	}
+	if Frozen(e.openAggregate()) {
+		t.Fatal("still frozen")
+	}
+}
+
+// N13: the epoch view shows the freeze and its head, and the REST wrappers of abandon and resend validate and answer.
+func TestTheEpochViewShowsTheFreezeAndTheRequestsOfAbandonAndResendAreChecked(t *testing.T) {
+	e, m, old, _ := partialStart(t)
+	_ = m
+	v, err := e.coll.AggregateEpoch(bg, "shop")
+	if err != nil || !v.Frozen || v.FrozenHead == nil || !strings.HasPrefix(*v.FrozenHead, itoa(old.Size)+":") {
+		t.Fatalf("%+v %v", v, err)
+	}
+	if _, err := e.coll.AbandonAggregateEpochRequest(bg, "shop", "admin", api.LedgerAggregateEpochAbandonRequest{Reason: "r", Confirm: "other"}); err == nil || !strings.Contains(err.Error(), "not valid") {
+		t.Fatalf("%v", err)
+	}
+	// w1 recorded the statement: the abandonment is a 409 problem and the log stays frozen
+	if _, err := e.coll.AbandonAggregateEpochRequest(bg, "shop", "admin", api.LedgerAggregateEpochAbandonRequest{Reason: "r", Confirm: "shop"}); err == nil || !strings.Contains(err.Error(), "Nothing was changed") {
+		t.Fatalf("%v", err)
+	}
+	if !Frozen(e.openAggregate()) {
+		t.Fatal("unfrozen")
+	}
+	// a database with no start under way: not frozen
+	e2 := newEnv(t, newChain(1, 3))
+	e2.round()
+	e2.witnessed(2)
+	v2, err := e2.coll.AggregateEpoch(bg, "shop")
+	if err != nil || v2.Frozen || v2.FrozenHead != nil {
+		t.Fatalf("%+v %v", v2, err)
+	}
+	if _, err := e2.coll.AbandonAggregateEpochRequest(bg, "shop", "admin", api.LedgerAggregateEpochAbandonRequest{Reason: "r", Confirm: "shop"}); err == nil {
+		t.Fatal("abandoned a start that is not under way")
 	}
 }

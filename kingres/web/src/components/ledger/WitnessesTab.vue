@@ -14,6 +14,7 @@ import QueryBoundary from '@/components/QueryBoundary.vue'
 import SafeName from '@/components/SafeName.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import TableWrap from '@/components/TableWrap.vue'
+import EpochCard from '@/components/ledger/EpochCard.vue'
 import WitnessDialog from '@/components/ledger/WitnessDialog.vue'
 import WitnessPolicyDialog from '@/components/ledger/WitnessPolicyDialog.vue'
 import WitnessSettingsDialog from '@/components/ledger/WitnessSettingsDialog.vue'
@@ -31,6 +32,7 @@ import {
 } from '@/lib/ledger-witness'
 import type { LedgerWitness } from '@/api/types'
 
+defineProps<{ databaseName?: string }>()
 const client = useQueryClient()
 const witnesses = useLedgerWitnesses()
 const list = computed(() => witnesses.data.value?.items ?? [])
@@ -273,6 +275,8 @@ function saved(w?: LedgerWitness): void {
       </p>
       <p v-else class="muted" role="status">Loading.</p>
     </section>
+
+    <EpochCard v-if="databaseName" :database-name="databaseName" />
 
     <WitnessDialog
       v-if="dialog?.kind === 'edit'"

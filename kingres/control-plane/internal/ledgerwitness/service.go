@@ -49,10 +49,15 @@ const (
 	AlertRefused        = "ledgerWitnessRefused"
 	AlertBelowThreshold = "ledgerWitnessBelowThreshold"
 	AlertStale          = "ledgerWitnessStale"
+	// AlertEpochStartFrozen: an epoch start froze the aggregate log of a database and has not completed or been abandoned (finding N13).
+	AlertEpochStartFrozen = "ledgerEpochStartFrozen"
 )
 
 // Kinds lists the alert kinds of this package.
-var Kinds = []string{AlertRefused, AlertBelowThreshold, AlertStale}
+var Kinds = []string{AlertRefused, AlertBelowThreshold, AlertStale, AlertEpochStartFrozen}
+
+// FrozenAlertAfter is how long a freeze may last before it is an alert: a start that completes takes seconds.
+const FrozenAlertAfter = 5 * time.Minute
 
 // OpenAlert is an open alert of one of the kinds of this package.
 type OpenAlert struct{ Kind, Subject, Severity string }

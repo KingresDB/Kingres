@@ -9,7 +9,7 @@ Builds on [ledger-phase7.md](ledger-phase7.md) (chains per shard group, the aggr
 publication, anchoring, the verifier), [ledger-mvp.md](ledger-mvp.md), [ledger-0.2.md](ledger-0.2.md),
 [ADR 0013](../adr/0013-ledger-tables-and-anchoring-first.md), [ADR 0021](../adr/0021-failover-in-kingresd.md),
 [ADR 0028](../adr/0028-ledger-tables-are-carried-as-data-and-restart-their-chain.md) and
-[phase8-atomic-visibility.md](phase8-atomic-visibility.md). The decisions are the proposed ADRs 0033
+[phase8-atomic-visibility.md](phase8-atomic-visibility.md). The decisions are ADRs 0033
 and 0034. **This part ships in the same release as atomic visibility (owner, 2026-11-28), both layers
 including the BFT notary, run by the project's own test witnesses and test validators.** Statement kinds as in architecture.md: **[Fact]**, **[Recommendation]**,
 **[Needs verification]**; a source marked "background" was not re-fetched on 2026-11-28.
@@ -517,7 +517,7 @@ All of it can run beside work in `kingres_shard` (none of it touches that extens
    in its own package, both versioned with the release.
 4. **Validator model:** one validator per member organisation (default), or one per server.
 5. **Dependency exception:** accept CometBFT as a pinned third-party dependency of `kingres-notary`
-   (Apache-2.0, large). Default: yes, limited to that binary, with an ADR (0034).
+   (Apache-2.0, large). Default: yes, limited to that binary. Decided: layer 2 on CometBFT is ADR 0033 (point 2) and the limit to `kingres-notary` is ADR 0034 (point 8); the pin and the audit of the dependency are in `notary/DEPENDENCIES.md`. (The earlier text cited ADR 0034 as a separate exception ADR; no separate one exists.)
 6. **Name of the policy in the trust file.** Decided by the review (H7): a trust file with a witness policy makes a checkpoint below the threshold, stripped of cosignatures, or older than `max_cosignature_age` a failure; a warning only when there is no policy. No open decision remains here except the field names.
 
 ## 14. Sources
@@ -715,3 +715,11 @@ What was built, and where it differs from sections 5.2 and 15. The code is in `k
 4. **Weak subjectivity (M5).** A trust point is required (or `-no-trust-point`: the genesis alone) and checked again when the block store reaches the trusted height while the node runs.
 5. **Dependencies (M6).** The Go modules named by `govulncheck` were moved to fixed versions; the open finding is the Go standard library (go1.27.4). The text about BFT time was wrong: the verifier's freshness rule rests on the block time, which is why the Tachyon fix level matters (DEPENDENCIES.md).
 6. **Smaller points (L1 to L9).** The MPL-2.0 licence texts ship (`notary/licenses`, a test); refusal claims and entries are bounded below the verifier's leaf limit (512 KiB); small-order and non-canonical keys, duplicate member keys; the chain id in the votes; snapshot offers bounded to 64 chunks; the verifier refuses block times and pin times more than 10 minutes in the future; a backup goes to a new directory; temporary files are removed at start; the proof builder answers "not yet" until one block passes after a restart; the first block must be height 1. A permanent differential test (`notary/difftest`) ties the verifier's header, precommit and validator-set encodings to CometBFT v0.38.26.
+
+## 25. Changes after the fourth review (2026-11-29)
+
+1. **A frozen log has exits the operator can use (N13).** Contract 0.35.0 (the ledger line's version, renumbered when it merges) gains `abandonLedgerAggregateEpochStart` (`POST /databases/{db}/ledger/aggregate-epoch/abandon`) and `resendLedgerAggregateEpochClosing` (`POST .../aggregate-epoch/resend`), both `kingres_admin`; `LedgerAggregateEpoch` gains `frozen` and `frozenHead`; the alert `ledgerEpochStartFrozen` (warning) is raised when a freeze lasts more than five minutes and says what to do; the Witnesses tab of the Ledger page shows the epoch of the chosen database, whether it is frozen, and the buttons "Send the closing statement again" and "Give up the start". `kingres-cli` needs: `ledger epoch show <db>`, `ledger epoch resend <db>` and `ledger epoch abandon <db> --reason TEXT --confirm <db>` (and `ledger epoch start` if it is not there yet).
+2. **A frozen start does not wedge when its heads get old (N14).** Chosen: accept the frozen head whatever the age of the cosignatures that report it, for the completion of the same start. The age rule stops an old head from being *chosen*; a freeze has already chosen it, and the witnesses that recorded the statement hold exactly that head and cannot move. A witness that holds more refuses the statement itself (the dry run and the real call decide at the witness), so a stale or lying report cannot make a closing that a witness did not accept. The alternative, refreshing cosignatures of a frozen log, would send requests about a log that closed witnesses answer with refusals and would keep the log in the witnesses' monitoring as live. An unfrozen start still ignores heads older than the maximum age.
+3. **Abandon cannot unfreeze behind a witness that recorded the statement (N15).** The freeze records the witnesses the statement is sent to (`sent=` in the marker). Abandon is refused while any of them is disabled or removed (not asked), cannot be asked, or answers 403 or 404 to the dry run (its configuration may have changed after it recorded the statement); a witness never sent the statement and answering 403 or 404 does not block.
+4. **The closing statement is verified with the keys valid when it was made (N16).** `bundle verify` uses the trust-file keys valid at the oldest counted cosignature of the witnessed successor; a key that expired or was retired since still verifies a good statement, a key the trust file revokes never does.
+5. **Monitor coverage is verified once per aggregate (N17)**, not once per aggregate and chain; only when the whole check does not pass are the chains judged one by one.

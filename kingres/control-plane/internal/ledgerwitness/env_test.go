@@ -303,6 +303,7 @@ func newEnv(t *testing.T) *env {
 	t.Helper()
 	e := &env{t: t, clk: newClock(), pub: newPublisher(t, 1), store: NewMemStore(), al: newAlerts()}
 	e.store.Now = e.clk.Now
+	e.pub.store.Clock = e.clk.Now
 	e.svc = e.service(1)
 	return e
 }
