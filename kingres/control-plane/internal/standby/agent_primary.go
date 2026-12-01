@@ -6,11 +6,13 @@ package standby
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/monitor"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
 )
@@ -202,17 +204,19 @@ func (a *Agent) maintainPrimary(ctx context.Context, lp localPrimary) error {
 	d := ss.Decide(SyncInput{Now: a.Clock.Mono(), Planned: names, Streaming: streaming, Applied: applied, Frozen: frozen, Grace: a.Grace})
 	a.mu.Unlock()
 	if d.Set != nil {
-		next := settings
-		next.Extra = map[string]string{}
-		for k, v := range settings.Extra {
-			next.Extra[k] = v
-		}
-		if *d.Set == "" {
-			delete(next.Extra, syncNamesKey)
-		} else {
-			next.Extra[syncNamesKey] = *d.Set
-		}
-		if err := a.mgr().WriteManaged(lp.Dir, next); err != nil {
+		err := a.mgr().Modify(lp.Dir, func(s *instance.ManagedSettings) error {
+			s.Extra = maps.Clone(s.Extra)
+			if s.Extra == nil {
+				s.Extra = map[string]string{}
+			}
+			if *d.Set == "" {
+				delete(s.Extra, syncNamesKey)
+			} else {
+				s.Extra[syncNamesKey] = *d.Set
+			}
+			return nil
+		})
+		if err != nil {
 			return fmt.Errorf("writing synchronous_standby_names: %w", err)
 		}
 		if err := a.mgr().Reload(ctx, lp.Dir); err != nil {

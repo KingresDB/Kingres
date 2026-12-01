@@ -162,11 +162,8 @@ func (m *Manager) EnsureConfig(id int) (bool, error) {
 			}
 		}
 	}
-	s, err := m.Settings(id)
-	if err != nil {
-		return changed, err
-	}
-	if err := m.WriteManaged(id, s); err != nil {
+	// The file is rendered again from the recorded settings as they are now; nothing of them changes.
+	if err := m.Modify(id, func(*ManagedSettings) error { return nil }); err != nil {
 		return changed, err
 	}
 	// A running instance reads the new line at a reload and then shows the setting as pending a restart (pg_settings.pending_restart), which is what

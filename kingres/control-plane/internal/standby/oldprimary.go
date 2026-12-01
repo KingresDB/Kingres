@@ -254,8 +254,11 @@ func (a *Agent) rebuildFormerLocked(ctx context.Context, id int, e Entry, term i
 		if err := mgr.RebaseStandby(ctx, id, instance.StandbySpec{ID: id, Settings: settings, Conninfo: conninfo, Slot: slot}); err != nil {
 			return CreateResponse{}, fmt.Errorf("standby: taking a base backup for the old primary of shard group %d: %w", e.Group, err)
 		}
-	} else if err := mgr.WriteManaged(id, settings); err != nil {
-		// pg_rewind copied the managed configuration of the new primary over this one: ours is written again.
+	} else if err := mgr.Modify(id, func(s *instance.ManagedSettings) error {
+		// pg_rewind copied the managed configuration of the new primary over this one: ours is written again, under the lock of the managed settings.
+		*s = settings
+		return nil
+	}); err != nil {
 		return CreateResponse{}, fmt.Errorf("standby: writing the managed settings of the old primary: %w", err)
 	}
 	if _, err := a.syncAccess(ctx, id); err != nil {
