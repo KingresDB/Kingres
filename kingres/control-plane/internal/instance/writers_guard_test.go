@@ -22,6 +22,11 @@ func TestNoWriterOutsideThePackageWritesBackWhatItRead(t *testing.T) {
 	root := filepath.Join("..", "..") // the control plane: internal/instance is the working directory of the test
 	for _, d := range []string{"cmd", "internal"} {
 		if st, err := os.Stat(filepath.Join(root, d)); err != nil || !st.IsDir() {
+			// A prebuilt test binary that run-integration.ps1 runs outside the tree (KINGRES_TEST_BIN is set) has no source to scan: the
+			// unit run of the package, in the tree, is where this check is made. Anywhere else a missing tree is an error, never a pass.
+			if os.Getenv("KINGRES_TEST_BIN") != "" {
+				t.Skipf("a prebuilt test binary outside the source tree (KINGRES_TEST_BIN): the unit run in the tree makes this check")
+			}
 			t.Fatalf("the source tree is not where the test expects it: %s is missing below %s", d, root)
 		}
 	}
