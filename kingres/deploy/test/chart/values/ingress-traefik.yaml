@@ -19,7 +19,6 @@ ingress:
     verifyBackend: true
     traefik:
       serversTransport: kingres-kingres@kubernetescrd
-      middlewares: kingres-allow@kubernetescrd
     allowedSourceRanges: [192.0.2.0/24]
     trustedProxyRanges: [10.42.0.0/16]
     controllerSelector:

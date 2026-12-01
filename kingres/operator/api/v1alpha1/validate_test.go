@@ -72,7 +72,7 @@ func TestIngressRules(t *testing.T) {
 	ok := func() *KingresCluster {
 		kc := valid()
 		kc.Spec.Services.Console.Ingress = IngressSpec{
-			Enabled: true, ClassName: "nginx", Host: "h.example.com", TLSSecretName: "t",
+			Enabled: true, ClassName: "nginx", Preset: "nginx", Host: "h.example.com", TLSSecretName: "t",
 			AllowedSourceRanges: []string{"192.0.2.0/24"}, TrustedProxyRanges: []string{"10.0.0.0/8"},
 		}
 		return kc
@@ -81,14 +81,15 @@ func TestIngressRules(t *testing.T) {
 		t.Fatalf("a complete Ingress is refused: %v", p)
 	}
 	for name, mut := range map[string]func(*KingresCluster){
-		"no source ranges":    func(c *KingresCluster) { c.Spec.Services.Console.Ingress.AllowedSourceRanges = nil },
-		"no trusted proxies":  func(c *KingresCluster) { c.Spec.Services.Console.Ingress.TrustedProxyRanges = nil },
-		"every proxy trusted": func(c *KingresCluster) { c.Spec.Services.Console.Ingress.TrustedProxyRanges = []string{"0.0.0.0/0"} },
-		"every v6 proxy":      func(c *KingresCluster) { c.Spec.Services.Console.Ingress.TrustedProxyRanges = []string{"::/0"} },
-		"a wide v4 proxy":     func(c *KingresCluster) { c.Spec.Services.Console.Ingress.TrustedProxyRanges = []string{"10.0.0.0/7"} },
-		"a wide v6 proxy":     func(c *KingresCluster) { c.Spec.Services.Console.Ingress.TrustedProxyRanges = []string{"fd00::/16"} },
-		"no policy":           func(c *KingresCluster) { c.Spec.NetworkPolicy.Enabled = false },
-		"17 proxies":          func(c *KingresCluster) { c.Spec.Services.Console.Ingress.TrustedProxyRanges = make([]string, 17) },
+		"no source ranges":                    func(c *KingresCluster) { c.Spec.Services.Console.Ingress.AllowedSourceRanges = nil },
+		"no trusted proxies":                  func(c *KingresCluster) { c.Spec.Services.Console.Ingress.TrustedProxyRanges = nil },
+		"every proxy trusted":                 func(c *KingresCluster) { c.Spec.Services.Console.Ingress.TrustedProxyRanges = []string{"0.0.0.0/0"} },
+		"every v6 proxy":                      func(c *KingresCluster) { c.Spec.Services.Console.Ingress.TrustedProxyRanges = []string{"::/0"} },
+		"a wide v4 proxy":                     func(c *KingresCluster) { c.Spec.Services.Console.Ingress.TrustedProxyRanges = []string{"10.0.0.0/7"} },
+		"a wide v6 proxy":                     func(c *KingresCluster) { c.Spec.Services.Console.Ingress.TrustedProxyRanges = []string{"fd00::/16"} },
+		"generic without the acknowledgement": func(c *KingresCluster) { c.Spec.Services.Console.Ingress.Preset = "generic" },
+		"no policy":                           func(c *KingresCluster) { c.Spec.NetworkPolicy.Enabled = false },
+		"17 proxies":                          func(c *KingresCluster) { c.Spec.Services.Console.Ingress.TrustedProxyRanges = make([]string, 17) },
 	} {
 		kc := ok()
 		mut(kc)

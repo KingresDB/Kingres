@@ -57,7 +57,7 @@ func helmBin(t testing.TB) string {
 // render runs helm template and returns the raw output and a refusal.
 func render(t testing.TB, valuesFile string, extra ...string) (string, error) {
 	t.Helper()
-	args := []string{"template", release, chartDir, "-n", namespace}
+	args := []string{"template", release, chartDir, "-n", namespace, "--api-versions", "traefik.io/v1alpha1"}
 	if valuesFile != "" {
 		args = append(args, "-f", filepath.Join(valuesDir, valuesFile))
 	}
@@ -254,6 +254,7 @@ func TestRefusals(t *testing.T) {
 		{"ingress without source ranges", "ingress-nginx.yaml", []string{"--set", "ingress.console.allowedSourceRanges=null"}, "allowedSourceRanges"},
 		{"ingress without trusted proxies", "ingress-nginx.yaml", []string{"--set", "ingress.console.trustedProxyRanges=null"}, "trustedProxyRanges"},
 		{"ingress with every proxy trusted", "ingress-nginx.yaml", []string{"--set", "ingress.console.trustedProxyRanges={0.0.0.0/0}"}, "0.0.0.0/0"},
+		{"generic preset without the acknowledgement", "ingress-generic.yaml", []string{"--set", "ingress.console.sourceRangesEnforcedExternally=false"}, "enforces no source range"},
 		{"ingress annotation: a snippet", "ingress-nginx.yaml", []string{"--set-json", `ingress.console.annotations={"nginx.ingress.kubernetes.io/configuration-snippet":"x"}`}, "snippet"},
 		{"ingress annotation: server snippet of another controller", "ingress-nginx.yaml", []string{"--set-json", `ingress.console.annotations={"example.com/my-Server-Snippet":"x"}`}, "snippet"},
 		{"ingress annotation: the check of the backend off", "ingress-nginx.yaml", []string{"--set-json", `ingress.console.annotations={"nginx.ingress.kubernetes.io/proxy-ssl-verify":"off"}`}, "preset"},
@@ -275,7 +276,7 @@ func TestRefusals(t *testing.T) {
 			if c.name == "server id too long" {
 				extra = []string{"-n", long}
 			}
-			args := append([]string{"template", release, chartDir, "-n", namespace, "-f", filepath.Join(valuesDir, c.file)}, extra...)
+			args := append([]string{"template", release, chartDir, "-n", namespace, "--api-versions", "traefik.io/v1alpha1", "-f", filepath.Join(valuesDir, c.file)}, extra...)
 			cmd := exec.Command(helmBin(t), args...)
 			var errb bytes.Buffer
 			cmd.Stderr = &errb
@@ -923,5 +924,78 @@ func TestFormationConfigFields(t *testing.T) {
 	in := cfg["initial"].(map[string]any)
 	if in["autoFailover"] != false || in["caKeyEscrow"] != true {
 		t.Errorf("initial: %v (automatic failover is off, the escrow is on)", in)
+	}
+}
+
+// Traefik restricts the source by a Middleware of the Traefik API: a cluster that does not serve the API
+// is refused with a message, and with it the Middleware is made and attached (review 3, M2).
+func TestTraefikPresetNeedsItsAPIAndMakesTheMiddleware(t *testing.T) {
+	cmd := exec.Command(helmBin(t), "template", release, chartDir, "-n", namespace, "-f", filepath.Join(valuesDir, "ingress-traefik.yaml"))
+	var errb bytes.Buffer
+	cmd.Stderr = &errb
+	if cmd.Run() == nil || !strings.Contains(errb.String(), "traefik.io/v1alpha1") {
+		t.Fatalf("a cluster without the Traefik API was not refused with a message: %s", errb.String())
+	}
+	docs := mustRender(t, "ingress-traefik.yaml")
+	m := one(t, docs, "Middleware")
+	if got := fmt.Sprint(at(m, "spec", "ipAllowList", "sourceRange")); got != "[192.0.2.0/24]" {
+		t.Errorf("sourceRange %s", got)
+	}
+	ing := one(t, docs, "Ingress")
+	if str(ing, "metadata", "annotations", "traefik.ingress.kubernetes.io/router.middlewares") != "db-rel-console-allow@kubernetescrd" || str(m, "metadata", "name") != "rel-console-allow" {
+		t.Errorf("the Middleware is not attached: %v", at(ing, "metadata", "annotations"))
+	}
+}
+
+// A release that does not publish the console removes an Ingress that an earlier upgrade made (a Helm hook is not
+// tracked): the Job is told the names and its role may get and delete exactly those two objects, and only then
+// (review 3, M3).
+func TestFormationJobRemovesTheConsoleIngressOnlyWhenItIsOff(t *testing.T) {
+	rules := func(docs []Doc) (ing, mw []any) {
+		role := one(t, docs, "Role")
+		for _, r := range at(role, "rules").([]any) {
+			m := r.(map[string]any)
+			res := fmt.Sprint(m["resources"])
+			if res == "[ingresses]" {
+				ing = append(ing, m)
+			}
+			if res == "[middlewares]" {
+				mw = append(mw, m)
+			}
+		}
+		return
+	}
+	off := mustRender(t, "default.yaml")
+	ing, mw := rules(off)
+	if len(ing) != 1 || len(mw) != 1 {
+		t.Fatalf("rules for the Ingress and the Middleware: %v %v", ing, mw)
+	}
+	for _, r := range [][]any{ing, mw} {
+		m := r[0].(map[string]any)
+		if len(m["resourceNames"].([]any)) != 1 || fmt.Sprint(m["verbs"]) != "[get delete]" {
+			t.Errorf("rule %v", m)
+		}
+	}
+	if fmt.Sprint(at(ing[0].(map[string]any), "resourceNames")) != "[rel-console]" || fmt.Sprint(at(mw[0].(map[string]any), "resourceNames")) != "[rel-console-allow]" {
+		t.Errorf("names %v %v", ing[0], mw[0])
+	}
+	var fj string
+	for _, d := range find(off, "ConfigMap") {
+		if s := str(d, "data", "formation.json"); s != "" {
+			fj = s
+		}
+	}
+	if !strings.Contains(fj, `"removeConsoleIngress"`) || !strings.Contains(fj, `"release": "rel"`) {
+		t.Errorf("formation.json does not say what to remove: %s", fj)
+	}
+	on := mustRender(t, "ingress-nginx.yaml")
+	ing, mw = rules(on)
+	if len(ing) != 0 || len(mw) != 0 {
+		t.Errorf("the Job may delete an Ingress while the Ingress is on: %v %v", ing, mw)
+	}
+	for _, d := range find(on, "ConfigMap") {
+		if strings.Contains(str(d, "data", "formation.json"), "removeConsoleIngress") {
+			t.Errorf("removeConsoleIngress while the Ingress is on")
+		}
 	}
 }

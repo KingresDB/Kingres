@@ -125,6 +125,13 @@ kingres/deploy/test/chart/render_test.go.
 {{- if and .Values.networkPolicy.enabled (not $ing.controllerSelector) -}}
 {{- fail "ingress.console.controllerSelector (the controller's pods) is required with the Ingress and the network policy" -}}
 {{- end -}}
+{{- /* Every preset enforces allowedSourceRanges or the values are refused (review 3, M2) */ -}}
+{{- if and (eq $ing.preset "traefik") (not (.Capabilities.APIVersions.Has "traefik.io/v1alpha1")) -}}
+{{- fail "ingress.console.preset traefik restricts the source by a Middleware (ipAllowList) of the API traefik.io/v1alpha1, and this cluster does not serve it: install Traefik with its CRDs, or use another preset" -}}
+{{- end -}}
+{{- if and (eq $ing.preset "generic") (not $ing.sourceRangesEnforcedExternally) -}}
+{{- fail "ingress.console.preset generic enforces no source range, so allowedSourceRanges would be only words: use preset nginx or traefik, or set ingress.console.sourceRangesEnforcedExternally: true to say that you enforce the ranges outside the chart (a firewall, a load balancer)" -}}
+{{- end -}}
 {{- if and $ing.verifyBackend (eq $ing.preset "nginx") (not $ing.verifyBackendCaSecret) -}}
 {{- fail "ingress.console.verifyBackendCaSecret (a Secret with ca.crt in the Ingress namespace) is required with preset nginx and verifyBackend; or set verifyBackend: false" -}}
 {{- end -}}

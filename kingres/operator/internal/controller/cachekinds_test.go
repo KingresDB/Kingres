@@ -137,6 +137,7 @@ func TestEveryCachedKindHasListAndWatchInEveryValuesSet(t *testing.T) {
 	rec := &recorder{kinds: map[string]bool{}, writes: map[string]map[string]bool{}}
 	for _, mut := range []func(*v1.KingresCluster){
 		func(kc *v1.KingresCluster) { withIngress("nginx")(kc) },
+		func(kc *v1.KingresCluster) { withIngress("traefik")(kc) },
 		certManagerMode,
 	} {
 		l := newLive(t, 3, 5, mut)
@@ -228,6 +229,8 @@ func TestEveryCachedKindHasListAndWatchInEveryValuesSet(t *testing.T) {
 				group, res := "", ""
 				if k == "unstructured:Certificate" {
 					group, res = "cert-manager.io", "certificates"
+				} else if k == "unstructured:Middleware" {
+					group, res = "traefik.io", "middlewares"
 				} else {
 					gr, ok := resourceOf[k]
 					if !ok {
@@ -236,7 +239,7 @@ func TestEveryCachedKindHasListAndWatchInEveryValuesSet(t *testing.T) {
 					}
 					group, res = gr[0], gr[1]
 				}
-				if (k == "Ingress" || k == "unstructured:Certificate") && !mentions(group, res) {
+				if (k == "Ingress" || k == "unstructured:Certificate" || k == "unstructured:Middleware") && !mentions(group, res) {
 					continue
 				}
 				for verb := range rec.writes[k] {

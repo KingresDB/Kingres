@@ -488,6 +488,11 @@ data:
       "memoryQuotaMiB": 2048,
       "namespace": "db",
       "postgresMajor": 18,
+      "removeConsoleIngress": {
+        "ingress": "rel-console",
+        "middleware": "rel-console-allow",
+        "release": "rel"
+      },
       "restPort": 8091,
       "secrets": {
         "adminBootstrap": "kdb-admin-bootstrap",
@@ -528,6 +533,17 @@ rules:
     resources: ["statefulsets"]
     resourceNames: ["rel"]
     verbs: ["get"]
+  # Only while the console Ingress is off: the Job removes the Ingress (and the Middleware of the preset
+  # traefik) that an earlier upgrade of this release made as hooks, which Helm does not track. get and
+  # delete of exactly these two names, nothing more.
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["ingresses"]
+    resourceNames: ["rel-console"]
+    verbs: ["get", "delete"]
+  - apiGroups: ["traefik.io"]
+    resources: ["middlewares"]
+    resourceNames: ["rel-console-allow"]
+    verbs: ["get", "delete"]
   - apiGroups: [""]
     resources: ["secrets"]
     resourceNames:

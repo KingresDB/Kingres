@@ -36,6 +36,7 @@ checks this file against a table of exactly these verbs.
 {{- $del := list -}}
 {{- $certs := list -}}
 {{- $cons := list -}}
+{{- $mws := list -}}
 {{- range $c := $cs -}}
 {{- $p := default $c.name $c.secretPrefix -}}
 {{- $names = append $names $c.name -}}
@@ -47,12 +48,14 @@ checks this file against a table of exactly these verbs.
 {{- $del = append $del (printf "%s-admin-bootstrap" $p) -}}
 {{- $certs = append $certs (printf "%s-rest" $c.name) -}}
 {{- $cons = append $cons (printf "%s-console" $c.name) -}}
+{{- $mws = append $mws (printf "%s-console-allow" $c.name) -}}
 {{- end -}}
 {{- $names = $names | uniq | sortAlpha -}}
 {{- $svc = $svc | uniq | sortAlpha -}}
 {{- $cm = $cm | uniq | sortAlpha -}}
 {{- $certs = $certs | uniq | sortAlpha -}}
 {{- $cons = $cons | uniq | sortAlpha -}}
+{{- $mws = $mws | uniq | sortAlpha -}}
 {{- $get = $get | uniq | sortAlpha -}}
 {{- $upd = $upd | uniq | sortAlpha -}}
 {{- $del = $del | uniq | sortAlpha }}
@@ -149,6 +152,14 @@ rules:
   - apiGroups: ["networking.k8s.io"]
     resources: ["ingresses"]
     resourceNames: {{ $cons | toJson }}
+    verbs: ["update", "patch", "delete"]
+  # The preset traefik restricts the source by a Middleware of the Traefik API (ipAllowList), by name.
+  - apiGroups: ["traefik.io"]
+    resources: ["middlewares"]
+    verbs: ["get", "list", "watch", "create"]
+  - apiGroups: ["traefik.io"]
+    resources: ["middlewares"]
+    resourceNames: {{ $mws | toJson }}
     verbs: ["update", "patch", "delete"]
   {{- end }}
   # Secrets: by name only, no list and no watch. create cannot be limited by name.

@@ -206,7 +206,7 @@ func TestOperatorRoleIsLeastPrivilege(t *testing.T) {
 							t.Errorf("%s: create is not alone", ns)
 						}
 					}
-					if r.has("ingresses") && !ingressOn {
+					if (r.has("ingresses") || r.has("middlewares")) && !ingressOn {
 						t.Errorf("%s: ingress verbs without ingress.enabled", ns)
 					}
 					if r.has("leases") {
@@ -421,7 +421,7 @@ func TestOperatorRoleIsExactlyWhatTheCodeDoes(t *testing.T) {
 					}
 				}
 				for res := range got {
-					if _, ok := want[res]; !ok && res != "leases" && !(res == "ingresses" && ingress) && !(res == "certificates" && name == "policies.yaml") {
+					if _, ok := want[res]; !ok && res != "leases" && !((res == "ingresses" || res == "middlewares") && ingress) && !(res == "certificates" && name == "policies.yaml") {
 						t.Errorf("%s: the Role reaches %s, which the code does not use", ns, res)
 					}
 				}

@@ -130,6 +130,9 @@ func (c *KingresCluster) Validate(old *KingresClusterSpec) []string {
 		if len(ing.AllowedSourceRanges) == 0 {
 			add("the console Ingress needs allowedSourceRanges")
 		}
+		if (ing.Preset == "" || ing.Preset == "generic") && !ing.SourceRangesEnforcedExternally {
+			add("the preset generic enforces no source range: use nginx or traefik, or set sourceRangesEnforcedExternally to say that you enforce them outside the operator")
+		}
 		if len(ing.TrustedProxyRanges) == 0 {
 			add("the console Ingress needs trustedProxyRanges")
 		}

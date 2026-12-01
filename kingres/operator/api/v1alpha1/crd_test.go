@@ -239,10 +239,16 @@ func TestCRDRules(t *testing.T) {
 			spec(m)["services"] = map[string]any{"console": map[string]any{"ingress": map[string]any{"enabled": true, "allowedSourceRanges": []any{"192.0.2.0/24"}, "trustedProxyRanges": []any{"10.0.0.0/8"}, "annotations": map[string]any{"traefik.ingress.kubernetes.io/router.middlewares": "x@kubernetescrd"}}}}
 		}, "snippet"},
 		{"ingress annotation: an ordinary one", minimal, func(m map[string]any) {
-			spec(m)["services"] = map[string]any{"console": map[string]any{"ingress": map[string]any{"enabled": true, "allowedSourceRanges": []any{"192.0.2.0/24"}, "trustedProxyRanges": []any{"10.0.0.0/8"}, "annotations": map[string]any{"cert-manager.io/cluster-issuer": "x", "traefik.ingress.kubernetes.io/service.serverstransport": "t@kubernetescrd"}}}}
+			spec(m)["services"] = map[string]any{"console": map[string]any{"ingress": map[string]any{"enabled": true, "allowedSourceRanges": []any{"192.0.2.0/24"}, "trustedProxyRanges": []any{"10.0.0.0/8"}, "preset": "nginx", "annotations": map[string]any{"cert-manager.io/cluster-issuer": "x", "traefik.ingress.kubernetes.io/service.serverstransport": "t@kubernetescrd"}}}}
 		}, ""},
 		{"ingress complete", minimal, func(m map[string]any) {
-			spec(m)["services"] = map[string]any{"console": map[string]any{"ingress": map[string]any{"enabled": true, "allowedSourceRanges": []any{"192.0.2.0/24"}, "trustedProxyRanges": []any{"10.0.0.0/8"}}}}
+			spec(m)["services"] = map[string]any{"console": map[string]any{"ingress": map[string]any{"enabled": true, "preset": "nginx", "allowedSourceRanges": []any{"192.0.2.0/24"}, "trustedProxyRanges": []any{"10.0.0.0/8"}}}}
+		}, ""},
+		{"ingress with the preset generic and no acknowledgement", minimal, func(m map[string]any) {
+			spec(m)["services"] = map[string]any{"console": map[string]any{"ingress": map[string]any{"enabled": true, "preset": "generic", "allowedSourceRanges": []any{"192.0.2.0/24"}, "trustedProxyRanges": []any{"10.0.0.0/8"}}}}
+		}, "enforces no source range"},
+		{"ingress with the preset generic and the acknowledgement", minimal, func(m map[string]any) {
+			spec(m)["services"] = map[string]any{"console": map[string]any{"ingress": map[string]any{"enabled": true, "preset": "generic", "sourceRangesEnforcedExternally": true, "allowedSourceRanges": []any{"192.0.2.0/24"}, "trustedProxyRanges": []any{"10.0.0.0/8"}}}}
 		}, ""},
 		{"approval with a bad digest", minimal, func(m map[string]any) {
 			spec(m)["update"] = map[string]any{"approve": map[string]any{"revision": int64(1), "backupConfirmed": true, "imageDigest": "latest"}}

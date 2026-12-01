@@ -43,6 +43,10 @@ func (r *Reconciler) ensureIngress(ctx context.Context, kc *v1.KingresCluster) e
 		r.setCondition(kc, v1.ConditionConsoleBlocked, metav1.ConditionTrue, "NotAllowed", "the console Ingress is not made: the operator may not manage Ingresses; install or upgrade the operator chart with ingress.enabled=true ("+err.Error()+")")
 		return nil
 	}
+	if meta.IsNoMatchError(err) {
+		r.setCondition(kc, v1.ConditionConsoleBlocked, metav1.ConditionTrue, "TraefikAPIMissing", "the preset traefik restricts the source by a Middleware of the API traefik.io/v1alpha1, which this cluster does not serve: the console Ingress is not made (it would be open to every source); install Traefik with its CRDs or use another preset")
+		return nil
+	}
 	return r.soft(kc, v1.ConditionConsoleBlocked, err)
 }
 
@@ -53,6 +57,13 @@ func (r *Reconciler) consoleIngress(ctx context.Context, kc *v1.KingresCluster) 
 	}
 	if !kc.FormationComplete() {
 		return nil
+	}
+	// The restriction of the source of the preset traefik is a Middleware: the Ingress is not made without it
+	// (it would be open to every source).
+	if mw := builder.Middleware(kc); mw != nil {
+		if err := r.apply(ctx, mw, specCertificate, nil); err != nil {
+			return err
+		}
 	}
 	if kc.Spec.Services.Console.Ingress.Preset == "nginx" && kc.Spec.Services.Console.Ingress.VerifyBackend {
 		if err := r.putCABundle(ctx, kc); err != nil {
@@ -65,6 +76,11 @@ func (r *Reconciler) consoleIngress(ctx context.Context, kc *v1.KingresCluster) 
 // dropIngress deletes the Ingress of the operator; a Forbidden answer means the chart
 // was installed without ingress.enabled and so the operator never made one.
 func (r *Reconciler) dropIngress(ctx context.Context, kc *v1.KingresCluster) error {
+	// The Middleware of the preset traefik goes with the Ingress (nothing: the API may be absent, or the verb not given).
+	mwc := builder.Middleware(&v1.KingresCluster{ObjectMeta: kc.ObjectMeta, Spec: v1.KingresClusterSpec{Services: v1.ServicesSpec{Console: v1.ConsoleServiceSpec{Ingress: v1.IngressSpec{Enabled: true, Preset: "traefik"}}}}})
+	if err := r.deleteIfManaged(ctx, mwc); err != nil && !apierrors.IsForbidden(err) && !meta.IsNoMatchError(err) {
+		return err
+	}
 	for _, o := range []client.Object{
 		&networkingv1.Ingress{ObjectMeta: metav1.ObjectMeta{Name: kc.Name + "-console", Namespace: kc.Namespace}},
 	} {

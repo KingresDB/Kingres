@@ -16,6 +16,7 @@ import (
 // (K-g: no databases, roles or grants).
 //
 // +kubebuilder:validation:XValidation:rule="!has(self.tls) || !has(self.tls.mode) || self.tls.mode != 'certManager' || (has(self.tls.issuerRef) && has(self.tls.issuerRef.name) && size(self.tls.issuerRef.name) > 0)",message="tls.issuerRef.name is required with tls.mode certManager"
+// +kubebuilder:validation:XValidation:rule="!has(self.services) || !has(self.services.console) || !has(self.services.console.ingress) || !self.services.console.ingress.enabled || (has(self.services.console.ingress.preset) && self.services.console.ingress.preset != 'generic') || (has(self.services.console.ingress.sourceRangesEnforcedExternally) && self.services.console.ingress.sourceRangesEnforcedExternally)",message="the preset generic enforces no source range: use nginx or traefik, or set sourceRangesEnforcedExternally to say that you enforce them outside the operator"
 // +kubebuilder:validation:XValidation:rule="self.servers != 2 || (has(self.acceptTwoServers) && self.acceptTwoServers)",message="servers: 2 cannot survive the loss of one server; use 3, or set acceptTwoServers"
 // +kubebuilder:validation:XValidation:rule="!has(self.services) || !has(self.services.console) || !has(self.services.console.ingress) || !self.services.console.ingress.enabled || (has(self.services.console.ingress.allowedSourceRanges) && size(self.services.console.ingress.allowedSourceRanges) > 0)",message="the console Ingress needs allowedSourceRanges"
 // +kubebuilder:validation:XValidation:rule="!has(self.services) || !has(self.services.console) || !has(self.services.console.ingress) || !self.services.console.ingress.enabled || (has(self.services.console.ingress.trustedProxyRanges) && size(self.services.console.ingress.trustedProxyRanges) > 0)",message="the console Ingress needs trustedProxyRanges"
@@ -281,6 +282,11 @@ type IngressSpec struct {
 	// +kubebuilder:default=true
 	// +optional
 	VerifyBackend bool `json:"verifyBackend"`
+	// SourceRangesEnforcedExternally says that you enforce allowedSourceRanges outside the operator (a firewall,
+	// a load balancer). The preset generic sets nothing and is refused without it; nginx and traefik enforce the
+	// ranges themselves (traefik by an ipAllowList Middleware that the operator makes).
+	// +optional
+	SourceRangesEnforcedExternally bool `json:"sourceRangesEnforcedExternally,omitempty"`
 	// AllowedSourceRanges are required with the Ingress.
 	// +kubebuilder:validation:MaxItems=64
 	// +kubebuilder:validation:items:MaxLength=64

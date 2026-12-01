@@ -157,14 +157,16 @@ ingress:
     preset: generic            # generic | nginx | traefik
     verifyBackend: true
     verifyBackendCaSecret: ""  # a Secret with ca.crt in the Ingress namespace (preset nginx)
-    allowedSourceRanges: []
-    trustedProxyRanges: []     # becomes KINGRES_TRUSTED_PROXIES
+    allowedSourceRanges: []    # enforced by the preset: nginx by an annotation, traefik by an ipAllowList Middleware that the chart makes
+    # generic enforces nothing: set true to say that YOU enforce allowedSourceRanges outside the chart
+    # (a firewall, a load balancer); without it the chart refuses preset generic.
+    sourceRangesEnforcedExternally: false
+    trustedProxyRanges: []     # becomes KINGRES_TRUSTED_PROXIES; no network wider than /8 (IPv4) or /32 (IPv6)
     acknowledgeNoPolicy: false
     controllerSelector: {}     # {namespaceSelector: {...}, podSelector: {...}}
     annotations: {}
     traefik:
       serversTransport: ""     # <namespace>-<name>@kubernetescrd, needed with verifyBackend
-      middlewares: ""          # a source-range middleware that you made
 
 clientEntryPoint:
   enabled: false               # F22: off, it changes what address rules mean

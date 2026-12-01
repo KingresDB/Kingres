@@ -47,7 +47,7 @@ func ingressCluster(preset string, ann map[string]string) *v1.KingresCluster {
 	return cluster(func(kc *v1.KingresCluster) {
 		kc.Spec.Services.Console.Ingress = v1.IngressSpec{
 			Enabled: true, ClassName: preset, Host: "kingres.example.com", TLSSecretName: "kingres-ingress-tls",
-			Preset: preset, VerifyBackend: true, AllowedSourceRanges: []string{"192.0.2.0/24"},
+			Preset: preset, VerifyBackend: true, SourceRangesEnforcedExternally: true, AllowedSourceRanges: []string{"192.0.2.0/24"},
 			TrustedProxyRanges: []string{"10.42.0.0/16"}, Annotations: ann,
 			Paths: []v1.IngressPath{{Path: "/", PathType: "Prefix"}},
 		}
@@ -97,7 +97,6 @@ func serviceFromGolden(t *testing.T, file, name string) *corev1.Service {
 func TestIngressAndServiceEqualTheChartForTraefik(t *testing.T) {
 	kc := ingressCluster("traefik", map[string]string{
 		"traefik.ingress.kubernetes.io/service.serverstransport": "kingres-kingres@kubernetescrd",
-		"traefik.ingress.kubernetes.io/router.middlewares":       "kingres-allow@kubernetescrd",
 	})
 	got := Ingress(kc)
 	want := ingressFromGolden(t, "ingress-traefik.golden.yaml")
@@ -116,6 +115,26 @@ func TestIngressAndServiceEqualTheChartForTraefik(t *testing.T) {
 		if strings.HasPrefix(k, TraefikServicePrefix) {
 			t.Errorf("the Ingress carries %s, which Traefik reads from the Service", k)
 		}
+	}
+	// The Middleware (ipAllowList) equals the chart's.
+	mw := Middleware(kc)
+	raw, err := os.ReadFile(goldenDir + "ingress-traefik.golden.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wantMW map[string]any
+	for _, doc := range strings.Split(string(raw), "\n---\n") {
+		if strings.Contains(doc, "\nkind: Middleware\n") {
+			if err := yaml.Unmarshal([]byte(doc), &wantMW); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if mw == nil || wantMW == nil || !reflect.DeepEqual(mw.Object["spec"], wantMW["spec"]) || mw.GetName() != "rel-console-allow" {
+		t.Errorf("middleware %v, chart %v", mw, wantMW)
+	}
+	if Middleware(ingressCluster("nginx", nil)) != nil {
+		t.Errorf("a Middleware for the nginx preset")
 	}
 	if len(ConsoleService(ingressCluster("nginx", nil)).Annotations) != 0 {
 		t.Errorf("the nginx preset puts annotations on the Service")

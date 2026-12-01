@@ -668,7 +668,7 @@ metadata:
     helm.sh/hook: post-install,post-upgrade
     helm.sh/hook-weight: "10"
     helm.sh/hook-delete-policy: before-hook-creation
-    traefik.ingress.kubernetes.io/router.middlewares: "kingres-allow@kubernetescrd"
+    traefik.ingress.kubernetes.io/router.middlewares: "db-rel-console-allow@kubernetescrd"
 spec:
   ingressClassName: traefik
   tls:
@@ -686,3 +686,27 @@ spec:
                 name: rel-console
                 port:
                   name: rest
+---
+# Source: kingres-cluster/templates/ingress-monitor.yaml
+# Traefik has no source-range annotation: the restriction of allowedSourceRanges is a Middleware of the
+# Traefik API (ipAllowList), attached to the Ingress by its router.middlewares annotation.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: rel-console-allow
+  namespace: db
+  labels:
+    app.kubernetes.io/name: kingres
+    app.kubernetes.io/instance: "rel"
+    app.kubernetes.io/component: server
+    app.kubernetes.io/part-of: kingresdb
+    app.kubernetes.io/managed-by: "Helm"
+    helm.sh/chart: "kingres-cluster-0.3.0"
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-weight: "9"
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  ipAllowList:
+    sourceRange:
+      - "192.0.2.0/24"

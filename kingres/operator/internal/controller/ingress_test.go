@@ -14,6 +14,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -25,7 +26,7 @@ import (
 func withIngress(preset string) func(*v1.KingresCluster) {
 	return func(kc *v1.KingresCluster) {
 		kc.Spec.Services.Console.Ingress = v1.IngressSpec{
-			Enabled: true, ClassName: "nginx", Host: "h.example.com", TLSSecretName: "ingress-tls", Preset: preset,
+			Enabled: true, ClassName: "nginx", Host: "h.example.com", TLSSecretName: "ingress-tls", Preset: preset, SourceRangesEnforcedExternally: true,
 			VerifyBackend: true, AllowedSourceRanges: []string{"192.0.2.0/24"}, TrustedProxyRanges: []string{"10.42.0.0/16"},
 		}
 	}
@@ -292,5 +293,70 @@ func TestTraefikPresetAnnotatesTheExistingConsoleService(t *testing.T) {
 		if strings.HasPrefix(k, "traefik.ingress.kubernetes.io/service.") {
 			t.Errorf("the Ingress carries %s", k)
 		}
+	}
+}
+
+func (l *live) middleware() *unstructured.Unstructured {
+	l.t.Helper()
+	u := &unstructured.Unstructured{}
+	u.SetGroupVersionKind(schema.GroupVersionKind{Group: "traefik.io", Version: "v1alpha1", Kind: "Middleware"})
+	if l.absent("kdb-console-allow", u) {
+		return nil
+	}
+	return u
+}
+
+// The preset traefik restricts the source by a Middleware that the operator makes from
+// allowedSourceRanges and attaches by name; it goes with the Ingress (review 3, M2).
+func TestTraefikPresetMakesTheMiddlewareAndRemovesItWithTheIngress(t *testing.T) {
+	l := newLive(t, 3, 5, withIngress("traefik"))
+	l.pods(3, true)
+	l.until(12, formed)
+	l.reconcile()
+	m := l.middleware()
+	if m == nil {
+		t.Fatalf("no Middleware")
+	}
+	if got := m.Object["spec"].(map[string]any)["ipAllowList"].(map[string]any)["sourceRange"].([]any); len(got) != 1 || got[0] != "192.0.2.0/24" {
+		t.Errorf("sourceRange %v", got)
+	}
+	var i networkingv1.Ingress
+	l.mustGet("kdb-console", &i)
+	if i.Annotations["traefik.ingress.kubernetes.io/router.middlewares"] != "db-kdb-console-allow@kubernetescrd" {
+		t.Errorf("annotations %v", i.Annotations)
+	}
+	kc := l.get()
+	kc.Spec.Services.Console.Ingress.Enabled = false
+	if err := l.c.Update(context.Background(), kc); err != nil {
+		t.Fatal(err)
+	}
+	l.reconcile()
+	if l.hasIngress() || l.middleware() != nil {
+		t.Errorf("the Ingress or the Middleware stays after it is switched off")
+	}
+}
+
+// Without the Traefik API the Ingress is not made (it would be open to every source) and the resource
+// says so; the rest of the pass goes on.
+func TestTraefikPresetWithoutItsAPIMakesNoIngress(t *testing.T) {
+	l := newLive(t, 3, 5, withIngress("traefik"))
+	l.wrap(interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		if u, ok := obj.(*unstructured.Unstructured); ok && u.GetKind() == "Middleware" {
+			return &meta.NoKindMatchError{GroupKind: schema.GroupKind{Group: "traefik.io", Kind: "Middleware"}}
+		}
+		return c.Get(ctx, key, obj, opts...)
+	}})
+	l.pods(3, true)
+	l.until(12, formed)
+	l.reconcile()
+	if l.hasIngress() {
+		t.Fatalf("an Ingress without its Middleware")
+	}
+	kc := l.get()
+	if c := cond(kc, v1.ConditionConsoleBlocked); c == nil || c.Reason != "TraefikAPIMissing" {
+		t.Errorf("console condition %+v", c)
+	}
+	if meta.IsStatusConditionTrue(kc.Status.Conditions, v1.ConditionBlocked) {
+		t.Errorf("the whole resource is blocked")
 	}
 }

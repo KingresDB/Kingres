@@ -8,6 +8,7 @@ import (
 
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	v1 "github.com/KingresDB/Kingres/kingres/operator/api/v1alpha1"
 )
@@ -41,7 +42,9 @@ func Ingress(kc *v1.KingresCluster) *networkingv1.Ingress {
 			ann["nginx.ingress.kubernetes.io/proxy-ssl-name"] = svc + "." + kc.Namespace + ".svc"
 		}
 	case "traefik":
-		// Nothing here: Traefik reads the scheme of the backend, the sticky cookie and the servers
+		// The restriction of the source is a Middleware that the operator makes (Middleware).
+		ann["traefik.ingress.kubernetes.io/router.middlewares"] = kc.Namespace + "-" + MiddlewareName(kc) + "@kubernetescrd"
+		// Nothing else here: Traefik reads the scheme of the backend, the sticky cookie and the servers
 		// transport from the SERVICE (ConsoleService), not from the Ingress (found on k3d).
 	}
 	for k, v := range ing.Annotations {
@@ -107,4 +110,31 @@ func consoleServiceAnnotations(kc *v1.KingresCluster) map[string]string {
 		}
 	}
 	return ann
+}
+
+// MiddlewareName is the name of the Traefik Middleware that restricts the source of the console Ingress.
+func MiddlewareName(kc *v1.KingresCluster) string { return kc.Name + "-console-allow" }
+
+// Middleware is the ipAllowList of the preset traefik, made from allowedSourceRanges (Traefik has no
+// annotation for a source range), or nil for any other preset. It is unstructured so that the module has
+// no dependency on Traefik. The Ingress is not made while it cannot be (see ensureIngress).
+func Middleware(kc *v1.KingresCluster) *unstructured.Unstructured {
+	ing := kc.Spec.Services.Console.Ingress
+	if !ing.Enabled || ing.Preset != "traefik" {
+		return nil
+	}
+	ranges := make([]any, 0, len(ing.AllowedSourceRanges))
+	for _, r := range ing.AllowedSourceRanges {
+		ranges = append(ranges, r)
+	}
+	l := map[string]any{}
+	for k, v := range Labels(kc.Name) {
+		l[k] = v
+	}
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "traefik.io/v1alpha1",
+		"kind":       "Middleware",
+		"metadata":   map[string]any{"name": MiddlewareName(kc), "namespace": kc.Namespace, "labels": l},
+		"spec":       map[string]any{"ipAllowList": map[string]any{"sourceRange": ranges}},
+	}}
 }

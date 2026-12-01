@@ -680,6 +680,12 @@ spec:
                             - nginx
                             - traefik
                             type: string
+                          sourceRangesEnforcedExternally:
+                            description: |-
+                              SourceRangesEnforcedExternally says that you enforce allowedSourceRanges outside the operator (a firewall,
+                              a load balancer). The preset generic sets nothing and is refused without it; nginx and traefik enforce the
+                              ranges themselves (traefik by an ipAllowList Middleware that the operator makes).
+                            type: boolean
                           tlsSecretName:
                             type: string
                           trustedProxyRanges:
@@ -846,6 +852,13 @@ spec:
               rule: '!has(self.tls) || !has(self.tls.mode) || self.tls.mode != ''certManager''
                 || (has(self.tls.issuerRef) && has(self.tls.issuerRef.name) && size(self.tls.issuerRef.name)
                 > 0)'
+            - message: 'the preset generic enforces no source range: use nginx or
+                traefik, or set sourceRangesEnforcedExternally to say that you enforce
+                them outside the operator'
+              rule: '!has(self.services) || !has(self.services.console) || !has(self.services.console.ingress)
+                || !self.services.console.ingress.enabled || (has(self.services.console.ingress.preset)
+                && self.services.console.ingress.preset != ''generic'') || (has(self.services.console.ingress.sourceRangesEnforcedExternally)
+                && self.services.console.ingress.sourceRangesEnforcedExternally)'
             - message: 'servers: 2 cannot survive the loss of one server; use 3, or
                 set acceptTwoServers'
               rule: self.servers != 2 || (has(self.acceptTwoServers) && self.acceptTwoServers)

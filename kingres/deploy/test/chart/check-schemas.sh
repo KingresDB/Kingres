@@ -35,10 +35,10 @@ check() {
     chart="$1"; vdir="$2"; prefix="$3"
     for f in "${vdir}"/*.yaml; do
         n="${prefix}$(basename "$f" .yaml)"
-        "${helm}" template rel "${chart}" -n db -f "$f" > "${tmp}/${n}.yaml"
+        "${helm}" template rel "${chart}" -n db --api-versions traefik.io/v1alpha1 -f "$f" > "${tmp}/${n}.yaml"
         for v in ${versions}; do
             if "${kc}" -strict -summary -kubernetes-version "${v}" \
-                -skip Certificate,ServiceMonitor,CustomResourceDefinition \
+                -skip Certificate,ServiceMonitor,Middleware,CustomResourceDefinition \
                 -schema-location "${schemas}/{{ .NormalizedKubernetesVersion }}-standalone{{ .StrictSuffix }}/{{ .ResourceKind }}{{ .KindSuffix }}.json" \
                 "${tmp}/${n}.yaml" > "${tmp}/out.txt" 2>&1; then
                 echo "ok    ${n} on ${v}: $(tail -1 "${tmp}/out.txt")"
