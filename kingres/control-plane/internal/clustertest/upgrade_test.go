@@ -643,3 +643,53 @@ func installOrder(tb map[string]any) []string {
 	}
 	return out
 }
+
+// Test 2: a fault at the install step of a server. The stand-in package manager of that server fails the install: the run fails at the step of that server by its name, no server
+// after it is touched, the servers before it hold the target, and the state of the cluster is not "none" when a server was upgraded (the cluster is mixed until an administrator
+// resumes or clears it). The fault is made on the first server to be installed (nothing was changed before it) and on the second one (one server was changed before it).
+func TestUpgradeAFaultAtTheInstallOfAServer(t *testing.T) {
+	for _, pos := range []int{0, 1} {
+		t.Run(fmt.Sprintf("install number %d", pos+1), func(t *testing.T) {
+			r := newUpgradeRig(t, 3, upgradetest.Spec{})
+			leader := r.c.Leader()
+			body := leader.Expect(202, "POST", "/upgrade/releases/"+r.rel.Spec.Version+"/fetch", nil)
+			leader.WaitTaskDone(clustertest.TaskID(body), 5*time.Minute)
+			// the followers are installed in the order of their addresses, the leader last
+			var followers []string
+			for _, nd := range r.c.Nodes {
+				if nd != leader {
+					followers = append(followers, nd.Host)
+				}
+			}
+			sort.Strings(followers)
+			bad := followers[pos]
+			if err := r.helpers[bad].SetRules(upgradetest.Rule{Match: "--install", Mode: "fail", Output: "dpkg: error processing package kingres (--install): no space left on device"}); err != nil {
+				t.Fatal(err)
+			}
+			body = leader.Expect(202, "POST", "/upgrade/runs", map[string]any{"version": r.rel.Spec.Version, "confirm": r.rel.Spec.Version, "confirmBackup": true, "acceptOutageGroups": []int{0, 1, 2}})
+			tb := r.waitRun(t, clustertest.TaskID(body), 8*time.Minute)
+			steps := stepStatesByName(tb)
+			t.Logf("the run: %v: %v", tb["state"], tb["error"])
+			if tb["state"] != "failed" || !strings.Contains(fmt.Sprint(tb["error"]), bad) {
+				t.Errorf("the run did not fail naming %s: %v %v", bad, tb["state"], tb["error"])
+			}
+			if steps["Install on server "+bad] != "failed" {
+				t.Errorf("the step of %s is %q", bad, steps["Install on server "+bad])
+			}
+			for _, h := range append(followers[pos+1:], leader.Host) {
+				if st := steps["Install on server "+h]; st == "done" || st == "running" || st == "failed" {
+					t.Errorf("server %s was reached after the fault: %q", h, st)
+				}
+				inst, _ := r.helpers[h].Installed()
+				if len(inst) != 1 || strings.HasPrefix(inst[0].Version, r.rel.Spec.Version+"+") {
+					t.Errorf("server %s holds %v after the fault", h, inst)
+				}
+			}
+			_, status := leader.Do("GET", "/upgrade", nil, nil)
+			t.Logf("the state after the fault: %v", status["state"])
+			if pos > 0 && status["state"] != "mixed" {
+				t.Errorf("one server holds the target and the state is %v", status["state"])
+			}
+		})
+	}
+}
