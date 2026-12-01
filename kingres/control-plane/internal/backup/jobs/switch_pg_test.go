@@ -325,3 +325,21 @@ func TestRestorePointFailingIsRaisedAfterThreeFailuresInARow(t *testing.T) {
 		t.Fatalf("%d %v", n, err)
 	}
 }
+
+// The service refuses an encrypted repository whose recovery sheet was never checked; the task asks again before it writes anything, because time has passed: the repository may
+// have been made encrypted, or the sheet checked, after the request was answered.
+func TestTheSwitchOnTaskRefusesASheetThatWasNeverChecked(t *testing.T) {
+	r, sw, _ := switchRig(t)
+	ctx := context.Background()
+	if _, err := r.sys.Exec(ctx, `UPDATE kingres_cp.backup_repository SET encryption = '{"mode":"shared-key"}' WHERE id = $1`, r.repoID); err != nil {
+		t.Fatal(err)
+	}
+	in := EnableInput{RepositoryID: r.repoID, RestorePoints: RestorePointChoice{Mode: "aroundBackupsOnly"}}
+	tk := r.run(KindEnable, SubjectSwitch, SwitchSubjectID, in)
+	if tk.State != task.Failed || tk.Error == nil || tk.Error.Code != "key_sheet_unchecked" {
+		t.Fatalf("%s %+v", tk.State, tk.Error)
+	}
+	if sw["a"].enabled != 0 || sw["b"].enabled != 0 || r.enabled() {
+		t.Fatalf("something was written (staged %d and %d, enabled %v)", sw["a"].enabled, sw["b"].enabled, r.enabled())
+	}
+}

@@ -542,6 +542,12 @@ const entries: Record<ProblemCode, Entry> = {
     message:
       'The key that was typed does not open the key canary or an object of the archive. Compare it with the recovery sheet, character by character, and check that the sheet is the one of this repository.',
   },
+  key_sheet_unchecked: {
+    tone: 'warning',
+    heading: 'The recovery sheet was never checked',
+    message:
+      'After the loss of the cluster the printed sheet is the only copy of the key of an encrypted repository. Check it against the key as printed (Backup, Repositories, Check the key sheet), then switch backup on.',
+  },
   schedule_interval_too_short: {
     tone: 'warning',
     heading: 'The schedule runs too often',

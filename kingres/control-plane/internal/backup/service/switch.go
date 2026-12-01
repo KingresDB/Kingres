@@ -157,6 +157,9 @@ func (s *Service) StartEnable(ctx context.Context, req EnableRequest, actor stri
 	if err := s.Sys(ctx, func(c *pgx.Conn) error {
 		r, err := chooseRepository(ctx, c, req.RepositoryID)
 		repoID = r.ID
+		if err == nil && r.SheetUnchecked() {
+			return fmt.Errorf("%w: %s holds the key of the repository, and after the loss of the cluster the printed sheet is the only copy: check it (checkBackupKey) before backup is switched on", ErrKeySheetUnchecked, r.Name)
+		}
 		return err
 	}); err != nil {
 		return task.Task{}, err

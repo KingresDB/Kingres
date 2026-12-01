@@ -379,9 +379,12 @@ func (t *Tasks) enableCheckStep(ctx context.Context, env *task.Env) error {
 			return fail("wal_device_choice_required", "the WAL of %s is on the shared WAL device and no choice was made for it", strings.Join(need, ", "))
 		}
 	}
-	_, spec, err := t.loadRepository(ctx, in.RepositoryID)
+	row, spec, err := t.loadRepository(ctx, in.RepositoryID)
 	if err != nil {
 		return err
+	}
+	if row.SheetUnchecked() {
+		return fail("key_sheet_unchecked", "the recovery sheet of the repository %s was never checked: nothing was written", row.Name)
 	}
 	doc, detail, err := t.probeAll(ctx, in.RepositoryID, spec)
 	if err != nil {

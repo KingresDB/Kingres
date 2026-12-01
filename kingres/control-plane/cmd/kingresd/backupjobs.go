@@ -228,7 +228,7 @@ func (p *backupParts) definitions() []task.Definition { return p.tasks.Definitio
 
 // startScheduler runs the tick that starts the scheduled runs, expiries and restore points (design 11.1), on the manager leader only.
 func (p *backupParts) startScheduler(ctx context.Context, wg *sync.WaitGroup, isLeader func(ctx context.Context) bool, log *slog.Logger) {
-	t := &schedule.Ticker{Sys: p.tasks.Sys, Starter: service.ScheduleStarter{S: p.service}, IsLeader: isLeader, Every: time.Minute, Log: log.With("component", "backup-schedule")}
+	t := &schedule.Ticker{Sys: p.tasks.Sys, Starter: service.ScheduleStarter{S: p.service}, IsLeader: isLeader, Every: time.Minute, Log: log.With("component", "backup-schedule"), Alerts: sysAlerts{sys: p.tasks.Sys}}
 	wg.Add(1)
 	go func() { defer wg.Done(); t.Run(ctx) }()
 }

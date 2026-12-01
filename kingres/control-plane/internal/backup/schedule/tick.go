@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -39,6 +40,11 @@ type Ticker struct {
 	Now      func() time.Time
 	Every    time.Duration
 	Log      *slog.Logger
+	// Alerts raises and clears keySheetUnchecked; nil raises none.
+	Alerts AlertSink
+
+	mu         sync.Mutex
+	lastSheets time.Time
 }
 
 // Outcome is what one tick did with one due schedule.
@@ -73,30 +79,35 @@ func (t *Ticker) Once(ctx context.Context) ([]Outcome, error) {
 	now := t.now()
 	var all []catalog.Schedule
 	var repos []catalog.Repository
+	var on, paused bool
+	var sheetDays int
 	err := t.Sys(ctx, func(c *pgx.Conn) error {
-		on, err := catalog.Enabled(ctx, c)
-		if err != nil {
+		var err error
+		if on, err = catalog.Enabled(ctx, c); err != nil {
 			return err
+		}
+		if repos, err = catalog.ListRepositories(ctx, c); err != nil {
+			return err
+		}
+		if st, err := catalog.LoadSettings(ctx, c); err == nil {
+			sheetDays = st.Alerts.KeySheetDays
 		}
 		if !on {
 			return nil
 		}
-		paused, err := catalog.Paused(ctx, c)
-		if err != nil {
+		if paused, err = catalog.Paused(ctx, c); err != nil {
 			return err
 		}
 		if paused {
 			return nil // nothing starts while backups are paused; a due time is run once when they are not
 		}
-		if all, err = catalog.ListSchedules(ctx, c); err != nil {
-			return err
-		}
-		repos, err = catalog.ListRepositories(ctx, c)
+		all, err = catalog.ListSchedules(ctx, c)
 		return err
 	})
 	if err != nil {
 		return nil, fmt.Errorf("reading the schedules: %w", err)
 	}
+	t.keySheetAlerts(ctx, on, repos, sheetDays, now)
 	var out []Outcome
 	for _, s := range all {
 		if !s.Enabled {

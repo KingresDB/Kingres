@@ -136,6 +136,8 @@ func backupProblem(err error) error {
 		return problem.New(problem.OlderGeneration, "A server holds the keys of this repository at a later generation. Read the repository and set the keys again.")
 	case errors.Is(err, service.ErrCredentialsMissing):
 		return problem.New(problem.CredentialsMissing, err.Error())
+	case errors.Is(err, service.ErrKeySheetUnchecked):
+		return problem.New(problem.KeySheetUnchecked, err.Error())
 	case errors.Is(err, service.ErrKeyCheckFailed):
 		return problem.New(problem.KeyCheckFailed, "The key does not open the key canary or an object of the archive of this repository.")
 	case errors.Is(err, repo.ErrBelongsToAnotherCluster):

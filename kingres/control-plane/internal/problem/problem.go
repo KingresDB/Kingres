@@ -170,6 +170,7 @@ const (
 	OlderGeneration                   Code = "older_generation"
 	CredentialsMissing                Code = "credentials_missing"
 	KeyCheckFailed                    Code = "key_check_failed"
+	KeySheetUnchecked                 Code = "key_sheet_unchecked"
 )
 
 // FieldError is one entry of the "errors" extension (schema ValidationIssue).
@@ -361,6 +362,7 @@ var specs = map[Code]struct {
 	OlderGeneration:                   {409, "A server holds newer keys", "older-generation"},
 	CredentialsMissing:                {409, "A server holds no keys of the repository", "credentials-missing"},
 	KeyCheckFailed:                    {422, "The key does not open the repository", "key-check-failed"},
+	KeySheetUnchecked:                 {409, "The recovery sheet was never checked", "key-sheet-unchecked"},
 }
 
 // New returns a Problem for the code with the standard status, title and

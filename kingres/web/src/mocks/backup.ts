@@ -543,6 +543,11 @@ export function backupHandlers(): Partial<Record<OperationId, Handler>> {
         if (b.repositoryId) throw problem('not_found')
         throw validationFailed([{ field: '/repositoryId', message: 'Name the repository.' }])
       }
+      if (repo.encryption && repo.encryption !== 'none' && !repo.keySheetCheckedAt)
+        throw problem(
+          'key_sheet_unchecked',
+          `The recovery sheet of the repository ${repo.name} was never checked.`,
+        )
       const missing = mock.sharedWal.filter(
         (s) => !(b.walDevicePolicy ?? []).some((p) => p.serverId === s),
       )

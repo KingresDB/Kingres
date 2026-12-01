@@ -47,6 +47,8 @@ var (
 	ErrCredentialsMissing = errors.New("this server holds no keys of the repository")
 	// ErrKeyCheckFailed is 422 key_check_failed: the key does not open the canary or an object of the archive.
 	ErrKeyCheckFailed = errors.New("the key does not open the repository")
+	// ErrKeySheetUnchecked is 409 key_sheet_unchecked: the repository is encrypted and the recovery sheet of its key was never checked.
+	ErrKeySheetUnchecked = errors.New("the recovery sheet of the repository was never checked")
 )
 
 // CreateRepositoryRequest is the body of createBackupRepository.

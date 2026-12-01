@@ -504,3 +504,17 @@ func ListAllBackups(ctx context.Context, db DB, f BackupFilter) ([]Backup, error
 	}
 	return out, rows.Err()
 }
+
+// Encrypted says whether the repository is encrypted (shared-key or public-key): only such a repository has a key that a recovery sheet protects.
+func (r Repository) Encrypted() bool {
+	var enc struct {
+		Mode string `json:"mode"`
+	}
+	if json.Unmarshal(r.Encryption, &enc) != nil {
+		return false
+	}
+	return enc.Mode != "" && enc.Mode != "none"
+}
+
+// SheetUnchecked says whether the recovery sheet of the repository was never checked: an encrypted repository whose key canary was never opened with the key as printed.
+func (r Repository) SheetUnchecked() bool { return r.Encrypted() && r.KeySheetCheckedAt == nil }

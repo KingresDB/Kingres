@@ -92,6 +92,28 @@ describe('the mock of the keys', () => {
   })
 })
 
+describe('the switch-on of an encrypted repository', () => {
+  it('is refused with key_sheet_unchecked until the sheet was checked', async () => {
+    await signInAs(createPinia())
+    const made = await endpoints.createBackupRepository({
+      name: 'sealed',
+      kind: 'directory',
+      directory: '/var/lib/kingres/repositories/sealed',
+      encryption: 'shared-key',
+    })
+    const body = {
+      repositoryId: made.id,
+      acknowledgeReload: true,
+      restorePointSchedule: { mode: 'aroundBackupsOnly' as const },
+    }
+    const e = await refused(endpoints.enableBackup(body))
+    expect(e?.code).toBe('key_sheet_unchecked')
+    expect(e?.problem.status).toBe(409)
+    await endpoints.checkBackupKey(made.id, made.recoverySheet!.key)
+    ok(await endpoints.enableBackup(body), 'Task')
+  })
+})
+
 describe('the dialogs of the keys', () => {
   it('a sealed directory shows its sheet once and cannot be closed before the sheet has been checked', async () => {
     const user = userEvent.setup()

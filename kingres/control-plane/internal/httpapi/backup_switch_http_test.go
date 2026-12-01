@@ -6,6 +6,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/auth"
@@ -117,6 +118,7 @@ func TestEnableAndDisableMatchTheContract(t *testing.T) {
 			{"a choice is missing for the shared device", "enable", good, &service.WalChoiceError{Servers: []string{"s2"}}, 409, "wal_device_choice_required"},
 			{"another operation runs", "enable", good, task.ErrSubjectBusy, 409, "operation_in_progress"},
 			{"the repository is not reachable", "enable", good, service.ErrUnreachable, 409, "repository_unreachable"},
+			{"the recovery sheet was never checked", "enable", good, fmt.Errorf("%w: main holds the key", service.ErrKeySheetUnchecked), 409, "key_sheet_unchecked"},
 			{"a switch-off without the word", "disable", map[string]any{"confirm": "yes", "acknowledgeChainBreak": true}, nil, 400, "validation_failed"},
 			{"a switch-off while off", "disable", map[string]any{"confirm": "disable", "acknowledgeChainBreak": true}, service.ErrDisabled, 409, "backup_disabled"},
 		} {

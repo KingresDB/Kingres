@@ -296,8 +296,7 @@ func TestTwoTicksOnOneDueTimeStartOnce(t *testing.T) {
 	var wg sync.WaitGroup
 	for _, c := range []*pgx.Conn{e.sys, c2} {
 		c := c
-		tk := *e.tk
-		tk.Sys = func(ctx context.Context, f func(*pgx.Conn) error) error { return f(c) }
+		tk := schedule.Ticker{Starter: e.tk.Starter, Now: e.tk.Now, Sys: func(ctx context.Context, f func(*pgx.Conn) error) error { return f(c) }}
 		wg.Add(1)
 		go func() { defer wg.Done(); _, _ = tk.Once(ctx) }()
 	}
