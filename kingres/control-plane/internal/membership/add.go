@@ -47,7 +47,9 @@ type Manager struct {
 	Svc *cluster.Service
 	Ops *ops.Ops
 	// Warmup answers the internal calls of Warm-up (phase 20); nil answers 501 not_available.
-	Warmup  WarmupServer
+	Warmup WarmupServer
+	// Wal answers the internal calls of the WAL root (phase 20); nil answers 501 not_available.
+	Wal     WalServer
 	Peers   *peers.Directory
 	Client  *peerclient.Client
 	Leaders *leader.Resolver

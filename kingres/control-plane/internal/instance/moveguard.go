@@ -5,9 +5,11 @@ package instance
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
+	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/walmove"
 )
@@ -115,4 +117,68 @@ func (m *Manager) SetWalCluster(id int, cluster, server string) error {
 	}
 	s.WalCluster, s.WalServer = cluster, server
 	return m.saveSettings(id, s)
+}
+
+// PrepareWalTarget makes the instance directory below the root for a move (its marker and a new token) and returns it with the token. The root marker is
+// verified first, so that a device that is not mounted gets nothing; a leftover directory of another instance is refused and never deleted. The settings
+// are not changed here: the move writes them at its own phase (SetWalPlacement).
+func (m *Manager) PrepareWalTarget(id int, cluster, server string) (target, token string, err error) {
+	s := ManagedSettings{WalRoot: m.WalRootDir(), WalCluster: cluster, WalServer: server}
+	waldir, err := m.prepareWal(id, &s)
+	if err != nil {
+		return "", "", err
+	}
+	return filepath.Dir(waldir), s.WalToken, nil
+}
+
+// StopForMove is the stop of the move: a fast shutdown that is requested and then waited for without giving up while the postmaster runs, up to wait. An
+// instance that is not stopped within wait is not reported as stopped: the shutdown goes on by itself and the caller pauses. The instance's lifecycle lock is
+// held for the whole stop. It does not set the mark of the stop of the service.
+func (m *Manager) StopForMove(ctx context.Context, id int, wait time.Duration) error {
+	unlock, err := m.lifecycle(ctx, id)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	up, err := m.Running(ctx, id)
+	if err != nil || !up {
+		return err
+	}
+	data, _ := m.DataDir(id)
+	if out, err := m.run(ctx, "pg_ctl", "stop", "-D", data, "-m", "fast", "-W"); err != nil {
+		if up, rerr := m.Running(ctx, id); rerr == nil && !up {
+			return nil
+		}
+		return fmt.Errorf("instance: pg_ctl stop: %w: %s", err, out)
+	}
+	deadline := time.Now().Add(wait)
+	for {
+		up, err := m.Running(ctx, id)
+		if err != nil {
+			return err
+		}
+		if !up {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("instance: the instance did not shut down within %s", wait)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+}
+
+// SetMarkerWalPath writes WalPath of the marker of the instance (the end of a move; a writer of this one field).
+func (m *Manager) SetMarkerWalPath(id int, path string) error {
+	mk, err := m.Managed(id)
+	if err != nil {
+		return err
+	}
+	mk.WalPath = path
+	dir, _ := m.Dir(id)
+	b, _ := json.Marshal(mk)
+	return writeAtomic(filepath.Join(dir, MarkerName), b)
 }

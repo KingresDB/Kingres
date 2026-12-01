@@ -74,7 +74,10 @@ type State struct {
 	StopLSN        string `json:"stopLsn,omitempty"`
 	StopCheckpoint string `json:"stopCheckpoint,omitempty"`
 	OrphanMinutes  int    `json:"orphanMinutes"`
-	PauseReason    string `json:"pauseReason,omitempty"`
+	// StopWaitMinutes is how long the stop waits for the shutdown (walMove.stopWaitMinutes) and Server the id of this server (the markers of the root name it).
+	StopWaitMinutes int    `json:"stopWaitMinutes,omitempty"`
+	Server          string `json:"server,omitempty"`
+	PauseReason     string `json:"pauseReason,omitempty"`
 	// Ended is rolledBackLocally or finishedLocally once the local recovery ended the move.
 	Ended string `json:"ended,omitempty"`
 }
