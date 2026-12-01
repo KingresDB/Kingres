@@ -331,6 +331,8 @@ type RunInput struct {
 	Groups         []int  `json:"groups"`
 	FallbackToFull bool   `json:"fallbackToFull"`
 	Trigger        string `json:"trigger"`
+	// ScheduleID is the schedule that started the run, 0 for a run an administrator asked for.
+	ScheduleID int64 `json:"scheduleId,omitempty"`
 }
 
 func (t *Tasks) runDefinition() task.Definition {
@@ -369,7 +371,11 @@ func (t *Tasks) startRunStep(ctx context.Context, env *task.Env) error {
 			trigger = "manual"
 		}
 		id := env.Task.ID
-		_, err := catalog.StartRun(ctx, c, &id, trigger, in.Kind, in.RepositoryID, env.Task.CreatedBy)
+		var sid *int64
+		if in.ScheduleID != 0 {
+			sid = &in.ScheduleID
+		}
+		_, err := catalog.StartScheduledRun(ctx, c, &id, trigger, sid, in.Kind, in.RepositoryID, env.Task.CreatedBy)
 		return err
 	})
 }

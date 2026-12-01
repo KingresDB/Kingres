@@ -240,9 +240,14 @@ type Run struct {
 
 // StartRun records the start of a run over the groups of a repository.
 func StartRun(ctx context.Context, db DB, taskID *int64, trigger, kind string, repositoryID int64, actor string) (Run, error) {
+	return StartScheduledRun(ctx, db, taskID, trigger, nil, kind, repositoryID, actor)
+}
+
+// StartScheduledRun is StartRun for a run that a schedule started: scheduleID is the schedule (nil for a run an administrator asked for).
+func StartScheduledRun(ctx context.Context, db DB, taskID *int64, trigger string, scheduleID *int64, kind string, repositoryID int64, actor string) (Run, error) {
 	var r Run
-	err := db.QueryRow(ctx, `INSERT INTO kingres_cp.backup_run (task_id, trigger, kind, repository_id, actor) VALUES ($1, $2, $3, $4, $5)
-		RETURNING id, task_id, trigger, kind, repository_id, state, started_at, finished_at`, taskID, trigger, kind, repositoryID, actor).
+	err := db.QueryRow(ctx, `INSERT INTO kingres_cp.backup_run (task_id, trigger, schedule_id, kind, repository_id, actor) VALUES ($1, $2, $3, $4, $5, $6)
+		RETURNING id, task_id, trigger, kind, repository_id, state, started_at, finished_at`, taskID, trigger, scheduleID, kind, repositoryID, actor).
 		Scan(&r.ID, &r.TaskID, &r.Trigger, &r.Kind, &r.RepositoryID, &r.State, &r.StartedAt, &r.FinishedAt)
 	return r, err
 }

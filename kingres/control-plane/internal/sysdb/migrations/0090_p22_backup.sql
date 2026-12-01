@@ -136,6 +136,9 @@ CREATE TABLE kingres_cp.backup_schedule (
     next_run_at   timestamptz,
     last_run_at   timestamptz,
     last_run_id   bigint,
+    -- why the last due time did not start a task (excluded, paused, repository not ready ...); empty when it started one
+    last_skip     text        NOT NULL DEFAULT '',
+    last_skip_at  timestamptz,
     created_at    timestamptz NOT NULL DEFAULT now(),
     updated_at    timestamptz NOT NULL DEFAULT now(),
     actor         text        NOT NULL

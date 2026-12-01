@@ -14,6 +14,8 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/engine"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/jobs"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/native"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/schedule"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/service"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ops"
@@ -29,6 +31,8 @@ type backupParts struct {
 	tasks      *jobs.Tasks
 	starter    *jobs.Starter
 	topology   jobs.Topology
+	// service is the service of the operations; the schedules start their tasks through it.
+	service *service.Service
 
 	mu sync.Mutex
 	bg context.Context
@@ -160,6 +164,13 @@ func (b backupInstances) PrimaryOf(ctx context.Context, group int) (jobs.Primary
 
 // definitions are the task definitions that the engine registers.
 func (p *backupParts) definitions() []task.Definition { return p.tasks.Definitions() }
+
+// startScheduler runs the tick that starts the scheduled runs, expiries and restore points (design 11.1), on the manager leader only.
+func (p *backupParts) startScheduler(ctx context.Context, wg *sync.WaitGroup, isLeader func(ctx context.Context) bool, log *slog.Logger) {
+	t := &schedule.Ticker{Sys: p.tasks.Sys, Starter: service.ScheduleStarter{S: p.service}, IsLeader: isLeader, Every: time.Minute, Log: log.With("component", "backup-schedule")}
+	wg.Add(1)
+	go func() { defer wg.Done(); t.Run(ctx) }()
+}
 
 // startResumer runs the resumer of the tasks that the poll loop took over, on the manager leader only.
 func (p *backupParts) startResumer(ctx context.Context, wg *sync.WaitGroup, isLeader func(ctx context.Context) bool) {

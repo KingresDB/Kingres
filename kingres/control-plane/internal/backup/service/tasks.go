@@ -119,6 +119,9 @@ type RunRequest struct {
 	RepositoryID   *int64 `json:"repositoryId"`
 	Groups         []int  `json:"groups"`
 	FallbackToFull bool   `json:"fallbackToFull"`
+	// Trigger and ScheduleID are set by the scheduler, never read from a request body.
+	Trigger    string `json:"-"`
+	ScheduleID int64  `json:"-"`
 }
 
 // StartRun starts the task backup.run: a full or incremental backup of every group (or the groups named), one after the other.
@@ -212,8 +215,12 @@ func (s *Service) StartRun(ctx context.Context, req RunRequest, actor string) (t
 	if err != nil {
 		return task.Task{}, err
 	}
+	trigger := req.Trigger
+	if trigger == "" {
+		trigger = "manual"
+	}
 	return s.Tasks.Start(ctx, jobs.KindRun, jobs.SubjectRun, jobs.RunSubjectID,
-		jobs.RunInput{RepositoryID: repoID, Kind: req.Kind, Groups: groups, FallbackToFull: req.FallbackToFull, Trigger: "manual"}, actor)
+		jobs.RunInput{RepositoryID: repoID, Kind: req.Kind, Groups: groups, FallbackToFull: req.FallbackToFull, Trigger: trigger, ScheduleID: req.ScheduleID}, actor)
 }
 
 // StartVerify starts the task backup.verify for one backup, at level 1 (the repository), 2 (a restore to a scratch place) or 3 (and pg_verifybackup).

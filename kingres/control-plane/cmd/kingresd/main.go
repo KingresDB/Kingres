@@ -352,6 +352,7 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		if opsSvc != nil {
 			bkp = newBackupParts(svc, node, opsSvc, bs.Engine, serverHost, cfg.DataDir, binDir, log)
 			bs.Tasks, bs.Topology = bkp.starter, bkp.topology
+			bkp.service = bs
 		}
 		deps.Backup = bs
 	}
@@ -656,7 +657,9 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	if bkp != nil {
 		bkp.register(haCalls)
 		haCalls.Register(archmon.CallReport, newArchiveReceiver(svc).HandleCall)
-		bkp.startResumer(bgCtx, &wg, func(ctx context.Context) bool { id, err := leaders.Get(ctx); return err == nil && id == serverHost })
+		isLeader := func(ctx context.Context) bool { id, err := leaders.Get(ctx); return err == nil && id == serverHost }
+		bkp.startResumer(bgCtx, &wg, isLeader)
+		bkp.startScheduler(bgCtx, &wg, isLeader, log)
 	}
 	if err := startHA(hd); err != nil {
 		cancelBG()
