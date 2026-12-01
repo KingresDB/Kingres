@@ -913,3 +913,62 @@ func TestUpgradeAFullVolumeBlocksTheRunByTheNameOfTheServer(t *testing.T) {
 		t.Errorf("the preflight blocked without the name of %s", follower.Host)
 	}
 }
+
+// Test 13: the key that signed the release is retired in the middle of a run. A second key, endorsed by the key of the run, retires the key of the run while the run is paused
+// before its first install; when the run is resumed no install is made on any server (the sums of the release are no longer signed by a key that the servers trust), and the
+// run does not end done.
+func TestUpgradeTheKeyOfTheReleaseIsRetiredInTheMiddleOfARun(t *testing.T) {
+	tool := os.Getenv("KINGRES_RELEASE_TOOL")
+	if tool == "" {
+		t.Fatal("KINGRES_RELEASE_TOOL (kingres-release-tool) is not set: run-integration.ps1 builds it")
+	}
+	r := newUpgradeRig(t, 3, upgradetest.Spec{})
+	leader := r.c.Leader()
+	body := leader.Expect(202, "POST", "/upgrade/releases/"+r.rel.Spec.Version+"/fetch", nil)
+	leader.WaitTaskDone(clustertest.TaskID(body), 5*time.Minute)
+	second, _, secondPriv, err := upgradetest.NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	endorse, err := upgradetest.StatementWithTool(tool, "endorse", r.rel.Private, second, 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leader.Expect(201, "POST", "/upgrade/keys", map[string]any{"key": second, "endorsement": string(endorse)})
+	body = leader.Expect(202, "POST", "/upgrade/runs", map[string]any{"version": r.rel.Spec.Version, "confirm": r.rel.Spec.Version, "confirmBackup": true, "acceptOutageGroups": []int{0, 1, 2}})
+	id := clustertest.TaskID(body)
+	leader.Expect(200, "POST", fmt.Sprintf("/upgrade/runs/%v/pause", id), nil)
+	var tb map[string]any
+	for end := time.Now().Add(3 * time.Minute); time.Now().Before(end); time.Sleep(300 * time.Millisecond) {
+		_, tb = leader.Do("GET", fmt.Sprintf("/tasks/%v", id), nil, nil)
+		if tb["state"] == "paused" || tb["state"] == "failed" || tb["state"] == "done" {
+			break
+		}
+	}
+	if tb["state"] != "paused" {
+		t.Fatalf("the run is %v: %v", tb["state"], tb["error"])
+	}
+	retire, err := upgradetest.StatementWithTool(tool, "retire", secondPriv, r.rel.Fingerprint, 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, rb := leader.Do("POST", "/upgrade/keys/"+r.rel.Fingerprint+"/retire", map[string]any{"statement": string(retire)}, nil)
+	t.Logf("the retirement of the key of the run: %d %v", code, rb)
+	if code != 200 {
+		t.Fatalf("the retirement was refused: %d %v", code, rb)
+	}
+	leader.Expect(200, "POST", fmt.Sprintf("/upgrade/runs/%v/resume", id), nil)
+	tb = r.waitRun(t, id, 6*time.Minute)
+	t.Logf("after the resume: %v %v", tb["state"], tb["error"])
+	if tb["state"] == "done" {
+		t.Errorf("a run signed by a retired key ended done")
+	}
+	for h, hp := range r.helpers {
+		calls, _ := hp.Calls()
+		for _, c := range calls {
+			if len(c) > 1 && c[1] == "--install" && !containsArg(c, "--dry-run") {
+				t.Errorf("server %s: an install was made with a retired key: %v", h, c)
+			}
+		}
+	}
+}
