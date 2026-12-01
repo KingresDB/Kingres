@@ -17,12 +17,13 @@ type WarmupServer interface {
 	Inspect(ctx context.Context, req wire.WarmInspectRequest) wire.WarmInspectResponse
 	Slice(ctx context.Context, req wire.WarmSliceRequest) wire.WarmSliceResponse
 	Stop(req wire.WarmStopRequest)
+	Install(ctx context.Context, req wire.WarmInstallRequest) wire.WarmInstallResponse
 }
 
 // handleWarmupCall answers POST /warmup/inspect, /warmup/slice and /warmup/stop (all leader-only, see internalapi.Calls).
 func (r *Receiver) handleWarmupCall(ctx context.Context, key string, body []byte) (any, bool, error) {
 	switch key {
-	case "POST /warmup/inspect", "POST /warmup/slice", "POST /warmup/stop":
+	case "POST /warmup/inspect", "POST /warmup/slice", "POST /warmup/stop", "POST /warmup/install":
 	default:
 		return nil, false, nil
 	}
@@ -43,6 +44,12 @@ func (r *Receiver) handleWarmupCall(ctx context.Context, key string, body []byte
 			return nil, true, err
 		}
 		return w.Slice(ctx, req), true, nil
+	case "POST /warmup/install":
+		req, err := decode[wire.WarmInstallRequest](body)
+		if err != nil {
+			return nil, true, err
+		}
+		return w.Install(ctx, req), true, nil
 	default:
 		req, err := decode[wire.WarmStopRequest](body)
 		if err != nil {
@@ -70,4 +77,11 @@ func (m *Manager) WarmSlice(ctx context.Context, server string, req wire.WarmSli
 // WarmStop tells a server to end the slices of a token before their next chunk.
 func (m *Manager) WarmStop(ctx context.Context, server string, req wire.WarmStopRequest) error {
 	return m.do(ctx, server, "POST", "/warmup/stop", req, &wire.Empty{})
+}
+
+// WarmInstall asks a server for a phase of the install of the extensions of Warm-up.
+func (m *Manager) WarmInstall(ctx context.Context, server string, req wire.WarmInstallRequest) (wire.WarmInstallResponse, error) {
+	var out wire.WarmInstallResponse
+	err := m.do(ctx, server, "POST", "/warmup/install", req, &out)
+	return out, err
 }

@@ -267,3 +267,20 @@ func TestCheckSetupMemoryNeedsTheSetupTokenAndReportsTheHost(t *testing.T) {
 	e.initialize()
 	wantProblem(t, e.do(req{method: "POST", path: path, header: map[string]string{"X-Setup-Token": tok}, body: map[string]any{}}), 422, "node_state_invalid")
 }
+
+// Switching a database on is behind the parts manual or keeper and reads them before any database is looked at; the body is closed and needs enabled.
+func TestSetWarmupDatabaseOnNeedsAPart(t *testing.T) {
+	we := newWarmEnv(t)
+	admin := we.token(auth.RoleAdmin)
+	path := "/api/v1/warmup/databases/shop"
+	before := we.sessions()
+	wantProblem(t, we.do(req{method: "PUT", path: path, bearer: admin, body: map[string]any{"enabled": true}}), 409, "warmup_disabled")
+	we.store.raw = []byte(`{"enabled": true, "advice": {"enabled": true}}`) // another part is no substitute
+	wantProblem(t, we.do(req{method: "PUT", path: path, bearer: admin, body: map[string]any{"enabled": true}}), 409, "warmup_disabled")
+	if we.sessions() != before {
+		t.Error("the system database was used before the gate was passed")
+	}
+	wantProblem(t, we.do(req{method: "PUT", path: path, bearer: admin, body: map[string]any{}}), 400, "validation_failed")
+	wantProblem(t, we.do(req{method: "PUT", path: path, bearer: admin, body: map[string]any{"enabled": true, "x": 1}}), 400, "validation_failed")
+	wantProblem(t, we.do(req{method: "PUT", path: path, bearer: we.token(auth.RoleOps), body: map[string]any{"enabled": true}}), 403, "forbidden")
+}

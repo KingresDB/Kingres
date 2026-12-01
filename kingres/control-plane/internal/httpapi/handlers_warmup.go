@@ -8,6 +8,7 @@ import (
 	"net/http"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/hostcheck"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ops"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/warmup"
 )
@@ -46,6 +47,7 @@ func (s *Server) warmupHandlers() map[string]handlerFunc {
 		"listWarmupRuns":          s.listWarmupRuns,
 		"getWarmupRun":            s.getWarmupRun,
 		"checkSetupMemory":        s.checkSetupMemory,
+		"setWarmupDatabase":       s.setWarmupDatabase,
 	}
 	return m
 }
@@ -317,5 +319,51 @@ func (s *Server) checkSetupMemory(_ *call, w http.ResponseWriter, r *http.Reques
 		out["warnings"] = []string{"The WAL directory is not checked by this version of the control plane."}
 	}
 	s.writeJSON(w, r, http.StatusOK, out)
+	return nil
+}
+
+// setWarmupDatabase switches Warm-up on for a database (the task warmup.install, 202) or off (200; nothing is removed from the database). Off works
+// while the feature is off; on needs the part manual or keeper, read fresh by the preparation before any database is touched.
+func (s *Server) setWarmupDatabase(c *call, w http.ResponseWriter, r *http.Request) error {
+	o, err := s.needOps()
+	if err != nil {
+		return err
+	}
+	pp := newParams(r)
+	name := pp.pathName("databaseName")
+	if p := pp.err(); p != nil {
+		return p
+	}
+	var req struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := s.bodyClosed(w, r, &req); err != nil {
+		return err
+	}
+	if req.Enabled == nil {
+		return problem.Validation("The request is invalid.", problem.FieldError{Field: "/enabled", Message: "is required", Code: "required"})
+	}
+	if !*req.Enabled {
+		if err := o.SetWarmupDatabaseOff(r.Context(), c.session.Username, name); err != nil {
+			return err
+		}
+		c.addDetails(map[string]any{"database": name, "enabled": false})
+		d, err := o.Warmup().Database(r.Context(), name)
+		if err != nil {
+			return err
+		}
+		s.writeJSON(w, r, http.StatusOK, d)
+		return nil
+	}
+	in, err := o.PrepareWarmupInstall(r.Context(), c.session.Username, name)
+	if err != nil {
+		return err
+	}
+	t, err := o.StartTask(r.Context(), ops.KindWarmupInstall, "warmup", "database:"+name, in, c.session.Username)
+	if err != nil {
+		return s.taskProblem(r, err)
+	}
+	c.addDetails(map[string]any{"database": name, "enabled": true, "taskId": t.ID})
+	s.accepted(w, r, t)
 	return nil
 }

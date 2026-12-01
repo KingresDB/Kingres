@@ -284,3 +284,17 @@ func TestListsOfDatabasesPoliciesAndRuns(t *testing.T) {
 		t.Error("a listed run carries its relations")
 	}
 }
+
+// Database reads one row, nil when there is none.
+func TestDatabaseRow(t *testing.T) {
+	core, admin := pgCore(t)
+	ctx := context.Background()
+	if d, err := core.Database(ctx, "shop"); err != nil || d != nil {
+		t.Fatalf("no row: %v %v", d, err)
+	}
+	exec(t, admin, `INSERT INTO kingres_cp.warm_database (database_name, enabled, state, changed_by, installed) VALUES ('shop', true, 'on', 'admin', '[{"server":"s1"}]')`)
+	d, err := core.Database(ctx, "shop")
+	if err != nil || d == nil || !d.Enabled || d.State != "on" || len(d.Installed) == 0 {
+		t.Errorf("row: %v %+v", err, d)
+	}
+}

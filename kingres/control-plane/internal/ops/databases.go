@@ -66,7 +66,7 @@ type createParams struct {
 // runs them is built by the caller (cluster wiring).
 func (o *Ops) Definitions() []task.Definition {
 	defs := append(append(o.baseDefinitions(), o.tableDefinitions()...), o.schemaDefinitions()...)
-	return append(append(defs, o.extDefinitions()...), o.preloadDefinitions()...)
+	return append(append(append(defs, o.extDefinitions()...), o.preloadDefinitions()...), o.warmInstallDefinitions()...)
 }
 
 func (o *Ops) baseDefinitions() []task.Definition {

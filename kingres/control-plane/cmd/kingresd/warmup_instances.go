@@ -10,7 +10,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/membership"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/warmup/local"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/wire"
 )
 
 // warmupInstances is the view of the instances of this server that the server side of Warm-up needs, over the cluster service: the sessions are
@@ -41,3 +43,17 @@ func (w warmupInstances) Open(ctx context.Context, ref local.InstanceRef, db str
 type conn struct{ *pgx.Conn }
 
 func (c conn) Close(ctx context.Context) error { return c.Conn.Close(ctx) }
+
+// warmupInstaller runs a phase of the install on this server directly and on another one over the internal API.
+type warmupInstaller struct {
+	self    string
+	local   *local.Server
+	members *membership.Manager
+}
+
+func (w warmupInstaller) Install(ctx context.Context, server string, req wire.WarmInstallRequest) (wire.WarmInstallResponse, error) {
+	if server == w.self {
+		return w.local.Install(ctx, req), nil
+	}
+	return w.members.WarmInstall(ctx, server, req)
+}

@@ -147,11 +147,13 @@ type Ops struct {
 	warmupCore     *warmup.Core
 	// maxWorkerProcessesOverride replaces the read of max_worker_processes of the local instance (tests of the worker-slot rule).
 	maxWorkerProcessesOverride func(context.Context) (int, error)
-	extSemOnce                 sync.Once
-	extSem                     chan struct{}
-	extDatabaseExistsOverride  func(context.Context, string) error
-	preloadStoreOverride       preloadStore
-	preloadTopologyOverride    preloadTopology
+	// WarmInstaller reaches the install of the extensions of Warm-up on a server (phase 20); nil: the task fails at its first step.
+	WarmInstaller             WarmupInstaller
+	extSemOnce                sync.Once
+	extSem                    chan struct{}
+	extDatabaseExistsOverride func(context.Context, string) error
+	preloadStoreOverride      preloadStore
+	preloadTopologyOverride   preloadTopology
 	// preloadFailoverOverride answers "is a failover or an instance restart unfinished?" for the tests of the preload restarts: the kind of the task, or "".
 	preloadFailoverOverride func(context.Context) (string, error)
 	preloadBackendOverride  preloadBackend

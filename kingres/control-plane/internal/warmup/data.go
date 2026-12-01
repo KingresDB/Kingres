@@ -553,3 +553,19 @@ func (c *Core) DeletePolicy(ctx context.Context, database, schema, table string)
 	}
 	return nil
 }
+
+// Database reads the row of one database: nil when it has none.
+func (c *Core) Database(ctx context.Context, name string) (*DatabaseEntry, error) {
+	var d DatabaseEntry
+	err := c.Run(ctx, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT database_name, enabled, state, reason, installed, changed_at, changed_by, install_task_id FROM kingres_cp.warm_database WHERE database_name = $1`, name).
+			Scan(&d.Database, &d.Enabled, &d.State, &d.Reason, &d.Installed, &d.ChangedAt, &d.ChangedBy, &d.TaskID)
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &d, nil
+}
