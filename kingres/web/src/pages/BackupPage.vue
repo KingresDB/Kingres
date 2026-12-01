@@ -3,7 +3,7 @@
 <script setup lang="ts">
 // Backup and restore (contract 0.42.0, phase 22): the state of archiving, the repositories, the archive, the backups with their chains and the verification, the schedules and
 // the restore points, and the settings. While the feature is off only the overview and the settings answer, so the other tabs say that and ask for nothing. Every tab has its
-// own off, error and empty state. The Restore tab restores one table or one database under a new name; the restore of an instance or a cluster is not part of this build.
+// own off, error and empty state. The Restore tab plans and starts the restore of a table or a database under a new name, of an instance of a group that lost every copy, and of the whole cluster to a restore point, and resumes, rolls back or cleans up a restore.
 import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import PageHeader from '@/components/PageHeader.vue'
