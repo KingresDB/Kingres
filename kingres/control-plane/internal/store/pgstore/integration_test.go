@@ -821,3 +821,37 @@ func TestIntegrationKeysetPagingOfTablesRolesAndGrants(t *testing.T) {
 		}
 	}
 }
+
+// Contract 0.41.0: a role that can log in and has no password verifier is externalAuth; a role with a password, and a role that cannot log in, is not.
+func TestIntegrationExternalAuthRole(t *testing.T) {
+	s := newTestStore(t)
+	p, err := s.pool(ctx(t), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		"DROP ROLE IF EXISTS cp_ext, cp_pw, cp_nologin",
+		"CREATE ROLE cp_ext LOGIN",
+		"CREATE ROLE cp_pw LOGIN PASSWORD 'a long enough password'",
+		"CREATE ROLE cp_nologin NOLOGIN",
+	} {
+		if _, err := p.Exec(ctx(t), q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	t.Cleanup(func() { _, _ = p.Exec(context.Background(), "DROP ROLE IF EXISTS cp_ext, cp_pw, cp_nologin") })
+	page, err := s.Roles(ctx(t), store.RoleFilter{}, store.Page{Limit: 200})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]api.Role{}
+	for _, r := range page.Items {
+		got[r.Name] = r
+	}
+	if !got["cp_ext"].ExternalAuth {
+		t.Errorf("cp_ext = %+v", got["cp_ext"])
+	}
+	if got["cp_pw"].ExternalAuth || got["cp_nologin"].ExternalAuth {
+		t.Errorf("cp_pw = %+v, cp_nologin = %+v", got["cp_pw"], got["cp_nologin"])
+	}
+}
