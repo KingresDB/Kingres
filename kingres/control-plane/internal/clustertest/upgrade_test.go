@@ -770,3 +770,45 @@ func TestUpgradeAKeyEndorsedByTheKeyOfTheRunIsAcceptedEverywhere(t *testing.T) {
 		}
 	}
 }
+
+// A fetch from the fake GitHub (an HTTPS server with an authority of its own, which only the build of the cluster tests reaches): the leader lists the release, downloads its
+// files, verifies them against the key of the run and stores them; an outage of the downloads fails the fetch with a reason and a second try works.
+func TestUpgradeFetchFromTheFakeGitHub(t *testing.T) {
+	r := newUpgradeRigWith(t, 3, upgradetest.Spec{}, false)
+	fake, err := upgradetest.NewFakeGitHub(t.TempDir(), r.rel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(fake.Close)
+	t.Setenv("KINGRES_TEST_GITHUB_API", fake.URL)
+	t.Setenv("KINGRES_TEST_GITHUB_CA", fake.CAFile)
+	leader := r.c.Leader()
+	leader.Stop()
+	leader.Start()
+	if !leader.Login(clustertest.AdminUser, clustertest.AdminPass) {
+		t.Fatal("the administrator cannot sign in after the restart")
+	}
+	fake.SetFail(503)
+	body := leader.Expect(202, "POST", "/upgrade/releases/"+r.rel.Spec.Version+"/fetch", nil)
+	tb := leader.WaitTask(clustertest.TaskID(body), 3*time.Minute)
+	t.Logf("a fetch during an outage: %v %v", tb["state"], tb["error"])
+	if tb["state"] != "failed" {
+		t.Errorf("the fetch during an outage is %v", tb["state"])
+	}
+	fake.SetFail(0)
+	body = leader.Expect(202, "POST", "/upgrade/releases/"+r.rel.Spec.Version+"/fetch", nil)
+	leader.WaitTaskDone(clustertest.TaskID(body), 5*time.Minute)
+	_, list := leader.Do("GET", "/upgrade/releases", nil, nil)
+	t.Logf("the releases: %v", list)
+	if reqs := fake.Requests(); len(reqs) < 3 {
+		t.Errorf("the fake saw %v", reqs)
+	}
+	st := &upgradestore.Store{Root: filepath.Join(leader.DataDir, "upgrade", "releases")}
+	for _, n := range r.rel.Names() {
+		if f, err := st.Open(r.rel.Spec.Version, r.rel.Spec.Major, n); err != nil {
+			t.Errorf("the store of the leader lacks %s: %v", n, err)
+		} else {
+			f.Close()
+		}
+	}
+}

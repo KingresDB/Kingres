@@ -25,7 +25,6 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clusterupgrade"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/failover"
-	"github.com/KingresDB/Kingres/kingres/control-plane/internal/githubrel"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/helperclient"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/internalapi"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/leader"
@@ -410,7 +409,7 @@ func newUpgradeParts(configFile, dataDir, serverHost, version string, log *slog.
 		}
 		return upgradebackend.LoadRelease(store, keys, v, major)
 	}
-	gh := githubrel.New()
+	gh := upgradeGitHub()
 	planner := &upgradebackend.Planner{Repo: repo, Store: store, Members: mem, Obs: obs, Peers: peers, Keys: trusted}
 	p := &upgradeParts{agent: agent, db: db, self: serverHost, leaders: leaders, log: log.With("component", "upgrade")}
 	p.fetch = &upgradebackend.Fetcher{Repo: repo, Store: store, GitHub: gh, Keys: trusted, Peers: peers}
