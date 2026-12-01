@@ -113,6 +113,11 @@ func (s Spec) Command() *Command {
 			return err
 		}
 		if sc := s.Secret; sc != nil && (!sc.Optional || b.secretFile != "" || c.App.env(sc.Env) != "") {
+			if sc.Strict {
+				if err := checkSecretFileMode(b.secretFile); err != nil {
+					return err
+				}
+			}
 			v, err := c.readSecret(b.secretFile, sc.Env, sc.What)
 			if err != nil {
 				return err

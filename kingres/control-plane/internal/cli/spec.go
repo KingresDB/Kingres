@@ -98,6 +98,9 @@ type SecretSpec struct {
 	What string
 	// Optional: no file and no variable means no member (no prompt is made).
 	Optional bool
+	// Strict refuses a file whose mode is wider than 0600 (the password of a service account that stays in clear text in an access file: phase 16). The file
+	// '-' (the standard input) has no mode.
+	Strict bool
 }
 
 // fval is a flag value that remembers whether it was set.
