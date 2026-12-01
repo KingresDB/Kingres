@@ -537,6 +537,53 @@ const entries: Record<ProblemCode, Entry> = {
       'The WAL of a server is on the shared WAL device, which a repository outage can fill. Choose an automatic exit level or acknowledge the risk for each server named.',
     withDetail: true,
   },
+  target_not_allowed: {
+    tone: 'warning',
+    heading: 'The restore cannot go to that target',
+    message:
+      'A cluster is restored to a restore point, an instance to the end of its archive, and a table or a database to a restore point (or to a time when the cluster has one group). Choose a target the plan allows.',
+    withDetail: true,
+  },
+  archive_gap: {
+    tone: 'danger',
+    heading: 'The archive has a gap',
+    message:
+      'A segment of the WAL that the restore needs is not in the repository. The text names it. A restore to this point is not possible; choose an earlier point or another backup.',
+    withDetail: true,
+  },
+  topology_changed: {
+    tone: 'warning',
+    heading: 'The cluster is not the one of the restore point',
+    message:
+      'A group of the restore point has no server now, so there is nowhere to restore it. The text names the group.',
+    withDetail: true,
+  },
+  plan_stale: {
+    tone: 'warning',
+    heading: 'The plan is stale',
+    message:
+      'A backup, a restore point or the topology changed since the plan was made. Plan the restore again and read the new plan.',
+    withDetail: true,
+  },
+  restore_in_progress: {
+    tone: 'warning',
+    heading: 'A restore is under way',
+    message: 'One restore runs at a time. Wait for it to end, or look at it under Restore.',
+    withDetail: true,
+  },
+  new_name_exists: {
+    tone: 'warning',
+    heading: 'The new name is taken',
+    message: 'A restore never overwrites an object. Choose a name that does not exist.',
+    withDetail: true,
+  },
+  scratch_no_room: {
+    tone: 'danger',
+    heading: 'There is no room for the scratch restore',
+    message:
+      'The server has not the disk that the restore needs and the reserve. The text gives the sizes. Free space or restore a smaller object.',
+    withDetail: true,
+  },
   preload_rolled_back: {
     tone: 'danger',
     heading: 'The preload change was rolled back',

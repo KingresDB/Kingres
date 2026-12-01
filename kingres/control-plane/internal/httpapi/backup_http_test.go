@@ -26,6 +26,7 @@ type fakeBackup struct {
 	tooShort bool
 	pointsFake
 	switchFake
+	restoreFake
 }
 
 func (f *fakeBackup) off() error {

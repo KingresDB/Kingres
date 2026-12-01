@@ -76,9 +76,31 @@ var backupSpecs = []Spec{
 	{Name: "backup schedule update", Short: "replace a schedule (give all of its values again)", Op: "updateBackupSchedule", Args: []ArgSpec{scheduleArg, {Name: "NAME", Body: "name"}},
 		Flags: scheduleFlags()},
 	{Name: "backup schedule delete", Short: "remove a schedule", Op: "deleteBackupSchedule", Args: []ArgSpec{scheduleArg}, Confirm: "remove the schedule %s"},
+	{Name: "backup restore plan", Short: "plan a restore and print its plan with the digest that starts it (changes nothing)", Op: "planRestore", SendBody: true, Flags: restoreFlags(false)},
+	{Name: "backup restore table", Short: "restore one table from a backup under a new name, from a plan (starts a task; nothing is overwritten)", Op: "startRestore", Async: true, Fixed: map[string]any{"kind": "table"},
+		Flags: append(restoreFlags(true), FlagSpec{Name: "table", Body: "table", Kind: "string", Help: "schema.table of the table to restore (the schema is public when left out)", Required: true})},
+	{Name: "backup restore database", Short: "restore one database from a backup under a new name, from a plan (starts a task; nothing is overwritten)", Op: "startRestore", Async: true, Fixed: map[string]any{"kind": "database"},
+		Flags: restoreFlags(true)},
+	{Name: "backup restore list", Short: "the restores, newest first", Op: "listRestores", Items: "items", Paged: true,
+		Cols: []Col{{Head: "id", Path: "id"}, {Head: "kind", Path: "kind"}, {Head: "state", Path: "state"}, {Head: "requested by", Path: "requestedBy"}, {Head: "started", Path: "startedAt"}, {Head: "finished", Path: "finishedAt"}}},
+	{Name: "backup restore show", Short: "one restore with its plan and, when it ended, its report", Op: "getRestore", Args: []ArgSpec{{Name: "RESTORE", Path: "restoreId"}}},
 }
 
 var scheduleArg = ArgSpec{Name: "SCHEDULE", Path: "scheduleId"}
+
+// restoreFlags are the flags of a request to plan or to start a restore; the kind of a start is fixed by the command, the plan names it (--kind).
+func restoreFlags(start bool) []FlagSpec {
+	out := []FlagSpec{{Name: "target", Body: "target.type", Kind: "string", Help: "where the restore ends: restorePoint (with --restore-point), time (with --time) or latest", Required: true},
+		bf("restore-point", "target.restorePointId", "int", "the id of the restore point"), bf("time", "target.time", "string", "the time with a zone, like 2026-12-01T10:30:00Z"),
+		bf("group", "groupId", "int", "the shard group that holds the object (needed when the cluster has several)"),
+		{Name: "database", Body: "database", Kind: "string", Help: "the database to restore, or that holds the table"},
+		{Name: "new-name", Body: "newName", Kind: "string", Help: "the new database, or the new table (a name or schema.name); never the name of an existing object"},
+		bf("repository", "repositoryId", "int", "the repository (the default repository when left out)")}
+	if start {
+		return append(out, FlagSpec{Name: "plan-digest", Body: "planDigest", Kind: "string", Help: "the digest that backup restore plan printed: the restore starts only from a plan that was read", Required: true})
+	}
+	return append(out, FlagSpec{Name: "kind", Body: "kind", Kind: "string", Help: "table, database, instance or cluster", Required: true}, FlagSpec{Name: "table", Body: "table", Kind: "string", Help: "schema.table, for kind table"})
+}
 
 func scheduleFlags() []FlagSpec {
 	return []FlagSpec{{Name: "kind", Body: "kind", Kind: "string", Help: "full, incremental, restorePoint or expire", Required: true},

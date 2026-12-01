@@ -1935,6 +1935,104 @@ paths:
         '409': { $ref: '#/components/responses/Conflict' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /backup/restores/plan:
+    post:
+      operationId: planRestore
+      summary: Plan a restore
+      description: |
+        Added in 0.42.0 (phase 22). A read: it asks the repository and the servers and changes nothing. `kind` is `table`, `database`, `instance` or `cluster`; `target` is a restore point (`restorePoint` with `restorePointId`), a `time` (RFC 3339 with a zone) or `latest` (the end of the archive). What a kind may use is decided here and not by the caller (R6): a cluster goes only to a restore point, one instance only to `latest`, and a table or a database to a restore point, or to a time or `latest` only when the cluster has one group. The plan names, for each group, the backups of the chain, the WAL range that the restore reads and the proof that every segment of it is in the archive, the disk, memory and time it needs (with the inputs of the estimate), what the restore loses, rewinds and re-issues, what it does not restore and what the administrator must confirm, and has a `digest`; a restore starts only with the digest of a plan, and a plan that went stale is refused (409 `plan_stale`). A `table` or `database` restore never overwrites: `newName` must be new. 400 `validation_failed`; 409 `archive_gap` (a segment is missing, named in the text), 409 `topology_changed` (a group of the point has no server now), 409 `backup_disabled`; 422 `target_not_allowed` (the target is not one the kind allows, the restore point does not exist or is not usable, or no complete backup lies before the target).
+      tags: [Backup]
+      x-required-role: kingres_ops
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BackupRestoreRequest' }
+      responses:
+        '200':
+          description: The plan.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RestorePlan' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /backup/restores:
+    get:
+      operationId: listRestores
+      summary: List the restores
+      description: |
+        Added in 0.42.0 (phase 22). The restores, newest first, with their state and report. 409 `backup_disabled` while the feature is off.
+      tags: [Backup]
+      x-required-role: kingres_readonly
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: A page of restores.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RestorePage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+    post:
+      operationId: startRestore
+      summary: Start a restore
+      description: |
+        Added in 0.42.0 (phase 22). Starts the task `backup.restore.table` or `backup.restore.database` (subject type `cluster`, id `backup-restore`: one restore at a time) from a plan: the body is the request of `planRestore` and the `planDigest` of its answer. The plan is made again and compared; a plan that is not what a plan made now says is 409 `plan_stale`. The object is restored from the backup into a scratch instance, read from there and loaded into the live cluster under `newName` with the right of the signed-in database role (the role of the person who asked; a role with the SUPERUSER, REPLICATION or BYPASSRLS attribute is refused); nothing that exists is overwritten, nothing of the live cluster changes but the new object, and the scratch place is removed in every case. `kingres_ops` is the role of a table or database restore. The restore of an `instance` or a `cluster` is `kingres_admin` and is 422 `unsupported_operation` in this build. 400 `validation_failed`; 409 `plan_stale`, `restore_in_progress`, `operation_in_progress`, `new_name_exists`, `scratch_no_room` (the answer names the sizes), `backup_disabled`, `archive_gap`, `topology_changed`; 422 `target_not_allowed`.
+      tags: [Backup]
+      x-required-role: kingres_ops
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BackupRestoreStartRequest' }
+      responses:
+        '202': { $ref: '#/components/responses/AcceptedTask' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /backup/restores/{restoreId}:
+    parameters:
+      - name: restoreId
+        in: path
+        required: true
+        description: Identifier of the restore.
+        schema: { type: integer, format: int64 }
+    get:
+      operationId: getRestore
+      summary: Read one restore
+      description: |
+        Added in 0.42.0 (phase 22). One restore with its plan and, when it ended, its report: what was restored (the tables with their rows), what was left out, and the notes. 404 `not_found`; 409 `backup_disabled` while the feature is off.
+      tags: [Backup]
+      x-required-role: kingres_readonly
+      responses:
+        '200':
+          description: The restore.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Restore' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
   /backup/catalog/rebuild:
     post:
       operationId: rebuildBackupCatalog
@@ -8225,6 +8323,13 @@ components:
         - repository_on_data_disk
         - schedule_interval_too_short
         - wal_device_choice_required
+        - target_not_allowed
+        - archive_gap
+        - topology_changed
+        - plan_stale
+        - restore_in_progress
+        - new_name_exists
+        - scratch_no_room
     ValidationIssue:
       type: object
       description: One invalid field of a request.
@@ -12443,6 +12548,8 @@ components:
         - backup.catalog.rebuild
         - backup.enable
         - backup.disable
+        - backup.restore.table
+        - backup.restore.database
     TaskStep:
       type: object
       description: One step of a task.
@@ -13772,6 +13879,8 @@ components:
         - rebuildBackupCatalog
         - enableBackup
         - disableBackup
+        - planRestore
+        - startRestore
 
         - configureApproximateAggregates
         - setTableStorage
@@ -17007,6 +17116,152 @@ components:
       required: [items, nextCursor]
       properties:
         items: { type: array, items: { $ref: '#/components/schemas/BackupRun' } }
+        nextCursor: { $ref: '#/components/schemas/NextCursor' }
+    RestoreTarget:
+      type: object
+      description: Added in 0.42.0. Where a restore ends.
+      required: [type]
+      additionalProperties: false
+      properties:
+        type: { type: string, enum: [restorePoint, time, latest] }
+        restorePointId: { type: integer, format: int64, description: 'Required with `restorePoint`.' }
+        time: { type: string, description: 'Required with `time`: RFC 3339 with a zone, like 2026-12-01T10:30:00Z.' }
+    BackupRestoreRequest:
+      type: object
+      description: Added in 0.42.0. What to restore, to where, and under which name.
+      required: [kind, target]
+      additionalProperties: false
+      properties:
+        kind: { type: string, enum: [table, database, instance, cluster] }
+        target: { $ref: '#/components/schemas/RestoreTarget' }
+        groupId: { type: integer, description: 'The group of an instance restore, and the group that holds the database or table when the cluster has several.' }
+        database: { type: string, description: 'The database to restore, or the database that holds the table. The new table is made in the same database.' }
+        table: { type: string, description: 'schema.table (the schema is public when left out); for kind table.' }
+        newName: { type: string, description: 'The new database (kind database) or the new table, as a name or schema.name (kind table). Never the name of an existing object.' }
+        repositoryId: { type: integer, format: int64, description: 'The default repository when left out.' }
+    BackupRestoreStartRequest:
+      type: object
+      description: Added in 0.42.0. The request of planRestore and the digest of its plan.
+      required: [kind, target, planDigest]
+      additionalProperties: false
+      properties:
+        kind: { type: string, enum: [table, database, instance, cluster] }
+        target: { $ref: '#/components/schemas/RestoreTarget' }
+        groupId: { type: integer }
+        database: { type: string }
+        table: { type: string }
+        newName: { type: string }
+        repositoryId: { type: integer, format: int64 }
+        planDigest: { type: string, description: 'The digest of the plan that the person has read.' }
+    RestoreGroupPlan:
+      type: object
+      description: Added in 0.42.0. The plan for one group.
+      required: [groupId, systemIdentifier, backups, walRange, archiveComplete, bytes, estimatedSeconds, estimateInputs, target, restoredBytes]
+      properties:
+        groupId: { type: integer }
+        systemIdentifier: { type: string }
+        backups: { type: array, items: { type: string }, description: 'The labels of the chain, the full backup first.' }
+        walRange:
+          type: object
+          required: [first, last, count]
+          properties:
+            first: { type: string }
+            last: { type: string }
+            count: { type: integer }
+        archiveComplete: { type: boolean, description: 'Every segment of the range is in the archive (the proof).' }
+        bytes: { type: integer, format: int64, description: 'What is downloaded: the stored size of the chain and the WAL.' }
+        estimatedSeconds: { type: integer, format: int64 }
+        estimateInputs:
+          type: object
+          description: What the estimate is made of; it is an estimate and not a promise.
+          required: [downloadMegabytesPerSecond, downloadMeasured, replayMegabytesPerSecond, walBytes, chainBytes]
+          properties:
+            downloadMegabytesPerSecond: { type: number }
+            downloadMeasured: { type: boolean }
+            replayMegabytesPerSecond: { type: number }
+            walBytes: { type: integer, format: int64 }
+            chainBytes: { type: integer, format: int64 }
+        target:
+          type: object
+          required: [kind]
+          properties:
+            kind: { type: string, enum: [name, time, latest] }
+            value: { type: string }
+            timeline: { type: integer }
+        restoredBytes: { type: integer, format: int64 }
+        lastArchivedSegment: { type: string }
+    RestorePlan:
+      type: object
+      description: Added in 0.42.0. The plan of a restore, with its digest.
+      required: [digest, kind, target, request, groups, servers, loses, rewinds, reissues, confirmations, refusals]
+      properties:
+        digest: { type: string }
+        kind: { type: string, enum: [table, database, instance, cluster] }
+        target: { $ref: '#/components/schemas/RestoreTarget' }
+        restorePoint: { type: string, description: 'The name of the restore point, when the target is one.' }
+        request: { $ref: '#/components/schemas/BackupRestoreRequest' }
+        groups: { type: array, items: { $ref: '#/components/schemas/RestoreGroupPlan' } }
+        servers:
+          type: array
+          items:
+            type: object
+            required: [serverId, diskNeededBytes, diskFreeBytes, memoryMegabytes, terms]
+            properties:
+              serverId: { type: string }
+              diskNeededBytes: { type: integer, format: int64 }
+              diskFreeBytes: { type: integer, format: int64, description: '-1 when the free space of the server was not read.' }
+              memoryMegabytes: { type: integer }
+              terms: { type: object, additionalProperties: { type: integer, format: int64 }, description: 'The terms D, C, W and O of the disk formula that were counted.' }
+        loses:
+          type: object
+          required: [hoursAfterPoint, text]
+          properties:
+            hoursAfterPoint: { type: number }
+            text: { type: string }
+        rewinds:
+          type: object
+          required: [ledgerChains]
+          properties:
+            ledgerChains: { type: array, items: { type: string } }
+        reissues:
+          type: object
+          required: [sequences]
+          properties:
+            sequences: { type: boolean }
+        notRestored: { type: array, items: { type: string } }
+        notes: { type: array, items: { type: string } }
+        confirmations: { type: array, items: { type: string } }
+        refusals:
+          type: array
+          description: What a restore that started now would be refused for (for example scratch_no_room); the plan itself is answered.
+          items:
+            type: object
+            required: [code, text]
+            properties:
+              code: { type: string }
+              text: { type: string }
+    Restore:
+      type: object
+      description: Added in 0.42.0. One restore.
+      required: [id, kind, state, createdAt, requestedBy]
+      properties:
+        id: { type: integer, format: int64 }
+        taskId: { type: [integer, 'null'], format: int64 }
+        kind: { type: string, enum: [table, database, instance, cluster] }
+        target: { type: [object, 'null'], additionalProperties: true, description: 'The request that was confirmed.' }
+        plan: { type: [object, 'null'], additionalProperties: true, description: 'The plan that was confirmed (RestorePlan).' }
+        state: { type: string, enum: [planned, running, completed, failed, canceled] }
+        startedAt: { type: [string, 'null'], format: date-time }
+        finishedAt: { type: [string, 'null'], format: date-time }
+        report: { type: [object, 'null'], additionalProperties: true, description: 'restoredAt, restorePoint, backup and report (tables with their rows, notRestored, notes); or error.' }
+        createdAt: { type: string, format: date-time }
+        requestedBy: { type: string }
+    RestorePage:
+      type: object
+      description: Added in 0.42.0. A page of restores.
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/Restore' } }
         nextCursor: { $ref: '#/components/schemas/NextCursor' }
     AlertPage:
       type: object

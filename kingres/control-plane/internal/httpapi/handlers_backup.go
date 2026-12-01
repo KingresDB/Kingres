@@ -13,6 +13,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/catalog"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/engine"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/jobs"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restoreplan"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/service"
 	backupsettings "github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/settings"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
@@ -51,6 +52,10 @@ type BackupService interface {
 	StartCatalogRebuild(ctx context.Context, repositoryID *int64, actor string) (task.Task, error)
 	StartEnable(ctx context.Context, req service.EnableRequest, actor string) (task.Task, error)
 	StartDisable(ctx context.Context, req service.DisableRequest, actor string) (task.Task, error)
+	PlanRestore(ctx context.Context, req restoreplan.Request) (restoreplan.Plan, error)
+	StartRestore(ctx context.Context, req service.RestoreRequest, actor string) (task.Task, int64, error)
+	Restores(ctx context.Context, limit int, cursor string) (service.Page[map[string]any], error)
+	Restore(ctx context.Context, id int64) (map[string]any, error)
 }
 
 func (s *Server) backupHandlers() map[string]handlerFunc {
@@ -82,6 +87,10 @@ func (s *Server) backupHandlers() map[string]handlerFunc {
 		"rebuildBackupCatalog":   s.rebuildBackupCatalog,
 		"enableBackup":           s.enableBackup,
 		"disableBackup":          s.disableBackup,
+		"planRestore":            s.planRestore,
+		"startRestore":           s.startRestore,
+		"listRestores":           s.listRestores,
+		"getRestore":             s.getRestore,
 	}
 }
 
@@ -98,6 +107,9 @@ func backupProblem(err error) error {
 	var re *service.RequirementError
 	var we *service.WalChoiceError
 	var xe *task.ExcludedError
+	var rf *restoreplan.Refusal
+	var iv *restoreplan.Invalid
+	var sn *service.ScratchNoRoomError
 	switch {
 	case err == nil:
 		return nil
@@ -121,6 +133,18 @@ func backupProblem(err error) error {
 		return problem.New(problem.ScheduleIntervalTooShort, err.Error())
 	case errors.Is(err, service.ErrConflict):
 		return problem.New(problem.AlreadyExists, err.Error())
+	case errors.Is(err, service.ErrPlanStale):
+		return problem.New(problem.PlanStale, "A backup, a restore point or the topology changed since the plan was made: plan the restore again.")
+	case errors.Is(err, service.ErrRestoreInProgress):
+		return problem.New(problem.RestoreInProgress, "A restore is under way; one restore runs at a time.")
+	case errors.Is(err, service.ErrNewNameExists):
+		return problem.New(problem.NewNameExists, err.Error())
+	case errors.As(err, &sn):
+		return problem.New(problem.ScratchNoRoom, sn.Error())
+	case errors.As(err, &rf):
+		return restoreRefusal(rf)
+	case errors.As(err, &iv):
+		return problem.Validation(iv.Message, problem.FieldError{Field: "/" + iv.Field, Message: iv.Message, Code: "invalid"})
 	case errors.As(err, &re):
 		return problem.New(problem.ServerRequirementMissing, "Nothing was changed. "+re.Error())
 	case errors.As(err, &we):
@@ -613,4 +637,18 @@ func (s *Server) rebuildBackupCatalog(c *call, w http.ResponseWriter, r *http.Re
 	c.addDetails(map[string]any{"repositoryId": req.RepositoryID, "taskId": t.ID})
 	s.accepted(w, r, t)
 	return nil
+}
+
+// restoreRefusal maps a refusal of the planner to its problem: archive_gap and topology_changed are 409, the others 422 target_not_allowed (a request that no backup can
+// serve is a target that is not allowed).
+func restoreRefusal(r *restoreplan.Refusal) error {
+	switch r.Code {
+	case restoreplan.CodeArchiveGap:
+		return problem.New(problem.ArchiveGap, r.Text)
+	case restoreplan.CodeTopologyChanged:
+		return problem.New(problem.TopologyChanged, r.Text)
+	case restoreplan.CodeScratchNoRoom:
+		return problem.New(problem.ScratchNoRoom, r.Text)
+	}
+	return problem.New(problem.TargetNotAllowed, r.Text)
 }

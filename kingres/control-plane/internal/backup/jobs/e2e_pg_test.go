@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -18,6 +19,9 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/catalog"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/engine"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/native"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repo"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restoreplan"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/tablerestore"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pgtest"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
@@ -212,5 +216,144 @@ func TestTheTasksOnARealInstance(t *testing.T) {
 	// the expiry of a repository whose chain is the newest one and a verified one removes nothing
 	if tk := run(KindExpire, SubjectExpire, "1", ExpireInput{RepositoryID: row.ID}); tk.State != task.Done || !strings.Contains(tk.Detail, "expired 0") {
 		t.Fatalf("expire: %s %+v %q", tk.State, tk.Error, tk.Detail)
+	}
+	// the restore of a table and of a database to a restore point (design 15): a point is taken after more rows were written, then rows are deleted; the table comes back
+	// under a new name with the rows of the point, the database as a new database, and the live objects stay as they are
+	var pointLSN string
+	if _, err := app.Exec(ctx, `INSERT INTO t SELECT g, repeat('z', 50) FROM generate_series(30001, 30500) g`); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.QueryRow(ctx, `SELECT pg_create_restore_point('rp-test')::text`).Scan(&pointLSN); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.Exec(ctx, `DELETE FROM t WHERE id > 100; SELECT pg_switch_wal()`); err != nil {
+		t.Fatal(err)
+	}
+	pl, err := repo.ParseLSN(pointLSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantSeg := repo.SegmentName(1, pl, walSeg)
+	for deadline := time.Now().Add(90 * time.Second); ; {
+		st, err := eng.ArchiveStatus(ctx, lin)
+		if err == nil && st.LastArchived >= wantSeg {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the segment %s of the restore point did not arrive in the archive", wantSeg)
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	nodes, _ := json.Marshal([]map[string]any{{"nodeId": 1, "groupId": 0, "restoreLsn": pointLSN, "timeline": 1, "walArrived": true}})
+	pt, err := catalog.UpsertRestorePoint(ctx, sys, catalog.RestorePoint{Name: "rp-test", TakenAt: time.Now().Add(-time.Minute), Trigger: "manual", Nodes: nodes, State: "taken", RepositoryID: &row.ID}, "t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tasks.Restorer = &tablerestore.Runner{Eng: eng, BinDir: pgtest.BinDir(), ScratchRoot: filepath.Join(in.Root, "scratch")}
+	var rolesUsed []string
+	tasks.RoleConn = func(ctx context.Context, db, role string) (*pgx.Conn, error) {
+		rolesUsed = append(rolesUsed, role)
+		return pgx.Connect(ctx, in.DSN(db))
+	}
+	st, err := eng.OpenStore(lr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recs, err := eng.List(ctx, lin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	planOf := func(req restoreplan.Request) restoreplan.Plan {
+		t.Helper()
+		in := restoreplan.Inputs{Request: req, Groups: map[int]restoreplan.Group{0: {GroupID: 0, Lineage: repo.Lineage{GroupID: 0, SystemIdentifier: sid}, Backups: recs}}, Store: st, Now: time.Now(),
+			Point: &restoreplan.Point{ID: pt.ID, Name: pt.Name, TakenAt: pt.TakenAt, State: pt.State, Nodes: []restoreplan.PointNode{{NodeID: 1, GroupID: 0, RestoreLSN: pointLSN, Timeline: 1, WALArrived: true}}}}
+		p, err := restoreplan.Build(ctx, in)
+		if err != nil {
+			t.Fatalf("plan: %v", err)
+		}
+		return p
+	}
+	startRestore := func(kind string, req restoreplan.Request) task.Task {
+		t.Helper()
+		plan := planOf(req)
+		var rrow catalog.Restore
+		if err := tasks.Sys(ctx, func(c *pgx.Conn) error {
+			var err error
+			rrow, err = catalog.CreateRestore(ctx, c, req.Kind, req, plan, plan.Digest, "tester")
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return run(kind, SubjectRestoreType, SubjectRestoreID, RestoreInput{RestoreID: rrow.ID, RepositoryID: row.ID, Plan: plan, Role: "tester"})
+	}
+	count := func(db, sql string) int {
+		t.Helper()
+		c := in.Connect(t, db)
+		defer c.Close(ctx)
+		var n int
+		if err := c.QueryRow(ctx, sql).Scan(&n); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+		return n
+	}
+	rp := pt.ID
+	pointTarget := restoreplan.Target{Type: restoreplan.TargetRestorePoint, RestorePointID: &rp}
+	if tk := startRestore(KindRestoreTable, restoreplan.Request{Kind: restoreplan.KindTable, Target: pointTarget, Database: "postgres", Table: "public.t", NewName: "public.t_at_point"}); tk.State != task.Done {
+		t.Fatalf("restore table: %s %+v", tk.State, tk.Error)
+	}
+	if n := count("postgres", `SELECT count(*) FROM public.t_at_point`); n != 30500 {
+		t.Errorf("the restored table has %d rows, want 30500 (the rows of the point)", n)
+	}
+	if n := count("postgres", `SELECT count(*) FROM public.t`); n != 100 {
+		t.Errorf("the live table has %d rows: the restore changed it", n)
+	}
+	// a name that is taken is refused and nothing changes
+	if tk := startRestore(KindRestoreTable, restoreplan.Request{Kind: restoreplan.KindTable, Target: pointTarget, Database: "postgres", Table: "public.t", NewName: "public.t_at_point"}); tk.State != task.Failed ||
+		tk.Error == nil || tk.Error.Code != "new_name_exists" {
+		t.Fatalf("a restore under a taken name: %s %+v", tk.State, tk.Error)
+	}
+	if n := count("postgres", `SELECT count(*) FROM public.t_at_point`); n != 30500 {
+		t.Errorf("the table under the taken name was changed: %d rows", n)
+	}
+	if tk := startRestore(KindRestoreDatabase, restoreplan.Request{Kind: restoreplan.KindDatabase, Target: pointTarget, Database: "postgres", NewName: "postgres_at_point"}); tk.State != task.Done {
+		t.Fatalf("restore database: %s %+v", tk.State, tk.Error)
+	}
+	if n := count("postgres_at_point", `SELECT count(*) FROM public.t`); n != 30500 {
+		t.Errorf("the restored database has %d rows in t, want 30500", n)
+	}
+	// the load ran as the role of the person who asked, every time
+	if len(rolesUsed) == 0 {
+		t.Error("no session of the signed-in role was opened")
+	}
+	for _, r := range rolesUsed {
+		if r != "tester" {
+			t.Errorf("a restore was loaded as the role %q, want tester", r)
+		}
+	}
+	// the restores are recorded with their report, and the scratch place is gone
+	var done, failed int
+	if err := tasks.Sys(ctx, func(c *pgx.Conn) error {
+		rs, err := catalog.ListRestores(ctx, c)
+		for _, r := range rs {
+			switch r.State {
+			case "completed":
+				done++
+			case "failed":
+				failed++
+			}
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if done != 2 || failed != 1 {
+		t.Errorf("recorded restores: %d completed, %d failed; want 2 and 1", done, failed)
+	}
+	if left, _ := os.ReadDir(filepath.Join(in.Root, "scratch")); len(left) != 0 {
+		var names []string
+		for _, e := range left {
+			names = append(names, e.Name())
+		}
+		t.Errorf("the scratch place is not empty: %v", names)
 	}
 }

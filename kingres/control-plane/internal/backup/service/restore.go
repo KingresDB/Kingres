@@ -1,0 +1,371 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"sort"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/catalog"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/engine"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/jobs"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repo"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restoreplan"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
+)
+
+// The operations of the restores (contract 0.42.0): planRestore, startRestore, listRestores, getRestore.
+
+var (
+	// ErrPlanStale is 409 plan_stale: the plan that the request confirmed is not what a plan made now would say.
+	ErrPlanStale = errors.New("the plan is stale")
+	// ErrRestoreInProgress is 409 restore_in_progress.
+	ErrRestoreInProgress = errors.New("a restore is under way")
+	// ErrNewNameExists is 409 new_name_exists: a restore never overwrites.
+	ErrNewNameExists = errors.New("the new name is taken")
+)
+
+// ScratchNoRoomError is 409 scratch_no_room.
+type ScratchNoRoomError struct{ Text string }
+
+func (e *ScratchNoRoomError) Error() string { return e.Text }
+
+// Live reads the live cluster for the checks of a restore; nil leaves them to the task (which refuses a name that is taken as well).
+type Live interface {
+	// DatabaseExists says whether a database of this name is in the cluster.
+	DatabaseExists(ctx context.Context, name string) (bool, error)
+	// TableExists says whether the table is in the database.
+	TableExists(ctx context.Context, database, schema, table string) (bool, error)
+}
+
+// ServerName is how the plan names the server that makes the scratch restores: the leader's own.
+func (s *Service) serverName() string {
+	if s.ServerID != "" {
+		return s.ServerID
+	}
+	return "this server"
+}
+
+// plan builds the plan of a request on a connection to the system database.
+func (s *Service) plan(ctx context.Context, c *pgx.Conn, req restoreplan.Request, now time.Time) (restoreplan.Plan, catalog.Repository, error) {
+	var zero catalog.Repository
+	if err := req.Validate(); err != nil {
+		return restoreplan.Plan{}, zero, err
+	}
+	chosen, err := s.pickRepository(ctx, c, req.RepositoryID)
+	if err != nil {
+		return restoreplan.Plan{}, zero, err
+	}
+	spec, err := jobs.SpecOf(*chosen, s.ClusterID())
+	if err != nil {
+		return restoreplan.Plan{}, zero, err
+	}
+	eng := spec.Repository(filepath.Clean(s.DataDir), []string{filepath.Join(s.DataDir, "instances")})
+	store, err := s.Engine.OpenStore(eng)
+	if err != nil {
+		return restoreplan.Plan{}, zero, fmt.Errorf("%w: %s", ErrUnreachable, err.Error())
+	}
+	lineages, err := catalog.ListLineages(ctx, c)
+	if err != nil {
+		return restoreplan.Plan{}, zero, err
+	}
+	// one lineage for each group: the newest one that has a complete backup (an instance that was made again is a new lineage, R5)
+	sort.Slice(lineages, func(i, j int) bool { return lineages[i].ID > lineages[j].ID })
+	groups := map[int]restoreplan.Group{}
+	for _, l := range lineages {
+		if l.RepositoryID != chosen.ID {
+			continue
+		}
+		if _, done := groups[l.GroupID]; done {
+			continue
+		}
+		rl := repo.Lineage{GroupID: l.GroupID, SystemIdentifier: l.SystemIdentifier}
+		recs, err := s.Engine.List(ctx, engine.Lineage{Repository: eng, GroupID: l.GroupID, SystemIdentifier: l.SystemIdentifier})
+		if err != nil {
+			return restoreplan.Plan{}, zero, fmt.Errorf("reading the backups of group %d: %w", l.GroupID, err)
+		}
+		if len(recs) > 0 {
+			groups[l.GroupID] = restoreplan.Group{GroupID: l.GroupID, Lineage: rl, Backups: recs}
+		}
+	}
+	in := restoreplan.Inputs{Request: req, Groups: groups, Store: store, Now: now}
+	if req.Target.Type == restoreplan.TargetRestorePoint && req.Target.RestorePointID != nil {
+		p, err := catalog.GetRestorePoint(ctx, c, *req.Target.RestorePointID)
+		if errors.Is(err, catalog.ErrNotFound) {
+			return restoreplan.Plan{}, zero, &restoreplan.Refusal{Code: restoreplan.CodeTargetNotAllowed, Text: "the restore point does not exist"}
+		}
+		if err != nil {
+			return restoreplan.Plan{}, zero, err
+		}
+		pt := restoreplan.Point{ID: p.ID, Name: p.Name, TakenAt: p.TakenAt, State: p.State}
+		if len(p.Nodes) > 0 && string(p.Nodes) != "null" {
+			if err := json.Unmarshal(p.Nodes, &pt.Nodes); err != nil {
+				return restoreplan.Plan{}, zero, fmt.Errorf("the nodes of restore point %d cannot be read: %w", p.ID, err)
+			}
+		}
+		in.Point = &pt
+	}
+	st, err := catalog.LoadSettings(ctx, c)
+	if err != nil {
+		return restoreplan.Plan{}, zero, err
+	}
+	in.ReservePercent = st.Restore.ScratchReservePercent
+	in.ReplayMBps = float64(st.Restore.AssumedReplayMegabytesPerSecond)
+	in.ReadMBps = readRate(chosen.LastProbe)
+	var primaries map[int]string
+	if s.Topology != nil {
+		if primaries, err = s.Topology.Primaries(ctx); err != nil {
+			return restoreplan.Plan{}, zero, fmt.Errorf("reading where the primaries run: %w", err)
+		}
+		for g := range primaries {
+			in.LiveGroups = append(in.LiveGroups, g)
+		}
+		sort.Ints(in.LiveGroups)
+	}
+	in.Servers = s.restoreServers(req, groupsOfRequest(req, in), primaries, st.Restore.ScratchMemoryMegabytes)
+	plan, err := restoreplan.Build(ctx, in)
+	return plan, *chosen, err
+}
+
+// groupsOfRequest lists the groups that a request concerns, for the choice of the servers; the planner decides the same way and refuses what does not fit.
+func groupsOfRequest(req restoreplan.Request, in restoreplan.Inputs) []int {
+	switch {
+	case req.Kind == restoreplan.KindInstance && req.GroupID != nil:
+		return []int{*req.GroupID}
+	case req.Kind == restoreplan.KindCluster && in.Point != nil:
+		var out []int
+		for _, n := range in.Point.Nodes {
+			out = append(out, n.GroupID)
+		}
+		return out
+	case req.GroupID != nil:
+		return []int{*req.GroupID}
+	}
+	var out []int
+	for g := range in.Groups {
+		out = append(out, g)
+	}
+	sort.Ints(out)
+	if len(out) > 1 {
+		return nil
+	}
+	return out
+}
+
+// restoreServers says which servers the restore uses. A scratch restore runs on this server (the leader's, where the scratch place is below the data directory) and its
+// free space is read here; an instance or a cluster restore uses the server of each group's primary, whose free space is read by the servers themselves (not yet: -1).
+func (s *Service) restoreServers(req restoreplan.Request, groups []int, primaries map[int]string, memMB int) []restoreplan.Server {
+	if req.Kind == restoreplan.KindDatabase || req.Kind == restoreplan.KindTable {
+		free := int64(-1)
+		if fi, err := repo.StatFS(filepath.Clean(s.DataDir)); err == nil {
+			free = int64(fi.FreeBytes) //nolint:gosec // a file system is smaller than 8 EiB
+		}
+		return []restoreplan.Server{{ID: s.serverName(), FreeBytes: free, MemoryMegabytes: memMB, Groups: groups}}
+	}
+	by := map[string][]int{}
+	for _, g := range groups {
+		if h, ok := primaries[g]; ok {
+			by[h] = append(by[h], g)
+		}
+	}
+	var ids []string
+	for h := range by {
+		ids = append(ids, h)
+	}
+	sort.Strings(ids)
+	var out []restoreplan.Server
+	for _, h := range ids {
+		out = append(out, restoreplan.Server{ID: h, FreeBytes: -1, Groups: by[h]})
+	}
+	return out
+}
+
+// readRate is the read rate of the last probe in megabytes a second (0 when none was measured): the slowest server that measured one.
+func readRate(raw json.RawMessage) float64 {
+	var doc struct {
+		Servers []struct {
+			ReadBytesPerSec float64 `json:"readBytesPerSec"`
+		} `json:"servers"`
+	}
+	if len(raw) == 0 || json.Unmarshal(raw, &doc) != nil {
+		return 0
+	}
+	best := 0.0
+	for _, s := range doc.Servers {
+		if s.ReadBytesPerSec > 0 && (best == 0 || s.ReadBytesPerSec < best) {
+			best = s.ReadBytesPerSec
+		}
+	}
+	return best / 1e6
+}
+
+// PlanRestore answers planRestore: a read, it changes nothing.
+func (s *Service) PlanRestore(ctx context.Context, req restoreplan.Request) (restoreplan.Plan, error) {
+	var out restoreplan.Plan
+	err := s.Sys(ctx, func(c *pgx.Conn) error {
+		if err := s.enabled(ctx, c); err != nil {
+			return err
+		}
+		var err error
+		out, _, err = s.plan(ctx, c, req, time.Now().UTC())
+		return err
+	})
+	return out, err
+}
+
+// RestoreRequest is the body of startRestore.
+type RestoreRequest struct {
+	restoreplan.Request
+	PlanDigest string `json:"planDigest"`
+}
+
+// StartRestore starts the restore of a table or a database from a plan that was confirmed with its digest. The role is the database role of the person who asked; the
+// load runs as it.
+func (s *Service) StartRestore(ctx context.Context, req RestoreRequest, actor string) (task.Task, int64, error) {
+	if req.Kind != restoreplan.KindTable && req.Kind != restoreplan.KindDatabase {
+		return task.Task{}, 0, fmt.Errorf("%w: the restore of a %s is not available in this build", ErrUnsupported, req.Kind)
+	}
+	if err := s.needTasks(); err != nil {
+		return task.Task{}, 0, err
+	}
+	if req.PlanDigest == "" {
+		return task.Task{}, 0, &ValidationError{"planDigest", "a restore starts from a plan: ask for the plan first and send its digest"}
+	}
+	if err := req.Validate(); err != nil {
+		return task.Task{}, 0, err
+	}
+	// a name that is taken is refused before anything is recorded
+	if err := s.checkNameFree(ctx, req.Request); err != nil {
+		return task.Task{}, 0, err
+	}
+	var plan restoreplan.Plan
+	var rep catalog.Repository
+	var row catalog.Restore
+	err := s.Sys(ctx, func(c *pgx.Conn) error {
+		if err := s.enabled(ctx, c); err != nil {
+			return err
+		}
+		var err error
+		if plan, rep, err = s.plan(ctx, c, req.Request, time.Now().UTC()); err != nil {
+			return err
+		}
+		if plan.Digest != req.PlanDigest {
+			return ErrPlanStale
+		}
+		if len(plan.Refusals) > 0 {
+			return &ScratchNoRoomError{Text: plan.Refusals[0].Text}
+		}
+		open, err := catalog.OpenRestores(ctx, c)
+		if err != nil {
+			return err
+		}
+		if len(open) > 0 {
+			return ErrRestoreInProgress
+		}
+		row, err = catalog.CreateRestore(ctx, c, req.Kind, req.Request, plan, plan.Digest, actor)
+		return err
+	})
+	if err != nil {
+		return task.Task{}, 0, err
+	}
+	kind := jobs.KindRestoreTable
+	if req.Kind == restoreplan.KindDatabase {
+		kind = jobs.KindRestoreDatabase
+	}
+	t, err := s.Tasks.Start(ctx, kind, jobs.SubjectRestoreType, jobs.SubjectRestoreID, jobs.RestoreInput{RestoreID: row.ID, RepositoryID: rep.ID, Plan: plan, Role: actor}, actor)
+	if err != nil {
+		s.dropRestoreRow(ctx, row.ID, err)
+		return task.Task{}, 0, err
+	}
+	_ = s.Sys(ctx, func(c *pgx.Conn) error { return catalog.SetRestoreTask(ctx, c, row.ID, t.ID) })
+	return t, row.ID, nil
+}
+
+// dropRestoreRow records that a restore never started.
+func (s *Service) dropRestoreRow(ctx context.Context, id int64, why error) {
+	_ = s.Sys(context.WithoutCancel(ctx), func(c *pgx.Conn) error {
+		return catalog.FinishRestore(ctx, c, id, "failed", map[string]any{"error": "the restore did not start: " + why.Error()})
+	})
+}
+
+// checkNameFree refuses a new name that is taken, when the live cluster can be asked.
+func (s *Service) checkNameFree(ctx context.Context, req restoreplan.Request) error {
+	if s.Live == nil {
+		return nil
+	}
+	switch req.Kind {
+	case restoreplan.KindDatabase:
+		ok, err := s.Live.DatabaseExists(ctx, req.NewName)
+		if err != nil {
+			return err
+		}
+		if ok {
+			return fmt.Errorf("%w: database %s", ErrNewNameExists, req.NewName)
+		}
+	case restoreplan.KindTable:
+		sch, tab, _ := restoreplan.SplitName(req.NewName)
+		ok, err := s.Live.TableExists(ctx, req.Database, sch, tab)
+		if err != nil {
+			return err
+		}
+		if ok {
+			return fmt.Errorf("%w: table %s.%s", ErrNewNameExists, sch, tab)
+		}
+	}
+	return nil
+}
+
+func restoreJSON(r catalog.Restore) map[string]any {
+	raw := func(b json.RawMessage) any {
+		if len(b) == 0 || string(b) == "null" {
+			return nil
+		}
+		return b
+	}
+	return map[string]any{"id": r.ID, "taskId": r.TaskID, "kind": r.Kind, "target": raw(r.Target), "plan": raw(r.Plan), "state": r.State, "startedAt": r.StartedAt,
+		"finishedAt": r.FinishedAt, "report": raw(r.Result), "createdAt": r.CreatedAt, "requestedBy": r.Actor}
+}
+
+// Restores lists the restores, newest first.
+func (s *Service) Restores(ctx context.Context, limit int, cursor string) (Page[map[string]any], error) {
+	var all []map[string]any
+	err := s.Sys(ctx, func(c *pgx.Conn) error {
+		if err := s.enabled(ctx, c); err != nil {
+			return err
+		}
+		rows, err := catalog.ListRestores(ctx, c)
+		for _, r := range rows {
+			all = append(all, restoreJSON(r))
+		}
+		return err
+	})
+	if err != nil {
+		return Page[map[string]any]{}, err
+	}
+	return page(all, limit, cursor)
+}
+
+// Restore reads one restore.
+func (s *Service) Restore(ctx context.Context, id int64) (map[string]any, error) {
+	var out map[string]any
+	err := s.Sys(ctx, func(c *pgx.Conn) error {
+		if err := s.enabled(ctx, c); err != nil {
+			return err
+		}
+		r, err := catalog.GetRestore(ctx, c, id)
+		if errors.Is(err, catalog.ErrNotFound) {
+			return ErrNotFound
+		}
+		out = restoreJSON(r)
+		return err
+	})
+	return out, err
+}

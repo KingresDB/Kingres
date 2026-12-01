@@ -42,6 +42,9 @@ type Tasks struct {
 	// CancelRunning cancels the backup tasks that are running, except the task with the id given (the switch-off itself), and returns how many it cancelled; nil
 	// cancels nothing.
 	CancelRunning func(ctx context.Context, except int64) (int, error)
+	// Restorer and RoleConn restore a table or a database into the live cluster as the role of the person who asked; nil on a server that cannot.
+	Restorer Restorer
+	RoleConn RoleConnector
 	// Alerts raises and clears the alerts of the feature that the tasks own (restorePointFailing); nil raises none.
 	Alerts AlertSink
 	Now    func() time.Time
@@ -80,7 +83,7 @@ func (t *Tasks) pollEvery() time.Duration {
 
 // Definitions returns the definitions of the kinds of this package.
 func (t *Tasks) Definitions() []task.Definition {
-	return []task.Definition{t.probeDefinition(), t.expireDefinition(), t.runDefinition(), t.verifyDefinition(), t.restorePointDefinition(), t.rebuildDefinition(), t.enableDefinition(), t.disableDefinition()}
+	return append([]task.Definition{t.probeDefinition(), t.expireDefinition(), t.runDefinition(), t.verifyDefinition(), t.restorePointDefinition(), t.rebuildDefinition(), t.enableDefinition(), t.disableDefinition()}, t.restoreDefinitions()...)
 }
 
 // failure is the error of a step that carries the code of the task's failure.

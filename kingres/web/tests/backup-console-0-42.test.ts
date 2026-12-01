@@ -366,6 +366,69 @@ describe('the page, with the feature on', () => {
     expect(await dlg.findByText(/finished/i, undefined, { timeout: 30_000 })).toBeInTheDocument()
   })
 
+  it('the restore tab plans a table restore, shows the plan with the inputs of the estimate, and starts it from the digest', async () => {
+    const user = userEvent.setup()
+    await renderApp('/backup?tab=restore')
+    await user.type(await screen.findByTestId('restore-database'), 'shop')
+    await user.type(screen.getByTestId('restore-table'), 'public.orders')
+    await user.type(screen.getByTestId('restore-new-name'), 'orders_old')
+    await user.click(screen.getByTestId('restore-plan'))
+    const view = within(await screen.findByTestId('restore-plan-view'))
+    expect(view.getByText(/no gap/i)).toBeInTheDocument()
+    expect(view.getByTestId('restore-estimate')).toHaveTextContent(/download 50 MB\/s measured/i)
+    expect(view.getByText(/owners and grants/i)).toBeInTheDocument()
+    expect(view.getByText(/not a ledger/i)).toBeInTheDocument()
+    await user.click(view.getByTestId('restore-start'))
+    const dlg = await dialogOf(/restore under a new name/i)
+    await user.click(dlg.getByRole('button', { name: /start the restore/i }))
+    expect(await dlg.findByText(/finished/i, undefined, { timeout: 30_000 })).toBeInTheDocument()
+    expect(backupMockState().restores[0]!.state).toBe('completed')
+    expect(backupMockState().restores[0]!.kind).toBe('table')
+  })
+
+  it('a change of the form drops the plan: a restore starts only from the plan that is shown', async () => {
+    const user = userEvent.setup()
+    await renderApp('/backup?tab=restore')
+    await user.type(await screen.findByTestId('restore-database'), 'shop')
+    await user.type(screen.getByTestId('restore-table'), 'public.orders')
+    await user.type(screen.getByTestId('restore-new-name'), 'orders_old')
+    await user.click(screen.getByTestId('restore-plan'))
+    await screen.findByTestId('restore-plan-view')
+    await user.type(screen.getByTestId('restore-new-name'), '2')
+    expect(screen.queryByTestId('restore-plan-view')).not.toBeInTheDocument()
+  })
+
+  it('a restore that would overwrite is refused with the reason, and a stale digest and a second restore are refused by the server', async () => {
+    const user = userEvent.setup()
+    await renderApp('/backup?tab=restore')
+    await user.type(await screen.findByTestId('restore-database'), 'shop')
+    await user.type(screen.getByTestId('restore-new-name'), 'shop')
+    await user.selectOptions(screen.getByTestId('restore-kind'), 'database')
+    await user.click(screen.getByTestId('restore-plan'))
+    expect(await screen.findByRole('alert')).toHaveTextContent(/never overwrites/i)
+    const req = {
+      kind: 'table' as const,
+      target: { type: 'latest' as const },
+      database: 'shop',
+      table: 't',
+      newName: 'u',
+    }
+    await expect(endpoints.startRestore({ ...req, planDigest: 'old' })).rejects.toMatchObject({
+      code: 'plan_stale',
+    })
+    const plan = await endpoints.planRestore(req)
+    await endpoints.startRestore({ ...req, planDigest: plan.digest })
+    await expect(endpoints.startRestore({ ...req, planDigest: plan.digest })).rejects.toMatchObject(
+      { code: 'restore_in_progress' },
+    )
+    await expect(
+      endpoints.planRestore({
+        kind: 'cluster',
+        target: { type: 'time', time: '2026-12-01T10:00:00Z' },
+      }),
+    ).rejects.toMatchObject({ code: 'target_not_allowed' })
+  })
+
   it('a role below the operation sees the buttons disabled with the reason', async () => {
     await renderApp('/backup?tab=backups', { user: 'viewer' })
     const run = await screen.findByTestId('run-backup')

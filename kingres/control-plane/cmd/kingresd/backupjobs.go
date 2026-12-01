@@ -5,6 +5,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"path/filepath"
 	"sort"
@@ -22,6 +24,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/schedule"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/service"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/switcher"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/tablerestore"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extguard"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
@@ -93,6 +96,8 @@ func newBackupParts(svc *cluster.Service, node *setup.Manager, opsSvc *ops.Ops, 
 		}}
 	p.starter = &jobs.Starter{Engine: opsSvc.Engine, BG: p.background, Log: log.With("component", "backup-tasks")}
 	p.worker.Switch = &switcher.Switcher{Host: serverHost, Helper: eng.Helper(), DataDir: dataDir, S: switchServer{Manager: svc.Manager(), svc: svc}, Pending: pendingSettings(svc)}
+	p.tasks.Restorer = &tablerestore.Runner{Eng: eng, BinDir: binDir, ScratchRoot: filepath.Join(dataDir, "restore-scratch")}
+	p.tasks.RoleConn = restoreRoleConn(opsSvc)
 	p.tasks.CancelRunning = cancelBackupTasks(opsSvc.Engine)
 	p.tasks.Alerts = sysAlerts{sys: sys}
 	return p
@@ -235,4 +240,33 @@ func mapSession(ctx context.Context, svc *cluster.Service) (*pgx.Conn, error) {
 		return nil, restorepoint.ErrNoSharding
 	}
 	return c, nil
+}
+
+// restoreRoleConn opens the session in which a table or a database restore loads its object: the signed-in database role of the person who asked, in the database that is
+// restored into. A role with the SUPERUSER, REPLICATION or BYPASSRLS attribute, or with access to the files, programs or logs of the server, is refused, as it is for the
+// import of a database (design 15.1): the restore never uses more right than an ordinary role has.
+func restoreRoleConn(o *ops.Ops) jobs.RoleConnector {
+	return func(ctx context.Context, database, role string) (*pgx.Conn, error) {
+		if o.Roles == nil {
+			return nil, errors.New("this server cannot act as the signed-in database role")
+		}
+		c, err := o.Roles.Connect(ctx, database, role)
+		if err != nil {
+			return nil, fmt.Errorf("connecting as the role %s to the database %s: %w", role, database, err)
+		}
+		var bad bool
+		if err := c.QueryRow(ctx, cluster.DangerousActorSQL, cluster.DangerousPredefinedRoles, nil).Scan(&bad); err != nil {
+			_ = c.Close(context.WithoutCancel(ctx))
+			return nil, fmt.Errorf("checking the role %s: %w", role, err)
+		}
+		if bad {
+			_ = c.Close(context.WithoutCancel(ctx))
+			return nil, fmt.Errorf("the role %s has the SUPERUSER, REPLICATION or BYPASSRLS attribute or reaches the files or programs of the server: a restore is loaded by an ordinary role", role)
+		}
+		if _, err := c.Exec(ctx, "SET search_path = pg_catalog"); err != nil {
+			_ = c.Close(context.WithoutCancel(ctx))
+			return nil, err
+		}
+		return c, nil
+	}
 }

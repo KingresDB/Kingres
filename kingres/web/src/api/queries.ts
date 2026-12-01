@@ -1008,6 +1008,14 @@ export const useRestorePoints = (enabled: MaybeRefOrGetter<boolean> = true) =>
     enabled,
   )
 
+export const useRestores = (enabled: MaybeRefOrGetter<boolean> = true) =>
+  usePagedQuery(
+    () => [...keys.backup, 'restores'],
+    (cursor) => endpoints.listRestores({ limit: 20, cursor }),
+    POLL.normal,
+    enabled,
+  )
+
 export const useBackupRuns = (enabled: MaybeRefOrGetter<boolean> = true) =>
   usePagedQuery(
     () => [...keys.backup, 'runs'],

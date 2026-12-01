@@ -1292,6 +1292,12 @@ export const endpoints = {
   /** 202 + task `backup.restorepoint`. */
   createRestorePoint: async (body: S['BackupRestorePointRequest'] = {}): Promise<Task> =>
     (await j(api.POST('/backup/restore-points', { body }))) as Task,
+  /** A read: the plan of a restore, with its digest. */
+  planRestore: (body: S['BackupRestoreRequest']) => j(api.POST('/backup/restores/plan', { body })),
+  /** 202 + task `backup.restore.table` or `backup.restore.database`. */
+  startRestore: async (body: S['BackupRestoreStartRequest']): Promise<Task> =>
+    (await j(api.POST('/backup/restores', { body }))) as Task,
+  listRestores: (q: Page = {}) => j(api.GET('/backup/restores', { params: { query: q } })),
   /** 202 + task `backup.catalog.rebuild`. */
   rebuildBackupCatalog: async (body: S['BackupRestorePointRequest'] = {}): Promise<Task> =>
     (await j(api.POST('/backup/catalog/rebuild', { body }))) as Task,

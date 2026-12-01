@@ -61,6 +61,9 @@ type Service struct {
 	Topology jobs.Topology
 	// Switch asks every server to check, stage and switch off the archive (the switch-on and the switch-off); nil on a server that cannot.
 	Switch jobs.SwitchPeers
+	// Live reads the live cluster for the checks of a restore (a name that is taken); ServerID names this server in a plan.
+	Live     Live
+	ServerID string
 }
 
 // Page is a page of items and the cursor of the next one ("" when there is none).

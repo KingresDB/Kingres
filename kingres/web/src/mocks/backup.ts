@@ -47,6 +47,7 @@ interface BackupMockState {
   backups: S['Backup'][]
   schedules: S['BackupSchedule'][]
   points: S['RestorePoint'][]
+  restores: S['Restore'][]
   runs: S['BackupRun'][]
   nextId: number
   /** Archiving waits for a restart of two instances (the card of the overview). */
@@ -146,6 +147,7 @@ function fresh(on: boolean): BackupMockState {
           },
         ]
       : [],
+    restores: [],
     runs: on
       ? [
           {
@@ -238,6 +240,67 @@ function scheduleOf(id: number, body: S['BackupScheduleRequest']): S['BackupSche
     lastTaskId: null,
     lastSkip: null,
     lastSkipAt: null,
+  }
+}
+
+// The plan of the mock: the chain of the first backups up to the restore point, with a digest that depends on the request, so that a changed request is a stale plan.
+function planOf(b: S['BackupRestoreRequest']): S['RestorePlan'] {
+  if (b.kind === 'cluster' && b.target.type !== 'restorePoint')
+    throw problem('target_not_allowed', 'A cluster is restored only to a restore point.')
+  if (b.kind === 'instance' && b.target.type !== 'latest')
+    throw problem('target_not_allowed', 'One instance is restored only to the end of its WAL.')
+  if (
+    b.target.type === 'restorePoint' &&
+    !mock.points.some((p) => p.id === b.target.restorePointId)
+  )
+    throw problem('target_not_allowed', 'The restore point does not exist.')
+  if ((b.kind === 'table' || b.kind === 'database') && b.newName === b.database)
+    throw validationFailed([{ field: '/newName', message: 'A restore never overwrites.' }])
+  const chain = mock.backups.slice(0, 2).map((x) => x.label)
+  return {
+    digest: 'mock-' + JSON.stringify([b.kind, b.target, b.database, b.table, b.newName, b.groupId]),
+    kind: b.kind,
+    target: b.target,
+    request: b,
+    groups: [
+      {
+        groupId: b.groupId ?? 0,
+        systemIdentifier: '7714',
+        backups: chain,
+        walRange: { first: '000000010000000000000005', last: '000000010000000000000009', count: 5 },
+        archiveComplete: true,
+        bytes: 5_400_000_000,
+        estimatedSeconds: 420,
+        estimateInputs: {
+          downloadMegabytesPerSecond: 50,
+          downloadMeasured: true,
+          replayMegabytesPerSecond: 20,
+          walBytes: 83_886_080,
+          chainBytes: 5_400_000_000,
+        },
+        target: { kind: 'name', value: 'kingres-rp-c1-20261201T060000Z-1', timeline: 1 },
+        restoredBytes: 5_000_000_000,
+      },
+    ],
+    servers: [
+      {
+        serverId: '10.0.0.11',
+        diskNeededBytes: 12_000_000_000,
+        diskFreeBytes: 80_000_000_000,
+        memoryMegabytes: 1024,
+        terms: { D: 5_000_000_000, C: 5_400_000_000, W: 1_073_741_824, O: 0 },
+      },
+    ],
+    loses: {
+      hoursAfterPoint: 4,
+      text: 'nothing: the object is restored under a new name and nothing that exists is changed',
+    },
+    rewinds: { ledgerChains: [] },
+    reissues: { sequences: false },
+    notRestored: ['owners and grants', 'functions, procedures and triggers', 'foreign keys'],
+    notes: ['a table that was a ledger table is restored as an ordinary table: not a ledger'],
+    confirmations: ['planDigest'],
+    refusals: [],
   }
 }
 
@@ -532,6 +595,53 @@ export function backupHandlers(): Partial<Record<OperationId, Handler>> {
         'Take the restore point',
       ]),
     ),
+    planRestore: needsOn((c) => {
+      const b = c.body as S['BackupRestoreRequest']
+      return ok(planOf(b))
+    }),
+    startRestore: needsOn((c) => {
+      const b = c.body as S['BackupRestoreStartRequest']
+      if (b.kind === 'instance' || b.kind === 'cluster') throw problem('unsupported_operation')
+      const plan = planOf(b)
+      if (b.planDigest !== plan.digest) throw problem('plan_stale')
+      if (mock.restores.some((r) => r.state === 'planned' || r.state === 'running'))
+        throw problem('restore_in_progress')
+      const restore: S['Restore'] = {
+        id: mock.nextId++,
+        taskId: null,
+        kind: b.kind,
+        target: b as unknown as Record<string, unknown>,
+        plan: plan as unknown as Record<string, unknown>,
+        state: 'planned',
+        startedAt: null,
+        finishedAt: null,
+        report: null,
+        createdAt: T0,
+        requestedBy: 'admin',
+      }
+      mock.restores.unshift(restore)
+      return startTask(
+        c,
+        b.kind === 'table' ? 'backup.restore.table' : 'backup.restore.database',
+        'cluster',
+        'backup-restore',
+        ['Restore the object from the backup into a scratch place and load it under the new name'],
+        () => {
+          restore.state = 'completed'
+          restore.finishedAt = T0
+          restore.report = {
+            restoredAt: T0,
+            report: { tables: [{ rows: 1200 }], notRestored: plan.notRestored ?? [] },
+          }
+        },
+      )
+    }),
+    listRestores: needsOn(() => ok(page(mock.restores))),
+    getRestore: needsOn((c) => {
+      const r = mock.restores.find((x) => x.id === idOf(c, 'restoreId'))
+      if (!r) throw problem('not_found')
+      return ok(r)
+    }),
     rebuildBackupCatalog: needsOn((c) =>
       startTask(c, 'backup.catalog.rebuild', 'cluster', 'backup-catalog', [
         'Fill the catalogue again from the repository',

@@ -3,7 +3,7 @@
 <script setup lang="ts">
 // Backup and restore (contract 0.42.0, phase 22): the state of archiving, the repositories, the archive, the backups with their chains and the verification, the schedules and
 // the restore points, and the settings. While the feature is off only the overview and the settings answer, so the other tabs say that and ask for nothing. Every tab has its
-// own off, error and empty state. The restore of a cluster, an instance, a database or a table is not part of this release: there is no tab for it.
+// own off, error and empty state. The Restore tab restores one table or one database under a new name; the restore of an instance or a cluster is not part of this build.
 import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import PageHeader from '@/components/PageHeader.vue'
@@ -16,6 +16,7 @@ import RepositoriesTab from '@/components/backup/RepositoriesTab.vue'
 import ArchiveTab from '@/components/backup/ArchiveTab.vue'
 import BackupsTab from '@/components/backup/BackupsTab.vue'
 import SchedulesTab from '@/components/backup/SchedulesTab.vue'
+import RestoreTab from '@/components/backup/RestoreTab.vue'
 import SettingsTab from '@/components/backup/SettingsTab.vue'
 import { useBackupOverview } from '@/api/queries'
 
@@ -31,6 +32,7 @@ const TABS = [
   { id: 'archive', label: 'Archive' },
   { id: 'backups', label: 'Backups' },
   { id: 'schedules', label: 'Schedules and restore points' },
+  { id: 'restore', label: 'Restore' },
   { id: 'settings', label: 'Settings' },
 ]
 const tab = computed({
@@ -84,6 +86,7 @@ const tab = computed({
         <ArchiveTab v-else-if="tab === 'archive'" />
         <BackupsTab v-else-if="tab === 'backups'" />
         <SchedulesTab v-else-if="tab === 'schedules'" />
+        <RestoreTab v-else-if="tab === 'restore'" />
         <SettingsTab v-else />
       </template>
     </QueryBoundary>

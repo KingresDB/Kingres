@@ -350,6 +350,8 @@ export const TASK_KIND_LABEL: Record<TaskKind, string> = {
   'backup.disable': 'Switch backup off',
   'backup.restorepoint': 'Take a restore point',
   'backup.catalog.rebuild': 'Rebuild the catalogue of backups from a repository',
+  'backup.restore.table': 'Restore a table from a backup under a new name',
+  'backup.restore.database': 'Restore a database from a backup under a new name',
 }
 
 /**
@@ -485,6 +487,8 @@ export const AUDIT_ACTION_LABEL: Record<AuditAction, string> = {
   startBackupRun: 'Start a backup run',
   enableBackup: 'Switch backup on',
   disableBackup: 'Switch backup off',
+  planRestore: 'Plan a restore',
+  startRestore: 'Start a restore',
   verifyBackup: 'Verify a backup by a test restore',
   createBackupSchedule: 'Add a schedule of backups',
   updateBackupSchedule: 'Change a schedule of backups',
