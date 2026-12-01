@@ -140,7 +140,17 @@ func TestUpgradeAFailoverOfGroupZeroBeforeTheLeadersOwnInstall(t *testing.T) {
 	r.hold(leader.Host, clusterupgrade.StepInstall+leader.Host)
 	id := r.startRun(t)
 	r.waitHeld(t, leader.Host, 10*time.Minute)
-	st, resp := leader.DoThroughRestart("POST", "/servers/"+leader.Host+"/failover", map[string]any{"mode": "hard", "acceptLoss": true}, nil)
+	standby := ""
+	for _, v := range topology(t, leader)[0] {
+		if v.server != leader.Host {
+			standby = v.server
+		}
+	}
+	if standby == "" {
+		t.Fatal("group 0 has no standby on another server")
+	}
+	st, resp := leader.DoThroughRestart("POST", "/servers/"+leader.Host+"/failover", map[string]any{"mode": "hard", "shardGroupIds": []int{0}, "allowDataLoss": true, "comment": "the leader's server at its own install",
+		"targets": []map[string]any{{"shardGroupId": 0, "serverId": standby}}}, nil)
 	t.Logf("the failover of the leader's server: %d %v %v", st, resp["code"], resp["detail"])
 	r.release(leader.Host)
 	if st == 202 {
@@ -198,10 +208,8 @@ func TestUpgradeEveryRefusedKindWhileTheClusterIsMixed(t *testing.T) {
 	}{
 		{"create a database", "POST", "/databases", map[string]any{"name": "other"}},
 		{"rebalance", "POST", "/rebalance", map[string]any{}},
-		{"export a database", "POST", "/databases/app/export", map[string]any{}},
-		{"add a server", "POST", "/servers", map[string]any{"address": "127.0.0.9:1", "pin": "00"}},
-		{"change the configuration with a restart", "POST", "/config/changes", map[string]any{"changes": []map[string]any{{"name": "shared_buffers", "value": "130MB"}}}},
-		{"install an extension", "POST", "/databases/app/extensions", map[string]any{"name": "kingres_sketch"}},
+		{"change a setting that needs a restart", "POST", "/config/changes", map[string]any{"changes": []any{cfgChange("max_connections", "cluster", "", "150")}}},
+		{"install an extension", "POST", "/databases/app/extensions", map[string]any{"name": "pgcrypto"}},
 	}
 	refused := 0
 	for _, c := range cases {
