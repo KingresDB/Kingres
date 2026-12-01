@@ -864,3 +864,52 @@ func TestUpgradeUnderAWriteLoad(t *testing.T) {
 		t.Errorf("%d rows were acknowledged and %d are in the table", acked.Load(), n)
 	}
 }
+
+// Test 8 (disk): the reserve and a full volume. A follower whose volume looks nearly full (the free-space source of the build of the cluster tests) blocks the preflight at P8
+// by its name and the start is refused; with the space back the start is allowed. A helper that sees its own volume full stops the run at the install of that server or the
+// preflight stops it first, by the name of the server, and nothing is installed on any server after it.
+func TestUpgradeAFullVolumeBlocksTheRunByTheNameOfTheServer(t *testing.T) {
+	r := newUpgradeRig(t, 3, upgradetest.Spec{})
+	leader := r.c.Leader()
+	body := leader.Expect(202, "POST", "/upgrade/releases/"+r.rel.Spec.Version+"/fetch", nil)
+	leader.WaitTaskDone(clustertest.TaskID(body), 5*time.Minute)
+	var follower *clustertest.Node
+	for _, nd := range r.c.Nodes {
+		if nd != leader {
+			follower = nd
+		}
+	}
+	if err := upgradetest.SetServerFree(follower.DataDir, 1<<20); err != nil {
+		t.Fatal(err)
+	}
+	checks, startable := r.preflight(t)
+	if checks["P8"].Status != "blocked" || !strings.Contains(checks["P8"].Reason, follower.Host) || startable {
+		t.Errorf("P8 with a nearly full volume on %s: %+v (startable %v)", follower.Host, checks["P8"], startable)
+	}
+	code, refused := leader.Do("POST", "/upgrade/runs", map[string]any{"version": r.rel.Spec.Version, "confirm": r.rel.Spec.Version, "confirmBackup": true, "acceptOutageGroups": []int{0, 1, 2}}, nil)
+	if code != 409 || fmt.Sprint(refused["code"]) != "upgrade_blocked" {
+		t.Errorf("the start with a full volume: %d %v", code, refused)
+	}
+	if err := upgradetest.ClearServerFree(follower.DataDir); err != nil {
+		t.Fatal(err)
+	}
+	if checks, startable = r.preflight(t); checks["P8"].Status == "blocked" || !startable {
+		t.Errorf("P8 with the space back: %+v (startable %v)", checks["P8"], startable)
+	}
+	// the helper of the follower sees its own volume full
+	if err := r.helpers[follower.Host].SetFree(0); err != nil {
+		t.Fatal(err)
+	}
+	checks, startable = r.preflight(t)
+	t.Logf("the preflight with a helper that sees a full volume: startable %v, P3 %+v, P8 %+v", startable, checks["P3"], checks["P8"])
+	if startable {
+		body = leader.Expect(202, "POST", "/upgrade/runs", map[string]any{"version": r.rel.Spec.Version, "confirm": r.rel.Spec.Version, "confirmBackup": true, "acceptOutageGroups": []int{0, 1, 2}})
+		tb := r.waitRun(t, clustertest.TaskID(body), 8*time.Minute)
+		t.Logf("the run: %v %v", tb["state"], tb["error"])
+		if tb["state"] != "failed" || !strings.Contains(fmt.Sprint(tb["error"]), follower.Host) {
+			t.Errorf("a full volume did not stop the run by the name of %s: %v %v", follower.Host, tb["state"], tb["error"])
+		}
+	} else if !strings.Contains(checks["P3"].Reason+checks["P8"].Reason, follower.Host) {
+		t.Errorf("the preflight blocked without the name of %s", follower.Host)
+	}
+}
