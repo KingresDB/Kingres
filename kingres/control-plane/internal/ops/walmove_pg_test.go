@@ -36,6 +36,7 @@ type walFake struct {
 	onRun     func(id int) // a script for the instance that has just got its run call
 	unreach   bool
 	belowRoot map[int]bool
+	markers   map[int]string // the answer of inspect: the marker of an instance whose WAL is below the root
 }
 
 func newWalFake() *walFake {
@@ -100,6 +101,8 @@ func (f *walFake) WalMove(_ context.Context, _ string, req wire.WalMoveRequest) 
 			return resp("ended"), nil
 		}
 		return wire.WalMoveResponse{Phase: "done", State: "idle"}, nil
+	case wire.WalMoveInspect:
+		return wire.WalMoveResponse{Phase: "inspect", State: "idle", Marker: f.markers[id]}, nil
 	case wire.WalMoveRollback:
 		f.state[id] = "ended"
 		f.ended[id] = "rolledBackLocally"
@@ -178,10 +181,10 @@ var ackReq = MoveWalRequest{Directory: walcheck.Root, AcknowledgeDowntime: true}
 // The instances of a server: the own instance (a primary of a group without a standby) and two standbys.
 func threeInstances() ([]PreloadInstance, []extregistry.Instance) {
 	return []PreloadInstance{
-			{ID: 1, Port: 5401, Role: "primary", Group: 1},
-			{ID: 102, Port: 5502, Role: "standby", Group: 2},
-			{ID: 101, Port: 5501, Role: "standby", Group: 3},
-		}, []extregistry.Instance{{Server: "s1", ID: 1, Port: 5401, Role: "primary", Group: 1}, {Server: "s2", ID: 7, Port: 5600, Role: "primary", Group: 2, HasStandby: true}}
+		{ID: 1, Port: 5401, Role: "primary", Group: 1},
+		{ID: 102, Port: 5502, Role: "standby", Group: 2},
+		{ID: 101, Port: 5501, Role: "standby", Group: 3},
+	}, []extregistry.Instance{{Server: "s1", ID: 1, Port: 5401, Role: "primary", Group: 1}, {Server: "s2", ID: 7, Port: 5600, Role: "primary", Group: 2, HasStandby: true}}
 }
 
 // A move: the standbys first, then the own instance, each prepared and run once, the root prepared before the first, and the task ends done.
@@ -327,4 +330,25 @@ func TestTheEndsOfAMove(t *testing.T) {
 			t.Fatal("an instance that is already below the root was moved")
 		}
 	})
+}
+
+// The facts of the WAL device (the push warning and the alert diskSpaceLow of the purpose wal): only the instances that keep their WAL below the root count,
+// a server whose root is not mounted or whose instances keep it in the data directory gives none.
+func TestTheFactsOfTheWalDevice(t *testing.T) {
+	list := []PreloadInstance{{ID: 1, Port: 1, Role: "primary", Group: 1}, {ID: 101, Port: 2, Role: "standby", Group: 2}, {ID: 102, Port: 3, Role: "primary", Group: 3}}
+	topo := []extregistry.Instance{{Server: "s1", ID: 1, Role: "primary", Group: 1, HasStandby: true}}
+	r := newWalRig(t, list, topo)
+	ctx := context.Background()
+	if _, _, _, ok := r.o.WalDeviceFacts(ctx, "s1"); ok {
+		t.Fatal("instances that keep their WAL in the data directory gave facts")
+	}
+	r.fake.markers = map[int]string{1: "ok", 101: "ok"}
+	free, n, st, ok := r.o.WalDeviceFacts(ctx, "s1")
+	if !ok || n != 2 || st != 1 || free != 1<<40 {
+		t.Fatalf("facts: %d %d %d %v", free, n, st, ok)
+	}
+	r.fake.checkOK = false
+	if _, _, _, ok := r.o.WalDeviceFacts(ctx, "s1"); ok {
+		t.Fatal("a root that is not mounted gave facts")
+	}
 }

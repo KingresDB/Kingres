@@ -41,6 +41,15 @@ The commands below are the standard ones for each tool. There is no CI: GitHub A
 - Go: `go test ./...`, `go test -race ./...`, `go vet ./...`, `golangci-lint run`.
 - Web: the package scripts will expose `test` (Vitest), `lint` (ESLint), `typecheck` (`tsc --noEmit`) and `format:check` (Prettier); names to be confirmed when `package.json` exists.
 
+## Tests that need a device, a file system or a package (phase 20)
+
+The WAL root and the move of the WAL are tested at four layers, none of which needs a second disk or a mount:
+
+- **Files.** `internal/walmove` (the state file, every fault point as a crash, the recovery two ways) and `internal/instance` (`walroot_test.go`, the layout, the markers, the refusals, the start check, the guard) run on Linux against real files in `t.TempDir()`, with a fake of the PostgreSQL programs that does what `initdb --waldir` and `pg_basebackup --waldir` do; the manager takes a scratch directory as the root (`Options.WalRoot`) and a function for the file system type (`SetWalFsType`), so no mount point is needed. They skip where symbolic links are not available (Windows), so they are run in WSL.
+- **Real instances.** `walroot_pg_linux_test.go` (an instance and a real standby with `--waldir`, a rebuild, the removal) and `internal/walserver` (a move of a real instance, a crash before the swap and after the point of no return, the local recovery) run against the installation of the major under test with `KINGRES_PG_BIN`, once per major (`p20r.sh`-style: a private copy of the installation, its own port range).
+- **The leader.** `internal/ops/walmove_pg_test.go` runs the task `wal.move` against a fake server (the order, the refusals, the commit mark, the pause, the rollback code, the switches going off) on the system database of a real instance.
+- **The package.** `kingres/packaging/test/test-wal-root.sh` (no Docker, no build) checks the inputs of the packages: the rule, the unit lines, that the sandbox is not widened and that there is no helper. The run of the real unit (W-M1) and the SELinux analysis of the WAL root (T-W9, in `test-rpm-selinux.sh`) need Docker and a package; they are written and were not run for phase 20. The root of a real file system (a loop device) and a real power loss are not tested: that is what the measurements of E10 and the cluster tests owed in the work log are for.
+
 ## Running the suites on both PostgreSQL majors
 
 Every extension must pass its regression and TAP suites on every supported major, 18 and 19 (ADR 0023).  The extension scripts build and test out of tree with PGXS against an installed server, so a second major is a second installation; the server itself is not rebuilt for an extension change.

@@ -49,7 +49,7 @@ func newConfigParts(svc *cluster.Service, self string, log *slog.Logger, members
 		}}
 	if members != nil {
 		l.Call = members.Client.Do
-	}	// The warning of a push of max_wal_size or wal_keep_size about the WAL device of a server (phase 20).
+	} // The warning of a push of max_wal_size or wal_keep_size about the WAL device of a server (phase 20).
 	l.WalDevice = func(ctx context.Context, server string) (pgconfig.WalDeviceFacts, bool) {
 		free, n, st, ok := opsSvc.WalDeviceFacts(ctx, server)
 		return pgconfig.WalDeviceFacts{FreeBytes: free, Instances: n, Standbys: st}, ok

@@ -13,8 +13,10 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/config"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/membership"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/monitor"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ops"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/walcheck"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/walmove"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/walserver"
@@ -143,9 +145,39 @@ func walProbe(srv *walserver.Server, host string) func(context.Context, time.Tim
 }
 
 // walProbes is the probe of the WAL root as a list (none when this server manages no instance).
-func walProbes(srv *walserver.Server, host string) []func(context.Context, time.Time) ([]monitor.Condition, map[string]bool) {
+func walProbes(srv *walserver.Server, o *ops.Ops, host string) []func(context.Context, time.Time) ([]monitor.Condition, map[string]bool) {
 	if srv == nil {
 		return nil
 	}
-	return []func(context.Context, time.Time) ([]monitor.Condition, map[string]bool){walProbe(srv, host)}
+	return []func(context.Context, time.Time) ([]monitor.Condition, map[string]bool){walProbe(srv, host), walDiskProbe(o, host)}
+}
+
+// walDiskProbe is the disk report purpose "wal" (phase 20, design section 17): for a server whose instances keep their WAL below the root, the alert
+// diskSpaceLow compares the bytes left on the WAL device with the computed need of the size check (the allowance of other features included), not the
+// percentage of a data disk. It is the parent alert of a full WAL device: the alerts of later phases about the same device name it as their cause. The
+// subject is server:<host>|wal, so it never clears the alert of the data disk.
+func walDiskProbe(o *ops.Ops, host string) func(context.Context, time.Time) ([]monitor.Condition, map[string]bool) {
+	return func(ctx context.Context, _ time.Time) ([]monitor.Condition, map[string]bool) {
+		if o == nil {
+			return nil, nil
+		}
+		free, instances, standbys, ok := o.WalDeviceFacts(ctx, host)
+		if !ok {
+			return nil, nil
+		}
+		in := make([]walcheck.InstanceNeed, instances)
+		for i := range in {
+			in[i] = walcheck.InstanceNeed{MaxWalSizeBytes: 1 << 30}
+			if i < standbys {
+				in[i].Standbys = 1
+			}
+		}
+		need := walcheck.NeedBytes(in, config.DefaultHA().SlotLimitBytes, nil)
+		kinds := map[string]bool{"diskSpaceLow": true}
+		if free >= need {
+			return nil, kinds
+		}
+		return []monitor.Condition{{Kind: "diskSpaceLow", Severity: "critical", Subject: "server:" + host + "|wal",
+			Message: fmt.Sprintf("The WAL device of server %s has %d MiB free and its %d instance(s) need %d MiB (the size check of the WAL root).", host, free>>20, instances, need>>20)}}, kinds
+	}
 }
