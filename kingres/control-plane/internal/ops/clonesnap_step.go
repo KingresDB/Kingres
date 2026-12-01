@@ -69,6 +69,9 @@ func (o *Ops) CloneStepLocal(ctx context.Context, req clonesnap.StepRequest) (cl
 	if req.Kind != clonesnap.StepStamps && (!dbNameRE.MatchString(req.Database) || protectedDB[req.Database]) {
 		return clonesnap.StepResult{}, fmt.Errorf("%w: this database name cannot be closed", ErrCloneStep)
 	}
+	if req.Kind == clonesnap.StepEndReaders {
+		return o.stepEndReaders(ctx, req)
+	}
 	c, err := o.cloneConn(ctx, req.Instance, "postgres")
 	if err != nil {
 		return clonesnap.StepResult{}, err
@@ -107,8 +110,8 @@ func (o *Ops) CloneStepLocal(ctx context.Context, req clonesnap.StepRequest) (cl
 // workers, the prepared transactions, the superusers that can log in and the size.
 func inspectDatabase(ctx context.Context, c *pgx.Conn, db string) (clonesnap.StepResult, error) {
 	r := clonesnap.StepResult{Primary: true, Prepared: []clonesnap.Prepared{}, Superusers: []string{}}
-	err := c.QueryRow(ctx, `SELECT d.datconnlimit::pg_catalog.int4, d.datallowconn, pg_catalog.shobj_description(d.oid, 'pg_database')::pg_catalog.text, pg_catalog.pg_database_size(d.oid)::pg_catalog.int8
-		FROM pg_catalog.pg_database d WHERE d.datname = $1::pg_catalog.text::pg_catalog.name`, db).Scan(&r.ConnLimit, &r.AllowConn, &r.Comment, &r.Size)
+	err := c.QueryRow(ctx, `SELECT d.datconnlimit::pg_catalog.int4, d.datallowconn, pg_catalog.shobj_description(d.oid, 'pg_database')::pg_catalog.text, pg_catalog.pg_database_size(d.oid)::pg_catalog.int8, d.oid
+		FROM pg_catalog.pg_database d WHERE d.datname = $1::pg_catalog.text::pg_catalog.name`, db).Scan(&r.ConnLimit, &r.AllowConn, &r.Comment, &r.Size, &r.Oid)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return clonesnap.StepResult{Primary: true, Prepared: []clonesnap.Prepared{}, Superusers: []string{}}, nil
 	}
@@ -120,6 +123,12 @@ func inspectDatabase(ctx context.Context, c *pgx.Conn, db string) (clonesnap.Ste
 		if s, ok := clonesnap.ParseStamp(*r.Comment); ok {
 			r.Stamp = &s
 		}
+	}
+	if err := c.QueryRow(ctx, `SELECT coalesce(pg_catalog.array_agg(n ORDER BY n), '{}'::pg_catalog.text[]) FROM (
+		SELECT s.slot_name::pg_catalog.text AS n FROM pg_catalog.pg_replication_slots s WHERE s.slot_type = 'logical' AND s.database = $1::pg_catalog.text::pg_catalog.name
+		UNION ALL
+		SELECT 'subscription ' || u.subname::pg_catalog.text FROM pg_catalog.pg_subscription u WHERE u.subdbid = $2::pg_catalog.oid) q`, db, r.Oid).Scan(&r.LogicalSlots); err != nil {
+		return r, err
 	}
 	if err := c.QueryRow(ctx, `SELECT
 		pg_catalog.count(*) FILTER (WHERE a.backend_type = 'client backend' AND a.usename IS DISTINCT FROM current_user)::pg_catalog.int4,

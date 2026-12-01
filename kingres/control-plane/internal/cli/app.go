@@ -231,7 +231,7 @@ func parseInterleaved(fs *flag.FlagSet, args []string) ([]string, error) {
 
 // match finds the command whose name is the longest prefix of the words.
 func match(cmds []*Command, words []string) (*Command, int) {
-	for n := 3; n >= 1; n-- {
+	for n := 4; n >= 1; n-- {
 		if len(words) < n {
 			continue
 		}

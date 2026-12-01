@@ -56,6 +56,9 @@ type InstanceStorage struct {
 	CopyBytesPerSecond int64 `json:"copyBytesPerSecond"`
 	// TablespaceInUse says that the database has objects in a tablespace other than its default (a clone is refused: 16.4).
 	TablespaceInUse bool `json:"tablespaceInUse"`
+	// RemoteApply names what gives the strictest write confirmation (remote_apply) on this instance: its own setting, or a setting of a database or of a role (13.1: a going back
+	// by copyOpen is refused then).
+	RemoteApply []string `json:"remoteApply,omitempty"`
 }
 
 // The strategies and methods of a copy.

@@ -83,17 +83,27 @@ const (
 	// StepProps applies the properties of 7.2 to a private database (the limit, the comment, the grants, the settings), and, with Open, the owner and CONNECT; with Finish it
 	// removes the marker.
 	StepProps = "props"
+	// StepSwap swaps the names of the live database (Database, closed by the stamp of the parameters) and of Incoming (a snapshot or a copy of one): the live one is renamed to
+	// Before, hidden, marked and owned by the service role, and Incoming takes the live name with the stamp of the closure (13.3 step 6) - all in one transaction. Direction
+	// "forward" does it and "back" reverts it (before the opening only).
+	StepSwap = "swap"
+	// StepEndReaders ends the sessions on a standby that are bound to the database of the given oid: a rename replays on a standby without ending them (13.3 step 8).
+	StepEndReaders = "endstandby"
 )
 
 // The strategies and file copy methods of StepCopy, and the two directions of StepRename.
 const (
 	RenameTake = "take"
 	RenameBack = "back"
+
+	// The directions of StepSwap.
+	SwapForward = "forward"
+	SwapBack    = "back"
 )
 
 // StepKinds are the kinds of the closure engine; ReadOnlyStep are those that need no fence header (they change nothing).
 var (
-	StepKinds    = []string{StepInspect, StepStamps, StepDoor, StepQuiet, StepEnd, StepOpen, StepCopy, StepCancelCopy, StepDropPrivate, StepRename, StepCatalog, StepProps}
+	StepKinds    = []string{StepInspect, StepStamps, StepDoor, StepQuiet, StepEnd, StepOpen, StepCopy, StepCancelCopy, StepDropPrivate, StepRename, StepCatalog, StepProps, StepSwap, StepEndReaders}
 	readOnlyStep = map[string]bool{StepInspect: true, StepStamps: true, StepCatalog: true}
 )
 
@@ -135,9 +145,18 @@ type StepParams struct {
 	Private  string `json:"private,omitempty"`
 	Strategy string `json:"strategy,omitempty"`
 	Method   string `json:"method,omitempty"`
+	// FromSnapshot says that StepCopy takes a snapshot as its template (Database must be a kingres_snap_ database that carries its marker, 13.3): the copy is then created
+	// closed (ALLOW_CONNECTIONS false) and any other source is refused.
+	FromSnapshot bool `json:"fromSnapshot,omitempty"`
 	// To and Direction are those of StepRename: the database the call names (Database) is renamed to To.
 	To        string `json:"to,omitempty"`
 	Direction string `json:"direction,omitempty"`
+	// Incoming and Before are those of StepSwap (Database is the live name); ReaderOid is the oid of the old live database for StepEndReaders (the same on every instance of a group).
+	Incoming  string `json:"incoming,omitempty"`
+	Before    string `json:"before,omitempty"`
+	ReaderOid uint32 `json:"readerOid,omitempty"`
+	// ReaderGroup is the group whose standbys StepEndReaders acts on when it names no instance (a server can run standbys of several groups).
+	ReaderGroup int32 `json:"readerGroup,omitempty"`
 	// Props are those of StepProps.
 	Props *Props `json:"props,omitempty"`
 }
@@ -167,6 +186,10 @@ type Props struct {
 	Open   bool   `json:"open,omitempty"`
 	Owner  string `json:"owner,omitempty"`
 	Finish bool   `json:"finish,omitempty"`
+	// Carry puts Owner, the exact ACL (Grants, when GrantsExact says the old ACL was explicit) and Settings on the database at the live name under the closure stamp of the
+	// parameters (13.3 step 7); every part is idempotent.
+	Carry       bool `json:"carry,omitempty"`
+	GrantsExact bool `json:"grantsExact,omitempty"`
 }
 
 // Prepared is one prepared transaction of the database.
@@ -210,6 +233,11 @@ type StepResult struct {
 	Grants   []Grant   `json:"grants,omitempty"`
 	Settings []Setting `json:"settings,omitempty"`
 	Marked   bool      `json:"marked,omitempty"`
+	// AclSet says that the ACL of the database is explicit (datacl is not null); Oid is its oid (the same on every instance of a group).
+	AclSet bool `json:"aclSet,omitempty"`
+	// LogicalSlots are the logical replication slots and the subscriptions that tie the database (P11).
+	LogicalSlots []string `json:"logicalSlots,omitempty"`
+	Oid          uint32   `json:"oid,omitempty"`
 	// Nodes are the rows of kingres.node of the database that StepCatalog read; HasCatalog says that it has the table.
 	Nodes      []CatalogNode `json:"nodes,omitempty"`
 	HasCatalog bool          `json:"hasCatalog,omitempty"`

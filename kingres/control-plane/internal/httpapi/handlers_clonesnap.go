@@ -31,20 +31,25 @@ type CloneSnapshotSettings interface {
 	CreateDatabaseSnapshot(ctx context.Context, req clonesnap.SnapshotRequest, actor string) (task.Task, error)
 	UpdateDatabaseSnapshot(ctx context.Context, db string, id int64, u clonesnap.SnapshotUpdate) (api.DatabaseSnapshot, error)
 	DeleteDatabaseSnapshot(ctx context.Context, db string, id int64, confirm, actor string) (task.Task, error)
+	// Going back to a snapshot (design 13): the plan, and the task database.snapshot.revert after the checks of 13.2.
+	DatabaseSnapshotGoBackPlan(ctx context.Context, db string, id int64) (api.GoBackPlan, error)
+	RevertDatabaseToSnapshot(ctx context.Context, req clonesnap.GoBackRequest, actor string) (task.Task, error)
 }
 
 func (s *Server) cloneSnapshotHandlers() map[string]handlerFunc {
 	return map[string]handlerFunc{
-		"getCloneSnapshotSettings":    s.getCloneSnapshotSettings,
-		"updateCloneSnapshotSettings": s.updateCloneSnapshotSettings,
-		"getDatabaseClonePlan":        s.getDatabaseClonePlan,
-		"reopenDatabase":              s.reopenDatabase,
-		"cloneDatabase":               s.cloneDatabase,
-		"listDatabaseSnapshots":       s.listDatabaseSnapshots,
-		"createDatabaseSnapshot":      s.createDatabaseSnapshot,
-		"getDatabaseSnapshot":         s.getDatabaseSnapshot,
-		"updateDatabaseSnapshot":      s.updateDatabaseSnapshot,
-		"deleteDatabaseSnapshot":      s.deleteDatabaseSnapshot,
+		"getCloneSnapshotSettings":      s.getCloneSnapshotSettings,
+		"updateCloneSnapshotSettings":   s.updateCloneSnapshotSettings,
+		"getDatabaseClonePlan":          s.getDatabaseClonePlan,
+		"reopenDatabase":                s.reopenDatabase,
+		"cloneDatabase":                 s.cloneDatabase,
+		"listDatabaseSnapshots":         s.listDatabaseSnapshots,
+		"createDatabaseSnapshot":        s.createDatabaseSnapshot,
+		"getDatabaseSnapshot":           s.getDatabaseSnapshot,
+		"updateDatabaseSnapshot":        s.updateDatabaseSnapshot,
+		"deleteDatabaseSnapshot":        s.deleteDatabaseSnapshot,
+		"getDatabaseSnapshotGoBackPlan": s.getDatabaseSnapshotGoBackPlan,
+		"revertDatabaseToSnapshot":      s.revertDatabaseToSnapshot,
 	}
 }
 
@@ -285,6 +290,55 @@ func (s *Server) deleteDatabaseSnapshot(c *call, w http.ResponseWriter, r *http.
 		return s.taskProblem(r, err)
 	}
 	c.addDetails(map[string]any{"taskId": t.ID, "snapshot": id})
+	s.accepted(w, r, t)
+	return nil
+}
+
+// getDatabaseSnapshotGoBackPlan is the plan of going back (design 13.1, 13.5): the checks, what is lost and the three methods side by side.
+func (s *Server) getDatabaseSnapshotGoBackPlan(_ *call, w http.ResponseWriter, r *http.Request) error {
+	cs, err := s.needCloneSnapshot()
+	if err != nil {
+		return err
+	}
+	pp := newParams(r)
+	db := pp.pathName("databaseName")
+	id := pp.pathInt64("snapshotId")
+	if p := pp.err(); p != nil {
+		return p
+	}
+	out, err := cs.DatabaseSnapshotGoBackPlan(r.Context(), db, id)
+	if err != nil {
+		return err
+	}
+	s.writeJSON(w, r, http.StatusOK, out)
+	return nil
+}
+
+// revertDatabaseToSnapshot starts the going back (design 13.3): the body is closed, the method has no default, the checks and the plan are the service's.
+func (s *Server) revertDatabaseToSnapshot(c *call, w http.ResponseWriter, r *http.Request) error {
+	cs, err := s.needCloneSnapshot()
+	if err != nil {
+		return err
+	}
+	pp := newParams(r)
+	db := pp.pathName("databaseName")
+	id := pp.pathInt64("snapshotId")
+	if p := pp.err(); p != nil {
+		return p
+	}
+	var req clonesnap.GoBackRequest
+	if err := s.bodyClosed(w, r, &req); err != nil {
+		return err
+	}
+	if req.Method == "" {
+		return problem.Validation("The request is invalid.", problem.FieldError{Field: "/method", Message: "is required: swap, copy or copyOpen; there is no default, the administrator chooses at every going back", Code: "required"})
+	}
+	req.Database, req.Snapshot = db, id
+	t, err := cs.RevertDatabaseToSnapshot(r.Context(), req, c.session.Username)
+	if err != nil {
+		return s.taskProblem(r, err)
+	}
+	c.addDetails(map[string]any{"taskId": t.ID, "snapshot": id, "method": req.Method})
 	s.accepted(w, r, t)
 	return nil
 }

@@ -54,6 +54,8 @@ func requiredFlags(s Spec) []string {
 			v = "true"
 		case "json":
 			v = `{"a":1}`
+		case "gobackmethod":
+			v = "swap"
 		}
 		out = append(out, "--"+f.Name+"="+v)
 	}
@@ -147,6 +149,9 @@ func TestBodiesAndQueries(t *testing.T) {
 		{"database snapshot update", []string{"database", "snapshot", "update", "sales", "7", "--label", "x", "--expires-at", "2027-03-01T00:00:00Z"}, "/api/v1/databases/sales/snapshots/7", `{"expiresAt":"2027-03-01T00:00:00Z","label":"x"}`, ""},
 		{"database snapshot update clears the expiry", []string{"database", "snapshot", "update", "sales", "7", "--expires-at", "none"}, "/api/v1/databases/sales/snapshots/7", `{"expiresAt":null}`, ""},
 		{"database snapshot delete", []string{"database", "snapshot", "delete", "sales", "7", "--yes"}, "/api/v1/databases/sales/snapshots/7?confirm=7", "", ""},
+		{"database snapshot go-back plan", []string{"database", "snapshot", "go-back", "plan", "sales", "7"}, "/api/v1/databases/sales/snapshots/7/go-back-plan", "", ""},
+		{"database snapshot go-back swap", []string{"database", "snapshot", "go-back", "sales", "7", "--method", "swap", "--yes"}, "/api/v1/databases/sales/snapshots/7/go-back", `{"confirm":"sales","method":"swap"}`, ""},
+		{"database snapshot go-back copy-open", []string{"database", "snapshot", "go-back", "sales", "7", "--method", "copy-open", "--ack", "logicalSlotsLeft", "--yes"}, "/api/v1/databases/sales/snapshots/7/go-back", `{"acknowledge":["logicalSlotsLeft"],"confirm":"sales","method":"copyOpen"}`, ""},
 		{"database clone", []string{"database", "clone", "sales", "sales_test", "--acknowledge-closure", "--expected-closed-seconds", "40", "--copy-grants=false"}, "/api/v1/databases/sales/clone", `{"name":"sales_test","acknowledgeClosure":true,"expectedClosedSecondsMax":40,"copyGrants":false}`, ""},
 		{"clone-snapshot settings show", []string{"settings", "clone-snapshot", "show"}, "/api/v1/settings/clone-snapshot", "", ""},
 		{"ledger audit-set", []string{"ledger", "audit-set", "--enabled=false", "--interval-seconds", "600"}, "/api/v1/ledger/publication/audit", `{"enabled":false,"intervalSeconds":600}`, ""},
@@ -228,6 +233,8 @@ func TestUsageErrors(t *testing.T) {
 		{"server", "failover", "s1"},
 		{"login", "--password", "hunter2"},
 		{"database", "list", "--no-such-flag"},
+		{"database", "snapshot", "go-back", "sales", "7", "--yes"},
+		{"database", "snapshot", "go-back", "sales", "7", "--method", "sideways", "--yes"},
 		{"config", "apply"},
 		{"config", "apply", "--set", "bogus"},
 		{"config", "apply", "--set", "cluster:a"},

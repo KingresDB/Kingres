@@ -184,3 +184,96 @@ describe('the Snapshots tab', () => {
     expect(await screen.findByTestId('snapshots-empty')).toBeInTheDocument()
   })
 })
+
+describe('going back to a snapshot on the mock API', () => {
+  beforeEach(async () => {
+    await signInAs(createPinia())
+    mockConfig.taskDurationMs = 60
+  })
+  const take = async (label: string) => {
+    await finished((await endpoints.createDatabaseSnapshot('shop', { ...body, label })).id)
+    return (await endpoints.listDatabaseSnapshots('shop')).items.find((x) => x.label === label)!
+  }
+
+  it('has the operations, the roles and the audit action', () => {
+    expect(operations.getDatabaseSnapshotGoBackPlan.role).toBe('kingres_ops')
+    expect(operations.revertDatabaseToSnapshot.role).toBe('kingres_admin')
+    expect(auditActions).toContain('revertDatabaseToSnapshot')
+  })
+
+  it('plans the three methods side by side, none preselected, with the kept state that never expires', async () => {
+    await enable()
+    const s = await take('one')
+    const p = await endpoints.getDatabaseSnapshotGoBackPlan('shop', s.id)
+    expect(p.methods.map((m) => m.method)).toEqual(['swap', 'copy', 'copyOpen'])
+    expect(p.methods.map((m) => m.snapshotAfter)).toEqual(['consumed', 'kept', 'kept'])
+    expect(p.keptAs.expiresAt).toBeNull()
+    expect(p.methods.every((m) => m.text.length > 0 && m.available)).toBe(true)
+    expect(p.lost.length).toBeGreaterThan(0)
+  })
+
+  it('refuses a request without a method or with the wrong name, and a copy at the count limit but not a swap', async () => {
+    await enable({ maxPerDatabase: 1 })
+    const s = await take('one')
+    await expect(
+      endpoints.revertDatabaseToSnapshot('shop', s.id, { confirm: 'shop' } as never),
+    ).rejects.toMatchObject({ code: 'validation_failed' })
+    await expect(
+      endpoints.revertDatabaseToSnapshot('shop', s.id, { method: 'swap', confirm: 'shopp' }),
+    ).rejects.toMatchObject({ code: 'validation_failed' })
+    await expect(
+      endpoints.revertDatabaseToSnapshot('shop', s.id, { method: 'copy', confirm: 'shop' }),
+    ).rejects.toMatchObject({ code: 'snapshot_limit' })
+    const t = await endpoints.revertDatabaseToSnapshot('shop', s.id, {
+      method: 'swap',
+      confirm: 'shop',
+    })
+    expect(t.kind).toBe('database.snapshot.revert')
+    expect(t.subject).toEqual({ type: 'database', id: 'shop' })
+    await finished(t.id)
+    // The snapshot is consumed and the kept state, which has no date, takes its place.
+    const items = (await endpoints.listDatabaseSnapshots('shop')).items
+    expect(items).toHaveLength(1)
+    expect(items[0]).toMatchObject({ kind: 'beforeGoBack', state: 'ready', expiresAt: null })
+  })
+
+  it('keeps the snapshot after copy and adds the kept state', async () => {
+    await enable()
+    const s = await take('one')
+    await finished(
+      (await endpoints.revertDatabaseToSnapshot('shop', s.id, { method: 'copy', confirm: 'shop' }))
+        .id,
+    )
+    const items = (await endpoints.listDatabaseSnapshots('shop')).items
+    expect(items.map((x) => x.kind).sort()).toEqual(['beforeGoBack', 'manual'])
+  })
+})
+
+describe('the going back panel of the Snapshots tab', () => {
+  it('offers the three methods with none chosen and goes back only after a method and the typed name', async () => {
+    mockConfig.taskDurationMs = 60
+    const user = userEvent.setup()
+    await renderApp('/databases/shop?tab=snapshots')
+    await enable()
+    await finished((await endpoints.createDatabaseSnapshot('shop', body)).id)
+    await user.click(await screen.findByTestId('snapshot-goback-1', {}, { timeout: 30_000 }))
+    await screen.findByTestId('goback-methods')
+    for (const m of ['swap', 'copy', 'copyOpen'])
+      expect(screen.getByTestId(`goback-method-${m}`)).toBeInTheDocument()
+    expect(screen.queryByTestId('goback-confirm')).toBeNull()
+    for (const r of screen.getAllByRole('radio')) expect(r).not.toBeChecked()
+    await user.click(within(screen.getByTestId('goback-method-copyOpen')).getByRole('radio'))
+    expect(await screen.findByTestId('goback-text')).toHaveTextContent(
+      /while the database stays in use/i,
+    )
+    const start = screen.getByTestId('goback-start')
+    expect(start).toHaveAttribute('aria-disabled', 'true')
+    await user.type(screen.getByTestId('goback-name'), 'shop')
+    await waitFor(() => expect(start).not.toHaveAttribute('aria-disabled', 'true'))
+    await user.click(start)
+    expect(await screen.findByTestId('goback-started')).toBeInTheDocument()
+    expect(await screen.findByTestId('snapshot-kept-2', {}, { timeout: 30_000 })).toHaveTextContent(
+      /kept since/i,
+    )
+  })
+})

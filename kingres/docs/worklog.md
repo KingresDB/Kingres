@@ -7,6 +7,40 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-02 (branch p23-impl): phase 23, step 9: going back to a snapshot of a database (swap, copy, copyOpen)
+
+Not landed (the branch waits for the release gate and for phase 22). Build-order step 9 of design section 27 is built except what "Still open" lists; the cluster tests are owed.
+
+### What was done
+
+- **The task `database.snapshot.revert`** (`internal/ops/clonesnap_goback.go`, `clonesnap_goback_plan.go`, `clonesnap_goback_step.go`): Check the request; Copy the snapshot while the database is open and Check the open copy (`copyOpen`, with `copyStartedAt` in the facts, the watch of a failover and of `clone.maxClosedSeconds`); the four closure steps (the copy of method `copy` is made in phase C, from the snapshot, the copy created closed); Check the copy; Verify; Swap the names; Carry the properties; End the sessions on the standbys; Check the catalog; Open the database (the catalog again, the commit mark `goback-committed:<id>`, then the roll forward: the chosen snapshot consumed by `swap`, the kept state `ready` with no expiry, the closure's own opening); Finish. Before the mark a failure or a cancel reverts the swap on every group, reopens the database, removes the copy and the row of the kept state; after it the task only goes forward. Choices 45 to 54 of the design.
+- **Three new kinds of `/clone/step`**: `swap` (forward and back, one transaction, the incoming database takes the name with the closure stamp), `props` with `Carry` (owner, exact ACL, settings) and `endstandby` (sessions bound to the oid of the old database, by server and group). `copy` has `FromSnapshot` (any other template is refused, the copy is created closed). `inspect` reads the oid, whether the ACL is explicit and the logical slots and subscriptions; the storage report reads what gives `remote_apply`.
+- **The request and the plan** (`RevertDatabaseToSnapshot`, `DatabaseSnapshotGoBackPlan`): the checks of 13.2 in one function (`goBackBase`), the method refusals (count, share, plan of the copy, `syncApply` for `copyOpen`), the three methods side by side with the texts of 13.5. `method` has no default.
+- **Contract 0.43.0** (the placeholder reused): `getDatabaseSnapshotGoBackPlan`, `revertDatabaseToSnapshot`, five schemas, the task kind `database.snapshot.revert`, the audit action `revertDatabaseToSnapshot`; the reasons of `cannotGoBackBecause` grow. Hard counts moved together: 211 operations and 167 paths (`httpapi/contract_test.go`, the table of `control-plane/README.md`, `api/README.md`, `web/tests/contract-0-4.test.ts`, `ledger-0-11.test.ts`, `kind-labels.test.ts`). Generated Go and web types regenerated; `check-contract.mjs` passes.
+- **kingres-cli**: `database snapshot go-back plan` and `go-back` (the flag kind `gobackmethod`, `AlsoBody`, four-word command names). **Console and mock**: "Go back to this" in the Snapshots tab with the three methods and none preselected, the plan, the typed name, the kept-state line; mock handlers.
+- **Export**: the schema `kingres_snapshot` is skipped by the facts and by the dump.
+
+### How it was verified
+
+- Go (Windows host): `./internal/clonesnap` (settings differences, the texts, the methods), `./internal/httpapi` (roles, closed body, the method required, problem codes), `./internal/cli` (bodies, usage errors, coverage), `./internal/internalapi` (the table of kinds), `./internal/contract`, `./internal/task`; `go vet` and `gofmt` clean.
+- PostgreSQL-backed, **PG18 and PG19**: `TestIntegrationGoBackSwap` (properties follow the name, the kept state, the undo), `TestIntegrationGoBackCopy` (the copy under the closure, the snapshot stays, the count limit refuses copy and copyOpen and not swap), `TestIntegrationGoBackCopyOpen` (open during the copy, the write made during it is in the kept state, `sync_apply_in_use` by the registry and by an instance report), `TestIntegrationGoBackCopyOpenCancel`, `TestIntegrationGoBackRefusals`, `TestIntegrationGoBackFaults` (swap and copy, a failure of swap, carry and endstandby on group 2), `TestIntegrationGoBackRollsForwardAfterTheMark`, `TestIntegrationSwapKind` (one transaction by a hook, stamps, names, template, endstandby on a primary), `TestFactsSkipTheSchemaOfTheTableSnapshots`.
+- Web: `vue-tsc`, eslint, prettier clean; the full suite (131 files, 2310 tests) passes.
+- Mutants (PG18), all killed: the swap committed after the first statement, no stamp check in the swap, any template for a copy, `endstandby` on a primary, no carry, no method check, the consumed snapshot kept, no `syncApply` refusal, no count limit for copy, no revert of the swap (step and `OnFail` both), `copyOpen` not made open. One mutant ("swap not in a transaction" by running on the connection) is equivalent, because the connection has the transaction open; the hook test is what kills a real split.
+
+### Still open
+
+- Cluster tests owed (they wait for the coordinator): T12 and T28 on a cluster (a failover racing the swap, standbys: `endstandby` needs a real standby, the rename replay and that all of step 6 replays together), T13 with a kill of `kingresd`, T30 and T32 on standbys (replay time, ENOSPC at a standby, the commit latency under load, the two checkpoints), the real peer `/clone/step` call over certificates, and the `kingres_shard` 0.10 to 0.11 update on a multi-node cluster.
+- Phase 20's `giveWayKinds`, `ActiveFor` and `preloadHazardKinds` additions wait for the merge of phase 20; the kind to list there is `database.snapshot.revert` (a closing kind). The warm policies are not re-bound by a going back until then.
+- Reconcile of the table snapshots of the database (rows rebuilt from what the database holds) comes with step 12; the invalidations of the caches that name the database or its oid (T12) are not found yet; the lists of tables filtering `kingres_snapshot` come with step 12.
+- The CLI prints one question that names the loss; the method-specific text of 13.5 is in the plan (`go-back plan`), not repeated by `go-back`.
+- Step 8 items still open: `snapshotSpaceHigh`, `snapshotKeptStateOld`, the sentence of `diskSpaceLow` that names snapshots, the metrics of 22, `ApplyRoleDrop` naming the snapshots that hold a role, the console view "Orphan snapshots", the audit detail of snapshot operations.
+- Steps 10 to 16 of the build order.
+
+### Core patches
+
+None.
+
+---
 ## 2026-12-02 (branch p23-impl): phase 23, step 8: snapshots of a database, and two open items of step 7
 
 Not landed (the branch waits for the release gate and for phase 22). Build-order step 8 of design section 27 is built except what "Still open" lists; the cluster tests T11 and T25 and the others of the list below are owed.

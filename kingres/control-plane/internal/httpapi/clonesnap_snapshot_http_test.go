@@ -178,3 +178,83 @@ func TestDatabaseSnapshotsMatchTheContractAndTheRoles(t *testing.T) {
 		t.Errorf("a delete without the confirmation: %d", w.Code)
 	}
 }
+
+func (f *fakeCloneSnapshot) DatabaseSnapshotGoBackPlan(_ context.Context, db string, id int64) (api.GoBackPlan, error) {
+	f.snapArgs = []string{"gobackplan", db, strconv.FormatInt(id, 10)}
+	if f.snapFail != nil {
+		return api.GoBackPlan{}, f.snapFail
+	}
+	now := time.Now()
+	m := func(name string) api.GoBackMethodPlan {
+		return api.GoBackMethodPlan{Method: name, Available: true, Refusals: []api.GoBackNote{}, SnapshotAfter: "kept", Text: "text of " + name, ClosureAt: now}
+	}
+	swap := m("swap")
+	swap.SnapshotAfter = "consumed"
+	return api.GoBackPlan{Snapshot: fakeSnapshot(id), TakenAt: &now, AgeSeconds: 60, Checks: []api.GoBackCheck{{Code: "topology_changed", OK: true, Detail: "as it was"}},
+		KeptAs: api.GoBackPlanKept{Label: "before going back to before-release"}, Methods: []api.GoBackMethodPlan{swap, m("copy"), m("copyOpen")},
+		Lost: []string{"every write since"}, LogicalSlots: []string{}, Warnings: []api.GoBackNote{}}, nil
+}
+
+func (f *fakeCloneSnapshot) RevertDatabaseToSnapshot(_ context.Context, req clonesnap.GoBackRequest, actor string) (task.Task, error) {
+	f.goBack, f.snapArgs = &req, []string{"goback", req.Database, strconv.FormatInt(req.Snapshot, 10), actor}
+	if f.snapFail != nil {
+		return task.Task{}, f.snapFail
+	}
+	t := fakeTask("database.snapshot.revert")
+	t.SubjectType, t.SubjectID = "database", req.Database
+	return t, nil
+}
+
+// Going back: the plan needs ops, the request admin; the body is closed and carries the method, which has no default; the path, the body and the actor reach the service, the
+// plan matches the schema, and the refusals of the service keep their codes (design 13, 17).
+func TestDatabaseSnapshotGoBackMatchesTheContractAndTheRoles(t *testing.T) {
+	fake := &fakeCloneSnapshot{cur: clonesnap.Default()}
+	e := newEnv(t, func(d *Deps) { d.CloneSnapshot = fake })
+	e.initialize()
+	chk := newSchemaChecker(t)
+	admin, ops, ro := e.token(auth.RoleAdmin), e.token(auth.RoleOps), e.token(auth.RoleReadonly)
+	base := "/api/v1/databases/sales/snapshots/7"
+	if w := e.do(req{method: "GET", path: base + "/go-back-plan", bearer: ro}); w.Code != 403 {
+		t.Errorf("the plan as readonly: %d", w.Code)
+	}
+	for name, tok := range map[string]string{"ops": ops, "readonly": ro} {
+		if w := e.do(req{method: "POST", path: base + "/go-back", bearer: tok, body: `{"method":"swap","confirm":"sales"}`}); w.Code != 403 {
+			t.Errorf("going back as %s: %d", name, w.Code)
+		}
+	}
+	if fake.snapArgs != nil {
+		t.Fatalf("a refused request reached the service: %v", fake.snapArgs)
+	}
+	w := e.do(req{method: "GET", path: base + "/go-back-plan", bearer: ops})
+	if w.Code != 200 || strings.Join(fake.snapArgs, "|") != "gobackplan|sales|7" {
+		t.Fatalf("getDatabaseSnapshotGoBackPlan: %d %s %v", w.Code, w.Body.String(), fake.snapArgs)
+	}
+	if err := chk.validateResponse("getDatabaseSnapshotGoBackPlan", "200", w.Body.Bytes()); err != nil {
+		t.Errorf("the plan does not match the contract: %v\n%s", err, w.Body.String())
+	}
+	if w := e.do(req{method: "POST", path: base + "/go-back", bearer: admin, body: `{"method":"swap","confirm":"sales","bogus":1}`}); w.Code != 400 {
+		t.Errorf("an unknown member: %d", w.Code)
+	}
+	w = e.do(req{method: "POST", path: base + "/go-back", bearer: admin, body: `{"method":"copyOpen","confirm":"sales","acknowledge":["logicalSlotsLeft"]}`})
+	if w.Code != 202 || w.Header().Get("Location") == "" || !strings.Contains(w.Body.String(), "database.snapshot.revert") {
+		t.Fatalf("revertDatabaseToSnapshot: %d %s", w.Code, w.Body.String())
+	}
+	if r := fake.goBack; r == nil || r.Database != "sales" || r.Snapshot != 7 || r.Method != "copyOpen" || r.Confirm != "sales" || len(r.Acknowledge) != 1 || fake.snapArgs[3] == "" {
+		t.Errorf("the request that reached the service: %+v %v", r, fake.snapArgs)
+	}
+	// A body without the method is refused by the handler: the contract requires it and no default exists.
+	fake.goBack = nil
+	if w := e.do(req{method: "POST", path: base + "/go-back", bearer: admin, body: `{"confirm":"sales"}`}); w.Code != 400 {
+		t.Errorf("a body without the required method: %d", w.Code)
+	}
+	for _, id := range []string{"getDatabaseSnapshotGoBackPlan", "revertDatabaseToSnapshot"} {
+		if !forwardsToLeader(operationOf(t, id)) {
+			t.Errorf("%s is not run by the leader", id)
+		}
+	}
+	for code, st := range map[problem.Code]int{problem.CloneSnapshotDisabled: 403, problem.TopologyChanged: 409, problem.SettingsChanged: 409, problem.SyncApplyInUse: 409, problem.LedgerInUse: 409,
+		problem.LogicalSlotsPresent: 409, problem.SnapshotNotReady: 409, problem.NotFound: 404, problem.ValidationFailed: 400} {
+		fake.snapFail = problem.New(code, "refused")
+		wantProblem(t, e.do(req{method: "POST", path: base + "/go-back", bearer: admin, body: `{"method":"swap","confirm":"sales"}`}), st, string(code))
+	}
+}

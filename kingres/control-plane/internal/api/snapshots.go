@@ -57,3 +57,58 @@ type DatabaseSnapshotList struct {
 	Items  []DatabaseSnapshot     `json:"items"`
 	Limits DatabaseSnapshotLimits `json:"limits"`
 }
+
+// GoBackCheck is one check of the going back (13.2) with its result.
+type GoBackCheck struct {
+	Code   string `json:"code"`
+	OK     bool   `json:"ok"`
+	Detail string `json:"detail"`
+}
+
+// GoBackNote is a refusal or a warning of one method.
+type GoBackNote struct {
+	Code   string `json:"code"`
+	Detail string `json:"detail"`
+}
+
+// GoBackMethodPlan is what one method costs on this cluster now (13.1).
+type GoBackMethodPlan struct {
+	Method    string       `json:"method"`
+	Available bool         `json:"available"`
+	Refusals  []GoBackNote `json:"refusals"`
+	// ExtraBytesPerServer is the disk the method adds on every server (the kept state, and the copy for copy and copyOpen); ExtraSnapshots the snapshots it adds to the count.
+	ExtraBytesPerServer    int64 `json:"extraBytesPerServer"`
+	ExtraSnapshots         int   `json:"extraSnapshots"`
+	EstimatedCopySeconds   int64 `json:"estimatedCopySeconds"`
+	EstimatedClosedSeconds int64 `json:"estimatedClosedSeconds"`
+	ClosureAt              Time  `json:"closureAt"`
+	// SnapshotAfter is consumed (swap) or kept (copy, copyOpen).
+	SnapshotAfter string `json:"snapshotAfter"`
+	// Text is the confirmation text of 13.5 item 0 for the method.
+	Text string `json:"text"`
+}
+
+// GoBackPlanKept says how the state before the going back is kept: it never expires by itself (C-j).
+type GoBackPlanKept struct {
+	Label     string `json:"label"`
+	ExpiresAt *Time  `json:"expiresAt"`
+}
+
+// GoBackPlanEnded says what the going back ends.
+type GoBackPlanEnded struct {
+	Sessions int `json:"sessions"`
+}
+
+// GoBackPlan is the answer of getDatabaseSnapshotGoBackPlan (17.2): the checks of 13.2, the three methods side by side, and what is lost.
+type GoBackPlan struct {
+	Snapshot     DatabaseSnapshot   `json:"snapshot"`
+	TakenAt      *Time              `json:"takenAt"`
+	AgeSeconds   int64              `json:"ageSeconds"`
+	Checks       []GoBackCheck      `json:"checks"`
+	WillBeEnded  GoBackPlanEnded    `json:"willBeEnded"`
+	KeptAs       GoBackPlanKept     `json:"keptAs"`
+	Methods      []GoBackMethodPlan `json:"methods"`
+	Lost         []string           `json:"lost"`
+	LogicalSlots []string           `json:"logicalSlots"`
+	Warnings     []GoBackNote       `json:"warnings"`
+}

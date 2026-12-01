@@ -37,6 +37,8 @@ type ArgSpec struct {
 	Query string
 	// AlsoQuery repeats the value as this query parameter (the confirmation of a drop).
 	AlsoQuery string
+	// AlsoBody repeats the value as this body member (the typed confirmation of a going back).
+	AlsoBody string
 	// Kind is set for the compound references.
 	Kind ArgKind
 	// Optional arguments may be left out.
@@ -49,7 +51,7 @@ type FlagSpec struct {
 	// Query is the query parameter the flag fills, or Body the dotted body member.
 	Query, Body string
 	// Kind is "string", "int", "float", "bool", "list" (comma separated or repeated),
-	// "intlist", "nstring" (a string; the word none is JSON null) or "json" (the value is a JSON document or @file).
+	// "intlist", "nstring" (a string; the word none is JSON null), "gobackmethod" (swap, copy or copy-open, which the request spells copyOpen) or "json" (the value is a JSON document or @file).
 	Kind string
 	Help string
 	// Required flags must be given.
@@ -131,6 +133,10 @@ func (f *fval) Set(s string) error {
 				return fmt.Errorf("%q is not a list of integers", s)
 			}
 		}
+	case "gobackmethod":
+		if s != "swap" && s != "copy" && s != "copy-open" && s != "copyOpen" {
+			return fmt.Errorf("%q is not swap, copy or copy-open", s)
+		}
 	}
 	f.set = true
 	if f.kind == "list" || f.kind == "intlist" {
@@ -174,6 +180,11 @@ func (f *fval) value(stdin io.Reader) (any, error) {
 	case "nstring":
 		if s == "none" {
 			return nil, nil
+		}
+		return s, nil
+	case "gobackmethod":
+		if s == "copy-open" {
+			return "copyOpen", nil
 		}
 		return s, nil
 	case "json":
@@ -268,6 +279,9 @@ func (s Spec) request(args []string, vals map[string]*fval, data string, stdin i
 		v := args[i]
 		if a.AlsoQuery != "" {
 			req.Query.Set(a.AlsoQuery, v)
+		}
+		if a.AlsoBody != "" {
+			setPath(body, a.AlsoBody, v)
 		}
 		switch {
 		case a.Kind == ArgDatabase:

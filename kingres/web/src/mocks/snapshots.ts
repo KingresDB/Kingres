@@ -185,8 +185,189 @@ function remove(c: Ctx): ReturnType<typeof accepted> {
   )
 }
 
+const GOBACK_STEPS = [
+  'Check the request',
+  'Copy the snapshot while the database is open',
+  'Check the open copy',
+  'Record the closure',
+  'Close the door',
+  'Wait for quiet',
+  'Copy the database',
+  'Check the copy',
+  'Verify',
+  'Swap the names',
+  'Carry the properties',
+  'End the sessions on the standbys',
+  'Check the catalog',
+  'Open the database',
+  'Finish',
+]
+
+type GoBackMethod = 'swap' | 'copy' | 'copyOpen'
+const METHODS: GoBackMethod[] = ['swap', 'copy', 'copyOpen']
+
+/** What each method costs: the same numbers the server's plan shows, from the sizes of the snapshot. */
+function goBackPlan(c: Ctx): S['GoBackPlan'] {
+  const settings = cloneSnapshotOf(c.s)
+  if (!settings.databaseSnapshots.enabled)
+    throw problem(
+      'clone_snapshot_disabled',
+      'Snapshots of databases are turned off (Settings, Clone and snapshots).',
+    )
+  const snap = snapshotOr404(c)
+  const db = snap.databaseName
+  const limits = limitsOf(c.s, db)
+  const syncApply = c.s.databases.filter((d) => d.info.replication.durability === 'syncApply')
+  const checks: S['GoBackCheck'][] = [
+    {
+      code: 'snapshot_not_ready',
+      ok: snap.state === 'ready',
+      detail:
+        snap.state === 'ready'
+          ? 'the snapshot exists on every group'
+          : `the snapshot is ${snap.state}`,
+    },
+    {
+      code: 'topology_changed',
+      ok: !snap.cannotGoBackBecause.includes('topology_changed'),
+      detail: 'the cluster is as it was when the snapshot was taken',
+    },
+    {
+      code: 'settings_changed',
+      ok: true,
+      detail: 'the settings and the extensions are as they were',
+    },
+    { code: 'ledger_in_use', ok: true, detail: 'no ledger extension' },
+    { code: 'logical_slots_present', ok: true, detail: 'no logical slot or subscription' },
+    {
+      code: 'database_closed',
+      ok: !(c.s.closedDatabases ?? []).includes(db),
+      detail: 'the database is open',
+    },
+    { code: 'source_busy', ok: true, detail: 'no failover, switchover or layout task' },
+  ]
+  const live = c.s.databases.find((d) => d.info.name === db)?.info.stats.sizeBytes || 720 * MiB
+  const took = snap.takenAt ? Date.parse(snap.takenAt) : Date.now()
+  const now = Date.now()
+  const methods: S['GoBackMethodPlan'][] = METHODS.map((m) => {
+    const refusals: S['GoBackNote'][] = []
+    if (m !== 'swap' && limits.count >= limits.maxPerDatabase)
+      refusals.push({
+        code: 'snapshot_limit',
+        detail: `the database holds ${limits.count} snapshots and databaseSnapshots.maxPerDatabase is ${limits.maxPerDatabase}: delete one first`,
+      })
+    if (m === 'copyOpen' && syncApply.length > 0)
+      refusals.push({
+        code: 'sync_apply_in_use',
+        detail: `the copy while the database is open is refused when anything uses syncApply: ${syncApply.map((d) => d.info.name).join(', ')}`,
+      })
+    const copySeconds = m === 'swap' ? 0 : 30
+    const closed = m === 'copy' ? 38 : 8
+    return {
+      method: m,
+      available: refusals.length === 0 && checks.every((x) => x.ok),
+      refusals,
+      extraBytesPerServer:
+        m === 'swap' ? 0 : live + snap.totalBytes / Math.max(snap.sizes.length, 1),
+      extraSnapshots: m === 'swap' ? 0 : 1,
+      estimatedCopySeconds: copySeconds,
+      estimatedClosedSeconds: closed,
+      closureAt: new Date(now + (m === 'copyOpen' ? copySeconds : 0) * 1000).toISOString(),
+      snapshotAfter: m === 'swap' ? 'consumed' : 'kept',
+      text:
+        m === 'swap'
+          ? `Snapshot #${snap.id} becomes the live database and is no longer a snapshot; nothing is copied; the database is closed for about ${closed} seconds from the moment you confirm.`
+          : m === 'copy'
+            ? `A full copy of snapshot #${snap.id} becomes the live database; the snapshot stays; the database is closed from the moment you confirm for about ${copySeconds} seconds while the copy is made.`
+            : `A full copy of snapshot #${snap.id} is made while the database stays in use, for about ${copySeconds} seconds, then the database goes back at a closure of a few seconds; everything written until then is dropped as well. While the copy runs commits can be slower and replicas read stale data.`,
+    }
+  })
+  return {
+    snapshot: snap,
+    takenAt: snap.takenAt,
+    ageSeconds: Math.max(0, Math.round((now - took) / 1000)),
+    checks,
+    willBeEnded: { sessions: 3 },
+    keptAs: {
+      label: `before going back to ${snap.label || `#${snap.id}`}`.slice(0, 80),
+      expiresAt: null,
+    },
+    methods,
+    lost: [
+      'Every write since the snapshot disappears from the database. It is kept in the snapshot before going back, which does not expire by itself.',
+      'Sequences go back with the data.',
+      'Every session on every server is ended.',
+    ],
+    logicalSlots: [],
+    warnings: [],
+  }
+}
+
+function goBack(c: Ctx): ReturnType<typeof accepted> {
+  const plan = goBackPlan(c)
+  const snap = plan.snapshot
+  const db = snap.databaseName
+  const b = (c.body ?? {}) as Partial<S['GoBackRequest']>
+  const bad: { field: string; message: string; code: string }[] = []
+  if (!b.method || !METHODS.includes(b.method as GoBackMethod))
+    bad.push({
+      field: '/method',
+      message: 'must be swap, copy or copyOpen: there is no default',
+      code: 'required',
+    })
+  if (b.confirm !== db)
+    bad.push({
+      field: '/confirm',
+      message: 'must be the exact name of the database',
+      code: 'invalid',
+    })
+  if (bad.length) throw validationFailed(bad)
+  const failed = plan.checks.find((x) => !x.ok)
+  if (failed) throw problem(failed.code, failed.detail)
+  const chosen = plan.methods.find((m) => m.method === b.method)!
+  const refusal = chosen.refusals[0]
+  if (refusal) throw problem(refusal.code as never, refusal.detail)
+  const id = (c.s.nextSnapshotId ??= 1)
+  c.s.nextSnapshotId = id + 1
+  const keptBytes = c.s.databases.find((d) => d.info.name === db)?.info.stats.sizeBytes || 720 * MiB
+  return accepted(
+    createTask(c.s, {
+      kind: 'database.snapshot.revert',
+      subject: { type: 'database', id: db },
+      steps: GOBACK_STEPS,
+      apply: () => {
+        const now = new Date().toISOString()
+        const list = snapshotsOf(c.s, db)
+        // The snapshot that went live is consumed by swap; copy and copyOpen leave it.
+        const rest = b.method === 'swap' ? list.filter((x) => x.id !== snap.id) : list
+        c.s.databaseSnapshots![db] = [
+          {
+            ...snap,
+            id,
+            label: plan.keptAs.label,
+            note: `The state of the database before it went back to snapshot ${snap.id}.`,
+            kind: 'beforeGoBack',
+            state: 'ready',
+            takenAt: now,
+            takenBy: c.s.session?.username ?? 'system',
+            expiresAt: null,
+            closedMilliseconds: 6000,
+            taskId: null,
+            totalBytes: keptBytes * Math.max(snap.sizes.length, 1),
+            sizes: snap.sizes.map((s) => ({ ...s, bytes: keptBytes })),
+            createdAt: now,
+          },
+          ...rest,
+        ]
+      },
+    }),
+  )
+}
+
 export function snapshotHandlers(): Partial<Record<OperationId, Handler>> {
   return {
+    getDatabaseSnapshotGoBackPlan: (c) => ok(goBackPlan(c)),
+    revertDatabaseToSnapshot: (c) => goBack(c),
     listDatabaseSnapshots: (c) => ok(list(c)),
     getDatabaseSnapshot: (c) => ok(snapshotOr404(c)),
     createDatabaseSnapshot: (c) => create(c),

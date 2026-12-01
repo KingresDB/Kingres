@@ -4,7 +4,7 @@
 // The Snapshots tab of a database (phase 23, contract 0.43.0, design section 20): the snapshots of the database with their age, expiry and size, the space meter
 // against the two limits, "Take a snapshot" (the same plan and the same confirmation of the closure as a clone), a change of the label, the note and the expiry (empty
 // by default: nothing expires unless an administrator gives a date) and the delete. A snapshot is kept on the same servers: it is not a backup, and the tab says so.
-// Going back to a snapshot is a later step of the phase and has no button here yet.
+// Going back to a snapshot (design 13): the plan shows the three methods side by side, none is preselected, and the typed name of the database confirms it.
 import { computed, ref } from 'vue'
 import { useMutation, useQueryClient } from '@tanstack/vue-query'
 import { RouterLink } from 'vue-router'
@@ -18,7 +18,7 @@ import ConfirmDialog from '../ConfirmDialog.vue'
 import { endpoints } from '@/api/endpoints'
 import { keys, useCloneSnapshotSettings, useDatabaseSnapshots } from '@/api/queries'
 import { formatAgo, formatBytes, formatDateTime, formatNumber } from '@/lib/format'
-import type { ClonePlan, DatabaseSnapshot } from '@/api/types'
+import type { ClonePlan, DatabaseSnapshot, GoBackMethodPlan } from '@/api/types'
 
 const props = defineProps<{ name: string }>()
 
@@ -104,6 +104,44 @@ const stateText = (s: string): string =>
     deleting: 'Being deleted',
     incomplete: 'Incomplete',
   })[s] ?? s
+
+// Going back to a snapshot: the plan (the checks, what is lost, the three methods), the method chosen at every going back (none is preselected), and the typed name.
+const goingBack = ref<DatabaseSnapshot | null>(null)
+const method = ref<GoBackMethodPlan['method'] | ''>('')
+const typedName = ref('')
+const goPlan = useMutation({
+  mutationFn: (s: DatabaseSnapshot) => endpoints.getDatabaseSnapshotGoBackPlan(props.name, s.id),
+})
+function startGoBack(s: DatabaseSnapshot): void {
+  goingBack.value = s
+  method.value = ''
+  typedName.value = ''
+  goRun.reset()
+  goPlan.mutate(s)
+}
+const failedChecks = computed(() => goPlan.data.value?.checks.filter((c) => !c.ok) ?? [])
+const chosen = computed(() => goPlan.data.value?.methods.find((m) => m.method === method.value))
+const canGoBack = computed(
+  () =>
+    chosen.value?.available === true &&
+    failedChecks.value.length === 0 &&
+    typedName.value === props.name,
+)
+const goRun = useMutation({
+  mutationFn: () =>
+    endpoints.revertDatabaseToSnapshot(props.name, goingBack.value!.id, {
+      method: method.value as GoBackMethodPlan['method'],
+      confirm: typedName.value,
+    }),
+  onSuccess: refresh,
+})
+const methodTitle = (m: string): string =>
+  ({
+    swap: 'Swap names, keep the old state',
+    copy: 'Copy the snapshot into place (the database is closed for the copy)',
+    copyOpen: 'Copy while the database is open, then a short closure',
+  })[m] ?? m
+
 const spacePercent = computed(() =>
   limits.value && limits.value.maxPerDatabase > 0
     ? Math.round((limits.value.count / limits.value.maxPerDatabase) * 100)
@@ -158,12 +196,29 @@ const spacePercent = computed(() =>
               <th scope="row">
                 #{{ s.id }} <SafeName :value="s.label || '(no label)'" kind="text" :max="80" />
               </th>
-              <td>{{ s.kind === 'beforeGoBack' ? 'Kept before a going back' : 'Manual' }}</td>
+              <td>
+                {{ s.kind === 'beforeGoBack' ? 'Kept before a going back' : 'Manual' }}
+                <span
+                  v-if="s.kind === 'beforeGoBack'"
+                  class="muted"
+                  :data-testid="`snapshot-kept-${s.id}`"
+                  >kept since {{ formatDateTime(s.takenAt) }}, {{ formatBytes(s.totalBytes) }} on
+                  every server, until it is deleted</span
+                >
+              </td>
               <td>{{ stateText(s.state) }}</td>
               <td :title="formatDateTime(s.takenAt)">{{ formatAgo(s.takenAt) }}</td>
               <td>{{ s.expiresAt ? formatDateTime(s.expiresAt) : 'Never' }}</td>
               <td class="num">{{ formatBytes(s.totalBytes) }}</td>
               <td class="row">
+                <GateButton
+                  v-if="s.state === 'ready'"
+                  op="revertDatabaseToSnapshot"
+                  small
+                  :data-testid="`snapshot-goback-${s.id}`"
+                  @click="startGoBack(s)"
+                  >Go back to this</GateButton
+                >
                 <GateButton
                   op="updateDatabaseSnapshot"
                   small
@@ -184,6 +239,93 @@ const spacePercent = computed(() =>
           </tbody>
         </table>
       </TableWrap>
+      <section v-if="goingBack" class="stack" data-testid="goback" aria-labelledby="goback-h">
+        <h3 id="goback-h">Go back to snapshot #{{ goingBack.id }}</h3>
+        <p v-if="goPlan.isPending.value" class="muted" role="status">Asking the servers</p>
+        <ProblemNotice v-if="goPlan.error.value" :error="goPlan.error.value" />
+        <template v-if="goPlan.data.value">
+          <ul v-if="failedChecks.length" class="stack" data-testid="goback-refusals">
+            <li v-for="c in failedChecks" :key="c.code" class="notice tone-danger">
+              <strong>{{ c.code }}</strong>:
+              <SafeName :value="c.detail" kind="text" :max="400" multiline />
+            </li>
+          </ul>
+          <fieldset class="stack" data-testid="goback-methods">
+            <legend>How should the snapshot become the database? Choose one.</legend>
+            <label
+              v-for="m in goPlan.data.value.methods"
+              :key="m.method"
+              class="stack"
+              :data-testid="`goback-method-${m.method}`"
+            >
+              <span class="row">
+                <input
+                  v-model="method"
+                  type="radio"
+                  name="goback-method"
+                  :value="m.method"
+                  :disabled="!m.available"
+                />
+                <strong>{{ methodTitle(m.method) }}</strong>
+              </span>
+              <span class="muted">
+                Extra disk on every server: {{ formatBytes(m.extraBytesPerServer) }}; snapshots
+                added: {{ m.extraSnapshots }}; closed for about
+                {{ minutes(m.estimatedClosedSeconds) }}; the snapshot is {{ m.snapshotAfter }}
+                afterwards.
+              </span>
+              <span
+                v-for="r in m.refusals"
+                :key="r.code"
+                class="notice tone-danger"
+                :data-testid="`goback-refusal-${m.method}-${r.code}`"
+              >
+                <strong>{{ r.code }}</strong>:
+                <SafeName :value="r.detail" kind="text" :max="400" multiline />
+              </span>
+            </label>
+          </fieldset>
+          <div v-if="chosen" class="stack" data-testid="goback-confirm">
+            <p class="notice tone-warn" role="note" data-testid="goback-text">{{ chosen.text }}</p>
+            <ul class="stack" data-testid="goback-lost">
+              <li v-for="(l, i) in goPlan.data.value.lost" :key="i">{{ l }}</li>
+            </ul>
+            <p class="muted">
+              The state before is kept as the snapshot "{{ goPlan.data.value.keptAs.label }}". It
+              does not expire by itself; it stays on every server until you delete it.
+            </p>
+            <FormField v-slot="slot" label="Type the name of the database to confirm">
+              <input
+                v-bind="slot"
+                v-model="typedName"
+                class="input"
+                autocomplete="off"
+                data-testid="goback-name"
+              />
+            </FormField>
+            <div class="row">
+              <GateButton
+                op="revertDatabaseToSnapshot"
+                variant="danger"
+                :disabled="!canGoBack || goRun.isPending.value"
+                data-testid="goback-start"
+                @click="goRun.mutate()"
+                >Go back</GateButton
+              >
+              <button type="button" class="btn" @click="goingBack = null">Cancel</button>
+            </div>
+            <ProblemNotice v-if="goRun.error.value" :error="goRun.error.value" />
+            <p
+              v-else-if="goRun.data.value"
+              class="notice tone-ok"
+              role="status"
+              data-testid="goback-started"
+            >
+              Going back is running as a task.
+            </p>
+          </div>
+        </template>
+      </section>
       <form
         v-if="editing"
         class="stack"

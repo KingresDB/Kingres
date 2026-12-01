@@ -206,3 +206,30 @@ func TestFactsIgnoreTheSearchPathOfTheDatabase(t *testing.T) {
 		t.Errorf("tables: %+v", f.Tables)
 	}
 }
+
+// The table snapshots of phase 23 live in the schema kingres_snapshot of the user's database: the export does not see them (design 14.2, step 9 of the build order).
+func TestFactsSkipTheSchemaOfTheTableSnapshots(t *testing.T) {
+	if !pgtest.Available() {
+		t.Skip("KINGRES_PG_BIN is not set; skipping the PostgreSQL integration test")
+	}
+	in := pgtest.Start(t, nil)
+	ctx := context.Background()
+	if _, err := in.Connect(t, "postgres").Exec(ctx, "create database dbx_snap"); err != nil {
+		t.Fatal(err)
+	}
+	d := in.Connect(t, "dbx_snap")
+	for _, q := range []string{
+		"create table public.t (id int primary key)",
+		"create schema kingres_snapshot",
+		"create table kingres_snapshot.t1_abc (id int primary key)",
+		"create sequence kingres_snapshot.s1",
+	} {
+		if _, err := d.Exec(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	f := pgFacts(t, in.Connect(t, "dbx_snap"))
+	if len(f.Tables) != 1 || f.Tables[0].Name != "t" {
+		t.Errorf("the export sees the table snapshots: %+v", f.Tables)
+	}
+}

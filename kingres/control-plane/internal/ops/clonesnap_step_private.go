@@ -64,6 +64,8 @@ func (o *Ops) stepCloneKinds(ctx context.Context, c *pgx.Conn, req clonesnap.Ste
 		return o.stepCatalog(ctx, req)
 	case clonesnap.StepProps:
 		return o.stepProps(ctx, c, req)
+	case clonesnap.StepSwap:
+		return o.stepSwap(ctx, c, req)
 	}
 	return clonesnap.StepResult{}, fmt.Errorf("%w: unknown kind", ErrCloneStep)
 }
@@ -92,6 +94,20 @@ func (o *Ops) stepCopy(ctx context.Context, c *pgx.Conn, req clonesnap.StepReque
 	}
 	if p.WaitSeconds < 0 || p.WaitSeconds > 3600 {
 		return clonesnap.StepResult{}, fmt.Errorf("%w: the wait is not valid", ErrCloneStep)
+	}
+	// A copy that takes a snapshot as its template (a going back by copy, 13.3) refuses any other source, so that a fenced call cannot copy a live database that is open; the
+	// copy is created closed.
+	if p.FromSnapshot {
+		if err := snapshotTemplateName(req.Database); err != nil {
+			return clonesnap.StepResult{}, err
+		}
+		st, err := databaseStateOf(ctx, c, req.Database)
+		if err != nil {
+			return clonesnap.StepResult{}, err
+		}
+		if !st.Exists || st.Comment != importdb.Marker(req.Database) || !st.ServiceOwned {
+			return clonesnap.StepResult{}, errors.New("the template is not a snapshot of this cluster")
+		}
 	}
 	marker := importdb.Marker(p.Private)
 	if st, err := databaseStateOf(ctx, c, p.Private); err != nil {
@@ -126,7 +142,7 @@ func (o *Ops) stepCopy(ctx context.Context, c *pgx.Conn, req clonesnap.StepReque
 	deadline := time.Now().Add(time.Duration(p.WaitSeconds) * time.Second)
 	for {
 		create := stmt().Text("CREATE DATABASE").ID(dst).Text("TEMPLATE").ID(src).Text("STRATEGY").Text(sqlx.Fixed(strategy))
-		if strings.HasPrefix(p.Private, importdb.SnapshotPrefix) {
+		if p.FromSnapshot || strings.HasPrefix(p.Private, importdb.SnapshotPrefix) {
 			// A snapshot is hidden from the first instant: nobody may connect to it, the service role included (12.1, rule 8).
 			create = create.Text("ALLOW_CONNECTIONS false")
 		}
@@ -258,6 +274,9 @@ func (o *Ops) stepProps(ctx context.Context, c *pgx.Conn, req clonesnap.StepRequ
 	if pr == nil {
 		return clonesnap.StepResult{}, fmt.Errorf("%w: the properties are missing", ErrCloneStep)
 	}
+	if pr.Carry {
+		return o.stepCarry(ctx, c, req)
+	}
 	// The database is a private copy (the properties before the rename) or the database at its final name (the opening after it); either way it must carry the marker of
 	// the private name the task gives (Params.Private) and be owned by the service role, until it is opened.
 	if err := privateCopyName(req.Params.Private); err != nil {
@@ -388,8 +407,8 @@ func setOn(ctx context.Context, c *pgx.Conn, db sqlx.Ident, s clonesnap.Setting)
 
 // readProps reads the owner, the grants and the settings of 7.2 of a database (a part of the answer of inspect when Params.WithProps asks for it).
 func readProps(ctx context.Context, c *pgx.Conn, db string, r *clonesnap.StepResult) error {
-	if err := c.QueryRow(ctx, `SELECT pg_catalog.pg_get_userbyid(d.datdba)::pg_catalog.text, coalesce(pg_catalog.shobj_description(d.oid, 'pg_database'), '') = $2::pg_catalog.text
-		FROM pg_catalog.pg_database d WHERE d.datname = $1::pg_catalog.text::pg_catalog.name`, db, importdb.Marker(db)).Scan(&r.Owner, &r.Marked); err != nil {
+	if err := c.QueryRow(ctx, `SELECT pg_catalog.pg_get_userbyid(d.datdba)::pg_catalog.text, coalesce(pg_catalog.shobj_description(d.oid, 'pg_database'), '') = $2::pg_catalog.text, d.datacl IS NOT NULL
+		FROM pg_catalog.pg_database d WHERE d.datname = $1::pg_catalog.text::pg_catalog.name`, db, importdb.Marker(db)).Scan(&r.Owner, &r.Marked, &r.AclSet); err != nil {
 		return err
 	}
 	rows, err := c.Query(ctx, `SELECT CASE WHEN a.grantee = 0 THEN '' ELSE pg_catalog.pg_get_userbyid(a.grantee)::pg_catalog.text END, pg_catalog.array_agg(DISTINCT a.privilege_type::pg_catalog.text ORDER BY a.privilege_type::pg_catalog.text)

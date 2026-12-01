@@ -282,6 +282,7 @@ func (o *Ops) storageOfInstance(ctx, pctx context.Context, m *instance.Manager, 
 		return in, fmt.Errorf("instance %d: %w", li.ID, err)
 	}
 	in.DatabaseBytes, in.FileCopyMethodEffective, in.FileCopyMethodHasClone, in.TablespaceInUse, in.ReplayLagBytes = facts.Bytes, facts.Method, facts.HasClone, facts.Tablespace, facts.ReplayLag
+	in.RemoteApply = facts.RemoteApply
 
 	r, _ := o.probes.Get(dir, func() storageprobe.Result {
 		return storageprobe.Probe(pctx, dir, storageprobe.SampleBytes(storageprobe.MemoryBytes()))
@@ -300,11 +301,12 @@ func (o *Ops) storageOfInstance(ctx, pctx context.Context, m *instance.Manager, 
 
 // databaseFacts is what the report reads from an instance of the database db.
 type databaseFacts struct {
-	Bytes      int64
-	Method     string
-	HasClone   bool
-	Tablespace bool
-	ReplayLag  int64
+	Bytes       int64
+	Method      string
+	HasClone    bool
+	Tablespace  bool
+	ReplayLag   int64
+	RemoteApply []string
 }
 
 // readDatabaseFacts reads, in the database postgres of an instance: the size of db (pg_database_size works on a standby too), the value of file_copy_method and whether this
@@ -320,8 +322,14 @@ func readDatabaseFacts(ctx context.Context, c interface {
 		coalesce((SELECT 'clone' = ANY(enumvals) FROM pg_settings WHERE name = 'file_copy_method'), false),
 		(SELECT count(*) FROM pg_tablespace t, LATERAL pg_tablespace_databases(t.oid) AS d(dboid)
 		  WHERE t.spcname NOT IN ('pg_default', 'pg_global') AND d.dboid = (SELECT oid FROM pg_database WHERE datname = $1)),
-		CASE WHEN pg_is_in_recovery() THEN coalesce(pg_wal_lsn_diff(pg_last_wal_receive_lsn(), pg_last_wal_replay_lsn()), 0)::bigint ELSE 0 END`, db).
-		Scan(&f.Bytes, &f.Method, &f.HasClone, &tablespaces, &f.ReplayLag)
+		CASE WHEN pg_is_in_recovery() THEN coalesce(pg_wal_lsn_diff(pg_last_wal_receive_lsn(), pg_last_wal_replay_lsn()), 0)::bigint ELSE 0 END,
+		coalesce((SELECT pg_catalog.array_agg(x ORDER BY x) FROM (
+			SELECT 'the setting of the instance'::text AS x WHERE pg_catalog.current_setting('synchronous_commit') = 'remote_apply'
+			UNION ALL
+			SELECT (CASE WHEN s.setdatabase = 0 THEN 'every database' ELSE 'database ' || coalesce(d.datname::text, s.setdatabase::text) END) || (CASE WHEN s.setrole = 0 THEN '' ELSE ', role ' || coalesce(r.rolname::text, s.setrole::text) END)
+			  FROM pg_catalog.pg_db_role_setting s LEFT JOIN pg_catalog.pg_database d ON d.oid = s.setdatabase LEFT JOIN pg_catalog.pg_roles r ON r.oid = s.setrole, LATERAL pg_catalog.unnest(s.setconfig) c(cfg)
+			 WHERE c.cfg = 'synchronous_commit=remote_apply') q), '{}'::text[])`, db).
+		Scan(&f.Bytes, &f.Method, &f.HasClone, &tablespaces, &f.ReplayLag, &f.RemoteApply)
 	if err != nil {
 		return f, err
 	}

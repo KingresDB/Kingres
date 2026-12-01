@@ -1292,6 +1292,58 @@ export interface paths {
         patch: operations["updateDatabaseSnapshot"];
         trace?: never;
     };
+    "/databases/{databaseName}/snapshots/{snapshotId}/go-back-plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Database name. */
+                databaseName: components["parameters"]["DatabaseName"];
+                /** @description Added in 0.43.0. The id of a snapshot of a database. */
+                snapshotId: components["parameters"]["SnapshotId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Plan going back to a snapshot of a database
+         * @description Added in 0.43.0 (phase 23). What going back to this snapshot would do, before anything is closed: the checks of the refusal list (`snapshot_not_ready`, `topology_changed`, `settings_changed`, `ledger_in_use`, `logical_slots_present`, `database_closed`, `source_busy`), what is lost, how the state before is kept (**it never expires by itself**), and the **three methods side by side with what each costs on this cluster now**: `swap` (the snapshot becomes the live database and is consumed; nothing is copied), `copy` (a copy of the snapshot is made while the database is closed; the snapshot stays) and `copyOpen` (the copy is made while the database stays in use, then a short closure; refused when any database uses `syncApply`). No method is preselected and the request has no default. Reads the storage report of every server (the probe is cached). 403 `clone_snapshot_disabled` while `databaseSnapshots.enabled` is off. 404 `not_found` for an unknown database or snapshot. Needs `kingres_ops`.
+         */
+        get: operations["getDatabaseSnapshotGoBackPlan"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/databases/{databaseName}/snapshots/{snapshotId}/go-back": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Database name. */
+                databaseName: components["parameters"]["DatabaseName"];
+                /** @description Added in 0.43.0. The id of a snapshot of a database. */
+                snapshotId: components["parameters"]["SnapshotId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Go back to a snapshot of a database
+         * @description Added in 0.43.0 (phase 23). **Replaces the live database under a closure**: the database that holds the name is renamed to a private name and kept as a snapshot of kind `beforeGoBack` (**it never expires by itself and stays on every server and standby until an administrator deletes it**), another database takes the name, its owner, grants, settings, comment and connection limit are those of the old one, and every write since the snapshot is gone from the database. `method` is **required, there is no default**: `swap` (the snapshot itself takes the name and is consumed), `copy` (a copy of the snapshot is made while the database is closed; the snapshot stays) or `copyOpen` (the copy is made while the database is open, then a closure of seconds; everything written until then is dropped as well). `confirm` must be the exact name of the database. `acknowledge` may carry `logicalSlotsLeft` when a logical slot or subscription ties the database. There is no flag that lets a ledger database through.
+         *     Starts the task `database.snapshot.revert` (subject type `database`, id the database name). The task can be cancelled until the database opens; after the commit mark a failure only goes forward (the task pauses as committed and `Resume` finishes it). Going back to the snapshot before going back undoes it.
+         *     403 `clone_snapshot_disabled`, 403 `forbidden`. 400 `validation_failed` (a missing or unknown method, a confirmation that is not the name). 409 `snapshot_not_ready`, `topology_changed`, `settings_changed`, `ledger_in_use`, `logical_slots_present`, `database_closed`, `source_busy`, `operation_in_progress`, `servers_mixed_versions`, and for `copy` and `copyOpen` `snapshot_limit`, `insufficient_disk`, `standby_replay_too_long`, and for `copyOpen` `sync_apply_in_use`. Needs `kingres_admin`.
+         */
+        post: operations["revertDatabaseToSnapshot"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/databases/{databaseName}/approximate-aggregates": {
         parameters: {
             query?: never;
@@ -7813,7 +7865,7 @@ export interface components {
          *     (section "Task kinds and subjects"). `standby.reconcile` is added in 0.7.0; the `ledger.key.*`, `ledger.bundle.create`, `ledger.epoch.start` and `ledger.upgrade` kinds in 0.11.0; `table.export` and `table.import` (subject `database/schema.table`) in 0.19.0; `database.export` (subject type `database`) and `archive.validate` (subject type `upload`) in 0.29.0. `extension.install`, `extension.update`, `extension.remove` (subject type `extension`, id `database/name`), `preload.update` and `preload.check` (subject type `cluster`, id `preload`) in 0.35.0.
          * @enum {string}
          */
-        TaskKind: "cluster.init" | "cluster.join" | "server.add" | "server.remove" | "server.failover" | "server.leave" | "instance.start" | "instance.stop" | "instance.restart" | "database.create" | "database.update" | "database.drop" | "table.distribute" | "rebalance" | "bucket.split" | "schema.distribute" | "schema.move" | "schema.undistribute" | "replication.restorePreferredPrimaries" | "ledger.verify" | "networkAccess.apply" | "replicate.apply" | "certificate.renew" | "certificate.revoke" | "standby.reconcile" | "config.apply" | "config.restart" | "ledger.key.create" | "ledger.key.rotate" | "ledger.key.retire" | "ledger.key.revoke" | "ledger.key.distribute" | "ledger.bundle.create" | "ledger.epoch.start" | "ledger.upgrade" | "table.undistribute" | "table.alter" | "table.partition" | "database.approximateAggregates" | "table.setStorage" | "partition.maintain" | "table.export" | "table.import" | "database.export" | "archive.validate" | "database.import" | "extension.install" | "extension.update" | "extension.remove" | "preload.update" | "preload.check" | "database.reopen" | "database.clone" | "database.snapshot.create" | "database.snapshot.delete";
+        TaskKind: "cluster.init" | "cluster.join" | "server.add" | "server.remove" | "server.failover" | "server.leave" | "instance.start" | "instance.stop" | "instance.restart" | "database.create" | "database.update" | "database.drop" | "table.distribute" | "rebalance" | "bucket.split" | "schema.distribute" | "schema.move" | "schema.undistribute" | "replication.restorePreferredPrimaries" | "ledger.verify" | "networkAccess.apply" | "replicate.apply" | "certificate.renew" | "certificate.revoke" | "standby.reconcile" | "config.apply" | "config.restart" | "ledger.key.create" | "ledger.key.rotate" | "ledger.key.retire" | "ledger.key.revoke" | "ledger.key.distribute" | "ledger.bundle.create" | "ledger.epoch.start" | "ledger.upgrade" | "table.undistribute" | "table.alter" | "table.partition" | "database.approximateAggregates" | "table.setStorage" | "partition.maintain" | "table.export" | "table.import" | "database.export" | "archive.validate" | "database.import" | "extension.install" | "extension.update" | "extension.remove" | "preload.update" | "preload.check" | "database.reopen" | "database.clone" | "database.snapshot.create" | "database.snapshot.delete" | "database.snapshot.revert";
         /** @description One step of a task. */
         TaskStep: {
             /** @description Step name. */
@@ -8615,7 +8667,7 @@ export interface components {
          *     From 0.34.0 also `releaseMapGroupHold` (written by the local command `kingresd -release-map-hold`, which ends the hold of the primary of the map group on the server of the old leader when no server can: source `cli`, actor `system`, resource type `shardGroup`, resource id `0`; `details` name the lost server, the server the command ran on and the operating system user; `outcome` is `failure` when the command was refused after it began). From 0.35.0 also `installDatabaseExtension`, `updateDatabaseExtension`, `removeDatabaseExtension`, `planDatabaseExtensionSwitch`, `setPreloadLibraries` , `checkPreloadLibraries` and `planPreloadLibraries`; the entry names the extension, the versions and the libraries and never a statement.
          * @enum {string}
          */
-        AuditAction: "login" | "logout" | "loginFailed" | "setupTokenRejected" | "initCluster" | "joinCluster" | "updateThisServerSettings" | "restartThisServerInstance" | "stopThisServerInstance" | "startThisServerInstance" | "leaveCluster" | "addServer" | "updateServer" | "removeServer" | "failoverServer" | "abandonMapGroupBootstrap" | "releaseMapGroupHold" | "autoFailover" | "createServerGroup" | "deleteServerGroup" | "createDatabase" | "updateDatabase" | "dropDatabase" | "distributeTable" | "enableTableLedger" | "restorePreferredPrimaries" | "startRebalance" | "stopRebalance" | "cancelTask" | "resumeTask" | "createRole" | "updateRole" | "deleteRole" | "setRoleMemberships" | "setRoleClusterRoles" | "createGrant" | "revokeGrants" | "applyGrantTemplate" | "replaceNetworkAccess" | "updateClusterSettings" | "generateLedgerDigest" | "startLedgerVerification" | "updateLedgerPublicationAudit" | "acknowledgeLedgerPublicationAlteration" | "runLedgerPublicationAudit" | "executeQuery" | "acknowledgeAlert" | "renewServerCertificates" | "revokeServerCertificates" | "certificateRenewed" | "certificateRenewalFailed" | "cancelStatement" | "leaseLost" | "leaseFenced" | "leaseAcquired" | "standbyCreated" | "standbyRemoved" | "standbyRebuilt" | "standbyInstanceStarted" | "standbyInstanceRemoved" | "standbyInstanceRebuilt" | "synchronousStandbyNamesChanged" | "replicationSlotDropped" | "applyConfigChange" | "revertConfigChange" | "restartPendingInstances" | "resetAutoFailoverCounter" | "failoverGroupStarted" | "failoverGroupPromoted" | "failoverGroupFailed" | "oldPrimaryRebuilt" | "updateLedgerSettings" | "createLedgerSigningKey" | "retireLedgerSigningKey" | "revokeLedgerSigningKey" | "createLedgerAnchorTarget" | "updateLedgerAnchorTarget" | "deleteLedgerAnchorTarget" | "testLedgerAnchorTarget" | "anchorLedgerNow" | "retryLedgerAnchor" | "createLedgerBundle" | "registerLedgerClientKey" | "revokeLedgerClientKey" | "setTableSignaturePolicy" | "upgradeLedgerExtension" | "acknowledgeLedgerDivergence" | "previewTableChange" | "undistributeTable" | "alterTableDistribution" | "createTablePartition" | "attachTablePartition" | "detachTablePartition" | "dropTablePartition" | "drainServer" | "splitBucket" | "previewBucketSplit" | "distributeSchema" | "undistributeSchema" | "moveSchema" | "configureApproximateAggregates" | "setTableStorage" | "setPartitionStorage" | "putPartitionPolicy" | "deletePartitionPolicy" | "runPartitionPolicy" | "exportTable" | "importTable" | "createDataUpload" | "deleteDataUpload" | "downloadDataExport" | "deleteDataExport" | "exportDatabase" | "validateDatabaseArchive" | "importDatabase" | "dataTransfer.completed" | "dataTransfer.purged" | "setCaEscrow" | "rotateCaEscrow" | "installDatabaseExtension" | "updateDatabaseExtension" | "removeDatabaseExtension" | "planDatabaseExtensionSwitch" | "setPreloadLibraries" | "checkPreloadLibraries" | "planPreloadLibraries" | "updateCloneSnapshotSettings" | "reopenDatabase" | "cloneDatabase" | "createDatabaseSnapshot" | "updateDatabaseSnapshot" | "deleteDatabaseSnapshot";
+        AuditAction: "login" | "logout" | "loginFailed" | "setupTokenRejected" | "initCluster" | "joinCluster" | "updateThisServerSettings" | "restartThisServerInstance" | "stopThisServerInstance" | "startThisServerInstance" | "leaveCluster" | "addServer" | "updateServer" | "removeServer" | "failoverServer" | "abandonMapGroupBootstrap" | "releaseMapGroupHold" | "autoFailover" | "createServerGroup" | "deleteServerGroup" | "createDatabase" | "updateDatabase" | "dropDatabase" | "distributeTable" | "enableTableLedger" | "restorePreferredPrimaries" | "startRebalance" | "stopRebalance" | "cancelTask" | "resumeTask" | "createRole" | "updateRole" | "deleteRole" | "setRoleMemberships" | "setRoleClusterRoles" | "createGrant" | "revokeGrants" | "applyGrantTemplate" | "replaceNetworkAccess" | "updateClusterSettings" | "generateLedgerDigest" | "startLedgerVerification" | "updateLedgerPublicationAudit" | "acknowledgeLedgerPublicationAlteration" | "runLedgerPublicationAudit" | "executeQuery" | "acknowledgeAlert" | "renewServerCertificates" | "revokeServerCertificates" | "certificateRenewed" | "certificateRenewalFailed" | "cancelStatement" | "leaseLost" | "leaseFenced" | "leaseAcquired" | "standbyCreated" | "standbyRemoved" | "standbyRebuilt" | "standbyInstanceStarted" | "standbyInstanceRemoved" | "standbyInstanceRebuilt" | "synchronousStandbyNamesChanged" | "replicationSlotDropped" | "applyConfigChange" | "revertConfigChange" | "restartPendingInstances" | "resetAutoFailoverCounter" | "failoverGroupStarted" | "failoverGroupPromoted" | "failoverGroupFailed" | "oldPrimaryRebuilt" | "updateLedgerSettings" | "createLedgerSigningKey" | "retireLedgerSigningKey" | "revokeLedgerSigningKey" | "createLedgerAnchorTarget" | "updateLedgerAnchorTarget" | "deleteLedgerAnchorTarget" | "testLedgerAnchorTarget" | "anchorLedgerNow" | "retryLedgerAnchor" | "createLedgerBundle" | "registerLedgerClientKey" | "revokeLedgerClientKey" | "setTableSignaturePolicy" | "upgradeLedgerExtension" | "acknowledgeLedgerDivergence" | "previewTableChange" | "undistributeTable" | "alterTableDistribution" | "createTablePartition" | "attachTablePartition" | "detachTablePartition" | "dropTablePartition" | "drainServer" | "splitBucket" | "previewBucketSplit" | "distributeSchema" | "undistributeSchema" | "moveSchema" | "configureApproximateAggregates" | "setTableStorage" | "setPartitionStorage" | "putPartitionPolicy" | "deletePartitionPolicy" | "runPartitionPolicy" | "exportTable" | "importTable" | "createDataUpload" | "deleteDataUpload" | "downloadDataExport" | "deleteDataExport" | "exportDatabase" | "validateDatabaseArchive" | "importDatabase" | "dataTransfer.completed" | "dataTransfer.purged" | "setCaEscrow" | "rotateCaEscrow" | "installDatabaseExtension" | "updateDatabaseExtension" | "removeDatabaseExtension" | "planDatabaseExtensionSwitch" | "setPreloadLibraries" | "checkPreloadLibraries" | "planPreloadLibraries" | "updateCloneSnapshotSettings" | "reopenDatabase" | "cloneDatabase" | "createDatabaseSnapshot" | "updateDatabaseSnapshot" | "deleteDatabaseSnapshot" | "revertDatabaseToSnapshot";
         /** @description The request of `cloneDatabase` (phase 23). Closed. */
         CloneDatabaseRequest: {
             /** @description The name of the new database. It must not start with `kingres_import_`, `kingres_clone_`, `kingres_snap_` or `kingres_transfer_`. */
@@ -8729,7 +8781,7 @@ export interface components {
             extensions?: string[];
             /** @description The checks that read the row and the topology; the plan of the going back makes the others. */
             canGoBack: boolean;
-            cannotGoBackBecause: ("snapshot_not_ready" | "topology_changed" | "server_unreachable")[];
+            cannotGoBackBecause: ("snapshot_not_ready" | "topology_changed" | "settings_changed" | "ledger_in_use" | "logical_slots_present" | "database_closed" | "source_busy" | "server_unreachable")[];
             /** Format: date-time */
             createdAt: string;
         };
@@ -8746,6 +8798,85 @@ export interface components {
         DatabaseSnapshotList: {
             items: components["schemas"]["DatabaseSnapshot"][];
             limits: components["schemas"]["DatabaseSnapshotLimits"];
+        };
+        /** @description The request of `revertDatabaseToSnapshot` (phase 23). Closed. `method` has no default. */
+        GoBackRequest: {
+            /**
+             * @description How the incoming database is made, chosen at every going back: `swap` renames and consumes the snapshot, `copy` copies it while the database is closed, `copyOpen` copies it while the database is open.
+             * @enum {string}
+             */
+            method: "swap" | "copy" | "copyOpen";
+            /** @description The exact name of the database. */
+            confirm: string;
+            /** @description Accept that a logical slot or a subscription stays attached to the old database, which is the snapshot kept before going back. */
+            acknowledge?: "logicalSlotsLeft"[];
+        };
+        /** @description One check of the refusal list of a going back with its result. */
+        GoBackCheck: {
+            /** @enum {string} */
+            code: "snapshot_not_ready" | "topology_changed" | "settings_changed" | "ledger_in_use" | "logical_slots_present" | "database_closed" | "source_busy";
+            ok: boolean;
+            detail: string;
+        };
+        /** @description A refusal or a warning of one method; `code` is a problem code of the refusals or a warning code of the plan. */
+        GoBackNote: {
+            code: string;
+            detail: string;
+        };
+        /** @description What one method costs on this cluster now. */
+        GoBackMethodPlan: {
+            /** @enum {string} */
+            method: "swap" | "copy" | "copyOpen";
+            /** @description True when no check and no refusal of the method applies. */
+            available: boolean;
+            refusals: components["schemas"]["GoBackNote"][];
+            /**
+             * Format: int64
+             * @description The disk the method adds on every server and standby: the kept state, and for `copy` and `copyOpen` the copy that becomes the live database.
+             */
+            extraBytesPerServer: number;
+            /** @description The snapshots the method adds to the count (the kept state; `swap` consumes the chosen one, so it adds none). */
+            extraSnapshots: number;
+            /** Format: int64 */
+            estimatedCopySeconds: number;
+            /**
+             * Format: int64
+             * @description How long the database is closed.
+             */
+            estimatedClosedSeconds: number;
+            /**
+             * Format: date-time
+             * @description When the closure is expected to start if the request is confirmed now.
+             */
+            closureAt: string;
+            /** @enum {string} */
+            snapshotAfter: "consumed" | "kept";
+            /** @description The confirmation text of the method (what it does */
+            text: string;
+        };
+        /** @description Added in 0.43.0. The answer of `getDatabaseSnapshotGoBackPlan`. */
+        GoBackPlan: {
+            snapshot: components["schemas"]["DatabaseSnapshot"];
+            /** Format: date-time */
+            takenAt: string | null;
+            /** Format: int64 */
+            ageSeconds: number;
+            checks: components["schemas"]["GoBackCheck"][];
+            willBeEnded: {
+                /** @description The sessions in the database now (every one is ended). */
+                sessions: number;
+            };
+            keptAs: {
+                label: string;
+                /** @description Always null: the state before going back never expires by itself. */
+                expiresAt: null;
+            };
+            /** @description The three methods in the order swap, copy, copyOpen; none is preselected. */
+            methods: components["schemas"]["GoBackMethodPlan"][];
+            /** @description What is lost, in the words of the confirmation. */
+            lost: string[];
+            logicalSlots: string[];
+            warnings: components["schemas"]["GoBackNote"][];
         };
         /** @description Added in 0.43.0 (phase 23). The settings of clone and snapshot, three groups. Every part is **off** by default (`clone.enabled`, `databaseSnapshots.enabled`, `tableSnapshots.enabled`). A change applies to the next task. Every default is provisional until the measurements of the phase. */
         CloneSnapshotSettings: {
@@ -13362,6 +13493,67 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getDatabaseSnapshotGoBackPlan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Database name. */
+                databaseName: components["parameters"]["DatabaseName"];
+                /** @description Added in 0.43.0. The id of a snapshot of a database. */
+                snapshotId: components["parameters"]["SnapshotId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The plan. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoBackPlan"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    revertDatabaseToSnapshot: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Database name. */
+                databaseName: components["parameters"]["DatabaseName"];
+                /** @description Added in 0.43.0. The id of a snapshot of a database. */
+                snapshotId: components["parameters"]["SnapshotId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GoBackRequest"];
+            };
+        };
+        responses: {
+            202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
             422: components["responses"]["UnprocessableEntity"];
             503: components["responses"]["ServiceUnavailable"];
         };

@@ -34,6 +34,7 @@ type fakeCloneSnapshot struct {
 	snapUpdate *clonesnap.SnapshotUpdate
 	snapArgs   []string
 	snapFail   error
+	goBack     *clonesnap.GoBackRequest
 }
 
 func (f *fakeCloneSnapshot) CloneSnapshotSettings(context.Context) (clonesnap.Settings, error) {
