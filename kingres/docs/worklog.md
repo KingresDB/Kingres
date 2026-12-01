@@ -7,6 +7,28 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-01 (branch p22-impl): phase 22, the restart card
+
+### What was done
+
+- **`internal/backup/restartcard`** (design 9.3, R2, B-h): `Build` makes the card "Archiving needs a restart of N instances" from the readings of the instances of every server: the servers to restart (those with an instance whose `archive_mode` waits), the instances in the order of the restart (standbys first, then primaries, the primary of the map group last, one server after another), the shard groups whose primary restarts (downtime), and every staged change of those instances. A restart takes all that waits, not only the archive's, so the card lists them all and `OtherChanges` gives what the typed confirmation of the restart must show besides `archive_mode`. It starts nothing and has no timer.
+- **The monitor reads `pending_restart`** (`Reading.PendingRestart`) and puts the facts in `Report.Restarts`; an instance whose `archive_mode` waits raises the info alert `backupRestartPending` (never an action, never the local alarm), and the alert goes when the restart has been taken.
+- **Contract 0.42.0 (placeholder)**: `BackupOverview.archiving` (`state` waitingForRestart or active, and the card `BackupRestartCard`), and the alert kind `backupRestartPending`; the web has its label.
+
+### Choices taken
+
+- **No new field on `restartPendingInstances`.** The design says the restart is restricted to the instances that wait for the archive restart; the existing request restricts by server (`serverIds`), and config.restart restarts every instance of those servers that waits for anything. The card therefore names the servers and lists the instances and the changes of those servers exactly, instead of promising an instance-level restriction that the task does not have. A change of config.restart to take instance ids is a separate step if the owner wants it.
+- The card is built where the overview is built (the handler of `getBackupOverview`, with the readings of every server); the console page that shows it is a later step of the phase (design 21), there is no Backup page in the console yet.
+
+### How it was verified
+
+Windows host: `restartcard` (2 tests), `archmon` (13), the contract checker, `kind-labels` and `contract` tests of the web. PostgreSQL 18.7 and 19.0: `TestTheMonitorAndTheAbandonOnARealInstance` now also shows `archive_mode` pending after the switch-on (the info alert, the card item), nothing pending after the restart an administrator takes. Mutants killed: standbys after primaries, the card listing only the instances with the archive pending (the restart of a server takes the others too), the alert not raised.
+
+### Still open
+
+Verification, the restore of a table and of a database, the handlers of the thirteen operations (the overview handler builds the card), the console page.
+
+---
 ## 2026-12-01 (branch p22-impl): phase 22, the archive monitor and the local abandon
 
 ### What was done
