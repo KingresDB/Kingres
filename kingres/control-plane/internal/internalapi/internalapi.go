@@ -223,6 +223,9 @@ var Calls = map[string]Policy{
 	"POST /backup/restore/instance": LeaderOnly,
 	// The file of the archive of the cluster for a server that joins after the switch-on (internal-api.md).
 	"POST /backup/state/put": LeaderOnly,
+	// The keys of a repository: the leader gives each server the sealed file of the access keys and of the key of an encrypted repository, and asks which generation it holds.
+	"POST /backup/credentials/put":        LeaderOnly,
+	"POST /backup/credentials/generation": LeaderOnly,
 	// What the archive monitor of a server found, to the leader, which alone can write the alerts and the readings of the system database.
 	"POST /backup/report": ToLeader,
 
@@ -254,7 +257,7 @@ var handled = map[string]bool{
 	"POST /ledger/state/get": true, "POST /ledger/state/merge": true,
 	"POST /ledger/read": true, "POST /ledger/publication/get": true,
 	"POST /config/state": true, "POST /config/apply": true, "POST /config/check": true, "POST /config/restart": true, "GET /time": true,
-	"POST /backup/probe": true, "POST /backup/instance/run": true, "POST /backup/instance/status": true, "POST /backup/control/run": true, "POST /backup/instance/switchwal": true, "POST /backup/report": true, "POST /backup/instance/enable-check": true, "POST /backup/instance/enable": true, "POST /backup/instance/disable": true, "POST /backup/restore/fence": true, "POST /backup/restore/instance": true, "POST /backup/state/put": true,
+	"POST /backup/probe": true, "POST /backup/instance/run": true, "POST /backup/instance/status": true, "POST /backup/control/run": true, "POST /backup/instance/switchwal": true, "POST /backup/report": true, "POST /backup/instance/enable-check": true, "POST /backup/instance/enable": true, "POST /backup/instance/disable": true, "POST /backup/restore/fence": true, "POST /backup/restore/instance": true, "POST /backup/state/put": true, "POST /backup/credentials/put": true, "POST /backup/credentials/generation": true,
 }
 
 // fenceRequired are the destructive calls of the failover: they are accepted from the leader only with the fence

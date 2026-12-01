@@ -15,6 +15,14 @@ CREATE TABLE kingres_cp.backup_repository (
     kind            text        NOT NULL CHECK (kind IN ('s3', 'directory')),
     config          jsonb       NOT NULL,
     cred_generation bigint      NOT NULL DEFAULT 0 CHECK (cred_generation >= 0),
+    -- what the table keeps of the credentials: the generation, a salt and the short salted fingerprint, who changed them and when, and which servers held the file the last
+    -- time the task that sends it ran. Never a secret and never a sealed secret (design 8.5).
+    cred_salt       bytea,
+    cred_fingerprint text       NOT NULL DEFAULT '',
+    cred_changed_by text        NOT NULL DEFAULT '',
+    cred_changed_at timestamptz,
+    cred_servers    jsonb       NOT NULL DEFAULT '[]'::jsonb,
+    key_sheet_checked_at timestamptz,
     encryption      jsonb       NOT NULL DEFAULT '{"mode": "none"}'::jsonb,
     identity        text        NOT NULL,
     state           text        NOT NULL DEFAULT 'new' CHECK (state IN ('new', 'probing', 'ready', 'unreachable', 'full', 'retired')),

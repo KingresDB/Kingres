@@ -106,7 +106,23 @@ func (p *backupParts) joinHook(svc *cluster.Service, dataDir string) func(ctx co
 			})
 			return on, err
 		}
-		return jobs.PutStateToJoiner(ctx, p.dispatcher, dataDir, server, enabled)
+		if err := jobs.PutStateToJoiner(ctx, p.dispatcher, dataDir, server, enabled); err != nil {
+			return err
+		}
+		// the keys of the repositories that have them (the access keys of a bucket, the key of an encrypted repository) go before the first instance is made there
+		return jobs.PutCredentialsToJoiner(ctx, p.dispatcher, dataDir, server, func(ctx context.Context) ([]int64, error) {
+			var ids []int64
+			err := p.tasks.Sys(ctx, func(c *pgx.Conn) error {
+				repos, err := catalog.ListRepositories(ctx, c)
+				for _, r := range repos {
+					if r.CredGeneration > 0 {
+						ids = append(ids, r.ID)
+					}
+				}
+				return err
+			})
+			return ids, err
+		})
 	}
 }
 

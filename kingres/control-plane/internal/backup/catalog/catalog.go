@@ -123,14 +123,23 @@ type Repository struct {
 	LastProbeAt    *time.Time
 	LastProbe      json.RawMessage
 	ClusterDefault bool
+	// CredFingerprint is the short salted fingerprint of the keys (the salt is CredSalt); CredServers is what the last task that sent the keys found on each server.
+	CredSalt          []byte
+	CredFingerprint   string
+	CredChangedBy     string
+	CredChangedAt     *time.Time
+	CredServers       json.RawMessage
+	KeySheetCheckedAt *time.Time
 }
 
-const repoCols = `id, name, kind, config, cred_generation, encryption, identity, state, state_detail, last_probe_at, last_probe, cluster_default`
+const repoCols = `id, name, kind, config, cred_generation, encryption, identity, state, state_detail, last_probe_at, last_probe, cluster_default,
+	cred_salt, cred_fingerprint, cred_changed_by, cred_changed_at, cred_servers, key_sheet_checked_at`
 
 func scanRepo(r pgx.Row) (Repository, error) {
 	var x Repository
 	var probe []byte
-	err := r.Scan(&x.ID, &x.Name, &x.Kind, &x.Config, &x.CredGeneration, &x.Encryption, &x.Identity, &x.State, &x.StateDetail, &x.LastProbeAt, &probe, &x.ClusterDefault)
+	err := r.Scan(&x.ID, &x.Name, &x.Kind, &x.Config, &x.CredGeneration, &x.Encryption, &x.Identity, &x.State, &x.StateDetail, &x.LastProbeAt, &probe, &x.ClusterDefault,
+		&x.CredSalt, &x.CredFingerprint, &x.CredChangedBy, &x.CredChangedAt, &x.CredServers, &x.KeySheetCheckedAt)
 	x.LastProbe = probe
 	if errors.Is(err, pgx.ErrNoRows) {
 		return x, ErrNotFound
@@ -145,6 +154,51 @@ func CreateRepository(ctx context.Context, db DB, name, kind string, config, enc
 	}
 	return scanRepo(db.QueryRow(ctx, `INSERT INTO kingres_cp.backup_repository (name, kind, config, encryption, identity, actor) VALUES ($1, $2, $3::jsonb, $4::jsonb, $5, $6)
 		RETURNING `+repoCols, name, kind, string(config), string(encryption), identity, actor))
+}
+
+// ReserveGeneration takes the next generation of the credentials of a repository and returns it: the one step that makes two administrators who set the keys at the same
+// time get two generations (a server never writes a lower one over a higher one).
+func ReserveGeneration(ctx context.Context, db DB, id int64) (int64, error) {
+	var g int64
+	err := db.QueryRow(ctx, `UPDATE kingres_cp.backup_repository SET cred_generation = cred_generation + 1, updated_at = now() WHERE id = $1 AND state <> 'retired' RETURNING cred_generation`, id).Scan(&g)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, ErrNotFound
+	}
+	return g, err
+}
+
+// RecordCredentials stores what the table keeps of a set of credentials: the salt (only when the repository has none yet) and the fingerprint made with it, and who changed
+// them.
+func RecordCredentials(ctx context.Context, db DB, id int64, salt []byte, fingerprint, actor string) error {
+	tag, err := db.Exec(ctx, `UPDATE kingres_cp.backup_repository SET cred_salt = COALESCE(cred_salt, $2), cred_fingerprint = $3, cred_changed_by = $4, cred_changed_at = now(), updated_at = now()
+		WHERE id = $1`, id, salt, fingerprint, actor)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// RecordCredentialServers stores what the task that sends the keys found on each server.
+func RecordCredentialServers(ctx context.Context, db DB, id int64, servers any) error {
+	b, err := json.Marshal(servers)
+	if err != nil {
+		return err
+	}
+	_, err = db.Exec(ctx, `UPDATE kingres_cp.backup_repository SET cred_servers = $2::jsonb, updated_at = now() WHERE id = $1`, id, string(b))
+	return err
+}
+
+// MarkKeySheetChecked records that the key on the recovery sheet opened the repository.
+func MarkKeySheetChecked(ctx context.Context, db DB, id int64) (time.Time, error) {
+	var at time.Time
+	err := db.QueryRow(ctx, `UPDATE kingres_cp.backup_repository SET key_sheet_checked_at = now(), updated_at = now() WHERE id = $1 RETURNING key_sheet_checked_at`, id).Scan(&at)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return at, ErrNotFound
+	}
+	return at, err
 }
 
 // GetRepository reads one repository.

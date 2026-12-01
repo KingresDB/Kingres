@@ -167,6 +167,9 @@ const (
 	NewNameExists                     Code = "new_name_exists"
 	ScratchNoRoom                     Code = "scratch_no_room"
 	RestorePromoted                   Code = "restore_promoted"
+	OlderGeneration                   Code = "older_generation"
+	CredentialsMissing                Code = "credentials_missing"
+	KeyCheckFailed                    Code = "key_check_failed"
 )
 
 // FieldError is one entry of the "errors" extension (schema ValidationIssue).
@@ -355,6 +358,9 @@ var specs = map[Code]struct {
 	NewNameExists:                     {409, "The new name is taken", "new-name-exists"},
 	ScratchNoRoom:                     {409, "There is no room for the scratch restore", "scratch-no-room"},
 	RestorePromoted:                   {409, "The restored instance was promoted", "restore-promoted"},
+	OlderGeneration:                   {409, "A server holds newer keys", "older-generation"},
+	CredentialsMissing:                {409, "A server holds no keys of the repository", "credentials-missing"},
+	KeyCheckFailed:                    {422, "The key does not open the repository", "key-check-failed"},
 }
 
 // New returns a Problem for the code with the standard status, title and

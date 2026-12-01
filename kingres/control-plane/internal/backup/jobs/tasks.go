@@ -91,7 +91,7 @@ func (t *Tasks) pollEvery() time.Duration {
 
 // Definitions returns the definitions of the kinds of this package.
 func (t *Tasks) Definitions() []task.Definition {
-	return append([]task.Definition{t.probeDefinition(), t.expireDefinition(), t.runDefinition(), t.verifyDefinition(), t.restorePointDefinition(), t.rebuildDefinition(), t.enableDefinition(), t.disableDefinition(), t.restoreInstanceDefinition(), t.restoreClusterDefinition()}, append(t.restoreEndDefinitions(), t.restoreDefinitions()...)...)
+	return append([]task.Definition{t.probeDefinition(), t.expireDefinition(), t.runDefinition(), t.verifyDefinition(), t.restorePointDefinition(), t.rebuildDefinition(), t.enableDefinition(), t.disableDefinition(), t.restoreInstanceDefinition(), t.restoreClusterDefinition(), t.credentialsDefinition()}, append(t.restoreEndDefinitions(), t.restoreDefinitions()...)...)
 }
 
 // failure is the error of a step that carries the code of the task's failure.

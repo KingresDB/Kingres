@@ -11,6 +11,7 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/auth"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/catalog"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repo"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/service"
 	backupsettings "github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/settings"
 )
@@ -27,6 +28,7 @@ type fakeBackup struct {
 	pointsFake
 	switchFake
 	restoreFake
+	credFake
 }
 
 func (f *fakeBackup) off() error {
@@ -67,10 +69,17 @@ func (f *fakeBackup) Repository(_ context.Context, id int64) (map[string]any, er
 }
 func (f *fakeBackup) CreateRepository(_ context.Context, req service.CreateRepositoryRequest, _ string) (map[string]any, error) {
 	f.created = req
-	if req.Kind == "s3" {
-		return nil, service.ErrUnsupported
+	if req.Name == "foreign" {
+		return nil, repo.ErrBelongsToAnotherCluster
 	}
-	return map[string]any{"id": 2, "name": req.Name, "kind": "directory", "state": "new", "encryption": "none"}, f.off()
+	out := map[string]any{"id": 2, "name": req.Name, "kind": req.Kind, "state": "new", "encryption": "none"}
+	if req.Encryption != "" {
+		out["encryption"] = req.Encryption
+	}
+	if req.Encryption == "shared-key" {
+		out["recoverySheet"] = map[string]any{"key": "kingres-shared-key-v1:AAAAA", "clusterId": "c1", "repositoryId": 2, "repository": req.Name, "mode": "shared-key"}
+	}
+	return out, f.off()
 }
 func (f *fakeBackup) Archive(context.Context) (map[string]any, error) {
 	return map[string]any{"lineages": []map[string]any{{"lineageId": 1, "groupId": 0, "hasGap": false, "lastArchived": "000000010000000000000004",
@@ -148,7 +157,7 @@ func TestBackupOperationsMatchTheContract(t *testing.T) {
 			{"unknown setting", "PATCH", "/api/v1/backup/settings", admin, map[string]any{"bogus": 1}, 400, "validation_failed"},
 			{"no such repository", "GET", "/api/v1/backup/repositories/9", ro, nil, 404, "not_found"},
 			{"no such backup", "GET", "/api/v1/backup/backups/9", ro, nil, 404, "not_found"},
-			{"s3 is not in this release", "POST", "/api/v1/backup/repositories", admin, map[string]any{"name": "x", "kind": "s3"}, 422, "unsupported_operation"},
+			{"a repository of another cluster", "POST", "/api/v1/backup/repositories", admin, map[string]any{"name": "foreign", "kind": "directory", "directory": "/var/lib/kingres/r3"}, 409, "repository_belongs_to_another_cluster"},
 			{"bad filter", "GET", "/api/v1/backup/backups?kind=weekly", ro, nil, 400, "validation_failed"},
 		}
 		for _, c := range cases {

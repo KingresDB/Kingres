@@ -709,7 +709,9 @@ func TestCommandsCallTheOperationsTheyClaim(t *testing.T) {
 		"database export": true, "database import": true, "database validate-archive": true, "config preview": true, "config apply": true,
 		"ledger proof": true, "query": true, "api call": true, "api list": true, "version": true,
 		// the local exits of the archive call no operation: they run the server binary on this host (backup archive abandon, backup summaries off)
-		"backup archive abandon": true, "backup summaries off": true}
+		"backup archive abandon": true, "backup summaries off": true,
+		// the pair of keys of a public-key repository is made on this machine and calls no operation
+		"backup key generate": true}
 	specNames := map[string]bool{}
 	for _, s := range specs {
 		specNames[s.Name] = true

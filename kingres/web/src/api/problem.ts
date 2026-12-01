@@ -523,6 +523,25 @@ const entries: Record<ProblemCode, Entry> = {
     message:
       'A copy beside the original is no protection against the loss of the disk or of the server. Confirm that the directory is a plain directory, or use a mounted disk or share.',
   },
+  older_generation: {
+    tone: 'warning',
+    heading: 'A server holds newer keys',
+    message:
+      'A server of the cluster already holds the keys of this repository at a later generation. Read the repository again and set the keys once more.',
+  },
+  credentials_missing: {
+    tone: 'warning',
+    heading: 'A server holds no keys of the repository',
+    message:
+      'A server cannot reach the repository until it holds its keys. Set the keys again: the task sends them to every server.',
+    withDetail: true,
+  },
+  key_check_failed: {
+    tone: 'danger',
+    heading: 'The key does not open the repository',
+    message:
+      'The key that was typed does not open the key canary or an object of the archive. Compare it with the recovery sheet, character by character, and check that the sheet is the one of this repository.',
+  },
   schedule_interval_too_short: {
     tone: 'warning',
     heading: 'The schedule runs too often',

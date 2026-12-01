@@ -1040,7 +1040,7 @@ export interface paths {
         put?: never;
         /**
          * Add a repository of backups
-         * @description Added in 0.42.0 (phase 22). Creates a repository of the kind `directory` (the only kind of this release; `s3` is refused with 422 `unsupported_operation`). The directory is a path below the data directory that the administrator has mounted before; the repository is made in the state `new` and is `ready` only after a probe. 409 `repository_belongs_to_another_cluster` when the path holds the identity of another cluster, 409 `repository_on_data_disk` when it is on the disk of the instances and `acknowledgePlainDirectory` is not true. Works while the feature is off: the repository must exist before `enableBackup`, which probes it.
+         * @description Added in 0.42.0 (phase 22). Creates a repository of the kind `directory` (a path below the data directory that the administrator has mounted before) or `s3` (an S3-compatible bucket: endpoint, region, bucket, optional prefix; the access keys are set afterwards with `setBackupRepositoryCredentials`, and `https` is required unless the endpoint is a loopback address or `acknowledgeInsecureTransport` is true, which the audit log records). `encryption` is `none`, `shared-key` (the default of the console: the cluster makes the key, keeps it sealed on every server, and the 201 answer carries the recovery sheet **once**, which the administrator must keep and check with `checkBackupKey`) or `public-key` (the administrator gives the public key in `publicKey` and keeps the private key; no server can read its own repository). The mode cannot be changed afterwards. The repository is made in the state `new` and is `ready` only after a probe. 409 `repository_belongs_to_another_cluster` when the path holds the identity of another cluster, 409 `repository_on_data_disk` when it is on the disk of the instances and `acknowledgePlainDirectory` is not true. Works while the feature is off: the repository must exist before `enableBackup`, which probes it.
          */
         post: operations["createBackupRepository"];
         delete?: never;
@@ -1089,6 +1089,52 @@ export interface paths {
          * @description Added in 0.42.0 (phase 22). Starts the task `backup.repository.probe` (subject type `repository-probe`): every server writes a marker, reads it back, lists, deletes it, reads the identity file and measures the throughput; the repository is `ready` only when every server succeeded. A failed step makes it `unreachable` and names the step. 404 `not_found`; 409 `backup_disabled` while the feature is off.
          */
         post: operations["probeBackupRepository"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/backup/repositories/{repositoryId}/credentials": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Identifier of the repository. */
+                repositoryId: number;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set the access keys of a repository in a bucket
+         * @description Added in 0.42.0 (phase 22). Write-only: the body holds the access key id, the secret access key and an optional session token of an S3 repository, and no answer, task, audit entry, log or error ever shows them again. The server that takes the call seals them under its own key at the next generation and starts the task `backup.repository.credentials` (subject type `repository-credentials`), which sends the file with the generation to every server over the internal call `backup/credentials/put`; a server never writes a lower generation over a higher one (409 `older_generation`). The task is done only when every server holds the file. A server that holds none is shown as `missing` in `credentials.servers` and the repository has `credentialsMissing` true until the task has sent it. Only a repository of the kind `s3` has access keys (422 `validation_failed` for another). Works while the feature is off. 404 `not_found`; 409 `older_generation`, `operation_in_progress`.
+         */
+        put: operations["setBackupRepositoryCredentials"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/backup/repositories/{repositoryId}/check-key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Identifier of the repository. */
+                repositoryId: number;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check the key of a repository against the recovery sheet
+         * @description Added in 0.42.0 (phase 22). The administrator types the key as it is written on the recovery sheet (the key of a `shared-key` repository, or the private key of a `public-key` repository). The service opens the key canary of the repository and one object of its archive with that key and answers 200 when both open; it stores nothing of the key and the body is write-only. A key that does not open them is 422 `key_check_failed`; a key that is not written in the format of the sheet is 400 `validation_failed`. A key that opens them sets `keySheetCheckedAt` of the repository. A repository that is not encrypted has no key: 422 `validation_failed`. 404 `not_found`.
+         */
+        post: operations["checkBackupKey"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5331,7 +5377,7 @@ export interface components {
          *     system database was stopped on purpose; start it with `startThisServerInstance`).
          * @enum {string}
          */
-        ProblemCode: "bad_request" | "validation_failed" | "unauthenticated" | "invalid_credentials" | "session_expired" | "csrf_token_invalid" | "forbidden" | "setup_token_invalid" | "not_found" | "method_not_allowed" | "conflict" | "already_exists" | "immutable_field" | "rebalance_in_progress" | "operation_in_progress" | "task_not_cancellable" | "last_admin" | "role_in_use" | "optimistic_lock_failed" | "no_replica_available" | "instance_already_running" | "instance_already_stopped" | "server_owns_buckets" | "server_hosts_map_group" | "last_server" | "server_group_not_empty" | "ledger_entry_pending" | "quorum_unavailable" | "system_database_stopped" | "unprocessable" | "sql_error" | "unsupported_operation" | "node_state_invalid" | "node_uninitialized" | "map_group_unavailable" | "leader_unavailable" | "rate_limited" | "service_unavailable" | "internal_error" | "certificate_revoked" | "certificate_authority_unavailable" | "internal_api_disabled" | "workbench_busy" | "config_parameter_unknown" | "config_parameter_managed" | "config_parameter_refused" | "config_level_not_allowed" | "config_value_below_floor" | "config_change_superseded" | "config_restart_order_conflict" | "nothing_pending" | "nothing_to_rebalance" | "rebalance_not_running" | "cluster_inconsistent" | "version_mismatch" | "failover_in_progress" | "group_degraded" | "insufficient_disk" | "no_receiving_server" | "replicas_cannot_be_kept" | "sharding_mode_in_use" | "schema_not_distributable" | "schema_pinned" | "schema_move_in_progress" | "bucket_busy" | "split_unsupported" | "failover_needs_decision" | "lease_settings_differ" | "ledger_not_published" | "origin_prefix_locked" | "signing_key_missing" | "last_signing_key" | "chain_not_diverged" | "table_not_eligible" | "extension_unavailable" | "extension_version_mismatch" | "sketch_hash_mismatch" | "extension_missing" | "conversion_refused" | "partition_policy_conflict" | "data_transfer_disabled" | "insecure_transport" | "transfer_quota_exceeded" | "upload_incomplete" | "upload_offset_mismatch" | "chunk_too_large" | "upload_checksum_mismatch" | "import_header_mismatch" | "import_ledger_policy" | "import_too_large" | "import_end_marker" | "export_untrusted_code" | "export_not_readable" | "large_objects_present" | "schema_unrecognised" | "archive_invalid" | "archive_incompatible" | "archive_statement_refused" | "ledger_restart_not_acknowledged" | "extension_not_listed" | "extension_refused" | "server_requirement_missing" | "extension_has_dependents" | "feature_locked" | "preload_rolled_back" | "backup_disabled" | "backup_setting_conflict" | "repository_belongs_to_another_cluster" | "repository_unreachable" | "repository_on_data_disk" | "schedule_interval_too_short" | "wal_device_choice_required" | "target_not_allowed" | "archive_gap" | "topology_changed" | "plan_stale" | "restore_in_progress" | "new_name_exists" | "scratch_no_room" | "restore_promoted";
+        ProblemCode: "bad_request" | "validation_failed" | "unauthenticated" | "invalid_credentials" | "session_expired" | "csrf_token_invalid" | "forbidden" | "setup_token_invalid" | "not_found" | "method_not_allowed" | "conflict" | "already_exists" | "immutable_field" | "rebalance_in_progress" | "operation_in_progress" | "task_not_cancellable" | "last_admin" | "role_in_use" | "optimistic_lock_failed" | "no_replica_available" | "instance_already_running" | "instance_already_stopped" | "server_owns_buckets" | "server_hosts_map_group" | "last_server" | "server_group_not_empty" | "ledger_entry_pending" | "quorum_unavailable" | "system_database_stopped" | "unprocessable" | "sql_error" | "unsupported_operation" | "node_state_invalid" | "node_uninitialized" | "map_group_unavailable" | "leader_unavailable" | "rate_limited" | "service_unavailable" | "internal_error" | "certificate_revoked" | "certificate_authority_unavailable" | "internal_api_disabled" | "workbench_busy" | "config_parameter_unknown" | "config_parameter_managed" | "config_parameter_refused" | "config_level_not_allowed" | "config_value_below_floor" | "config_change_superseded" | "config_restart_order_conflict" | "nothing_pending" | "nothing_to_rebalance" | "rebalance_not_running" | "cluster_inconsistent" | "version_mismatch" | "failover_in_progress" | "group_degraded" | "insufficient_disk" | "no_receiving_server" | "replicas_cannot_be_kept" | "sharding_mode_in_use" | "schema_not_distributable" | "schema_pinned" | "schema_move_in_progress" | "bucket_busy" | "split_unsupported" | "failover_needs_decision" | "lease_settings_differ" | "ledger_not_published" | "origin_prefix_locked" | "signing_key_missing" | "last_signing_key" | "chain_not_diverged" | "table_not_eligible" | "extension_unavailable" | "extension_version_mismatch" | "sketch_hash_mismatch" | "extension_missing" | "conversion_refused" | "partition_policy_conflict" | "data_transfer_disabled" | "insecure_transport" | "transfer_quota_exceeded" | "upload_incomplete" | "upload_offset_mismatch" | "chunk_too_large" | "upload_checksum_mismatch" | "import_header_mismatch" | "import_ledger_policy" | "import_too_large" | "import_end_marker" | "export_untrusted_code" | "export_not_readable" | "large_objects_present" | "schema_unrecognised" | "archive_invalid" | "archive_incompatible" | "archive_statement_refused" | "ledger_restart_not_acknowledged" | "extension_not_listed" | "extension_refused" | "server_requirement_missing" | "extension_has_dependents" | "feature_locked" | "preload_rolled_back" | "backup_disabled" | "backup_setting_conflict" | "repository_belongs_to_another_cluster" | "repository_unreachable" | "repository_on_data_disk" | "schedule_interval_too_short" | "wal_device_choice_required" | "target_not_allowed" | "archive_gap" | "topology_changed" | "plan_stale" | "restore_in_progress" | "new_name_exists" | "scratch_no_room" | "restore_promoted" | "older_generation" | "credentials_missing" | "key_check_failed";
         /** @description One invalid field of a request. */
         ValidationIssue: {
             /** @description JSON Pointer (RFC 6901) to the invalid property of the request body, or the name of the invalid query or path parameter. */
@@ -8244,7 +8290,7 @@ export interface components {
          *     (section "Task kinds and subjects"). `standby.reconcile` is added in 0.7.0; the `ledger.key.*`, `ledger.bundle.create`, `ledger.epoch.start` and `ledger.upgrade` kinds in 0.11.0; `table.export` and `table.import` (subject `database/schema.table`) in 0.19.0; `database.export` (subject type `database`) and `archive.validate` (subject type `upload`) in 0.29.0. `extension.install`, `extension.update`, `extension.remove` (subject type `extension`, id `database/name`), `preload.update` and `preload.check` (subject type `cluster`, id `preload`) in 0.35.0.
          * @enum {string}
          */
-        TaskKind: "cluster.init" | "cluster.join" | "server.add" | "server.remove" | "server.failover" | "server.leave" | "instance.start" | "instance.stop" | "instance.restart" | "database.create" | "database.update" | "database.drop" | "table.distribute" | "rebalance" | "bucket.split" | "schema.distribute" | "schema.move" | "schema.undistribute" | "replication.restorePreferredPrimaries" | "ledger.verify" | "networkAccess.apply" | "replicate.apply" | "certificate.renew" | "certificate.revoke" | "standby.reconcile" | "config.apply" | "config.restart" | "ledger.key.create" | "ledger.key.rotate" | "ledger.key.retire" | "ledger.key.revoke" | "ledger.key.distribute" | "ledger.bundle.create" | "ledger.epoch.start" | "ledger.upgrade" | "table.undistribute" | "table.alter" | "table.partition" | "database.approximateAggregates" | "table.setStorage" | "partition.maintain" | "table.export" | "table.import" | "database.export" | "archive.validate" | "database.import" | "extension.install" | "extension.update" | "extension.remove" | "preload.update" | "preload.check" | "backup.run" | "backup.expire" | "backup.repository.probe" | "backup.verify" | "backup.restorepoint" | "backup.catalog.rebuild" | "backup.enable" | "backup.disable" | "backup.restore.table" | "backup.restore.database" | "backup.restore.instance" | "backup.restore.cluster" | "backup.restore.rollback" | "backup.restore.cleanup";
+        TaskKind: "cluster.init" | "cluster.join" | "server.add" | "server.remove" | "server.failover" | "server.leave" | "instance.start" | "instance.stop" | "instance.restart" | "database.create" | "database.update" | "database.drop" | "table.distribute" | "rebalance" | "bucket.split" | "schema.distribute" | "schema.move" | "schema.undistribute" | "replication.restorePreferredPrimaries" | "ledger.verify" | "networkAccess.apply" | "replicate.apply" | "certificate.renew" | "certificate.revoke" | "standby.reconcile" | "config.apply" | "config.restart" | "ledger.key.create" | "ledger.key.rotate" | "ledger.key.retire" | "ledger.key.revoke" | "ledger.key.distribute" | "ledger.bundle.create" | "ledger.epoch.start" | "ledger.upgrade" | "table.undistribute" | "table.alter" | "table.partition" | "database.approximateAggregates" | "table.setStorage" | "partition.maintain" | "table.export" | "table.import" | "database.export" | "archive.validate" | "database.import" | "extension.install" | "extension.update" | "extension.remove" | "preload.update" | "preload.check" | "backup.run" | "backup.expire" | "backup.repository.probe" | "backup.verify" | "backup.restorepoint" | "backup.catalog.rebuild" | "backup.enable" | "backup.disable" | "backup.restore.table" | "backup.restore.database" | "backup.restore.instance" | "backup.restore.cluster" | "backup.restore.rollback" | "backup.restore.cleanup" | "backup.repository.credentials";
         /** @description One step of a task. */
         TaskStep: {
             /** @description Step name. */
@@ -8747,11 +8793,11 @@ export interface components {
              * @description Resource type.
              * @enum {string}
              */
-            type: "cluster" | "server" | "instance" | "database" | "table" | "rebalance" | "replication" | "ledgerVerification" | "networkAccess" | "config" | "ledgerKey" | "bucket" | "schema" | "upload" | "extension" | "repository-probe" | "repository" | "backup";
+            type: "cluster" | "server" | "instance" | "database" | "table" | "rebalance" | "replication" | "ledgerVerification" | "networkAccess" | "config" | "ledgerKey" | "bucket" | "schema" | "upload" | "extension" | "repository-probe" | "repository" | "backup" | "repository-credentials";
             /**
              * @description Resource identifier: database name; server id (`ServerId`); instance id (`node_id`) as a decimal
              *     string; `database/schema.table` for a table; the verification id; the task id for a rebalance;
-             *     the literal `cluster`, `preferred-primaries`, `network-access` or (0.11.0, type `ledgerKey`) `signing` for the singleton subjects; the upload id for type `upload` (0.29.0); the repository id for the types `repository-probe` and `repository`, and the backup id for type `backup` (0.42.0).
+             *     the literal `cluster`, `preferred-primaries`, `network-access` or (0.11.0, type `ledgerKey`) `signing` for the singleton subjects; the upload id for type `upload` (0.29.0); the repository id for the types `repository-probe`, `repository-credentials` and `repository`, and the backup id for type `backup` (0.42.0).
              *     See the README table "Task kinds and subjects".
              */
             id: string;
@@ -9046,7 +9092,7 @@ export interface components {
          *     From 0.34.0 also `releaseMapGroupHold` (written by the local command `kingresd -release-map-hold`, which ends the hold of the primary of the map group on the server of the old leader when no server can: source `cli`, actor `system`, resource type `shardGroup`, resource id `0`; `details` name the lost server, the server the command ran on and the operating system user; `outcome` is `failure` when the command was refused after it began). From 0.35.0 also `installDatabaseExtension`, `updateDatabaseExtension`, `removeDatabaseExtension`, `planDatabaseExtensionSwitch`, `setPreloadLibraries` , `checkPreloadLibraries` and `planPreloadLibraries`; the entry names the extension, the versions and the libraries and never a statement.
          * @enum {string}
          */
-        AuditAction: "login" | "logout" | "loginFailed" | "setupTokenRejected" | "initCluster" | "joinCluster" | "updateThisServerSettings" | "restartThisServerInstance" | "stopThisServerInstance" | "startThisServerInstance" | "leaveCluster" | "addServer" | "updateServer" | "removeServer" | "failoverServer" | "abandonMapGroupBootstrap" | "releaseMapGroupHold" | "autoFailover" | "createServerGroup" | "deleteServerGroup" | "createDatabase" | "updateDatabase" | "dropDatabase" | "distributeTable" | "enableTableLedger" | "restorePreferredPrimaries" | "startRebalance" | "stopRebalance" | "cancelTask" | "resumeTask" | "createRole" | "updateRole" | "deleteRole" | "setRoleMemberships" | "setRoleClusterRoles" | "createGrant" | "revokeGrants" | "applyGrantTemplate" | "replaceNetworkAccess" | "updateClusterSettings" | "generateLedgerDigest" | "startLedgerVerification" | "updateLedgerPublicationAudit" | "acknowledgeLedgerPublicationAlteration" | "runLedgerPublicationAudit" | "executeQuery" | "acknowledgeAlert" | "renewServerCertificates" | "revokeServerCertificates" | "certificateRenewed" | "certificateRenewalFailed" | "cancelStatement" | "leaseLost" | "leaseFenced" | "leaseAcquired" | "standbyCreated" | "standbyRemoved" | "standbyRebuilt" | "standbyInstanceStarted" | "standbyInstanceRemoved" | "standbyInstanceRebuilt" | "synchronousStandbyNamesChanged" | "replicationSlotDropped" | "applyConfigChange" | "revertConfigChange" | "restartPendingInstances" | "resetAutoFailoverCounter" | "failoverGroupStarted" | "failoverGroupPromoted" | "failoverGroupFailed" | "oldPrimaryRebuilt" | "updateLedgerSettings" | "createLedgerSigningKey" | "retireLedgerSigningKey" | "revokeLedgerSigningKey" | "createLedgerAnchorTarget" | "updateLedgerAnchorTarget" | "deleteLedgerAnchorTarget" | "testLedgerAnchorTarget" | "anchorLedgerNow" | "retryLedgerAnchor" | "createLedgerBundle" | "registerLedgerClientKey" | "revokeLedgerClientKey" | "setTableSignaturePolicy" | "upgradeLedgerExtension" | "acknowledgeLedgerDivergence" | "previewTableChange" | "undistributeTable" | "alterTableDistribution" | "createTablePartition" | "attachTablePartition" | "detachTablePartition" | "dropTablePartition" | "drainServer" | "splitBucket" | "previewBucketSplit" | "distributeSchema" | "undistributeSchema" | "moveSchema" | "updateBackupSettings" | "createBackupRepository" | "probeBackupRepository" | "expireBackups" | "startBackupRun" | "verifyBackup" | "createBackupSchedule" | "updateBackupSchedule" | "deleteBackupSchedule" | "createRestorePoint" | "rebuildBackupCatalog" | "enableBackup" | "disableBackup" | "planRestore" | "startRestore" | "resumeRestore" | "rollbackRestore" | "takeOverRestore" | "cleanupRestore" | "configureApproximateAggregates" | "setTableStorage" | "setPartitionStorage" | "putPartitionPolicy" | "deletePartitionPolicy" | "runPartitionPolicy" | "exportTable" | "importTable" | "createDataUpload" | "deleteDataUpload" | "downloadDataExport" | "deleteDataExport" | "exportDatabase" | "validateDatabaseArchive" | "importDatabase" | "dataTransfer.completed" | "dataTransfer.purged" | "setCaEscrow" | "rotateCaEscrow" | "installDatabaseExtension" | "updateDatabaseExtension" | "removeDatabaseExtension" | "planDatabaseExtensionSwitch" | "setPreloadLibraries" | "checkPreloadLibraries" | "planPreloadLibraries";
+        AuditAction: "login" | "logout" | "loginFailed" | "setupTokenRejected" | "initCluster" | "joinCluster" | "updateThisServerSettings" | "restartThisServerInstance" | "stopThisServerInstance" | "startThisServerInstance" | "leaveCluster" | "addServer" | "updateServer" | "removeServer" | "failoverServer" | "abandonMapGroupBootstrap" | "releaseMapGroupHold" | "autoFailover" | "createServerGroup" | "deleteServerGroup" | "createDatabase" | "updateDatabase" | "dropDatabase" | "distributeTable" | "enableTableLedger" | "restorePreferredPrimaries" | "startRebalance" | "stopRebalance" | "cancelTask" | "resumeTask" | "createRole" | "updateRole" | "deleteRole" | "setRoleMemberships" | "setRoleClusterRoles" | "createGrant" | "revokeGrants" | "applyGrantTemplate" | "replaceNetworkAccess" | "updateClusterSettings" | "generateLedgerDigest" | "startLedgerVerification" | "updateLedgerPublicationAudit" | "acknowledgeLedgerPublicationAlteration" | "runLedgerPublicationAudit" | "executeQuery" | "acknowledgeAlert" | "renewServerCertificates" | "revokeServerCertificates" | "certificateRenewed" | "certificateRenewalFailed" | "cancelStatement" | "leaseLost" | "leaseFenced" | "leaseAcquired" | "standbyCreated" | "standbyRemoved" | "standbyRebuilt" | "standbyInstanceStarted" | "standbyInstanceRemoved" | "standbyInstanceRebuilt" | "synchronousStandbyNamesChanged" | "replicationSlotDropped" | "applyConfigChange" | "revertConfigChange" | "restartPendingInstances" | "resetAutoFailoverCounter" | "failoverGroupStarted" | "failoverGroupPromoted" | "failoverGroupFailed" | "oldPrimaryRebuilt" | "updateLedgerSettings" | "createLedgerSigningKey" | "retireLedgerSigningKey" | "revokeLedgerSigningKey" | "createLedgerAnchorTarget" | "updateLedgerAnchorTarget" | "deleteLedgerAnchorTarget" | "testLedgerAnchorTarget" | "anchorLedgerNow" | "retryLedgerAnchor" | "createLedgerBundle" | "registerLedgerClientKey" | "revokeLedgerClientKey" | "setTableSignaturePolicy" | "upgradeLedgerExtension" | "acknowledgeLedgerDivergence" | "previewTableChange" | "undistributeTable" | "alterTableDistribution" | "createTablePartition" | "attachTablePartition" | "detachTablePartition" | "dropTablePartition" | "drainServer" | "splitBucket" | "previewBucketSplit" | "distributeSchema" | "undistributeSchema" | "moveSchema" | "updateBackupSettings" | "createBackupRepository" | "probeBackupRepository" | "expireBackups" | "startBackupRun" | "verifyBackup" | "createBackupSchedule" | "updateBackupSchedule" | "deleteBackupSchedule" | "createRestorePoint" | "rebuildBackupCatalog" | "enableBackup" | "disableBackup" | "planRestore" | "startRestore" | "resumeRestore" | "rollbackRestore" | "takeOverRestore" | "cleanupRestore" | "setBackupRepositoryCredentials" | "checkBackupKey" | "configureApproximateAggregates" | "setTableStorage" | "setPartitionStorage" | "putPartitionPolicy" | "deletePartitionPolicy" | "runPartitionPolicy" | "exportTable" | "importTable" | "createDataUpload" | "deleteDataUpload" | "downloadDataExport" | "deleteDataExport" | "exportDatabase" | "validateDatabaseArchive" | "importDatabase" | "dataTransfer.completed" | "dataTransfer.purged" | "setCaEscrow" | "rotateCaEscrow" | "installDatabaseExtension" | "updateDatabaseExtension" | "removeDatabaseExtension" | "planDatabaseExtensionSwitch" | "setPreloadLibraries" | "checkPreloadLibraries" | "planPreloadLibraries";
         /** @description The escrow of the key of the cluster certificate authority (0.26.0). */
         CaEscrowStatus: {
             /** @description Whether the leader keeps sealed copies of the CA key on the servers that can become leader. */
@@ -11332,21 +11378,85 @@ export interface components {
         /** @description Added in 0.42.0. A repository to add. */
         BackupRepositoryCreateRequest: {
             name: string;
-            /**
-             * @description Only `directory` is available in this release.
-             * @enum {string}
-             */
+            /** @enum {string} */
             kind: "directory" | "s3";
-            /** @description Absolute path below the data directory, mounted by the administrator before the repository is made. */
+            /** @description Kind `directory`: absolute path below the data directory, mounted by the administrator before the repository is made. */
             directory?: string;
             /** @description The administrator confirms that the path is a plain directory and not a mount. */
             acknowledgePlainDirectory?: boolean;
+            s3?: components["schemas"]["BackupS3Config"];
+            /** @description Kind `s3`: the administrator accepts a plain http endpoint that is not a loopback address (recorded in the audit log). */
+            acknowledgeInsecureTransport?: boolean;
             /**
-             * @description Only `none` is available in this release.
+             * @description How the objects of the repository are sealed. It cannot change afterwards.
              * @default none
              * @enum {string}
              */
-            encryption?: "none";
+            encryption?: "none" | "shared-key" | "public-key";
+            /** @description Mode `public-key`: the public key of the administrator in the format of `kingres-cli backup key generate`. The private key never reaches a server. */
+            publicKey?: string;
+        };
+        /** @description Added in 0.42.0. Where an S3 bucket is and how it is addressed. No secret. */
+        BackupS3Config: {
+            /** @description URL of the S3 API, for example `https://s3.eu-west-1.amazonaws.com`. */
+            endpoint: string;
+            region: string;
+            bucket: string;
+            /** @description Optional key prefix inside the bucket. */
+            prefix?: string;
+            /** @description Address the bucket in the path and not in the host name. */
+            pathStyle?: boolean;
+            /** @description A CA bundle (PEM) for a store with a private authority. */
+            caPem?: string;
+        };
+        /** @description Added in 0.42.0. The access keys of an S3 repository. Write-only, nothing of it is ever returned, stored in a task or written to a log. */
+        BackupCredentialsRequest: {
+            accessKeyId: string;
+            secretAccessKey: string;
+            sessionToken?: string;
+        };
+        /** @description Added in 0.42.0. The key as written on the recovery sheet. Write-only. */
+        BackupKeyCheckRequest: {
+            key: string;
+        };
+        /** @description Added in 0.42.0. The key opened what was tried. */
+        BackupKeyCheckResult: {
+            ok: boolean;
+            /** @description What the key opened: `canary`, and the name of the archive object when the repository holds one. */
+            opened: string[];
+            /** Format: date-time */
+            keySheetCheckedAt?: string;
+        };
+        /** @description Added in 0.42.0. What the administrator keeps for the loss of the cluster. Shown once, in the answer that creates a `shared-key` repository. */
+        BackupRecoverySheet: {
+            /** @description The key as text, in the format that `checkBackupKey` reads. */
+            key: string;
+            clusterId: string;
+            /** Format: int64 */
+            repositoryId: number;
+            /** @description The name of the repository. */
+            repository: string;
+            /** @enum {string} */
+            mode: "shared-key";
+        };
+        /** @description Added in 0.42.0. The repository that was made, with the recovery sheet when the cluster holds its key. */
+        BackupRepositoryCreated: components["schemas"]["BackupRepository"] & {
+            recoverySheet?: components["schemas"]["BackupRecoverySheet"];
+        };
+        /** @description Added in 0.42.0. Which servers hold the keys of the repository. No key, no secret and no fingerprint of a key beyond the short salted one. */
+        BackupCredentialsState: {
+            /** Format: int64 */
+            generation: number;
+            /** @description A short salted hash that shows that two servers hold the same keys. */
+            fingerprint?: string;
+            changedBy?: string;
+            /** Format: date-time */
+            changedAt?: string;
+            servers: {
+                serverId: string;
+                /** @enum {string} */
+                state: "ok" | "missing" | "older";
+            }[];
         };
         /** @description Added in 0.42.0. One step of a probe. */
         BackupProbeStep: {
@@ -11365,8 +11475,14 @@ export interface components {
             /** @enum {string} */
             kind: "directory" | "s3";
             directory?: string;
+            s3?: components["schemas"]["BackupS3Config"];
             /** @enum {string} */
             encryption?: "none" | "shared-key" | "public-key";
+            credentials?: components["schemas"]["BackupCredentialsState"];
+            /** @description True while a server holds no file of the access keys or of the key (or an older one): a backup, a probe and an archive command on that server fail until the task `backup.repository.credentials` has sent it. */
+            credentialsMissing?: boolean;
+            /** Format: date-time */
+            keySheetCheckedAt?: string | null;
             state: components["schemas"]["BackupRepositoryState"];
             stateDetail?: string;
             /** @description The id of the cluster that the identity file of the repository names. */
@@ -13687,13 +13803,13 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Created. */
+            /** @description Created. For a `shared-key` repository the answer holds the recovery sheet; it is shown this once and never again. */
             201: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["BackupRepository"];
+                    "application/json": components["schemas"]["BackupRepositoryCreated"];
                 };
             };
             400: components["responses"]["BadRequest"];
@@ -13748,6 +13864,68 @@ export interface operations {
         requestBody?: never;
         responses: {
             202: components["responses"]["AcceptedTask"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    setBackupRepositoryCredentials: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Identifier of the repository. */
+                repositoryId: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BackupCredentialsRequest"];
+            };
+        };
+        responses: {
+            202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    checkBackupKey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Identifier of the repository. */
+                repositoryId: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BackupKeyCheckRequest"];
+            };
+        };
+        responses: {
+            /** @description The key opens the canary and the archive object. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupKeyCheckResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];

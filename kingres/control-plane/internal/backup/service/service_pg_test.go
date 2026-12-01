@@ -152,11 +152,12 @@ func TestTheBackupServiceOnTheSystemDatabase(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	if _, err := s.CreateRepository(ctx, service.CreateRepositoryRequest{Name: "x", Kind: "s3"}, "t"); !errors.Is(err, service.ErrUnsupported) {
-		t.Errorf("s3: %v", err)
+	var ve *service.ValidationError
+	if _, err := s.CreateRepository(ctx, service.CreateRepositoryRequest{Name: "x", Kind: "s3"}, "t"); !errors.As(err, &ve) {
+		t.Errorf("s3 with no bucket: %v", err)
 	}
-	if _, err := s.CreateRepository(ctx, service.CreateRepositoryRequest{Name: "x", Kind: "directory", Directory: dir, Encryption: "shared-key"}, "t"); !errors.Is(err, service.ErrUnsupported) {
-		t.Errorf("encryption: %v", err)
+	if _, err := s.CreateRepository(ctx, service.CreateRepositoryRequest{Name: "x", Kind: "directory", Directory: dir, Encryption: "rot13"}, "t"); !errors.As(err, &ve) {
+		t.Errorf("a mode of encryption that does not exist: %v", err)
 	}
 	// a directory with another cluster's identity is not taken
 	other := filepath.Join(dataDir, "repo3")

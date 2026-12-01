@@ -11,9 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -25,6 +23,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repo"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restartcard"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/settings"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/storeopen"
 )
 
 // Errors that the HTTP layer maps to problems.
@@ -192,12 +191,16 @@ func (s *Service) UpdateSettings(ctx context.Context, patch []byte) (settings.Se
 func repositoryJSON(r catalog.Repository) map[string]any {
 	out := map[string]any{"id": r.ID, "name": r.Name, "kind": r.Kind, "state": r.State, "encryption": "none"}
 	var cfg struct {
-		Directory string   `json:"directory"`
-		Warnings  []string `json:"warnings"`
+		Directory string              `json:"directory"`
+		Warnings  []string            `json:"warnings"`
+		S3        *storeopen.S3Config `json:"s3"`
 	}
 	_ = json.Unmarshal(r.Config, &cfg)
 	if cfg.Directory != "" {
 		out["directory"] = cfg.Directory
+	}
+	if cfg.S3 != nil {
+		out["s3"] = cfg.S3
 	}
 	if len(cfg.Warnings) > 0 {
 		out["warnings"] = cfg.Warnings
@@ -207,6 +210,12 @@ func repositoryJSON(r catalog.Repository) map[string]any {
 	}
 	if json.Unmarshal(r.Encryption, &enc) == nil && enc.Mode != "" {
 		out["encryption"] = enc.Mode
+	}
+	if r.Kind == "s3" || out["encryption"] != "none" {
+		out["credentials"], out["credentialsMissing"] = credentialsJSON(r)
+	}
+	if r.KeySheetCheckedAt != nil {
+		out["keySheetCheckedAt"] = r.KeySheetCheckedAt.UTC().Format(time.RFC3339)
 	}
 	if r.StateDetail != "" {
 		out["stateDetail"] = r.StateDetail
@@ -224,6 +233,32 @@ func repositoryJSON(r catalog.Repository) map[string]any {
 		}
 	}
 	return out
+}
+
+// credentialsJSON is what the repository shows of its keys: the generation, the short salted fingerprint, who changed them and when, and what each server holds as the last
+// task that sent them found it; and whether any server lacks them (no server list yet, or one that is not ok, or no keys at all for a repository that needs them).
+func credentialsJSON(r catalog.Repository) (map[string]any, bool) {
+	servers := []map[string]any{}
+	var held []jobs.CredentialServer
+	_ = json.Unmarshal(r.CredServers, &held)
+	missing := r.CredGeneration == 0 || len(held) == 0
+	for _, h := range held {
+		servers = append(servers, map[string]any{"serverId": h.ServerID, "state": h.State})
+		if h.State != "ok" {
+			missing = true
+		}
+	}
+	out := map[string]any{"generation": r.CredGeneration, "servers": servers}
+	if r.CredFingerprint != "" {
+		out["fingerprint"] = r.CredFingerprint
+	}
+	if r.CredChangedBy != "" {
+		out["changedBy"] = r.CredChangedBy
+	}
+	if r.CredChangedAt != nil {
+		out["changedAt"] = r.CredChangedAt.UTC().Format(time.RFC3339)
+	}
+	return out, missing
 }
 
 // Repositories lists the repositories.
@@ -252,64 +287,6 @@ func (s *Service) Repository(ctx context.Context, id int64) (map[string]any, err
 		}
 		out = repositoryJSON(r)
 		return err
-	})
-	return out, err
-}
-
-// CreateRepositoryRequest is the body of createBackupRepository.
-type CreateRepositoryRequest struct {
-	Name                      string `json:"name"`
-	Kind                      string `json:"kind"`
-	Directory                 string `json:"directory"`
-	AcknowledgePlainDirectory bool   `json:"acknowledgePlainDirectory"`
-	Encryption                string `json:"encryption"`
-}
-
-// CreateRepository adds a repository of the kind directory: the directory must lie below the data directory (the only place the service may write, K5), is checked as
-// a directory (design 8.3) and gets its identity file, which names this cluster (R5). The repository is `new` until it has been probed.
-func (s *Service) CreateRepository(ctx context.Context, req CreateRepositoryRequest, actor string) (map[string]any, error) {
-	if req.Kind == "s3" {
-		return nil, fmt.Errorf("%w: an S3 repository", ErrUnsupported)
-	}
-	if req.Kind != "directory" {
-		return nil, &ValidationError{"kind", "the kind of a repository is directory in this release"}
-	}
-	if req.Encryption != "" && req.Encryption != engine.EncryptionNone {
-		return nil, fmt.Errorf("%w: encryption %q", ErrUnsupported, req.Encryption)
-	}
-	dir := filepath.Clean(req.Directory)
-	if !filepath.IsAbs(dir) || strings.Contains(req.Directory, "..") {
-		return nil, &ValidationError{"directory", "the directory is not an absolute path without .."}
-	}
-	rel, err := filepath.Rel(filepath.Clean(s.DataDir), dir)
-	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
-		return nil, &ValidationError{"directory", "the directory must lie below the data directory of kingresd, the only place the service may write"}
-	}
-	var out map[string]any
-	err = s.Sys(ctx, func(c *pgx.Conn) error {
-		eng := engine.Repository{Name: req.Name, Kind: "directory", Directory: dir, Base: filepath.Clean(s.DataDir), AcknowledgePlainDirectory: req.AcknowledgePlainDirectory,
-			ClusterID: s.ClusterID(), Encryption: engine.EncryptionNone, DataPaths: []string{filepath.Join(s.DataDir, "instances")}}
-		rep, err := repo.CheckDirectory(repo.DirCheck{Path: dir, Base: eng.Base, DataPaths: eng.DataPaths, AcknowledgePlainDirectory: req.AcknowledgePlainDirectory})
-		if err != nil {
-			return &ValidationError{"directory", err.Error()}
-		}
-		warnings, err := DataDiskRule(rep.Warnings, req.AcknowledgePlainDirectory)
-		if err != nil {
-			return err
-		}
-		if err := s.Engine.RepositoryInit(ctx, eng, engine.Identity{ClusterID: s.ClusterID()}); err != nil {
-			return &ValidationError{"directory", err.Error()}
-		}
-		cfg, _ := json.Marshal(map[string]any{"directory": dir, "base": eng.Base, "warnings": warnings, "acknowledgePlainDirectory": req.AcknowledgePlainDirectory})
-		r, err := catalog.CreateRepository(ctx, c, req.Name, "directory", cfg, nil, s.ClusterID(), actor)
-		if err != nil {
-			if strings.Contains(err.Error(), "backup_repository_name") || strings.Contains(err.Error(), "23505") {
-				return fmt.Errorf("%w: a repository is called %s", ErrConflict, req.Name)
-			}
-			return err
-		}
-		out = repositoryJSON(r)
-		return nil
 	})
 	return out, err
 }

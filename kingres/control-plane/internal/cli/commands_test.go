@@ -73,6 +73,7 @@ func TestEverySpecCallsItsOperation(t *testing.T) {
 			f := newFake(t, nil)
 			e := newEnv(t, f)
 			e.vars["KINGRES_SETUP_TOKEN"] = "setup-secret"
+			e.vars["KINGRES_BACKUP_KEY"] = "sheet-secret"
 			words := strings.Fields(s.Name)
 			args := append(append(append([]string{}, words...), dummyArgs(s)...), requiredFlags(s)...)
 			args = append(args, "--yes")
@@ -91,7 +92,7 @@ func TestEverySpecCallsItsOperation(t *testing.T) {
 			if !op.Public() && r.Header.Get("Authorization") != "Bearer tok-123" {
 				t.Errorf("authorization %q", r.Header.Get("Authorization"))
 			}
-			if strings.Contains(out+errs, "tok-123") || strings.Contains(out+errs, "setup-secret") {
+			if strings.Contains(out+errs, "tok-123") || strings.Contains(out+errs, "setup-secret") || strings.Contains(out+errs, "sheet-secret") {
 				t.Errorf("a secret is in the output:\n%s\n%s", out, errs)
 			}
 		})
@@ -153,6 +154,16 @@ func TestBodiesAndQueries(t *testing.T) {
 		{"backup repository show", []string{"backup", "repository", "show", "3"}, "/api/v1/backup/repositories/3", "", ""},
 		{"backup repository create", []string{"backup", "repository", "create", "main", "--directory", "/var/lib/kingres/repositories/main", "--acknowledge-plain-directory"}, "/api/v1/backup/repositories", `{"name":"main","kind":"directory","directory":"/var/lib/kingres/repositories/main","acknowledgePlainDirectory":true}`, ""},
 		{"backup repository create needs the directory", []string{"backup", "repository", "create", "main"}, "", "", ""},
+		{"backup repository create encrypted", []string{"backup", "repository", "create", "main", "--directory", "/var/lib/kingres/repositories/main", "--encryption", "public-key", "--public-key", "kingres-public-key-v1:AAAAA"},
+			"/api/v1/backup/repositories", `{"name":"main","kind":"directory","directory":"/var/lib/kingres/repositories/main","encryption":"public-key","publicKey":"kingres-public-key-v1:AAAAA"}`, ""},
+		{"backup repository create-s3", []string{"backup", "repository", "create-s3", "offsite", "--endpoint", "https://s3.eu-west-1.amazonaws.com", "--region", "eu-west-1", "--bucket", "kingres-backups", "--prefix", "prod", "--path-style", "--encryption", "shared-key"},
+			"/api/v1/backup/repositories", `{"name":"offsite","kind":"s3","s3":{"endpoint":"https://s3.eu-west-1.amazonaws.com","region":"eu-west-1","bucket":"kingres-backups","prefix":"prod","pathStyle":true},"encryption":"shared-key"}`, ""},
+		{"backup repository create-s3 insecure", []string{"backup", "repository", "create-s3", "lab", "--endpoint", "http://10.0.0.5:9000", "--region", "us-east-1", "--bucket", "lab-bucket", "--acknowledge-insecure-transport"},
+			"/api/v1/backup/repositories", `{"name":"lab","kind":"s3","s3":{"endpoint":"http://10.0.0.5:9000","region":"us-east-1","bucket":"lab-bucket"},"acknowledgeInsecureTransport":true}`, ""},
+		{"backup repository create-s3 needs the bucket", []string{"backup", "repository", "create-s3", "offsite", "--endpoint", "https://s3.example", "--region", "r"}, "", "", ""},
+		{"backup repository credentials from stdin", []string{"backup", "repository", "credentials", "3", "--data", "@-"}, "/api/v1/backup/repositories/3/credentials", `{"accessKeyId":"AKIAEXAMPLE","secretAccessKey":"example-secret","sessionToken":"example-token"}`,
+			`{"accessKeyId":"AKIAEXAMPLE","secretAccessKey":"example-secret","sessionToken":"example-token"}`},
+		{"backup repository check-key from stdin", []string{"backup", "repository", "check-key", "3", "--key-file", "-"}, "/api/v1/backup/repositories/3/check-key", `{"key":"kingres-shared-key-v1:AAAAA-BBBBB"}`, "kingres-shared-key-v1:AAAAA-BBBBB\n"},
 		{"backup repository probe", []string{"backup", "repository", "probe", "3"}, "/api/v1/backup/repositories/3/probe", "", ""},
 		{"backup archive status", []string{"backup", "archive", "status"}, "/api/v1/backup/archive", "", ""},
 		{"backup lineage list", []string{"backup", "lineage", "list"}, "/api/v1/backup/lineages", "", ""},

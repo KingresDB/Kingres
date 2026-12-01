@@ -13,6 +13,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/catalog"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/engine"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/jobs"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repo"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restoreplan"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/service"
 	backupsettings "github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/settings"
@@ -36,6 +37,8 @@ type BackupService interface {
 	Backups(ctx context.Context, f catalog.BackupFilter, limit int, cursor string) (service.Page[map[string]any], error)
 	Backup(ctx context.Context, id int64) (map[string]any, error)
 	StartProbe(ctx context.Context, id int64, actor string) (task.Task, error)
+	SetCredentials(ctx context.Context, id int64, req service.CredentialsRequest, actor string) (task.Task, error)
+	CheckKey(ctx context.Context, id int64, key string) (map[string]any, error)
 	ExpireBackups(ctx context.Context, id int64, dryRun bool, actor string) (*jobs.ExpirePlan, task.Task, error)
 	StartRun(ctx context.Context, req service.RunRequest, actor string) (task.Task, error)
 	StartVerify(ctx context.Context, backupID int64, level int, actor string) (task.Task, error)
@@ -64,41 +67,43 @@ type BackupService interface {
 
 func (s *Server) backupHandlers() map[string]handlerFunc {
 	return map[string]handlerFunc{
-		"getBackupOverview":      s.getBackupOverview,
-		"getBackupSettings":      s.getBackupSettings,
-		"updateBackupSettings":   s.updateBackupSettings,
-		"listBackupRepositories": s.listBackupRepositories,
-		"createBackupRepository": s.createBackupRepository,
-		"getBackupRepository":    s.getBackupRepository,
-		"getBackupArchive":       s.getBackupArchive,
-		"listBackupLineages":     s.listBackupLineages,
-		"listBackups":            s.listBackups,
-		"getBackup":              s.getBackup,
-		"probeBackupRepository":  s.probeBackupRepository,
-		"expireBackups":          s.expireBackups,
-		"startBackupRun":         s.startBackupRun,
-		"verifyBackup":           s.verifyBackup,
-		"listBackupSchedules":    s.listBackupSchedules,
-		"createBackupSchedule":   s.createBackupSchedule,
-		"getBackupSchedule":      s.getBackupSchedule,
-		"updateBackupSchedule":   s.updateBackupSchedule,
-		"deleteBackupSchedule":   s.deleteBackupSchedule,
-		"listBackupRuns":         s.listBackupRuns,
-		"getBackupRun":           s.getBackupRun,
-		"createRestorePoint":     s.createRestorePoint,
-		"listRestorePoints":      s.listRestorePoints,
-		"getRestorePoint":        s.getRestorePoint,
-		"rebuildBackupCatalog":   s.rebuildBackupCatalog,
-		"enableBackup":           s.enableBackup,
-		"disableBackup":          s.disableBackup,
-		"planRestore":            s.planRestore,
-		"startRestore":           s.startRestore,
-		"listRestores":           s.listRestores,
-		"getRestore":             s.getRestore,
-		"resumeRestore":          s.resumeRestore,
-		"rollbackRestore":        s.rollbackRestore,
-		"takeOverRestore":        s.takeOverRestore,
-		"cleanupRestore":         s.cleanupRestore,
+		"getBackupOverview":              s.getBackupOverview,
+		"getBackupSettings":              s.getBackupSettings,
+		"updateBackupSettings":           s.updateBackupSettings,
+		"listBackupRepositories":         s.listBackupRepositories,
+		"createBackupRepository":         s.createBackupRepository,
+		"getBackupRepository":            s.getBackupRepository,
+		"getBackupArchive":               s.getBackupArchive,
+		"listBackupLineages":             s.listBackupLineages,
+		"listBackups":                    s.listBackups,
+		"getBackup":                      s.getBackup,
+		"probeBackupRepository":          s.probeBackupRepository,
+		"setBackupRepositoryCredentials": s.setBackupRepositoryCredentials,
+		"checkBackupKey":                 s.checkBackupKey,
+		"expireBackups":                  s.expireBackups,
+		"startBackupRun":                 s.startBackupRun,
+		"verifyBackup":                   s.verifyBackup,
+		"listBackupSchedules":            s.listBackupSchedules,
+		"createBackupSchedule":           s.createBackupSchedule,
+		"getBackupSchedule":              s.getBackupSchedule,
+		"updateBackupSchedule":           s.updateBackupSchedule,
+		"deleteBackupSchedule":           s.deleteBackupSchedule,
+		"listBackupRuns":                 s.listBackupRuns,
+		"getBackupRun":                   s.getBackupRun,
+		"createRestorePoint":             s.createRestorePoint,
+		"listRestorePoints":              s.listRestorePoints,
+		"getRestorePoint":                s.getRestorePoint,
+		"rebuildBackupCatalog":           s.rebuildBackupCatalog,
+		"enableBackup":                   s.enableBackup,
+		"disableBackup":                  s.disableBackup,
+		"planRestore":                    s.planRestore,
+		"startRestore":                   s.startRestore,
+		"listRestores":                   s.listRestores,
+		"getRestore":                     s.getRestore,
+		"resumeRestore":                  s.resumeRestore,
+		"rollbackRestore":                s.rollbackRestore,
+		"takeOverRestore":                s.takeOverRestore,
+		"cleanupRestore":                 s.cleanupRestore,
 	}
 }
 
@@ -127,6 +132,14 @@ func backupProblem(err error) error {
 		return problem.New(problem.NotFound, "There is no such object.")
 	case errors.Is(err, service.ErrUnsupported):
 		return problem.New(problem.UnsupportedOp, err.Error())
+	case errors.Is(err, service.ErrOlderGeneration):
+		return problem.New(problem.OlderGeneration, "A server holds the keys of this repository at a later generation. Read the repository and set the keys again.")
+	case errors.Is(err, service.ErrCredentialsMissing):
+		return problem.New(problem.CredentialsMissing, err.Error())
+	case errors.Is(err, service.ErrKeyCheckFailed):
+		return problem.New(problem.KeyCheckFailed, "The key does not open the key canary or an object of the archive of this repository.")
+	case errors.Is(err, repo.ErrBelongsToAnotherCluster):
+		return problem.New(problem.RepositoryBelongsToAnotherCluster, "The identity file of the repository names another cluster.")
 	case errors.Is(err, service.ErrOnDataDisk):
 		return problem.New(problem.RepositoryOnDataDisk, err.Error())
 	case errors.Is(err, service.ErrUnreachable):
@@ -256,7 +269,8 @@ func (s *Server) createBackupRepository(c *call, w http.ResponseWriter, r *http.
 	if err != nil {
 		return backupProblem(err)
 	}
-	c.addDetails(map[string]any{"name": req.Name, "kind": req.Kind}) // never the path of the directory's contents and never a secret
+	// the name, the kind, how it is sealed and the acknowledgements; never the path of the directory's contents and never a key
+	c.addDetails(map[string]any{"name": req.Name, "kind": req.Kind, "encryption": req.Encryption, "acknowledgeInsecureTransport": req.AcknowledgeInsecureTransport})
 	s.writeJSON(w, r, http.StatusCreated, out)
 	return nil
 }
@@ -365,6 +379,58 @@ func (s *Server) probeBackupRepository(c *call, w http.ResponseWriter, r *http.R
 	}
 	c.addDetails(map[string]any{"repositoryId": id, "taskId": t.ID})
 	s.accepted(w, r, t)
+	return nil
+}
+
+// setBackupRepositoryCredentials takes the access keys of a bucket: they go to the service and nowhere else. The audit entry holds the repository, the task and nothing of the
+// body, and a failure is told without the body.
+func (s *Server) setBackupRepositoryCredentials(c *call, w http.ResponseWriter, r *http.Request) error {
+	b, err := s.needBackup()
+	if err != nil {
+		return err
+	}
+	pp := newParams(r)
+	id := pp.pathInt64("repositoryId")
+	if p := pp.err(); p != nil {
+		return p
+	}
+	c.addDetails(map[string]any{"repositoryId": id})
+	var req service.CredentialsRequest
+	if err := s.bodyClosed(w, r, &req); err != nil {
+		return err
+	}
+	t, err := b.SetCredentials(r.Context(), id, req, c.session.Username)
+	if err != nil {
+		return backupProblem(err)
+	}
+	c.addDetails(map[string]any{"repositoryId": id, "taskId": t.ID})
+	s.accepted(w, r, t)
+	return nil
+}
+
+// checkBackupKey reads the key as the recovery sheet has it, opens the canary and one object with it, and keeps nothing of it.
+func (s *Server) checkBackupKey(c *call, w http.ResponseWriter, r *http.Request) error {
+	b, err := s.needBackup()
+	if err != nil {
+		return err
+	}
+	pp := newParams(r)
+	id := pp.pathInt64("repositoryId")
+	if p := pp.err(); p != nil {
+		return p
+	}
+	c.addDetails(map[string]any{"repositoryId": id})
+	var req struct {
+		Key string `json:"key"`
+	}
+	if err := s.bodyClosed(w, r, &req); err != nil {
+		return err
+	}
+	out, err := b.CheckKey(r.Context(), id, req.Key)
+	if err != nil {
+		return backupProblem(err)
+	}
+	s.writeJSON(w, r, http.StatusOK, out)
 	return nil
 }
 

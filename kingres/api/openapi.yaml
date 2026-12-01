@@ -1432,7 +1432,7 @@ paths:
       operationId: createBackupRepository
       summary: Add a repository of backups
       description: |
-        Added in 0.42.0 (phase 22). Creates a repository of the kind `directory` (the only kind of this release; `s3` is refused with 422 `unsupported_operation`). The directory is a path below the data directory that the administrator has mounted before; the repository is made in the state `new` and is `ready` only after a probe. 409 `repository_belongs_to_another_cluster` when the path holds the identity of another cluster, 409 `repository_on_data_disk` when it is on the disk of the instances and `acknowledgePlainDirectory` is not true. Works while the feature is off: the repository must exist before `enableBackup`, which probes it.
+        Added in 0.42.0 (phase 22). Creates a repository of the kind `directory` (a path below the data directory that the administrator has mounted before) or `s3` (an S3-compatible bucket: endpoint, region, bucket, optional prefix; the access keys are set afterwards with `setBackupRepositoryCredentials`, and `https` is required unless the endpoint is a loopback address or `acknowledgeInsecureTransport` is true, which the audit log records). `encryption` is `none`, `shared-key` (the default of the console: the cluster makes the key, keeps it sealed on every server, and the 201 answer carries the recovery sheet **once**, which the administrator must keep and check with `checkBackupKey`) or `public-key` (the administrator gives the public key in `publicKey` and keeps the private key; no server can read its own repository). The mode cannot be changed afterwards. The repository is made in the state `new` and is `ready` only after a probe. 409 `repository_belongs_to_another_cluster` when the path holds the identity of another cluster, 409 `repository_on_data_disk` when it is on the disk of the instances and `acknowledgePlainDirectory` is not true. Works while the feature is off: the repository must exist before `enableBackup`, which probes it.
       tags: [Backup]
       x-required-role: kingres_admin
       requestBody:
@@ -1442,10 +1442,10 @@ paths:
             schema: { $ref: '#/components/schemas/BackupRepositoryCreateRequest' }
       responses:
         '201':
-          description: Created.
+          description: Created. For a `shared-key` repository the answer holds the recovery sheet; it is shown this once and never again.
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/BackupRepository' }
+              schema: { $ref: '#/components/schemas/BackupRepositoryCreated' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
@@ -1496,6 +1496,68 @@ paths:
       x-required-role: kingres_ops
       responses:
         '202': { $ref: '#/components/responses/AcceptedTask' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /backup/repositories/{repositoryId}/credentials:
+    parameters:
+      - name: repositoryId
+        in: path
+        required: true
+        description: Identifier of the repository.
+        schema: { type: integer, format: int64 }
+    put:
+      operationId: setBackupRepositoryCredentials
+      summary: Set the access keys of a repository in a bucket
+      description: |
+        Added in 0.42.0 (phase 22). Write-only: the body holds the access key id, the secret access key and an optional session token of an S3 repository, and no answer, task, audit entry, log or error ever shows them again. The server that takes the call seals them under its own key at the next generation and starts the task `backup.repository.credentials` (subject type `repository-credentials`), which sends the file with the generation to every server over the internal call `backup/credentials/put`; a server never writes a lower generation over a higher one (409 `older_generation`). The task is done only when every server holds the file. A server that holds none is shown as `missing` in `credentials.servers` and the repository has `credentialsMissing` true until the task has sent it. Only a repository of the kind `s3` has access keys (422 `validation_failed` for another). Works while the feature is off. 404 `not_found`; 409 `older_generation`, `operation_in_progress`.
+      tags: [Backup]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BackupCredentialsRequest' }
+      responses:
+        '202': { $ref: '#/components/responses/AcceptedTask' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /backup/repositories/{repositoryId}/check-key:
+    parameters:
+      - name: repositoryId
+        in: path
+        required: true
+        description: Identifier of the repository.
+        schema: { type: integer, format: int64 }
+    post:
+      operationId: checkBackupKey
+      summary: Check the key of a repository against the recovery sheet
+      description: |
+        Added in 0.42.0 (phase 22). The administrator types the key as it is written on the recovery sheet (the key of a `shared-key` repository, or the private key of a `public-key` repository). The service opens the key canary of the repository and one object of its archive with that key and answers 200 when both open; it stores nothing of the key and the body is write-only. A key that does not open them is 422 `key_check_failed`; a key that is not written in the format of the sheet is 400 `validation_failed`. A key that opens them sets `keySheetCheckedAt` of the repository. A repository that is not encrypted has no key: 422 `validation_failed`. 404 `not_found`.
+      tags: [Backup]
+      x-required-role: kingres_ops
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BackupKeyCheckRequest' }
+      responses:
+        '200':
+          description: The key opens the canary and the archive object.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BackupKeyCheckResult' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -8441,6 +8503,9 @@ components:
         - new_name_exists
         - scratch_no_room
         - restore_promoted
+        - older_generation
+        - credentials_missing
+        - key_check_failed
     ValidationIssue:
       type: object
       description: One invalid field of a request.
@@ -12665,6 +12730,7 @@ components:
         - backup.restore.cluster
         - backup.restore.rollback
         - backup.restore.cleanup
+        - backup.repository.credentials
     TaskStep:
       type: object
       description: One step of a task.
@@ -13445,14 +13511,14 @@ components:
       properties:
         type:
           type: string
-          enum: [cluster, server, instance, database, table, rebalance, replication, ledgerVerification, networkAccess, config, ledgerKey, bucket, schema, upload, extension, repository-probe, repository, backup]
+          enum: [cluster, server, instance, database, table, rebalance, replication, ledgerVerification, networkAccess, config, ledgerKey, bucket, schema, upload, extension, repository-probe, repository, backup, repository-credentials]
           description: Resource type.
         id:
           type: string
           description: |
             Resource identifier: database name; server id (`ServerId`); instance id (`node_id`) as a decimal
             string; `database/schema.table` for a table; the verification id; the task id for a rebalance;
-            the literal `cluster`, `preferred-primaries`, `network-access` or (0.11.0, type `ledgerKey`) `signing` for the singleton subjects; the upload id for type `upload` (0.29.0); the repository id for the types `repository-probe` and `repository`, and the backup id for type `backup` (0.42.0).
+            the literal `cluster`, `preferred-primaries`, `network-access` or (0.11.0, type `ledgerKey`) `signing` for the singleton subjects; the upload id for type `upload` (0.29.0); the repository id for the types `repository-probe`, `repository-credentials` and `repository`, and the backup id for type `backup` (0.42.0).
             See the README table "Task kinds and subjects".
     Task:
       type: object
@@ -14000,6 +14066,8 @@ components:
         - rollbackRestore
         - takeOverRestore
         - cleanupRestore
+        - setBackupRepositoryCredentials
+        - checkBackupKey
 
         - configureApproximateAggregates
         - setTableStorage
@@ -16934,10 +17002,83 @@ components:
       additionalProperties: false
       properties:
         name: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$' }
-        kind: { type: string, enum: [directory, s3], description: 'Only `directory` is available in this release.' }
-        directory: { type: string, description: 'Absolute path below the data directory, mounted by the administrator before the repository is made.' }
+        kind: { type: string, enum: [directory, s3] }
+        directory: { type: string, description: 'Kind `directory`: absolute path below the data directory, mounted by the administrator before the repository is made.' }
         acknowledgePlainDirectory: { type: boolean, description: 'The administrator confirms that the path is a plain directory and not a mount.' }
-        encryption: { type: string, enum: [none], default: none, description: 'Only `none` is available in this release.' }
+        s3: { $ref: '#/components/schemas/BackupS3Config' }
+        acknowledgeInsecureTransport: { type: boolean, description: 'Kind `s3`: the administrator accepts a plain http endpoint that is not a loopback address (recorded in the audit log).' }
+        encryption: { type: string, enum: [none, shared-key, public-key], default: none, description: 'How the objects of the repository are sealed. It cannot change afterwards.' }
+        publicKey: { type: string, description: 'Mode `public-key`: the public key of the administrator in the format of `kingres-cli backup key generate`. The private key never reaches a server.' }
+    BackupS3Config:
+      type: object
+      description: Added in 0.42.0. Where an S3 bucket is and how it is addressed. No secret.
+      required: [endpoint, region, bucket]
+      additionalProperties: false
+      properties:
+        endpoint: { type: string, description: 'URL of the S3 API, for example `https://s3.eu-west-1.amazonaws.com`.' }
+        region: { type: string }
+        bucket: { type: string }
+        prefix: { type: string, description: 'Optional key prefix inside the bucket.' }
+        pathStyle: { type: boolean, description: 'Address the bucket in the path and not in the host name.' }
+        caPem: { type: string, description: 'A CA bundle (PEM) for a store with a private authority.' }
+    BackupCredentialsRequest:
+      type: object
+      description: 'Added in 0.42.0. The access keys of an S3 repository. Write-only, nothing of it is ever returned, stored in a task or written to a log.'
+      required: [accessKeyId, secretAccessKey]
+      additionalProperties: false
+      properties:
+        accessKeyId: { type: string, minLength: 1, maxLength: 256 }
+        secretAccessKey: { type: string, minLength: 1, maxLength: 1024 }
+        sessionToken: { type: string, maxLength: 4096 }
+    BackupKeyCheckRequest:
+      type: object
+      description: 'Added in 0.42.0. The key as written on the recovery sheet. Write-only.'
+      required: [key]
+      additionalProperties: false
+      properties:
+        key: { type: string, minLength: 1, maxLength: 512 }
+    BackupKeyCheckResult:
+      type: object
+      description: Added in 0.42.0. The key opened what was tried.
+      required: [ok, opened]
+      properties:
+        ok: { type: boolean }
+        opened: { type: array, items: { type: string }, description: 'What the key opened: `canary`, and the name of the archive object when the repository holds one.' }
+        keySheetCheckedAt: { type: string, format: date-time }
+    BackupRecoverySheet:
+      type: object
+      description: Added in 0.42.0. What the administrator keeps for the loss of the cluster. Shown once, in the answer that creates a `shared-key` repository.
+      required: [key, clusterId, repositoryId, repository, mode]
+      properties:
+        key: { type: string, description: 'The key as text, in the format that `checkBackupKey` reads.' }
+        clusterId: { type: string }
+        repositoryId: { type: integer, format: int64 }
+        repository: { type: string, description: 'The name of the repository.' }
+        mode: { type: string, enum: [shared-key] }
+    BackupRepositoryCreated:
+      description: Added in 0.42.0. The repository that was made, with the recovery sheet when the cluster holds its key.
+      allOf:
+        - $ref: '#/components/schemas/BackupRepository'
+        - type: object
+          properties:
+            recoverySheet: { $ref: '#/components/schemas/BackupRecoverySheet' }
+    BackupCredentialsState:
+      type: object
+      description: Added in 0.42.0. Which servers hold the keys of the repository. No key, no secret and no fingerprint of a key beyond the short salted one.
+      required: [generation, servers]
+      properties:
+        generation: { type: integer, format: int64 }
+        fingerprint: { type: string, description: 'A short salted hash that shows that two servers hold the same keys.' }
+        changedBy: { type: string }
+        changedAt: { type: string, format: date-time }
+        servers:
+          type: array
+          items:
+            type: object
+            required: [serverId, state]
+            properties:
+              serverId: { type: string }
+              state: { type: string, enum: [ok, missing, older] }
     BackupProbeStep:
       type: object
       description: Added in 0.42.0. One step of a probe.
@@ -16957,7 +17098,11 @@ components:
         name: { type: string }
         kind: { type: string, enum: [directory, s3] }
         directory: { type: string }
+        s3: { $ref: '#/components/schemas/BackupS3Config' }
         encryption: { type: string, enum: [none, shared-key, public-key] }
+        credentials: { $ref: '#/components/schemas/BackupCredentialsState' }
+        credentialsMissing: { type: boolean, description: 'True while a server holds no file of the access keys or of the key (or an older one): a backup, a probe and an archive command on that server fail until the task `backup.repository.credentials` has sent it.' }
+        keySheetCheckedAt: { type: [string, 'null'], format: date-time }
         state: { $ref: '#/components/schemas/BackupRepositoryState' }
         stateDetail: { type: string }
         identity: { type: string, description: 'The id of the cluster that the identity file of the repository names.' }

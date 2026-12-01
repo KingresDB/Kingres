@@ -12,6 +12,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/crypt"
 )
 
 // The local commands of the WAL archive (phase 22, design 9.4 and 9.5). They run on the server whose archive is in trouble, as the service user, and need neither a
@@ -115,6 +117,7 @@ func localExitCommand(name, short, long, word, wordFlag, what string) *Command {
 
 func backupLocalCommands() []*Command {
 	return []*Command{
+		backupKeyCommand(),
 		localExitCommand("backup archive abandon",
 			"abandon the WAL archive of one instance of this server: the exit for an archive that cannot be drained",
 			"A full pg_wal stops a primary, so an archive that cannot be drained threatens the database it protects. This command, run as the service user on the server of the\n"+
@@ -171,5 +174,49 @@ func withLocalStatus(cmds []*Command) {
 			}
 			return nil
 		}
+	}
+}
+
+// backupKeyCommand is "backup key generate": it makes the pair of keys of a public-key repository on this machine. Nothing is sent anywhere: the private key stays with the
+// administrator (a file, or the screen to be copied once) and only the public key goes to the cluster, with 'backup repository create --public-key'.
+func backupKeyCommand() *Command {
+	var privFile string
+	return &Command{
+		Name:  "backup key generate",
+		Short: "make the pair of keys of a public-key repository on this machine (nothing is sent)",
+		Usage: "[--private-key-file FILE]",
+		Long: "The public key goes to the cluster with 'backup repository create --public-key'. The private key is what opens the repository: keep it where no server of the cluster can reach it. A lost\n" +
+			"private key is a lost backup. With --private-key-file the private key is written to the file (mode 0600, the file must not exist) and only the public key is printed.",
+		Flags: func(fs *flag.FlagSet) {
+			privFile = ""
+			fs.StringVar(&privFile, "private-key-file", "", "write the private key to this new file (mode 0600) instead of printing it")
+		},
+		Run: func(c *Ctx, args []string) error {
+			if len(args) != 0 {
+				return usagef("backup key generate takes no arguments")
+			}
+			priv, pub, err := crypt.KeyPairText()
+			if err != nil {
+				return exitf(ExitFailure, "making the keys: %v", err)
+			}
+			if privFile != "" {
+				f, err := os.OpenFile(privFile, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // the file the administrator names
+				if err != nil {
+					return exitf(ExitFailure, "%v", err)
+				}
+				if _, err := fmt.Fprintln(f, priv); err != nil {
+					_ = f.Close()
+					return exitf(ExitFailure, "%v", err)
+				}
+				if err := f.Close(); err != nil {
+					return exitf(ExitFailure, "%v", err)
+				}
+				fmt.Fprintf(c.App.Stdout, "public key: %s\nThe private key is in %s. Keep it where no server of the cluster can reach it: a lost private key is a lost backup.\n", pub, privFile)
+				return nil
+			}
+			fmt.Fprintf(c.App.Stdout, "private key: %s\npublic key:  %s\n", priv, pub)
+			fmt.Fprintln(c.App.Stderr, "Keep the private key where no server of the cluster can reach it: a lost private key is a lost backup. It is not shown again.")
+			return nil
+		},
 	}
 }

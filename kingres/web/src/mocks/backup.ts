@@ -58,6 +58,10 @@ interface BackupMockState {
   sharedWal: string[]
   /** The body of the last accepted switch-on, for the tests. */
   enableBody: S['BackupEnableRequest'] | null
+  /** The key of each shared-key repository as its recovery sheet shows it (the id is the key); the mock keeps it to answer the check of the sheet. */
+  sheets: Record<number, string>
+  /** The last body of setBackupRepositoryCredentials, for the tests (a real server keeps none). */
+  lastCredentials: S['BackupCredentialsRequest'] | null
 }
 
 const T0 = '2026-12-01T10:00:00Z'
@@ -67,6 +71,8 @@ function fresh(on: boolean): BackupMockState {
     on,
     sharedWal: [],
     enableBody: null,
+    sheets: {},
+    lastCredentials: null,
     repositories: on
       ? [
           {
@@ -376,19 +382,121 @@ export function backupHandlers(): Partial<Record<OperationId, Handler>> {
         !b.acknowledgePlainDirectory
       )
         throw problem('repository_on_data_disk')
+      const mode = b.encryption ?? 'none'
+      if (b.kind === 's3') {
+        const e = b.s3?.endpoint ?? ''
+        if (!b.s3 || !/^https?:\/\//.test(e))
+          throw validationFailed([{ field: '/s3/endpoint', message: 'Give an http or https URL.' }])
+        if (
+          e.startsWith('http://') &&
+          !/\/\/(localhost|127\.)/.test(e) &&
+          !b.acknowledgeInsecureTransport
+        )
+          throw validationFailed([
+            {
+              field: '/s3/endpoint',
+              message: 'The endpoint is not https: acknowledge the insecure transport.',
+            },
+          ])
+      }
+      if (mode === 'public-key' && !(b.publicKey ?? '').startsWith('kingres-public-key-v1:'))
+        throw validationFailed([
+          {
+            field: '/publicKey',
+            message: 'The public key is not in the format of the key command.',
+          },
+        ])
+      const id = mock.nextId++
       const r: S['BackupRepository'] = {
-        id: mock.nextId++,
+        id,
         name: b.name,
-        kind: 'directory',
-        directory: b.directory,
-        encryption: 'none',
+        kind: b.kind,
+        ...(b.kind === 's3' ? { s3: b.s3 } : { directory: b.directory }),
+        encryption: mode,
         state: 'new',
         stateDetail: '',
         lastProbeAt: null,
         warnings: [],
+        keySheetCheckedAt: null,
+        ...(b.kind === 's3' || mode !== 'none'
+          ? {
+              credentials: { generation: mode === 'none' ? 0 : 1, servers: [] },
+              credentialsMissing: true,
+            }
+          : {}),
       }
       mock.repositories.push(r)
-      return created(r)
+      let out: S['BackupRepositoryCreated'] = r
+      if (mode === 'shared-key') {
+        const key = `kingres-shared-key-v1:MOCKK-${String(id).padStart(5, '0')}-ABCDE-FGHIJ`
+        mock.sheets[id] = key
+        r.credentials = {
+          generation: 1,
+          servers: [{ serverId: '10.0.0.11', state: 'ok' }],
+          changedBy: 'admin',
+        }
+        // the sheet is part of this answer only: the stored repository never holds it
+        out = {
+          ...r,
+          recoverySheet: {
+            key,
+            clusterId: 'c-mock',
+            repositoryId: id,
+            repository: b.name,
+            mode: 'shared-key',
+          },
+        }
+      }
+      return created(out)
+    },
+    setBackupRepositoryCredentials: (c) => {
+      const r = mock.repositories.find((x) => x.id === idOf(c, 'repositoryId'))
+      if (!r) throw problem('not_found')
+      const b = c.body as S['BackupCredentialsRequest']
+      if (r.kind !== 's3')
+        throw validationFailed([
+          { field: '/repositoryId', message: 'Only a repository of the kind s3 has access keys.' },
+        ])
+      if (!b.accessKeyId || !b.secretAccessKey)
+        throw validationFailed([
+          { field: '/secretAccessKey', message: 'The access key id and the secret are required.' },
+        ])
+      mock.lastCredentials = b
+      return startTask(
+        c,
+        'backup.repository.credentials',
+        'repository-credentials',
+        String(r.id),
+        ['Send the credentials to every server'],
+        () => {
+          const generation = (r.credentials?.generation ?? 0) + 1
+          r.credentials = {
+            generation,
+            fingerprint: 'a1b2c3d4e5f60708',
+            changedBy: 'admin',
+            changedAt: T0,
+            servers: [
+              { serverId: '10.0.0.11', state: 'ok' },
+              { serverId: '10.0.0.12', state: 'ok' },
+            ],
+          }
+          r.credentialsMissing = false
+        },
+      )
+    },
+    checkBackupKey: (c) => {
+      const r = mock.repositories.find((x) => x.id === idOf(c, 'repositoryId'))
+      if (!r) throw problem('not_found')
+      if (r.encryption === 'none')
+        throw validationFailed([
+          { field: '/repositoryId', message: 'The repository is not encrypted: it has no key.' },
+        ])
+      const key = (c.body as { key: string }).key
+      if (!key.startsWith('kingres-'))
+        throw validationFailed([{ field: '/key', message: 'The text is not a key.' }])
+      if (mock.sheets[r.id] !== key.trim()) throw problem('key_check_failed')
+      r.keySheetCheckedAt = T0
+      return ok({ ok: true, opened: ['canary'], keySheetCheckedAt: T0 })
     },
     getBackupRepository: (c) => {
       const r = mock.repositories.find((x) => x.id === idOf(c, 'repositoryId'))

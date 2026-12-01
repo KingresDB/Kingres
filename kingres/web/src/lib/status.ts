@@ -356,6 +356,7 @@ export const TASK_KIND_LABEL: Record<TaskKind, string> = {
   'backup.restore.cluster': 'Restore the cluster to a restore point',
   'backup.restore.rollback': 'Roll a restore back',
   'backup.restore.cleanup': 'Remove the old data directories of a restore',
+  'backup.repository.credentials': 'Send the keys of a repository to every server',
 }
 
 /**
@@ -487,6 +488,8 @@ export const AUDIT_ACTION_LABEL: Record<AuditAction, string> = {
   updateBackupSettings: 'Change the settings of backup and restore',
   createBackupRepository: 'Add a repository of backups',
   probeBackupRepository: 'Probe a repository of backups',
+  setBackupRepositoryCredentials: 'Set the keys of a repository in a bucket',
+  checkBackupKey: 'Check the key of a repository against the recovery sheet',
   expireBackups: 'Expire old backups',
   startBackupRun: 'Start a backup run',
   enableBackup: 'Switch backup on',

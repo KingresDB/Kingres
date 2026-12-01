@@ -1,0 +1,431 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package service_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/credstore"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/crypt"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/engine"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/jobs"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repo"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/s3store/s3fake"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/service"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/storeopen"
+)
+
+func throwaway(t *testing.T, label string) string {
+	t.Helper()
+	b := make([]byte, 12)
+	if _, err := rand.Read(b); err != nil {
+		t.Fatal(err)
+	}
+	return label + "-" + hex.EncodeToString(b)
+}
+
+// withTasks gives the service the starter that records and the topology of two servers, and names this server a.
+func withTasks(s *service.Service) *recorder {
+	rec := &recorder{}
+	s.Tasks, s.Topology, s.ServerID = rec, topo{0: "a", 1: "b"}, "a"
+	return rec
+}
+
+// rowText is everything the catalogue keeps of the repositories, as text: the test looks for a key in it.
+func rowText(t *testing.T, sys *pgx.Conn) string {
+	t.Helper()
+	var all string
+	if err := sys.QueryRow(context.Background(), `SELECT COALESCE(string_agg(row_to_json(r)::text, E'\n'), '') FROM kingres_cp.backup_repository r`).Scan(&all); err != nil {
+		t.Fatal(err)
+	}
+	return all
+}
+
+func s3Request(f *s3fake.Fake, name, mode string) service.CreateRepositoryRequest {
+	return service.CreateRepositoryRequest{Name: name, Kind: "s3", Encryption: mode,
+		S3: &storeopen.S3Config{Endpoint: f.URL(), Region: f.Region, Bucket: f.Bucket, PathStyle: true}}
+}
+
+// A repository in a bucket is made with no keys, takes its keys with setBackupRepositoryCredentials and is written to with them: the identity file is in the bucket, signed with
+// the keys that were given, and a key that the store refuses is told at once and without the key.
+func TestABucketTakesItsKeysAndIsAdoptedWithThem(t *testing.T) {
+	s, sys, dataDir := newService(t)
+	ctx := context.Background()
+	rec := withTasks(s)
+	fake := s3fake.New(t)
+
+	r, err := s.CreateRepository(ctx, s3Request(fake, "offsite", ""), "tester")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := r["id"].(int64)
+	if r["kind"] != "s3" || r["state"] != "new" || r["credentialsMissing"] != true || r["s3"].(*storeopen.S3Config).Bucket != fake.Bucket {
+		t.Fatalf("%v", r)
+	}
+	if _, ok := r["recoverySheet"]; ok || len(rec.got) != 0 {
+		t.Fatalf("an unencrypted bucket has no sheet and nothing to send: %v %d", r, len(rec.got))
+	}
+	if fake.Has(repo.IdentityKey) {
+		t.Fatal("the bucket was written to before there were keys")
+	}
+
+	// a key that the store does not accept is refused with a text that does not hold it, and nothing is started
+	wrong := throwaway(t, "wrong-secret")
+	_, err = s.SetCredentials(ctx, id, service.CredentialsRequest{AccessKeyID: fake.Access, SecretAccessKey: wrong}, "tester")
+	if !errors.Is(err, service.ErrUnreachable) || strings.Contains(err.Error(), wrong) || len(rec.got) != 0 {
+		t.Fatalf("%v (tasks %d)", err, len(rec.got))
+	}
+	if fake.AuthFailures() == 0 {
+		t.Fatal("the store was never asked: nothing was checked")
+	}
+
+	// the right keys: the generation moves on, the identity file is in the bucket and a task is started that names the repository and the generation
+	tk, err := s.SetCredentials(ctx, id, service.CredentialsRequest{AccessKeyID: fake.Access, SecretAccessKey: fake.Secret}, "tester")
+	if err != nil || tk.Kind != jobs.KindCredentials || tk.SubjectType != jobs.SubjectCredentials || tk.SubjectID != "1" {
+		t.Fatalf("%+v %v", tk, err)
+	}
+	in := rec.got[0].input.(jobs.CredentialsInput)
+	if in.RepositoryID != id || in.Generation != 2 {
+		t.Fatalf("the task input: %+v", in)
+	}
+	if !fake.Has(repo.IdentityKey) {
+		t.Fatalf("the identity file is not in the bucket: %v", fake.Keys())
+	}
+	got, err := s.Repository(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	creds := got["credentials"].(map[string]any)
+	servers := creds["servers"].([]map[string]any)
+	if creds["generation"] != int64(2) || creds["fingerprint"] == "" || creds["changedBy"] != "tester" || len(servers) != 2 || servers[0]["state"] != "ok" || servers[1]["state"] != "missing" || got["credentialsMissing"] != true {
+		t.Fatalf("what the repository shows of its keys: %v", got["credentials"])
+	}
+
+	// no key is in the catalogue, in what the service answers, in a task input or in the file on disk
+	text := rowText(t, sys)
+	b, _ := json.Marshal(got)
+	file, err := os.ReadFile(filepath.Join(dataDir, "backup", "repositories", "1.cred"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	inJSON, _ := json.Marshal(rec.got[0])
+	for _, hay := range []string{text, string(b), string(file), string(inJSON), err2s(err)} {
+		for _, key := range []string{fake.Secret, wrong} {
+			if strings.Contains(hay, key) {
+				t.Fatalf("a key is in %.100s", hay)
+			}
+		}
+	}
+	// the sealed file opens on this server and holds what was given
+	c, gen, err := (credstore.Store{Dir: dataDir}).Get(id)
+	if err != nil || gen != 2 || c.SecretAccessKey != fake.Secret {
+		t.Fatalf("%d %v", gen, err)
+	}
+	// a repository that is a directory has no keys, and one that does not exist is not found
+	if _, err := s.SetCredentials(ctx, 99, service.CredentialsRequest{AccessKeyID: "a", SecretAccessKey: "b"}, "t"); !errors.Is(err, service.ErrNotFound) {
+		t.Errorf("%v", err)
+	}
+	dir := filepath.Join(dataDir, "plain")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	d, err := s.CreateRepository(ctx, service.CreateRepositoryRequest{Name: "plain", Kind: "directory", Directory: dir, AcknowledgePlainDirectory: true}, "t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ve *service.ValidationError
+	if _, err := s.SetCredentials(ctx, d["id"].(int64), service.CredentialsRequest{AccessKeyID: "a", SecretAccessKey: "b"}, "t"); !errors.As(err, &ve) {
+		t.Errorf("keys for a directory: %v", err)
+	}
+	if _, ok := d["credentials"]; ok {
+		t.Errorf("a directory shows keys: %v", d)
+	}
+}
+
+func err2s(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+// The keys that are given are checked for what they are before anything is sealed: a value with a space, a control character or a length that no store has is a validation
+// error that names the field and never the value.
+func TestTheKeysAreCheckedAndNoRefusalRepeatsThem(t *testing.T) {
+	s, _, _ := newService(t)
+	ctx := context.Background()
+	withTasks(s)
+	fake := s3fake.New(t)
+	r, err := s.CreateRepository(ctx, s3Request(fake, "offsite", ""), "t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := r["id"].(int64)
+	spaced := "with a space " + throwaway(t, "x")
+	for name, req := range map[string]service.CredentialsRequest{
+		"no key id":    {SecretAccessKey: "b"},
+		"no secret":    {AccessKeyID: "a"},
+		"a space":      {AccessKeyID: "a", SecretAccessKey: spaced},
+		"a control":    {AccessKeyID: "a", SecretAccessKey: "x\x01y"},
+		"too long":     {AccessKeyID: strings.Repeat("a", 300), SecretAccessKey: "b"},
+		"long session": {AccessKeyID: "a", SecretAccessKey: "b", SessionToken: strings.Repeat("t", 5000)},
+	} {
+		var ve *service.ValidationError
+		_, err := s.SetCredentials(ctx, id, req, "t")
+		if !errors.As(err, &ve) || strings.Contains(err.Error(), "with a space") || strings.Contains(err.Error(), "x\x01y") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for name, req := range map[string]service.CreateRepositoryRequest{
+		"no s3 member":             {Name: "x", Kind: "s3"},
+		"plain http, not acked":    {Name: "x", Kind: "s3", S3: &storeopen.S3Config{Endpoint: "http://10.20.30.40:9000", Region: "r", Bucket: "bucket-one"}},
+		"an endpoint with a path":  {Name: "x", Kind: "s3", S3: &storeopen.S3Config{Endpoint: "https://s3.example/bucket", Region: "r", Bucket: "bucket-one"}},
+		"a user in the endpoint":   {Name: "x", Kind: "s3", S3: &storeopen.S3Config{Endpoint: "https://u:p@s3.example", Region: "r", Bucket: "bucket-one"}},
+		"no region":                {Name: "x", Kind: "s3", S3: &storeopen.S3Config{Endpoint: "https://s3.example", Bucket: "bucket-one"}},
+		"a bad bucket":             {Name: "x", Kind: "s3", S3: &storeopen.S3Config{Endpoint: "https://s3.example", Region: "r", Bucket: "Bad_Bucket"}},
+		"a prefix with ..":         {Name: "x", Kind: "s3", S3: &storeopen.S3Config{Endpoint: "https://s3.example", Region: "r", Bucket: "bucket-one", Prefix: "a/../b"}},
+		"a CA that is not":         {Name: "x", Kind: "s3", S3: &storeopen.S3Config{Endpoint: "https://s3.example", Region: "r", Bucket: "bucket-one", CAPEM: "not a certificate"}},
+		"a directory and a bucket": {Name: "x", Kind: "s3", Directory: "/x", S3: &storeopen.S3Config{Endpoint: "https://s3.example", Region: "r", Bucket: "bucket-one"}},
+		"a bucket for a directory": {Name: "x", Kind: "directory", Directory: "/x", S3: &storeopen.S3Config{Endpoint: "https://s3.example", Region: "r", Bucket: "bucket-one"}},
+		"public-key with no key":   {Name: "x", Kind: "s3", Encryption: "public-key", S3: &storeopen.S3Config{Endpoint: "https://s3.example", Region: "r", Bucket: "bucket-one"}},
+		"a key with no mode":       {Name: "x", Kind: "s3", PublicKey: "kingres-public-key-v1:AAAAA", S3: &storeopen.S3Config{Endpoint: "https://s3.example", Region: "r", Bucket: "bucket-one"}},
+	} {
+		var ve *service.ValidationError
+		if _, err := s.CreateRepository(ctx, req, "t"); !errors.As(err, &ve) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// a plain http endpoint of a store on a network the administrator trusts is taken when acknowledged, and the acknowledgement stays on the repository
+	ok, err := s.CreateRepository(ctx, service.CreateRepositoryRequest{Name: "lab", Kind: "s3", AcknowledgeInsecureTransport: true,
+		S3: &storeopen.S3Config{Endpoint: "http://10.20.30.40:9000/", Region: "r", Bucket: "bucket-one"}}, "t")
+	if err != nil || !ok["s3"].(*storeopen.S3Config).AcknowledgeInsecureTransport || ok["s3"].(*storeopen.S3Config).Endpoint != "http://10.20.30.40:9000" {
+		t.Fatalf("%v %v", ok, err)
+	}
+}
+
+// A shared-key repository: the cluster makes the key, the answer carries the sheet once, the key is sealed on this server, the canary is in the repository sealed with it, and
+// the check of the sheet opens the canary with the key as typed (and with an archive object when there is one) and finds a wrong key, a key of another repository and a typo.
+func TestASharedKeyRepositoryGivesItsSheetOnceAndTheCheckOpensItsCanary(t *testing.T) {
+	s, sys, dataDir := newService(t)
+	ctx := context.Background()
+	rec := withTasks(s)
+	dir := filepath.Join(dataDir, "enc")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r, err := s.CreateRepository(ctx, service.CreateRepositoryRequest{Name: "enc", Kind: "directory", Directory: dir, AcknowledgePlainDirectory: true, Encryption: "shared-key"}, "tester")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := r["id"].(int64)
+	sheet := r["recoverySheet"].(map[string]any)
+	key, err := crypt.DecodeKey(crypt.KindShared, sheet["key"].(string))
+	if err != nil || sheet["clusterId"] != "cluster-test" || sheet["repositoryId"] != id || sheet["repository"] != "enc" || r["encryption"] != "shared-key" {
+		t.Fatalf("%v %v", sheet, err)
+	}
+	c, gen, err := (credstore.Store{Dir: dataDir}).Get(id)
+	if err != nil || gen != 1 || !bytes.Equal(c.SharedKey, key) {
+		t.Fatalf("what this server holds: %d %v", gen, err)
+	}
+	// the other server gets the key by the task that was started
+	if len(rec.got) != 1 || rec.got[0].kind != jobs.KindCredentials || rec.got[0].input.(jobs.CredentialsInput).Generation != 1 {
+		t.Fatalf("%+v", rec.got)
+	}
+	// the sheet is shown once: neither a read of the repository nor the catalogue has the key
+	again, _ := s.Repository(ctx, id)
+	b, _ := json.Marshal(again)
+	if _, ok := again["recoverySheet"]; ok || strings.Contains(string(b), sheet["key"].(string)) || strings.Contains(rowText(t, sys), hex.EncodeToString(key)) {
+		t.Fatalf("the key is shown again: %s", b)
+	}
+	// the identity file is the one object in the clear; the canary is sealed
+	canary, err := os.ReadFile(filepath.Join(dir, repo.CanaryKey))
+	if err != nil || bytes.Contains(canary, []byte("kingres-key-canary")) {
+		t.Fatalf("the canary is missing or in the clear: %v", err)
+	}
+	if _, err := os.ReadFile(filepath.Join(dir, repo.IdentityKey)); err != nil {
+		t.Fatal(err)
+	}
+
+	// an archive object that the repository holds, sealed the way the archive of a lineage is
+	eng := engine.Repository{ID: id, Name: "enc", Kind: "directory", Directory: dir, Base: dataDir, Encryption: "shared-key", ClusterID: "cluster-test", AcknowledgePlainDirectory: true}
+	st, err := s.Engine.Store(eng)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Put(ctx, "archive/0-7714/00000001/000000010000000000000001", strings.NewReader("a segment"), repo.PutOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := s.CheckKey(ctx, id, sheet["key"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened := res["opened"].([]string)
+	if res["ok"] != true || len(opened) != 2 || opened[0] != "canary" || !strings.HasPrefix(opened[1], "archive/") || res["keySheetCheckedAt"] == "" {
+		t.Fatalf("%v", res)
+	}
+	if row, _ := s.Repository(ctx, id); row["keySheetCheckedAt"] == nil {
+		t.Fatalf("the check was not recorded: %v", row)
+	}
+	// the text as it is copied by hand
+	label, body, _ := strings.Cut(sheet["key"].(string), ":")
+	if _, err := s.CheckKey(ctx, id, strings.ToLower(label)+": "+strings.ToLower(strings.ReplaceAll(body, "-", " "))); err != nil {
+		t.Fatalf("the key as it is copied by hand: %v", err)
+	}
+
+	// a key of another repository, a typo, and the wrong kind of key
+	other, _ := crypt.NewSharedKey()
+	if _, err := s.CheckKey(ctx, id, crypt.EncodeKey(crypt.KindShared, other)); !errors.Is(err, service.ErrKeyCheckFailed) {
+		t.Errorf("another key: %v", err)
+	}
+	bad := sheet["key"].(string)
+	flip := map[byte]byte{'A': 'B', 'B': 'C', 'C': 'D', 'D': 'E', 'E': 'F', 'F': 'G', 'G': 'H', 'H': 'A'}
+	i := strings.IndexAny(bad[len(crypt.KindShared)+1:], "ABCDEFGH") + len(crypt.KindShared) + 1
+	bad = bad[:i] + string(flip[bad[i]]) + bad[i+1:]
+	var ve *service.ValidationError
+	_, err = s.CheckKey(ctx, id, bad)
+	if !errors.As(err, &ve) || strings.Contains(err.Error(), bad[len(crypt.KindShared)+1:]) {
+		t.Errorf("a typo: %v", err)
+	}
+	priv, _, _ := crypt.KeyPairText()
+	if _, err := s.CheckKey(ctx, id, priv); !errors.As(err, &ve) {
+		t.Errorf("a private key for a shared-key repository: %v", err)
+	}
+	if _, err := s.CheckKey(ctx, 99, "x"); !errors.Is(err, service.ErrNotFound) {
+		t.Errorf("%v", err)
+	}
+	plainDir := filepath.Join(dataDir, "plain")
+	if err := os.MkdirAll(plainDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	plain, err := s.CreateRepository(ctx, service.CreateRepositoryRequest{Name: "plain", Kind: "directory", Directory: plainDir, AcknowledgePlainDirectory: true}, "t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CheckKey(ctx, plain["id"].(int64), "x"); !errors.As(err, &ve) {
+		t.Errorf("a repository with no key: %v", err)
+	}
+}
+
+// A public-key repository: the administrator's public key is all a server holds, there is no sheet, and the check needs the private key.
+func TestAPublicKeyRepositoryHoldsOnlyThePublicKeyAndTheCheckNeedsThePrivateOne(t *testing.T) {
+	s, _, dataDir := newService(t)
+	ctx := context.Background()
+	withTasks(s)
+	priv, pub, err := crypt.KeyPairText()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(dataDir, "pk")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r, err := s.CreateRepository(ctx, service.CreateRepositoryRequest{Name: "pk", Kind: "directory", Directory: dir, AcknowledgePlainDirectory: true, Encryption: "public-key", PublicKey: pub}, "t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := r["id"].(int64)
+	if _, ok := r["recoverySheet"]; ok || r["encryption"] != "public-key" {
+		t.Fatalf("%v", r)
+	}
+	c, _, err := (credstore.Store{Dir: dataDir}).Get(id)
+	if err != nil || len(c.PublicKey) != 32 || len(c.SharedKey) != 0 {
+		t.Fatalf("a server must hold the public key and no private or shared key: %v", err)
+	}
+	if res, err := s.CheckKey(ctx, id, priv); err != nil || res["ok"] != true {
+		t.Fatalf("%v %v", res, err)
+	}
+	other, _, _ := crypt.KeyPairText()
+	if _, err := s.CheckKey(ctx, id, other); !errors.Is(err, service.ErrKeyCheckFailed) {
+		t.Errorf("another private key: %v", err)
+	}
+	var ve *service.ValidationError
+	if _, err := s.CheckKey(ctx, id, pub); !errors.As(err, &ve) {
+		t.Errorf("the public key is not the key that opens: %v", err)
+	}
+	if _, err := s.CreateRepository(ctx, service.CreateRepositoryRequest{Name: "pk2", Kind: "directory", Directory: filepath.Join(dataDir, "pk2"), Encryption: "public-key", PublicKey: priv}, "t"); !errors.As(err, &ve) {
+		t.Errorf("a private key given as the public key: %v", err)
+	}
+}
+
+// An encrypted bucket keeps the key and the access keys in one file: the key made at the creation is there when the access keys come, the canary and the identity file are written
+// with them, and the check of the sheet reads the bucket. A server that does not hold the key cannot build the next generation on it.
+func TestAnEncryptedBucketKeepsItsKeyAndItsAccessKeysInOneFile(t *testing.T) {
+	s, _, dataDir := newService(t)
+	ctx := context.Background()
+	withTasks(s)
+	fake := s3fake.New(t)
+	r, err := s.CreateRepository(ctx, s3Request(fake, "sealed", "shared-key"), "t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := r["id"].(int64)
+	sheet := r["recoverySheet"].(map[string]any)["key"].(string)
+	if fake.Has(repo.IdentityKey) || fake.Has(repo.CanaryKey) {
+		t.Fatal("the bucket was written to before there were access keys")
+	}
+	if _, err := s.SetCredentials(ctx, id, service.CredentialsRequest{AccessKeyID: fake.Access, SecretAccessKey: fake.Secret}, "t"); err != nil {
+		t.Fatal(err)
+	}
+	if !fake.Has(repo.IdentityKey) || !fake.Has(repo.CanaryKey) {
+		t.Fatalf("%v", fake.Keys())
+	}
+	c, gen, _ := (credstore.Store{Dir: dataDir}).Get(id)
+	key, _ := crypt.DecodeKey(crypt.KindShared, sheet)
+	if gen != 2 || !bytes.Equal(c.SharedKey, key) || c.SecretAccessKey != fake.Secret {
+		t.Fatalf("the file after the access keys: gen %d", gen)
+	}
+	if bytes.Contains(fake.Bytes(repo.CanaryKey), []byte("kingres-key-canary")) {
+		t.Fatal("the canary is in the clear in the bucket")
+	}
+	if res, err := s.CheckKey(ctx, id, sheet); err != nil || res["ok"] != true {
+		t.Fatalf("%v %v", res, err)
+	}
+	other, _ := crypt.NewSharedKey()
+	if _, err := s.CheckKey(ctx, id, crypt.EncodeKey(crypt.KindShared, other)); !errors.Is(err, service.ErrKeyCheckFailed) {
+		t.Errorf("%v", err)
+	}
+	// a server that lost its file cannot make the next generation: the key would be lost with it
+	if err := (credstore.Store{Dir: dataDir}).Remove(id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetCredentials(ctx, id, service.CredentialsRequest{AccessKeyID: fake.Access, SecretAccessKey: fake.Secret}, "t"); !errors.Is(err, service.ErrCredentialsMissing) {
+		t.Errorf("%v", err)
+	}
+}
+
+// A generation is never taken back: a server whose file is already ahead of the catalogue refuses the lower one with older_generation, and the file is left as it was.
+func TestAFileThatIsAheadOfTheCatalogueIsNotWrittenOver(t *testing.T) {
+	s, _, dataDir := newService(t)
+	ctx := context.Background()
+	withTasks(s)
+	fake := s3fake.New(t)
+	r, err := s.CreateRepository(ctx, s3Request(fake, "ahead", ""), "t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := r["id"].(int64)
+	keep := throwaway(t, "kept-secret")
+	if err := (credstore.Store{Dir: dataDir}).Put(id, 9, credstore.Credentials{AccessKeyID: fake.Access, SecretAccessKey: keep}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.SetCredentials(ctx, id, service.CredentialsRequest{AccessKeyID: fake.Access, SecretAccessKey: fake.Secret}, "t")
+	if !errors.Is(err, service.ErrOlderGeneration) {
+		t.Fatalf("%v", err)
+	}
+	if c, gen, _ := (credstore.Store{Dir: dataDir}).Get(id); gen != 9 || c.SecretAccessKey != keep {
+		t.Fatalf("the newer file was written over: %d", gen)
+	}
+}

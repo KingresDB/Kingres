@@ -22,6 +22,7 @@ import (
 //	backup/<group>-<system identifier>/<label>/complete      the marker written last: a reader never sees a half backup
 //	control/<server>/<time>                                  the sealed control files (a later step)
 //	kingres/catalog/<time>-<kind>-<name>.json                catalogue objects, what a rebuild of the catalogue reads
+//	kingres/key-canary                                       a small object of an encrypted repository, sealed with its key: what the check of the recovery sheet opens
 //	probe/<server>-<nonce>                                   the markers of a probe, removed again
 const (
 	IdentityKey    = "kingres-repository.json"
@@ -29,6 +30,7 @@ const (
 	BackupDir      = "backup"
 	ControlDir     = "control"
 	CatalogDir     = "kingres/catalog"
+	CanaryKey      = "kingres/key-canary"
 	ProbeDir       = "probe"
 	CompleteName   = "complete"
 	BackupInfoName = "backup.json"

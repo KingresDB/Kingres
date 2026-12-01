@@ -4,8 +4,9 @@
 package cli
 
 // The commands of backup and restore (phase 22, contract 0.42.0): the overview, the settings, the repositories, the archive, the lineages, the backups, a run and the
-// expiry. A change that starts a task (probe, expire, run) answers with the task, and --wait follows it as for every other command. No command prints or takes a
-// secret: the repositories of this release are directories and have none.
+// expiry. A change that starts a task (probe, expire, run) answers with the task, and --wait follows it as for every other command. The keys of a bucket and the key
+// of the recovery sheet are secrets: they are read from a file, the environment or the standard input and never from an argument, and no command prints them back
+// (the one value that is shown once is the recovery sheet that the creation of a shared-key repository answers with).
 
 var repoArg = ArgSpec{Name: "REPOSITORY", Path: "repositoryId"}
 
@@ -37,10 +38,25 @@ var backupSpecs = []Spec{
 	{Name: "backup repository list", Short: "the repositories of backups", Op: "listBackupRepositories", Items: "items", Paged: true,
 		Cols: []Col{{Head: "id", Path: "id"}, {Head: "name", Path: "name"}, {Head: "kind", Path: "kind"}, {Head: "state", Path: "state"}, {Head: "directory", Path: "directory"}}},
 	{Name: "backup repository show", Short: "one repository: its state, its identity and the steps of its last probe", Op: "getBackupRepository", Args: []ArgSpec{repoArg}},
-	{Name: "backup repository create", Short: "add a repository of backups (a directory that the administrator has mounted)", Op: "createBackupRepository", Args: []ArgSpec{{Name: "NAME", Body: "name"}},
+	{Name: "backup repository create", Short: "add a repository of backups in a directory that the administrator has mounted", Op: "createBackupRepository", Args: []ArgSpec{{Name: "NAME", Body: "name"}},
 		Fixed: map[string]any{"kind": "directory"},
-		Flags: []FlagSpec{{Name: "directory", Body: "directory", Kind: "string", Help: "the absolute path of the directory", Required: true},
-			bf("acknowledge-plain-directory", "acknowledgePlainDirectory", "bool", "confirm that the path is a plain directory and not a mount (a copy beside the original is no protection against the loss of the disk)")}},
+		Long:  "--encryption shared-key (the cluster keeps the key and the answer shows the recovery sheet once: keep it, then check it with 'backup repository check-key') or public-key (give your public key\nwith --public-key; the private key stays with you and no server can read the repository). The mode cannot be changed afterwards.",
+		Flags: append([]FlagSpec{{Name: "directory", Body: "directory", Kind: "string", Help: "the absolute path of the directory", Required: true},
+			bf("acknowledge-plain-directory", "acknowledgePlainDirectory", "bool", "confirm that the path is a plain directory and not a mount (a copy beside the original is no protection against the loss of the disk)")}, encryptionFlags()...)},
+	{Name: "backup repository create-s3", Short: "add a repository of backups in an S3-compatible bucket (then set its keys with 'backup repository credentials')", Op: "createBackupRepository", Args: []ArgSpec{{Name: "NAME", Body: "name"}},
+		Fixed: map[string]any{"kind": "s3"},
+		Long:  "The endpoint must be https unless it is a loopback address or --acknowledge-insecure-transport is given (the audit log records it). A CA bundle for a store with a private authority goes in with\n--data, as {\"s3\":{\"caPem\":\"...\"}}. The access keys are not part of this command: 'backup repository credentials' takes them.",
+		Flags: append([]FlagSpec{{Name: "endpoint", Body: "s3.endpoint", Kind: "string", Help: "the URL of the S3 API", Required: true}, {Name: "region", Body: "s3.region", Kind: "string", Help: "the region of the bucket", Required: true},
+			{Name: "bucket", Body: "s3.bucket", Kind: "string", Help: "the name of the bucket", Required: true}, bf("prefix", "s3.prefix", "string", "a key prefix inside the bucket"),
+			bf("path-style", "s3.pathStyle", "bool", "address the bucket in the path and not in the host name"),
+			bf("acknowledge-insecure-transport", "acknowledgeInsecureTransport", "bool", "accept a plain http endpoint that is not a loopback address")}, encryptionFlags()...)},
+	{Name: "backup repository credentials", Short: "set the access keys of a bucket: the task seals them and sends them to every server (starts a task)", Op: "setBackupRepositoryCredentials", Async: true, Args: []ArgSpec{repoArg},
+		Long:   "The secret access key is read from --secret-key-file ('-' is the standard input) or the environment variable KINGRES_S3_SECRET_ACCESS_KEY, never from an argument. A session token\n(temporary keys) goes in with --data @- on the standard input as {\"accessKeyId\":\"...\",\"secretAccessKey\":\"...\",\"sessionToken\":\"...\"}. Nothing of the keys is printed or\nkept by the control plane but in the sealed file of every server.",
+		Flags:  []FlagSpec{{Name: "access-key-id", Body: "accessKeyId", Kind: "string", Help: "the access key id"}},
+		Secret: &SecretSpec{Flag: "secret-key-file", Env: "KINGRES_S3_SECRET_ACCESS_KEY", Body: "secretAccessKey", What: "secret access key of the bucket", Optional: true}},
+	{Name: "backup repository check-key", Short: "check the key on the recovery sheet against the repository (it opens the key canary and one object; nothing of it is kept)", Op: "checkBackupKey", Args: []ArgSpec{repoArg},
+		Long:   "The key is read from --key-file ('-' is the standard input) or the environment variable KINGRES_BACKUP_KEY, or asked for on a terminal, as written on the recovery sheet\n(for a public-key repository: the private key). A key that does not open the repository exits with an error and the code key_check_failed.",
+		Secret: &SecretSpec{Flag: "key-file", Env: "KINGRES_BACKUP_KEY", Body: "key", What: "key of the recovery sheet"}},
 	{Name: "backup repository probe", Short: "prove that every server can use a repository (starts a task)", Op: "probeBackupRepository", Async: true, Args: []ArgSpec{repoArg}},
 	{Name: "backup archive status", Short: "what the WAL archive holds, for every lineage", Op: "getBackupArchive", Items: "lineages",
 		Cols: []Col{{Head: "lineage", Path: "lineageId"}, {Head: "group", Path: "groupId"}, {Head: "gap", Path: "hasGap"}, {Head: "last archived", Path: "lastArchived"}}},
@@ -139,3 +155,9 @@ func scheduleFlags() []FlagSpec {
 }
 
 func init() { specs = append(specs, backupSpecs...) }
+
+// encryptionFlags are the flags that choose how the objects of a new repository are sealed.
+func encryptionFlags() []FlagSpec {
+	return []FlagSpec{{Name: "encryption", Body: "encryption", Kind: "string", Help: "none, shared-key (the cluster holds the key; the answer shows the recovery sheet once) or public-key (you hold the private key)"},
+		{Name: "public-key", Body: "publicKey", Kind: "string", Help: "with public-key: your public key, as 'backup key generate' prints it"}}
+}

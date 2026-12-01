@@ -1239,6 +1239,25 @@ export const endpoints = {
     j(api.GET('/backup/repositories', { params: { query: q } })),
   createBackupRepository: (body: S['BackupRepositoryCreateRequest']) =>
     j(api.POST('/backup/repositories', { body })),
+  /** 202 + task `backup.repository.credentials`: write-only keys, sealed on the server and sent to every server; nothing of them comes back. */
+  setBackupRepositoryCredentials: async (
+    repositoryId: number,
+    body: S['BackupCredentialsRequest'],
+  ): Promise<Task> =>
+    (await j(
+      api.PUT('/backup/repositories/{repositoryId}/credentials', {
+        params: { path: { repositoryId } },
+        body,
+      }),
+    )) as Task,
+  /** The key as written on the recovery sheet opens the canary and one object of the archive (200), or is 422 `key_check_failed`. */
+  checkBackupKey: (repositoryId: number, key: string) =>
+    j(
+      api.POST('/backup/repositories/{repositoryId}/check-key', {
+        params: { path: { repositoryId } },
+        body: { key },
+      }),
+    ),
   /** 202 + task `backup.repository.probe`. */
   probeBackupRepository: async (repositoryId: number): Promise<Task> =>
     (await j(

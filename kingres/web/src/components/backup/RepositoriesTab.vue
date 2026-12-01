@@ -1,8 +1,8 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 <script setup lang="ts">
-// The repositories of backups (contract 0.42.0): add one, probe it from every server, see the retention plan and expire by it. Nothing here shows a secret; a directory
-// repository has none.
+// The repositories of backups (contract 0.42.0): add one (a directory or a bucket, sealed or not), set the keys of a bucket, check the recovery sheet of an encrypted one,
+// probe it from every server, see the retention plan and expire by it. Nothing here shows a key: the page says which servers hold them and nothing more.
 import { ref } from 'vue'
 import SafeName from '@/components/SafeName.vue'
 import TableWrap from '@/components/TableWrap.vue'
@@ -12,6 +12,8 @@ import ProblemNotice from '@/components/ProblemNotice.vue'
 import AppDialog from '@/components/AppDialog.vue'
 import TaskActionDialog from '@/components/TaskActionDialog.vue'
 import CreateRepositoryDialog from './CreateRepositoryDialog.vue'
+import RepositoryKeysDialog from './RepositoryKeysDialog.vue'
+import CheckKeyDialog from './CheckKeyDialog.vue'
 import { endpoints } from '@/api/endpoints'
 import { keys, useBackupRepositories } from '@/api/queries'
 import type { components } from '@/api/schema'
@@ -21,6 +23,8 @@ type Repo = components['schemas']['BackupRepository']
 type Plan = components['schemas']['BackupExpirePlan']
 const repos = useBackupRepositories()
 const adding = ref(false)
+const settingKeys = ref<Repo | null>(null)
+const checkingKey = ref<Repo | null>(null)
 const probing = ref<Repo | null>(null)
 const expiring = ref<Repo | null>(null)
 const plan = ref<{ repo: Repo; plan?: Plan; error?: unknown } | null>(null)
@@ -32,6 +36,18 @@ async function showPlan(repo: Repo): Promise<void> {
   } catch (error) {
     plan.value = { repo, error }
   }
+}
+/** A new bucket has no keys and cannot be written to: the keys are asked for at once. */
+function afterCreate(r: Repo): void {
+  if (r.kind === 's3') settingKeys.value = r
+}
+/** What the repository says of its keys, in words: where they are and since when. */
+function keysLine(r: Repo): string {
+  const c = r.credentials
+  if (!c || c.generation === 0) return 'no keys set'
+  const on = c.servers.filter((s) => s.state === 'ok').length
+  const by = c.changedBy ? `, last changed by ${c.changedBy}` : ''
+  return `set on ${on} of ${c.servers.length} servers, generation ${c.generation}${by}`
 }
 function failedStep(r: Repo): string {
   for (const s of r.lastProbe ?? []) {
@@ -71,6 +87,7 @@ function failedStep(r: Repo): string {
               <th scope="col">Name</th>
               <th scope="col">Directory</th>
               <th scope="col">State</th>
+              <th scope="col">Sealed, keys</th>
               <th scope="col">Last probe</th>
               <th scope="col">Actions</th>
             </tr>
@@ -78,7 +95,14 @@ function failedStep(r: Repo): string {
           <tbody>
             <tr v-for="r in repos.items.value" :key="r.id" :data-testid="`repository-${r.id}`">
               <td><SafeName :value="r.name" :max="60" /></td>
-              <td><SafeName v-if="r.directory" :value="r.directory" :max="120" /></td>
+              <td>
+                <SafeName v-if="r.directory" :value="r.directory" :max="120" />
+                <SafeName
+                  v-else-if="r.s3"
+                  :value="`${r.s3.endpoint} / ${r.s3.bucket}${r.s3.prefix ? '/' + r.s3.prefix : ''}`"
+                  :max="120"
+                />
+              </td>
               <td>
                 <span
                   class="badge"
@@ -100,6 +124,27 @@ function failedStep(r: Repo): string {
                   </li>
                 </ul>
               </td>
+              <td :data-testid="`keys-${r.id}`">
+                <span class="badge" :class="r.encryption === 'none' ? 'tone-warning' : 'tone-ok'">{{
+                  r.encryption === 'none' ? 'not sealed' : r.encryption
+                }}</span>
+                <div v-if="r.credentials" class="muted">{{ keysLine(r) }}</div>
+                <div
+                  v-if="r.credentialsMissing"
+                  class="tone-warning"
+                  role="status"
+                  data-testid="credentials-missing"
+                >
+                  <span aria-hidden="true">&#9650;</span> A server holds no keys of this repository
+                  (or an older set). Set the keys again; the task sends them to every server.
+                </div>
+                <div v-if="r.encryption !== 'none'" class="muted">
+                  <template v-if="r.keySheetCheckedAt">
+                    sheet checked {{ formatDateTime(r.keySheetCheckedAt) }}
+                  </template>
+                  <template v-else>sheet not checked</template>
+                </div>
+              </td>
               <td>
                 <template v-if="r.lastProbeAt">{{ formatDateTime(r.lastProbeAt) }}</template>
                 <template v-else>never</template>
@@ -108,6 +153,20 @@ function failedStep(r: Repo): string {
                 </div>
               </td>
               <td class="row">
+                <GateButton
+                  v-if="r.kind === 's3'"
+                  op="setBackupRepositoryCredentials"
+                  small
+                  @click="settingKeys = r"
+                  >Set the keys</GateButton
+                >
+                <GateButton
+                  v-if="r.encryption && r.encryption !== 'none'"
+                  op="checkBackupKey"
+                  small
+                  @click="checkingKey = r"
+                  >Check the key</GateButton
+                >
                 <GateButton op="probeBackupRepository" small @click="probing = r">Probe</GateButton>
                 <GateButton op="expireBackups" small @click="showPlan(r)"
                   >Retention plan</GateButton
@@ -128,7 +187,13 @@ function failedStep(r: Repo): string {
       </button>
     </QueryBoundary>
 
-    <CreateRepositoryDialog v-if="adding" @close="adding = false" />
+    <CreateRepositoryDialog v-if="adding" @close="adding = false" @created="afterCreate" />
+    <RepositoryKeysDialog
+      v-if="settingKeys"
+      :repository="settingKeys"
+      @close="settingKeys = null"
+    />
+    <CheckKeyDialog v-if="checkingKey" :repository="checkingKey" @close="checkingKey = null" />
     <TaskActionDialog
       v-if="probing"
       title="Probe the repository"
