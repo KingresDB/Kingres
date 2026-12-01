@@ -7,6 +7,31 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-02: release 0.2.1
+
+### What was done
+
+- The release check of 0.2.1 ran on 2026-12-01 on the candidate commits of both branches: the tree of each major (build with
+  assertions, core regress, the five extension suites in tree, the console, the Go checks), the packages (Debian, the RPMs of el9,
+  el10, fc44 and fc45 with their SELinux analysis, the image and compose), the one-server preload checks with pgaudit and pg_cron,
+  the rolling upgrade from the published 0.2.0 images on both majors, the import of a database archive of the other major, and
+  the whole integration suite of each major with the real extension files (76 packages, 3215 tests passed, 33 allowed skips each).
+- One cluster test failed in each full integration run: `TestLedgerPublicationOfADatabaseOnTwoGroups` on PostgreSQL 18 and
+  `TestRebalance` on PostgreSQL 19. Both were timing faults of the tests (the aggregate read before the collector's round; the
+  rebalance started while the standbys were still being registered). The tests were fixed and ran three times each alone on both
+  majors: 12 of 12 passed. The product side of the second, a pre-move check that stops the run on a passing `catalog_differs`, is
+  a known issue of 0.2.1 (CHANGELOG, limitations).
+- The release texts were corrected where the check showed they were not exact: a preload change during a rolling upgrade is
+  decided by the leader, and `KINGRES_IMAGE_JOBS` does not reach the build of the bundled extensions yet.
+- The date 2026-12-02 is set in the CHANGELOG heading, the README files, the guide and the install page, and the section "The
+  patch release 0.2.1" of the developer release notes.
+
+### Still open
+
+- The check before a bucket move repeats `check_cluster()` before it stops (the known issue above).
+- `KINGRES_IMAGE_JOBS` reaches the build of the bundled extensions (fixed on a branch, after the release).
+
+---
 ## 2026-12-01 (branch rel-021-18): the preparation of release 0.2.1
 
 ### What was done

@@ -10,7 +10,7 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 Nothing yet.
 
-## [0.2.1] - not released
+## [0.2.1] - 2026-12-02
 
 The first patch release of the 0.2 line, for PostgreSQL 18.7 and PostgreSQL 19.0, made from the main branches (`kingres-18` and `kingres-19`). It brings back pg_cron (bundled, off until it is switched on), fixes the loss of the preload list by a standby that is copied while the list changes, adds the check `anchors` of a ledger verification and the scheduled audit of the publication, fixes the administration grant of roles made through the API, and pins the builders of the packages. The REST contract is 0.37.0 (199 operations; additive only, from 0.35.0). The extensions keep the versions of 0.2.0 (`kingres_shard` 0.10, `kingres_timepart` 0.4, `kingres_ledger` 0.3, `kingres_columnar` 0.2, `kingres_sketch` 1.0).
 
@@ -40,6 +40,7 @@ The first patch release of the 0.2 line, for PostgreSQL 18.7 and PostgreSQL 19.0
 ### Known issues
 
 - **A new standby can stay in the state `creating` after the restart of a primary** (seen once in 16 runs on PostgreSQL 19; under investigation): the standby task fails with `standby: connecting to the primary of group G: the primary cannot be reached` and the preload task waits for the copy for up to 30 minutes and pauses naming the instance. What to see and what to do is in [docs/guide/limitations.md](docs/guide/limitations.md). Nothing is half done and no data is at risk.
+- **A rebalance can stop with the safety rule when a catalog change runs during its checks** (seen in the release check of 0.2.1 in a test cluster; the code is the same in 0.2.0): the check before each move reads `kingres.check_cluster()`, and while a standby is registered or another catalog change is synced to the other primaries, it can see a passing `catalog_differs` on one node. The run then stops with `stoppedBy` `safetyRule` and the task pauses, before any move starts. Start the rebalance again (`POST /rebalance`, the Rebalance page or `kingres-cli`); the next check passes. No data is at risk. A later release repeats the check before it stops.
 
 ### Upgrade
 

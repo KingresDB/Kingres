@@ -24,6 +24,7 @@ Read this before you decide what to run on KingresDB. Each item is a boundary th
 - Nodes must agree: the same collation settings and the same version of the extension. A node of another PostgreSQL major is refused.
 - A cluster runs one PostgreSQL major, and there is no move between majors ([upgrade.md](upgrade.md)).
 - A bucket move waits for long transactions at its switch, and writers of that group's tables wait for a short moment.
+- A rebalance can stop with the safety rule when a catalog change runs during the check before a move (a standby being registered, a table being distributed, a server being added): `kingres.check_cluster()` can see a passing `catalog_differs` on one node while the change is synced to the other primaries. The run stops with `stoppedBy` `safetyRule` before the move starts and its task pauses; no data is at risk. Start the rebalance again (`POST /rebalance`, the Rebalance page or `kingres-cli`) once the change is done; the next check passes.
 
 ## High availability
 
