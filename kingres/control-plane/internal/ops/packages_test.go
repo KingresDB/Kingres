@@ -14,6 +14,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extregistry"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/partsched"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/peerclient"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 )
 
 // sevAlerts is the alert table in memory with the severity of each alert.
@@ -299,5 +300,39 @@ func TestPackageFindingsForNoServers(t *testing.T) {
 	}
 	if packagesDiffer(nil) || packagesDiffer([]api.ServerPackageState{goodState("a")}) {
 		t.Fatal("one server cannot differ")
+	}
+}
+
+func TestPreflightOfAServerThatIsToJoin(t *testing.T) {
+	a, b, n := goodState("a", "plpython"), goodState("b", "plpython"), goodState("n")
+	states := map[string]*api.ServerPackageState{"a": &a, "b": &b, "n": &n}
+	c := packageRig(t, states, "a", "b")
+	c.install("fx_lang_u", "1.0")
+	o := c.leader()
+	err := o.PreflightServer(context.Background(), "n")
+	wantCode(t, err, problem.ServerRequirementMissing)
+	if !strings.Contains(err.Error(), "plpython") || !strings.Contains(err.Error(), "KE004") {
+		t.Fatalf("%v", err)
+	}
+	n.Packages = a.Packages
+	if err := o.PreflightServer(context.Background(), "n"); err != nil {
+		t.Fatal(err)
+	}
+	// a rule that uses ldap: a server built without it is refused by name
+	rules := []api.NetworkAccessRule{netRule("ldap", "10.0.0.0/8", "all")}
+	o.rulesOverride = func(context.Context) ([]api.NetworkAccessRule, error) { return rules, nil }
+	n.BuildOptions.LDAP = false
+	err = o.PreflightServer(context.Background(), "n")
+	if err == nil || !strings.Contains(err.Error(), "ldap") || !strings.Contains(err.Error(), "n ") {
+		t.Fatalf("%v", err)
+	}
+	n.BuildOptions.LDAP = true
+	if err := o.PreflightServer(context.Background(), "n"); err != nil {
+		t.Fatal(err)
+	}
+	// a server that cannot be read is not refused
+	delete(states, "n")
+	if err := o.PreflightServer(context.Background(), "n"); err != nil {
+		t.Fatal(err)
 	}
 }

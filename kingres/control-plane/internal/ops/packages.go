@@ -12,6 +12,7 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/partsched"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 )
 
 // Phase 16, section 4.5: the package state of every server, the alert packageSetDiffers, and the alerts of the authentication methods (authMethodUnavailable,
@@ -245,6 +246,41 @@ func lostMethods(s api.ServerPackageState, used map[string]bool) []string {
 		out = append(out, "pam")
 	}
 	return out
+}
+
+// PreflightServer compares a server that is about to join the cluster (a new member, or the host of a new standby) with what the cluster needs (phase 16,
+// design 3.6 item 2): the optional packages that installed extensions need, and the authentication methods that the stored rules use. A server that lacks one
+// is refused by name, with the same KE004 text as the extension path. A server that cannot be read is not refused (nothing is known about it; the alerts of the
+// package check cover it once it is a member). A server that is already a member is refused only for a package or method it lacks, never for a difference that
+// the cluster has already.
+func (o *Ops) PreflightServer(ctx context.Context, server string) error {
+	st, err := o.serverHostFacts(ctx, server)
+	if err != nil {
+		o.Log.Warn("the package state of a server that is to join could not be read; it is not refused", "server", server, "error", err)
+		return nil
+	}
+	st.ServerID = server
+	required, unread := o.requiredPackages(ctx)
+	if unread {
+		o.Log.Warn("the extensions of some database could not be read; the package preflight uses what was read", "server", server)
+	}
+	var lacks []string
+	for _, p := range required {
+		if !hasPackage(st, p) {
+			lacks = append(lacks, p)
+		}
+	}
+	if len(lacks) > 0 {
+		return problem.New(problem.ServerRequirementMissing, fmt.Sprintf("the package of server %s does not contain %s, which an installed extension needs (SQLSTATE KE004)", server, strings.Join(lacks, ", ")))
+	}
+	rules, err := o.storedRules(ctx)
+	if err != nil {
+		return nil
+	}
+	if lost := lostMethods(st, ruleMethods(rules)); len(lost) > 0 {
+		return problem.New(problem.Unprocessable, fmt.Sprintf("Server %s was built without the authentication method %s that a rule of the network access uses: the users of the rule would be refused on it. Install a package that has the method on that server first.", server, strings.Join(lost, ", ")))
+	}
+	return nil
 }
 
 // CheckPackageAlerts raises the alerts that the servers justify and clears the open ones that they no longer justify, except for a server that could not be

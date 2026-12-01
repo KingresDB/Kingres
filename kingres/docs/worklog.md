@@ -28,7 +28,7 @@ By the task numbers of [design/build-options-phase16.md](design/build-options-ph
 - The `scope` option of the design is **not** offered: `pg_hba.conf` has no `ldapscope` (only an `ldapurl` carries it), so the search scope is PostgreSQL's default.
 - The options are one closed object for all methods, validated by method on the server (a `oneOf` cannot be discriminated by the method of the rule that holds it).
 - `gss` with `map` accepts a name only: the maps of `pg_ident.conf` are not managed (an unknown map refuses the login). The map name follows the same pattern as the `cert` map.
-- A server that cannot be read does not block a rule change; the alert covers it later. Adding a server (`add_node`, standby registration) does not yet compare the build options (design 3.6 item 2).
+- A server that cannot be read does not block a rule change; the alert covers it later. `addServer` and the creation of a standby compare the new host (the packages that installed extensions need, the methods that rules use) through `Ops.PreflightServer`; a server that cannot be read is not refused, and there is no confirm option for a missing method (the contract has none), so it is refused.
 - The install already ran as the service role, so the step of D4 item 2 needed no change; the new audit event for an untrusted language is written when the request is accepted, not when the task ends.
 - The confirmation is the identifier of its text (`untrusted-language-v1`, `public-usage-language-v1`); the console shows the words.
 
@@ -36,7 +36,7 @@ By the task numbers of [design/build-options-phase16.md](design/build-options-ph
 
 - Increment 9b (the stored LDAP bind password, the shared credential store, `ldapBindSecretStale`): not started; the design demands the early security review of 4.3 before its code merges.
 - The D3 measurement, `build.sh` with the six options on, the five packages, the images, the feature tests with KDC, OpenLDAP and PAM, `kingres-dev`, the extension packages of the RPM targets: all need Docker.
-- The guide chapters (authentication, languages, JIT, package sets), `limitations.md`, the wiki and the security review (increment 11).
+- The wiki and the independent security review (increment 11). The guide chapter 16 of the operator guide and `limitations.md` are written.
 - A cluster test of the new rules on both majors and the PostgreSQL-backed tests of the role list (`externalAuth`).
 
 ---

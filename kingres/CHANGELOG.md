@@ -17,6 +17,7 @@ Phase 16, build options and package split (control plane, console and command li
 - **The package state of every server** (`GET /servers/packages`, `kingres-cli server packages`, a table on the Servers page): the build options, the optional packages, the keytab file (`/etc/kingres/krb5.keytab`, never read), the PAM service file and the TLS check of the LDAP client library. `krb_server_keyfile` is a managed setting now.
 - **Alerts** `packageSetDiffers`, `authMethodUnavailable`, `kerberosKeytabMissing` and `ldapTlsUnverified`, and the audit actions `language.untrusted.enable`, `language.untrusted.disable` and `package.set.changed`.
 - **Languages in the registry** (the mechanics; the registry has no language entry until the project owner approves the list): the entry fields `package`, `untrustedLanguage` and `revokePublicUsage`, the confirmation and the reason of the request (`acknowledgeUntrustedLanguage`, `reason`, `kingres-cli database extension install --acknowledge-untrusted-language --reason`), the package in the refusal and in the blocker, and the revoke of USAGE from PUBLIC on every server.
+- A server that is to join (`addServer`) or to host a new standby is checked first for the optional packages that installed extensions need and the authentication methods that rules use.
 - `kingres-cli network set` (the complete rule list), and the build helpers `split-packages.sh`, `build-options.sh` and `packages.manifest` with `test-split.sh`.
 
 ### Changed
