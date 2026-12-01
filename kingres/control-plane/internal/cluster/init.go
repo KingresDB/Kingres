@@ -246,11 +246,7 @@ func (s *Service) stepInstance(ctx context.Context, env *task.Env) error {
 			Settings: instance.ManagedSettings{
 				Port: s.cfg.PGPort, ListenAddresses: s.cfg.PGListen, ClusterName: p.ClusterName, MemoryMegabytes: mb,
 				TLSCertFile: s.cfg.TLSCertFile, TLSKeyFile: s.cfg.TLSKeyFile,
-				Extra: map[string]string{
-					"shared_buffers":       itoa(mb/4) + "MB",
-					"effective_cache_size": itoa(mb/2) + "MB",
-					"maintenance_work_mem": itoa(min(mb/16, 2048)) + "MB",
-				},
+				Extra: instance.MemoryExtra(mb, instance.ProfileBalanced, nil),
 			},
 		})
 		if err != nil {

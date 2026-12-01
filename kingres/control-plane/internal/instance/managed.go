@@ -98,7 +98,7 @@ var ManagedParameters = map[string]Reason{
 // an override wins over them; they are not managed.
 var DerivedDefaults = map[string]bool{
 	"max_connections": true, "max_prepared_transactions": true,
-	"shared_buffers": true, "effective_cache_size": true, "maintenance_work_mem": true,
+	"shared_buffers": true, "effective_cache_size": true, "maintenance_work_mem": true, "work_mem": true,
 }
 
 // ManagedNames returns the managed names in order.

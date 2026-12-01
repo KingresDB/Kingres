@@ -14,11 +14,7 @@ import (
 // of a server in MiB: a quarter of it for shared_buffers, half for the planner's
 // cache estimate and a sixteenth (at most 2 GiB) for maintenance work.
 func MemorySettings(mb int) map[string]string {
-	return map[string]string{
-		"shared_buffers":       strconv.Itoa(mb/4) + "MB",
-		"effective_cache_size": strconv.Itoa(mb/2) + "MB",
-		"maintenance_work_mem": strconv.Itoa(min(mb/16, 2048)) + "MB",
-	}
+	return MemoryExtra(mb, ProfileBalanced, nil)
 }
 
 // PostmasterToken identifies the running postmaster of instance id by the
