@@ -181,9 +181,11 @@ check "a host that the recipe format does not allow is refused" test "${rc}" -ne
 
 note "the real source.yaml files of the repository"
 newcache 13; reset
-first_sha="$(sed -n 's/^[[:space:]]*sha256:[[:space:]]*//p' "${pkg}/../extensions/pgaudit/source.yaml" | head -1 | tr -d "\"'")"
+# fetch-sources.sh walks the projects in the order of the glob */source.yaml, so the first download that fails is the one of the first project in that order
+for first_yaml in "${pkg}/../extensions"/*/source.yaml; do break; done
+first_sha="$(sed -n 's/^[[:space:]]*sha256:[[:space:]]*//p' "${first_yaml}" | head -1 | tr -d "\"'")"
 run env STUB_CURL_MODE=bad bash "${fetch}" --ext-root "${pkg}/../extensions" --cache "${c}"
-check "the digest in the message is the first one of the real pgaudit source.yaml" has "${first_sha}"
+check "the digest in the message is the first one of the first real source.yaml" has "${first_sha}"
 check_eq "nothing is stored for a wrong download" 0 "$(find "${c}" -maxdepth 1 -name '*.tar.gz' | wc -l)"
 
 note "which HTTP answers are retried"
