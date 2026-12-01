@@ -1691,6 +1691,29 @@ paths:
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
 
 
+  /databases/{databaseName}/reopen:
+    parameters:
+      - $ref: '#/components/parameters/DatabaseName'
+    post:
+      operationId: reopenDatabase
+      summary: Reopen a database that a clone or a snapshot closed
+      description: |
+        Added in 0.43.0 (phase 23). Puts back a database that a task of clone or snapshot left closed (its connection limit and its comment were changed for the closure and not put back, for example because a server could not be reached when the task ended): on every group the connection limit and the comment that were recorded before the closure are restored and read back. Starts the task `database.reopen` (subject type `database`, id the name of the database).
+        **Always allowed**, also while `clone.enabled` is off: a closed database must be openable. The closure is found in its record, or, when the record is lost (the last rows of the system database after an asynchronous failover), in the stamp `kingres-closure:<task>:<nonce>:<limit>` that the closure writes as the comment of the database on every group; in that case the original comment of the database cannot be restored and is cleared. A database that an administrator closed by hand (a connection limit of 0 with no stamp) is never touched.
+        404 `not_found` when the database is not closed (it has no record and no stamp on any group). 409 `closure_task_running` when the task that closed the database is still pending, running or paused (the problem names it: cancel it first, its own failure path reopens the database); 409 `database_task_running` when another task of this database is unfinished. Needs `kingres_admin`.
+      tags: [Databases]
+      x-required-role: kingres_admin
+      responses:
+        '202': { $ref: '#/components/responses/AcceptedTask' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+
+
   /databases/{databaseName}/approximate-aggregates:
     parameters:
       - $ref: '#/components/parameters/DatabaseName'
@@ -11886,6 +11909,7 @@ components:
         - extension.remove
         - preload.update
         - preload.check
+        - database.reopen
     TaskStep:
       type: object
       description: One step of a task.
@@ -13230,6 +13254,7 @@ components:
         - checkPreloadLibraries
         - planPreloadLibraries
         - updateCloneSnapshotSettings
+        - reopenDatabase
     CloneSnapshotSettings:
       type: object
       description: |

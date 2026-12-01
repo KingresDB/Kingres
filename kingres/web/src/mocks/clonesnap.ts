@@ -6,8 +6,8 @@
 // value outside its range is 400 `validation_failed` (every refused field at once), and nothing is stored when one is refused.
 import type { components } from '@/api/schema'
 import type { OperationId } from '@/api/operations.generated'
-import { ok, problem, validationFailed, type Ctx, type Handler } from './http'
-import type { MockState } from './state'
+import { accepted, ok, problem, validationFailed, type Ctx, type Handler } from './http'
+import { createTask, type MockState } from './state'
 
 type S = components['schemas']
 type Settings = S['CloneSnapshotSettings']
@@ -265,6 +265,21 @@ export function cloneSnapshotHandlers(): Partial<Record<OperationId, Handler>> {
     getCloneSnapshotSettings: (c) => ok(cloneSnapshotOf(c.s)),
     updateCloneSnapshotSettings: (c) => ok(update(c)),
     getDatabaseClonePlan: (c) => ok(clonePlan(c)),
+    reopenDatabase: (c) => {
+      const name = c.params.databaseName ?? ''
+      const closed = c.s.closedDatabases ?? []
+      if (!closed.includes(name)) throw problem('not_found', 'The database is not closed.')
+      return accepted(
+        createTask(c.s, {
+          kind: 'database.reopen',
+          subject: { type: 'database', id: name },
+          steps: ['Reopen the database'],
+          apply: () => {
+            c.s.closedDatabases = (c.s.closedDatabases ?? []).filter((n) => n !== name)
+          },
+        }),
+      )
+    },
   }
 }
 

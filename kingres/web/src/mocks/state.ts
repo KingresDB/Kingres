@@ -367,6 +367,8 @@ export interface MockState {
   cloneSnapshot?: components['schemas']['CloneSnapshotSettings']
   /** When each database was last planned for a clone, in milliseconds (the plan is limited to one in ten seconds per database). */
   clonePlanAt?: Record<string, number>
+  /** Databases that a closure left closed (phase 23, reopenDatabase); the mock never closes one by itself, a test sets the name here. */
+  closedDatabases?: string[]
   tasks: TaskRec[]
   nextTaskId: number
   roles: Role[]

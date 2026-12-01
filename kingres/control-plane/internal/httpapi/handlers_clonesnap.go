@@ -9,6 +9,7 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clonesnap"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
 
 // CloneSnapshotSettings is what the HTTP layer needs of the settings of clone and snapshot (phase 23, section 6): internal/ops reads and writes the document in the system database.
@@ -18,6 +19,8 @@ type CloneSnapshotSettings interface {
 	UpdateCloneSnapshotSettings(ctx context.Context, u clonesnap.Update) (before, after clonesnap.Settings, err error)
 	// DatabaseClonePlan makes the plan of a clone (the leader asks every server for its storage report).
 	DatabaseClonePlanOf(ctx context.Context, db, mode, from, strategy string) (clonesnap.Plan, error)
+	// ReopenDatabase starts the task database.reopen (always allowed; 404 when the database is not closed, 409 closure_task_running while the closing task is alive).
+	ReopenDatabase(ctx context.Context, db, actor string) (task.Task, error)
 }
 
 func (s *Server) cloneSnapshotHandlers() map[string]handlerFunc {
@@ -25,6 +28,7 @@ func (s *Server) cloneSnapshotHandlers() map[string]handlerFunc {
 		"getCloneSnapshotSettings":    s.getCloneSnapshotSettings,
 		"updateCloneSnapshotSettings": s.updateCloneSnapshotSettings,
 		"getDatabaseClonePlan":        s.getDatabaseClonePlan,
+		"reopenDatabase":              s.reopenDatabase,
 	}
 }
 
@@ -91,5 +95,24 @@ func (s *Server) getDatabaseClonePlan(_ *call, w http.ResponseWriter, r *http.Re
 		return err
 	}
 	s.writeJSON(w, r, http.StatusOK, out)
+	return nil
+}
+
+// reopenDatabase puts back a database that a closure left closed. It is allowed with the part off (a closed database must be openable, rule 1).
+func (s *Server) reopenDatabase(c *call, w http.ResponseWriter, r *http.Request) error {
+	cs, err := s.needCloneSnapshot()
+	if err != nil {
+		return err
+	}
+	pp := newParams(r)
+	db := pp.pathName("databaseName")
+	if p := pp.err(); p != nil {
+		return p
+	}
+	t, err := cs.ReopenDatabase(r.Context(), db, c.session.Username)
+	if err != nil {
+		return s.taskProblem(r, err)
+	}
+	s.accepted(w, r, t)
 	return nil
 }

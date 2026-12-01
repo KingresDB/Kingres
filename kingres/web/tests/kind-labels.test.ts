@@ -33,8 +33,8 @@ describe('labels', () => {
     // and ledger.upgrade: 31.
     // 0.14.0 added table.undistribute, table.alter and table.partition: 34.
     // 0.15.0 added bucket.split, schema.distribute, schema.move and schema.undistribute: 38; 0.17.0 added database.approximateAggregates, table.setStorage and partition.maintain: 41; 0.19.0 added table.export and table.import: 43; transferStagingLow: 43 alert kinds; 0.24.0 added extensionSchemaUntrusted: 44 alert kinds; 0.29.0 added database.export and archive.validate: 45 task kinds; 0.30.0 added database.import: 46 task kinds.
-    // 0.35.0 added extension.install, extension.update, extension.remove, preload.update and preload.check: 51.
-    expect(Object.keys(TASK_KIND_LABEL)).toHaveLength(51)
+    // 0.35.0 added extension.install, extension.update, extension.remove, preload.update and preload.check: 51. 0.43.0 (phase 23) added database.reopen: 52.
+    expect(Object.keys(TASK_KIND_LABEL)).toHaveLength(52)
   })
   it('shows an unknown kind as sent', () => {
     expect(alertKindLabel('somethingNew')).toBe('somethingNew')

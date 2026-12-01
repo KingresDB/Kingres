@@ -706,6 +706,8 @@ export const endpoints = {
 
   // --- settings
   getClusterSettings: () => j(api.GET('/settings/cluster')),
+  reopenDatabase: (databaseName: string) =>
+    j(api.POST('/databases/{databaseName}/reopen', { params: { path: { databaseName } } })),
   getDatabaseClonePlan: (
     databaseName: string,
     query: {

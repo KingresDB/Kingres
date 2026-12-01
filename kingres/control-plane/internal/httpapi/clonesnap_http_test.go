@@ -12,6 +12,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/auth"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clonesnap"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
 
 // fakeCloneSnapshot keeps the document in memory and checks it like internal/ops does.
@@ -21,6 +22,9 @@ type fakeCloneSnapshot struct {
 	// planArgs are the arguments of the last plan; planFail is what the plan answers instead of a plan.
 	planArgs []string
 	planFail error
+	// reopenArgs are the arguments of the last reopen; reopenFail is what it answers instead of a task.
+	reopenArgs []string
+	reopenFail error
 }
 
 func (f *fakeCloneSnapshot) CloneSnapshotSettings(context.Context) (clonesnap.Settings, error) {
@@ -189,4 +193,47 @@ func TestDatabaseClonePlanMatchesTheContractAndTheRoles(t *testing.T) {
 	if w.Header().Get("Retry-After") != "7" {
 		t.Errorf("Retry-After: %q", w.Header().Get("Retry-After"))
 	}
+}
+
+func (f *fakeCloneSnapshot) ReopenDatabase(_ context.Context, db, actor string) (task.Task, error) {
+	f.reopenArgs = []string{db, actor}
+	if f.reopenFail != nil {
+		return task.Task{}, f.reopenFail
+	}
+	t := fakeTask("database.reopen")
+	t.SubjectType, t.SubjectID = "database", db
+	return t, nil
+}
+
+// reopenDatabase: the role admin, 202 with the task, always allowed (the fake has the part off), and the refusals of the service keep their codes.
+func TestReopenDatabaseMatchesTheContractAndTheRoles(t *testing.T) {
+	fake := &fakeCloneSnapshot{cur: clonesnap.Default()}
+	e := newEnv(t, func(d *Deps) { d.CloneSnapshot = fake })
+	e.initialize()
+	admin, ops, ro := e.token(auth.RoleAdmin), e.token(auth.RoleOps), e.token(auth.RoleReadonly)
+	for name, tok := range map[string]string{"ops": ops, "readonly": ro} {
+		if w := e.do(req{method: "POST", path: "/api/v1/databases/sales/reopen", bearer: tok}); w.Code != 403 {
+			t.Errorf("the role %s: %d", name, w.Code)
+		}
+	}
+	if w := e.do(req{method: "POST", path: "/api/v1/databases/sales/reopen"}); w.Code != 401 {
+		t.Errorf("no sign-in: %d", w.Code)
+	}
+	if fake.reopenArgs != nil {
+		t.Fatalf("a refused request reached the service: %v", fake.reopenArgs)
+	}
+	w := e.do(req{method: "POST", path: "/api/v1/databases/sales/reopen", bearer: admin})
+	if w.Code != 202 || w.Header().Get("Location") == "" || !strings.Contains(w.Body.String(), "database.reopen") {
+		t.Fatalf("reopenDatabase: %d %s", w.Code, w.Body.String())
+	}
+	if len(fake.reopenArgs) != 2 || fake.reopenArgs[0] != "sales" || fake.reopenArgs[1] == "" {
+		t.Errorf("the arguments: %v", fake.reopenArgs)
+	}
+	if !forwardsToLeader(operationOf(t, "reopenDatabase")) {
+		t.Error("reopenDatabase is not run by the leader")
+	}
+	fake.reopenFail = problem.New(problem.ClosureTaskRunning, "task 12 closed it")
+	wantProblem(t, e.do(req{method: "POST", path: "/api/v1/databases/sales/reopen", bearer: admin}), 409, "closure_task_running")
+	fake.reopenFail = problem.New(problem.NotFound, "not closed")
+	wantProblem(t, e.do(req{method: "POST", path: "/api/v1/databases/sales/reopen", bearer: admin}), 404, "not_found")
 }

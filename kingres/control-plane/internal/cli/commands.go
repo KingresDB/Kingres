@@ -95,6 +95,8 @@ var specs = []Spec{
 	{Name: "database clone plan", Short: "what a clone of a database would do: strategy, space, closed time, refusals (the probe writes and removes a few files on every server)", Op: "getDatabaseClonePlan", Args: []ArgSpec{dbArg},
 		Long:  "A GET with a side effect: each server probes the file system below the data directory of each instance. The plan of one database can be asked once in ten seconds.\nA plan with a refusal cannot be started.",
 		Flags: []FlagSpec{qs("mode", "mode", "data (default) or structure"), qs("from", "from", "the id of a snapshot to clone from"), qs("strategy", "strategy", "auto (default), fileCopy or walLog")}},
+	{Name: "database reopen", Short: "reopen a database that a clone or a snapshot left closed (always allowed)", Op: "reopenDatabase", Async: true, Args: []ArgSpec{dbArg},
+		Long: "Puts back the connection limit and the comment that were recorded before the closure, on every group, and reads them back. Allowed with clone and snapshot switched off.\nIt answers not_found for a database that is not closed, and closure_task_running while the task that closed it is alive (cancel that task first)."},
 	{Name: "database create", Short: "create a database", Op: "createDatabase", Async: true, Args: []ArgSpec{{Name: "NAME", Body: "name"}},
 		Flags: []FlagSpec{bf("owner", "general.owner", "string", "owning role"), bf("encoding", "general.encoding", "string", "encoding (default UTF8)"), bf("connection-limit", "general.connectionLimit", "int", "connection limit, -1 for none"),
 			bf("sharded", "sharding.enabled", "bool", "shard the tables of the database"), bf("buckets", "sharding.bucketCount", "int", "bucket count of the database (1 to 4096, default 128)"),

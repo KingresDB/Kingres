@@ -36,6 +36,7 @@ const strategyText = (s: string, m: string): string =>
   s === 'walLog' ? 'WAL log' : m === 'clone' ? 'File copy, sharing blocks' : 'File copy'
 const shareText = (s: string): string =>
   s === 'yes' ? 'shares blocks' : s === 'no' ? 'does not share blocks' : 'not known'
+const reopen = useMutation({ mutationFn: () => endpoints.reopenDatabase(props.name) })
 const minutes = (s: number): string =>
   s < 90 ? `${formatNumber(s)} seconds` : `${formatNumber(Math.ceil(s / 60))} minutes`
 </script>
@@ -164,5 +165,33 @@ const minutes = (s: number): string =>
         </div>
       </div>
     </QueryBoundary>
+    <section class="stack" aria-labelledby="reopen-h" data-testid="reopen-box">
+      <h3 id="reopen-h">A database that stays closed</h3>
+      <p class="muted">
+        A clone or a snapshot closes its source for a short time. When the task that closed it ends
+        and a server could not be reached, the database can stay closed (every ordinary role is
+        refused). This puts the connection limit and the comment back on every group. It is always
+        allowed, also while clone is off.
+      </p>
+      <div>
+        <GateButton
+          op="reopenDatabase"
+          :disabled="reopen.isPending.value"
+          data-testid="reopen-button"
+          @click="reopen.mutate()"
+        >
+          Reopen the database
+        </GateButton>
+      </div>
+      <ProblemNotice v-if="reopen.error.value" :error="reopen.error.value" />
+      <p
+        v-else-if="reopen.data.value"
+        class="notice tone-ok"
+        role="status"
+        data-testid="reopen-started"
+      >
+        Task {{ reopen.data.value.id }} reopens the database.
+      </p>
+    </section>
   </section>
 </template>
