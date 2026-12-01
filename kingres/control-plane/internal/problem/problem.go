@@ -124,6 +124,10 @@ const (
 	ExtensionHasDependents   Code = "extension_has_dependents"
 	FeatureLocked            Code = "feature_locked"
 	PreloadRolledBack        Code = "preload_rolled_back"
+	// The stored LDAP bind password (contract 0.41.0, phase 16).
+	SecretGenerationMismatch Code = "secret_generation_mismatch"
+	SecretInUse              Code = "secret_in_use"
+	SecretServersUnavailable Code = "secret_servers_unavailable"
 	ConversionRefused        Code = "conversion_refused"
 	PartitionPolicyConflict  Code = "partition_policy_conflict"
 	// Added in contract 0.19.0 (data transfer).
@@ -300,6 +304,9 @@ var specs = map[Code]struct {
 	ExtensionHasDependents:          {409, "Objects depend on the extension", "extension-has-dependents"},
 	FeatureLocked:                   {409, "A feature is locked or in use", "feature-locked"},
 	PreloadRolledBack:               {409, "The preload list was rolled back", "preload-rolled-back"},
+	SecretGenerationMismatch:        {409, "The staged generation differs", "secret-generation-mismatch"},
+	SecretInUse:                     {409, "The stored password is in use", "secret-in-use"},
+	SecretServersUnavailable:        {409, "A server cannot take part", "secret-servers-unavailable"},
 	ConversionRefused:               {409, "The storage format cannot be changed", "conversion-refused"},
 	PartitionPolicyConflict:         {409, "The table cannot have this policy", "partition-policy-conflict"},
 	DataTransferDisabled:            {403, "Data transfer is disabled", "data-transfer-disabled"},

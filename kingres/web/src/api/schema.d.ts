@@ -2732,6 +2732,107 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/settings/ldap-bind-secrets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the stored LDAP bind passwords
+         * @description Added in 0.41.0 (phase 16). The metadata of every stored bind password of an `ldap` search-and-bind rule: the reference name, the active and the staged generation, the tuple that says where the password may be sent, and the state on every server. **There is no read-back of a password, ever**: no answer of this contract carries one. `kingres_admin` only.
+         */
+        get: operations["listLdapBindSecrets"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/settings/ldap-bind-secrets/{secretId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The reference name of a stored LDAP bind password (letters, digits, - and _, 1 to 64 characters). */
+                secretId: components["parameters"]["SecretId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Get the state of a stored LDAP bind password
+         * @description Added in 0.41.0 (phase 16). Metadata only: the reference, the active and the staged generation, the tuple, who set it last and when, the rules that name it, and for every server the generation it holds and whether it is current, behind, only staged, missing or unreadable. The password is never in the answer. `kingres_admin` only.
+         */
+        get: operations["getLdapBindSecretStatus"];
+        /**
+         * Store a new generation of an LDAP bind password (stage)
+         * @description Added in 0.41.0 (phase 16). The write-only call: it stores the new password as the **staged** generation in the sealed store of every server and renders nothing; the generation that is active keeps being rendered, so no login fails (two-phase rotation). `activateLdapBindSecret` renders it. The task ends when every server holds the staged generation; a server that cannot be reached blocks the call and is named (409 `secret_servers_unavailable`).
+         *
+         *     **The exposure is told first.** The bind password is written in clear text in the access file `pg_hba.conf` of every server, so it is also in every base backup and every standby copy, and any database superuser can read it with the view `pg_hba_file_rules`. This is how PostgreSQL reads it and it is a deliberate exception to "credentials are stored encrypted". Give the bind account read access to the user entries and nothing else, and change its password when a server is removed. `acknowledgeClearPassword` must be `true` on every write; without it the call is 422.
+         *
+         *     **A reference never changes its tuple.** On an existing reference the tuple (`servers`, `scheme`, `port`, `startTls`, `bindDn`, `baseDn`) must equal the active one, with or without a password: otherwise 422 "use a new reference name". A tuple change is a new reference, a new password and a rule change (the two-account route). The password is 1 to 256 characters and contains no double quote, backslash, line break or other control character; the problem body never repeats any part of it. `startTls` or `scheme: ldaps` is required, and the call is refused while a server's effective LDAP client setting does not verify the certificate. The value is never in the audit record, a task, a log or an answer. `kingres_admin` only.
+         */
+        put: operations["setLdapBindSecret"];
+        post?: never;
+        /**
+         * Delete a stored LDAP bind password
+         * @description Added in 0.41.0 (phase 16). Writes a tombstone generation to every server and removes both sealed slots there; a server that was down gets the tombstone by generation and does not bring an old file back, and a secret made again continues above it. Refused with 409 `secret_in_use` while a network rule references it. The call leaves the reminder alert `ldapBindPasswordChangeDue` (the directory password must be changed: the sealed files are gone, but a removed server, a base backup and the access files of earlier copies still hold the password), which stays until `confirmLdapBindPasswordChanged`. `kingres_admin` only.
+         */
+        delete: operations["deleteLdapBindSecret"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/settings/ldap-bind-secrets/{secretId}/activation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The reference name of a stored LDAP bind password (letters, digits, - and _, 1 to 64 characters). */
+                secretId: components["parameters"]["SecretId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Activate the staged generation of an LDAP bind password
+         * @description Added in 0.41.0 (phase 16). Promotes the staged slot to the active one on every server, records the activated generation, then renders `pg_hba.conf` and reloads every instance. `generation` is required: it is the staged generation that the administrator changed the directory for, and the call is 409 `secret_generation_mismatch` when the staged generation of any server differs (stage 7, stage 8, activate 7 is refused). It is refused with 409 `secret_servers_unavailable`, naming the server, while a server is down or lacks the staged generation, or when the membership of the cluster changed since the call began. Every step is idempotent, so the repeated call completes a half-done activation. The servers reload at slightly different moments: there is a window of seconds in which a server still renders the old password; it is zero only on the default route of two accounts (a new account, a new reference, a rule change, then the old account removed). `kingres_admin` only.
+         */
+        post: operations["activateLdapBindSecret"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/settings/ldap-bind-secrets/{secretId}/directory-confirmation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The reference name of a stored LDAP bind password (letters, digits, - and _, 1 to 64 characters). */
+                secretId: components["parameters"]["SecretId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm that the directory password was changed
+         * @description Added in 0.41.0 (phase 16). The administrator says that the password of the service account was changed in the directory after a delete, a `removeServer` or a `leaveCluster`. It clears the reminders `ldapBindPasswordChangeDue` of the reference (one server with `serverId`, all of them without it). The reference need not exist: the reminder is made by the delete. Nothing is checked in the directory. `kingres_admin` only.
+         */
+        post: operations["confirmLdapBindPasswordChanged"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/audit": {
         parameters: {
             query?: never;
@@ -4740,7 +4841,7 @@ export interface components {
          *     system database was stopped on purpose; start it with `startThisServerInstance`).
          * @enum {string}
          */
-        ProblemCode: "bad_request" | "validation_failed" | "unauthenticated" | "invalid_credentials" | "session_expired" | "csrf_token_invalid" | "forbidden" | "setup_token_invalid" | "not_found" | "method_not_allowed" | "conflict" | "already_exists" | "immutable_field" | "rebalance_in_progress" | "operation_in_progress" | "task_not_cancellable" | "last_admin" | "role_in_use" | "optimistic_lock_failed" | "no_replica_available" | "instance_already_running" | "instance_already_stopped" | "server_owns_buckets" | "server_hosts_map_group" | "last_server" | "server_group_not_empty" | "ledger_entry_pending" | "quorum_unavailable" | "system_database_stopped" | "unprocessable" | "sql_error" | "unsupported_operation" | "node_state_invalid" | "node_uninitialized" | "map_group_unavailable" | "leader_unavailable" | "rate_limited" | "service_unavailable" | "internal_error" | "certificate_revoked" | "certificate_authority_unavailable" | "internal_api_disabled" | "workbench_busy" | "config_parameter_unknown" | "config_parameter_managed" | "config_parameter_refused" | "config_level_not_allowed" | "config_value_below_floor" | "config_change_superseded" | "config_restart_order_conflict" | "nothing_pending" | "nothing_to_rebalance" | "rebalance_not_running" | "cluster_inconsistent" | "version_mismatch" | "failover_in_progress" | "group_degraded" | "insufficient_disk" | "no_receiving_server" | "replicas_cannot_be_kept" | "sharding_mode_in_use" | "schema_not_distributable" | "schema_pinned" | "schema_move_in_progress" | "bucket_busy" | "split_unsupported" | "failover_needs_decision" | "lease_settings_differ" | "ledger_not_published" | "origin_prefix_locked" | "signing_key_missing" | "last_signing_key" | "chain_not_diverged" | "table_not_eligible" | "extension_unavailable" | "extension_version_mismatch" | "sketch_hash_mismatch" | "extension_missing" | "conversion_refused" | "partition_policy_conflict" | "data_transfer_disabled" | "insecure_transport" | "transfer_quota_exceeded" | "upload_incomplete" | "upload_offset_mismatch" | "chunk_too_large" | "upload_checksum_mismatch" | "import_header_mismatch" | "import_ledger_policy" | "import_too_large" | "import_end_marker" | "export_untrusted_code" | "export_not_readable" | "large_objects_present" | "schema_unrecognised" | "archive_invalid" | "archive_incompatible" | "archive_statement_refused" | "ledger_restart_not_acknowledged" | "extension_not_listed" | "extension_refused" | "server_requirement_missing" | "extension_has_dependents" | "feature_locked" | "preload_rolled_back";
+        ProblemCode: "bad_request" | "validation_failed" | "unauthenticated" | "invalid_credentials" | "session_expired" | "csrf_token_invalid" | "forbidden" | "setup_token_invalid" | "not_found" | "method_not_allowed" | "conflict" | "already_exists" | "immutable_field" | "rebalance_in_progress" | "operation_in_progress" | "task_not_cancellable" | "last_admin" | "role_in_use" | "optimistic_lock_failed" | "no_replica_available" | "instance_already_running" | "instance_already_stopped" | "server_owns_buckets" | "server_hosts_map_group" | "last_server" | "server_group_not_empty" | "ledger_entry_pending" | "quorum_unavailable" | "system_database_stopped" | "unprocessable" | "sql_error" | "unsupported_operation" | "node_state_invalid" | "node_uninitialized" | "map_group_unavailable" | "leader_unavailable" | "rate_limited" | "service_unavailable" | "internal_error" | "certificate_revoked" | "certificate_authority_unavailable" | "internal_api_disabled" | "workbench_busy" | "config_parameter_unknown" | "config_parameter_managed" | "config_parameter_refused" | "config_level_not_allowed" | "config_value_below_floor" | "config_change_superseded" | "config_restart_order_conflict" | "nothing_pending" | "nothing_to_rebalance" | "rebalance_not_running" | "cluster_inconsistent" | "version_mismatch" | "failover_in_progress" | "group_degraded" | "insufficient_disk" | "no_receiving_server" | "replicas_cannot_be_kept" | "sharding_mode_in_use" | "schema_not_distributable" | "schema_pinned" | "schema_move_in_progress" | "bucket_busy" | "split_unsupported" | "failover_needs_decision" | "lease_settings_differ" | "ledger_not_published" | "origin_prefix_locked" | "signing_key_missing" | "last_signing_key" | "chain_not_diverged" | "table_not_eligible" | "extension_unavailable" | "extension_version_mismatch" | "sketch_hash_mismatch" | "extension_missing" | "conversion_refused" | "partition_policy_conflict" | "data_transfer_disabled" | "insecure_transport" | "transfer_quota_exceeded" | "upload_incomplete" | "upload_offset_mismatch" | "chunk_too_large" | "upload_checksum_mismatch" | "import_header_mismatch" | "import_ledger_policy" | "import_too_large" | "import_end_marker" | "export_untrusted_code" | "export_not_readable" | "large_objects_present" | "schema_unrecognised" | "archive_invalid" | "archive_incompatible" | "archive_statement_refused" | "ledger_restart_not_acknowledged" | "extension_not_listed" | "extension_refused" | "server_requirement_missing" | "extension_has_dependents" | "feature_locked" | "preload_rolled_back" | "secret_generation_mismatch" | "secret_in_use" | "secret_servers_unavailable";
         /** @description One invalid field of a request. */
         ValidationIssue: {
             /** @description JSON Pointer (RFC 6901) to the invalid property of the request body, or the name of the invalid query or path parameter. */
@@ -7653,7 +7754,7 @@ export interface components {
          *     (section "Task kinds and subjects"). `standby.reconcile` is added in 0.7.0; the `ledger.key.*`, `ledger.bundle.create`, `ledger.epoch.start` and `ledger.upgrade` kinds in 0.11.0; `table.export` and `table.import` (subject `database/schema.table`) in 0.19.0; `database.export` (subject type `database`) and `archive.validate` (subject type `upload`) in 0.29.0. `extension.install`, `extension.update`, `extension.remove` (subject type `extension`, id `database/name`), `preload.update` and `preload.check` (subject type `cluster`, id `preload`) in 0.35.0.
          * @enum {string}
          */
-        TaskKind: "cluster.init" | "cluster.join" | "server.add" | "server.remove" | "server.failover" | "server.leave" | "instance.start" | "instance.stop" | "instance.restart" | "database.create" | "database.update" | "database.drop" | "table.distribute" | "rebalance" | "bucket.split" | "schema.distribute" | "schema.move" | "schema.undistribute" | "replication.restorePreferredPrimaries" | "ledger.verify" | "networkAccess.apply" | "replicate.apply" | "certificate.renew" | "certificate.revoke" | "standby.reconcile" | "config.apply" | "config.restart" | "ledger.key.create" | "ledger.key.rotate" | "ledger.key.retire" | "ledger.key.revoke" | "ledger.key.distribute" | "ledger.bundle.create" | "ledger.epoch.start" | "ledger.upgrade" | "table.undistribute" | "table.alter" | "table.partition" | "database.approximateAggregates" | "table.setStorage" | "partition.maintain" | "table.export" | "table.import" | "database.export" | "archive.validate" | "database.import" | "extension.install" | "extension.update" | "extension.remove" | "preload.update" | "preload.check";
+        TaskKind: "cluster.init" | "cluster.join" | "server.add" | "server.remove" | "server.failover" | "server.leave" | "instance.start" | "instance.stop" | "instance.restart" | "database.create" | "database.update" | "database.drop" | "table.distribute" | "rebalance" | "bucket.split" | "schema.distribute" | "schema.move" | "schema.undistribute" | "replication.restorePreferredPrimaries" | "ledger.verify" | "networkAccess.apply" | "replicate.apply" | "certificate.renew" | "certificate.revoke" | "standby.reconcile" | "config.apply" | "config.restart" | "ledger.key.create" | "ledger.key.rotate" | "ledger.key.retire" | "ledger.key.revoke" | "ledger.key.distribute" | "ledger.bundle.create" | "ledger.epoch.start" | "ledger.upgrade" | "table.undistribute" | "table.alter" | "table.partition" | "database.approximateAggregates" | "table.setStorage" | "partition.maintain" | "table.export" | "table.import" | "database.export" | "archive.validate" | "database.import" | "extension.install" | "extension.update" | "extension.remove" | "preload.update" | "preload.check" | "ldapSecret.stage" | "ldapSecret.activate" | "ldapSecret.delete";
         /** @description One step of a task. */
         TaskStep: {
             /** @description Step name. */
@@ -8230,7 +8331,7 @@ export interface components {
              * @description Resource type.
              * @enum {string}
              */
-            type: "cluster" | "server" | "instance" | "database" | "table" | "rebalance" | "replication" | "ledgerVerification" | "networkAccess" | "config" | "ledgerKey" | "bucket" | "schema" | "upload" | "extension";
+            type: "cluster" | "server" | "instance" | "database" | "table" | "rebalance" | "replication" | "ledgerVerification" | "networkAccess" | "config" | "ledgerKey" | "bucket" | "schema" | "upload" | "extension" | "ldapSecret";
             /**
              * @description Resource identifier: database name; server id (`ServerId`); instance id (`node_id`) as a decimal
              *     string; `database/schema.table` for a table; the verification id; the task id for a rebalance;
@@ -8477,7 +8578,7 @@ export interface components {
             /** @description Free text. */
             comment?: string | null;
         };
-        /** @description Added in 0.41.0. The options of a rule whose method needs them; absent for the other methods. Which members are valid depends on the method (a member that does not belong to the method is 400 `validation_failed`): `gss` takes `includeRealm`, `krbRealm` and `map`; `ldap` takes `scheme`, `servers`, `port`, `startTls` and either the simple bind (`prefix`, `suffix`) or the search and bind (`baseDn` and one of `searchAttribute` or `searchFilter`) with an anonymous search; `pam` takes none (the service name is always `kingres`). A rule with `ldap` must use `ldaps` or `startTls`. Every value is validated and quoted by the server; characters that the access file cannot carry are refused. The bind DN and the stored bind password of the search and bind come with a later revision of this phase. */
+        /** @description Added in 0.41.0. The options of a rule whose method needs them; absent for the other methods. Which members are valid depends on the method (a member that does not belong to the method is 400 `validation_failed`): `gss` takes `includeRealm`, `krbRealm` and `map`; `ldap` takes `scheme`, `servers`, `port`, `startTls` and either the simple bind (`prefix`, `suffix`) or the search and bind (`baseDn` and one of `searchAttribute` or `searchFilter`) with an anonymous search; `pam` takes none (the service name is always `kingres`). A rule with `ldap` must use `ldaps` or `startTls`. Every value is validated and quoted by the server; characters that the access file cannot carry are refused. **Search and bind with a service account (0.41.0, the stored bind password):** `bindDn` and `bindPasswordRef` are accepted only together; the password itself is never in a rule, it is stored with `setLdapBindSecret` and the rule names it by reference. A rule that names a reference must carry exactly the tuple of the reference (`servers`, `scheme`, `port`, `startTls`, `bindDn`, `baseDn`), otherwise 422; the first rule that uses a reference needs `acknowledgeClearPassword: true`, because the password stands in clear text in `pg_hba.conf`. A `searchFilter` must contain `$username` at least once and at most eight times. A rule for `ldap` is refused with 422 while a role that it can match has a name outside letters, digits and `. _ - @`. */
         NetworkRuleOptions: {
             /** @description gss: keep the realm in the name that is passed to the user name map (PostgreSQL's default is true; with true and no map the role name must contain the realm). */
             includeRealm?: boolean;
@@ -8506,6 +8607,116 @@ export interface components {
             searchAttribute?: string;
             /** @description ldap search and bind: an LDAP filter in which `$username` stands for the user name; exclusive with `searchAttribute`. */
             searchFilter?: string;
+            /** @description ldap search and bind: the DN of the service account that searches (0.41.0). Accepted only together with `bindPasswordRef`; without both the search is anonymous. */
+            bindDn?: string;
+            /** @description ldap search and bind: the reference of the stored bind password (0.41.0, see `setLdapBindSecret`). The password is never part of a rule. */
+            bindPasswordRef?: string;
+            /** @description ldap search and bind: must be true on the rule that first names a reference (0.41.0): the bind password stands in clear text in `pg_hba.conf` of every server, in base backups and standby copies, and in `pg_hba_file_rules` for a superuser. Rules that were stored before need not repeat it. */
+            acknowledgeClearPassword?: boolean;
+        };
+        /** @description Added in 0.41.0. Where a stored bind password may be sent: the directory servers, the scheme, the port, startTls, the bind DN and the base DN. A rule that names the reference must carry exactly this tuple (host names compare lower-cased, the port default made explicit); every server checks it again at render, from the authenticated sealed file. */
+        LdapBindSecretTuple: {
+            /** @description The directory servers, host names or IPv4 addresses, in order. */
+            servers: string[];
+            /**
+             * @description `ldap` is accepted only with `startTls`.
+             * @enum {string}
+             */
+            scheme: "ldap" | "ldaps";
+            /** @description The port; the default of the scheme (389, 636) when the request omitted it. */
+            port: number;
+            /** @description Upgrade the connection with STARTTLS. */
+            startTls: boolean;
+            /** @description The DN of the service account. */
+            bindDn: string;
+            /** @description The base of the search; may be empty. */
+            baseDn: string;
+        };
+        /** @description Added in 0.41.0. The write-only request of `setLdapBindSecret`. `password` is accepted here and never returned by any operation. */
+        LdapBindSecretWriteRequest: {
+            /**
+             * Format: password
+             * @description The bind password of the service account. No double quote, backslash or control character. Never echoed, logged, audited or stored in a task.
+             */
+            password: string;
+            servers: string[];
+            /**
+             * @description Default `ldaps`, or `ldap` when `startTls` is true.
+             * @enum {string}
+             */
+            scheme?: "ldap" | "ldaps";
+            port?: number;
+            startTls?: boolean;
+            bindDn: string;
+            baseDn?: string;
+            /** @description Must be true: the administrator has read that the password stands in clear text in `pg_hba.conf` of every server, in base backups and standby copies, and in `pg_hba_file_rules` for a superuser. */
+            acknowledgeClearPassword: boolean;
+        };
+        /** @description Added in 0.41.0. The request of `activateLdapBindSecret`. */
+        LdapBindSecretActivationRequest: {
+            /**
+             * Format: int64
+             * @description The staged generation that the directory was changed for. 409 `secret_generation_mismatch` when the staged generation of any server differs.
+             */
+            generation: number;
+        };
+        /** @description Added in 0.41.0. The optional body of `confirmLdapBindPasswordChanged`. */
+        LdapBindPasswordConfirmation: {
+            serverId?: components["schemas"]["ServerId"];
+        };
+        /** @description Added in 0.41.0. The reminders cleared by `confirmLdapBindPasswordChanged`. */
+        LdapBindPasswordConfirmationResult: {
+            /** @description The servers whose reminder was cleared. */
+            cleared: components["schemas"]["ServerId"][];
+        };
+        /** @description Added in 0.41.0. What one server holds of a reference. */
+        LdapBindSecretServerState: {
+            serverId: components["schemas"]["ServerId"];
+            /**
+             * @description `current` holds the active generation of the record; `behind` an older one; `stagedOnly` has a staged slot and no active one; `missing` no file; `unreadable` a file that does not open or a lost key; `tombstoned` the reference was deleted there; `unknown` the server could not be read.
+             * @enum {string}
+             */
+            state: "current" | "behind" | "stagedOnly" | "missing" | "unreadable" | "tombstoned" | "unknown";
+            /**
+             * Format: int64
+             * @description The generation of the active slot; 0 when none; -1 when unreadable.
+             */
+            activeGeneration: number;
+            /**
+             * Format: int64
+             * @description The generation of the staged slot; 0 when none; -1 when unreadable.
+             */
+            stagedGeneration: number;
+        };
+        /** @description Added in 0.41.0. The metadata of a stored LDAP bind password. **No member carries the password.** */
+        LdapBindSecret: {
+            secretId: string;
+            /**
+             * Format: int64
+             * @description The generation that is rendered; 0 until the first activation.
+             */
+            activeGeneration: number;
+            /**
+             * Format: int64
+             * @description The generation that waits for the activation; 0 when none.
+             */
+            stagedGeneration: number;
+            tuple: components["schemas"]["LdapBindSecretTuple"];
+            /** @description SHA-256 of the canonical tuple. */
+            tupleDigest: string;
+            /** @description The number of rules of the current revision that name the reference. */
+            referencedBy: number;
+            servers: components["schemas"]["LdapBindSecretServerState"][];
+            /** @description The role that wrote the last generation. */
+            setBy: string;
+            /** Format: date-time */
+            setAt: string;
+            /** @description The servers for which `ldapBindPasswordChangeDue` is raised and not yet confirmed. */
+            pendingReminders?: components["schemas"]["ServerId"][];
+        };
+        /** @description Added in 0.41.0. Every reference. */
+        LdapBindSecretList: {
+            items: components["schemas"]["LdapBindSecret"][];
         };
         /** @description Network access configuration. */
         NetworkAccess: {
@@ -8569,7 +8780,7 @@ export interface components {
          *     From 0.34.0 also `releaseMapGroupHold` (written by the local command `kingresd -release-map-hold`, which ends the hold of the primary of the map group on the server of the old leader when no server can: source `cli`, actor `system`, resource type `shardGroup`, resource id `0`; `details` name the lost server, the server the command ran on and the operating system user; `outcome` is `failure` when the command was refused after it began). From 0.41.0 also `language.untrusted.enable` and `language.untrusted.disable` (written in addition to `installDatabaseExtension` and `removeDatabaseExtension` when an untrusted language is switched on or off: the language, the database, the role, the reason and the servers) and `package.set.changed` (actor `system`: a package appeared on or disappeared from a server; the server and the names). From 0.35.0 also `installDatabaseExtension`, `updateDatabaseExtension`, `removeDatabaseExtension`, `planDatabaseExtensionSwitch`, `setPreloadLibraries` , `checkPreloadLibraries` and `planPreloadLibraries`; the entry names the extension, the versions and the libraries and never a statement.
          * @enum {string}
          */
-        AuditAction: "login" | "logout" | "loginFailed" | "setupTokenRejected" | "initCluster" | "joinCluster" | "updateThisServerSettings" | "restartThisServerInstance" | "stopThisServerInstance" | "startThisServerInstance" | "leaveCluster" | "addServer" | "updateServer" | "removeServer" | "failoverServer" | "abandonMapGroupBootstrap" | "releaseMapGroupHold" | "autoFailover" | "createServerGroup" | "deleteServerGroup" | "createDatabase" | "updateDatabase" | "dropDatabase" | "distributeTable" | "enableTableLedger" | "restorePreferredPrimaries" | "startRebalance" | "stopRebalance" | "cancelTask" | "resumeTask" | "createRole" | "updateRole" | "deleteRole" | "setRoleMemberships" | "setRoleClusterRoles" | "createGrant" | "revokeGrants" | "applyGrantTemplate" | "replaceNetworkAccess" | "updateClusterSettings" | "generateLedgerDigest" | "startLedgerVerification" | "updateLedgerPublicationAudit" | "acknowledgeLedgerPublicationAlteration" | "runLedgerPublicationAudit" | "executeQuery" | "acknowledgeAlert" | "renewServerCertificates" | "revokeServerCertificates" | "certificateRenewed" | "certificateRenewalFailed" | "cancelStatement" | "leaseLost" | "leaseFenced" | "leaseAcquired" | "standbyCreated" | "standbyRemoved" | "standbyRebuilt" | "standbyInstanceStarted" | "standbyInstanceRemoved" | "standbyInstanceRebuilt" | "synchronousStandbyNamesChanged" | "replicationSlotDropped" | "applyConfigChange" | "revertConfigChange" | "restartPendingInstances" | "resetAutoFailoverCounter" | "failoverGroupStarted" | "failoverGroupPromoted" | "failoverGroupFailed" | "oldPrimaryRebuilt" | "updateLedgerSettings" | "createLedgerSigningKey" | "retireLedgerSigningKey" | "revokeLedgerSigningKey" | "createLedgerAnchorTarget" | "updateLedgerAnchorTarget" | "deleteLedgerAnchorTarget" | "testLedgerAnchorTarget" | "anchorLedgerNow" | "retryLedgerAnchor" | "createLedgerBundle" | "registerLedgerClientKey" | "revokeLedgerClientKey" | "setTableSignaturePolicy" | "upgradeLedgerExtension" | "acknowledgeLedgerDivergence" | "previewTableChange" | "undistributeTable" | "alterTableDistribution" | "createTablePartition" | "attachTablePartition" | "detachTablePartition" | "dropTablePartition" | "drainServer" | "splitBucket" | "previewBucketSplit" | "distributeSchema" | "undistributeSchema" | "moveSchema" | "configureApproximateAggregates" | "setTableStorage" | "setPartitionStorage" | "putPartitionPolicy" | "deletePartitionPolicy" | "runPartitionPolicy" | "exportTable" | "importTable" | "createDataUpload" | "deleteDataUpload" | "downloadDataExport" | "deleteDataExport" | "exportDatabase" | "validateDatabaseArchive" | "importDatabase" | "dataTransfer.completed" | "dataTransfer.purged" | "setCaEscrow" | "rotateCaEscrow" | "installDatabaseExtension" | "updateDatabaseExtension" | "removeDatabaseExtension" | "planDatabaseExtensionSwitch" | "setPreloadLibraries" | "checkPreloadLibraries" | "planPreloadLibraries" | "language.untrusted.enable" | "language.untrusted.disable" | "package.set.changed";
+        AuditAction: "login" | "logout" | "loginFailed" | "setupTokenRejected" | "initCluster" | "joinCluster" | "updateThisServerSettings" | "restartThisServerInstance" | "stopThisServerInstance" | "startThisServerInstance" | "leaveCluster" | "addServer" | "updateServer" | "removeServer" | "failoverServer" | "abandonMapGroupBootstrap" | "releaseMapGroupHold" | "autoFailover" | "createServerGroup" | "deleteServerGroup" | "createDatabase" | "updateDatabase" | "dropDatabase" | "distributeTable" | "enableTableLedger" | "restorePreferredPrimaries" | "startRebalance" | "stopRebalance" | "cancelTask" | "resumeTask" | "createRole" | "updateRole" | "deleteRole" | "setRoleMemberships" | "setRoleClusterRoles" | "createGrant" | "revokeGrants" | "applyGrantTemplate" | "replaceNetworkAccess" | "updateClusterSettings" | "generateLedgerDigest" | "startLedgerVerification" | "updateLedgerPublicationAudit" | "acknowledgeLedgerPublicationAlteration" | "runLedgerPublicationAudit" | "executeQuery" | "acknowledgeAlert" | "renewServerCertificates" | "revokeServerCertificates" | "certificateRenewed" | "certificateRenewalFailed" | "cancelStatement" | "leaseLost" | "leaseFenced" | "leaseAcquired" | "standbyCreated" | "standbyRemoved" | "standbyRebuilt" | "standbyInstanceStarted" | "standbyInstanceRemoved" | "standbyInstanceRebuilt" | "synchronousStandbyNamesChanged" | "replicationSlotDropped" | "applyConfigChange" | "revertConfigChange" | "restartPendingInstances" | "resetAutoFailoverCounter" | "failoverGroupStarted" | "failoverGroupPromoted" | "failoverGroupFailed" | "oldPrimaryRebuilt" | "updateLedgerSettings" | "createLedgerSigningKey" | "retireLedgerSigningKey" | "revokeLedgerSigningKey" | "createLedgerAnchorTarget" | "updateLedgerAnchorTarget" | "deleteLedgerAnchorTarget" | "testLedgerAnchorTarget" | "anchorLedgerNow" | "retryLedgerAnchor" | "createLedgerBundle" | "registerLedgerClientKey" | "revokeLedgerClientKey" | "setTableSignaturePolicy" | "upgradeLedgerExtension" | "acknowledgeLedgerDivergence" | "previewTableChange" | "undistributeTable" | "alterTableDistribution" | "createTablePartition" | "attachTablePartition" | "detachTablePartition" | "dropTablePartition" | "drainServer" | "splitBucket" | "previewBucketSplit" | "distributeSchema" | "undistributeSchema" | "moveSchema" | "configureApproximateAggregates" | "setTableStorage" | "setPartitionStorage" | "putPartitionPolicy" | "deletePartitionPolicy" | "runPartitionPolicy" | "exportTable" | "importTable" | "createDataUpload" | "deleteDataUpload" | "downloadDataExport" | "deleteDataExport" | "exportDatabase" | "validateDatabaseArchive" | "importDatabase" | "dataTransfer.completed" | "dataTransfer.purged" | "setCaEscrow" | "rotateCaEscrow" | "installDatabaseExtension" | "updateDatabaseExtension" | "removeDatabaseExtension" | "planDatabaseExtensionSwitch" | "setPreloadLibraries" | "checkPreloadLibraries" | "planPreloadLibraries" | "language.untrusted.enable" | "language.untrusted.disable" | "package.set.changed" | "setLdapBindSecret" | "activateLdapBindSecret" | "deleteLdapBindSecret" | "confirmLdapBindPasswordChanged";
         /** @description The escrow of the key of the cluster certificate authority (0.26.0). */
         CaEscrowStatus: {
             /** @description Whether the leader keeps sealed copies of the CA key on the servers that can become leader. */
@@ -10621,7 +10832,7 @@ export interface components {
             confirm: string;
         };
         /**
-         * @description Alert type. Clients must tolerate kinds they do not know. Added in 0.41.0 (phase 16): `packageSetDiffers` (two servers of the cluster have different optional packages or versions; `warning`, `critical` when an installed extension needs a package that a server lacks, `info` when only the JIT package differs; subject `serverId`), `authMethodUnavailable` (a rule of the network access uses an authentication method that the build of a server lacks, so the rule is written there as `reject`; subject `serverId`; `critical`), `kerberosKeytabMissing` (a `gss` rule exists and a server has no usable keytab; subject `serverId`; `critical`), `ldapBindSecretStale` (reserved for the stored LDAP bind password: a server holds an older generation of it; `warning`) and `ldapTlsUnverified` (a rule requires TLS to the directory and the effective `ldap.conf`, the `LDAPTLS_REQCERT` of the service or the `.ldaprc` of the service user does not verify the certificate; subject `serverId`; `critical`). Added in 0.35.0: `extensionDiffers` (an installed extension is not the same on every server: another version or schema, a server without it, or a bundled file that does not match the registry; subject `databaseName` and `aspect` the extension; `warning`), `extensionUnmanaged` (an extension that the registry does not list is installed in a database; same subject; `warning`) and `preloadDiffers` (the configured preload list of a server differs from the first server's; subject `serverId`; `warning`). The manager leader reads every server and raises or clears them; a server that cannot be read leaves them as they are. Added in 0.30.0: `extensionSkipped` (an extension of a database was not installed on a server because a role of the tenant made a schema of the extension its own, so its owner there differs from the owner on the leader; the operation that found it, adding a server among them, went on without that extension; `kingresd` raises it when it applies the database to the server, and clears it when a later apply of that extension on that server succeeds or when the database is dropped; the message names the extension, the schema and the two owners; one alert for each skipped extension; subject `server` and `database`, and `aspect` is `extension:<name>`; `warning`). Added in 0.24.0: `extensionSchemaUntrusted` (the schema of a KingresDB extension in a database is not owned by a superuser, or an object in it is not a member of an extension, or a role that is not a superuser can create objects in it, so the service role does not read or call anything in it; the monitor raises it for the database and the readings of that database that depend on the extension are not available; subject `server` and `database`; `critical`). Added in 0.19.0: `transferStagingLow` (the reservations of the staged files of the data transfer hold 90 percent of `dataTransfer.stagingQuotaBytes`, `critical` at 98 percent; subject `server`; raised by the server that holds the files, the manager leader). Added in 0.15.0: `rebalanceFailed` (the last automatic rebalance failed and the mode is suspended until an operator starts a rebalance; subject `cluster`; `warning`). Added in 0.13.0: `certificateAuthorityUnavailable` (the map group was failed over and the new manager leader holds no key of the certificate authority, so no certificate can be issued, renewed or revoked until the operator restores `pki/ca.key` and `pki/revoked.json` from the backup of the old leader; subject `cluster`; `critical`). Added in 0.36.0 (phase 18): `ledgerPublicationAltered` (the scheduled audit found that a published log is not what its checkpoint, its signature or the database's own chain says; `critical`) and `ledgerPublicationUnreadable` (the audit could not read the publication, the key set or a shard group; `warning`, `critical` after three audits in a row); `ledgerPublicationBehind` is raised by the same audit from 0.36.0 (subjects `database:<name>|group:<n>`, and `database:<name>` for the aggregate). Added in 0.11.0 (ledger phase 7; subjects at `AlertSubject`): `ledgerNotAnchored` (a database has ledger tables and no anchor target is enabled; `info`, `warning` when the setting `anchor.required` is on), `ledgerAnchorBehind` (`warning`, `critical`), `ledgerAnchorFailed` (an anchor record is `failed` or `expired`; `critical`), `ledgerAnchorConflict` (the store holds a different object under the name of an anchor; `critical`), `ledgerChainDiverged` (a chain no longer extends its published log; `critical`), `ledgerGroupUnread` (a shard group's chain could not be read; `warning`, `critical`), `ledgerPublicationBehind` (the newest signed checkpoint of a chain is older than five publication intervals while its head advanced; `warning`), `ledgerSignerUnavailable` (no checkpoint could be signed for two rounds, or the key set is damaged, or the key file is missing on the leader; `critical`) and `ledgerDigestOverdue` (no digest within twice `digestIntervalSeconds`; `warning`). Added in 0.8.0: `clockDifference` (a server's clock differs from the manager leader's by more than `ClusterSettings.clock.maxDifferenceMs`, less the uncertainty of the measurement; `warning`, `critical` at ten times the threshold; `kingresd` does not set the system clock, run NTP or chrony). Added in 0.7.0: `leaseLost` (the `kingresd` that
+         * @description Alert type. Clients must tolerate kinds they do not know. Added in 0.41.0 (phase 16): `packageSetDiffers` (two servers of the cluster have different optional packages or versions; `warning`, `critical` when an installed extension needs a package that a server lacks, `info` when only the JIT package differs; subject `serverId`), `authMethodUnavailable` (a rule of the network access uses an authentication method that the build of a server lacks, so the rule is written there as `reject`; subject `serverId`; `critical`), `kerberosKeytabMissing` (a `gss` rule exists and a server has no usable keytab; subject `serverId`; `critical`), `ldapBindSecretStale` (a server's file of a stored LDAP bind password is missing, unreadable, of another tuple or older than the record, or only staged; the server renders the rule as `reject`; `critical`; subject `serverId`, `aspect` `secret:<id>`), `ldapBindPasswordChangeDue` (a stored bind password was deleted, or a server that held it was removed or left the cluster: the password of the service account in the directory must be changed; `warning`; `aspect` `secret:<id>|server:<id>`; it stays until `confirmLdapBindPasswordChanged`) and `ldapRoleNameUnsafe` (a login role has a name outside letters, digits and `. _ - @` while an `ldap` rule can match it; `critical` when the rule is a simple bind, `warning` for search and bind; `aspect` `role:<name>`) and `ldapTlsUnverified` (a rule requires TLS to the directory and the effective `ldap.conf`, the `LDAPTLS_REQCERT` of the service or the `.ldaprc` of the service user does not verify the certificate; subject `serverId`; `critical`). Added in 0.35.0: `extensionDiffers` (an installed extension is not the same on every server: another version or schema, a server without it, or a bundled file that does not match the registry; subject `databaseName` and `aspect` the extension; `warning`), `extensionUnmanaged` (an extension that the registry does not list is installed in a database; same subject; `warning`) and `preloadDiffers` (the configured preload list of a server differs from the first server's; subject `serverId`; `warning`). The manager leader reads every server and raises or clears them; a server that cannot be read leaves them as they are. Added in 0.30.0: `extensionSkipped` (an extension of a database was not installed on a server because a role of the tenant made a schema of the extension its own, so its owner there differs from the owner on the leader; the operation that found it, adding a server among them, went on without that extension; `kingresd` raises it when it applies the database to the server, and clears it when a later apply of that extension on that server succeeds or when the database is dropped; the message names the extension, the schema and the two owners; one alert for each skipped extension; subject `server` and `database`, and `aspect` is `extension:<name>`; `warning`). Added in 0.24.0: `extensionSchemaUntrusted` (the schema of a KingresDB extension in a database is not owned by a superuser, or an object in it is not a member of an extension, or a role that is not a superuser can create objects in it, so the service role does not read or call anything in it; the monitor raises it for the database and the readings of that database that depend on the extension are not available; subject `server` and `database`; `critical`). Added in 0.19.0: `transferStagingLow` (the reservations of the staged files of the data transfer hold 90 percent of `dataTransfer.stagingQuotaBytes`, `critical` at 98 percent; subject `server`; raised by the server that holds the files, the manager leader). Added in 0.15.0: `rebalanceFailed` (the last automatic rebalance failed and the mode is suspended until an operator starts a rebalance; subject `cluster`; `warning`). Added in 0.13.0: `certificateAuthorityUnavailable` (the map group was failed over and the new manager leader holds no key of the certificate authority, so no certificate can be issued, renewed or revoked until the operator restores `pki/ca.key` and `pki/revoked.json` from the backup of the old leader; subject `cluster`; `critical`). Added in 0.36.0 (phase 18): `ledgerPublicationAltered` (the scheduled audit found that a published log is not what its checkpoint, its signature or the database's own chain says; `critical`) and `ledgerPublicationUnreadable` (the audit could not read the publication, the key set or a shard group; `warning`, `critical` after three audits in a row); `ledgerPublicationBehind` is raised by the same audit from 0.36.0 (subjects `database:<name>|group:<n>`, and `database:<name>` for the aggregate). Added in 0.11.0 (ledger phase 7; subjects at `AlertSubject`): `ledgerNotAnchored` (a database has ledger tables and no anchor target is enabled; `info`, `warning` when the setting `anchor.required` is on), `ledgerAnchorBehind` (`warning`, `critical`), `ledgerAnchorFailed` (an anchor record is `failed` or `expired`; `critical`), `ledgerAnchorConflict` (the store holds a different object under the name of an anchor; `critical`), `ledgerChainDiverged` (a chain no longer extends its published log; `critical`), `ledgerGroupUnread` (a shard group's chain could not be read; `warning`, `critical`), `ledgerPublicationBehind` (the newest signed checkpoint of a chain is older than five publication intervals while its head advanced; `warning`), `ledgerSignerUnavailable` (no checkpoint could be signed for two rounds, or the key set is damaged, or the key file is missing on the leader; `critical`) and `ledgerDigestOverdue` (no digest within twice `digestIntervalSeconds`; `warning`). Added in 0.8.0: `clockDifference` (a server's clock differs from the manager leader's by more than `ClusterSettings.clock.maxDifferenceMs`, less the uncertainty of the measurement; `warning`, `critical` at ten times the threshold; `kingresd` does not set the system clock, run NTP or chrony). Added in 0.7.0: `leaseLost` (the `kingresd` that
          *     runs the primary of a shard group could not renew the group's lease in time; for a group with a standby the
          *     instance was stopped (fenced), for a group without one it keeps running and this alert is the only effect;
          *     `critical`), `groupWithoutSynchronousStandby` (the group's standby has been unreachable for longer than the
@@ -10635,7 +10846,7 @@ export interface components {
          *     `server:<leader>|behind:<server>`, `warning` after a minute, `critical` after ten).
          * @enum {string}
          */
-        AlertKind: "serverDown" | "serverSuspect" | "underReplicatedBuckets" | "unavailableBuckets" | "replicationLagHigh" | "diskSpaceLow" | "memoryPressure" | "rebalanceNeeded" | "autoFailoverTriggered" | "autoFailoverLimitReached" | "mapGroupUnavailable" | "ledgerVerificationFailed" | "ledgerPendingTooOld" | "versionMismatch" | "certificateExpiring" | "certificateRenewalFailed" | "replicationPending" | "taskFailed" | "rebalanceFailed" | "leaseLost" | "groupWithoutSynchronousStandby" | "groupUnderReplicated" | "clockDifference" | "failoverNeedsDecision" | "failoverBlocked" | "failoverDataLoss" | "splitPromotion" | "oldPrimaryRunning" | "oldPrimaryNotStopped" | "oldPrimaryNotRebuilt" | "ledgerNotAnchored" | "ledgerAnchorBehind" | "ledgerAnchorFailed" | "ledgerAnchorConflict" | "ledgerChainDiverged" | "ledgerGroupUnread" | "ledgerPublicationBehind" | "ledgerSignerUnavailable" | "ledgerDigestOverdue" | "ledgerPublicationAltered" | "ledgerPublicationUnreadable" | "certificateAuthorityUnavailable" | "partitionsAheadLow" | "partitionPolicyFailed" | "transferStagingLow" | "extensionSchemaUntrusted" | "extensionSkipped" | "extensionDiffers" | "extensionUnmanaged" | "preloadDiffers" | "packageSetDiffers" | "authMethodUnavailable" | "kerberosKeytabMissing" | "ldapBindSecretStale" | "ldapTlsUnverified";
+        AlertKind: "serverDown" | "serverSuspect" | "underReplicatedBuckets" | "unavailableBuckets" | "replicationLagHigh" | "diskSpaceLow" | "memoryPressure" | "rebalanceNeeded" | "autoFailoverTriggered" | "autoFailoverLimitReached" | "mapGroupUnavailable" | "ledgerVerificationFailed" | "ledgerPendingTooOld" | "versionMismatch" | "certificateExpiring" | "certificateRenewalFailed" | "replicationPending" | "taskFailed" | "rebalanceFailed" | "leaseLost" | "groupWithoutSynchronousStandby" | "groupUnderReplicated" | "clockDifference" | "failoverNeedsDecision" | "failoverBlocked" | "failoverDataLoss" | "splitPromotion" | "oldPrimaryRunning" | "oldPrimaryNotStopped" | "oldPrimaryNotRebuilt" | "ledgerNotAnchored" | "ledgerAnchorBehind" | "ledgerAnchorFailed" | "ledgerAnchorConflict" | "ledgerChainDiverged" | "ledgerGroupUnread" | "ledgerPublicationBehind" | "ledgerSignerUnavailable" | "ledgerDigestOverdue" | "ledgerPublicationAltered" | "ledgerPublicationUnreadable" | "certificateAuthorityUnavailable" | "partitionsAheadLow" | "partitionPolicyFailed" | "transferStagingLow" | "extensionSchemaUntrusted" | "extensionSkipped" | "extensionDiffers" | "extensionUnmanaged" | "preloadDiffers" | "packageSetDiffers" | "authMethodUnavailable" | "kerberosKeytabMissing" | "ldapBindSecretStale" | "ldapTlsUnverified" | "ldapBindPasswordChangeDue" | "ldapRoleNameUnsafe";
         /** @description An alert. */
         Alert: {
             /**
@@ -11472,6 +11683,8 @@ export interface components {
         LogLevel: components["schemas"]["LogLevel"];
         /** @description Return only entries of this component. */
         LogComponent: components["schemas"]["LogComponent"];
+        /** @description The reference name of a stored LDAP bind password (letters, digits, - and _, 1 to 64 characters). */
+        SecretId: string;
         /** @description Task identifier. */
         TaskId: number;
         /** @description Server identifier, an opaque string (the host of the server's instances, see `ServerId`). Percent-encode it in the path, for example an IPv6 host. */
@@ -14857,6 +15070,169 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
             409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    listLdapBindSecrets: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The references. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LdapBindSecretList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getLdapBindSecretStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The reference name of a stored LDAP bind password (letters, digits, - and _, 1 to 64 characters). */
+                secretId: components["parameters"]["SecretId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The reference. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LdapBindSecret"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    setLdapBindSecret: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The reference name of a stored LDAP bind password (letters, digits, - and _, 1 to 64 characters). */
+                secretId: components["parameters"]["SecretId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LdapBindSecretWriteRequest"];
+            };
+        };
+        responses: {
+            202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    deleteLdapBindSecret: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The reference name of a stored LDAP bind password (letters, digits, - and _, 1 to 64 characters). */
+                secretId: components["parameters"]["SecretId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            202: components["responses"]["AcceptedTask"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    activateLdapBindSecret: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The reference name of a stored LDAP bind password (letters, digits, - and _, 1 to 64 characters). */
+                secretId: components["parameters"]["SecretId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LdapBindSecretActivationRequest"];
+            };
+        };
+        responses: {
+            202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    confirmLdapBindPasswordChanged: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The reference name of a stored LDAP bind password (letters, digits, - and _, 1 to 64 characters). */
+                secretId: components["parameters"]["SecretId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["LdapBindPasswordConfirmation"];
+            };
+        };
+        responses: {
+            /** @description The reminders that were cleared. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LdapBindPasswordConfirmationResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
             422: components["responses"]["UnprocessableEntity"];
             503: components["responses"]["ServiceUnavailable"];
         };

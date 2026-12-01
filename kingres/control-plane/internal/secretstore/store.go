@@ -324,6 +324,12 @@ func (s *Store) Stage(t Tuple, gen int64, pw Password) error {
 	if err != nil {
 		return err
 	}
+	if gen == st.StagedGen && st.StagedTuple == tuple {
+		// The same write again (a repeated step): the same generation, the same tuple and the same password is not a rival.
+		if sl, err := s.open(t.SecretID, kindStaged); err == nil && sl.Pw.Equal(pw) {
+			return nil
+		}
+	}
 	if gen <= st.ActiveGen || gen <= st.StagedGen {
 		return ErrOlderGeneration
 	}

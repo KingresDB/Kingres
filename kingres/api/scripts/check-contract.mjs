@@ -388,7 +388,7 @@ const MUST_MENTION = {
   '0.13.0': ['certificateAuthorityUnavailable', 'failoverServer', 'taskId', 'additive'],
   '0.15.0': ['byDiskSize', 'RebalanceOptions', 'weight', 'RebalanceSettingsUpdate', 'excludeServerIds', 'drainServer', 'previewServerDrain', 'replicas_cannot_be_kept', 'RebalanceAutomaticSettings', 'rebalanceFailed', 'previewBucketSplit', 'splitBucket', 'bucket.split', 'splitting', 'listSchemas', 'distributeSchema', 'moveSchema', 'schema_pinned', 'ShardingMode', 'additive'],
   '0.17.0': ['getApproximateAggregates', 'configureApproximateAggregates', 'setTableStorage', 'setPartitionStorage', 'putPartitionPolicy', 'runPartitionPolicy', 'planPartitionPolicy', 'database.approximateAggregates', 'table.setStorage', 'partition.maintain', 'extension_missing', 'conversion_refused', 'partition_policy_conflict', 'partitionsAheadLow', 'additive'],
-  '0.41.0': ['getServerPackages', 'NetworkRuleOptions', 'hostgssenc', 'externalAuth', 'packageSetDiffers', 'authMethodUnavailable', 'kerberosKeytabMissing', 'ldapTlsUnverified', 'language.untrusted.enable', 'acknowledgeUntrustedLanguage', 'additive'],
+  '0.41.0': ['getServerPackages', 'NetworkRuleOptions', 'hostgssenc', 'externalAuth', 'packageSetDiffers', 'authMethodUnavailable', 'kerberosKeytabMissing', 'ldapTlsUnverified', 'language.untrusted.enable', 'acknowledgeUntrustedLanguage', 'setLdapBindSecret', 'activateLdapBindSecret', 'deleteLdapBindSecret', 'confirmLdapBindPasswordChanged', 'getLdapBindSecretStatus', 'listLdapBindSecrets', 'bindPasswordRef', 'ldapBindPasswordChangeDue', 'ldapRoleNameUnsafe', 'secret_generation_mismatch', 'additive'],
   '0.37.0': ['resumeTask', 'PreloadInstanceState', 'instances', 'operation_in_progress', 'additive'],
   '0.36.0': ['getLedgerPublicationAudit', 'updateLedgerPublicationAudit', 'runLedgerPublicationAudit', 'acknowledgeLedgerPublicationAlteration', 'listLedgerCheckReports', 'getLedgerCheckReport', 'ledgerPublicationAltered', 'ledgerPublicationUnreadable', 'anchors', 'incomplete', 'additive'],
   '0.35.0': ['getDatabaseExtensionCatalogue', 'planDatabaseExtensionSwitch', 'getDatabaseFeatureSet', 'installDatabaseExtension', 'setPreloadLibraries', 'checkPreloadLibraries', 'extension.install', 'preload.update', 'feature_locked', 'extension_not_listed', 'unsupported_operation', 'additive'],
@@ -816,6 +816,47 @@ for (const [name, props] of [['PlannedMove', schemas.PlannedMove?.properties], [
     if ((schemas.RoleCreateRequest?.required ?? []).includes(n)) fail('RoleCreateRequest', n + ' must stay optional (additive change)');
   }
   for (const n of ['acknowledgeUntrustedLanguage', 'reason']) if ((schemas.InstallExtensionRequest?.required ?? []).includes(n)) fail('InstallExtensionRequest', n + ' must stay optional in the schema (the server requires it for an untrusted language)');
+}
+// 0.41.0 rules, the stored LDAP bind password (phase 16, 9b; additive only): six operations, admin only, never a password in an answer.
+{
+  const secretOps = { listLdapBindSecrets: ['get', '/settings/ldap-bind-secrets'], getLdapBindSecretStatus: ['get', '/settings/ldap-bind-secrets/{secretId}'], setLdapBindSecret: ['put', '/settings/ldap-bind-secrets/{secretId}'], deleteLdapBindSecret: ['delete', '/settings/ldap-bind-secrets/{secretId}'], activateLdapBindSecret: ['post', '/settings/ldap-bind-secrets/{secretId}/activation'], confirmLdapBindPasswordChanged: ['post', '/settings/ldap-bind-secrets/{secretId}/directory-confirmation'] };
+  for (const [id, [method, path]] of Object.entries(secretOps)) {
+    const o = opById.get(id);
+    if (!o) { fail(id, 'operation of 0.41.0 does not exist'); continue; }
+    if (o.method !== method || o.path !== path) fail(id, `must be ${method.toUpperCase()} ${path}`);
+    if (o.op['x-required-role'] !== 'kingres_admin') fail(id, 'must need kingres_admin');
+    if (!opDesc(id).includes('Added in 0.41.0')) fail(id, 'the description must say "Added in 0.41.0"');
+    if (!(schemas.AuditAction?.enum ?? []).includes(id) && method !== 'get') fail('AuditAction', 'missing ' + id);
+  }
+  for (const id of ['setLdapBindSecret', 'activateLdapBindSecret', 'deleteLdapBindSecret']) if (!respCodes(id).includes('202')) fail(id, 'must answer 202 with a task');
+  for (const k of ['ldapBindSecretStale', 'ldapBindPasswordChangeDue', 'ldapRoleNameUnsafe']) if (!(schemas.AlertKind?.enum ?? []).includes(k)) fail('AlertKind', 'missing ' + k);
+  for (const c of ['secret_generation_mismatch', 'secret_in_use', 'secret_servers_unavailable']) if (!(schemas.ProblemCode?.enum ?? []).includes(c)) fail('ProblemCode', 'missing ' + c);
+  if (!(schemas.LdapBindSecretWriteRequest?.required ?? []).includes('acknowledgeClearPassword')) fail('LdapBindSecretWriteRequest', 'acknowledgeClearPassword must be required');
+  if (!(schemas.LdapBindSecretActivationRequest?.required ?? []).includes('generation')) fail('LdapBindSecretActivationRequest', 'generation must be required');
+  if (schemas.LdapBindSecretWriteRequest?.properties?.password?.writeOnly !== true) fail('LdapBindSecretWriteRequest', 'password must be writeOnly');
+  // No schema that an answer can reach has a password member: collect everything reachable from any response, by reference, and refuse a member named like a secret.
+  const seenSchemas = new Set();
+  const visit = (node, trail) => {
+    if (!node || typeof node !== 'object') return;
+    if (node.$ref) {
+      const n = String(node.$ref).split('/').pop();
+      if (seenSchemas.has(n)) return;
+      seenSchemas.add(n);
+      visit(schemas[n], trail + '>' + n);
+      return;
+    }
+    for (const [k, v] of Object.entries(node.properties ?? {})) {
+      if (/^(password|bindPassword|secret|bindpasswd)$/i.test(k)) fail('response', `${trail} has a member named ${k}: no answer may carry a password`);
+      visit(v, trail);
+    }
+    for (const key of ['items', 'additionalProperties']) visit(node[key], trail);
+    for (const key of ['allOf', 'oneOf', 'anyOf']) for (const v of node[key] ?? []) visit(v, trail);
+  };
+  for (const id of Object.keys(secretOps)) for (const r of Object.values(opById.get(id)?.op.responses ?? {})) visit(r?.content?.['application/json']?.schema, id);
+  for (const [n, s] of Object.entries(schemas)) if (/^LdapBindSecret/.test(n) && n !== 'LdapBindSecretWriteRequest') for (const k of Object.keys(s.properties ?? {})) if (/password/i.test(k)) fail(n, 'must not have a password member: ' + k);
+  const o = schemas.NetworkRuleOptions?.properties ?? {};
+  for (const m of ['bindDn', 'bindPasswordRef', 'acknowledgeClearPassword']) if (!o[m]) fail('NetworkRuleOptions', 'missing ' + m);
+  if ((schemas.NetworkRuleOptions?.required ?? []).length) fail('NetworkRuleOptions', 'every member must stay optional (additive change)');
 }
 // ------------------------------------------------------------------ report
 const pathCount = Object.keys(doc.paths ?? {}).length;

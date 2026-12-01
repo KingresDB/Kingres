@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package secretstore
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// The slot kinds as the callers name them.
+const (
+	KindActive = kindActive
+	KindStaged = kindStaged
+)
+
+// Slot is one slot of a secret as it travels between two servers over the mutual-TLS server-to-server API (design 4.3a A.3 (b), 4.3 requirement 3): the
+// generation, the tuple and the password. It is the one place where a secret leaves the store, and only to a holder of a certificate of the cluster.
+type Slot struct {
+	Kind     string
+	Gen      int64
+	Tuple    Tuple
+	Password Password
+}
+
+// TupleDigest is the SHA-256 of a canonical tuple, in lower-case hex: what the leader keeps in the system database in place of the tuple.
+func TupleDigest(canonical string) string {
+	h := sha256.Sum256([]byte(canonical))
+	return hex.EncodeToString(h[:])
+}
+
+// ParseCanonical reads the text that Canonical made back into a tuple (the length-prefixed members: id, servers, scheme, port, startTls, bindDn, baseDn).
+func ParseCanonical(c string) (Tuple, error) {
+	orig := c
+	var parts []string
+	for len(c) > 0 {
+		i := strings.IndexByte(c, ':')
+		if i <= 0 {
+			return Tuple{}, ErrBadTuple
+		}
+		n, err := strconv.Atoi(c[:i])
+		if err != nil || n < 0 || i+1+n > len(c) {
+			return Tuple{}, ErrBadTuple
+		}
+		parts = append(parts, c[i+1:i+1+n])
+		c = c[i+1+n:]
+	}
+	if len(parts) != 7 {
+		return Tuple{}, ErrBadTuple
+	}
+	port, err := strconv.Atoi(parts[3])
+	if err != nil {
+		return Tuple{}, ErrBadTuple
+	}
+	t := Tuple{SecretID: parts[0], Servers: strings.Split(parts[1], ","), Scheme: parts[2], Port: port, StartTLS: parts[4] == "true", BindDN: parts[5], BaseDN: parts[6]}
+	if got, err := t.Canonical(); err != nil || got != orig {
+		return Tuple{}, ErrBadTuple
+	}
+	return t, nil
+}
+
+// Export opens a slot for a holder to give it to another server. It is the read behind the fetch call of the server-to-server API; the active slot is the one a
+// server that joins needs first and the staged slot the second.
+func (s *Store) Export(id, kind string) (Slot, error) {
+	if !ValidID(id) {
+		return Slot{}, ErrBadID
+	}
+	if kind != kindActive && kind != kindStaged {
+		return Slot{}, ErrBadTuple
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sl, err := s.open(id, kind)
+	if err != nil {
+		return Slot{}, err
+	}
+	t, err := ParseCanonical(sl.Tuple)
+	if err != nil {
+		return Slot{}, ErrUnreadable
+	}
+	return Slot{Kind: kind, Gen: sl.Gen, Tuple: t, Password: sl.Pw}, nil
+}
+
+// Install writes a slot that another server fetched from a holder. It refuses an older or a rival generation as Stage does: the generation must be above the
+// slots that exist and above a tombstone, and an existing active slot never changes its tuple. Installing the same slot again is a no-op. An active slot that
+// is installed replaces a staged slot of the same or an older generation (the staged one was superseded by the install).
+func (s *Store) Install(sl Slot) error {
+	if sl.Kind == kindStaged {
+		return s.Stage(sl.Tuple, sl.Gen, sl.Password)
+	}
+	if sl.Kind != kindActive {
+		return ErrBadTuple
+	}
+	tuple, err := sl.Tuple.Canonical()
+	if err != nil {
+		return err
+	}
+	if sl.Gen < 1 || sl.Password.Reveal() == "" {
+		return ErrBadTuple
+	}
+	id := sl.Tuple.SecretID
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st, err := s.statusLocked(id)
+	if err != nil {
+		return err
+	}
+	if sl.Gen == st.ActiveGen && st.ActiveTuple == tuple {
+		if cur, err := s.open(id, kindActive); err == nil && cur.Pw.Equal(sl.Password) {
+			return nil
+		}
+	}
+	if sl.Gen <= st.ActiveGen {
+		return ErrOlderGeneration
+	}
+	if sl.Gen <= st.TombstoneGen {
+		return ErrTombstoned
+	}
+	if st.ActiveGen > 0 && st.ActiveTuple != tuple {
+		return ErrTupleChange
+	}
+	root, err := s.key(true)
+	if err != nil {
+		return err
+	}
+	b, err := s.seal(root, id, kindActive, sl.Gen, tuple, sl.Password)
+	if err != nil {
+		return err
+	}
+	if err := s.writeAtomic(s.path(id, kindActive+".sealed"), b); err != nil {
+		return err
+	}
+	if st.StagedGen > 0 && st.StagedGen <= sl.Gen {
+		if err := os.Remove(s.path(id, kindStaged+".sealed")); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return syncDir(s.dir)
+	}
+	return nil
+}
+
+// MoveAside renames the slot files of a secret that cannot be opened (or all of them, with id empty, after the key was lost) to a name that the cleanup of the
+// temp files removes, so that a new key and a fresh fetch can take their place (design 4.3a A.1, "key lost or unreadable"). The server never overwrites or
+// regenerates silently: this is the one explicit step, and it is taken only after the caller has seen that a holder has the secret.
+func (s *Store) MoveAside(id string) error {
+	if id != "" && !ValidID(id) {
+		return ErrBadID
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ents, err := os.ReadDir(s.dir)
+	if err != nil {
+		return err
+	}
+	stamp := strconv.FormatInt(time.Now().UnixNano(), 10)
+	for _, e := range ents {
+		n := e.Name()
+		if !strings.HasSuffix(n, ".sealed") || (id != "" && !strings.HasPrefix(n, id+".")) {
+			continue
+		}
+		if err := os.Rename(filepath.Join(s.dir, n), filepath.Join(s.dir, n+".unreadable."+stamp+".tmp")); err != nil {
+			return err
+		}
+	}
+	return syncDir(s.dir)
+}
+
+// IDs lists the references that have a sealed slot or a tombstone in this store.
+func (s *Store) IDs() []string {
+	ents, err := os.ReadDir(s.dir)
+	if err != nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, e := range ents {
+		n := e.Name()
+		for _, suf := range []string{".active.sealed", ".staged.sealed", ".tombstone"} {
+			if id, ok := strings.CutSuffix(n, suf); ok && ValidID(id) && !seen[id] {
+				seen[id] = true
+				out = append(out, id)
+			}
+		}
+	}
+	return out
+}
