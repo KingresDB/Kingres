@@ -5,6 +5,7 @@ package v1alpha1
 
 import (
 	"fmt"
+	"net/netip"
 	"regexp"
 	"strconv"
 	"strings"
@@ -139,6 +140,10 @@ func (c *KingresCluster) Validate(old *KingresClusterSpec) []string {
 	for _, r := range ing.TrustedProxyRanges {
 		if r == "0.0.0.0/0" || r == "::/0" {
 			add("trustedProxyRanges may not hold %s", r)
+		} else if p, err := netip.ParsePrefix(r); err == nil {
+			if min := map[bool]int{true: 8, false: 32}[p.Addr().Unmap().Is4()]; p.Bits() < min {
+				add("trustedProxyRanges: %s is wider than /8 (IPv4) or /32 (IPv6): name the network of the controller pods", r)
+			}
 		}
 	}
 	if len(ing.TrustedProxyRanges) > 16 {

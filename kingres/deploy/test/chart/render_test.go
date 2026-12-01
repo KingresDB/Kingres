@@ -254,6 +254,8 @@ func TestRefusals(t *testing.T) {
 		{"ingress without source ranges", "ingress-nginx.yaml", []string{"--set", "ingress.console.allowedSourceRanges=null"}, "allowedSourceRanges"},
 		{"ingress without trusted proxies", "ingress-nginx.yaml", []string{"--set", "ingress.console.trustedProxyRanges=null"}, "trustedProxyRanges"},
 		{"ingress with every proxy trusted", "ingress-nginx.yaml", []string{"--set", "ingress.console.trustedProxyRanges={0.0.0.0/0}"}, "0.0.0.0/0"},
+		{"ingress with a proxy range wider than /8", "ingress-nginx.yaml", []string{"--set", "ingress.console.trustedProxyRanges={10.0.0.0/7}"}, "wider than /8"},
+		{"ingress with an IPv6 proxy range wider than /32", "ingress-nginx.yaml", []string{"--set", "ingress.console.trustedProxyRanges={fd00::/16}"}, "wider than /32"},
 		{"ingress without the controller selector", "ingress-nginx.yaml", []string{"--set", "ingress.console.controllerSelector=null"}, "controllerSelector"},
 		{"trusted proxies without the policy", "ingress-nginx.yaml", []string{"--set", "networkPolicy.enabled=false"}, "network policy"},
 		{"nginx backend check without a Secret", "ingress-nginx.yaml", []string{"--set", "ingress.console.verifyBackendCaSecret="}, "verifyBackendCaSecret"},

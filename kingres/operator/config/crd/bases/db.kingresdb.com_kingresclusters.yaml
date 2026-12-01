@@ -655,11 +655,14 @@ spec:
                               TrustedProxyRanges becomes KINGRES_TRUSTED_PROXIES; 0.0.0.0/0 and ::/0
                               are refused.
                             items:
+                              maxLength: 64
                               type: string
                               x-kubernetes-validations:
-                              - message: trustedProxyRanges may not hold 0.0.0.0/0
-                                  or ::/0
-                                rule: self != '0.0.0.0/0' && self != '::/0'
+                              - message: 'trustedProxyRanges may not be wider than
+                                  /8 (IPv4) or /32 (IPv6), and never 0.0.0.0/0 or
+                                  ::/0: name the network of the controller pods'
+                                rule: 'size(self.split(''/'')) != 2 || int(self.split(''/'')[1])
+                                  >= (self.contains('':'') ? 32 : 8)'
                             maxItems: 16
                             type: array
                           verifyBackend:

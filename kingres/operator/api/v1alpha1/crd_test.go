@@ -223,6 +223,12 @@ func TestCRDRules(t *testing.T) {
 		{"ingress with every proxy trusted", minimal, func(m map[string]any) {
 			spec(m)["services"] = map[string]any{"console": map[string]any{"ingress": map[string]any{"enabled": true, "allowedSourceRanges": []any{"192.0.2.0/24"}, "trustedProxyRanges": []any{"0.0.0.0/0"}}}}
 		}, "0.0.0.0/0"},
+		{"ingress with a proxy range wider than /8", minimal, func(m map[string]any) {
+			spec(m)["services"] = map[string]any{"console": map[string]any{"ingress": map[string]any{"enabled": true, "allowedSourceRanges": []any{"192.0.2.0/24"}, "trustedProxyRanges": []any{"10.0.0.0/7"}}}}
+		}, "wider than /8"},
+		{"ingress with a v6 proxy range wider than /32", minimal, func(m map[string]any) {
+			spec(m)["services"] = map[string]any{"console": map[string]any{"ingress": map[string]any{"enabled": true, "allowedSourceRanges": []any{"192.0.2.0/24"}, "trustedProxyRanges": []any{"fd00::/16"}}}}
+		}, "wider than /8"},
 		{"ingress complete", minimal, func(m map[string]any) {
 			spec(m)["services"] = map[string]any{"console": map[string]any{"ingress": map[string]any{"enabled": true, "allowedSourceRanges": []any{"192.0.2.0/24"}, "trustedProxyRanges": []any{"10.0.0.0/8"}}}}
 		}, ""},

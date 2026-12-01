@@ -53,7 +53,7 @@ func TestTrustedProxies(t *testing.T) {
 		}
 		return m
 	}
-	cfg, err := load(t, with("10.42.0.0/16, fd00::/8"))
+	cfg, err := load(t, with("10.42.0.0/16, fd00::/32"))
 	if err != nil || len(cfg.TrustedProxies) != 2 || cfg.TrustedProxies[0].String() != "10.42.0.0/16" {
 		t.Fatalf("%+v %v", cfg.TrustedProxies, err)
 	}
@@ -64,7 +64,7 @@ func TestTrustedProxies(t *testing.T) {
 	}
 	// Refused at the start, with a message: never every sender, not more than 16, not a name.
 	for name, v := range map[string]string{
-		"every v4 sender": "0.0.0.0/0", "every v6 sender": "::/0", "a name": "ingress.example.com", "no mask": "10.0.0.1",
+		"every v4 sender": "0.0.0.0/0", "every v6 sender": "::/0", "wider than /8": "10.0.0.0/7", "wider than /32 in IPv6": "fd00::/16", "a name": "ingress.example.com", "no mask": "10.0.0.1",
 		"seventeen": strings.TrimSuffix(strings.Repeat("10.0.0.0/24,", 17), ","),
 	} {
 		if _, err := load(t, with(v)); err == nil {

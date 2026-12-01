@@ -98,6 +98,12 @@ kingres/deploy/test/chart/render_test.go.
 {{- if not $ing.trustedProxyRanges -}}{{- fail "ingress.console.trustedProxyRanges is required with the console Ingress (the networks the controller's pods come from; it becomes KINGRES_TRUSTED_PROXIES)" -}}{{- end -}}
 {{- range $ing.trustedProxyRanges -}}
 {{- if or (eq . "0.0.0.0/0") (eq . "::/0") -}}{{- fail "ingress.console.trustedProxyRanges may not hold 0.0.0.0/0 or ::/0" -}}{{- end -}}
+{{- $parts := splitList "/" . -}}
+{{- if eq (len $parts) 2 -}}
+{{- $len := atoi (index $parts 1) -}}
+{{- if and (contains ":" .) (lt $len 32) -}}{{- fail (printf "ingress.console.trustedProxyRanges: %s is wider than /32 (IPv6); name the network of the controller's pods" .) -}}{{- end -}}
+{{- if and (not (contains ":" .)) (lt $len 8) -}}{{- fail (printf "ingress.console.trustedProxyRanges: %s is wider than /8; name the network of the controller's pods" .) -}}{{- end -}}
+{{- end -}}
 {{- end -}}
 {{- if and (not .Values.networkPolicy.enabled) (not $ing.acknowledgeNoPolicy) -}}
 {{- fail "ingress.console.trustedProxyRanges without the network policy lets any pod of the namespace forge a client address; enable networkPolicy or set ingress.console.acknowledgeNoPolicy: true" -}}

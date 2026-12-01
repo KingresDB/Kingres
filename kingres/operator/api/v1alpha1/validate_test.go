@@ -85,6 +85,8 @@ func TestIngressRules(t *testing.T) {
 		"no trusted proxies":  func(c *KingresCluster) { c.Spec.Services.Console.Ingress.TrustedProxyRanges = nil },
 		"every proxy trusted": func(c *KingresCluster) { c.Spec.Services.Console.Ingress.TrustedProxyRanges = []string{"0.0.0.0/0"} },
 		"every v6 proxy":      func(c *KingresCluster) { c.Spec.Services.Console.Ingress.TrustedProxyRanges = []string{"::/0"} },
+		"a wide v4 proxy":     func(c *KingresCluster) { c.Spec.Services.Console.Ingress.TrustedProxyRanges = []string{"10.0.0.0/7"} },
+		"a wide v6 proxy":     func(c *KingresCluster) { c.Spec.Services.Console.Ingress.TrustedProxyRanges = []string{"fd00::/16"} },
 		"no policy":           func(c *KingresCluster) { c.Spec.NetworkPolicy.Enabled = false },
 		"17 proxies":          func(c *KingresCluster) { c.Spec.Services.Console.Ingress.TrustedProxyRanges = make([]string, 17) },
 	} {

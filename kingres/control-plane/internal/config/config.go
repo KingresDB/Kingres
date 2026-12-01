@@ -94,7 +94,7 @@ type Config struct {
 	// orchestrator is kubernetes, off otherwise. A value is 5 s to 1 h.
 	PeerAddressRefresh time.Duration
 	// TrustedProxies are the networks whose X-Forwarded-For is believed (K21-C10).
-	// Only with orchestrator kubernetes; never 0.0.0.0/0 or ::/0; at most 16.
+	// Only with orchestrator kubernetes; never 0.0.0.0/0 or ::/0 and no network wider than /8 (IPv4) or /32 (IPv6); at most 16.
 	TrustedProxies []netip.Prefix
 	// InternalListen is the address of the mutual-TLS listener of the internal
 	// API; empty disables it.
@@ -318,7 +318,7 @@ var settings = []setting{
 			c.PeerAddressRefresh = d
 			return nil
 		}},
-	{key: "trusted-proxies", env: "KINGRES_TRUSTED_PROXIES", usage: "networks (CIDR, comma-separated, at most 16) whose X-Forwarded-For is believed for the client address; only with orchestrator kubernetes, never 0.0.0.0/0 or ::/0; empty: a forwarded header is never believed",
+	{key: "trusted-proxies", env: "KINGRES_TRUSTED_PROXIES", usage: "networks (CIDR, comma-separated, at most 16) whose X-Forwarded-For is believed for the client address; only with orchestrator kubernetes, never 0.0.0.0/0 or ::/0 and no network wider than /8 (IPv4) or /32 (IPv6); empty: a forwarded header is never believed",
 		apply: func(c *Config, v string) error {
 			c.TrustedProxies = nil
 			for _, f := range strings.Split(v, ",") {
@@ -545,6 +545,8 @@ func (c *Config) Validate() error {
 	for _, p := range c.TrustedProxies {
 		if p.Bits() == 0 {
 			errs = append(errs, fmt.Errorf("trusted-proxies may not hold %s: it would let every sender choose its address", p))
+		} else if min := map[bool]int{true: 8, false: 32}[p.Addr().Unmap().Is4()]; p.Bits() < min {
+			errs = append(errs, fmt.Errorf("trusted-proxies: %s is wider than /8 (IPv4) or /32 (IPv6): name the network of the proxies", p))
 		}
 	}
 	if len(c.TrustedProxies) > 0 && c.Orchestrator != "kubernetes" {

@@ -289,7 +289,8 @@ type IngressSpec struct {
 	// TrustedProxyRanges becomes KINGRES_TRUSTED_PROXIES; 0.0.0.0/0 and ::/0
 	// are refused.
 	// +kubebuilder:validation:MaxItems=16
-	// +kubebuilder:validation:items:XValidation:rule="self != '0.0.0.0/0' && self != '::/0'",message="trustedProxyRanges may not hold 0.0.0.0/0 or ::/0"
+	// +kubebuilder:validation:items:MaxLength=64
+	// +kubebuilder:validation:items:XValidation:rule="size(self.split('/')) != 2 || int(self.split('/')[1]) >= (self.contains(':') ? 32 : 8)",message="trustedProxyRanges may not be wider than /8 (IPv4) or /32 (IPv6), and never 0.0.0.0/0 or ::/0: name the network of the controller pods"
 	// +optional
 	TrustedProxyRanges []string `json:"trustedProxyRanges,omitempty"`
 	// Annotations are added to the Ingress and win over the preset. Those that start with
