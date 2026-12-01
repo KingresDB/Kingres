@@ -12,7 +12,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-#define KINGRES_EXT_REGISTRY_REVISION "865e41eda58a8da7"
+#define KINGRES_EXT_REGISTRY_REVISION "0e479455c20d6f57"
 #define KINGRES_EXT_REGISTRY_FILE_REVISION 1
 
 typedef enum KsExtStatus
@@ -231,7 +231,7 @@ static const KsExtEntry ks_ext_registry[] = {
 	{"pgstattuple", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_PER_NODE, KS_EXT_CLASS_PURETYPES, true, "1.5", false, "", "", "", "", "", "", "", "", "", "", 2, ks_ext_versions_33},
 	{"pg_buffercache", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_PER_NODE, KS_EXT_CLASS_PURETYPES, true, "1.6", false, "", "", "", "", "", "", "", "", "", "", 2, ks_ext_versions_34},
 	{"pg_visibility", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_PER_NODE, KS_EXT_CLASS_PURETYPES, true, "1.2", false, "", "", "", "", "", "", "", "", "", "", 2, ks_ext_versions_35},
-	{"pg_prewarm", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_PER_NODE, KS_EXT_CLASS_PURETYPES, true, "1.2", false, "", "", "", "", "", "", "", "", "", "", 2, ks_ext_versions_36},
+	{"pg_prewarm", KS_EXT_SUPPORTED, KS_EXT_PLACEMENT_PER_NODE, KS_EXT_CLASS_PURETYPES | KS_EXT_CLASS_PRELOAD | KS_EXT_CLASS_WORKERS, true, "1.2", false, "pg_prewarm", "", "", "", "", "", "", "", "", "", 2, ks_ext_versions_36},
 	{"postgres_fdw", KS_EXT_REFUSED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_REFUSED, false, "", false, "", "KE002", "Duplicates KingresDB sharding: a foreign table reaches the data of another server around the router, the bucket map and the two-phase commit, and a pushed-down statement runs where the router does not see it.", "sharding", "postgres_fdw_*", "", "", "", "", "", 0, NULL},
 	{"dblink", KS_EXT_REFUSED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_REFUSED, false, "", false, "", "KE002", "Duplicates KingresDB sharding: a statement sent by dblink reaches another server around the router, the bucket map and the two-phase commit.", "sharding", "dblink_*", "", "", "", "", "", 0, NULL},
 	{"pg_repack", KS_EXT_REFUSED, KS_EXT_PLACEMENT_EVERYWHERE, KS_EXT_CLASS_REFUSED, false, "", false, "", "KE002", "Conflicts with the ledger: it rewrites a table by copying it and swapping the files, which a ledger table must never do, and it does the same to the bucket tables that a move or a split tracks.", "ledger", "pg_repack_*", "", "", "", "", "", 0, NULL},

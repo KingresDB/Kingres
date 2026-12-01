@@ -347,6 +347,8 @@ type preloadOp struct {
 	Instance int `json:"instance,omitempty"`
 	// Port is the port of the instance: the server finds the directory of the instance by it.
 	Port int `json:"port,omitempty"`
+	// AddsPrewarm is set by a check of a change that adds pg_prewarm: only then a lack of worker slots is a refusal (phase 20).
+	AddsPrewarm bool `json:"addsPrewarm,omitempty"`
 }
 
 func (o *Ops) preloadManager() (*instance.Manager, error) {
@@ -547,6 +549,9 @@ func (o *Ops) preloadCheckLocal(ctx context.Context, p preloadOp) error {
 				return extErr(problem.ExtensionVersionMismatch, "the library %s on server %s does not have the digest of the registry (SQLSTATE KE003)", l, o.ServerHost)
 			}
 		}
+	}
+	if err := o.preloadSlotRule(ctx, p); err != nil {
+		return err
 	}
 	res, err := b.ScratchStart(ctx, p.Effective)
 	if err != nil {
@@ -781,7 +786,7 @@ func (o *Ops) stepPreloadCheck(ctx context.Context, env *task.Env, server string
 	if err != nil {
 		return err
 	}
-	op := preloadOp{Effective: p.Effective}
+	op := preloadOp{Effective: p.Effective, AddsPrewarm: addsPrewarm(p.Previous, p.Extra)}
 	return o.onEveryServer(ctx, env, []string{server}, "check the preload list",
 		func() error { return o.preloadCheckLocal(ctx, op) },
 		func(s string) error { return o.Fanout.Apply(ctx, s, ApplyPreloadCheck, op) })

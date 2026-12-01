@@ -6,7 +6,7 @@
 package extregistry
 
 // GeneratedRevision is the revision of the file the registry was generated from.
-const GeneratedRevision = "865e41eda58a8da7"
+const GeneratedRevision = "0e479455c20d6f57"
 
 // generated is the content of extensions.yaml.
 var generated = File{Revision: 1, Entries: []Entry{
@@ -604,7 +604,7 @@ var generated = File{Revision: 1, Entries: []Entry{
 			{Major: 18, Versions: []string{"1.6"}, Default: "1.6"},
 			{Major: 19, Versions: []string{"1.7"}, Default: "1.7"},
 		},
-		Limits:        []string{"Reads the node it runs on: run it on each node that is to be examined."},
+		Limits:        []string{"Reads the node it runs on: run it on each node that is to be examined.", "A role that may read the view sees which relations of every database of the instance are in the buffers, and every reading takes the header lock of every buffer and writes a temporary file; the console installs it in one database of each instance that tenants are not given."},
 		Bundled:       true,
 		Contrib:       true,
 		TestedVersion: "1.6",
@@ -622,13 +622,16 @@ var generated = File{Revision: 1, Entries: []Entry{
 		TestedVersion: "1.2",
 	},
 	{
-		Name: "pg_prewarm", Summary: "Loads relation data into the buffers of a node.", Status: "supported", Placement: "perNode",
-		Classes: []string{"pureTypes"},
+		Name: "pg_prewarm", Summary: "Loads relation data into the buffers of a node, and restores the buffers after a restart.", Status: "supported", Placement: "perNode",
+		Classes: []string{"pureTypes", "preload", "workers"},
 		Versions: []MajorVersions{
 			{Major: 18, Versions: []string{"1.2"}, Default: "1.2"},
 			{Major: 19, Versions: []string{"1.2"}, Default: "1.2"},
 		},
-		Limits:        []string{"Acts on the node it runs on; the automatic prewarm of the library is not part of this entry (the library is not preloaded)."},
+		Preload:       []string{"pg_prewarm"},
+		PreloadRank:   40,
+		WorkerSlots:   2,
+		Limits:        []string{"The function acts on the node it runs on. With the library in the preload list each instance writes the list of its buffers (autoprewarm.blocks in its data directory) and loads it again after a start, on a standby too; it uses two slots of max_worker_processes.", "The automatic prewarm has no budget, no priority and no rate limit: after a start it reads the blocks of the list in the order of the relation files. On PostgreSQL 18 it stops when the buffer pool has no free buffer; on 19 it reads the whole list (at most as many blocks as the pool has buffers) and displaces pages that were read since the start.", "While it loads a relation it holds a lock on that relation until every listed block of it is read: a DDL statement on that relation waits for it, and on a standby the replay of such a statement waits for it up to max_standby_streaming_delay.", "Every pg_prewarm.autoprewarm_interval seconds it takes the header lock of every buffer and writes the list (about 25 bytes per used buffer). It is switched off only by taking the library out of the preload list or by pg_prewarm.autoprewarm = off, and both need a restart.", "Once the extension is in a database, PostgreSQL lets every role call pg_prewarm() on a table it may read (one call, one lock, no limit) and call autoprewarm_start_worker() and autoprewarm_dump_now(); the install of the console revokes these from PUBLIC."},
 		Bundled:       true,
 		Contrib:       true,
 		TestedVersion: "1.2",

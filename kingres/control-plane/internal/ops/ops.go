@@ -142,14 +142,16 @@ type Ops struct {
 	digestCache      sync.Map
 	// OnWarmupChange is called after the settings of Warm-up were stored (the scheduler reconciles its gated jobs); nil does nothing. warmupOnce and
 	// warmupCore hold the part of Warm-up that lives in the system database (see Warmup).
-	OnWarmupChange            func(ctx context.Context, before, after warmup.Settings)
-	warmupOnce                sync.Once
-	warmupCore                *warmup.Core
-	extSemOnce                sync.Once
-	extSem                    chan struct{}
-	extDatabaseExistsOverride func(context.Context, string) error
-	preloadStoreOverride      preloadStore
-	preloadTopologyOverride   preloadTopology
+	OnWarmupChange func(ctx context.Context, before, after warmup.Settings)
+	warmupOnce     sync.Once
+	warmupCore     *warmup.Core
+	// maxWorkerProcessesOverride replaces the read of max_worker_processes of the local instance (tests of the worker-slot rule).
+	maxWorkerProcessesOverride func(context.Context) (int, error)
+	extSemOnce                 sync.Once
+	extSem                     chan struct{}
+	extDatabaseExistsOverride  func(context.Context, string) error
+	preloadStoreOverride       preloadStore
+	preloadTopologyOverride    preloadTopology
 	// preloadFailoverOverride answers "is a failover or an instance restart unfinished?" for the tests of the preload restarts: the kind of the task, or "".
 	preloadFailoverOverride func(context.Context) (string, error)
 	preloadBackendOverride  preloadBackend
