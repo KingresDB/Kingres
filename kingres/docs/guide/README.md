@@ -10,13 +10,13 @@ This guide is for the people who install and run KingresDB. It says what to do a
 | [install.md](install.md) | Download a release and check it, install from the Debian package, a container image or source, for PostgreSQL 18 and 19 |
 | [operator-guide.md](operator-guide.md) | The control plane and the console, servers, rebalance, failover and switchover, backups and the system database, ledger anchoring and the verifier, analytics, export and import of a table and of a database, query statistics, extensions |
 | [upgrade.md](upgrade.md) | Updating the extensions (`ALTER EXTENSION ... UPDATE`), `kingresd` and the package |
-| [limitations.md](limitations.md) | What KingresDB does not do, in release 0.2.0 |
+| [limitations.md](limitations.md) | What KingresDB does not do, in release 0.2.1 |
 
 Also useful: [../../CHANGELOG.md](../../CHANGELOG.md) (what changed), [../../README.md](../../README.md) (the state of every phase), [../architecture.md](../architecture.md) (the design), [../dev/releases.md](../dev/releases.md) (how a release is made) and [../../packaging/README.md](../../packaging/README.md) (the packages and images in full detail).
 
 ## How to read the markers
 
-The guide describes release 0.2.0 (2026-11-30; REST contract 0.35.0, `kingres_shard` 0.10, `kingres_timepart` 0.4, `kingres_ledger` 0.3, `kingres_columnar` 0.2, `kingres_sketch` 1.0), checked against its code; it was released as `kingres-0.2.0-pg18` and `kingres-0.2.0-pg19`. The releases 0.1.0 and 0.1.1 (2026-11-28) are superseded. A boundary that the design leaves open carries the word **Open**. Do not rely on it in production.
+The guide describes release 0.2.1 (the date is set in the commit that is tagged; REST contract 0.37.0, `kingres_shard` 0.10, `kingres_timepart` 0.4, `kingres_ledger` 0.3, `kingres_columnar` 0.2, `kingres_sketch` 1.0), checked against its code; it is released as `kingres-0.2.1-pg18` and `kingres-0.2.1-pg19`. The releases 0.1.0, 0.1.1 (2026-11-28) and 0.2.0 (2026-11-30) are superseded. A boundary that the design leaves open carries the word **Open**. Do not rely on it in production.
 
 ## KingresDB in one page
 
