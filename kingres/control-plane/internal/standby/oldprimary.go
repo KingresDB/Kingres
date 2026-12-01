@@ -251,7 +251,7 @@ func (a *Agent) rebuildFormerLocked(ctx context.Context, id int, e Entry, term i
 			return CreateResponse{}, err
 		}
 		_ = mgr.SetCopyStep(id, instance.CopyBackup)
-		if err := mgr.RebaseStandby(ctx, id, instance.StandbySpec{ID: id, Settings: settings, Conninfo: conninfo, Slot: slot}); err != nil {
+		if err := mgr.RebaseStandby(ctx, id, instance.StandbySpec{ID: id, Settings: settings, Conninfo: conninfo, Slot: slot, Edit: standbyEdit(conninfo, slot)}); err != nil {
 			return CreateResponse{}, fmt.Errorf("standby: taking a base backup for the old primary of shard group %d: %w", e.Group, err)
 		}
 	} else if err := mgr.Modify(id, func(s *instance.ManagedSettings) error {

@@ -64,7 +64,9 @@ pg_rewind)
 pg_basebackup)
   D=""
   while [ $# -gt 0 ]; do if [ "$1" = "-D" ]; then D=$2; fi; shift; done
-  mkdir -p "$D" && echo 18 > "$D/PG_VERSION"; exit 0 ;;
+  mkdir -p "$D"
+  if [ -f "$ROOT/hold-basebackup" ]; then touch "$ROOT/in-basebackup"; while [ ! -f "$ROOT/go-on-bb" ]; do sleep 0.05; done; fi
+  echo 18 > "$D/PG_VERSION"; exit 0 ;;
 pg_controldata)
   echo "Latest checkpoint location:           0/3100000"; echo "Database cluster state:               shut down"; exit 0 ;;
 esac
@@ -379,10 +381,28 @@ func TestTheDivergenceIsMeasuredAgainAfterTheCrashRecoveryOfTheFirstDryRun(t *te
 // A change that another writer makes while pg_rewind runs (the quota, the log directory, a setting in Extra) survives the rebuild: the standby fields are written on
 // the settings as they are when the rewind is done, not on the copy read before it.
 func TestAChangeMadeDuringTheRewindSurvivesTheRebuild(t *testing.T) {
+	changeDuringTheCopy(t, "hold-rewind", "in-rewind", "go-on", false, "pgRewind")
+}
+
+// The same for the base backup (pg_rewind failed): the copy takes minutes on a large server, and the standby fields are written on the settings as they are after it.
+func TestAChangeMadeDuringTheBaseBackupSurvivesTheRebuild(t *testing.T) {
+	changeDuringTheCopy(t, "hold-basebackup", "in-basebackup", "go-on-bb", true, "baseBackup")
+}
+
+func changeDuringTheCopy(t *testing.T, hold, in, goOn string, rewindFails bool, method string) {
+	t.Helper()
 	ctx := context.Background()
 	r := newFormerRig(t)
-	for _, f := range []string{"hold-rewind"} {
-		if err := os.WriteFile(filepath.Join(r.root, f), nil, 0o600); err != nil {
+	files := []string{hold}
+	if rewindFails {
+		files = append(files, "rewind-exit")
+	}
+	for _, f := range files {
+		body := []byte(nil)
+		if f == "rewind-exit" {
+			body = []byte("1")
+		}
+		if err := os.WriteFile(filepath.Join(r.root, f), body, 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -395,7 +415,7 @@ func TestAChangeMadeDuringTheRewindSurvivesTheRebuild(t *testing.T) {
 		res, err := r.a.rebuild(ctx, r.e, true, 3)
 		done <- result{res, err}
 	}()
-	inRewind := filepath.Join(r.root, "in-rewind")
+	inRewind := filepath.Join(r.root, in)
 	deadline := time.Now().Add(20 * time.Second)
 	for {
 		if _, err := os.Stat(inRewind); err == nil {
@@ -415,14 +435,14 @@ func TestAChangeMadeDuringTheRewindSurvivesTheRebuild(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(r.root, "go-on"), nil, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(r.root, goOn), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	out := <-done
 	if out.err != nil {
 		t.Fatal(out.err)
 	}
-	if out.res.OldPrimary == nil || out.res.OldPrimary.Method != "pgRewind" {
+	if out.res.OldPrimary == nil || out.res.OldPrimary.Method != method {
 		t.Fatalf("answer: %+v", out.res.OldPrimary)
 	}
 	s, err := r.m.Settings(1)
