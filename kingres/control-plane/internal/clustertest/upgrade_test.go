@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clustertest"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/helperclient"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/upgradestore"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/upgradetest"
@@ -914,9 +915,8 @@ func TestUpgradeAFullVolumeBlocksTheRunByTheNameOfTheServer(t *testing.T) {
 	}
 }
 
-// Test 13: the key that signed the release is retired in the middle of a run. A second key, endorsed by the key of the run, retires the key of the run while the run is paused
-// before its first install; when the run is resumed no install is made on any server (the sums of the release are no longer signed by a key that the servers trust), and the
-// run does not end done.
+// Test 13: the key that signed the release is retired in the middle of a run. The console refuses (a key is not retired while a run goes on); a helper that was told directly
+// by a second key, endorsed by the key of the run, reads its keys again: when the run is resumed the install on that server is refused and the run does not end done.
 func TestUpgradeTheKeyOfTheReleaseIsRetiredInTheMiddleOfARun(t *testing.T) {
 	tool := os.Getenv("KINGRES_RELEASE_TOOL")
 	if tool == "" {
@@ -952,23 +952,35 @@ func TestUpgradeTheKeyOfTheReleaseIsRetiredInTheMiddleOfARun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// the console refuses to retire a key while a run goes on; a helper that is told directly (the statement reaches it by another way) reads its keys again at the next call
 	code, rb := leader.Do("POST", "/upgrade/keys/"+r.rel.Fingerprint+"/retire", map[string]any{"statement": string(retire)}, nil)
-	t.Logf("the retirement of the key of the run: %d %v", code, rb)
-	if code != 200 {
-		t.Fatalf("the retirement was refused: %d %v", code, rb)
+	t.Logf("the console retires the key of the run during the run: %d %v", code, rb["code"])
+	if code != 409 || fmt.Sprint(rb["code"]) != "upgrade_in_progress" {
+		t.Errorf("the console retired a key during a run: %d %v", code, rb)
+	}
+	var victim *clustertest.Node
+	for _, nd := range r.c.Nodes {
+		if nd != leader {
+			victim = nd
+		}
+	}
+	resp, err := r.helpers[victim.Host].Client.Do(context.Background(), helperclient.Request{Op: helperclient.OpKeyRetire, Fingerprint: r.rel.Fingerprint, Statement: retire}, nil)
+	if err != nil || !resp.OK {
+		t.Fatalf("the helper of %s did not retire the key: %v %+v", victim.Host, err, resp)
 	}
 	leader.Expect(200, "POST", fmt.Sprintf("/upgrade/runs/%v/resume", id), nil)
 	tb = r.waitRun(t, id, 6*time.Minute)
 	t.Logf("after the resume: %v %v", tb["state"], tb["error"])
+	if !strings.Contains(fmt.Sprint(tb["error"]), victim.Host) {
+		t.Errorf("the run does not name %s: %v", victim.Host, tb["error"])
+	}
 	if tb["state"] == "done" {
 		t.Errorf("a run signed by a retired key ended done")
 	}
-	for h, hp := range r.helpers {
-		calls, _ := hp.Calls()
-		for _, c := range calls {
-			if len(c) > 1 && c[1] == "--install" && !containsArg(c, "--dry-run") {
-				t.Errorf("server %s: an install was made with a retired key: %v", h, c)
-			}
+	calls, _ := r.helpers[victim.Host].Calls()
+	for _, c := range calls {
+		if len(c) > 1 && c[1] == "--install" && !containsArg(c, "--dry-run") {
+			t.Errorf("server %s: an install was made with a retired key: %v", victim.Host, c)
 		}
 	}
 }
