@@ -8,7 +8,9 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ## [Unreleased]
 
-Nothing yet.
+### Added
+
+- **kingres_shard 0.11: `kingres.lock_table_everywhere(relation, wait_ms)`** (phase 23, clone and snapshot, planned for release 0.4.0). It takes `ACCESS EXCLUSIVE` on a distributed, reference or distributed-schema table on this node and on every other active primary in node id order, in the caller's transaction, without ever queueing for a lock while holding another (a busy node ends the call with `lock_busy` naming the node and the holders). A session lost after the lock aborts the transaction. The update script is `kingres_shard--0.10--0.11.sql`; every node must run 0.11 (`ALTER EXTENSION kingres_shard UPDATE`), as with every version of the extension.
 
 ## [0.2.1] - not released
 

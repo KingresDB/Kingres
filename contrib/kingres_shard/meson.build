@@ -34,6 +34,7 @@ kingres_shard_sources = files(
   'src/row_router.c',
   'src/schema_ddl.c',
   'src/shippable.c',
+  'src/table_lock.c',
   'src/term.c',
   'src/utility.c',
   'src/write_from.c',
@@ -78,6 +79,8 @@ install_data(
   'kingres_shard--0.9.sql',
   'kingres_shard--0.9--0.10.sql',
   'kingres_shard--0.10.sql',
+  'kingres_shard--0.10--0.11.sql',
+  'kingres_shard--0.11.sql',
   kwargs: contrib_data_args,
 )
 
@@ -111,6 +114,7 @@ tests += {
       'repartition_plans',
       'merge_plans',
       'schema_catalog',
+      'table_lock',
       'upgrade',
       'pg_facts',
     ],
@@ -396,6 +400,7 @@ tests += {
       't/364_write_local_target.pl',
       't/365_repartition_choice.pl',
       't/366_routing_types.pl',
+      't/370_lock_table_everywhere.pl',
     ],
   },
 }
