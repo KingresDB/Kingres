@@ -152,14 +152,8 @@ func TestTheHelperAsATestBinaryOverTheRealWire(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("the wire of the helper is the descriptor passing of Linux")
 	}
-	if _, err := exec.LookPath("go"); err != nil {
-		t.Skip("the go tool is not on the path")
-	}
 	dir := t.TempDir()
-	bin, err := BuildHelper(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	bin := helperBinary(t, dir)
 	r, _ := NewRelease(Spec{})
 	h, err := StartHelper(bin, dir+"/run", HelperOptions{Release: r, Installed: []Installed{{Name: "kingres", Version: "0.2.0+pg18-1"}}})
 	if err != nil {
@@ -284,10 +278,7 @@ func TestAnEndorsementMadeByTheReleaseToolIsAcceptedByTheHelper(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("the wire of the helper is the descriptor passing of Linux")
 	}
-	stub, err := BuildHelper(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	stub := helperBinary(t, t.TempDir())
 	sock, err := os.MkdirTemp("", "e") // a short path: the name of a socket is limited
 	if err != nil {
 		t.Fatal(err)
@@ -319,4 +310,20 @@ func keyAdd(h *Helper, key string, note []byte) error {
 		return fmt.Errorf("the helper answered %s", resp.Code)
 	}
 	return nil
+}
+
+// helperBinary is the test binary of the helper: the one that the rig of the cluster tests built (KINGRES_UPGRADE_STUB), or one that is built here when the go tool is there.
+func helperBinary(t *testing.T, dir string) string {
+	t.Helper()
+	if p := os.Getenv("KINGRES_UPGRADE_STUB"); p != "" {
+		return p
+	}
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("neither KINGRES_UPGRADE_STUB nor the go tool is available")
+	}
+	bin, err := BuildHelper(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return bin
 }
