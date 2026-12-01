@@ -78,10 +78,14 @@ func (a *Agent) createLocked(ctx context.Context, e Entry) (CreateResponse, erro
 		}
 	}
 	slot := SlotName(e.ID)
+	if err := a.refuseMovingSource(ctx, e); err != nil {
+		return CreateResponse{}, err
+	}
 	if err := a.ensureSlot(ctx, e, slot); err != nil {
 		return CreateResponse{}, err
 	}
 	conninfo, err := a.Svc.ReplicationConninfo(e.PrimaryServer, e.PrimaryPort, AppName(e.ID), "")
+
 	if err != nil {
 		return CreateResponse{}, fmt.Errorf("standby: building the replication connection: %w", err)
 	}
@@ -148,6 +152,28 @@ func (a *Agent) startExisting(ctx context.Context, id int, e Entry) (CreateRespo
 
 // ensureSlot creates the physical slot of the standby on its primary unless it
 // exists; it reserves WAL at once so that the base backup can never miss any.
+// MovingSourceSQL counts, on a primary, the old pg_wal directories that a move of its WAL keeps in its data directory until its cleanup.
+const MovingSourceSQL = `SELECT count(*)::int FROM pg_catalog.pg_ls_dir('.') AS d(name) WHERE d.name LIKE 'pg\_wal.kingres-moved-%'`
+
+// refuseMovingSource refuses a base backup from a primary whose WAL is being moved (phase 20, design section 17): until its move has cleaned up, its data
+// directory holds the old pg_wal as pg_wal.kingres-moved-<task>, which pg_basebackup would copy whole. The creation is repeated by the reconcile loop when the
+// move has ended. A primary that cannot be asked is not refused here: the copy itself fails if it cannot be reached.
+func (a *Agent) refuseMovingSource(ctx context.Context, e Entry) error {
+	if a.MovingSource != nil {
+		return a.MovingSource(ctx, e)
+	}
+	c, err := a.Svc.RemoteConn(ctx, e.PrimaryServer, e.PrimaryPort, "postgres")
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+	var n int
+	if err := c.QueryRow(ctx, MovingSourceSQL).Scan(&n); err != nil || n == 0 {
+		return nil
+	}
+	return fmt.Errorf("%w: the primary of group %d is moving its WAL, so no base backup is taken from it until the move has ended", instance.ErrWalMoveInProgress, e.Group)
+}
+
 func (a *Agent) ensureSlot(ctx context.Context, e Entry, slot string) error {
 	c, err := a.Svc.RemoteConn(ctx, e.PrimaryServer, e.PrimaryPort, "postgres")
 	if err != nil {
@@ -295,6 +321,12 @@ func (a *Agent) superviseStandbys(ctx context.Context) {
 	}
 	for _, lsb := range a.localStandbys() {
 		e, id := lsb.Entry, lsb.Dir
+		// A standby whose WAL is being moved is the move's: it is not started, reloaded or removed here (the guard would refuse it, and the move starts
+		// it itself). It is looked at again at the next round.
+		if a.mgr().UnderMove(id) {
+			a.Log.Debug("standby: a standby instance is under a move of its WAL and is left to it", "standby", e.ID, "group", e.Group)
+			continue
+		}
 		// A standby the list does not name was removed while this server could not be
 		// reached (or by an administrator's task that this server missed): it goes.
 		if plan.Version > 0 && !in[e.ID] {

@@ -250,7 +250,11 @@ func (a *Agent) rebuildFormerLocked(ctx context.Context, id int, e Entry, term i
 		return CreateResponse{}, err
 	}
 	if method == "baseBackup" {
+		if err := a.refuseMovingSource(ctx, e); err != nil {
+			return CreateResponse{}, err
+		}
 		_ = mgr.SetCopyStep(id, instance.CopyBackup)
+
 		if err := mgr.RebaseStandby(ctx, id, instance.StandbySpec{ID: id, Settings: settings, Conninfo: conninfo, Slot: slot}); err != nil {
 			return CreateResponse{}, fmt.Errorf("standby: taking a base backup for the old primary of shard group %d: %w", e.Group, err)
 		}

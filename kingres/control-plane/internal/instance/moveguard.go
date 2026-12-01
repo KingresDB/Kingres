@@ -61,6 +61,16 @@ func (m *Manager) MoveState(id int) (walmove.State, bool, error) {
 	return walmove.Load(p)
 }
 
+// UnderMove says that the WAL of the instance is being moved: its state file names a move that has not ended. A state file that cannot be read counts as
+// a move, as it does for the guard. The plans of config.restart and standby.reconcile skip such an instance and say so.
+func (m *Manager) UnderMove(id int) bool {
+	st, ok, err := m.MoveState(id)
+	if err != nil {
+		return true
+	}
+	return ok && st.Ended == "" && st.Phase != walmove.Done
+}
+
 func (m *Manager) moveGuard(ctx context.Context, id int, op moveOp) error {
 	if ctx != nil && ctx.Value(moveStepKey{}) != nil {
 		return nil
@@ -131,6 +141,9 @@ func (m *Manager) PrepareWalTarget(id int, cluster, server string) (target, toke
 	return filepath.Dir(waldir), s.WalToken, nil
 }
 
+// ErrStopWaitExceeded says that a shutdown that StopForMove requested still runs after the time it was allowed to wait; the shutdown goes on by itself.
+var ErrStopWaitExceeded = errors.New("instance: the shutdown is not finished")
+
 // StopForMove is the stop of the move: a fast shutdown that is requested and then waited for without giving up while the postmaster runs, up to wait. An
 // instance that is not stopped within wait is not reported as stopped: the shutdown goes on by itself and the caller pauses. The instance's lifecycle lock is
 // held for the whole stop. It does not set the mark of the stop of the service.
@@ -161,7 +174,7 @@ func (m *Manager) StopForMove(ctx context.Context, id int, wait time.Duration) e
 			return nil
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("instance: the instance did not shut down within %s", wait)
+			return fmt.Errorf("%w: it did not shut down within %s", ErrStopWaitExceeded, wait)
 		}
 		select {
 		case <-ctx.Done():

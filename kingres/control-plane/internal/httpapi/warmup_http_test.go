@@ -227,23 +227,33 @@ func TestWarmupOperationsNeedTheirRole(t *testing.T) {
 	}
 }
 
-// An operation that is not built answers 422 unsupported_operation (it has no handler), whatever the switches say.
-func TestWarmupOperationsThatAreNotBuiltAnswer422(t *testing.T) {
+// Every operation of the tag has a handler now: none answers 422 unsupported_operation because it is not built.
+func TestEveryWarmupOperationIsBuilt(t *testing.T) {
+	we := newWarmEnv(t)
+	handlers := we.srv.warmupHandlers()
+	for _, op := range contract.Operations() {
+		if op.Tag != "Warm-up" {
+			continue
+		}
+		if _, ok := handlers[op.ID]; !ok {
+			t.Errorf("%s has no handler", op.ID)
+		}
+	}
+}
+
+// The host report is behind the master switch like the rest of the tag: off, both operations answer 409 warmup_disabled before any read.
+func TestTheHostReportOperationsAnswerWarmupDisabledWhileItIsOff(t *testing.T) {
 	we := newWarmEnv(t)
 	admin := we.token(auth.RoleAdmin)
-	we.store.raw = []byte(`{"enabled": true, "manual": {"enabled": true}, "keeper": {"enabled": true}}`)
-	for _, id := range []string{"getHostReport"} {
+	we.store.raw = []byte(`{"enabled": false}`)
+	for _, id := range []string{"getHostReport", "refreshHostReport"} {
 		var op contract.Operation
 		for _, o := range contract.Operations() {
 			if o.ID == id {
 				op = o
 			}
 		}
-		if _, built := we.srv.warmupHandlers()[id]; built {
-			t.Errorf("%s is registered", id)
-			continue
-		}
-		wantProblem(t, we.do(req{method: op.Method, path: concretePath(op.Path), bearer: admin, body: bodyFor0(op.Method)}), 422, "unsupported_operation")
+		wantProblem(t, we.do(req{method: op.Method, path: concretePath(op.Path), bearer: admin, body: bodyFor0(op.Method)}), 409, "warmup_disabled")
 	}
 }
 

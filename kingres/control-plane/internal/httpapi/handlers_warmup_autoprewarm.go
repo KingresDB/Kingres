@@ -47,3 +47,31 @@ func (s *Server) stopAutoPrewarm(c *call, w http.ResponseWriter, r *http.Request
 	s.writeJSON(w, r, http.StatusOK, res)
 	return nil
 }
+
+// getHostReport answers from the stored host report; no server is read (part master: it works while Warm-up is on).
+func (s *Server) getHostReport(_ *call, w http.ResponseWriter, r *http.Request) error {
+	if _, err := s.warmupRequire(r, "getHostReport"); err != nil {
+		return err
+	}
+	o, _ := s.needOps()
+	v, err := o.GetHostReport(r.Context())
+	if err != nil {
+		return err
+	}
+	s.writeJSON(w, r, http.StatusOK, v)
+	return nil
+}
+
+// refreshHostReport reads every server now and stores the report.
+func (s *Server) refreshHostReport(_ *call, w http.ResponseWriter, r *http.Request) error {
+	if _, err := s.warmupRequire(r, "refreshHostReport"); err != nil {
+		return err
+	}
+	o, _ := s.needOps()
+	v, err := o.RefreshHostReport(r.Context())
+	if err != nil {
+		return err
+	}
+	s.writeJSON(w, r, http.StatusOK, v)
+	return nil
+}

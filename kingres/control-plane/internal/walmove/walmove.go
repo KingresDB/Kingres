@@ -78,6 +78,8 @@ type State struct {
 	StopWaitMinutes int    `json:"stopWaitMinutes,omitempty"`
 	Server          string `json:"server,omitempty"`
 	PauseReason     string `json:"pauseReason,omitempty"`
+	// Warning is what the checks of the phase started found wrong (the pause reason startedWithWarning); the instance runs.
+	Warning string `json:"warning,omitempty"`
 	// Ended is rolledBackLocally or finishedLocally once the local recovery ended the move.
 	Ended string `json:"ended,omitempty"`
 }
@@ -116,6 +118,10 @@ type Host interface {
 	Start(ctx context.Context) error
 	// SetWalRoot writes the WalRoot and WalToken of the local settings (empty root: none).
 	SetWalRoot(root, token string) error
+	// Verify is the check of the phase started on the running instance: the data directory it reports, a WAL directory that lists files, and the
+	// streaming of a standby or of the standbys of a primary. It returns the sentence of what is wrong, or "" when everything holds. A wrong answer is
+	// a warning, never a rollback: the instance may have written WAL into the new directory.
+	Verify(ctx context.Context) string
 }
 
 // Fault is called at the named points of the move and of the recovery; a non-nil error stops the function there (tests, and the injection of a crash).
@@ -136,6 +142,17 @@ var (
 	ErrWrongMarker     = errors.New("walmove: the marker of the target is not ours")
 	ErrNeedsOperator   = errors.New("walmove: needs an operator")
 	ErrUnexpectedState = errors.New("walmove: the state file does not fit the files")
+	// ErrStopWaitExceeded is what Host.Stop returns when the shutdown has been requested and still runs after walMove.stopWaitMinutes. The shutdown goes
+	// on by itself, so the move pauses with the state instead of failing.
+	ErrStopWaitExceeded = errors.New("walmove: the shutdown of the instance did not end in time")
+	// ErrPaused is what Run returns after it recorded a pause reason in the state file (stopWaitExceeded, startedWithWarning): not a failure.
+	ErrPaused = errors.New("walmove: the move is paused")
+)
+
+// The pause reasons that the server records in the state file (the others, serverUnreachable and claimedByLoop, are the leader's).
+const (
+	PauseStopWaitExceeded   = "stopWaitExceeded"
+	PauseStartedWithWarning = "startedWithWarning"
 )
 
 // Save writes the state atomically and fsyncs it and its directory.
@@ -201,6 +218,9 @@ func advance(p Paths, st *State, next Phase) error {
 // change of leader, a crash of kingresd or a reboot is safe. It returns at the first error; the state says where it was.
 func Run(ctx context.Context, p Paths, st *State, h Host, fault Fault) error {
 	for st.Phase != Done {
+		if err := ctx.Err(); err != nil {
+			return err // the leader asked for a rollback before the point of no return: the state says where the move was
+		}
 		if err := hit(fault, "before:"+string(st.Phase)); err != nil {
 			return err
 		}
@@ -211,6 +231,15 @@ func Run(ctx context.Context, p Paths, st *State, h Host, fault Fault) error {
 			}
 		case Stopping:
 			if err := h.Stop(ctx); err != nil {
+				if errors.Is(err, ErrStopWaitExceeded) {
+					// The shutdown goes on by itself and is never reported as "not stopped" while it runs: the task pauses with the state, and a
+					// resume asks for the stop again (a stop of an instance that has ended is a no-op).
+					st.PauseReason = PauseStopWaitExceeded
+					if serr := Save(p, *st); serr != nil {
+						return serr
+					}
+					return ErrPaused
+				}
 				return err
 			}
 			if err := advance(p, st, Stopped); err != nil {
@@ -232,7 +261,7 @@ func Run(ctx context.Context, p Paths, st *State, h Host, fault Fault) error {
 			if err := checkStopped(h); err != nil {
 				return err
 			}
-			if err := copyWAL(st, fault); err != nil {
+			if err := copyWAL(ctx, st, fault); err != nil {
 				return err
 			}
 			if err := advance(p, st, Copied); err != nil {
@@ -268,6 +297,15 @@ func Run(ctx context.Context, p Paths, st *State, h Host, fault Fault) error {
 				return err
 			}
 		case Started:
+			if w := h.Verify(ctx); w != "" {
+				// A check that does not pass is a warning on the task, never a rollback. The move goes on to the cleanup at the resume, which an
+				// operator (or a cancel, after which the local recovery finishes the cleanup) decides; the instance runs meanwhile.
+				st.Warning, st.PauseReason = w, PauseStartedWithWarning
+				if err := advance(p, st, Cleanup); err != nil {
+					return err
+				}
+				return ErrPaused
+			}
 			if err := advance(p, st, Cleanup); err != nil {
 				return err
 			}
@@ -306,7 +344,7 @@ func checkStopped(h Host) error {
 
 // copyWAL copies every file and directory of the source into target/pg_wal, each file to a temporary name, fsynced and renamed, then compares the
 // size of every file and the bytes of the segment of the checkpoint.
-func copyWAL(st *State, fault Fault) error {
+func copyWAL(ctx context.Context, st *State, fault Fault) error {
 	dst := filepath.Join(st.Target, "pg_wal")
 	if err := os.MkdirAll(dst, 0o700); err != nil {
 		return err
@@ -314,6 +352,9 @@ func copyWAL(st *State, fault Fault) error {
 	n := 0
 	err := filepath.WalkDir(st.Source, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 		rel, _ := filepath.Rel(st.Source, path)

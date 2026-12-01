@@ -159,6 +159,14 @@ type CheckResponse struct {
 	Error string `json:"error,omitempty"`
 }
 
+// ErrSkippedForMove is what RestartInstance returns for an instance whose WAL is being moved: nothing was restarted.
+var ErrSkippedForMove = errors.New("pgconfig: the instance was not restarted, its WAL is being moved")
+
+// RestartResponse is the answer of the call: Skipped is wal_move_in_progress when the instance was left alone because its WAL is being moved.
+type RestartResponse struct {
+	Skipped string `json:"skipped,omitempty"`
+}
+
 // RestartRequest restarts one local instance.
 type RestartRequest struct {
 	Instance int `json:"instance"`
@@ -889,6 +897,11 @@ func (a *Agent) RestartInstance(ctx context.Context, id int, ifPending bool) err
 	defer a.mu.Unlock()
 	if _, err := a.mgr().Managed(id); err != nil {
 		return err
+	}
+	if a.mgr().UnderMove(id) {
+		// The WAL of the instance is being moved: it is not restarted now, and a staged memory change of it stays staged (it is taken up at a later
+		// restart). The caller says so and goes on; it is not a failure of the restart.
+		return ErrSkippedForMove
 	}
 	if ifPending && !a.restartNeeded(ctx, id) {
 		return nil // it was restarted already (by an earlier try of this call): nothing waits for a restart

@@ -11,12 +11,16 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/config"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/membership"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/monitor"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ops"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/peerclient"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/standby"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/walcheck"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/walmove"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/walserver"
@@ -27,7 +31,27 @@ import (
 // alerts that every server raises from its own files (walMoveIncomplete, walDirectoryUnrecognised).
 
 func newWalServer(svc *cluster.Service, serverHost string, log *slog.Logger) *walserver.Server {
-	return &walserver.Server{Local: walcheck.NewLocal(), Manager: svc.Manager, ServerID: serverHost, Log: log}
+	return &walserver.Server{Local: walcheck.NewLocal(), Manager: svc.Manager, ServerID: serverHost, Log: log,
+		Conn: func(ctx context.Context, id int) (*pgx.Conn, error) { return svc.InstanceConn(ctx, id, "postgres") }}
+}
+
+// walMoveSync is the call POST /standby/move-sync of the leader: on this server the agent answers directly, on another one over the internal API.
+type walMoveSync struct {
+	self   string
+	agent  *standby.Agent
+	client *peerclient.Client
+}
+
+func (w walMoveSync) MoveSync(ctx context.Context, primaryServer string, req wire.WalSyncRequest) (wire.WalSyncAnswer, error) {
+	if primaryServer == w.self {
+		if w.agent == nil {
+			return wire.WalSyncAnswer{}, fmt.Errorf("this server has no standby agent")
+		}
+		return w.agent.MoveSync(req), nil
+	}
+	var out wire.WalSyncAnswer
+	err := w.client.Do(ctx, primaryServer, "POST", "/standby/move-sync", req, &out)
+	return out, err
 }
 
 // walRemote is the WAL root of a server: asked directly on this server, over the internal API on another one.

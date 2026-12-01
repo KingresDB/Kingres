@@ -18,6 +18,7 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pgtest"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/standby"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/walcheck"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/walmove"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/walserver"
@@ -97,6 +98,8 @@ func newEnv(t *testing.T) *env {
 	e := &env{m: m, root: root, port: port,
 		dsn: fmt.Sprintf("host=127.0.0.1 port=%d user=kingresd password=%s dbname=postgres sslmode=disable", port, pgtest.Password)}
 	e.srv = &walserver.Server{Local: walcheck.Local{Host: fakeHost{root: root}}, Manager: func() *instance.Manager { return m }, ServerID: "s1", Root: root}
+	e.srv.Conn = func(ctx context.Context, _ int) (*pgx.Conn, error) { return pgx.Connect(ctx, e.dsn) }
+	e.srv.VerifyWait = 3 * time.Second
 	m.SetWalMoveHook(e.srv.Expect)
 	return e
 }
@@ -348,5 +351,145 @@ func TestACheckAndAPreparationWriteTheRootMarkerOnce(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join(e.root, walcheck.RootMarker))
 	if err != nil || string(b) != walcheck.MarkerText("c1", "s1") {
 		t.Fatalf("root marker: %q %v", b, err)
+	}
+}
+
+// The checks of the phase started: a check that fails is a warning, not a rollback. The instance runs on the new directory, the old one is kept until
+// somebody has looked, and the resume finishes the cleanup.
+func TestAFailedCheckAfterTheStartPausesTheMoveWithTheInstanceRunning(t *testing.T) {
+	e := newEnv(t)
+	e.exec(t, "CREATE TABLE wm AS SELECT g FROM generate_series(1, 1500) g")
+	e.prepared(t)
+	good := e.srv.Conn
+	var calls int
+	e.srv.Conn = func(ctx context.Context, id int) (*pgx.Conn, error) {
+		calls++
+		return nil, errors.New("connection refused by the test")
+	}
+	if _, err := e.srv.WalMove(context.Background(), e.req(wire.WalMovePrepare)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.srv.WalMove(context.Background(), e.req(wire.WalMoveRun)); err != nil {
+		t.Fatal(err)
+	}
+	r := e.waitEnded(t)
+	if r.State != "paused" || r.Pause != walmove.PauseStartedWithWarning || r.Warning == "" || !r.Passed {
+		t.Fatalf("status %+v", r)
+	}
+	if calls == 0 {
+		t.Fatal("the check was not made")
+	}
+	if up, _ := e.m.Running(context.Background(), 1); !up {
+		t.Fatal("the instance does not run")
+	}
+	data, _ := e.m.DataDir(1)
+	if ents, _ := filepath.Glob(filepath.Join(data, "pg_wal.kingres-moved-*")); len(ents) != 1 {
+		t.Fatalf("the old directory must wait for the resume: %v", ents)
+	}
+	// While the old directory is kept, a base backup from this instance is refused (the agent asks the primary this question).
+	if n := e.queryInt(t, standby.MovingSourceSQL); n != 1 {
+		t.Fatalf("the primary does not show the old pg_wal: %d", n)
+	}
+	e.srv.Conn = good
+	if _, err := e.srv.WalMove(context.Background(), e.req(wire.WalMoveResume)); err != nil {
+		t.Fatal(err)
+	}
+	if r := e.waitEnded(t); r.State != "idle" {
+		t.Fatalf("after the resume: %+v", r)
+	}
+	if ents, _ := filepath.Glob(filepath.Join(data, "pg_wal.kingres-moved-*")); len(ents) != 0 {
+		t.Fatalf("the old directory is left after the resume: %v", ents)
+	}
+	if n := e.count(t); n != 1500 {
+		t.Fatalf("%d rows", n)
+	}
+	if n := e.queryInt(t, standby.MovingSourceSQL); n != 0 {
+		t.Fatalf("the primary still shows an old pg_wal after the cleanup: %d", n)
+	}
+}
+
+func (e *env) queryInt(t *testing.T, sql string) int {
+	t.Helper()
+	c, err := pgx.Connect(context.Background(), e.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close(context.Background()) }()
+	var n int
+	if err := c.QueryRow(context.Background(), sql).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// An instance under a move is known to the manager as such until the move has ended (the agents skip it), and not after.
+func TestAnInstanceIsUnderAMoveUntilItHasEnded(t *testing.T) {
+	e := newEnv(t)
+	e.prepared(t)
+	if e.m.UnderMove(1) {
+		t.Fatal("an instance with no move is under a move")
+	}
+	if _, err := e.srv.WalMove(context.Background(), e.req(wire.WalMovePrepare)); err != nil {
+		t.Fatal(err)
+	}
+	if !e.m.UnderMove(1) {
+		t.Fatal("a prepared move is a move")
+	}
+	if r, err := e.srv.WalMove(context.Background(), e.req(wire.WalMoveRollback)); err != nil || r.Ended != string(walmove.RolledBack) {
+		t.Fatalf("rollback: %+v %v", r, err)
+	}
+	if e.m.UnderMove(1) {
+		t.Fatal("an instance whose move was rolled back is still under a move")
+	}
+}
+
+// The rollback asked while the copy runs (the slot of the standby is at risk): the run stops, the local recovery puts the instance back, nothing is lost.
+func TestARollbackAskedWhileTheMoveRunsStopsItBeforeThePointOfNoReturn(t *testing.T) {
+	e := newEnv(t)
+	e.exec(t, "CREATE TABLE wm AS SELECT g FROM generate_series(1, 2500) g")
+	e.prepared(t)
+	reached, gate := make(chan struct{}), make(chan struct{})
+	e.srv.Fault = func(point string) error {
+		if point == "before:copying" {
+			close(reached)
+			<-gate
+		}
+		return nil
+	}
+	if _, err := e.srv.WalMove(context.Background(), e.req(wire.WalMovePrepare)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.srv.WalMove(context.Background(), e.req(wire.WalMoveRun)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-reached:
+	case <-time.After(2 * time.Minute):
+		t.Fatal("the move did not reach the copy")
+	}
+	type ans struct {
+		r   wire.WalMoveResponse
+		err error
+	}
+	done := make(chan ans, 1)
+	go func() {
+		r, err := e.srv.WalMove(context.Background(), e.req(wire.WalMoveRollback))
+		done <- ans{r, err}
+	}()
+	time.Sleep(500 * time.Millisecond)
+	close(gate)
+	a := <-done
+	if a.err != nil || a.r.Ended != string(walmove.RolledBack) {
+		t.Fatalf("rollback: %+v %v", a.r, a.err)
+	}
+	if err := e.m.Start(context.Background(), 1); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.count(t); n != 2500 {
+		t.Fatalf("%d rows after the rollback", n)
+	}
+	data, _ := e.m.DataDir(1)
+	if fi, err := os.Lstat(filepath.Join(data, "pg_wal")); err != nil || !fi.IsDir() {
+		t.Fatalf("pg_wal is not the original directory: %v %v", fi, err)
 	}
 }

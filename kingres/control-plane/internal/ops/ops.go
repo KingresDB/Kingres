@@ -160,6 +160,12 @@ type Ops struct {
 	WalPollInterval time.Duration
 	// walOrphanUnit is the unit of walMove.orphanMinutes (a minute; tests make it a millisecond).
 	walOrphanUnit time.Duration
+	// WalSync reaches the primary of the group of a standby under a move (the synchronous set and the slot, T-W5 and M29); nil: not looked at.
+	WalSync WalSync
+	// Host reads the huge pages and the memory settings of a server (phase 20, the host report); nil: the servers show as not reachable.
+	Host HostRemote
+	// walSyncWaitFor, walBackWaitFor and walRateWindowFor are the waits of the synchronous set and the window of the WAL rate (a minute, three minutes and a minute; tests shorten them).
+	walSyncWaitFor, walBackWaitFor, walRateWindowFor time.Duration
 	// WarmInspector reaches the inspect of the instances of a server (phase 20); nil: the writes of a policy answer 503.
 	WarmInspector WarmupInspectRemote
 	// WarmSlicer reaches the slice and the stop calls of a server (phase 20, the runs and the keeper); nil: a run waits for a server that cannot be reached.

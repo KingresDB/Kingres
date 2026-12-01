@@ -64,6 +64,8 @@ func (s *Server) warmupHandlers() map[string]handlerFunc {
 		"revertStagedMemory":      s.revertStagedMemory,
 		"calculateMemory":         s.calculateMemory,
 		"getAutoPrewarm":          s.getAutoPrewarm,
+		"getHostReport":           s.getHostReport,
+		"refreshHostReport":       s.refreshHostReport,
 		"stopAutoPrewarm":         s.stopAutoPrewarm,
 		"getWalDirectory":         s.getWalDirectory,
 		"moveWalDirectory":        s.moveWalDirectory,

@@ -25,9 +25,14 @@ type fakeHost struct {
 	walToken   string
 	starts     int
 	stopLeaves bool // the stop leaves the postmaster running (a shutdown that has not ended)
+	verify     string
+	stopWait   bool // the stop returns ErrStopWaitExceeded
 }
 
 func (h *fakeHost) Stop(context.Context) error {
+	if h.stopWait {
+		return fmt.Errorf("the instance is still shutting down: %w", ErrStopWaitExceeded)
+	}
 	if !h.stopLeaves {
 		h.running = false
 		h.control.State = "shut down"
@@ -45,6 +50,7 @@ func (h *fakeHost) Start(context.Context) error {
 	h.control.State = "in production"
 	return nil
 }
+func (h *fakeHost) Verify(context.Context) string { return h.verify }
 func (h *fakeHost) SetWalRoot(root, token string) error {
 	h.walRoot, h.walToken = root, token
 	return nil
@@ -327,5 +333,85 @@ func TestTheSwapIsRefusedWhenSomethingStartedTheInstance(t *testing.T) {
 	})
 	if !errors.Is(err, ErrNotStopped) || r.isLink() || exists(r.p.moved(7)) {
 		t.Fatalf("%v, link %v", err, r.isLink())
+	}
+}
+
+// A shutdown that is still running after walMove.stopWaitMinutes pauses the move with the state and nothing else: no copy, no rollback, the old pg_wal
+// untouched. A run again (the resume) asks for the stop again and goes to the end.
+func TestAShutdownThatOutlastsTheWaitPausesTheMoveAndKeepsTheState(t *testing.T) {
+	r := newRig(t)
+	r.h.stopWait = true
+	err := Run(context.Background(), r.p, &r.st, r.h, nil)
+	if !errors.Is(err, ErrPaused) {
+		t.Fatalf("want ErrPaused, got %v", err)
+	}
+	st, ok, lerr := Load(r.p)
+	if lerr != nil || !ok || st.Phase != Stopping || st.PauseReason != PauseStopWaitExceeded {
+		t.Fatalf("the state after the pause: %+v ok %v err %v", st, ok, lerr)
+	}
+	if exists(r.target+"/pg_wal") || r.isLink() || r.contentOK() != nil {
+		t.Error("the files were touched by a move that is paused at the stop")
+	}
+	r.h.stopWait = false
+	st.PauseReason = ""
+	must(t, Run(context.Background(), r.p, &st, r.h, nil))
+	if !r.isLink() || r.contentOK() != nil || r.h.starts != 1 {
+		t.Fatalf("the resume did not finish: link %v content %v starts %d", r.isLink(), r.contentOK(), r.h.starts)
+	}
+}
+
+// A check of the phase started that fails is a warning: the move pauses with the reason, the instance runs on the new directory, and the resume
+// finishes the cleanup without asking the check again.
+func TestAFailedCheckAfterTheStartIsAWarningNeverARollback(t *testing.T) {
+	r := newRig(t)
+	r.h.verify = "the standby does not stream"
+	err := Run(context.Background(), r.p, &r.st, r.h, nil)
+	if !errors.Is(err, ErrPaused) {
+		t.Fatalf("want ErrPaused, got %v", err)
+	}
+	st, _, _ := Load(r.p)
+	if st.Phase != Cleanup || st.PauseReason != PauseStartedWithWarning || st.Warning == "" {
+		t.Fatalf("state: %+v", st)
+	}
+	if !r.isLink() || !r.h.running || r.h.starts != 1 {
+		t.Error("the instance does not run on the new directory")
+	}
+	if !exists(r.p.moved(7)) {
+		t.Error("the old directory is removed before an operator looked at the warning")
+	}
+	// The local recovery of a move in this state keeps the new directory (after the point of no return nothing is renamed back).
+	if out, err := Recover(r.p, r.h, nil); err != nil || out != Finished || !r.isLink() || r.contentOK() != nil {
+		t.Fatalf("recover: %s %v", out, err)
+	}
+}
+
+func TestAFailedCheckThenResumeEndsTheMove(t *testing.T) {
+	r := newRig(t)
+	r.h.verify = "pg_ls_waldir lists nothing"
+	_ = Run(context.Background(), r.p, &r.st, r.h, nil)
+	st, _, _ := Load(r.p)
+	st.PauseReason = ""
+	r.h.verify = "" // the second run does not look again: the phase is cleanup
+	must(t, Run(context.Background(), r.p, &st, r.h, nil))
+	if exists(r.p.moved(7)) || exists(r.p.stateFile()) {
+		t.Error("the resume did not clean up")
+	}
+}
+
+// A cancel of the run before the point of no return stops the copy and leaves the state for the recovery.
+func TestACanceledRunStopsBeforeTheCopyAndTheStateStaysForTheRecovery(t *testing.T) {
+	r := newRig(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	err := Run(ctx, r.p, &r.st, r.h, func(p string) error {
+		if p == "before:copying" {
+			cancel()
+		}
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v", err)
+	}
+	if out, err := Recover(r.p, r.h, nil); err != nil || out != RolledBack || r.isLink() || r.contentOK() != nil {
+		t.Fatalf("recover: %s %v", out, err)
 	}
 }

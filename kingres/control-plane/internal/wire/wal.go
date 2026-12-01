@@ -60,6 +60,8 @@ const (
 	WalMoveRollback WalMovePhase = "rollback"
 	WalMoveInspect  WalMovePhase = "inspect"
 	WalMoveResume   WalMovePhase = "resume"
+	// WalMoveProbe writes and syncs a test file below the root and answers the rate in CopyRate (the estimate of the slot rule of a move, M29).
+	WalMoveProbe WalMovePhase = "probe"
 )
 
 // WalMoveRequest is one call about the move of the WAL of one instance. Only Prepare carries the Directory; every later phase reads the target from the
@@ -91,4 +93,45 @@ type WalMoveResponse struct {
 	WalBytes   *int64 `json:"walBytes,omitempty"`
 	LinkTarget string `json:"linkTarget,omitempty"`
 	Marker     string `json:"marker,omitempty"` // ok, missing, mismatch
+	// CopyRate is the answer of the phase probe: bytes per second written and synced below the root.
+	CopyRate int64 `json:"copyBytesPerSecond,omitempty"`
+}
+
+// WalSyncAction is what POST /standby/move-sync asks of the server that runs the primary of a group about one standby of the group that is under a
+// move of its WAL.
+type WalSyncAction string
+
+// The actions of POST /standby/move-sync.
+const (
+	// WalSyncState reads the standby as the primary sees it and changes nothing.
+	WalSyncState WalSyncAction = "state"
+	// WalSyncRelease takes the standby out of synchronous_standby_names at once (the decision the agent would make after the grace period), for TTLMs.
+	WalSyncRelease WalSyncAction = "release"
+	// WalSyncRestore puts the standby back under the rule of the agent (it is named again when it streams).
+	WalSyncRestore WalSyncAction = "restore"
+)
+
+// WalSyncRequest names the standby by the server it runs on and the directory id of its instance there.
+type WalSyncRequest struct {
+	Group    int32         `json:"group"`
+	Server   string        `json:"server"`
+	Instance int           `json:"instance"`
+	Action   WalSyncAction `json:"action"`
+	TTLMs    int64         `json:"ttlMs,omitempty"`
+}
+
+// WalSyncAnswer is the standby as the primary of its group sees it. Found is false when this server does not run the primary of the group or the plan
+// holds no such standby.
+type WalSyncAnswer struct {
+	Found     bool  `json:"found"`
+	StandbyID int64 `json:"standbyId,omitempty"`
+	// Listed says that synchronous_standby_names names the standby now; Streaming that its walsender streams; Released that a release is in force.
+	Listed    bool `json:"listed"`
+	Streaming bool `json:"streaming"`
+	Released  bool `json:"released"`
+	// RetainedBytes is the WAL the slot of the standby holds back, FlushBytes the flushed position of the primary in bytes, SlotLimitBytes the limit
+	// at which the agent drops the slot.
+	RetainedBytes  int64 `json:"retainedBytes"`
+	FlushBytes     int64 `json:"flushBytes"`
+	SlotLimitBytes int64 `json:"slotLimitBytes"`
 }

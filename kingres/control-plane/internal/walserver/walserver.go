@@ -17,6 +17,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/walcheck"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/walmove"
@@ -52,15 +54,20 @@ type Server struct {
 	Now func() time.Time
 	// Root replaces the fixed WAL root (tests only); it must be the root of the manager too.
 	Root string
+	// Conn opens a service connection to the instance with this directory id (the checks of the phase started); nil: the checks are not made.
+	Conn func(ctx context.Context, id int) (*pgx.Conn, error)
+	// VerifyWait is how long the checks of the phase started wait for connections and for a standby to stream (default 2 minutes).
+	VerifyWait time.Duration
 
 	mu   sync.Mutex
 	runs map[int]*run
 }
 
 type run struct {
-	done chan struct{}
-	err  error
-	task int64
+	done   chan struct{}
+	err    error
+	task   int64
+	cancel context.CancelFunc
 }
 
 func (s *Server) root() string {
@@ -145,7 +152,78 @@ func (h *host) Stop(ctx context.Context) error {
 	if wait <= 0 {
 		wait = 30 * time.Minute
 	}
-	return h.m.StopForMove(h.ctx(ctx), h.id, wait)
+	err := h.m.StopForMove(h.ctx(ctx), h.id, wait)
+	if errors.Is(err, instance.ErrStopWaitExceeded) {
+		return fmt.Errorf("%w: %v", walmove.ErrStopWaitExceeded, err)
+	}
+	return err
+}
+
+// Verify is the check of the phase started (design section 17): the instance reports its own data directory, the WAL directory lists files, and a standby
+// streams again. Everything it finds wrong is returned as one sentence; the move never rolls back for it. Being back in the synchronous set is for the
+// leader to see (the primary names the standbys), and the streaming of the standbys of a primary is not checked here: a primary that is moved has no ready
+// standby, or is a promoted standby of its own group.
+func (h *host) Verify(ctx context.Context) string {
+	if h.s.Conn == nil {
+		return ""
+	}
+	wait := h.s.VerifyWait
+	if wait <= 0 {
+		wait = 2 * time.Minute
+	}
+	deadline := time.Now().Add(wait)
+	var c *pgx.Conn
+	var err error
+	for {
+		if c, err = h.s.Conn(ctx, h.id); err == nil {
+			break
+		}
+		if time.Now().After(deadline) || ctx.Err() != nil {
+			return fmt.Sprintf("the instance does not accept connections after the move (%v)", err)
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+	var dd string
+	if err := c.QueryRow(ctx, `SHOW data_directory`).Scan(&dd); err != nil {
+		return fmt.Sprintf("the data directory of the instance cannot be read (%v)", err)
+	}
+	want, _ := h.m.DataDir(h.id)
+	if !sameDir(dd, want) {
+		return fmt.Sprintf("the instance reports the data directory %s, not %s", dd, want)
+	}
+	var files int
+	if err := c.QueryRow(ctx, `SELECT count(*) FROM pg_catalog.pg_ls_waldir()`).Scan(&files); err != nil {
+		return fmt.Sprintf("the WAL directory of the instance cannot be listed (%v)", err)
+	}
+	if files == 0 {
+		return "the WAL directory of the instance lists no file"
+	}
+	var standby bool
+	if err := c.QueryRow(ctx, `SELECT pg_catalog.pg_is_in_recovery()`).Scan(&standby); err != nil || !standby {
+		return ""
+	}
+	for {
+		var status string
+		_ = c.QueryRow(ctx, `SELECT coalesce((SELECT status FROM pg_catalog.pg_stat_wal_receiver LIMIT 1), '')`).Scan(&status)
+		if status == "streaming" {
+			return ""
+		}
+		if time.Now().After(deadline) || ctx.Err() != nil {
+			return fmt.Sprintf("the standby does not stream after the move (receiver state %q)", status)
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+}
+
+func sameDir(a, b string) bool {
+	if ra, err := filepath.EvalSymlinks(a); err == nil {
+		a = ra
+	}
+	if rb, err := filepath.EvalSymlinks(b); err == nil {
+		b = rb
+	}
+	return filepath.Clean(a) == filepath.Clean(b)
 }
 
 func (h *host) Running() bool {
@@ -193,8 +271,42 @@ func (s *Server) WalMove(ctx context.Context, req wire.WalMoveRequest) (wire.Wal
 		return s.rollback(m, req.InstanceID)
 	case wire.WalMoveInspect:
 		return s.inspect(m, req.InstanceID)
+	case wire.WalMoveProbe:
+		return s.probe()
 	}
 	return wire.WalMoveResponse{}, refuse("invalid_phase", "the phase %q is not known", req.Phase)
+}
+
+// probeBytes is the size of the test file of the copy rate. It is small enough not to disturb a running server and large enough to show the device.
+const probeBytes = 64 << 20
+
+// probe measures how fast the root takes data: a test file is written, synced and removed. The rate is an estimate for the slot rule (M29), not a
+// promise: the real copy reads a file that the page cache may hold, and writes the same way.
+func (s *Server) probe() (wire.WalMoveResponse, error) {
+	path := filepath.Join(s.root(), ".kingres-rate-probe")
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600) //nolint:gosec // a fixed name below the root
+	if err != nil {
+		return wire.WalMoveResponse{}, refuse("wal_root_unusable", "the WAL root cannot be written: %v", err)
+	}
+	defer func() { _ = os.Remove(path) }()
+	buf := make([]byte, 1<<20)
+	start := time.Now()
+	for i := 0; i < probeBytes/len(buf); i++ {
+		if _, err := f.Write(buf); err != nil {
+			_ = f.Close()
+			return wire.WalMoveResponse{}, refuse("wal_root_unusable", "the WAL root cannot be written: %v", err)
+		}
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return wire.WalMoveResponse{}, refuse("wal_root_unusable", "the WAL root cannot be synced: %v", err)
+	}
+	_ = f.Close()
+	el := time.Since(start).Seconds()
+	if el < 0.001 {
+		el = 0.001
+	}
+	return wire.WalMoveResponse{Phase: "probe", State: "idle", CopyRate: int64(float64(probeBytes) / el)}, nil
 }
 
 func dirSize(root string) (int64, error) {
@@ -278,7 +390,7 @@ func wrapWal(err error) error {
 }
 
 func respond(st walmove.State, state, detail string) wire.WalMoveResponse {
-	return wire.WalMoveResponse{Phase: string(st.Phase), State: state, Detail: detail, Ended: st.Ended, Passed: st.Phase.PastNoReturn(), Pause: st.PauseReason}
+	return wire.WalMoveResponse{Phase: string(st.Phase), State: state, Detail: detail, Ended: st.Ended, Passed: st.Phase.PastNoReturn(), Pause: st.PauseReason, Warning: st.Warning}
 }
 
 // start runs the phases of the move in a goroutine of this server; the leader polls with status.
@@ -314,7 +426,8 @@ func (s *Server) start(m *instance.Manager, req wire.WalMoveRequest) (wire.WalMo
 		st.PauseReason = ""
 		_ = walmove.Save(p, st)
 	}
-	r := &run{done: make(chan struct{}), task: st.Task}
+	rctx, cancel := context.WithCancel(context.Background())
+	r := &run{done: make(chan struct{}), task: st.Task, cancel: cancel}
 	if s.runs == nil {
 		s.runs = map[int]*run{}
 	}
@@ -323,17 +436,30 @@ func (s *Server) start(m *instance.Manager, req wire.WalMoveRequest) (wire.WalMo
 	h := &host{s: s, m: m, id: id, st: st}
 	go func() {
 		defer close(r.done)
-		r.err = walmove.Run(context.Background(), p, &st, h, s.Fault)
+		defer cancel()
+		r.err = walmove.Run(rctx, p, &st, h, s.Fault)
+		if errors.Is(r.err, walmove.ErrPaused) {
+			s.log().Warn("the move of the WAL is paused", "instance", id, "phase", st.Phase, "reason", st.PauseReason)
+			if st.Phase.PastNoReturn() {
+				s.recordPlacement(m, id, st)
+			}
+			return
+		}
 		if r.err != nil {
 			s.log().Error("the move of the WAL stopped", "instance", id, "phase", st.Phase, "error", r.err)
 			return
 		}
-		if err := m.SetMarkerWalPath(id, filepath.Join(st.Target, "pg_wal")); err != nil {
-			s.log().Warn("recording the WAL path of the instance", "instance", id, "error", err)
-		}
-		_ = m.SetWalDevice(id, s.deviceOf())
+		s.recordPlacement(m, id, st)
 	}()
 	return respond(st, "running", ""), nil
+}
+
+// recordPlacement writes where the WAL of the instance is now (the marker WalPath and the device) once the instance runs on the new directory.
+func (s *Server) recordPlacement(m *instance.Manager, id int, st walmove.State) {
+	if err := m.SetMarkerWalPath(id, filepath.Join(st.Target, "pg_wal")); err != nil {
+		s.log().Warn("recording the WAL path of the instance", "instance", id, "error", err)
+	}
+	_ = m.SetWalDevice(id, s.deviceOf())
 }
 
 // deviceOf is the mount source and file system type of the root for the report.
@@ -375,26 +501,47 @@ func (s *Server) status(m *instance.Manager, id int) (wire.WalMoveResponse, erro
 		return respond(st, "running", ""), nil
 	case st.Ended != "":
 		return respond(st, "ended", st.Ended), nil
+	case st.PauseReason != "" && (runErr == nil || errors.Is(runErr, walmove.ErrPaused)):
+		return respond(st, "paused", st.PauseReason), nil
 	case runErr != nil:
 		return respond(st, "failed", runErr.Error()), nil
-	case st.PauseReason != "":
-		return respond(st, "paused", st.PauseReason), nil
 	}
 	return respond(st, "idle", ""), nil
 }
 
-// rollback is the local recovery of one instance, asked by the leader.
+// rollback is the local recovery of one instance, asked by the leader. A move that still runs before the point of no return is asked to stop (the leader
+// does so when the slot of the standby is at risk); after it, nothing is rolled back and the call is refused.
 func (s *Server) rollback(m *instance.Manager, id int) (wire.WalMoveResponse, error) {
 	s.mu.Lock()
-	if r, ok := s.runs[id]; ok {
+	r, ok := s.runs[id]
+	running := false
+	if ok {
 		select {
 		case <-r.done:
 		default:
-			s.mu.Unlock()
-			return wire.WalMoveResponse{}, refuse("wal_move_in_progress", "the move of instance %d still runs", id)
+			running = true
 		}
 	}
+	if running {
+		p, err := m.MovePaths(id)
+		if err != nil {
+			s.mu.Unlock()
+			return wire.WalMoveResponse{}, err
+		}
+		if st, ok, _ := walmove.Load(p); !ok || st.Phase.PastNoReturn() {
+			s.mu.Unlock()
+			return wire.WalMoveResponse{}, refuse("wal_move_in_progress", "the move of instance %d still runs and has passed the point of no return", id)
+		}
+		r.cancel()
+	}
 	s.mu.Unlock()
+	if running {
+		select {
+		case <-r.done:
+		case <-time.After(2 * time.Minute):
+			return wire.WalMoveResponse{}, refuse("wal_move_in_progress", "the move of instance %d did not stop", id)
+		}
+	}
 	out, err := s.recoverOne(context.Background(), m, id)
 	p, _ := m.MovePaths(id)
 	st, _, _ := walmove.Load(p)

@@ -420,6 +420,11 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		if err != nil {
 			return fmt.Errorf("preparing the standbys: %w", err)
 		}
+		opsSvc.Host = hostRemote{self: serverHost, svc: svc, client: members.Client}
+		haCalls.Register(callHostReport, func(ctx context.Context, _ string, _ []byte) (any, error) { return localHostReport(ctx, svc), nil })
+		if walSrv != nil && stby != nil {
+			opsSvc.WalSync = walMoveSync{self: serverHost, agent: stby.agent, client: members.Client}
+		}
 		deps.Members = members
 		deps.Gatherer, deps.GatherTimeout = membership.Gatherer{M: members}, cfg.GatherTimeout
 		deps.PeerUptime = members.PeerUptime

@@ -42,6 +42,13 @@ func wireWarmup(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Con
 		sched.Reconcile(ctx)
 	}
 	o.OnWarmupRunChange = sched.Reconcile
+	// The term hook of a WAL move (design section 9, point 2): a move that paused because the poll loop took its task or because its server did not
+	// answer is resumed, with no click, once its server answers; a move that waits for an operator is left alone. It is not gated by a switch (it only
+	// finishes what an administrator started) and its ten seconds are the retry of a resume that the poll loop took again. It is a job of the leader's
+	// scheduler, so it runs from the start of every term and ends with it.
+	if err := sched.Add(scheduler.Job{Name: "walmove.resume", Every: 10 * time.Second, Jitter: 0.1, Run: func(ctx context.Context, _ scheduler.Term) error { return o.ResumeWalMoves(ctx) }}); err != nil {
+		return err
+	}
 	// The keeper is a gated job: dormant while the master switch and the keeper switch do not both read on (no goroutine, no timer, no pass).
 	// Its period is the default of keeper.probeSeconds: the scheduler fixes it when a loop starts, and a change of the setting reaches it through
 	// the Reconcile of the write.

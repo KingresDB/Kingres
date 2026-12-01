@@ -237,7 +237,8 @@ func (o *Ops) MoveWalDirectory(ctx context.Context, actor, server string, req Mo
 	if err != nil {
 		return task.Task{}, err
 	}
-	return o.StartTask(ctx, KindWalMove, "walmove", server, in, actor)
+	// Held: the task runs in a goroutine of the phase, never through the poll loop, which would pause it (design section 9, point 1).
+	return o.StartTaskHeld(ctx, KindWalMove, "walmove", server, in, actor)
 }
 
 const (
@@ -287,7 +288,10 @@ func (o *Ops) stepWalPlan(ctx context.Context, env *task.Env) error {
 	if err != nil {
 		return err
 	}
-	_, need, err := o.planWalMove(ctx, p.ServerID, p.AckOutage)
+	if !isDetached(ctx) {
+		return walPause(walPauseClaimed, "taken over by the task engine's poll loop; it is resumed by itself")
+	}
+	list, need, err := o.planWalMove(ctx, p.ServerID, p.AckOutage)
 	if err != nil {
 		return err
 	}
@@ -303,7 +307,8 @@ func (o *Ops) stepWalPlan(ctx context.Context, env *task.Env) error {
 		return fmt.Errorf("server %s: %s", p.ServerID, msg)
 	}
 	_ = env.SetDetail(ctx, fmt.Sprintf("The WAL directory of server %s is ready (%s, %s).", p.ServerID, prep.MountSource, prep.FilesystemType))
-	return nil
+	// The slot rule of M29, before any stop.
+	return o.checkSlotRisk(ctx, env, remote, p.ServerID, list)
 }
 
 // stepWalInstance moves the WAL of one instance: prepare, run, and then poll the server every two seconds until the state says what happened.
@@ -315,6 +320,10 @@ func (o *Ops) stepWalInstance(ctx context.Context, env *task.Env, in walMoveInst
 	remote, err := o.walRemote()
 	if err != nil {
 		return err
+	}
+	if !isDetached(ctx) {
+		// The poll loop of the engine claimed the task: the step is long, so it does the short thing. The term hook resumes it (ResumeWalMoves).
+		return walPause(walPauseClaimed, "taken over by the task engine's poll loop; it is resumed by itself")
 	}
 	req := wire.WalMoveRequest{InstanceID: in.ID, TaskID: env.Task.ID, Directory: p.Directory, ClusterID: p.ClusterID, ServerID: p.ServerID,
 		StopWaitMinutes: p.StopWaitMinutes, OrphanMinutes: p.OrphanMinutes}
@@ -339,7 +348,23 @@ func (o *Ops) stepWalInstance(ctx context.Context, env *task.Env, in walMoveInst
 			return err
 		}
 	}
+	// A standby of a group leaves the synchronous set before its stop (T-W5); the release lapses by itself if nobody renews or ends it.
+	var syn *walSyncOf
+	if s, ok := o.syncOf(ctx, p.ServerID, in); ok {
+		syn = s
+		ttl := time.Duration(p.StopWaitMinutes+p.OrphanMinutes+5) * time.Minute
+		if o.walOrphanUnit > 0 {
+			ttl = time.Duration(p.StopWaitMinutes+p.OrphanMinutes+5) * o.walOrphanUnit
+		}
+		syn.release(ctx, env, ttl)
+	}
+	end := func() { // the standby goes back under the rule of the agent on every end that leaves the instance running or restored
+		if syn != nil {
+			syn.restore(ctx)
+		}
+	}
 	if _, err := call(wire.WalMoveRun); err != nil {
+		end()
 		return walStepError(p.ServerID, in.ID, err)
 	}
 	unit := o.walOrphanUnit
@@ -363,31 +388,49 @@ func (o *Ops) stepWalInstance(ctx context.Context, env *task.Env, in walMoveInst
 				silentSince = time.Now()
 			}
 			if time.Since(silentSince) >= orphan {
-				return task.Pause("serverUnreachable")
+				return walPause(walPauseUnreachable, "")
 			}
 			continue
 		}
 		silentSince = time.Time{}
+		// The slot of a stopped standby holds WAL back on its primary: before the point of no return the move is rolled back when it passes three
+		// quarters of the limit, and the standby is started to catch up (the agent would otherwise drop the slot and rebuild the standby).
+		if syn != nil && !r.Passed && r.State == "running" {
+			if held, limit, over := syn.slotPassed(ctx); over {
+				if rb, err := call(wire.WalMoveRollback); err == nil && rb.State != "failed" {
+					_ = env.SetMark(ctx, walMarkIdle)
+					end()
+					return walFail(CodeWalMoveRolledBack, "The move of the WAL of instance %d was rolled back because the slot of the standby holds %d bytes of the WAL of its primary, more than three quarters of %d, the limit at which the slot is dropped: the instance runs on its own directory and catches up.", in.ID, held, limit)
+				}
+			}
+		}
 		switch {
 		case r.State == "ended" && r.Ended == "rolledBackLocally":
 			_ = env.SetMark(ctx, walMarkIdle)
+			end()
 			return walFail(CodeWalMoveRolledBack, "The move of the WAL of instance %d was rolled back by the server: the instance runs on its own directory.", in.ID)
 		case r.State == "ended":
-			return o.walMoveDone(ctx, env, in)
+			return o.walMoveDone(ctx, env, in, syn)
 		case r.State == "idle" && r.Phase == "done":
-			return o.walMoveDone(ctx, env, in)
+			return o.walMoveDone(ctx, env, in, syn)
 		case r.State == "idle":
 			if _, err := call(wire.WalMoveRun); err != nil { // the goroutine of the server is gone (its state file says where it was): go on from there
 				return walStepError(p.ServerID, in.ID, err)
 			}
 		case r.State == "paused":
-			return task.Pause(r.Pause)
+			// stopWaitExceeded or startedWithWarning: the state stays on the server and an operator resumes or cancels. The release stays until it lapses.
+			text := ""
+			if r.Pause == walPauseWarning {
+				text = r.Warning
+			}
+			return walPause(r.Pause, text)
 		case r.State == "failed":
 			if r.Passed {
-				return task.Pause("startedWithWarning")
+				return walPause(walPauseWarning, r.Detail)
 			}
 			if rb, err := call(wire.WalMoveRollback); err == nil && rb.State != "failed" {
 				_ = env.SetMark(ctx, walMarkIdle)
+				end()
 				return walFail(CodeWalMoveRolledBack, "The move of the WAL of instance %d failed (%s) and was rolled back: the instance runs on its own directory.", in.ID, r.Detail)
 			}
 			return task.Pause("rollbackNeedsAnOperator")
@@ -395,11 +438,20 @@ func (o *Ops) stepWalInstance(ctx context.Context, env *task.Env, in walMoveInst
 	}
 }
 
-func (o *Ops) walMoveDone(ctx context.Context, env *task.Env, in walMoveInstance) error {
+func (o *Ops) walMoveDone(ctx context.Context, env *task.Env, in walMoveInstance, syn *walSyncOf) error {
 	if err := env.SetMark(ctx, walMarkIdle); err != nil {
 		return err
 	}
 	_ = env.SetDetail(ctx, fmt.Sprintf("The WAL of instance %d is below the root.", in.ID))
+	if syn == nil {
+		return nil
+	}
+	// The standby is given back to the rule of the agent and the move waits until the primary names it again; a standby that does not come back is a
+	// warning on the task (the pause startedWithWarning, nothing is undone).
+	syn.restore(ctx)
+	if w := syn.waitBack(ctx); w != "" {
+		return walPause(walPauseWarning, w)
+	}
 	return nil
 }
 

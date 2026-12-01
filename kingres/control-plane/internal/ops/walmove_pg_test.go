@@ -47,6 +47,9 @@ func (f *walFake) WalCheck(_ context.Context, _ string, req wire.WalCheckRequest
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, "check")
+	if f.unreach {
+		return wire.WalCheckResponse{}, errors.New("connection refused")
+	}
 	if !f.checkOK {
 		return wire.WalCheckResponse{OK: false, Reasons: []wire.WalReason{{Code: walcheck.NotAMountPoint, Text: "Nothing is mounted at " + walcheck.Root}}}, nil
 	}
@@ -102,7 +105,10 @@ func (f *walFake) WalMove(_ context.Context, _ string, req wire.WalMoveRequest) 
 		}
 		return wire.WalMoveResponse{Phase: "done", State: "idle"}, nil
 	case wire.WalMoveInspect:
-		return wire.WalMoveResponse{Phase: "inspect", State: "idle", Marker: f.markers[id]}, nil
+		n := int64(64 << 20)
+		return wire.WalMoveResponse{Phase: "inspect", State: "idle", Marker: f.markers[id], WalBytes: &n}, nil
+	case wire.WalMoveProbe:
+		return wire.WalMoveResponse{Phase: "probe", State: "idle", CopyRate: 64 << 20}, nil
 	case wire.WalMoveRollback:
 		f.state[id] = "ended"
 		f.ended[id] = "rolledBackLocally"
@@ -170,7 +176,7 @@ func (r *walRig) wait(id int64, state task.State) task.Task {
 			return tk
 		}
 		if time.Now().After(deadline) {
-			r.t.Fatalf("task %d is %s (%+v), wanted %s", id, tk.State, tk.Error, state)
+			r.t.Fatalf("task %d is %s (%+v, detail %q), wanted %s", id, tk.State, tk.Error, tk.Detail, state)
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
