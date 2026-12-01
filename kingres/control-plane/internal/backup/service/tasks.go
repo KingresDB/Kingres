@@ -16,7 +16,6 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/catalog"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/engine"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/jobs"
-	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/settings"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
 
@@ -159,41 +158,15 @@ func (s *Service) StartRun(ctx context.Context, req RunRequest, actor string) (t
 	if len(groups) == 0 {
 		return task.Task{}, &ValidationError{"groups", "the cluster has no group with an active primary"}
 	}
+	var controlOn bool
 	var repoID int64
 	err = s.Sys(ctx, func(c *pgx.Conn) error {
 		if err := s.enabled(ctx, c); err != nil {
 			return err
 		}
-		repos, err := catalog.ListRepositories(ctx, c)
+		chosen, err := s.pickRepository(ctx, c, req.RepositoryID)
 		if err != nil {
 			return err
-		}
-		var chosen *catalog.Repository
-		switch {
-		case req.RepositoryID != nil:
-			for i := range repos {
-				if repos[i].ID == *req.RepositoryID {
-					chosen = &repos[i]
-				}
-			}
-			if chosen == nil {
-				return ErrNotFound
-			}
-		default:
-			for i := range repos {
-				if repos[i].ClusterDefault {
-					chosen = &repos[i]
-				}
-			}
-			if chosen == nil && len(repos) == 1 {
-				chosen = &repos[0]
-			}
-			if chosen == nil {
-				return &ValidationError{"repositoryId", "the cluster has no default repository: name one"}
-			}
-		}
-		if chosen.State != "ready" {
-			return fmt.Errorf("%w: %q is %s; probe it first", ErrUnreachable, chosen.Name, chosen.State)
 		}
 		repoID = chosen.ID
 		paused, err := catalog.Paused(ctx, c)
@@ -207,9 +180,7 @@ func (s *Service) StartRun(ctx context.Context, req RunRequest, actor string) (t
 		if err != nil {
 			return err
 		}
-		if st.Backup.Source == settings.SourceStandbyOnly {
-			return fmt.Errorf("%w: backup.source %q takes backups from a standby, which this release does not (use standbyPreferred or primaryOnly)", ErrUnsupported, st.Backup.Source)
-		}
+		controlOn = st.Backup.ControlFilesEnabled
 		return nil
 	})
 	if err != nil {
@@ -219,8 +190,16 @@ func (s *Service) StartRun(ctx context.Context, req RunRequest, actor string) (t
 	if trigger == "" {
 		trigger = "manual"
 	}
-	return s.Tasks.Start(ctx, jobs.KindRun, jobs.SubjectRun, jobs.RunSubjectID,
-		jobs.RunInput{RepositoryID: repoID, Kind: req.Kind, Groups: groups, FallbackToFull: req.FallbackToFull, Trigger: trigger, ScheduleID: req.ScheduleID}, actor)
+	in := jobs.RunInput{RepositoryID: repoID, Kind: req.Kind, Groups: groups, FallbackToFull: req.FallbackToFull, Trigger: trigger, ScheduleID: req.ScheduleID}
+	if controlOn {
+		servers, err := s.Topology.Servers(ctx)
+		if err != nil {
+			return task.Task{}, fmt.Errorf("reading the servers of the cluster: %w", err)
+		}
+		sort.Strings(servers)
+		in.ControlServers = servers
+	}
+	return s.Tasks.Start(ctx, jobs.KindRun, jobs.SubjectRun, jobs.RunSubjectID, in, actor)
 }
 
 // StartVerify starts the task backup.verify for one backup, at level 1 (the repository), 2 (a restore to a scratch place) or 3 (and pg_verifybackup).

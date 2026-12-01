@@ -34,6 +34,12 @@ type Instances interface {
 	PrimaryOf(ctx context.Context, group int) (Primary, error)
 }
 
+// StandbyInstances is implemented by an Instances that can also name a ready standby of a group that runs here (design 10.1). Without it a request for a standby gets
+// ErrNoStandbyHere.
+type StandbyInstances interface {
+	StandbyOf(ctx context.Context, group int) (Primary, error)
+}
+
 // jobKeep is how long a finished job stays readable.
 const jobKeep = time.Hour
 
@@ -62,6 +68,9 @@ type Worker struct {
 	BG  func() context.Context
 	Log *slog.Logger
 	Now func() time.Time
+
+	// RemoteSwitch asks the server that runs the primary of a group to close its segment; it is what a backup of a standby whose primary is on another server uses.
+	RemoteSwitch func(ctx context.Context, server string, req SwitchRequest) error
 
 	mu   sync.Mutex
 	jobs map[string]*job
@@ -129,16 +138,32 @@ func (w *Worker) Start(ctx context.Context, req RunRequest) (RunStatus, error) {
 	}
 	w.mu.Unlock()
 
-	p, err := w.Instances.PrimaryOf(ctx, req.Group)
+	var p Primary
+	var err error
+	role := "primary"
+	if req.Source == "standby" {
+		role = "standby"
+		si, ok := w.Instances.(StandbyInstances)
+		if !ok {
+			return RunStatus{}, ErrNoStandbyHere
+		}
+		p, err = si.StandbyOf(ctx, req.Group)
+	} else {
+		p, err = w.Instances.PrimaryOf(ctx, req.Group)
+	}
 	if err != nil {
 		return RunStatus{}, err
 	}
 	lin := engine.Lineage{Repository: w.repository(req.Repo), GroupID: req.Group, SystemIdentifier: p.SystemIdentifier}
 	inst := p.Ref
-	inst.Role = "primary"
+	inst.Role = role
 	opts := engine.BackupOpts{Fast: req.Fast, RateLimitBytesPerSec: req.RateLimitBytesPerSec, FallbackToFull: req.FallbackToFull, WorkDir: w.WorkDir}
 	if opts.WorkDir == "" {
 		opts.WorkDir = filepath.Join(w.DataDir, "backup", "work", req.Key)
+	}
+	if role == "standby" {
+		group, server := req.Group, req.PrimaryServer
+		opts.SwitchWAL = func(c context.Context) error { return w.switchPrimary(c, server, group) }
 	}
 	if req.SwitchWALSeconds > 0 {
 		opts.SwitchWALInterval = time.Duration(req.SwitchWALSeconds) * time.Second
@@ -238,6 +263,8 @@ func (w *Worker) HandleCall(ctx context.Context, key string, body []byte) (any, 
 		return nil, err
 	case errors.Is(err, ErrNoPrimaryHere):
 		return nil, &internalapi.CallError{Status: http.StatusConflict, Code: "no_primary_here", Message: err.Error()}
+	case errors.Is(err, ErrNoStandbyHere):
+		return nil, &internalapi.CallError{Status: http.StatusConflict, Code: "no_standby_here", Message: err.Error()}
 	}
 	w.log().Warn("a backup call failed", "call", key, "error", err)
 	return nil, &internalapi.CallError{Status: http.StatusConflict, Code: "backup_failed", Message: err.Error()}
@@ -268,6 +295,21 @@ func (w *Worker) handle(ctx context.Context, key string, body []byte) (any, erro
 			return nil, bad()
 		}
 		return w.Status(req), nil
+	case CallSwitch:
+		var req SwitchRequest
+		if err := strict(body, &req); err != nil {
+			return nil, bad()
+		}
+		if err := w.switchLocal(ctx, req.Group); err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true}, nil
+	case CallControl:
+		var req ControlRequest
+		if err := strict(body, &req); err != nil {
+			return nil, bad()
+		}
+		return w.Control(ctx, req)
 	}
 	return nil, fmt.Errorf("unknown backup call %q", key)
 }
@@ -276,4 +318,26 @@ func strict(body []byte, v any) error {
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
 	return dec.Decode(v)
+}
+
+// switchPrimary closes the segment that the primary of a group writes: on this server when the primary runs here, otherwise through the server that runs it.
+func (w *Worker) switchPrimary(ctx context.Context, server string, group int) error {
+	if server == "" || server == w.Self {
+		return w.switchLocal(ctx, group)
+	}
+	if w.RemoteSwitch == nil {
+		return errors.New("this server has no connection to " + server)
+	}
+	return w.RemoteSwitch(ctx, server, SwitchRequest{Group: group})
+}
+
+// switchLocal is pg_switch_wal on the primary of the group that runs here.
+func (w *Worker) switchLocal(ctx context.Context, group int) error {
+	p, err := w.Instances.PrimaryOf(ctx, group)
+	if err != nil {
+		return err
+	}
+	inst := p.Ref
+	inst.Role = "primary"
+	return w.Engine.SwitchWAL(ctx, inst)
 }

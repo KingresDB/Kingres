@@ -40,16 +40,18 @@ const (
 	CallProbe  = "POST /backup/probe"
 	CallRun    = "POST /backup/instance/run"
 	CallStatus = "POST /backup/instance/status"
+	CallSwitch = "POST /backup/instance/switchwal"
 )
 
 // Calls lists the keys, for the table of the internal API and the registration of the handlers.
-var Calls = []string{CallProbe, CallRun, CallStatus}
+var Calls = []string{CallProbe, CallRun, CallStatus, CallControl, CallSwitch}
 
 // Paths of the calls without the method and the prefix, for the client of the internal API.
 const (
 	PathProbe  = "/backup/probe"
 	PathRun    = "/backup/instance/run"
 	PathStatus = "/backup/instance/status"
+	PathSwitch = "/backup/instance/switchwal"
 )
 
 // RepoSpec names a repository on the wire. It holds no secret: a directory repository has none.
@@ -107,6 +109,10 @@ type RunRequest struct {
 	Repo  RepoSpec `json:"repo"`
 	Group int      `json:"group"`
 	Kind  string   `json:"kind"`
+	// Source is "primary" (the default) or "standby": the backup is taken from a ready standby of the group that runs on the server that receives the call. PrimaryServer is the
+	// server that runs the primary of the group, where the segment switch is made while the end segment is awaited (design 10.1).
+	Source        string `json:"source,omitempty"`
+	PrimaryServer string `json:"primaryServer,omitempty"`
 	RunOptions
 }
 
@@ -145,6 +151,14 @@ type RunStatus struct {
 	Code  string `json:"code,omitempty"`
 	Error string `json:"error,omitempty"`
 }
+
+// SwitchRequest is the body of CallSwitch: close the segment that the primary of the group writes.
+type SwitchRequest struct {
+	Group int `json:"group"`
+}
+
+// ErrNoStandbyHere is what a server answers when no ready standby of the group runs on it.
+var ErrNoStandbyHere = errors.New("no ready standby of this group runs on this server")
 
 // ErrNoPrimaryHere is what a server answers when the group's primary does not run on it.
 var ErrNoPrimaryHere = errors.New("the primary of this group does not run on this server")

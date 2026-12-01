@@ -211,3 +211,119 @@ func IncrementalsSinceFull(ctx context.Context, db DB, repositoryID int64, group
 		lineage, *full).Scan(&n)
 	return n, true, err
 }
+
+// SetRunSection records a document in the totals of a run under a name (totals.<name>); it is repeatable and leaves the other members alone. The restore points around a run
+// are kept this way.
+func SetRunSection(ctx context.Context, db DB, runID int64, name string, doc any) error {
+	b, err := json.Marshal(doc)
+	if err != nil {
+		return err
+	}
+	tag, err := db.Exec(ctx, `UPDATE kingres_cp.backup_run SET totals = jsonb_set(COALESCE(totals, '{}'::jsonb), ARRAY[$2::text], $3::jsonb), updated_at = now() WHERE id = $1`, runID, name, string(b))
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// RunSection reads one member of the totals of a run; nil when it is not there.
+func RunSection(ctx context.Context, db DB, runID int64, name string) (json.RawMessage, error) {
+	var raw []byte
+	err := db.QueryRow(ctx, `SELECT totals -> $2 FROM kingres_cp.backup_run WHERE id = $1`, runID, name).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return raw, err
+}
+
+// SetRunControlFiles records the report of the control files of a run (backup_run.control_files).
+func SetRunControlFiles(ctx context.Context, db DB, runID int64, doc any) error {
+	b, err := json.Marshal(doc)
+	if err != nil {
+		return err
+	}
+	_, err = db.Exec(ctx, `UPDATE kingres_cp.backup_run SET control_files = $2::jsonb, updated_at = now() WHERE id = $1`, runID, string(b))
+	return err
+}
+
+// SetRunRestorePoint records the restore point that follows a run as the restore point of the run (backup_run.restore_point_id).
+func SetRunRestorePoint(ctx context.Context, db DB, runID int64, name string) error {
+	_, err := db.Exec(ctx, `UPDATE kingres_cp.backup_run SET restore_point_id = (SELECT id FROM kingres_cp.backup_restore_point WHERE name = $2), updated_at = now() WHERE id = $1`, runID, name)
+	return err
+}
+
+// SetRunControlServer records the control-file report of one server in backup_run.control_files (a document by server).
+func SetRunControlServer(ctx context.Context, db DB, runID int64, server string, doc any) error {
+	b, err := json.Marshal(doc)
+	if err != nil {
+		return err
+	}
+	_, err = db.Exec(ctx, `UPDATE kingres_cp.backup_run SET control_files = jsonb_set(COALESCE(control_files, '{}'::jsonb), ARRAY[$2::text], $3::jsonb), updated_at = now() WHERE id = $1`, runID, server, string(b))
+	return err
+}
+
+// SetState writes a number under a key of backup_state (the counters of the feature: restorepoint.failures).
+func SetState(ctx context.Context, db DB, key string, n int) error {
+	_, err := db.Exec(ctx, `INSERT INTO kingres_cp.backup_state (key, value) VALUES ($1, to_jsonb($2::int)) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, key, n)
+	return err
+}
+
+// GetStateInt reads a number of backup_state; 0 when the key is not there.
+func GetStateInt(ctx context.Context, db DB, key string) (int, error) {
+	var n int
+	err := db.QueryRow(ctx, `SELECT COALESCE((SELECT (value #>> '{}')::int FROM kingres_cp.backup_state WHERE key = $1), 0)`, key).Scan(&n)
+	return n, err
+}
+
+// RunRow is a row of backup_run as the operations show it.
+type RunRow struct {
+	ID             int64
+	TaskID         *int64
+	Trigger        string
+	ScheduleID     *int64
+	Kind           string
+	RepositoryID   int64
+	RestorePointID *int64
+	State          string
+	StartedAt      time.Time
+	FinishedAt     *time.Time
+	Totals         json.RawMessage
+	ControlFiles   json.RawMessage
+}
+
+const runCols = `id, task_id, trigger, schedule_id, kind, repository_id, restore_point_id, state, started_at, finished_at, totals, control_files`
+
+func scanRunRow(r pgx.Row) (RunRow, error) {
+	var x RunRow
+	err := r.Scan(&x.ID, &x.TaskID, &x.Trigger, &x.ScheduleID, &x.Kind, &x.RepositoryID, &x.RestorePointID, &x.State, &x.StartedAt, &x.FinishedAt, &x.Totals, &x.ControlFiles)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return x, ErrNotFound
+	}
+	return x, err
+}
+
+// GetRun reads one run.
+func GetRun(ctx context.Context, db DB, id int64) (RunRow, error) {
+	return scanRunRow(db.QueryRow(ctx, `SELECT `+runCols+` FROM kingres_cp.backup_run WHERE id = $1`, id))
+}
+
+// ListRuns reads the runs, newest first.
+func ListRuns(ctx context.Context, db DB) ([]RunRow, error) {
+	rows, err := db.Query(ctx, `SELECT `+runCols+` FROM kingres_cp.backup_run ORDER BY id DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []RunRow
+	for rows.Next() {
+		x, err := scanRunRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, x)
+	}
+	return out, rows.Err()
+}

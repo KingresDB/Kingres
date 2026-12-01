@@ -258,7 +258,7 @@ func FinishRun(ctx context.Context, db DB, id int64, state string, totals any) e
 	if err != nil {
 		return err
 	}
-	tag, err := db.Exec(ctx, `UPDATE kingres_cp.backup_run SET state = $2, finished_at = now(), totals = $3::jsonb, updated_at = now() WHERE id = $1`, id, state, string(b))
+	tag, err := db.Exec(ctx, `UPDATE kingres_cp.backup_run SET state = $2, finished_at = now(), totals = COALESCE(totals, '{}'::jsonb) || $3::jsonb, updated_at = now() WHERE id = $1`, id, state, string(b))
 	if err != nil {
 		return err
 	}
@@ -345,7 +345,7 @@ func ListBackups(ctx context.Context, db DB, lineageID int64) ([]Backup, error) 
 
 // RebuildResult counts what Rebuild did.
 type RebuildResult struct {
-	Lineages, Backups int
+	Lineages, Backups, RestorePoints int
 }
 
 // Rebuild fills the caches of one repository from the repository itself (the task backup.catalog.rebuild, design 6.1): every lineage that has a backup directory or an
@@ -387,7 +387,9 @@ func Rebuild(ctx context.Context, db DB, repositoryID int64, store repo.Store, a
 			}
 		}
 	}
-	return res, nil
+	n, err := rebuildRestorePoints(ctx, db, repositoryID, store, actor)
+	res.RestorePoints = n
+	return res, err
 }
 
 // ListLineages reads every lineage, by id.

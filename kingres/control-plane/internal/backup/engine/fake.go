@@ -6,6 +6,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"io"
 	"sync"
 	"time"
 
@@ -170,4 +171,44 @@ func (f *Fake) Restore(context.Context, Lineage, BackupRef, RecoveryTarget, stri
 // Verify implements Engine.
 func (f *Fake) Verify(context.Context, Lineage, BackupRef, VerifyLevel) (VerifyResult, error) {
 	return VerifyResult{}, ErrNotImplemented
+}
+
+// Sweep implements Engine.
+func (f *Fake) Sweep(ctx context.Context, r Repository, olderThan time.Time) ([]Swept, error) {
+	if err := f.call("Sweep()"); err != nil {
+		return nil, err
+	}
+	st := f.Store(r)
+	lins, err := repo.Lineages(ctx, st)
+	if err != nil {
+		return nil, err
+	}
+	var out []Swept
+	for _, l := range lins {
+		gone, _, err := repo.SweepIncompleteBefore(ctx, st, l, nil, olderThan)
+		if err != nil {
+			return out, err
+		}
+		for _, g := range gone {
+			out = append(out, Swept{GroupID: l.GroupID, SystemIdentifier: l.SystemIdentifier, Label: g})
+		}
+	}
+	return out, nil
+}
+
+// WriteObject implements Engine.
+func (f *Fake) WriteObject(ctx context.Context, r Repository, key string, body io.Reader) error {
+	if err := f.call("WriteObject(%s)", key); err != nil {
+		return err
+	}
+	_, err := f.Store(r).Put(ctx, key, body, repo.PutOptions{})
+	return err
+}
+
+// OpenStore implements Engine.
+func (f *Fake) OpenStore(r Repository) (repo.Store, error) { return f.Store(r), nil }
+
+// SwitchWAL implements Engine.
+func (f *Fake) SwitchWAL(_ context.Context, inst InstanceRef) error {
+	return f.call("SwitchWAL(%d)", inst.ID)
 }

@@ -318,6 +318,14 @@ func (e *Engine) backupOnce(ctx context.Context, inst engine.InstanceRef, lin en
 	if opts.Primary != nil {
 		switcher = *opts.Primary
 	}
+	// the segment switch is made by the callback when there is one (a standby whose primary runs on another server), else on the primary or the instance itself
+	doSwitch := func(c context.Context) {
+		if opts.SwitchWAL != nil {
+			_ = opts.SwitchWAL(c)
+			return
+		}
+		e.switchWAL(c, switcher)
+	}
 	watchDone := make(chan struct{})
 	go func() {
 		defer close(watchDone)
@@ -340,7 +348,7 @@ func (e *Engine) backupOnce(ctx context.Context, inst engine.InstanceRef, lin en
 			}
 			if w >= switchEvery && time.Since(lastSwitch) >= switchEvery {
 				lastSwitch = time.Now()
-				e.switchWAL(cctx, switcher)
+				doSwitch(cctx)
 			}
 		}
 	}()
@@ -455,7 +463,7 @@ func (e *Engine) backupOnce(ctx context.Context, inst engine.InstanceRef, lin en
 		cleanup()
 		return engine.BackupRef{}, err
 	}
-	if err := e.awaitSegments(ctx, st, l, need, switcher, switchEvery, deadline); err != nil {
+	if err := e.awaitSegments(ctx, st, l, need, doSwitch, switchEvery, deadline); err != nil {
 		cleanup()
 		return engine.BackupRef{}, err
 	}
@@ -570,7 +578,7 @@ func (e *Engine) switchWAL(ctx context.Context, inst engine.InstanceRef) {
 
 // awaitSegments waits until every segment of need is in the archive of the lineage, switching WAL on the primary every interval, and fails with wal_missing at the
 // deadline. A backup whose end segment is not in the repository is not a backup (design 10.2).
-func (e *Engine) awaitSegments(ctx context.Context, st repo.Store, l repo.Lineage, need []string, primary engine.InstanceRef, every, deadline time.Duration) error {
+func (e *Engine) awaitSegments(ctx context.Context, st repo.Store, l repo.Lineage, need []string, doSwitch func(context.Context), every, deadline time.Duration) error {
 	end := time.Now().Add(deadline)
 	lastSwitch := time.Now()
 	for {
@@ -592,7 +600,7 @@ func (e *Engine) awaitSegments(ctx context.Context, st repo.Store, l repo.Lineag
 		}
 		if time.Since(lastSwitch) >= every {
 			lastSwitch = time.Now()
-			e.switchWAL(ctx, primary)
+			doSwitch(ctx)
 		}
 		select {
 		case <-ctx.Done():

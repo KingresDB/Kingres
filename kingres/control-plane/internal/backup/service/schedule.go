@@ -229,5 +229,5 @@ func (a ScheduleStarter) StartExpire(ctx context.Context, repositoryID int64, ac
 
 // StartRestorePoint starts a scheduled restore point.
 func (a ScheduleStarter) StartRestorePoint(ctx context.Context, scheduleID int64, actor string) (task.Task, error) {
-	return task.Task{}, fmt.Errorf("%w: the restore point task is not built yet", ErrUnsupported)
+	return a.S.StartRestorePoint(ctx, PointRequest{}, "schedule", scheduleID, actor)
 }

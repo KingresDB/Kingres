@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"regexp"
 	"strconv"
 	"time"
@@ -126,6 +127,9 @@ type Progress struct {
 type BackupOpts struct {
 	// Primary is the primary of the group, where pg_switch_wal is called while the end segment is awaited; nil means the instance itself.
 	Primary *InstanceRef
+	// SwitchWAL, when set, is what closes the segment that the primary writes while the end segment is awaited; it takes the place of Primary. A backup of a standby whose
+	// primary runs on another server gives the call to that server.
+	SwitchWAL func(ctx context.Context) error
 	// Fast asks for a fast checkpoint (backup.checkpointFast); the default is a spread one.
 	Fast bool
 	// RateLimitBytesPerSec limits the read of the stream (0 = none), design 10.6.
@@ -270,6 +274,15 @@ type Engine interface {
 	Backup(ctx context.Context, inst InstanceRef, lin Lineage, kind BackupKind, opts BackupOpts) (BackupRef, error)
 	// List returns the complete backups of the lineage, oldest first.
 	List(ctx context.Context, lin Lineage) ([]repo.BackupRecord, error)
+	// Sweep removes the objects of the backups of every lineage of the repository that have no complete marker and whose newest object is older than olderThan: the leftovers of
+	// a backup that failed, was cancelled or lost its writer. It never touches a complete backup or the archive.
+	Sweep(ctx context.Context, r Repository, olderThan time.Time) ([]Swept, error)
+	// SwitchWAL closes the segment that the primary instance is writing (pg_switch_wal), so that a segment that holds a restore point or the end of a backup is archived.
+	SwitchWAL(ctx context.Context, inst InstanceRef) error
+	// WriteObject writes one object (the tar of the control files of a server) under key, whole or not at all.
+	WriteObject(ctx context.Context, r Repository, key string, body io.Reader) error
+	// OpenStore opens the repository for what reads it as a whole (the rebuild of the catalogue).
+	OpenStore(r Repository) (repo.Store, error)
 	// Expire, Restore and Verify are built in later steps and return ErrNotImplemented until then.
 	Expire(ctx context.Context, lin Lineage, keep RetentionPlan) (ExpireResult, error)
 	Restore(ctx context.Context, lin Lineage, ref BackupRef, target RecoveryTarget, dir string, opts RestoreOpts) error
@@ -315,3 +328,10 @@ const (
 	// VerifyCombined also checks the combined directory with pg_verifybackup (the restore does this itself; level 3 is the check on request).
 	VerifyCombined VerifyLevel = 3
 )
+
+// Swept names one backup that Sweep removed (its incomplete objects).
+type Swept struct {
+	GroupID          int    `json:"groupId"`
+	SystemIdentifier string `json:"systemIdentifier"`
+	Label            string `json:"label"`
+}

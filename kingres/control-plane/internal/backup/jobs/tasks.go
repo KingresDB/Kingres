@@ -35,7 +35,11 @@ type Tasks struct {
 	DataDir   string
 	// PollEvery is how often a running backup is asked for its state (default 2 seconds).
 	PollEvery time.Duration
-	Now       func() time.Time
+	// Points takes the restore points of a run and of the schedules; nil on a server that cannot (the run then says so).
+	Points PointTaker
+	// SweepAge is how long an incomplete backup must have been left alone before its objects are swept (default 2 hours): a backup that a job still writes is never swept.
+	SweepAge time.Duration
+	Now      func() time.Time
 }
 
 func (t *Tasks) now() time.Time {
@@ -45,6 +49,23 @@ func (t *Tasks) now() time.Time {
 	return time.Now()
 }
 
+func (t *Tasks) sweepAge() time.Duration {
+	if t.SweepAge > 0 {
+		return t.SweepAge
+	}
+	return 2 * time.Hour
+}
+
+// sweep removes what failed backups left in the repository (design 10.2): the objects of a backup with no complete marker that nothing has written to for SweepAge. A failure
+// of the sweep is told, never fatal: the leftovers are only objects.
+func (t *Tasks) sweep(ctx context.Context, spec RepoSpec) ([]engine.Swept, string) {
+	gone, err := t.Engine.Sweep(ctx, t.local(spec), t.now().Add(-t.sweepAge()))
+	if err != nil {
+		return gone, err.Error()
+	}
+	return gone, ""
+}
+
 func (t *Tasks) pollEvery() time.Duration {
 	if t.PollEvery > 0 {
 		return t.PollEvery
@@ -52,9 +73,9 @@ func (t *Tasks) pollEvery() time.Duration {
 	return 2 * time.Second
 }
 
-// Definitions returns the definitions of the four kinds.
+// Definitions returns the definitions of the kinds of this package.
 func (t *Tasks) Definitions() []task.Definition {
-	return []task.Definition{t.probeDefinition(), t.expireDefinition(), t.runDefinition(), t.verifyDefinition()}
+	return []task.Definition{t.probeDefinition(), t.expireDefinition(), t.runDefinition(), t.verifyDefinition(), t.restorePointDefinition(), t.rebuildDefinition()}
 }
 
 // failure is the error of a step that carries the code of the task's failure.
@@ -306,8 +327,12 @@ func (t *Tasks) expireStep(ctx context.Context, env *task.Env) error {
 		return err
 	}
 	var plan ExpirePlan
+	var swept []engine.Swept
+	var sweepErr string
 	err = t.Sys(ctx, func(c *pgx.Conn) error {
 		var err error
+		// the leftovers of failed backups go first: the expiry never runs beside a backup (Conflict), so nothing it sweeps is being written
+		swept, sweepErr = t.sweep(ctx, spec)
 		plan, err = ExpireRepository(ctx, c, t.Engine, spec, t.local(spec), t.now(), false)
 		return err
 	})
@@ -315,6 +340,12 @@ func (t *Tasks) expireStep(ctx context.Context, env *task.Env) error {
 		return fail("expire_failed", "%v", err)
 	}
 	d := fmt.Sprintf("expired %d backups, kept %d, deleted %d WAL files", len(plan.Expired), len(plan.Kept), plan.WALDeleted)
+	if len(swept) > 0 {
+		d += fmt.Sprintf("; swept the objects of %d incomplete backups", len(swept))
+	}
+	if sweepErr != "" {
+		d += "; the sweep failed: " + sweepErr
+	}
 	if len(plan.Held) > 0 {
 		d += "; " + strings.Join(plan.Held, "; ")
 	}
@@ -331,6 +362,8 @@ type RunInput struct {
 	Groups         []int  `json:"groups"`
 	FallbackToFull bool   `json:"fallbackToFull"`
 	Trigger        string `json:"trigger"`
+	// ControlServers are the servers whose control files the run writes (design 10.5); empty when the setting backup.controlFilesEnabled is off.
+	ControlServers []string `json:"controlServers,omitempty"`
 	// ScheduleID is the schedule that started the run, 0 for a run an administrator asked for.
 	ScheduleID int64 `json:"scheduleId,omitempty"`
 }
@@ -341,10 +374,14 @@ func (t *Tasks) runDefinition() task.Definition {
 		if err := json.Unmarshal(raw, &in); err != nil || len(in.Groups) == 0 {
 			return nil, errors.New("a backup run needs the groups it backs up")
 		}
-		steps := []task.Step{{Name: "Record the run", Run: t.startRunStep}}
+		steps := []task.Step{{Name: "Record the run", Run: t.startRunStep}, {Name: "Take the restore point before the run", Interruptible: true, Run: t.pointStep(sectionPointBefore, "beforeRun")}}
 		for _, g := range in.Groups {
 			steps = append(steps, task.Step{Name: fmt.Sprintf("Back up group %d", g), Interruptible: true, Run: t.groupStep(g)})
 		}
+		for _, s := range in.ControlServers {
+			steps = append(steps, task.Step{Name: "Control files on server " + s, Interruptible: true, Run: t.controlStep(s)})
+		}
+		steps = append(steps, task.Step{Name: "Take the restore point after the run", Interruptible: true, Run: t.pointStep(sectionPointAfter, "afterRun")})
 		return append(steps, task.Step{Name: "Finish the run", Run: t.finishRunStep}), nil
 	}, OnFail: t.runOnFail}
 }
@@ -408,11 +445,12 @@ func (t *Tasks) groupStep(group int) func(ctx context.Context, env *task.Env) er
 		}
 		var runID int64
 		var st = struct {
-			s    string
-			opts RunOptions
-			cap  int
-			n    int
-			full bool
+			s      string
+			source string
+			opts   RunOptions
+			cap    int
+			n      int
+			full   bool
 		}{}
 		err = t.Sys(ctx, func(c *pgx.Conn) error {
 			run, err := catalog.RunOfTask(ctx, c, env.Task.ID)
@@ -437,6 +475,7 @@ func (t *Tasks) groupStep(group int) func(ctx context.Context, env *task.Env) er
 			if err != nil {
 				return err
 			}
+			st.source = cfg.Backup.Source
 			st.opts = RunOptions{Fast: cfg.Backup.CheckpointFast, SwitchWALSeconds: cfg.Backup.SwitchWalSeconds, EndSegmentDeadlineSeconds: cfg.Backup.EndSegmentDeadlineSecs,
 				FallbackToFull: in.FallbackToFull}
 			if cfg.Backup.RateLimitMegabytesPerSec > 0 {
@@ -457,11 +496,14 @@ func (t *Tasks) groupStep(group int) func(ctx context.Context, env *task.Env) er
 			kind, note = string(engine.Full), fmt.Sprintf("a full backup, because the chain already holds %d incremental backups (retention.incrementalPerFull)", st.n)
 		}
 
-		out := t.runGroup(ctx, env, spec, in, group, kind, st.opts)
+		out := t.runGroup(ctx, env, spec, in, group, kind, st.opts, st.source)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		doc := groupDoc{Kind: kind, Note: note}
+		if out.note != "" {
+			doc.Note = strings.TrimSpace(doc.Note + " " + out.note)
+		}
 		var rec *repo.BackupRecord
 		if out.err != nil {
 			doc.State, doc.Error, doc.Code, doc.Server = "failed", out.err.Error(), out.code, out.server
@@ -504,26 +546,19 @@ func firstNonEmpty(s ...string) string {
 type groupOutcome struct {
 	status RunStatus
 	server string
+	source string // primary or standby
+	note   string
 	code   string
 	err    error
 }
 
-// runGroup has the server that runs the group's primary take the backup and follows it to its end. A job that the server does not know is started; a job that
-// vanishes while it is followed (the server restarted) is a failure of the group.
-func (t *Tasks) runGroup(ctx context.Context, env *task.Env, spec RepoSpec, in RunInput, group int, kind string, opts RunOptions) groupOutcome {
-	primaries, err := t.Peers.Primaries(ctx)
-	if err != nil {
-		return groupOutcome{err: fmt.Errorf("reading where the primaries run: %w", err)}
-	}
-	server, ok := primaries[group]
-	if !ok {
-		return groupOutcome{code: "no_primary", err: fmt.Errorf("group %d has no active primary", group)}
-	}
-	out := groupOutcome{server: server}
-	key := fmt.Sprintf("t%d-g%d", env.Task.ID, group)
+// runOn has a server take the backup (of the primary of the group, or of a ready standby that runs there) and follows it to its end. A job that the server does not know is
+// started; a job that vanishes while it is followed (the server restarted) is a failure of the group.
+func (t *Tasks) runOn(ctx context.Context, env *task.Env, spec RepoSpec, group int, kind string, opts RunOptions, server, source, primaryServer, key string) groupOutcome {
+	out := groupOutcome{server: server, source: source}
 	st, err := t.Peers.Status(ctx, server, StatusRequest{Key: key})
 	if err == nil && st.State == JobUnknown {
-		st, err = t.Peers.Start(ctx, server, RunRequest{Key: key, Repo: spec, Group: group, Kind: kind, RunOptions: opts})
+		st, err = t.Peers.Start(ctx, server, RunRequest{Key: key, Repo: spec, Group: group, Kind: kind, Source: source, PrimaryServer: primaryServer, RunOptions: opts})
 	}
 	for {
 		if err != nil {
@@ -575,6 +610,12 @@ func (t *Tasks) finishRunStep(ctx context.Context, env *task.Env) error {
 	if err := decode(env, &in); err != nil {
 		return err
 	}
+	// what a failed group left behind goes before the run is closed; this run is the only writer of backups (the subject cluster/backup), and a backup younger than SweepAge is left
+	var swept []engine.Swept
+	var sweepErr string
+	if _, spec, lerr := t.loadRepository(ctx, in.RepositoryID); lerr == nil {
+		swept, sweepErr = t.sweep(ctx, spec)
+	}
 	var state string
 	var bad []string
 	err := t.Sys(ctx, func(c *pgx.Conn) error {
@@ -608,7 +649,14 @@ func (t *Tasks) finishRunStep(ctx context.Context, env *task.Env) error {
 		default:
 			state = "partial"
 		}
-		return catalog.FinishRun(ctx, c, run.ID, state, map[string]any{"groups": docs, "complete": ok, "failed": len(in.Groups) - ok})
+		totals := map[string]any{"groups": docs, "complete": ok, "failed": len(in.Groups) - ok}
+		if len(swept) > 0 {
+			totals["swept"] = swept
+		}
+		if sweepErr != "" {
+			totals["sweepError"] = sweepErr
+		}
+		return catalog.FinishRun(ctx, c, run.ID, state, totals)
 	})
 	if err != nil {
 		return fmt.Errorf("finishing the run: %w", err)
@@ -621,6 +669,13 @@ func (t *Tasks) finishRunStep(ctx context.Context, env *task.Env) error {
 
 // runOnFail ends a run that a task left open (a cancel, or a failure of a step that was not the last).
 func (t *Tasks) runOnFail(ctx context.Context, tk task.Task) {
+	var swept []engine.Swept
+	var in RunInput
+	if json.Unmarshal(tk.Input, &in) == nil {
+		if _, spec, err := t.loadRepository(ctx, in.RepositoryID); err == nil {
+			swept, _ = t.sweep(ctx, spec)
+		}
+	}
 	_ = t.Sys(ctx, func(c *pgx.Conn) error {
 		run, err := catalog.RunOfTask(ctx, c, tk.ID)
 		if err != nil || run.State != "running" {
@@ -641,7 +696,11 @@ func (t *Tasks) runOnFail(ctx context.Context, tk task.Task) {
 		if done > 0 && state == "failed" {
 			state = "partial"
 		}
-		return catalog.FinishRun(ctx, c, run.ID, state, map[string]any{"complete": done, "groupsRecorded": len(groups)})
+		totals := map[string]any{"complete": done, "groupsRecorded": len(groups)}
+		if len(swept) > 0 {
+			totals["swept"] = swept
+		}
+		return catalog.FinishRun(ctx, c, run.ID, state, totals)
 	})
 }
 

@@ -155,6 +155,41 @@ func SweepIncomplete(ctx context.Context, s Store, l Lineage, keep map[string]bo
 	return gone, nil
 }
 
+// SweepIncompleteBefore is SweepIncomplete for the leftovers of a failure that nobody is writing to any more: a backup that has no complete marker is removed only when its
+// newest object was written before cutoff, so that a backup that is still being written (a job that the task lost sight of, a slow one) is never swept under the hand of its
+// writer. It returns the labels it removed and the labels it left because they were too young.
+func SweepIncompleteBefore(ctx context.Context, s Store, l Lineage, keep map[string]bool, cutoff time.Time) (removed, young []string, err error) {
+	_, inc, err := ListBackups(ctx, s, l)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, label := range inc {
+		if keep[label] {
+			continue
+		}
+		prefix := strings.TrimSuffix(BackupPrefix(l, label), "/")
+		objs, err := s.List(ctx, prefix)
+		if err != nil {
+			return removed, young, err
+		}
+		newest := time.Time{}
+		for _, o := range objs {
+			if o.Modified.After(newest) {
+				newest = o.Modified
+			}
+		}
+		if newest.After(cutoff) {
+			young = append(young, label)
+			continue
+		}
+		if _, err := DeletePrefix(ctx, s, prefix); err != nil {
+			return removed, young, err
+		}
+		removed = append(removed, label)
+	}
+	return removed, young, nil
+}
+
 // Lineages returns the lineages that have a backup directory or an archive in the repository.
 func Lineages(ctx context.Context, s Store) ([]Lineage, error) {
 	seen := map[Lineage]bool{}

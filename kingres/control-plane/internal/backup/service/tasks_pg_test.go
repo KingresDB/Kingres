@@ -114,16 +114,17 @@ func TestTheOperationsThatStartATaskCheckBeforeTheyStart(t *testing.T) {
 		t.Fatalf("the groups asked for, once each: %+v", in)
 	}
 
-	// the setting that takes backups from a standby is not in this release; the pause of a restore is refused
+	// the source of a backup is a setting that the run reads when a group starts, so a start with standbyOnly is accepted (a group with no standby fails there, with its reason)
 	if _, err := s.UpdateSettings(ctx, []byte(`{"backup":{"source":"standbyOnly"}}`)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.StartRun(ctx, service.RunRequest{Kind: "full"}, "t"); !errors.Is(err, service.ErrUnsupported) {
+	if _, err := s.StartRun(ctx, service.RunRequest{Kind: "full"}, "t"); err != nil {
 		t.Fatalf("standbyOnly: %v", err)
 	}
 	if _, err := s.UpdateSettings(ctx, []byte(`{"backup":{"source":"standbyPreferred"}}`)); err != nil {
 		t.Fatal(err)
 	}
+	// the pause of a restore is refused
 	if err := catalog.SetPaused(ctx, sys, true); err != nil {
 		t.Fatal(err)
 	}

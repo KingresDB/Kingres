@@ -6,17 +6,23 @@ package main
 import (
 	"context"
 	"log/slog"
+	"path/filepath"
+	"sort"
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/catalog"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/engine"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/jobs"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/native"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repo"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restorepoint"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/schedule"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/service"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extguard"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ops"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/setup"
@@ -56,6 +62,34 @@ func newBackupParts(svc *cluster.Service, node *setup.Manager, opsSvc *ops.Ops, 
 	p.topology = topo
 	p.dispatcher = &jobs.Dispatcher{Self: serverHost, Worker: p.worker, Topology: topo}
 	p.tasks = &jobs.Tasks{Sys: sys, Peers: p.dispatcher, Engine: eng, ClusterID: clusterID, DataDir: dataDir}
+	p.tasks.Points = restorepoint.Deps{Sys: sys, SysConnect: svc.SystemConn, ClusterID: clusterID,
+		MapSession: func(ctx context.Context) (*pgx.Conn, error) { return mapSession(ctx, svc) },
+		Store: func(ctx context.Context, id int64) (repo.Store, error) {
+			var spec jobs.RepoSpec
+			if err := sys(ctx, func(c *pgx.Conn) error {
+				row, err := catalog.GetRepository(ctx, c, id)
+				if err != nil {
+					return err
+				}
+				spec, err = jobs.SpecOf(row, clusterID())
+				return err
+			}); err != nil {
+				return nil, err
+			}
+			return eng.OpenStore(spec.Repository(filepath.Clean(dataDir), []string{filepath.Join(dataDir, "instances")}))
+		},
+		Groups: func(ctx context.Context) ([]int, error) {
+			primaries, err := topo.Primaries(ctx)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]int, 0, len(primaries))
+			for g := range primaries {
+				out = append(out, g)
+			}
+			sort.Ints(out)
+			return out, nil
+		}}
 	p.starter = &jobs.Starter{Engine: opsSvc.Engine, BG: p.background, Log: log.With("component", "backup-tasks")}
 	return p
 }
@@ -177,4 +211,24 @@ func (p *backupParts) startResumer(ctx context.Context, wg *sync.WaitGroup, isLe
 	r := &jobs.Resumer{Starter: p.starter, IsLeader: isLeader, Every: 30 * time.Second}
 	wg.Add(1)
 	go func() { defer wg.Done(); r.Run(ctx) }()
+}
+
+// mapSession opens the session of a restore point: a connection of the service role to the database postgres of the map group primary, with the schema of the sharding
+// extension checked (K29: the schema kingres of a database can be a tenant's until it is proved the extension's). A cluster without the extension has no coordinated
+// point to take.
+func mapSession(ctx context.Context, svc *cluster.Service) (*pgx.Conn, error) {
+	c, err := svc.ServiceConn(ctx, "postgres")
+	if err != nil {
+		return nil, err
+	}
+	info, err := extguard.Verify(ctx, c, extguard.Shard)
+	if err != nil {
+		_ = c.Close(context.WithoutCancel(ctx))
+		return nil, err
+	}
+	if !info.Present {
+		_ = c.Close(context.WithoutCancel(ctx))
+		return nil, restorepoint.ErrNoSharding
+	}
+	return c, nil
 }

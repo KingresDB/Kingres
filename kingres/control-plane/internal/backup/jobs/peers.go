@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/controlfiles"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/engine"
 )
 
@@ -22,6 +23,8 @@ type Peers interface {
 	Start(ctx context.Context, server string, req RunRequest) (RunStatus, error)
 	// Status reads (and, with Cancel, ends) a job on a server.
 	Status(ctx context.Context, server string, req StatusRequest) (RunStatus, error)
+	// Control asks a server to write its control files (design 10.5) into the repository.
+	Control(ctx context.Context, server string, req ControlRequest) (controlfiles.Report, error)
 }
 
 // Topology reads the servers and the primaries of the groups from the catalogue.
@@ -95,4 +98,30 @@ func (d *Dispatcher) Status(ctx context.Context, server string, req StatusReques
 	}
 	err := d.Call(ctx, server, "POST", PathStatus, req, &out)
 	return out, err
+}
+
+// Switch asks the server that runs the primary of a group to close the segment it writes (Worker.RemoteSwitch).
+func (d *Dispatcher) Switch(ctx context.Context, server string, req SwitchRequest) error {
+	if server == d.Self {
+		return d.Worker.switchLocal(ctx, req.Group)
+	}
+	if err := d.remote(server); err != nil {
+		return err
+	}
+	var out map[string]any
+	return d.Call(ctx, server, "POST", PathSwitch, req, &out)
+}
+
+// StandbyTopology is implemented by a Peers that knows where the ready standbys of the groups run (design 10.1).
+type StandbyTopology interface {
+	// Standbys maps a group to the servers that run a ready standby of it, in the order a backup prefers them.
+	Standbys(ctx context.Context) (map[int][]string, error)
+}
+
+// Standbys implements StandbyTopology when the topology of the dispatcher does.
+func (d *Dispatcher) Standbys(ctx context.Context) (map[int][]string, error) {
+	if st, ok := d.Topology.(StandbyTopology); ok {
+		return st.Standbys(ctx)
+	}
+	return nil, nil
 }
