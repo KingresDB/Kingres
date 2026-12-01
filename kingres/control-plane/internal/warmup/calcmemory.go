@@ -5,7 +5,6 @@ package warmup
 
 import (
 	"context"
-	"encoding/json"
 	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
@@ -29,7 +28,6 @@ type CalcChanges struct {
 	Profile        *string                `json:"profile"`
 	Custom         *instance.CustomRatios `json:"custom"`
 	Shares         []CalcShare            `json:"shares"`
-	Policies       []json.RawMessage      `json:"policies"`
 }
 
 // CalcRequest is the body of calculateMemory.
