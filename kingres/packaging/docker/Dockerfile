@@ -143,6 +143,7 @@ ENV KINGRES_LISTEN=0.0.0.0:8091 \
     KINGRES_DATA_DIR=/var/lib/kingres \
     KINGRES_LOG_FORMAT=json \
     KINGRES_PG_BIN_DIR=/opt/kingres/bin \
+    KINGRES_PACKAGING=image 
     PATH=/opt/kingres/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 # The labels say which major this image is.  The licence expression covers what

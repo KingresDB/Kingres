@@ -197,6 +197,11 @@ no target-specific file context, port rule or module.
   on `unconfined_service_t` (`allow init_t unconfined_service_t:process2 { nnp_transition nosuid_transition }`), and `bin_t` is an entrypoint
   of that domain. The script also checks that the domain may execute `bin_t`, map `lib_t` and read, write, create and unlink `var_lib_t`.
   **No port rule (`semanage port`) and no policy module are needed**, and none is shipped.
+- **The WAL root (phase 20, T-W9).** `/var/lib/kingres/wal` is a mount point of a file system of the administrator, so its label is that of the root of that file
+  system: `var_lib_t` when it is on a file system whose root the policy labels so, `unlabeled_t`, `default_t` or `file_t` otherwise. The script checks that
+  `unconfined_service_t` may `setattr`, `add_name`, `remove_name` and `write` a `dir` and `create`, `write` and `unlink` a `file` of each of the four types,
+  so the write probe of the check of the root and the WAL of the instances need no relabelling and no policy module. The package does not label the root
+  (`restorecon` is never called). Not run on a system with SELinux enforcing: if the probe is denied there, the check says `selinux_context`.
 - **Ports.** 8091 (panel and REST API), 8092 (server-to-server API), 5432 (database), or what `kingresd.json`
   and `kingresd.env` say, are open for this domain. The firewall is separate: `README.rpm` shows the `firewall-cmd`
   lines; the package opens nothing.

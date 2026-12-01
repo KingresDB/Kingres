@@ -25,6 +25,8 @@ export interface WarmupState {
   overrides: S['ServerWarmupSettings'][]
   /** The load of the automatic prewarm that runs now, as `serverId/instanceId`, with the database it loads (the mock has the library in every list). */
   loading: Record<string, string>
+  /** A device is mounted at the WAL root (the mock answers the read of the WAL directory with it). */
+  walMounted?: boolean
 }
 
 function defaults(): Settings {
@@ -566,17 +568,28 @@ export function warmupHandlers(): Partial<Record<OperationId, Handler>> {
     getWalDirectory: (c) => {
       const id = c.params.serverId ?? ''
       if (!c.s.servers.some((x) => x.id === id)) throw problem('not_found', 'No such server.')
+      const mounted = warmupOf(c.s).walMounted === true
       return ok({
         serverId: id,
         walRoot: '/var/lib/kingres/wal',
-        mounted: false,
-        mountSource: null,
-        filesystemType: null,
+        mounted,
+        mountSource: mounted ? '/dev/sdb1' : null,
+        filesystemType: mounted ? 'ext4' : null,
         owner: null,
-        instances: [],
-        freeBytes: null,
-        neededBytes: null,
-        sameDeviceAsData: null,
+        instances: mounted
+          ? [
+              {
+                instanceId: 1,
+                walPath: '/data/instances/1/pgdata/pg_wal',
+                walBytes: 1_073_741_824,
+                linkTarget: null,
+                marker: null,
+              },
+            ]
+          : [],
+        freeBytes: mounted ? 107_374_182_400 : null,
+        neededBytes: mounted ? 6_442_450_944 : null,
+        sameDeviceAsData: mounted ? false : null,
         move: null,
       })
     },

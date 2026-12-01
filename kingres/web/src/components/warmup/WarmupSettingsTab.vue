@@ -8,6 +8,7 @@ import { useMutation } from '@tanstack/vue-query'
 import GateButton from '../GateButton.vue'
 import ProblemNotice from '../ProblemNotice.vue'
 import QueryBoundary from '../QueryBoundary.vue'
+import WarmupServerOverrides from './WarmupServerOverrides.vue'
 import { endpoints } from '@/api/endpoints'
 import {
   useRefreshWarmup,
@@ -47,6 +48,13 @@ watch(
   },
   { immediate: true },
 )
+/** The members outside their tested range, by the key of the form (the pointer of the warning with dots instead of slashes). */
+const outside = computed(() => {
+  const m = new Map<string, string>()
+  for (const w of settings.data.value?.warnings ?? [])
+    m.set(w.field.replace(/^\//, '').split('/').join('.'), w.message)
+  return m
+})
 const keys = computed(() => Object.keys(draft.value).sort())
 const changed = computed(() => keys.value.filter((k) => draft.value[k] !== original.value[k]))
 
@@ -97,18 +105,24 @@ const save = useMutation({
         provisional until they are measured.
       </p>
       <ul v-if="settings.data.value?.warnings.length" data-testid="settings-warnings">
-        <li
-          v-for="w in settings.data.value.warnings"
-          :key="JSON.stringify(w)"
-          class="notice tone-warn"
-        >
-          {{ JSON.stringify(w) }}
+        <li v-for="w in settings.data.value.warnings" :key="w.field" class="notice tone-warn">
+          Outside the tested range, so the limits of a chunk and of the rate may not hold as stated:
+          {{ w.field }}. {{ w.message }}
         </li>
       </ul>
       <ProblemNotice v-if="error" :error="error" />
       <div class="grid-2">
         <div v-for="k in keys" :key="k" class="field">
           <label :for="`ws-${k}`">{{ k }}</label>
+          <span
+            v-if="typeof draft[k] === 'number'"
+            class="badge tone-info"
+            :data-testid="`start-${k}`"
+            >starting value</span
+          >
+          <span v-if="outside.has(k)" class="badge tone-warn" :data-testid="`range-${k}`"
+            >outside the tested range</span
+          >
           <input
             v-if="typeof draft[k] === 'boolean'"
             :id="`ws-${k}`"
@@ -118,6 +132,7 @@ const save = useMutation({
           <input v-else :id="`ws-${k}`" v-model.number="draft[k]" type="number" />
         </div>
       </div>
+      <WarmupServerOverrides :overrides="settings.data.value?.servers ?? []" />
       <GateButton
         op="updateWarmupSettings"
         variant="primary"

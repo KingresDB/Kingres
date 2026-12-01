@@ -11,6 +11,9 @@ import QueryBoundary from '../QueryBoundary.vue'
 import TableWrap from '../TableWrap.vue'
 import TaskActionDialog from '../TaskActionDialog.vue'
 import AppDialog from '../AppDialog.vue'
+import WarmupWalCard from './WarmupWalCard.vue'
+import WarmupCalculatorDialog from './WarmupCalculatorDialog.vue'
+import { useServers } from '@/api/queries'
 import { endpoints } from '@/api/endpoints'
 import { formatBytes, formatDateTime } from '@/lib/format'
 import {
@@ -30,6 +33,9 @@ const report = useWarmupQuery(warmupKeys.report, endpoints.getWarmupReport, manu
 const refresh = useRefreshWarmup()
 const error = ref<unknown>(null)
 
+const servers = useServers()
+const serverIds = computed(() => (servers.data.value?.items ?? []).map((s) => s.id))
+const calculating = ref(false)
 const staged = computed(() => overview.data.value?.unfinished.stagedMemory ?? [])
 
 const refreshing = useMutation({
@@ -111,6 +117,14 @@ const CANNOT: Record<string, string> = {
             Read the servers now
           </GateButton>
           <GateButton
+            op="calculateMemory"
+            small
+            data-testid="calculator"
+            @click="calculating = true"
+          >
+            Calculator...
+          </GateButton>
+          <GateButton
             op="computeMemoryAdvice"
             small
             :disabled="!advicePart"
@@ -187,6 +201,22 @@ const CANNOT: Record<string, string> = {
         </section>
       </QueryBoundary>
     </template>
+
+    <section
+      v-if="serverIds.length"
+      aria-labelledby="sv-wal-h"
+      class="stack"
+      data-testid="wal-section"
+    >
+      <h2 id="sv-wal-h">WAL directory</h2>
+      <p class="muted">
+        The WAL of the instances of a server can live on a device of its own, mounted at
+        /var/lib/kingres/wal. This reads file metadata only and works while Warm-up is off.
+      </p>
+      <WarmupWalCard v-for="id in serverIds" :key="id" :server-id="id" />
+    </section>
+
+    <WarmupCalculatorDialog v-if="calculating" :servers="serverIds" @close="calculating = false" />
 
     <AppDialog v-if="advice && !applying" title="Memory advice" wide @close="advice = null">
       <p data-testid="advice-summary">{{ advice.summary }}</p>

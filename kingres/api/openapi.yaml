@@ -15761,7 +15761,7 @@ components:
           description: |
             `config_value_unusual` (a memory value more than ten times the parameter's default or below a tenth of it; exactly ten times and exactly a tenth
             are not flagged) and `config_reserved_connections` (on some server `max_connections` would not exceed
-            `superuser_reserved_connections + reserved_connections`, so PostgreSQL would not start; the warning names the server). Clients must tolerate other values.
+            `superuser_reserved_connections + reserved_connections`, so PostgreSQL would not start; the warning names the server) and, added in 0.40.0 (a placeholder number, phase 20), `config_wal_device_too_small` (a push of `max_wal_size` or `wal_keep_size` would make the WAL of the instances of a server larger than its WAL device, by the figure of the size check of the setup; the warning names the server and the figures). Clients must tolerate other values.
         message:
           type: string
           description: A sentence.

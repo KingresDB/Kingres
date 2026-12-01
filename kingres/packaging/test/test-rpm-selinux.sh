@@ -22,7 +22,8 @@
 #   domain       unconfined_service_t is an unconfined domain (attributes unconfined_domain_type
 #                and corenet_unconfined_type), may bind the ports of the service and execute
 #                bin_t files, map lib_t files, and use the data directory (var_lib_t: read, write,
-#                create, unlink)
+#                create, unlink); and, for the WAL root (phase 20, T-W9), dir setattr, add_name, remove_name, write and file create, write, unlink on
+#                var_lib_t, unlabeled_t, default_t and file_t (the label of the root of a file system that an administrator mounted there)
 # What this cannot show: that a running system has no AVC denial (no kernel with SELinux).
 #
 # Usage: test-rpm-selinux.sh --rpm FILE
@@ -120,6 +121,19 @@ check "unconfined_service_t may map lib_t files (the shared libraries and the ex
 for p in read write create unlink; do
     r="$(sesearch -A -s unconfined_service_t -t var_lib_t -c file -p "${p}" "${pol}" 2>/dev/null)"
     check "unconfined_service_t may ${p} var_lib_t files (the data directory)" test -n "${r}"
+done
+# T-W9 (phase 20, the WAL root): the root /var/lib/kingres/wal is a mount point of a file system of the administrator, so its label is that of the
+# root of the file system that was mounted, which can be var_lib_t, unlabeled_t, default_t or file_t.  The service (unconfined_service_t, an unconfined
+# domain) must be able to create, write and remove files and directories there under each of them, without a policy module and without a label of ours.
+# The write probe of walcheck reports selinux_context only when it is denied on an enforcing host.
+for t in var_lib_t unlabeled_t default_t file_t; do
+    for cls_perms in "dir:setattr add_name remove_name write" "file:create write unlink"; do
+        cls="${cls_perms%%:*}"
+        for p in ${cls_perms#*:}; do
+            r="$(sesearch -A -s unconfined_service_t -t "${t}" -c "${cls}" -p "${p}" "${pol}" 2>/dev/null)"
+            check "unconfined_service_t may ${p} ${cls} of ${t} (the WAL root)" test -n "${r}"
+        done
+    done
 done
 # no policy module of the package (nothing to install: no semodule call, no .pp or .te file)
 check "the package carries no SELinux policy module and calls no semodule, semanage or restorecon" \

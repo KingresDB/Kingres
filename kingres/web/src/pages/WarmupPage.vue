@@ -15,6 +15,7 @@ import WarmupRunsTab from '@/components/warmup/WarmupRunsTab.vue'
 import WarmupAutoPrewarmTab from '@/components/warmup/WarmupAutoPrewarmTab.vue'
 import WarmupDatabasesTab from '@/components/warmup/WarmupDatabasesTab.vue'
 import WarmupSettingsTab from '@/components/warmup/WarmupSettingsTab.vue'
+import WarmupNextPassTab from '@/components/warmup/WarmupNextPassTab.vue'
 import { useWarmupOverview } from '@/composables/useWarmup'
 import { formatDateTime } from '@/lib/format'
 
@@ -26,6 +27,7 @@ const TABS = [
   { id: 'tables', label: 'Tables' },
   { id: 'servers', label: 'Servers' },
   { id: 'runs', label: 'Runs' },
+  { id: 'nextpass', label: 'Next pass' },
   { id: 'autoprewarm', label: 'Automatic prewarm' },
   { id: 'databases', label: 'Databases' },
   { id: 'settings', label: 'Settings' },
@@ -72,6 +74,7 @@ const o = computed(() => overview.data.value)
         <WarmupTablesTab v-else-if="tab === 'tables'" />
         <WarmupServersTab v-else-if="tab === 'servers'" />
         <WarmupRunsTab v-else-if="tab === 'runs'" />
+        <WarmupNextPassTab v-else-if="tab === 'nextpass'" />
         <WarmupAutoPrewarmTab v-else-if="tab === 'autoprewarm'" />
         <WarmupDatabasesTab v-else-if="tab === 'databases'" />
         <WarmupSettingsTab v-else />

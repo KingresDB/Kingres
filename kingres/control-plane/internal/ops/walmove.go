@@ -517,3 +517,40 @@ func (o *Ops) GetWalDirectory(ctx context.Context, server string) (WalDirectoryS
 	out.Move = move
 	return out, nil
 }
+
+// WalDeviceFacts reads the WAL device of a server for the warning of the Configuration push: the bytes free on it, how many instances keep their WAL below
+// the root, and how many of those are the primary of a group that has a standby. ok is false for a server whose instances keep no WAL there (and for a
+// server that cannot be read), so that it neither raises nor clears the warning.
+func (o *Ops) WalDeviceFacts(ctx context.Context, server string) (free int64, instances, standbys int, ok bool) {
+	remote, err := o.walRemote()
+	if err != nil {
+		return 0, 0, 0, false
+	}
+	list, listed, err := o.serverPreloadInstances(ctx, server)
+	if err != nil || !listed {
+		return 0, 0, 0, false
+	}
+	chk, err := remote.WalCheck(ctx, server, wire.WalCheckRequest{Directory: walcheck.Root})
+	if err != nil || !chk.Mounted {
+		return 0, 0, 0, false
+	}
+	hasStandby := map[int]bool{}
+	if topo, err := o.topology().Instances(ctx); err == nil {
+		for _, t := range topo {
+			if t.Role == "primary" && t.HasStandby {
+				hasStandby[t.Group] = true
+			}
+		}
+	}
+	for _, p := range list {
+		r, err := remote.WalMove(ctx, server, wire.WalMoveRequest{Phase: wire.WalMoveInspect, InstanceID: p.ID})
+		if err != nil || r.Marker == "" {
+			continue // this instance keeps its WAL in its data directory
+		}
+		instances++
+		if p.Role == "primary" && hasStandby[p.Group] {
+			standbys++
+		}
+	}
+	return chk.FreeBytes, instances, standbys, instances > 0
+}

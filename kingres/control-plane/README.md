@@ -621,8 +621,10 @@ curl -s -X POST http://127.0.0.1:8091/api/v1/setup/init-cluster \
 curl -s http://127.0.0.1:8091/api/v1/setup/state      # follow setupTask until state is done
 ```
 
-`dataPaths.dataDirectory` must be the data directory kingresd was started with; `walDirectory` and
-`logDirectory` must be null (not supported yet; answered with 422 field errors).
+`dataPaths.dataDirectory` must be the data directory kingresd was started with. `walDirectory` is `null` (the WAL stays in
+the data directory of each instance) or `/var/lib/kingres/wal`, the one accepted path (phase 20; a device must be mounted there:
+the request is refused with 409 `wal_directory_unusable` and its reasons otherwise, and `checkSetupMemory` shows the same checks
+before the form is sent). `logDirectory` must be null (not supported yet; answered with 422 field errors).
 
 ### Recovering from an interrupted setup
 

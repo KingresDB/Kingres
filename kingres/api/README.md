@@ -806,7 +806,7 @@ None.
 
 #### Additive
 
-- `ConfigChangePreview` has the optional `warnings` (`ConfigWarning`: `index`, `pointer`, `code`, `message`), the codes `config_value_unusual` and `config_reserved_connections`.
+- `ConfigChangePreview` has the optional `warnings` (`ConfigWarning`: `index`, `pointer`, `code`, `message`), the codes `config_value_unusual`, `config_reserved_connections` and, from 0.40.0 (a placeholder number), `config_wal_device_too_small`.
   A warning never makes a request invalid; `valid` is still a function of `problems` only.
 - `ConfigChangeRequest` has the optional `expectedRevision`: `applyConfigChange` answers 409 `config_change_superseded` when a value the request changes was changed by a later revision (the repeat of a recorded change passes).
 
