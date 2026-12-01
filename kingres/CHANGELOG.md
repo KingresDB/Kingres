@@ -22,6 +22,7 @@ Phase 16, build options and package split (control plane, console and command li
 
 ### Changed
 
+- The workbench refuses a statement that names the access-rule views or the server-file functions (`pg_hba_file_rules`, `pg_read_file`, `pg_ls_*` and the like), as belt and braces.
 - The JIT settings `jit_debugging_support`, `jit_dump_bitcode` and `jit_profiling_support` are refused as developer options; the other `jit*` settings stay settable at every level.
 
 ## [0.2.1] - not released

@@ -463,6 +463,8 @@ PL/Python (`plpython3u`) and PL/Perl (`plperl`, `plperlu`) are entries of the ex
 - A trusted language whose entry sets `revokePublicUsage` (`plperl`): PostgreSQL grants `USAGE` on it to every role when it is created, so the install revokes `USAGE` from `PUBLIC` in the database on every server, and you grant it to the roles that need it. A failed revoke fails the install step.
 - Remove the language (`removeDatabaseExtension`, which refuses while functions exist) **before** you remove its package. The functions of a user are never shipped to the shard groups.
 
+The workbench of the console does not run a statement that names the access-rule views or the functions that read files of the server (`pg_hba_file_rules`, `pg_read_file`, `pg_ls_*` and the like); this is a second line of defence, the first is that it refuses a role that may read server files.
+
 ### 16.4 JIT
 
 JIT is the optional package `jit`. A server without it ignores `jit = on` (the provider is not there, which PostgreSQL treats as JIT off). `jit`, `jit_above_cost`, `jit_inline_above_cost`, `jit_optimize_above_cost`, `jit_expressions` and `jit_tuple_deforming` can be set at every level and reload without a restart. `jit_provider` is refused (it loads code), and `jit_debugging_support`, `jit_dump_bitcode` and `jit_profiling_support` are refused as developer options. LLVM keeps compiled code in the memory of a long-lived backend, so backends that have used JIT are larger; for pooled connections raise `jit_above_cost` rather than leave the default. Whether `jit` is on by default is decided by the forced-JIT test run (question Q5); until that has passed, set it explicitly.
