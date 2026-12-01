@@ -33,6 +33,8 @@ var (
 	ErrNotFound = errors.New("not found")
 	// ErrUnsupported is 422 unsupported_operation.
 	ErrUnsupported = errors.New("not available in this release")
+	// ErrOnDataDisk is 409 repository_on_data_disk: the repository is on the file system of the instances and the administrator did not acknowledge it.
+	ErrOnDataDisk = errors.New("the repository is on the file system of the instances")
 	// ErrConflict is 409 already_exists.
 	ErrConflict = errors.New("already exists")
 )
@@ -164,11 +166,15 @@ func (s *Service) UpdateSettings(ctx context.Context, patch []byte) (settings.Se
 func repositoryJSON(r catalog.Repository) map[string]any {
 	out := map[string]any{"id": r.ID, "name": r.Name, "kind": r.Kind, "state": r.State, "encryption": "none"}
 	var cfg struct {
-		Directory string `json:"directory"`
+		Directory string   `json:"directory"`
+		Warnings  []string `json:"warnings"`
 	}
 	_ = json.Unmarshal(r.Config, &cfg)
 	if cfg.Directory != "" {
 		out["directory"] = cfg.Directory
+	}
+	if len(cfg.Warnings) > 0 {
+		out["warnings"] = cfg.Warnings
 	}
 	var enc struct {
 		Mode string `json:"mode"`
@@ -266,13 +272,18 @@ func (s *Service) CreateRepository(ctx context.Context, req CreateRepositoryRequ
 		}
 		eng := engine.Repository{Name: req.Name, Kind: "directory", Directory: dir, Base: filepath.Clean(s.DataDir), AcknowledgePlainDirectory: req.AcknowledgePlainDirectory,
 			ClusterID: s.ClusterID(), Encryption: engine.EncryptionNone, DataPaths: []string{filepath.Join(s.DataDir, "instances")}}
-		if _, err := repo.CheckDirectory(repo.DirCheck{Path: dir, Base: eng.Base, DataPaths: eng.DataPaths, AcknowledgePlainDirectory: req.AcknowledgePlainDirectory}); err != nil {
+		rep, err := repo.CheckDirectory(repo.DirCheck{Path: dir, Base: eng.Base, DataPaths: eng.DataPaths, AcknowledgePlainDirectory: req.AcknowledgePlainDirectory})
+		if err != nil {
 			return &ValidationError{"directory", err.Error()}
+		}
+		warnings, err := DataDiskRule(rep.Warnings, req.AcknowledgePlainDirectory)
+		if err != nil {
+			return err
 		}
 		if err := s.Engine.RepositoryInit(ctx, eng, engine.Identity{ClusterID: s.ClusterID()}); err != nil {
 			return &ValidationError{"directory", err.Error()}
 		}
-		cfg, _ := json.Marshal(map[string]any{"directory": dir, "base": eng.Base})
+		cfg, _ := json.Marshal(map[string]any{"directory": dir, "base": eng.Base, "warnings": warnings})
 		r, err := catalog.CreateRepository(ctx, c, req.Name, "directory", cfg, nil, s.ClusterID(), actor)
 		if err != nil {
 			if strings.Contains(err.Error(), "backup_repository_name") || strings.Contains(err.Error(), "23505") {
@@ -395,4 +406,18 @@ func (s *Service) Archive(ctx context.Context) (map[string]any, error) {
 		return nil
 	})
 	return map[string]any{"lineages": lineages}, err
+}
+
+// DataDiskRule is the rule of design 8.3: a repository on the file system of the instances is a copy beside the original, no backup against the loss of the disk, so it is
+// refused unless the administrator acknowledged it; the warning stays on the repository and is shown in red. The directory must lie below the data directory (the only
+// place the service may write), and that is why the file system is compared and not the path.
+func DataDiskRule(w []repo.Warning, acknowledged bool) ([]string, error) {
+	var out []string
+	for _, x := range w {
+		out = append(out, x.Code)
+		if x.Code == repo.WarnOnDataDisk && !acknowledged {
+			return nil, fmt.Errorf("%w: confirm with acknowledgePlainDirectory that a copy beside the original is understood", ErrOnDataDisk)
+		}
+	}
+	return out, nil
 }

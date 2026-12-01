@@ -67,6 +67,8 @@ func backupProblem(err error) error {
 		return problem.New(problem.NotFound, "There is no such object.")
 	case errors.Is(err, service.ErrUnsupported):
 		return problem.New(problem.UnsupportedOp, err.Error())
+	case errors.Is(err, service.ErrOnDataDisk):
+		return problem.New(problem.RepositoryOnDataDisk, err.Error())
 	case errors.Is(err, service.ErrConflict):
 		return problem.New(problem.AlreadyExists, err.Error())
 	case errors.As(err, &ve):
