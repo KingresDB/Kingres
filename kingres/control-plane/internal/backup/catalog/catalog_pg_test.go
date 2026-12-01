@@ -260,7 +260,11 @@ func TestRepositoriesLineagesAndBackups(t *testing.T) {
 		t.Fatalf("%+v %v", run, err)
 	}
 	fb, err := catalog.UpsertBackup(ctx, e.sys, a.ID, &run.ID, full, "admin")
-	if err != nil || fb.State != "complete" || fb.StartLSN == nil || *fb.StartLSN != "0/2000028" {
+	// PostgreSQL 19 prints an LSN with eight digits after the slash (0/02000028), 18 with as many as it needs: the value is compared, not its text
+	if err != nil || fb.State != "complete" || fb.StartLSN == nil {
+		t.Fatalf("%+v %v", fb, err)
+	}
+	if got, perr := repo.ParseLSN(*fb.StartLSN); perr != nil || got != 0x2000028 {
 		t.Fatalf("%+v %v", fb, err)
 	}
 	var ws, we string
