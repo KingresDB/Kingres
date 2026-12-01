@@ -48,6 +48,9 @@ type StandbySpec struct {
 	PickPort func() (int, error)
 	// Slot is the physical slot created on the primary beforehand.
 	Slot string
+	// Edit, when set, is used by RebaseStandby: it is applied after the copy to the settings as they are then (under the lock of the managed settings), instead
+	// of writing Settings, so that a change another writer made during the copy stays. Settings is then only what the request is checked against.
+	Edit func(*ManagedSettings)
 }
 
 // IDs lists the ids of the instance directories that carry our marker, ascending.
@@ -374,6 +377,24 @@ func (m *Manager) RebaseStandby(ctx context.Context, id int, s StandbySpec) erro
 	}
 	// The list is read after the copy (see InitStandby): a change during the copy must reach the standby.
 	s.Settings.Preload = m.preloadListFor(id)
+	// The settings are written under the lock that every writer of them takes; with an edit they are the ones recorded now, not the ones read before the copy.
+	l := settingsLock(data)
+	l.Lock()
+	defer l.Unlock()
+	if s.Edit != nil {
+		if cur, err := m.Settings(id); err == nil {
+			s.Edit(&cur)
+			cur.SocketDir, cur.Preload = s.Settings.SocketDir, s.Settings.Preload
+			if cur.Port == 0 {
+				cur.Port = s.Settings.Port
+			}
+			s.Settings = cur
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		} else {
+			s.Edit(&s.Settings)
+		}
+	}
 	managed, err := RenderManaged(s.Settings)
 	if err != nil {
 		return err
