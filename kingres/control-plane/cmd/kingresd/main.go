@@ -345,8 +345,14 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	if proxy != nil {
 		deps.Proxy = proxy
 	}
+	var bkp *backupParts
 	if svc.Enabled() && svc.Manager() != nil {
-		deps.Backup = newBackupService(svc, node, cfg.DataDir, binDir)
+		bs := newBackupService(svc, node, cfg.DataDir, binDir)
+		if opsSvc != nil {
+			bkp = newBackupParts(svc, node, opsSvc, bs.Engine, serverHost, cfg.DataDir, binDir, log)
+			bs.Tasks, bs.Topology = bkp.starter, bkp.topology
+		}
+		deps.Backup = bs
 	}
 	if opsSvc != nil {
 		deps.ExtraMetrics = partitionMetrics(opsSvc)
@@ -409,6 +415,9 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	if opsSvc != nil && svc.Enabled() {
 		cfgp = newConfigParts(svc, serverHost, log, members, opsSvc, faultHook)
 		deps.Config = cfgp.leader
+	}
+	if bkp != nil && members != nil {
+		bkp.connect(members.Client.Do)
 	}
 	var rbs *rebalance.Service
 	if opsSvc != nil && svc.Enabled() {
@@ -477,6 +486,9 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	// Background work has one owner (this function) that waits for it.
 	var wg sync.WaitGroup
 	bgCtx, cancelBG := context.WithCancel(ctx)
+	if bkp != nil {
+		bkp.setBackground(bgCtx)
+	}
 	wg.Add(1)
 	go func() { defer wg.Done(); sessions.Run(bgCtx, time.Minute) }()
 	if svc.Enabled() {
@@ -506,6 +518,9 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 			}
 			if cfgp != nil {
 				defs = append(defs, cfgp.leader.Definitions()...)
+			}
+			if bkp != nil {
+				defs = append(defs, bkp.definitions()...)
 			}
 			if rbs != nil {
 				defs = append(defs, rbs.Definitions()...)
@@ -636,6 +651,10 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	}
 	if cfgp != nil {
 		cfgp.start(hd, haCalls)
+	}
+	if bkp != nil {
+		bkp.register(haCalls)
+		bkp.startResumer(bgCtx, &wg, func(ctx context.Context) bool { id, err := leaders.Get(ctx); return err == nil && id == serverHost })
 	}
 	if err := startHA(hd); err != nil {
 		cancelBG()

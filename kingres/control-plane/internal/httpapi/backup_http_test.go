@@ -21,6 +21,7 @@ type fakeBackup struct {
 	patch    string
 	created  service.CreateRepositoryRequest
 	filter   catalog.BackupFilter
+	taskFake
 }
 
 func (f *fakeBackup) off() error {

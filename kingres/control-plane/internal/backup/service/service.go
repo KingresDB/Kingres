@@ -20,6 +20,7 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/catalog"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/engine"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/jobs"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/native"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repo"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/settings"
@@ -53,6 +54,10 @@ type Service struct {
 	// ClusterID is written in the identity file of a new repository; DataDir is the data directory of kingresd, below which a directory repository must lie.
 	ClusterID func() string
 	DataDir   string
+	// Tasks starts the tasks of the operations that start one (probe, expire, run, verify); Topology says which servers there are and where the primaries run. Both are
+	// nil on a server that cannot start tasks, and the operations then answer unsupported_operation.
+	Tasks    TaskStarter
+	Topology jobs.Topology
 }
 
 // Page is a page of items and the cursor of the next one ("" when there is none).
@@ -283,7 +288,7 @@ func (s *Service) CreateRepository(ctx context.Context, req CreateRepositoryRequ
 		if err := s.Engine.RepositoryInit(ctx, eng, engine.Identity{ClusterID: s.ClusterID()}); err != nil {
 			return &ValidationError{"directory", err.Error()}
 		}
-		cfg, _ := json.Marshal(map[string]any{"directory": dir, "base": eng.Base, "warnings": warnings})
+		cfg, _ := json.Marshal(map[string]any{"directory": dir, "base": eng.Base, "warnings": warnings, "acknowledgePlainDirectory": req.AcknowledgePlainDirectory})
 		r, err := catalog.CreateRepository(ctx, c, req.Name, "directory", cfg, nil, s.ClusterID(), actor)
 		if err != nil {
 			if strings.Contains(err.Error(), "backup_repository_name") || strings.Contains(err.Error(), "23505") {

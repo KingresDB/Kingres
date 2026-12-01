@@ -207,6 +207,12 @@ var Calls = map[string]Policy{
 	"POST /ledger/read":            LeaderOnly,
 	"POST /ledger/publication/get": ToLeader,
 
+	// The backup tasks (internal-api.md, "Backup and restore"): the leader asks the server that runs a primary to probe a repository, to back it up and to say how the
+	// backup goes.
+	"POST /backup/probe":           LeaderOnly,
+	"POST /backup/instance/run":    LeaderOnly,
+	"POST /backup/instance/status": LeaderOnly,
+
 	"POST /config/state":   LeaderOnly,
 	"POST /config/apply":   LeaderOnly,
 	"POST /config/check":   LeaderOnly,
@@ -235,6 +241,7 @@ var handled = map[string]bool{
 	"POST /ledger/state/get": true, "POST /ledger/state/merge": true,
 	"POST /ledger/read": true, "POST /ledger/publication/get": true,
 	"POST /config/state": true, "POST /config/apply": true, "POST /config/check": true, "POST /config/restart": true, "GET /time": true,
+	"POST /backup/probe": true, "POST /backup/instance/run": true, "POST /backup/instance/status": true,
 }
 
 // fenceRequired are the destructive calls of the failover: they are accepted from the leader only with the fence

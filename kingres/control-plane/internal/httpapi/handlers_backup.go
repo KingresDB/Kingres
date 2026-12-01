@@ -11,13 +11,15 @@ import (
 	"net/http"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/catalog"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/jobs"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/service"
 	backupsettings "github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/settings"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
 
-// Phase 22 (contract 0.42.0): backup and restore. This file serves the operations that read the catalogue and change the settings and the repositories. The operations
-// that start a task (probeBackupRepository, expireBackups, startBackupRun) answer unsupported_operation until the tasks are built.
+// Phase 22 (contract 0.42.0): backup and restore. This file serves the operations of the Backup tag: the ones that read the catalogue and change the settings and the
+// repositories, and the three that start a task (probeBackupRepository, expireBackups, startBackupRun; the answer is 202 with the task, a dry run of the expiry is 200).
 
 // BackupService is what the handlers need of internal/backup/service; a test gives a fake.
 type BackupService interface {
@@ -31,6 +33,9 @@ type BackupService interface {
 	Lineages(ctx context.Context, limit int, cursor string) (service.Page[map[string]any], error)
 	Backups(ctx context.Context, f catalog.BackupFilter, limit int, cursor string) (service.Page[map[string]any], error)
 	Backup(ctx context.Context, id int64) (map[string]any, error)
+	StartProbe(ctx context.Context, id int64, actor string) (task.Task, error)
+	ExpireBackups(ctx context.Context, id int64, dryRun bool, actor string) (*jobs.ExpirePlan, task.Task, error)
+	StartRun(ctx context.Context, req service.RunRequest, actor string) (task.Task, error)
 }
 
 func (s *Server) backupHandlers() map[string]handlerFunc {
@@ -45,6 +50,9 @@ func (s *Server) backupHandlers() map[string]handlerFunc {
 		"listBackupLineages":     s.listBackupLineages,
 		"listBackups":            s.listBackups,
 		"getBackup":              s.getBackup,
+		"probeBackupRepository":  s.probeBackupRepository,
+		"expireBackups":          s.expireBackups,
+		"startBackupRun":         s.startBackupRun,
 	}
 }
 
@@ -58,6 +66,7 @@ func (s *Server) needBackup() (BackupService, error) {
 // backupProblem maps what the service says to a problem of the contract.
 func backupProblem(err error) error {
 	var ve *service.ValidationError
+	var xe *task.ExcludedError
 	switch {
 	case err == nil:
 		return nil
@@ -69,8 +78,18 @@ func backupProblem(err error) error {
 		return problem.New(problem.UnsupportedOp, err.Error())
 	case errors.Is(err, service.ErrOnDataDisk):
 		return problem.New(problem.RepositoryOnDataDisk, err.Error())
+	case errors.Is(err, service.ErrUnreachable):
+		return problem.New(problem.RepositoryUnreachable, err.Error())
+	case errors.Is(err, service.ErrPaused):
+		return problem.New(problem.OperationInProgress, "Backups are paused while a restore is under way.")
+	case errors.Is(err, task.ErrSubjectBusy):
+		return problem.New(problem.OperationInProgress, "Another operation on this object is still running.")
+	case errors.Is(err, jobs.ErrEngineNotRunning):
+		return problem.New(problem.ServiceUnavailable, "The task engine is not running yet.").WithRetryAfter(5)
 	case errors.Is(err, service.ErrConflict):
 		return problem.New(problem.AlreadyExists, err.Error())
+	case errors.As(err, &xe):
+		return xe.Problem()
 	case errors.As(err, &ve):
 		return problem.Validation(ve.Message, problem.FieldError{Field: ve.Field, Message: ve.Message, Code: "invalid"})
 	}
@@ -253,5 +272,70 @@ func (s *Server) getBackup(_ *call, w http.ResponseWriter, r *http.Request) erro
 		return backupProblem(err)
 	}
 	s.writeJSON(w, r, http.StatusOK, out)
+	return nil
+}
+
+func (s *Server) probeBackupRepository(c *call, w http.ResponseWriter, r *http.Request) error {
+	b, err := s.needBackup()
+	if err != nil {
+		return err
+	}
+	pp := newParams(r)
+	id := pp.pathInt64("repositoryId")
+	if p := pp.err(); p != nil {
+		return p
+	}
+	c.addDetails(map[string]any{"repositoryId": id})
+	t, err := b.StartProbe(r.Context(), id, c.session.Username)
+	if err != nil {
+		return backupProblem(err)
+	}
+	c.addDetails(map[string]any{"repositoryId": id, "taskId": t.ID})
+	s.accepted(w, r, t)
+	return nil
+}
+
+func (s *Server) expireBackups(c *call, w http.ResponseWriter, r *http.Request) error {
+	b, err := s.needBackup()
+	if err != nil {
+		return err
+	}
+	pp := newParams(r)
+	id := pp.pathInt64("repositoryId")
+	dry := pp.boolQuery("dryRun")
+	if p := pp.err(); p != nil {
+		return p
+	}
+	dryRun := dry != nil && *dry
+	c.addDetails(map[string]any{"repositoryId": id, "dryRun": dryRun})
+	plan, t, err := b.ExpireBackups(r.Context(), id, dryRun, c.session.Username)
+	if err != nil {
+		return backupProblem(err)
+	}
+	if dryRun {
+		s.writeJSON(w, r, http.StatusOK, plan)
+		return nil
+	}
+	c.addDetails(map[string]any{"repositoryId": id, "dryRun": false, "taskId": t.ID})
+	s.accepted(w, r, t)
+	return nil
+}
+
+func (s *Server) startBackupRun(c *call, w http.ResponseWriter, r *http.Request) error {
+	b, err := s.needBackup()
+	if err != nil {
+		return err
+	}
+	var req service.RunRequest
+	if err := s.bodyClosed(w, r, &req); err != nil {
+		return err
+	}
+	c.addDetails(map[string]any{"kind": req.Kind, "groups": req.Groups, "fallbackToFull": req.FallbackToFull})
+	t, err := b.StartRun(r.Context(), req, c.session.Username)
+	if err != nil {
+		return backupProblem(err)
+	}
+	c.addDetails(map[string]any{"kind": req.Kind, "groups": req.Groups, "fallbackToFull": req.FallbackToFull, "taskId": t.ID})
+	s.accepted(w, r, t)
 	return nil
 }

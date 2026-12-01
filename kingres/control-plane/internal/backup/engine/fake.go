@@ -120,7 +120,9 @@ func (f *Fake) Backup(ctx context.Context, inst InstanceRef, lin Lineage, kind B
 	if err != nil {
 		return BackupRef{}, err
 	}
-	rec := repo.BackupRecord{Lineage: lin.Ref(), Kind: string(kind), PGMajor: 18, Timeline: 1, SourceInstance: inst.ID, SourceRole: inst.Role}
+	// the LSNs are fixed and valid: a caller that records the backup in the catalogue needs values that PostgreSQL reads as pg_lsn
+	rec := repo.BackupRecord{Lineage: lin.Ref(), Kind: string(kind), PGMajor: 18, Timeline: 1, SourceInstance: inst.ID, SourceRole: inst.Role, StartLSN: "0/4000028", EndLSN: "0/4000100",
+		WALSegmentSize: 16 << 20, WALRanges: []repo.WALRange{{Timeline: 1, StartLSN: "0/4000028", EndLSN: "0/4000100"}}, Files: 1}
 	if kind == Incremental {
 		if len(recs) == 0 {
 			return BackupRef{}, Errorf(CodeNoParent, "no parent")
