@@ -284,6 +284,7 @@ elif ls "${src}"/kingres/extensions/*/source.yaml >/dev/null 2>&1; then
     ext_args=(--pg "${stage}${prefix}" --major "${pg_major}" --work "${work}/extensions" --doc-out "${info}/doc" --info "${info}" --epoch "${SOURCE_DATE_EPOCH}"
               --extbuild "${ext_bin}/extbuild")
     [ -z "${KINGRES_EXT_CACHE:-}" ] || ext_args+=(--cache "${KINGRES_EXT_CACHE}")
+    ext_args+=(--jobs "${jobs}")   # the bundled extensions compile with the jobs of the rest of the build (KINGRES_IMAGE_JOBS, KINGRES_RPM_JOBS)
     export KINGRES_FINAL_PREFIX="${prefix}" KINGRES_EXTREGISTRY_GEN="${ext_bin}/extregistry-gen"
     if [ "$(id -u)" -eq 0 ] && [ -n "${KINGRES_EXT_BUILD_USER:-}" ]; then
         # As root (the image build) the extensions are built, and their regression tests run, by an unprivileged user: the Makefiles of upstream are code, and initdb of the
@@ -307,7 +308,7 @@ elif ls "${src}"/kingres/extensions/*/source.yaml >/dev/null 2>&1; then
             KINGRES_FINAL_PREFIX="${prefix}" KINGRES_EXTREGISTRY_GEN="${ext_bin}/extregistry-gen" KINGRES_EXT_ALLOW_UNPINNED="${KINGRES_EXT_ALLOW_UNPINNED:-}" \
             bash "${src}/kingres/packaging/extensions/build-all.sh" --pg "${stage}${prefix}" --major "${pg_major}" --stage "${work}/extstage" --work "${work}/extensions" \
                 --doc-out "${work}/extout/doc" --info "${work}/extout/info" --epoch "${SOURCE_DATE_EPOCH}" --extbuild "${ext_bin}/extbuild" \
-                ${ext_user_cache:+--cache "${ext_user_cache}"} \
+                --jobs "${jobs}" ${ext_user_cache:+--cache "${ext_user_cache}"} \
             || die "the bundled extensions did not build"
         rm -rf "${work}/extcache"
         # Back as root: what the user made is read, checked against the registry and copied; the user's tree is not used afterwards.
