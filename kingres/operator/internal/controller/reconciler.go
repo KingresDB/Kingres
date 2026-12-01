@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -95,6 +96,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			return ctrl.Result{}, nil
 		}
 		if err := r.cleanup(ctx, &kc); err != nil {
+			if apierrors.IsForbidden(err) {
+				// The Role of the operator lacks a verb it needs (an old chart) or is gone with the
+				// namespace. The finalizer stays, never finishing by leaving a running cluster behind, and the
+				// event says what to do (when even the event is refused, the Role is gone: README).
+				r.event(&kc, corev1.EventTypeWarning, "CleanupForbidden", "the operator may not delete what it made: "+err.Error()+"; upgrade the operator chart, or, if the namespace is being deleted, remove the finalizer db.kingresdb.com/cleanup by hand (the claims and the Secrets are never touched)")
+			}
 			return ctrl.Result{}, err
 		}
 		patch := client.MergeFrom(kc.DeepCopy())

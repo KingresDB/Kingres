@@ -8,12 +8,14 @@ import (
 	"strings"
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
@@ -216,4 +218,48 @@ func TestIngressAskedWithoutTheRightIsAConditionOfItsOwn(t *testing.T) {
 	if l.replicas() != 3 {
 		t.Errorf("the scale-down did not finish: replicas %d", l.replicas())
 	}
+}
+
+// When the operator may not delete what it made (a chart without the verb, or the Role gone with a
+// namespace) the finalizer stays, the event says what to do, and no claim or Secret is touched.
+func TestCleanupForbiddenKeepsTheFinalizerAndSaysWhatToDo(t *testing.T) {
+	l := newLive(t, 3, 5, nil)
+	l.pods(3, true)
+	l.until(12, formed)
+	rec := record.NewFakeRecorder(10)
+	l.r.Recorder = rec
+	l.wrap(interceptor.Funcs{Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+		if _, ok := obj.(*appsv1.StatefulSet); ok {
+			return apierrors.NewForbidden(schema.GroupResource{Group: "apps", Resource: "statefulsets"}, obj.GetName(), nil)
+		}
+		return c.Delete(ctx, obj, opts...)
+	}})
+	if err := l.c.Delete(context.Background(), l.get()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.r.Reconcile(context.Background(), reqOf(l)); err == nil {
+		t.Fatalf("the forbidden delete was not reported")
+	}
+	var ev string
+	select {
+	case ev = <-rec.Events:
+	default:
+	}
+	if !strings.Contains(ev, "CleanupForbidden") || !strings.Contains(ev, "db.kingresdb.com/cleanup") {
+		t.Errorf("event %q", ev)
+	}
+	if kc := l.get(); !controllerutilHasFinalizer(kc) {
+		t.Errorf("the finalizer is gone")
+	}
+	var sec corev1.Secret
+	l.mustGet("kdb-operator", &sec)
+}
+
+func controllerutilHasFinalizer(kc *v1.KingresCluster) bool {
+	for _, f := range kc.Finalizers {
+		if f == Finalizer {
+			return true
+		}
+	}
+	return false
 }

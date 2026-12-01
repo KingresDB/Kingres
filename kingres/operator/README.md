@@ -64,3 +64,22 @@ only the number is not exact.
 rotation, kept so that a person can recover if a rotation is interrupted); delete `previous`
 when you no longer need it. The new password is first written to `next` and is never in a
 status, an event or a log.
+
+## Deleting a cluster and its namespace
+
+Delete the `KingresCluster` first, wait until it is gone, and only then the namespace:
+
+```sh
+kubectl -n db delete kingresclusters.db.kingresdb.com prod     # the finalizer removes what the operator made
+kubectl delete namespace db
+```
+
+The finalizer removes the StatefulSet (its pods go with it), the Services, the budget, the network policy, the account, the Ingress and a Certificate of cert-manager mode. It never deletes a volume claim, a Secret, the ConfigMap `<name>-ca` or the formation record: a new resource of the same name over them adopts the cluster.
+
+The operator's Role and Role binding live in the namespace of the cluster, so deleting the namespace first removes the operator's right to finish: the resource stays in `Terminating` with the finalizer `db.kingresdb.com/cleanup`, because even removing a finalizer needs the Role. Nothing can be written then, not even an event. If it happens (or the event `CleanupForbidden` says that the operator may not delete what it made, for example after a downgrade of the chart), remove the finalizer by hand; the claims and the Secrets are never touched by it:
+
+```sh
+kubectl -n db patch kingresclusters.db.kingresdb.com prod --type=merge -p '{"metadata":{"finalizers":[]}}'
+```
+
+The operator does not finish a cleanup by itself when a delete is forbidden: that would leave a running cluster that nothing manages. It keeps the finalizer and says so in an event.

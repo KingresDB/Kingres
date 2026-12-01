@@ -63,3 +63,7 @@ that `tls.mode: certManager` of a `KingresCluster` needs: `get`, `list`, `watch`
 `create`, and `update`, `patch` and `delete` only on the Certificate `<cluster>-rest` of
 each listed cluster. Without it a resource with that mode is `Blocked` and says so. The
 issuer must give a `ca.crt` in the Secret, because the servers verify each other with it.
+
+## Order of deletion
+
+The Role of the operator lives in the namespace of each cluster. Delete the `KingresCluster` first and the namespace after it; a namespace deleted first leaves the resource in `Terminating` and the finalizer `db.kingresdb.com/cleanup` has to be removed by hand. See `kingres/operator/README.md`.

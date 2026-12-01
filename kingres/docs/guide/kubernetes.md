@@ -75,6 +75,10 @@ These are procedures for you; the operator will do them.
 
 The first server holds the key of the certificate authority of the cluster. With the escrow on (the default; `initial.caKeyEscrow`), a sealed copy goes to the servers that can become the manager leader, but only once a standby of the map group is ready; until then the status of the operator says so. With the escrow off, copy `pki/ca.key` and `pki/revoked.json` off the cluster. Without the key a cluster cannot add a server or renew a certificate, and its internal TLS stops at the first expiry.
 
+## Removing a cluster
+
+With the operator, delete the `KingresCluster` first and the namespace after it: the Role that lets the operator finish lives in the namespace, so a namespace deleted first leaves the resource in `Terminating` with the finalizer `db.kingresdb.com/cleanup`. Then remove that finalizer by hand (`kubectl patch ... -p '{"metadata":{"finalizers":[]}}' --type=merge`); claims and Secrets are never touched by the operator either way. With the chart alone, `helm uninstall` leaves the claims, the Secrets and the Ingress hook; delete them with `kubectl` when the data is not wanted. The details are in `kingres/operator/README.md`.
+
 ## Limits of the first version
 
 OpenShift's restricted user numbers (the image runs as 10001), an ARM server image, an IPv6-only cluster, more than one cluster per namespace, one REST certificate per pod (the certificate is shared by the cluster's pods), volume expansion by the operator, a second volume for the WAL, and a Gateway API route for the console are not supported. The pod meets the Pod Security Standard "restricted" by design; this is not yet verified on a cluster. Managed Kubernetes services are expected to work and are not tested by the project.
