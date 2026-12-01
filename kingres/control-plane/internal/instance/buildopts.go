@@ -139,6 +139,7 @@ func (m *Manager) refilterHBA(id int) (int, error) {
 	}
 	caps := m.BuildOptions()
 	total := 0
+	removeStaleHBATemps(data) // a crash between a write and its rename must not leave a file with a password for a base backup to carry (design 4.3a A.5)
 	for _, name := range []string{"pg_hba.conf", hbaBackupName} {
 		p := filepath.Join(data, name)
 		b, err := os.ReadFile(p) //nolint:gosec // fixed names below the manager root
@@ -149,6 +150,12 @@ func (m *Manager) refilterHBA(id int) (int, error) {
 			return total, err
 		}
 		text, n := FilterHBAForBuild(string(b), caps)
+		if m.policy().LdapUnverified {
+			// fail closed at every start: the file is read as it is (no database is needed) and the ldap rules refuse until the check is verified again
+			var k int
+			text, k = RejectLdapLines(text)
+			n += k
+		}
 		if n == 0 {
 			continue
 		}

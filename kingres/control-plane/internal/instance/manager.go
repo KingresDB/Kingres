@@ -94,6 +94,9 @@ type Manager struct {
 	gate                func(id int) error
 	// runner replaces the execution of the PostgreSQL programs in a test (nil: run them).
 	runner func(ctx context.Context, prog string, args ...string) (string, error)
+	// secrets and ldapVerified are the render policy of this server (SetRenderPolicy): the secrets of its own store and the verification of the LDAP TLS.
+	secrets      SecretResolver
+	ldapVerified func() bool
 	// buildOptions replaces the reading of share/BUILD-OPTIONS in a test (nil: read the file).
 	buildOptions func() BuildOptions
 	// afterPortStep ends setStandbyPort after a step in a test, as a crash would (nil: never).
@@ -221,7 +224,7 @@ func (m *Manager) Init(ctx context.Context, s Spec) (err error) {
 		return err
 	}
 	caps := m.BuildOptions()
-	hba, err := RenderHBAForBuild(s.HBA, s.TLSRequired, NodeTrust{}, &caps)
+	hba, err := RenderHBAForBuildPolicy(s.HBA, s.TLSRequired, NodeTrust{}, &caps, m.policy())
 	if err != nil {
 		return err
 	}
@@ -606,7 +609,7 @@ func (m *Manager) WriteHBA(id int, rules []HBARule, tlsRequired bool) error {
 		return err
 	}
 	caps := m.BuildOptions()
-	text, err := RenderHBAForBuild(rules, tlsRequired, trust, &caps)
+	text, err := RenderHBAForBuildPolicy(rules, tlsRequired, trust, &caps, m.policy())
 	if err != nil {
 		return err
 	}
@@ -614,6 +617,7 @@ func (m *Manager) WriteHBA(id int, rules []HBARule, tlsRequired bool) error {
 	// its private socket by peer authentication (StandbyIdentMap). The rule must survive the rewrite of the rules that a primary gets.
 	text = withStandbyAccessRule(text, m.IsCopy(id))
 	data, _ := m.DataDir(id)
+	removeStaleHBATemps(data)
 	if !m.IsWritable(id) {
 		dropHold(data) // a standby has no hold: the rules written for it are the rules
 	}
@@ -663,15 +667,35 @@ func (m *Manager) LogDir(id int) (string, error) {
 }
 
 func writeAtomic(path string, b []byte) error {
+	// A file that can hold a secret (pg_hba.conf and its copies hold the bind password of an ldap rule): a stale temp file is removed first, never written over
+	// (its mode would stay), the new one is made with O_EXCL and 0600, written and fsynced, renamed, and the directory is fsynced (design 4.3a A.5).
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	if err := os.Remove(tmp); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // next to the file that is replaced
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(b); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
 		return err
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}
-	return nil
+	return syncDirOf(filepath.Dir(path))
 }
 
 // startBackstop is how long past the -t of pg_ctl its process may live before it is killed (pg_ctl ends itself at -t).

@@ -188,7 +188,7 @@ func hbaOptions(o *api.NetworkRuleOptions) *instance.HBAOptions {
 		return nil
 	}
 	return &instance.HBAOptions{IncludeRealm: o.IncludeRealm, KrbRealm: o.KrbRealm, Map: o.Map, Scheme: o.Scheme, Servers: o.Servers, Port: o.Port, StartTLS: o.StartTLS,
-		Prefix: o.Prefix, Suffix: o.Suffix, BaseDN: o.BaseDN, SearchAttribute: o.SearchAttribute, SearchFilter: o.SearchFilter}
+		Prefix: o.Prefix, Suffix: o.Suffix, BaseDN: o.BaseDN, SearchAttribute: o.SearchAttribute, SearchFilter: o.SearchFilter, BindDN: o.BindDN, BindPasswordRef: o.BindPasswordRef}
 }
 
 // PKIDir is the directory of the certificate authority and the server key.

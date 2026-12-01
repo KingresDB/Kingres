@@ -46,6 +46,11 @@ type NetworkRuleOptions struct {
 	BaseDN          string   `json:"baseDn,omitempty"`
 	SearchAttribute string   `json:"searchAttribute,omitempty"`
 	SearchFilter    string   `json:"searchFilter,omitempty"`
+	// BindDN and BindPasswordRef are the service account of a search and bind and the reference of its stored password; AcknowledgeClearPassword confirms that the
+	// password stands in clear text in pg_hba.conf (contract 0.41.0, phase 16).
+	BindDN                   string `json:"bindDn,omitempty"`
+	BindPasswordRef          string `json:"bindPasswordRef,omitempty"`
+	AcknowledgeClearPassword bool   `json:"acknowledgeClearPassword,omitempty"`
 }
 
 // NetworkAccess is the response of GET /settings/network-access.

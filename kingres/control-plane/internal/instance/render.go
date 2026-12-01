@@ -118,6 +118,22 @@ func RenderHBAForBuild(rules []HBARule, tlsRequired bool, nodes NodeTrust, caps 
 // ACTIVE slot of this server. A rule whose secret is missing, unreadable, of another tuple or not writable is written as a reject line for the same type, databases,
 // users and address, never with an empty or a placeholder password (design 4.3a A.2). res nil is the validation of a request: no password is written.
 func RenderHBAForBuildSecrets(rules []HBARule, tlsRequired bool, nodes NodeTrust, caps *BuildOptions, res SecretResolver) (string, error) {
+	return RenderHBAForBuildPolicy(rules, tlsRequired, nodes, caps, RenderPolicy{Secrets: res})
+}
+
+// RenderPolicy is what a server knows at render time besides the rules (phase 16, design 4.3a A.2 and A.9): the secrets of its own store, and whether the LDAP client
+// library of this server verifies the certificate of the directory. The zero value is the validation of a request: no password is written and nothing is rejected.
+type RenderPolicy struct {
+	// Secrets resolves bindPasswordRef from the ACTIVE slot of this server (nil: no password is written).
+	Secrets SecretResolver
+	// LdapUnverified makes every ldap rule a reject line: a rule that sends the password of the user (a simple bind, an anonymous search) or of the service account
+	// over a connection whose certificate is not verified is a channel without authentication. A check that could not be completed counts as unverified.
+	LdapUnverified bool
+}
+
+// RenderHBAForBuildPolicy is RenderHBAForBuildSecrets with the policy of the server.
+func RenderHBAForBuildPolicy(rules []HBARule, tlsRequired bool, nodes NodeTrust, caps *BuildOptions, pol RenderPolicy) (string, error) {
+	res := pol.Secrets
 	if err := nodes.Validate(); err != nil {
 		return "", err
 	}
@@ -134,6 +150,10 @@ func RenderHBAForBuildSecrets(rules []HBARule, tlsRequired bool, nodes NodeTrust
 	fmt.Fprintf(&sb, "local   all  all  peer map=%s\n", IdentMap)
 	for i, r := range rules {
 		line, err := renderRuleWith(r, tlsRequired, res)
+		if err == nil && pol.LdapUnverified && r.Method == "ldap" {
+			f := strings.Fields(line)
+			line = f[0] + " " + f[1] + " " + f[2] + " " + f[3] + " reject # " + RejectTLSMarker
+		}
 		if errors.Is(err, errSecretUnavailable) {
 			as := r
 			as.Method, as.Options = "reject", nil
@@ -142,7 +162,7 @@ func RenderHBAForBuildSecrets(rules []HBARule, tlsRequired bool, nodes NodeTrust
 				return "", fmt.Errorf("rule %d: %w", i+1, berr)
 			}
 			f := strings.Fields(base)
-			line, err = f[0]+" "+f[1]+" "+f[2]+" "+f[3]+" reject # kingresd: the stored bind password of this rule is not usable on this server", nil
+			line, err = f[0]+" "+f[1]+" "+f[2]+" "+f[3]+" reject # "+RejectSecretMarker, nil
 		}
 		if err != nil {
 			return "", fmt.Errorf("rule %d: %w", i+1, err)
@@ -156,6 +176,12 @@ func RenderHBAForBuildSecrets(rules []HBARule, tlsRequired bool, nodes NodeTrust
 	}
 	return sb.String(), nil
 }
+
+// The comments of the reject lines that a server writes for a rule it cannot use (the text of a line is what the next check reads).
+const (
+	RejectSecretMarker = "kingresd: the stored bind password of this rule is not usable on this server"
+	RejectTLSMarker    = "kingresd: the TLS of the directory is not verified on this server"
+)
 
 func renderRule(r HBARule, tlsRequired bool) (string, error) {
 	return renderRuleWith(r, tlsRequired, nil)
