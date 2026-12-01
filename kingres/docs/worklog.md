@@ -123,6 +123,33 @@ The independent review (2 high, 6 medium, 9 low, read only) was taken one findin
 ---
 
 
+## 2026-12-01 (branch p19-upgrade), sixteenth part: the PG 19 loop, the rig with standbys, and the tests that need it
+
+### The intermittent happy run on PG 19
+
+The rig now prints, for a run that does not end, the state, detail and steps of the task, the topology, the standby log, and the stacks of the leader (`Node.DumpGoroutines`). A loop of the happy run: PG 18 5 of 5; PG 19 15 of 15 in the second loop, 14 of 15 in the first, where the one failure was this: the run did not end in 12 minutes, the task `running` with the detail "waiting for server 127.0.0.2 (the leader, last): the standbys of group(s) 0 are not ready". The wait step reads `kingres_cp.standby` for a row of that server that is not `ready` or needs a rebuild. The rig of the happy run does not wait for the standbys that the cluster builds after its formation, so the run can start while a standby of group 0 is still being copied, and the leader's own restart can come in the middle of it. The cause of a standby that stays unready for 12 minutes was not found (the topology was not printed in that run; it is now). The wait step itself is bounded (it pauses with the reason when its timeout ends), so the run was not hung, only longer than the test's 12 minutes. Open: reproduce with the new printout; a mutant is not possible until the cause is known.
+
+The earlier "paused with no error text" was the committed-task pause: the reason is in the task's detail, not in its error, and the rig printed only the error. The engine now guarantees it anyway: a step that pauses with no text gets a reason that names the step (unit test `TestAPauseWithoutAReasonStillSaysSomething`; with the change reverted it fails).
+
+### The rig with standbys
+
+`rigOpts{standbys, before, ext}`: the cluster is formed with the standby arguments, waits for one streaming standby for every group and then until P6 passes (streaming is not yet in sync); `before` runs on the leader before the release is built (a test makes its sharded database there); `ext` is the version that the release has of an extension, merged over the versions installed in any database (P7 needs every project extension of every user database in the manifest).
+
+### The tests (PG 18 / PG 19, seconds)
+
+| Test | PG 18 | PG 19 |
+|---|---|---|
+| 14 An extension update that fails in a sharded database: P6 and P7 pass, every server is installed, the extension step pauses at the point of no return with the reason (kingres_shard, database app, the error of the script), the state stays mixed; with the script mended a resume ends it done | pass 85.2 | pass 82.3 |
+| 15 A failover during the run: the first follower (on the target) is killed with its instances and failed over, returns, the run goes on: it ends paused with the reason of the final check (its standbys are not rebuilt by the failover); nothing ends without a word | pass 153.3 | pass 144.1 |
+| 5 A hard failover of the leader's own server while the run is held before its install: the run ends failed, by a word, at the leader's install ("still waiting for its group lease after 5m0s", retryable); no install is repeated | pass 409.6 | pass 390.0 |
+| 9 The state mixed: database creation is refused with `cluster_upgrade_in_progress`; the other kinds fail on their input first (`nothing_to_rebalance`, `unsupported_operation`, an export needs TLS) or are allowed by design (`config.apply`, which only reloads: the migration lists `config.restart`) | pass 24.5 | pass 20.2 |
+
+### Open
+
+The matrix of 21/22 (the pause of writes and the stall in both durability levels) needs the measurement rig of M0, which is not in this tree. Test 15 shows that a failed-over server is not rebuilt as a standby by the run or by the failover; the run says so and pauses. The refused kinds of test 9 other than database creation need inputs that this rig does not make (a sharded database with a table to rebalance, TLS for the export).
+
+---
+
 ## 2026-12-01 (branch p19-upgrade), fifteenth part: the step hook, kills at named steps, and the third cluster run
 
 The coordinator asked for the fixtures of the failure cases (a kill at a named step, a failing extension update, a failover of group 0 at a chosen point) and the rest of the list on the lanes p191 (PostgreSQL 18) and p192 (PostgreSQL 19), the seven first-round tests once more at the new tip, and the PG-backed packages with the race detector once.
