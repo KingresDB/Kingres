@@ -280,6 +280,7 @@ func TestSetWarmupDatabaseOnNeedsAPart(t *testing.T) {
 	if we.sessions() != before {
 		t.Error("the system database was used before the gate was passed")
 	}
+	wantProblem(t, we.do(req{method: "PUT", path: path, bearer: admin, body: map[string]any{"enabled": true, "revokePublic": true}}), 409, "warmup_disabled")
 	wantProblem(t, we.do(req{method: "PUT", path: path, bearer: admin, body: map[string]any{}}), 400, "validation_failed")
 	wantProblem(t, we.do(req{method: "PUT", path: path, bearer: admin, body: map[string]any{"enabled": true, "x": 1}}), 400, "validation_failed")
 	wantProblem(t, we.do(req{method: "PUT", path: path, bearer: we.token(auth.RoleOps), body: map[string]any{"enabled": true}}), 403, "forbidden")

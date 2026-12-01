@@ -8772,6 +8772,11 @@ export interface components {
         /** @description Added in 0.40.0 (placeholder number, phase 20). */
         WarmupDatabaseRequest: {
             enabled: boolean;
+            /**
+             * @description With `enabled: true`: also take EXECUTE from PUBLIC on the functions of an existing, trusted installation of `pg_prewarm` (the one-click revoke of the page; audited with the switch). Nothing is revoked from a schema that fails the trust check.
+             * @default false
+             */
+            revokePublic?: boolean;
         };
         /** @description Added in 0.40.0 (placeholder number, phase 20). The Warm-up switch of one database and what it installed. */
         WarmupDatabase: {
@@ -8788,6 +8793,8 @@ export interface components {
                 schema: string;
                 version: string;
                 createdBySwitch: boolean;
+                /** @description For `pg_prewarm`: whether PUBLIC still has EXECUTE on its functions (a warning of the page, with the revoke); null for another extension or when it was not read. */
+                publicExecute?: boolean | null;
             }[];
             /** Format: date-time */
             changedAt: string;

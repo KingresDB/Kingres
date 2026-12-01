@@ -432,6 +432,7 @@ None.
 - `TaskKind` has `memory.run`, `memory.apply`, `warmup.install` and `wal.move`; `TaskSubject.type` has `warmup`, `memory` and `walmove`; `AlertKind` has `warmTableBelowTarget`, `warmBudgetExceeded`, `warmupFailing`, `walMoveIncomplete` and `walDirectoryUnrecognised`.
 - `AuditAction` has the audited operations above and the events `warmupKeeperPass`, `walMoveLocalRecovery`, `warmupExtensionInstalled` and `warmupExtensionRemoved`.
 - `ProblemCode` has thirty codes for Warm-up, listed in the description of the enum (`warmup_disabled` first).
+- `WarmupDatabaseRequest.revokePublic` and `WarmupDatabase.installed[].publicExecute` (the report of PUBLIC EXECUTE on the functions of `pg_prewarm` and the one-click revoke on an existing, trusted installation).
 - The exclusion code `KX012` (a placeholder, renamed at the merge) is raised by the system database when a `wal.move` meets an instance task of its server or an unfinished upgrade; the API answers it as 409 `operation_in_progress`.
 
 #### Documentation

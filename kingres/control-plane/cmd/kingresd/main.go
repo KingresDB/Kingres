@@ -325,6 +325,7 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		// Local is set whether or not the internal API is on: the steps of a task that run on this server (the preload change, the restart of an
 		// instance, the extension checks) use it, and a one-server install, which a package starts without "internal-listen", has no one else to run them.
 		opsSvc = &ops.Ops{Service: svc, Local: svc, Roles: proxy, Instances: svc.Manager(), WritableIDs: svc.WritableIDs, ServerHost: serverHost, PGPort: cfg.PGPort, Log: log, DiskFree: diskFreeOf(serverHost, cfg.DataDir), ExtAllowUnlisted: cfg.ExtensionsAllowUnlisted, Fault: faultHook}
+		opsSvc.Audit = auditFn(sink, log)
 		opsSvc.Transfer = transferConfig(cfg, checkedAuthn, auditFn(sink, log))
 		opsSvc.ExtRegistry, opsSvc.ExtTestHook = testRegistry(log)
 	}

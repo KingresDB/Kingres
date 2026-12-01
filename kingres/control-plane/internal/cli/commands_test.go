@@ -169,6 +169,7 @@ func TestBodiesAndQueries(t *testing.T) {
 		{"warmup server-set", []string{"warmup", "server-set", "10.0.0.11", "--budget-percent", "40", "--memory-ceiling-percent", "45"}, "/api/v1/warmup/servers/10.0.0.11/settings", `{"budgetPercent":40,"memoryCeilingPercent":45}`, ""},
 		{"warmup databases", []string{"warmup", "databases"}, "/api/v1/warmup/databases", "", ""},
 		{"warmup database-set", []string{"warmup", "database-set", "sales", "--enabled=true"}, "/api/v1/warmup/databases/sales", `{"enabled":true}`, ""},
+		{"warmup database-set revoke", []string{"warmup", "database-set", "sales", "--enabled=true", "--revoke-public=true"}, "/api/v1/warmup/databases/sales", `{"enabled":true,"revokePublic":true}`, ""},
 		{"warmup tables", []string{"warmup", "tables", "--state", "belowTarget"}, "/api/v1/warmup/tables?state=belowTarget", "", ""},
 		{"warmup policy show", []string{"warmup", "policy", "show", "sales/public.orders"}, "/api/v1/databases/sales/schemas/public/tables/orders/warm-policy", "", ""},
 		{"warmup policy set", []string{"warmup", "policy", "set", "sales/public.orders", "--priority", "200", "--toast=true"}, "/api/v1/databases/sales/schemas/public/tables/orders/warm-policy", `{"options":{"priority":200,"toast":true}}`, ""},

@@ -338,7 +338,7 @@ export function warmupHandlers(): Partial<Record<OperationId, Handler>> {
       const name = c.params.databaseName ?? ''
       if (!c.s.databases.some((d) => d.info.name === name))
         throw problem('not_found', 'No such database.')
-      const enabled = ((c.body ?? {}) as { enabled?: boolean }).enabled
+      const enabled = ((c.body ?? {}) as { enabled?: boolean; revokePublic?: boolean }).enabled
       if (enabled === undefined)
         throw validationFailed([{ field: '/enabled', message: 'is required', code: 'required' }])
       const now = new Date().toISOString()

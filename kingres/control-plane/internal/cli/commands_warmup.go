@@ -33,7 +33,7 @@ var warmupSpecs = []Spec{
 	{Name: "warmup databases", Short: "the databases with their Warm-up switch and what it installed", Op: "listWarmupDatabases", Paged: true, Items: "items",
 		Cols: []Col{{Head: "database", Path: "database"}, {Head: "enabled", Path: "enabled"}, {Head: "state", Path: "state"}, {Head: "reason", Path: "reason"}, {Head: "changed by", Path: "changedBy"}}},
 	{Name: "warmup database-set", Short: "switch Warm-up on (installs pg_prewarm and pg_buffercache everywhere) or off for a database (nothing is removed)", Op: "setWarmupDatabase", Async: true, Args: []ArgSpec{dbArg},
-		Flags: []FlagSpec{{Name: "enabled", Body: "enabled", Kind: "bool", Help: "true or false", Required: true}}},
+		Flags: []FlagSpec{{Name: "enabled", Body: "enabled", Kind: "bool", Help: "true or false", Required: true}, bf("revoke-public", "revokePublic", "bool", "with --enabled=true: take EXECUTE from PUBLIC on the functions of an existing, trusted installation of pg_prewarm")}},
 	{Name: "warmup tables", Short: "the warm tables with their state", Op: "listWarmTables", Paged: true, Items: "items",
 		Flags: []FlagSpec{qs("database", "database", "only this database"), qs("state", "state", "only policies in this state"), qs("binding", "binding", "ok, tableMissing or tableChanged")},
 		Cols:  []Col{{Head: "id", Path: "id"}, {Head: "database", Path: "database"}, {Head: "schema", Path: "schema"}, {Head: "table", Path: "table"}, {Head: "state", Path: "state"}, {Head: "binding", Path: "binding.state"}, {Head: "priority", Path: "options.priority"}}},
