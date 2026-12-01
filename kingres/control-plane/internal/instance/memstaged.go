@@ -203,6 +203,9 @@ func (m *Manager) RestartAdoptStaged(ctx context.Context, id int) (RestartResult
 	err := m.restart(ctx, id, func() (func(error) error, error) {
 		cur, err := m.Settings(id)
 		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil, nil // no recorded settings: nothing can be staged
+			}
 			return nil, err
 		}
 		next, ok := cur.Fold()
@@ -262,4 +265,10 @@ func memoryOverridesIn(text string) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// RolledBackError is the error that a restart reports for an instance that did not start with the staged memory values and runs again with the values
+// that were in force (the code memory_change_rolled_back of the design).
+func RolledBackError(id int) error {
+	return fmt.Errorf("memory_change_rolled_back: instance %d did not start with the staged memory values; the values in force were put back and the instance runs again", id)
 }

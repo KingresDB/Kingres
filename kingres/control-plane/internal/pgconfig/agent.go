@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -344,6 +345,15 @@ func (a *Agent) State(ctx context.Context, req StateRequest) (StateResponse, err
 								if s.PendingValue != "" {
 									info.Values[f+"/pending"] = s.PendingValue
 								}
+							}
+						}
+					}
+					// A staged memory change (phase 20) is a second source of pending settings: it waits for a restart that an administrator starts, and
+					// the restart of config.restart finds the instance by it.
+					if st, err := a.mgr().Settings(id); err == nil {
+						for _, ch := range instance.StagedChanges(st) {
+							if !slices.Contains(info.Pending, ch.Setting) {
+								info.Pending = append(info.Pending, ch.Setting)
 							}
 						}
 					}
@@ -910,9 +920,14 @@ func (a *Agent) RestartInstance(ctx context.Context, id int, ifPending bool) err
 // ran with is put back and the instance is started again, so that a value that passed every check but the host
 // cannot honour (a memory size, for instance) does not leave the server down (P13R-02).
 func (a *Agent) restartAndWait(ctx context.Context, id int) error {
-	_, _ = a.mgr().TakeRollbackMark(id) // a mark of an earlier start is not this restart's
-	if err := a.mgr().Restart(ctx, id); err != nil {
+	_, _ = a.mgr().TakeRollbackMark(id)             // a mark of an earlier start is not this restart's
+	res, err := a.mgr().RestartAdoptStaged(ctx, id) // a restart that an administrator started takes up a staged memory change (phase 20)
+	if err != nil {
 		return fmt.Errorf("instance %d did not start (the last good override file was tried as well): %w", id, err)
+	}
+	if res.RolledBack {
+		_ = a.waitBack(ctx, id)
+		return instance.RolledBackError(id)
 	}
 	// The manager starts an instance that cannot start with its override file again with the last good one (it does so for
 	// every start, also after a reboot); the mark says that it did (P13S-01).
@@ -1049,6 +1064,9 @@ func (a *Agent) restartNeeded(ctx context.Context, id int) bool {
 	var n int
 	if err := c.QueryRow(ctx, `SELECT count(*) FROM pg_catalog.pg_settings WHERE pending_restart`).Scan(&n); err != nil {
 		return true
+	}
+	if st, err := a.mgr().Settings(id); err == nil && st.Staged != nil {
+		return true // a staged memory change waits for this restart (phase 20)
 	}
 	return n > 0
 }

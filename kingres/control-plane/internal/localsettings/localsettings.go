@@ -207,6 +207,9 @@ func (m *Manager) getLocked() (api.LocalSettings, error) {
 		out.DataPaths.LogDirectory = &d
 	}
 	out.RestartRequired = m.st.RestartToken != "" && m.o.Instances.PostmasterToken(m.o.InstanceID) == m.st.RestartToken
+	if cur.Staged != nil {
+		out.RestartRequired = true // a staged memory change waits for a restart (phase 20)
+	}
 	return out, nil
 }
 
@@ -335,6 +338,16 @@ func (m *Manager) Update(body []byte) (api.LocalSettings, error) {
 	cur, err := m.o.Instances.Settings(m.o.InstanceID)
 	if err != nil {
 		return api.LocalSettings{}, fmt.Errorf("reading the managed settings: %w", err)
+	}
+	// A quota that the advice of the Warm-up page divided among the instances, or a memory change that waits for a restart, is not changed by a quota
+	// alone (phase 20, design section 13): the page offers the advice with reset, or the revert, first.
+	if p.quota != nil && *p.quota != Quota(cur) {
+		if cur.Staged != nil {
+			return api.LocalSettings{}, problem.New(problem.MemoryChangeStaged, "A memory change is staged and waits for a restart: revert it, or restart the instance, before the quota is changed.")
+		}
+		if cur.Shares() {
+			return api.LocalSettings{}, problem.New(problem.MemorySharesPresent, "The memory of the instances of this server was divided by the advice of the Warm-up page; compute the advice again with reset to remove the shares.")
+		}
 	}
 	next := cur
 	next.Extra = map[string]string{}

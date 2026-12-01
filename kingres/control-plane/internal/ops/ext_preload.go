@@ -413,8 +413,12 @@ func (b managerBackend) Restart(ctx context.Context, id int) (err error) {
 		case <-ctx.Done():
 		}
 	}
-	if err = b.m.Restart(ctx, id); err != nil {
+	res, err := b.m.RestartAdoptStaged(ctx, id) // the restart of a preload change takes up a staged memory change too (phase 20)
+	if err != nil {
 		return err
+	}
+	if res.RolledBack && b.o.Log != nil {
+		b.o.Log.Warn("preload restart: the staged memory change did not start and was rolled back; the new preload list runs", "instance", id)
 	}
 	return b.waitStreaming(ctx, id, streams)
 }

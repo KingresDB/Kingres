@@ -225,3 +225,34 @@ func TestAnswerAlwaysNamesTheOptionalDirectories(t *testing.T) {
 		t.Errorf("logDirectory = %v", got.DataPaths.LogDirectory)
 	}
 }
+
+// Phase 20: a quota alone does not change the memory of a server whose instances have shares (the advice divided it) or whose memory change is staged; the
+// answer says why and nothing is written. A staged change makes the restart required.
+func TestAQuotaAloneIsRefusedWhereTheAdviceOrAStageHoldsTheMemory(t *testing.T) {
+	fi := &fakeInst{s: instance.ManagedSettings{Port: 5433, MemoryMegabytes: 4096, MemoryShareMB: 2048}, tok: "5:1"}
+	m, _ := newManager(t, fi, t.TempDir())
+	_, err := m.Update([]byte(`{"memoryQuota":{"totalMegabytes":2048}}`))
+	var p *problem.Problem
+	if !errors.As(err, &p) || p.Code != problem.MemorySharesPresent || fi.writes != 0 {
+		t.Fatalf("shares: %v writes=%d", err, fi.writes)
+	}
+	// The same quota is not a change.
+	if _, err := m.Update([]byte(`{"memoryQuota":{"totalMegabytes":4096}}`)); err != nil {
+		t.Fatalf("an equal quota: %v", err)
+	}
+	fi.s.MemoryShareMB = 0
+	fi.s.Staged = &instance.StagedMemory{MemoryState: instance.MemoryState{MemoryMegabytes: 8192}}
+	got, gerr := m.Get()
+	if gerr != nil || !got.RestartRequired {
+		t.Fatalf("a staged change makes the restart required: %+v %v", got, gerr)
+	}
+	_, err = m.Update([]byte(`{"memoryQuota":{"totalMegabytes":2048}}`))
+	if !errors.As(err, &p) || p.Code != problem.MemoryChangeStaged || fi.writes != 0 {
+		t.Fatalf("staged: %v writes=%d", err, fi.writes)
+	}
+	// A server the phase has not touched behaves as in 0.2.0.
+	fi.s.Staged = nil
+	if _, err := m.Update([]byte(`{"memoryQuota":{"totalMegabytes":2048}}`)); err != nil || fi.writes != 1 {
+		t.Fatalf("plain server: %v writes=%d", err, fi.writes)
+	}
+}
