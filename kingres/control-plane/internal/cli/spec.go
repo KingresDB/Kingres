@@ -37,6 +37,8 @@ type ArgSpec struct {
 	Query string
 	// AlsoQuery repeats the value as this query parameter (the confirmation of a drop).
 	AlsoQuery string
+	// AlsoBody repeats the value as this dotted body member (the confirmation of an operation that wants the name typed again).
+	AlsoBody string
 	// Kind is set for the compound references.
 	Kind ArgKind
 	// Optional arguments may be left out.
@@ -49,7 +51,7 @@ type FlagSpec struct {
 	// Query is the query parameter the flag fills, or Body the dotted body member.
 	Query, Body string
 	// Kind is "string", "int", "float", "bool", "list" (comma separated or repeated),
-	// "intlist" or "json" (the value is a JSON document or @file).
+	// "intlist", "json" (the value is a JSON document or @file) or "text" (a string, or @file or @- to read it, spaces at both ends cut).
 	Kind string
 	Help string
 	// Required flags must be given.
@@ -171,6 +173,12 @@ func (f *fval) value(stdin io.Reader) (any, error) {
 			}
 		}
 		return out, nil
+	case "text":
+		raw, err := readAtFile(s, stdin)
+		if err != nil {
+			return nil, err
+		}
+		return strings.TrimSpace(string(raw)), nil
 	case "json":
 		raw, err := readAtFile(s, stdin)
 		if err != nil {
@@ -261,6 +269,9 @@ func (s Spec) request(args []string, vals map[string]*fval, data string, stdin i
 			break
 		}
 		v := args[i]
+		if a.AlsoBody != "" {
+			setPath(body, a.AlsoBody, v)
+		}
 		if a.AlsoQuery != "" {
 			req.Query.Set(a.AlsoQuery, v)
 		}

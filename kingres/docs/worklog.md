@@ -7,6 +7,22 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-01 (branch p8-ledger-int): increment 1, the kingres-cli commands of the witnesses and the epoch
+
+### What was done
+
+- **Ten commands** for the ten operations of the ledger line: `ledger witness list|add|update|remove|settings|policy` and `ledger epoch show|start|resend|abandon`. They are data specs in `internal/cli/commands.go`; the ten entries are out of `notCovered` (the coverage test would fail if one were still listed).
+- **No secret on the command line.** A witness key is the public verifier key, not a secret; `--vkey` is a new flag kind `text` that takes the text, `@FILE` or `@-` (standard input), and the value is cut of spaces at both ends. Nothing in the ten commands is a token or a password.
+- **Confirmation.** `epoch start` and `epoch abandon` take the database name as the argument and send it as the member `confirm` the contract wants (new `AlsoBody` on an argument); both ask before they act, or need `--yes` (without a terminal and without `--yes` they refuse). `witness remove` asks too. `epoch resend` has no body and does not ask (it only repeats a statement the witnesses already hold).
+- Docs: the ledger row of the command table in `cmd/kingres-cli/README.md` and a line in the CHANGELOG entry of the witnesses.
+- **`dbexport_build.go` and the `ledger_witness*` tables: no change.** The file holds the contract revision only. An export carries the tables of the user schemas of one database (`userSchemaFilter` leaves out `pg_*`, `information_schema`, `kingres` and `kingres_transfer`) and an import starts a new chain; the witness tables live in `kingres_cp` of the system database, which is not a database the export can name (an import refuses a system database name). They are cluster state, not data of a database, and after a restore of the system database the epoch procedure (design section 20 to 22) is what handles them. So they belong in no table list of the export.
+
+### How it was verified
+
+- `go test -short -count=1 ./internal/cli`: ok; 17 new request-shape rows in `TestBodiesAndQueries` (path and body of each command, the key read from standard input, the refusals for a missing key, URL, kind and reason, and the refusal without `--yes` or a terminal); `TestSpecsMatchTheContract` (method, path, body members of every spec against the contract) and `TestEveryOperationIsCoveredOrListed` pass for the ten. `go vet` clean. Mutant: the body member `confirm` of `AlsoBody` left unfilled fails 4 test cases; restored.
+- Windows host only; no WSL.
+
+---
 ## 2026-12-01 (branch p8-ledger-int): the ledger line of phase 8 integrated onto kingres-18
 
 ### What was done

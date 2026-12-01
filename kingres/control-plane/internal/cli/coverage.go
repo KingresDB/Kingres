@@ -36,8 +36,6 @@ const (
 	reasonConsole = "interactive in the console (charts, log search, helpers of the workbench); reachable with 'api call'"
 	// reasonLedgerAdmin: ledger key, anchor-target and client-key administration.
 	reasonLedgerAdmin = "ledger key, anchor-target and client-key administration: rare, structured, done with 'api call' and --data until a command is wanted"
-	// reasonLedgerWitness: the witnesses and the epoch of the aggregate log (multi-node ledger, phase 8, layer 1).
-	reasonLedgerWitness = "witnesses and epoch of the aggregate ledger log: structured bodies, done with 'api call' until the commands of the multi-node ledger (design phase8-multinode-ledger.md, sections 22 and 25) are built"
 	// reasonTable: table partitions, storage and policies.
 	reasonTableAdmin = "partition, storage and policy administration of a table: structured bodies; reachable with 'api call'"
 )
@@ -64,9 +62,6 @@ var notCovered = map[string]string{
 	"getLedgerAnchorTarget": reasonLedgerAdmin, "createLedgerBundle": reasonLedgerAdmin, "getLedgerBundle": reasonLedgerAdmin, "createLedgerSigningKey": reasonLedgerAdmin,
 	"retireLedgerSigningKey": reasonLedgerAdmin, "revokeLedgerSigningKey": reasonLedgerAdmin, "registerLedgerClientKey": reasonLedgerAdmin, "revokeLedgerClientKey": reasonLedgerAdmin,
 	"setTableSignaturePolicy": reasonLedgerAdmin, "updateLedgerSettings": reasonLedgerAdmin, "upgradeLedgerExtension": reasonLedgerAdmin, "getLedgerAggregate": reasonLedgerAdmin,
-	"listLedgerWitnesses": reasonLedgerWitness, "addLedgerWitness": reasonLedgerWitness, "updateLedgerWitness": reasonLedgerWitness, "removeLedgerWitness": reasonLedgerWitness,
-	"getLedgerWitnessPolicy": reasonLedgerWitness, "updateLedgerWitnessSettings": reasonLedgerWitness, "getLedgerAggregateEpoch": reasonLedgerWitness, "startLedgerAggregateEpoch": reasonLedgerWitness,
-	"abandonLedgerAggregateEpochStart": reasonLedgerWitness, "resendLedgerAggregateEpochClosing": reasonLedgerWitness,
 	"downloadLedgerAnchor": "streams a file (the anchor evidence); save it with 'api call downloadLedgerAnchor --out FILE'",
 	// Table administration.
 	"attachTablePartition": reasonTableAdmin, "createTablePartition": reasonTableAdmin, "detachTablePartition": reasonTableAdmin, "dropTablePartition": reasonTableAdmin,
