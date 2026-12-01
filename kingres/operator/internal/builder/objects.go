@@ -83,7 +83,7 @@ func ConsoleService(kc *v1.KingresCluster) *corev1.Service {
 	l["kingres.db/service"] = "console"
 	s := &corev1.Service{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "Service"},
-		ObjectMeta: metav1.ObjectMeta{Name: kc.Name + "-console", Namespace: kc.Namespace, Labels: l},
+		ObjectMeta: metav1.ObjectMeta{Name: kc.Name + "-console", Namespace: kc.Namespace, Labels: l, Annotations: consoleServiceAnnotations(kc)},
 		Spec: corev1.ServiceSpec{
 			Type: corev1.ServiceType(t), SessionAffinity: corev1.ServiceAffinityClientIP,
 			Selector: SelectorLabels(kc.Name), Ports: []corev1.ServicePort{port("rest", 8091)},

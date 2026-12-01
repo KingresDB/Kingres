@@ -41,13 +41,13 @@ func Ingress(kc *v1.KingresCluster) *networkingv1.Ingress {
 			ann["nginx.ingress.kubernetes.io/proxy-ssl-name"] = svc + "." + kc.Namespace + ".svc"
 		}
 	case "traefik":
-		// The ServersTransport that verifies the backend is a Traefik object; its name goes
-		// into the annotations of the resource.
-		ann["traefik.ingress.kubernetes.io/service.serversscheme"] = "https"
-		ann["traefik.ingress.kubernetes.io/service.sticky.cookie"] = "true"
-		ann["traefik.ingress.kubernetes.io/service.sticky.cookie.secure"] = "true"
+		// Nothing here: Traefik reads the scheme of the backend, the sticky cookie and the servers
+		// transport from the SERVICE (ConsoleService), not from the Ingress (found on k3d).
 	}
 	for k, v := range ing.Annotations {
+		if strings.HasPrefix(k, TraefikServicePrefix) {
+			continue // the annotations of the Service go to the Service
+		}
 		ann[k] = v
 	}
 	paths := ing.Paths
@@ -80,4 +80,28 @@ func Ingress(kc *v1.KingresCluster) *networkingv1.Ingress {
 		out.Spec.IngressClassName = &c
 	}
 	return out
+}
+
+// TraefikServicePrefix is the prefix of the annotations that Traefik reads from a Service.
+const TraefikServicePrefix = "traefik.ingress.kubernetes.io/service."
+
+// consoleServiceAnnotations are the annotations of the console Service that an Ingress controller
+// needs: for Traefik the scheme of the backend (HTTPS), the sticky cookie and, from the annotations of
+// the resource that start with TraefikServicePrefix, the servers transport. Nil for any other preset.
+func consoleServiceAnnotations(kc *v1.KingresCluster) map[string]string {
+	ing := kc.Spec.Services.Console.Ingress
+	if !ing.Enabled || ing.Preset != "traefik" {
+		return nil
+	}
+	ann := map[string]string{
+		TraefikServicePrefix + "serversscheme":        "https",
+		TraefikServicePrefix + "sticky.cookie":        "true",
+		TraefikServicePrefix + "sticky.cookie.secure": "true",
+	}
+	for k, v := range ing.Annotations {
+		if strings.HasPrefix(k, TraefikServicePrefix) {
+			ann[k] = v
+		}
+	}
+	return ann
 }

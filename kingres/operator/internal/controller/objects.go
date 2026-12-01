@@ -134,9 +134,9 @@ func specStatefulSet(o client.Object) any { return o.(*appsv1.StatefulSet).Spec.
 // the annotation existed is updated with it (it names the cluster that owns the Service).
 func specService(o client.Object) any {
 	return struct {
-		Spec    corev1.ServiceSpec
-		Cluster string
-	}{o.(*corev1.Service).Spec, o.GetAnnotations()[ClusterAnnotation]}
+		Spec        corev1.ServiceSpec
+		Annotations map[string]string
+	}{o.(*corev1.Service).Spec, o.GetAnnotations()}
 }
 func specSA(o client.Object) any { return o.GetLabels() }
 func specPDB(o client.Object) any {

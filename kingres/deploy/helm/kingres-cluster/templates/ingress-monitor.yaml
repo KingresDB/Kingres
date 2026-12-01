@@ -36,12 +36,6 @@ metadata:
     nginx.ingress.kubernetes.io/proxy-ssl-name: {{ printf "%s-console.%s.svc" $name .Release.Namespace | quote }}
     {{- end }}
     {{- else if eq $ing.preset "traefik" }}
-    traefik.ingress.kubernetes.io/service.serversscheme: "https"
-    traefik.ingress.kubernetes.io/service.sticky.cookie: "true"
-    traefik.ingress.kubernetes.io/service.sticky.cookie.secure: "true"
-    {{- if $ing.verifyBackend }}
-    traefik.ingress.kubernetes.io/service.serverstransport: {{ $ing.traefik.serversTransport | quote }}
-    {{- end }}
     {{- with $ing.traefik.middlewares }}
     traefik.ingress.kubernetes.io/router.middlewares: {{ . | quote }}
     {{- end }}

@@ -60,9 +60,23 @@ metadata:
   labels:
     {{- include "kingres.labels" . | nindent 4 }}
     kingres.db/service: console
-  {{- with .Values.service.console.annotations }}
+  {{- $ingc := .Values.ingress.console }}
+  {{- $traefik := and $ingc.enabled (eq $ingc.preset "traefik") }}
+  {{- if or $traefik .Values.service.console.annotations }}
   annotations:
+    {{- if $traefik }}
+    # Traefik reads the backend scheme, the sticky cookie and the servers transport from the SERVICE, not
+    # from the Ingress (found on k3d: with them on the Ingress it spoke plain HTTP to the pods).
+    traefik.ingress.kubernetes.io/service.serversscheme: "https"
+    traefik.ingress.kubernetes.io/service.sticky.cookie: "true"
+    traefik.ingress.kubernetes.io/service.sticky.cookie.secure: "true"
+    {{- if $ingc.verifyBackend }}
+    traefik.ingress.kubernetes.io/service.serverstransport: {{ $ingc.traefik.serversTransport | quote }}
+    {{- end }}
+    {{- end }}
+    {{- with .Values.service.console.annotations }}
     {{- toYaml . | nindent 4 }}
+    {{- end }}
   {{- end }}
 spec:
   type: {{ .Values.service.console.type }}

@@ -263,3 +263,34 @@ func controllerutilHasFinalizer(kc *v1.KingresCluster) bool {
 	}
 	return false
 }
+
+// The Traefik preset puts its annotations on the console Service, and a Service that exists is
+// updated with them (the annotations are part of what the operator hashes).
+func TestTraefikPresetAnnotatesTheExistingConsoleService(t *testing.T) {
+	l := newLive(t, 3, 5, nil)
+	l.pods(3, true)
+	l.until(12, formed)
+	var s corev1.Service
+	l.mustGet("kdb-console", &s)
+	if len(s.Annotations) != 0 && s.Annotations["traefik.ingress.kubernetes.io/service.serversscheme"] != "" {
+		t.Fatalf("setup: %v", s.Annotations)
+	}
+	kc := l.get()
+	withIngress("traefik")(kc)
+	kc.Spec.Services.Console.Ingress.Annotations = map[string]string{"traefik.ingress.kubernetes.io/service.serverstransport": "db-st@kubernetescrd"}
+	if err := l.c.Update(context.Background(), kc); err != nil {
+		t.Fatal(err)
+	}
+	l.reconcile()
+	l.mustGet("kdb-console", &s)
+	if s.Annotations["traefik.ingress.kubernetes.io/service.serversscheme"] != "https" || s.Annotations["traefik.ingress.kubernetes.io/service.serverstransport"] != "db-st@kubernetescrd" {
+		t.Errorf("service annotations %v", s.Annotations)
+	}
+	var i networkingv1.Ingress
+	l.mustGet("kdb-console", &i)
+	for k := range i.Annotations {
+		if strings.HasPrefix(k, "traefik.ingress.kubernetes.io/service.") {
+			t.Errorf("the Ingress carries %s", k)
+		}
+	}
+}

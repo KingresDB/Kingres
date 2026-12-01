@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	"sigs.k8s.io/yaml"
 
@@ -70,17 +71,54 @@ func TestIngressEqualsTheChartForNginx(t *testing.T) {
 	}
 }
 
-func TestIngressEqualsTheChartForTraefik(t *testing.T) {
-	got := Ingress(ingressCluster("traefik", map[string]string{
+func serviceFromGolden(t *testing.T, file, name string) *corev1.Service {
+	t.Helper()
+	raw, err := os.ReadFile(goldenDir + file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, doc := range strings.Split(string(raw), "\n---\n") {
+		if !strings.Contains(doc, "\nkind: Service\n") || !strings.Contains(doc, "\n  name: "+name+"\n") {
+			continue
+		}
+		var s corev1.Service
+		if err := yaml.Unmarshal([]byte(doc), &s); err != nil {
+			t.Fatal(err)
+		}
+		return &s
+	}
+	t.Fatalf("no Service %s in %s", name, file)
+	return nil
+}
+
+// Traefik reads the scheme of the backend, the sticky cookie and the servers transport from the
+// SERVICE and the middlewares from the Ingress (found on k3d: with the first three on the Ingress
+// Traefik spoke plain HTTP to the pods). Both equal the chart.
+func TestIngressAndServiceEqualTheChartForTraefik(t *testing.T) {
+	kc := ingressCluster("traefik", map[string]string{
 		"traefik.ingress.kubernetes.io/service.serverstransport": "kingres-kingres@kubernetescrd",
 		"traefik.ingress.kubernetes.io/router.middlewares":       "kingres-allow@kubernetescrd",
-	}))
+	})
+	got := Ingress(kc)
 	want := ingressFromGolden(t, "ingress-traefik.golden.yaml")
 	if !reflect.DeepEqual(got.Annotations, want.Annotations) {
-		t.Errorf("annotations\n got %v\nwant %v", got.Annotations, want.Annotations)
+		t.Errorf("ingress annotations\n got %v\nwant %v", got.Annotations, want.Annotations)
 	}
 	if !reflect.DeepEqual(got.Spec, want.Spec) {
-		t.Errorf("spec\n got %+v\nwant %+v", got.Spec, want.Spec)
+		t.Errorf("ingress spec\n got %+v\nwant %+v", got.Spec, want.Spec)
+	}
+	svc := ConsoleService(kc)
+	ws := serviceFromGolden(t, "ingress-traefik.golden.yaml", "rel-console")
+	if !reflect.DeepEqual(svc.Annotations, ws.Annotations) {
+		t.Errorf("service annotations\n got %v\nwant %v", svc.Annotations, ws.Annotations)
+	}
+	for k := range got.Annotations {
+		if strings.HasPrefix(k, TraefikServicePrefix) {
+			t.Errorf("the Ingress carries %s, which Traefik reads from the Service", k)
+		}
+	}
+	if len(ConsoleService(ingressCluster("nginx", nil)).Annotations) != 0 {
+		t.Errorf("the nginx preset puts annotations on the Service")
 	}
 }
 

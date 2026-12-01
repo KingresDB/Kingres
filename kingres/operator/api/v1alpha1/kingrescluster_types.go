@@ -289,6 +289,9 @@ type IngressSpec struct {
 	// +kubebuilder:validation:items:XValidation:rule="self != '0.0.0.0/0' && self != '::/0'",message="trustedProxyRanges may not hold 0.0.0.0/0 or ::/0"
 	// +optional
 	TrustedProxyRanges []string `json:"trustedProxyRanges,omitempty"`
+	// Annotations are added to the Ingress and win over the preset. Those that start with
+	// traefik.ingress.kubernetes.io/service. go to the console Service instead, because Traefik
+	// reads them from the Service (the servers transport of the preset traefik is one of them).
 	// +optional
 	Annotations map[string]string `json:"annotations,omitempty"`
 }

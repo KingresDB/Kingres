@@ -605,6 +605,10 @@ spec:
                           annotations:
                             additionalProperties:
                               type: string
+                            description: |-
+                              Annotations are added to the Ingress and win over the preset. Those that start with
+                              traefik.ingress.kubernetes.io/service. go to the console Service instead, because Traefik
+                              reads them from the Service (the servers transport of the preset traefik is one of them).
                             type: object
                           className:
                             type: string
