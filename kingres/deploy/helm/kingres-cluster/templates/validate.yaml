@@ -105,6 +105,20 @@ kingres/deploy/test/chart/render_test.go.
 {{- if and (not (contains ":" .)) (lt $len 8) -}}{{- fail (printf "ingress.console.trustedProxyRanges: %s is wider than /8; name the network of the controller's pods" .) -}}{{- end -}}
 {{- end -}}
 {{- end -}}
+{{- /* A person's annotations never weaken the preset (review 3, M4); the same rules as the operator (ForbiddenIngressAnnotation) */ -}}
+{{- range $key, $_ := $ing.annotations -}}
+{{- $k := lower $key -}}
+{{- $why := "" -}}
+{{- if contains "snippet" $k -}}{{- $why = "a snippet of configuration of the controller is not accepted" -}}
+{{- else if hasPrefix "nginx.ingress.kubernetes.io/proxy-ssl-" $k -}}{{- $why = "the check of the backend is the preset's (proxy-ssl-*)" -}}
+{{- else if or (eq $k "nginx.ingress.kubernetes.io/backend-protocol") (eq $k "nginx.ingress.kubernetes.io/ssl-passthrough") -}}{{- $why = "the HTTPS to the pods is the preset's" -}}
+{{- else if or (eq $k "nginx.ingress.kubernetes.io/affinity") (hasPrefix "nginx.ingress.kubernetes.io/affinity-" $k) (hasPrefix "nginx.ingress.kubernetes.io/session-cookie-" $k) -}}{{- $why = "the affinity is the preset's" -}}
+{{- else if or (eq $k "nginx.ingress.kubernetes.io/whitelist-source-range") (eq $k "nginx.ingress.kubernetes.io/allowlist-source-range") -}}{{- $why = "the restriction of the source is allowedSourceRanges" -}}
+{{- else if eq $k "traefik.ingress.kubernetes.io/router.middlewares" -}}{{- $why = "the middlewares (the restriction of the source) are the preset's" -}}
+{{- else if and (hasPrefix "traefik.ingress.kubernetes.io/service." $k) (ne $k "traefik.ingress.kubernetes.io/service.serverstransport") -}}{{- $why = "the scheme and the cookie of the backend are the preset's" -}}
+{{- end -}}
+{{- if $why -}}{{- fail (printf "ingress.console.annotations: %s is refused: %s" $key $why) -}}{{- end -}}
+{{- end -}}
 {{- if and (not .Values.networkPolicy.enabled) (not $ing.acknowledgeNoPolicy) -}}
 {{- fail "ingress.console.trustedProxyRanges without the network policy lets any pod of the namespace forge a client address; enable networkPolicy or set ingress.console.acknowledgeNoPolicy: true" -}}
 {{- end -}}

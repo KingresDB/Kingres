@@ -293,9 +293,15 @@ type IngressSpec struct {
 	// +kubebuilder:validation:items:XValidation:rule="size(self.split('/')) != 2 || int(self.split('/')[1]) >= (self.contains(':') ? 32 : 8)",message="trustedProxyRanges may not be wider than /8 (IPv4) or /32 (IPv6), and never 0.0.0.0/0 or ::/0: name the network of the controller pods"
 	// +optional
 	TrustedProxyRanges []string `json:"trustedProxyRanges,omitempty"`
-	// Annotations are added to the Ingress and win over the preset. Those that start with
-	// traefik.ingress.kubernetes.io/service. go to the console Service instead, because Traefik
-	// reads them from the Service (the servers transport of the preset traefik is one of them).
+	// Annotations are added to the Ingress; they never override the preset. Refused: a snippet of the
+	// controller (a key with "snippet"), anything that sets what the preset sets or touches the
+	// restriction of the source or the check of the backend (nginx proxy-ssl-*, backend-protocol,
+	// ssl-passthrough, affinity and session-cookie-*, whitelist-source-range, allowlist-source-range;
+	// traefik router.middlewares and every service.* but service.serverstransport). Those that start with
+	// traefik.ingress.kubernetes.io/service. go to the console Service instead, because Traefik reads them
+	// from the Service (the servers transport of the preset traefik is the one that may be given).
+	// +kubebuilder:validation:MaxProperties=32
+	// +kubebuilder:validation:XValidation:rule="self.all(k, !k.lowerAscii().contains('snippet') && !k.lowerAscii().startsWith('nginx.ingress.kubernetes.io/proxy-ssl-') && !k.lowerAscii().startsWith('nginx.ingress.kubernetes.io/session-cookie-') && !k.lowerAscii().startsWith('nginx.ingress.kubernetes.io/affinity') && !(k.lowerAscii() in ['nginx.ingress.kubernetes.io/backend-protocol', 'nginx.ingress.kubernetes.io/ssl-passthrough', 'nginx.ingress.kubernetes.io/whitelist-source-range', 'nginx.ingress.kubernetes.io/allowlist-source-range', 'traefik.ingress.kubernetes.io/router.middlewares']) && !(k.lowerAscii().startsWith('traefik.ingress.kubernetes.io/service.') && k.lowerAscii() != 'traefik.ingress.kubernetes.io/service.serverstransport'))",message="an annotation of the console Ingress may not be a snippet, may not set what the preset sets, and may not touch the check of the backend or the restriction of the source"
 	// +optional
 	Annotations map[string]string `json:"annotations,omitempty"`
 }

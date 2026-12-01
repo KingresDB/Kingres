@@ -20,7 +20,7 @@ func CABundleName(kc *v1.KingresCluster) string { return kc.Name + "-ca-bundle" 
 // The operator makes it only after the formation is complete: until then the servers
 // are uninitialized with remote setup allowed, and the token-guarded setup calls must
 // not be reachable through it. Annotations of a preset are the ones the chart writes;
-// the person's own annotations come last and win.
+// the person's own annotations are added and never override the preset (Validate refuses a key of the preset first).
 func Ingress(kc *v1.KingresCluster) *networkingv1.Ingress {
 	ing := kc.Spec.Services.Console.Ingress
 	if !ing.Enabled {
@@ -47,6 +47,9 @@ func Ingress(kc *v1.KingresCluster) *networkingv1.Ingress {
 	for k, v := range ing.Annotations {
 		if strings.HasPrefix(k, TraefikServicePrefix) {
 			continue // the annotations of the Service go to the Service
+		}
+		if _, preset := ann[k]; preset {
+			continue // the preset wins (Validate refuses such a key; this is the second line)
 		}
 		ann[k] = v
 	}

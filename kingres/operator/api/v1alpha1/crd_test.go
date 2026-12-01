@@ -229,6 +229,18 @@ func TestCRDRules(t *testing.T) {
 		{"ingress with a v6 proxy range wider than /32", minimal, func(m map[string]any) {
 			spec(m)["services"] = map[string]any{"console": map[string]any{"ingress": map[string]any{"enabled": true, "allowedSourceRanges": []any{"192.0.2.0/24"}, "trustedProxyRanges": []any{"fd00::/16"}}}}
 		}, "wider than /8"},
+		{"ingress annotation: a snippet", minimal, func(m map[string]any) {
+			spec(m)["services"] = map[string]any{"console": map[string]any{"ingress": map[string]any{"enabled": true, "allowedSourceRanges": []any{"192.0.2.0/24"}, "trustedProxyRanges": []any{"10.0.0.0/8"}, "annotations": map[string]any{"nginx.ingress.kubernetes.io/configuration-snippet": "x"}}}}
+		}, "snippet"},
+		{"ingress annotation: the check of the backend off", minimal, func(m map[string]any) {
+			spec(m)["services"] = map[string]any{"console": map[string]any{"ingress": map[string]any{"enabled": true, "allowedSourceRanges": []any{"192.0.2.0/24"}, "trustedProxyRanges": []any{"10.0.0.0/8"}, "annotations": map[string]any{"nginx.ingress.kubernetes.io/proxy-ssl-verify": "off"}}}}
+		}, "snippet"},
+		{"ingress annotation: the source restriction", minimal, func(m map[string]any) {
+			spec(m)["services"] = map[string]any{"console": map[string]any{"ingress": map[string]any{"enabled": true, "allowedSourceRanges": []any{"192.0.2.0/24"}, "trustedProxyRanges": []any{"10.0.0.0/8"}, "annotations": map[string]any{"traefik.ingress.kubernetes.io/router.middlewares": "x@kubernetescrd"}}}}
+		}, "snippet"},
+		{"ingress annotation: an ordinary one", minimal, func(m map[string]any) {
+			spec(m)["services"] = map[string]any{"console": map[string]any{"ingress": map[string]any{"enabled": true, "allowedSourceRanges": []any{"192.0.2.0/24"}, "trustedProxyRanges": []any{"10.0.0.0/8"}, "annotations": map[string]any{"cert-manager.io/cluster-issuer": "x", "traefik.ingress.kubernetes.io/service.serverstransport": "t@kubernetescrd"}}}}
+		}, ""},
 		{"ingress complete", minimal, func(m map[string]any) {
 			spec(m)["services"] = map[string]any{"console": map[string]any{"ingress": map[string]any{"enabled": true, "allowedSourceRanges": []any{"192.0.2.0/24"}, "trustedProxyRanges": []any{"10.0.0.0/8"}}}}
 		}, ""},

@@ -170,3 +170,37 @@ func TestServerID(t *testing.T) {
 		t.Errorf("%s", got)
 	}
 }
+
+func TestIngressAnnotationsMayNotWeakenThePreset(t *testing.T) {
+	refused := map[string]string{
+		"nginx.ingress.kubernetes.io/configuration-snippet":   "snippet",
+		"nginx.ingress.kubernetes.io/server-snippet":          "snippet",
+		"nginx.ingress.kubernetes.io/auth-snippet":            "snippet",
+		"nginx.ingress.kubernetes.io/Some-Snippet-X":          "snippet",
+		"example.com/my-snippet":                              "snippet",
+		"nginx.ingress.kubernetes.io/proxy-ssl-verify":        "backend",
+		"nginx.ingress.kubernetes.io/proxy-ssl-secret":        "backend",
+		"nginx.ingress.kubernetes.io/backend-protocol":        "HTTPS",
+		"nginx.ingress.kubernetes.io/ssl-passthrough":         "HTTPS",
+		"nginx.ingress.kubernetes.io/whitelist-source-range":  "source",
+		"nginx.ingress.kubernetes.io/allowlist-source-range":  "source",
+		"nginx.ingress.kubernetes.io/affinity":                "affinity",
+		"nginx.ingress.kubernetes.io/session-cookie-secure":   "affinity",
+		"traefik.ingress.kubernetes.io/router.middlewares":    "middlewares",
+		"traefik.ingress.kubernetes.io/service.serversscheme": "scheme",
+		"traefik.ingress.kubernetes.io/service.sticky.cookie": "scheme",
+	}
+	for k := range refused {
+		kc := valid()
+		kc.Spec.Services.Console.Ingress = IngressSpec{Enabled: true, ClassName: "x", Host: "h", TLSSecretName: "s", AllowedSourceRanges: []string{"192.0.2.0/24"}, TrustedProxyRanges: []string{"10.0.0.0/8"}, Annotations: map[string]string{k: "x"}}
+		kc.Spec.NetworkPolicy.Enabled = true
+		if p := kc.Validate(nil); len(p) == 0 || !strings.Contains(Summary(p), "refused") {
+			t.Errorf("%s: %v", k, p)
+		}
+	}
+	for _, k := range []string{"traefik.ingress.kubernetes.io/service.serverstransport", "external-dns.alpha.kubernetes.io/hostname", "nginx.ingress.kubernetes.io/proxy-body-size", "cert-manager.io/cluster-issuer"} {
+		if why := ForbiddenIngressAnnotation(k); why != "" {
+			t.Errorf("%s refused: %s", k, why)
+		}
+	}
+}

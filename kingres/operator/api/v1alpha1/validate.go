@@ -146,6 +146,11 @@ func (c *KingresCluster) Validate(old *KingresClusterSpec) []string {
 			}
 		}
 	}
+	for k := range ing.Annotations {
+		if why := ForbiddenIngressAnnotation(k); why != "" {
+			add("services.console.ingress.annotations: %s is refused: %s", k, why)
+		}
+	}
 	if len(ing.TrustedProxyRanges) > 16 {
 		add("trustedProxyRanges has more than 16 entries")
 	}

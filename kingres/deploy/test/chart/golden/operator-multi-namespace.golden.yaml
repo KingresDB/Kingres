@@ -624,10 +624,30 @@ spec:
                             additionalProperties:
                               type: string
                             description: |-
-                              Annotations are added to the Ingress and win over the preset. Those that start with
-                              traefik.ingress.kubernetes.io/service. go to the console Service instead, because Traefik
-                              reads them from the Service (the servers transport of the preset traefik is one of them).
+                              Annotations are added to the Ingress; they never override the preset. Refused: a snippet of the
+                              controller (a key with "snippet"), anything that sets what the preset sets or touches the
+                              restriction of the source or the check of the backend (nginx proxy-ssl-*, backend-protocol,
+                              ssl-passthrough, affinity and session-cookie-*, whitelist-source-range, allowlist-source-range;
+                              traefik router.middlewares and every service.* but service.serverstransport). Those that start with
+                              traefik.ingress.kubernetes.io/service. go to the console Service instead, because Traefik reads them
+                              from the Service (the servers transport of the preset traefik is the one that may be given).
+                            maxProperties: 32
                             type: object
+                            x-kubernetes-validations:
+                            - message: an annotation of the console Ingress may not
+                                be a snippet, may not set what the preset sets, and
+                                may not touch the check of the backend or the restriction
+                                of the source
+                              rule: self.all(k, !k.lowerAscii().contains('snippet')
+                                && !k.lowerAscii().startsWith('nginx.ingress.kubernetes.io/proxy-ssl-')
+                                && !k.lowerAscii().startsWith('nginx.ingress.kubernetes.io/session-cookie-')
+                                && !k.lowerAscii().startsWith('nginx.ingress.kubernetes.io/affinity')
+                                && !(k.lowerAscii() in ['nginx.ingress.kubernetes.io/backend-protocol',
+                                'nginx.ingress.kubernetes.io/ssl-passthrough', 'nginx.ingress.kubernetes.io/whitelist-source-range',
+                                'nginx.ingress.kubernetes.io/allowlist-source-range',
+                                'traefik.ingress.kubernetes.io/router.middlewares'])
+                                && !(k.lowerAscii().startsWith('traefik.ingress.kubernetes.io/service.')
+                                && k.lowerAscii() != 'traefik.ingress.kubernetes.io/service.serverstransport'))
                           className:
                             type: string
                           enabled:

@@ -131,8 +131,8 @@ func TestIngressOffAndGenericAndOverride(t *testing.T) {
 		t.Errorf("the generic preset adds %v", g.Annotations)
 	}
 	o := Ingress(ingressCluster("nginx", map[string]string{"nginx.ingress.kubernetes.io/affinity": "none"}))
-	if o.Annotations["nginx.ingress.kubernetes.io/affinity"] != "none" {
-		t.Errorf("the person's annotation does not win")
+	if o.Annotations["nginx.ingress.kubernetes.io/affinity"] != "cookie" {
+		t.Errorf("a person's annotation overrode the preset")
 	}
 	kc := ingressCluster("generic", nil)
 	kc.Spec.Services.Console.Ingress.Paths = nil
