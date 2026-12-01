@@ -44,7 +44,21 @@ var specs = []Spec{
 	{Name: "cluster topology", Short: "shard groups, their primaries and standbys, and the replication lag", Op: "getReplicationTopology", Items: "groups",
 		Cols: []Col{{Head: "group", Path: "id"}, {Head: "map", Path: "isMapGroup"}, {Head: "primary", Path: "primary.serverId"}, {Head: "standbys", Path: "standbys", Fmt: "count"}, {Head: "health", Path: "health"}, {Head: "preferred primary", Path: "preferredPrimaryServerId"}}},
 	{Name: "cluster settings", Short: "cluster-wide settings (replica count, automatic failover ...)", Op: "getClusterSettings"},
-
+	{Name: "settings clone-snapshot show", Short: "the settings of clone and snapshot: the three switches (off until turned on) and every limit", Op: "getCloneSnapshotSettings"},
+	{Name: "settings clone-snapshot set", Short: "change the settings of clone and snapshot (a change applies to the next task)", Op: "updateCloneSnapshotSettings", SendBody: true,
+		Long: "Only the flags that are given are sent; the others stay as they are. A value outside its range is refused with every wrong field named.\n" +
+			"The three parts are off until switched on: --clone, --database-snapshots and --table-snapshots (use --clone=false to switch one off again).",
+		Flags: []FlagSpec{bf("clone", "clone.enabled", "bool", "switch the clone of a database on or off"), bf("clone-strategy", "clone.strategy", "string", "auto, fileCopy or walLog"),
+			bf("clone-file-copy-method", "clone.fileCopyMethod", "string", "auto, clone or copy"), bf("clone-wal-log-below-bytes", "clone.walLogBelowBytes", "int", "with auto, an instance that cannot share blocks uses WAL_LOG below this size (0 to 1 TiB)"),
+			bf("clone-require-shared-blocks", "clone.requireSharedBlocks", "bool", "refuse a clone or snapshot that would copy rather than share blocks"),
+			bf("clone-max-closed-seconds", "clone.maxClosedSeconds", "int", "the longest the source stays closed, 30 to 86400"), bf("clone-quiet-seconds", "clone.quietSeconds", "int", "how long the closure waits for the last sessions, 5 to 600"),
+			bf("clone-free-space-percent", "clone.freeSpacePercent", "int", "free space that must remain after the worst-case copy, 5 to 50"),
+			bf("clone-max-standby-replay-seconds", "clone.maxStandbyReplaySeconds", "int", "the longest a standby may replay a copy, 5 to 3600"), bf("clone-template-max-bytes", "clone.templateMaxBytes", "int", "the largest source of a structure-only clone, 0 refuses all"),
+			bf("database-snapshots", "databaseSnapshots.enabled", "bool", "switch the snapshots of a database on or off"), bf("database-snapshots-max-per-database", "databaseSnapshots.maxPerDatabase", "int", "1 to 50"),
+			bf("database-snapshots-max-bytes-percent", "databaseSnapshots.maxBytesPercent", "int", "share of the fullest data disk that snapshots may hold, 5 to 80"), bf("database-snapshots-expire-after-days", "databaseSnapshots.expireAfterDays", "int", "expiry of a manual snapshot, 0 is never"),
+			bf("table-snapshots", "tableSnapshots.enabled", "bool", "switch the snapshots of a table on or off"), bf("table-snapshots-max-per-table", "tableSnapshots.maxPerTable", "int", "1 to 20"), bf("table-snapshots-max-bytes", "tableSnapshots.maxBytes", "int", "the largest table that may be snapshotted, 1 MiB to 100 TiB"),
+			bf("table-snapshots-lock-wait-seconds", "tableSnapshots.lockWaitSeconds", "int", "how long a snapshot or going back retries for its locks, 1 to 600"), bf("table-snapshots-max-lock-hold-seconds", "tableSnapshots.maxLockHoldSeconds", "int", "the longest a going back holds the table locked, 5 to 7200"),
+			bf("table-snapshots-max-copy-seconds", "tableSnapshots.maxCopySeconds", "int", "the longest the read session of a snapshot stays open, 30 to 86400")}},
 	// Servers.
 	{Name: "server list", Short: "the servers of the cluster", Op: "listServers", Cols: serverCols,
 		Flags: []FlagSpec{qs("status", "status", "only servers in this state (live, suspect, draining, dead ...)"), qs("group", "serverGroup", "only servers of this server group")}},

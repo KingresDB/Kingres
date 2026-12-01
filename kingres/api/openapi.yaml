@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: KingresDB Management API
-  version: 0.37.0
+  version: 0.43.0
   summary: REST API of the KingresDB management panel, CLI and manager.
   description: |
     The single REST API served by `kingresd` on every KingresDB server. The web panel
@@ -3792,6 +3792,51 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+
+  /settings/clone-snapshot:
+    get:
+      operationId: getCloneSnapshotSettings
+      summary: Get the settings of clone and snapshot
+      description: |
+        Added in 0.43.0 (phase 23). The three switches (`clone.enabled`, `databaseSnapshots.enabled`, `tableSnapshots.enabled`, all **off** until an administrator turns them on) and every limit of clone, database snapshots and table snapshots, with the value in force. The ranges and the defaults are in the schema. A document that was never changed answers the defaults.
+      tags: [Settings]
+      x-required-role: kingres_readonly
+      responses:
+        '200':
+          description: The settings.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CloneSnapshotSettings' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+    put:
+      operationId: updateCloneSnapshotSettings
+      summary: Change the settings of clone and snapshot
+      description: |
+        Added in 0.43.0 (phase 23). Every member of every group is optional; a member that is absent is left as it is, and at least one group is required. A member that is not in the schema is 400 `validation_failed`. Every value is checked against its range, and every refused field is reported in one answer (`errors`, a JSON pointer per field). The answer is the settings after the change.
+        A change applies to the **next** clone, snapshot or going back; a task that is running keeps the values it read when it started. Turning a part off does not touch what exists: the snapshots stay, may be listed and deleted, and a clone that exists stays a database. Nothing is restarted or reloaded.
+      tags: [Settings]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CloneSnapshotSettingsUpdate' }
+      responses:
+        '200':
+          description: The settings after the change.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CloneSnapshotSettings' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
@@ -13110,6 +13155,86 @@ components:
         - setPreloadLibraries
         - checkPreloadLibraries
         - planPreloadLibraries
+        - updateCloneSnapshotSettings
+    CloneSnapshotSettings:
+      type: object
+      description: |
+        Added in 0.43.0 (phase 23). The settings of clone and snapshot, three groups. Every part is **off** by default (`clone.enabled`, `databaseSnapshots.enabled`, `tableSnapshots.enabled`). A change applies to the next task. Every default is provisional until the measurements of the phase.
+      required: [clone, databaseSnapshots, tableSnapshots]
+      properties:
+        clone:
+          type: object
+          description: Clone of a database, with its data or as a structure.
+          required: [enabled, strategy, fileCopyMethod, walLogBelowBytes, requireSharedBlocks, maxClosedSeconds, quietSeconds, freeSpacePercent, maxStandbyReplaySeconds, templateMaxBytes]
+          properties:
+            enabled: { type: boolean, default: false, description: Switch of the part (clone of a database). }
+            strategy: { type: string, enum: [auto, fileCopy, walLog], default: auto, description: 'How an instance copies: `auto` chooses per instance from the probe of its file system.' }
+            fileCopyMethod: { type: string, enum: [auto, clone, copy], default: auto, description: 'The `file_copy_method` of the copy session; `auto` is `clone` where the probe says blocks can be shared.' }
+            walLogBelowBytes: { type: integer, format: int64, minimum: 0, maximum: 1099511627776, default: 2147483648, description: 'With `auto`, an instance that would not share blocks uses `WAL_LOG` below this share of the database, else `FILE_COPY`.' }
+            requireSharedBlocks: { type: boolean, default: false, description: When true a clone or snapshot that would copy rather than share blocks on some instance is refused. }
+            maxClosedSeconds: { type: integer, minimum: 30, maximum: 86400, default: 1800, description: The longest the source may stay closed; the copy is cancelled over it and the source is reopened. }
+            quietSeconds: { type: integer, minimum: 5, maximum: 600, default: 60, description: How long the closure waits for in-doubt transactions and the last sessions and workers. }
+            freeSpacePercent: { type: integer, minimum: 5, maximum: 50, default: 15, description: The free space, in percent of the data disk, that must remain on every server after the worst-case copy. }
+            maxStandbyReplaySeconds: { type: integer, minimum: 5, maximum: 3600, default: 60, description: The longest a standby may be estimated to replay a copy. }
+            templateMaxBytes: { type: integer, format: int64, minimum: 0, maximum: 109951162777600, default: 10737418240, description: 'The largest source that a structure-only clone accepts. 0 refuses every structure-only clone.' }
+        databaseSnapshots:
+          type: object
+          description: Snapshots of a database.
+          required: [enabled, maxPerDatabase, maxBytesPercent, expireAfterDays]
+          properties:
+            enabled: { type: boolean, default: false, description: Switch of the part (snapshots of a database and going back to one). }
+            maxPerDatabase: { type: integer, minimum: 1, maximum: 50, default: 5, description: Snapshots of one database, the ones made before a going back included. }
+            maxBytesPercent: { type: integer, minimum: 5, maximum: 80, default: 30, description: The share of the data disk of the fullest server that all snapshots may hold, worst case. }
+            expireAfterDays: { type: integer, minimum: 0, maximum: 3650, default: 0, description: Expiry of a manual snapshot in days; 0 is never. A snapshot made before a going back never expires from this setting. }
+        tableSnapshots:
+          type: object
+          description: Snapshots of a table.
+          required: [enabled, maxPerTable, maxBytes, lockWaitSeconds, maxLockHoldSeconds, maxCopySeconds]
+          properties:
+            enabled: { type: boolean, default: false, description: Switch of the part (snapshots of a table and going back to one). }
+            maxPerTable: { type: integer, minimum: 1, maximum: 20, default: 3 }
+            maxBytes: { type: integer, format: int64, minimum: 1048576, maximum: 109951162777600, default: 53687091200, description: The largest table that may be snapshotted or reloaded. }
+            lockWaitSeconds: { type: integer, minimum: 1, maximum: 600, default: 30, description: The longest a snapshot or a going back keeps retrying for its locks. }
+            maxLockHoldSeconds: { type: integer, minimum: 5, maximum: 7200, default: 600, description: The longest a going back holds the table locked. }
+            maxCopySeconds: { type: integer, minimum: 30, maximum: 86400, default: 3600, description: The longest the read session of a snapshot may stay open. }
+    CloneSnapshotSettingsUpdate:
+      type: object
+      description: Added in 0.43.0. A change of the settings; every member is optional and at least one group is required. A member that is not listed is refused.
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        clone:
+          type: object
+          additionalProperties: false
+          properties:
+            enabled: { type: boolean }
+            strategy: { type: string, enum: [auto, fileCopy, walLog] }
+            fileCopyMethod: { type: string, enum: [auto, clone, copy] }
+            walLogBelowBytes: { type: integer, format: int64, minimum: 0, maximum: 1099511627776 }
+            requireSharedBlocks: { type: boolean }
+            maxClosedSeconds: { type: integer, minimum: 30, maximum: 86400 }
+            quietSeconds: { type: integer, minimum: 5, maximum: 600 }
+            freeSpacePercent: { type: integer, minimum: 5, maximum: 50 }
+            maxStandbyReplaySeconds: { type: integer, minimum: 5, maximum: 3600 }
+            templateMaxBytes: { type: integer, format: int64, minimum: 0, maximum: 109951162777600 }
+        databaseSnapshots:
+          type: object
+          additionalProperties: false
+          properties:
+            enabled: { type: boolean }
+            maxPerDatabase: { type: integer, minimum: 1, maximum: 50 }
+            maxBytesPercent: { type: integer, minimum: 5, maximum: 80 }
+            expireAfterDays: { type: integer, minimum: 0, maximum: 3650 }
+        tableSnapshots:
+          type: object
+          additionalProperties: false
+          properties:
+            enabled: { type: boolean }
+            maxPerTable: { type: integer, minimum: 1, maximum: 20 }
+            maxBytes: { type: integer, format: int64, minimum: 1048576, maximum: 109951162777600 }
+            lockWaitSeconds: { type: integer, minimum: 1, maximum: 600 }
+            maxLockHoldSeconds: { type: integer, minimum: 5, maximum: 7200 }
+            maxCopySeconds: { type: integer, minimum: 30, maximum: 86400 }
     CaEscrowStatus:
       type: object
       description: The escrow of the key of the cluster certificate authority (0.26.0).

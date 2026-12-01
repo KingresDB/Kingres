@@ -211,3 +211,24 @@ func TestStoreLoadsAndSavesTheDocument(t *testing.T) {
 		t.Fatal("a document that cannot be read was accepted")
 	}
 }
+
+// The audit event of a change names every setting that differs, with the old and the new value, and nothing else.
+func TestChangesNamesOnlyWhatDiffers(t *testing.T) {
+	before := clonesnap.Default()
+	if got := clonesnap.Changes(before, before); len(got) != 0 {
+		t.Fatalf("no change gave %v", got)
+	}
+	after := before
+	after.Clone.Enabled = true
+	after.TableSnapshots.MaxPerTable = 9
+	got := clonesnap.Changes(before, after)
+	if len(got) != 2 {
+		t.Fatalf("two settings changed, got %v", got)
+	}
+	if c := got["clone.enabled"]; c.Old != false || c.New != true {
+		t.Errorf("clone.enabled: %+v", c)
+	}
+	if c := got["tableSnapshots.maxPerTable"]; c.Old != float64(3) || c.New != float64(9) {
+		t.Errorf("tableSnapshots.maxPerTable: %+v", c)
+	}
+}

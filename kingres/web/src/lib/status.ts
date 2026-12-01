@@ -468,6 +468,7 @@ export const AUDIT_ACTION_LABEL: Record<AuditAction, string> = {
   applyGrantTemplate: 'Apply a grant template',
   replaceNetworkAccess: 'Replace the network rules',
   updateClusterSettings: 'Change the cluster settings',
+  updateCloneSnapshotSettings: 'Change the clone and snapshot settings',
   generateLedgerDigest: 'Generate a ledger digest',
   startLedgerVerification: 'Start a ledger verification',
   updateLedgerPublicationAudit: 'Change the audit of the ledger publication',

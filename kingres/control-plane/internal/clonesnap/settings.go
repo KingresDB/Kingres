@@ -214,6 +214,41 @@ type TableSnapshotsUpdate struct {
 	MaxCopySeconds     *int   `json:"maxCopySeconds,omitempty"`
 }
 
+// Empty tells that the update names no group.
+func (u Update) Empty() bool {
+	return u.Clone == nil && u.DatabaseSnapshots == nil && u.TableSnapshots == nil
+}
+
+// Change is the old and the new value of one setting.
+type Change struct {
+	Old any `json:"old"`
+	New any `json:"new"`
+}
+
+// Changes lists the settings whose value differs, by name ("clone.enabled"), for the audit event of a change. The settings hold no secret.
+func Changes(before, after Settings) map[string]Change {
+	flat := func(s Settings) map[string]any {
+		b, _ := json.Marshal(s)
+		var m map[string]map[string]any
+		_ = json.Unmarshal(b, &m)
+		out := map[string]any{}
+		for g, members := range m {
+			for k, v := range members {
+				out[g+"."+k] = v
+			}
+		}
+		return out
+	}
+	b, a := flat(before), flat(after)
+	out := map[string]Change{}
+	for k, nv := range a {
+		if ov := b[k]; ov != nv {
+			out[k] = Change{Old: ov, New: nv}
+		}
+	}
+	return out
+}
+
 // ParseUpdate decodes a request body strictly: unknown fields, trailing data and an empty update are refused.
 func ParseUpdate(body []byte) (Update, error) {
 	var u Update
@@ -225,7 +260,7 @@ func ParseUpdate(body []byte) (Update, error) {
 	if dec.More() {
 		return Update{}, errors.New("unexpected data after the settings")
 	}
-	if u.Clone == nil && u.DatabaseSnapshots == nil && u.TableSnapshots == nil {
+	if u.Empty() {
 		return Update{}, errors.New("at least one group (clone, databaseSnapshots, tableSnapshots) is required")
 	}
 	return u, nil

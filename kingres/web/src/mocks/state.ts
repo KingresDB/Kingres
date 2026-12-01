@@ -363,6 +363,8 @@ export interface MockState {
   analytics?: AnalyticsState
   /** Phase 15 (0.35.0): installed extensions, dependents and the preload list; see mocks/extensions.ts. */
   extensions?: ExtensionsState
+  /** Phase 23 (0.43.0): the settings of clone and snapshot, created with the defaults (all three parts off) at the first read; see mocks/clonesnap.ts. */
+  cloneSnapshot?: components['schemas']['CloneSnapshotSettings']
   tasks: TaskRec[]
   nextTaskId: number
   roles: Role[]

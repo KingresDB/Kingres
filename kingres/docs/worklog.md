@@ -7,6 +7,42 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-01 (branch p23-impl): phase 23, the settings operations (`GET` and `PUT /settings/clone-snapshot`)
+
+Not landed; the branch waits for the release gate and for phase 22 (see the part below). This part is the first operation of the REST contract of phase 23 (design section 17.1, section 27 step 3 and the first line of the build order of the second increment).
+
+### What was done
+
+- **Contract first**: `kingres/api/openapi.yaml` is revision **0.43.0** (the placeholder of the integration plan for phase 23) with `getCloneSnapshotSettings` (`kingres_readonly`) and `updateCloneSnapshotSettings` (`kingres_admin`), the schemas `CloneSnapshotSettings` and `CloneSnapshotSettingsUpdate` (closed, every member optional, ranges as in design section 6) and the audit action `updateCloneSnapshotSettings`. `api/README.md` has the changelog section `0.43.0` (2 operations added, 201 operations, 160 paths) and `check-contract.mjs` follows. The generated files (`internal/contract/operations_gen.go`, `web/src/api/schema.d.ts`, `operations.generated.ts`) were regenerated with the repository generators.
+- **Control plane**: `ops.CloneSnapshotSettings` and `ops.UpdateCloneSnapshotSettings` (`internal/ops/clonesnap_settings.go`) read and write the document of package `clonesnap` in one transaction of the system database; the change takes an advisory lock of its own, lays the update over the stored document, checks the whole result and stores nothing when one field is refused. The HTTP handlers (`internal/httpapi/handlers_clonesnap.go`) use a service interface (`Deps.CloneSnapshot`), the read is answered by the leader (`leaderBoundReads`) and the audit event of a change carries `changed`: the old and the new value of each setting that differs (`clonesnap.Changes`). `ContractRevision` of the archives is 0.43.0.
+- **kingres-cli**: `settings clone-snapshot show` and `settings clone-snapshot set` with one flag for every setting (only the flags that are given are sent).
+- **Console**: the typed endpoints, the audit label, and the mock API (`web/src/mocks/clonesnap.ts`: defaults with the three parts off, partial update, every refused field at once, nothing stored on a refusal). The Settings page section "Clone and snapshots" (design section 20) is not built yet.
+- **Counts that follow the contract** were updated together: the operation count of `httpapi/contract_test.go` (201), the table of `control-plane/README.md` (201 of 201 real), `web/tests/contract-0-4.test.ts` and `ledger-0-11.test.ts`.
+
+### How it was verified
+
+- `go test` of `./internal/httpapi`, `./internal/cli`, `./internal/clonesnap`, `./internal/contract` and `./cmd/kingresd` on the Windows host: all ok. `internal/cli` has the new command in its table test and in the coverage test; `internal/httpapi` has `TestCloneSnapshotSettingsMatchTheContractAndTheRoles` (the answers validate against the contract, the roles, the leader, the closed body, the audit text) and `TestCloneSnapshotSettingsProblemsPassThroughAndAServerWithoutOpsAnswersUnsupported`.
+- PostgreSQL-backed: `TestIntegrationCloneSnapshotSettings` (defaults with every part off, a partial change, a refused change that stores nothing and names two fields, two changes at once that both stay) passes on PG18 and on PG19 against the private installs (ports 58000 and 58100 ranges).
+- Web: `vitest` file `clonesnap-settings-0-43.test.ts` (6 tests) and the contract guards pass; `vue-tsc`, eslint and prettier are clean on the touched files.
+- Mutants, all killed: the handler without the empty-update check (the HTTP test fails: 200 for `{}`); the audit event without the changed settings (the HTTP test fails); the validation skipped in `ops` (the PostgreSQL test fails on PG18: the refused change was stored).
+
+### Needs-verification items
+
+None new.
+
+### Decisions and deviations
+
+Choices 12 to 14 of design section 30.
+
+### Still open
+
+- The console section "Clone and snapshots" of the Settings page, and the CLI reference lines in the operator guide (with the documentation step).
+- Every other operation of 17.1 and the steps 4 onward of the build order.
+
+### Core patches
+
+None.
+---
 ## 2026-12-01 (branch p23-impl): phase 23 code, first increments: the lock of a table on every node (kingres_shard 0.11), the exclusion rules of clone and snapshot, the settings document
 
 Not landed: the branch is made from `kingres-18` at the 0.2.1 candidate and waits for the release gate; it lands after 0.2.1 and after phase 22, in the order of the integration plan ([releases-0.3-0.4-integration.md](../design/releases-0.3-0.4-integration.md), section 2). The numbers in it are the placeholders of that plan and are renumbered at the landing: the migration file `0095_p23_clone_snapshot.sql`, the exclusion codes `KX017` to `KX019`, the contract revision 0.43.0 (not yet used: no operation is added in these increments). The design is [clone-snapshot-phase23.md](../design/clone-snapshot-phase23.md); the choices taken here are its section 30.

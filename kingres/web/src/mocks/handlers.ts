@@ -10,6 +10,7 @@ import { ledgerHandlers } from './ledger'
 import { decorateStatus, distributedSchemaCount, elasticityHandlers } from './elasticity'
 import { analyticsHandlers, describePartitions, describeTable, explainPlan } from './analytics'
 import { transferHandlers } from './transfer'
+import { cloneSnapshotHandlers } from './clonesnap'
 import { archiveHandlers } from './transfer-archive'
 import { importHandlers } from './transfer-import'
 import { extensionHandlers, withFeatureLocks } from './extensions'
@@ -1409,6 +1410,7 @@ export function createHandlers(): HttpHandler[] {
     ...archiveHandlers(),
     ...importHandlers(),
     ...extensionHandlers(),
+    ...cloneSnapshotHandlers(),
     ...transferHandlers((rec, t) =>
       (rec.extraColumns?.[t.name] ?? columnsFor(rec, t)).map((col) => col.name),
     ),

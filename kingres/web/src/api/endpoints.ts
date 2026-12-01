@@ -706,6 +706,10 @@ export const endpoints = {
 
   // --- settings
   getClusterSettings: () => j(api.GET('/settings/cluster')),
+  getCloneSnapshotSettings: () =>
+    j(api.GET('/settings/clone-snapshot')) as Promise<S['CloneSnapshotSettings']>,
+  updateCloneSnapshotSettings: (body: S['CloneSnapshotSettingsUpdate']) =>
+    j(api.PUT('/settings/clone-snapshot', { body })) as Promise<S['CloneSnapshotSettings']>,
   updateClusterSettings: (body: ClusterSettingsUpdateRequest) =>
     j(api.PATCH('/settings/cluster', { body })) as Promise<S['ClusterSettings']>,
   /**

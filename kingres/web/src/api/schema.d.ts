@@ -2699,6 +2699,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/settings/clone-snapshot": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the settings of clone and snapshot
+         * @description Added in 0.43.0 (phase 23). The three switches (`clone.enabled`, `databaseSnapshots.enabled`, `tableSnapshots.enabled`, all **off** until an administrator turns them on) and every limit of clone, database snapshots and table snapshots, with the value in force. The ranges and the defaults are in the schema. A document that was never changed answers the defaults.
+         */
+        get: operations["getCloneSnapshotSettings"];
+        /**
+         * Change the settings of clone and snapshot
+         * @description Added in 0.43.0 (phase 23). Every member of every group is optional; a member that is absent is left as it is, and at least one group is required. A member that is not in the schema is 400 `validation_failed`. Every value is checked against its range, and every refused field is reported in one answer (`errors`, a JSON pointer per field). The answer is the settings after the change.
+         *     A change applies to the **next** clone, snapshot or going back; a task that is running keeps the values it read when it started. Turning a part off does not touch what exists: the snapshots stay, may be listed and deleted, and a clone that exists stays a database. Nothing is restarted or reloaded.
+         */
+        put: operations["updateCloneSnapshotSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/settings/network-access": {
         parameters: {
             query?: never;
@@ -8435,7 +8460,155 @@ export interface components {
          *     From 0.34.0 also `releaseMapGroupHold` (written by the local command `kingresd -release-map-hold`, which ends the hold of the primary of the map group on the server of the old leader when no server can: source `cli`, actor `system`, resource type `shardGroup`, resource id `0`; `details` name the lost server, the server the command ran on and the operating system user; `outcome` is `failure` when the command was refused after it began). From 0.35.0 also `installDatabaseExtension`, `updateDatabaseExtension`, `removeDatabaseExtension`, `planDatabaseExtensionSwitch`, `setPreloadLibraries` , `checkPreloadLibraries` and `planPreloadLibraries`; the entry names the extension, the versions and the libraries and never a statement.
          * @enum {string}
          */
-        AuditAction: "login" | "logout" | "loginFailed" | "setupTokenRejected" | "initCluster" | "joinCluster" | "updateThisServerSettings" | "restartThisServerInstance" | "stopThisServerInstance" | "startThisServerInstance" | "leaveCluster" | "addServer" | "updateServer" | "removeServer" | "failoverServer" | "abandonMapGroupBootstrap" | "releaseMapGroupHold" | "autoFailover" | "createServerGroup" | "deleteServerGroup" | "createDatabase" | "updateDatabase" | "dropDatabase" | "distributeTable" | "enableTableLedger" | "restorePreferredPrimaries" | "startRebalance" | "stopRebalance" | "cancelTask" | "resumeTask" | "createRole" | "updateRole" | "deleteRole" | "setRoleMemberships" | "setRoleClusterRoles" | "createGrant" | "revokeGrants" | "applyGrantTemplate" | "replaceNetworkAccess" | "updateClusterSettings" | "generateLedgerDigest" | "startLedgerVerification" | "updateLedgerPublicationAudit" | "acknowledgeLedgerPublicationAlteration" | "runLedgerPublicationAudit" | "executeQuery" | "acknowledgeAlert" | "renewServerCertificates" | "revokeServerCertificates" | "certificateRenewed" | "certificateRenewalFailed" | "cancelStatement" | "leaseLost" | "leaseFenced" | "leaseAcquired" | "standbyCreated" | "standbyRemoved" | "standbyRebuilt" | "standbyInstanceStarted" | "standbyInstanceRemoved" | "standbyInstanceRebuilt" | "synchronousStandbyNamesChanged" | "replicationSlotDropped" | "applyConfigChange" | "revertConfigChange" | "restartPendingInstances" | "resetAutoFailoverCounter" | "failoverGroupStarted" | "failoverGroupPromoted" | "failoverGroupFailed" | "oldPrimaryRebuilt" | "updateLedgerSettings" | "createLedgerSigningKey" | "retireLedgerSigningKey" | "revokeLedgerSigningKey" | "createLedgerAnchorTarget" | "updateLedgerAnchorTarget" | "deleteLedgerAnchorTarget" | "testLedgerAnchorTarget" | "anchorLedgerNow" | "retryLedgerAnchor" | "createLedgerBundle" | "registerLedgerClientKey" | "revokeLedgerClientKey" | "setTableSignaturePolicy" | "upgradeLedgerExtension" | "acknowledgeLedgerDivergence" | "previewTableChange" | "undistributeTable" | "alterTableDistribution" | "createTablePartition" | "attachTablePartition" | "detachTablePartition" | "dropTablePartition" | "drainServer" | "splitBucket" | "previewBucketSplit" | "distributeSchema" | "undistributeSchema" | "moveSchema" | "configureApproximateAggregates" | "setTableStorage" | "setPartitionStorage" | "putPartitionPolicy" | "deletePartitionPolicy" | "runPartitionPolicy" | "exportTable" | "importTable" | "createDataUpload" | "deleteDataUpload" | "downloadDataExport" | "deleteDataExport" | "exportDatabase" | "validateDatabaseArchive" | "importDatabase" | "dataTransfer.completed" | "dataTransfer.purged" | "setCaEscrow" | "rotateCaEscrow" | "installDatabaseExtension" | "updateDatabaseExtension" | "removeDatabaseExtension" | "planDatabaseExtensionSwitch" | "setPreloadLibraries" | "checkPreloadLibraries" | "planPreloadLibraries";
+        AuditAction: "login" | "logout" | "loginFailed" | "setupTokenRejected" | "initCluster" | "joinCluster" | "updateThisServerSettings" | "restartThisServerInstance" | "stopThisServerInstance" | "startThisServerInstance" | "leaveCluster" | "addServer" | "updateServer" | "removeServer" | "failoverServer" | "abandonMapGroupBootstrap" | "releaseMapGroupHold" | "autoFailover" | "createServerGroup" | "deleteServerGroup" | "createDatabase" | "updateDatabase" | "dropDatabase" | "distributeTable" | "enableTableLedger" | "restorePreferredPrimaries" | "startRebalance" | "stopRebalance" | "cancelTask" | "resumeTask" | "createRole" | "updateRole" | "deleteRole" | "setRoleMemberships" | "setRoleClusterRoles" | "createGrant" | "revokeGrants" | "applyGrantTemplate" | "replaceNetworkAccess" | "updateClusterSettings" | "generateLedgerDigest" | "startLedgerVerification" | "updateLedgerPublicationAudit" | "acknowledgeLedgerPublicationAlteration" | "runLedgerPublicationAudit" | "executeQuery" | "acknowledgeAlert" | "renewServerCertificates" | "revokeServerCertificates" | "certificateRenewed" | "certificateRenewalFailed" | "cancelStatement" | "leaseLost" | "leaseFenced" | "leaseAcquired" | "standbyCreated" | "standbyRemoved" | "standbyRebuilt" | "standbyInstanceStarted" | "standbyInstanceRemoved" | "standbyInstanceRebuilt" | "synchronousStandbyNamesChanged" | "replicationSlotDropped" | "applyConfigChange" | "revertConfigChange" | "restartPendingInstances" | "resetAutoFailoverCounter" | "failoverGroupStarted" | "failoverGroupPromoted" | "failoverGroupFailed" | "oldPrimaryRebuilt" | "updateLedgerSettings" | "createLedgerSigningKey" | "retireLedgerSigningKey" | "revokeLedgerSigningKey" | "createLedgerAnchorTarget" | "updateLedgerAnchorTarget" | "deleteLedgerAnchorTarget" | "testLedgerAnchorTarget" | "anchorLedgerNow" | "retryLedgerAnchor" | "createLedgerBundle" | "registerLedgerClientKey" | "revokeLedgerClientKey" | "setTableSignaturePolicy" | "upgradeLedgerExtension" | "acknowledgeLedgerDivergence" | "previewTableChange" | "undistributeTable" | "alterTableDistribution" | "createTablePartition" | "attachTablePartition" | "detachTablePartition" | "dropTablePartition" | "drainServer" | "splitBucket" | "previewBucketSplit" | "distributeSchema" | "undistributeSchema" | "moveSchema" | "configureApproximateAggregates" | "setTableStorage" | "setPartitionStorage" | "putPartitionPolicy" | "deletePartitionPolicy" | "runPartitionPolicy" | "exportTable" | "importTable" | "createDataUpload" | "deleteDataUpload" | "downloadDataExport" | "deleteDataExport" | "exportDatabase" | "validateDatabaseArchive" | "importDatabase" | "dataTransfer.completed" | "dataTransfer.purged" | "setCaEscrow" | "rotateCaEscrow" | "installDatabaseExtension" | "updateDatabaseExtension" | "removeDatabaseExtension" | "planDatabaseExtensionSwitch" | "setPreloadLibraries" | "checkPreloadLibraries" | "planPreloadLibraries" | "updateCloneSnapshotSettings";
+        /** @description Added in 0.43.0 (phase 23). The settings of clone and snapshot, three groups. Every part is **off** by default (`clone.enabled`, `databaseSnapshots.enabled`, `tableSnapshots.enabled`). A change applies to the next task. Every default is provisional until the measurements of the phase. */
+        CloneSnapshotSettings: {
+            /** @description Clone of a database, with its data or as a structure. */
+            clone: {
+                /**
+                 * @description Switch of the part (clone of a database).
+                 * @default false
+                 */
+                enabled: boolean;
+                /**
+                 * @description How an instance copies: `auto` chooses per instance from the probe of its file system.
+                 * @default auto
+                 * @enum {string}
+                 */
+                strategy: "auto" | "fileCopy" | "walLog";
+                /**
+                 * @description The `file_copy_method` of the copy session; `auto` is `clone` where the probe says blocks can be shared.
+                 * @default auto
+                 * @enum {string}
+                 */
+                fileCopyMethod: "auto" | "clone" | "copy";
+                /**
+                 * Format: int64
+                 * @description With `auto`, an instance that would not share blocks uses `WAL_LOG` below this share of the database, else `FILE_COPY`.
+                 * @default 2147483648
+                 */
+                walLogBelowBytes: number;
+                /**
+                 * @description When true a clone or snapshot that would copy rather than share blocks on some instance is refused.
+                 * @default false
+                 */
+                requireSharedBlocks: boolean;
+                /**
+                 * @description The longest the source may stay closed; the copy is cancelled over it and the source is reopened.
+                 * @default 1800
+                 */
+                maxClosedSeconds: number;
+                /**
+                 * @description How long the closure waits for in-doubt transactions and the last sessions and workers.
+                 * @default 60
+                 */
+                quietSeconds: number;
+                /**
+                 * @description The free space
+                 * @default 15
+                 */
+                freeSpacePercent: number;
+                /**
+                 * @description The longest a standby may be estimated to replay a copy.
+                 * @default 60
+                 */
+                maxStandbyReplaySeconds: number;
+                /**
+                 * Format: int64
+                 * @description The largest source that a structure-only clone accepts. 0 refuses every structure-only clone.
+                 * @default 10737418240
+                 */
+                templateMaxBytes: number;
+            };
+            /** @description Snapshots of a database. */
+            databaseSnapshots: {
+                /**
+                 * @description Switch of the part (snapshots of a database and going back to one).
+                 * @default false
+                 */
+                enabled: boolean;
+                /**
+                 * @description Snapshots of one database
+                 * @default 5
+                 */
+                maxPerDatabase: number;
+                /**
+                 * @description The share of the data disk of the fullest server that all snapshots may hold
+                 * @default 30
+                 */
+                maxBytesPercent: number;
+                /**
+                 * @description Expiry of a manual snapshot in days; 0 is never. A snapshot made before a going back never expires from this setting.
+                 * @default 0
+                 */
+                expireAfterDays: number;
+            };
+            /** @description Snapshots of a table. */
+            tableSnapshots: {
+                /**
+                 * @description Switch of the part (snapshots of a table and going back to one).
+                 * @default false
+                 */
+                enabled: boolean;
+                /** @default 3 */
+                maxPerTable: number;
+                /**
+                 * Format: int64
+                 * @description The largest table that may be snapshotted or reloaded.
+                 * @default 53687091200
+                 */
+                maxBytes: number;
+                /**
+                 * @description The longest a snapshot or a going back keeps retrying for its locks.
+                 * @default 30
+                 */
+                lockWaitSeconds: number;
+                /**
+                 * @description The longest a going back holds the table locked.
+                 * @default 600
+                 */
+                maxLockHoldSeconds: number;
+                /**
+                 * @description The longest the read session of a snapshot may stay open.
+                 * @default 3600
+                 */
+                maxCopySeconds: number;
+            };
+        };
+        /** @description Added in 0.43.0. A change of the settings; every member is optional and at least one group is required. A member that is not listed is refused. */
+        CloneSnapshotSettingsUpdate: {
+            clone?: {
+                enabled?: boolean;
+                /** @enum {string} */
+                strategy?: "auto" | "fileCopy" | "walLog";
+                /** @enum {string} */
+                fileCopyMethod?: "auto" | "clone" | "copy";
+                /** Format: int64 */
+                walLogBelowBytes?: number;
+                requireSharedBlocks?: boolean;
+                maxClosedSeconds?: number;
+                quietSeconds?: number;
+                freeSpacePercent?: number;
+                maxStandbyReplaySeconds?: number;
+                /** Format: int64 */
+                templateMaxBytes?: number;
+            };
+            databaseSnapshots?: {
+                enabled?: boolean;
+                maxPerDatabase?: number;
+                maxBytesPercent?: number;
+                expireAfterDays?: number;
+            };
+            tableSnapshots?: {
+                enabled?: boolean;
+                maxPerTable?: number;
+                /** Format: int64 */
+                maxBytes?: number;
+                lockWaitSeconds?: number;
+                maxLockHoldSeconds?: number;
+                maxCopySeconds?: number;
+            };
+        };
         /** @description The escrow of the key of the cluster certificate authority (0.26.0). */
         CaEscrowStatus: {
             /** @description Whether the leader keeps sealed copies of the CA key on the servers that can become leader. */
@@ -14662,6 +14835,61 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getCloneSnapshotSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The settings. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloneSnapshotSettings"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    updateCloneSnapshotSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CloneSnapshotSettingsUpdate"];
+            };
+        };
+        responses: {
+            /** @description The settings after the change. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloneSnapshotSettings"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
             422: components["responses"]["UnprocessableEntity"];
             503: components["responses"]["ServiceUnavailable"];

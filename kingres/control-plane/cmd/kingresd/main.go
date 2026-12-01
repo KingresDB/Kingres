@@ -424,6 +424,9 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 			wireMapGroupHandOver(rbs, fos, faultHook)
 		}
 	}
+	if opsSvc != nil {
+		deps.CloneSnapshot = opsSvc
+	}
 	// The signing keys of the ledger and the scheduler that runs their jobs on the manager leader.
 	var lgs *ledgerParts
 	if opsSvc != nil && svc.Enabled() {

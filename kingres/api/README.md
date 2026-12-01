@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # KingresDB management REST API
 
-`openapi.yaml` (OpenAPI 3.1, version 0.37.0) is the contract between the Go backend (`kingresd`) and the
+`openapi.yaml` (OpenAPI 3.1, version 0.43.0) is the contract between the Go backend (`kingresd`) and the
 Vue/TypeScript panel and `kingres-cli` (`kingres/control-plane/cmd/kingres-cli`). Lint it and run the mechanical rule check with:
 
 ```
@@ -415,6 +415,23 @@ Tag `Extensions`: fourteen operations for phase 15 (`kingres/docs/design/extensi
 
 ## Changelog
 
+### 0.43.0
+
+Revision for phase 23 (clone and snapshot of a database and of a table), written first so that the control plane, the console and the CLI are built against it; the number is a placeholder of the integration plan until the merge. Summary for the panel:
+2 operations added (201 operations, 160 paths): `getCloneSnapshotSettings` and `updateCloneSnapshotSettings`; two schemas and one audit action added; **no change that is not additive**. The other operations of the phase are added to this revision as they are built.
+
+#### Breaking
+
+None.
+
+#### Additive
+
+- Tag `Settings` has `getCloneSnapshotSettings` (`GET /settings/clone-snapshot`, `kingres_readonly`) and `updateCloneSnapshotSettings` (`PUT /settings/clone-snapshot`, `kingres_admin`, audit action `updateCloneSnapshotSettings`). The three switches `clone.enabled`, `databaseSnapshots.enabled` and `tableSnapshots.enabled` are off until an administrator turns them on; every other member is a limit with its range and default in the schema. A change applies to the next task. Every member of the update is optional, a member that is not in the schema and a value outside its range are 400 `validation_failed` (every refused field is reported at once).
+- Schemas `CloneSnapshotSettings` and `CloneSnapshotSettingsUpdate` (closed). `AuditAction` has `updateCloneSnapshotSettings`.
+
+#### Documentation
+
+The descriptions of the two operations say that a change applies to the next task and that turning a part off leaves what exists.
 ### 0.37.0
 
 Full fix of the standby/preload race: the preload list is read and shown for every instance, not only the primary instance of each server. Summary for the panel:
