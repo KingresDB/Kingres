@@ -359,6 +359,13 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	}
 	if opsSvc != nil {
 		deps.ExtraMetrics = partitionMetrics(opsSvc)
+		if bkp != nil {
+			leaderLines := deps.ExtraMetrics
+			deps.ExtraMetrics = func(w io.Writer) {
+				leaderLines(w)
+				bkp.writeMetrics(w, svc, cfg.DataDir, serverHost)
+			}
+		}
 	}
 	if svc.Enabled() {
 		deps.LocalSettings, err = localsettings.New(localsettings.Options{

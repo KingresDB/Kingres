@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"path/filepath"
 	"sort"
@@ -18,6 +19,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/catalog"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/engine"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/jobs"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/metrics"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/native"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repo"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restorepoint"
@@ -104,6 +106,19 @@ func newBackupParts(svc *cluster.Service, node *setup.Manager, opsSvc *ops.Ops, 
 	p.tasks.CancelRunning = cancelBackupTasks(opsSvc.Engine)
 	p.tasks.Alerts = sysAlerts{sys: sys}
 	return p
+}
+
+// writeMetrics writes the series of backup and restore (design 23) for the scrape of this server; nothing while the feature is off, and nothing when the system database
+// cannot be read (a scrape never waits for it for long).
+func (p *backupParts) writeMetrics(w io.Writer, svc *cluster.Service, dataDir, server string) {
+	ctx, cancel := context.WithTimeout(p.background(), 5*time.Second)
+	defer cancel()
+	c, err := svc.SystemConn(ctx)
+	if err != nil {
+		return
+	}
+	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+	_ = metrics.Write(ctx, w, c, filepath.Join(dataDir, "restore-scratch"), server, time.Now())
 }
 
 // background is the context of the jobs and the runs; setBackground gives it when kingresd has made it.

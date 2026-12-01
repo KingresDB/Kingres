@@ -7,6 +7,27 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-01 (branch p22-impl): phase 22, the metrics of backup and restore (design 23)
+
+### What was done
+
+- **The metrics** (`internal/backup/metrics`, wired in kingresd after the partition metrics): `kingres_backup_last_complete_timestamp_seconds{group}`, `kingres_backup_last_verified_timestamp_seconds{group}` (a group that was never verified has no series), `kingres_backup_bytes{repository,kind}` (failed and expired backups not counted), `kingres_backup_runs_failed_total` (failed and partial runs), `kingres_backup_restore_point_age_seconds` (absent until a point was taken) and `kingres_backup_scratch_bytes{server}` (the scratch place of this server). They are written **only while the feature is on**: a scrape of a cluster that never switched it on has no line of the feature, and a switch-off removes them again. A scrape reads the system database under a 5 second limit and writes nothing when it cannot.
+- **Roles.** Every operation of the Backup tag has its role in the contract (`x-required-role`, checked by `check-contract.mjs`) as the design table of section 18 and 23 says: readonly for every read, ops for a run, a restore point, a verification, the probe, the expiry, `planRestore` and the restore of a table or a database, admin for the switch, the settings, the repositories, the schedules, the abandon, the catalogue rebuild and (in the handler, whatever the role of the operation) the restore of an instance or a cluster; the tests of the roles are in `backup_http_test.go`, `backup_switch_http_test.go` and `backup_restore_http_test.go`.
+
+### Choices taken
+
+- The time of the last complete backup is the time it was recorded in the catalogue (`backup_backup.created_at`), not the end of the backup in the repository (a catalogue rebuild changes it).
+- Not written yet: `kingres_backup_archive_behind_segments{group}` and `kingres_backup_archive_last_success_timestamp_seconds{group}`. They need what the archive monitors of the servers report to the leader (the report is kept as alerts and as the restart card, not as numbers); the next agent adds the two numbers to the report of `internal/backup/archmon` and writes them here.
+
+### How it was verified
+
+- PostgreSQL 18.7 and 19.0: `TestTheMetricsOfBackupExistOnlyWhileTheFeatureIsOn` (off writes nothing; on without values writes no series without a value; the values of two groups, verified and not verified, failed and expired backups, failed runs, the restore point age, the scratch bytes; off again writes nothing). Mutants, each killed: the series written while off, failed backups counted in the bytes, an unverified group written, a complete run counted as failed.
+
+### Cluster tests owed (they wait for the gate)
+
+- A scrape of a real cluster of two servers: the scratch series of each server, the series of the leader after a failover (the system database moved).
+
+---
 ## 2026-12-01 (branch p22-impl): phase 22, the button of the restart card (design 9.3, 21)
 
 ### What was done
