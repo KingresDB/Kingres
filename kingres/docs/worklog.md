@@ -7,6 +7,38 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-01 (branch p20-impl): phase 20, first increment: the contract, the system-database model, the settings and the gate
+
+Phase 20 (memory warm-up of tables from the console) is built on its own branch from the 0.2.1 candidate; it lands after 0.2.1, in release 0.3.0. Every number below is a placeholder of the integration plan and is renamed at the merge: contract **0.40.0**, migration **0920_20_warmup**, exclusion code **KX012** (named `KX-P20-A` in the design).
+
+### What was done (by the build order of the design, section 25)
+
+- **Step 1, the contract.** The whole contract of section 7 is in `openapi.yaml` as one additive revision: the tag `Warm-up`, 31 operations on 25 paths (230 operations, 184 paths in all), four task kinds with the new subject types `warmup`, `memory` and `walmove`, five alert kinds, twenty audit actions (sixteen operations and four events), thirty problem codes. The generated Go table and the console types are regenerated; the checker `check-contract.mjs`, the README of the contract (changelog 0.40.0, the table of task kinds) and the console texts (problem codes, alert kinds, task kinds, audit actions) follow. The schemas of the parts that are not built (report, advice, calculator, host report, WAL) are written as far as the design says them, and are refined by the step that builds them.
+- **Step 2, the system database and the settings.** Migration `0920_20_warmup`: the eight tables of section 5 as the design has them, and a function and trigger of their own, `task_exclusion_warmup`, so that the shared functions are not replaced. The rules are the table of section 5 (KX004, KX005 narrowed to the groups of the server, KX012, KX001 and KX002, KX008 and KX009), where a catalogue of nodes exists they name the server, and without one they treat every instance task and every move as one server. `task.IsExclusionCode` accepts the whole class `KX` followed by three digits (the integration plan asks the first merge that adds a code to do so). The settings document `warmup` of `cluster_setting` (`internal/warmup`): defaults, every range of section 6 with its tested range (a value outside it is accepted with a warning), the merge of a partial update, the conflict 422, the generation, the read-only members, `pausedUntil` by `pauseAllWarming`. **Rule 1:** `Reader` keeps no copy; `Check` has three answers (on, off, unreadable) and `Require` is the first line of every gated handler (409 `warmup_disabled` naming the master switch or the part, 503 for a failed read). `Scheduler.Job.Gate`, `Reconcile` and `Running`: a gated job has no loop while its gate reads false, the gates are read before any loop starts in a term, and a gate that cannot be read starts a job that is not running and stops none.
+- **The operations that are built.** `getWarmup` (the overview, which also shows the unfinished moves and applies while the feature is off), `getWarmupSettings`, `updateWarmupSettings`, `pauseAllWarming`, `setServerWarmupSettings`, `listWarmupDatabases`, `listWarmTables`, `getWarmPolicy`, `deleteWarmPolicy`, `listWarmupRuns`, `getWarmupRun`: they read the rows of the migration and open no session on any instance. The other 20 operations have no handler yet and answer 422 `unsupported_operation`; each later step registers its handlers with the same first line (the table `warmupPart` says which part each needs). `kingres-cli warmup ...` has a command for every operation of the tag; `checkSetupMemory` is listed with the setup operations.
+- The hook `Ops.OnWarmupChange` reconciles the scheduler after a write of the settings (`cmd/kingresd/warmup_wiring.go`); no job is registered yet.
+
+### Choices taken (the design left them open; the owner wants no questions for these)
+
+- The migration number is **0920**, a high placeholder below no real number (a gap is allowed by the migrator, which applies a missing lower number later). The contract keeps `0.40.0` of the integration plan.
+- The instance state `warm`/`unknown` ordering of a policy: the worst state over its instances is the state of the policy; a policy with no observation reads `unknown`, a disabled one `off`, a policy whose binding is not `ok` reads its binding state. A reading older than `keeper.intervalSeconds` is shown `stale`.
+- `pauseAllWarming`, `setServerWarmupSettings`, `listWarmupDatabases`, `getHostReport` and `refreshHostReport` need only the master switch (the design lists them under `enabled` and no part).
+- `memory.apply` carries `mode` (`stage` or `revert`) in its input; the trigger lets a revert pass an unfinished upgrade, as the design says a staged change must always be revertible.
+- The advisory lock `0x7761726d75703230` serialises the writers of the settings document (a read-modify-write needs one, and the table has no other lock).
+
+### How it was verified
+
+- **Unit tests (Windows host):** `internal/warmup` (switches, ranges, conflicts, merge, generation, pause, three-answer read, no cache), `internal/scheduler` (gate tests, with -race), `internal/httpapi` (rule 1 at the HTTP layer: every gated operation answers 409 while off and never uses the system database; 503 for an unreadable setting; the roles; the contract routing for 230 operations; the README table), `internal/cli` (a command for every operation, the coverage test), `internal/task`, `internal/problem`, `internal/ops`, `cmd/kingresd`; `check-contract.mjs`; the console type check, the generated-file check and the console tests (see the count in the report of the increment).
+- **PostgreSQL-backed tests on both majors (a private copy of each install, own area, own ports):** `internal/sysdb` (the migration, the tables, the checks, the exclusion rules with and without a catalogue of nodes, and the check at the resume of a paused task) and `internal/warmup` (the store with twelve concurrent writers, the views, the lists and the pages) on PostgreSQL 18.7 and 19.
+- **Mutants:** the gate of a handler removed (the HTTP tests fail), the master switch ignored (the defaults test fails), the gate of the scheduler ignored (the gate tests fail), a failed read taken for "off" (the three-answer test fails), a failed read answered with the default (the same test fails). Each was restored.
+
+### Still open
+
+- The next steps of the build order: 3 (the memory formula and the calculator; it waits for phase 21's change K21-C2 and an agreement on the field names), 4 (the `pg_prewarm` registry entry and the worker-slot check; it changes the header of `kingres_shard`), 5 (the host report and the root script), 6 (`warmup/local`), then 7 to 16. Nothing of them is started.
+- The scheduler has no Warm-up job and the term hook of the moves does not exist yet; the table `warm_instance`, `warm_observed` and the run tables are written by the keeper and by the runs, which are not built.
+- The contract schemas of the report, the advice, the calculator, the automatic prewarm, the host report and the WAL are as complete as the design allows; each is refined when its operation is built, as an additive change of the same placeholder revision.
+
+---
 ## 2026-12-01 (branch rel-021-18): the preparation of release 0.2.1
 
 ### What was done
