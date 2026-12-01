@@ -462,6 +462,13 @@ export interface paths {
          *     * `memoryQuota` and `logDirectory` are written to the managed configuration and take effect when
          *       the instances of this server are restarted; the response has `restartRequired: true`. A value
          *       equal to the current one changes nothing.
+         *     * A request that carries `memoryQuota.profile` (and `custom` with `custom`) is the memory profile change of phase 20 (0.40.0, placeholder
+         *       number): it needs the profiles switch of Warm-up (409 `warmup_disabled`), reads the bounds of the memory calculator from the system
+         *       database (503 `service_unavailable` when they cannot be read; nothing is staged), is refused by the calculator (409
+         *       `memory_ceiling_exceeded`, `memory_overcommitted`), and is STAGED whole for every instance of this server, its quota included: nothing
+         *       changes in a running instance, `memoryStaged` shows the values, and the restart that an administrator starts takes them up (a start
+         *       that fails with them is rolled back). A quota alone on a server whose profile in force or staged is not `balanced` is staged whole in the
+         *       same way. 409 `memory_shares_present` while the instances have shares; 409 `memory_change_staged` while another change waits.
          *     * A `memoryQuota` the machine cannot hold (more than its physical memory when that is known) and a
          *       `logDirectory` that is not an absolute path to an existing directory the server can write to are
          *       refused with 422 `unprocessable` (`errors[].field` names the member); nothing is changed.
@@ -5546,10 +5553,51 @@ export interface components {
             /** @description Absolute path for log files; null means the system default. */
             logDirectory?: string | null;
         };
-        /** @description Memory budget of this server. */
+        /**
+         * @description Added in 0.40.0 (placeholder number, phase 20). How an instance derives its memory settings from its share. `balanced` is the values of 0.2.0.
+         *     `cache`, `analytic` and `custom` are provisional until measured.
+         * @enum {string}
+         */
+        MemoryProfile: "balanced" | "cache" | "analytic" | "custom";
+        /** @description Added in 0.40.0 (placeholder number, phase 20). The ratios of the profile `custom`, as fractions of the share of an instance. */
+        MemoryCustomRatios: {
+            /** @description Above 0.25 the answer warns of double buffering. The sum with maintenanceWorkMem is at most 0.9. */
+            sharedBuffers: number;
+            /** @description At least sharedBuffers. */
+            effectiveCacheSize: number;
+            maintenanceWorkMem: number;
+            maintenanceWorkMemMaxMB: number;
+            /** @description null leaves work_mem at the default of PostgreSQL. */
+            workMemMB?: number | null;
+        };
+        /**
+         * @description Memory budget of this server. `profile` and `custom` are added in 0.40.0 (placeholder number, phase 20); a request without them
+         *     keeps the profile in force (the setup requests: `balanced`).
+         */
         MemoryQuota: {
-            /** @description Total memory in MiB that KingresDB may use on this server; divided among its instances. */
+            /**
+             * @description Total memory in MiB that KingresDB may use on this server. Every instance of the server derives its memory settings from the whole quota,
+             *     unless the advice of the Warm-up page gave the instances shares of it (`MemoryAdvice`). In an answer this is the quota in force.
+             */
             totalMegabytes: number;
+            profile?: components["schemas"]["MemoryProfile"];
+            /** @description The ratios of the profile `custom`; required with it, refused with any other profile. */
+            custom?: components["schemas"]["MemoryCustomRatios"] | null;
+        };
+        /** @description Added in 0.40.0 (placeholder number, phase 20). One memory setting that a staged change will change at the next restart an administrator starts. */
+        StagedMemorySetting: {
+            /** @enum {string} */
+            setting: "shared_buffers" | "effective_cache_size" | "maintenance_work_mem" | "work_mem";
+            current: string;
+            staged: string;
+            restartRequired: boolean;
+        };
+        /** @description Added in 0.40.0 (placeholder number, phase 20). A memory change that waits for a restart that an administrator starts (it is written beside the settings in force and changes nothing until then). */
+        StagedMemory: {
+            memoryQuota: components["schemas"]["MemoryQuota"];
+            /** Format: date-time */
+            stagedAt: string;
+            settings: components["schemas"]["StagedMemorySetting"][];
         };
         /** @description Optional engine features. Each can be turned on, never off again. */
         FeatureFlags: {
@@ -5831,9 +5879,14 @@ export interface components {
             };
             /** @description True when a saved change needs a restart of this server's instances to take effect. */
             restartRequired: boolean;
+            /**
+             * @description Added in 0.40.0 (placeholder number, phase 20). The memory change (a quota, a profile) that waits for a restart an administrator starts,
+             *     with the value of each setting now and after it; absent or null when none waits. `memoryQuota` shows what is in force.
+             */
+            memoryStaged?: components["schemas"]["StagedMemory"] | null;
         };
         /**
-         * @description Partial update of local settings. Only the three members below exist; any other member (for
+         * @description Partial update of local settings. Only the three members below exist (`memoryQuota` also carries `profile` and `custom` from 0.40.0); any other member (for
          *     example `dataPaths` or `clientPorts`) is refused with 400 `validation_failed`. `memoryQuota` and
          *     `logDirectory` need a restart of this server's instances (`LocalSettings.restartRequired`),
          *     `logLevel` does not.
@@ -9097,13 +9150,8 @@ export interface components {
                 quotaMegabytes?: number | null;
                 /** @enum {string|null} */
                 profile?: "balanced" | "cache" | "analytic" | "custom" | null;
-                custom?: {
-                    [key: string]: unknown;
-                } | null;
+                custom?: components["schemas"]["MemoryCustomRatios"] | null;
                 shares?: {
-                    [key: string]: unknown;
-                }[] | null;
-                policies?: {
                     [key: string]: unknown;
                 }[] | null;
             };
@@ -13503,6 +13551,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
             422: components["responses"]["UnprocessableEntity"];
             503: components["responses"]["ServiceUnavailable"];
         };

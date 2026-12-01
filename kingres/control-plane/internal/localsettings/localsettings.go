@@ -25,6 +25,7 @@ package localsettings
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -37,6 +38,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
@@ -83,6 +85,13 @@ type Options struct {
 	// PhysicalMemoryMB reports the machine's memory in MiB, ok false when it
 	// is not known (default: measured on Linux).
 	PhysicalMemoryMB func() (mb int64, ok bool)
+	// Memory gives the instances of this server and their staged records; with Bounds it makes the memory profile change possible (phase 20). A
+	// server without them refuses a request that carries a profile.
+	Memory MemoryAccess
+	// Bounds reads the bounds of the memory calculator from the system database (memory.go).
+	Bounds BoundsFunc
+	// Now is the clock of the staged record (the system clock when nil).
+	Now func() time.Time
 	// CheckDirectory verifies that path is an existing directory the server can
 	// write to (default: the real file system).
 	CheckDirectory func(path string) error
@@ -198,7 +207,7 @@ func (m *Manager) getLocked() (api.LocalSettings, error) {
 	}
 	out := api.LocalSettings{
 		DataPaths:   api.LocalDataPaths{DataDirectory: dataDir},
-		MemoryQuota: api.MemoryQuota{TotalMegabytes: Quota(cur)},
+		MemoryQuota: quotaOf(Quota(cur), cur.Profile, cur.Custom),
 		LogLevel:    LevelName(m.o.Level.Level()),
 		ClientPorts: api.ClientPorts{ReadWritePort: m.o.PGPort},
 	}
@@ -209,6 +218,7 @@ func (m *Manager) getLocked() (api.LocalSettings, error) {
 	out.RestartRequired = m.st.RestartToken != "" && m.o.Instances.PostmasterToken(m.o.InstanceID) == m.st.RestartToken
 	if cur.Staged != nil {
 		out.RestartRequired = true // a staged memory change waits for a restart (phase 20)
+		out.MemoryStaged = stagedOf(cur)
 	}
 	return out, nil
 }
@@ -219,9 +229,11 @@ func fieldErr(field, msg, code string) problem.FieldError {
 
 // parsed is a validated request.
 type parsed struct {
-	quota  *int
-	level  *string
-	logDir *string // points to "" for null
+	quota   *int
+	profile *instance.Profile // a request that carries a profile
+	custom  *instance.CustomRatios
+	level   *string
+	logDir  *string // points to "" for null
 }
 
 // parse validates the shape of the body: members, types, enumerations and
@@ -286,10 +298,11 @@ func parseQuota(raw json.RawMessage, p *parsed) []problem.FieldError {
 	}
 	var errs []problem.FieldError
 	for qk := range mq {
-		if qk != "totalMegabytes" {
+		if qk != "totalMegabytes" && qk != "profile" && qk != "custom" {
 			errs = append(errs, fieldErr("/memoryQuota/"+qk, "unknown member", "unknown_property"))
 		}
 	}
+	errs = append(errs, parseProfile(mq, p)...)
 	tm, ok := mq["totalMegabytes"]
 	if !ok {
 		return append(errs, fieldErr("/memoryQuota/totalMegabytes", "is required", "required"))
@@ -307,7 +320,7 @@ func parseQuota(raw json.RawMessage, p *parsed) []problem.FieldError {
 
 // Update validates and applies a PATCH body and returns the settings after the
 // change. Nothing changes when any member is refused.
-func (m *Manager) Update(body []byte) (api.LocalSettings, error) {
+func (m *Manager) Update(ctx context.Context, body []byte) (api.LocalSettings, error) {
 	p, perr := parse(body)
 	if perr != nil {
 		return api.LocalSettings{}, perr
@@ -349,27 +362,33 @@ func (m *Manager) Update(body []byte) (api.LocalSettings, error) {
 			return api.LocalSettings{}, problem.New(problem.MemorySharesPresent, "The memory of the instances of this server was divided by the advice of the Warm-up page; compute the advice again with reset to remove the shares.")
 		}
 	}
-	next := cur
-	next.Extra = map[string]string{}
-	for k, v := range cur.Extra {
-		next.Extra[k] = v
+	// The memory profile path (phase 20): a request that carries a profile, or a quota change on a server whose profile is not balanced, is checked
+	// by the calculator and staged whole for every instance of the server; nothing of it is written to a configuration file. Every refusal is
+	// made here, before any write of the request.
+	plan, perr2 := m.planStaging(ctx, p, cur)
+	if perr2 != nil {
+		return api.LocalSettings{}, perr2
 	}
+	var next instance.ManagedSettings
 	changed := false
-	if p.quota != nil && *p.quota != Quota(cur) {
-		next.MemoryMegabytes = *p.quota
-		// The derived settings replace the ones the setup wrote into Extra.
-		for k := range instance.MemorySettings(*p.quota) {
-			delete(next.Extra, k)
-		}
-		changed = true
+	if plan == nil {
+		next = quotaPlain(p, cur, &changed)
+	} else {
+		next = cur
 	}
 	if p.logDir != nil && *p.logDir != cur.LogDirectory {
-		next.LogDirectory = *p.logDir
+		next = withLogDirectory(next, *p.logDir)
 		changed = true
+	}
+	if plan != nil {
+		if err := m.stage(plan); err != nil {
+			return api.LocalSettings{}, err
+		}
 	}
 	newSt := m.st
 	if changed {
 		if err := m.o.Instances.WriteManaged(m.o.InstanceID, next); err != nil {
+			_ = m.unstage(plan)
 			return api.LocalSettings{}, fmt.Errorf("writing the managed configuration: %w", err)
 		}
 		// Pending until the postmaster that runs now has been replaced. A stopped

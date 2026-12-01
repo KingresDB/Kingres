@@ -347,3 +347,45 @@ func TestTheReportCarriesTheMemoryAndTheCalculatorUsesIt(t *testing.T) {
 }
 
 func memIntPtr(n int) *int { return &n }
+
+// The bounds of the local profile change are read from the system database: the settings of the budget, the ceiling override of this server only,
+// the switch "profiles" for a profile change (not for a quota alone), and an unreadable database is 503 and never a default.
+func TestTheBoundsOfTheLocalProfileChange(t *testing.T) {
+	r := newMemRig(t, 1, 65536, 0)
+	ctx := context.Background()
+	// the rig switched on the master switch, manual and advice: the profiles switch is off
+	_, err := r.o.WarmupMemoryBounds(ctx, "s1", true)
+	wantMemCode(t, err, problem.WarmupDisabled)
+	p, err := r.o.WarmupMemoryBounds(ctx, "s1", false)
+	if err != nil {
+		t.Fatalf("a quota alone is not behind the profiles switch: %v", err)
+	}
+	if p.CeilingPercent != 50 || p.OSReservePercent != 10 || p.WorkMemFactor != 2 || p.BackendBaseMB != 8 {
+		t.Errorf("the defaults of the budget: %+v", p)
+	}
+	if _, _, err := r.o.Warmup().Service.Update(ctx, []byte(`{"profiles": {"enabled": true}, "budget": {"osReservePercent": 15, "backendWorkMemFactor": 3}}`)); err != nil {
+		t.Fatal(err)
+	}
+	r.exec(`INSERT INTO kingres_cp.warm_server_setting (server_id, ceiling_percent, updated_by) VALUES ('s1', 35, 'admin')`)
+	p, err = r.o.WarmupMemoryBounds(ctx, "s1", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.CeilingPercent != 35 || p.OSReservePercent != 15 || p.WorkMemFactor != 3 {
+		t.Errorf("settings and override: %+v", p)
+	}
+	if p, _ = r.o.WarmupMemoryBounds(ctx, "s2", true); p.CeilingPercent != 50 {
+		t.Errorf("the override of another server applies here: %+v", p)
+	}
+	r.sys.Close(ctx)
+	r.o.Service = deadSvc{}
+	_, err = r.o.WarmupMemoryBounds(ctx, "s1", true)
+	wantMemCode(t, err, problem.ServiceUnavailable)
+}
+
+// deadSvc is a service that cannot reach the system database.
+type deadSvc struct{ pgSvc }
+
+func (deadSvc) ServiceConn(context.Context, string) (*pgx.Conn, error) {
+	return nil, errors.New("system database unreachable")
+}

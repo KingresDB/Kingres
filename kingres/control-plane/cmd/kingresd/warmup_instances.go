@@ -115,3 +115,26 @@ func (w warmupInstaller) MemoryStage(ctx context.Context, server string, req wir
 	}
 	return w.members.MemoryStage(ctx, server, req)
 }
+
+// localMemory gives the local settings of this server the complete instances and their staged records (the profile change, phase 20).
+type localMemory struct{ svc *cluster.Service }
+
+func (l localMemory) InstanceIDs() []int {
+	var out []int
+	for _, li := range l.svc.LocalInstances() {
+		if !li.Unfinished {
+			out = append(out, li.ID)
+		}
+	}
+	return out
+}
+
+func (l localMemory) Settings(id int) (instance.ManagedSettings, error) {
+	return l.svc.Manager().Settings(id)
+}
+
+func (l localMemory) Stage(id int, st instance.MemoryState, taskID int64, revision string, now time.Time) error {
+	return l.svc.Manager().Stage(id, st, taskID, revision, now)
+}
+
+func (l localMemory) Unstage(id int) (bool, error) { return l.svc.Manager().Unstage(id) }

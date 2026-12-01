@@ -36,6 +36,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fwdproof"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ha"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/httpapi"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/internalapi"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/leader"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/lease"
@@ -344,8 +345,16 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		deps.ExtraMetrics = partitionMetrics(opsSvc)
 	}
 	if svc.Enabled() {
-		deps.LocalSettings, err = localsettings.New(localsettings.Options{
-			DataDir: cfg.DataDir, Instances: svc.Manager(), InstanceID: cluster.NodeID, PGPort: cfg.PGPort, Level: &logLevel, Log: log})
+		lso := localsettings.Options{
+			DataDir: cfg.DataDir, Instances: svc.Manager(), InstanceID: cluster.NodeID, PGPort: cfg.PGPort, Level: &logLevel, Log: log}
+		if opsSvc != nil {
+			// The profile change of this server (phase 20): its instances, and the bounds of the calculator read from the system database.
+			lso.Memory = localMemory{svc: svc}
+			lso.Bounds = func(ctx context.Context, profileChange bool) (instance.CalcParams, error) {
+				return opsSvc.WarmupMemoryBounds(ctx, serverHost, profileChange)
+			}
+		}
+		deps.LocalSettings, err = localsettings.New(lso)
 		if err != nil {
 			return err
 		}

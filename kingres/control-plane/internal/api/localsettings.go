@@ -33,6 +33,8 @@ type LocalSettings struct {
 	// RestartRequired is true while a saved change needs a restart of the
 	// instances of this server.
 	RestartRequired bool `json:"restartRequired"`
+	// MemoryStaged is the memory change that waits for a restart (phase 20); null when none waits.
+	MemoryStaged *StagedMemory `json:"memoryStaged"`
 }
 
 // InstanceActionRequest is the optional body of stopThisServerInstance and

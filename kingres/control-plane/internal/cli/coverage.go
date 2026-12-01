@@ -48,7 +48,7 @@ var notCovered = map[string]string{
 	// First-run setup.
 	"checkSetupToken": reasonSetup, "initCluster": reasonSetup, "joinCluster": reasonSetup, "checkSetupMemory": reasonSetup,
 	// Node-local pages.
-	"getThisServer": reasonLocal, "getThisServerResources": reasonLocal, "getThisServerSettings": reasonLocal, "updateThisServerSettings": reasonLocal,
+	"getThisServer": reasonLocal, "getThisServerResources": reasonLocal,
 	"listThisServerLogs": reasonLocal, "leaveCluster": reasonLocal + " (a server leaves the cluster with its own wizard or is removed with 'server remove')",
 	// Interactive or visual.
 	"listLogs": reasonConsole, "queryMetrics": reasonConsole, "cancelStatement": reasonConsole, "getDatabaseCreateOptions": reasonConsole,

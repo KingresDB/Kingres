@@ -3,6 +3,11 @@
 
 package instance
 
+import (
+	"strconv"
+	"strings"
+)
+
 // The memory calculator of M15 (design section 13, ADR 0049): one piece of arithmetic for one server, from its physical memory and the
 // planned memory of every instance on it. The physical memory comes from serverinfo.Resources (memory.totalBytes, which phase 21's change
 // K21-C2 makes the smaller of MemTotal and the cgroup limit, with memory.limitBytes and memory.source) through the PhysicalMemoryMB of the
@@ -115,3 +120,37 @@ func MemoryCalc(physicalBytes int64, now, after []InstanceMem, p CalcParams) Cal
 
 // BackendsBytes is the backends figure of the given instances (the nominal case of the connections and the autovacuum workers).
 func BackendsBytes(ins []InstanceMem, p CalcParams) int64 { return figuresOf(0, ins, p).Backends }
+
+// Mem is the planned memory of an instance from the four values of its profile.
+func (v MemoryValues) Mem(id, maxConnections int) InstanceMem {
+	wm := 4
+	if v.WorkMemMB != nil {
+		wm = *v.WorkMemMB
+	}
+	return InstanceMem{ID: id, SharedBuffersMB: v.SharedBuffersMB, WorkMemMB: wm, MaintenanceWorkMemMB: v.MaintenanceWorkMemMB, MaxConnections: maxConnections}
+}
+
+// MemOfSettings is the memory an instance runs with, from its managed settings (what a start would give it): the derived values with the lines of
+// Extra above them, as RenderManaged writes them. It reads nothing from the instance and opens no session.
+func MemOfSettings(id int, s ManagedSettings) (InstanceMem, error) {
+	eff, err := effectiveMemory(s)
+	if err != nil {
+		return InstanceMem{}, err
+	}
+	out := InstanceMem{ID: id, MaxConnections: s.MaxConnections}
+	mb := func(k string) int {
+		v := strings.TrimSpace(eff[k])
+		switch {
+		case strings.HasSuffix(v, "GB"):
+			n, _ := strconv.Atoi(strings.TrimSuffix(v, "GB"))
+			return n * 1024
+		case strings.HasSuffix(v, "kB"):
+			n, _ := strconv.Atoi(strings.TrimSuffix(v, "kB"))
+			return n / 1024
+		}
+		n, _ := strconv.Atoi(strings.TrimSuffix(v, "MB"))
+		return n
+	}
+	out.SharedBuffersMB, out.WorkMemMB, out.MaintenanceWorkMemMB = mb("shared_buffers"), mb("work_mem"), mb("maintenance_work_mem")
+	return out, nil
+}

@@ -103,7 +103,7 @@ function partOn(w: WarmupState, part: Part | null): boolean {
   return part === null ? true : w.settings[part].enabled
 }
 
-function need(s: MockState, part: Part | null): WarmupState {
+export function need(s: MockState, part: Part | null): WarmupState {
   const w = warmupOf(s)
   if (!partOn(w, part)) {
     throw problem(

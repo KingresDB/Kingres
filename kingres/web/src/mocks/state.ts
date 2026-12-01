@@ -1154,7 +1154,7 @@ export function createMockState(options: { uninitialized?: boolean } = {}): Mock
         walDirectory: null,
         logDirectory: '/var/log/kingresdb',
       },
-      memoryQuota: { totalMegabytes: 16384 },
+      memoryQuota: { totalMegabytes: 16384, profile: 'balanced' },
       logLevel: 'info',
       clientPorts: { readWritePort: 5432, readOnlyPort: 5433 },
       restartRequired: false,

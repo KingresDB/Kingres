@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/peerclient"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
@@ -334,4 +335,31 @@ func (o *Ops) CalculateMemory(ctx context.Context, req warmup.CalcRequest) (warm
 		}
 	}
 	return core.CalculateMemory(ctx, req, time.Now())
+}
+
+// WarmupMemoryBounds reads the bounds of the memory calculator for one server from the system database: the settings of the budget (the ceiling,
+// the reserve and the two factors) and the ceiling override of the server, if it has one. It is the bounds function of the local settings of this
+// server (the profile change of PATCH /this-server/settings): the read goes through the service connection of this server, never falls back to a
+// default, and a read that fails is 503 so that nothing is staged. profileChange needs the switch "profiles" (409 warmup_disabled while it is off;
+// a quota alone on a server that already has a profile is not behind the switch, it only has to pass the calculator).
+func (o *Ops) WarmupMemoryBounds(ctx context.Context, serverID string, profileChange bool) (instance.CalcParams, error) {
+	core := o.Warmup()
+	s, err := core.Reader.Read(ctx)
+	if err != nil {
+		return instance.CalcParams{}, warmup.UnreadableProblem()
+	}
+	if profileChange && !s.PartEnabled(warmup.PartProfiles) {
+		return instance.CalcParams{}, warmup.Disabled(s, warmup.PartProfiles)
+	}
+	over, err := core.ServerSettings(ctx)
+	if err != nil {
+		return instance.CalcParams{}, warmup.UnreadableProblem()
+	}
+	p := warmup.CalcParamsOf(s)
+	for _, x := range over {
+		if x.ServerID == serverID && x.MemoryCeilingPercent != nil {
+			p.CeilingPercent = *x.MemoryCeilingPercent
+		}
+	}
+	return p, nil
 }

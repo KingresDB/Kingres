@@ -682,6 +682,13 @@ paths:
         * `memoryQuota` and `logDirectory` are written to the managed configuration and take effect when
           the instances of this server are restarted; the response has `restartRequired: true`. A value
           equal to the current one changes nothing.
+        * A request that carries `memoryQuota.profile` (and `custom` with `custom`) is the memory profile change of phase 20 (0.40.0, placeholder
+          number): it needs the profiles switch of Warm-up (409 `warmup_disabled`), reads the bounds of the memory calculator from the system
+          database (503 `service_unavailable` when they cannot be read; nothing is staged), is refused by the calculator (409
+          `memory_ceiling_exceeded`, `memory_overcommitted`), and is STAGED whole for every instance of this server, its quota included: nothing
+          changes in a running instance, `memoryStaged` shows the values, and the restart that an administrator starts takes them up (a start
+          that fails with them is rolled back). A quota alone on a server whose profile in force or staged is not `balanced` is staged whole in the
+          same way. 409 `memory_shares_present` while the instances have shares; 409 `memory_change_staged` while another change waits.
         * A `memoryQuota` the machine cannot hold (more than its physical memory when that is known) and a
           `logDirectory` that is not an absolute path to an existing directory the server can write to are
           refused with 422 `unprocessable` (`errors[].field` names the member); nothing is changed.
@@ -704,6 +711,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
   /this-server/leave-cluster:
@@ -8716,15 +8724,62 @@ components:
             - string
             - 'null'
           description: Absolute path for log files; null means the system default.
+    MemoryProfile:
+      type: string
+      enum: [balanced, cache, analytic, custom]
+      description: |
+        Added in 0.40.0 (placeholder number, phase 20). How an instance derives its memory settings from its share. `balanced` is the values of 0.2.0.
+        `cache`, `analytic` and `custom` are provisional until measured.
+    MemoryCustomRatios:
+      type: object
+      description: Added in 0.40.0 (placeholder number, phase 20). The ratios of the profile `custom`, as fractions of the share of an instance.
+      required: [sharedBuffers, effectiveCacheSize, maintenanceWorkMem, maintenanceWorkMemMaxMB]
+      additionalProperties: false
+      properties:
+        sharedBuffers: { type: number, minimum: 0.05, maximum: 0.40, description: 'Above 0.25 the answer warns of double buffering. The sum with maintenanceWorkMem is at most 0.9.' }
+        effectiveCacheSize: { type: number, minimum: 0.10, maximum: 0.90, description: At least sharedBuffers. }
+        maintenanceWorkMem: { type: number, minimum: 0.01, maximum: 0.25 }
+        maintenanceWorkMemMaxMB: { type: integer, minimum: 64, maximum: 8192 }
+        workMemMB: { type: [integer, 'null'], minimum: 1, maximum: 1024, description: null leaves work_mem at the default of PostgreSQL. }
     MemoryQuota:
       type: object
-      description: Memory budget of this server.
+      description: |
+        Memory budget of this server. `profile` and `custom` are added in 0.40.0 (placeholder number, phase 20); a request without them
+        keeps the profile in force (the setup requests: `balanced`).
       required: [totalMegabytes]
       properties:
         totalMegabytes:
           type: integer
           minimum: 512
-          description: Total memory in MiB that KingresDB may use on this server; divided among its instances.
+          description: |
+            Total memory in MiB that KingresDB may use on this server. Every instance of the server derives its memory settings from the whole quota,
+            unless the advice of the Warm-up page gave the instances shares of it (`MemoryAdvice`). In an answer this is the quota in force.
+        profile:
+          $ref: '#/components/schemas/MemoryProfile'
+        custom:
+          oneOf:
+            - $ref: '#/components/schemas/MemoryCustomRatios'
+            - type: 'null'
+          description: The ratios of the profile `custom`; required with it, refused with any other profile.
+    StagedMemorySetting:
+      type: object
+      description: Added in 0.40.0 (placeholder number, phase 20). One memory setting that a staged change will change at the next restart an administrator starts.
+      required: [setting, current, staged, restartRequired]
+      properties:
+        setting: { type: string, enum: [shared_buffers, effective_cache_size, maintenance_work_mem, work_mem] }
+        current: { type: string }
+        staged: { type: string }
+        restartRequired: { type: boolean }
+    StagedMemory:
+      type: object
+      description: Added in 0.40.0 (placeholder number, phase 20). A memory change that waits for a restart that an administrator starts (it is written beside the settings in force and changes nothing until then).
+      required: [memoryQuota, stagedAt, settings]
+      properties:
+        memoryQuota: { $ref: '#/components/schemas/MemoryQuota' }
+        stagedAt: { type: string, format: date-time }
+        settings:
+          type: array
+          items: { $ref: '#/components/schemas/StagedMemorySetting' }
     FeatureFlags:
       type: object
       description: Optional engine features. Each can be turned on, never off again.
@@ -9131,10 +9186,17 @@ components:
         restartRequired:
           type: boolean
           description: True when a saved change needs a restart of this server's instances to take effect.
+        memoryStaged:
+          description: |
+            Added in 0.40.0 (placeholder number, phase 20). The memory change (a quota, a profile) that waits for a restart an administrator starts,
+            with the value of each setting now and after it; absent or null when none waits. `memoryQuota` shows what is in force.
+          oneOf:
+            - $ref: '#/components/schemas/StagedMemory'
+            - type: 'null'
     LocalSettingsUpdate:
       type: object
       description: |
-        Partial update of local settings. Only the three members below exist; any other member (for
+        Partial update of local settings. Only the three members below exist (`memoryQuota` also carries `profile` and `custom` from 0.40.0); any other member (for
         example `dataPaths` or `clientPorts`) is refused with 400 `validation_failed`. `memoryQuota` and
         `logDirectory` need a restart of this server's instances (`LocalSettings.restartRequired`),
         `logLevel` does not.
@@ -13269,9 +13331,11 @@ components:
           properties:
             quotaMegabytes: { type: [integer, 'null'], minimum: 512, maximum: 16777216 }
             profile: { type: [string, 'null'], enum: [balanced, cache, analytic, custom, null] }
-            custom: { type: [object, 'null'], additionalProperties: true }
+            custom:
+              oneOf:
+                - $ref: '#/components/schemas/MemoryCustomRatios'
+                - type: 'null'
             shares: { type: [array, 'null'], items: { type: object, additionalProperties: true } }
-            policies: { type: [array, 'null'], items: { type: object, additionalProperties: true } }
         fresh: { type: boolean, default: false }
     MemoryCalculation:
       type: object
