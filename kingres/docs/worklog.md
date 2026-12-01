@@ -7,6 +7,44 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-01 (branch p16-impl): phase 16, increment 9b, the stored LDAP bind password, second part
+
+### What was done
+
+The sealed store (`internal/secretstore`), the bindDn/bindPasswordRef pairing, the render from the active slot and the workbench denylist were the first part. This part, by the order of the task:
+
+- **Contract first.** Contract 0.41.0 (placeholder): the rule members `bindDn`, `bindPasswordRef`, `acknowledgeClearPassword`; the six operations of design A.7; the alert kinds `ldapBindPasswordChangeDue` and `ldapRoleNameUnsafe` (`ldapBindSecretStale` was reserved); the task kinds `ldapSecret.stage`, `.activate` and `.delete` (subject type `ldapSecret`, id the reference); the problem codes `secret_generation_mismatch`, `secret_in_use` and `secret_servers_unavailable` (409). `check-contract.mjs` checks that no schema that an answer reaches has a password member and that the request member is `writeOnly`. Go and web tables regenerated. Handlers (`httpapi/handlers_ldapsecret.go`), `kingres-cli ldap-secret ...` (the password from a file of mode 0600, `-` or the environment, never an argument), the console panel, the mock handlers.
+- **The backend.** `ops/ldapsecret.go`: the record (one JSON value per reference in `kingres_cp.cluster_setting`), the generation taken from the servers under the lock of the leader, the three tasks with the exclusion of the subject, the password handed to the steps through the secrets of the task engine (`SubmitHeld`, the way the first administrator's password travels) and never in an input, a step or a log; the slot calls between servers (`POST /secret/state`, `/fetch`, `/install`, `/promote`, `/delete`; `membership/secrets.go`); activation with a required generation (promote on all servers, then the record, then render and reload; every step idempotent; 409 on a mismatch, a missing staged slot or a server down; the member list is fixed at the call and compared again before the first promotion); the reconcile of every server (`ops/ldapsecret_reconcile.go`: fetch of both slots, the catch-up promotion, the tombstone by generation, an unreadable file moved aside after a holder has the secret, a lost key recovered only when every secret could be fetched).
+- **Wiring.** `instance.Manager.SetRenderPolicy` (the resolver of the store and the LDAP TLS check) is used by `WriteHBA`, by the render at instance creation, by the refilter at every start and by `SyncAccess`; `kingresd` sets it before any instance starts. `pg_hba.conf` and its copies are written with `O_EXCL`, 0600 and fsync, and a stale temp file is removed at every write and every start.
+- **Alerts, TLS re-check, role monitor.** `CheckSecretAlerts` (critical `ldapBindSecretStale`), the reminders (`ldapBindPasswordChangeDue` for a delete, `removeServer` and `leaveCluster`, cleared by the confirmation), `CheckLdapRoleNames` (every 60 seconds; critical for a simple bind), `RecheckLdapTLS` (60 seconds, two failed reads before a reject, a textual turn that needs no database and writes the copy of a held instance, never the hold file; the restore is a render). The facts read `LDAPCONF`, `ldaprc` in the data directory and report an unreadable file.
+- **Packaging files only.** `/var/lib/kingres/secrets` (0700, `kingres`) in the deb postinst, the RPM file list and the Dockerfile, a check in `test-deb.sh`, a row in the packaging README. No package and no image was built.
+- **Documents.** The operator guide section 16.1a, `internal-api.md`, the CHANGELOG entry, this part.
+
+### Choices taken
+
+- **The record is a row of `kingres_cp.cluster_setting`** (key `ldapSecret:<reference>`, a JSON value): no migration, as the integration plan says for phase 16. The record holds the tuple (not a secret), its digest and the generations.
+- **The subject of the exclusion is type `ldapSecret`, id the reference** (the subject types of the contract are camelCase words); the design wrote `ldap-secret:<id>`. The effect is the same: a second call on the reference is 409 `operation_in_progress`.
+- **The refusals of a request are 422 `unprocessable`** with a field text that names the rule and never a value (the design says 422 for "use a new reference name" and for the acknowledgement); the shape errors of the body and an unsafe reference name stay 400.
+- **A server that cannot be read does not block a rule change** for the TLS check of an `ldap` rule (its own render rejects and the alert names it), but it blocks `setLdapBindSecret` and the activation (409 `secret_servers_unavailable`, naming it).
+- **The acknowledgement of a rule** is not needed when the reference is in the revision in force or was named by any stored revision (the rows of `network_rule`).
+- **`externalAuth` on a role with an unsafe name** needs no new refusal: the creation of a role through the API already requires `^[a-z_][a-z0-9_]{0,62}$`; the monitor covers the roles made by SQL.
+- **The delete does not wait for a server that is down**: one try per server, then the record holds the tombstone generation and the reconcile of that server removes its file (design A.5); the reminder is raised for every member.
+- **An error text that comes from another layer** is checked against the password before it can reach a task row (`scrubSecret`) and keeps its HTTP class, so that a final refusal is not retried for ten minutes.
+- **`ldaps` with `startTls`, and `ldap` without `startTls`, are refused** at the request (finding F15).
+- **A server whose installation reads no TLS facts** (no `HostFacts`, a server without the files) counts as verified in the re-check; a facts reader that fails to read a file reports `unreadable`.
+
+### How it was verified
+
+- Windows host (Go 1.27.4): `secretstore` (the store tests of the first part and 5 new), `instance` (4 new tests of the policy and the hold, the whole package passes), `hostfacts` (2 new), `ops` (the whole package passes; 14 tests of the flows and 4 of the rules), `httpapi` (3 new; the contract and the README table tests), `cli` (1 new, the coverage tests), `membership`, `internalapi`, `cluster`, `contract`, `problem`. The web: `vue-tsc`, eslint and prettier on the new files, and the whole vitest run (2282 tests, the three counts that the new operations change were updated), including 5 new tests of the form of the password.
+- WSL (Ubuntu), the packages cross-built and run there against `~/kw-p16run/pg18` (ports 57400 to 57499) and `pg19` (57500 to 57599): the new tests all pass, including the file-mode tests that Windows skips (secretstore, instance, hostfacts, cli, ops 378 passed, httpapi 143, membership 72, cluster 34, internalapi 29); on pg19 the instance tests of the policy pass. The failures that the same run shows are PostgreSQL-backed tests that need what a private copy of the install lacks (the fixture scripts of the integration lane, the preload libraries of the product, a free port after many instances: `TestLifecycle` and `TestEnsureConfigBringsThePreloadUpToDate` fail the same way on the commit before this part); they belong to the lanes of `run-integration.ps1`. The test that the server reads a rendered bind password back as exactly one `ldap` rule **skips** on both installations, which are built without LDAP; it runs on a build that has it.
+- Mutants (the rule broken, the test fails, restored): no subject exclusion; the body of the activation ignored; no membership re-check; no catch-up promotion; the generation taken without the servers; a tuple change allowed; the TLS refusal skipped at the request and at the render; delete while referenced; no scrub of a remote error; the rule tuple not compared; no acknowledgement; role names not checked; the monitor skipped; the turn to reject skipped for a start, for the standby sync and for the copy of a held instance; an ignored `LDAPCONF`, an ignored `ldaprc` of the data directory and an unreadable file read as nothing.
+
+### What is left
+
+- The cluster tests (restart with the system database down, the leader changes during a store and during a rotation, a stale server is promoted, `remove_node` leaves the reminder) need `internal/clustertest` and wait for the gate; the slapd tests of the table of 7.3 need Docker.
+- `TestAcceptedCopiesStillHoldTheClearPassword` and `TestSecretDirectoryIsOutsideEveryCopy` (base backup, standby copy, quiesce copy) need a running instance with a backup; they are for the cluster run.
+- The page for each server's secret state in the console shows the state of the reference only; a link from the rule form to the reference is not built.
+
 ## 2026-12-01 (branch p16-impl): phase 16, the control-plane parts that need no Docker
 
 ### What was done
