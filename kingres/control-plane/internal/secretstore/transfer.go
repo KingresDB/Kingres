@@ -189,3 +189,14 @@ func (s *Store) IDs() []string {
 	}
 	return out
 }
+
+// KeyLost reports whether the key is missing while sealed files exist: the files cannot be opened and the store never makes a new key over them (design 4.3a
+// A.1). The caller fetches the secrets from a holder, moves the files aside with MoveAside("") and installs what it fetched under a new key.
+func (s *Store) KeyLost() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, err := os.Stat(filepath.Join(s.dir, keyFile)); err == nil {
+		return false
+	}
+	return s.hasSealed()
+}

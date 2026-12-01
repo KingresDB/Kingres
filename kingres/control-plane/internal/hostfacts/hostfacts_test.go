@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
@@ -177,5 +178,73 @@ func TestPackagesAndBuildOptions(t *testing.T) {
 	}
 	if (Reader{}).Packages() == nil {
 		t.Fatal("the list is never null")
+	}
+}
+
+// Every source of the setting is read (design 4.3a A.9): the system file, the file that LDAPCONF names, ldaprc and .ldaprc of the service user, the file that LDAPRC
+// names, ldaprc in the data directory of an instance (a backend runs with it as its current directory) and the variable LDAPTLS_REQCERT. For each of them a value of
+// never, allow or try is unverified, and demand verifies.
+func TestLdapTLSEverySource(t *testing.T) {
+	for _, v := range []string{"never", "allow", "try"} {
+		for _, src := range []string{"system", "LDAPCONF", "home ldaprc", "home .ldaprc", "LDAPRC", "data ldaprc", "data .ldaprc", "LDAPTLS_REQCERT"} {
+			dir := t.TempDir()
+			sys := filepath.Join(dir, "sys.conf")
+			home, data := filepath.Join(dir, "home"), filepath.Join(dir, "data")
+			env := map[string]string{}
+			r := Reader{LdapConfs: []string{sys}, Home: home, Dirs: func() []string { return []string{data} }, Getenv: func(k string) string { return env[k] }}
+			set := func(val string) {
+				line := "TLS_REQCERT " + val + "\n"
+				switch src {
+				case "system":
+					write(t, sys, line)
+				case "LDAPCONF":
+					p := filepath.Join(dir, "other.conf")
+					write(t, p, line)
+					env["LDAPCONF"] = p
+				case "home ldaprc":
+					write(t, filepath.Join(home, "ldaprc"), line)
+				case "home .ldaprc":
+					write(t, filepath.Join(home, ".ldaprc"), line)
+				case "LDAPRC":
+					p := filepath.Join(dir, "rc")
+					write(t, p, line)
+					env["LDAPRC"] = p
+				case "data ldaprc":
+					write(t, filepath.Join(data, "ldaprc"), line)
+				case "data .ldaprc":
+					write(t, filepath.Join(data, ".ldaprc"), line)
+				case "LDAPTLS_REQCERT":
+					env["LDAPTLS_REQCERT"] = val
+				}
+			}
+			set(v)
+			if got := r.LdapTLS(); got.Verified || got.Request != v {
+				t.Errorf("%s %s: %+v", src, v, got)
+			}
+			set("demand")
+			if got := r.LdapTLS(); !got.Verified || got.Request != "demand" {
+				t.Errorf("%s demand: %+v", src, got)
+			}
+		}
+	}
+}
+
+// A file that exists and cannot be read is not "nothing set": it is unverified with the request "unreadable", which the caller turns into a reject only when it
+// repeats; a value of the environment decides over it.
+func TestLdapTLSUnreadableFile(t *testing.T) {
+	dir := t.TempDir()
+	data := filepath.Join(dir, "data")
+	if err := os.MkdirAll(filepath.Join(data, "ldaprc"), 0o755); err != nil { // a directory where the file should be: it exists and cannot be read
+		t.Fatal(err)
+	}
+	env := map[string]string{}
+	r := Reader{LdapConfs: []string{filepath.Join(dir, "none.conf")}, Home: filepath.Join(dir, "home"), Dirs: func() []string { return []string{data} }, Getenv: func(k string) string { return env[k] }}
+	got := r.LdapTLS()
+	if got.Verified || got.Request != "unreadable" || !strings.Contains(got.Source, "ldaprc") {
+		t.Fatalf("%+v", got)
+	}
+	env["LDAPTLS_REQCERT"] = "demand"
+	if got := r.LdapTLS(); !got.Verified {
+		t.Fatalf("%+v", got)
 	}
 }

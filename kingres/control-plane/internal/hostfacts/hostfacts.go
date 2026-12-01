@@ -45,8 +45,10 @@ type Reader struct {
 	Keytab, Pam string
 	// LdapConfs are the system files of the LDAP client library, in the order of precedence (later wins).
 	LdapConfs []string
-	// Home is the home directory of the service user (its .ldaprc counts).
+	// Home is the home directory of the service user (its .ldaprc counts). Dirs lists the data directories of the instances: a backend runs with its data
+	// directory as the current directory, and OpenLDAP reads ldaprc from there.
 	Home string
+	Dirs func() []string
 	// Getenv reads the environment of the service (os.Getenv by default).
 	Getenv func(string) string
 	// Stat gives the owner and the mode of a file (the operating system's by default).
@@ -222,42 +224,67 @@ func isDefaultPam(text string) bool {
 
 var reqcertRE = regexp.MustCompile(`(?i)^\s*TLS_REQCERT\s+(\S+)\s*$`)
 
-// LdapTLS reads the effective TLS_REQCERT of the LDAP client library: the environment of the service (LDAPTLS_REQCERT) wins over the .ldaprc of the
-// service user, which wins over the system ldap.conf; with nothing set the library's default, demand, holds. Only demand and hard verify the certificate of
-// the directory (never, allow and try do not).
+// LdapTLS reads the effective TLS_REQCERT of the LDAP client library, in the order of OpenLDAP (the later wins): the system ldap.conf (or the file that LDAPCONF
+// names), then ldaprc and .ldaprc in the home of the service user, then the file that LDAPRC names, then ldaprc and .ldaprc in the current directory of a backend
+// (the data directory of an instance), and last the environment variable LDAPTLS_REQCERT; with nothing set the library's default, demand, holds. Only demand and
+// hard verify the certificate of the directory (never, allow and try do not). A file that exists and cannot be read gives Request "unreadable" and Verified false:
+// the caller turns that into a reject only when it repeats (design 4.3a A.9 (c)); a value turns it at once.
 func (r Reader) LdapTLS() api.LdapTLSState {
 	req, src := "demand", "default"
 	confs := r.LdapConfs
 	if confs == nil {
 		confs = DefaultLdapConfs
 	}
-	for _, c := range confs {
-		if v, ok := reqcertOf(c); ok {
-			req, src = v, "ldap.conf"
+	if v := r.getenv("LDAPCONF"); v != "" && filepath.IsAbs(v) {
+		confs = []string{v}
+	}
+	var unreadable string
+	apply := func(path, label string) {
+		v, ok, err := reqcertOf(path)
+		switch {
+		case err != nil:
+			unreadable = path
+		case ok:
+			req, src = v, label
 		}
+	}
+	for _, c := range confs {
+		apply(c, "ldap.conf")
 	}
 	if r.Home != "" {
 		for _, n := range []string{"ldaprc", ".ldaprc"} {
-			if v, ok := reqcertOf(filepath.Join(r.Home, n)); ok {
-				req, src = v, ".ldaprc"
-			}
+			apply(filepath.Join(r.Home, n), ".ldaprc")
 		}
 	}
 	if rc := r.getenv("LDAPRC"); rc != "" && filepath.IsAbs(rc) {
-		if v, ok := reqcertOf(rc); ok {
-			req, src = v, ".ldaprc"
+		apply(rc, ".ldaprc")
+	}
+	if r.Dirs != nil {
+		for _, d := range r.Dirs() {
+			for _, n := range []string{"ldaprc", ".ldaprc"} {
+				apply(filepath.Join(d, n), "ldaprc in the data directory")
+			}
 		}
 	}
 	if v := strings.ToLower(strings.TrimSpace(r.getenv("LDAPTLS_REQCERT"))); v != "" {
 		req, src = v, "LDAPTLS_REQCERT"
+		unreadable = "" // the environment decides, whatever a file says
+	}
+	if unreadable != "" {
+		return api.LdapTLSState{Verified: false, Request: "unreadable", Source: unreadable}
 	}
 	return api.LdapTLSState{Verified: req == "demand" || req == "hard", Request: req, Source: src}
 }
 
-func reqcertOf(path string) (string, bool) {
+// reqcertOf reads TLS_REQCERT from a file: the value (the last line wins) and whether there was one; a file that does not exist is not an error, a file that
+// exists and cannot be read is.
+func reqcertOf(path string) (string, bool, error) {
 	b, err := readSmall(path)
 	if err != nil {
-		return "", false
+		if os.IsNotExist(err) {
+			return "", false, nil
+		}
+		return "", false, err
 	}
 	val, found := "", false
 	for _, ln := range strings.Split(string(b), "\n") {
@@ -265,5 +292,5 @@ func reqcertOf(path string) (string, bool) {
 			val, found = strings.ToLower(m[1]), true // the last line wins
 		}
 	}
-	return val, found
+	return val, found, nil
 }

@@ -36,8 +36,10 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extregistry"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fault"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgerreport"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/partsched"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/scheduler"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/secretstore"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlx"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/store"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
@@ -155,6 +157,16 @@ type Ops struct {
 	// revoke of USAGE from PUBLIC (tests).
 	ActorAudit     func(ctx context.Context, actor, action string, details map[string]any)
 	revokeOverride func(ctx context.Context, db, lang string) error
+	// SecretStore is the sealed store of this server (the stored LDAP bind password, phase 16; nil: this server holds none). Alerts raises and clears alerts for the
+	// jobs and the tasks of the leader (nil: none). The rest are the leader lock of the generation numbers and the seams of the tests.
+	SecretStore           *secretstore.Store
+	Alerts                partsched.Alerts
+	secretMu              sync.Mutex
+	ldap                  ldapTLS
+	ldapGuardOverride     LdapGuard
+	secretRecordsOverride secretRecords
+	secretNodeOverride    func(server string) secretNode
+	secretMembersOverride func(ctx context.Context) []string
 	// hostFactsOverride replaces the read of one server (tests); pkgSeen is the optional packages of each server at the last check.
 	hostFactsOverride func(ctx context.Context, server string) (api.ServerPackageState, error)
 	rulesOverride     func(ctx context.Context) ([]api.NetworkAccessRule, error)

@@ -8,6 +8,7 @@
 package secretstore
 
 import (
+	"encoding/json"
 	"errors"
 	"regexp"
 	"strconv"
@@ -29,6 +30,16 @@ func (Password) GoString() string             { return "[redacted]" }
 func (Password) MarshalJSON() ([]byte, error) { return []byte(`"[redacted]"`), nil }
 func (Password) MarshalText() ([]byte, error) { return []byte("[redacted]"), nil }
 func (p Password) Equal(o Password) bool      { return p.v == o.v }
+
+// UnmarshalJSON reads the one request member that carries a password. It accepts a JSON string only; a decode error never repeats the value.
+func (p *Password) UnmarshalJSON(b []byte) error {
+	var s string
+	if err := json.Unmarshal(b, &s); err != nil {
+		return errors.New("the password must be a string")
+	}
+	p.v = s
+	return nil
+}
 
 // Tuple says where a secret may be sent (design 4.3a A.2): the reference, the directory servers, the scheme, the port, startTls and the bind and base DNs. The
 // filter, the attribute, the prefix and the suffix are not part of it: they decide which entry is found, not where the password goes.
