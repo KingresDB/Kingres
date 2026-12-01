@@ -405,6 +405,10 @@ func (c *Core) AdoptPolicy(ctx context.Context, insp Inspector, actor, db, schem
 	if int64(cd.anchor.RootOID) != req.ExpectedTableOID || int64(cd.anchor.DatabaseOID) != req.ExpectedDatabaseOID {
 		return Policy{}, problem.New(problem.AdoptStale, "The table at the name is not the one that was shown; look at it again.")
 	}
+	// The same budget arithmetic as a new policy: the table now at the name may be larger than the one the policy was made for.
+	if rows, refused := Evaluate(cd.figures, cd.others, cd.oldSize, cd.newSize); refused {
+		return Policy{}, budgetProblem(rows)
+	}
 	err = c.Run(ctx, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `UPDATE kingres_cp.warm_policy SET bound_database_oid = $2::pg_catalog.int8::pg_catalog.oid, bound_table_oid = $3::pg_catalog.int8::pg_catalog.oid, bound_signature = $4,
 				bound_at = now(), bound_by = $5, binding = 'ok', binding_checked_at = now(), revision = revision + 1, updated_at = now(), updated_by = $5 WHERE id = $1`,

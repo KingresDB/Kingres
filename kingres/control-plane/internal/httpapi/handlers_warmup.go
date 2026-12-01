@@ -4,8 +4,10 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
+	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/hostcheck"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ops"
@@ -49,6 +51,8 @@ func (s *Server) warmupHandlers() map[string]handlerFunc {
 		"checkSetupMemory":        s.checkSetupMemory,
 		"setWarmupDatabase":       s.setWarmupDatabase,
 		"putWarmPolicy":           s.putWarmPolicy,
+		"getWarmupReport":         s.getWarmupReport,
+		"refreshWarmupReport":     s.refreshWarmupReport,
 		"previewWarmPolicy":       s.previewWarmPolicy,
 		"adoptWarmPolicy":         s.adoptWarmPolicy,
 	}
@@ -458,5 +462,50 @@ func (s *Server) adoptWarmPolicy(c *call, w http.ResponseWriter, r *http.Request
 	}
 	c.addDetails(map[string]any{"database": db, "schema": schema, "table": table, "oldTableOid": before.Binding.BoundOid, "newTableOid": p.Binding.BoundOid})
 	s.writeJSON(w, r, http.StatusOK, p)
+	return nil
+}
+
+func (s *Server) getWarmupReport(_ *call, w http.ResponseWriter, r *http.Request) error {
+	core, err := s.warmupRequire(r, "getWarmupReport")
+	if err != nil {
+		return err
+	}
+	rep, err := core.StoredReport(r.Context())
+	if err != nil {
+		return err
+	}
+	s.writeJSON(w, r, http.StatusOK, rep)
+	return nil
+}
+
+func (s *Server) refreshWarmupReport(c *call, w http.ResponseWriter, r *http.Request) error {
+	core, err := s.warmupRequire(r, "refreshWarmupReport")
+	if err != nil {
+		return err
+	}
+	var req struct {
+		Exact          bool      `json:"exact"`
+		TimeoutSeconds *int      `json:"timeoutSeconds"`
+		ServerIDs      *[]string `json:"serverIds"`
+	}
+	if err := s.bodyClosed(w, r, &req); err != nil {
+		return err
+	}
+	timeout := 30
+	if req.TimeoutSeconds != nil {
+		if *req.TimeoutSeconds < 1 || *req.TimeoutSeconds > 120 {
+			return problem.Validation("The request is invalid.", problem.FieldError{Field: "/timeoutSeconds", Message: "must be 1 to 120", Code: "out_of_range"})
+		}
+		timeout = *req.TimeoutSeconds
+	}
+	o, _ := s.needOps()
+	ctx, cancel := context.WithTimeout(r.Context(), time.Duration(timeout)*time.Second)
+	defer cancel()
+	rep, err := core.RefreshReport(ctx, o.WarmupInspector(), req.Exact, time.Now())
+	if err != nil {
+		return err
+	}
+	c.addDetails(map[string]any{"exact": req.Exact})
+	s.writeJSON(w, r, http.StatusOK, rep)
 	return nil
 }

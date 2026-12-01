@@ -8647,8 +8647,11 @@ export interface components {
         };
         /** @description Added in 0.40.0 (placeholder number, phase 20). The size of the warm set against the memory of every server and instance. A figure that was not read is `null`, never zero, and a resident figure is always read from the buffers. */
         WarmupReport: {
-            /** Format: date-time */
-            generatedAt: string;
+            /**
+             * Format: date-time
+             * @description The time the servers were read; null while no report was ever made.
+             */
+            generatedAt: string | null;
             exact: boolean;
             servers: {
                 serverId: components["schemas"]["ServerId"];

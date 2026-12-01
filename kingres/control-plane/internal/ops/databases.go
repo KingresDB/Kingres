@@ -106,9 +106,9 @@ func (o *Ops) baseDefinitions() []task.Definition {
 			// auditor that the chains ended by an act of the control plane and were not rolled back.
 			steps := []task.Step{{Name: "End the publication of the ledger", Run: o.stepLedgerRetire}}
 			steps = append(steps, o.perServer(p.Servers, "Drop the database on server %s", o.stepDropOn)...)
-			return append(steps,
+			return o.withDropDatabase(append(steps,
 				task.Step{Name: "Drop the database", Irreversible: true, Run: o.stepDropDB},
-				task.Step{Name: "Remove the settings", Run: o.stepDropSettings}), nil
+				task.Step{Name: "Remove the settings", Run: o.stepDropSettings}), p.Name), nil
 		}},
 		{Kind: KindLedgerVerify, Steps: []task.Step{
 			{Name: "Verify the ledger", Run: o.stepVerifyLedger},

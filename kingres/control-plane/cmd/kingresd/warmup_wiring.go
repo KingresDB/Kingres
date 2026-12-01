@@ -24,5 +24,9 @@ func wireWarmup(sched *scheduler.Scheduler, o *ops.Ops, log *slog.Logger) error 
 	// The keeper is a gated job: dormant while the master switch and the keeper switch do not both read on (no goroutine, no timer, no pass).
 	// Its period is the default of keeper.probeSeconds: the scheduler fixes it when a loop starts, and a change of the setting reaches it through
 	// the Reconcile of the write.
-	return sched.Add(warmup.KeeperJob(o.Warmup().Reader, 30*time.Second, sched.Reconcile, nil))
+	pass := func(ctx context.Context, _ scheduler.Term, _ warmup.Settings) error {
+		_, err := o.Warmup().CheckBindings(ctx, o.WarmupInspector())
+		return err
+	}
+	return sched.Add(warmup.KeeperJob(o.Warmup().Reader, 30*time.Second, sched.Reconcile, pass))
 }

@@ -217,6 +217,8 @@ func TestPutPreviewAndAdoptAPolicy(t *testing.T) {
 		}
 	}
 
+	// The budget scenario is over: the policy that held 800 MiB goes, so that adopt below is judged on its own figures.
+	exec(t, admin, `DELETE FROM kingres_cp.warm_policy WHERE table_name = 'big'`)
 	// Adopt: only a policy in the state tableChanged; the identity must be the one that was shown; the table must pass the acceptance.
 	exec(t, admin, `UPDATE kingres_cp.warm_policy SET binding = 'tableChanged' WHERE table_name = 'orders'`)
 	newTable := &fakeInspect{servers: twoServers(func(string, int) wire.WarmPolicyState { return okState(5, 9999, size) })}

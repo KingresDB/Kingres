@@ -149,3 +149,45 @@ func TestStartTaskHeldClaimsAtTheSameTimeAsItCreatesTheTask(t *testing.T) {
 		t.Error("a start without an engine was accepted")
 	}
 }
+
+// The hooks at the end of the table and database tasks: the policy follows the table only when the last step ended well; a failing hook never fails the
+// task; the policies of a dropped database go with it.
+func TestTheRebindHooksRunAfterTheLastStepOnly(t *testing.T) {
+	var rebinds, drops []string
+	o := &Ops{Log: slog.New(slog.DiscardHandler)}
+	o.rebindOverride = func(_ context.Context, db, schema, table string) { rebinds = append(rebinds, db+"/"+schema+"."+table) }
+	o.dropDBOverride = func(_ context.Context, db string) { drops = append(drops, db) }
+	var order []string
+	step := func(name string, err error) task.Step {
+		return task.Step{Name: name, Run: func(context.Context, *task.Env) error { order = append(order, name); return err }}
+	}
+	steps := o.withRebind([]task.Step{step("one", nil), step("two", nil)}, "shop", "public", "orders")
+	if len(steps) != 2 || steps[0].Name != "one" || steps[1].Name != "two" {
+		t.Fatalf("the steps of the task changed: %+v", steps)
+	}
+	for _, s := range steps {
+		if err := s.Run(context.Background(), &task.Env{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(rebinds) != 1 || rebinds[0] != "shop/public.orders" || len(order) != 2 {
+		t.Errorf("rebinds %v order %v", rebinds, order)
+	}
+	rebinds = nil
+	failing := o.withRebind([]task.Step{step("last", errors.New("boom"))}, "shop", "public", "orders")
+	if err := failing[0].Run(context.Background(), &task.Env{}); err == nil || len(rebinds) != 0 {
+		t.Errorf("a failed last step: %v, rebinds %v", err, rebinds)
+	}
+	if got := o.withRebind(nil, "shop", "public", "orders"); got != nil {
+		t.Error("no steps")
+	}
+	dr := o.withDropDatabase([]task.Step{step("drop", nil), step("settings", nil)}, "shop")
+	_ = dr[0].Run(context.Background(), &task.Env{})
+	if len(drops) != 0 {
+		t.Error("the policies went before the last step")
+	}
+	_ = dr[1].Run(context.Background(), &task.Env{})
+	if len(drops) != 1 || drops[0] != "shop" {
+		t.Errorf("drops %v", drops)
+	}
+}

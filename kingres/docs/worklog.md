@@ -7,6 +7,17 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-01 (branch p20-impl): phase 20, sixth increment: step 7 finished
+
+- **The web contract tests** (`tests/contract.test.ts`, `kind-labels`, `contract-0-4`) pass after the contract changes of increments 4 and 5.
+- **Adopt runs the budget** (`AdoptPolicy`): the table now at the name may be larger; the same arithmetic as a new policy, with the demand of the old table as the old size; a refusal is 409 `warm_budget_exceeded` and the binding stays `tableChanged`.
+- **The report.** `refreshWarmupReport` reads every server (single flight, the timeout of the request, 1 to 120 s), joins the answers to the enabled policies of the databases that are on whose binding is ok, and stores the report in `kingres_cp.cluster_setting` (key `warmup.report`, no migration); `getWarmupReport` returns the stored one and never reads a server. A figure that was not read is null (physical memory, quota, `work_mem` when it is not reported): this version does not read the physical memory or the quota of a server (they come with the advice, step 10), the profile is shown as `balanced`, and `memoryOverrides` is empty. The residency is read only with `exact` (R5 in the reading database `postgres`). `generatedAt` is null while no report was made (the contract member is now nullable). `serverIds` of the request is accepted and not used yet.
+- **The binding check of the keeper** (`Core.CheckBindings`, the pass of the keeper job in `kingresd`): the identity of every policy's table on the anchor is read once per pass for all the databases that are on; no row is `tableMissing`, another oid of the table or of the database is `tableChanged`, the same is `ok`; an answer that is an error of the extension changes nothing; a policy of a database that is off is not looked at; nothing is ever adopted by the check. The keeper does nothing else yet (the passes that warm are step 9).
+- **The hook `Rebind`** at the end of `table.distribute`, `table.undistribute`, `table.alter`, `table.partition` and `table.setStorage` (of a table, not of a partition): the last step of the task is wrapped, so the steps of the tasks are unchanged; after it ended well the policy follows the table (bound_by `system`); an error is logged and never fails the task; with the feature off it reads the setting and returns. `database.drop` removes the policies and the switch row of the database the same way. The console has no operation that drops or renames a table by itself (a table is dropped through the workbench, so the keeper finds it as `tableMissing`).
+- Tests: PostgreSQL (18 and 19) for the binding check (every state, a database that is off, an extension error, recovery), the rebind (off, no policy, absent table, the relkind, bound_by), the drop of a database, adopt's budget and the report (stored, null figures, inexact, an unreachable server); unit tests of the hooks (only after the last step, a failing step does not rebind, the steps are unchanged).
+- Not built of step 7: the physical memory and the quota in the report, and `serverIds`.
+
+---
 ## 2026-12-01 (branch p20-impl): phase 20, fifth increment: the three gaps of the install, and step 7 (the writes of a policy)
 
 ### The gaps of increment 4

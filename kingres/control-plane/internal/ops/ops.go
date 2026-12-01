@@ -152,6 +152,9 @@ type Ops struct {
 	WarmInstaller WarmupInstaller
 	// WarmInspector reaches the inspect of the instances of a server (phase 20); nil: the writes of a policy answer 503.
 	WarmInspector WarmupInspectRemote
+	// rebindOverride and dropDBOverride replace the hooks of Warm-up at the end of the table and database tasks (tests).
+	rebindOverride func(ctx context.Context, db, schema, table string)
+	dropDBOverride func(ctx context.Context, db string)
 	// Audit records an audit event of a task that is not an operation of the REST API (warmupExtensionInstalled and warmupExtensionRemoved); nil records none.
 	// The leader wires the sink of the audit log here, as the membership and the standbys have it.
 	Audit                     func(ctx context.Context, ev audit.Event)
