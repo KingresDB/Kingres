@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -617,22 +618,31 @@ var _ = errors.New
 
 // ---------------------------------------------------------------- backup.restore.rollback and backup.restore.cleanup
 
-// RestoreEndInput is the input of the two tasks that end a restore: the rollback of one that is paused (valid until the restored instance was promoted) and the cleanup of
-// the old data directories of one that finished.
+// RestoreEndInput is the input of the two tasks that end a restore: the rollback of one that is paused (valid until a restored instance was promoted) and the cleanup of
+// the old data directories of one that finished. For the restore of an instance it names one group; for the restore of a cluster (Cluster) it is the plan of every group.
 type RestoreEndInput struct {
 	RestoreID    int64            `json:"restoreId"`
 	RepositoryID int64            `json:"repositoryId"`
 	GroupID      int              `json:"groupId"`
 	Plan         restoreplan.Plan `json:"plan"`
+	// Cluster says that the restore is the restore of a cluster: every group of the plan is put back or cleaned up.
+	Cluster bool `json:"cluster,omitempty"`
 	// RestoreTaskID is the paused task that a rollback ends.
 	RestoreTaskID int64  `json:"restoreTaskId,omitempty"`
 	Role          string `json:"role"`
 }
 
+// groups are the groups the end of the restore is about, in the order of their numbers (the map group is the first).
+func (in RestoreEndInput) groups() []restoreplan.GroupPlan {
+	out := append([]restoreplan.GroupPlan(nil), in.Plan.Groups...)
+	sort.Slice(out, func(i, k int) bool { return out[i].GroupID < out[k].GroupID })
+	return out
+}
+
 func (t *Tasks) restoreEndDefinitions() []task.Definition {
 	return []task.Definition{
 		{Kind: KindRestoreRollback, Steps: []task.Step{
-			{Name: "Check that the restored instance was not promoted", Run: t.rbCheck},
+			{Name: "Check that no restored instance was promoted", Run: t.rbCheck},
 			{Name: "Put the old data directories back and start the old instances", Run: t.rbPutBack},
 			{Name: "End the marker and the paused restore", Run: t.rbEnd},
 		}},
@@ -650,16 +660,20 @@ func (t *Tasks) endLoad(ctx context.Context, env *task.Env) (RestoreEndInput, Re
 	if err := decode(env, &in); err != nil {
 		return in, RepoSpec{}, err
 	}
-	if t.Restore == nil || len(in.Plan.Groups) != 1 {
+	if t.Restore == nil || len(in.Plan.Groups) == 0 || (!in.Cluster && len(in.Plan.Groups) != 1) {
 		return in, RepoSpec{}, fail("bad_input", "this server cannot end a restore, or the plan names no group")
+	}
+	for _, g := range in.Plan.Groups {
+		if len(g.Backups) == 0 {
+			return in, RepoSpec{}, fail("bad_input", "the plan of group %d names no backup", g.GroupID)
+		}
 	}
 	_, spec, err := t.loadRepository(ctx, in.RepositoryID)
 	return in, spec, err
 }
 
-func endStepReq(in RestoreEndInput, step string, spec RepoSpec) RestoreStepRequest {
-	g := in.Plan.Groups[0]
-	return RestoreStepRequest{Step: step, RestoreID: in.RestoreID, Group: in.GroupID, Repo: spec, SystemIdentifier: g.SystemIdentifier, Label: g.Backups[len(g.Backups)-1]}
+func endStepReq(in RestoreEndInput, g restoreplan.GroupPlan, step string, spec RepoSpec) RestoreStepRequest {
+	return RestoreStepRequest{Step: step, RestoreID: in.RestoreID, Group: g.GroupID, Repo: spec, SystemIdentifier: g.SystemIdentifier, Label: g.Backups[len(g.Backups)-1]}
 }
 
 func (t *Tasks) rbCheck(ctx context.Context, env *task.Env) error {
@@ -674,8 +688,10 @@ func (t *Tasks) rbCheck(ctx context.Context, env *task.Env) error {
 	if !ok || j.RestoreID != in.RestoreID {
 		return fail("not_found", "this server holds no journal of restore %d", in.RestoreID)
 	}
-	if j.IsPromoted(in.GroupID) {
-		return fail("restore_promoted", "the restored instance of group %d was promoted: the old data is an alternate history and a way back is a new restore", in.GroupID)
+	for _, g := range in.groups() {
+		if j.IsPromoted(g.GroupID) {
+			return fail("restore_promoted", "the restored instance of group %d was promoted: the old data is an alternate history and a way back is a new restore", g.GroupID)
+		}
 	}
 	return nil
 }
@@ -689,23 +705,33 @@ func (t *Tasks) rbPutBack(ctx context.Context, env *task.Env) error {
 	if err != nil {
 		return err
 	}
-	server, ok := prim[in.GroupID]
-	if !ok {
-		return fail("topology_changed", "the group %d has no primary in the catalogue", in.GroupID)
-	}
-	// the restored instance is stopped and the old directory comes back
-	if _, err := t.Restore.RestoreStep(ctx, server, endStepReq(in, restoreinst.StepRollback, spec)); err != nil {
-		return fmt.Errorf("putting the old directory of group %d back on %s: %w", in.GroupID, server, err)
-	}
 	servers, err := t.Peers.Servers(ctx)
 	if err != nil {
 		return err
 	}
-	req := endStepReq(in, restoreinst.StepRelease, spec)
-	req.Start = true
-	for _, s := range servers {
-		if _, err := t.Restore.RestoreStep(ctx, s, req); err != nil && !strings.Contains(err.Error(), "no_instance_here") {
-			return fmt.Errorf("starting the old instances of group %d on %s: %w", in.GroupID, s, err)
+	// every restored instance is stopped and its old directory comes back, then the old instances of every group are started
+	for _, g := range in.groups() {
+		server, ok := prim[g.GroupID]
+		if !ok {
+			return fail("topology_changed", "the group %d has no primary in the catalogue", g.GroupID)
+		}
+		if _, err := t.Restore.RestoreStep(ctx, server, endStepReq(in, g, restoreinst.StepRollback, spec)); err != nil {
+			return fmt.Errorf("putting the old directory of group %d back on %s: %w", g.GroupID, server, err)
+		}
+	}
+	for _, g := range in.groups() {
+		req := endStepReq(in, g, restoreinst.StepRelease, spec)
+		req.Start = true
+		for _, s := range servers {
+			if _, err := t.Restore.RestoreStep(ctx, s, req); err != nil && !strings.Contains(err.Error(), "no_instance_here") {
+				return fmt.Errorf("starting the old instances of group %d on %s: %w", g.GroupID, s, err)
+			}
+		}
+	}
+	if h, ok := t.Hooks.(ClusterHooks); ok && in.Cluster {
+		// the clients that the restore held out are let in again
+		if err := h.Release(ctx); err != nil {
+			return fmt.Errorf("letting the clients in: %w", err)
 		}
 	}
 	return nil
@@ -726,7 +752,7 @@ func (t *Tasks) rbEnd(ctx context.Context, env *task.Env) error {
 		}
 	}
 	if err := t.Sys(ctx, func(c *pgx.Conn) error {
-		return catalog.FinishRestore(ctx, c, in.RestoreID, "rolledBack", map[string]any{"rolledBackAt": t.now().UTC(), "group": in.GroupID, "by": in.Role})
+		return catalog.FinishRestore(ctx, c, in.RestoreID, "rolledBack", map[string]any{"rolledBackAt": t.now().UTC(), "group": in.GroupID, "by": in.Role, "cluster": in.Cluster})
 	}); err != nil {
 		return err
 	}
@@ -746,13 +772,19 @@ func (t *Tasks) cleanupStep(ctx context.Context, env *task.Env) error {
 	if err != nil {
 		return err
 	}
-	server, ok := prim[in.GroupID]
-	if !ok {
-		return fail("topology_changed", "the group %d has no primary in the catalogue", in.GroupID)
-	}
-	rep, err := t.Restore.RestoreStep(ctx, server, endStepReq(in, restoreinst.StepCleanup, spec))
-	if err != nil {
-		return fmt.Errorf("removing the old directories on %s: %w", server, err)
+	var total int64
+	var where []string
+	for _, g := range in.groups() {
+		server, ok := prim[g.GroupID]
+		if !ok {
+			return fail("topology_changed", "the group %d has no primary in the catalogue", g.GroupID)
+		}
+		rep, err := t.Restore.RestoreStep(ctx, server, endStepReq(in, g, restoreinst.StepCleanup, spec))
+		if err != nil {
+			return fmt.Errorf("removing the old directories of group %d on %s: %w", g.GroupID, server, err)
+		}
+		total += rep.OldBytes
+		where = append(where, server)
 	}
 	servers, err := t.Peers.Servers(ctx)
 	if err != nil {
@@ -761,7 +793,7 @@ func (t *Tasks) cleanupStep(ctx context.Context, env *task.Env) error {
 	for _, s := range servers {
 		_, _ = t.Restore.Fence(ctx, s, RestoreFenceRequest{Op: FenceDelete, RestoreID: in.RestoreID})
 	}
-	_ = env.SetDetail(ctx, fmt.Sprintf("removed %d bytes on %s", rep.OldBytes, server))
+	_ = env.SetDetail(ctx, fmt.Sprintf("removed %d bytes on %s", total, strings.Join(where, ", ")))
 	return t.Sys(ctx, func(c *pgx.Conn) error {
 		r, err := catalog.GetRestore(ctx, c, in.RestoreID)
 		if err != nil {

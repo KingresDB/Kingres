@@ -83,6 +83,36 @@ describe('the restore of a cluster', () => {
     await waitFor(() => expect(go).toBeEnabled())
   })
 
+  it('a restore of a cluster that is paused can be resumed or rolled back, and a finished one cleaned up, as the restore of an instance can', async () => {
+    const user = userEvent.setup()
+    const base = {
+      taskId: null,
+      target: {},
+      plan: {},
+      startedAt: null,
+      finishedAt: null,
+      report: null,
+      createdAt: '2026-12-01T10:00:00Z',
+      requestedBy: 'admin',
+    }
+    backupMockState().restores.unshift(
+      { ...base, id: 71, kind: 'cluster', state: 'running' },
+      { ...base, id: 72, kind: 'cluster', state: 'completed' },
+      { ...base, id: 73, kind: 'table', state: 'completed' },
+    )
+    await renderApp('/backup?tab=restore')
+    expect(await screen.findByTestId('restore-resume-71')).toBeInTheDocument()
+    expect(screen.getByTestId('restore-rollback-71')).toBeInTheDocument()
+    expect(screen.getByTestId('restore-cleanup-72')).toBeInTheDocument()
+    // a restore of a table leaves nothing to end
+    expect(screen.queryByTestId('restore-cleanup-73')).not.toBeInTheDocument()
+    await user.click(screen.getByTestId('restore-rollback-71'))
+    const end = await dialogOf(/roll the restore back/i)
+    await user.click(end.getByRole('button', { name: /roll the restore back/i }))
+    expect(await end.findByText(/finished/i, undefined, { timeout: 30_000 })).toBeInTheDocument()
+    expect(backupMockState().restores.find((x) => x.id === 71)!.state).toBe('rolledBack')
+  })
+
   it('a refusal that is not a transfer blocks the button with its words', async () => {
     const user = userEvent.setup()
     backupMockState().planRefusals = [{ code: 'scratch_no_room', text: 'server a has no room' }]

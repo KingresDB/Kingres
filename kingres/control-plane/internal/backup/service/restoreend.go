@@ -62,9 +62,11 @@ func (s *Service) restoreRow(ctx context.Context, id int64) (catalog.Restore, re
 	return row, plan, nil
 }
 
-func (s *Service) needInstanceRestore(row catalog.Restore) error {
-	if row.Kind != restoreplan.KindInstance {
-		return fmt.Errorf("%w: this operation is available for the restore of an instance only in this build", ErrUnsupported)
+// needEndable says that the restore is one that these operations are about: the restore of an instance or of a cluster (a table and a database restore end by themselves and
+// leave nothing to resume, roll back or clean up).
+func (s *Service) needEndable(row catalog.Restore) error {
+	if row.Kind != restoreplan.KindInstance && row.Kind != restoreplan.KindCluster {
+		return fmt.Errorf("%w: this operation is available for the restore of an instance or of a cluster", ErrUnsupported)
 	}
 	return nil
 }
@@ -75,7 +77,7 @@ func (s *Service) ResumeRestore(ctx context.Context, id int64, actor string) err
 	if err != nil {
 		return err
 	}
-	if err := s.needInstanceRestore(row); err != nil {
+	if err := s.needEndable(row); err != nil {
 		return err
 	}
 	if row.TaskID == nil {
@@ -92,7 +94,8 @@ func (s *Service) ResumeRestore(ctx context.Context, id int64, actor string) err
 }
 
 func (s *Service) endInput(ctx context.Context, row catalog.Restore, plan restoreplan.Plan, actor string) (jobs.RestoreEndInput, error) {
-	if plan.Request.GroupID == nil {
+	cluster := row.Kind == restoreplan.KindCluster
+	if !cluster && plan.Request.GroupID == nil {
 		return jobs.RestoreEndInput{}, errors.New("the plan of the restore names no group")
 	}
 	var rep *catalog.Repository
@@ -104,7 +107,10 @@ func (s *Service) endInput(ctx context.Context, row catalog.Restore, plan restor
 	if err != nil {
 		return jobs.RestoreEndInput{}, err
 	}
-	in := jobs.RestoreEndInput{RestoreID: row.ID, RepositoryID: rep.ID, GroupID: *plan.Request.GroupID, Plan: plan, Role: actor}
+	in := jobs.RestoreEndInput{RestoreID: row.ID, RepositoryID: rep.ID, Plan: plan, Role: actor, Cluster: cluster}
+	if plan.Request.GroupID != nil {
+		in.GroupID = *plan.Request.GroupID
+	}
 	if row.TaskID != nil {
 		in.RestoreTaskID = *row.TaskID
 	}
@@ -130,7 +136,7 @@ func (s *Service) RollbackRestore(ctx context.Context, id int64, confirm, actor 
 	if err != nil {
 		return task.Task{}, err
 	}
-	if err := s.needInstanceRestore(row); err != nil {
+	if err := s.needEndable(row); err != nil {
 		return task.Task{}, err
 	}
 	if row.State != "running" {
@@ -140,8 +146,12 @@ func (s *Service) RollbackRestore(ctx context.Context, id int64, confirm, actor 
 	if err != nil {
 		return task.Task{}, err
 	}
-	if j, ok, _ := restorestate.ReadJournal(s.DataDir); ok && j.RestoreID == id && j.IsPromoted(in.GroupID) {
-		return task.Task{}, ErrRestorePromoted
+	if j, ok, _ := restorestate.ReadJournal(s.DataDir); ok && j.RestoreID == id {
+		for _, g := range in.Plan.Groups {
+			if j.IsPromoted(g.GroupID) {
+				return task.Task{}, ErrRestorePromoted
+			}
+		}
 	}
 	return s.Tasks.Start(ctx, jobs.KindRestoreRollback, jobs.SubjectRestoreType, jobs.SubjectRestoreID+"-end", in, actor)
 }
@@ -158,7 +168,7 @@ func (s *Service) CleanupRestore(ctx context.Context, id int64, confirm, actor s
 	if err != nil {
 		return task.Task{}, err
 	}
-	if err := s.needInstanceRestore(row); err != nil {
+	if err := s.needEndable(row); err != nil {
 		return task.Task{}, err
 	}
 	if row.State != "completed" {
@@ -181,7 +191,7 @@ func (s *Service) TakeOverRestore(ctx context.Context, id int64, confirm, actor 
 	if err != nil {
 		return err
 	}
-	if err := s.needInstanceRestore(row); err != nil {
+	if err := s.needEndable(row); err != nil {
 		return err
 	}
 	j, ok, err := restorestate.ReadJournal(s.DataDir)

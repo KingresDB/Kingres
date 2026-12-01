@@ -488,7 +488,7 @@ const duration = (s: number): string =>
               <td><SafeName :value="r.requestedBy" :max="40" /></td>
               <td>{{ r.finishedAt ?? '-' }}</td>
               <td>
-                <template v-if="r.kind === 'instance'">
+                <template v-if="r.kind === 'instance' || r.kind === 'cluster'">
                   <GateButton
                     v-if="r.state === 'running'"
                     op="resumeRestore"

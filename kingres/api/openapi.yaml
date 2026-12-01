@@ -2106,7 +2106,7 @@ paths:
       operationId: resumeRestore
       summary: Resume a restore that is paused
       description: |
-        Added in 0.42.0 (phase 22). A restore of an instance that passed its point of no return pauses when a step fails (the instances of the group were stopped and the old data directories are kept beside the new ones). This resumes its task from the step that failed, once the cause is dealt with; every step is repeatable. The same as `resumeTask` for that task, and recorded as a restore operation. 404 `not_found` for a restore that does not exist or whose task is not paused; 409 `backup_disabled`, `operation_in_progress`.
+        Added in 0.42.0 (phase 22). A restore of an instance or of a cluster that passed its point of no return pauses when a step fails (the instances of the group, or of every group, were stopped and the old data directories are kept beside the new ones). This resumes its task from the step that failed, once the cause is dealt with; every step is repeatable. The same as `resumeTask` for that task, and recorded as a restore operation. 404 `not_found` for a restore that does not exist or whose task is not paused; 409 `backup_disabled`, `operation_in_progress`.
       tags: [Backup]
       x-required-role: kingres_admin
       responses:
@@ -2129,7 +2129,7 @@ paths:
       operationId: rollbackRestore
       summary: Roll a paused restore back
       description: |
-        Added in 0.42.0 (phase 22). Starts the task `backup.restore.rollback` (subject type `cluster`, id `backup-restore-end`): the restored instance is stopped, the old data directory that the restore kept is renamed back and the old instances are started as they were, the marker of the restore is taken off every server and the paused restore ends as cancelled. It is valid only while the restored instance was not promoted; after that the old data is an alternate history and the way back is a new restore (409 `restore_promoted`). The body names the operation (`confirm: rollback`). 404 `not_found`; 409 `backup_disabled`, `restore_promoted`, `operation_in_progress`.
+        Added in 0.42.0 (phase 22). Starts the task `backup.restore.rollback` (subject type `cluster`, id `backup-restore-end`): the restored instance is stopped, the old data directory that the restore kept is renamed back and the old instances are started as they were, the marker of the restore is taken off every server and the paused restore ends as cancelled. For a restore of a cluster every group is put back and the clients that were held out are let in again. It is valid only while no restored instance was promoted (for a cluster: none of its groups); after that the old data is an alternate history and the way back is a new restore (409 `restore_promoted`). The body names the operation (`confirm: rollback`). 404 `not_found`; 409 `backup_disabled`, `restore_promoted`, `operation_in_progress`.
       tags: [Backup]
       x-required-role: kingres_admin
       requestBody:
@@ -2187,7 +2187,7 @@ paths:
       operationId: cleanupRestore
       summary: Remove the old data directories that a restore kept
       description: |
-        Added in 0.42.0 (phase 22). Starts the task `backup.restore.cleanup` (subject type `cluster`, id `backup-restore-end`): the old data directory that a finished restore kept beside the new one is removed, on every server that has one, and the journal of the restore is removed. Never done by a timer. The body names the operation (`confirm: cleanup`). 404 `not_found`; 409 `backup_disabled`, `operation_in_progress` (the restore is not finished).
+        Added in 0.42.0 (phase 22). Starts the task `backup.restore.cleanup` (subject type `cluster`, id `backup-restore-end`): the old data directory that a finished restore of an instance or of a cluster kept beside the new one is removed, for every group, on every server that has one, and the journal of the restore is removed. Never done by a timer. The body names the operation (`confirm: cleanup`). 404 `not_found`; 409 `backup_disabled`, `operation_in_progress` (the restore is not finished).
       tags: [Backup]
       x-required-role: kingres_admin
       requestBody:
