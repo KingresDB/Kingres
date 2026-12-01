@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/hostcheck"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/warmup"
 )
@@ -44,6 +45,7 @@ func (s *Server) warmupHandlers() map[string]handlerFunc {
 		"deleteWarmPolicy":        s.deleteWarmPolicy,
 		"listWarmupRuns":          s.listWarmupRuns,
 		"getWarmupRun":            s.getWarmupRun,
+		"checkSetupMemory":        s.checkSetupMemory,
 	}
 	return m
 }
@@ -296,5 +298,24 @@ func (s *Server) getWarmupRun(_ *call, w http.ResponseWriter, r *http.Request) e
 		return err
 	}
 	s.writeJSON(w, r, http.StatusOK, v)
+	return nil
+}
+
+// checkSetupMemory is the check of the setup form (contract 0.40.0): the figures of this machine for the huge pages, read from the files that
+// every user can read, nothing written, no cluster needed. The check of the WAL directory is not built yet: a request that names one gets a
+// warning that says so (and never a reassurance).
+func (s *Server) checkSetupMemory(_ *call, w http.ResponseWriter, r *http.Request) error {
+	var req struct {
+		MemoryQuota  map[string]any `json:"memoryQuota"`
+		WalDirectory *string        `json:"walDirectory"`
+	}
+	if err := s.bodyClosed(w, r, &req); err != nil {
+		return err
+	}
+	out := map[string]any{"reasons": []any{}, "warnings": []string{}, "hugePages": hostcheck.Read("").Info(nil)}
+	if req.WalDirectory != nil && *req.WalDirectory != "" {
+		out["warnings"] = []string{"The WAL directory is not checked by this version of the control plane."}
+	}
+	s.writeJSON(w, r, http.StatusOK, out)
 	return nil
 }

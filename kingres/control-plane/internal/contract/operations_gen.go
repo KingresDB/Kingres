@@ -196,7 +196,7 @@ var operations = []Operation{
 	{ID: "replaceNetworkAccess", Method: "PUT", Path: "/settings/network-access", Tag: "Network access", Role: "kingres_admin", Security: []string{"bearerAuth", "sessionCookie"}, PathParams: nil, QueryParams: []string{"dryRun"}},
 	{ID: "initCluster", Method: "POST", Path: "/setup/init-cluster", Tag: "Setup", Role: "none", Security: []string{"setupToken"}, PathParams: nil, QueryParams: nil},
 	{ID: "joinCluster", Method: "POST", Path: "/setup/join-cluster", Tag: "Setup", Role: "none", Security: []string{"setupToken"}, PathParams: nil, QueryParams: nil},
-	{ID: "checkSetupMemory", Method: "POST", Path: "/setup/memory-check", Tag: "Warm-up", Role: "none", Security: []string{"setupToken"}, PathParams: nil, QueryParams: nil},
+	{ID: "checkSetupMemory", Method: "POST", Path: "/setup/memory-check", Tag: "Setup", Role: "none", Security: []string{"setupToken"}, PathParams: nil, QueryParams: nil},
 	{ID: "getNodeState", Method: "GET", Path: "/setup/state", Tag: "Setup", Role: "none", Security: nil, PathParams: nil, QueryParams: nil},
 	{ID: "checkSetupToken", Method: "POST", Path: "/setup/token-check", Tag: "Setup", Role: "none", Security: []string{"setupToken"}, PathParams: nil, QueryParams: nil},
 	{ID: "listTasks", Method: "GET", Path: "/tasks", Tag: "Tasks", Role: "kingres_readonly", Security: []string{"bearerAuth", "sessionCookie"}, PathParams: nil, QueryParams: []string{"cursor", "kind", "limit", "state"}},

@@ -4203,7 +4203,7 @@ paths:
       summary: Check the memory quota and the WAL directory at the setup
       description: |
         Added in 0.40.0 (placeholder number, phase 20). The check of the WAL directory (`reasons`, `warnings`) and the huge page figures for this machine, for the setup form. Local, reads only, needs no cluster. Valid only while the node state is `uninitialized`. Rate limited (429).
-      tags: [Warm-up]
+      tags: [Setup]
       x-required-role: none
       security:
         - setupToken: []

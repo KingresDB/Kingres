@@ -7,6 +7,29 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-01 (branch p20-impl): phase 20, second increment: the memory formula and calculator, pg_prewarm and the worker slots, the host report, the keeper job
+
+Numbers are still the placeholders of the first increment (contract 0.40.0, migration 0920, KX012).
+
+### What was done
+
+- **Step 3, the formula and the calculator** (`internal/instance/memory.go`, `memcalc.go`): `MemoryPlan` with the four profiles (`balanced` is the values of 0.2.0 byte for byte; `cache`, `analytic`, `custom` with the ranges of section 6, all provisional), `MemoryExtra`, and `MemoryCalc` with the ceiling and the overcommit rule of M15 (it never refuses the existing state). `MemorySettings` and the setup and the join write the three lines through `MemoryExtra`; `work_mem` is a derived default. A test fails when `mb/4`, `mb/2` or `mb/16` appears in `internal/cluster` or `internal/localsettings`. **Fields of phase 21 that this agrees on** (read with `git show p21-k8s:kingres/docs/design/kubernetes-phase21.md`, K21-C2): `memory.limitBytes`, `memory.source` (`host` or `cgroup`) and `cpu.limitCores` of `serverinfo.Resources`; `memory.totalBytes` becomes the smaller of `MemTotal` and the cgroup limit (`serverinfo.MemoryLimit(total)` on that branch), and the calculator takes its physical memory only from `PhysicalMemoryMB` of the local settings, which calls `serverinfo.Resources` and so follows K21-C2 without a change here. The calculator takes the physical bytes as a parameter, so nothing in this branch reads `/proc/meminfo` for it. **Not done of step 3:** the `Profile`, `MemoryShareMB` and staged fields of `ManagedSettings`, the plumbing of `profile` through the setup and the join requests, and the staging; they belong to the advice and apply (step 10).
+- **Step 4, the registry and the slots:** `pg_prewarm` is a preload library (rank 40, two worker slots, `needsPreload` false), the limit text of `pg_buffercache` gained the sentence of the design, the registry and the header of `kingres_shard` are regenerated. The check of a preload list (`preloadCheckLocal`, on every server) reads `max_worker_processes` of the local instance and refuses with 409 `preload_worker_slots` when it is below 8 plus the slots of the list **and the change adds `pg_prewarm`**; for every other library it is a line in the log (`pg_cron` on the default of 8 still works). Not done: the pending value of an override of the Configuration page is not read (only the running value), and the warning is not shown in the plan of the console.
+- **Step 5, the host report:** `internal/hostcheck` (reads `/proc` and `/sys` below a root; a figure that cannot be read is null), `checkSetupMemory` (the setup operation, answered with the host figures; the WAL directory is not checked yet and the answer says so), the root script `packaging/host/kingres-memory-host.sh` (check, reserve, release, with every refusal of the design except the need that the script would read from the instances itself: the page passes it in `KINGRES_HOST_NEED_PAGES`) and its test `packaging/test/test-memory-host.sh`. The tag of `checkSetupMemory` in the contract is `Setup`.
+- **The scheduler job:** `warmup.KeeperJob` is registered in `kingresd`; its gate reads the settings, a tick reads them first and asks for a Reconcile when it reads off, an unreadable read stops nothing. It runs no pass yet.
+
+### How it was verified
+
+- Unit: `internal/instance` (balanced against the copy of the 0.2.0 expressions for every power of two and its neighbours, the profiles, the ranges, the guard, the ceiling at the boundary and one MiB over, the existing state above the ceiling, a lowering and a raise, the overcommit with a large `work_mem`, the reserve, the backends figure), `internal/ops` (the slot rule), `internal/hostcheck`, `internal/warmup` keeper tests with the real scheduler and `-race` (3.20 a, b, c and f at unit level), `internal/httpapi`, `internal/extregistry`, `cmd/kingresd`.
+- The script test `test-memory-host.sh` in WSL (15 checks).
+- `kingres_shard` rebuilt with `EXT_WERROR=1` in the private installs (columnar, timepart and shard; sketch added on 18) on **both majors**: `pg_regress` of `kingres_shard` (26 tests) and the TAP tests 001, 300, 308, 310, 313 and 314 (156 tests) pass on PostgreSQL 18.7 and 19.
+- Mutants killed: the ratio of `balanced`, the ceiling boundary, the "raises taken" condition, the refusal only for `pg_prewarm`, the 60 percent limit of the script, the Reconcile of a tick that reads off, the gate reading off as on, the pause.
+
+### Still open
+
+Steps 6 to 16 (`warmup/local`, the policy writes, the runs, the keeper passes, the advice and its staging, the automatic prewarm page, the console page, the WAL root and its move, the measurements). The term hook of the moves belongs to step 16.
+
+---
 ## 2026-12-01 (branch p20-impl): phase 20, first increment: the contract, the system-database model, the settings and the gate
 
 Phase 20 (memory warm-up of tables from the console) is built on its own branch from the 0.2.1 candidate; it lands after 0.2.1, in release 0.3.0. Every number below is a placeholder of the integration plan and is renamed at the merge: contract **0.40.0**, migration **0920_20_warmup**, exclusion code **KX012** (named `KX-P20-A` in the design).

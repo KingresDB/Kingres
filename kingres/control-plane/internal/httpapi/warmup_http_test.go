@@ -203,6 +203,9 @@ func TestWarmupGateReadsTheSwitchAtEveryRequest(t *testing.T) {
 func TestWarmupOperationsNeedTheirRole(t *testing.T) {
 	we := newWarmEnv(t)
 	for id, op := range builtWarmupOperations(t, we.env) {
+		if op.Role == "none" {
+			continue // a setup operation: the setup token, not a role (see TestCheckSetupMemoryNeedsTheSetupTokenAndReportsTheHost)
+		}
 		path := concretePath(op.Path)
 		if w := we.do(req{method: op.Method, path: path, body: bodyFor0(op.Method)}); w.Code != http.StatusUnauthorized {
 			t.Errorf("%s without credentials: %d, want 401", id, w.Code)
@@ -241,3 +244,26 @@ func TestWarmupOperationsThatAreNotBuiltAnswer422(t *testing.T) {
 }
 
 func contains(s, sub string) bool { return strings.Contains(s, sub) }
+
+// checkSetupMemory works with the setup token only, reads the host and writes nothing; it is not behind the switch of Warm-up.
+func TestCheckSetupMemoryNeedsTheSetupTokenAndReportsTheHost(t *testing.T) {
+	e := newEnv(t)
+	tok := readToken(t, e)
+	path := "/api/v1/setup/memory-check"
+	wantProblem(t, e.do(req{method: "POST", path: path, body: map[string]any{}}), 401, "setup_token_invalid")
+	w := e.do(req{method: "POST", path: path, header: map[string]string{"X-Setup-Token": tok}, body: map[string]any{}})
+	if w.Code != 200 {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+	m := decode(t, w)
+	if _, ok := m["hugePages"].(map[string]any); !ok || m["reasons"] == nil || m["warnings"] == nil {
+		t.Errorf("answer %v", m)
+	}
+	w = e.do(req{method: "POST", path: path, header: map[string]string{"X-Setup-Token": tok}, body: map[string]any{"walDirectory": "/var/lib/kingres/wal"}})
+	if ws, _ := decode(t, w)["warnings"].([]any); len(ws) != 1 {
+		t.Errorf("a WAL directory is not checked yet and the answer must say so: %s", w.Body.String())
+	}
+	wantProblem(t, e.do(req{method: "POST", path: path, header: map[string]string{"X-Setup-Token": tok}, body: map[string]any{"bogus": 1}}), 400, "validation_failed")
+	e.initialize()
+	wantProblem(t, e.do(req{method: "POST", path: path, header: map[string]string{"X-Setup-Token": tok}, body: map[string]any{}}), 422, "node_state_invalid")
+}
