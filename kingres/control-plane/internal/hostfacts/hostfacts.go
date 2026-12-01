@@ -1,0 +1,269 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+// Package hostfacts reads what this server's operating system has of the things that the authentication methods and the optional packages of phase 16
+// depend on: the options of the installation (share/BUILD-OPTIONS), the optional packages (share/packages/<name>.json), the Kerberos keytab file, the PAM
+// service file and the TLS verification setting of the LDAP client library. Every read is read-only and bounded; a keytab is only looked at (owner, mode,
+// size), never read.
+package hostfacts
+
+import (
+	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
+)
+
+// The places that the packages and the guide fix.
+const (
+	KeytabPath = "/etc/kingres/krb5.keytab"
+	PamPath    = "/etc/pam.d/kingres"
+)
+
+// maxFile bounds what is read of a small text file.
+const maxFile = 64 << 10
+
+// FileInfo is what the check of a file needs of it.
+type FileInfo struct {
+	Size     int64
+	Mode     os.FileMode
+	UID, GID int
+	IsDir    bool
+}
+
+// Reader reads the facts of one server. The zero value of every field takes the default of the installed layout; tests set them.
+type Reader struct {
+	// BinDir is the binary directory of the installation (its parent holds share).
+	BinDir string
+	// Keytab and Pam are the paths of the two files.
+	Keytab, Pam string
+	// LdapConfs are the system files of the LDAP client library, in the order of precedence (later wins).
+	LdapConfs []string
+	// Home is the home directory of the service user (its .ldaprc counts).
+	Home string
+	// Getenv reads the environment of the service (os.Getenv by default).
+	Getenv func(string) string
+	// Stat gives the owner and the mode of a file (the operating system's by default).
+	Stat func(path string) (FileInfo, error)
+	// CanRead reports whether the service user can open the file for reading (it opens it by default).
+	CanRead func(path string) bool
+}
+
+// DefaultLdapConfs are the files of the Debian and of the RPM families.
+var DefaultLdapConfs = []string{"/etc/ldap/ldap.conf", "/etc/openldap/ldap.conf"}
+
+func (r Reader) keytab() string {
+	if r.Keytab != "" {
+		return r.Keytab
+	}
+	return KeytabPath
+}
+
+func (r Reader) pam() string {
+	if r.Pam != "" {
+		return r.Pam
+	}
+	return PamPath
+}
+
+func (r Reader) getenv(k string) string {
+	if r.Getenv != nil {
+		return r.Getenv(k)
+	}
+	return os.Getenv(k)
+}
+
+// Read returns the package state of this server (the server id is the caller's to set).
+func (r Reader) Read() api.ServerPackageState {
+	b := instance.ReadBuildOptions(r.BinDir)
+	return api.ServerPackageState{
+		BuildOptions: api.ServerBuildOptions{GSSAPI: b.GSSAPI, LDAP: b.LDAP, PAM: b.PAM, PLPython: b.PLPython, PLPerl: b.PLPerl, JIT: b.JIT},
+		Packages:     r.Packages(),
+		Keytab:       r.KeytabState(),
+		PamService:   r.PamState(),
+		LdapTLS:      r.LdapTLS(),
+	}
+}
+
+var packageNames = map[string]bool{api.PackagePLPython: true, api.PackagePLPerl: true, api.PackageJIT: true}
+
+// Packages lists the optional packages that are installed: the files share/packages/<name>.json that the packages ship (name, version, the files with
+// their digests). Only the names of the release count; a file that cannot be read or whose name differs from its file name is ignored.
+func (r Reader) Packages() []api.InstalledPackage {
+	out := []api.InstalledPackage{}
+	if r.BinDir == "" {
+		return out
+	}
+	dir := filepath.Join(filepath.Dir(filepath.Clean(r.BinDir)), "share", "packages")
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return out
+	}
+	for _, e := range ents {
+		name := strings.TrimSuffix(e.Name(), ".json")
+		if e.IsDir() || name == e.Name() || !packageNames[name] {
+			continue
+		}
+		b, err := readSmall(filepath.Join(dir, e.Name()))
+		if err != nil {
+			continue
+		}
+		var p struct {
+			Name    string `json:"name"`
+			Version string `json:"version"`
+		}
+		if json.Unmarshal(b, &p) != nil || p.Name != name || p.Version == "" || len(p.Version) > 100 {
+			continue
+		}
+		out = append(out, api.InstalledPackage{Name: name, Version: p.Version})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+func readSmall(path string) ([]byte, error) {
+	f, err := os.Open(path) //nolint:gosec // a fixed place of the installation
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, maxFile))
+}
+
+// KeytabState checks the keytab file of the server (decision Q7): it exists, is a regular non-empty file owned by root, has no mode wider than 0640 and can
+// be read by the service user. The keys are never read.
+func (r Reader) KeytabState() api.ServerFileState {
+	p := r.keytab()
+	out := api.ServerFileState{Path: p}
+	stat := r.Stat
+	if stat == nil {
+		stat = osStat
+	}
+	fi, err := stat(p)
+	switch {
+	case err != nil && os.IsNotExist(err):
+		out.State = api.FileMissing
+		return out
+	case err != nil:
+		out.State = api.FileUnknown
+		return out
+	case fi.IsDir || !fi.Mode.IsRegular():
+		out.State = api.FileMissing // not a file: nothing to authenticate with
+		return out
+	case fi.Size == 0:
+		out.State = api.FileEmpty
+		return out
+	case fi.UID != 0:
+		out.State = api.FileWrongOwner
+		return out
+	case fi.Mode.Perm()&^0o640 != 0:
+		out.State = api.FileTooOpen
+		return out
+	}
+	can := r.CanRead
+	if can == nil {
+		can = openable
+	}
+	if !can(p) {
+		out.State = api.FileNotReadable
+		return out
+	}
+	out.State = api.FileOK
+	return out
+}
+
+func openable(path string) bool {
+	f, err := os.Open(path) //nolint:gosec // opened to test the right to read, closed at once, never read
+	if err != nil {
+		return false
+	}
+	_ = f.Close()
+	return true
+}
+
+// PamState says whether the PAM service file is the one of the package (which denies every login) or has been changed.
+func (r Reader) PamState() api.ServerFileState {
+	p := r.pam()
+	out := api.ServerFileState{Path: p}
+	b, err := readSmall(p)
+	switch {
+	case err != nil && os.IsNotExist(err):
+		out.State = api.FileMissing
+	case err != nil:
+		out.State = api.FileUnreadable
+	case isDefaultPam(string(b)):
+		out.State = api.FileDefault
+	default:
+		out.State = api.FileModified
+	}
+	return out
+}
+
+// isDefaultPam is true for the file that denies everything: after the comments and the blank lines, exactly the auth and account lines with pam_deny.so.
+func isDefaultPam(text string) bool {
+	var lines []string
+	for _, ln := range strings.Split(text, "\n") {
+		if i := strings.Index(ln, "#"); i >= 0 {
+			ln = ln[:i]
+		}
+		if f := strings.Fields(ln); len(f) > 0 {
+			lines = append(lines, strings.Join(f, " "))
+		}
+	}
+	sort.Strings(lines)
+	return len(lines) == 2 && lines[0] == "account required pam_deny.so" && lines[1] == "auth required pam_deny.so"
+}
+
+var reqcertRE = regexp.MustCompile(`(?i)^\s*TLS_REQCERT\s+(\S+)\s*$`)
+
+// LdapTLS reads the effective TLS_REQCERT of the LDAP client library: the environment of the service (LDAPTLS_REQCERT) wins over the .ldaprc of the
+// service user, which wins over the system ldap.conf; with nothing set the library's default, demand, holds. Only demand and hard verify the certificate of
+// the directory (never, allow and try do not).
+func (r Reader) LdapTLS() api.LdapTLSState {
+	req, src := "demand", "default"
+	confs := r.LdapConfs
+	if confs == nil {
+		confs = DefaultLdapConfs
+	}
+	for _, c := range confs {
+		if v, ok := reqcertOf(c); ok {
+			req, src = v, "ldap.conf"
+		}
+	}
+	if r.Home != "" {
+		for _, n := range []string{"ldaprc", ".ldaprc"} {
+			if v, ok := reqcertOf(filepath.Join(r.Home, n)); ok {
+				req, src = v, ".ldaprc"
+			}
+		}
+	}
+	if rc := r.getenv("LDAPRC"); rc != "" && filepath.IsAbs(rc) {
+		if v, ok := reqcertOf(rc); ok {
+			req, src = v, ".ldaprc"
+		}
+	}
+	if v := strings.ToLower(strings.TrimSpace(r.getenv("LDAPTLS_REQCERT"))); v != "" {
+		req, src = v, "LDAPTLS_REQCERT"
+	}
+	return api.LdapTLSState{Verified: req == "demand" || req == "hard", Request: req, Source: src}
+}
+
+func reqcertOf(path string) (string, bool) {
+	b, err := readSmall(path)
+	if err != nil {
+		return "", false
+	}
+	val, found := "", false
+	for _, ln := range strings.Split(string(b), "\n") {
+		if m := reqcertRE.FindStringSubmatch(strings.TrimRight(ln, "\r")); m != nil {
+			val, found = strings.ToLower(m[1]), true // the last line wins
+		}
+	}
+	return val, found
+}

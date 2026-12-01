@@ -180,6 +180,11 @@ func (r *Receiver) Handle(ctx context.Context, key, peer string, body []byte) (a
 		}
 		res, err := m.LeaveStatus(ctx, peer, req)
 		return res, toCallError(err)
+	case "POST /host/facts":
+		if m.Ops == nil {
+			return nil, &internalapi.CallError{Status: http.StatusNotImplemented, Code: "not_available", Message: "this server cannot run operations"}
+		}
+		return m.Ops.HostFactsLocal(ctx), nil
 	case "POST /preload/instances":
 		if m.Ops == nil {
 			return nil, &internalapi.CallError{Status: http.StatusNotImplemented, Code: "not_available", Message: "this server cannot run operations"}

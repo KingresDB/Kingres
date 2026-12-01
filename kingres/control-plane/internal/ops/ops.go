@@ -147,6 +147,15 @@ type Ops struct {
 	// preloadFailoverOverride answers "is a failover or an instance restart unfinished?" for the tests of the preload restarts: the kind of the task, or "".
 	preloadFailoverOverride func(context.Context) (string, error)
 	preloadBackendOverride  preloadBackend
+	// HostFacts reads the package state of this server: the build options, the optional packages, the keytab, the PAM service file and the LDAP TLS setting
+	// (phase 16; nil: an empty state, as for an installation without the files). SystemAudit writes an event of the system actor (nil: none).
+	HostFacts   func() api.ServerPackageState
+	SystemAudit func(ctx context.Context, action string, details map[string]any)
+	// hostFactsOverride replaces the read of one server (tests); pkgSeen is the optional packages of each server at the last check.
+	hostFactsOverride func(ctx context.Context, server string) (api.ServerPackageState, error)
+	rulesOverride     func(ctx context.Context) ([]api.NetworkAccessRule, error)
+	pkgMu             sync.Mutex
+	pkgSeen           map[string]string
 	// preloadInstancesOverride answers "which instances does this server have?" and preloadStandbysOverride "which standby records are there?" (tests).
 	preloadInstancesOverride func(ctx context.Context, server string) ([]PreloadInstance, error)
 	preloadStandbysOverride  func(ctx context.Context) ([]preloadStandbyRec, error)

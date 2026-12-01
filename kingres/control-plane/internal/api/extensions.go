@@ -50,6 +50,11 @@ type ExtensionCatalogEntry struct {
 	Bundled          bool                   `json:"bundled"`
 	TestedVersion    *string                `json:"testedVersion"`
 	Notes            []string               `json:"notes,omitempty"`
+	// Package is the optional package that carries the files of the entry; UntrustedLanguage marks an untrusted procedural language and
+	// UntrustedLanguageText names its confirmation text (contract 0.41.0).
+	Package               *string `json:"package,omitempty"`
+	UntrustedLanguage     bool    `json:"untrustedLanguage,omitempty"`
+	UntrustedLanguageText *string `json:"untrustedLanguageText,omitempty"`
 }
 
 // ExtensionCatalog is the registry.
@@ -167,6 +172,9 @@ type InstallExtensionRequest struct {
 	Name    string `json:"name"`
 	Version string `json:"version,omitempty"`
 	Schema  string `json:"schema,omitempty"`
+	// AcknowledgeUntrustedLanguage and Reason are required for an untrusted language (contract 0.41.0).
+	AcknowledgeUntrustedLanguage string `json:"acknowledgeUntrustedLanguage,omitempty"`
+	Reason                       string `json:"reason,omitempty"`
 }
 
 // UpdateExtensionRequest is the body of updateDatabaseExtension.

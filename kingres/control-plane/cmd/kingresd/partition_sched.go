@@ -101,6 +101,17 @@ func partitionMetrics(o *ops.Ops) func(w io.Writer) {
 	}
 }
 
+// addPackageAlertJob adds the job that raises and clears the alerts packageSetDiffers, authMethodUnavailable, kerberosKeytabMissing and ldapTlsUnverified (phase 16) to
+// the scheduler of the manager leader.
+func addPackageAlertJob(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Context, f func(c *pgx.Conn) error) error, every time.Duration) error {
+	if o == nil {
+		return nil
+	}
+	return sched.Add(scheduler.Job{Name: "package-alerts", Every: every, Jitter: 0.1, Run: func(ctx context.Context, _ scheduler.Term) error {
+		return o.CheckPackageAlerts(ctx, sysAlerts{sys: sys})
+	}})
+}
+
 // addExtensionAlertJob adds the job that raises and clears the alerts extensionDiffers, extensionUnmanaged and preloadDiffers (phase 15) to the scheduler of the
 // manager leader.
 func addExtensionAlertJob(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Context, f func(c *pgx.Conn) error) error, every time.Duration) error {

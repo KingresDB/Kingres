@@ -23,6 +23,8 @@ type RoleCreateRequest struct {
 	// MemberOf are ordinary roles to join; ClusterRoles the cluster roles.
 	MemberOf     []string `json:"memberOf,omitempty"`
 	ClusterRoles []string `json:"clusterRoles,omitempty"`
+	// ExternalAuth makes a role that logs in with an external method: no password (contract 0.41.0).
+	ExternalAuth *bool `json:"externalAuth,omitempty"`
 }
 
 // RoleUpdateRequest is the body of PATCH /roles/{roleName}. A present
