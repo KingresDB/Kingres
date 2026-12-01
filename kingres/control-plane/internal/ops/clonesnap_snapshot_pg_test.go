@@ -685,3 +685,214 @@ func TestIntegrationSnapshotExpiry(t *testing.T) {
 		t.Errorf("the snapshot with no date: %q %v", st, ok)
 	}
 }
+
+// snapshotSpaceHigh (80 percent of the share of the fullest disk of a group) and snapshotKeptStateOld (a kept state older than 90 days) are raised from the rows, cleared
+// when the cause goes, and left alone when the storage report cannot be made (phase 23, 22).
+func TestIntegrationSnapshotSpaceAndKeptStateAlerts(t *testing.T) {
+	c := newSnapCluster(t)
+	ctx := context.Background()
+	sys := c.in[11].Connect(t, sysdb.Database)
+	id := c.nextID()
+	if tk := c.create(c.input(id, "0a23456789ab")); tk.State != task.Done {
+		t.Fatalf("snapshot: %s %+v", tk.State, tk.Error)
+	}
+	sink := &snapAlerts{}
+	check := func(why string) {
+		t.Helper()
+		if err := c.o.CheckSnapshotAlerts(ctx, sink, time.Now()); err != nil {
+			t.Fatalf("%s: %v", why, err)
+		}
+	}
+	// 100 GiB disks: the snapshot holds a few MiB, far below 80 percent of 30 percent.
+	check("small")
+	if got := sink.kinds(AlertSnapshotSpaceHigh); len(got) != 0 {
+		t.Fatalf("the space alert on a large disk: %v", got)
+	}
+	// A disk so small that the snapshot of group 1 holds 90 percent of its share raises it for that group (and for group 2 the same: both copies are of this size).
+	var held int64
+	_ = sys.QueryRow(ctx, `SELECT coalesce(sum((v ->> 'bytes')::bigint), 0) FROM kingres_cp.db_snapshot s, jsonb_each(s.sizes) e(k, v) WHERE s.id = $1 AND e.k = '1'`, id).Scan(&held)
+	if held <= 0 {
+		t.Fatalf("the snapshot records no size for group 1: %d", held)
+	}
+	c.o.storageReportOverride = func(_ context.Context, db string) ([]clonesnap.InstanceStorage, error) {
+		r := planInstance(11, "primary", clonesnap.ShareNo)
+		r.GroupID = 1
+		r.DataDirTotalBytes = held * 100 / 27 // the share (30 percent) is 1.11 times what is held: held is 90 percent of it
+		return []clonesnap.InstanceStorage{r}, nil
+	}
+	check("small disk")
+	if got := sink.kinds(AlertSnapshotSpaceHigh); len(got) != 1 || got[0] != "group:1" {
+		t.Fatalf("the space alert: %v", got)
+	}
+	// A server that cannot be asked leaves it as it is.
+	c.o.storageReportOverride = func(_ context.Context, db string) ([]clonesnap.InstanceStorage, error) {
+		return nil, fmt.Errorf("not reachable")
+	}
+	check("unreachable")
+	if got := sink.kinds(AlertSnapshotSpaceHigh); len(got) != 1 {
+		t.Fatalf("the space alert after an unreachable server: %v", got)
+	}
+	// A large disk again clears it.
+	c.o.storageReportOverride = func(_ context.Context, db string) ([]clonesnap.InstanceStorage, error) {
+		r := planInstance(11, "primary", clonesnap.ShareNo)
+		r.GroupID = 1
+		r.DataDirTotalBytes = 100 * clonesnap.GiB
+		return []clonesnap.InstanceStorage{r}, nil
+	}
+	check("large disk")
+	if got := sink.kinds(AlertSnapshotSpaceHigh); len(got) != 0 {
+		t.Fatalf("the space alert is not cleared: %v", got)
+	}
+
+	// A kept state of 91 days raises the info alert; a manual snapshot of the same age and a kept state of 89 days do not.
+	want := "database:shop|snapshot:" + strconv.FormatInt(id, 10)
+	exec1(t, sys, `UPDATE kingres_cp.db_snapshot SET created_at = now() - interval '91 days' WHERE id = $1`, id)
+	check("old manual")
+	if got := sink.kinds(AlertSnapshotKeptStateOld); len(got) != 0 {
+		t.Fatalf("an old manual snapshot raised the kept-state alert: %v", got)
+	}
+	exec1(t, sys, `UPDATE kingres_cp.db_snapshot SET kind = 'beforeGoBack' WHERE id = $1`, id)
+	check("old kept state")
+	if got := sink.kinds(AlertSnapshotKeptStateOld); len(got) != 1 || got[0] != want {
+		t.Fatalf("the kept-state alert: %v want %s", got, want)
+	}
+	if sink.open[AlertSnapshotKeptStateOld+"|"+want] != "info" {
+		t.Errorf("severity: %v", sink.open)
+	}
+	exec1(t, sys, `UPDATE kingres_cp.db_snapshot SET created_at = now() - interval '89 days' WHERE id = $1`, id)
+	check("young kept state")
+	if got := sink.kinds(AlertSnapshotKeptStateOld); len(got) != 0 {
+		t.Fatalf("a kept state of 89 days: %v", got)
+	}
+}
+
+// The metrics of phase 23 are read from the rows: the snapshots per database, what they hold, the last closed window and the closures now.
+func TestIntegrationCloneSnapshotMetrics(t *testing.T) {
+	c := newSnapCluster(t)
+	ctx := context.Background()
+	sys := c.in[11].Connect(t, sysdb.Database)
+	id := c.nextID()
+	if tk := c.create(c.input(id, "0b23456789ab")); tk.State != task.Done {
+		t.Fatalf("snapshot: %s %+v", tk.State, tk.Error)
+	}
+	d, err := c.o.ReadCloneSnapshotMetrics(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.SnapshotCount["shop"] != 1 || d.SnapshotBytes["shop"] <= 0 || d.Closures != 0 {
+		t.Fatalf("snapshots: %+v", d)
+	}
+	if _, ok := d.LastClosedMs["shop"]; !ok || len(d.ClosedMs) != 1 {
+		t.Fatalf("the closed window: %+v", d)
+	}
+	exec1(t, sys, `INSERT INTO kingres_cp.db_closure (database_name, task_id, reason, deadline_at, stage, nonce, fingerprint) VALUES ('shop', 99, 'clone', now() + interval '1 hour', 'door', '0123456789ab', '{}')`)
+	if d, err = c.o.ReadCloneSnapshotMetrics(ctx); err != nil || d.Closures != 1 {
+		t.Fatalf("closures: %+v %v", d, err)
+	}
+	var b strings.Builder
+	WriteCloneSnapshotMetricsData(&b, d)
+	for _, want := range []string{`kingres_database_snapshots{database="shop"} 1`, "kingres_database_closures 1", `kingres_database_closed_window_seconds_bucket{le="+Inf"} 1`, `kingres_database_last_closed_milliseconds{database="shop"}`} {
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("the metrics lack %q:\n%s", want, b.String())
+		}
+	}
+}
+
+// A snapshot holds the roles that own objects of the database it copied (pg_shdepend is copied with the database): the delete of such a role names the snapshot (12.2).
+func TestIntegrationRoleHeldBySnapshot(t *testing.T) {
+	c := newSnapCluster(t)
+	ctx := context.Background()
+	for _, id := range []int{11, 12} {
+		d := c.in[id].Connect(t, "shop")
+		exec1(t, d, `CREATE ROLE app_holder NOLOGIN`)
+		exec1(t, d, `ALTER TABLE items OWNER TO app_holder`)
+		_ = d.Close(ctx)
+	}
+	pg := c.in[11].Connect(t, "postgres")
+	if ids, err := snapshotsHoldingRole(ctx, pg, "app_holder"); err != nil || len(ids) != 0 {
+		t.Fatalf("before the snapshot: %v %v", ids, err)
+	}
+	id := c.nextID()
+	if tk := c.create(c.input(id, "0c23456789ab")); tk.State != task.Done {
+		t.Fatalf("snapshot: %s %+v", tk.State, tk.Error)
+	}
+	ids, err := snapshotsHoldingRole(ctx, pg, "app_holder")
+	if err != nil || len(ids) != 1 || ids[0] != id {
+		t.Fatalf("the snapshot that holds the role: %v %v (want %d)", ids, err, id)
+	}
+	if other, err := snapshotsHoldingRole(ctx, pg, "postgres"); err != nil || len(other) != 0 {
+		t.Fatalf("a role that owns nothing of the database: %v %v", other, err)
+	}
+	p := roleHeldBySnapshots("app_holder", ids)
+	if p.Status != 409 || !strings.Contains(p.Detail, strconv.FormatInt(id, 10)) || !strings.Contains(p.Detail, "Delete the snapshot first") {
+		t.Errorf("the refusal: %+v", p)
+	}
+	// Dropping the snapshot frees the role.
+	if d := c.delete(id); d.State != task.Done {
+		t.Fatalf("delete: %s", d.State)
+	}
+	if ids, err := snapshotsHoldingRole(ctx, pg, "app_holder"); err != nil || len(ids) != 0 {
+		t.Fatalf("after the delete: %v %v", ids, err)
+	}
+}
+
+// The closing audit event of a snapshot names the database, the snapshot id and the closed milliseconds; a failed one says failure; the expiry job writes one as the
+// actor system (design 22).
+func TestIntegrationSnapshotAuditEnd(t *testing.T) {
+	c := newSnapCluster(t)
+	ctx := context.Background()
+	type ev struct {
+		action, actor, outcome string
+		task                   int64
+		d                      map[string]any
+	}
+	var mu sync.Mutex
+	var got []ev
+	c.o.AuditSystem = func(_ context.Context, action, _, _, actor, outcome string, taskID int64, d map[string]any) {
+		mu.Lock()
+		defer mu.Unlock()
+		got = append(got, ev{action, actor, outcome, taskID, d})
+	}
+	id := c.nextID()
+	tk := c.create(c.input(id, "0d23456789ab"))
+	if tk.State != task.Done {
+		t.Fatalf("snapshot: %s %+v", tk.State, tk.Error)
+	}
+	mu.Lock()
+	if len(got) != 1 || got[0].action != "createDatabaseSnapshot" || got[0].outcome != "success" || got[0].actor != "admin" || got[0].task != tk.ID {
+		t.Fatalf("the success event: %+v", got)
+	}
+	d := got[0].d
+	if d["database"] != "shop" || d["snapshot"] != id || d["phase"] != "finished" || d["label"] != "before" {
+		t.Errorf("details: %v", d)
+	}
+	if ms, ok := d["closedMs"].(int64); !ok || ms <= 0 {
+		t.Errorf("closedMs: %v", d["closedMs"])
+	}
+	got = nil
+	mu.Unlock()
+
+	bad := c.nextID()
+	in := c.input(bad, "1d23456789ab")
+	in.Choices[1].Strategy = "bogus"
+	if tk := c.create(in); tk.State != task.Failed {
+		t.Fatalf("the failure: %s", tk.State)
+	}
+	mu.Lock()
+	if len(got) != 1 || got[0].outcome != "failure" || got[0].d["snapshot"] != bad {
+		t.Fatalf("the failure event: %+v", got)
+	}
+	got = nil
+	mu.Unlock()
+
+	sys := c.in[11].Connect(t, sysdb.Database)
+	exec1(t, sys, `UPDATE kingres_cp.db_snapshot SET expires_at = now() - interval '1 hour' WHERE id = $1`, id)
+	if n, err := c.o.ExpireSnapshots(ctx, time.Now()); err != nil || n != id {
+		t.Fatalf("expiry: %d %v", n, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) != 1 || got[0].action != "deleteDatabaseSnapshot" || got[0].actor != "system" || got[0].d["reason"] != "expired" || got[0].d["snapshot"] != id {
+		t.Fatalf("the expiry event: %+v", got)
+	}
+}

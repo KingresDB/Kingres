@@ -786,6 +786,7 @@ func (o *Ops) gbStepFinish(ctx context.Context, env *task.Env) error {
 	if err != nil {
 		return err
 	}
+	o.auditGoBackEnd(ctx, env.Task, in, true)
 	return env.SetDetail(ctx, fmt.Sprintf("the database went back to snapshot %d; the state before is kept as snapshot %d, which does not expire by itself", in.Snapshot, in.Before))
 }
 
@@ -815,6 +816,7 @@ func (o *Ops) gbOnFail(ctx context.Context, t task.Task) {
 		return
 	}
 	bg := context.WithoutCancel(ctx)
+	o.auditGoBackEnd(bg, t, in, false)
 	if gbCommitted(t) {
 		if o.Log != nil {
 			o.Log.Error("going back to a snapshot failed after its commit point; the database is left as it is", "task", t.ID, "database", in.Database)

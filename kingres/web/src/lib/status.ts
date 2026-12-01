@@ -273,6 +273,9 @@ export const ALERT_KIND_LABEL: Record<AlertKind, string> = {
   databaseClosedStale: 'A database was left closed by a clone or a snapshot',
   snapshotIncomplete: 'A snapshot of a database could not be removed from every server',
   snapshotExpiring: 'A snapshot of a database will be deleted soon',
+  snapshotSpaceHigh:
+    'The snapshots of a shard group hold most of the share they may take of the disk',
+  snapshotKeptStateOld: 'A state kept before a going back is more than 90 days old',
 }
 
 /** The label of an alert kind; a kind from a newer server is shown as sent (through SafeName). */

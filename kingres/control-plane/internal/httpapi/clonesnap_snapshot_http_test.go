@@ -258,3 +258,35 @@ func TestDatabaseSnapshotGoBackMatchesTheContractAndTheRoles(t *testing.T) {
 		wantProblem(t, e.do(req{method: "POST", path: base + "/go-back", bearer: admin, body: `{"method":"swap","confirm":"sales"}`}), st, string(code))
 	}
 }
+
+func (f *fakeCloneSnapshot) ListOrphanDatabaseSnapshots(_ context.Context) (api.OrphanSnapshotList, error) {
+	f.snapArgs = []string{"orphans"}
+	if f.snapFail != nil {
+		return api.OrphanSnapshotList{}, f.snapFail
+	}
+	s := fakeSnapshot(9)
+	s.CannotGoBackBecause = []string{"database_gone"}
+	return api.OrphanSnapshotList{Items: []api.DatabaseSnapshot{s}}, nil
+}
+
+// listOrphanDatabaseSnapshots: readonly may read, nothing without a sign-in, the answer matches the schema, and the leader answers it.
+func TestListOrphanDatabaseSnapshotsMatchesTheContract(t *testing.T) {
+	fake := &fakeCloneSnapshot{cur: clonesnap.Default()}
+	e := newEnv(t, func(d *Deps) { d.CloneSnapshot = fake })
+	e.initialize()
+	chk := newSchemaChecker(t)
+	ro := e.token(auth.RoleReadonly)
+	if w := e.do(req{method: "GET", path: "/api/v1/orphan-snapshots"}); w.Code != 401 || fake.snapArgs != nil {
+		t.Fatalf("no sign-in: %d %v", w.Code, fake.snapArgs)
+	}
+	w := e.do(req{method: "GET", path: "/api/v1/orphan-snapshots", bearer: ro})
+	if w.Code != 200 || strings.Join(fake.snapArgs, "|") != "orphans" {
+		t.Fatalf("listOrphanDatabaseSnapshots: %d %s", w.Code, w.Body.String())
+	}
+	if err := chk.validateResponse("listOrphanDatabaseSnapshots", "200", w.Body.Bytes()); err != nil {
+		t.Errorf("the list does not match the contract: %v\n%s", err, w.Body.String())
+	}
+	if !forwardsToLeader(operationOf(t, "listOrphanDatabaseSnapshots")) {
+		t.Error("the list is not answered by the leader")
+	}
+}

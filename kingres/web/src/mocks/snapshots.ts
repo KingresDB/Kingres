@@ -364,11 +364,23 @@ function goBack(c: Ctx): ReturnType<typeof accepted> {
   )
 }
 
+/** The snapshots of databases that are not in the list of databases (dropped by SQL), newest first. */
+function orphans(c: Ctx): S['OrphanSnapshotList'] {
+  const live = new Set(c.s.databases.map((d) => d.info.name))
+  const items = Object.entries(c.s.databaseSnapshots ?? {})
+    .filter(([db]) => !live.has(db))
+    .flatMap(([, list]) => list)
+    .map((x) => ({ ...x, canGoBack: false, cannotGoBackBecause: ['database_gone' as const] }))
+    .sort((a, b) => b.id - a.id)
+  return { items: items.slice(0, 50) }
+}
+
 export function snapshotHandlers(): Partial<Record<OperationId, Handler>> {
   return {
     getDatabaseSnapshotGoBackPlan: (c) => ok(goBackPlan(c)),
     revertDatabaseToSnapshot: (c) => goBack(c),
     listDatabaseSnapshots: (c) => ok(list(c)),
+    listOrphanDatabaseSnapshots: (c) => ok(orphans(c)),
     getDatabaseSnapshot: (c) => ok(snapshotOr404(c)),
     createDatabaseSnapshot: (c) => create(c),
     updateDatabaseSnapshot: (c) => ok(update(c)),

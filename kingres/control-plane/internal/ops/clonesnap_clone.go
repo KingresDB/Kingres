@@ -767,6 +767,9 @@ func commentOrEmpty(c *string) string {
 
 // cloneStepFinish is "Finish": the audit record.
 func (o *Ops) cloneStepFinish(ctx context.Context, env *task.Env) error {
+	if in, err := inputOf[cloneInput](env.Task); err == nil {
+		o.auditCloneEnd(ctx, env.Task, in, true)
+	}
 	return env.SetDetail(ctx, "the clone is open")
 }
 
@@ -780,6 +783,7 @@ func (o *Ops) cloneOnFail(ctx context.Context, t task.Task) {
 		return
 	}
 	bg := context.WithoutCancel(ctx)
+	o.auditCloneEnd(bg, t, in, false)
 	if cloneCommitted(t) {
 		if o.Log != nil {
 			o.Log.Error("a clone failed after its commit point; the database is left as it is", "task", t.ID, "database", in.Database)

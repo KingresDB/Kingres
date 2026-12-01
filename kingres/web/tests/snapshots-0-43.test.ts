@@ -277,3 +277,35 @@ describe('the going back panel of the Snapshots tab', () => {
     )
   })
 })
+
+describe('the orphan snapshots', () => {
+  it('lists the snapshots of a database that is gone, refuses a going back, and deletes them from the Databases page', async () => {
+    mockConfig.taskDurationMs = 60
+    const user = userEvent.setup()
+    await renderApp('/databases')
+    await enable()
+    expect(operations.listOrphanDatabaseSnapshots.role).toBe('kingres_readonly')
+    expect((await endpoints.listOrphanDatabaseSnapshots()).items).toEqual([])
+    await finished((await endpoints.createDatabaseSnapshot('shop', body)).id)
+    // While the database exists its snapshots are not orphans.
+    expect((await endpoints.listOrphanDatabaseSnapshots()).items).toEqual([])
+    await finished((await endpoints.dropDatabase('shop')).id)
+    const orphans = (await endpoints.listOrphanDatabaseSnapshots()).items
+    expect(orphans).toHaveLength(1)
+    expect(orphans[0]).toMatchObject({
+      databaseName: 'shop',
+      canGoBack: false,
+      cannotGoBackBecause: ['database_gone'],
+    })
+    const section = await screen.findByTestId('orphan-snapshots', {}, { timeout: 30_000 })
+    expect(within(section).getByText('Orphan snapshots')).toBeInTheDocument()
+    await user.click(await screen.findByTestId(`orphan-delete-${orphans[0]!.id}`))
+    const dialog = await screen.findByRole('dialog')
+    await user.type(within(dialog).getByRole('textbox'), 'before-release')
+    await user.click(within(dialog).getByRole('button', { name: 'Delete the snapshot' }))
+    await waitFor(() => expect(screen.queryByTestId('orphan-snapshots')).toBeNull(), {
+      timeout: 30_000,
+    })
+    expect((await endpoints.listOrphanDatabaseSnapshots()).items).toEqual([])
+  })
+})

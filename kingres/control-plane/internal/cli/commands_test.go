@@ -144,6 +144,7 @@ func TestBodiesAndQueries(t *testing.T) {
 		{"database reopen", []string{"database", "reopen", "sales"}, "/api/v1/databases/sales/reopen", "", ""},
 		{"database clone plan for snapshot", []string{"database", "clone", "plan", "sales", "--for", "snapshot"}, "/api/v1/databases/sales/clone-plan?for=snapshot", "", ""},
 		{"database snapshot list", []string{"database", "snapshot", "list", "sales"}, "/api/v1/databases/sales/snapshots", "", ""},
+		{"database snapshot orphans", []string{"database", "snapshot", "orphans"}, "/api/v1/orphan-snapshots", "", ""},
 		{"database snapshot show", []string{"database", "snapshot", "show", "sales", "7"}, "/api/v1/databases/sales/snapshots/7", "", ""},
 		{"database snapshot create", []string{"database", "snapshot", "create", "sales", "--label", "before-release", "--expires-in-days", "30", "--acknowledge-closure", "--expected-closed-seconds", "40"}, "/api/v1/databases/sales/snapshots", `{"acknowledgeClosure":true,"expectedClosedSecondsMax":40,"expireAfterDays":30,"label":"before-release"}`, ""},
 		{"database snapshot update", []string{"database", "snapshot", "update", "sales", "7", "--label", "x", "--expires-at", "2027-03-01T00:00:00Z"}, "/api/v1/databases/sales/snapshots/7", `{"expiresAt":"2027-03-01T00:00:00Z","label":"x"}`, ""},

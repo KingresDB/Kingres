@@ -27,6 +27,7 @@ type CloneSnapshotSettings interface {
 	CloneDatabase(ctx context.Context, req clonesnap.CloneRequest, actor string) (task.Task, error)
 	// The snapshots of a database (design 12): the reads and the update are allowed with the part off, a delete too; a snapshot is found by the name its row records.
 	ListDatabaseSnapshots(ctx context.Context, db string) (api.DatabaseSnapshotList, error)
+	ListOrphanDatabaseSnapshots(ctx context.Context) (api.OrphanSnapshotList, error)
 	GetDatabaseSnapshot(ctx context.Context, db string, id int64) (api.DatabaseSnapshot, error)
 	CreateDatabaseSnapshot(ctx context.Context, req clonesnap.SnapshotRequest, actor string) (task.Task, error)
 	UpdateDatabaseSnapshot(ctx context.Context, db string, id int64, u clonesnap.SnapshotUpdate) (api.DatabaseSnapshot, error)
@@ -49,6 +50,7 @@ func (s *Server) cloneSnapshotHandlers() map[string]handlerFunc {
 		"updateDatabaseSnapshot":        s.updateDatabaseSnapshot,
 		"deleteDatabaseSnapshot":        s.deleteDatabaseSnapshot,
 		"getDatabaseSnapshotGoBackPlan": s.getDatabaseSnapshotGoBackPlan,
+		"listOrphanDatabaseSnapshots":   s.listOrphanDatabaseSnapshots,
 		"revertDatabaseToSnapshot":      s.revertDatabaseToSnapshot,
 	}
 }
@@ -340,5 +342,19 @@ func (s *Server) revertDatabaseToSnapshot(c *call, w http.ResponseWriter, r *htt
 	}
 	c.addDetails(map[string]any{"taskId": t.ID, "snapshot": id, "method": req.Method})
 	s.accepted(w, r, t)
+	return nil
+}
+
+// listOrphanDatabaseSnapshots lists the snapshots of databases that no longer exist (design 25, "Orphan snapshots"): they can only be deleted.
+func (s *Server) listOrphanDatabaseSnapshots(_ *call, w http.ResponseWriter, r *http.Request) error {
+	cs, err := s.needCloneSnapshot()
+	if err != nil {
+		return err
+	}
+	out, err := cs.ListOrphanDatabaseSnapshots(r.Context())
+	if err != nil {
+		return err
+	}
+	s.writeJSON(w, r, http.StatusOK, out)
 	return nil
 }

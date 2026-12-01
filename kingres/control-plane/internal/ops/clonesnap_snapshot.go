@@ -495,10 +495,14 @@ func (o *Ops) snapStepRecord(ctx context.Context, env *task.Env) error {
 		}
 	}
 	settings := o.snapshotSettings(ctx, in.Database)
-	return o.asService(ctx, sysdb.Database, func(tx pgx.Tx) error {
+	err = o.asService(ctx, sysdb.Database, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `UPDATE kingres_cp.db_snapshot SET state = 'ready', taken_at = now(), settings = $2::jsonb WHERE id = $1`, in.Snapshot, settings)
 		return err
 	})
+	if err == nil {
+		o.auditSnapshotEnd(ctx, env.Task, in, true)
+	}
+	return err
 }
 
 // snapshotGroups is the primary of each group now. It does not compare the fingerprint of the closure: the closure is over, and the copies are on whichever instance
@@ -555,6 +559,7 @@ func (o *Ops) snapOnFail(ctx context.Context, t task.Task) {
 	}
 	bg := context.WithoutCancel(ctx)
 	o.closureOnFail(bg, t)
+	o.auditSnapshotEnd(bg, t, in, false)
 	complete := o.dropSnapshotCopies(bg, in.physical()) == nil
 	state := clonesnap.SnapshotFailed
 	if !complete {
@@ -900,9 +905,10 @@ func (o *Ops) expireSnapshots(ctx context.Context, now time.Time) (task.Task, er
 		return task.Task{}, nil
 	}
 	var id int64
+	var dbName string
 	err = o.asServiceRO(ctx, sysdb.Database, func(tx pgx.Tx) error {
-		err := tx.QueryRow(ctx, `SELECT id FROM kingres_cp.db_snapshot WHERE expires_at IS NOT NULL AND expires_at <= $1 AND state IN ('ready', 'failed', 'incomplete')
-			ORDER BY expires_at, id LIMIT 1`, now).Scan(&id)
+		err := tx.QueryRow(ctx, `SELECT id, database_name FROM kingres_cp.db_snapshot WHERE expires_at IS NOT NULL AND expires_at <= $1 AND state IN ('ready', 'failed', 'incomplete')
+			ORDER BY expires_at, id LIMIT 1`, now).Scan(&id, &dbName)
 		if errors.Is(err, pgx.ErrNoRows) {
 			id = 0
 			return nil
@@ -932,6 +938,7 @@ func (o *Ops) expireSnapshots(ctx context.Context, now time.Time) (task.Task, er
 		}
 		return task.Task{}, err
 	}
+	o.auditEnd(ctx, "deleteDatabaseSnapshot", "database", dbName, "system", t.ID, true, map[string]any{"database": dbName, "snapshot": id, "reason": "expired", "phase": "started"})
 	return t, nil
 }
 
@@ -948,27 +955,40 @@ const (
 	// AlertSnapshotExpiring is a snapshot that an administrator gave a date, 14 days or less before the date (info; subject database:<name>|snapshot:<id>). A snapshot made before a going
 	// back has no date unless an administrator gave it one, so it is never warned of by the system (C-j).
 	AlertSnapshotExpiring = "snapshotExpiring"
-	snapshotExpiringDays  = 14
+	// AlertSnapshotSpaceHigh is the snapshots of a group holding 80 percent or more of databaseSnapshots.maxBytesPercent of the fullest disk of the group (warning; subject
+	// group:<id>).
+	AlertSnapshotSpaceHigh = "snapshotSpaceHigh"
+	// AlertSnapshotKeptStateOld is a state kept before a going back (kind beforeGoBack) that is older than 90 days and still holds a full copy (info; subject
+	// database:<name>|snapshot:<id>). It only tells; nothing is deleted.
+	AlertSnapshotKeptStateOld = "snapshotKeptStateOld"
+	snapshotExpiringDays      = 14
+	snapshotKeptStateOldDays  = 90
 )
 
-// CheckSnapshotAlerts raises and clears snapshotIncomplete and snapshotExpiring from the rows of the snapshots. It is one read of the table.
+var snapshotAlertKinds = []string{AlertSnapshotIncomplete, AlertSnapshotExpiring, AlertSnapshotSpaceHigh, AlertSnapshotKeptStateOld}
+
+// CheckSnapshotAlerts raises and clears the four alerts of the snapshots from the rows of the snapshots. It is one read of the table; the space alert also asks the storage
+// report once, and only while a snapshot exists and the part is on.
 func (o *Ops) CheckSnapshotAlerts(ctx context.Context, sink partsched.Alerts, now time.Time) error {
 	type row struct {
-		id    int64
-		db    string
-		state string
-		exp   *time.Time
+		id      int64
+		db      string
+		kind    string
+		state   string
+		exp     *time.Time
+		created time.Time
+		sizes   []byte
 	}
 	var rows []row
 	if err := o.asServiceRO(ctx, sysdb.Database, func(tx pgx.Tx) error {
-		rs, err := tx.Query(ctx, `SELECT id, database_name, state, expires_at FROM kingres_cp.db_snapshot WHERE state IN ('incomplete', 'ready') ORDER BY id`)
+		rs, err := tx.Query(ctx, `SELECT id, database_name, kind, state, expires_at, created_at, sizes FROM kingres_cp.db_snapshot WHERE state IN ('incomplete', 'ready') ORDER BY id`)
 		if err != nil {
 			return err
 		}
 		defer rs.Close()
 		for rs.Next() {
 			var r row
-			if err := rs.Scan(&r.id, &r.db, &r.state, &r.exp); err != nil {
+			if err := rs.Scan(&r.id, &r.db, &r.kind, &r.state, &r.exp, &r.created, &r.sizes); err != nil {
 				return err
 			}
 			rows = append(rows, r)
@@ -977,7 +997,11 @@ func (o *Ops) CheckSnapshotAlerts(ctx context.Context, sink partsched.Alerts, no
 	}); err != nil {
 		return err
 	}
-	want := map[string]map[string]string{AlertSnapshotIncomplete: {}, AlertSnapshotExpiring: {}}
+	want := map[string]map[string]string{}
+	for _, k := range snapshotAlertKinds {
+		want[k] = map[string]string{}
+	}
+	held := map[int32]int64{}
 	for _, r := range rows {
 		subj := "database:" + api.SubjectEscape(r.db) + "|snapshot:" + strconv.FormatInt(r.id, 10)
 		if r.state == clonesnap.SnapshotIncomplete {
@@ -986,16 +1010,38 @@ func (o *Ops) CheckSnapshotAlerts(ctx context.Context, sink partsched.Alerts, no
 		if r.state == clonesnap.SnapshotReady && r.exp != nil && r.exp.Sub(now) <= snapshotExpiringDays*24*time.Hour {
 			want[AlertSnapshotExpiring][subj] = fmt.Sprintf("Snapshot %d of database %s will be deleted at %s. Clear its date to keep it.", r.id, r.db, r.exp.UTC().Format(time.RFC3339))
 		}
+		if r.state == clonesnap.SnapshotReady && r.kind == clonesnap.SnapshotKindBeforeGoBack && now.Sub(r.created) > snapshotKeptStateOldDays*24*time.Hour {
+			want[AlertSnapshotKeptStateOld][subj] = fmt.Sprintf("The state of database %s kept before a going back (snapshot %d) is older than %d days and still holds a full copy on every server. Delete it when it is no longer needed.", r.db, r.id, snapshotKeptStateOldDays)
+		}
+		for g, b := range sizesOf(r.sizes) {
+			held[g] += b.Bytes
+		}
 	}
-	open, err := sink.Open(ctx, []string{AlertSnapshotIncomplete, AlertSnapshotExpiring})
+	spaceChecked := false
+	if len(rows) > 0 {
+		if s, err := o.CloneSnapshotSettings(ctx); err == nil && s.DatabaseSnapshots.Enabled {
+			reports, unreachable, mixed := o.collectStorageReports(ctx, sysdb.Database)
+			// A server that cannot be asked leaves the alert as it is: nothing is raised or cleared from a guess.
+			if len(unreachable) == 0 && len(mixed) == 0 {
+				spaceChecked = true
+				for _, i := range reports {
+					if clonesnap.SnapshotSpaceHigh(i.DataDirTotalBytes, held[i.GroupID], s.DatabaseSnapshots.MaxBytesPercent) {
+						subj := "group:" + strconv.FormatInt(int64(i.GroupID), 10)
+						want[AlertSnapshotSpaceHigh][subj] = fmt.Sprintf("The snapshots of group %d hold %d bytes of the %d bytes of the data disk of instance %d on server %s, at least 80 percent of databaseSnapshots.maxBytesPercent (%d percent). Delete a snapshot or a kept state before the limit refuses new ones.", i.GroupID, held[i.GroupID], i.DataDirTotalBytes, i.InstanceID, i.ServerID, s.DatabaseSnapshots.MaxBytesPercent)
+					}
+				}
+			}
+		}
+	}
+	open, err := sink.Open(ctx, snapshotAlertKinds)
 	if err != nil {
 		return err
 	}
 	var first error
-	for _, kind := range []string{AlertSnapshotIncomplete, AlertSnapshotExpiring} {
-		sev := "warning"
-		if kind == AlertSnapshotExpiring {
-			sev = "info"
+	for _, kind := range snapshotAlertKinds {
+		sev := "info"
+		if kind == AlertSnapshotIncomplete || kind == AlertSnapshotSpaceHigh {
+			sev = "warning"
 		}
 		subjects := make([]string, 0, len(want[kind]))
 		for s := range want[kind] {
@@ -1012,9 +1058,46 @@ func (o *Ops) CheckSnapshotAlerts(ctx context.Context, sink partsched.Alerts, no
 		if _, ok := want[a.Kind][a.Subject]; ok {
 			continue
 		}
+		if a.Kind == AlertSnapshotSpaceHigh && !spaceChecked && len(rows) > 0 {
+			continue // not measured this time: leave it as it is
+		}
 		if err := sink.Clear(ctx, a.Kind, a.Subject); err != nil && first == nil {
 			first = err
 		}
 	}
 	return first
+}
+
+// ListOrphanDatabaseSnapshots is listOrphanDatabaseSnapshots: the snapshots whose database no longer exists (it was dropped by SQL, or before its snapshots were deleted), the
+// newest first, at most 50. They are intact on the servers; the console offers them for deletion only, so canGoBack is false with the reason database_gone (design 25).
+func (o *Ops) ListOrphanDatabaseSnapshots(ctx context.Context) (api.OrphanSnapshotList, error) {
+	out := api.OrphanSnapshotList{Items: []api.DatabaseSnapshot{}}
+	names, err := o.databaseNames(ctx)
+	if err != nil {
+		return out, err
+	}
+	live := map[string]bool{}
+	for _, n := range names {
+		live[n] = true
+	}
+	err = o.asServiceRO(ctx, sysdb.Database, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT `+snapshotColumns+` FROM kingres_cp.db_snapshot ORDER BY id DESC`)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			s, _, err := scanSnapshot(rows, false)
+			if err != nil {
+				return err
+			}
+			if live[s.DatabaseName] || len(out.Items) >= clonesnap.SnapshotMaxPerList {
+				continue
+			}
+			s.CanGoBack, s.CannotGoBackBecause = false, []string{"database_gone"}
+			out.Items = append(out.Items, s)
+		}
+		return rows.Err()
+	})
+	return out, err
 }

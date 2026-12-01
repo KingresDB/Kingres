@@ -728,6 +728,8 @@ export const endpoints = {
     j(
       api.GET('/databases/{databaseName}/snapshots', { params: { path: { databaseName } } }),
     ) as Promise<S['DatabaseSnapshotList']>,
+  listOrphanDatabaseSnapshots: () =>
+    j(api.GET('/orphan-snapshots')) as Promise<S['OrphanSnapshotList']>,
   getDatabaseSnapshot: (databaseName: string, snapshotId: number) =>
     j(
       api.GET('/databases/{databaseName}/snapshots/{snapshotId}', {

@@ -318,6 +318,11 @@ func (o *Ops) deleteRole(ctx context.Context, actor, role string) error {
 				return err
 			}
 		}
+		if ids, err := snapshotsHoldingRole(ctx, tx, role); err != nil {
+			return err
+		} else if len(ids) > 0 {
+			return roleHeldBySnapshots(role, ids)
+		}
 		return run(ctx, tx, stmt().Text("DROP ROLE").ID(sqlx.MustIdent(role)))
 	})
 	if err == nil {

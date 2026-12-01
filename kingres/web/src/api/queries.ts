@@ -137,6 +137,7 @@ export const keys = {
   ledgerSettings: ['ledgerSettings'] as const,
   cloneSnapshotSettings: ['cloneSnapshotSettings'] as const,
   databaseSnapshots: (name: string) => ['databaseSnapshots', name] as const,
+  orphanSnapshots: ['orphanSnapshots'] as const,
   ledgerSigning: ['ledgerSigning'] as const,
   ledgerPublication: ['ledgerPublication'] as const,
   ledgerAudit: ['ledgerAudit'] as const,
@@ -242,6 +243,14 @@ export const useDatabaseSnapshots = (name: MaybeRefOrGetter<string>) =>
     queryFn: () => endpoints.listDatabaseSnapshots(toValue(name)),
     // A snapshot is made and deleted by a task that the tab does not follow: the list is read again every few seconds while the tab is open.
     refetchInterval: 3000,
+  })
+
+/** 0.43.0: the snapshots of databases that no longer exist (they can only be deleted). */
+export const useOrphanSnapshots = () =>
+  useQuery({
+    queryKey: keys.orphanSnapshots,
+    queryFn: endpoints.listOrphanDatabaseSnapshots,
+    refetchInterval: 10_000,
   })
 
 export const useClusterSettings = () =>

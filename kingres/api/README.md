@@ -423,7 +423,7 @@ Tag `Extensions`: fourteen operations for phase 15 (`kingres/docs/design/extensi
 ### 0.43.0
 
 Revision for phase 23 (clone and snapshot of a database and of a table), written first so that the control plane, the console and the CLI are built against it; the number is a placeholder of the integration plan until the merge. Summary for the panel:
-12 operations added (211 operations, 167 paths): `getCloneSnapshotSettings`, `updateCloneSnapshotSettings`, `getDatabaseClonePlan`, `reopenDatabase`, `cloneDatabase`, `listDatabaseSnapshots`, `createDatabaseSnapshot`, `getDatabaseSnapshot`, `updateDatabaseSnapshot` and `deleteDatabaseSnapshot`, `getDatabaseSnapshotGoBackPlan` and `revertDatabaseToSnapshot`; twenty schemas, seven audit actions, five task kinds and 31 problem codes added; **no change that is not additive**. The other operations of the phase are added to this revision as they are built.
+13 operations added (212 operations, 168 paths): `getCloneSnapshotSettings`, `updateCloneSnapshotSettings`, `getDatabaseClonePlan`, `reopenDatabase`, `cloneDatabase`, `listDatabaseSnapshots`, `createDatabaseSnapshot`, `getDatabaseSnapshot`, `updateDatabaseSnapshot` and `deleteDatabaseSnapshot`, `getDatabaseSnapshotGoBackPlan` and `revertDatabaseToSnapshot`, and `listOrphanDatabaseSnapshots`; twenty schemas, seven audit actions, five task kinds and 31 problem codes added; **no change that is not additive**. The other operations of the phase are added to this revision as they are built.
 
 #### Breaking
 

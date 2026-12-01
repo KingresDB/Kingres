@@ -325,6 +325,14 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		// instance, the extension checks) use it, and a one-server install, which a package starts without "internal-listen", has no one else to run them.
 		opsSvc = &ops.Ops{Service: svc, Local: svc, Roles: proxy, Instances: svc.Manager(), WritableIDs: svc.WritableIDs, ServerHost: serverHost, PGPort: cfg.PGPort, Log: log, DiskFree: diskFreeOf(serverHost, cfg.DataDir), ExtAllowUnlisted: cfg.ExtensionsAllowUnlisted, Fault: faultHook}
 		opsSvc.Transfer = transferConfig(cfg, checkedAuthn, auditFn(sink, log))
+		writeAudit := auditFn(sink, log)
+		opsSvc.AuditSystem = func(ctx context.Context, action, resourceType, resourceID, actor, outcome string, taskID int64, details map[string]any) {
+			ev := audit.Event{Actor: actor, Source: "system", Action: action, ResourceType: resourceType, ResourceID: resourceID, Outcome: outcome, Details: details}
+			if taskID > 0 {
+				ev.TaskID = &taskID
+			}
+			writeAudit(ctx, ev)
+		}
 		opsSvc.ExtRegistry, opsSvc.ExtTestHook = testRegistry(log)
 		opsSvc.CleanProbeFiles()
 	}
@@ -340,7 +348,8 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		deps.Proxy = proxy
 	}
 	if opsSvc != nil {
-		deps.ExtraMetrics = partitionMetrics(opsSvc)
+		partition := partitionMetrics(opsSvc)
+		deps.ExtraMetrics = func(w io.Writer) { partition(w); opsSvc.WriteCloneSnapshotMetrics(w) }
 	}
 	if svc.Enabled() {
 		deps.LocalSettings, err = localsettings.New(localsettings.Options{

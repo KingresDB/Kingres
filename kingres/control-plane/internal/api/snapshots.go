@@ -112,3 +112,8 @@ type GoBackPlan struct {
 	LogicalSlots []string           `json:"logicalSlots"`
 	Warnings     []GoBackNote       `json:"warnings"`
 }
+
+// OrphanSnapshotList is the answer of listOrphanDatabaseSnapshots: the snapshots whose database no longer exists, the newest first, at most 50.
+type OrphanSnapshotList struct {
+	Items []DatabaseSnapshot `json:"items"`
+}

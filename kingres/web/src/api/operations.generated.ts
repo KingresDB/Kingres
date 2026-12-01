@@ -141,6 +141,7 @@ export const operations = {
   listLedgerStatus: { role: 'kingres_readonly', method: 'GET', path: '/ledger/status' },
   listLedgerVerifications: { role: 'kingres_readonly', method: 'GET', path: '/databases/{databaseName}/ledger/verifications' },
   listLogs: { role: 'kingres_ops', method: 'GET', path: '/logs' },
+  listOrphanDatabaseSnapshots: { role: 'kingres_readonly', method: 'GET', path: '/orphan-snapshots' },
   listPartitionPolicyRuns: { role: 'kingres_readonly', method: 'GET', path: '/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/partition-policy/runs' },
   listRebalanceReports: { role: 'kingres_readonly', method: 'GET', path: '/rebalance/reports' },
   listRelatedTables: { role: 'kingres_readonly', method: 'GET', path: '/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/related-tables' },

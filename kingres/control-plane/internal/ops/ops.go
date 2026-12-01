@@ -122,6 +122,8 @@ type Ops struct {
 	LedgerTerm    func() (scheduler.Term, bool)
 	LedgerReports ledgerreport.Store
 	BundleDir     string
+	// AuditSystem writes the closing audit event of a clone, a snapshot or a going back (phase 23, design 22); nil: none.
+	AuditSystem SystemAudit
 	// Transfer configures the data transfer (contract 0.19.0); nil: this server does not offer it.
 	Transfer *TransferConfig
 	// DiskFree, when set, tells the free space of the disk of a server (the table lifecycle checks the destinations before it copies); nil skips the check.
