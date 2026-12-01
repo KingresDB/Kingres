@@ -7,6 +7,25 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-01 (branch rel-021-18): the preparation of release 0.2.1
+
+### What was done
+
+- **`kingres_version` is 0.2.1** in the top-level `meson.build` (the packages, the images, the tags and what the server reports take it from there). On `kingres-19` the same line is a commit of its own.
+- **The CHANGELOG**: the entries of `[Unreleased]` are the section `## [0.2.1] - not released` (an opening paragraph, then Added, Changed, Fixed, Known issues and a new Upgrade), and a new `[Unreleased]` says "Nothing yet." The sections of 0.2.0 and below are byte-identical to the tag `kingres-0.2.0-pg18`.
+- **The status texts** say 0.2.1 and contract 0.37.0: the top README, `kingres/README.md`, the guide (README, install, quickstart, limitations, operator guide chapter 15), getting started, building extensions, the packaging and RPM READMEs. Text about 0.2.0 as the past stays.
+- **`docs/guide/upgrade.md`** has the section "From 0.2.0 to 0.2.1" and `docs/dev/releases.md` the section "The patch release 0.2.1" (released from the main branches; a maintenance line only if a later 0.2.x is needed after 0.3.0 work lands; what the tagged commit sets).
+
+### How it was verified
+
+- `packaging/test/test-release.sh` 185 passed, 0 failed (in WSL, with the tools built from `kingres/verifier`); `packaging/test/test-modes.sh` 44 scripts executable. The release notes template already says that the checksums are signed.
+- No code, no test and no contract file was changed; no stale "0.2.0 is the current release" text is left in the changed files.
+
+### Needs-verification items
+
+- The date of 0.2.1 is not set: it is set by hand in the commit that is tagged, in the CHANGELOG heading and in the places that say "not released yet".
+
+---
 ## 2026-12-01 (branch cron-enable): pg_cron back for 0.2.1, the digests proved again, the findings of the second review
 
 ### What was done

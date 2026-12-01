@@ -4,7 +4,20 @@
 
 Three things change when you upgrade: the package (the programs, including `kingresd` and the console), the extensions in each database (SQL objects), and the cluster's own state in the system database. The package does the first and the third by itself. The second you do by hand.
 
-Before you begin: back up ([operator-guide.md](operator-guide.md), section 7), and read the release notes and the [CHANGELOG](../../CHANGELOG.md) for the version. The first release was 0.1.0, and 0.1.1 and 0.2.0 followed: the paths below are the ones the code and the tests support for the steps between versions, including 0.1.x to 0.2.0 (see the `[0.2.0]` section "Upgrade" of the CHANGELOG).
+Before you begin: back up ([operator-guide.md](operator-guide.md), section 7), and read the release notes and the [CHANGELOG](../../CHANGELOG.md) for the version. The first release was 0.1.0, and 0.1.1, 0.2.0 and 0.2.1 followed: the paths below are the ones the code and the tests support for the steps between versions, including 0.1.x to 0.2.0 (see the `[0.2.0]` section "Upgrade" of the CHANGELOG) and [0.2.0 to 0.2.1](#from-020-to-021).
+
+## From 0.2.0 to 0.2.1
+
+0.2.1 is a patch release: no extension has a new version, the REST contract is additive, and nothing has to be done by hand in a database. What the release changes is in the `[0.2.1]` section of the [CHANGELOG](../../CHANGELOG.md).
+
+1. **Upgrade by package or by image, one server at a time.** Replace the package (or the image) of the same major on each server and wait for it to come back (Servers page) before the next one, as in "The package" below. A rolling upgrade is allowed: servers of 0.2.0 and of 0.2.1 work together while it lasts, and the alert `versionMismatch` shows the progress. The system database migration 0047 (the checks of a ledger verification and the audit of the publication) is applied by the control plane.
+2. **Do not change the preload list until every server runs 0.2.1.** A change of the list (`PUT /api/v1/cluster/preload`, the Preload page, the switch-on of pgaudit or pg_cron) is refused with 409 `server_requirement_missing` ("finish the upgrade of every server first") while any server still runs 0.2.0, before anything is written or restarted. Finish the upgrade of every server, then change the list.
+3. **pg_cron is bundled again, and it is off.** 0.2.0 shipped without it. The package and the image of 0.2.1 carry it (with pgvector and pgaudit), and it does nothing until you switch it on with the steps of the operator guide, chapter 15, in a database that has sharding on. The upgrade changes no setting, starts no job and adds nothing to the preload list.
+4. **The contract is additive, 0.35.0 to 0.37.0.** New: the checks of a ledger verification (`anchors`) and the audit of the publication (0.36.0), `resumeTask` for a paused preload task and the `instances` of a server in the preload list (0.37.0). A client or a script written for 0.35.0 keeps working; use the console and `kingres-cli` of the same package as `kingresd`.
+5. **Roles that 0.2.0 broke are not healed automatically.** A role that was made an administrator under 0.2.0 and later lost `kingres_admin` has no administration grant, and 0.2.1 does not change it: `kingresd` gives the grant back only for a role it took it from itself. For such a role a superuser runs the SQL of the operator guide, chapter 1 ("Giving the administration grant back to a role"), after the check that the guide shows.
+6. **There is no rollback.** Back up first ([operator-guide.md](operator-guide.md), section 7).
+
+When the last server runs 0.2.1, run `SELECT * FROM kingres.check_cluster()` on the map group primary and check that `versionMismatch` is gone. If the preload list was changed under 0.2.0 while a standby was being copied, the standby can still have the old list: `GET /api/v1/cluster/preload` shows it (`differs`), and sending the list again with `restart` true repairs it.
 
 ## What cannot be done
 
