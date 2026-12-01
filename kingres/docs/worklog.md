@@ -7,6 +7,29 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-01 (branch p22-impl): phase 22, the handlers of ten of the thirteen operations
+
+### What was done
+
+- **`internal/backup/service`** answers the operations that read the catalogue and change the settings and the repositories: `getBackupOverview` (while the feature is off only `enabled` and `paused`), `getBackupSettings` and `updateBackupSettings` (a partial document; an unknown name, a value out of range and a combination that is not allowed are a 400 and nothing is stored), `listBackupRepositories`, `getBackupRepository`, `createBackupRepository`, `getBackupArchive`, `listBackupLineages`, `listBackups` (newest first, filtered by lineage, kind and state) and `getBackup`. Everything but the overview and the settings is 409 `backup_disabled` while the feature is off.
+- **`createBackupRepository`** takes the kind `directory` only (`s3` and an encryption mode are 422 `unsupported_operation`), refuses a path that is not absolute, has `..`, or does not lie below the data directory of `kingresd` (the only place the service may write), runs the checks of a directory of design 8.3 (a plain directory needs the acknowledgement), and writes the identity file that names this cluster; a directory that holds another cluster's identity is refused (R5). The repository is `new` until it has been probed.
+- **`internal/httpapi/handlers_backup.go`**: the ten handlers, the problem codes `backup_disabled`, `backup_setting_conflict`, `repository_belongs_to_another_cluster`, `repository_unreachable` and `repository_on_data_disk` in `internal/problem`, the audit details (the names of the groups of settings that changed, the name and kind of a new repository: never a value, never a path of contents). The mutating operations are forwarded to the manager leader by the existing rule. `cmd/kingresd` makes the service when the server manages a cluster. `catalog` got `ListLineages`, `GetBackup` and `ListAllBackups`. The README of the control plane says 209 of 212 operations are real.
+
+### Choices taken
+
+- **Three operations are still 422**: `probeBackupRepository`, `expireBackups` and `startBackupRun` start tasks (`backup.repository.probe`, `backup.expire`, `backup.run`), and the task steps (every server probes, the run backs up each group one after the other and records the backups, the expiry) are the next piece of work. The engine calls they need exist: `RepositoryProbe`, `Backup`, `Expire`, `Verify`, `Restore` and the runner of a table restore.
+- **The overview does not carry `archiving` yet**: the restart card is built from the readings of every server (`restartcard.Build` over `archmon.Report.Restarts`); the servers that do not run the map group primary cannot write the system database, so the report call from the servers to the leader belongs with the tasks. The contract field and the builder exist.
+- The pages use a cursor that is the offset as a number; a cursor that the server did not give is a 400.
+
+### How it was verified
+
+Windows host: `internal/httpapi` (the new `TestBackupOperationsMatchTheContract` validates every response against the contract schemas, the roles, the forwarding to the leader, the problems and the 409 while off; the whole package passes, with the README table test), `internal/problem`, `internal/contract`, `cmd/kingresd` builds. PostgreSQL 18.7 and 19.0: `TestTheBackupServiceOnTheSystemDatabase` runs the service against the real system database (see the run below).
+
+### Still open
+
+The tasks `backup.repository.probe`, `backup.expire`, `backup.run` and `backup.verify`; the report call of the servers to the leader; the restore of an instance and of a cluster; the restore of a distributed table; the settings of one server (the overrides); the console.
+
+---
 ## 2026-12-01 (branch p22-impl): phase 22, verification on one server and the restore of a table and of a database
 
 ### What was done
