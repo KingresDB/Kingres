@@ -595,7 +595,7 @@ func TestUpgradeTheHappyRunToTheEnd(t *testing.T) {
 	tb := r.waitRun(t, id, 12*time.Minute)
 	t.Logf("the run ended %s after the start: %v %v", time.Since(started).Round(time.Second), tb["state"], tb["error"])
 	if tb["state"] != "done" {
-		t.Fatalf("the run is %v: %v\n%s", tb["state"], tb["error"], leader.LogTail(5000))
+		t.Fatalf("the run is %v: %v (detail: %v; steps %v)\n%s", tb["state"], tb["error"], tb["detail"], stepStatesByName(tb), leader.LogTail(5000))
 	}
 	steps := stepStatesByName(tb)
 	for name, st := range steps {
