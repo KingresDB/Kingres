@@ -451,13 +451,24 @@ func TestLedgerPublicationOfADatabaseOnTwoGroups(t *testing.T) {
 	if d2["complete"] != false || len(anyList(d2["uncoveredShardGroupIds"])) != 1 || len(anyList(d2["chains"])) != 1 {
 		t.Fatalf("the digest with a group cut off: %v", d2)
 	}
-	a2 := leader.Expect(200, "GET", "/databases/pub_db/ledger/aggregate", nil)
+	// The aggregate is written by the collector's round, not by the digest above: wait for the round that sees the cut (the release
+	// check of 0.2.1 read it once, before that round, and found the earlier complete entry).
+	var a2 map[string]any
 	var stale int
-	for _, m := range anyList(a2["members"]) {
-		if f := anyList(asMap(m)["flags"]); len(f) == 1 && f[0] == "stale" {
-			stale++
+	until(t, 60*time.Second, "the aggregate to flag the cut off member stale", func() bool {
+		st, b := leader.Do("GET", "/databases/pub_db/ledger/aggregate", nil, nil)
+		if st != 200 {
+			return false
 		}
-	}
+		a2 = b
+		stale = 0
+		for _, m := range anyList(a2["members"]) {
+			if f := anyList(asMap(m)["flags"]); len(f) == 1 && f[0] == "stale" {
+				stale++
+			}
+		}
+		return a2["complete"] == false && stale == 1
+	})
 	if a2["complete"] != false || stale != 1 {
 		t.Errorf("aggregate with a group cut off: %v", a2)
 	}
