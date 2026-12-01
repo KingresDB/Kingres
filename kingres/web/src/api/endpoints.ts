@@ -716,6 +716,7 @@ export const endpoints = {
       mode?: 'data' | 'structure'
       from?: string
       strategy?: 'auto' | 'fileCopy' | 'walLog'
+      for?: 'clone' | 'snapshot'
     } = {},
   ) =>
     j(
@@ -723,6 +724,37 @@ export const endpoints = {
         params: { path: { databaseName }, query },
       }),
     ) as Promise<S['ClonePlan']>,
+  listDatabaseSnapshots: (databaseName: string) =>
+    j(
+      api.GET('/databases/{databaseName}/snapshots', { params: { path: { databaseName } } }),
+    ) as Promise<S['DatabaseSnapshotList']>,
+  getDatabaseSnapshot: (databaseName: string, snapshotId: number) =>
+    j(
+      api.GET('/databases/{databaseName}/snapshots/{snapshotId}', {
+        params: { path: { databaseName, snapshotId } },
+      }),
+    ) as Promise<S['DatabaseSnapshot']>,
+  createDatabaseSnapshot: (databaseName: string, body: S['DatabaseSnapshotRequest']) =>
+    j(
+      api.POST('/databases/{databaseName}/snapshots', { params: { path: { databaseName } }, body }),
+    ),
+  updateDatabaseSnapshot: (
+    databaseName: string,
+    snapshotId: number,
+    body: S['DatabaseSnapshotUpdate'],
+  ) =>
+    j(
+      api.PATCH('/databases/{databaseName}/snapshots/{snapshotId}', {
+        params: { path: { databaseName, snapshotId } },
+        body,
+      }),
+    ) as Promise<S['DatabaseSnapshot']>,
+  deleteDatabaseSnapshot: (databaseName: string, snapshotId: number, confirm: string) =>
+    j(
+      api.DELETE('/databases/{databaseName}/snapshots/{snapshotId}', {
+        params: { path: { databaseName, snapshotId }, query: { confirm } },
+      }),
+    ),
   getCloneSnapshotSettings: () =>
     j(api.GET('/settings/clone-snapshot')) as Promise<S['CloneSnapshotSettings']>,
   updateCloneSnapshotSettings: (body: S['CloneSnapshotSettingsUpdate']) =>

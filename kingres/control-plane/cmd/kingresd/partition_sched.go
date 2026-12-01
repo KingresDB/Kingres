@@ -122,3 +122,21 @@ func addClosureScanJob(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx cont
 		return o.CheckClosureAlerts(ctx, sysAlerts{sys: sys})
 	}})
 }
+
+// addSnapshotJobs adds the two jobs of the snapshots of a database (phase 23, 12.4 and 22): the expiry, which deletes at most one snapshot that an administrator gave a date
+// and whose date has passed (and gives way while a layout task, a failover or a closure is unfinished), and the alerts snapshotIncomplete and snapshotExpiring. The expiry
+// is the one hourly job of the design; both do nothing when no snapshot has a date or is incomplete.
+func addSnapshotJobs(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Context, f func(c *pgx.Conn) error) error, every time.Duration) error {
+	if o == nil {
+		return nil
+	}
+	if err := sched.Add(scheduler.Job{Name: "snapshot-expiry", Every: every, Jitter: 0.1, Run: func(ctx context.Context, _ scheduler.Term) error {
+		_, err := o.ExpireSnapshots(ctx, time.Now())
+		return err
+	}}); err != nil {
+		return err
+	}
+	return sched.Add(scheduler.Job{Name: "snapshot-alerts", Every: every, Jitter: 0.1, Run: func(ctx context.Context, _ scheduler.Term) error {
+		return o.CheckSnapshotAlerts(ctx, sysAlerts{sys: sys}, time.Now())
+	}})
+}

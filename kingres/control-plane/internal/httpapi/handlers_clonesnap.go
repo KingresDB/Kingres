@@ -5,8 +5,10 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clonesnap"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
@@ -18,11 +20,17 @@ type CloneSnapshotSettings interface {
 	// UpdateCloneSnapshotSettings returns the settings before and after the change.
 	UpdateCloneSnapshotSettings(ctx context.Context, u clonesnap.Update) (before, after clonesnap.Settings, err error)
 	// DatabaseClonePlan makes the plan of a clone (the leader asks every server for its storage report).
-	DatabaseClonePlanOf(ctx context.Context, db, mode, from, strategy string) (clonesnap.Plan, error)
+	DatabaseClonePlanOf(ctx context.Context, db, mode, from, strategy, purpose string) (clonesnap.Plan, error)
 	// ReopenDatabase starts the task database.reopen (always allowed; 404 when the database is not closed, 409 closure_task_running while the closing task is alive).
 	ReopenDatabase(ctx context.Context, db, actor string) (task.Task, error)
 	// CloneDatabase starts the task database.clone after the checks of design 10.1.
 	CloneDatabase(ctx context.Context, req clonesnap.CloneRequest, actor string) (task.Task, error)
+	// The snapshots of a database (design 12): the reads and the update are allowed with the part off, a delete too; a snapshot is found by the name its row records.
+	ListDatabaseSnapshots(ctx context.Context, db string) (api.DatabaseSnapshotList, error)
+	GetDatabaseSnapshot(ctx context.Context, db string, id int64) (api.DatabaseSnapshot, error)
+	CreateDatabaseSnapshot(ctx context.Context, req clonesnap.SnapshotRequest, actor string) (task.Task, error)
+	UpdateDatabaseSnapshot(ctx context.Context, db string, id int64, u clonesnap.SnapshotUpdate) (api.DatabaseSnapshot, error)
+	DeleteDatabaseSnapshot(ctx context.Context, db string, id int64, confirm, actor string) (task.Task, error)
 }
 
 func (s *Server) cloneSnapshotHandlers() map[string]handlerFunc {
@@ -32,6 +40,11 @@ func (s *Server) cloneSnapshotHandlers() map[string]handlerFunc {
 		"getDatabaseClonePlan":        s.getDatabaseClonePlan,
 		"reopenDatabase":              s.reopenDatabase,
 		"cloneDatabase":               s.cloneDatabase,
+		"listDatabaseSnapshots":       s.listDatabaseSnapshots,
+		"createDatabaseSnapshot":      s.createDatabaseSnapshot,
+		"getDatabaseSnapshot":         s.getDatabaseSnapshot,
+		"updateDatabaseSnapshot":      s.updateDatabaseSnapshot,
+		"deleteDatabaseSnapshot":      s.deleteDatabaseSnapshot,
 	}
 }
 
@@ -89,11 +102,12 @@ func (s *Server) getDatabaseClonePlan(_ *call, w http.ResponseWriter, r *http.Re
 	db := pp.pathName("databaseName")
 	mode := pp.enum("mode", clonesnap.ModeData, clonesnap.ModeStructure)
 	strategy := pp.enum("strategy", "auto", clonesnap.StrategyFileCopy, clonesnap.StrategyWalLog)
+	purpose := pp.enum("for", "clone", "snapshot")
 	from := pp.maxLen("from", 128)
 	if p := pp.err(); p != nil {
 		return p
 	}
-	out, err := cs.DatabaseClonePlanOf(r.Context(), db, mode, from, strategy)
+	out, err := cs.DatabaseClonePlanOf(r.Context(), db, mode, from, strategy, purpose)
 	if err != nil {
 		return err
 	}
@@ -141,6 +155,136 @@ func (s *Server) cloneDatabase(c *call, w http.ResponseWriter, r *http.Request) 
 		return s.taskProblem(r, err)
 	}
 	c.addDetails(map[string]any{"taskId": t.ID, "name": req.Name})
+	s.accepted(w, r, t)
+	return nil
+}
+
+// ---------------------------------------------------------------- the snapshots of a database (design 12, contract 0.43.0)
+
+func (s *Server) listDatabaseSnapshots(_ *call, w http.ResponseWriter, r *http.Request) error {
+	cs, err := s.needCloneSnapshot()
+	if err != nil {
+		return err
+	}
+	pp := newParams(r)
+	db := pp.pathName("databaseName")
+	if p := pp.err(); p != nil {
+		return p
+	}
+	out, err := cs.ListDatabaseSnapshots(r.Context(), db)
+	if err != nil {
+		return err
+	}
+	s.writeJSON(w, r, http.StatusOK, out)
+	return nil
+}
+
+func (s *Server) getDatabaseSnapshot(_ *call, w http.ResponseWriter, r *http.Request) error {
+	cs, err := s.needCloneSnapshot()
+	if err != nil {
+		return err
+	}
+	pp := newParams(r)
+	db := pp.pathName("databaseName")
+	id := pp.pathInt64("snapshotId")
+	if p := pp.err(); p != nil {
+		return p
+	}
+	out, err := cs.GetDatabaseSnapshot(r.Context(), db, id)
+	if err != nil {
+		return err
+	}
+	s.writeJSON(w, r, http.StatusOK, out)
+	return nil
+}
+
+// createDatabaseSnapshot starts the snapshot of a database (design 12.1): the body is closed, the checks and the plan are the service's.
+func (s *Server) createDatabaseSnapshot(c *call, w http.ResponseWriter, r *http.Request) error {
+	cs, err := s.needCloneSnapshot()
+	if err != nil {
+		return err
+	}
+	pp := newParams(r)
+	db := pp.pathName("databaseName")
+	if p := pp.err(); p != nil {
+		return p
+	}
+	var req clonesnap.SnapshotRequest
+	if err := s.bodyClosed(w, r, &req); err != nil {
+		return err
+	}
+	req.Database = db
+	t, err := cs.CreateDatabaseSnapshot(r.Context(), req, c.session.Username)
+	if err != nil {
+		return s.taskProblem(r, err)
+	}
+	c.addDetails(map[string]any{"taskId": t.ID, "label": req.Label})
+	s.accepted(w, r, t)
+	return nil
+}
+
+// snapshotUpdateBody is the body of updateDatabaseSnapshot; ExpiresAt keeps the raw value so that "absent" and null differ.
+type snapshotUpdateBody struct {
+	Label     *string         `json:"label"`
+	Note      *string         `json:"note"`
+	ExpiresAt json.RawMessage `json:"expiresAt"`
+}
+
+func (s *Server) updateDatabaseSnapshot(c *call, w http.ResponseWriter, r *http.Request) error {
+	cs, err := s.needCloneSnapshot()
+	if err != nil {
+		return err
+	}
+	pp := newParams(r)
+	db := pp.pathName("databaseName")
+	id := pp.pathInt64("snapshotId")
+	if p := pp.err(); p != nil {
+		return p
+	}
+	var b snapshotUpdateBody
+	if err := s.bodyClosed(w, r, &b); err != nil {
+		return err
+	}
+	u := clonesnap.SnapshotUpdate{Label: b.Label, Note: b.Note}
+	if len(b.ExpiresAt) > 0 {
+		u.ExpiresSet = true
+		if string(b.ExpiresAt) != "null" {
+			var t string
+			if err := json.Unmarshal(b.ExpiresAt, &t); err != nil {
+				return problem.Validation("The request is invalid.", problem.FieldError{Field: "/expiresAt", Message: "must be a time in RFC 3339 or null", Code: "invalid"})
+			}
+			u.ExpiresAt = &t
+		}
+	}
+	out, err := cs.UpdateDatabaseSnapshot(r.Context(), db, id, u)
+	if err != nil {
+		return err
+	}
+	c.addDetails(map[string]any{"snapshot": id})
+	s.writeJSON(w, r, http.StatusOK, out)
+	return nil
+}
+
+func (s *Server) deleteDatabaseSnapshot(c *call, w http.ResponseWriter, r *http.Request) error {
+	cs, err := s.needCloneSnapshot()
+	if err != nil {
+		return err
+	}
+	pp := newParams(r)
+	db := pp.pathName("databaseName")
+	id := pp.pathInt64("snapshotId")
+	confirm := pp.maxLen("confirm", 128)
+	if confirm == "" {
+		pp.fail("confirm", "is required: the label of the snapshot, or its id when it has none", "required")
+	}
+	if p := pp.err(); p != nil {
+		return p
+	}
+	t, err := cs.DeleteDatabaseSnapshot(r.Context(), db, id, confirm, c.session.Username)
+	if err != nil {
+		return s.taskProblem(r, err)
+	}
+	c.addDetails(map[string]any{"taskId": t.ID, "snapshot": id})
 	s.accepted(w, r, t)
 	return nil
 }

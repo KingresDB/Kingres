@@ -11,6 +11,7 @@ import { decorateStatus, distributedSchemaCount, elasticityHandlers } from './el
 import { analyticsHandlers, describePartitions, describeTable, explainPlan } from './analytics'
 import { transferHandlers } from './transfer'
 import { cloneSnapshotHandlers } from './clonesnap'
+import { snapshotHandlers } from './snapshots'
 import { archiveHandlers } from './transfer-archive'
 import { importHandlers } from './transfer-import'
 import { extensionHandlers, withFeatureLocks } from './extensions'
@@ -1428,6 +1429,7 @@ export function createHandlers(): HttpHandler[] {
     ...importHandlers(),
     ...extensionHandlers(),
     ...cloneSnapshotHandlers(),
+    ...snapshotHandlers(),
     ...transferHandlers((rec, t) =>
       (rec.extraColumns?.[t.name] ?? columnsFor(rec, t)).map((col) => col.name),
     ),

@@ -369,6 +369,9 @@ export interface MockState {
   clonePlanAt?: Record<string, number>
   /** Databases that a closure left closed (phase 23, reopenDatabase); the mock never closes one by itself, a test sets the name here. */
   closedDatabases?: string[]
+  /** Phase 23 (0.43.0): the snapshots of each database, newest first, and the next id; see mocks/clonesnap.ts. */
+  databaseSnapshots?: Record<string, components['schemas']['DatabaseSnapshot'][]>
+  nextSnapshotId?: number
   tasks: TaskRec[]
   nextTaskId: number
   roles: Role[]

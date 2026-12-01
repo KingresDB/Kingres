@@ -88,6 +88,8 @@ type Database struct {
 	Status string `json:"status"`
 	// Closure is set while a task has the database closed (contract 0.43.0).
 	Closure *DatabaseClosure `json:"closure,omitempty"`
+	// SnapshotCount is the number of snapshots of the database in any state but failed; absent when there is none (contract 0.43.0).
+	SnapshotCount int `json:"snapshotCount,omitempty"`
 	// General are the general settings.
 	General DatabaseGeneral `json:"general"`
 	// Sharding are the sharding settings.

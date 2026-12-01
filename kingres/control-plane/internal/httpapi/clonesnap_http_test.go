@@ -29,6 +29,11 @@ type fakeCloneSnapshot struct {
 	cloneReq   *clonesnap.CloneRequest
 	cloneActor string
 	cloneFail  error
+	// The snapshots: the last calls and what they answer instead of a result.
+	snapReq    *clonesnap.SnapshotRequest
+	snapUpdate *clonesnap.SnapshotUpdate
+	snapArgs   []string
+	snapFail   error
 }
 
 func (f *fakeCloneSnapshot) CloneSnapshotSettings(context.Context) (clonesnap.Settings, error) {
@@ -138,8 +143,8 @@ func TestCloneSnapshotSettingsProblemsPassThroughAndAServerWithoutOpsAnswersUnsu
 }
 
 // ClonePlan is the plan that the fake returns for the tests of getDatabaseClonePlan.
-func (f *fakeCloneSnapshot) DatabaseClonePlanOf(_ context.Context, db, mode, from, strategy string) (clonesnap.Plan, error) {
-	f.planArgs = []string{db, mode, from, strategy}
+func (f *fakeCloneSnapshot) DatabaseClonePlanOf(_ context.Context, db, mode, from, strategy, purpose string) (clonesnap.Plan, error) {
+	f.planArgs = []string{db, mode, from, strategy, purpose}
 	if f.planFail != nil {
 		return clonesnap.Plan{}, f.planFail
 	}
@@ -176,7 +181,7 @@ func TestDatabaseClonePlanMatchesTheContractAndTheRoles(t *testing.T) {
 		if err := chk.validateResponse("getDatabaseClonePlan", "200", w.Body.Bytes()); err != nil {
 			t.Errorf("the plan does not match the contract: %v\n%s", err, w.Body.String())
 		}
-		if got := strings.Join(fake.planArgs, "|"); got != "sales|structure||walLog" {
+		if got := strings.Join(fake.planArgs, "|"); got != "sales|structure||walLog|" {
 			t.Errorf("the arguments of the plan: %s", got)
 		}
 	}

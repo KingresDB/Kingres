@@ -1,0 +1,186 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+//
+// The snapshots of a database (contract 0.43.0, phase 23) against the mock API and the Snapshots tab: the five operations follow the contract and the server (the part must
+// be on to take one, the closure is acknowledged, the count limit is 409, a delete is confirmed with the label), and the tab lists, takes, changes and deletes.
+import { beforeEach, describe, expect, it } from 'vitest'
+import { createPinia } from 'pinia'
+import { endpoints } from '@/api/endpoints'
+import { auditActions, operations } from '@/api/operations.generated'
+import { mockConfig } from '@/mocks/state'
+import { screen, waitFor, within } from '@testing-library/vue'
+import userEvent from '@testing-library/user-event'
+import { renderApp, signInAs } from './helpers'
+
+const enable = async (extra: { maxPerDatabase?: number } = {}) =>
+  endpoints.updateCloneSnapshotSettings({ databaseSnapshots: { enabled: true, ...extra } })
+const body = { label: 'before-release', acknowledgeClosure: true, expectedClosedSecondsMax: 10 }
+const finished = (id: number) =>
+  waitFor(async () => expect((await endpoints.getTask(id)).state).toBe('done'), { timeout: 30_000 })
+
+describe('the snapshot operations are in the contract', () => {
+  it('has the roles and the audit actions', () => {
+    expect(operations.listDatabaseSnapshots.role).toBe('kingres_readonly')
+    expect(operations.getDatabaseSnapshot.role).toBe('kingres_readonly')
+    for (const op of [
+      'createDatabaseSnapshot',
+      'updateDatabaseSnapshot',
+      'deleteDatabaseSnapshot',
+    ] as const) {
+      expect(operations[op].role).toBe('kingres_admin')
+      expect(auditActions).toContain(op)
+    }
+    expect(operations.createDatabaseSnapshot.path).toBe('/databases/{databaseName}/snapshots')
+    expect(operations.deleteDatabaseSnapshot.path).toBe(
+      '/databases/{databaseName}/snapshots/{snapshotId}',
+    )
+  })
+})
+
+describe('the snapshot operations on the mock API', () => {
+  beforeEach(async () => {
+    await signInAs(createPinia())
+    mockConfig.taskDurationMs = 60
+  })
+
+  it('refuses a snapshot while the part is off and for a bad request, lists with the part off', async () => {
+    await expect(endpoints.createDatabaseSnapshot('shop', body)).rejects.toMatchObject({
+      code: 'clone_snapshot_disabled',
+    })
+    expect((await endpoints.listDatabaseSnapshots('shop')).items).toEqual([])
+    await enable()
+    await expect(endpoints.createDatabaseSnapshot('nothere', body)).rejects.toMatchObject({
+      code: 'not_found',
+    })
+    await expect(
+      endpoints.createDatabaseSnapshot('shop', { ...body, acknowledgeClosure: false }),
+    ).rejects.toMatchObject({ code: 'validation_failed' })
+    await expect(
+      endpoints.createDatabaseSnapshot('shop', { ...body, label: 'x'.repeat(81) }),
+    ).rejects.toMatchObject({ code: 'validation_failed' })
+    await expect(endpoints.listDatabaseSnapshots('nothere')).rejects.toMatchObject({
+      code: 'not_found',
+    })
+  })
+
+  it('takes a snapshot: the task, then the snapshot in the list and by id; nothing expires by default', async () => {
+    await enable()
+    const t = await endpoints.createDatabaseSnapshot('shop', body)
+    expect(t.kind).toBe('database.snapshot.create')
+    expect(t.subject).toEqual({ type: 'database', id: 'shop' })
+    expect(t.progress.steps).toHaveLength(8)
+    await finished(t.id)
+    const list = await endpoints.listDatabaseSnapshots('shop')
+    expect(list.items).toHaveLength(1)
+    const s = list.items[0]!
+    expect(s).toMatchObject({
+      label: 'before-release',
+      state: 'ready',
+      kind: 'manual',
+      expiresAt: null,
+    })
+    expect(list.limits).toMatchObject({ count: 1, maxPerDatabase: 5 })
+    expect(await endpoints.getDatabaseSnapshot('shop', s.id)).toMatchObject({ id: s.id })
+    await expect(endpoints.getDatabaseSnapshot('shop', 9999)).rejects.toMatchObject({
+      code: 'not_found',
+    })
+  })
+
+  it('gives a date only when the request asks for one', async () => {
+    await enable()
+    const t = await endpoints.createDatabaseSnapshot('shop', { ...body, expireAfterDays: 30 })
+    await finished(t.id)
+    const s = (await endpoints.listDatabaseSnapshots('shop')).items[0]!
+    expect(s.expiresAt).not.toBeNull()
+    const days = (Date.parse(s.expiresAt!) - Date.now()) / 86_400_000
+    expect(days).toBeGreaterThan(29)
+    expect(days).toBeLessThan(31)
+  })
+
+  it('refuses the snapshot over the limit of the count with 409 snapshot_limit', async () => {
+    await enable({ maxPerDatabase: 1 })
+    await finished((await endpoints.createDatabaseSnapshot('shop', body)).id)
+    await expect(endpoints.createDatabaseSnapshot('shop', body)).rejects.toMatchObject({
+      code: 'snapshot_limit',
+    })
+  })
+
+  it('changes the label and the expiry, and null clears the date', async () => {
+    await enable()
+    await finished((await endpoints.createDatabaseSnapshot('shop', body)).id)
+    const s = (await endpoints.listDatabaseSnapshots('shop')).items[0]!
+    const when = '2027-03-01T00:00:00.000Z'
+    const a = await endpoints.updateDatabaseSnapshot('shop', s.id, {
+      label: 'renamed',
+      expiresAt: when,
+    })
+    expect(a).toMatchObject({ label: 'renamed', expiresAt: when })
+    const b = await endpoints.updateDatabaseSnapshot('shop', s.id, { note: 'n' })
+    expect(b).toMatchObject({ label: 'renamed', note: 'n', expiresAt: when })
+    const c = await endpoints.updateDatabaseSnapshot('shop', s.id, { expiresAt: null })
+    expect(c.expiresAt).toBeNull()
+    await expect(endpoints.updateDatabaseSnapshot('shop', s.id, {})).rejects.toMatchObject({
+      code: 'validation_failed',
+    })
+  })
+
+  it('deletes with the label as the confirmation, with the part off too', async () => {
+    await enable()
+    await finished((await endpoints.createDatabaseSnapshot('shop', body)).id)
+    const s = (await endpoints.listDatabaseSnapshots('shop')).items[0]!
+    await endpoints.updateCloneSnapshotSettings({ databaseSnapshots: { enabled: false } })
+    await expect(endpoints.deleteDatabaseSnapshot('shop', s.id, 'wrong')).rejects.toMatchObject({
+      code: 'validation_failed',
+    })
+    const t = await endpoints.deleteDatabaseSnapshot('shop', s.id, 'before-release')
+    expect(t.kind).toBe('database.snapshot.delete')
+    expect(t.subject).toEqual({ type: 'snapshot', id: `db:${s.id}` })
+    await finished(t.id)
+    expect((await endpoints.listDatabaseSnapshots('shop')).items).toEqual([])
+  })
+
+  it('plans a snapshot against the switch of the snapshots and not the one of clone', async () => {
+    await expect(endpoints.getDatabaseClonePlan('shop', { for: 'snapshot' })).rejects.toMatchObject(
+      {
+        code: 'clone_snapshot_disabled',
+      },
+    )
+    await enable()
+    const p = await endpoints.getDatabaseClonePlan('shop', { for: 'snapshot' })
+    expect(p.closure.willClose).toBe(true)
+  })
+})
+
+describe('the Snapshots tab', () => {
+  it('says that a snapshot is not a backup and that the part is off, and lists nothing to take', async () => {
+    await renderApp('/databases/shop?tab=snapshots')
+    expect(await screen.findByTestId('snapshots-not-backup')).toHaveTextContent(/not a backup/i)
+    expect(await screen.findByTestId('snapshots-off')).toBeInTheDocument()
+    expect(screen.queryByTestId('snapshot-take')).toBeNull()
+  })
+
+  it('takes a snapshot after a plan, lists it, and deletes it with the typed label', async () => {
+    mockConfig.taskDurationMs = 60
+    const user = userEvent.setup()
+    await renderApp('/databases/shop?tab=snapshots')
+    await enable()
+    await user.click(await screen.findByTestId('snapshot-plan-button'))
+    await screen.findByTestId('snapshot-start')
+    const button = screen.getByTestId('snapshot-start-button')
+    await user.type(screen.getByTestId('snapshot-label'), 'weekly')
+    expect(button).toHaveAttribute('aria-disabled', 'true')
+    await user.click(screen.getByTestId('snapshot-ack'))
+    await waitFor(() => expect(button).not.toHaveAttribute('aria-disabled', 'true'))
+    await user.click(button)
+    expect(await screen.findByTestId('snapshot-started')).toHaveTextContent(/takes the snapshot/i)
+    const row = await screen.findByTestId('snapshot-1', {}, { timeout: 30_000 })
+    expect(row).toHaveTextContent('weekly')
+    expect(row).toHaveTextContent('Never')
+    await user.click(screen.getByTestId('snapshot-delete-1'))
+    const dialog = await screen.findByRole('dialog')
+    await user.type(within(dialog).getByRole('textbox'), 'weekly')
+    await user.click(within(dialog).getByRole('button', { name: 'Delete the snapshot' }))
+    await waitFor(() => expect(screen.queryByTestId('snapshot-1')).toBeNull(), { timeout: 30_000 })
+    expect(await screen.findByTestId('snapshots-empty')).toBeInTheDocument()
+  })
+})

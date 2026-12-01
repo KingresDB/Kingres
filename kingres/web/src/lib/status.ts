@@ -271,6 +271,8 @@ export const ALERT_KIND_LABEL: Record<AlertKind, string> = {
   extensionUnmanaged: 'An extension was installed outside KingresDB',
   preloadDiffers: 'The preload list differs between servers',
   databaseClosedStale: 'A database was left closed by a clone or a snapshot',
+  snapshotIncomplete: 'A snapshot of a database could not be removed from every server',
+  snapshotExpiring: 'A snapshot of a database will be deleted soon',
 }
 
 /** The label of an alert kind; a kind from a newer server is shown as sent (through SafeName). */
@@ -311,6 +313,8 @@ export const TASK_KIND_LABEL: Record<TaskKind, string> = {
   'database.import': 'Import a database from an archive',
   'database.reopen': 'Reopen a closed database',
   'database.clone': 'Clone a database',
+  'database.snapshot.create': 'Take a snapshot of a database',
+  'database.snapshot.delete': 'Delete a snapshot of a database',
   rebalance: 'Rebalance',
   'replication.restorePreferredPrimaries': 'Restore preferred primaries',
   'ledger.verify': 'Verify the ledger',
@@ -475,6 +479,9 @@ export const AUDIT_ACTION_LABEL: Record<AuditAction, string> = {
   updateCloneSnapshotSettings: 'Change the clone and snapshot settings',
   reopenDatabase: 'Reopen a closed database',
   cloneDatabase: 'Clone a database',
+  createDatabaseSnapshot: 'Take a snapshot of a database',
+  updateDatabaseSnapshot: 'Change a snapshot of a database',
+  deleteDatabaseSnapshot: 'Delete a snapshot of a database',
   generateLedgerDigest: 'Generate a ledger digest',
   startLedgerVerification: 'Start a ledger verification',
   updateLedgerPublicationAudit: 'Change the audit of the ledger publication',

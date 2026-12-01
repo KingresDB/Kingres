@@ -125,7 +125,12 @@ func (o *Ops) stepCopy(ctx context.Context, c *pgx.Conn, req clonesnap.StepReque
 	}
 	deadline := time.Now().Add(time.Duration(p.WaitSeconds) * time.Second)
 	for {
-		err := run(ctx, c, stmt().Text("CREATE DATABASE").ID(dst).Text("TEMPLATE").ID(src).Text("STRATEGY").Text(sqlx.Fixed(strategy)).Text("CONNECTION LIMIT 0"))
+		create := stmt().Text("CREATE DATABASE").ID(dst).Text("TEMPLATE").ID(src).Text("STRATEGY").Text(sqlx.Fixed(strategy))
+		if strings.HasPrefix(p.Private, importdb.SnapshotPrefix) {
+			// A snapshot is hidden from the first instant: nobody may connect to it, the service role included (12.1, rule 8).
+			create = create.Text("ALLOW_CONNECTIONS false")
+		}
+		err := run(ctx, c, create.Text("CONNECTION LIMIT 0"))
 		var pe *pgconn.PgError
 		if err == nil {
 			break

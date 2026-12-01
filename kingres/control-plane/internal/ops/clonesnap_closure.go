@@ -1042,6 +1042,10 @@ func (o *Ops) AnnotateClosures(ctx context.Context, dbs []api.Database) {
 	if len(dbs) == 0 || o.Service == nil {
 		return
 	}
+	counts := o.SnapshotCounts(ctx)
+	for i := range dbs {
+		dbs[i].SnapshotCount = counts[dbs[i].Name]
+	}
 	recs, err := o.listClosures(ctx)
 	if err != nil || len(recs) == 0 {
 		return

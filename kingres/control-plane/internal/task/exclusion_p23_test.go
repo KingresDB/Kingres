@@ -386,6 +386,7 @@ func TestP23EveryTaskKindOfTheContractIsClassified(t *testing.T) {
 		"config.apply": "never refused (a configuration restart)", "config.restart": "never refused",
 		"ledger.key.create": "cluster keys, not a database", "ledger.key.rotate": "cluster keys", "ledger.key.retire": "cluster keys", "ledger.key.revoke": "cluster keys",
 		"ledger.key.distribute": "cluster keys", "archive.validate": "an upload, no database", "preload.update": "the preload list, no database", "preload.check": "the preload list, no database",
+		task.KindDatabaseSnapshotDelete: "choice 9: a delete is related only to the going back and the clone that use the snapshot",
 	}
 	var missing []string
 	for _, k := range kinds {

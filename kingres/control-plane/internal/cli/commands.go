@@ -6,11 +6,12 @@ package cli
 import "sort"
 
 var (
-	serverArg = ArgSpec{Name: "SERVER-ID", Path: "serverId"}
-	dbArg     = ArgSpec{Name: "DATABASE", Kind: ArgDatabase}
-	tableArg  = ArgSpec{Name: "DB/SCHEMA.TABLE", Kind: ArgTable}
-	schemaArg = ArgSpec{Name: "DB/SCHEMA", Kind: ArgSchema}
-	taskArg   = ArgSpec{Name: "TASK-ID", Path: "taskId"}
+	serverArg   = ArgSpec{Name: "SERVER-ID", Path: "serverId"}
+	dbArg       = ArgSpec{Name: "DATABASE", Kind: ArgDatabase}
+	tableArg    = ArgSpec{Name: "DB/SCHEMA.TABLE", Kind: ArgTable}
+	schemaArg   = ArgSpec{Name: "DB/SCHEMA", Kind: ArgSchema}
+	taskArg     = ArgSpec{Name: "TASK-ID", Path: "taskId"}
+	snapshotArg = ArgSpec{Name: "SNAPSHOT-ID", Path: "snapshotId"}
 )
 
 func qs(name, query, help string) FlagSpec {
@@ -94,7 +95,7 @@ var specs = []Spec{
 	{Name: "database show", Short: "one database with its settings, health and statistics", Op: "getDatabase", Args: []ArgSpec{dbArg}},
 	{Name: "database clone plan", Short: "what a clone of a database would do: strategy, space, closed time, refusals (the probe writes and removes a few files on every server)", Op: "getDatabaseClonePlan", Args: []ArgSpec{dbArg},
 		Long:  "A GET with a side effect: each server probes the file system below the data directory of each instance. The plan of one database can be asked once in ten seconds.\nA plan with a refusal cannot be started.",
-		Flags: []FlagSpec{qs("mode", "mode", "data (default) or structure"), qs("from", "from", "the id of a snapshot to clone from"), qs("strategy", "strategy", "auto (default), fileCopy or walLog")}},
+		Flags: []FlagSpec{qs("mode", "mode", "data (default) or structure"), qs("from", "from", "the id of a snapshot to clone from"), qs("strategy", "strategy", "auto (default), fileCopy or walLog"), qs("for", "for", "clone (default) or snapshot")}},
 	{Name: "database clone", Short: "clone a database with its data (the source is closed to every client while its files are copied)", Op: "cloneDatabase", Async: true, Args: []ArgSpec{dbArg, {Name: "NEW_NAME", Body: "name"}},
 		Long: "The source database is closed to every client on every server while the files are copied; ask for the plan first (database clone plan) and give its estimate of the closed time.\nThe command needs --acknowledge-closure and --expected-closed-seconds (the closure.estimatedSeconds of the plan, rounded up).",
 		Flags: []FlagSpec{bf("acknowledge-closure", "acknowledgeClosure", "bool", "confirm that the source is closed while it is copied"), bf("expected-closed-seconds", "expectedClosedSecondsMax", "int", "the estimated closed time of the plan, in seconds"),
@@ -102,6 +103,18 @@ var specs = []Spec{
 			bf("connection-limit", "connectionLimit", "int", "connection limit of the clone (default: the source's)"), bf("strategy", "strategy", "string", "auto (default), fileCopy or walLog")}},
 	{Name: "database reopen", Short: "reopen a database that a clone or a snapshot left closed (always allowed)", Op: "reopenDatabase", Async: true, Args: []ArgSpec{dbArg},
 		Long: "Puts back the connection limit and the comment that were recorded before the closure, on every group, and reads them back. Allowed with clone and snapshot switched off.\nIt answers not_found for a database that is not closed, and closure_task_running while the task that closed it is alive (cancel that task first)."},
+	{Name: "database snapshot list", Short: "the snapshots of a database (a snapshot is kept on the same servers: it is not a backup)", Op: "listDatabaseSnapshots", Args: []ArgSpec{dbArg}, Items: "items",
+		Cols: []Col{{Head: "id", Path: "id"}, {Head: "label", Path: "label"}, {Head: "kind", Path: "kind"}, {Head: "state", Path: "state"}, {Head: "size", Path: "totalBytes", Fmt: "bytes"}, {Head: "taken", Path: "takenAt"}, {Head: "expires", Path: "expiresAt"}, {Head: "can go back", Path: "canGoBack"}}},
+	{Name: "database snapshot show", Short: "one snapshot of a database with its sizes, topology and extensions", Op: "getDatabaseSnapshot", Args: []ArgSpec{dbArg, snapshotArg}},
+	{Name: "database snapshot create", Short: "take a snapshot of a database (the database is closed to every client while its files are copied)", Op: "createDatabaseSnapshot", Async: true, Args: []ArgSpec{dbArg},
+		Long: "The database is closed to every client on every server while the files are copied; ask for the plan first (database clone plan DATABASE --for snapshot) and give its estimate of the closed time.\nThe command needs --acknowledge-closure and --expected-closed-seconds. A snapshot is kept on the same servers and costs up to the size of the database on each of them and on every standby: it is not a backup.\nNothing expires unless --expires-in-days (or the setting databaseSnapshots.expireAfterDays) gives it a date.",
+		Flags: []FlagSpec{bf("acknowledge-closure", "acknowledgeClosure", "bool", "confirm that the database is closed while it is copied"), bf("expected-closed-seconds", "expectedClosedSecondsMax", "int", "the estimated closed time of the plan, in seconds"),
+			bf("label", "label", "string", "a short name (at most 80 characters)"), bf("note", "note", "string", "a note (at most 500 characters)"), bf("expires-in-days", "expireAfterDays", "int", "delete the snapshot after this many days; 0 is never"), bf("strategy", "strategy", "string", "auto (default), fileCopy or walLog")}},
+	{Name: "database snapshot update", Short: "change the label, the note or the expiry of a snapshot", Op: "updateDatabaseSnapshot", Args: []ArgSpec{dbArg, snapshotArg},
+		Flags: []FlagSpec{bf("label", "label", "string", "a short name"), bf("note", "note", "string", "a note"), bf("expires-at", "expiresAt", "nstring", "an RFC 3339 time at which the snapshot is deleted, or none to keep it until it is deleted")}},
+	{Name: "database snapshot delete", Short: "delete a snapshot of a database on every server", Op: "deleteDatabaseSnapshot", Async: true, Args: []ArgSpec{dbArg, {Name: "SNAPSHOT-ID", Path: "snapshotId", AlsoQuery: "confirm"}},
+		Confirm: "delete a snapshot of the database %s and the copies of it on every server",
+		Long:    "Allowed with the snapshots switched off, and never held up by a layout task, a failover or a closure. It is refused only while a going back or a clone from the snapshot is running."},
 	{Name: "database create", Short: "create a database", Op: "createDatabase", Async: true, Args: []ArgSpec{{Name: "NAME", Body: "name"}},
 		Flags: []FlagSpec{bf("owner", "general.owner", "string", "owning role"), bf("encoding", "general.encoding", "string", "encoding (default UTF8)"), bf("connection-limit", "general.connectionLimit", "int", "connection limit, -1 for none"),
 			bf("sharded", "sharding.enabled", "bool", "shard the tables of the database"), bf("buckets", "sharding.bucketCount", "int", "bucket count of the database (1 to 4096, default 128)"),

@@ -70,6 +70,8 @@ type ClonePlanRequest struct {
 	Strategy string
 	// skipLimit leaves out the limit of one plan in ten seconds: the request of a clone makes its own plan right after the administrator made one to confirm.
 	skipLimit bool
+	// snapshot says that the plan is for a snapshot (createDatabaseSnapshot): the switch that decides is databaseSnapshots.enabled and not clone.enabled.
+	snapshot bool
 }
 
 // DatabaseClonePlan is getDatabaseClonePlan, made by the leader: the settings, the rate limit, the storage report of every server and the plan.
@@ -94,7 +96,10 @@ func (o *Ops) DatabaseClonePlan(ctx context.Context, req ClonePlanRequest) (clon
 	if err != nil {
 		return clonesnap.Plan{}, err
 	}
-	if !s.Clone.Enabled {
+	if req.snapshot && !s.DatabaseSnapshots.Enabled {
+		return clonesnap.Plan{}, problem.New(problem.CloneSnapshotDisabled, "Snapshots of databases are turned off. An administrator turns them on in the settings of clone and snapshot (databaseSnapshots.enabled).")
+	}
+	if !req.snapshot && !s.Clone.Enabled {
 		return clonesnap.Plan{}, problem.New(problem.CloneSnapshotDisabled, "Clone is turned off. An administrator turns it on in the settings of clone and snapshot (clone.enabled).")
 	}
 	names, err := o.databaseNames(ctx)
@@ -344,6 +349,6 @@ func (o *Ops) CleanProbeFiles() int {
 }
 
 // DatabaseClonePlanOf is DatabaseClonePlan with the parts of the request as separate arguments (the form the HTTP layer calls).
-func (o *Ops) DatabaseClonePlanOf(ctx context.Context, db, mode, from, strategy string) (clonesnap.Plan, error) {
-	return o.DatabaseClonePlan(ctx, ClonePlanRequest{Database: db, Mode: mode, From: from, Strategy: strategy})
+func (o *Ops) DatabaseClonePlanOf(ctx context.Context, db, mode, from, strategy, purpose string) (clonesnap.Plan, error) {
+	return o.DatabaseClonePlan(ctx, ClonePlanRequest{Database: db, Mode: mode, From: from, Strategy: strategy, snapshot: purpose == "snapshot"})
 }

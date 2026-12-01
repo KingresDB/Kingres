@@ -32,3 +32,43 @@ type CloneRequest struct {
 	AcknowledgeClosure       bool   `json:"acknowledgeClosure"`
 	ExpectedClosedSecondsMax int    `json:"expectedClosedSecondsMax"`
 }
+
+// SnapshotRequest is the body of createDatabaseSnapshot (design 12.1 and 12.4); Database is the database of the path.
+type SnapshotRequest struct {
+	Database                 string `json:"-"`
+	Label                    string `json:"label,omitempty"`
+	Note                     string `json:"note,omitempty"`
+	Strategy                 string `json:"strategy,omitempty"`
+	ExpireAfterDays          *int   `json:"expireAfterDays,omitempty"`
+	AcknowledgeClosure       bool   `json:"acknowledgeClosure"`
+	ExpectedClosedSecondsMax int    `json:"expectedClosedSecondsMax"`
+}
+
+// SnapshotUpdate is the body of updateDatabaseSnapshot: only the members that are present change. ExpiresAt is a pointer to a pointer in the sense of "absent, null or a
+// time": ExpiresSet says it is present, a nil ExpiresAt then means "never".
+type SnapshotUpdate struct {
+	Label      *string
+	Note       *string
+	ExpiresSet bool
+	ExpiresAt  *string
+}
+
+// The kinds and the states of a snapshot of a database (5.1).
+const (
+	SnapshotKindManual       = "manual"
+	SnapshotKindBeforeGoBack = "beforeGoBack"
+
+	SnapshotCreating   = "creating"
+	SnapshotReady      = "ready"
+	SnapshotFailed     = "failed"
+	SnapshotDeleting   = "deleting"
+	SnapshotIncomplete = "incomplete"
+)
+
+// Snapshot limits of the labels (5.1).
+const (
+	SnapshotMaxLabel = 80
+	SnapshotMaxNote  = 500
+	// SnapshotMaxPerList is the most that a list shows (12.3).
+	SnapshotMaxPerList = 50
+)

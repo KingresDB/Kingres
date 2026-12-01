@@ -48,6 +48,7 @@ type PlanInstance struct {
 	DeviceID                   string     `json:"deviceId"`
 	FsType                     string     `json:"fsType"`
 	DatabaseBytes              int64      `json:"databaseBytes"`
+	DataDirTotalBytes          int64      `json:"dataDirTotalBytes"`
 	BlocksShare                Share      `json:"blocksShare"`
 	ProbedAt                   *time.Time `json:"probedAt"`
 	Strategy                   string     `json:"strategy"`
@@ -164,7 +165,7 @@ func BuildPlan(p PlanInput) Plan {
 	for k, i := range reports {
 		c := choices[k]
 		sec, basis := CopySeconds(i, c)
-		pi := PlanInstance{InstanceID: i.InstanceID, GroupID: i.GroupID, Role: i.Role, DeviceID: i.DeviceID, FsType: i.FsType, DatabaseBytes: i.DatabaseBytes,
+		pi := PlanInstance{InstanceID: i.InstanceID, GroupID: i.GroupID, Role: i.Role, DeviceID: i.DeviceID, FsType: i.FsType, DatabaseBytes: i.DatabaseBytes, DataDirTotalBytes: i.DataDirTotalBytes,
 			BlocksShare: i.BlocksShare, ProbedAt: i.ProbedAt, Strategy: c.Strategy, Method: c.Method, Why: c.Why, FileCopyMethodEffective: i.FileCopyMethodEffective,
 			ReplayLagBytes: i.ReplayLagBytes, FreeBytesBefore: lines[k].FreeBytesBefore, FreeBytesAfterWorstCase: lines[k].FreeBytesAfterWorstCase,
 			WalFreeBytesAfterWorstCase: lines[k].WalFreeBytesAfterWorstCase, EstimatedSeconds: sec, EstimateBasis: basis}

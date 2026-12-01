@@ -76,10 +76,16 @@ func (c *cloneCluster) run(in cloneInput) task.Task {
 	if err != nil {
 		c.t.Fatal(err)
 	}
-	_ = c.eng.RunNow(context.Background(), tk.ID, nil)
+	// A task that does not end (a step that is tried again for ever) is a failure of the test and not a hang of the run: the run has its own time.
+	ctx, cancel := context.WithTimeout(context.Background(), cloneRunLimit)
+	defer cancel()
+	_ = c.eng.RunNow(ctx, tk.ID, nil)
 	got, err := c.eng.Get(context.Background(), tk.ID)
 	if err != nil {
 		c.t.Fatal(err)
+	}
+	if got.State != task.Done && got.State != task.Failed {
+		c.t.Fatalf("the clone did not end within %s: state %s, detail %q", cloneRunLimit, got.State, got.Detail)
 	}
 	return got
 }

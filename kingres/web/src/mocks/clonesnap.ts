@@ -142,7 +142,13 @@ export const CLONE_PLAN_INTERVAL_MS = 10_000
  */
 function clonePlan(c: Ctx): S['ClonePlan'] {
   const settings = cloneSnapshotOf(c.s)
-  if (!settings.clone.enabled)
+  const forSnapshot = c.url.searchParams.get('for') === 'snapshot'
+  if (forSnapshot && !settings.databaseSnapshots.enabled)
+    throw problem(
+      'clone_snapshot_disabled',
+      'Snapshots of databases are turned off (Settings, Clone and snapshots).',
+    )
+  if (!forSnapshot && !settings.clone.enabled)
     throw problem('clone_snapshot_disabled', 'Clone is turned off (Settings, Clone and snapshots).')
   const name = c.params.databaseName ?? ''
   const db = c.s.databases.find((d) => d.info.name === name)

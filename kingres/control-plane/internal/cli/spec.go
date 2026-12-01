@@ -49,7 +49,7 @@ type FlagSpec struct {
 	// Query is the query parameter the flag fills, or Body the dotted body member.
 	Query, Body string
 	// Kind is "string", "int", "float", "bool", "list" (comma separated or repeated),
-	// "intlist" or "json" (the value is a JSON document or @file).
+	// "intlist", "nstring" (a string; the word none is JSON null) or "json" (the value is a JSON document or @file).
 	Kind string
 	Help string
 	// Required flags must be given.
@@ -171,6 +171,11 @@ func (f *fval) value(stdin io.Reader) (any, error) {
 			}
 		}
 		return out, nil
+	case "nstring":
+		if s == "none" {
+			return nil, nil
+		}
+		return s, nil
 	case "json":
 		raw, err := readAtFile(s, stdin)
 		if err != nil {
