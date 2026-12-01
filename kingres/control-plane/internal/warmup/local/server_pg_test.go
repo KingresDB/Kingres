@@ -121,16 +121,16 @@ func TestSliceThroughTheServerKeepsACursorAcrossPolicies(t *testing.T) {
 	ctx := context.Background()
 	req := wire.WarmSliceRequest{Token: "run-1", InstanceID: 1, Port: 5432, DeadlineMillis: 5000, Databases: refsN(1),
 		Limits: wire.WarmLimits{ChunkBlocks: 8, ChunkTargetMillis: 100000, StatementTimeoutMs: 5000, LockTimeoutMs: 500}}
-	// Stop before the first chunk ends the slice at once, with the cursor at the start; Resume lets the sequence go on.
+	// A stop acts on the slices that run and is forgotten when they end: a stop that arrives while no slice runs changes nothing for the next one (the
+	// leader does not send a slice once it has decided to stop).
 	s.Stop(wire.WarmStopRequest{Token: "run-1"})
+	s.Stop(wire.WarmStopRequest{All: true})
 	r := s.Slice(ctx, req)
-	if r.Outcome != "gaveWay" || r.Chunks != 0 {
-		t.Fatalf("stopped: %+v", r)
-	}
-	s.Resume("run-1")
-	r = s.Slice(ctx, req)
 	if r.Outcome != "done" || r.Chunks == 0 || r.BlocksPassed == 0 || r.Relations != 2 {
 		t.Fatalf("slice: %+v", r)
+	}
+	if len(r.Outcomes) != 2 || r.Outcomes[0].Outcome != "done" || r.Outcomes[0].BlocksTotal == 0 || r.Outcomes[0].BlocksRead != r.Outcomes[0].BlocksTotal || r.Outcomes[0].Relation == "" {
+		t.Errorf("outcomes: %+v", r.Outcomes)
 	}
 	// Two policies, the deadline allows only a little: the cursor names the policy it stopped in and the next call goes on from it.
 	req.Databases = refs()
@@ -197,7 +197,6 @@ func TestTheServerAnswersBusyAndTheStopIsNever(t *testing.T) {
 	case <-time.After(15 * time.Second):
 		t.Fatal("the first slice did not end")
 	}
-	s.Resume("busy")
 }
 
 // The trust check is made by every call: untrusted means no chunk and the code in the answer.

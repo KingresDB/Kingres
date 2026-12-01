@@ -65,3 +65,20 @@ func (w warmupInstaller) Inspect(ctx context.Context, server string, req wire.Wa
 	}
 	return w.members.WarmInspect(ctx, server, req)
 }
+
+// Slice runs one slice on this server directly and on another one over the internal API.
+func (w warmupInstaller) Slice(ctx context.Context, server string, req wire.WarmSliceRequest) (wire.WarmSliceResponse, error) {
+	if server == w.self {
+		return w.local.Slice(ctx, req), nil
+	}
+	return w.members.WarmSlice(ctx, server, req)
+}
+
+// Stop ends the slices of a token (or every slice) on this server directly and on another one over the internal API.
+func (w warmupInstaller) Stop(ctx context.Context, server string, req wire.WarmStopRequest) error {
+	if server == w.self {
+		w.local.Stop(req)
+		return nil
+	}
+	return w.members.WarmStop(ctx, server, req)
+}

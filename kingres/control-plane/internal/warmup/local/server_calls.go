@@ -160,8 +160,9 @@ func (s *Server) Slice(ctx context.Context, req wire.WarmSliceRequest) wire.Warm
 		return out
 	}
 	defer release()
-	flag := s.flag(req.Token)
-	stop := func() bool { return flag.Load() || s.all.Load() }
+	flag, unregister := s.register(req.Token)
+	defer unregister()
+	stop := flag.Load
 	lim := req.Limits
 	var cursor wire.WarmCursor
 	if req.Cursor != nil {
@@ -186,6 +187,12 @@ func (s *Server) Slice(ctx context.Context, req wire.WarmSliceRequest) wire.Warm
 					return out
 				}
 				defer func() { _ = c.Close(ctx) }()
+				// What only the server can see (rule 6): an unfinished bucket move or online table operation of the catalog of kingres_shard, and the
+				// replay of a standby. The slice gives way before its first chunk, with the cursor it was given.
+				if why := ServerReasons(ctx, c, lim.MaxReplayDelayMillis); why != "" {
+					out.Outcome, out.Stop, out.Cursor, out.PolicyID = string(OutGaveWay), why, cursor, p.PolicyID
+					return out
+				}
 			}
 			var bs int64 = 8192
 			if err := c.QueryRow(ctx, `SELECT setting::pg_catalog.int8 FROM pg_catalog.pg_settings WHERE name = 'block_size'`).Scan(&bs); err != nil {
@@ -215,6 +222,11 @@ func (s *Server) Slice(ctx context.Context, req wire.WarmSliceRequest) wire.Warm
 			out.ChunksTimeout += r.Counters.Timeouts
 			out.GaveWayMillis += r.Counters.GaveWayMillis
 			out.Relations += r.Counters.Relations
+			for _, x := range r.Relations {
+				if len(out.Outcomes) < MaxRelOutcomes {
+					out.Outcomes = append(out.Outcomes, wire.WarmRelationOutcome{Relation: x.Name, Kind: x.Kind, BlocksTotal: x.BlocksTotal, BlocksRead: x.BlocksRead, Millis: x.Millis, Outcome: string(x.Outcome)})
+				}
+			}
 			cursor = wire.WarmCursor{PolicyID: p.PolicyID, PlanSignature: r.Cursor.PlanSignature, Ordinal: r.Cursor.Ordinal, Block: r.Cursor.Block}
 			if r.Outcome != OutDone {
 				out.Outcome, out.Cursor = string(r.Outcome), cursor

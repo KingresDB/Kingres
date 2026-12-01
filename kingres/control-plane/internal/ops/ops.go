@@ -152,6 +152,14 @@ type Ops struct {
 	WarmInstaller WarmupInstaller
 	// WarmInspector reaches the inspect of the instances of a server (phase 20); nil: the writes of a policy answer 503.
 	WarmInspector WarmupInspectRemote
+	// WarmSlicer reaches the slice and the stop calls of a server (phase 20, the runs and the keeper); nil: a run waits for a server that cannot be reached.
+	WarmSlicer warmup.Slicer
+	// WarmTopology reads the replication topology for the give-way function (the lag of the standbys, a group without a primary); nil leaves those two
+	// reasons out.
+	WarmTopology warmup.Topology
+	// OnWarmupRunChange is called when a run was paused or ended in a way that the scheduler must see (a gated job that ends a pause that lasted too long);
+	// nil does nothing.
+	OnWarmupRunChange func(ctx context.Context)
 	// rebindOverride and dropDBOverride replace the hooks of Warm-up at the end of the table and database tasks (tests).
 	rebindOverride func(ctx context.Context, db, schema, table string)
 	dropDBOverride func(ctx context.Context, db string)

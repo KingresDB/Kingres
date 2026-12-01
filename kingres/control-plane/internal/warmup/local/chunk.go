@@ -108,11 +108,27 @@ type Counters struct {
 	Relations     int64 // relations finished in this slice
 }
 
+// RelOutcome is what a slice did with one relation: the blocks it asked in this slice and the time it took, and how it ended there (done when the
+// relation was finished, otherwise the outcome that stopped the slice in it). The leader adds the figures of the slices of one relation up.
+type RelOutcome struct {
+	Name        string
+	Kind        string
+	BlocksTotal int64
+	BlocksRead  int64
+	Millis      int64
+	Outcome     Outcome
+}
+
+// MaxRelOutcomes is the number of relations a slice reports (the display of a run needs the first ones only).
+const MaxRelOutcomes = 64
+
 // SliceResult is the answer of a slice.
 type SliceResult struct {
 	Cursor   Cursor
 	Counters Counters
 	Outcome  Outcome
+	// Relations are the relations the slice worked on, in the order of the plan, at most MaxRelOutcomes.
+	Relations []RelOutcome
 	// Err is the error of a slice that did not start (ErrExtensionMissing, ErrExtensionUntrusted) or a failure that is not a chunk outcome.
 	Err error
 	// Detail names the statement that failed when it is not a chunk.
@@ -184,13 +200,23 @@ func Slice(ctx context.Context, q Querier, plan Plan, cur Cursor, p SliceParams)
 			res.Outcome = OutChanged
 			return res
 		}
+		relStart, relBlocks := p.now(), int64(0)
+		// note records what the slice did with this relation; it is called on every way out of the relation after its size was read.
+		note := func(o Outcome) {
+			if len(res.Relations) < MaxRelOutcomes {
+				res.Relations = append(res.Relations, RelOutcome{Name: rel.Name, Kind: rel.Kind, BlocksTotal: size, BlocksRead: relBlocks,
+					Millis: p.now().Sub(relStart).Milliseconds(), Outcome: o})
+			}
+		}
 		for res.Cursor.Block < size {
 			if (p.Stop != nil && p.Stop()) || ctx.Err() != nil {
 				res.Outcome = OutGaveWay
+				note(OutGaveWay)
 				return res
 			}
 			if !p.now().Before(p.Deadline) {
 				res.Outcome = OutGaveWay
+				note(OutGaveWay)
 				return res
 			}
 			last := min(res.Cursor.Block+chunk-1, size-1)
@@ -208,9 +234,11 @@ func Slice(ctx context.Context, q Querier, plan Plan, cur Cursor, p SliceParams)
 					res.Counters.Timeouts++
 					chunk = max(chunk/2, 1)
 				}
+				note(out)
 				return res
 			}
 			res.Counters.BlocksPassed += passed
+			relBlocks += last + 1 - res.Cursor.Block
 			res.Cursor.Block = last + 1
 			asked += passed * p.BlockSize
 			// The chunk follows the target: a fast chunk grows, a slow one shrinks.
@@ -229,6 +257,7 @@ func Slice(ctx context.Context, q Querier, plan Plan, cur Cursor, p SliceParams)
 				}
 			}
 		}
+		note(OutDone)
 		res.Cursor.Ordinal++
 		res.Cursor.Block = 0
 		res.Counters.Relations++

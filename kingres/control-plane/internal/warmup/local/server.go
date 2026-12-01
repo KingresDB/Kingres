@@ -46,8 +46,8 @@ type Server struct {
 
 	mu       sync.Mutex
 	sessions map[int]*Sessions
-	stops    map[string]*atomic.Bool
-	all      atomic.Bool
+	// running are the slices that run now, with their token.
+	running map[*atomic.Bool]string
 }
 
 func (s *Server) sess(id int) *Sessions {
@@ -69,34 +69,34 @@ func (s *Server) wait() time.Duration {
 	return 2 * time.Second
 }
 
-func (s *Server) flag(token string) *atomic.Bool {
+// register makes the slice of a token known to Stop for as long as it runs. The returned flag is read before every chunk; the function ends the
+// registration, which is how the flag is forgotten when the slice ends (design section 8: a stop acts on the slices that run, never on one that starts
+// later: the leader does not send a slice once it has decided to stop).
+func (s *Server) register(token string) (*atomic.Bool, func()) {
+	f := &atomic.Bool{}
+	s.mu.Lock()
+	if s.running == nil {
+		s.running = map[*atomic.Bool]string{}
+	}
+	s.running[f] = token
+	s.mu.Unlock()
+	return f, func() {
+		s.mu.Lock()
+		delete(s.running, f)
+		s.mu.Unlock()
+	}
+}
+
+// Stop sets the stop flag of the running slices of a token (or of every running slice): they end before their next chunk, with the cursor they
+// reached. It opens no session and cannot be answered busy.
+func (s *Server) Stop(req wire.WarmStopRequest) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.stops == nil {
-		s.stops = map[string]*atomic.Bool{}
+	for f, token := range s.running {
+		if req.All || (req.Token != "" && token == req.Token) {
+			f.Store(true)
+		}
 	}
-	if s.stops[token] == nil {
-		s.stops[token] = &atomic.Bool{}
-	}
-	return s.stops[token]
-}
-
-// Stop sets the stop flag of a token (or of every slice): the slice ends before its next chunk, with the cursor it reached. It opens no session and
-// cannot be answered busy; a flag is cleared by the next slice that is started with the token after a pause of its own (Resume).
-func (s *Server) Stop(req wire.WarmStopRequest) {
-	if req.All {
-		s.all.Store(true)
-		return
-	}
-	if req.Token != "" {
-		s.flag(req.Token).Store(true)
-	}
-}
-
-// Resume clears the stop flag of a token (the leader calls it when it starts the sequence again) and the flag of all.
-func (s *Server) Resume(token string) {
-	s.flag(token).Store(false)
-	s.all.Store(false)
 }
 
 func optionsOf(p wire.WarmPolicyRef, max int) Options {

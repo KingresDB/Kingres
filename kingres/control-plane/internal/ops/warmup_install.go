@@ -264,7 +264,8 @@ func (o *Ops) StartTaskHeld(ctx context.Context, kind, subjType, subjID string, 
 		return t, err
 	}
 	go func() {
-		bg := o.bg()
+		// The marker says "run by the goroutine of the phase" (design section 9, point 2): a long step that finds none was claimed by the poll loop.
+		bg := withDetached(o.bg())
 		if err := run(bg, nil); err != nil && o.Log != nil {
 			o.Log.Warn("a held task ended with an error", "kind", kind, "task", t.ID, "error", err)
 		}

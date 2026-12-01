@@ -389,7 +389,7 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		warmSrv := &local.Server{Instances: warmupInstances{svc: svc}}
 		members.Warmup = warmSrv
 		wi := warmupInstaller{self: serverHost, local: warmSrv, members: members}
-		opsSvc.WarmInstaller, opsSvc.WarmInspector = wi, wi
+		opsSvc.WarmInstaller, opsSvc.WarmInspector, opsSvc.WarmSlicer = wi, wi, wi
 		members.OnCertificateInstalled = func() { pc.ForgetAll(); members.Client.ForgetAll(); certHooks.run() }
 		opsSvc.Fanout, opsSvc.InstanceOwner = members, members.InstanceBelongsTo
 		opsSvc.Remote = members
@@ -433,6 +433,7 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	// The signing keys of the ledger and the scheduler that runs their jobs on the manager leader.
 	var lgs *ledgerParts
 	if opsSvc != nil && svc.Enabled() {
+		opsSvc.WarmTopology = warmTopology(pg)
 		lgs, err = newLedgerParts(cfg, svc, serverHost, log, members, opsSvc, leaders, auditFn(sink, log), haCalls, faultHook)
 		if err != nil {
 			return fmt.Errorf("preparing the signing keys of the ledger: %w", err)

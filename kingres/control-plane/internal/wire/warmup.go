@@ -103,6 +103,9 @@ type WarmLimits struct {
 	ChunkTargetMillis       int64 `json:"chunkTargetMillis"`
 	StatementTimeoutMs      int   `json:"statementTimeoutMs"`
 	LockTimeoutMs           int   `json:"lockTimeoutMs"`
+	// MaxReplayDelayMillis is limits.maxReplayDelayMillis: a standby whose replay is behind by more than this at the start of a slice is not warmed
+	// (0: not read).
+	MaxReplayDelayMillis int `json:"maxReplayDelayMillis,omitempty"`
 }
 
 // WarmCursor is where an instance goes on.
@@ -140,6 +143,21 @@ type WarmSliceResponse struct {
 	Relations     int64  `json:"relations"`
 	// PolicyID is the policy the slice stopped in (locked parks that whole table on the instance).
 	PolicyID int64 `json:"policyId"`
+	// Stop is the reason the server gives way before its first chunk (an unfinished bucket move or online table operation of the catalog of
+	// kingres_shard, a standby whose replay is behind, or a state it could not read): fixed keys, empty when the slice ran.
+	Stop string `json:"stop,omitempty"`
+	// Outcomes are the relations the slice worked on, in the order of the plan, at most 64 (for the display of a run).
+	Outcomes []WarmRelationOutcome `json:"outcomes,omitempty"`
+}
+
+// WarmRelationOutcome is what a slice did with one relation.
+type WarmRelationOutcome struct {
+	Relation    string `json:"relation"`
+	Kind        string `json:"kind"`
+	BlocksTotal int64  `json:"blocksTotal"`
+	BlocksRead  int64  `json:"blocksRead"`
+	Millis      int64  `json:"millis"`
+	Outcome     string `json:"outcome"`
 }
 
 // WarmStopRequest is POST /warmup/stop: the slices of the token end before their next chunk (All: every slice).

@@ -55,6 +55,9 @@ func (s *Server) warmupHandlers() map[string]handlerFunc {
 		"refreshWarmupReport":     s.refreshWarmupReport,
 		"previewWarmPolicy":       s.previewWarmPolicy,
 		"adoptWarmPolicy":         s.adoptWarmPolicy,
+		"startWarmupRun":          s.startWarmupRun,
+		"pauseWarmupRun":          s.pauseWarmupRun,
+		"resumeWarmupRun":         s.resumeWarmupRun,
 	}
 	return m
 }
@@ -507,5 +510,63 @@ func (s *Server) refreshWarmupReport(c *call, w http.ResponseWriter, r *http.Req
 	}
 	c.addDetails(map[string]any{"exact": req.Exact})
 	s.writeJSON(w, r, http.StatusOK, rep)
+	return nil
+}
+
+// startWarmupRun starts a manual run (the task memory.run, 202): the preparation reads the part manual and plans the run, so every refusal of the start
+// is answered here before a task exists.
+func (s *Server) startWarmupRun(c *call, w http.ResponseWriter, r *http.Request) error {
+	if _, err := s.warmupRequire(r, "startWarmupRun"); err != nil {
+		return err
+	}
+	o, _ := s.needOps()
+	var req warmup.RunRequest
+	if err := s.bodyClosed(w, r, &req); err != nil {
+		return err
+	}
+	t, err := o.StartWarmupRun(r.Context(), c.session.Username, req)
+	if err != nil {
+		return s.taskProblem(r, err)
+	}
+	c.addDetails(map[string]any{"taskId": t.ID, "force": req.Force, "policies": len(req.PolicyIDs), "tables": len(req.Tables), "servers": len(req.ServerIDs)})
+	s.accepted(w, r, t)
+	return nil
+}
+
+func (s *Server) pauseWarmupRun(c *call, w http.ResponseWriter, r *http.Request) error {
+	if _, err := s.warmupRequire(r, "pauseWarmupRun"); err != nil {
+		return err
+	}
+	o, _ := s.needOps()
+	pp := newParams(r)
+	id := pp.pathInt64("runId")
+	if p := pp.err(); p != nil {
+		return p
+	}
+	v, err := o.PauseWarmupRun(r.Context(), id)
+	if err != nil {
+		return err
+	}
+	c.addDetails(map[string]any{"runId": id})
+	s.writeJSON(w, r, http.StatusOK, v)
+	return nil
+}
+
+func (s *Server) resumeWarmupRun(c *call, w http.ResponseWriter, r *http.Request) error {
+	if _, err := s.warmupRequire(r, "resumeWarmupRun"); err != nil {
+		return err
+	}
+	o, _ := s.needOps()
+	pp := newParams(r)
+	id := pp.pathInt64("runId")
+	if p := pp.err(); p != nil {
+		return p
+	}
+	v, err := o.ResumeWarmupRun(r.Context(), id)
+	if err != nil {
+		return err
+	}
+	c.addDetails(map[string]any{"runId": id})
+	s.writeJSON(w, r, http.StatusOK, v)
 	return nil
 }
