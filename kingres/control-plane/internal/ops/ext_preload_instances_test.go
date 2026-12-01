@@ -681,3 +681,40 @@ func TestReadBackWaitsThroughTheErrorsOfTheStore(t *testing.T) {
 		t.Errorf("%d failures of the store were not met", flaky.failures)
 	}
 }
+
+// A server that is unreachable at the request and at the first step may be back, and old, at the first write: the peers are asked again just before the first
+// write, and the change is refused with nothing written.
+func TestPreloadChangeAsksThePeersAgainBeforeTheFirstWrite(t *testing.T) {
+	c := preloadCluster(t, "a", "b")
+	m := withInstances(c)
+	var calls int
+	for _, o := range c.ops {
+		o.preloadInstancesOverride = func(ctx context.Context, server string) ([]PreloadInstance, error) {
+			if server == "b" {
+				calls++
+				if calls <= 2 { // the request and the first step
+					return nil, errors.New("connection refused")
+				}
+				return nil, &peerclient.APIError{Status: 404, Code: "not_found", Message: "No such call."}
+			}
+			return m.read(ctx, server)
+		}
+	}
+	in, err := c.preloadIn(t, []string{"fxlib", "fxlib2"}, true)
+	if err != nil {
+		t.Fatalf("the request: %v", err)
+	}
+	got := c.run(t, KindPreloadUpdate, "cluster", "preload", in)
+	if got.State != task.Failed || got.Error == nil || got.Error.Code != string(problem.ServerRequirementMissing) || !strings.Contains(got.Error.Message, "finish the upgrade") {
+		t.Fatalf("the task: %s %+v", got.State, got.Error)
+	}
+	if calls < 3 {
+		t.Errorf("the peer was asked %d times, want a third time at the write step", calls)
+	}
+	if len(c.log) != 0 {
+		t.Fatalf("something was written or restarted: %v", c.log)
+	}
+	if strings.Join(c.store.libs, ",") != "fxlib" {
+		t.Errorf("the record changed: %v", c.store.libs)
+	}
+}

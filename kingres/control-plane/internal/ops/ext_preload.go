@@ -698,8 +698,15 @@ func (o *Ops) preloadDefinitions() []task.Definition {
 					return o.stepPreloadCheck(ctx, env, s)
 				}})
 			}
-			for _, s := range p.Servers {
+			for i, s := range p.Servers {
+				first := i == 0
 				steps = append(steps, task.Step{Name: fmt.Sprintf(stepPreloadWrite, s), Interruptible: true, Run: func(ctx context.Context, env *task.Env) error {
+					if first {
+						// asked again just before the first write: a server that was unreachable at the request and at the first step may be back, and old
+						if err := o.refuseUnsupportedPeers(ctx, p.Servers); err != nil {
+							return err
+						}
+					}
 					return o.stepPreloadWrite(ctx, env, s)
 				}})
 			}
