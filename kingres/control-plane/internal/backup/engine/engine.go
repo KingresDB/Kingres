@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repo"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/settings"
 )
 
 // ErrNotImplemented is returned by a call that a later step of the build adds (restore, verification, expiry).
@@ -198,10 +199,22 @@ type ProbeResult struct {
 
 // RetentionPlan, ExpireResult, RecoveryTarget, RestoreOpts, VerifyLevel and VerifyResult are the types of the calls that later steps build.
 type (
-	// RetentionPlan is what Expire keeps.
-	RetentionPlan struct{}
-	// ExpireResult is what Expire did.
-	ExpireResult struct{}
+	// RetentionPlan is what Expire is asked to apply: the policy of the repository, the time it is measured against, the labels that must stay with their chain
+	// (the parent of a running backup, the newest verified backup) and whether to only say what would go (the dry run of the console).
+	RetentionPlan struct {
+		Policy  settings.RetentionPolicy
+		Now     time.Time
+		Protect map[string]bool
+		DryRun  bool
+	}
+	// ExpireResult is what Expire did, or with a dry run would do: the labels kept and expired, the reason for each kept chain, and the WAL files deleted.
+	ExpireResult struct {
+		Kept       []string
+		Expired    []string
+		Reasons    map[string]string
+		WALDeleted int
+		DryRun     bool
+	}
 	// RecoveryTarget is where a restore ends.
 	RecoveryTarget struct{}
 	// RestoreOpts are the options of a restore.

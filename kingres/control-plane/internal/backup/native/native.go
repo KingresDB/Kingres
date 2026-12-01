@@ -158,11 +158,6 @@ func (e *Engine) List(ctx context.Context, lin engine.Lineage) ([]repo.BackupRec
 	return recs, err
 }
 
-// Expire implements engine.Engine.
-func (e *Engine) Expire(context.Context, engine.Lineage, engine.RetentionPlan) (engine.ExpireResult, error) {
-	return engine.ExpireResult{}, engine.ErrNotImplemented
-}
-
 // Restore implements engine.Engine.
 func (e *Engine) Restore(context.Context, engine.Lineage, engine.BackupRef, engine.RecoveryTarget, string, engine.RestoreOpts) error {
 	return engine.ErrNotImplemented

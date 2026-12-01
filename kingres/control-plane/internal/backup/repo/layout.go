@@ -213,3 +213,8 @@ func CatalogKey(t time.Time, kind, name string) string {
 
 // ProbeKey is the key of the marker that a server writes for a probe.
 func ProbeKey(server, nonce string) string { return ProbeDir + "/" + server + "-" + nonce }
+
+// SegmentNumber is the number of a segment counted from the start of the WAL, for a segment size in bytes: the LSN of its first byte divided by the size.
+func SegmentNumber(w WALName, segSize uint64) uint64 {
+	return uint64(w.LogID)*(0x100000000/segSize) + uint64(w.SegID)
+}
