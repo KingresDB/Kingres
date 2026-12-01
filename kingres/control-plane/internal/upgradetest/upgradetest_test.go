@@ -288,7 +288,12 @@ func TestAnEndorsementMadeByTheReleaseToolIsAcceptedByTheHelper(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := StartHelper(stub, filepath.Join(t.TempDir(), "h"), HelperOptions{Release: r, Installed: []Installed{{Name: "kingres", Version: "0.2.0+pg18-1"}}})
+	sock, err := os.MkdirTemp("", "e") // a short path: the name of a socket is limited
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(sock)
+	h, err := StartHelper(stub, filepath.Join(sock, "h"), HelperOptions{Release: r, Installed: []Installed{{Name: "kingres", Version: "0.2.0+pg18-1"}}})
 	if err != nil {
 		t.Fatal(err)
 	}

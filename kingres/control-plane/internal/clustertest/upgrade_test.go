@@ -700,11 +700,11 @@ func TestUpgradeAFaultAtTheInstallOfAServer(t *testing.T) {
 // without a statement is only recorded as pending and no helper holds it; a statement about another key is refused; the key of the run retires the second key and every
 // helper then holds it as retired.
 func TestUpgradeAKeyEndorsedByTheKeyOfTheRunIsAcceptedEverywhere(t *testing.T) {
+	r := newUpgradeRig(t, 3, upgradetest.Spec{})
 	tool := os.Getenv("KINGRES_RELEASE_TOOL")
 	if tool == "" {
 		t.Fatal("KINGRES_RELEASE_TOOL (kingres-release-tool) is not set: run-integration.ps1 builds it")
 	}
-	r := newUpgradeRig(t, 3, upgradetest.Spec{})
 	leader := r.c.Leader()
 	next, fp, _, err := upgradetest.NewKey()
 	if err != nil {
@@ -918,11 +918,11 @@ func TestUpgradeAFullVolumeBlocksTheRunByTheNameOfTheServer(t *testing.T) {
 // Test 13: the key that signed the release is retired in the middle of a run. The console refuses (a key is not retired while a run goes on); a helper that was told directly
 // by a second key, endorsed by the key of the run, reads its keys again: when the run is resumed the install on that server is refused and the run does not end done.
 func TestUpgradeTheKeyOfTheReleaseIsRetiredInTheMiddleOfARun(t *testing.T) {
+	r := newUpgradeRig(t, 3, upgradetest.Spec{})
 	tool := os.Getenv("KINGRES_RELEASE_TOOL")
 	if tool == "" {
 		t.Fatal("KINGRES_RELEASE_TOOL (kingres-release-tool) is not set: run-integration.ps1 builds it")
 	}
-	r := newUpgradeRig(t, 3, upgradetest.Spec{})
 	leader := r.c.Leader()
 	body := leader.Expect(202, "POST", "/upgrade/releases/"+r.rel.Spec.Version+"/fetch", nil)
 	leader.WaitTaskDone(clustertest.TaskID(body), 5*time.Minute)
