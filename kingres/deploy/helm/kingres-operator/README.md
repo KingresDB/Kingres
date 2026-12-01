@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # kingres-operator: the operator of KingresDB on Kubernetes
 
-**Not released; planned for 0.3.0.** Phase 21, design section 16 ([design](../../../docs/design/kubernetes-phase21.md)). It installs the `KingresCluster` CRD and the controller. The controller in this version is the first increment (see [kingres/operator/README.md](../../../operator/README.md)): it validates the resource and writes its status, and it does not yet make the objects of a cluster. Nothing here has run on a cluster; it is rendered, linted, checked against the Kubernetes schemas and tested by `kingres/deploy/test/chart`.
+**Not released; planned for 0.3.0.** Phase 21, design section 16 ([design](../../../docs/design/kubernetes-phase21.md)). It installs the `KingresCluster` CRD and the controller, which forms, scales, drains, rotates its own password and finalizes a cluster (see [kingres/operator/README.md](../../../operator/README.md); the update run is not built and waits for phase 19). It has run on kind 1.35 and 1.37 and on k3d with images built from the branch for PostgreSQL 18; the evidence and what is not proved (the pg19 packaging, storage classes, upgrades) are in `kingres/deploy/test/chart/CLUSTER-TEST-RECORD.md`.
 
 The operator is optional. The chart `kingres-cluster` works without it, and a cluster that the chart made is never touched by an operator unless a person labels it (K13). The operator is not on the path of the data: with it stopped, a cluster serves and fails over as before.
 

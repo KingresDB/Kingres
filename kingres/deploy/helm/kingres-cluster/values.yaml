@@ -98,9 +98,7 @@ image:
 imagePullSecrets: []
 
 # The formation Job (K-o) runs once after install and upgrade, from the
-# operator image, with no controller. The command `kingres-operator form` is
-# built with the operator (kingres/operator); until then this Job cannot
-# succeed.
+# operator image, with no controller: the command `kingres-operator form`.
 formation:
   image:
     repository: kingres/operator

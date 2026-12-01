@@ -4,7 +4,7 @@
 
 **Not released; planned for 0.3.0.** The operator of phase 21 ([design](../docs/design/kubernetes-phase21.md), [ADR 0053](../docs/adr/0053-kingresdb-on-kubernetes-is-a-helm-chart-and-an-operator-that-leave-failover-to-kingresd.md)). It is a Go module of its own so that the Kubernetes libraries do not become dependencies of `kingresd` (decision K-k); see [DEPENDENCIES.md](DEPENDENCIES.md).
 
-What exists (the second increment added the formation, the REST client, the builders, the operator chart, TLS, the owned objects and the finalizer):
+What exists:
 
 | Part | State |
 |---|---|
@@ -18,7 +18,7 @@ What exists (the second increment added the formation, the REST client, the buil
 | `internal/upgrade`: the interface to phase 19's run, the guard of design 15.2 step 5, `Unsupported` (the decided fallback, R-P21-4) and a test double | built; the real driver waits for phase 19's image variant (requirements A1 to A4) |
 | `cmd/kingres-operator`: `manager` and `form` (the Job of the chart) | built |
 | TLS by cert-manager (`tls.mode certManager`: an unstructured Certificate, so the module has no dependency on cert-manager; Secret awaited, never blocked), the console Ingress (made only after the formation is complete, presets equal the chart, a CA-bundle Secret with no key), the rotation of the operator password, the admission policy of the operator chart | built, tested with the fake client and equal to the chart goldens |
-| the update run (waits for phase 19: A1 to A4), the operator image (script written and checked, not run), `initial.networkRules` (needs a read of the current revision), the escrow state in the status beyond a condition | not built |
+| the update run (waits for phase 19: A1 to A4), `initial.networkRules` (refused until a read of the current revision is on the table), the escrow state in the status beyond a condition | not built |
 
 ## Build and test
 

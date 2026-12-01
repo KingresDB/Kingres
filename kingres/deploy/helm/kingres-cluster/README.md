@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # kingres-cluster: a KingresDB cluster on Kubernetes
 
-**Not released; planned for 0.3.0.** Phase 21 of the roadmap. The design is [docs/design/kubernetes-phase21.md](../../../docs/design/kubernetes-phase21.md) and the decisions are in [ADR 0053](../../../docs/adr/0053-kingresdb-on-kubernetes-is-a-helm-chart-and-an-operator-that-leave-failover-to-kingresd.md). Nothing in this chart has been run on a cluster yet: it is rendered, linted and schema-checked offline (see `kingres/deploy/test/chart/`); the cluster tests are the next step.
+**Not released; planned for 0.3.0.** Phase 21 of the roadmap. The design is [docs/design/kubernetes-phase21.md](../../../docs/design/kubernetes-phase21.md) and the decisions are in [ADR 0053](../../../docs/adr/0053-kingresdb-on-kubernetes-is-a-helm-chart-and-an-operator-that-leave-failover-to-kingresd.md). The chart is rendered, linted and schema-checked offline (`kingres/deploy/test/chart/`) and has run on kind 1.35 and 1.37 and on k3d with images built from the branch for PostgreSQL 18 (CLUSTER-TEST-RECORD.md there); not proved: the packaging of PostgreSQL 19, storage classes other than the local provisioner, an upgrade.
 
 One pod is one KingresDB server (its primary and the standbys of other groups live inside it). The chart creates Kubernetes objects and nothing else: failover, fencing, standby building, membership and the settings of PostgreSQL stay in `kingresd` (ADR 0021). The chart never promotes, never restarts an instance and never deletes a pod or a volume claim.
 
@@ -71,7 +71,7 @@ The pods start empty. After the install the Job `<release>-formation` runs the c
 
 If the Job is killed more often than `formation.backoffLimit` allows (found on kind: four hard kills of its pod), it ends `Failed` and Helm marks the release `failed`; nothing is lost: the record in `<release>-formation-record` says how far it got, and `helm upgrade` with the same values runs the Job again, which resumes (`initCluster` is never sent twice). If the record says `Complete` and the pods are empty (the volumes were replaced), the Job stops with `FormationRecordedButPodsEmpty` and sends nothing; delete the record only if you want a new cluster in them.
 
-A scale-up (`helm upgrade --set servers=5`) creates the pods and the `post-upgrade` Job adds them. **The command `kingres-operator form` is built with the operator, which is not finished: until then this Job cannot succeed**, and the pods stay uninitialized. The chart works without a running operator once that command exists; it needs only the operator image at install time.
+A scale-up (`helm upgrade --set servers=5`) creates the pods and the `post-upgrade` Job adds them. The command `kingres-operator form` is part of the operator image; the chart needs no running operator, only that image at install time.
 
 ## Memory
 
@@ -79,7 +79,7 @@ A scale-up (`helm upgrade --set servers=5`) creates the pods and the `post-upgra
 
 ## Stopping, probes, security
 
-A pod gets 180 s to stop (the stop of `kingresd` and of its instances takes about 135 s at worst); a stop that is cut short is a crash recovery. Startup and liveness use `/api/v1/healthz`, which `kingresd` serves only after its instance is resumed (up to 2 minutes), so the startup probe waits up to 300 s; liveness never looks at PostgreSQL (a kill of the container is a hard stop of every instance). Readiness uses `/api/v1/readyz` and takes a server whose own primary has failed over to another server out of the client Service. The pod meets the Pod Security Standard "restricted" (not yet verified on a cluster): uid and gid 10001, `fsGroup` 10001 with `OnRootMismatch`, read-only root file system, an `emptyDir` on `/tmp` and an in-memory one on `/dev/shm`, all capabilities dropped, no privilege escalation, `RuntimeDefault` seccomp, no API token. The image is amd64 only, so the pods are pinned to `kubernetes.io/arch: amd64`.
+A pod gets 180 s to stop (the stop of `kingresd` and of its instances takes about 135 s at worst); a stop that is cut short is a crash recovery. Startup and liveness use `/api/v1/healthz`, which `kingresd` serves only after its instance is resumed (up to 2 minutes), so the startup probe waits up to 300 s; liveness never looks at PostgreSQL (a kill of the container is a hard stop of every instance). Readiness uses `/api/v1/readyz` and takes a server whose own primary has failed over to another server out of the client Service. The pod meets the Pod Security Standard "restricted" (verified on kind and k3d: the pods are admitted in a namespace that enforces it): uid and gid 10001, `fsGroup` 10001 with `OnRootMismatch`, read-only root file system, an `emptyDir` on `/tmp` and an in-memory one on `/dev/shm`, all capabilities dropped, no privilege escalation, `RuntimeDefault` seccomp, no API token. The image is amd64 only, so the pods are pinned to `kubernetes.io/arch: amd64`.
 
 ## What a chart alone cannot do safely
 
