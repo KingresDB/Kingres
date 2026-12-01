@@ -7,6 +7,22 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-01 (branch writer-lock): one lock for every writer of the managed settings
+
+### What was done
+
+- **`Manager.UpdateManaged` and `Manager.Modify`** (new file `internal/instance/settings_lock.go`) read the managed settings of an instance, let a function change them and write them, all under one lock per data directory. `WriteManaged` takes the same lock for its own write (`writeManagedLocked` is the unlocked body).
+- **The seven callers that read the settings and wrote their copy back now use `Modify`:** the quota and the log directory of the local settings, `EmptySyncNames` and the repoint of a standby, the synchronous standby names of the primary agent, the rebuild of an old primary, `EnsureConfig`, and the certificate paths of a cluster change. Each changes only the fields it names. The one remaining `WriteManaged` outside the package is the case of an instance made before the settings were recorded (nothing to read).
+- The fakes of the local settings and of the HTTP API got `Modify`. `TestAQuotaChangeKeepsWhatAnotherWriterSetMeanwhile` makes another writer change the listen addresses and `Extra` between the read and the write of a quota change; `TestNoWriterOutsideThePackageWritesBackWhatItRead` fails when production code outside the instance package calls `WriteManaged`.
+
+### Why
+
+The race exists on the main branch: a change made by another writer between the read and the write of a caller was silently lost. This is cut out as a small branch so that it can land before 0.3.0.
+
+### Verification
+
+See the report of the branch: the packages instance, localsettings, standby, cluster and httpapi on the Windows host, and instance, standby and localsettings on PostgreSQL 18 and 19; one mutant per rule (a moved caller that writes back what it read, a `WriteManaged` call added in standby).
+
 ## 2026-12-01 (branch rel-021-18): the preparation of release 0.2.1
 
 ### What was done

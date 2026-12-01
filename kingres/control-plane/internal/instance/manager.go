@@ -614,6 +614,18 @@ func (m *Manager) WriteHBA(id int, rules []HBARule, tlsRequired bool) error {
 // WriteManaged replaces kingres-managed.conf atomically; changes of port,
 // listen addresses and preloaded libraries need a restart, others a reload.
 func (m *Manager) WriteManaged(id int, s ManagedSettings) error {
+	data, err := m.DataDir(id)
+	if err != nil {
+		return err
+	}
+	l := settingsLock(data)
+	l.Lock()
+	defer l.Unlock()
+	return m.writeManagedLocked(id, s)
+}
+
+// writeManagedLocked is WriteManaged for a caller that holds the lock of the settings.
+func (m *Manager) writeManagedLocked(id int, s ManagedSettings) error {
 	mk, err := m.Managed(id)
 	if err != nil {
 		return err
