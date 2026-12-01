@@ -44,6 +44,7 @@ func (s *Server) cloneSnapshotHandlers() map[string]handlerFunc {
 		"getDatabaseClonePlan":          s.getDatabaseClonePlan,
 		"reopenDatabase":                s.reopenDatabase,
 		"cloneDatabase":                 s.cloneDatabase,
+		"cloneDatabaseFromSnapshot":     s.cloneDatabaseFromSnapshot,
 		"listDatabaseSnapshots":         s.listDatabaseSnapshots,
 		"createDatabaseSnapshot":        s.createDatabaseSnapshot,
 		"getDatabaseSnapshot":           s.getDatabaseSnapshot,
@@ -162,6 +163,33 @@ func (s *Server) cloneDatabase(c *call, w http.ResponseWriter, r *http.Request) 
 		return s.taskProblem(r, err)
 	}
 	c.addDetails(map[string]any{"taskId": t.ID, "name": req.Name})
+	s.accepted(w, r, t)
+	return nil
+}
+
+// cloneDatabaseFromSnapshot is cloneDatabase with the snapshot of the path as its source (design 12.5): the body has no confirmation of a closure, because nothing is closed.
+func (s *Server) cloneDatabaseFromSnapshot(c *call, w http.ResponseWriter, r *http.Request) error {
+	cs, err := s.needCloneSnapshot()
+	if err != nil {
+		return err
+	}
+	pp := newParams(r)
+	db := pp.pathName("databaseName")
+	id := pp.pathInt64("snapshotId")
+	if p := pp.err(); p != nil {
+		return p
+	}
+	var body clonesnap.CloneFromSnapshotRequest
+	if err := s.bodyClosed(w, r, &body); err != nil {
+		return err
+	}
+	req := clonesnap.CloneRequest{Source: db, Snapshot: id, Name: body.Name, Mode: body.Mode, Owner: body.Owner, CopyGrants: body.CopyGrants, CopySettings: body.CopySettings,
+		ConnectionLimit: body.ConnectionLimit, Strategy: body.Strategy}
+	t, err := cs.CloneDatabase(r.Context(), req, c.session.Username)
+	if err != nil {
+		return s.taskProblem(r, err)
+	}
+	c.addDetails(map[string]any{"taskId": t.ID, "name": req.Name, "snapshot": id})
 	s.accepted(w, r, t)
 	return nil
 }

@@ -466,10 +466,10 @@ and "Results of the spikes and changes made by the code (phase 14c)").
 
 ## What is implemented
 
-The server implements revision **0.43.0** of the contract (212 operations, 168
+The server implements revision **0.43.0** of the contract (213 operations, 169
 paths). "Real" means the operation works against PostgreSQL or the local node
 state. An operation that a server does not implement answers, after authentication, CSRF and role checks,
-**HTTP 422 with `code: unsupported_operation`**, which every authenticated operation lists. **212 of 212 operations are real; 0 answer "not yet".**
+**HTTP 422 with `code: unsupported_operation`**, which every authenticated operation lists. **213 of 213 operations are real; 0 answer "not yet".**
 
 | Tag | Real | Not yet |
 |---|---|---|
@@ -479,7 +479,7 @@ state. An operation that a server does not implement answers, after authenticati
 | Cluster | `getCluster`, `getClusterSummary` |  |
 | Roles | `listClusterRoles`, `listRoles`, `createRole`, `getRole`, `deleteRole`, `updateRole`, `setRoleClusterRoles`, `setRoleMemberships` |  |
 | Extensions (0.35.0) | `listExtensionCatalog`, `getExtensionCatalogEntry`, `getExtensionPackages`, `listDatabaseExtensions`, `installDatabaseExtension`, `updateDatabaseExtension`, `removeDatabaseExtension`, `getDatabaseExtensionCatalogue`, `planDatabaseExtensionSwitch`, `getDatabaseFeatureSet`, `getPreloadLibraries`, `setPreloadLibraries`, `checkPreloadLibraries`, `planPreloadLibraries` |  |
-| Databases | `getDatabaseCreateOptions`, `listDatabases`, `createDatabase`, `getDatabase`, `getDatabaseClonePlan`, `cloneDatabase`, `reopenDatabase`, `listDatabaseSnapshots`, `createDatabaseSnapshot`, `getDatabaseSnapshot`, `updateDatabaseSnapshot`, `deleteDatabaseSnapshot`, `getDatabaseSnapshotGoBackPlan`, `revertDatabaseToSnapshot`, `listOrphanDatabaseSnapshots`, `dropDatabase`, `updateDatabase`, `getApproximateAggregates`, `configureApproximateAggregates` |  |
+| Databases | `getDatabaseCreateOptions`, `listDatabases`, `createDatabase`, `getDatabase`, `getDatabaseClonePlan`, `cloneDatabase`, `reopenDatabase`, `cloneDatabaseFromSnapshot`, `listDatabaseSnapshots`, `createDatabaseSnapshot`, `getDatabaseSnapshot`, `updateDatabaseSnapshot`, `deleteDatabaseSnapshot`, `getDatabaseSnapshotGoBackPlan`, `revertDatabaseToSnapshot`, `listOrphanDatabaseSnapshots`, `dropDatabase`, `updateDatabase`, `getApproximateAggregates`, `configureApproximateAggregates` |  |
 | Schemas | `listSchemas`, `getSchema`, `distributeSchema`, `undistributeSchema`, `moveSchema` |  |
 | Shards | `getBucketDistribution`, `listColocationGroups`, `listBuckets`, `previewBucketSplit`, `splitBucket` |  |
 | Ledger | `getLedgerStatus`, `listLedgerBlocks`, `listLedgerDigests`, `generateLedgerDigest`, `startLedgerVerification`, `listLedgerStatus`, `createInclusionProof`, `listLedgerVerifications`, `getLedgerVerification`, `getLedgerSettings`, `updateLedgerSettings`, `getLedgerSigning`, `createLedgerSigningKey`, `retireLedgerSigningKey`, `revokeLedgerSigningKey`, `getLedgerTrustFile`, `getLedgerPublication`, `getLedgerAggregate`, `listLedgerAggregates`, `listLedgerAnchorTargets`, `createLedgerAnchorTarget`, `getLedgerAnchorTarget`, `updateLedgerAnchorTarget`, `deleteLedgerAnchorTarget`, `testLedgerAnchorTarget`, `listLedgerAnchors`, `anchorLedgerNow`, `retryLedgerAnchor`, `downloadLedgerAnchor`, `listLedgerClientKeys`, `registerLedgerClientKey`, `revokeLedgerClientKey`, `setTableSignaturePolicy`, `upgradeLedgerExtension`, `createLedgerBundle`, `getLedgerBundle`, `acknowledgeLedgerDivergence`, `getLedgerPublicationAudit`, `updateLedgerPublicationAudit`, `runLedgerPublicationAudit`, `acknowledgeLedgerPublicationAlteration`, `listLedgerCheckReports`, `getLedgerCheckReport` | |

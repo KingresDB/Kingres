@@ -99,6 +99,9 @@ func (o *Ops) stepCopy(ctx context.Context, c *pgx.Conn, req clonesnap.StepReque
 	}
 	// A copy that takes a snapshot as its template (a going back by copy, 13.3) refuses any other source, so that a fenced call cannot copy a live database that is open; the
 	// copy is created closed.
+	if p.Connectable && (!p.FromSnapshot || !strings.HasPrefix(p.Private, importdb.ClonePrefix)) {
+		return clonesnap.StepResult{}, fmt.Errorf("%w: only the copy of a clone from a snapshot is connectable", ErrCloneStep)
+	}
 	if p.FromSnapshot {
 		if err := snapshotTemplateName(req.Database); err != nil {
 			return clonesnap.StepResult{}, err
@@ -144,7 +147,7 @@ func (o *Ops) stepCopy(ctx context.Context, c *pgx.Conn, req clonesnap.StepReque
 	deadline := time.Now().Add(time.Duration(p.WaitSeconds) * time.Second)
 	for {
 		create := stmt().Text("CREATE DATABASE").ID(dst).Text("TEMPLATE").ID(src).Text("STRATEGY").Text(sqlx.Fixed(strategy))
-		if p.FromSnapshot || strings.HasPrefix(p.Private, importdb.SnapshotPrefix) {
+		if (p.FromSnapshot && !p.Connectable) || strings.HasPrefix(p.Private, importdb.SnapshotPrefix) {
 			// A snapshot is hidden from the first instant: nobody may connect to it, the service role included (12.1, rule 8).
 			create = create.Text("ALLOW_CONNECTIONS false")
 		}

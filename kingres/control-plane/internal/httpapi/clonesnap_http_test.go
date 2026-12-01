@@ -293,3 +293,46 @@ func TestCloneDatabaseMatchesTheContractAndTheRoles(t *testing.T) {
 		wantProblem(t, e.do(req{method: "POST", path: "/api/v1/databases/sales/clone", bearer: admin, body: body}), st, string(code))
 	}
 }
+
+// cloneDatabaseFromSnapshot: the role admin, a closed body that has no confirmation of a closure, the database and the snapshot of the path reach the service, and the refusals
+// keep their codes.
+func TestCloneDatabaseFromSnapshotMatchesTheContractAndTheRoles(t *testing.T) {
+	fake := &fakeCloneSnapshot{cur: clonesnap.Default()}
+	e := newEnv(t, func(d *Deps) { d.CloneSnapshot = fake })
+	e.initialize()
+	admin, ops := e.token(auth.RoleAdmin), e.token(auth.RoleOps)
+	const path = "/api/v1/databases/sales/snapshots/7/clone"
+	body := `{"name":"sales_as_it_was","mode":"structure"}`
+	if w := e.do(req{method: "POST", path: path, bearer: ops, body: body}); w.Code != 403 {
+		t.Errorf("ops: %d", w.Code)
+	}
+	if w := e.do(req{method: "POST", path: path, body: body}); w.Code != 401 {
+		t.Errorf("no sign-in: %d", w.Code)
+	}
+	// The confirmation of a closure is not a member of this body: nothing is closed.
+	for _, b := range []string{`{"name":"x","acknowledgeClosure":true}`, `{"name":"x","expectedClosedSecondsMax":3}`, `{"name":"x","bogus":1}`} {
+		if w := e.do(req{method: "POST", path: path, bearer: admin, body: b}); w.Code != 400 {
+			t.Errorf("body %s: %d", b, w.Code)
+		}
+	}
+	if fake.cloneReq != nil {
+		t.Fatal("a refused request reached the service")
+	}
+	if w := e.do(req{method: "POST", path: "/api/v1/databases/sales/snapshots/0x/clone", bearer: admin, body: body}); w.Code != 400 || fake.cloneReq != nil {
+		t.Errorf("a snapshot id that is not a number: %d", w.Code)
+	}
+	w := e.do(req{method: "POST", path: path, bearer: admin, body: body})
+	if w.Code != 202 || w.Header().Get("Location") == "" || !strings.Contains(w.Body.String(), "database.clone") {
+		t.Fatalf("cloneDatabaseFromSnapshot: %d %s", w.Code, w.Body.String())
+	}
+	if r := fake.cloneReq; r == nil || r.Source != "sales" || r.Snapshot != 7 || r.Name != "sales_as_it_was" || r.Mode != "structure" || r.AcknowledgeClosure || fake.cloneActor == "" {
+		t.Errorf("the request that reached the service: %+v by %q", r, fake.cloneActor)
+	}
+	if !forwardsToLeader(operationOf(t, "cloneDatabaseFromSnapshot")) {
+		t.Error("cloneDatabaseFromSnapshot is not run by the leader")
+	}
+	for code, st := range map[problem.Code]int{problem.CloneSnapshotDisabled: 403, problem.TopologyChanged: 409, problem.SnapshotNotReady: 409, problem.LedgerInUse: 409, problem.NotFound: 404, problem.AlreadyExists: 409} {
+		fake.cloneFail = problem.New(code, "refused")
+		wantProblem(t, e.do(req{method: "POST", path: path, bearer: admin, body: body}), st, string(code))
+	}
+}

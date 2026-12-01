@@ -74,7 +74,12 @@ func (o *Ops) auditSnapshotEnd(ctx context.Context, t task.Task, in snapshotInpu
 
 func (o *Ops) auditCloneEnd(ctx context.Context, t task.Task, in cloneInput, ok bool) {
 	d := map[string]any{"source": in.Source, "target": in.Database, "closedMs": o.cloneClosedMs(ctx, t.ID), "mode": in.Mode}
-	o.auditEnd(ctx, "cloneDatabase", "database", in.Database, in.Actor, t.ID, ok, d)
+	action := "cloneDatabase"
+	if in.Snapshot != 0 {
+		action = "cloneDatabaseFromSnapshot"
+		d["snapshot"] = in.Snapshot
+	}
+	o.auditEnd(ctx, action, "database", in.Database, in.Actor, t.ID, ok, d)
 }
 
 func (o *Ops) auditGoBackEnd(ctx context.Context, t task.Task, in goBackInput, ok bool) {

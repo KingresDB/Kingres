@@ -7,6 +7,35 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-02 (branch p23-impl): phase 23, step 11: clone from a snapshot (`cloneDatabaseFromSnapshot`)
+
+Not landed (the branch waits for the release gate and for phase 22). Build-order step 11 of design section 27 (12.5). Choices 65 to 69 of the design.
+
+### What was done
+
+- **Contract 0.43.0** (the placeholder reused): `cloneDatabaseFromSnapshot` (`POST /databases/{databaseName}/snapshots/{snapshotId}/clone`, `kingres_admin`), the closed schema `CloneFromSnapshotRequest` (the body of `cloneDatabase` without `acknowledgeClosure` and `expectedClosedSecondsMax`), the audit action of the same name. Hard counts moved together: 213 operations and 169 paths (`httpapi/contract_test.go`, `control-plane/README.md` twice, `api/README.md` summary and task-kind row, `web/tests/contract-0-4.test.ts`, `ledger-0-11.test.ts`). The generated Go and web types were regenerated with the repository generators; `check-contract.mjs` passes.
+- **Plan with `from`** (`DatabaseClonePlan`): no longer 404 for a snapshot that exists. It reads the storage report of the snapshot's own database, closes nothing, does not look at a closure record of the live database, and has the checks of 13.2 that concern the snapshot as refusals (`snapshot_not_ready`, `topology_changed`, `ledger_in_use`). `goBackBase` now calls two shared functions for the first two (`snapshotReadyCheck`, `snapshotTopologyCheck`). `clone.templateMaxBytes` does not apply to a structure clone from a snapshot (`BuildPlan`: the way to make a structure of a database above the limit).
+- **The task** (`database.clone` with the input field `snapshot`, which the exclusion rules already read): the new step `Copy the snapshot` after `Plan the copy` makes the copy on every group from the snapshot (`StepCopy` with `FromSnapshot`, the snapshot kept), after the checks of the snapshot and the fingerprint of the topology; the five steps of the closure do nothing for such a clone (`skipForSnapshotClone`); the later steps (check the copies, make new, rename, open) are the ones of a clone of the live database. The registry row and the durability are the ones recorded with the snapshot (`jsonb_populate_record` on the recorded document); the grants, settings, comment and `config_value` rows are the live database's now. `StepParams.Connectable` keeps the copy connectable by the service role (the steps that make it new act in it); it is refused unless the template is a snapshot and the private name starts with `kingres_clone_`. `db_clone.source_snapshot` is written. The audit event of the end has the action `cloneDatabaseFromSnapshot`.
+- **kingres-cli**: `database snapshot clone DATABASE SNAPSHOT-ID NEW_NAME [--mode ...]`. **Console and mock**: "Clone from this" in the Snapshots tab (name, mode; no plan and no confirmation of a closure because nothing is closed), the mock handler `cloneDatabaseFromSnapshot`, the step list of the mock clone has 13 steps.
+
+### How it was verified
+
+- Go on the Windows host: `./internal/httpapi` (the roles, the closed body without the confirmation, the path ids, the problem codes, `forwardsToLeader`), `./internal/clonesnap` (a structure plan from a snapshot above the limit), `./internal/cli` (the command, the body), `./internal/internalapi`, `./internal/contract`, `./internal/api`, `./internal/task`, `./internal/importdb`; `go build ./...`, `gofmt` clean. (`TestStaleTokenForAnotherServerIsNotSent` of `./internal/cli` failed once in a temporary-directory cleanup on Windows and passed on the second run.)
+- PostgreSQL-backed, **PG18 and PG19** (private installs, ports 58000 and 58100 ranges): `TestIntegrationCloneFromSnapshot` (rows, tables and registry of the snapshot and not of the live database after changes; no `door`, `quiet`, `end`, `open` or `stamps` step reaches a server; the snapshot stays hidden and ready; the live database keeps its rows and is open; `db_clone.source_snapshot`, no closed time, no private copy), `...StructureAboveTheLimit`, `...Refusals` (clone off, unknown snapshot, name taken, private name, a change of the catalog term, the map version not compared, the ledger extension, not ready, missing on a group; nothing is left), `...FailureLeavesNothing` (the copy of group 2 fails: the copy of group 1 is removed, no registry row, the live database untouched), `...ConnectableIsFenced`; the clone, going-back, swap, snapshot, closure, reopen and role tests passed again after the refactor of `goBackBase`.
+- Web: `vue-tsc`, eslint and prettier clean; the full suite passed (131 files, 2316 tests).
+- Mutants, all killed (PG18): the closure steps not skipped, no topology check, the registry row taken from the live database, the template limit applied to a clone from a snapshot (the unit test and the PG test), no ledger refusal in the plan, the copy hidden (the clone cannot connect to it), the fence of `Connectable` removed.
+
+### Still open
+
+- **Cluster tests owed** (they wait for the coordinator): T5 and T9 on a real cluster (a clone from a snapshot on a multi-node cluster with standbys, the topology check after a real failover, the real peer `/clone/step` call with `connectable`), the `snapshot` input field against the exclusion trigger with a running clone (the trigger scenario is covered in `internal/task`), and the replay of the copy on a standby.
+- Phase 20's `giveWayKinds`, `ActiveFor` and `preloadHazardKinds` additions wait for the merge of phase 20: `database.clone` is already a closing kind there; a clone from a snapshot closes nothing, so it is listed as `database.clone` and may be treated as non-closing for those lists by the phase 20 owner.
+- `cloneOverDeadline`, steps 12 to 16.
+
+### Core patches
+
+None.
+
+---
 ## 2026-12-02 (branch p23-impl): phase 23, the leftovers of step 8 and step 10 (structure-only clone)
 
 Not landed (the branch waits for the release gate and for phase 22). Two commits: the leftovers of step 8, and build-order step 10 of design section 27 with the per-method loss text of the CLI. Choices 55 to 64 of the design.

@@ -9,12 +9,14 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clonesnap"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extguard"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/storageprobe"
@@ -116,22 +118,59 @@ func (o *Ops) DatabaseClonePlan(ctx context.Context, req ClonePlanRequest) (clon
 	if protectedDB[req.Database] {
 		return clonesnap.Plan{}, problem.New(problem.Unprocessable, "This database is part of the system and cannot be cloned.")
 	}
+	// A clone from a snapshot (12.5): the copy is of the snapshot's own database, nothing is closed, and the checks of 13.2 that concern the snapshot are refusals of the plan.
+	var from *goBackRow
+	storageDB := req.Database
 	if req.From != "" {
-		// The snapshots of a database are made by a later step of the phase; until then no id names one.
-		return clonesnap.Plan{}, problem.New(problem.NotFound, "The snapshot does not exist.")
+		id, perr := strconv.ParseInt(req.From, 10, 64)
+		if perr != nil || id < 1 {
+			return clonesnap.Plan{}, problem.New(problem.NotFound, "The snapshot does not exist.")
+		}
+		row, err := o.goBackRowOf(ctx, req.Database, id)
+		if err != nil {
+			return clonesnap.Plan{}, err
+		}
+		from, storageDB = &row, row.Physical
 	}
 	if ok, wait := o.planLimit.allow(req.Database, time.Now()); !req.skipLimit && !ok {
 		secs := int(wait/time.Second) + 1
 		return clonesnap.Plan{}, problem.New(problem.RateLimited, fmt.Sprintf("The plan of this database was asked for less than %d seconds ago; the probe writes files on every server.", int(ClonePlanInterval/time.Second))).WithRetryAfter(secs)
 	}
-	reports, unreachable, mixed := o.collectStorageReports(ctx, req.Database)
+	reports, unreachable, mixed := o.collectStorageReports(ctx, storageDB)
 	in := clonesnap.PlanInput{Mode: req.Mode, Source: req.Database, From: req.From, Settings: s.Clone, Requested: req.Strategy, Reports: reports, Unreachable: unreachable, Mixed: mixed}
+	if from != nil {
+		plan := clonesnap.BuildPlan(in)
+		plan.Refusals = append(plan.Refusals, o.snapshotCloneRefusals(ctx, *from)...)
+		return plan, nil
+	}
 	if rec, err := o.readClosure(ctx, req.Database); err != nil {
 		return clonesnap.Plan{}, err
 	} else if rec != nil {
 		in.ClosedByTask = rec.Task
 	}
 	return clonesnap.BuildPlan(in), nil
+}
+
+// snapshotCloneRefusals are the refusals of 13.2 that a clone from a snapshot has too (12.5): the snapshot is not ready or not there on every group, the cluster is not as it was
+// when the snapshot was taken (the catalog of the clone would name old primaries), and the snapshot has the ledger extension (7.4, C-c). The live database is not looked at:
+// it is neither closed nor touched.
+func (o *Ops) snapshotCloneRefusals(ctx context.Context, row goBackRow) []clonesnap.Note {
+	var out []clonesnap.Note
+	net := o.closureNet()
+	topo, err := net.Topology(ctx)
+	if err != nil {
+		return []clonesnap.Note{{Code: string(problem.ServerUnreachable), Detail: "the topology of the cluster could not be read: " + err.Error()}}
+	}
+	if ok, detail := o.snapshotReadyCheck(ctx, net, topo.groups(), row); !ok {
+		out = append(out, clonesnap.Note{Code: checkSnapshotNotReady, Detail: detail})
+	}
+	if ok, detail := snapshotTopologyCheck(row, topo); !ok {
+		out = append(out, clonesnap.Note{Code: checkTopologyChanged, Detail: detail})
+	}
+	if _, has := row.Settings.Extensions[extguard.Ledger]; has {
+		out = append(out, clonesnap.Note{Code: checkLedgerInUse, Detail: "the snapshot has the ledger extension; a clone from it is refused"})
+	}
+	return out
 }
 
 // collectStorageReports asks this server and every other active server, all at once. A server that cannot be asked is returned in the second list (a refusal of the

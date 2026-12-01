@@ -364,6 +364,61 @@ function goBack(c: Ctx): ReturnType<typeof accepted> {
   )
 }
 
+const CLONE_FROM_SNAPSHOT_STEPS = [
+  'Check the request',
+  'Plan the copy',
+  'Copy the snapshot',
+  'Record the closure',
+  'Close the door',
+  'Wait for quiet',
+  'Copy the database',
+  'Open the source',
+  'Check the copies',
+  'Make the copy new',
+  'Take the final name and check again',
+  'Open the database',
+  'Finish',
+]
+
+// cloneDatabaseFromSnapshot (design 12.5): the clone part is on, the database and the snapshot exist, the snapshot is ready, the name is free and is one a client may choose;
+// nothing is closed, so the body has no confirmation. The new database is a copy of the live database's record.
+function cloneFromSnapshot(c: Ctx): ReturnType<typeof accepted> {
+  if (!cloneSnapshotOf(c.s).clone.enabled)
+    throw problem('clone_snapshot_disabled', 'Clone is turned off (Settings, Clone and snapshots).')
+  const db = c.params.databaseName ?? ''
+  const rec = c.s.databases.find((d) => d.info.name === db)
+  if (!rec) throw problem('not_found', `Database "${db}" does not exist.`)
+  const snap = snapshotOr404(c)
+  const b = (c.body ?? {}) as Partial<S['CloneFromSnapshotRequest']>
+  const bad: { field: string; message: string; code: string }[] = []
+  const name = b.name ?? ''
+  if (!/^[a-z_][a-z0-9_]{0,62}$/.test(name) || /^kingres_(import|clone|snap|transfer)_/.test(name))
+    bad.push({ field: '/name', message: 'not a name a client may choose', code: 'invalid' })
+  if (b.mode !== undefined && b.mode !== 'data' && b.mode !== 'structure')
+    bad.push({ field: '/mode', message: 'must be data or structure', code: 'invalid' })
+  if (bad.length) throw validationFailed(bad)
+  if (snap.state !== 'ready')
+    throw problem('snapshot_not_ready', `The snapshot is ${snap.state}, not ready.`)
+  if (c.s.databases.some((d) => d.info.name === name))
+    throw problem('already_exists', `Database "${name}" already exists.`)
+  return accepted(
+    createTask(c.s, {
+      kind: 'database.clone',
+      subject: { type: 'database', id: name },
+      steps: CLONE_FROM_SNAPSHOT_STEPS,
+      apply: () => {
+        c.s.databases.push({
+          ...rec,
+          info: { ...rec.info, name },
+          tables: [],
+          colocations: [],
+          buckets: new Map(),
+        })
+      },
+    }),
+  )
+}
+
 /** The snapshots of databases that are not in the list of databases (dropped by SQL), newest first. */
 function orphans(c: Ctx): S['OrphanSnapshotList'] {
   const live = new Set(c.s.databases.map((d) => d.info.name))
@@ -379,6 +434,7 @@ export function snapshotHandlers(): Partial<Record<OperationId, Handler>> {
   return {
     getDatabaseSnapshotGoBackPlan: (c) => ok(goBackPlan(c)),
     revertDatabaseToSnapshot: (c) => goBack(c),
+    cloneDatabaseFromSnapshot: (c) => cloneFromSnapshot(c),
     listDatabaseSnapshots: (c) => ok(list(c)),
     listOrphanDatabaseSnapshots: (c) => ok(orphans(c)),
     getDatabaseSnapshot: (c) => ok(snapshotOr404(c)),

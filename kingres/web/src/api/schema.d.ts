@@ -1364,6 +1364,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/databases/{databaseName}/snapshots/{snapshotId}/clone": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Database name. */
+                databaseName: components["parameters"]["DatabaseName"];
+                /** @description Added in 0.43.0. The id of a snapshot of a database. */
+                snapshotId: components["parameters"]["SnapshotId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Clone a database from a snapshot of it
+         * @description Added in 0.43.0 (phase 23). Makes a new database from a snapshot: on every group `CREATE DATABASE <new> TEMPLATE <the snapshot>`. **The live database is not closed and not touched** and nothing is confirmed: the snapshot has no session by construction and the copy only reads it. This is the cheap way to get "the database as it was" where it can be used, and the way to make a structure-only clone of a database that is larger than `clone.templateMaxBytes` (take one snapshot, then clone from it as often as wanted: with `mode: structure` the limit is not applied to a clone from a snapshot).
+         *     The body is the body of `cloneDatabase` without `acknowledgeClosure` and `expectedClosedSecondsMax`. The registry row of the new database (the sharding, the buckets, the durability, the ledger mode and the approximate aggregates) is the one recorded with the snapshot; the grants, the settings and the comment of the database, and the settings of level `database`, are the live database's now (the snapshot records no more than the registry row and the extensions). A snapshot of a database that no longer exists is refused (404 `not_found`: only a delete is allowed for it).
+         *     Starts the task `database.clone` (subject type `database`, id the new name; the input field `snapshot` is the id of the snapshot, so a delete of the snapshot is refused while the clone runs). The cluster must be as it was when the snapshot was taken, because the catalog of the clone would otherwise name old primaries (409 `topology_changed`); a snapshot that is not ready is 409 `snapshot_not_ready`; a snapshot of a database with the ledger extension is refused (409 `ledger_in_use`).
+         *     403 `clone_snapshot_disabled` while `clone.enabled` is off; 403 `forbidden` when the signed-in role could not make the copy itself. 404 when the database or the snapshot does not exist. 409 `already_exists`, `operation_in_progress`, `snapshot_not_ready`, `topology_changed`, `ledger_in_use`, and the refusals of the plan (`insufficient_disk`, `servers_mixed_versions`, `shared_blocks_required`, `standby_replay_too_long`, `tablespace_in_use`, `server_unreachable`). Needs `kingres_admin`.
+         */
+        post: operations["cloneDatabaseFromSnapshot"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/databases/{databaseName}/approximate-aggregates": {
         parameters: {
             query?: never;
@@ -8687,7 +8715,7 @@ export interface components {
          *     From 0.34.0 also `releaseMapGroupHold` (written by the local command `kingresd -release-map-hold`, which ends the hold of the primary of the map group on the server of the old leader when no server can: source `cli`, actor `system`, resource type `shardGroup`, resource id `0`; `details` name the lost server, the server the command ran on and the operating system user; `outcome` is `failure` when the command was refused after it began). From 0.35.0 also `installDatabaseExtension`, `updateDatabaseExtension`, `removeDatabaseExtension`, `planDatabaseExtensionSwitch`, `setPreloadLibraries` , `checkPreloadLibraries` and `planPreloadLibraries`; the entry names the extension, the versions and the libraries and never a statement.
          * @enum {string}
          */
-        AuditAction: "login" | "logout" | "loginFailed" | "setupTokenRejected" | "initCluster" | "joinCluster" | "updateThisServerSettings" | "restartThisServerInstance" | "stopThisServerInstance" | "startThisServerInstance" | "leaveCluster" | "addServer" | "updateServer" | "removeServer" | "failoverServer" | "abandonMapGroupBootstrap" | "releaseMapGroupHold" | "autoFailover" | "createServerGroup" | "deleteServerGroup" | "createDatabase" | "updateDatabase" | "dropDatabase" | "distributeTable" | "enableTableLedger" | "restorePreferredPrimaries" | "startRebalance" | "stopRebalance" | "cancelTask" | "resumeTask" | "createRole" | "updateRole" | "deleteRole" | "setRoleMemberships" | "setRoleClusterRoles" | "createGrant" | "revokeGrants" | "applyGrantTemplate" | "replaceNetworkAccess" | "updateClusterSettings" | "generateLedgerDigest" | "startLedgerVerification" | "updateLedgerPublicationAudit" | "acknowledgeLedgerPublicationAlteration" | "runLedgerPublicationAudit" | "executeQuery" | "acknowledgeAlert" | "renewServerCertificates" | "revokeServerCertificates" | "certificateRenewed" | "certificateRenewalFailed" | "cancelStatement" | "leaseLost" | "leaseFenced" | "leaseAcquired" | "standbyCreated" | "standbyRemoved" | "standbyRebuilt" | "standbyInstanceStarted" | "standbyInstanceRemoved" | "standbyInstanceRebuilt" | "synchronousStandbyNamesChanged" | "replicationSlotDropped" | "applyConfigChange" | "revertConfigChange" | "restartPendingInstances" | "resetAutoFailoverCounter" | "failoverGroupStarted" | "failoverGroupPromoted" | "failoverGroupFailed" | "oldPrimaryRebuilt" | "updateLedgerSettings" | "createLedgerSigningKey" | "retireLedgerSigningKey" | "revokeLedgerSigningKey" | "createLedgerAnchorTarget" | "updateLedgerAnchorTarget" | "deleteLedgerAnchorTarget" | "testLedgerAnchorTarget" | "anchorLedgerNow" | "retryLedgerAnchor" | "createLedgerBundle" | "registerLedgerClientKey" | "revokeLedgerClientKey" | "setTableSignaturePolicy" | "upgradeLedgerExtension" | "acknowledgeLedgerDivergence" | "previewTableChange" | "undistributeTable" | "alterTableDistribution" | "createTablePartition" | "attachTablePartition" | "detachTablePartition" | "dropTablePartition" | "drainServer" | "splitBucket" | "previewBucketSplit" | "distributeSchema" | "undistributeSchema" | "moveSchema" | "configureApproximateAggregates" | "setTableStorage" | "setPartitionStorage" | "putPartitionPolicy" | "deletePartitionPolicy" | "runPartitionPolicy" | "exportTable" | "importTable" | "createDataUpload" | "deleteDataUpload" | "downloadDataExport" | "deleteDataExport" | "exportDatabase" | "validateDatabaseArchive" | "importDatabase" | "dataTransfer.completed" | "dataTransfer.purged" | "setCaEscrow" | "rotateCaEscrow" | "installDatabaseExtension" | "updateDatabaseExtension" | "removeDatabaseExtension" | "planDatabaseExtensionSwitch" | "setPreloadLibraries" | "checkPreloadLibraries" | "planPreloadLibraries" | "updateCloneSnapshotSettings" | "reopenDatabase" | "cloneDatabase" | "createDatabaseSnapshot" | "updateDatabaseSnapshot" | "deleteDatabaseSnapshot" | "revertDatabaseToSnapshot";
+        AuditAction: "login" | "logout" | "loginFailed" | "setupTokenRejected" | "initCluster" | "joinCluster" | "updateThisServerSettings" | "restartThisServerInstance" | "stopThisServerInstance" | "startThisServerInstance" | "leaveCluster" | "addServer" | "updateServer" | "removeServer" | "failoverServer" | "abandonMapGroupBootstrap" | "releaseMapGroupHold" | "autoFailover" | "createServerGroup" | "deleteServerGroup" | "createDatabase" | "updateDatabase" | "dropDatabase" | "distributeTable" | "enableTableLedger" | "restorePreferredPrimaries" | "startRebalance" | "stopRebalance" | "cancelTask" | "resumeTask" | "createRole" | "updateRole" | "deleteRole" | "setRoleMemberships" | "setRoleClusterRoles" | "createGrant" | "revokeGrants" | "applyGrantTemplate" | "replaceNetworkAccess" | "updateClusterSettings" | "generateLedgerDigest" | "startLedgerVerification" | "updateLedgerPublicationAudit" | "acknowledgeLedgerPublicationAlteration" | "runLedgerPublicationAudit" | "executeQuery" | "acknowledgeAlert" | "renewServerCertificates" | "revokeServerCertificates" | "certificateRenewed" | "certificateRenewalFailed" | "cancelStatement" | "leaseLost" | "leaseFenced" | "leaseAcquired" | "standbyCreated" | "standbyRemoved" | "standbyRebuilt" | "standbyInstanceStarted" | "standbyInstanceRemoved" | "standbyInstanceRebuilt" | "synchronousStandbyNamesChanged" | "replicationSlotDropped" | "applyConfigChange" | "revertConfigChange" | "restartPendingInstances" | "resetAutoFailoverCounter" | "failoverGroupStarted" | "failoverGroupPromoted" | "failoverGroupFailed" | "oldPrimaryRebuilt" | "updateLedgerSettings" | "createLedgerSigningKey" | "retireLedgerSigningKey" | "revokeLedgerSigningKey" | "createLedgerAnchorTarget" | "updateLedgerAnchorTarget" | "deleteLedgerAnchorTarget" | "testLedgerAnchorTarget" | "anchorLedgerNow" | "retryLedgerAnchor" | "createLedgerBundle" | "registerLedgerClientKey" | "revokeLedgerClientKey" | "setTableSignaturePolicy" | "upgradeLedgerExtension" | "acknowledgeLedgerDivergence" | "previewTableChange" | "undistributeTable" | "alterTableDistribution" | "createTablePartition" | "attachTablePartition" | "detachTablePartition" | "dropTablePartition" | "drainServer" | "splitBucket" | "previewBucketSplit" | "distributeSchema" | "undistributeSchema" | "moveSchema" | "configureApproximateAggregates" | "setTableStorage" | "setPartitionStorage" | "putPartitionPolicy" | "deletePartitionPolicy" | "runPartitionPolicy" | "exportTable" | "importTable" | "createDataUpload" | "deleteDataUpload" | "downloadDataExport" | "deleteDataExport" | "exportDatabase" | "validateDatabaseArchive" | "importDatabase" | "dataTransfer.completed" | "dataTransfer.purged" | "setCaEscrow" | "rotateCaEscrow" | "installDatabaseExtension" | "updateDatabaseExtension" | "removeDatabaseExtension" | "planDatabaseExtensionSwitch" | "setPreloadLibraries" | "checkPreloadLibraries" | "planPreloadLibraries" | "updateCloneSnapshotSettings" | "reopenDatabase" | "cloneDatabase" | "createDatabaseSnapshot" | "updateDatabaseSnapshot" | "deleteDatabaseSnapshot" | "revertDatabaseToSnapshot" | "cloneDatabaseFromSnapshot";
         /** @description The request of `cloneDatabase` (phase 23). Closed. */
         CloneDatabaseRequest: {
             /** @description The name of the new database. It must not start with `kingres_import_`, `kingres_clone_`, `kingres_snap_` or `kingres_transfer_`. */
@@ -8721,6 +8749,36 @@ export interface components {
             acknowledgeClosure: boolean;
             /** @description The `closure.estimatedSeconds` of the plan the administrator saw, rounded up. */
             expectedClosedSecondsMax: number;
+        };
+        /** @description The request of `cloneDatabaseFromSnapshot` (phase 23). Closed. The members of `CloneDatabaseRequest` that do not concern a closure; nothing is confirmed because nothing is closed. */
+        CloneFromSnapshotRequest: {
+            /** @description The name of the new database. It must not start with `kingres_import_`, `kingres_clone_`, `kingres_snap_` or `kingres_transfer_`. */
+            name: string;
+            /**
+             * @description `data` copies the snapshot with its rows. `structure` makes the same copy and then empties it on every group (as for `cloneDatabase`); the size limit `clone.templateMaxBytes` does not apply to a clone from a snapshot.
+             * @default data
+             * @enum {string}
+             */
+            mode?: "data" | "structure";
+            /** @description The owner of the clone (default the signed-in role). It must exist, and the signed-in role must be able to act as it. */
+            owner?: string;
+            /**
+             * @description Copy the grants on the live database to the roles that exist.
+             * @default true
+             */
+            copyGrants?: boolean;
+            /**
+             * @description Copy the settings of the live database and of the roles in it.
+             * @default true
+             */
+            copySettings?: boolean;
+            /** @description The connection limit of the clone (default the live database's). */
+            connectionLimit?: number;
+            /**
+             * @default auto
+             * @enum {string}
+             */
+            strategy?: "auto" | "fileCopy" | "walLog";
         };
         /** @description The request of `createDatabaseSnapshot` (phase 23). Closed. */
         DatabaseSnapshotRequest: {
@@ -13593,6 +13651,35 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["GoBackRequest"];
+            };
+        };
+        responses: {
+            202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    cloneDatabaseFromSnapshot: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Database name. */
+                databaseName: components["parameters"]["DatabaseName"];
+                /** @description Added in 0.43.0. The id of a snapshot of a database. */
+                snapshotId: components["parameters"]["SnapshotId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CloneFromSnapshotRequest"];
             };
         };
         responses: {

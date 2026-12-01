@@ -102,6 +102,44 @@ func (o *Ops) gbInspect(ctx context.Context, net closureNet, groups []closureGro
 	})
 }
 
+// snapshotReadyCheck is the check snapshot_not_ready of 13.2, which a clone from a snapshot makes too: the snapshot is ready on the row, and a database of its name with its
+// marker, accepting no connection, exists on every group.
+func (o *Ops) snapshotReadyCheck(ctx context.Context, net closureNet, groups []closureGroup, row goBackRow) (bool, string) {
+	snaps, serr := o.gbInspect(ctx, net, groups, row.Physical, false)
+	switch {
+	case row.Snap.State != clonesnap.SnapshotReady:
+		return false, "the snapshot is " + row.Snap.State + ", not ready"
+	case serr != nil:
+		return false, "the snapshot could not be read on every group: " + serr.Error()
+	}
+	bad := []string{}
+	for _, g := range groups {
+		r := snaps[g.Group]
+		switch {
+		case !r.Exists:
+			bad = append(bad, fmt.Sprintf("group %d: the database %s does not exist", g.Group, row.Physical))
+		case r.AllowConn || r.Comment == nil || *r.Comment != markerOf(row.Physical):
+			bad = append(bad, fmt.Sprintf("group %d: the database %s is not a hidden snapshot that this cluster made", g.Group, row.Physical))
+		}
+	}
+	if len(bad) > 0 {
+		return false, strings.Join(bad, "; ")
+	}
+	return true, "the snapshot exists on every group"
+}
+
+// snapshotTopologyCheck is the check topology_changed of 13.2 (and of a clone from a snapshot, whose catalog would name old primaries): the stored fingerprint of the snapshot
+// against the topology now. The map version is not compared (C-k).
+func snapshotTopologyCheck(row goBackRow, topo closureTopo) (bool, string) {
+	if len(row.FP.Nodes) == 0 {
+		return false, "the snapshot has no stored topology"
+	}
+	if d := row.FP.Stored().Diff(topo.FP.Stored(), false); len(d) > 0 {
+		return false, strings.Join(d, "; ")
+	}
+	return true, "the cluster is as it was when the snapshot was taken"
+}
+
 // goBackBase are the checks of 13.2 that every method makes, in the order of the table: each is a row with its code, whether it passed and why not. A check that cannot
 // be made because a server cannot be asked fails with server_unreachable.
 func (o *Ops) goBackBase(ctx context.Context, db string, row goBackRow, ack []string) (checks []api.GoBackCheck, live map[int32]clonesnap.StepResult, topo closureTopo, err error) {
@@ -115,37 +153,11 @@ func (o *Ops) goBackBase(ctx context.Context, db string, row goBackRow, ack []st
 	}
 	groups := topo.groups()
 	// snapshot_not_ready: the snapshot is ready on the row, and a database of its name with its marker, accepting no connection, exists on every group.
-	snaps, serr := o.gbInspect(ctx, net, groups, row.Physical, false)
-	switch {
-	case row.Snap.State != clonesnap.SnapshotReady:
-		add(checkSnapshotNotReady, false, "the snapshot is "+row.Snap.State+", not ready")
-	case serr != nil:
-		add(checkSnapshotNotReady, false, "the snapshot could not be read on every group: "+serr.Error())
-	default:
-		bad := []string{}
-		for _, g := range groups {
-			r := snaps[g.Group]
-			switch {
-			case !r.Exists:
-				bad = append(bad, fmt.Sprintf("group %d: the database %s does not exist", g.Group, row.Physical))
-			case r.AllowConn || r.Comment == nil || *r.Comment != markerOf(row.Physical):
-				bad = append(bad, fmt.Sprintf("group %d: the database %s is not a hidden snapshot that this cluster made", g.Group, row.Physical))
-			}
-		}
-		if len(bad) > 0 {
-			add(checkSnapshotNotReady, false, strings.Join(bad, "; "))
-		} else {
-			add(checkSnapshotNotReady, true, "the snapshot exists on every group")
-		}
-	}
+	ok, detail := o.snapshotReadyCheck(ctx, net, groups, row)
+	add(checkSnapshotNotReady, ok, detail)
 	// topology_changed: the stored fingerprint against the live one (the map version is not compared, C-k).
-	if len(row.FP.Nodes) == 0 {
-		add(checkTopologyChanged, false, "the snapshot has no stored topology")
-	} else if d := row.FP.Stored().Diff(topo.FP.Stored(), false); len(d) > 0 {
-		add(checkTopologyChanged, false, strings.Join(d, "; "))
-	} else {
-		add(checkTopologyChanged, true, "the cluster is as it was when the snapshot was taken")
-	}
+	ok, detail = snapshotTopologyCheck(row, topo)
+	add(checkTopologyChanged, ok, detail)
 	// settings_changed: the sharding, the bucket count, the ledger mode and every extension with its version.
 	liveDoc := o.snapshotSettings(ctx, db)
 	liveSet, _ := settingsOfDoc([]byte(liveDoc))

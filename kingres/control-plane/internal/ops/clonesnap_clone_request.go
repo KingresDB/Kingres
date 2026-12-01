@@ -6,6 +6,7 @@ package ops
 import (
 	"context"
 	"fmt"
+	"strconv"
 
 	"github.com/jackc/pgx/v5"
 
@@ -16,7 +17,8 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
 
-// CloneDatabase is cloneDatabase (POST /databases/{name}/clone): the checks of 10.1 in the order of the answers they give, then the task database.clone.
+// CloneDatabase is cloneDatabase (POST /databases/{name}/clone): the checks of 10.1 in the order of the answers they give, then the task database.clone. With req.Snapshot set it
+// is cloneDatabaseFromSnapshot (12.5): the same checks, no confirmation of a closure because nothing is closed, and the plan of the snapshot.
 func (o *Ops) CloneDatabase(ctx context.Context, req clonesnap.CloneRequest, actor string) (task.Task, error) {
 	s, err := o.CloneSnapshotSettings(ctx)
 	if err != nil {
@@ -55,7 +57,7 @@ func (o *Ops) CloneDatabase(ctx context.Context, req clonesnap.CloneRequest, act
 	if req.ConnectionLimit != nil && *req.ConnectionLimit < -1 {
 		bad = append(bad, field("/connectionLimit", "must be -1 or more", "invalid"))
 	}
-	if !req.AcknowledgeClosure {
+	if !req.AcknowledgeClosure && req.Snapshot == 0 {
 		bad = append(bad, field("/acknowledgeClosure", "must be true: the source is closed while it is copied", "required"))
 	}
 	owner := req.Owner
@@ -91,7 +93,11 @@ func (o *Ops) CloneDatabase(ctx context.Context, req clonesnap.CloneRequest, act
 	if have[req.Name] {
 		return task.Task{}, problem.New(problem.AlreadyExists, "A database of this name exists.")
 	}
-	plan, err := o.DatabaseClonePlan(ctx, ClonePlanRequest{Database: req.Source, Mode: req.Mode, Strategy: req.Strategy, skipLimit: true})
+	from := ""
+	if req.Snapshot != 0 {
+		from = strconv.FormatInt(req.Snapshot, 10)
+	}
+	plan, err := o.DatabaseClonePlan(ctx, ClonePlanRequest{Database: req.Source, Mode: req.Mode, From: from, Strategy: req.Strategy, skipLimit: true})
 	if err != nil {
 		return task.Task{}, err
 	}
@@ -99,7 +105,7 @@ func (o *Ops) CloneDatabase(ctx context.Context, req clonesnap.CloneRequest, act
 		r := plan.Refusals[0]
 		return task.Task{}, problem.New(problem.Code(r.Code), r.Detail)
 	}
-	if plan.Closure.EstimatedSeconds > 2*int64(req.ExpectedClosedSecondsMax) && plan.Closure.EstimatedSeconds > 0 {
+	if req.Snapshot == 0 && plan.Closure.EstimatedSeconds > 2*int64(req.ExpectedClosedSecondsMax) && plan.Closure.EstimatedSeconds > 0 {
 		return task.Task{}, problem.New(problem.PlanChanged, fmt.Sprintf("The closed time is now estimated at %d seconds and the request confirmed %d: ask for the plan again.", plan.Closure.EstimatedSeconds, req.ExpectedClosedSecondsMax))
 	}
 	nonce, err := newNonce()
@@ -109,7 +115,7 @@ func (o *Ops) CloneDatabase(ctx context.Context, req clonesnap.CloneRequest, act
 	in := cloneInput{
 		closureInput: closureInput{Database: req.Name, Source: req.Source, Nonce: nonce, Reason: clonesnap.ReasonClone},
 		Mode:         req.Mode, Owner: owner, CopyGrants: req.CopyGrants == nil || *req.CopyGrants, CopySettings: req.CopySettings == nil || *req.CopySettings,
-		ConnLimit: req.ConnectionLimit, Actor: actor, ExpectedClose: req.ExpectedClosedSecondsMax,
+		ConnLimit: req.ConnectionLimit, Actor: actor, ExpectedClose: req.ExpectedClosedSecondsMax, Snapshot: req.Snapshot,
 	}
 	for _, sv := range plan.Servers {
 		in.Servers = append(in.Servers, sv.ServerID)

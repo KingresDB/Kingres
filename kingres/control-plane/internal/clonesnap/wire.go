@@ -21,7 +21,9 @@ type StorageReport struct {
 
 // CloneRequest is the body of cloneDatabase (design 10.1 and 10.3); Source is the database of the path.
 type CloneRequest struct {
-	Source                   string `json:"-"`
+	Source string `json:"-"`
+	// Snapshot is the id of the snapshot of a clone from a snapshot (the path of cloneDatabaseFromSnapshot); 0 for a clone of the live database.
+	Snapshot                 int64  `json:"-"`
 	Name                     string `json:"name"`
 	Mode                     string `json:"mode"`
 	Owner                    string `json:"owner,omitempty"`
@@ -31,6 +33,17 @@ type CloneRequest struct {
 	Strategy                 string `json:"strategy,omitempty"`
 	AcknowledgeClosure       bool   `json:"acknowledgeClosure"`
 	ExpectedClosedSecondsMax int    `json:"expectedClosedSecondsMax"`
+}
+
+// CloneFromSnapshotRequest is the body of cloneDatabaseFromSnapshot (design 12.5): the body of cloneDatabase without the confirmation of a closure, because nothing is closed.
+type CloneFromSnapshotRequest struct {
+	Name            string `json:"name"`
+	Mode            string `json:"mode"`
+	Owner           string `json:"owner,omitempty"`
+	CopyGrants      *bool  `json:"copyGrants,omitempty"`
+	CopySettings    *bool  `json:"copySettings,omitempty"`
+	ConnectionLimit *int   `json:"connectionLimit,omitempty"`
+	Strategy        string `json:"strategy,omitempty"`
 }
 
 // SnapshotRequest is the body of createDatabaseSnapshot (design 12.1 and 12.4); Database is the database of the path.

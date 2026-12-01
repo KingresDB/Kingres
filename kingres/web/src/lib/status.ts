@@ -487,6 +487,7 @@ export const AUDIT_ACTION_LABEL: Record<AuditAction, string> = {
   updateDatabaseSnapshot: 'Change a snapshot of a database',
   deleteDatabaseSnapshot: 'Delete a snapshot of a database',
   revertDatabaseToSnapshot: 'Go back to a snapshot of a database',
+  cloneDatabaseFromSnapshot: 'Clone a database from a snapshot',
   generateLedgerDigest: 'Generate a ledger digest',
   startLedgerVerification: 'Start a ledger verification',
   updateLedgerPublicationAudit: 'Change the audit of the ledger publication',

@@ -757,6 +757,17 @@ export const endpoints = {
         params: { path: { databaseName, snapshotId }, query: { confirm } },
       }),
     ),
+  cloneDatabaseFromSnapshot: (
+    databaseName: string,
+    snapshotId: number,
+    body: S['CloneFromSnapshotRequest'],
+  ) =>
+    j(
+      api.POST('/databases/{databaseName}/snapshots/{snapshotId}/clone', {
+        params: { path: { databaseName, snapshotId } },
+        body,
+      }),
+    ),
   getDatabaseSnapshotGoBackPlan: (databaseName: string, snapshotId: number) =>
     j(
       api.GET('/databases/{databaseName}/snapshots/{snapshotId}/go-back-plan', {

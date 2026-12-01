@@ -70,6 +70,21 @@ func TestBuildPlanFromASnapshotClosesNothing(t *testing.T) {
 	}
 }
 
+// A structure-only clone from a snapshot is not held by clone.templateMaxBytes: it is the way to make a structure of a database above the limit (11.2, 12.5), while the same
+// clone of the live database is refused.
+func TestBuildPlanStructureFromASnapshotIsNotHeldByTheTemplateLimit(t *testing.T) {
+	in := basePlan(inst("a", 1, "primary", 300*gib, clonesnap.ShareNo))
+	in.Mode = clonesnap.ModeStructure
+	in.Settings.TemplateMaxBytes = 1 * gib
+	if p := clonesnap.BuildPlan(in); !has(p.Refusals, clonesnap.CodeUnprocessable) {
+		t.Fatalf("the live database above the limit is not refused: %v", codes(p.Refusals))
+	}
+	in.From = "snap-1"
+	if p := clonesnap.BuildPlan(in); has(p.Refusals, clonesnap.CodeUnprocessable) {
+		t.Fatalf("a snapshot above the limit is refused: %v", p.Refusals)
+	}
+}
+
 // Every refusal of the plan, each by itself, and all of them at once in a stable order.
 func TestBuildPlanRefusals(t *testing.T) {
 	for _, tc := range []struct {

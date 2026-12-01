@@ -293,7 +293,7 @@ export function cloneSnapshotHandlers(): Partial<Record<OperationId, Handler>> {
 export type { Update as CloneSnapshotSettingsUpdate }
 
 // cloneDatabase (phase 23, 10.1): the part is on, the source exists, the new name is free and is a name a client may choose, the closure is acknowledged and the number of the
-// plan is given; the task has the twelve steps of 10.2 and, when it ends, the new database is a copy of the source's record.
+// plan is given; the task has the thirteen steps of 10.2 (the step "Copy the snapshot" of a clone from a snapshot does nothing for a clone of the live database) and, when it ends, the new database is a copy of the source's record.
 function cloneDatabase(c: Ctx): ReturnType<typeof accepted> {
   const settings = cloneSnapshotOf(c.s)
   if (!settings.clone.enabled)
@@ -324,6 +324,7 @@ function cloneDatabase(c: Ctx): ReturnType<typeof accepted> {
       steps: [
         'Check the request',
         'Plan the copy',
+        'Copy the snapshot',
         'Record the closure',
         'Close the door',
         'Wait for quiet',

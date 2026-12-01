@@ -208,7 +208,8 @@ func BuildPlan(p PlanInput) Plan {
 			plan.Servers = append(plan.Servers, PlanServer{ServerID: i.ServerID, Instances: []PlanInstance{pi}})
 		}
 	}
-	if p.Mode == ModeStructure && largest > p.Settings.TemplateMaxBytes {
+	// The limit is for the copy that closes the live database; a clone from a snapshot closes nothing, and is the way to make a structure of a database above the limit (12.5).
+	if p.Mode == ModeStructure && p.From == "" && largest > p.Settings.TemplateMaxBytes {
 		refusals = append(refusals, Refusal{Code: CodeUnprocessable,
 			Detail: fmt.Sprintf("a structure-only clone copies the data first and then empties it: the source is %d bytes, more than clone.templateMaxBytes (%d); clone from a snapshot instead", largest, p.Settings.TemplateMaxBytes)})
 	}

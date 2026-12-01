@@ -309,3 +309,64 @@ describe('the orphan snapshots', () => {
     expect((await endpoints.listOrphanDatabaseSnapshots()).items).toEqual([])
   })
 })
+
+describe('a clone from a snapshot (design 12.5)', () => {
+  const enableClone = async () =>
+    endpoints.updateCloneSnapshotSettings({
+      clone: { enabled: true },
+      databaseSnapshots: { enabled: true },
+    })
+
+  it('has the operation, the role and the audit action', () => {
+    expect(operations.cloneDatabaseFromSnapshot.role).toBe('kingres_admin')
+    expect(operations.cloneDatabaseFromSnapshot.path).toBe(
+      '/databases/{databaseName}/snapshots/{snapshotId}/clone',
+    )
+    expect(auditActions).toContain('cloneDatabaseFromSnapshot')
+  })
+
+  it('is refused while clone is off, for an unknown snapshot, a bad name and a name that is taken, and needs no confirmation of a closure', async () => {
+    await signInAs(createPinia())
+    mockConfig.taskDurationMs = 60
+    await enable()
+    const s = await endpoints.createDatabaseSnapshot('shop', body)
+    await finished(s.id)
+    const snap = (await endpoints.listDatabaseSnapshots('shop')).items[0]!
+    await expect(
+      endpoints.cloneDatabaseFromSnapshot('shop', snap.id, { name: 'shop_then' }),
+    ).rejects.toMatchObject({ code: 'clone_snapshot_disabled' })
+    await enableClone()
+    await expect(
+      endpoints.cloneDatabaseFromSnapshot('shop', 999, { name: 'shop_then' }),
+    ).rejects.toMatchObject({ code: 'not_found' })
+    await expect(
+      endpoints.cloneDatabaseFromSnapshot('shop', snap.id, { name: 'kingres_clone_1_x' }),
+    ).rejects.toMatchObject({ code: 'validation_failed' })
+    await expect(
+      endpoints.cloneDatabaseFromSnapshot('shop', snap.id, { name: 'shop' }),
+    ).rejects.toMatchObject({ code: 'already_exists' })
+    const t = await endpoints.cloneDatabaseFromSnapshot('shop', snap.id, {
+      name: 'shop_then',
+      mode: 'structure',
+    })
+    expect(t.kind).toBe('database.clone')
+    expect(t.subject).toEqual({ type: 'database', id: 'shop_then' })
+    await finished(t.id)
+    expect((await endpoints.listDatabases()).items.map((d) => d.name)).toContain('shop_then')
+  })
+
+  it('offers the clone in the Snapshots tab and starts it with the name', async () => {
+    mockConfig.taskDurationMs = 60
+    const user = userEvent.setup()
+    await renderApp('/databases/shop?tab=snapshots')
+    await enableClone()
+    await finished((await endpoints.createDatabaseSnapshot('shop', body)).id)
+    await user.click(await screen.findByTestId('snapshot-clone-1', {}, { timeout: 30_000 }))
+    const start = await screen.findByTestId('sclone-start')
+    expect(start).toHaveAttribute('aria-disabled', 'true')
+    await user.type(screen.getByTestId('sclone-name'), 'shop_then')
+    await waitFor(() => expect(start).not.toHaveAttribute('aria-disabled', 'true'))
+    await user.click(start)
+    expect(await screen.findByTestId('sclone-started')).toBeInTheDocument()
+  })
+})

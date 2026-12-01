@@ -33,6 +33,7 @@ const KindDatabaseClone = task.KindDatabaseClone
 const (
 	stepCloneCheck   = "Check the request"
 	stepClonePlan    = "Plan the copy"
+	stepCloneSnap    = "Copy the snapshot"
 	stepCloneCopies  = "Check the copies"
 	stepCloneNew     = "Make the copy new"
 	stepCloneRename  = "Take the final name and check again"
@@ -64,6 +65,9 @@ type cloneInput struct {
 	Servers       []string      `json:"servers,omitempty"`
 	Actor         string        `json:"actor"`
 	ExpectedClose int           `json:"expectedClosedSecondsMax,omitempty"`
+	// Snapshot is the id of the snapshot of a clone from a snapshot (12.5), 0 for a clone of the live database. The name of this field is the one the exclusion rules read
+	// (5.4): a delete of the snapshot is refused while the clone runs.
+	Snapshot int64 `json:"snapshot,omitempty"`
 }
 
 // private is the name of the private copy: the id of the task and the nonce.
@@ -84,10 +88,14 @@ func (o *Ops) cloneDefinition() task.Definition {
 	steps := []task.Step{
 		{Name: stepCloneCheck, Run: o.cloneStepCheck},
 		{Name: stepClonePlan, Run: o.cloneStepPlan},
+		{Name: stepCloneSnap, Interruptible: true, Run: o.cloneStepCopySnapshot},
 	}
+	// A clone from a snapshot closes nothing: the five steps of the closure do nothing for it, and the copy is the step above (12.5).
 	cs := o.closureSteps(o.cloneCopy)
-	steps = append(steps, cs[:4]...)
-	steps = append(steps, task.Step{Name: stepClosureOpen, Run: o.cloneStepOpenSource})
+	for _, s := range cs[:4] {
+		steps = append(steps, skipForSnapshotClone(s))
+	}
+	steps = append(steps, skipForSnapshotClone(task.Step{Name: stepClosureOpen, Run: o.cloneStepOpenSource}))
 	steps = append(steps,
 		task.Step{Name: stepCloneCopies, Interruptible: true, Run: o.cloneStepCheckCopies},
 		task.Step{Name: stepCloneNew, Interruptible: true, Run: o.cloneStepMakeNew},
@@ -105,6 +113,18 @@ func (o *Ops) cloneDefinition() task.Definition {
 		Cancellable: func(t task.Task) bool { return !cloneCommitted(t) },
 		Committed:   cloneCommittedNote,
 	}
+}
+
+// skipForSnapshotClone makes a step of the closure do nothing when the task is a clone from a snapshot.
+func skipForSnapshotClone(s task.Step) task.Step {
+	run := s.Run
+	s.Run = func(ctx context.Context, env *task.Env) error {
+		if in, err := inputOf[cloneInput](env.Task); err == nil && in.Snapshot != 0 {
+			return nil
+		}
+		return run(ctx, env)
+	}
+	return s
 }
 
 func cloneCommitted(t task.Task) bool {
@@ -171,7 +191,12 @@ func (o *Ops) cloneStepCheck(ctx context.Context, env *task.Env) error {
 	if dst && !o.cloneResumed(ctx, env.Task.ID) {
 		return closureErr(problem.AlreadyExists, false, "the database %s exists", in.Database)
 	}
-	if rec, err := o.readClosure(ctx, in.Source); err != nil {
+	if in.Snapshot != 0 {
+		// The live database is not touched by a clone from a snapshot, so a closure of it does not matter; the snapshot must be there (the checks of its readiness are the next step's).
+		if _, err := o.goBackRowOf(ctx, in.Source, in.Snapshot); err != nil {
+			return err
+		}
+	} else if rec, err := o.readClosure(ctx, in.Source); err != nil {
 		return err
 	} else if rec != nil && rec.Task != env.Task.ID {
 		return closureErr(problem.DatabaseClosed, false, "the database is closed by task %d", rec.Task)
@@ -199,9 +224,9 @@ func (o *Ops) cloneStepPlan(ctx context.Context, env *task.Env) error {
 	}
 	facts, _ := json.Marshal(map[string]any{"choices": in.Choices})
 	err = o.asService(ctx, sysdb.Database, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `INSERT INTO kingres_cp.db_clone (source_name, target_name, mode, strategy, state, task_id, created_by)
-			SELECT $1, $2, $3, $4::jsonb, 'running', $5, $6 WHERE NOT EXISTS (SELECT 1 FROM kingres_cp.db_clone WHERE task_id = $5)`,
-			in.Source, in.Database, in.Mode, string(facts), env.Task.ID, in.Actor)
+		_, err := tx.Exec(ctx, `INSERT INTO kingres_cp.db_clone (source_name, target_name, mode, strategy, state, task_id, created_by, source_snapshot)
+			SELECT $1, $2, $3, $4::jsonb, 'running', $5, $6, NULLIF($7::bigint, 0) WHERE NOT EXISTS (SELECT 1 FROM kingres_cp.db_clone WHERE task_id = $5)`,
+			in.Source, in.Database, in.Mode, string(facts), env.Task.ID, in.Actor, in.Snapshot)
 		return err
 	})
 	if err != nil {
@@ -277,6 +302,107 @@ func (o *Ops) cloneCopy(ctx context.Context, env *task.Env, g closureGroup) erro
 		_, _ = net.Step(context.WithoutCancel(ctx), g, clonesnap.StepRequest{Kind: clonesnap.StepCancelCopy, Database: in.Source, Params: clonesnap.StepParams{Private: priv}})
 	}
 	return err
+}
+
+// ---------------------------------------------------------------- the copy of a snapshot (12.5)
+
+// cloneStepCopySnapshot is "Copy the snapshot", the step of a clone from a snapshot that takes the place of the closure: nothing is closed, the live database is not touched,
+// and on every group CREATE DATABASE <private> TEMPLATE <the snapshot> makes the private copy. Before it the snapshot is checked as a going back checks it (it is ready and is
+// there on every group, the cluster is as it was, it has no ledger), and the topology is kept as the fingerprint that the later steps compare with.
+func (o *Ops) cloneStepCopySnapshot(ctx context.Context, env *task.Env) error {
+	in, err := o.cloneInputOf(env)
+	if err != nil {
+		return err
+	}
+	if in.Snapshot == 0 {
+		return nil
+	}
+	row, err := o.goBackRowOf(ctx, in.Source, in.Snapshot)
+	if err != nil {
+		return err
+	}
+	net := o.closureNet()
+	topo, err := net.Topology(ctx)
+	if err != nil {
+		return err
+	}
+	groups := topo.groups()
+	if ok, d := o.snapshotReadyCheck(ctx, net, groups, row); !ok {
+		return closureErr(problem.SnapshotNotReady, false, "%s", d)
+	}
+	if ok, d := snapshotTopologyCheck(row, topo); !ok {
+		return closureErr(problem.TopologyChanged, false, "%s", d)
+	}
+	if _, has := row.Settings.Extensions[extguard.Ledger]; has {
+		return closureErr(problem.LedgerInUse, false, "the snapshot has the ledger extension; a clone from it is refused")
+	}
+	facts, err := o.cloneFacts(ctx, env.Task.ID)
+	if err != nil {
+		return err
+	}
+	if _, ok := facts["fingerprint"]; !ok {
+		if err := o.cloneFact(ctx, env.Task.ID, "fingerprint", topo.FP); err != nil {
+			return err
+		}
+	}
+	started := time.Now()
+	if _, err := onGroups(ctx, groups, func(ctx context.Context, g closureGroup) (clonesnap.StepResult, error) {
+		return clonesnap.StepResult{}, o.cloneCopySnapshot(ctx, env, in, row, g)
+	}); err != nil {
+		return err
+	}
+	return env.SetDetail(ctx, fmt.Sprintf("the copy %s of snapshot %d was made on %d groups in %s", in.private(env.Task.ID), in.Snapshot, len(groups), time.Since(started).Round(time.Millisecond)))
+}
+
+// cloneCopySnapshot is the copy of one group: the figures of N2 (the size of the snapshot, the catalog of the live database, which the unchanged topology makes the catalog of
+// the copy), then the copy. A copy that is cancelled is also cancelled on the instance by name. The copy stays connectable by the service role (the steps that make it new act
+// in it), with the connection limit 0.
+func (o *Ops) cloneCopySnapshot(ctx context.Context, env *task.Env, in cloneInput, row goBackRow, g closureGroup) error {
+	ch, ok := in.choice(g.Server, g.Instance)
+	if !ok {
+		return closureErr(problem.LayoutChanged, true, "the plan has no strategy for instance %d of server %s", g.Instance, g.Server)
+	}
+	net := o.closureNet()
+	priv := in.private(env.Task.ID)
+	snap, err := net.Step(ctx, g, clonesnap.StepRequest{Kind: clonesnap.StepInspect, Database: row.Physical})
+	if err != nil {
+		return err
+	}
+	cat, err := net.Step(ctx, g, clonesnap.StepRequest{Kind: clonesnap.StepCatalog, Database: in.Source})
+	if err != nil {
+		return err
+	}
+	if err := o.cloneFact(ctx, env.Task.ID, factKey("size", g.Group), snap.Size); err != nil {
+		return err
+	}
+	if err := o.cloneFact(ctx, env.Task.ID, factKey("nodes", g.Group), cat.Nodes); err != nil {
+		return err
+	}
+	s, err := o.CloneSnapshotSettings(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = net.Step(ctx, g, clonesnap.StepRequest{Kind: clonesnap.StepCopy, Database: row.Physical,
+		Params: clonesnap.StepParams{Private: priv, Strategy: ch.Strategy, Method: ch.Method, WaitSeconds: s.Clone.QuietSeconds, FromSnapshot: true, Connectable: true}})
+	if err != nil && ctx.Err() != nil {
+		_, _ = net.Step(context.WithoutCancel(ctx), g, clonesnap.StepRequest{Kind: clonesnap.StepCancelCopy, Database: row.Physical, Params: clonesnap.StepParams{Private: priv}})
+	}
+	return err
+}
+
+// snapshotRegistry is the registry row that was recorded with a snapshot (the sharding, the buckets, the durability, the ledger mode and the approximate aggregates), as JSON.
+func (o *Ops) snapshotRegistry(ctx context.Context, id int64) (string, error) {
+	var raw []byte
+	err := o.asServiceRO(ctx, sysdb.Database, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT settings -> 'registry' FROM kingres_cp.db_snapshot WHERE id = $1`, id).Scan(&raw)
+	})
+	if err != nil {
+		return "", err
+	}
+	if len(raw) == 0 || string(raw) == "null" {
+		return "", closureErr(problem.Unprocessable, false, "the snapshot has no recorded settings of the database")
+	}
+	return string(raw), nil
 }
 
 // cloneStepOpenSource is "Open the source" (phase D) of a clone: the fingerprint of the closure is kept for the steps after it, and the closed time is recorded.
@@ -570,6 +696,10 @@ func (o *Ops) cloneProps(ctx context.Context, net closureNet, groups []closureGr
 	// The durability of the source (R4) is on the copy whatever the request says about the other settings.
 	var level string
 	if err := o.asServiceRO(ctx, sysdb.Database, func(tx pgx.Tx) error {
+		if in.Snapshot != 0 {
+			// The durability of a clone from a snapshot is the one recorded with the snapshot.
+			return tx.QueryRow(ctx, `SELECT settings -> 'registry' ->> 'durability' FROM kingres_cp.db_snapshot WHERE id = $1`, in.Snapshot).Scan(&level)
+		}
 		return tx.QueryRow(ctx, `SELECT durability FROM kingres_cp.database_setting WHERE database_name = $1`, in.Source).Scan(&level)
 	}); err == nil {
 		if guc, ok := durabilityGUC[level]; ok {
@@ -652,13 +782,22 @@ func (o *Ops) cloneBack(ctx context.Context, net closureNet, in cloneInput, priv
 // recordClonedSettings is N5: the registry row of the clone, copied from the source's (the sharding, the buckets, the durability, the ledger mode, the approximate
 // aggregates) with the new name, the actor and now.
 func (o *Ops) recordClonedSettings(ctx context.Context, in cloneInput) error {
+	// The row to copy: the live source's, or, for a clone from a snapshot, the one recorded with the snapshot (12.5).
+	from, arg := `FROM kingres_cp.database_setting WHERE database_name = $1`, any(in.Source)
+	if in.Snapshot != 0 {
+		doc, err := o.snapshotRegistry(ctx, in.Snapshot)
+		if err != nil {
+			return err
+		}
+		from, arg = `FROM pg_catalog.jsonb_populate_record(NULL::kingres_cp.database_setting, $1::pg_catalog.jsonb)`, any(doc)
+	}
 	return o.asService(ctx, sysdb.Database, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `INSERT INTO kingres_cp.database_setting (database_name, sharding_enabled, bucket_count, durability, ledger_mode, ledger_digest_interval, approx_enabled, approx_count_distinct, approx_error_rate, created_by)
 			SELECT $2, sharding_enabled, bucket_count, durability, ledger_mode, ledger_digest_interval, approx_enabled, approx_count_distinct, approx_error_rate, $3
-			  FROM kingres_cp.database_setting WHERE database_name = $1
+			  `+from+`
 			ON CONFLICT (database_name) DO UPDATE SET sharding_enabled = EXCLUDED.sharding_enabled, bucket_count = EXCLUDED.bucket_count, durability = EXCLUDED.durability,
 			  ledger_mode = EXCLUDED.ledger_mode, ledger_digest_interval = EXCLUDED.ledger_digest_interval, approx_enabled = EXCLUDED.approx_enabled,
-			  approx_count_distinct = EXCLUDED.approx_count_distinct, approx_error_rate = EXCLUDED.approx_error_rate, created_by = EXCLUDED.created_by`, in.Source, in.Database, in.Actor)
+			  approx_count_distinct = EXCLUDED.approx_count_distinct, approx_error_rate = EXCLUDED.approx_error_rate, created_by = EXCLUDED.created_by`, arg, in.Database, in.Actor)
 		if err != nil {
 			return err
 		}
@@ -795,7 +934,9 @@ func (o *Ops) cloneOnFail(ctx context.Context, t task.Task) {
 		}
 		return
 	}
-	o.closureOnFail(bg, t)
+	if in.Snapshot == 0 {
+		o.closureOnFail(bg, t)
+	}
 	priv := in.private(t.ID)
 	net := o.closureNet()
 	o.cloneBack(bg, net, in, priv)

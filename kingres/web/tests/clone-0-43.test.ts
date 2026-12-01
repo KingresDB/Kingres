@@ -2,7 +2,7 @@
 // Copyright (c) 2026, RooyeKhat Media Co
 //
 // cloneDatabase (contract 0.43.0, phase 23) against the mock API and the Clone tab: the part must be on, the closure acknowledged, the name free and a name a client may
-// choose; the task has the twelve steps; the form of the tab starts it after a plan without a refusal.
+// choose; the task has the thirteen steps; the form of the tab starts it after a plan without a refusal.
 import { describe, expect, it, vi } from 'vitest'
 import { endpoints } from '@/api/endpoints'
 import { auditActions, operations } from '@/api/operations.generated'
@@ -46,13 +46,13 @@ describe('cloneDatabase on the mock API', () => {
     })
   })
 
-  it('starts the task database.clone with the twelve steps of the design', async () => {
+  it('starts the task database.clone with the thirteen steps of the design', async () => {
     await renderApp('/dashboard')
     await enable()
     const t = await endpoints.cloneDatabase('shop', body)
     expect(t.kind).toBe('database.clone')
     expect(t.subject).toEqual({ type: 'database', id: 'shop_test' })
-    expect(t.progress.steps).toHaveLength(12)
+    expect(t.progress.steps).toHaveLength(13)
   })
 })
 

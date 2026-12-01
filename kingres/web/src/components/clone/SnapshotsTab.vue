@@ -142,6 +142,26 @@ const methodTitle = (m: string): string =>
     copyOpen: 'Copy while the database is open, then a short closure',
   })[m] ?? m
 
+// A clone from a snapshot (design 12.5): a new database made from the snapshot. Nothing is closed and the live database is not touched, so there is no plan to ask for and no
+// confirmation of a closure; the part of clone must be on.
+const cloning = ref<DatabaseSnapshot | null>(null)
+const cloneName = ref('')
+const cloneMode = ref<'data' | 'structure'>('data')
+const cloneEnabled = computed(() => settings.data.value?.clone.enabled === true)
+const cloneRun = useMutation({
+  mutationFn: () =>
+    endpoints.cloneDatabaseFromSnapshot(props.name, cloning.value!.id, {
+      name: cloneName.value,
+      mode: cloneMode.value,
+    }),
+})
+function startClone(s: DatabaseSnapshot): void {
+  cloning.value = s
+  cloneName.value = ''
+  cloneMode.value = 'data'
+  cloneRun.reset()
+}
+
 const spacePercent = computed(() =>
   limits.value && limits.value.maxPerDatabase > 0
     ? Math.round((limits.value.count / limits.value.maxPerDatabase) * 100)
@@ -218,6 +238,14 @@ const spacePercent = computed(() =>
                   :data-testid="`snapshot-goback-${s.id}`"
                   @click="startGoBack(s)"
                   >Go back to this</GateButton
+                >
+                <GateButton
+                  v-if="s.state === 'ready'"
+                  op="cloneDatabaseFromSnapshot"
+                  small
+                  :data-testid="`snapshot-clone-${s.id}`"
+                  @click="startClone(s)"
+                  >Clone from this</GateButton
                 >
                 <GateButton
                   op="updateDatabaseSnapshot"
@@ -325,6 +353,55 @@ const spacePercent = computed(() =>
             </p>
           </div>
         </template>
+      </section>
+      <section v-if="cloning" class="stack" data-testid="snapshot-clone" aria-labelledby="sclone-h">
+        <h3 id="sclone-h">Clone from snapshot #{{ cloning.id }}</h3>
+        <p v-if="!cloneEnabled" class="notice tone-info" role="status" data-testid="sclone-off">
+          Clone is turned off. Switch it on in
+          <RouterLink :to="{ name: 'settings' }">Settings, Clone and snapshots</RouterLink>.
+        </p>
+        <form v-else class="stack" novalidate @submit.prevent="cloneRun.mutate()">
+          <p class="muted">
+            The new database is the database as it was when the snapshot was taken. Nothing is
+            closed and <SafeName :value="name" kind="name" /> is not touched. The cluster must be as
+            it was at the snapshot.
+          </p>
+          <FormField v-slot="slot" label="Name of the new database">
+            <input
+              v-bind="slot"
+              v-model="cloneName"
+              class="input"
+              autocomplete="off"
+              data-testid="sclone-name"
+            />
+          </FormField>
+          <FormField v-slot="slot" label="What the clone has">
+            <select v-bind="slot" v-model="cloneMode" class="input" data-testid="sclone-mode">
+              <option value="data">Structure and data</option>
+              <option value="structure">Structure only</option>
+            </select>
+          </FormField>
+          <div class="row">
+            <GateButton
+              op="cloneDatabaseFromSnapshot"
+              type="submit"
+              variant="primary"
+              :disabled="cloneRun.isPending.value || !cloneName"
+              data-testid="sclone-start"
+              >Clone from the snapshot</GateButton
+            >
+            <button type="button" class="btn" @click="cloning = null">Cancel</button>
+          </div>
+          <ProblemNotice v-if="cloneRun.error.value" :error="cloneRun.error.value" />
+          <p
+            v-else-if="cloneRun.data.value"
+            class="notice tone-ok"
+            role="status"
+            data-testid="sclone-started"
+          >
+            Task {{ cloneRun.data.value.id }} clones the database from the snapshot.
+          </p>
+        </form>
       </section>
       <form
         v-if="editing"

@@ -152,6 +152,9 @@ type StepParams struct {
 	// FromSnapshot says that StepCopy takes a snapshot as its template (Database must be a kingres_snap_ database that carries its marker, 13.3): the copy is then created
 	// closed (ALLOW_CONNECTIONS false) and any other source is refused.
 	FromSnapshot bool `json:"fromSnapshot,omitempty"`
+	// Connectable says that a copy from a snapshot is a private copy of a clone (12.5): it stays connectable by the service role, with CONNECTION LIMIT 0, so that the steps
+	// that make it new can act in it. Only a kingres_clone_ copy is accepted; a copy of a going back is never connectable.
+	Connectable bool `json:"connectable,omitempty"`
 	// To and Direction are those of StepRename: the database the call names (Database) is renamed to To.
 	To        string `json:"to,omitempty"`
 	Direction string `json:"direction,omitempty"`

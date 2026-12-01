@@ -1948,6 +1948,38 @@ paths:
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
 
+  /databases/{databaseName}/snapshots/{snapshotId}/clone:
+    parameters:
+      - $ref: '#/components/parameters/DatabaseName'
+      - $ref: '#/components/parameters/SnapshotId'
+    post:
+      operationId: cloneDatabaseFromSnapshot
+      summary: Clone a database from a snapshot of it
+      description: |
+        Added in 0.43.0 (phase 23). Makes a new database from a snapshot: on every group `CREATE DATABASE <new> TEMPLATE <the snapshot>`. **The live database is not closed and not touched** and nothing is confirmed: the snapshot has no session by construction and the copy only reads it. This is the cheap way to get "the database as it was" where it can be used, and the way to make a structure-only clone of a database that is larger than `clone.templateMaxBytes` (take one snapshot, then clone from it as often as wanted: with `mode: structure` the limit is not applied to a clone from a snapshot).
+        The body is the body of `cloneDatabase` without `acknowledgeClosure` and `expectedClosedSecondsMax`. The registry row of the new database (the sharding, the buckets, the durability, the ledger mode and the approximate aggregates) is the one recorded with the snapshot; the grants, the settings and the comment of the database, and the settings of level `database`, are the live database's now (the snapshot records no more than the registry row and the extensions). A snapshot of a database that no longer exists is refused (404 `not_found`: only a delete is allowed for it).
+        Starts the task `database.clone` (subject type `database`, id the new name; the input field `snapshot` is the id of the snapshot, so a delete of the snapshot is refused while the clone runs). The cluster must be as it was when the snapshot was taken, because the catalog of the clone would otherwise name old primaries (409 `topology_changed`); a snapshot that is not ready is 409 `snapshot_not_ready`; a snapshot of a database with the ledger extension is refused (409 `ledger_in_use`).
+        403 `clone_snapshot_disabled` while `clone.enabled` is off; 403 `forbidden` when the signed-in role could not make the copy itself. 404 when the database or the snapshot does not exist. 409 `already_exists`, `operation_in_progress`, `snapshot_not_ready`, `topology_changed`, `ledger_in_use`, and the refusals of the plan (`insufficient_disk`, `servers_mixed_versions`, `shared_blocks_required`, `standby_replay_too_long`, `tablespace_in_use`, `server_unreachable`). Needs `kingres_admin`.
+      tags: [Databases]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CloneFromSnapshotRequest' }
+            examples:
+              data: { value: { name: shop_as_it_was } }
+      responses:
+        '202': { $ref: '#/components/responses/AcceptedTask' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+
   /databases/{databaseName}/approximate-aggregates:
     parameters:
       - $ref: '#/components/parameters/DatabaseName'
@@ -13519,6 +13551,7 @@ components:
         - updateDatabaseSnapshot
         - deleteDatabaseSnapshot
         - revertDatabaseToSnapshot
+        - cloneDatabaseFromSnapshot
     CloneDatabaseRequest:
       type: object
       description: The request of `cloneDatabase` (phase 23). Closed.
@@ -13534,6 +13567,19 @@ components:
         strategy: { type: string, enum: [auto, fileCopy, walLog], default: auto }
         acknowledgeClosure: { type: boolean, description: "Must be true; the administrator confirms that the source is closed while it is copied." }
         expectedClosedSecondsMax: { type: integer, minimum: 0, description: "The `closure.estimatedSeconds` of the plan the administrator saw, rounded up." }
+    CloneFromSnapshotRequest:
+      type: object
+      description: The request of `cloneDatabaseFromSnapshot` (phase 23). Closed. The members of `CloneDatabaseRequest` that do not concern a closure; nothing is confirmed because nothing is closed.
+      additionalProperties: false
+      required: [name]
+      properties:
+        name: { type: string, description: "The name of the new database. It must not start with `kingres_import_`, `kingres_clone_`, `kingres_snap_` or `kingres_transfer_`." }
+        mode: { type: string, enum: [data, structure], default: data, description: "`data` copies the snapshot with its rows. `structure` makes the same copy and then empties it on every group (as for `cloneDatabase`); the size limit `clone.templateMaxBytes` does not apply to a clone from a snapshot." }
+        owner: { type: string, description: "The owner of the clone (default the signed-in role). It must exist, and the signed-in role must be able to act as it." }
+        copyGrants: { type: boolean, default: true, description: "Copy the grants on the live database to the roles that exist." }
+        copySettings: { type: boolean, default: true, description: "Copy the settings of the live database and of the roles in it." }
+        connectionLimit: { type: integer, minimum: -1, description: "The connection limit of the clone (default the live database's)." }
+        strategy: { type: string, enum: [auto, fileCopy, walLog], default: auto }
     DatabaseSnapshotRequest:
       type: object
       description: The request of `createDatabaseSnapshot` (phase 23). Closed.
