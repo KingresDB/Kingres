@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clustertest"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fault"
 )
@@ -66,6 +68,7 @@ func settledTask(t *testing.T, n *clustertest.Node, id any, d time.Duration) map
 				keep = keep[len(keep)-70:]
 			}
 			t.Logf("log of the leader (standby, task, lease lines):\n%s", strings.Join(keep, "\n"))
+			t.Logf("goroutines of the leader that are in the task engine or the standby code:\n%s", engineStacks(n))
 			t.Fatalf("task %v did not settle within %s: %v", id, d, body)
 		}
 		time.Sleep(2 * time.Second)
@@ -410,6 +413,10 @@ func TestPreloadWaitingForACopyDoesNotKeepTheEngineFromMakingIt(t *testing.T) {
 	if err := sc.QueryRow(context.Background(), `SELECT lease_epoch FROM kingres_cp.task WHERE id = $1`, id).Scan(&epoch0); err != nil {
 		t.Fatalf("the epoch of the task: %v", err)
 	}
+	var reconcile, reconcileEpoch int64
+	if err := sc.QueryRow(context.Background(), `SELECT id, lease_epoch FROM kingres_cp.task WHERE kind = 'standby.reconcile' AND state = 'running' ORDER BY id DESC LIMIT 1`).Scan(&reconcile, &reconcileEpoch); err != nil {
+		t.Fatalf("the standby task that makes the copy is not running: %v", err)
+	}
 	// The leases lapse: the polling loop claims the unfinished tasks again, the oldest first.
 	until(t, 30*time.Second, "the preload change to be claimed again by the polling loop", func() bool {
 		_, _ = sc.Exec(context.Background(), `UPDATE kingres_cp.task SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE state = 'running' AND kind IN ('preload.update', 'standby.reconcile')`)
@@ -420,8 +427,18 @@ func TestPreloadWaitingForACopyDoesNotKeepTheEngineFromMakingIt(t *testing.T) {
 		return epoch > epoch0
 	})
 	lg("the leases lapsed and the preload change was claimed again")
+	// The property of the fix, independent of how long the copy takes on this machine: while the read back waits, the loop is free, so the standby task that
+	// makes the copy is claimed again (its epoch grows) within a minute. A read back that holds the loop leaves it unclaimed.
+	until(t, time.Minute, "the standby task that makes the copy to be claimed again by the polling loop", func() bool {
+		var e int64
+		if err := sc.QueryRow(context.Background(), `SELECT lease_epoch FROM kingres_cp.task WHERE id = $1`, reconcile).Scan(&e); err != nil {
+			return false
+		}
+		return e > reconcileEpoch
+	})
+	lg("the standby task %d was claimed again", reconcile)
 	// The change ends in 2.5 to 4 minutes (the copy, the restarts); a read back that holds the loop ended after about 6 minutes in the one run that was made of it.
-	task := settledTask(t, leader, id, 5*time.Minute)
+	task := settledTask(t, leader, id, 12*time.Minute)
 	for _, n := range c.Nodes {
 		n.SetFaults(fault.Spec{})
 	}
@@ -447,4 +464,84 @@ func TestPreloadWaitingForACopyDoesNotKeepTheEngineFromMakingIt(t *testing.T) {
 	if missing := everyStandbyLoadsPgaudit(t, c, lg); missing > 0 {
 		t.Fatalf("%d standby instance(s) run without the library", missing)
 	}
+}
+
+// engineStacks makes the leader print its goroutines (SIGQUIT; the node ends) and returns the ones that are in the task engine, the standby leader or the preload
+// code, with their frames: where the polling loop is when a task is not claimed.
+func engineStacks(n *clustertest.Node) string {
+	n.DumpGoroutines()
+	var out []string
+	for _, block := range strings.Split(n.Log(), "\n\ngoroutine ") {
+		if !strings.Contains(block, "[") {
+			continue
+		}
+		if strings.Contains(block, "internal/task.") || strings.Contains(block, "runEngineLoop") || strings.Contains(block, "internal/standby.") || strings.Contains(block, "internal/ops.(*Ops).stepPreload") {
+			if len(block) > 9000 {
+				block = block[:9000]
+			}
+			out = append(out, "goroutine "+block)
+		}
+	}
+	return strings.Join(out, "\n\n")
+}
+
+// A task that is pending after the instance that holds the system database was restarted is claimed and run by the polling loop of the engine within seconds, whatever
+// the state of the pooled connections of the engine (they were made before the restart). No ballast and no copy: the task is a standby.reconcile with nothing to do.
+func TestTheEngineClaimsTasksAgainAfterTheSystemDatabaseRestarts(t *testing.T) {
+	c := clustertest.Form(t, 3)
+	leader := c.Leader()
+	waitStandbys(t, c, 1)
+	out := leader.Expect(200, "GET", "/this-server/instances", nil)
+	items, _ := out["items"].([]any)
+	if len(items) == 0 {
+		t.Fatalf("the instances of the leader: %v", out)
+	}
+	home := fmt.Sprint(int64(items[0].(map[string]any)["id"].(float64)))
+	for round := 1; round <= 3; round++ {
+		st, b := leader.DoThroughRestart("POST", "/this-server/instances/"+home+"/restart", map[string]any{"force": true}, nil)
+		if st != 202 {
+			t.Fatalf("round %d: restarting instance %s: %d %v", round, home, st, b)
+		}
+		until(t, 3*time.Minute, "the system database to answer again", func() bool {
+			cn, err := tryServiceConn(leader)
+			if err != nil {
+				return false
+			}
+			_ = cn.Close(context.Background())
+			return true
+		})
+		sc := leader.ServicePG("kingres_system")
+		var id int64
+		for try := 0; try < 20; try++ {
+			err := sc.QueryRow(context.Background(), `INSERT INTO kingres_cp.task (kind, state, subject_type, subject_id, input, progress, created_at, updated_at, created_by)
+				VALUES ('standby.reconcile', 'pending', 'replication', 'standbys', '{"Add": null, "Remove": null, "Resume": null, "Rebuild": null, "Register": null, "Replicas": 2}',
+				'{"steps": [{"name": "Send the list of standbys to every server", "state": "pending"}, {"name": "standby.register_in_catalog", "state": "pending"}], "percent": 0}', now(), now(), 'test') RETURNING id`).Scan(&id)
+			if err == nil {
+				break
+			}
+			time.Sleep(2 * time.Second) // another reconcile task holds the subject for a moment
+		}
+		if id == 0 {
+			t.Fatalf("round %d: no task could be made", round)
+		}
+		started := time.Now()
+		until(t, 30*time.Second, fmt.Sprintf("round %d: the pending task %d to be claimed and finished", round, id), func() bool {
+			var state string
+			if err := sc.QueryRow(context.Background(), `SELECT state FROM kingres_cp.task WHERE id = $1`, id).Scan(&state); err != nil {
+				return false
+			}
+			return state == "done" || state == "failed"
+		})
+		t.Logf("round %d: the task was claimed and ended after %.1fs", round, time.Since(started).Seconds())
+	}
+}
+
+func tryServiceConn(n *clustertest.Node) (*pgx.Conn, error) {
+	pw, err := os.ReadFile(filepath.Join(n.DataDir, "service-credentials"))
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	return n.PG(ctx, "kingresd", strings.TrimSpace(string(pw)), "kingres_system")
 }
