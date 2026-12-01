@@ -789,6 +789,14 @@ func TestUpgradeFetchFromTheFakeGitHub(t *testing.T) {
 	if !leader.Login(clustertest.AdminUser, clustertest.AdminPass) {
 		t.Fatal("the administrator cannot sign in after the restart")
 	}
+	// the check asks GitHub which releases there are; the fetch then knows the release
+	code, cb := leader.Do("POST", "/upgrade/check", map[string]any{}, nil)
+	t.Logf("the check: %d %v", code, cb)
+	if code == 202 {
+		leader.WaitTaskDone(clustertest.TaskID(cb), 3*time.Minute)
+	} else if code != 200 {
+		t.Fatalf("the check: %d %v", code, cb)
+	}
 	fake.SetFail(503)
 	body := leader.Expect(202, "POST", "/upgrade/releases/"+r.rel.Spec.Version+"/fetch", nil)
 	tb := leader.WaitTask(clustertest.TaskID(body), 3*time.Minute)
