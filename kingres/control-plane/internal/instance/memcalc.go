@@ -112,3 +112,6 @@ func MemoryCalc(physicalBytes int64, now, after []InstanceMem, p CalcParams) Cal
 	}
 	return r
 }
+
+// BackendsBytes is the backends figure of the given instances (the nominal case of the connections and the autovacuum workers).
+func BackendsBytes(ins []InstanceMem, p CalcParams) int64 { return figuresOf(0, ins, p).Backends }

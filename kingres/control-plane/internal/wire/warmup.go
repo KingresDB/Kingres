@@ -43,6 +43,9 @@ type WarmInspectRequest struct {
 	// LossPercent, when above zero, reads R7 for every resolved policy and sets LossDue when the blocks read from disk since the baseline of the policy
 	// exceed that share of its expected blocks. The baseline is taken at every exact reading (ReadBuffers).
 	LossPercent int `json:"lossPercent,omitempty"`
+	// ReadMemory asks for the memory facts of the server (WarmInspectResponse.Memory): the managed settings, the physical memory, the staged
+	// records and the overrides. It opens no session.
+	ReadMemory bool `json:"readMemory,omitempty"`
 }
 
 // WarmPolicyState is what an instance found for one policy.
@@ -106,6 +109,9 @@ type WarmInstanceInspect struct {
 // WarmInspectResponse is the answer of POST /warmup/inspect.
 type WarmInspectResponse struct {
 	Instances []WarmInstanceInspect `json:"instances"`
+	// Memory is the memory of the server and of each of its instances as their managed settings hold it (the advice reads it); nil when the
+	// request did not ask (ReadMemory) or the server cannot say.
+	Memory *WarmServerMemory `json:"memory,omitempty"`
 }
 
 // WarmLimits are the limits of a slice (section 6).

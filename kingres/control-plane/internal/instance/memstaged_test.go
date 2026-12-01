@@ -113,3 +113,13 @@ func TestAnInvalidProfileDoesNotRender(t *testing.T) {
 		t.Fatal("an unknown profile rendered")
 	}
 }
+
+func TestMemoryOverridesNameTheFourSettings(t *testing.T) {
+	got := memoryOverridesIn("# a comment\nwork_mem = '64MB'\nShared_Buffers='8GB'\nmax_connections = 200\n\nwork_mem = 1\n")
+	if len(got) != 2 || got[0] != "shared_buffers" || got[1] != "work_mem" {
+		t.Fatalf("%v", got)
+	}
+	if len(memoryOverridesIn("")) != 0 {
+		t.Fatal("empty file")
+	}
+}

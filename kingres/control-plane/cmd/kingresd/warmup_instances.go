@@ -10,7 +10,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/membership"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/serverinfo"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/warmup/local"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/wire"
 )
@@ -81,4 +83,35 @@ func (w warmupInstaller) Stop(ctx context.Context, server string, req wire.WarmS
 		return nil
 	}
 	return w.members.WarmStop(ctx, server, req)
+}
+
+// warmupMemory gives the server side of Warm-up the managed settings, the staged records and the memory of the machine.
+type warmupMemory struct{ svc *cluster.Service }
+
+func (w warmupMemory) Settings(id int) (instance.ManagedSettings, error) {
+	return w.svc.Manager().Settings(id)
+}
+
+func (w warmupMemory) Stage(id int, st instance.MemoryState, taskID int64, revision string, now time.Time) error {
+	return w.svc.Manager().Stage(id, st, taskID, revision, now)
+}
+
+func (w warmupMemory) Unstage(id int) (bool, error) { return w.svc.Manager().Unstage(id) }
+
+func (w warmupMemory) Overrides(id int) []string { return w.svc.Manager().MemoryOverrides(id) }
+
+func (w warmupMemory) PhysicalMB() (int64, bool) {
+	r := serverinfo.Resources(nil, nil)
+	if r.Memory.TotalBytes == nil || *r.Memory.TotalBytes <= 0 {
+		return 0, false
+	}
+	return *r.Memory.TotalBytes >> 20, true
+}
+
+// MemoryStage stages (or reverts) the memory of the instances of a server: directly on this server, over the internal API on another one.
+func (w warmupInstaller) MemoryStage(ctx context.Context, server string, req wire.MemoryStageRequest) (wire.MemoryStageResponse, error) {
+	if server == w.self {
+		return w.local.MemoryStage(ctx, req)
+	}
+	return w.members.MemoryStage(ctx, server, req)
 }

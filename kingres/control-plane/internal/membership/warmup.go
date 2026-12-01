@@ -18,12 +18,13 @@ type WarmupServer interface {
 	Slice(ctx context.Context, req wire.WarmSliceRequest) wire.WarmSliceResponse
 	Stop(req wire.WarmStopRequest)
 	Install(ctx context.Context, req wire.WarmInstallRequest) wire.WarmInstallResponse
+	MemoryStage(ctx context.Context, req wire.MemoryStageRequest) (wire.MemoryStageResponse, error)
 }
 
 // handleWarmupCall answers POST /warmup/inspect, /warmup/slice and /warmup/stop (all leader-only, see internalapi.Calls).
 func (r *Receiver) handleWarmupCall(ctx context.Context, key string, body []byte) (any, bool, error) {
 	switch key {
-	case "POST /warmup/inspect", "POST /warmup/slice", "POST /warmup/stop", "POST /warmup/install":
+	case "POST /warmup/inspect", "POST /warmup/slice", "POST /warmup/stop", "POST /warmup/install", "POST /memory/stage":
 	default:
 		return nil, false, nil
 	}
@@ -50,6 +51,16 @@ func (r *Receiver) handleWarmupCall(ctx context.Context, key string, body []byte
 			return nil, true, err
 		}
 		return w.Install(ctx, req), true, nil
+	case "POST /memory/stage":
+		req, err := decode[wire.MemoryStageRequest](body)
+		if err != nil {
+			return nil, true, err
+		}
+		out, err := w.MemoryStage(ctx, req)
+		if err != nil {
+			return nil, true, err
+		}
+		return out, true, nil
 	default:
 		req, err := decode[wire.WarmStopRequest](body)
 		if err != nil {
@@ -83,5 +94,12 @@ func (m *Manager) WarmStop(ctx context.Context, server string, req wire.WarmStop
 func (m *Manager) WarmInstall(ctx context.Context, server string, req wire.WarmInstallRequest) (wire.WarmInstallResponse, error) {
 	var out wire.WarmInstallResponse
 	err := m.do(ctx, server, "POST", "/warmup/install", req, &out)
+	return out, err
+}
+
+// MemoryStage asks a server to stage (or to revert) the memory of its instances.
+func (m *Manager) MemoryStage(ctx context.Context, server string, req wire.MemoryStageRequest) (wire.MemoryStageResponse, error) {
+	var out wire.MemoryStageResponse
+	err := m.do(ctx, server, "POST", "/memory/stage", req, &out)
 	return out, err
 }

@@ -43,6 +43,8 @@ type Server struct {
 	BusyWait time.Duration
 	// MaxRelations is limits.maxRelationsPerPolicy (0: no cap).
 	MaxRelations int
+	// Memory gives the memory facts and the staged records of the instances (nil: this server cannot say or stage memory).
+	Memory MemoryHost
 
 	mu       sync.Mutex
 	sessions map[int]*Sessions
@@ -145,6 +147,9 @@ func (s *Server) Inspect(ctx context.Context, req wire.WarmInspectRequest) wire.
 	var out wire.WarmInspectResponse
 	for _, ref := range s.Instances.List() {
 		out.Instances = append(out.Instances, s.inspectOne(ctx, ref, req))
+	}
+	if req.ReadMemory {
+		out.Memory = s.MemoryFacts()
 	}
 	return out
 }

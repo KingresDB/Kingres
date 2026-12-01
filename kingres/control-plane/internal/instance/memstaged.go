@@ -7,6 +7,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
 	"time"
 )
 
@@ -221,4 +226,40 @@ func (m *Manager) RestartAdoptStaged(ctx context.Context, id int) (RestartResult
 		err = nil
 	}
 	return res, err
+}
+
+// MemoryOverrides names the memory settings that the override file of the instance (the Configuration page) pins; an override wins over a derived
+// value (K5), so an advice would change nothing for them.
+func (m *Manager) MemoryOverrides(id int) []string {
+	data, err := m.DataDir(id)
+	if err != nil {
+		return nil
+	}
+	b, err := os.ReadFile(filepath.Join(data, ConfigFileName)) //nolint:gosec // fixed name below the data directory
+	if err != nil {
+		return nil
+	}
+	return memoryOverridesIn(string(b))
+}
+
+func memoryOverridesIn(text string) []string {
+	var out []string
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		name := line
+		if i := strings.IndexAny(line, "= \t"); i > 0 {
+			name = line[:i]
+		}
+		name = strings.ToLower(strings.Trim(name, `"'`))
+		for _, k := range MemoryKeys {
+			if name == k && !slices.Contains(out, k) {
+				out = append(out, k)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
 }
