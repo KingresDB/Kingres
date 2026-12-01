@@ -56,6 +56,13 @@
 #   files        for a bundled entry that is not contrib: per major, path ($extdir/<file>, below the extensions directory of the installed layout) and
 #                sha256 of the file. kingresd checks them before an extension is switched on.
 #
+#   package      (phase 16) the optional package that carries the files of the entry (plpython, plperl); absent is the main package. A bundled entry of
+#                an optional package is contrib: true with no list of files (the bytes differ by platform); a server without the package finds the extension
+#                unavailable and the install is refused with KE004 before any SQL.
+#   untrustedLanguage  (phase 16) an untrusted procedural language: only kingres_admin switches it on, with a confirmation text and a reason that are audited; it is
+#                not trustedOk and names its package. revokePublicUsage: the install revokes USAGE of the language from PUBLIC on every server.
+#                No such entry is listed until the project owner approves the list (phase 16, ADR 0044).
+
 # Features: sharding moves timepart columnar ledger sketch pushdown.
 # The three libraries of KingresDB itself (kingres_shard, kingres_ledger, kingres_columnar) are not entries: they are the fixed head of the preload list.
 

@@ -7,6 +7,39 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-01 (branch p16-impl): phase 16, the control-plane parts that need no Docker
+
+### What was done
+
+By the task numbers of [design/build-options-phase16.md](design/build-options-phase16.md) (the increments of its section 9):
+
+- **Increment 4, authentication in the rules.** Contract 0.41.0 (placeholder number of the integration plan; no migration). `instance/hbaauth.go` renders `gss`, `ldap` and `pam` with validated, quoted options (no double quote, backslash or control character in a value; `ldap` only over `ldaps` or `startTls`; `pamservice=kingres` always); `instance/buildopts.go` reads `share/BUILD-OPTIONS` (missing or unparsable: no external method) and rewrites a rule of a missing method into a `reject` rule with the same type, databases, users and address, at `WriteHBA`, at instance creation, at every start (`refilterHBA`, also the copy that a quiesced instance keeps) and at `SyncAccess`. `ops/network.go` refuses a rule set that brings a method into use that a server lacks, checks the console lock-out from `127.0.0.1` for a rule set that uses a new method, and reports `rejectedRules`. `externalAuth` roles; the managed `krb_server_keyfile` (path `/etc/kingres/krb5.keytab`, always written); `internal/hostfacts` (keytab owner, mode and size only; PAM service file; effective `TLS_REQCERT` from `ldap.conf`, `.ldaprc` and `LDAPTLS_REQCERT`); the internal call `POST /host/facts`.
+- **Increment 6, languages and package state.** `getServerPackages`; `CheckPackageAlerts` (a job of the manager leader next to the extension alerts); the registry fields `package`, `untrustedLanguage`, `revokePublicUsage` and their validation; the confirmation and the reason in `PrepareInstallExtension` (400 with the field names), the audit events, the package in the KE004 refusal and in the `packageMissing` blocker, the revoke of USAGE from PUBLIC in the read back of every server. **No entry was added to `extensions.yaml`** (the owner approves that list); the tests add entries to a copy of the registry.
+- **Increment 10, JIT.** The developer options of the provider are refused; the console says on the Servers page which servers have the JIT package.
+- **kingres-cli and the console.** `network set`, `server packages`, `role create --external-auth`, the install flags for a language; the options and the three methods in the network panel, the external-authentication box of the role dialog, the packages table, the confirmation text and the reason of a language in the switch dialog.
+- **Increments 2 and 3, only the parts without Docker.** `packaging/build/packages.manifest`, `split-packages.sh` (every file in exactly one package, a required package never empty), `build-options.sh` (`BUILD-OPTIONS`, the link checks, `share/packages/<name>.json`) and `packaging/test/test-split.sh`. `build.sh`, the deb and RPM scripts and the images are not changed.
+
+### How it was verified
+
+- Go unit tests of `instance`, `hostfacts`, `ops`, `pgconfig`, `cli`, `httpapi`, `membership`, `cmd/kingresd` on Windows; `test-split.sh` in WSL (43 checks) and shellcheck of the three scripts; `check-contract.mjs`, `gen-api` and the console type check, lint and tests.
+
+### Decisions and deviations
+
+- The `scope` option of the design is **not** offered: `pg_hba.conf` has no `ldapscope` (only an `ldapurl` carries it), so the search scope is PostgreSQL's default.
+- The options are one closed object for all methods, validated by method on the server (a `oneOf` cannot be discriminated by the method of the rule that holds it).
+- `gss` with `map` accepts a name only: the maps of `pg_ident.conf` are not managed (an unknown map refuses the login). The map name follows the same pattern as the `cert` map.
+- A server that cannot be read does not block a rule change; the alert covers it later. Adding a server (`add_node`, standby registration) does not yet compare the build options (design 3.6 item 2).
+- The install already ran as the service role, so the step of D4 item 2 needed no change; the new audit event for an untrusted language is written when the request is accepted, not when the task ends.
+- The confirmation is the identifier of its text (`untrusted-language-v1`, `public-usage-language-v1`); the console shows the words.
+
+### Still open
+
+- Increment 9b (the stored LDAP bind password, the shared credential store, `ldapBindSecretStale`): not started; the design demands the early security review of 4.3 before its code merges.
+- The D3 measurement, `build.sh` with the six options on, the five packages, the images, the feature tests with KDC, OpenLDAP and PAM, `kingres-dev`, the extension packages of the RPM targets: all need Docker.
+- The guide chapters (authentication, languages, JIT, package sets), `limitations.md`, the wiki and the security review (increment 11).
+- A cluster test of the new rules on both majors and the PostgreSQL-backed tests of the role list (`externalAuth`).
+
+---
 ## 2026-12-01 (branch rel-021-18): the preparation of release 0.2.1
 
 ### What was done

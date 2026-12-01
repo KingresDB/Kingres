@@ -8,7 +8,20 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ## [Unreleased]
 
-Nothing yet.
+Phase 16, build options and package split (control plane, console and command line; the packages and images are not built yet). The contract is revision 0.41.0 (a placeholder of the integration plan, renumbered when the branch lands; no migration).
+
+### Added
+
+- **Authentication methods in the network rules**: `gss` (Kerberos), `ldap` (simple bind, and search and bind with an anonymous search) and `pam`, the connection type `hostgssenc` (for `gss` only) and the rule `options`. Every value is validated and quoted; `ldap` needs `ldaps` or `startTls`, `ldap` and `pam` need `hostssl`. A server whose build lacks a method writes the rule as `reject` (at every write of the rules, at every start of an instance and at the copy of the rules to a standby), the request is refused while a server lacks a method that it brings into use, the apply status lists `rejectedRules`, and a first rule for `127.0.0.1` that is not a password method is refused as a lock-out of the console sign-in.
+- **`externalAuth` roles** (a role that logs in without a password verifier; it cannot sign in to the console), in the REST API, the console and `kingres-cli role create --external-auth`.
+- **The package state of every server** (`GET /servers/packages`, `kingres-cli server packages`, a table on the Servers page): the build options, the optional packages, the keytab file (`/etc/kingres/krb5.keytab`, never read), the PAM service file and the TLS check of the LDAP client library. `krb_server_keyfile` is a managed setting now.
+- **Alerts** `packageSetDiffers`, `authMethodUnavailable`, `kerberosKeytabMissing` and `ldapTlsUnverified`, and the audit actions `language.untrusted.enable`, `language.untrusted.disable` and `package.set.changed`.
+- **Languages in the registry** (the mechanics; the registry has no language entry until the project owner approves the list): the entry fields `package`, `untrustedLanguage` and `revokePublicUsage`, the confirmation and the reason of the request (`acknowledgeUntrustedLanguage`, `reason`, `kingres-cli database extension install --acknowledge-untrusted-language --reason`), the package in the refusal and in the blocker, and the revoke of USAGE from PUBLIC on every server.
+- `kingres-cli network set` (the complete rule list), and the build helpers `split-packages.sh`, `build-options.sh` and `packages.manifest` with `test-split.sh`.
+
+### Changed
+
+- The JIT settings `jit_debugging_support`, `jit_dump_bitcode` and `jit_profiling_support` are refused as developer options; the other `jit*` settings stay settable at every level.
 
 ## [0.2.1] - not released
 

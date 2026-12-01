@@ -269,6 +269,11 @@ export const ALERT_KIND_LABEL: Record<AlertKind, string> = {
   extensionDiffers: 'An extension differs between servers',
   extensionUnmanaged: 'An extension was installed outside KingresDB',
   preloadDiffers: 'The preload list differs between servers',
+  packageSetDiffers: 'The servers do not have the same optional packages',
+  authMethodUnavailable: 'A server was built without an authentication method that a rule uses',
+  kerberosKeytabMissing: 'A server has no usable Kerberos keytab',
+  ldapBindSecretStale: 'A server holds an old LDAP bind password',
+  ldapTlsUnverified: 'LDAP over TLS does not verify the directory certificate',
 }
 
 /** The label of an alert kind; a kind from a newer server is shown as sent (through SafeName). */
@@ -533,6 +538,9 @@ export const AUDIT_ACTION_LABEL: Record<AuditAction, string> = {
   setPreloadLibraries: 'Change the preload libraries',
   checkPreloadLibraries: 'Check the preload libraries',
   planPreloadLibraries: 'Plan a preload change',
+  'language.untrusted.enable': 'Switch on an untrusted language',
+  'language.untrusted.disable': 'Switch off an untrusted language',
+  'package.set.changed': 'The packages of a server changed',
 }
 
 /** The words for an audit action; an action from a newer server is shown as sent. */

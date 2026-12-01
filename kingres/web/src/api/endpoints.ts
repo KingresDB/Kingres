@@ -1019,6 +1019,7 @@ export const endpoints = {
   getExtensionCatalogEntry: (extensionName: string) =>
     j(api.GET('/extensions/{extensionName}', { params: { path: { extensionName } } })),
   getExtensionPackages: () => j(api.GET('/extensions/packages')),
+  getServerPackages: () => j(api.GET('/servers/packages')),
   listDatabaseExtensions: (databaseName: string) =>
     j(api.GET('/databases/{databaseName}/extensions', { params: { path: { databaseName } } })),
   getDatabaseExtensionCatalogue: (databaseName: string) =>
