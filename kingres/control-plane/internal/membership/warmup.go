@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package membership
+
+import (
+	"context"
+	"net/http"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/internalapi"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/wire"
+)
+
+// WarmupServer is the server side of the internal calls of Warm-up (internal/warmup/local.Server). The leader read the switches before it
+// called; the server keeps no copy of them.
+type WarmupServer interface {
+	Inspect(ctx context.Context, req wire.WarmInspectRequest) wire.WarmInspectResponse
+	Slice(ctx context.Context, req wire.WarmSliceRequest) wire.WarmSliceResponse
+	Stop(req wire.WarmStopRequest)
+}
+
+// handleWarmupCall answers POST /warmup/inspect, /warmup/slice and /warmup/stop (all leader-only, see internalapi.Calls).
+func (r *Receiver) handleWarmupCall(ctx context.Context, key string, body []byte) (any, bool, error) {
+	switch key {
+	case "POST /warmup/inspect", "POST /warmup/slice", "POST /warmup/stop":
+	default:
+		return nil, false, nil
+	}
+	w := r.M.Warmup
+	if w == nil {
+		return nil, true, &internalapi.CallError{Status: http.StatusNotImplemented, Code: "not_available", Message: "this server cannot warm tables"}
+	}
+	switch key {
+	case "POST /warmup/inspect":
+		req, err := decode[wire.WarmInspectRequest](body)
+		if err != nil {
+			return nil, true, err
+		}
+		return w.Inspect(ctx, req), true, nil
+	case "POST /warmup/slice":
+		req, err := decode[wire.WarmSliceRequest](body)
+		if err != nil {
+			return nil, true, err
+		}
+		return w.Slice(ctx, req), true, nil
+	default:
+		req, err := decode[wire.WarmStopRequest](body)
+		if err != nil {
+			return nil, true, err
+		}
+		w.Stop(req)
+		return wire.Empty{}, true, nil
+	}
+}
+
+// WarmInspect asks a server to inspect its instances (the leader calls it; a call of this server to itself goes through the same path).
+func (m *Manager) WarmInspect(ctx context.Context, server string, req wire.WarmInspectRequest) (wire.WarmInspectResponse, error) {
+	var out wire.WarmInspectResponse
+	err := m.do(ctx, server, "POST", "/warmup/inspect", req, &out)
+	return out, err
+}
+
+// WarmSlice asks a server to work one slice on one of its instances.
+func (m *Manager) WarmSlice(ctx context.Context, server string, req wire.WarmSliceRequest) (wire.WarmSliceResponse, error) {
+	var out wire.WarmSliceResponse
+	err := m.do(ctx, server, "POST", "/warmup/slice", req, &out)
+	return out, err
+}
+
+// WarmStop tells a server to end the slices of a token before their next chunk.
+func (m *Manager) WarmStop(ctx context.Context, server string, req wire.WarmStopRequest) error {
+	return m.do(ctx, server, "POST", "/warmup/stop", req, &wire.Empty{})
+}

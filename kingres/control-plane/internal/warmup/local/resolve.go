@@ -15,6 +15,8 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -35,8 +37,8 @@ var (
 	ErrNotWarmable = errors.New("table_not_warmable")
 	// ErrTooManyRelations: the policy has more relations on this instance than limits.maxRelationsPerPolicy.
 	ErrTooManyRelations = errors.New("the policy has too many relations on this instance")
-	// ErrNewestNotBuilt: the choice of the newest partitions is not built in this version.
-	ErrNewestNotBuilt = errors.New("newest_not_supported")
+	// ErrNewestNotSupported: the table is not range-partitioned on one column of a type whose order is known (newest_not_supported).
+	ErrNewestNotSupported = errors.New("newest_not_supported")
 )
 
 // Kind of a relation of a plan.
@@ -117,11 +119,15 @@ const sqlR2 = `WITH RECURSIVE tree(oid, parent, depth) AS (
     JOIN pg_catalog.pg_class pc ON pc.oid = i.inhrelid AND pc.relispartition
     WHERE NOT i.inhdetachpending)
 SELECT t.oid, t.parent, c.relname::pg_catalog.text, n.nspname::pg_catalog.text, c.relkind::pg_catalog.text, c.relpersistence::pg_catalog.text, c.relpages::pg_catalog.int8,
-       c.reltoastrelid, COALESCE(pg_catalog.pg_relation_filenode(c.oid::pg_catalog.regclass), 0::pg_catalog.oid), COALESCE(am.amname::pg_catalog.text, ''::pg_catalog.text)
+       c.reltoastrelid, COALESCE(pg_catalog.pg_relation_filenode(c.oid::pg_catalog.regclass), 0::pg_catalog.oid), COALESCE(am.amname::pg_catalog.text, ''::pg_catalog.text),
+       CASE WHEN $2::pg_catalog.bool AND pp.partstrat = 'r'::pg_catalog."char" THEN pg_catalog.pg_get_expr(c.relpartbound, 0::pg_catalog.oid) END,
+       COALESCE(pp.partstrat::pg_catalog.text, ''::pg_catalog.text), COALESCE(pp.partnatts::pg_catalog.int4, 0::pg_catalog.int4),
+       COALESCE((SELECT pg_catalog.format_type(a.atttypid, NULL::pg_catalog.int4) FROM pg_catalog.pg_attribute a WHERE a.attrelid = t.parent AND a.attnum = pp.partattrs[0]), ''::pg_catalog.text)
 FROM tree t
 JOIN pg_catalog.pg_class c ON c.oid = t.oid
 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 LEFT JOIN pg_catalog.pg_am am ON am.oid = c.relam
+LEFT JOIN pg_catalog.pg_partitioned_table pp ON pp.partrelid = t.parent
 ORDER BY t.oid`
 
 const sqlR2b = `SELECT i.indrelid, i.indexrelid, ci.relname::pg_catalog.text, n.nspname::pg_catalog.text, ci.relpages::pg_catalog.int8, COALESCE(pg_catalog.pg_relation_filenode(ci.oid::pg_catalog.regclass), 0::pg_catalog.oid)
@@ -143,6 +149,10 @@ type node struct {
 	toast        uint32
 	filenode     uint32
 	am           string
+	bound        *string // the bound of a partition of a range-partitioned parent (only when newest N is asked)
+	parentStrat  string
+	parentNatts  int
+	parentKey    string // the type of the first key column of the parent
 }
 
 // Resolve resolves the relations of the table on this instance: R1 (the root), R2 (the tree without a relation lock), R2b (indexes and TOAST).
@@ -150,14 +160,11 @@ type node struct {
 // access method than heap and kingres_columnar, is ErrNotWarmable. The order is the same for the same catalog, so a cursor stays valid: indexes
 // first, then the heap, then the TOAST relation, and the leaves by OID.
 func Resolve(ctx context.Context, q Querier, schema, table string, o Options) (Plan, error) {
-	if o.NewestN > 0 {
-		return Plan{}, ErrNewestNotBuilt
-	}
 	root, err := ReadRoot(ctx, q, schema, table)
 	if err != nil {
 		return Plan{}, err
 	}
-	rows, err := q.Query(ctx, sqlR2, root.OID)
+	rows, err := q.Query(ctx, sqlR2, root.OID, o.NewestN > 0)
 	if err != nil {
 		return Plan{}, err
 	}
@@ -166,7 +173,7 @@ func Resolve(ctx context.Context, q Querier, schema, table string, o Options) (P
 	for rows.Next() {
 		var n node
 		var parent *uint32
-		if err := rows.Scan(&n.oid, &parent, &n.name, &n.schema, &n.relkind, &n.persistence, &n.relpages, &n.toast, &n.filenode, &n.am); err != nil {
+		if err := rows.Scan(&n.oid, &parent, &n.name, &n.schema, &n.relkind, &n.persistence, &n.relpages, &n.toast, &n.filenode, &n.am, &n.bound, &n.parentStrat, &n.parentNatts, &n.parentKey); err != nil {
 			rows.Close()
 			return Plan{}, err
 		}
@@ -191,6 +198,13 @@ func Resolve(ctx context.Context, q Querier, schema, table string, o Options) (P
 			}
 			leaves = append(leaves, n)
 		}
+	}
+	if o.NewestN > 0 {
+		kept, err := newest(nodes, leaves, o.NewestN)
+		if err != nil {
+			return Plan{}, err
+		}
+		leaves = kept
 	}
 	plan := Plan{Root: root}
 	leafIDs := make([]uint32, 0, len(leaves))
@@ -290,4 +304,114 @@ func Attached(ctx context.Context, q Querier, leaf, root uint32) (bool, error) {
 	var ok bool
 	err := q.QueryRow(ctx, sqlR3, leaf, root).Scan(&ok)
 	return ok, err
+}
+
+// newest keeps the leaves of the N newest user partitions (design section 11, "Newest N partitions"). The level of the user partitions is the nearest
+// ancestor of a leaf, the leaf itself included, whose parent is range-partitioned; its lower bound orders it, and the same user partition on every
+// bucket counts as one (the same bound). The default partition is always kept. A key of more than one column, or of a type whose order is not
+// known (date, timestamp, timestamptz, int2, int4, int8), or no range level at all, is ErrNewestNotSupported: refusing is safer than guessing.
+func newest(nodes, leaves []node, n int) ([]node, error) {
+	byOID := map[uint32]node{}
+	for _, x := range nodes {
+		byOID[x.oid] = x
+	}
+	levelOf := func(l node) (node, bool) {
+		cur := l
+		for {
+			if cur.parentStrat == "r" {
+				return cur, true
+			}
+			if !cur.hasParent {
+				return node{}, false
+			}
+			cur = byOID[cur.parent]
+		}
+	}
+	type lv struct {
+		key      string
+		def      bool
+		sortable string
+	}
+	levels := map[uint32]lv{}
+	keys := map[string]bool{}
+	for _, l := range leaves {
+		x, ok := levelOf(l)
+		if !ok || x.parentNatts != 1 || x.bound == nil {
+			return nil, ErrNewestNotSupported
+		}
+		ty := x.parentKey
+		kind := ""
+		switch ty {
+		case "date", "timestamp without time zone", "timestamp with time zone":
+			kind = "t"
+		case "smallint", "integer", "bigint":
+			kind = "i"
+		default:
+			return nil, ErrNewestNotSupported
+		}
+		b := *x.bound
+		if b == "DEFAULT" {
+			levels[l.oid] = lv{def: true}
+			continue
+		}
+		lo, ok := lowerBound(b)
+		if !ok {
+			return nil, ErrNewestNotSupported
+		}
+		if kind == "i" {
+			// A number sorts as text when padded: sign and fixed width.
+			v, perr := strconv.ParseInt(lo, 10, 64)
+			if perr != nil {
+				if lo == "MINVALUE" {
+					lo = "-9223372036854775808"
+					v, _ = strconv.ParseInt(lo, 10, 64)
+				} else {
+					return nil, ErrNewestNotSupported
+				}
+			}
+			lo = fmt.Sprintf("%020d", uint64(v)+uint64(1)<<63)
+		} else if lo == "MINVALUE" {
+			lo = ""
+		}
+		levels[l.oid] = lv{key: lo}
+		keys[lo] = true
+	}
+	order := make([]string, 0, len(keys))
+	for k := range keys {
+		order = append(order, k)
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(order)))
+	keep := map[string]bool{}
+	for i, k := range order {
+		if i < n {
+			keep[k] = true
+		}
+	}
+	var out []node
+	for _, l := range leaves {
+		v := levels[l.oid]
+		if v.def || keep[v.key] {
+			out = append(out, l)
+		}
+	}
+	return out, nil
+}
+
+// lowerBound takes the lower bound out of the text "FOR VALUES FROM ('2026-11-01') TO ('2026-12-01')" (or FROM (5) TO (10), or FROM (MINVALUE)).
+func lowerBound(b string) (string, bool) {
+	const p = "FOR VALUES FROM ("
+	i := strings.Index(b, p)
+	if i < 0 {
+		return "", false
+	}
+	r := b[i+len(p):]
+	end := strings.Index(r, ") TO (")
+	if end < 0 {
+		return "", false
+	}
+	v := strings.TrimSpace(r[:end])
+	if strings.Contains(v, ",") {
+		return "", false
+	}
+	return strings.Trim(v, "'"), true
 }

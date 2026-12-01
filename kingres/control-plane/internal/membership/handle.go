@@ -206,6 +206,9 @@ func (r *Receiver) Handle(ctx context.Context, key, peer string, body []byte) (a
 		}
 		return wire.Empty{}, nil
 	}
+	if res, ok, err := r.handleWarmupCall(ctx, key, body); ok {
+		return res, err
+	}
 	if res, ok, err := r.handleCertCall(ctx, key, peer, body); ok {
 		return res, err
 	}

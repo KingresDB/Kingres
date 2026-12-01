@@ -52,6 +52,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/standby"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/store/pgstore"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/warmup/local"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/webui"
 )
 
@@ -384,6 +385,7 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 				}
 			}}
 		receiver = &membership.Receiver{M: members, Authn: joinAuthn, VerifyToken: svc.VerifyToken}
+		members.Warmup = &local.Server{Instances: warmupInstances{svc: svc}}
 		members.OnCertificateInstalled = func() { pc.ForgetAll(); members.Client.ForgetAll(); certHooks.run() }
 		opsSvc.Fanout, opsSvc.InstanceOwner = members, members.InstanceBelongsTo
 		opsSvc.Remote = members

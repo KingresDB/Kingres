@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package local_test
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pgtest"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/warmup/local"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/wire"
+)
+
+func installServer(t *testing.T) (*local.Server, *fakeInstances) {
+	t.Helper()
+	in := pgtest.Start(t, nil)
+	exec(t, in.Connect(t, "postgres"), "CREATE DATABASE shop")
+	fi := &fakeInstances{t: t, in: in, opens: map[string]int{}}
+	return &local.Server{Instances: fi, BusyWait: 50 * time.Millisecond}, fi
+}
+
+func has(t *testing.T, fi *fakeInstances, db, q string) bool {
+	t.Helper()
+	var ok bool
+	if err := fi.in.Connect(t, db).QueryRow(context.Background(), q).Scan(&ok); err != nil {
+		t.Fatal(err)
+	}
+	return ok
+}
+
+// The install: the check changes nothing, the create makes the schema and the extension with the mark of the task and revokes PUBLIC, a repeated
+// create does nothing again, pg_buffercache goes to the reading database, and the undo drops only what this task made in the user database.
+func TestInstallCreatesChecksAndUndoes(t *testing.T) {
+	s, fi := installServer(t)
+	ctx := context.Background()
+	req := wire.WarmInstallRequest{Database: "shop", Phase: "check", TaskID: 41, ReadingDatabase: "postgres"}
+	r := s.Install(ctx, req)
+	if r.Code != "" || len(r.Installed) != 0 {
+		t.Fatalf("check: %+v", r)
+	}
+	if has(t, fi, "shop", `SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'kingres_warmup')`) {
+		t.Fatal("the check created the schema")
+	}
+	req.Phase = "create"
+	r = s.Install(ctx, req)
+	if r.Code != "" || len(r.Installed) != 2 {
+		t.Fatalf("create: %+v", r)
+	}
+	for _, in := range r.Installed {
+		if !in.CreatedBySwitch || in.Schema != "kingres_warmup" || in.Version == "" {
+			t.Errorf("installed %+v", in)
+		}
+	}
+	if !has(t, fi, "shop", `SELECT EXISTS (SELECT 1 FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'pg_prewarm' AND n.nspname = 'kingres_warmup')`) ||
+		!has(t, fi, "postgres", `SELECT EXISTS (SELECT 1 FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'pg_buffercache' AND n.nspname = 'kingres_warmup')`) {
+		t.Fatal("the extensions are not where they belong")
+	}
+	if has(t, fi, "shop", `SELECT has_function_privilege('public', 'kingres_warmup.pg_prewarm(regclass, text, text, bigint, bigint)', 'EXECUTE')`) {
+		t.Error("PUBLIC may still call pg_prewarm")
+	}
+	if !has(t, fi, "shop", `SELECT obj_description('kingres_warmup'::regnamespace, 'pg_namespace') = 'kingres warmup.install 41'`) {
+		t.Error("the schema carries no mark of the task")
+	}
+	// A repeated create (the answer was lost) finds its own mark and reports what is there as made by this switch; nothing is created again.
+	r = s.Install(ctx, req)
+	if r.Code != "" || len(r.Installed) != 2 || !r.Installed[0].CreatedBySwitch {
+		t.Errorf("repeated create: %+v", r)
+	}
+	// Another task finds the installation, trusted, and did not create it.
+	other := req
+	other.TaskID = 99
+	if r = s.Install(ctx, other); r.Code != "" || r.Installed[0].CreatedBySwitch {
+		t.Errorf("another task: %+v", r)
+	}
+	// The undo of another task drops nothing; the undo of this one drops the user database's part and keeps pg_buffercache.
+	undo := wire.WarmInstallRequest{Database: "shop", Phase: "undo", TaskID: 99}
+	if r = s.Install(ctx, undo); len(r.Installed) != 0 {
+		t.Errorf("the undo of another task dropped %+v", r.Installed)
+	}
+	undo.TaskID = 41
+	r = s.Install(ctx, undo)
+	if len(r.Installed) != 1 || !r.Installed[0].Removed {
+		t.Errorf("undo: %+v", r)
+	}
+	if has(t, fi, "shop", `SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'kingres_warmup')`) {
+		t.Error("the schema is still there after the undo")
+	}
+	if !has(t, fi, "postgres", `SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_buffercache')`) {
+		t.Error("the undo removed pg_buffercache of the reading database")
+	}
+}
+
+// An installation that fails the trust check is not taken over and nothing is created; one in a schema of its own that passes is used as it is.
+func TestInstallRefusesAnUntrustedInstallationAndUsesATrustedOne(t *testing.T) {
+	s, fi := installServer(t)
+	ctx := context.Background()
+	c := fi.in.Connect(t, "shop")
+	exec(t, c, "CREATE EXTENSION pg_prewarm SCHEMA public")
+	exec(t, c, "CREATE ROLE tenant3")
+	exec(t, c, "GRANT CREATE ON SCHEMA public TO tenant3")
+	req := wire.WarmInstallRequest{Database: "shop", Phase: "check", TaskID: 1}
+	if r := s.Install(ctx, req); r.Code != "extension_untrusted" {
+		t.Errorf("untrusted check: %+v", r)
+	}
+	req.Phase = "create"
+	if r := s.Install(ctx, req); r.Code != "extension_untrusted" || has(t, fi, "shop", `SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'kingres_warmup')`) {
+		t.Errorf("untrusted create: %+v", r)
+	}
+	// A hostile schema made in advance is refused before anything is created.
+	exec(t, c, "DROP EXTENSION pg_prewarm")
+	exec(t, c, "CREATE SCHEMA kingres_warmup")
+	exec(t, c, "GRANT CREATE ON SCHEMA kingres_warmup TO tenant3")
+	if r := s.Install(ctx, req); r.Code != "extension_untrusted" {
+		t.Errorf("a schema made in advance: %+v", r)
+	}
+	exec(t, c, "DROP SCHEMA kingres_warmup")
+	exec(t, c, "CREATE SCHEMA kingres_warmup")
+	exec(t, c, "CREATE EXTENSION pg_prewarm SCHEMA kingres_warmup")
+	req.Phase = "check"
+	if r := s.Install(ctx, req); r.Code != "" || len(r.Installed) != 1 || r.Installed[0].CreatedBySwitch {
+		t.Errorf("a trusted existing installation: %+v", r)
+	}
+	if r := s.Install(ctx, wire.WarmInstallRequest{Database: "shop", Phase: "nonsense"}); r.Code == "" {
+		t.Error("an unknown phase was accepted")
+	}
+}

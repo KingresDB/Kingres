@@ -127,7 +127,7 @@ func TestResolveRefusesWhatCannotBeWarmed(t *testing.T) {
 	if _, err := local.Resolve(ctx, c, "public", "events", local.Options{MaxRelations: 2}); !errors.Is(err, local.ErrTooManyRelations) {
 		t.Errorf("the cap of relations: %v", err)
 	}
-	if _, err := local.Resolve(ctx, c, "public", "events", local.Options{NewestN: 2}); !errors.Is(err, local.ErrNewestNotBuilt) {
+	if _, err := local.Resolve(ctx, c, "public", "events", local.Options{NewestN: 2}); !errors.Is(err, local.ErrNewestNotSupported) {
 		t.Errorf("newest N: %v", err)
 	}
 	// A view and a partition on its own are not roots.

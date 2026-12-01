@@ -1,0 +1,175 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package wire
+
+// The internal calls of Warm-up (phase 20, design section 8): POST /warmup/inspect, POST /warmup/slice and POST /warmup/stop, all LeaderOnly. No
+// field carries SQL text, a program name or a path. The list of relations never travels: the server resolves and keeps it, the leader sends policy
+// ids, options and a cursor, and receives counts, sizes, plan signatures and cursors.
+
+// WarmOptions are the options of a policy that the server needs to resolve its relations.
+type WarmOptions struct {
+	Indexes          bool `json:"indexes"`
+	Toast            bool `json:"toast"`
+	NewestPartitions int  `json:"newestPartitions,omitempty"`
+}
+
+// WarmPolicyRef names a policy and its table; the server resolves the relations itself.
+type WarmPolicyRef struct {
+	PolicyID int64       `json:"policyId"`
+	Schema   string      `json:"schema"`
+	Table    string      `json:"table"`
+	Options  WarmOptions `json:"options"`
+}
+
+// WarmDatabaseRef is a database with the policies to look at in it.
+type WarmDatabaseRef struct {
+	Name     string          `json:"name"`
+	Policies []WarmPolicyRef `json:"policies"`
+}
+
+// WarmInspectRequest is POST /warmup/inspect.
+type WarmInspectRequest struct {
+	Databases []WarmDatabaseRef `json:"databases"`
+	// Exact reads the sizes of the relations one by one (R4); otherwise they are estimated from the page counts of the catalog.
+	Exact bool `json:"exact"`
+	// ReadBuffers reads the residency (R5) in ReadingDatabase, where pg_buffercache is installed for the phase.
+	ReadBuffers     bool   `json:"readBuffers"`
+	ReadingDatabase string `json:"readingDatabase,omitempty"`
+	MaxRelations    int    `json:"maxRelations,omitempty"`
+}
+
+// WarmPolicyState is what an instance found for one policy.
+type WarmPolicyState struct {
+	PolicyID int64  `json:"policyId"`
+	Database string `json:"database"`
+	// State is ok, absent (the table is not on this instance), or failed with Code.
+	State         string `json:"state"`
+	Code          string `json:"code,omitempty"`
+	Reason        string `json:"reason,omitempty"`
+	Relations     int    `json:"relations"`
+	ExpectedBytes int64  `json:"expectedBytes"`
+	ExpectedExact bool   `json:"expectedExact"`
+	PlanSignature string `json:"planSignature,omitempty"`
+	RootOID       uint32 `json:"rootOid,omitempty"`
+	DatabaseOID   uint32 `json:"databaseOid,omitempty"`
+	RootSignature string `json:"rootSignature,omitempty"`
+	// ResidentBytes is read from the buffers (R5); null when it was not read, never an estimate.
+	ResidentBytes *int64 `json:"residentBytes"`
+}
+
+// WarmSetting is a value of pg_settings with its unit.
+type WarmSetting struct {
+	Setting string `json:"setting"`
+	Unit    string `json:"unit,omitempty"`
+}
+
+// WarmBufferTotals are the figures of R6.
+type WarmBufferTotals struct {
+	Used         int64   `json:"used"`
+	Unused       int64   `json:"unused"`
+	Dirty        int64   `json:"dirty"`
+	Pinned       int64   `json:"pinned"`
+	AverageUsage float64 `json:"averageUsage"`
+}
+
+// WarmInstanceInspect is the answer for one instance of the server.
+type WarmInstanceInspect struct {
+	InstanceID int    `json:"instanceId"`
+	Port       int    `json:"port"`
+	Role       string `json:"role"`
+	InRecovery bool   `json:"inRecovery"`
+	// Settings are read from pg_settings (never the text of SHOW).
+	Settings map[string]WarmSetting `json:"settings"`
+	Policies []WarmPolicyState      `json:"policies"`
+	// Error is set when the instance could not be read (busy, down): the leader treats it as unreachable, not as empty.
+	Error  string            `json:"error,omitempty"`
+	Totals *WarmBufferTotals `json:"totals,omitempty"`
+}
+
+// WarmInspectResponse is the answer of POST /warmup/inspect.
+type WarmInspectResponse struct {
+	Instances []WarmInstanceInspect `json:"instances"`
+}
+
+// WarmLimits are the limits of a slice (section 6).
+type WarmLimits struct {
+	ReadLimitBytesPerSecond int64 `json:"readLimitBytesPerSecond"`
+	ChunkBlocks             int64 `json:"chunkBlocks"`
+	ChunkTargetMillis       int64 `json:"chunkTargetMillis"`
+	StatementTimeoutMs      int   `json:"statementTimeoutMs"`
+	LockTimeoutMs           int   `json:"lockTimeoutMs"`
+}
+
+// WarmCursor is where an instance goes on.
+type WarmCursor struct {
+	PolicyID      int64  `json:"policyId"`
+	PlanSignature string `json:"planSignature"`
+	Ordinal       int    `json:"ordinal"`
+	Block         int64  `json:"block"`
+}
+
+// WarmSliceRequest is POST /warmup/slice.
+type WarmSliceRequest struct {
+	// Token names the run or the pass (the stop flag is keyed by it).
+	Token          string     `json:"token"`
+	InstanceID     int        `json:"instanceId"`
+	Port           int        `json:"port"`
+	DeadlineMillis int        `json:"deadlineMillis"`
+	Limits         WarmLimits `json:"limits"`
+	// Policies are in the order of priority and only those that are in budget.
+	Databases []WarmDatabaseRef `json:"databases"`
+	Cursor    *WarmCursor       `json:"cursor"`
+}
+
+// WarmSliceResponse is the answer of POST /warmup/slice.
+type WarmSliceResponse struct {
+	Cursor WarmCursor `json:"cursor"`
+	// Outcome is ok-or-done, locked, timeout, conflict, changed, failed, gaveWay or done (every policy finished).
+	Outcome       string `json:"outcome"`
+	Code          string `json:"code,omitempty"`
+	Chunks        int64  `json:"chunks"`
+	BlocksPassed  int64  `json:"blocksPassed"`
+	ChunksLocked  int64  `json:"chunksLocked"`
+	ChunksTimeout int64  `json:"chunksTimeout"`
+	GaveWayMillis int64  `json:"gaveWayMillis"`
+	Relations     int64  `json:"relations"`
+	// PolicyID is the policy the slice stopped in (locked parks that whole table on the instance).
+	PolicyID int64 `json:"policyId"`
+}
+
+// WarmStopRequest is POST /warmup/stop: the slices of the token end before their next chunk (All: every slice).
+type WarmStopRequest struct {
+	Token string `json:"token,omitempty"`
+	All   bool   `json:"all,omitempty"`
+}
+
+// WarmInstallRequest is POST /warmup/install (design section 14, "Switching Warm-up on for a database", M12): the phases of the task warmup.install on
+// the primaries of this server. Phase is check, create or undo. TaskID marks what a create made, so that a repeated create is recognised and an undo
+// drops only what this task made. ReadingDatabase is the maintenance database where pg_buffercache is installed (never undone).
+type WarmInstallRequest struct {
+	Database        string `json:"database"`
+	Phase           string `json:"phase"`
+	TaskID          int64  `json:"taskId"`
+	ReadingDatabase string `json:"readingDatabase,omitempty"`
+}
+
+// WarmInstalled is one extension on one instance.
+type WarmInstalled struct {
+	InstanceID      int    `json:"instanceId"`
+	Database        string `json:"database"`
+	Extension       string `json:"extension"`
+	Schema          string `json:"schema"`
+	Version         string `json:"version"`
+	CreatedBySwitch bool   `json:"createdBySwitch"`
+	// Removed is set by an undo for what it dropped.
+	Removed bool `json:"removed,omitempty"`
+}
+
+// WarmInstallResponse is the answer: what is there, and the first failure with its code (extension_untrusted, extension_missing, failed).
+type WarmInstallResponse struct {
+	Installed  []WarmInstalled `json:"installed"`
+	Code       string          `json:"code,omitempty"`
+	Reason     string          `json:"reason,omitempty"`
+	InstanceID int             `json:"instanceId,omitempty"`
+}

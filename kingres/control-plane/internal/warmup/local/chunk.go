@@ -79,7 +79,8 @@ type Cursor struct {
 
 // SliceParams are the limits of a slice (section 6).
 type SliceParams struct {
-	// ExtSchema is the verified schema of pg_prewarm, quoted as an identifier.
+	// ExtSchema is the verified schema of pg_prewarm, quoted as an identifier. Empty: the slice verifies the extension itself at its start (the trust
+	// check of design point 2a, never cached) and uses the schema it finds; an absent or untrusted extension ends the slice with Err and no chunk.
 	ExtSchema string
 	// Root is the oid of the root, for R3.
 	Root      uint32
@@ -112,6 +113,8 @@ type SliceResult struct {
 	Cursor   Cursor
 	Counters Counters
 	Outcome  Outcome
+	// Err is the error of a slice that did not start (ErrExtensionMissing, ErrExtensionUntrusted) or a failure that is not a chunk outcome.
+	Err error
 	// Detail names the statement that failed when it is not a chunk.
 	Detail string
 }
@@ -143,6 +146,14 @@ func Slice(ctx context.Context, q Querier, plan Plan, cur Cursor, p SliceParams)
 	res := SliceResult{Cursor: cur}
 	if cur.PlanSignature != plan.Signature {
 		res.Cursor = Cursor{PlanSignature: plan.Signature}
+	}
+	if p.ExtSchema == "" {
+		tr, err := VerifyTrust(ctx, q, false)
+		if err != nil {
+			res.Outcome, res.Err = OutFailed, err
+			return res
+		}
+		p.ExtSchema = tr.PrewarmSchema
 	}
 	start := p.now()
 	var asked int64

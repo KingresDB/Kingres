@@ -44,8 +44,10 @@ const (
 
 // Manager is the leader's membership logic.
 type Manager struct {
-	Svc     *cluster.Service
-	Ops     *ops.Ops
+	Svc *cluster.Service
+	Ops *ops.Ops
+	// Warmup answers the internal calls of Warm-up (phase 20); nil answers 501 not_available.
+	Warmup  WarmupServer
 	Peers   *peers.Directory
 	Client  *peerclient.Client
 	Leaders *leader.Resolver
