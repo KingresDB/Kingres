@@ -73,6 +73,9 @@ type Spec struct {
 	// Confirm, when set, is the phrase of the question before a destroying call
 	// ("drop the database %s", filled with the first argument).
 	Confirm string
+	// Explain, when set, returns what is said before the question (with a terminal and without --yes): it may call the server (the plan of a going back, whose per-method
+	// loss text is printed before the operator confirms).
+	Explain func(c *Ctx, args []string, req Request) (string, error)
 	// Cols are the columns of a list or the rows of a detail view.
 	Cols []Col
 	// Items is the member that holds the list in the answer: "items" for a list answer.

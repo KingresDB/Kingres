@@ -42,7 +42,7 @@ const clone = useMutation({
   mutationFn: () =>
     endpoints.cloneDatabase(props.name, {
       name: newName.value,
-      mode: 'data',
+      mode: mode.value,
       acknowledgeClosure: acknowledged.value,
       expectedClosedSecondsMax: Math.ceil(result.value?.closure.estimatedSeconds ?? 0),
     }),
@@ -166,7 +166,7 @@ const minutes = (s: number): string =>
             </table>
           </TableWrap>
           <form
-            v-if="!refused && result.mode === 'data'"
+            v-if="!refused"
             class="stack"
             novalidate
             data-testid="clone-start"
@@ -185,6 +185,9 @@ const minutes = (s: number): string =>
               <input v-model="acknowledged" type="checkbox" data-testid="clone-ack" />
               The source is closed to every client on every server for about
               {{ minutes(result.closure.estimatedSeconds) }} while its files are copied.
+              <template v-if="mode === 'structure'"
+                >The copy is then emptied: the new database has the structure and no rows.</template
+              >
             </label>
             <div>
               <GateButton

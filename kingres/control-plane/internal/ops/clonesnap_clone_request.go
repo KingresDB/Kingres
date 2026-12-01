@@ -43,8 +43,8 @@ func (o *Ops) CloneDatabase(ctx context.Context, req clonesnap.CloneRequest, act
 	if !dbNameRE.MatchString(req.Name) || protectedDB[req.Name] || importdb.HasPrefix(req.Name) {
 		bad = append(bad, field("/name", "must be a database name that is not a protected name and does not start with a private prefix", "invalid"))
 	}
-	if req.Mode != clonesnap.ModeData {
-		bad = append(bad, field("/mode", "only data is accepted in this version", "invalid"))
+	if req.Mode != clonesnap.ModeData && req.Mode != clonesnap.ModeStructure {
+		bad = append(bad, field("/mode", "must be data or structure", "invalid"))
 	}
 	if req.Strategy == "" {
 		req.Strategy = "auto"

@@ -66,6 +66,8 @@ func (o *Ops) stepCloneKinds(ctx context.Context, c *pgx.Conn, req clonesnap.Ste
 		return o.stepProps(ctx, c, req)
 	case clonesnap.StepSwap:
 		return o.stepSwap(ctx, c, req)
+	case clonesnap.StepEmpty:
+		return o.stepEmpty(ctx, c, req)
 	}
 	return clonesnap.StepResult{}, fmt.Errorf("%w: unknown kind", ErrCloneStep)
 }

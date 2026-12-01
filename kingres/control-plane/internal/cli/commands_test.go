@@ -437,3 +437,42 @@ func TestGoldenOutputs(t *testing.T) {
 		})
 	}
 }
+
+// The question of a going back is preceded by the text of the chosen method and by what is lost, from the plan (design 13.5), and only when the operator is asked: with
+// --yes no plan is asked for (the plan makes every server write a few files).
+func TestGoBackSaysTheLossOfTheChosenMethodBeforeItAsks(t *testing.T) {
+	plan := `{"methods":[{"method":"swap","text":"snapshot 7 becomes the live database"},{"method":"copy","text":"a full copy of snapshot 7 becomes the live database"},{"method":"copyOpen","text":"the copy is made while the database stays in use"}],"lost":["Every write since the snapshot disappears."]}`
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request, body []byte) {
+		if strings.HasSuffix(r.URL.Path, "/go-back-plan") {
+			writeJSONBody(w, 200, plan)
+			return
+		}
+		writeJSONBody(w, 202, `{"id":5,"kind":"database.snapshot.revert","state":"queued"}`)
+	})
+	e := newEnv(t, f)
+	e.tty = true
+	e.stdin = "n\n"
+	code, _, errs := e.run("database", "snapshot", "go-back", "sales", "7", "--method", "copy-open")
+	if code != ExitCanceled {
+		t.Fatalf("declined: exit %d %q", code, errs)
+	}
+	for _, want := range []string{"Method copyOpen: the copy is made while the database stays in use", "Every write since the snapshot disappears", "Continue?"} {
+		if !strings.Contains(errs, want) {
+			t.Errorf("the output lacks %q:\n%s", want, errs)
+		}
+	}
+	if strings.Contains(errs, "snapshot 7 becomes the live database") {
+		t.Errorf("the text of another method is shown:\n%s", errs)
+	}
+	if f.count() != 1 || !strings.HasSuffix(f.last().Path, "/go-back-plan") {
+		t.Fatalf("only the plan may be asked for before the answer: %d requests, last %s", f.count(), f.last().Path)
+	}
+	// With --yes nothing but the going back is sent.
+	e.tty = false
+	e.stdin = ""
+	f2 := newFake(t, nil)
+	e2 := newEnv(t, f2)
+	if code, _, errs := e2.run("database", "snapshot", "go-back", "sales", "7", "--method", "swap", "--yes"); code != ExitOK || f2.count() != 1 {
+		t.Fatalf("--yes: exit %d requests %d %q", code, f2.count(), errs)
+	}
+}

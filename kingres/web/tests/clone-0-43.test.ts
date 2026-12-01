@@ -3,7 +3,7 @@
 //
 // cloneDatabase (contract 0.43.0, phase 23) against the mock API and the Clone tab: the part must be on, the closure acknowledged, the name free and a name a client may
 // choose; the task has the twelve steps; the form of the tab starts it after a plan without a refusal.
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { endpoints } from '@/api/endpoints'
 import { auditActions, operations } from '@/api/operations.generated'
 import { screen, waitFor } from '@testing-library/vue'
@@ -82,5 +82,38 @@ describe('a closed database', () => {
     expect(d.closure).toMatchObject({ reason: 'clone', stage: 'copying' })
     const list = await endpoints.listDatabases()
     expect(list.items.find((x) => x.name === 'shop')?.closure).toBeTruthy()
+  })
+})
+
+describe('a structure-only clone', () => {
+  it('is accepted by the mock API and any other mode is refused', async () => {
+    await renderApp('/dashboard')
+    await enable()
+    const t = await endpoints.cloneDatabase('shop', { ...body, mode: 'structure' })
+    expect(t.kind).toBe('database.clone')
+    await expect(
+      endpoints.cloneDatabase('shop', { ...body, name: 'shop_two', mode: 'other' as never }),
+    ).rejects.toMatchObject({ code: 'validation_failed' })
+  })
+
+  it('is started from the Clone tab with the mode chosen there, and the tab says that the copy is emptied', async () => {
+    const user = userEvent.setup()
+    const spy = vi.spyOn(endpoints, 'cloneDatabase')
+    await renderApp('/databases/shop?tab=clone')
+    await enable()
+    await user.selectOptions(await screen.findByTestId('clone-mode'), 'structure')
+    await user.click(await screen.findByTestId('clone-plan-button'))
+    await screen.findByTestId('clone-start')
+    expect(screen.getByTestId('clone-start')).toHaveTextContent(/emptied/i)
+    await user.type(screen.getByTestId('clone-name'), 'shop_template')
+    await user.click(screen.getByTestId('clone-ack'))
+    const button = screen.getByTestId('clone-start-button')
+    await waitFor(() => expect(button).not.toHaveAttribute('aria-disabled', 'true'))
+    await user.click(button)
+    expect(await screen.findByTestId('clone-started')).toBeInTheDocument()
+    expect(spy).toHaveBeenCalledWith(
+      'shop',
+      expect.objectContaining({ mode: 'structure', name: 'shop_template' }),
+    )
   })
 })

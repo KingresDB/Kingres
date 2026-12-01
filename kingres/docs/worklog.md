@@ -7,6 +7,35 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-02 (branch p23-impl): phase 23, the leftovers of step 8 and step 10 (structure-only clone)
+
+Not landed (the branch waits for the release gate and for phase 22). Two commits: the leftovers of step 8, and build-order step 10 of design section 27 with the per-method loss text of the CLI. Choices 55 to 64 of the design.
+
+### What was done
+
+- **Leftovers of step 8**: the alerts `snapshotSpaceHigh` (per group, from one storage report, left as it is when a server cannot be asked) and `snapshotKeptStateOld` (a kept state older than 90 days, info); the sentence of `diskSpaceLow` that names the snapshots and kept states of the server, largest first (`monitor/diskkept.go`); the metrics of section 22 on the leader's `GET /metrics` (`ops/clonesnap_metrics.go`); `deleteRole` refuses a role that a snapshot still holds objects of and names the snapshot ids, and `role.drop` on a server says the same (`ops/clonesnap_roles.go`, `cluster.snapshotDependents`); "Orphan snapshots" (contract `listOrphanDatabaseSnapshots`, `GET /orphan-snapshots`, the reason `database_gone`, the console section on the Databases page, `kingres-cli database snapshot orphans`, the mock); the closing audit events of a clone, a snapshot and a going back and the `system` event of the expiry job (`ops/clonesnap_audit.go`, `Ops.AuditSystem` wired in `kingresd`). Contract counts moved together: 212 operations, 168 paths (`httpapi/contract_test.go`, `control-plane/README.md` twice, `api/README.md`, `web/tests/contract-0-4.test.ts`, `ledger-0-11.test.ts`, `kind-labels.test.ts` for 55 alert kinds); generated Go and web types regenerated; `check-contract.mjs` passes.
+- **Step 10**: `cloneDatabase` and the task accept `mode: structure`. The new internal step `empty` (`ops/clonesnap_empty.go`, `clonesnap.StepEmpty`) reads the refusals on every group first, then in one transaction per group with routing off drops the leftover `kingres.orphan_*` and `kingres.kingres_old_*` tables, truncates every user table once with `RESTART IDENTITY`, restarts the sequences that no column owns and unlinks the large objects. It is the step N12 of "Make the copy new". The Clone tab and the mock offer the mode; `kingres-cli database clone --mode structure`.
+- **CLI**: `database snapshot go-back` prints the plan's text of the chosen method and what is lost before it asks (terminal, no `--yes`).
+
+### How it was verified
+
+- Go on the Windows host: `./internal/monitor`, `./internal/cluster`, `./internal/clonesnap`, `./internal/internalapi`, `./internal/cli`, `./internal/httpapi`, `./internal/contract`, `./internal/api`, `./internal/task`, `./internal/ops` (unit tests), `./cmd/kingresd`; `go build ./...`, `gofmt` clean.
+- PostgreSQL-backed, **PG18 and PG19** (private installs, ports 58000 and 58100 ranges): `TestIntegrationSnapshotSpaceAndKeptStateAlerts`, `TestIntegrationCloneSnapshotMetrics`, `TestIntegrationRoleHeldBySnapshot`, `TestIntegrationSnapshotAuditEnd`, `TestIntegrationCloneStructureOnly` (no row in any table or partition, no large object, identity, serial and loose sequence start again, the view, function, trigger, partition and foreign key are there, the leftover copy of a move is gone, the source keeps its rows), `TestIntegrationCloneStructureRefusals` (a TRUNCATE trigger and a foreign table refuse it, nothing is left, the source is open); the data clone test still passes; the `monitor` package on both majors.
+- Web: `vue-tsc`, eslint and prettier clean; the full suite passed after the first commit (131 files, 2311 tests) and after the second (131 files, 2313 tests).
+- Mutants, all killed (PG18): the kept-state alert for any kind, the space alert cleared when a server could not be asked (two ways), the prefix filter of the role hold, the failure outcome of the audit event, no `TRUNCATE`, no `RESTART IDENTITY`, no refusal of a `TRUNCATE` trigger, no emptying in a structure clone, no drop of the leftover copy, no restart of the loose sequences, the method text of the CLI taken for every method. One mutant (the sequence filter that also takes owned sequences) is equivalent: restarting an owned sequence twice changes nothing.
+
+### Still open
+
+- **Cluster tests owed** (they wait for the coordinator): T14 on a real cluster (one `TRUNCATE` with routing off leaves every group empty and the catalog intact, `RESTART IDENTITY` on distributed tables on each node, a reference table empty on every node, user partitions kept, `check_cluster()` clean); the alert `snapshotSpaceHigh` and the metrics on a cluster with standbys; the others listed in the part of step 9 (T3 to T32, the real peer `/clone/step` call over certificates, the `kingres_shard` 0.10 to 0.11 update on a multi-node cluster). The emptying was tested on plain databases without the sharding extension: the GUC `kingres_shard.enable_routing` is set with `set_config`, which works for a name of an extension that is not loaded.
+- Phase 20's `giveWayKinds`, `ActiveFor` and `preloadHazardKinds` additions wait for the merge of phase 20: `database.snapshot.revert` (a closing kind), and the kinds of the earlier steps.
+- The alert `cloneOverDeadline` of design section 22 is not built (it is not in the step 8 list; it needs the closure watch to report past 80 percent of `maxClosedSeconds`).
+- Steps 11 to 16 of the build order: clone from a snapshot (11), table snapshots (12), table going back (13), partitioned and columnar tables (14), documentation (15), the release gate (16). Also the reconcile of the table snapshots of a database after a going back and the filtering of `kingres_snapshot` from the table lists (with 12).
+
+### Core patches
+
+None.
+
+---
 ## 2026-12-02 (branch p23-impl): phase 23, step 9: going back to a snapshot of a database (swap, copy, copyOpen)
 
 Not landed (the branch waits for the release gate and for phase 22). Build-order step 9 of design section 27 is built except what "Still open" lists; the cluster tests are owed.

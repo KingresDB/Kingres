@@ -89,6 +89,10 @@ const (
 	StepSwap = "swap"
 	// StepEndReaders ends the sessions on a standby that are bound to the database of the given oid: a rename replays on a standby without ending them (13.3 step 8).
 	StepEndReaders = "endstandby"
+	// StepEmpty empties a private clone (11.3): with Check it only reads what refuses a structure-only clone (a foreign table, a table with an enabled TRUNCATE trigger); without it, in one
+	// transaction with routing off, it drops the leftover copies of moves, truncates every user table once with RESTART IDENTITY, restarts the sequences no column owns and removes
+	// the large objects. Only on a database that carries the marker of a clone.
+	StepEmpty = "empty"
 )
 
 // The strategies and file copy methods of StepCopy, and the two directions of StepRename.
@@ -103,7 +107,7 @@ const (
 
 // StepKinds are the kinds of the closure engine; ReadOnlyStep are those that need no fence header (they change nothing).
 var (
-	StepKinds    = []string{StepInspect, StepStamps, StepDoor, StepQuiet, StepEnd, StepOpen, StepCopy, StepCancelCopy, StepDropPrivate, StepRename, StepCatalog, StepProps, StepSwap, StepEndReaders}
+	StepKinds    = []string{StepInspect, StepStamps, StepDoor, StepQuiet, StepEnd, StepOpen, StepCopy, StepCancelCopy, StepDropPrivate, StepRename, StepCatalog, StepProps, StepSwap, StepEndReaders, StepEmpty}
 	readOnlyStep = map[string]bool{StepInspect: true, StepStamps: true, StepCatalog: true}
 )
 
@@ -159,6 +163,8 @@ type StepParams struct {
 	ReaderGroup int32 `json:"readerGroup,omitempty"`
 	// Props are those of StepProps.
 	Props *Props `json:"props,omitempty"`
+	// Check asks StepEmpty to read the refusals and change nothing.
+	Check bool `json:"check,omitempty"`
 }
 
 // Grant is one privilege of the ACL of a database (7.2): a role (empty: PUBLIC) and the privileges it holds.
@@ -246,6 +252,9 @@ type StepResult struct {
 	Cancelled int `json:"cancelled,omitempty"`
 	// Renamed says that StepRename or StepDropPrivate changed something; false is "it was done already".
 	Renamed bool `json:"renamed,omitempty"`
+	// Refusals and Emptied are what StepEmpty found and did.
+	Refusals []EmptyRefusal `json:"refusals,omitempty"`
+	Emptied  *EmptyReport   `json:"emptied,omitempty"`
 }
 
 // CatalogNode is a row of kingres.node as the checks of the catalog read it.
@@ -437,4 +446,30 @@ func CopyMayStart(round map[int32]StepResult) (ok bool, notQuiet map[int32][]str
 		}
 	}
 	return len(notQuiet) == 0, notQuiet
+}
+
+// The codes of the refusals of StepEmpty.
+const (
+	// EmptyTruncateTrigger is a user table with an enabled TRUNCATE trigger (code of the owner of the table that the service role would run).
+	EmptyTruncateTrigger = "truncate_trigger_present"
+	// EmptyForeignTable is a user table that is a foreign table: it cannot be emptied by the clone.
+	EmptyForeignTable = "foreign_table"
+)
+
+// EmptyRefusal is a table that keeps a structure-only clone from being made.
+type EmptyRefusal struct {
+	Code  string `json:"code"`
+	Table string `json:"table"`
+}
+
+// EmptyReport is what StepEmpty did on one group.
+type EmptyReport struct {
+	// Tables is the number of tables named in the one TRUNCATE, Dropped the leftover copies of moves that were dropped, Sequences the sequences restarted, LargeObjects the
+	// large objects removed.
+	Tables       int `json:"tables"`
+	Dropped      int `json:"dropped"`
+	Sequences    int `json:"sequences"`
+	LargeObjects int `json:"largeObjects"`
+	// Left names the tables of extensions other than the sharding extension that estimate to hold rows and were left as they are (the run history of an extension).
+	Left []string `json:"left,omitempty"`
 }

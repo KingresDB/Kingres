@@ -123,6 +123,15 @@ func (s Spec) Command() *Command {
 			setPath(req.Body.(map[string]any), sc.Body, v)
 		}
 		if s.Confirm != "" {
+			if s.Explain != nil && !c.G.Yes && c.App.terminal() {
+				text, err := s.Explain(c, args, req)
+				if err != nil {
+					return err
+				}
+				if text != "" {
+					fmt.Fprintln(c.App.Stderr, text)
+				}
+			}
 			if err := c.confirm(confirmText(s.Confirm, args)); err != nil {
 				return err
 			}

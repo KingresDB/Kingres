@@ -1221,7 +1221,7 @@ export interface paths {
          * Clone a database (with its data)
          * @description Added in 0.43.0 (phase 23). Makes a new database that is a copy of this one, by copying the files of the database on every group (`CREATE DATABASE ... TEMPLATE`). **The source is closed to every client on every server while the files are copied**: an ordinary role is refused with "too many connections" and the open sessions are ended. The closed time is shown by `getDatabaseClonePlan`; the request must confirm it with `acknowledgeClosure: true` and `expectedClosedSecondsMax` (the number of the plan). A plan that is now more than twice that number is refused with 409 `plan_changed`.
          *     Starts the task `database.clone` (subject type `database`, id the new name). The clone gets a new cluster secret, its policies of time partitioning are switched off, and what a clone carries and leaves out is listed by the plan. A database with the ledger extension is refused (409 `ledger_in_use`).
-         *     403 `clone_snapshot_disabled` while `clone.enabled` is off; 403 `forbidden` when the signed-in role could not make the copy itself (it must be a superuser, or be able to act as the owner of the source and have `CREATEDB`). 404 when the source does not exist. 409 `already_exists`, `operation_in_progress`, `source_busy`, `database_closed`, and the refusals of the plan (`insufficient_disk`, `servers_mixed_versions`, `shared_blocks_required`, `in_doubt_transactions`, `ledger_in_use`, `standby_replay_too_long`, `tablespace_in_use`). Only `mode: data` is accepted in this revision. Needs `kingres_admin`.
+         *     403 `clone_snapshot_disabled` while `clone.enabled` is off; 403 `forbidden` when the signed-in role could not make the copy itself (it must be a superuser, or be able to act as the owner of the source and have `CREATEDB`). 404 when the source does not exist. 409 `already_exists`, `operation_in_progress`, `source_busy`, `database_closed`, and the refusals of the plan (`insufficient_disk`, `servers_mixed_versions`, `shared_blocks_required`, `in_doubt_transactions`, `ledger_in_use`, `standby_replay_too_long`, `tablespace_in_use`). `mode: structure` makes a template: the copy is emptied before it is opened, and 409 `truncate_trigger_present` refuses a database that has a user table with an enabled `TRUNCATE` trigger (422 for a foreign table). Needs `kingres_admin`.
          */
         post: operations["cloneDatabase"];
         delete?: never;
@@ -8693,11 +8693,11 @@ export interface components {
             /** @description The name of the new database. It must not start with `kingres_import_`, `kingres_clone_`, `kingres_snap_` or `kingres_transfer_`. */
             name: string;
             /**
-             * @description Only `data` in this revision.
+             * @description `data` copies the database with its rows. `structure` makes the same copy and then empties it on every group (one TRUNCATE of every user table with routing off, the leftover copies of moves dropped, the sequences restarted, the large objects removed): the new database has the tables, their distribution and partitions, the functions, triggers, views, policies, extensions and grants, and no rows. The source is closed for the same time as for a data clone, and it must not be larger than `clone.templateMaxBytes`.
              * @default data
              * @enum {string}
              */
-            mode?: "data";
+            mode?: "data" | "structure";
             /** @description The owner of the clone (default the signed-in role). It must exist, and the signed-in role must be able to act as it. */
             owner?: string;
             /**

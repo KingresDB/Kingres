@@ -146,8 +146,8 @@ func (o *Ops) cloneStepCheck(ctx context.Context, env *task.Env) error {
 	if err != nil {
 		return err
 	}
-	if in.Mode != clonesnap.ModeData {
-		return closureErr(problem.Unprocessable, false, "only a clone with data is built in this version")
+	if in.Mode != clonesnap.ModeData && in.Mode != clonesnap.ModeStructure {
+		return closureErr(problem.ValidationFailed, false, "the mode of the clone is not data or structure")
 	}
 	s, err := o.CloneSnapshotSettings(ctx)
 	if err != nil {
@@ -492,6 +492,11 @@ func (o *Ops) cloneStepMakeNew(ctx context.Context, env *task.Env) error {
 		return err
 	}
 	say("N9 properties")
+	if in.Mode == clonesnap.ModeStructure {
+		if err := o.emptyClone(ctx, net, groups, priv, say); err != nil {
+			return err
+		}
+	}
 	// N11: the catalog of the private database against the system database, and the cluster check (R27).
 	if err := o.checkImportCatalog(ctx, priv); err != nil {
 		return err
