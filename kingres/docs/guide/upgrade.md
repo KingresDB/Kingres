@@ -79,11 +79,11 @@ The steps above are what the console does for you, one server at a time, with th
 | Ask GitHub for a newer release now (shows the address of the cluster to GitHub) | `kingres-cli upgrade check` |
 | Settings of the check (all three are given) | `kingres-cli upgrade settings show`, `upgrade settings set --check-enabled --check-interval 24h --fetch-enabled=false` |
 | Fetch a release and have every server verify its files (installs nothing) | `kingres-cli upgrade release fetch VERSION`; `upgrade release list` |
-| Or upload the files (a cluster with no way to GitHub) | `kingres-cli upgrade upload ...` |
+| Or upload the files (a cluster with no way to GitHub) | `kingres-cli upgrade upload add FILE...` (also `upgrade upload show`, `upgrade upload delete`) |
 | The checks, P1 to P14, with the expected pause of every group | `kingres-cli upgrade preflight VERSION` |
 | Start | `kingres-cli upgrade start VERSION --confirm VERSION --confirm-backup [--accept-outage GROUPS]` |
 | Follow, pause, resume, cancel | `upgrade show TASK`, `upgrade pause TASK`, `upgrade resume TASK`, `upgrade cancel TASK --confirm VERSION` |
-| Keys | `upgrade key list`, `upgrade key add KEY [--endorsement FILE]`, `upgrade key retire FINGERPRINT --statement FILE` |
+| Keys | `upgrade key list`, `upgrade key add --key-string KEY [--endorsement-file FILE]`, `upgrade key retire FINGERPRINT --statement-file FILE` |
 | After a stop | `upgrade state clear [--force ...]`, `upgrade state restore-primaries` |
 
 **What the run does, in order.** The preflight again; every server receives and verifies its files; a restore point (a WAL marker, not a backup); the routing settings that refuse bulk writes are switched off; then, one server at a time with the manager leader last, the install and a wait until the server is back (instances running, standbys in sync, leases held, its kingresd at the new version); the migration of the system database; the extensions in every database; the routing settings back; the preferred primaries; the final check; the clean-up. The state of the cluster is `mixed` from the first install until the final check clears it. While it is `mixed`, rebalance, table operations, export and import, adding or removing servers, preload and extension changes and a configuration change that needs a restart are refused with `cluster_upgrade_in_progress`; an automatic or manual failover is not.
@@ -104,7 +104,7 @@ The steps above are what the console does for you, one server at a time, with th
 
 After the migration the run is past the point of no return: a failure there pauses the task, it does not end or undo it, and a cancel only records a note. Before the first install a cancel ends the run and puts the routing settings back. A run that stopped with some servers installed is finished by starting a new run to the same target: the servers that already run it are left out.
 
-**A server that never returns.** Remove it with `server remove` (allowed while the state is `mixed`), then the final check or `upgrade state clear --force --confirm VERSION --servers HOST` clears the state; the forced form requires every other server to be at the target.
+**A server that never returns.** Remove it with `server remove` (allowed while the state is `mixed`), then the final check or `upgrade state clear --force --confirm VERSION --server HOST` clears the state; the forced form requires every other server to be at the target.
 
 **Keys.** The run installs only files whose signed sums a trusted key signed. The project key is shipped in the package. A new key is added with an endorsement signed by a trusted key (`kingres-release-tool endorse`), or without one, and then it stays pending until root adds it on each server. A key is not retired while a run goes on.
 
