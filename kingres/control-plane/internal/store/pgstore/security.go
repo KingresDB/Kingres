@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/store"
@@ -19,7 +20,6 @@ import (
 // cluster roles and the predefined pg_* roles are not listed as accounts.
 const roleSQL = `
 SELECT r.rolname, r.rolcanlogin, r.rolsuper, r.rolcreatedb, r.rolcreaterole, r.rolconnlimit, NULLIF(r.rolvaliduntil, 'infinity'::timestamptz),
-  (r.rolcanlogin AND EXISTS (SELECT 1 FROM pg_catalog.pg_authid x WHERE x.oid = r.oid AND x.rolpassword IS NULL)),
   coalesce((SELECT array_agg(g.rolname ORDER BY g.rolname) FROM pg_auth_members m
             JOIN pg_roles g ON g.oid = m.roleid
             WHERE m.member = r.oid AND m.inherit_option
@@ -67,7 +67,7 @@ func (s *Store) readRoles(ctx context.Context, f store.RoleFilter, name, after s
 		var role api.Role
 		var until *time.Time
 		err := r.Scan(&role.Name, &role.CanLogin, &role.IsSuperuser, &role.CanCreateDatabase,
-			&role.CanCreateRole, &role.ConnectionLimit, &until, &role.ExternalAuth, &role.MemberOf, &role.ClusterRoles)
+			&role.CanCreateRole, &role.ConnectionLimit, &until, &role.MemberOf, &role.ClusterRoles)
 		if until != nil {
 			u := until.UTC()
 			// PostgreSQL reports "infinity" as a far-future timestamp.
@@ -83,7 +83,46 @@ func (s *Store) readRoles(ctx context.Context, f store.RoleFilter, name, after s
 		}
 		return role, err
 	})
+	if err == nil {
+		s.markExternalAuth(ctx, p, out)
+	}
 	return out, s.wrap("reading roles", err)
+}
+
+// externalAuthSQL lists the roles that can log in and have no password verifier. pg_authid is readable by a superuser only (pg_roles always shows the
+// password as asterisks), and the connection of kingresd is the service role, which is one; the answer is the names, never a verifier.
+const externalAuthSQL = `SELECT rolname FROM pg_catalog.pg_authid WHERE rolcanlogin AND rolpassword IS NULL AND rolname = ANY($1::text[])`
+
+// markExternalAuth sets ExternalAuth on the roles of the page. A connection that may not read pg_authid (a store opened with another role, as the tests do)
+// gives no answer, and then no role is marked: the flag is information for the console and never grants anything.
+func (s *Store) markExternalAuth(ctx context.Context, p *pgxpool.Pool, roles []api.Role) {
+	names := make([]string, 0, len(roles))
+	for _, r := range roles {
+		if r.CanLogin {
+			names = append(names, r.Name)
+		}
+	}
+	if len(names) == 0 {
+		return
+	}
+	rows, err := p.Query(ctx, externalAuthSQL, names)
+	if err != nil {
+		return
+	}
+	ext := map[string]bool{}
+	for rows.Next() {
+		var n string
+		if rows.Scan(&n) == nil {
+			ext[n] = true
+		}
+	}
+	rows.Close()
+	if rows.Err() != nil {
+		return
+	}
+	for i := range roles {
+		roles[i].ExternalAuth = ext[roles[i].Name]
+	}
 }
 
 // Roles implements store.Store.
