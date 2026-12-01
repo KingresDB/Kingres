@@ -42,6 +42,19 @@ func newUpgradeRig(t *testing.T, n int, spec upgradetest.Spec) *upgradeRig {
 // newUpgradeRigWith is newUpgradeRig that puts the release in the store and its record in the repository only when withRelease says so (the upload test brings it through the
 // REST operations); the key that signed it is trusted in both cases.
 func newUpgradeRigWith(t *testing.T, n int, spec upgradetest.Spec, withRelease bool) *upgradeRig {
+	return newUpgradeRigOpts(t, n, spec, withRelease, rigOpts{})
+}
+
+// rigOpts are the options of a rig that most tests do not need: standbys gives every group a synchronous streaming standby (the cluster of the tests of the failovers); before runs
+// on the leader after the cluster is made and before the release is built (a test makes its databases there); ext maps an extension to the version that the release has of it
+// (merged over the versions that are installed in any database).
+type rigOpts struct {
+	standbys bool
+	before   func(t *testing.T, c *clustertest.Cluster)
+	ext      map[string]string
+}
+
+func newUpgradeRigOpts(t *testing.T, n int, spec upgradetest.Spec, withRelease bool, o rigOpts) *upgradeRig {
 	t.Helper()
 	stub := os.Getenv("KINGRES_UPGRADE_STUB")
 	if !clustertest.Available() {
@@ -55,7 +68,16 @@ func newUpgradeRigWith(t *testing.T, n int, spec upgradetest.Spec, withRelease b
 		t.Fatal(err)
 	}
 	t.Setenv("KINGRES_TEST_UPGRADE_SOCKET_DIR", sockDir)
-	c := clustertest.Form(t, n)
+	var c *clustertest.Cluster
+	if o.standbys {
+		c = clustertest.FormWithExtra(t, n, standbyArgs, nil)
+		waitStandbys(t, c, 1)
+	} else {
+		c = clustertest.Form(t, n)
+	}
+	if o.before != nil {
+		o.before(t, c)
+	}
 	r := &upgradeRig{c: c, helpers: map[string]*upgradetest.Helper{}}
 	var ver int
 	if err := c.Leader().ServicePG("postgres").QueryRow(context.Background(), "SELECT current_setting('server_version_num')::int / 10000").Scan(&ver); err != nil {
@@ -79,18 +101,36 @@ func newUpgradeRigWith(t *testing.T, n int, spec upgradetest.Spec, withRelease b
 	}
 	if spec.Extensions == nil {
 		spec.Extensions = map[string]string{}
-		rows, err := c.Leader().ServicePG("kingres_system").Query(context.Background(), `SELECT extname::text, extversion::text FROM pg_extension WHERE extname LIKE 'kingres_%'`)
+		dbs := []string{"kingres_system"}
+		drows, err := c.Leader().ServicePG("postgres").Query(context.Background(), `SELECT datname::text FROM pg_database WHERE datallowconn AND NOT datistemplate AND datname NOT IN ('postgres', 'kingres_system')`)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for rows.Next() {
-			var n, v string
-			if err := rows.Scan(&n, &v); err != nil {
+		for drows.Next() {
+			var d string
+			if err := drows.Scan(&d); err != nil {
 				t.Fatal(err)
 			}
-			spec.Extensions[n] = v
+			dbs = append(dbs, d)
 		}
-		rows.Close()
+		drows.Close()
+		for _, d := range dbs {
+			rows, err := c.Leader().ServicePG(d).Query(context.Background(), `SELECT extname::text, extversion::text FROM pg_extension WHERE extname LIKE 'kingres_%'`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for rows.Next() {
+				var n, v string
+				if err := rows.Scan(&n, &v); err != nil {
+					t.Fatal(err)
+				}
+				spec.Extensions[n] = v
+			}
+			rows.Close()
+		}
+		for k, v := range o.ext {
+			spec.Extensions[k] = v
+		}
 	}
 	if r.rel, err = upgradetest.NewRelease(spec); err != nil {
 		t.Fatal(err)

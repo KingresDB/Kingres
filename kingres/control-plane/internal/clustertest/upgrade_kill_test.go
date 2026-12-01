@@ -190,54 +190,6 @@ func extensionUpdate(t *testing.T, ext string, failing bool) (newVersion string,
 	return newVersion, apply, func() { _ = os.WriteFile(script, []byte("SELECT 1;\n"), 0o644) }
 }
 
-// Test 14: an extension update that fails. The release has a new version of kingres_shard with an update path whose script fails: the preflight passes (the path exists), the run
-// reaches the step of the extensions after every server was installed, the step fails and says which extension, and the state stays mixed. With the script mended, a resume or
-// a new run of the same target ends it.
-func TestUpgradeAnExtensionUpdateThatFailsStopsAtTheStepAndSaysWhich(t *testing.T) {
-	t.Skip("PENDING FIXTURE: a user database (the only place the extension step updates) makes P6 block (check_cluster() cannot run in a database that is not sharded) and, when sharded, its groups need synchronous standbys that this rig does not have; the next round builds the rig with standbys")
-	ver, apply, fix := extensionUpdate(t, "kingres_shard", true)
-	r := newUpgradeRig(t, 3, upgradetest.Spec{Extensions: map[string]string{"kingres_shard": ver}})
-	bodyDB := r.c.Leader().Expect(202, "POST", "/databases", map[string]any{"name": "app"})
-	r.c.Leader().WaitTaskDone(clustertest.TaskID(bodyDB), 4*time.Minute)
-	if _, err := r.c.Leader().ServicePG("app").Exec(context.Background(), `CREATE EXTENSION kingres_shard`); err != nil {
-		t.Fatal(err)
-	}
-	apply() // after the cluster was made: its own set-up installs the extension at the default version
-	leader := r.c.Leader()
-	r.fetched(t)
-	if checks, _ := r.preflight(t); checks["P7"].Status == "blocked" {
-		t.Fatalf("P7 with an update path: %+v", checks["P7"])
-	}
-	id := r.startRun(t)
-	tb := r.waitRun(t, id, 12*time.Minute)
-	t.Logf("with a failing update script: %v %v (%v)", tb["state"], tb["error"], tb["detail"])
-	if tb["state"] == "done" {
-		t.Fatalf("the run ended done with a failing update script")
-	}
-	if !strings.Contains(fmt.Sprint(tb["error"])+fmt.Sprint(tb["detail"]), "kingres_shard") {
-		t.Errorf("the failure does not name the extension: %v", tb["error"])
-	}
-	steps := stepStatesByName(tb)
-	t.Logf("steps: install of the leader %v, extensions %q", steps["Install on server "+leader.Host], steps[clusterupgrade.StepExtensions])
-	_, status := leader.Do("GET", "/upgrade", nil, nil)
-	t.Logf("the state: %v", status["state"])
-	fix()
-	if tb["state"] == "paused" {
-		leader.Expect(200, "POST", fmt.Sprintf("/upgrade/runs/%v/resume", id), nil)
-		tb = r.waitRun(t, id, 8*time.Minute)
-	} else {
-		code, body := leader.Do("POST", "/upgrade/runs", map[string]any{"version": r.rel.Spec.Version, "confirm": r.rel.Spec.Version, "confirmBackup": true, "acceptOutageGroups": []int{0, 1, 2}}, nil)
-		t.Logf("a new run to the same target after the script was mended: %d %v %v", code, body["code"], body["detail"])
-		if code == 202 {
-			tb = r.waitRun(t, clustertest.TaskID(body), 8*time.Minute)
-		}
-	}
-	t.Logf("after the script was mended: %v %v", tb["state"], tb["error"])
-	if tb["state"] != "done" {
-		t.Errorf("the extension step cannot be finished after the script was mended: %v %v", tb["state"], tb["error"])
-	}
-}
-
 // Test 16: the routing settings while a run is in progress. The run is held after the routing settings were switched off; a bulk INSERT ... SELECT into a distributed table is
 // refused, a single row with a constant key is not; when the run ends the bulk insert works again.
 func TestUpgradeBulkWritesAreRefusedWhileTheRoutingSettingsAreOff(t *testing.T) {
