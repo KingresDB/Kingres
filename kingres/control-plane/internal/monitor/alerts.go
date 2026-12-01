@@ -189,7 +189,8 @@ var titles = map[string]string{
 	"groupWithoutSynchronousStandby": "A shard group runs without a synchronous standby", "groupUnderReplicated": "A shard group has too few standbys", "clockDifference": "A server's clock is off", "transferStagingLow": "The staging area of the data transfer is nearly full",
 	"extensionSchemaUntrusted": "The schema of a KingresDB extension cannot be trusted", "extensionSkipped": "An extension was not installed in a database on a server",
 	"oldPrimaryNotStopped": "An old primary could not be stopped", "oldPrimaryRunning": "An old primary is running", "oldPrimaryNotRebuilt": "An old primary has not been turned into a standby",
-	// Phase 8, atomic visibility (contract 0.36.0, not released); raised by internal/atomicvis, which keeps the same list.
+	"ledgerPublicationAltered": "The published ledger was altered", "ledgerPublicationBehind": "The ledger publication is behind the database", "ledgerPublicationUnreadable": "The audit of the ledger publication cannot read it",
+	// Phase 8, atomic visibility (contract 0.81.0, not released); raised by internal/atomicvis, which keeps the same list.
 	"dtxMemberBacklog": "The evidence table of distributed transactions is growing", "atomicVisibilityWaitHigh": "Reads wait long for distributed transactions",
 	"inDoubtDecidedTransaction": "A decided distributed transaction is not complete everywhere", "atomicVisibilityErrorsHigh": "Atomic visibility fails many statements",
 	"atomicVisibilityGroupNotReady": "Atomic visibility cannot read a group", "dtxWindowOverrun": "A prepare phase was longer than dtx_window",

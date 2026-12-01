@@ -83,6 +83,7 @@
 #include "utils/wait_classes.h"
 
 #include "catalog.h"
+#include "ext_manage.h"
 #include "forward_auth.h"
 #include "ha.h"
 #include "kingres_shard.h"
@@ -138,6 +139,7 @@ static void append_timezone_setting(StringInfo buf);
 static void append_dtx_label(StringInfo buf);
 static void remember_timezone(KsConn *kc);
 static void sync_timezone(KsConn *kc);
+static void sync_forwarded_settings(KsConn *kc);
 static void discard_connection(KsConn *kc);
 static void end_of_xact(void);
 static int64 control_time_left_ms(void);
@@ -453,11 +455,28 @@ note_stuck(const char *host, int port, int code, const char *msg)
 	MemoryContextSwitchTo(old);
 }
 
+bool		kingres_shard_hide_addresses = false;
+
+/* host:port, or the id of the node when the messages must not carry addresses (kingres_shard_hide_addresses); "a node" for one that has no id */
+static char *
+addr_text(const char *host, int port)
+{
+	if (kingres_shard_hide_addresses)
+	{
+		int			id = kingres_shard_conn_node_id(host, port);
+
+		return id > 0 ? psprintf("%d", id) : pstrdup("a node");
+	}
+	return psprintf("%s:%d", host, port);
+}
+
 static char *
 node_label(const char *host, int port)
 {
 	int			id = kingres_shard_conn_node_id(host, port);
 
+	if (id > 0 && kingres_shard_hide_addresses)
+		return psprintf("%d", id);
 	return id > 0 ? psprintf("%d (%s:%d)", id, host, port) : psprintf("%s:%d", host, port);
 }
 
@@ -470,6 +489,8 @@ node_label(const char *host, int port)
 static char *
 conn_label(KsConn *kc)
 {
+	if (kc->node_id > 0 && kingres_shard_hide_addresses)
+		return psprintf("%d", kc->node_id);
 	return kc->node_id > 0 ? psprintf("%d (%s:%d)", kc->node_id, kc->host, kc->port) :
 		psprintf("%s:%d", kc->host, kc->port);
 }
@@ -1022,6 +1043,7 @@ kingres_shard_get_conn(const char *host, int port, bool missing_ok,
 		kc->in_query = false;
 		kc->have_error = false;
 		kc->tz_applied[0] = '\0';
+		kc->fwd_applied[0] = '\0';
 		kc->wrote = false;
 		kc->prepared = false;
 		kc->sync_forced = false;
@@ -1104,8 +1126,8 @@ kingres_shard_get_conn(const char *host, int port, bool missing_ok,
 			}
 			ereport(ERROR,
 					(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
-					 errmsg("node %s:%d runs PostgreSQL %d, this node runs PostgreSQL %d",
-							host, port, theirs, KS_SERVER_MAJOR),
+					 errmsg("node %s runs PostgreSQL %d, this node runs PostgreSQL %d",
+							addr_text(host, port), theirs, KS_SERVER_MAJOR),
 					 errdetail("A cluster runs one major version of PostgreSQL, and a statement that needs another node would run on two."),
 					 errhint("Upgrade every node of the cluster to the same major version; kingres.check_cluster() lists the nodes of another major.")));
 		}
@@ -1117,6 +1139,11 @@ kingres_shard_get_conn(const char *host, int port, bool missing_ok,
 					*errmsg_out = err;
 				return NULL;
 			}
+			if (kingres_shard_hide_addresses)
+				ereport(ERROR,
+						(errcode(ERRCODE_SQLCLIENT_UNABLE_TO_ESTABLISH_SQLCONNECTION),
+						 errmsg("could not connect to node %s", node_label(host, port)),
+						 errdetail_log("%s", err)));
 			ereport(ERROR,
 					(errcode(ERRCODE_SQLCLIENT_UNABLE_TO_ESTABLISH_SQLCONNECTION),
 					 errmsg("could not connect to node %s:%d", host, port),
@@ -1167,6 +1194,7 @@ discard_connection(KsConn *kc)
 	kc->xact_depth = 0;
 	kc->nstatements = 0;
 	kc->tz_applied[0] = '\0';
+	kc->fwd_applied[0] = '\0';
 	kc->in_query = false;
 	kc->have_error = false;
 	kc->wrote = false;
@@ -1207,6 +1235,7 @@ kingres_shard_forget_xact(KsConn *kc)
 	kc->xact_depth = 0;
 	kc->nstatements = 0;
 	kc->tz_applied[0] = '\0';
+	kc->fwd_applied[0] = '\0';
 	kc->wrote = false;
 	kc->wrote_user = false;
 	kc->control_work = false;
@@ -1463,6 +1492,7 @@ kingres_shard_begin_xact(KsConn *kc)
 						 kc->sync_forced ? "RESET synchronous_commit; " : "",
 						 KS_FIXED_SETTINGS_SQL);
 		kc->tz_applied[0] = '\0';
+		kc->fwd_applied[0] = '\0';
 		append_timezone_setting(&sql);
 		append_dtx_label(&sql);
 		kingres_shard_append_term_claim(&sql);
@@ -1485,6 +1515,7 @@ kingres_shard_begin_xact(KsConn *kc)
 
 	/* The local TimeZone may have changed since the last statement. */
 	sync_timezone(kc);
+	sync_forwarded_settings(kc);
 }
 
 /*
@@ -1560,6 +1591,48 @@ sync_timezone(KsConn *kc)
 	exec_internal(kc, sql.data);
 	pfree(sql.data);
 	remember_timezone(kc);
+}
+
+/*
+ * sync_forwarded_settings
+ *
+ * The settings that registry entries name in forwardedSettings (hnsw.ef_search, ivfflat.probes and the like: a recall setting changes what an index scan
+ * answers) are applied on the remote transaction the way TimeZone is: the value of the local session, with SET LOCAL, again when the local session
+ * changes it.  A setting that the local session does not have (its library is not loaded in this backend) is not sent, and nothing is sent when no registry
+ * entry forwards a setting.  Design, class B rule 5.
+ */
+static void
+sync_forwarded_settings(KsConn *kc)
+{
+	const List *names = kingres_shard_ext_forwarded_settings();
+	ListCell   *lc;
+	StringInfoData want;
+	StringInfoData sql;
+
+	if (names == NIL)
+		return;
+	initStringInfo(&want);
+	initStringInfo(&sql);
+	foreach(lc, names)
+	{
+		const char *name = (const char *) lfirst(lc);
+		const char *val = GetConfigOption(name, true, false);
+
+		if (val == NULL)
+			continue;
+		appendStringInfo(&want, "%s=%s\n", name, val);
+		appendStringInfo(&sql, "SET LOCAL %s = %s; ", name, quote_literal_cstr(val));
+	}
+	if (want.len > 0 && (want.len >= KS_FWD_LEN || strcmp(want.data, kc->fwd_applied) != 0))
+	{
+		exec_internal(kc, sql.data);
+		if (want.len < KS_FWD_LEN)
+			strlcpy(kc->fwd_applied, want.data, sizeof(kc->fwd_applied));
+		else
+			kc->fwd_applied[0] = '\0';
+	}
+	pfree(want.data);
+	pfree(sql.data);
 }
 
 /*
@@ -2462,9 +2535,9 @@ kingres_shard_report_error(KsConn *kc, PGresult *res, const char *sql)
 		strstr(primary, "function " KINGRES_SHARD_SCHEMA ".internal_") != NULL)
 		ereport(ERROR,
 				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
-				 errmsg("node %s:%d runs an older version of the kingres_shard SQL objects",
-						kc->host, kc->port),
-				 errdetail("%s", primary),
+				 errmsg("node %s runs an older version of the kingres_shard SQL objects",
+						addr_text(kc->host, kc->port)),
+				 kingres_shard_hide_addresses ? errdetail_log("%s", primary) : errdetail("%s", primary),
 				 errhint("Run ALTER EXTENSION kingres_shard UPDATE on that node; every node of a cluster must run the same version.")));
 
 	/*
@@ -2491,11 +2564,11 @@ kingres_shard_report_error(KsConn *kc, PGresult *res, const char *sql)
 			ereport(ERROR,
 					(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
 					 theirs ?
-					 errmsg("node %s:%d runs kingres_shard %s, this node runs %s", kc->host, kc->port,
+					 errmsg("node %s runs kingres_shard %s, this node runs %s", addr_text(kc->host, kc->port),
 							theirs, KINGRES_SHARD_EXT_VERSION) :
-					 errmsg("node %s:%d did not accept the session of this node, and its kingres_shard version could not be read",
-							kc->host, kc->port),
-					 errdetail("The node said: %s", primary),
+					 errmsg("node %s did not accept the session of this node, and its kingres_shard version could not be read",
+							addr_text(kc->host, kc->port)),
+					 kingres_shard_hide_addresses ? errdetail_log("The node said: %s", primary) : errdetail("The node said: %s", primary),
 					 errhint("Every node of a cluster must run the same version of kingres_shard; run ALTER EXTENSION kingres_shard UPDATE on the nodes that run an older one.")));
 	}
 
@@ -2507,17 +2580,17 @@ kingres_shard_report_error(KsConn *kc, PGresult *res, const char *sql)
 	 */
 	if (sqlstate == ERRCODE_LOCK_NOT_AVAILABLE && control_depth > 0)
 	{
-		int			id = kingres_shard_conn_node_id(kc->host, kc->port);
-
 		ereport(ERROR,
 				(errcode(sqlstate),
 				 errmsg("lock not available on node %s: the node did not get a lock within its lock timeout",
-						id > 0 ? psprintf("%d (%s:%d)", id, kc->host, kc->port) :
-						psprintf("%s:%d", kc->host, kc->port)),
+						kingres_shard_hide_addresses ? conn_label(kc) :
+						(kingres_shard_conn_node_id(kc->host, kc->port) > 0 ?
+						 psprintf("%d (%s:%d)", kingres_shard_conn_node_id(kc->host, kc->port), kc->host, kc->port) :
+						 psprintf("%s:%d", kc->host, kc->port))),
 				 errdetail("The node said: %s", primary),
 				 errhint("Another session on that node holds a lock that this call needs (see pg_locks there); repeat the call when it is gone."),
 				 context ? errcontext("%s", context) : 0,
-				 errcontext("remote node %s:%d", kc->host, kc->port)));
+				 errcontext("remote node %s", kingres_shard_hide_addresses ? conn_label(kc) : psprintf("%s:%d", kc->host, kc->port))));
 	}
 
 	ereport(ERROR,
@@ -2526,7 +2599,7 @@ kingres_shard_report_error(KsConn *kc, PGresult *res, const char *sql)
 			 detail ? errdetail_internal("%s", detail) : 0,
 			 hint ? errhint("%s", hint) : 0,
 			 context ? errcontext("%s", context) : 0,
-			 errcontext("remote node %s:%d", kc->host, kc->port)));
+			 errcontext("remote node %s", kingres_shard_hide_addresses ? conn_label(kc) : psprintf("%s:%d", kc->host, kc->port))));
 	(void) sql;
 }
 
@@ -2684,6 +2757,7 @@ reset_xact_state(KsConn *kc)
 	kc->sync_exempt = false;
 	kc->nstatements = 0;
 	kc->tz_applied[0] = '\0';
+	kc->fwd_applied[0] = '\0';
 	kc->wrote = false;
 	kc->wrote_user = false;
 	kc->control_work = false;
@@ -3576,6 +3650,7 @@ conn_subxact_callback(SubXactEvent event, SubTransactionId mySubid,
 
 			/* A SET LOCAL made after the savepoint is undone with it. */
 			kc->tz_applied[0] = '\0';
+			kc->fwd_applied[0] = '\0';
 
 			/*
 			 * An error ended the statement of this subtransaction while a
@@ -3673,10 +3748,12 @@ kingres_shard_exec_ddl(KsConn *kc, const char *stmt)
 									 7, NULL, params, true);
 	PQclear(res);
 	kc->tz_applied[0] = '\0';
+	kc->fwd_applied[0] = '\0';
 	res = kingres_shard_exec(kc, stmt);
 	PQclear(res);
 	exec_internal(kc, KS_FIXED_SETTINGS_SQL "SELECT 1");
 	kc->tz_applied[0] = '\0';
+	kc->fwd_applied[0] = '\0';
 	sync_timezone(kc);
 }
 

@@ -33,7 +33,11 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extregistry"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fault"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgerreport"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/scheduler"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlx"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/store"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
@@ -109,13 +113,49 @@ type Ops struct {
 	LedgerEpochStart    func(ctx context.Context, db string, group int32, kind, reason, actor string) error
 	// LedgerAudit is the check "publication" of a verification: the findings of the audit of the stored logs of a database (nil: not supported).
 	LedgerAudit func(ctx context.Context, db string) ([]string, error)
-	BundleDir   string
+	// LedgerAnchors is the check "anchors" of a verification: it verifies the anchors of a database (scope full or sinceLastVerified; sinceSize is the largest
+	// aggregate size that an earlier complete check covered) and returns the document with its evidence (nil: not supported). LedgerReports stores the result.
+	LedgerAnchors func(ctx context.Context, db, scope string, sinceSize int64, previous map[int64]int64) (api.LedgerAnchorsCheck, error)
+	// LedgerTerm returns the term of the scheduler of this server; the report of a check is written under it, so that a deposed leader writes nothing (nil: no guard).
+	LedgerTerm    func() (scheduler.Term, bool)
+	LedgerReports ledgerreport.Store
+	BundleDir     string
 	// Transfer configures the data transfer (contract 0.19.0); nil: this server does not offer it.
 	Transfer *TransferConfig
 	// DiskFree, when set, tells the free space of the disk of a server (the table lifecycle checks the destinations before it copies); nil skips the check.
 	DiskFree DiskFree
 	// Remote reads from another server (the extension versions of getApproximateAggregates); nil: the other servers show as unreachable.
 	Remote RemoteQuerier
+	// ExtRegistry is the extension registry (nil: the one compiled into kingresd). ExtAllowUnlisted is the escape hatch of the configuration file
+	// (extensions.allowUnlisted): an extension that the registry does not list is accepted as unsupported. It never overrides a refused entry or a lock.
+	// Fault is the fault-injection hook of the tests (nil: off).
+	Fault            *fault.Hook
+	ExtRegistry      *extregistry.Registry
+	ExtAllowUnlisted bool
+	// ExtTestHook is the library that the test hook of kingresd added to the registry (only a binary built for the tests has it); the cluster overview says so.
+	ExtTestHook string
+	// The seams of extension management (tests supply their own).
+	extReaderOverride extReader
+	// extQueryOverride replaces the one statement that the reader sends to a server (tests); digestCache keeps the digests of the files of the servers for a short time.
+	extQueryOverride          func(ctx context.Context, server, db, sql string) (string, error)
+	digestCache               sync.Map
+	extSemOnce                sync.Once
+	extSem                    chan struct{}
+	extDatabaseExistsOverride func(context.Context, string) error
+	preloadStoreOverride      preloadStore
+	preloadTopologyOverride   preloadTopology
+	// preloadFailoverOverride answers "is a failover or an instance restart unfinished?" for the tests of the preload restarts: the kind of the task, or "".
+	preloadFailoverOverride func(context.Context) (string, error)
+	preloadBackendOverride  preloadBackend
+	// preloadInstancesOverride answers "which instances does this server have?" and preloadStandbysOverride "which standby records are there?" (tests).
+	preloadInstancesOverride func(ctx context.Context, server string) ([]PreloadInstance, error)
+	preloadStandbysOverride  func(ctx context.Context) ([]preloadStandbyRec, error)
+	// preloadGrace counts the evaluations of the alert of an instance that runs another list than the record.
+	preloadGrace          preloadGrace
+	databaseNamesOverride func(context.Context) ([]string, error)
+	// storedConfigOverride answers storedConfig (the stored cluster-level values of the named parameters) for the tests.
+	storedConfigOverride func(ctx context.Context, names []string, allLevels bool) (map[string]string, error)
+	clusterExtOverride   clusterExt
 	// extBackendOverride replaces the local PostgreSQL side of the extension steps (tests).
 	extBackendOverride extBackend
 	// metrics counts the runs of time-partitioning policies (maintain.go).

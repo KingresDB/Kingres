@@ -11,7 +11,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/monitor"
 )
 
-// The alert kinds of atomic visibility (design 8; contract 0.36.0). All of them are about the cluster (subject "cluster|database:<name>|..."), raised by the keeper
+// The alert kinds of atomic visibility (design 8; contract 0.81.0). All of them are about the cluster (subject "cluster|database:<name>|..."), raised by the keeper
 // and cleared by it when the condition is gone. clockSkew of the design is not raised here: the wall clocks are not used for correctness, and the existing alert
 // clockDifference already says when they differ.
 const (
@@ -170,14 +170,11 @@ type settingsProblem struct {
 // settingsDiffer lists the primaries whose settings differ from what the cluster expects, one line each (the first reason of the node).
 func settingsDiffer(set Settings, st DBState, rs []reading) []settingsProblem {
 	var out []settingsProblem
-	version := commonVersion(rs)
 	for _, r := range rs {
 		if !r.ok() || !r.Node.Primary {
 			continue
 		}
 		switch {
-		case version == "":
-			out = append(out, settingsProblem{r.Node.GroupID, "The nodes do not report one version of kingres_shard."})
 		case r.St.Mode != st.Mode:
 			out = append(out, settingsProblem{r.Node.GroupID, fmt.Sprintf("%s runs the mode %q, the cluster is in %q.", r.Node, r.St.Mode, st.Mode)})
 		case r.St.Action != actionFor(st.Mode):

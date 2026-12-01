@@ -40,6 +40,12 @@ func nodeView(r reading, st DBState, set Settings) api.AtomicVisibilityNode {
 		return n
 	}
 	s := r.St
+	if len(s.Missing) > 0 {
+		// Nothing of the node's schema was read: the version is shown as the installed one, and what is missing is the detail.
+		n.Version = ptr(s.Version)
+		n.Detail = ptr("It lacks what atomic visibility needs: " + SummariseMissing(s.Missing) + ".")
+		return n
+	}
 	n.Version, n.Mode, n.Recording, n.Kill = ptr(s.Version), ptr(string(s.Mode)), ptr(s.Recording), ptr(s.Kill)
 	n.GroupReady, n.ReadySeconds = ptr(s.GroupReady), ptr(s.ReadyAge.Seconds())
 	n.ClusterReady = ptr(s.ClusterReady)
@@ -64,8 +70,8 @@ func blocking(st DBState, rs []reading, set Settings) *api.AtomicVisibilityBlock
 		switch {
 		case !r.ok():
 			return mk(r, "unreachable", r.Node.String()+" does not answer.")
-		case !VersionAtLeast(r.St.Version, MinVersion):
-			return mk(r, "unsupported", r.Node.String()+" has kingres_shard "+r.St.Version+"; atomic visibility needs "+MinVersion+".")
+		case len(r.St.Missing) > 0:
+			return mk(r, "unsupported", r.Node.String()+" lacks what atomic visibility needs: "+SummariseMissing(r.St.Missing)+".")
 		case !r.St.Recording:
 			return mk(r, "notRecording", r.Node.String()+" does not record distributed transactions for this database.")
 		case !r.St.GroupReady:
@@ -142,7 +148,7 @@ func (s *Service) Status(ctx context.Context, db string) (api.AtomicVisibility, 
 			pending[r.Node.Host] = true
 			continue
 		}
-		if !VersionAtLeast(r.St.Version, MinVersion) {
+		if r.Node.Primary && len(r.St.Missing) > 0 {
 			out.Supported = false
 		}
 		if r.St.Kill != kill.Active {

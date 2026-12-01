@@ -127,6 +127,8 @@ type Service struct {
 	rotLocks map[int64]*sync.Mutex
 	// credStaleSince is when the newer file of a target first could not be taken (see staleFailure).
 	credStaleSince map[int64]time.Time
+	// check holds the inputs of CheckAnchors (check.go).
+	check CheckSources
 }
 
 // New builds a Service.

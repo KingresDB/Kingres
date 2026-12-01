@@ -93,7 +93,7 @@ func newRig(t *testing.T, nodes ...Node) *rig {
 func (r *rig) steady(db string, mode Mode, readyAge time.Duration) {
 	r.t.Helper()
 	action := actionFor(mode)
-	hash := SettingsHash(MinVersion, mode.Recording(), r.set.DtxWindow, r.set.Slop, r.set.MemberRetention, action)
+	hash := SettingsHash(mode.Recording(), r.set.DtxWindow, r.set.Slop, r.set.MemberRetention, action)
 	if err := r.store.Put(context.Background(), DBState{Database: db, Mode: mode, Scope: ScopeAutocommit, ClusterReady: mode.Recording(), CatalogVersion: 1, ExpectedHash: hash}); err != nil {
 		r.t.Fatal(err)
 	}

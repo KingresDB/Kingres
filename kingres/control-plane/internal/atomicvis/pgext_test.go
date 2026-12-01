@@ -26,6 +26,7 @@ type sqlConn struct {
 	closed *int
 	row    []any   // the row QueryRow scans
 	rows   [][]any // the rows Query returns
+	d      *sqlDialer
 }
 
 type fakeRow struct{ vals []any }
@@ -93,6 +94,13 @@ func (c *sqlConn) note(sql string, args []any) {
 func jsonOf(v any) string { b, _ := json.Marshal(v); return string(b) }
 
 func (c *sqlConn) Query(_ context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if sql == sqlCapability {
+		// The look-up of the objects is not one of the statements of the seam: it is counted apart and answered from d.have (every object, unless a test removed some).
+		c.mu.Lock()
+		c.d.capChecks++
+		c.mu.Unlock()
+		return &fakeRows{rows: c.d.capabilityRows()}, nil
+	}
 	c.note(sql, args)
 	return &fakeRows{rows: c.rows}, nil
 }
@@ -118,13 +126,38 @@ type sqlDialer struct {
 	dials  []string
 	row    []any
 	rows   [][]any
+	// capChecks counts the look-ups of the objects; lacking names objects (as RequiredObjects spells them) the node does not have; wrongShape and noExecute name
+	// functions whose result text is another or that the service role may not execute.
+	capChecks  int
+	lacking    map[string]bool
+	wrongShape map[string]bool
+	noExecute  map[string]bool
+}
+
+// capabilityRows is what the node answers to sqlCapability: one row per required object, as present as the test says.
+func (d *sqlDialer) capabilityRows() [][]any {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var rows [][]any
+	for _, f := range requiredFunctions {
+		label := "function " + f.Identity
+		shape := f.Result
+		if d.wrongShape[label] {
+			shape = "TABLE(other text)"
+		}
+		rows = append(rows, []any{"function", f.Identity, !d.lacking[label], shape, !d.noExecute[label]})
+	}
+	for _, r := range requiredRelations {
+		rows = append(rows, []any{"table", r, !d.lacking["table "+r], "", true})
+	}
+	return rows
 }
 
 func (d *sqlDialer) Dial(_ context.Context, n Node, db string) (Conn, error) {
 	d.mu.Lock()
 	d.dials = append(d.dials, n.Host+"/"+db)
 	d.mu.Unlock()
-	return &sqlConn{mu: &d.mu, log: &d.log, closed: &d.closed, row: d.row, rows: d.rows}, nil
+	return &sqlConn{mu: &d.mu, log: &d.log, closed: &d.closed, row: d.row, rows: d.rows, d: d}, nil
 }
 
 var nodeX = Node{ID: 3, GroupID: 1, Host: "h2", Port: 5433, Primary: true}
@@ -224,26 +257,107 @@ func TestPGExtCallsNothingWhenTheSchemaIsNotTrusted(t *testing.T) {
 	}
 }
 
-// An absent extension or a version before 0.11 is not an error of Status: the version is reported and no call goes into the schema; every other method refuses.
-func TestPGExtOldOrAbsentExtension(t *testing.T) {
-	for _, ver := range []string{"", "0.10"} {
-		p, d := newPG(present(ver))
-		ctx := context.Background()
-		st, err := p.Status(ctx, nodeX, "shop")
-		if err != nil || st.Version != ver || st.Mode != "" {
-			t.Fatalf("%q: %+v %v", ver, st, err)
+// An absent extension is not an error of Status: the list of what is missing is reported and no call goes into the schema; every other method refuses with
+// ErrUnsupported. No look-up of the objects is made without an extension.
+func TestPGExtAbsentExtension(t *testing.T) {
+	p, d := newPG(present(""))
+	ctx := context.Background()
+	st, err := p.Status(ctx, nodeX, "shop")
+	if err != nil || st.Mode != "" || len(st.Missing) != 1 || st.Missing[0] != extensionAbsent {
+		t.Fatalf("%+v %v", st, err)
+	}
+	for i, e := range []error{p.SetMode(ctx, nodeX, "shop", ModeRecord, ScopeAutocommit), p.PushCluster(ctx, nodeX, "shop", ClusterState{}), p.SetKill(ctx, nodeX, true)} {
+		if !errors.Is(e, ErrUnsupported) {
+			t.Errorf("method %d: %v", i, e)
 		}
-		for i, e := range []error{p.SetMode(ctx, nodeX, "shop", ModeRecord, ScopeAutocommit), p.PushCluster(ctx, nodeX, "shop", ClusterState{}), p.SetKill(ctx, nodeX, true)} {
-			if !errors.Is(e, ErrUnsupported) {
-				t.Errorf("%q method %d: %v", ver, i, e)
+	}
+	if _, e := p.Metrics(ctx, nodeX, "shop"); !errors.Is(e, ErrUnsupported) {
+		t.Errorf("metrics: %v", e)
+	}
+	if len(d.log) != 0 || d.capChecks != 0 {
+		t.Fatalf("statements were sent: %v (%d look-ups)", d.log, d.capChecks)
+	}
+}
+
+// The gate is the objects, never the version: an extension at any version text is capable when every object is there, and an extension at the very version the
+// design once named is not when one is missing (owner decision R-INT-1).
+func TestPGExtGateIsTheObjectsNotTheVersion(t *testing.T) {
+	for _, ver := range []string{"0.10", "0.11", "0.12", "7.3.1", "next"} {
+		p, d := newPG(present(ver))
+		d.row = []any{ver, "off", "autocommit", false, false, "count", int64(1000), int64(500), int64(60000), "h", false, int64(0), "", false, "", int64(0), false, false, nil, nil, int64(0), nil, int64(0)}
+		st, err := p.Status(context.Background(), nodeX, "shop")
+		if err != nil || len(st.Missing) != 0 || st.Version != ver || st.Mode != ModeOff {
+			t.Fatalf("version %q with every object is capable: %+v %v", ver, st, err)
+		}
+		if err := p.SetKill(context.Background(), nodeX, true); err != nil {
+			t.Fatalf("version %q: %v", ver, err)
+		}
+	}
+	p, d := newPG(present("0.11"))
+	d.lacking = map[string]bool{"function kingres.av_set_kill(boolean)": true}
+	if err := p.SetKill(context.Background(), nodeX, true); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("version 0.11 without one function: %v", err)
+	}
+}
+
+// Every object of the list, taken away alone, makes the node not capable: Status names it, no method calls into the schema, and every connection is closed. A
+// function whose columns differ, or that the service role may not execute, counts as missing. This is the test that a check which accepts a node lacking one object fails.
+func TestPGExtEveryRequiredObjectCounts(t *testing.T) {
+	ctx := context.Background()
+	for _, obj := range RequiredObjects() {
+		for _, how := range []string{"lacking", "wrongShape", "noExecute"} {
+			if how != "lacking" && !strings.HasPrefix(obj, "function ") {
+				continue
+			}
+			if how == "wrongShape" && !strings.Contains(obj, "av_node_status") && !strings.Contains(obj, "av_metrics") && !strings.Contains(obj, "av_prepared") {
+				continue
+			}
+			p, d := newPG(present("0.11"))
+			m := map[string]bool{obj: true}
+			switch how {
+			case "lacking":
+				d.lacking = m
+			case "wrongShape":
+				d.wrongShape = m
+			default:
+				d.noExecute = m
+			}
+			st, err := p.Status(ctx, nodeX, "shop")
+			if err != nil || len(st.Missing) != 1 || !strings.HasPrefix(st.Missing[0], obj) || st.Mode != "" {
+				t.Fatalf("%s (%s): %+v %v", obj, how, st, err)
+			}
+			if _, err := p.Metrics(ctx, nodeX, "shop"); !errors.Is(err, ErrUnsupported) {
+				t.Fatalf("%s (%s): metrics %v", obj, how, err)
+			}
+			var me *MissingObjectsError
+			if err := p.SetMode(ctx, nodeX, "shop", ModeRecord, ScopeAutocommit); !errors.As(err, &me) || len(me.Missing) != 1 || !strings.Contains(me.Error(), obj) {
+				t.Fatalf("%s (%s): setMode %v", obj, how, err)
+			}
+			if len(d.log) != 0 {
+				t.Fatalf("%s (%s): the schema was called: %v", obj, how, d.log)
+			}
+			if d.closed != 3 {
+				t.Fatalf("%s (%s): %d connections closed of 3", obj, how, d.closed)
 			}
 		}
-		if _, e := p.Metrics(ctx, nodeX, "shop"); !errors.Is(e, ErrUnsupported) {
-			t.Errorf("metrics: %v", e)
-		}
-		if len(d.log) != 0 {
-			t.Fatalf("%q: statements were sent: %v", ver, d.log)
-		}
+	}
+}
+
+// The look-up is one statement per call, before the call, with the two arrays of names as its only arguments; it names nothing of the user and sends no literal.
+func TestPGExtLooksUpTheObjectsOnceBeforeEachCall(t *testing.T) {
+	p, d := newPG(present("0.11"))
+	ctx := context.Background()
+	if err := p.SetKill(ctx, nodeX, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Metrics(ctx, nodeX, "shop"); err != nil {
+		t.Fatal(err)
+	}
+	if d.capChecks != 2 || len(d.log) != 2 {
+		t.Fatalf("%d look-ups for two calls: %v", d.capChecks, d.log)
+	}
+	if strings.Contains(sqlCapability, "kingres.av_") || !strings.Contains(sqlCapability, "to_regprocedure") || !strings.Contains(sqlCapability, "to_regclass") {
+		t.Fatal("the look-up reads the catalogues and calls nothing of the schema")
 	}
 }
 

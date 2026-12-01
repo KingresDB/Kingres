@@ -89,8 +89,10 @@ func extErr(code problem.Code, format string, a ...any) *extError {
 // callError makes the error travel over the internal API with its code.
 func (e *extError) callError() *internalapi.CallError {
 	status := http.StatusConflict
-	if e.code == problem.ExtensionUnavailable {
+	if e.code == problem.ExtensionUnavailable || e.code == problem.ExtensionNotListed || e.code == problem.ExtensionRefused {
 		status = http.StatusUnprocessableEntity
+	} else if e.code == problem.Forbidden {
+		status = http.StatusForbidden
 	}
 	return &internalapi.CallError{Status: status, Code: string(e.code), Message: e.msg}
 }
@@ -99,6 +101,8 @@ func (e *extError) callError() *internalapi.CallError {
 var extensionCodes = map[string]bool{
 	string(problem.ExtensionUnavailable): true, string(problem.ExtensionVersionMismatch): true,
 	string(problem.SketchHashMismatch): true, string(problem.ExtensionMissing): true,
+	string(problem.ExtensionNotListed): true, string(problem.ExtensionRefused): true, string(problem.ServerRequirementMissing): true,
+	string(problem.ExtensionHasDependents): true, string(problem.FeatureLocked): true, string(problem.PreloadRolledBack): true, string(serviceStoppingCode): true,
 }
 
 // asExtError turns the answer of another server (or of this one) into an extError when it carries one of the codes, and returns any other error as it is.
@@ -428,6 +432,12 @@ func (o *Ops) settingsLocal(ctx context.Context, p settingsOp) ([]string, error)
 
 // applyExtensionKind runs the kinds of this file for ApplyLocal; it reports whether the kind was one of them.
 func (o *Ops) applyExtensionKind(ctx context.Context, kind string, raw []byte) (bool, error) {
+	if ok, err := o.applyPreloadKind(ctx, kind, raw); ok {
+		return true, err
+	}
+	if ok, err := o.applyExtTaskKind(ctx, kind, raw); ok {
+		return true, err
+	}
 	switch kind {
 	case ApplyExtensionCheck, ApplyExtensionInstall, ApplyExtensionVerify:
 		var p extensionOp
@@ -481,10 +491,19 @@ func (o *Ops) onEveryServer(ctx context.Context, env *task.Env, servers []string
 			}
 			continue
 		}
+		if o.Fanout == nil {
+			// A member of a larger cluster that was started without "internal-listen": it cannot reach another server.
+			return errNoInternalAPI(s)
+		}
 		err := o.onServer(ctx, env, s, doing, func() error { return remote(s) })
 		if err != nil {
 			return asExtError(s, err)
 		}
 	}
 	return nil
+}
+
+// errNoInternalAPI is the answer of a step that must run on another server when this server runs without the internal API.
+func errNoInternalAPI(server string) *extError {
+	return extErr(problem.ServerRequirementMissing, "this server runs without the internal API (the setting internal-listen), so it cannot reach server %s: set internal-listen on every server of the cluster and restart them", server)
 }

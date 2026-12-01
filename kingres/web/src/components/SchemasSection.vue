@@ -4,6 +4,7 @@
 // The Schemas section of the database page (contract 0.15.0): every schema with its distribution and the three actions.
 // The buttons are GateButtons: a read-only role sees them disabled with the role that is needed.
 import { ref } from 'vue'
+import { useFeatureLocks } from '@/composables/useFeatureLocks'
 import { RouterLink } from 'vue-router'
 import SafeName from './SafeName.vue'
 import TableWrap from './TableWrap.vue'
@@ -16,6 +17,7 @@ import { formatBytes, formatNumber } from '@/lib/format'
 import type { SchemaSummary } from '@/api/types'
 
 const props = defineProps<{ databaseName: string; mode?: string }>()
+const featureLocks = useFeatureLocks(() => props.databaseName)
 const schemas = useSchemas(() => props.databaseName)
 const dialog = ref<{ kind: 'distribute' | 'move' | 'local'; schema: SchemaSummary } | null>(null)
 
@@ -85,7 +87,7 @@ const canDistribute = (): boolean => props.mode === 'schema' || props.mode === '
                     small
                     :blocked-reason="
                       canDistribute()
-                        ? ''
+                        ? featureLocks.reason('distributeSchema')
                         : 'The sharding mode of this database does not allow distributed schemas.'
                     "
                     data-testid="distribute-schema"
@@ -97,7 +99,9 @@ const canDistribute = (): boolean => props.mode === 'schema' || props.mode === '
                       op="moveSchema"
                       small
                       :blocked-reason="
-                        s.distribution.state === 'moving' ? 'The schema is being moved.' : ''
+                        s.distribution.state === 'moving'
+                          ? 'The schema is being moved.'
+                          : featureLocks.reason('moveSchema')
                       "
                       data-testid="move-schema"
                       @click="dialog = { kind: 'move', schema: s }"

@@ -1,0 +1,30 @@
+{
+  "databaseName": "sales",
+  "source": "extension",
+  "features": [
+    {
+      "feature": "sharding",
+      "state": "free",
+      "known": true,
+      "inUseCount": 3,
+      "inUseObjects": [],
+      "lockedBy": [],
+      "lockReason": null,
+      "basis": "catalog"
+    },
+    {
+      "feature": "ledger",
+      "state": "locked",
+      "known": true,
+      "inUseCount": 0,
+      "inUseObjects": [],
+      "lockedBy": [
+        "pg_repack"
+      ],
+      "lockReason": "a rewrite breaks the chain",
+      "basis": "catalog"
+    }
+  ],
+  "partial": false,
+  "missingServers": []
+}

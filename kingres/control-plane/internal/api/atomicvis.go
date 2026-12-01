@@ -3,7 +3,7 @@
 
 package api
 
-// Atomic visibility of distributed transactions (phase 8, part 1; contract 0.36.0, a placeholder number). Phase 8 is not released.
+// Atomic visibility of distributed transactions (phase 8, part 1; contract 0.81.0, a placeholder number). Phase 8 is not released.
 
 // AtomicVisibilityReason is one reason a stage change is refused, or one thing that blocks. It has the shape of TableBlocker.
 type AtomicVisibilityReason struct {
@@ -103,7 +103,7 @@ type AtomicVisibility struct {
 	// Mode is off, record, observe or enforce; Scope is autocommit or statements.
 	Mode  string `json:"mode"`
 	Scope string `json:"scope"`
-	// Supported is true when every node has kingres_shard 0.11 or later.
+	// Supported is true when every primary has the objects that atomic visibility needs (no version number is compared).
 	Supported bool `json:"supported"`
 	// Kill is the kill switch (cluster-wide).
 	Kill AtomicVisibilityKill `json:"kill"`

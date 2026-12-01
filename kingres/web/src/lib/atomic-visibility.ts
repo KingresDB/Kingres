@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026, RooyeKhat Media Co
 //
-// Atomic visibility of distributed transactions in the console (contract 0.36.0, phase 8; not released): the words for the stages, what each stage
+// Atomic visibility of distributed transactions in the console (contract 0.81.0, phase 8; not released): the words for the stages, what each stage
 // changes, the state of a node, what blocks, and the reasons of a refusal. Pure functions, no Vue.
 import { ApiError } from '@/api/problem'
 import type {
@@ -147,7 +147,7 @@ export function reasonsOfError(e: unknown): AtomicVisibilityReason[] {
 
 export const BLOCKING_LABEL: Record<AtomicVisibilityBlocking['reason'], string> = {
   unreachable: 'A node does not answer',
-  unsupported: 'A node lacks kingres_shard 0.11',
+  unsupported: 'A node lacks objects of atomic visibility',
   notRecording: 'A node does not record',
   notReady: 'A group is not ready',
   clockAnomaly: 'A node reports a clock anomaly',
@@ -211,7 +211,7 @@ export function metricTotal(metrics: AtomicVisibilityMetric[], name: string): nu
 /** The status line of the page: what the mode gives now, in one sentence. */
 export function headline(av: AtomicVisibility): string {
   if (!av.supported)
-    return 'A node does not have kingres_shard 0.11 yet: atomic visibility cannot be switched on.'
+    return 'A node lacks objects that atomic visibility needs: it cannot be switched on until the extension is updated on every primary.'
   if (av.kill.active)
     return 'The kill switch is on: statements run as without the feature. Recording goes on.'
   if (av.mode === 'off') return 'Atomic visibility is off for this database.'

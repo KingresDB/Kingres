@@ -12,8 +12,9 @@
 # the build time of the package is the time of the commit.
 #
 # Usage:
-#   check-reproducible.sh [--rev REV] [--work DIR]
+#   check-reproducible.sh [--target T] [--rev REV] [--work DIR]
 #
+#   --target T  the target of rpm/targets.txt to build (default el9)
 #   --rev REV   commit or branch to build (default HEAD)
 #   --work DIR  where the two builds are written (default: a temporary directory, removed)
 #
@@ -23,10 +24,12 @@ set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 rev=HEAD
+target=el9
 work=""
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --rev)  rev="$2"; shift 2 ;;
+        --target) target="$2"; shift 2 ;;
         --work) work="$2"; shift 2 ;;
         *) echo "check-reproducible.sh: unknown argument '$1'" >&2; exit 2 ;;
     esac
@@ -42,7 +45,7 @@ commit="$(git -c safe.directory='*' -C "${here}" rev-parse --verify "${rev}^{com
 want_epoch="$(git -c safe.directory='*' -C "${here}" show -s --format=%ct "${commit}")"
 for n in 1 2; do
     rm -rf "${work}/build${n}"
-    KINGRES_RPM_NO_CACHE=1 "${here}/build-rpm.sh" --rev "${commit}" --out "${work}/build${n}" >"${work}/build${n}.log" 2>&1 ||
+    KINGRES_RPM_NO_CACHE=1 "${here}/build-rpm.sh" --target "${target}" --rev "${commit}" --out "${work}/build${n}" >"${work}/build${n}.log" 2>&1 ||
         { tail -20 "${work}/build${n}.log"; echo "check-reproducible.sh: build ${n} failed" >&2; exit 1; }
 done
 a="$(find "${work}/build1" -maxdepth 1 -name '*.rpm')"
@@ -55,13 +58,13 @@ else
     echo "DIFFERENT: the two builds of ${commit:0:12} differ" >&2
     exit 1
 fi
-# The build time of the package is read with rpm: the host's, or the one of the pinned AlmaLinux 9
-# image of the Dockerfile (nothing is installed there).
+# The build time of the package is read with rpm: the host's, or the one of the pinned image of the target
+# (rpm/targets.txt; nothing is installed there).
 got=""
 if command -v rpm >/dev/null; then
     got="$(rpm -qp --qf '%{BUILDTIME}' "${a}")"
 elif command -v docker >/dev/null; then
-    image="$(sed -n 's/^ARG ALMA_IMAGE=//p' "${here}/Dockerfile")"
+    image="$(awk -v t="${target}" '$1 == t {print $3; exit}' "${here}/targets.txt")"
     got="$(docker run --rm -v "$(dirname "${a}"):/pkg:ro" "${image}" rpm -qp --qf '%{BUILDTIME}' "/pkg/$(basename "${a}")")" || got=""
 fi
 if [ -z "${got}" ]; then

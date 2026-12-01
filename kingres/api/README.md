@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # KingresDB management REST API
 
-`openapi.yaml` (OpenAPI 3.1, version 0.36.0) is the contract between the Go backend (`kingresd`) and the
+`openapi.yaml` (OpenAPI 3.1, version 0.81.0) is the contract between the Go backend (`kingresd`) and the
 Vue/TypeScript panel and `kingres-cli` (`kingres/control-plane/cmd/kingres-cli`). Lint it and run the mechanical rule check with:
 
 ```
@@ -169,6 +169,8 @@ Each task kind has exactly one `subject.type`; `subject.id` is always a string.
 | `ledger.bundle.create`, `ledger.epoch.start`, `ledger.upgrade` (0.11.0; answer `unsupported_operation` until built) | `database` | the database name |
 | `replicate.apply` | `replication` | `apply:<operation>:<role or database names>:<unix nanoseconds>`: the task that brings the servers that could not be reached up to date after a role or grant change (one step per server, `TaskStep.detail` names the server it waits for) |
 | `networkAccess.apply` | `networkAccess` | `network-access` |
+| `extension.install`, `extension.update`, `extension.remove` (0.35.0) | `extension` | `database/name`: one extension task at a time per database (a second is 409 `operation_in_progress`). `extension.install` steps: `Check the registry`, `Check the packages on server <id>` and `Check the requirements on server <id>` (one each per server), `Create the extension on every node`, `Read back on server <id>` (one per server), `Record the extension`. `extension.update` adds `Take a restore point` before the create step; `extension.remove` has `Check the dependents`, `Drop the extension on every node`, `Read back on server <id>`, `Record the removal`. The create, update and drop steps need the sharding extension of phase 15; a cluster that has not got it answers 422 `unsupported_operation` at the request |
+| `preload.update`, `preload.check` (0.35.0) | `cluster` | `preload`: the cluster-wide preload list; one preload or configuration task at a time. `preload.update` steps: `Check the libraries on server <id>`, `Write the list on server <id>`, `Record the list`, `Restart instance <n> (<role>) on server <id>` (with `restart`), `Read back`. `preload.check` has the first kind of step only and ends `failed` when any server failed, after all were checked |
 | `config.apply` (0.8.0) | `config` | `cluster`: one configuration task at a time; one step per server (`TaskStep.detail` names the server a step waits for) |
 | `config.restart` (0.8.0) | `config` | `restart`: restarts the instances that wait for a restart, one server at a time |
 | `standby.reconcile` (0.7.0) | `replication` | `standbys`: adds, removes and rebuilds standby instances until every group has `defaultReplicaCount` of them; the step `standby.register_in_catalog` ends in the step state `skipped` (0.9.0; `done` before) with the task `detail` `skipped: needs kingres_shard 0.5` until `kingresd` registers standbys in the sharding catalog |
@@ -392,11 +394,31 @@ Where the architecture document leaves something open, the simplest option was c
     `lcCollate` and `lcCtype`), the default bucket count with range, the default durability, the digest interval
     range and the cluster's replica count.
 
-## Atomic visibility of distributed transactions (0.36.0, phase 8, not released)
+## Extension management (0.35.0)
 
-Tag `Atomic visibility`: four operations for phase 8, part 1 (`kingres/docs/design/phase8-atomic-visibility.md`, the seams in `kingres/docs/design/phase8-av-seams.md`). **Phase 8 is not released and the number 0.36.0 is a placeholder** of the work on the
-control plane: the p15 branches use 0.35.0, and the integrator renumbers this revision when it is merged. The extension side (`kingres_shard` 0.11) does not exist yet, so a server answers `getAtomicVisibility` for a cluster whose nodes lack it with
-`supported: false` and refuses every stage above `off` with 422 `av_version_unsupported`.
+Tag `Extensions`: fourteen operations for phase 15 (`kingres/docs/design/extension-management-phase15.md`, ADR 0029).
+
+- **Registry.** `listExtensionCatalog` and `getExtensionCatalogEntry` return the reviewed registry that `kingresd` embeds (`kingres/extensions/extensions.yaml`, generated into Go). Status `supported`,
+  `localOnly` or `refused`; a refused entry has a reason and a `KE` SQLSTATE. `getExtensionPackages` reads the bundled files of every server (digest against the registry's; `matches` is null while the registry has no digest).
+- **Switches of a database.** `getDatabaseExtensionCatalogue` is the list of switches the console shows (colour, servers, scope, blockers); `planDatabaseExtensionSwitch` is the read-only plan behind a switch (a POST that writes nothing);
+  `getDatabaseFeatureSet` is the feature set of the database. They are served from the registry plus live reads of `pg_available_extensions` and `pg_extension` on every server. The feature set says in `source` and `basis` whether a
+  row comes from the catalogues (`catalogues`, what `kingresd` reads today) or from the sharding extension's `kingres.feature_set` view (`extensionView`, later); `known: false` marks a feature whose use cannot be read yet.
+- **Tasks.** `installDatabaseExtension`, `updateDatabaseExtension` and `removeDatabaseExtension` start tasks. They need the sharding extension's cluster-wide install, which does not exist in every server version: until it does, the request is
+  422 `unsupported_operation` and no task is made. There is no cascade and no escape hatch in REST.
+- **Preload.** `getPreloadLibraries`, `setPreloadLibraries` (task `preload.update`) and `checkPreloadLibraries` (task `preload.check`) edit the cluster-wide ordered list. The fixed head (`kingres_shard`, `kingres_ledger`, `kingres_columnar`, and the
+  first release's `pg_stat_statements` once it is part of the fixed list) is always present and first; the rest follows the registry's rank. Standbys restart first when a library is added, primaries first when one is removed.
+- **Delivery is bundled.** Only tested versions ship inside the KingresDB package and image, in the extensions directory of the installed layout; there is no download and no URL anywhere in the registry. `ExtensionCatalogEntry.bundled` and `testedVersion` say what ships; `DatabaseExtensionCatalogueEntry.bundled` and `digestState` (per server in `ExtensionServerState`) say whether the files are there and equal the registry's SHA-256 (`match`, `mismatch`, `missing`, `notApplicable` for contrib and for what is not bundled, `unknown`). Before an extension is switched on the task checks the files on every server: a missing file is 409 `server_requirement_missing` (`KE004`), another digest 409 `extension_version_mismatch` (`KE003`).
+- **Refused entries.** The class `refused` marks an extension that is never installed. It duplicates a function of KingresDB (sharding, time partitioning, ledger, columnar storage, sketches, failover): Citus, TimescaleDB, pg_partman, a second columnar engine, pglogical; then `overlaps` names the component and `reason` says so. The entry is visible in the catalogue and never switchable. Until the project owner approves a list, the registry has only the first release's `plpgsql` and `pg_stat_statements` and the refused entries.
+- **Escape hatch (provisional).** An extension that the registry does not list can be accepted only when the configuration file of `kingresd` has `extensions-allow-unlisted` (off by default; a restart changes it). Every use is audited with the flag `unsupported`, `ClusterOverview.unsupported` is true while it is on, and it never overrides a refused entry, a locked feature or a ledger lock. No operation of this API sets it.
+- **Problem.reasons** has the shape of `blockers` (`code`, `object`, `message`), one entry for each object. **Refused entries** are shown with a disabled switch and their reason (the catalogue entry carries `reason`, `sqlState`, `overlaps` and `preloadLibraries`). `planPreloadLibraries` plans a change of the preload list without a database. `ExtensionSwitchPlan.restartPlan` is set only for state on, with allowed false and the blocker `libraryNotPreloaded`; `libraryPresent` is null for an entry that lists no library file and `ExtensionPackageFiles.digestState` is typed. `AuditEvent.taskId` is filled for every operation that starts a task. In `FeatureState` `locked` wins over `inUse`. `FeatureState.state` is also `unknown` when the use of the feature could not be read on every server (`known` false, `inUseCount` null): nothing is shown as free that was not seen. The blocker `notChecked` says that a check could not be made; it blocks, so `canTurnOn`, `canTurnOff` and `allowed` are false. An update of an extension is not refused for its dependents (only the removal is).
+- **Problem codes** are snake_case like the others (`feature_locked`, `extension_not_listed`, `extension_refused`, `server_requirement_missing`, `extension_has_dependents`, `preload_rolled_back`); the design wrote them in camelCase. The
+  `KE` SQLSTATE of the sharding extension is in the `detail`.
+
+## Atomic visibility of distributed transactions (0.81.0, phase 8, not released)
+
+Tag `Atomic visibility`: four operations for phase 8, part 1 (`kingres/docs/design/phase8-atomic-visibility.md`, the seams in `kingres/docs/design/phase8-av-seams.md`). **Phase 8 is not released and the number 0.81.0 is a placeholder** of the work on the
+control plane: the other branches use their own placeholders, and the integrator renumbers this revision when it is merged. The extension side does not exist yet, and when it does it is **not recognised by a version number** (owner decision R-INT-1 of 2026-11-30: phase 8 takes the next free version of `kingres_shard` at its own merge): a server checks, on every primary, that the functions and tables that atomic visibility calls exist with the shape of the seams document, and answers `getAtomicVisibility` for a cluster whose primaries lack any of them with
+`supported: false` (the node's `detail` says what is missing) and refuses every stage above `off` with 422 `av_objects_missing`.
 
 - **`getAtomicVisibility`** (`GET /databases/{databaseName}/atomic-visibility`, `kingres_readonly`) reads what the manager keeps and what every node says: mode, scope, cluster readiness and its reason, the first group and node that block, one entry per node,
   the effective settings with their problems, the metrics summed over the nodes, the kill switch, and `switch` (what the next stage needs now, with the reasons).
@@ -410,11 +432,10 @@ control plane: the p15 branches use 0.35.0, and the integrator renumbers this re
 
 ## Changelog
 
-### 0.36.0
+### 0.81.0
 
-Revision written first for the control plane of atomic visibility of distributed transactions (phase 8, part 1; **not released**), so that the control plane and the console are built against it before the extension exists. The number is a placeholder; the p15
-branches use 0.35.0 and the integrator renumbers. Summary for the panel:
-4 operations added (182 operations, 144 paths); one task kind, nine problem codes, eight alert kinds, three audit operations and five audit events added; **no change that is not additive**.
+Revision written first for the control plane of atomic visibility of distributed transactions (phase 8, part 1; **not released**), so that the control plane and the console are built against it before the extension exists. The number is a placeholder that no other branch holds; the integrator renumbers it. Summary for the panel:
+4 operations added (203 operations, 161 paths); one task kind, nine problem codes, eight alert kinds, three audit operations and five audit events added; **no change that is not additive**.
 
 #### Breaking
 
@@ -424,7 +445,7 @@ None.
 
 - Tag `Atomic visibility` with `getAtomicVisibility`, `setAtomicVisibility`, `killAtomicVisibility` and `unkillAtomicVisibility`.
 - `TaskKind` has `atomicVisibility.setMode` (subject type `database`, id the database name: one unfinished task per database, and not while another `database.*` task runs on it).
-- `ProblemCode` has `av_version_unsupported` (422), `av_node_unreachable`, `av_cluster_not_ready`, `av_settings_differ`, `av_window_action`, `av_overrun_recent`, `av_prepared_too_old`, `av_invalid_transition` and `av_ack_timeout` (409). The refusals of `setAtomicVisibility`
+- `ProblemCode` has `av_objects_missing` (422), `av_node_unreachable`, `av_cluster_not_ready`, `av_settings_differ`, `av_window_action`, `av_overrun_recent`, `av_prepared_too_old`, `av_invalid_transition` and `av_ack_timeout` (409). The refusals of `setAtomicVisibility`
   carry every reason in `Problem.reasons` (the shape of `TableBlocker`).
 - `AlertKind` has `dtxMemberBacklog`, `atomicVisibilityWaitHigh`, `inDoubtDecidedTransaction`, `atomicVisibilityErrorsHigh`, `atomicVisibilityGroupNotReady`, `dtxWindowOverrun`, `dtxIncident` and `monotonicClockAnomaly`.
 - `AuditAction` has the operation ids `setAtomicVisibility`, `killAtomicVisibility` and `unkillAtomicVisibility` and the events `atomicVisibilityNotReady`, `atomicVisibilityReady`, `atomicVisibilityModeChanged`, `atomicVisibilityKillApplied` and `atomicVisibilityPromotion`.
@@ -432,7 +453,79 @@ None.
 
 #### Documentation
 
-- The section "Atomic visibility of distributed transactions" says what is served now and what waits for `kingres_shard` 0.11. The table "Task kinds and subjects" has the new kind.
+- The section "Atomic visibility of distributed transactions" says what is served now and what waits for the objects of the extension (checked by their presence, not by a version number). The table "Task kinds and subjects" has the new kind.
+
+### 0.37.0
+
+Full fix of the standby/preload race: the preload list is read and shown for every instance, not only the primary instance of each server. Summary for the panel:
+1 operation added (199 operations, 159 paths): `resumeTask`; one schema added, one member added to an existing schema; **no change that is not additive**.
+
+#### Breaking
+
+None.
+
+#### Additive
+
+- Tag `Tasks` has `resumeTask` (`POST /tasks/{taskId}/resume`, `kingres_ops`, audit action `resumeTask`): a paused `preload.update` goes on (409 `operation_in_progress`, 422 `unsupported_operation` for another kind).
+- `PreloadServerState.instances` (always present, may be empty): `PreloadInstanceState` for every instance of the server (`instanceId`, `role`, `shardGroupId`, `state` of `running`, `stopped`, `copying`, `unknown`, `configured`, `running` (null when the instance does not run), `pendingRestart`), the ones that are behind first. `PreloadServerState.differs` is true when ANY instance of the server has or runs another list than the cluster's.
+- `setPreloadLibraries` answers 409 `operation_in_progress` while a standby is being created or rebuilt, and its step `Read back` covers every instance (it restarts an instance that runs another list, waits for a copy, and pauses the task naming the instance when the wait is over). The alert `preloadDiffers` is raised for an instance (subject `server:<id>|aspect:instance:<n>`) whose file or running list differs from the record.
+
+#### Documentation
+
+The description of `setPreloadLibraries` and of the schemas says so; the console shows the instances of a server in the table of the preload list.
+
+### 0.36.0
+
+Revision for phase 18 task 1: the check `anchors` of a ledger verification and the scheduled audit of the ledger publication. Summary for the panel:
+6 operations added (198 operations, 158 paths); two alert kinds and three audit actions added; **no change that is not additive**.
+
+#### Breaking
+
+None.
+
+#### Additive
+
+- Tag `Ledger` with `getLedgerPublicationAudit`, `updateLedgerPublicationAudit`, `runLedgerPublicationAudit`, `acknowledgeLedgerPublicationAlteration`, `listLedgerCheckReports` and `getLedgerCheckReport`. An altered finding of the audit is sticky until the acknowledgement.
+- `LedgerVerifyRequest.checks` `anchors` is implemented: the task verifies the anchors of the database on the server and stores a report with its evidence (`listLedgerCheckReports` with the `taskId`). It no longer answers 422
+  `unsupported_operation` on a server that anchors.
+- `AlertKind` has `ledgerPublicationAltered` and `ledgerPublicationUnreadable`; `ledgerPublicationBehind`, which was in the enum since 0.11.0 and never raised, is raised by the audit. `AuditAction` has the operation ids
+  `updateLedgerPublicationAudit`, `runLedgerPublicationAudit` and `acknowledgeLedgerPublicationAlteration`.
+- `LedgerCheckReport.source` has `acknowledged` (the report that an acknowledgement writes, with `publication.acknowledgements`), `acknowledgeLedgerPublicationAlteration` takes an optional `shardGroupId`, and every database of `LedgerPublicationAudit` says its newest acknowledgement (`lastAcknowledgedAt`, `lastAcknowledgedBy`, `lastAcknowledgedReason`).
+- Schemas: `LedgerCheckProblem`, `LedgerAnchorCheckItem`, `LedgerAnchorsCheck`, `LedgerPublicationLogCheck`, `LedgerPublicationCheck`, `LedgerCheckReport`, `LedgerCheckReportPage`, `LedgerAuditDatabase`,
+  `LedgerPublicationAudit`, `LedgerPublicationAuditUpdate` and `LedgerPublicationAcknowledge` (closed).
+
+#### Documentation
+
+- A result of `incomplete` is never `ok`: an input the check needs was missing (a store that cannot be reached, no CA bundle, no Bitcoin header, an anchor that is not final). Every item says what was checked and what was
+  not, and every report says what no result proves (`notProved`). The server's check is not the independent check: `kingres-verify anchors` run by an auditor with a trust file of their own is.
+
+### 0.35.0
+
+Revision written first for extension management of phase 15, so that the control plane and the console are built against it. Summary for the panel:
+14 operations added (192 operations, 153 paths); five task kinds, six problem codes, three alert kinds and seven audit actions added; **no change that is not additive**.
+
+#### Breaking
+
+None.
+
+#### Additive
+
+- Tag `Extensions` with `listExtensionCatalog`, `getExtensionCatalogEntry`, `getExtensionPackages`, `listDatabaseExtensions`, `installDatabaseExtension`, `updateDatabaseExtension`, `removeDatabaseExtension`,
+  `getDatabaseExtensionCatalogue`, `planDatabaseExtensionSwitch`, `getDatabaseFeatureSet`, `getPreloadLibraries`, `setPreloadLibraries` , `checkPreloadLibraries` and `planPreloadLibraries`.
+- `TaskKind` has `extension.install`, `extension.update`, `extension.remove` (subject type `extension`, a new value of `TaskSubject.type`), `preload.update` and `preload.check` (subject type `cluster`, id `preload`).
+- `ProblemCode` has `extension_not_listed`, `extension_refused`, `server_requirement_missing`, `extension_has_dependents`, `feature_locked` and `preload_rolled_back`.
+- `AlertKind` has `extensionDiffers`, `extensionUnmanaged` and `preloadDiffers` (raised by the manager leader from what it reads of every server; they need nothing of the sharding extension). `AuditAction` has the operation ids
+  `installDatabaseExtension`, `updateDatabaseExtension`, `removeDatabaseExtension`, `planDatabaseExtensionSwitch`, `setPreloadLibraries` and `checkPreloadLibraries`.
+- Schemas: `ExtensionName`, `FeatureName`, `ExtensionStatus`, `ExtensionClass`, `ExtensionPlacement`, `ExtensionCatalogEntry`, `ExtensionCatalog`, `ExtensionCompatibility`, `ExtensionPackages`, `DatabaseExtension`,
+  `DatabaseExtensionList`, `SwitchBlocker`, `ExtensionSwitch`, `DatabaseExtensionCatalogue`, `InstallExtensionRequest`, `UpdateExtensionRequest` (closed), `ExtensionRemovalPlan`, `ExtensionSwitchPlanRequest` (closed),
+  `ExtensionSwitchPlan`, `PlanCheck`, `FeatureState`, `DatabaseFeatureSet`, `PreloadLibraries`, `PreloadRestartPlan`, `PreloadUpdateRequest` and `PreloadCheckRequest` (closed).
+
+#### Documentation
+
+- The section "Extension management" says what is served from the registry and the catalogues, what waits for the sharding extension (the install, update and drop steps, `kingres.feature_set`), and that an unlisted extension is
+  `extension_not_listed` for the tasks and a blocker, not an error, for the plan. The task table has the new kinds. `unsupported_operation` is the answer of the three extension tasks until the extension side exists; it is additive:
+  no earlier operation changes.
+- Description text only, in the revision of release 0.2.0 (no schema, no operation, no enum changes): the blocker `unsupportedHere` of `planDatabaseExtensionSwitch` now says that the database cannot take a cluster-wide install because the install, update and removal of an extension go through the sharding extension of the database (a database with sharding off has none), and the `PlanCheck` subject `sharding` is named in the description of its `check` values. The registry also lists `pg_cron` as a refused entry for 0.2.0 only (`status: refused`, no `overlaps`, its reason says it is not part of the release); the contract text of `refused` ("the class of an extension that duplicates a function of KingresDB") describes the refusals of principle, and `overlaps` stays null for this one. Corrected after the release gate of 0.2.0 (description text only, no schema, operation or enum changes, so the contract version stays 0.35.0): the descriptions of `ExtensionStatus`, `ExtensionClass` and `overlaps` (in `ExtensionCatalogEntry` and `DatabaseExtensionCatalogueEntry`) now say that a refused entry either duplicates a component (with `overlaps`) or is withheld from the release (no `overlaps`, the reason says why).
 
 ### 0.34.0
 

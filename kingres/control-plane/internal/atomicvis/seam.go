@@ -62,8 +62,11 @@ type Topology interface {
 
 // NodeStatus is the answer of kingres.av_node_status(): what one node knows. Optional ages are nil when the event has not happened.
 type NodeStatus struct {
-	// Version is the installed version of kingres_shard ("0.11").
+	// Version is the installed version of kingres_shard, for display only: nothing compares it (owner decision R-INT-1; the gate is the capability).
 	Version string
+	// Missing lists the objects that atomic visibility needs and the node lacks (capability.go); empty when the node is capable. A node with a list here has no
+	// other field set: nothing in its schema was called.
+	Missing []string
 	// Mode and Scope are the node's settings of the database; Recording tells whether member rows are written.
 	Mode      Mode
 	Scope     Scope
@@ -71,7 +74,7 @@ type NodeStatus struct {
 	// Kill is the instance's kill switch.
 	Kill bool
 	// Action and DtxWindow are the node's instance settings; SettingsHash is the hash the node computes from its own settings
-	// (SettingsHash with its version, Recording, DtxWindow and Action).
+	// (SettingsHash with Recording, DtxWindow, Slop, Retention and Action; the version of the extension is not part of it).
 	Action    Action
 	DtxWindow time.Duration
 	// Slop (kingres_shard.av_slop) and Retention (dtx_member_retention) are the node's own: the window of the report is 2 * (DtxWindow + Slop), so a

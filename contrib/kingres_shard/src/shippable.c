@@ -59,7 +59,11 @@
 #include "catalog/pg_type.h"
 #include "utils/lsyscache.h"
 
+#include "access/xact.h"
+#include "utils/timestamp.h"
+
 #include "catalog.h"
+#include "feature_guard.h"
 #include "pg_compat.h"
 #include "shippable.h"
 #include "repartition.h"
@@ -73,6 +77,7 @@ typedef struct ShipCtx
 	Oid			shipped_relid;	/* statement mode: the table being written */
 	Query	   *top;			/* statement mode: the statement itself */
 	bool		merge_ok;		/* the top level may be a MERGE (design 7): its ON clause and actions are walked */
+	bool		multi_match_ok;	/* UPDATE ... FROM, DELETE ... USING of a distributed table (write_from.c): several rows of the read side may match one target row, as on a single node */
 	int			colocation_id;	/* multi-relation mode (design 5, 11.7): every distributed table of
 								 * this colocation group may be read, at the one source level the
 								 * analysis of pushdown.c found; else 0 */
@@ -186,12 +191,36 @@ kingres_shard_ext_list_check(const char *list)
 static bool ship_allow_ext = false;
 static List *ship_used_ext = NIL;	/* of char *: "name:version" of every extension the walk used */
 
+/*
+ * Does an extension lock the feature "pushdown" in this database?  Then nothing of an extension is shipped, as with shippable_extensions = none; the lock
+ * is the one of the registry of the database (feature_guard.h), read once per statement.
+ */
+static bool
+pushdown_locked(void)
+{
+	static TimestampTz stmt = 0;
+	static bool locked = false;
+	TimestampTz now = GetCurrentStatementStartTimestamp();
+
+	if (stmt != now || !IsTransactionState())
+	{
+		char	   *by;
+		char	   *reason;
+
+		locked = kingres_feature_locked_by("pushdown", &by, &reason);
+		stmt = now;
+	}
+	return locked;
+}
+
 static bool
 ext_setting_allows(const char *name)
 {
 	const char *s = kingres_shard_shippable_extensions;
 	size_t		len = strlen(name);
 
+	if (pushdown_locked())
+		return false;
 	if (s == NULL || strcmp(s, "all") == 0)
 		return true;
 	if (strcmp(s, "none") == 0)
@@ -799,7 +828,7 @@ query_ok(Query *q, ShipCtx *ctx)
 	 * values is arbitrary and depends on the physical order.  Accepted only if
 	 * every FROM relation is a table matched through a unique key.
 	 */
-	if (q == ctx->top &&
+	if (q == ctx->top && !ctx->multi_match_ok &&
 		(q->commandType == CMD_UPDATE ||
 		 (q->commandType == CMD_DELETE && q->returningList != NIL)))
 	{
@@ -1192,6 +1221,35 @@ kingres_shard_stmt_shippable_merge(Query *query, int colocation_id, const char *
 	ctx.statement = true;
 	ctx.merge_ok = true;
 	ctx.shipped_relid = InvalidOid;
+	ctx.colocation_id = colocation_id;
+	ctx.top = query;
+	bad = query_ok(query, &ctx);
+	if (bad && reason != NULL)
+		*reason = ctx.reason ? ctx.reason : "it cannot be shipped";
+	return !bad;
+}
+
+/*
+ * An UPDATE or DELETE of a distributed table that reads other tables (write_from.c): the statement a group runs, whose
+ * relations are the target, the distributed tables of the colocation group, reference tables and the sub-select of a
+ * shipped read side.  Whether the tables are joined so that this is right is the analysis of write_from.c; this walker
+ * judges the expressions.  A target row that several rows of the read side match takes one of them, which one is not
+ * defined, as on a single node: each target row lives on one group only, so the rule that forbids it for a write to
+ * every node (a reference table, whose copies could differ) does not apply.
+ */
+bool
+kingres_shard_stmt_shippable_write(Query *query, Oid target_relid, int colocation_id, const char **reason)
+{
+	ShipCtx		ctx;
+	bool		bad;
+
+	Assert(colocation_id != 0);
+	ship_allow_ext = false;
+	ship_used_ext = NIL;
+	memset(&ctx, 0, sizeof(ctx));
+	ctx.statement = true;
+	ctx.multi_match_ok = true;
+	ctx.shipped_relid = target_relid;
 	ctx.colocation_id = colocation_id;
 	ctx.top = query;
 	bad = query_ok(query, &ctx);

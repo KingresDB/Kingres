@@ -31,7 +31,18 @@ func TestRequestRefusals(t *testing.T) {
 		{"the same mode", func(r *rig) { r.steady(testDB, ModeRecord, time.Hour) }, ModeRecord, "", "av_invalid_transition", "already"},
 		{"a node does not answer", func(r *rig) { r.steady(testDB, ModeOff, 0); r.fake.With(5, func(n *FakeNode) { n.Reachable = false }) }, ModeRecord, "", "av_node_unreachable", "node 5"},
 		{"a standby does not answer (way up)", func(r *rig) { r.steady(testDB, ModeOff, 0); r.fake.With(4, func(n *FakeNode) { n.Reachable = false }) }, ModeRecord, "", "av_node_unreachable", "node 4"},
-		{"a node has the old extension", func(r *rig) { r.steady(testDB, ModeOff, 0); r.fake.With(3, func(n *FakeNode) { n.Version = "0.10" }) }, ModeRecord, "", "av_version_unsupported", "0.10"},
+		{"a primary lacks one object", func(r *rig) {
+			r.steady(testDB, ModeOff, 0)
+			r.fake.With(3, func(n *FakeNode) { n.Missing = []string{"function kingres.av_set_kill(boolean)"} })
+		}, ModeRecord, "", "av_objects_missing", "function kingres.av_set_kill(boolean)"},
+		{"the primary of the last group lacks a table", func(r *rig) {
+			r.steady(testDB, ModeOff, 0)
+			r.fake.With(5, func(n *FakeNode) { n.Missing = []string{"table kingres.av_state"} })
+		}, ModeRecord, "", "av_objects_missing", "node 5"},
+		{"a primary has no extension at all", func(r *rig) {
+			r.steady(testDB, ModeOff, 0)
+			r.fake.With(1, func(n *FakeNode) { n.Missing = []string{extensionAbsent} })
+		}, ModeRecord, "", "av_objects_missing", "node 1"},
 		{"record to observe too early", func(r *rig) { r.steady(testDB, ModeRecord, retention-time.Second) }, ModeObserve, "", "av_cluster_not_ready", "1m3s"},
 		{"record to observe, a group is not ready", func(r *rig) {
 			r.steady(testDB, ModeRecord, time.Hour)

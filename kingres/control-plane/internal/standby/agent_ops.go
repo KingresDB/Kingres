@@ -62,6 +62,15 @@ func (a *Agent) createLocked(ctx context.Context, e Entry) (CreateResponse, erro
 			return CreateResponse{}, fmt.Errorf("standby: removing an unfinished copy: %w", err)
 		}
 	}
+	if a.CreateDelay != nil {
+		if d := a.CreateDelay(); d > 0 { // tests only (fault-dir): the copy begins late, so that the standby stays "creating" for a known time
+			select {
+			case <-time.After(d):
+			case <-ctx.Done():
+				return CreateResponse{}, ctx.Err()
+			}
+		}
+	}
 	slot := SlotName(e.ID)
 	if err := a.ensureSlot(ctx, e, slot); err != nil {
 		return CreateResponse{}, err

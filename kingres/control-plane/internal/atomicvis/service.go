@@ -266,26 +266,10 @@ func (s *Service) failedOn(what string, n Node, err error) error {
 	return coded(CodeNodeUnreachable, "%s failed on %s.", what, n)
 }
 
-// commonVersion is the version that every reachable node reports, "" when they differ or none answered.
-func commonVersion(rs []reading) string {
-	v := ""
-	for _, r := range rs {
-		if !r.ok() {
-			continue
-		}
-		if v == "" {
-			v = r.St.Version
-		} else if v != r.St.Version {
-			return ""
-		}
-	}
-	return v
-}
-
-// expectedHash is the settings hash every node must report when the database is in mode (its recording part) with the action: version from the nodes,
-// the window from the settings.
-func expectedHash(version string, mode Mode, set Settings, action Action) string {
-	return SettingsHash(version, mode.Recording(), set.DtxWindow, set.Slop, set.MemberRetention, action)
+// expectedHash is the settings hash every node must report when the database is in mode (its recording part) with the action: the window, the slop and the
+// retention from the settings (no version: the capability of a node is its objects, see capability.go).
+func expectedHash(mode Mode, set Settings, action Action) string {
+	return SettingsHash(mode.Recording(), set.DtxWindow, set.Slop, set.MemberRetention, action)
 }
 
 // actionFor is the action of the stable state of a mode: rollback in enforce, count below it.
@@ -296,7 +280,7 @@ func actionFor(m Mode) Action {
 	return ActionCount
 }
 
-// baseReasons are the reasons that hold whatever the stage: a settings problem, a node that did not answer, a node without the extension at the version.
+// baseReasons are the reasons that hold whatever the stage: a settings problem, a node that did not answer, a primary that lacks an object of atomic visibility.
 // primariesOnly is true for the changes that a standby need not take part in (a down step).
 func (s *Service) baseReasons(set Settings, rs []reading, primariesOnly bool) []Reason {
 	var out []Reason
@@ -311,8 +295,8 @@ func (s *Service) baseReasons(set Settings, rs []reading, primariesOnly bool) []
 		switch {
 		case !r.ok():
 			out = append(out, reason(CodeNodeUnreachable, obj, "%s did not answer.", r.Node))
-		case !VersionAtLeast(r.St.Version, MinVersion):
-			out = append(out, reason(CodeVersionUnsupported, obj, "%s has kingres_shard %q; atomic visibility needs %s or later on every node.", r.Node, r.St.Version, MinVersion))
+		case r.Node.Primary && len(r.St.Missing) > 0:
+			out = append(out, reason(CodeObjectsMissing, obj, "%s lacks what atomic visibility needs: %s. Every primary must have these objects before a stage above off.", r.Node, SummariseMissing(r.St.Missing)))
 		}
 	}
 	return out
@@ -429,7 +413,7 @@ func (s *Service) audit(ctx context.Context, actor, action, db, outcome string, 
 	s.cfg.Audit(ctx, audit.Event{Actor: actor, Source: "system", Action: action, ResourceType: rt, ResourceID: rid, Outcome: outcome, Details: details})
 }
 
-// Audit actions of the events that are not operations (contract 0.36.0).
+// Audit actions of the events that are not operations (contract 0.81.0).
 const (
 	AuditNotReady    = "atomicVisibilityNotReady"
 	AuditReady       = "atomicVisibilityReady"

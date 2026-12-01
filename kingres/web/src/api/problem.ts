@@ -460,6 +460,45 @@ const entries: Record<ProblemCode, Entry> = {
     message:
       'Data is transferred only over HTTPS, and this request did not arrive over it. Open the console through an address that ends TLS at the server.',
   },
+  extension_not_listed: {
+    tone: 'warning',
+    heading: 'The extension is not in the registry',
+    message: 'KingresDB only installs extensions, and versions, that its registry lists.',
+    withDetail: true,
+  },
+  extension_refused: {
+    tone: 'warning',
+    heading: 'The registry refuses this extension',
+    message: 'The registry does not allow this extension on a KingresDB cluster.',
+    withDetail: true,
+  },
+  server_requirement_missing: {
+    tone: 'warning',
+    heading: 'A server lacks what the extension needs',
+    message: 'A library, a file or a setting is missing on a server. Fix it there and try again.',
+    withDetail: true,
+  },
+  extension_has_dependents: {
+    tone: 'warning',
+    heading: 'Other objects depend on this extension',
+    message:
+      'Objects of the database use it, and there is no cascade. Remove or change the dependents first.',
+    withDetail: true,
+  },
+  feature_locked: {
+    tone: 'warning',
+    heading: 'A conflicting feature is in use or locked',
+    message:
+      'This database uses a feature that the extension cannot live next to, or the feature is locked by an extension that is on.',
+    withDetail: true,
+  },
+  preload_rolled_back: {
+    tone: 'danger',
+    heading: 'The preload change was rolled back',
+    message:
+      'An instance did not come back with the new preload list and got the previous one again.',
+    withDetail: true,
+  },
   transfer_quota_exceeded: {
     tone: 'warning',
     heading: 'The staging area is full',
@@ -572,11 +611,11 @@ const entries: Record<ProblemCode, Entry> = {
     message:
       'The archive has ledger tables, and an import starts a new chain for them. Tick the acknowledgement and try again.',
   },
-  av_version_unsupported: {
+  av_objects_missing: {
     tone: 'warning',
-    heading: 'A node lacks the extension version',
+    heading: 'A node lacks objects of atomic visibility',
     message:
-      'Atomic visibility needs the sharding extension at version 0.11 or later on every node. Update the extension on the nodes that are listed, then try again.',
+      'Atomic visibility needs the sharding extension to have its functions and tables on every primary. Update the extension on the nodes that are listed, then try again.',
     withDetail: true,
   },
   av_node_unreachable: {

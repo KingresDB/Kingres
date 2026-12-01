@@ -108,6 +108,7 @@ func startStandbys(d *haDeps) error {
 		})
 	}
 	p.agent.FailRewind = d.Fault.RewindFails
+	p.agent.CreateDelay = d.Fault.StandbyCreateDelay
 	d.WG.Add(2)
 	go func() { defer d.WG.Done(); p.agent.Run(d.BG) }()
 	go func() { defer d.WG.Done(); p.leader.Run(d.BG) }()

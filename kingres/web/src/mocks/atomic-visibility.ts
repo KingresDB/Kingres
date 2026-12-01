@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026, RooyeKhat Media Co
 //
-// Atomic visibility in the mock (contract 0.36.0, phase 8, not released). The mock is the contract in executable form: the stages go up one at a time,
+// Atomic visibility in the mock (contract 0.81.0, phase 8, not released). The mock is the contract in executable form: the stages go up one at a time,
 // a refused request carries the problem code and every reason and changes nothing, the change is a 202 with a task of kind `atomicVisibility.setMode`
 // (subject: the database), a second request for a database that a task holds is 409 `operation_in_progress`, and the kill switch answers 200, is
 // idempotent and lists the servers that have not applied it. The URL switch `?atomic=` (see `applyAtomicSwitch`) reaches the states that are hard to
@@ -83,7 +83,7 @@ function nodes(s: MockState, name: string): S['AtomicVisibilityNode'][] {
     serverId: id,
     role: 'primary' as const,
     reachable: true,
-    version: a.knobs.old ? '0.10' : '0.11',
+    version: '0.11',
     mode: st.mode,
     recording: rank(st.mode) >= 1,
     kill: a.kill.active,
@@ -94,7 +94,9 @@ function nodes(s: MockState, name: string): S['AtomicVisibilityNode'][] {
     dtxWindowAction: st.mode === 'enforce' ? ('rollback' as const) : ('count' as const),
     young: false,
     clockAnomaly: false,
-    detail: null,
+    detail: a.knobs.old
+      ? 'It lacks what atomic visibility needs: function kingres.av_set_kill(boolean).'
+      : null,
   }))
   const last = out[out.length - 1]
   if (a.knobs.away && last) {
@@ -162,12 +164,12 @@ function refusals(s: MockState, name: string, to: Mode, scope: Scope): Reason[] 
           `node ${n.nodeId} did not answer: connection refused.`,
         ),
       )
-    else if (n.version !== null && n.version !== '0.11')
+    else if (a.knobs.old && n.role === 'primary')
       out.push(
         reason(
-          'av_version_unsupported',
+          'av_objects_missing',
           `node ${n.nodeId}`,
-          `node ${n.nodeId} has kingres_shard "${n.version}"; atomic visibility needs 0.11 or later on every node.`,
+          `node ${n.nodeId} lacks what atomic visibility needs: function kingres.av_set_kill(boolean). Every primary must have these objects before a stage above off.`,
         ),
       )
   }

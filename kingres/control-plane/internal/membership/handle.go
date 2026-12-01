@@ -180,6 +180,15 @@ func (r *Receiver) Handle(ctx context.Context, key, peer string, body []byte) (a
 		}
 		res, err := m.LeaveStatus(ctx, peer, req)
 		return res, toCallError(err)
+	case "POST /preload/instances":
+		if m.Ops == nil {
+			return nil, &internalapi.CallError{Status: http.StatusNotImplemented, Code: "not_available", Message: "this server cannot run operations"}
+		}
+		res, err := m.Ops.PreloadInstancesLocal(ctx)
+		if err != nil {
+			return nil, &internalapi.CallError{Status: http.StatusUnprocessableEntity, Code: "apply_failed", Message: err.Error()}
+		}
+		return res, nil
 	case "POST /apply":
 		req, err := decode[wire.ApplyRequest](body)
 		if err != nil {

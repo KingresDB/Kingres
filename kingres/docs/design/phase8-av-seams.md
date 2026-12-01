@@ -1,8 +1,8 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
-# Phase 8, part 1: the seams between `kingresd` and `kingres_shard` 0.11 (atomic visibility)
+# Phase 8, part 1: the seams between `kingresd` and the sharding extension `kingres_shard` (atomic visibility)
 
-Status: **draft, phase 8, not released**, written for increment P8-4 (the control plane) on branch `p8-cp`, before the SQL side exists. It is the contract that the later
+Status: **draft, phase 8, not released**, written for increment P8-4 (the control plane) on branch `p8-cp` and brought up to date with the owner decision R-INT-1 on branch `p8-cp-int`, before the SQL side exists. **No version number of the extension appears in this contract:** phase 8 gave up its claim on `kingres_shard` 0.11 (phase 23 takes it) and takes the next free version at its own merge, so `kingresd` recognises the feature by the objects below (section 1.1), not by a version. It is the contract that the later
 increment of `kingres_shard` (P8-1) implements and that `kingresd` already calls: the Go side is `kingres/control-plane/internal/atomicvis` (the interface `Ext` in
 `seam.go`, its PostgreSQL implementation in `pgext.go`, a fake for tests in `fake.go`). The design is [phase8-atomic-visibility.md](phase8-atomic-visibility.md); this document
 adds nothing to the protocol and takes nothing from it. Where it names a design section it means that file.
@@ -14,8 +14,8 @@ cluster state are per database, and the instance settings below are not).
 ## 1. What `kingresd` needs, in one table
 
 Every call is one SQL statement, made as the service role of `kingresd` (a superuser) on a connection with a fixed `search_path`, after `extguard.Verify` has found the extension
-`kingres_shard` in the database, owned by a superuser, with nothing but extension members in its schema `kingres` (design 12, `internal/extguard`). A node whose extension is absent, or
-older than 0.11, is not called into: `Status` reports the version and nothing else, the other methods fail with `ErrUnsupported`. The SQL text is in `pgext.go` (`Statements()` lists it,
+`kingres_shard` in the database, owned by a superuser, with nothing but extension members in its schema `kingres` (design 12, `internal/extguard`). Then the objects of section 1.1 are looked up in the catalogues of the node; a node whose extension is absent, or that lacks one of them, is not called into:
+`Status` reports what is missing and nothing else, the other methods fail with `ErrUnsupported`. The SQL text is in `pgext.go` (`Statements()` lists it,
 and a test keeps this table equal to it).
 
 | Method of `Ext` | Statement | Made on | In database |
@@ -33,6 +33,37 @@ All functions are in the schema `kingres`, are `SECURITY DEFINER` (owned by the 
 no `EXECUTE`. Calls that write run on primaries; a call that writes on a standby fails, and `kingresd` does not make one. Every function is **idempotent**: a repeat with the same arguments
 changes nothing more (the task steps repeat them after an interruption).
 
+### 1.1 The objects that make a node capable (owner decision R-INT-1)
+
+Atomic visibility is gated on **the presence of these objects, never on a version number** (the decision of 2026-11-30: phase 8 gave up kingres_shard 0.11 and takes the next free version at its own merge, so no version is known now and none may be compared;
+the version in `av_node_status().version` is shown to the operator and is not read by any rule, and it is not in the settings hash). Before each call, and in `Status`, `kingresd` asks the node, in the database, with one statement that reads
+`pg_catalog` only and calls nothing of the schema `kingres` (`sqlCapability` in `capability.go`; `to_regprocedure` and `to_regclass` answer NULL for what does not exist, `pg_get_function_result` gives the result text, `has_function_privilege` the
+right of the connection's role to execute):
+
+| Object | Kind | What is checked |
+|---|---|---|
+| `kingres.av_node_status()` | function | exists; its result is exactly the table of section 2.1 (the names, their order and the types) |
+| `kingres.av_metrics()` | function | exists; result `TABLE(name text, labels jsonb, value double precision)` |
+| `kingres.av_prepared(bigint)` | function | exists; result `TABLE(gid text, age_ms bigint)` |
+| `kingres.av_set_mode(text,text)` | function | exists |
+| `kingres.av_set_window_action(text)` | function | exists |
+| `kingres.av_set_kill(boolean)` | function | exists |
+| `kingres.av_set_ready(boolean,text)` | function | exists |
+| `kingres.av_push_cluster(boolean,text,bigint,text)` | function | exists |
+| `kingres.av_state` | table | exists in the database |
+| `kingres.av_cluster` | table | exists in the database |
+| `kingres.dtx_member` | table | exists in the database |
+| `kingres.dtx_incident` | table | exists in the database |
+
+Every function must also be executable by the role of the connection (the service role); a function it may not execute counts as missing. A node is **capable** when nothing is missing.
+
+- **Where it is checked.** On the primary of **every group** (every active primary), at the request, in the first step of the task, and each time the keeper reads the nodes. A standby is looked at too (its status lists what it lacks) but it does not decide: it has the
+  catalogues of its primary through the write-ahead log, so a standby that lacks an object is a standby that has not replayed the update yet, and a promoted standby is a primary that the next look finds incomplete.
+- **What a refusal says.** Every stage above `off`, and every lowering step, is refused with 422 `av_objects_missing` and one reason for each incomplete primary: `node 3 (primary of group 1, h2:5433) lacks what atomic visibility needs: function kingres.av_set_kill(boolean), table kingres.av_state.
+  Every primary must have these objects before a stage above off.` (at most three objects are named, then a count); `getAtomicVisibility` answers `supported: false`, the first incomplete primary is the `blocking` entry with the reason `unsupported`, and the node's `detail` lists what it lacks.
+- **A mixed cluster.** Two nodes at two versions of the extension that both have every object are both capable and run one protocol: the versions are not compared and do not enter the hash (section 3). A change of the protocol that is not visible in this list must add an
+  object to it (a new function, a renamed column), so that a node that lacks it is refused until it is updated; a test keeps this list equal to the statements of section 1.
+
 ## 2. The functions
 
 ### 2.1 `kingres.av_node_status()` (read, any node, any role of the node)
@@ -41,7 +72,7 @@ One row. Columns, in this order and with these types:
 
 | Column | Type | Meaning |
 |---|---|---|
-| `version` | `text` | the installed version of `kingres_shard` (`'0.11'`); the same text as `pg_extension.extversion` |
+| `version` | `text` | the installed version of `kingres_shard`, the same text as `pg_extension.extversion`; **for display only**, no rule of `kingresd` compares it (section 1.1) |
 | `mode` | `text` | the mode of the database on this node: `off`, `record`, `observe`, `enforce` (the setting `kingres_shard.atomic_visibility` of the database) |
 | `scope` | `text` | `autocommit` or `statements` (`kingres_shard.atomic_visibility_scope`) |
 | `recording` | `boolean` | whether member rows are written for this database (true for `record` and above) |
@@ -123,11 +154,10 @@ is an ordinary table row, so the write-ahead log carries it to the standbys; the
 
 ## 3. The settings hash
 
-The expected settings of the nodes are named by a hash that the extension and `kingresd` compute the same way (design 4.1, N1: version, `record`, `dtx_window`, `dtx_window_action`):
+The expected settings of the nodes are named by a hash that the extension and `kingresd` compute the same way (design 4.1, N1: `record`, `dtx_window`, `av_slop`, `dtx_member_retention`, `dtx_window_action`; **no version**, see section 1.1):
 
 ```
-text  = "kingres-av-settings/2\n"
-      + "version=" + extversion + "\n"
+text  = "kingres-av-settings/3\n"
       + "record=" + ("on" if the database records, else "off") + "\n"
       + "dtx_window_ms=" + decimal milliseconds + "\n"
       + "av_slop_ms=" + decimal milliseconds + "\n"
@@ -136,8 +166,8 @@ text  = "kingres-av-settings/2\n"
 hash  = the first 32 hexadecimal digits (lower case) of SHA-256(text)
 ```
 
-Test vector: version `0.11`, record on, window 1000 ms, slop 500 ms, retention 60000 ms, action `rollback` gives `d627df59eaf0a22807aee10a46838db4` (`printf 'kingres-av-settings/2\nversion=0.11\nrecord=on\ndtx_window_ms=1000\nav_slop_ms=500\ndtx_member_retention_ms=60000\ndtx_window_action=rollback\n' | sha256sum | cut -c1-32`).
-`kingresd` tests it (`TestSettingsHashVector`); the extension's test must give the same value. A change of the rule changes the first line (`/3`). Slop and retention are in the hash since `/2` (review M3): the manager does not read changed settings yet, so a node that reports other values than the defaults makes the settings differ and every stage above `record` is refused; for the waits it uses the largest value any node reports.
+Test vector: record on, window 1000 ms, slop 500 ms, retention 60000 ms, action `rollback` gives `4879fdc24305a6d2f7caa9c135f9a371` (`printf 'kingres-av-settings/3\nrecord=on\ndtx_window_ms=1000\nav_slop_ms=500\ndtx_member_retention_ms=60000\ndtx_window_action=rollback\n' | sha256sum | cut -c1-32`).
+`kingresd` tests it (`TestSettingsHashVector`); the extension's test must give the same value. A change of the rule changes the first line (`/4`). The line `version=` of `/2` is gone in `/3` (R-INT-1): a hash that held the version would make two capable nodes at two versions differ. Slop and retention are in the hash since `/2` (review M3): the manager does not read changed settings yet, so a node that reports other values than the defaults makes the settings differ and every stage above `record` is refused; for the waits it uses the largest value any node reports.
 
 The rule for what an origin does with it is the design's (4.1): in `observe` and `enforce` an origin whose `settings_hash` differs from `expected_hash` of `av_cluster` **refuses to start a distributed
 transaction**, and a report carries both hashes so that a covered statement fails as `evidence_missing` unless every node of the statement agrees.
@@ -162,6 +192,7 @@ own system database (`kingres_cp.av_database`) and reads it back from every node
 6. **Instance settings** (`window_action`, `kill`) are the node's own: they are not replicated, and `kingresd` converges them node by node (the keeper repeats a call that failed).
 7. **Promotion marks the group not ready (fail closed without kingresd).** When an instance is promoted from a standby (the worker of design 4.2 that watches the recovery state sees it leave recovery), the extension marks **its own group** not ready in `av_state` of **every** database that has the extension, with the note `promoted`, in the first transaction it can write, and **only `kingres.av_set_ready(true)` clears it**: nothing in the extension sets it ready again by itself. So a promotion that kingresd never hears of (the hook failed, kingresd stopped, the control plane is down) still leaves the group not ready, and covered statements that include it fail until kingresd has restored it. kingresd does the same on its side (the keeper notices a changed primary, and the failover runner stores not-ready before a promotion it cannot prove complete), and its restore path **expects** the group to be not ready after a promotion: it marks every group ready itself (`av_set_ready(true)`) only when its conditions hold. A promotion that the failover proved complete is cleared by kingresd at once.
 8. **No call changes data of the user.** The functions touch only `kingres.av_state`, `kingres.av_cluster`, the settings and the caches of the extension.
+9. **An update or a downgrade of the extension is a gap.** The settings hash no longer holds the version of the extension (section 3, R-INT-1), so a change of the version is no longer seen through it. The update script, and any downgrade script, of the extension therefore writes `av_state.ready = false` with the note `extension changed` for the group of the instance in the database it runs in (the same row `av_set_mode` writes for its gap), and only `kingres.av_set_ready(true)` clears it. Until then a node that was updated is still capable (it has the objects) but its group is not ready, so no covered statement reads it as ready.
 
 ## 5. What `kingresd` does with these calls (summary; the rules are in `internal/atomicvis` and its tests)
 
@@ -179,7 +210,7 @@ own system database (`kingres_cp.av_database`) and reads it back from every node
 
 ## 6. What the extension side must still build (P8-1 and later)
 
-The eight functions of section 2 with the columns, types and properties above; the tables `av_state` and `av_cluster` (the single-row `av_cluster` with the three columns and the note, and the
+The eight functions of section 2 with the columns, types and properties above (and the four tables of section 1.1: the control plane refuses a primary that lacks any of them, so what is not built is not guessed at by a version); the gap of rule 9 in the update and downgrade scripts; the tables `av_state` and `av_cluster` (the single-row `av_cluster` with the three columns and the note, and the
 rule of the version); the settings `atomic_visibility`, `atomic_visibility_scope`, `atomic_visibility_kill`, `dtx_window`, `dtx_window_action`, `av_slop`, `av_wait_timeout`, `av_max_rounds`,
 `av_young_wait`, `dtx_member_retention`, `dtx_member_max_rows`, `av_max_parts` with the defaults and bounds of `internal/atomicvis/settings.go` (the control plane refuses settings outside them);
 the settings hash of section 3; a test that runs each statement of `Statements()` against the real extension; and the privilege rule (service role and superusers only). The protocol itself

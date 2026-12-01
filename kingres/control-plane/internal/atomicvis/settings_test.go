@@ -90,20 +90,19 @@ func TestRelationsFollowTheWindow(t *testing.T) {
 
 // The settings hash has a fixed text (the extension computes the same); this vector must not change without a new SettingsHashVersion.
 func TestSettingsHashVector(t *testing.T) {
-	got := SettingsHash("0.11", true, time.Second, 500_000_000, 60_000_000_000, ActionRollback)
-	const want = "d627df59eaf0a22807aee10a46838db4" // sha256 of the text of the seams document 2.3, first 32 hex digits
+	got := SettingsHash(true, time.Second, 500_000_000, 60_000_000_000, ActionRollback)
+	const want = "4879fdc24305a6d2f7caa9c135f9a371" // sha256 of the text of the seams document section 3 (no version line), first 32 hex digits
 	if got != want {
 		t.Fatalf("hash = %s", got)
 	}
 }
 
 func TestSettingsHashCoversEveryField(t *testing.T) {
-	base := SettingsHash("0.11", true, time.Second, 500_000_000, 60_000_000_000, ActionRollback)
+	base := SettingsHash(true, time.Second, 500_000_000, 60_000_000_000, ActionRollback)
 	for name, other := range map[string]string{
-		"version": SettingsHash("0.12", true, time.Second, 500_000_000, 60_000_000_000, ActionRollback),
-		"record":  SettingsHash("0.11", false, time.Second, 500_000_000, 60_000_000_000, ActionRollback),
-		"window":  SettingsHash("0.11", true, 2*time.Second, 500_000_000, 60_000_000_000, ActionRollback),
-		"action":  SettingsHash("0.11", true, time.Second, 500_000_000, 60_000_000_000, ActionCount),
+		"record": SettingsHash(false, time.Second, 500_000_000, 60_000_000_000, ActionRollback),
+		"window": SettingsHash(true, 2*time.Second, 500_000_000, 60_000_000_000, ActionRollback),
+		"action": SettingsHash(true, time.Second, 500_000_000, 60_000_000_000, ActionCount),
 	} {
 		if other == base {
 			t.Errorf("the hash does not change with the %s", name)
@@ -111,20 +110,6 @@ func TestSettingsHashCoversEveryField(t *testing.T) {
 	}
 	if len(base) != 32 {
 		t.Errorf("hash length %d", len(base))
-	}
-}
-
-func TestVersionAtLeast(t *testing.T) {
-	for _, tc := range []struct {
-		v, min string
-		want   bool
-	}{
-		{"0.11", "0.11", true}, {"0.11.1", "0.11", true}, {"0.12", "0.11", true}, {"1.0", "0.11", true},
-		{"0.10", "0.11", false}, {"0.9", "0.11", false}, {"", "0.11", false}, {"x", "0.11", false}, {"0.11", "", false}, {"0.11.", "0.11", false},
-	} {
-		if got := VersionAtLeast(tc.v, tc.min); got != tc.want {
-			t.Errorf("VersionAtLeast(%q, %q) = %t", tc.v, tc.min, got)
-		}
 	}
 }
 
@@ -152,7 +137,7 @@ func TestModes(t *testing.T) {
 // The codes of the tasks are the strings of the contract and of the problem table.
 func TestCodesAreTheProblemCodes(t *testing.T) {
 	for code, pc := range map[string]problem.Code{
-		CodeVersionUnsupported: problem.AVVersionUnsupported, CodeNodeUnreachable: problem.AVNodeUnreachable, CodeClusterNotReady: problem.AVClusterNotReady,
+		CodeObjectsMissing: problem.AVObjectsMissing, CodeNodeUnreachable: problem.AVNodeUnreachable, CodeClusterNotReady: problem.AVClusterNotReady,
 		CodeSettingsDiffer: problem.AVSettingsDiffer, CodeWindowAction: problem.AVWindowAction, CodeOverrunRecent: problem.AVOverrunRecent,
 		CodePreparedTooOld: problem.AVPreparedTooOld, CodeInvalidTransition: problem.AVInvalidTransition, CodeAckTimeout: problem.AVAckTimeout,
 	} {

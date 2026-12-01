@@ -116,7 +116,7 @@ is($n1->safe_psql('postgres', q{SELECT count(*) FROM public.r}), '0', 'S6-09: no
 is($n1->safe_psql('postgres', q{
 		SELECT coalesce(string_agg(check_name || ':' || node_id, ' ' ORDER BY check_name, node_id), '')
 		  FROM kingres.check_cluster()}),
-	'server_major_differs:2', 'check_cluster reports the node of the other major');
+	'extension_package_differs:2 server_major_differs:2', 'check_cluster reports the node of the other major and that the libraries of plpgsql differ');
 like($n1->safe_psql('postgres', q{SELECT detail FROM kingres.check_cluster() WHERE check_name = 'server_major_differs'}),
 	qr/runs PostgreSQL $other_major, this node PostgreSQL $major/, 'with the two majors in the detail');
 is($n2->safe_psql('postgres', q{SELECT kingres.internal_local_state() ->> 'server_major'}),

@@ -245,8 +245,8 @@ func TestRestoreInEnforceNeedsTheConditionsOfTheSwitch(t *testing.T) {
 
 // M3: slop and retention are reported by the nodes and are part of the hash; a node with other values refuses every stage above record; the waits use the largest value.
 func TestNodesReportSlopAndRetention(t *testing.T) {
-	base := SettingsHash("0.11", true, time.Second, 500*time.Millisecond, time.Minute, ActionCount)
-	if SettingsHash("0.11", true, time.Second, time.Second, time.Minute, ActionCount) == base || SettingsHash("0.11", true, time.Second, 500*time.Millisecond, 2*time.Minute, ActionCount) == base {
+	base := SettingsHash(true, time.Second, 500*time.Millisecond, time.Minute, ActionCount)
+	if SettingsHash(true, time.Second, time.Second, time.Minute, ActionCount) == base || SettingsHash(true, time.Second, 500*time.Millisecond, 2*time.Minute, ActionCount) == base {
 		t.Fatal("the hash does not cover slop and retention")
 	}
 	r := newRig(t)

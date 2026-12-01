@@ -36,4 +36,23 @@ is(compare($out9, "$dir/kingres_shard--0.9.sql"), 0,
 	'kingres_shard--0.9.sql is what mk-install-script.sh generates (run it in contrib/kingres_shard and commit the result)')
   or diag("diff -u $dir/kingres_shard--0.9.sql $out9");
 
+# the install script of 0.10 is the 0.9 install script with the 0.9--0.10 upgrade script appended
+my $out10 = "$tmp/kingres_shard--0.10.sql";
+local $ENV{KS_INSTALL_SCRIPT_OUT_010} = $out10;
+$rc = system('sh', "$dir/mk-install-script.sh");
+is($rc, 0, 'mk-install-script.sh runs again for 0.10');
+is(compare($out10, "$dir/kingres_shard--0.10.sql"), 0,
+	'kingres_shard--0.10.sql is what mk-install-script.sh generates (run it in contrib/kingres_shard and commit the result)')
+  or diag("diff -u $dir/kingres_shard--0.10.sql $out10");
+
+# The comment on the catalog column partition_method said "Nothing sets it in this version" from 0.7 on, and a table that the user partitioned sets it.
+# The released scripts cannot change; the generator corrects the text for 0.10 only.
+sub slurp { my ($p) = @_; open(my $fh, '<', $p) or die "$p: $!"; local $/; my $t = <$fh>; close($fh); return $t; }
+my $stale = 'Nothing sets it in this version';
+my $s09 = slurp("$dir/kingres_shard--0.9.sql");
+my $s10 = slurp("$dir/kingres_shard--0.10.sql");
+ok(index($s09, $stale) >= 0, 'the released 0.9 script keeps its text (it never changes)');
+is(index($s10, $stale), -1, 'the 0.10 script does not say that nothing sets partition_method');
+ok(index($s10, 'It is set when a table that the user') >= 0, '... it says when the column is set');
+
 done_testing();

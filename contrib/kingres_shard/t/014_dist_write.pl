@@ -115,14 +115,18 @@ check_state('after DELETE with a reference table');
 # ---------------------------------------------------------------------------
 # What cannot be shipped is refused, and nothing changes.
 # ---------------------------------------------------------------------------
+# 0.10: a read of another distributed table is shipped (colocated and joined on the keys) or sent to the groups (t/360 has these in depth)
+$c->compare_dml('UPDATE ... FROM another distributed table', 'UPDATE public.t1 SET n = 0 FROM public.t2 WHERE t2.id = t1.id');
+check_state('after UPDATE ... FROM another distributed table');
+$c->compare_dml('DELETE ... USING another distributed table', 'DELETE FROM public.t1 USING public.t2 WHERE t2.id = t1.id AND t2.id % 4 = 0');
+check_state('after DELETE ... USING another distributed table');
+
 my $before_t1 = $c->on_cluster('SELECT md5(string_agg(t::text, \',\' ORDER BY id)) FROM public.t1 t');
 for my $case (
 	[ 'a function that is not built in', 'UPDATE public.t1 SET g = public.plus_one(g)', qr/not shippable.*not built in and immutable/s ],
 	[ 'a volatile function', 'UPDATE public.t1 SET n = random()', qr/not shippable/ ],
 	[ 'now()', 'UPDATE public.t1 SET n = extract(epoch FROM now())', qr/not shippable/ ],
 	[ 'a subselect on the same table', 'DELETE FROM public.t1 WHERE n > (SELECT avg(n) FROM public.t1)', qr/reads a distributed table other than as its target/ ],
-	[ 'a join with another distributed table', 'UPDATE public.t1 SET n = 0 FROM public.t2 WHERE t2.id = t1.id', qr/reads a distributed table other than as its target/ ],
-	[ 'USING another distributed table', 'DELETE FROM public.t1 USING public.t2 WHERE t2.id = t1.id', qr/reads a distributed table other than as its target/ ],
 	[ 'a subselect on another distributed table', 'DELETE FROM public.t1 WHERE g IN (SELECT a FROM public.t2)', qr/reads a distributed table other than as its target/ ],
 	[ 'the distribution column', 'UPDATE public.t1 SET id = id + 1000', qr/UPDATE of the distribution column/ ],
 	[ 'the distribution column with a key', 'UPDATE public.t1 SET id = 5 WHERE id = 3', qr/UPDATE of the distribution column/ ],
@@ -132,7 +136,7 @@ for my $case (
 }
 is($c->on_cluster('SELECT md5(string_agg(t::text, \',\' ORDER BY id)) FROM public.t1 t'), $before_t1, 'the refused statements changed nothing');
 {
-	my ($rc, $out, $err) = run_sql($nodes[0], 'UPDATE public.t1 SET n = 0 FROM public.t2 WHERE t2.id = t1.id');
+	my ($rc, $out, $err) = run_sql($nodes[0], 'UPDATE public.t1 SET n = 0 WHERE g IN (SELECT a FROM public.t2)');
 	like($err, qr/HINT:.*Restrict it by the distribution column/s, 'the hint names the way out');
 	($rc, $out, $err) = run_sql($nodes[0], 'UPDATE public.t1 SET n = 1 WHERE g = 2 FOR UPDATE');
 	isnt($rc, 0, 'a syntax error is a syntax error');

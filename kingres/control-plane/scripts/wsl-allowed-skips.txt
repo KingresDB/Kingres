@@ -28,3 +28,15 @@ TestGoldenNormalisation/pg18 the golden files of the dump normaliser are not bes
 TestGoldenNormalisation/pg19 the golden files of the dump normaliser are not beside a test binary that runs outside the source tree
 TestMajorsAgree the golden files of the dump normaliser are not beside a test binary that runs outside the source tree
 TestDistPartitionStorageIsReadAfterTheTrustCheck the sources of the ops package are not beside a test binary that runs outside the source tree
+TestGeneratedFilesAreCurrent the registry files of kingres/extensions are not beside a test binary that runs outside the source tree
+TestBothSidesCarryTheSameData the registry files of kingres/extensions are not beside a test binary that runs outside the source tree
+TestRunCheckFailsOnAStaleFile the registry files of kingres/extensions are not beside a test binary that runs outside the source tree
+TestEverySupportedEntryHasARecipe the registry files of kingres/extensions are not beside a test binary that runs outside the source tree
+TestIntegrationClusterExtAgainstTheShardingExtension the installation has no kingres_shard 0.10 (an installation made before phase 15 has no extension seam to test)
+TestPreloadChangeOrderAndRollbackOnACluster no test hook library and no real extension files: the kingresd of the run was not built with the tag kingres_testhooks, and KINGRES_TEST_REAL_EXTENSIONS=1 is not set (the release gate sets it, with the files of a release build, and the test then adds pgaudit)
+TestBundledExtensionsWithTheRealFiles REAL-EXTENSION TESTS SKIPPED: the installation has no files of the bundled extensions of a release build; the release gate runs it with KINGRES_TEST_REAL_EXTENSIONS=1 (docs/dev/releases.md)
+TestPgCronAndPgauditSwitchOnThroughTheAPIOnThreeServers REAL-EXTENSION TESTS SKIPPED: the installation has no files of the bundled extensions of a release build; the release gate runs it with KINGRES_TEST_REAL_EXTENSIONS=1 (docs/dev/releases.md)
+TestPgCronAndPgauditSwitchOnThroughTheAPIOnAOneServerInstall REAL-EXTENSION TESTS SKIPPED: the installation has no files of the bundled extensions of a release build; the release gate runs it with KINGRES_TEST_REAL_EXTENSIONS=1 (docs/dev/releases.md)
+TestPgauditSwitchOnThroughTheAPI REAL-EXTENSION TESTS SKIPPED: the installation has no files of the bundled extensions of a release build; the release gate runs it with KINGRES_TEST_REAL_EXTENSIONS=1 (docs/dev/releases.md)
+TestTheRecipesOfTheRepositoryAreValid the registry files of kingres/extensions are not beside a test binary that runs outside the source tree
+TestTheRegistryAgreesWithTheRecipes the registry files of kingres/extensions are not beside a test binary that runs outside the source tree

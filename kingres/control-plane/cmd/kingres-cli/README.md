@@ -131,11 +131,12 @@ arguments and flags of one. A table is written `DATABASE/SCHEMA.TABLE`, a schema
 | tasks | `task list`, `show`, `wait`, `cancel` |
 | alerts, audit | `alert list`, `ack`; `audit list` |
 | configuration | `config summary`, `params`, `param`, `changes`, `servers`, `time`, `time-zones`, `preview`, `apply`, `revert`, `restart` |
-| ledger | `ledger status`, `overview`, `digests`, `digest`, `checkpoints`, `blocks`, `verify`, `verifications`, `verification show`, `proof`, `anchors`, `anchor-now`, `anchor-retry`, `anchor-targets`, `anchor-target-test`, `client-keys`, `settings`, `signing`, `trust-file`, `publication` |
+| ledger | `ledger status`, `overview`, `digests`, `digest`, `checkpoints`, `blocks`, `verify`, `verifications`, `verification show`, `proof`, `anchors`, `anchor-now`, `anchor-retry`, `anchor-targets`, `anchor-target-test`, `client-keys`, `settings`, `signing`, `trust-file`, `publication`, `check-reports`, `check-report`, `audit`, `audit-set`, `audit-now`, `audit-ack` |
 | transfers | `table export`, `table import`, `database export`, `database import`, `database validate-archive`, `export list`, `show`, `download`, `delete`, `upload show`, `upload delete` |
 | roles | `role list`, `show`, `create`, `delete`, `set-cluster-roles`, `set-members`, `grant list`, `cluster-roles`, `network show` |
 | this server | `instance list`, `show`, `start`, `stop`, `restart` (the server the CLI talks to) |
 | SQL | `query` (runs as the signed-in role) |
+| extensions (phase 15) | `extension catalog`, `extension show`, `extension packages`; `database extension list`, `install`, `update`, `remove`, `plan-switch`; `database extension-catalogue`, `database feature-set`; `preload show`, `servers`, `plan`, `check`, `set` |
 | any operation | `api list`, `api call OPERATION` |
 
 Examples:
@@ -148,6 +149,9 @@ kingres-cli config apply --set cluster:max_connections=300 --set server@10.0.0.2
 kingres-cli table export sales/public.orders --out orders.csv
 kingres-cli table import sales/public.orders2 --file orders.csv --header skip --wait
 kingres-cli database export sales --out sales.kdb && kingres-cli database validate-archive --file sales.kdb --wait
+kingres-cli database extension plan-switch sales pg_trgm --state on
+kingres-cli database extension install sales pg_trgm --wait
+kingres-cli preload plan --libraries auto_explain
 kingres-cli ledger proof sales --schema public --table acc --key id=1 --out proof.json
 kingres-cli --json task list --state failed | jq '.items[].id'
 ```

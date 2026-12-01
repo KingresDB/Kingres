@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// Fake is an in-memory kingres_shard 0.11 for the tests: it implements Ext and Topology with the behaviour the seams document states (switching
+// Fake is an in-memory kingres_shard for the tests: it implements Ext and Topology with the behaviour the seams document states (switching
 // recording on is a gap, a node acknowledges a push by taking its version, the mode of a group follows to its standbys, the settings hash is computed from the node's
 // own settings), and it can be told to misbehave. It is a stand-in for the later extension increment; it is not a model of the protocol itself.
 type Fake struct {
@@ -39,6 +39,8 @@ type FakeNode struct {
 	Node      Node
 	Reachable bool
 	Version   string
+	// Missing lists the objects of atomic visibility this node lacks (capability.go); a node with any answers Status with the list and nothing else, as PGExt does.
+	Missing []string
 	// Instance settings.
 	Kill      bool
 	Action    Action
@@ -70,11 +72,11 @@ type FakeDB struct {
 	CatalogVersion int64
 }
 
-// NewFake returns a fake with the given nodes, all reachable, at version 0.11, with the defaults of the settings and every database off.
+// NewFake returns a fake with the given nodes, all reachable, with every object of atomic visibility, with the defaults of the settings and every database off.
 func NewFake(nodes ...Node) *Fake {
 	f := &Fake{}
 	for _, n := range nodes {
-		f.nodes = append(f.nodes, &FakeNode{Node: n, Reachable: true, Version: MinVersion, Action: ActionCount, DtxWindow: Defaults().DtxWindow, Slop: Defaults().Slop, Retention: Defaults().MemberRetention, Dbs: map[string]*FakeDB{}, Rows: map[string][]MetricRow{}})
+		f.nodes = append(f.nodes, &FakeNode{Node: n, Reachable: true, Version: "0.11", Action: ActionCount, DtxWindow: Defaults().DtxWindow, Slop: Defaults().Slop, Retention: Defaults().MemberRetention, Dbs: map[string]*FakeDB{}, Rows: map[string][]MetricRow{}})
 	}
 	return f
 }
@@ -230,10 +232,13 @@ func (f *Fake) Status(_ context.Context, n Node, db string) (NodeStatus, error) 
 	if err != nil {
 		return NodeStatus{}, err
 	}
+	if len(x.Missing) > 0 {
+		return NodeStatus{Version: x.Version, Missing: append([]string(nil), x.Missing...)}, nil
+	}
 	d := x.db(db)
 	st := NodeStatus{
 		Version: x.Version, Mode: d.Mode, Scope: d.Scope, Recording: d.Mode.Recording(), Kill: x.Kill, Action: x.Action, DtxWindow: x.DtxWindow, Slop: x.Slop, Retention: x.Retention,
-		SettingsHash: SettingsHash(x.Version, d.Mode.Recording(), x.DtxWindow, x.Slop, x.Retention, x.Action),
+		SettingsHash: SettingsHash(d.Mode.Recording(), x.DtxWindow, x.Slop, x.Retention, x.Action),
 		GroupReady:   d.GroupReady, ReadyAge: d.ReadyAge, GroupNote: d.Note,
 		ClusterReady: d.ClusterReady, ExpectedHash: d.ExpectedHash, CatalogVersion: d.CatalogVersion,
 		Young: x.Young, ClockAnomaly: x.ClockAnomaly, MemberRows: x.MemberRows, IncidentRows: x.Incidents,

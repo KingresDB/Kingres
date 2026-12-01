@@ -662,6 +662,8 @@ export const endpoints = {
   listTasks: (q: Page & { state?: TaskState; kind?: TaskKind } = {}) =>
     j(api.GET('/tasks', { params: { query: q } })),
   getTask: (taskId: number) => j(api.GET('/tasks/{taskId}', { params: { path: { taskId } } })),
+  resumeTask: (taskId: number) =>
+    j(api.POST('/tasks/{taskId}/resume', { params: { path: { taskId } } })),
   cancelTask: (taskId: number) =>
     j(api.POST('/tasks/{taskId}/cancel', { params: { path: { taskId } } })),
 
@@ -838,6 +840,36 @@ export const endpoints = {
   getLedgerTrustFile: (): Promise<string> =>
     j(api.GET('/ledger/signing/trust-file', { parseAs: 'text' })) as Promise<string>,
   getLedgerPublication: () => j(api.GET('/ledger/publication')),
+  // --- the check anchors and the audit of the publication (0.36.0, phase 18)
+  getLedgerPublicationAudit: () => j(api.GET('/ledger/publication/audit')),
+  updateLedgerPublicationAudit: (body: S['LedgerPublicationAuditUpdate']) =>
+    j(api.PATCH('/ledger/publication/audit', { body })),
+  runLedgerPublicationAudit: () => j(api.POST('/ledger/publication/audit/runs', { body: {} })),
+  acknowledgeLedgerPublicationAlteration: (
+    databaseName: string,
+    body: S['LedgerPublicationAcknowledge'],
+  ) =>
+    j(
+      api.POST('/databases/{databaseName}/ledger/publication/audit/acknowledge', {
+        params: { path: { databaseName } },
+        body,
+      }),
+    ),
+  listLedgerCheckReports: (
+    databaseName: string,
+    q: Page & { kind?: 'anchors' | 'publication'; taskId?: number } = {},
+  ) =>
+    j(
+      api.GET('/databases/{databaseName}/ledger/check-reports', {
+        params: { path: { databaseName }, query: q },
+      }),
+    ),
+  getLedgerCheckReport: (databaseName: string, reportId: number) =>
+    j(
+      api.GET('/databases/{databaseName}/ledger/check-reports/{reportId}', {
+        params: { path: { databaseName, reportId } },
+      }),
+    ),
   listLedgerAnchorTargets: () => j(api.GET('/ledger/anchor-targets')),
   createLedgerAnchorTarget: (body: S['LedgerAnchorTargetCreate']) =>
     j(api.POST('/ledger/anchor-targets', { body })),
@@ -997,6 +1029,80 @@ export const endpoints = {
   /** 202 + task `config.restart`. */
   restartPendingInstances: async (body: RestartPendingRequest): Promise<Task> =>
     (await j(api.POST('/config/restarts', { body }))) as Task,
+
+  // --- extension management (0.35.0, phase 15)
+  listExtensionCatalog: () => j(api.GET('/extensions')),
+  getExtensionCatalogEntry: (extensionName: string) =>
+    j(api.GET('/extensions/{extensionName}', { params: { path: { extensionName } } })),
+  getExtensionPackages: () => j(api.GET('/extensions/packages')),
+  listDatabaseExtensions: (databaseName: string) =>
+    j(api.GET('/databases/{databaseName}/extensions', { params: { path: { databaseName } } })),
+  getDatabaseExtensionCatalogue: (databaseName: string) =>
+    j(
+      api.GET('/databases/{databaseName}/extensions/catalogue', {
+        params: { path: { databaseName } },
+      }),
+    ),
+  getDatabaseFeatureSet: (databaseName: string) =>
+    j(api.GET('/databases/{databaseName}/features', { params: { path: { databaseName } } })),
+  /** Read-only (a POST because it carries a body): what turning the extension on or off would do now. */
+  planDatabaseExtensionSwitch: (
+    databaseName: string,
+    extensionName: string,
+    body: S['ExtensionSwitchPlanRequest'],
+  ) =>
+    j(
+      api.POST('/databases/{databaseName}/extensions/{extensionName}/switch-plan', {
+        params: { path: { databaseName, extensionName } },
+        body,
+      }),
+    ),
+  installDatabaseExtension: async (
+    databaseName: string,
+    body: S['InstallExtensionRequest'],
+  ): Promise<Task> =>
+    (await j(
+      api.POST('/databases/{databaseName}/extensions', {
+        params: { path: { databaseName } },
+        body,
+      }),
+    )) as Task,
+  updateDatabaseExtension: async (
+    databaseName: string,
+    extensionName: string,
+    body: S['UpdateExtensionRequest'],
+  ): Promise<Task> =>
+    (await j(
+      api.PUT('/databases/{databaseName}/extensions/{extensionName}', {
+        params: { path: { databaseName, extensionName } },
+        body,
+      }),
+    )) as Task,
+  /** Without `dryRun` the answer is the task; the dependents list comes from `planDatabaseExtensionRemoval`. */
+  removeDatabaseExtension: async (databaseName: string, extensionName: string): Promise<Task> =>
+    (await j(
+      api.DELETE('/databases/{databaseName}/extensions/{extensionName}', {
+        params: { path: { databaseName, extensionName } },
+      }),
+    )) as Task,
+  /** The dependents of an extension (`dryRun=true`): 200 with the list, nothing is started. */
+  planDatabaseExtensionRemoval: async (
+    databaseName: string,
+    extensionName: string,
+  ): Promise<S['ExtensionRemovalPlan']> =>
+    (await j(
+      api.DELETE('/databases/{databaseName}/extensions/{extensionName}', {
+        params: { path: { databaseName, extensionName }, query: { dryRun: true } },
+      }),
+    )) as S['ExtensionRemovalPlan'],
+  getPreloadLibraries: () => j(api.GET('/cluster/preload')),
+  setPreloadLibraries: async (body: S['PreloadUpdateRequest']): Promise<Task> =>
+    (await j(api.PUT('/cluster/preload', { body }))) as Task,
+  /** Read-only: what a new list of extra libraries would do (direction, blockers, restart order). */
+  planPreloadLibraries: (body: S['PreloadCheckRequest']) =>
+    j(api.POST('/cluster/preload/plan', { body })),
+  checkPreloadLibraries: async (body: S['PreloadCheckRequest']): Promise<Task> =>
+    (await j(api.POST('/cluster/preload/check', { body }))) as Task,
 
   // --- data transfer (0.19.0): table export and import, resumable uploads, downloads
   /** 202 + task `table.export`; when it is done its `detail` is `transfer <id>`, the id of the export file. */

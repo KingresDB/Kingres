@@ -568,6 +568,63 @@ _Import database_ sits in the header of the Databases page, next to _Create data
 
 The server reads the archive again whatever the validation said; the dialog only shows what the import will do. **Mock:** `importDatabase` behaves like the server. Fixtures by file name: `ledger.kdx.zip` (needs the acknowledgement), `code.kdx.zip` (`archive_statement_refused`), `hostile.kdx.zip` (`archive_invalid`), `old.kdx.zip` (`archive_incompatible`), `failload.kdx.zip` (fails in _Load the data_ with `row_count_mismatch`), `fkviolation.kdx.zip` (`foreign_key_violation`, or finished with `keepNotValid`). The switch `?transfer=superuser` makes the role dangerous (403 `forbidden`; `ordinaryrole` undoes it). Tests: `tests/import-mock-0-30.test.ts`, `tests/import-ui-0-30.test.ts`, `browser-tests/import-0-30.test.ts`.
 
+## What the panel does for contract 0.35.0 (extension management, phase 15)
+
+Contract 0.35.0 adds 14 operations under the tag `Extensions`: the registry
+(`listExtensionCatalog`, `getExtensionCatalogEntry`, `getExtensionPackages`), the extensions of a database
+(`listDatabaseExtensions`, `getDatabaseExtensionCatalogue`, `getDatabaseFeatureSet`), the read-only plan of a switch
+(`planDatabaseExtensionSwitch`), the tasks (`installDatabaseExtension`, `updateDatabaseExtension`, `removeDatabaseExtension`) and the
+preload list (`getPreloadLibraries`, `planPreloadLibraries`, `setPreloadLibraries`, `checkPreloadLibraries`). The design is
+`docs/design/extension-management-phase15.md`. Every problem code is snake_case (`feature_locked`, `extension_has_dependents`, ...).
+
+- **Extensions page of the cluster** (`/settings/extensions`, under Settings; `kingres_readonly` reads, `kingres_admin` changes). Three tabs.
+  _Catalogue_: the registry with status (supported, local tables only, refused with the reason), classes, placement, the bundled
+  version per PostgreSQL major, the state of the files on every server from the digest check (Verified, Files changed, Files
+  missing, Not checked) and the compatibility chip. _Preload_: the three fixed libraries (locked), the extra ones in the registry's
+  order, what each server runs (Pending restart), "Add (restart needed)" and "Remove" with the restart plan of the plan operation
+  shown first (standbys first when adding, the map group last; primaries first when removing), the acknowledgement of an outage
+  (a group with no standby) and "Check on every server". _History_: the changes from the audit log.
+- **Extensions tab of a database** (`/databases/<name>?tab=extensions`). The catalogue as switches. Every change is planned with
+  `planDatabaseExtensionSwitch` first. A plan with blockers opens a dialog with the reason and remedy of each; a plan that turns
+  off, locks features or restarts instances opens a confirmation; a plain turning on is applied at once and its task is followed
+  under the table. A switch is disabled, with the reason and the remedy next to it, when the server names a blocker: a feature in use
+  ("This database has 4 distributed tables. Undistribute them first.", with links to the tables), dependents (listed, never a
+  cascade), a missing package, files that changed, a server that cannot be read. A refused entry shows its switch disabled with
+  "Overlaps <component>: KingresDB already provides this". A preload extension whose library is not loaded keeps its switch usable:
+  the plan dialog offers "Add the library (restart needed)" first.
+- **Feature locks across the console.** `getDatabaseFeatureSet` decides. While an extension locks a feature in a database,
+  Distribute table (sharding), Distribute schema (sharding), Move schema and Split bucket (moves), Enable ledger (ledger), Convert
+  storage to columnar (columnar; a columnar table can still be converted back), Time partitioning (timepart) and turning on the
+  approximate aggregates (sketch) are disabled and say "Locked by <extension> in this database". A server that cannot give the feature
+  set (422 `unsupported_operation`) locks nothing; the SQL level (`KE007`) is the guard, the button is a courtesy.
+- **Final contract answers (061787d344).** The Preload tab asks `planPreloadLibraries` (read-only, no database needed): direction, blockers
+  (`mixedDirection`, `hasDependents`) and the restart order; a blocked change cannot be confirmed. The catalogue uses the entry's `reason`,
+  `sqlState`, `overlaps` and `preloadLibraries`. `restartPlan` of a switch plan is set only for state on (the library step); the files
+  state is the contract's `digestState` (match, mismatch, missing, notApplicable, unknown; `libraryPresent` is null for a built-in).
+  `Problem.reasons` ({code, object, message}) is listed in every error notice. The History tab links an event to its task (`taskId`).
+  The dashboard card "Extensions" counts the three alerts and the alert rows name the extension.
+- **Mock.** The registry holds `plpgsql`, `pg_stat_statements`, the refused `citus`, `timescaledb` and `pg_mooncake`, and fixtures
+  named `fixture_*` (types, index with dependents, preload library, and `fixture_lock`, which locks sharding, moves, time
+  partitions and columnar storage). It is not a curated list. The feature operations refuse with 409 `feature_locked` (KE007) while
+  a lock holds. Tests: `extensions-lib-0-30.test.ts` (the rules), `extensions-mock-0-30.test.ts` (the 13 operations and the locks),
+  `extensions-ui-0-30.test.ts` (the pages); browser tests: `browser-tests/extensions-0-30.test.ts`; mutants of the lock and plan rules:
+  `node scripts/mutants-extensions.mjs [lib|mock|page]`.
+
+| Switch (`?extensions=a,b,...`) | State                                                                                                                                          |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `alerts`                       | the three alerts of extension management are open: `extensionDiffers`, `extensionUnmanaged`, `preloadDiffers` (the dashboard card counts them) |
+| `locked`                       | `fixture_lock` is on in `reports`: sharding, moves, time partitions and columnar are locked there                                              |
+| `pending`                      | the library of `fixture_preload` is configured and one server has not restarted yet (Pending restart)                                          |
+| `outage`                       | group 2 has no standby: the restart of its primary is an outage                                                                                |
+| `dependents`                   | `fixture_types` in `reports` has a dependent column (it cannot be turned off)                                                                  |
+| `nopkg:<ext>@<server>`         | the files are missing on that server (`packageMissing`, KE004; Files missing)                                                                  |
+| `changed:<ext>@<server>`       | the files differ from the tested build (`versionDiffers`, KE003; Files changed)                                                                |
+| `mismatch:<ext>`               | the servers disagree on the version (KE003)                                                                                                    |
+| `unreachable:<server>`         | that server cannot be read: partial answers, no switch can be turned on                                                                        |
+| `old`                          | the sharding extension has no cluster-wide install: 422 `unsupported_operation`, blocker `unsupportedHere`                                     |
+| `nofeatures`                   | the feature set answers 422 `unsupported_operation`: no lock is known                                                                          |
+| `fail:<code>`                  | the next extension or preload task ends failed with that code (`preload_rolled_back`, ...)                                                     |
+
 ## What the panel does for contract 0.19.0 (data transfer, phase 14a)
 
 Contract 0.19.0 adds ten operations under the tag `Data transfer`: `exportTable`, `importTable`, the four calls of an upload

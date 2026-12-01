@@ -88,7 +88,7 @@ func TestStatusPartialAndUnsupported(t *testing.T) {
 	r := newRig(t)
 	r.steady(testDB, ModeRecord, time.Hour)
 	r.fake.With(6, func(n *FakeNode) { n.Reachable = false })
-	r.fake.With(3, func(n *FakeNode) { n.Version = "0.10" })
+	r.fake.With(3, func(n *FakeNode) { n.Missing = []string{"function kingres.av_set_kill(boolean)"} })
 	m := r.status(testDB)
 	if m["partial"] != true || m["supported"] != false {
 		t.Fatalf("%v", m)

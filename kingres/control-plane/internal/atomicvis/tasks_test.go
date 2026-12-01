@@ -49,7 +49,7 @@ func TestOffToRecordEntersTheGapFirstAndRestoresLast(t *testing.T) {
 	if st.Mode != ModeRecord || !st.ClusterReady || st.GapReason != "" {
 		t.Fatalf("stored: %+v", st)
 	}
-	want := SettingsHash(MinVersion, true, time.Second, 500_000_000, 60_000_000_000, ActionCount)
+	want := SettingsHash(true, time.Second, 500_000_000, 60_000_000_000, ActionCount)
 	if st.ExpectedHash != want {
 		t.Fatalf("expected hash %s, want %s", st.ExpectedHash, want)
 	}
@@ -197,7 +197,7 @@ func TestObserveToEnforce(t *testing.T) {
 	if st.Mode != ModeEnforce || st.Scope != ScopeAutocommit || !st.ClusterReady {
 		t.Fatalf("stored: %+v", st)
 	}
-	if want := SettingsHash(MinVersion, true, time.Second, 500_000_000, 60_000_000_000, ActionRollback); st.ExpectedHash != want {
+	if want := SettingsHash(true, time.Second, 500_000_000, 60_000_000_000, ActionRollback); st.ExpectedHash != want {
 		t.Fatalf("expected %s, want %s", st.ExpectedHash, want)
 	}
 	allNodesDB(r, func(n *FakeNode, d *FakeDB) {
@@ -247,7 +247,7 @@ func TestEnforceRefusedWhileOverrunsContinueAndTheActionGoesBack(t *testing.T) {
 			t.Errorf("node %d keeps the action %s after the failed switch", n.Node.ID, n.Action)
 		}
 	})
-	if want := SettingsHash(MinVersion, true, time.Second, 500_000_000, 60_000_000_000, ActionCount); r.state(testDB).ExpectedHash != want {
+	if want := SettingsHash(true, time.Second, 500_000_000, 60_000_000_000, ActionCount); r.state(testDB).ExpectedHash != want {
 		t.Fatalf("the expected settings were not put back: %+v", r.state(testDB))
 	}
 }
@@ -415,7 +415,7 @@ func TestEnforceGateRefusesOnItsOwn(t *testing.T) {
 	prepare := func() *rig {
 		r := newRig(t)
 		r.steady(testDB, ModeObserve, time.Hour)
-		hash := SettingsHash(MinVersion, true, time.Second, 500_000_000, 60_000_000_000, ActionRollback)
+		hash := SettingsHash(true, time.Second, 500_000_000, 60_000_000_000, ActionRollback)
 		st := r.state(testDB)
 		st.ExpectedHash = hash
 		_ = r.store.Put(context.Background(), st)

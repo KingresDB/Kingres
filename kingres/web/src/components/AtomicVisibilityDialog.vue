@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 <script setup lang="ts">
-// Change the stage of atomic visibility of one database (contract 0.36.0, `setAtomicVisibility`, kingres_admin; phase 8, not released).
+// Change the stage of atomic visibility of one database (contract 0.81.0, `setAtomicVisibility`, kingres_admin; phase 8, not released).
 // Going up is one stage at a time; going down may skip stages. The dialog says what the task does before it starts, and when the request is
 // refused it lists every reason (the problem's `reasons`), because the cause is usually on one node.
 import { computed, ref } from 'vue'

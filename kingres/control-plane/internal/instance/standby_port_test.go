@@ -135,7 +135,18 @@ func newFakeManager(t *testing.T, fs *fakeServer) *Manager {
 func shortDir(t *testing.T) string {
 	t.Helper()
 	if runtime.GOOS != "windows" {
-		return t.TempDir()
+		d := t.TempDir()
+		if len(d) <= 50 {
+			return d
+		}
+		// A long TMPDIR would make the path of a unix socket longer than the limit: use a short directory below the home directory.
+		if home, err := os.UserHomeDir(); err == nil {
+			if s, err := os.MkdirTemp(home, ".kt"); err == nil {
+				t.Cleanup(func() { _ = os.RemoveAll(s) })
+				return s
+			}
+		}
+		return d
 	}
 	d, err := os.MkdirTemp(filepath.VolumeName(os.TempDir())+"\\", "kt")
 	if err != nil {

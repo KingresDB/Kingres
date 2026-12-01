@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// Settings are the settings of kingres_shard 0.11 that the control plane reads, checks and compares across nodes (design 4.1, 4.3, 9.2). The names
+// Settings are the settings of kingres_shard that the control plane reads, checks and compares across nodes (design 4.1, 4.3, 9.2). The names
 // of the settings in PostgreSQL carry the prefix "kingres_shard."; the field comments give the name without it.
 type Settings struct {
 	// DtxWindow (dtx_window): the longest prepare phase the origin accepts; the proof of 4.6 needs it.
@@ -121,20 +121,22 @@ func (s Settings) Validate() []Problem {
 }
 
 // SettingsHashVersion starts the text that is hashed; a change of the rule changes it.
-const SettingsHashVersion = "kingres-av-settings/2"
+const SettingsHashVersion = "kingres-av-settings/3"
 
-// SettingsHash is the hash that every node reports as its own and that the cluster state carries as the expected one (design 4.1: version,
-// record, dtx_window, av_slop, dtx_member_retention, dtx_window_action; N1 and the review M3: a node with another slop or retention has another Wt). The text is
+// SettingsHash is the hash that every node reports as its own and that the cluster state carries as the expected one (design 4.1: record, dtx_window, av_slop,
+// dtx_member_retention, dtx_window_action; N1 and the review M3: a node with another slop or retention has another Wt). The version of the extension is not part
+// of it: the mode is gated on the objects a node has, not on a version number (owner decision R-INT-1), and a hash that held the version would make two nodes at two
+// versions differ although they run the same protocol. The text is
 //
-//	kingres-av-settings/2\nversion=<extversion>\nrecord=<on|off>\ndtx_window_ms=<n>\nav_slop_ms=<n>\ndtx_member_retention_ms=<n>\ndtx_window_action=<count|rollback>\n
+//	kingres-av-settings/3\nrecord=<on|off>\ndtx_window_ms=<n>\nav_slop_ms=<n>\ndtx_member_retention_ms=<n>\ndtx_window_action=<count|rollback>\n
 //
 // and the hash is the first 32 hexadecimal digits of its SHA-256. The extension computes the same (the seams document has a test vector).
-func SettingsHash(version string, record bool, window, slop, retention time.Duration, action Action) string {
+func SettingsHash(record bool, window, slop, retention time.Duration, action Action) string {
 	rec := "off"
 	if record {
 		rec = "on"
 	}
-	text := fmt.Sprintf("%s\nversion=%s\nrecord=%s\ndtx_window_ms=%d\nav_slop_ms=%d\ndtx_member_retention_ms=%d\ndtx_window_action=%s\n", SettingsHashVersion, version, rec, window.Milliseconds(), slop.Milliseconds(), retention.Milliseconds(), string(action))
+	text := fmt.Sprintf("%s\nrecord=%s\ndtx_window_ms=%d\nav_slop_ms=%d\ndtx_member_retention_ms=%d\ndtx_window_action=%s\n", SettingsHashVersion, rec, window.Milliseconds(), slop.Milliseconds(), retention.Milliseconds(), string(action))
 	sum := sha256.Sum256([]byte(text))
 	return hex.EncodeToString(sum[:16])
 }

@@ -46,19 +46,11 @@ func (s *Service) bump(ctx context.Context, db string, f func(d *DBState)) (DBSt
 
 // expectedFor computes the settings hash that the nodes must report once the database is in mode with the action.
 func (s *Service) expectedFor(ctx context.Context, db string, mode Mode, action Action) (string, error) {
-	rs, err := s.gather(ctx, db)
-	if err != nil {
-		return "", err
-	}
 	set, err := s.settings(ctx)
 	if err != nil {
 		return "", err
 	}
-	v := commonVersion(rs)
-	if v == "" {
-		return "", coded(CodeSettingsDiffer, "The nodes do not report one version of kingres_shard, so the expected settings cannot be named.")
-	}
-	return expectedHash(v, mode, set, action), nil
+	return expectedHash(mode, set, action), nil
 }
 
 type gapKey struct {

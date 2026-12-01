@@ -12,6 +12,7 @@ import QueryBoundary from '@/components/QueryBoundary.vue'
 import ProblemNotice from '@/components/ProblemNotice.vue'
 import GateButton from '@/components/GateButton.vue'
 import PublicationAudit from '@/components/ledger/PublicationAudit.vue'
+import ScheduledAudit from '@/components/ledger/ScheduledAudit.vue'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import FormField from '@/components/FormField.vue'
 import SafeName from '@/components/SafeName.vue'
@@ -357,6 +358,7 @@ const KIND: Record<string, string> = { chain: 'Chain log', aggregate: 'Aggregate
       </QueryBoundary>
     </section>
 
+    <ScheduledAudit />
     <PublicationAudit />
 
     <section class="card stack" aria-labelledby="pubaddr-h">

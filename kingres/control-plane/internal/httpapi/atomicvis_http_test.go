@@ -18,7 +18,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
 
-// fakeAV answers like internal/atomicvis does, with fixed data (the contract 0.36.0 operations, phase 8, not released).
+// fakeAV answers like internal/atomicvis does, with fixed data (the contract 0.81.0 operations, phase 8, not released).
 type fakeAV struct {
 	db      string
 	req     api.SetAtomicVisibilityRequest
@@ -137,8 +137,8 @@ func TestAtomicVisibilityOperationsMatchTheContractAndTheRoles(t *testing.T) {
 	if !strings.Contains(m["detail"].(string), "restore") {
 		t.Errorf("detail: %v", m["detail"])
 	}
-	fake.refusal = atomicvis.Refusal([]atomicvis.Reason{{Code: "av_version_unsupported", Object: "node 3", Message: "node 3 has kingres_shard \"0.10\"."}})
-	wantProblem(t, e.do(req{method: "PUT", path: "/api/v1/databases/shop/atomic-visibility", bearer: admin, body: map[string]any{"mode": "record"}}), 422, "av_version_unsupported")
+	fake.refusal = atomicvis.Refusal([]atomicvis.Reason{{Code: "av_objects_missing", Object: "node 3", Message: "node 3 lacks function kingres.av_set_kill(boolean)."}})
+	wantProblem(t, e.do(req{method: "PUT", path: "/api/v1/databases/shop/atomic-visibility", bearer: admin, body: map[string]any{"mode": "record"}}), 422, "av_objects_missing")
 	fake.refusal = problem.New(problem.OperationInProgress, "busy")
 	wantProblem(t, e.do(req{method: "PUT", path: "/api/v1/databases/shop/atomic-visibility", bearer: admin, body: map[string]any{"mode": "record"}}), 409, "operation_in_progress")
 	fake.refusal = nil

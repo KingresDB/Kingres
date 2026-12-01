@@ -117,6 +117,13 @@ const (
 	ExtensionVersionMismatch Code = "extension_version_mismatch"
 	SketchHashMismatch       Code = "sketch_hash_mismatch"
 	ExtensionMissing         Code = "extension_missing"
+	// Phase 15 (contract 0.35.0): extension management.
+	ExtensionNotListed       Code = "extension_not_listed"
+	ExtensionRefused         Code = "extension_refused"
+	ServerRequirementMissing Code = "server_requirement_missing"
+	ExtensionHasDependents   Code = "extension_has_dependents"
+	FeatureLocked            Code = "feature_locked"
+	PreloadRolledBack        Code = "preload_rolled_back"
 	ConversionRefused        Code = "conversion_refused"
 	PartitionPolicyConflict  Code = "partition_policy_conflict"
 	// Added in contract 0.19.0 (data transfer).
@@ -144,15 +151,15 @@ const (
 	ArchiveStatementRefused      Code = "archive_statement_refused"
 	LedgerRestartNotAcknowledged Code = "ledger_restart_not_acknowledged"
 	// Added in contract 0.36.0 (phase 8, atomic visibility; the number is a placeholder): the refusals of a change of the mode of a database. The reasons are in Reasons.
-	AVVersionUnsupported Code = "av_version_unsupported"
-	AVNodeUnreachable    Code = "av_node_unreachable"
-	AVClusterNotReady    Code = "av_cluster_not_ready"
-	AVSettingsDiffer     Code = "av_settings_differ"
-	AVWindowAction       Code = "av_window_action"
-	AVOverrunRecent      Code = "av_overrun_recent"
-	AVPreparedTooOld     Code = "av_prepared_too_old"
-	AVInvalidTransition  Code = "av_invalid_transition"
-	AVAckTimeout         Code = "av_ack_timeout"
+	AVObjectsMissing    Code = "av_objects_missing"
+	AVNodeUnreachable   Code = "av_node_unreachable"
+	AVClusterNotReady   Code = "av_cluster_not_ready"
+	AVSettingsDiffer    Code = "av_settings_differ"
+	AVWindowAction      Code = "av_window_action"
+	AVOverrunRecent     Code = "av_overrun_recent"
+	AVPreparedTooOld    Code = "av_prepared_too_old"
+	AVInvalidTransition Code = "av_invalid_transition"
+	AVAckTimeout        Code = "av_ack_timeout"
 )
 
 // FieldError is one entry of the "errors" extension (schema ValidationIssue).
@@ -297,6 +304,12 @@ var specs = map[Code]struct {
 	ExtensionVersionMismatch:        {409, "The extension versions differ", "extension-version-mismatch"},
 	SketchHashMismatch:              {409, "The sketch hashes differ", "sketch-hash-mismatch"},
 	ExtensionMissing:                {409, "An extension is missing", "extension-missing"},
+	ExtensionNotListed:              {422, "The extension is not in the registry", "extension-not-listed"},
+	ExtensionRefused:                {422, "The extension is refused", "extension-refused"},
+	ServerRequirementMissing:        {409, "A server lacks a requirement", "server-requirement-missing"},
+	ExtensionHasDependents:          {409, "Objects depend on the extension", "extension-has-dependents"},
+	FeatureLocked:                   {409, "A feature is locked or in use", "feature-locked"},
+	PreloadRolledBack:               {409, "The preload list was rolled back", "preload-rolled-back"},
 	ConversionRefused:               {409, "The storage format cannot be changed", "conversion-refused"},
 	PartitionPolicyConflict:         {409, "The table cannot have this policy", "partition-policy-conflict"},
 	DataTransferDisabled:            {403, "Data transfer is disabled", "data-transfer-disabled"},
@@ -318,7 +331,7 @@ var specs = map[Code]struct {
 	ArchiveIncompatible:             {422, "The archive does not fit this cluster", "archive-incompatible"},
 	ArchiveStatementRefused:         {422, "The archive has a statement that is not allowed", "archive-statement-refused"},
 	LedgerRestartNotAcknowledged:    {422, "The import restarts the ledger chains", "ledger-restart-not-acknowledged"},
-	AVVersionUnsupported:            {422, "A node lacks the extension version", "av-version-unsupported"}, AVNodeUnreachable: {409, "A node did not answer", "av-node-unreachable"}, AVClusterNotReady: {409, "The cluster is not ready for atomic visibility", "av-cluster-not-ready"}, AVSettingsDiffer: {409, "The settings of the nodes differ", "av-settings-differ"}, AVWindowAction: {409, "dtx_window_action is not rollback on every node", "av-window-action"}, AVOverrunRecent: {409, "A prepare phase overran dtx_window recently", "av-overrun-recent"}, AVPreparedTooOld: {409, "A prepared transaction is too old", "av-prepared-too-old"}, AVInvalidTransition: {409, "The change of mode is not a stage change", "av-invalid-transition"}, AVAckTimeout: {409, "A node did not acknowledge the cluster state", "av-ack-timeout"},
+	AVObjectsMissing:                {422, "A node lacks objects of atomic visibility", "av-objects-missing"}, AVNodeUnreachable: {409, "A node did not answer", "av-node-unreachable"}, AVClusterNotReady: {409, "The cluster is not ready for atomic visibility", "av-cluster-not-ready"}, AVSettingsDiffer: {409, "The settings of the nodes differ", "av-settings-differ"}, AVWindowAction: {409, "dtx_window_action is not rollback on every node", "av-window-action"}, AVOverrunRecent: {409, "A prepare phase overran dtx_window recently", "av-overrun-recent"}, AVPreparedTooOld: {409, "A prepared transaction is too old", "av-prepared-too-old"}, AVInvalidTransition: {409, "The change of mode is not a stage change", "av-invalid-transition"}, AVAckTimeout: {409, "A node did not acknowledge the cluster state", "av-ack-timeout"},
 }
 
 // New returns a Problem for the code with the standard status, title and

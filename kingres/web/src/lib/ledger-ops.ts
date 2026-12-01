@@ -40,13 +40,13 @@ export const CHECKS: { id: 'chain' | 'publication' | 'anchors'; label: string; h
   {
     id: 'anchors',
     label: 'The anchors',
-    hint: 'Check the evidence of the anchor records against the checkpoints they cover.',
+    hint: 'Verify every anchor record on the server: the digest of the checkpoint, the object read back from the WORM store, the time-stamp token against the roots of its authority, and the OpenTimestamps proof as far as it goes without a Bitcoin header. A check that lacks an input says incomplete, never ok.',
   },
 ]
 export type CheckId = (typeof CHECKS)[number]['id']
 
 export const AUDIT_TEXT =
-  'The audit of the publication is a verification that re-reads every chain of the database from block 0 and compares it with what was published. It finds a rewrite of the history, and a log that the publisher got wrong. The server also runs it every day by itself.'
+  'The audit of the publication is a verification that re-reads every chain of the database from block 0 and compares it with what was published. It finds a rewrite of the history, and a log that the publisher got wrong. The server also runs a scheduled audit by itself (every day unless you change it, under Publication), in passes of bounded work, and raises an alert when it finds the publication altered, behind the database or unreadable.'
 
 /** The request of a verification: `checks` is sent only when it is not the default (the chain alone). */
 export function verifyBody(

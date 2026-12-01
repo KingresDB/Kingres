@@ -155,3 +155,26 @@ func TestStatStatementsSettingsAreSettable(t *testing.T) {
 		t.Errorf("shared_preload_libraries: %+v", c)
 	}
 }
+
+// The escape hatch of the extension registry is never set from the configuration of the cluster: it is visible to every user and a superuser may set it, so only the
+// policy keeps it out. The name is looked up in lower case, so a spelling with capitals is refused too, and the refusal is the same at every level a request can name
+// (cluster, server group, server and database); the contexts of the two settings are the ones that kingres_shard gives them.
+func TestTheEscapeHatchOfTheExtensionRegistryIsRefused(t *testing.T) {
+	for _, tc := range []struct{ name, context string }{
+		{"kingres_shard.allow_unlisted_extensions", "superuser"}, {"kingres_shard.fixture_extensions", "postmaster"},
+		{"Kingres_Shard.Allow_Unlisted_Extensions", "superuser"}, {"KINGRES_SHARD.FIXTURE_EXTENSIONS", "postmaster"},
+	} {
+		for _, hidden := range []bool{false, true} {
+			set := Setting{Name: tc.name, VarType: "bool", Context: tc.context}
+			c := Classify(set, hidden)
+			if c.Kind != KindRefused || c.Reason.Code == "" {
+				t.Errorf("%s (hidden %v): %+v", tc.name, hidden, c)
+			}
+			for _, lv := range []string{LevelCluster, LevelServerGroup, LevelServer, LevelDatabase} {
+				if code, _ := CheckLevel(set, c, lv); code != "config_parameter_refused" {
+					t.Errorf("%s at the %s level: %q", tc.name, lv, code)
+				}
+			}
+		}
+	}
+}

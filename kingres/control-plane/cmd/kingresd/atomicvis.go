@@ -27,7 +27,7 @@ import (
 
 // Atomic visibility of distributed transactions (phase 8, part 1; not released; design phase8-atomic-visibility.md, seams phase8-av-seams.md). The control-plane core is
 // internal/atomicvis; this file gives it the nodes of the catalog, the connections of this server, the internal call to the other servers, the system database and the
-// alert table, and wires its tasks, its keeper job and its hook after a promotion. Nothing happens in a cluster whose nodes lack kingres_shard 0.11: the status says
+// alert table, and wires its tasks, its keeper job and its hook after a promotion. Nothing happens in a cluster whose primaries lack the objects of atomic visibility (capability.go): the status says
 // so and every stage above "off" is refused.
 
 // avDialer opens service connections to the instances of this server.

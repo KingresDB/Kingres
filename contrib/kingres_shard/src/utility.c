@@ -100,6 +100,7 @@
 
 #include "bucket_move.h"
 #include "catalog.h"
+#include "ext_manage.h"
 #include "forward_auth.h"
 #include "kingres_shard.h"
 #include "node_admin.h"
@@ -2287,9 +2288,21 @@ kingres_shard_process_utility(PlannedStmt *pstmt, const char *queryString,
 	bool		members = IsA(pstmt->utilityStmt, AlterExtensionContentsStmt) &&
 		strcmp(((AlterExtensionContentsStmt *) pstmt->utilityStmt)->extname, "kingres_shard") == 0;
 
+	bool		had_proof = kingres_shard_ext_proof_active();
+
 	if (members)
 		kingres_shard_trust_invalidate();
-	process_utility_body(pstmt, queryString, readOnlyTree, context, params, queryEnv, dest, qc);
+	/* the proof that the hook gives an extension statement ends with the statement, whatever the event triggers did (review L5); a nested statement leaves the outer one's */
+	PG_TRY();
+	{
+		process_utility_body(pstmt, queryString, readOnlyTree, context, params, queryEnv, dest, qc);
+	}
+	PG_FINALLY();
+	{
+		if (!had_proof)
+			kingres_shard_ext_proof_clear();
+	}
+	PG_END_TRY();
 	if (members)
 		kingres_shard_trust_broadcast();
 }
@@ -2316,6 +2329,9 @@ process_utility_body(PlannedStmt *pstmt, const char *queryString,
 
 	/* A session that claims to be forwarded must prove it before anything runs. */
 	(void) kingres_shard_session_forwarded();
+
+	/* An extension of a third party is checked against the registry before any of its code runs (phase 15). */
+	kingres_shard_ext_precheck(parsetree);
 
 	/* CREATE TABLE AS into a distributed schema: the empty table, then the rows (phase 11, design 6.7) */
 	if (IsA(parsetree, CreateTableAsStmt) && kingres_shard_enable_routing && !creating_extension && ddl_internal_depth == 0 &&

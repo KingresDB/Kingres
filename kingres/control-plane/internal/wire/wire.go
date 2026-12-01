@@ -96,6 +96,9 @@ type CreateInstanceRequest struct {
 	Peers           []PeerInfo              `json:"peers"`
 	Rules           []api.NetworkAccessRule `json:"rules"`
 	TLSRequired     bool                    `json:"tlsRequired"`
+	// PreloadExtra is the cluster's list of extra preload libraries (the record of the preload task), written before the instance is created so that it
+	// starts with the same libraries as the others.
+	PreloadExtra []string `json:"preloadExtra,omitempty"`
 }
 
 // TrustRequest sets the other servers an instance trusts and its managed

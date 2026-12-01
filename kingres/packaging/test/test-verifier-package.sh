@@ -48,7 +48,7 @@ mkdir -p "${work}"
 run="$(mktemp -d "${work}/run.XXXXXX")"
 case "${run}" in "${work}"/run.*) ;; *) echo "unexpected directory ${run}" >&2; exit 2 ;; esac
 # shellcheck disable=SC2317  # run by the EXIT trap
-cleanup() { chmod -R u+w "${run}" 2>/dev/null || true; rm -rf "${run}"; }
+cleanup() { finish_check; chmod -R u+w "${run}" 2>/dev/null || true; rm -rf "${run}"; }
 trap cleanup EXIT
 
 version=0.1.0
@@ -60,7 +60,7 @@ mkdir -p "${bin}" "${stage}${prefix}/share" "${stage}${prefix}/lib" "${info}/doc
 
 note "build the verifier with the script of the package recipe and put it in a staged tree"
 bash "${ver}/scripts/build-one.sh" linux amd64 "${version}" "${bin}/kingres-verify"
-for c in psql pg_dump pg_dumpall pg_restore pg_basebackup pg_isready pg_config kingresd; do
+for c in psql pg_dump pg_dumpall pg_restore pg_basebackup pg_isready pg_config kingresd kingres-cli; do
     printf '#!/bin/sh\nexit 0\n' >"${bin}/${c}"
     chmod 0755 "${bin}/${c}"
 done

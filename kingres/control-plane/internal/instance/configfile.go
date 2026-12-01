@@ -288,7 +288,18 @@ func libraryIn(list, lib string) bool {
 // preloadListFor is preloadList for an instance: when the installation has no kingres_columnar file but the instance has had it in its list (it may have columnar
 // tables), the library stays in the list and a warning says that the instance will not start until the library is back. A new instance, which never had it, gets
 // the list without it.
-func (m *Manager) preloadListFor(id int) string { return m.preloadListWith(id, true) }
+func (m *Manager) preloadListFor(id int) string {
+	head := m.fixedPreloadFor(id)
+	extras, err := m.ExtraPreload()
+	if err != nil {
+		m.log.Warn("the extra preload list of this server is not valid and is left out", "error", err)
+		return head
+	}
+	return withExtras(head, extras)
+}
+
+// fixedPreloadFor is the fixed head for an instance: PreloadLibraries without the optional libraries the installation has no file for (see preloadListWith).
+func (m *Manager) fixedPreloadFor(id int) string { return m.preloadListWith(id, true) }
 
 // libraryExists tells whether the installation has the library file lib (lib.so, or the extension of the platform), through pg_config --pkglibdir.
 // When pg_config cannot be run the library is assumed to be there, which is what the product did before.

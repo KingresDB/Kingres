@@ -138,6 +138,7 @@ export const keys = {
   ledgerSettings: ['ledgerSettings'] as const,
   ledgerSigning: ['ledgerSigning'] as const,
   ledgerPublication: ['ledgerPublication'] as const,
+  ledgerAudit: ['ledgerAudit'] as const,
   ledgerAnchorTargets: ['ledgerAnchorTargets'] as const,
   ledgerClientKeys: (name: string) => ['ledger', name, 'clientKeys'] as const,
   alerts: ['alerts'] as const,
@@ -150,6 +151,11 @@ export const keys = {
   configTime: ['config', 'time'] as const,
   configChanges: ['config', 'changes'] as const,
   timeZones: ['config', 'timeZones'] as const,
+  extensionCatalog: ['extensions', 'catalog'] as const,
+  extensionPackages: ['extensions', 'packages'] as const,
+  extensionCatalogue: (name: string) => ['extensions', 'catalogue', name] as const,
+  featureSet: (name: string) => ['extensions', 'features', name] as const,
+  preload: ['extensions', 'preload'] as const,
 } satisfies Record<string, QueryKey | ((...args: never[]) => QueryKey)>
 
 /**
@@ -707,6 +713,15 @@ export const useLedgerPublication = (enabled: MaybeRefOrGetter<boolean> = true) 
     enabled: computed(() => toValue(enabled)),
   })
 
+/** 0.36.0: the scheduled audit of the publication (settings and the state of every database; 422 on a server without a publication). */
+export const useLedgerPublicationAudit = (enabled: MaybeRefOrGetter<boolean> = true) =>
+  useQuery({
+    queryKey: keys.ledgerAudit,
+    queryFn: endpoints.getLedgerPublicationAudit,
+    refetchInterval: every(POLL.normal),
+    enabled: computed(() => toValue(enabled)),
+  })
+
 /** 0.11.0: the anchor targets of the cluster (a server may answer 422 `unsupported_operation` for now). */
 export const useLedgerAnchorTargets = (enabled: MaybeRefOrGetter<boolean> = true) =>
   useQuery({
@@ -894,3 +909,51 @@ export const useConfigChanges = (name: MaybeRefOrGetter<string>) =>
       }),
     POLL.normal,
   )
+
+// --- extension management (0.35.0, phase 15) -----------------------------------------------------------------------
+
+/** The registry of the extensions this cluster knows (the same for every database). */
+export const useExtensionCatalog = () =>
+  useQuery({
+    queryKey: keys.extensionCatalog,
+    queryFn: endpoints.listExtensionCatalog,
+    staleTime: 60_000,
+  })
+
+/** The extension files of every server, with the digest check. */
+export const useExtensionPackages = () =>
+  useQuery({
+    queryKey: keys.extensionPackages,
+    queryFn: endpoints.getExtensionPackages,
+    refetchInterval: every(POLL.slow),
+  })
+
+/** The catalogue of switches of a database: every registry entry with its blockers. */
+export const useExtensionCatalogue = (name: MaybeRefOrGetter<string>) =>
+  useQuery({
+    queryKey: computed(() => keys.extensionCatalogue(toValue(name))),
+    queryFn: () => endpoints.getDatabaseExtensionCatalogue(toValue(name)),
+    refetchInterval: every(POLL.normal),
+  })
+
+/**
+ * The feature set of a database: what is free, in use or locked by an extension. The console uses it only to disable
+ * actions with a reason (the SQL level is the guard), so a server that cannot answer (422 unsupported_operation, an older
+ * server) or a failed read means "no lock known" for the page that asks, never an error on that page.
+ */
+export const useFeatureSet = (name: MaybeRefOrGetter<string>) =>
+  useQuery({
+    queryKey: computed(() => keys.featureSet(toValue(name))),
+    queryFn: () => endpoints.getDatabaseFeatureSet(toValue(name)),
+    enabled: computed(() => toValue(name) !== ''),
+    refetchInterval: every(POLL.normal),
+    retry: false,
+  })
+
+/** The cluster-wide preload list and what each server runs. */
+export const usePreloadLibraries = () =>
+  useQuery({
+    queryKey: keys.preload,
+    queryFn: endpoints.getPreloadLibraries,
+    refetchInterval: every(POLL.normal),
+  })

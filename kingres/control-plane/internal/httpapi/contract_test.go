@@ -38,8 +38,8 @@ func TestRoutingMatchesContract(t *testing.T) {
 	for _, op := range doc.Operations {
 		want[op.Method+" /api/v1"+op.Path] = op.ID
 	}
-	if len(want) != 182 {
-		t.Errorf("contract has %d operations, this test was written for 182", len(want))
+	if len(want) != 203 {
+		t.Errorf("contract has %d operations, this test was written for 203", len(want))
 	}
 	got := map[string]string{}
 	for _, r := range e.srv.Routes() {
@@ -306,6 +306,9 @@ func TestResponsesValidateAgainstContract(t *testing.T) {
 	for id := range e.srv.ledgerPublicationHandlers() {
 		mutating[id] = true // validated in ledger_publication_http_test.go with a fake service
 	}
+	for id := range e.srv.ledgerCheckHandlers() {
+		mutating[id] = true // validated in ledger_checks_http_test.go with a fake service
+	}
 	for id := range e.srv.ledgerBundleHandlers() {
 		mutating[id] = true // validated by the cluster tests of package clustertest (ledgerbundle_test.go)
 	}
@@ -317,6 +320,9 @@ func TestResponsesValidateAgainstContract(t *testing.T) {
 	}
 	for id := range e.srv.analyticsHandlers() {
 		mutating[id] = true // need the system database and the servers; validated by the cluster tests of package clustertest (approx_test.go) and the integration tests of package ops
+	}
+	for id := range e.srv.extensionHandlers() {
+		mutating[id] = true // they need the servers and the system database; validated by the unit tests of package ops and by extensions_http_test.go
 	}
 	for id := range e.srv.serverGroupHandlers() {
 		mutating[id] = true // need the system database; validated in cmd/kingresd/servergroups_e2e_test.go

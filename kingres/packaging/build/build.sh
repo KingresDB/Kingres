@@ -11,6 +11,9 @@
 #   2. the web panel (npm ci, type-check, vite build);
 #   3. kingresd with the panel embedded, and kingres-verify when its module
 #      exists (static Linux binaries, -trimpath, version embedded);
+#   4. the bundled third-party extensions of kingres/extensions, built against
+#      the staged server before its development files are pruned
+#      (kingres/packaging/extensions/build-all.sh);
 # and stages the installation tree under STAGE/<prefix> (default prefix
 # /opt/kingres).  The staged tree is what the container image and the .deb
 # package are made from.
@@ -39,6 +42,11 @@
 #                   tree), info/ (build info and dependency list).
 #   --prefix PREFIX installation prefix inside the package (default /opt/kingres)
 #   --jobs N        parallel jobs (default: nproc)
+#   --prebuilt-extensions DIR
+#                   do not build the bundled third-party extensions: take the files that
+#                   the pinned builder image built (extensions/extract-from-image.sh),
+#                   so that the package carries the bytes of the image; the registry
+#                   check still applies
 #
 # Requirements: the pinned Go and Node.js of versions.env on PATH (install them
 # with toolchain.sh), and the packages listed in kingres/dev/setup-ubuntu.sh
@@ -55,6 +63,16 @@
 #                                   dependencies of the RPM itself)
 #   SOURCE_DATE_EPOCH               timestamp for the staged files (default:
 #                                   the commit time of the snapshot)
+#   KINGRES_EXT_CACHE=DIR           keeps the archives of the bundled third-party
+#                                   extensions (pgvector, pg_cron, pgaudit); an
+#                                   archive from the cache is checked against its
+#                                   pinned SHA-256 like a downloaded one
+#   KINGRES_EXT_NO_DOWNLOAD=1       the archives must already be in KINGRES_EXT_CACHE (put there by
+#                                   extensions/fetch-sources.sh); nothing is downloaded
+#   KINGRES_EXT_ALLOW_UNPINNED=1    a difference between the built extensions and
+#                                   the registry is reported and does not fail the
+#                                   build; for reading the digests of a new version
+#                                   (never a release; docs/dev/building-extensions.md)
 
 set -euo pipefail
 
@@ -68,6 +86,7 @@ overlays=()
 work="${HOME}/kingres-packaging"
 prefix=/opt/kingres
 jobs="$(nproc)"
+prebuilt_ext=""
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -77,6 +96,7 @@ while [ "$#" -gt 0 ]; do
         --work)    work="$2"; shift 2 ;;
         --prefix)  prefix="$2"; shift 2 ;;
         --jobs)    jobs="$2"; shift 2 ;;
+        --prebuilt-extensions) prebuilt_ext="$2"; shift 2 ;;
         *) echo "build.sh: unknown argument '$1' (see the header of this script)" >&2; exit 2 ;;
     esac
 done
@@ -234,9 +254,91 @@ ninja -C "${build_dir}" -j "${jobs}"
 log "staging the server into ${stage}"
 DESTDIR="${stage}" meson install -C "${build_dir}" --no-rebuild --strip >"${info}/meson-install.log"
 
+# ----------------------------------------------- bundled third-party extensions
+# The extensions of kingres/extensions (pgvector, pg_cron, pgaudit; phase 15, docs/dev/building-extensions.md) are built from their pinned upstream
+# releases against the server that was just staged, which still has the headers and the PGXS files, and the staged tree is checked against the SHA-256
+# of the registry.  They go to <prefix>/extensions/<project>/ with links where PostgreSQL looks for them; their licence notices and SBOMs are written to
+# WORK/info/doc/extensions, from which the package and the image take them.  KINGRES_EXT_CACHE keeps the downloaded archives (each is checked again before
+# use); KINGRES_EXT_ALLOW_UNPINNED=1 reports a difference from the registry instead of failing (never for a release).
+if [ -n "${prebuilt_ext}" ]; then
+    log "taking the bundled third-party extensions from ${prebuilt_ext}"
+    ( cd "${src}/kingres/control-plane" && GOTOOLCHAIN=local GOFLAGS=-mod=readonly go mod download && GOTOOLCHAIN=local GOFLAGS=-mod=readonly CGO_ENABLED=0 go build -trimpath -o "${work}/extregistry-gen" ./internal/extregistry/gen ) || die "cannot build the check of the extensions"
+    bash "${src}/kingres/packaging/extensions/stage-prebuilt.sh" --from "${prebuilt_ext}" --stage "${stage}${prefix}" --major "${pg_major}" --doc-out "${info}/doc" --info "${info}" --gen "${work}/extregistry-gen" || die "the prebuilt extensions were not staged"
+elif bash "${src}/kingres/packaging/extensions/skip-platform.sh" "${KINGRES_PLATFORM:-ubuntu2404-amd64}" "${src}/kingres/extensions/extensions.yaml"; then
+    # A platform whose digests the registry does not have yet (an RPM target before its extension build has added the set: docs/dev/building-extensions.md, "One set of
+    # digests per platform") builds no third-party extension: the files of another platform cannot be used, and a build would fail the registry check. The package says so, and
+    # kingresd refuses to switch these extensions on there (an empty set fails closed).
+    log "no digests of the platform ${KINGRES_PLATFORM} in the registry: the bundled third-party extensions are not built for it"
+    ext_skipped_platform="${KINGRES_PLATFORM}"
+elif ls "${src}"/kingres/extensions/*/source.yaml >/dev/null 2>&1; then
+    log "building the bundled third-party extensions"
+    # The helper programs are built here, with the modules that "go mod download" gets for the programs of this recipe (go.sum checks them): the extension step itself
+    # fetches nothing but the three archives.
+    ext_bin="${work}/extbin"
+    mkdir -p "${ext_bin}"
+    ( cd "${src}/kingres/control-plane" &&
+      GOTOOLCHAIN=local GOFLAGS=-mod=readonly go mod download &&
+      GOTOOLCHAIN=local GOFLAGS=-mod=readonly CGO_ENABLED=0 go build -trimpath -o "${ext_bin}/extbuild" ./internal/extregistry/extbuild &&
+      GOTOOLCHAIN=local GOFLAGS=-mod=readonly CGO_ENABLED=0 go build -trimpath -o "${ext_bin}/extregistry-gen" ./internal/extregistry/gen ) ||
+        die "cannot build the helper programs of the extensions"
+    ext_args=(--pg "${stage}${prefix}" --major "${pg_major}" --work "${work}/extensions" --doc-out "${info}/doc" --info "${info}" --epoch "${SOURCE_DATE_EPOCH}"
+              --extbuild "${ext_bin}/extbuild")
+    [ -z "${KINGRES_EXT_CACHE:-}" ] || ext_args+=(--cache "${KINGRES_EXT_CACHE}")
+    export KINGRES_FINAL_PREFIX="${prefix}" KINGRES_EXTREGISTRY_GEN="${ext_bin}/extregistry-gen"
+    if [ "$(id -u)" -eq 0 ] && [ -n "${KINGRES_EXT_BUILD_USER:-}" ]; then
+        # As root (the image build) the extensions are built, and their regression tests run, by an unprivileged user: the Makefiles of upstream are code, and initdb of the
+        # tests refuses root.  The user gets NOTHING of the staged server: it reads it (the headers and the PGXS kit) and writes into a private tree of its own (extstage, the
+        # work area and extout).  Root then checks that tree against the registry and copies only the extension files, with their links, into the stage (stage-prebuilt.sh).
+        ext_user="${KINGRES_EXT_BUILD_USER}"
+        id "${ext_user}" >/dev/null 2>&1 || die "the user ${ext_user} of KINGRES_EXT_BUILD_USER does not exist"
+        rm -rf "${work}/extensions" "${work}/extstage" "${work}/extout" "${work}/extfrom" "${work}/extcache"
+        mkdir -p "${work}/extensions" "${work}/extstage" "${work}/extout"
+        chown -R "${ext_user}" "${work}/extensions" "${work}/extstage" "${work}/extout"
+        chmod -R a+rX "${src}" "${ext_bin}"
+        # The archives are copied into a folder of the build user (a cache in the home of root, mode 0700, cannot be read by that user); removed after the step.
+        ext_user_cache=""
+        if [ -n "${KINGRES_EXT_CACHE:-}" ]; then
+            trap 'rm -rf "${work}/extcache"' EXIT   # on every way out of the step, die included
+            bash "${here}/stage-ext-cache.sh" "${ext_user}" "${KINGRES_EXT_CACHE}" "${work}/extcache" || die "the source archives could not be staged for ${ext_user}"
+            ext_user_cache="${work}/extcache"
+        fi
+        runuser -u "${ext_user}" -- env PATH="${PATH}" HOME="${work}/extensions" KINGRES_BUILD_AS_ROOT= KINGRES_EXT_OFFLINE="${KINGRES_EXT_OFFLINE:-}" \
+            KINGRES_EXT_NO_DOWNLOAD="${KINGRES_EXT_NO_DOWNLOAD:-}" \
+            KINGRES_FINAL_PREFIX="${prefix}" KINGRES_EXTREGISTRY_GEN="${ext_bin}/extregistry-gen" KINGRES_EXT_ALLOW_UNPINNED="${KINGRES_EXT_ALLOW_UNPINNED:-}" \
+            bash "${src}/kingres/packaging/extensions/build-all.sh" --pg "${stage}${prefix}" --major "${pg_major}" --stage "${work}/extstage" --work "${work}/extensions" \
+                --doc-out "${work}/extout/doc" --info "${work}/extout/info" --epoch "${SOURCE_DATE_EPOCH}" --extbuild "${ext_bin}/extbuild" \
+                ${ext_user_cache:+--cache "${ext_user_cache}"} \
+            || die "the bundled extensions did not build"
+        rm -rf "${work}/extcache"
+        # Back as root: what the user made is read, checked against the registry and copied; the user's tree is not used afterwards.
+        mkdir -p "${work}/extfrom/doc"
+        cp -a "${work}/extstage/extensions" "${work}/extfrom/extensions"
+        # The documents (licences, SBOMs) the user wrote are taken as regular files only, owned by root: a link, a device or anything else is refused.
+        doc_in="${work}/extout/doc/extensions"
+        if [ -n "$(find "${doc_in}" ! -type d ! -type f -print -quit)" ]; then die "${doc_in} has an entry that is not a regular file or a directory"; fi
+        while IFS= read -r -d '' d; do mkdir -p "${work}/extfrom/doc/extensions/${d#"${doc_in}"/}"; done < <(find "${doc_in}" -mindepth 1 -type d -print0)
+        mkdir -p "${work}/extfrom/doc/extensions"
+        while IFS= read -r -d '' f; do install -m 0644 -o root -g root "${f}" "${work}/extfrom/doc/extensions/${f#"${doc_in}"/}"; done < <(find "${doc_in}" -type f -print0)
+        install -m 0644 -o root -g root "${work}/extout/info/bundled-extensions" "${work}/extfrom/bundled-extensions"
+        chown -R root:root "${work}/extfrom"
+        # The digest files and the check result of the user's build are copied BEFORE the check of root, so that a build that is allowed to differ (KINGRES_EXT_ALLOW_UNPINNED,
+        # the way the digests of a new version are read) still leaves them in info/.
+        for f in "${work}"/extout/info/ext-digests-*.yaml "${work}/extout/info/ext-check.txt" "${work}/extout/info/unpinned-extensions"; do
+            [ ! -f "${f}" ] || install -m 0644 -o root -g root "${f}" "${info}/$(basename "${f}")"
+        done
+        if ! bash "${src}/kingres/packaging/extensions/stage-prebuilt.sh" --from "${work}/extfrom" --stage "${stage}${prefix}" --major "${pg_major}" --doc-out "${info}/doc" --info "${info}" \
+            --gen "${ext_bin}/extregistry-gen" --platform "${KINGRES_PLATFORM:-ubuntu2404-amd64}"; then
+            [ "${KINGRES_EXT_ALLOW_UNPINNED:-}" = 1 ] || die "the extensions built by ${ext_user} are not what the registry says"
+            echo "build.sh: WARNING: the extensions differ from the registry; KINGRES_EXT_ALLOW_UNPINNED=1 is set, so this build is not a release" >&2
+        fi
+    else
+        bash "${src}/kingres/packaging/extensions/build-all.sh" "${ext_args[@]}" || die "the bundled extensions did not build"
+    fi
+fi
+
 # Development files are not part of the runtime package: C headers, static
 # libraries, pkg-config files, the PGXS build kit, ecpg and its libraries.
-# (Building third-party extensions needs a future kingres-dev package.)
+# (Building third-party extensions by hand needs a future kingres-dev package.)
 rm -rf "${stage}${prefix}/include" "${stage}${prefix}/lib/pkgconfig" \
        "${stage}${prefix}/lib/postgresql/pgxs"
 rm -f  "${stage}${prefix}"/lib/*.a "${stage}${prefix}"/lib/libpq.so \
@@ -418,8 +520,18 @@ mkdir -p "$(dirname "${bi}")"
 {
     echo "KingresDB ${version}"
     echo "PostgreSQL: ${pg_version} (major ${pg_major})"
+    echo "platform: ${KINGRES_PLATFORM:-ubuntu2404-amd64}"
     echo "kingres extensions: ${kingres_exts[*]}"
     echo "kingres extension versions: $(printf '%s, ' "${kingres_ext_versions[@]}" | sed 's/, $//')"
+    if [ -s "${info}/bundled-extensions" ]; then
+        echo "bundled third-party extensions: $(awk '{ printf "%s%s %s (%s)", sep, $1, $2, $3; sep = ", " }' "${info}/bundled-extensions")"
+    fi
+    if [ -n "${ext_skipped_platform:-}" ]; then
+        echo "bundled third-party extensions: none for the platform ${ext_skipped_platform} (the registry has no digests of it yet)"
+    fi
+    if [ -s "${info}/unpinned-extensions" ]; then
+        echo "UNPINNED extensions: $(cat "${info}/unpinned-extensions") (built with KINGRES_EXT_ALLOW_UNPINNED: not a release)"
+    fi
     echo "source commit: ${commit}"
     echo "prefix: ${prefix}"
     echo "kingres-verify: ${verify_status}"

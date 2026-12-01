@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026, RooyeKhat Media Co
 //
-// Atomic visibility in the console (contract 0.36.0, phase 8, not released): the words and rules of src/lib/atomic-visibility.ts, the
+// Atomic visibility in the console (contract 0.81.0, phase 8, not released): the words and rules of src/lib/atomic-visibility.ts, the
 // four operations in the mock (the contract in executable form), the page Database -> Atomic visibility, its dialog that lists the
 // reasons of a refusal, and the kill switch with its confirmation.
 import { describe, expect, it } from 'vitest'
@@ -160,7 +160,7 @@ describe('the words and rules', () => {
       partial: false,
       ...p,
     })
-    expect(headline(av({ supported: false }))).toMatch(/kingres_shard 0\.11/)
+    expect(headline(av({ supported: false }))).toMatch(/lacks objects that atomic visibility needs/)
     expect(
       headline(av({ kill: { active: true, since: null, by: null, pendingServerIds: [] } })),
     ).toMatch(/kill switch is on/i)
@@ -238,7 +238,7 @@ describe('the operations in the mock', () => {
     await signInAs(createPinia())
     expect(await refused(endpoints.setAtomicVisibility('shop', { mode: 'record' }))).toMatchObject({
       status: 422,
-      code: 'av_version_unsupported',
+      code: 'av_objects_missing',
     })
     expect((await endpoints.getAtomicVisibility('shop')).supported).toBe(false)
     getState().atomic!.knobs.old = false
@@ -354,7 +354,9 @@ describe('the page', () => {
   it('a cluster with an old node says so and cannot change the stage', async () => {
     sw('atomic=old')
     await renderApp(page)
-    expect(await screen.findByTestId('av-headline')).toHaveTextContent(/kingres_shard 0\.11/)
+    expect(await screen.findByTestId('av-headline')).toHaveTextContent(
+      /lacks objects that atomic visibility needs/,
+    )
     expect(screen.getByTestId('av-change')).toHaveAttribute('aria-disabled', 'true')
   })
 

@@ -12,12 +12,7 @@ import (
 // settings hash. wantAction is the action the nodes must have. Every reachable node is looked at, standbys too: one that is promoted must be right.
 func (s *Service) settingsReasons(set Settings, st DBState, rs []reading, wantAction Action) []Reason {
 	var out []Reason
-	version := commonVersion(rs)
-	want := ""
-	if version != "" {
-		want = expectedHash(version, st.Mode, set, wantAction)
-	}
-	versionNoted := false
+	want := expectedHash(st.Mode, set, wantAction)
 	for _, r := range rs {
 		if !r.ok() {
 			continue // baseReasons names it
@@ -28,10 +23,6 @@ func (s *Service) settingsReasons(set Settings, st DBState, rs []reading, wantAc
 		}
 		if r.St.Mode != st.Mode {
 			out = append(out, reason(CodeSettingsDiffer, obj, "%s runs the mode %q, the cluster is in %q.", r.Node, r.St.Mode, st.Mode))
-		}
-		if version == "" && !versionNoted {
-			versionNoted = true
-			out = append(out, reason(CodeSettingsDiffer, "cluster", "The nodes have different versions of kingres_shard."))
 		}
 		if r.St.Action != wantAction {
 			out = append(out, reason(CodeSettingsDiffer, obj, "%s has dtx_window_action %q, it must be %q.", r.Node, r.St.Action, wantAction))

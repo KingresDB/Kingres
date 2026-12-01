@@ -16,7 +16,7 @@ import (
 // SysFunc runs f on a service connection to the system database.
 type SysFunc func(ctx context.Context, f func(c *pgx.Conn) error) error
 
-// PGStore is the Store in kingres_cp (migration 0060): one row per database and one row for the kill switch. Only the manager leader writes; the leader's own
+// PGStore is the Store in kingres_cp (migration 0981): one row per database and one row for the kill switch. Only the manager leader writes; the leader's own
 // lock per database (Service.dbLock) orders the changes of a process, and the engine's one-task-per-subject rule orders a task against another task.
 type PGStore struct{ Sys SysFunc }
 

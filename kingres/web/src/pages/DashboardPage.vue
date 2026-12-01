@@ -13,6 +13,7 @@ import AlertSubject from '@/components/AlertSubject.vue'
 import ClientEntryPointCharts from '@/components/ClientEntryPointCharts.vue'
 import ConfigSummaryCard from '@/components/config/ConfigSummaryCard.vue'
 import LedgerSummaryCard from '@/components/ledger/LedgerSummaryCard.vue'
+import ExtensionsSummaryCard from '@/components/extensions/ExtensionsSummaryCard.vue'
 import PartialNotice from '@/components/PartialNotice.vue'
 import { useCompletenessAnnouncement } from '@/composables/useCompletenessAnnouncement'
 import { completenessOf, mergeCompleteness } from '@/lib/partial'
@@ -248,6 +249,7 @@ const metricsUnsupported = computed(() =>
     <ClientEntryPointCharts v-if="!metricsUnsupported" />
     <ConfigSummaryCard v-if="canConfig" />
     <LedgerSummaryCard v-if="canLedger" />
+    <ExtensionsSummaryCard v-if="canAlerts" />
     <div v-if="canAlerts || canTasks" class="grid-2">
       <section v-if="canAlerts" class="card" aria-labelledby="alerts-h">
         <div class="row-between">

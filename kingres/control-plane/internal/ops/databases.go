@@ -65,7 +65,8 @@ type createParams struct {
 // Definitions returns the task definitions of this package; the engine that
 // runs them is built by the caller (cluster wiring).
 func (o *Ops) Definitions() []task.Definition {
-	return append(append(o.baseDefinitions(), o.tableDefinitions()...), o.schemaDefinitions()...)
+	defs := append(append(o.baseDefinitions(), o.tableDefinitions()...), o.schemaDefinitions()...)
+	return append(append(defs, o.extDefinitions()...), o.preloadDefinitions()...)
 }
 
 func (o *Ops) baseDefinitions() []task.Definition {
@@ -458,6 +459,9 @@ func (o *Ops) PrepareDropDatabase(ctx context.Context, name string) (any, error)
 	if !dbNameRE.MatchString(name) || protectedDB[name] {
 		return nil, problem.New(problem.Conflict, "This database cannot be dropped.")
 	}
+	if err := o.guardCronDatabase(ctx, name); err != nil {
+		return nil, err
+	}
 	err := o.asService(ctx, "postgres", func(tx pgx.Tx) error {
 		if ok, err := dbExists(ctx, tx, name); err != nil {
 			return err
@@ -475,6 +479,11 @@ func (o *Ops) PrepareDropDatabase(ctx context.Context, name string) (any, error)
 func (o *Ops) stepDropDB(ctx context.Context, env *task.Env) error {
 	p, err := inputOf[dropParams](env.Task)
 	if err != nil {
+		return err
+	}
+	// The guard is asked again here: a configuration change between the request and this step may have named the database (the configuration check refuses a
+	// database that a drop task holds, so the two cannot both pass; this is the second look).
+	if err := o.guardCronDatabase(ctx, p.Name); err != nil {
 		return err
 	}
 	return o.dropDB(ctx, p)

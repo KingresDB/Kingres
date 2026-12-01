@@ -5,7 +5,6 @@ package atomicvis
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
@@ -19,13 +18,11 @@ import (
 //
 // Rules that hold for every call (the seams document, section 3):
 //   - Before anything in the schema kingres is read or called, the connection is checked with extguard (the sharding extension is there, owned by a superuser,
-//     and nothing but extensions is in its schema). An untrusted schema is an error; an absent extension, or a version older than MinVersion, is answered without a
-//     call into the schema (Status reports the version, every other method fails with ErrUnsupported).
+//     and nothing but extensions is in its schema). An untrusted schema is an error. Then the objects that atomic visibility needs are looked up in the catalogues
+//     (capability.go; no version number is compared): a node that lacks one is answered without a call into the schema (Status reports what is missing, every
+//     other method fails with a *MissingObjectsError, which is ErrUnsupported).
 //   - Every name is schema-qualified and every value is a bind parameter; the session has a fixed search_path (cluster.SafeSession), which is the dialer's duty.
 //   - The functions are written by the extension's owner; the service role (and a superuser) may call them, ordinary roles may not.
-
-// ErrUnsupported means the node has no kingres_shard of MinVersion or later in the database (or none at all).
-var ErrUnsupported = errors.New("kingres_shard 0.11 or later is not installed in the database on this node")
 
 // Conn is what PGExt needs of a connection; *pgx.Conn is one.
 type Conn interface {
@@ -71,12 +68,13 @@ func (p *PGExt) instanceDB() string {
 	return p.InstanceDB
 }
 
-// open dials, checks the extension schema, and returns the connection with the installed version. A node without the extension at MinVersion gives ErrUnsupported
-// when require is true; when it is false the version is returned and the caller makes no call into the schema.
-func (p *PGExt) open(ctx context.Context, n Node, db string, require bool) (Conn, string, error) {
+// open dials, checks the extension schema and the capability of the node, and returns the connection with the installed version (for display only) and the
+// objects the node lacks. A node that lacks any gives a *MissingObjectsError when require is true; when it is false the list is returned and the caller makes no
+// call into the schema.
+func (p *PGExt) open(ctx context.Context, n Node, db string, require bool) (Conn, string, []string, error) {
 	c, err := p.Dialer.Dial(ctx, n, db)
 	if err != nil {
-		return nil, "", err
+		return nil, "", nil, err
 	}
 	guard := p.Guard
 	if guard == nil {
@@ -87,17 +85,24 @@ func (p *PGExt) open(ctx context.Context, n Node, db string, require bool) (Conn
 	info, err := guard(ctx, c)
 	if err != nil {
 		_ = c.Close(context.WithoutCancel(ctx))
-		return nil, "", err
+		return nil, "", nil, err
 	}
 	ver := ""
+	var missing []string
 	if info.Present {
 		ver = info.Version
+		if missing, err = capability(ctx, c); err != nil {
+			_ = c.Close(context.WithoutCancel(ctx))
+			return nil, "", nil, err
+		}
+	} else {
+		missing = []string{extensionAbsent}
 	}
-	if require && !VersionAtLeast(ver, MinVersion) {
+	if require && len(missing) > 0 {
 		_ = c.Close(context.WithoutCancel(ctx))
-		return nil, ver, ErrUnsupported
+		return nil, ver, nil, &MissingObjectsError{Node: n, Missing: missing}
 	}
-	return c, ver, nil
+	return c, ver, missing, nil
 }
 
 func msDur(v *int64) *time.Duration {
@@ -110,14 +115,14 @@ func msDur(v *int64) *time.Duration {
 
 // Status implements Ext.
 func (p *PGExt) Status(ctx context.Context, n Node, db string) (NodeStatus, error) {
-	c, ver, err := p.open(ctx, n, db, false)
+	c, ver, missing, err := p.open(ctx, n, db, false)
 	if err != nil {
 		return NodeStatus{}, err
 	}
 	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
-	if !VersionAtLeast(ver, MinVersion) {
-		// No call into the schema: an older or absent extension is a fact the caller turns into a refusal.
-		return NodeStatus{Version: ver}, nil
+	if len(missing) > 0 {
+		// No call into the schema: an absent or incomplete extension is a fact the caller turns into a refusal.
+		return NodeStatus{Version: ver, Missing: missing}, nil
 	}
 	var s NodeStatus
 	var mode, scope, action string
@@ -139,7 +144,7 @@ func (p *PGExt) Status(ctx context.Context, n Node, db string) (NodeStatus, erro
 
 // Metrics implements Ext.
 func (p *PGExt) Metrics(ctx context.Context, n Node, db string) ([]MetricRow, error) {
-	c, _, err := p.open(ctx, n, db, true)
+	c, _, _, err := p.open(ctx, n, db, true)
 	if err != nil {
 		return nil, err
 	}
@@ -162,7 +167,7 @@ func (p *PGExt) Metrics(ctx context.Context, n Node, db string) ([]MetricRow, er
 
 // Prepared implements Ext.
 func (p *PGExt) Prepared(ctx context.Context, n Node, db string, minAge time.Duration) ([]PreparedTx, error) {
-	c, _, err := p.open(ctx, n, db, true)
+	c, _, _, err := p.open(ctx, n, db, true)
 	if err != nil {
 		return nil, err
 	}
@@ -186,7 +191,7 @@ func (p *PGExt) Prepared(ctx context.Context, n Node, db string, minAge time.Dur
 }
 
 func (p *PGExt) call(ctx context.Context, n Node, db, what, sql string, args ...any) error {
-	c, _, err := p.open(ctx, n, db, true)
+	c, _, _, err := p.open(ctx, n, db, true)
 	if err != nil {
 		return err
 	}

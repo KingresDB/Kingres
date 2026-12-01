@@ -1,18 +1,20 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) 2026, RooyeKhat Media Co
 #
-# A clean AlmaLinux 9 (the RHEL 9 family) with systemd as PID 1, used by test-rpm.sh to
-# install the .rpm the way an administrator would.  It contains nothing of KingresDB.
-# Same pinned base image as kingres/packaging/rpm/Dockerfile.
-ARG ALMA_IMAGE=almalinux:9@sha256:02df05719ef287ebd0df0a1eedb9172a00bd70703aed7b25660e426b8e0d6047
-FROM ${ALMA_IMAGE}
+# A clean RHEL-family or Fedora system with systemd as PID 1, used by test-rpm.sh to install
+# the .rpm the way an administrator would.  It contains nothing of KingresDB.  The base image
+# is the one of the target in kingres/packaging/rpm/targets.txt (pinned by digest); test-rpm.sh
+# reads it from there and passes it in as BASE_IMAGE.
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
 ENV container=docker
 # What a server has and the test uses: systemd, the process tools, util-linux (runuser,
 # nsenter), curl.  The container image of the distribution excludes the documentation of
 # its packages (tsflags=nodocs); a real server does not, and the test looks at the documents
-# of the package (the licence texts), so the setting is removed.
+# of the package (the licence texts), so the setting is removed (dnf4: dnf.conf; dnf5 on
+# Fedora: the file is /etc/dnf/dnf.conf too, and the setting is "tsflags" in it as well).
 RUN sed -i '/^tsflags=nodocs/d' /etc/dnf/dnf.conf /etc/yum.conf 2>/dev/null; \
-    dnf -y --setopt=install_weak_deps=False install systemd procps-ng util-linux curl-minimal ca-certificates \
+    dnf -y --setopt=install_weak_deps=False --setopt=tsflags= install systemd procps-ng util-linux curl-minimal ca-certificates \
  && dnf clean all
 STOPSIGNAL SIGRTMIN+3
 CMD ["/usr/sbin/init"]

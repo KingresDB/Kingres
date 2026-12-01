@@ -7,6 +7,1024 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-01 (branch p8-cp-int): the control plane of atomic visibility brought up to the 0.2.1 candidate, and the gate made a capability check (R-INT-1)
+
+### What was done
+
+- **Branch.** `p8-cp-int` was made from `p8-cp` (not changed) in its own worktree and `origin/kingres-18` (the 0.2.1 candidate) was merged into it: 21 files conflicted, all resolved by meaning (everything of main kept, everything of phase 8 kept). The generated files (`operations_gen.go`, `schema.d.ts`, `operations.generated.ts`) were taken from main and regenerated with the repository generators, never merged by hand.
+- **Placeholders no other branch holds.** Contract revision **0.81.0** (`openapi.yaml`, `ContractRevision` in `ops/dbexport_build.go`, `check-contract.mjs`, `api/README.md`, the web tests `contract-0-4`, `ledger-0-11`, `kind-labels`); migration **`0981_p8_atomic_visibility.sql`** (was `0060`). The ledger line holds 0.80.0 and 0980. Rows 34, 35 and 71 and the open row 18 of the integration plan (`releases-0.3-0.4-integration.md`) say so. The operator guide chapter is renumbered 16 (main has 15, "Extensions").
+- **The gate is the objects, not a version (owner decision R-INT-1, 2026-11-30).** New `internal/atomicvis/capability.go`: eight functions with their argument types and, for `av_node_status`, `av_metrics` and `av_prepared`, the exact result text (names, order, types), executable by the service role, and four tables (`av_state`, `av_cluster`, `dtx_member`, `dtx_incident`); one catalogue statement (`to_regprocedure`, `to_regclass`, `pg_get_function_result`, `has_function_privilege`) looks them up after `extguard` and before every call, and a node that lacks one is not called into. `MinVersion`, `VersionAtLeast`, `commonVersion` and the "nodes report one version" refusals are gone. The reason `av_objects_missing` (422, was `av_version_unsupported`) names the object (three, then a count) and is made for the primary of **every group**; a standby is looked at (its `detail` says what it lacks) but does not decide. `getAtomicVisibility` answers `supported: false` while a primary is incomplete.
+- **The settings hash has no version.** `kingres-av-settings/3`; the line `version=` is gone; the test vector is `4879fdc24305a6d2f7caa9c135f9a371` (test `TestSettingsHashVector`, the seams document section 3). Because the hash no longer catches a change of the extension version, the seams document gets rule 9: the update and downgrade scripts of the extension mark the group not ready themselves.
+- **Documents.** The seams document names no version and has section 1.1 (the objects, where they are checked, what a refusal says); the design text (4.1, 10, 11, P8-1) no longer says "every node reports 0.11"; the changelog, README, operator guide, internal API, REST README and contract texts say the same. Console: the labels and the mock follow (`av_objects_missing`, no "0.11").
+- **The failover path.** `internal/failover/steps.go` merged without a text conflict; the hooks `BeforePromote` and `OnPromoted` sit at the same two places of `promote` (before the promote call, after the record of the promotion) and main's changes in that package (`resumeExclusion` in `restore.go` and `service.go`) do not touch them. Interactions read: branches `writer-lock` and `p22-impl` change `standby/failover.go` (`EmptySyncNames`, `Repoint`: `WriteManaged` becomes `Modify`), which the hooks do not call or depend on; the step before a promotion waits up to 10 s on the primaries that answer, which is added to a failover of a group that is not proven complete; phase 22's "a restore refuses a failover" is an exclusion of tasks and the hooks run only inside a failover that was accepted.
+
+### How it was verified
+
+- Windows host, private Go cache: `go build ./...` and `go vet ./...` of `kingres/control-plane` clean; `go test -short ./...` of the whole module: every package ok except `ledgeranchor` `TestAFailedRecordRaisesAnAlertThatARetryClears`, which failed once under the load of the full run and passes alone (a package this branch does not touch). Packages touched, run again alone: `atomicvis` (92 top-level tests, 164 with subtests, 1 skipped: `TestPGStore` needs PostgreSQL), `httpapi`, `problem`, `failover` (three packages), `monitor`, `contract`, `sysdb`, `api`, `cli`, `ops`, `cmd/kingresd`: ok.
+- `api/scripts/check-contract.mjs`: all rules hold (203 operations, 161 paths); `gen-api.mjs --check`: up to date; `vue-tsc --noEmit` clean; vitest `atomic-visibility-0-81`, `kind-labels`, `contract-0-4`, `ledger-0-11` pass; the whole web suite: 127 files, 2297 tests, all pass.
+- **Mutants** (change made, tests failed, change restored): (1) `baseReasons` accepts a primary that lacks objects: `TestCapabilityEveryObjectMissingOnAPrimaryRefusesTheMode`, `TestCapabilityIsNotAVersionNumber`, `TestCapabilityStopsALoweringStepOnAPrimary` and `TestRequestRefusals` fail; (2) `missingObjects` skips the last function: `TestMissingObjectsRule` and `TestPGExtEveryRequiredObjectCounts` fail; (3) `PGExt.open` does not refuse a node with missing objects: `TestPGExtAbsentExtension`, `TestPGExtEveryRequiredObjectCounts`, `TestPGExtGateIsTheObjectsNotTheVersion` fail; (4) a standby counted as deciding: `TestCapabilityStandbyIsNotTheGate` fails.
+
+### Needs-verification items (owed)
+
+- **PostgreSQL-backed:** `TestPGStore` and migration `0981` on PostgreSQL 18 and 19 (the sysdb migration run); the capability statement against a real catalogue (that `to_regprocedure`, `pg_get_function_result` and `has_function_privilege` give exactly the texts of `requiredFunctions` on both majors, after the extension side exists: the texts are taken from the seams document, not from a real function).
+- **Cluster:** the failover hooks in a real failover with the promotion step; the whole mode task against a real extension (nothing of it exists: P8-1 to P8-3).
+- The tests of `kingres_shard` that remove one object at a time from a real node and expect the refusal belong to P8-1 (design 11).
+
+---
+## 2026-12-01 (branch rel-021-18): the preparation of release 0.2.1
+
+### What was done
+
+- **`kingres_version` is 0.2.1** in the top-level `meson.build` (the packages, the images, the tags and what the server reports take it from there). On `kingres-19` the same line is a commit of its own.
+- **The CHANGELOG**: the entries of `[Unreleased]` are the section `## [0.2.1] - not released` (an opening paragraph, then Added, Changed, Fixed, Known issues and a new Upgrade), and a new `[Unreleased]` says "Nothing yet." The sections of 0.2.0 and below are byte-identical to the tag `kingres-0.2.0-pg18`.
+- **The status texts** say 0.2.1 and contract 0.37.0: the top README, `kingres/README.md`, the guide (README, install, quickstart, limitations, operator guide chapter 15), getting started, building extensions, the packaging and RPM READMEs. Text about 0.2.0 as the past stays.
+- **`docs/guide/upgrade.md`** has the section "From 0.2.0 to 0.2.1" and `docs/dev/releases.md` the section "The patch release 0.2.1" (released from the main branches; a maintenance line only if a later 0.2.x is needed after 0.3.0 work lands; what the tagged commit sets).
+
+### How it was verified
+
+- `packaging/test/test-release.sh` 185 passed, 0 failed (in WSL, with the tools built from `kingres/verifier`); `packaging/test/test-modes.sh` 44 scripts executable. The release notes template already says that the checksums are signed.
+- No code, no test and no contract file was changed; no stale "0.2.0 is the current release" text is left in the changed files.
+
+### Needs-verification items
+
+- The date of 0.2.1 is not set: it is set by hand in the commit that is tagged, in the CHANGELOG heading and in the places that say "not released yet".
+
+---
+## 2026-12-01 (branch cron-enable): pg_cron back for 0.2.1, the digests proved again, the findings of the second review
+
+### What was done
+
+- **pg_cron is bundled again** (the recipe folder, the registry entry without `withheld`, the packaging scripts and tests, the documents). The changes that make it switchable are in the CHANGELOG, [Unreleased].
+- **The second review** (0 critical, 1 high, 3 medium, 7 low) is answered: the drop guard also looks at the value that a server runs and at a drop task of the same database (and the step looks again before `DROP DATABASE`); the map group primary is determined or the read-back and the list say so (fail closed); the install read-back checks `USAGE` on the schema `cron` and makes the grant again when it is missing (`switch_extension_on` on an extension that exists at the same version is a no-op that makes the other nodes follow, so a retried install also runs the grant again); the removal guard of a preload library reads every level; the dead `withheld` machinery is removed; the registry validator ties the prefix of a setting to its extension; the smoke test of pgaudit in `check-bundled.sh` writes to a table that the job does not write; the licence lines of the new files have the comma.
+
+### How it was verified
+
+- **The digests of pg_cron, pgvector and pgaudit were proved again on 2026-12-01 with the pinned builders.** Discovery builds (`KINGRES_EXT_ALLOW_UNPINNED=1`) of all three extensions: the Ubuntu image of PostgreSQL 18 and 19 (the `build` stage of `docker/Dockerfile`, with the apt retry of repro-021) and the RPMs of el9, el10, fc44 and fc45 for both majors (`rpm/build-rpm.sh`, the builder packages pinned by `rpm/pins/<target>.txt`): **ten digest sets of each extension; every one equals the set that the registry holds** (compared line by line; `extbuild registry` for the three extensions left `extensions/extensions.yaml` unchanged). The logs of the builds are kept with the release record. Proof builds without the variable and without the Docker cache for el9 (PostgreSQL 18), fc45 (19) and el10 (18): they passed (the registry check of the build), each with one install transaction of the pinned list ("the installed packages are exactly the 496, 555 and 482 pinned ones"). `test-rpm.sh` on the proof RPMs of el9 PostgreSQL 18 and fc45 PostgreSQL 19: 394 passed, 0 failed (not run: SELinux enforcing, the upgrade steps). Both Ubuntu images (PostgreSQL 18 and 19) were built from the final trees WITHOUT the discovery variable (the registry check of the build held) and `check-bundled.sh --image` ran on each: **64 passed, 0 failed** on both (files and digests of the three extensions, links, licences, SBOM, and a throw-away server that creates each extension, runs a vector query with the HNSW index, a pg_cron job and an audited write).
+- **Cluster tests with the real files** (`KINGRES_TEST_REAL_EXTENSIONS=1`, lanes ce1 and ce2): `TestPgCronAndPgauditSwitchOnThroughTheAPIOnThreeServers` and `...OnAOneServerInstall` on both majors. TAP `t/300` and `t/350` (178 tests) and the `kingres_shard` regress on both majors. Unit tests of `ops`, `pgconfig`, `extregistry`.
+- Placeholders: none (the contract text changed in descriptions only; no migration).
+
+---
+## 2026-11-30 (branch p18-anchors): the real numbers are assigned for the landing in release 0.2.1
+
+### What was done
+
+- The placeholders are replaced by the numbers the coordinator assigned: REST contract 0.37.0 became **0.36.0** (main is at 0.35.0), migration `0070_ledger_checks.sql` became **`0047_ledger_checks.sql`** (main's last is 0046), and ADR 0040 became **ADR 0059** (main's last is 0058; the file, its title line, the index row and every link were renamed). The places are the ones the entry "merge of release 0.2.0 and the places of the placeholders" lists, and the test file `web/tests/ledger-checks-0-37.test.ts` is now `-0-36`.
+- **What still says the old numbers, on purpose:** the older entries of this work log (they record what was true on the day they were written, with the placeholder numbers; the one link that would have broken now points to the renamed ADR), and `design/releases-0.3-0.4-integration.md`, which belongs to the release plan and states the plan in the old numbers in two table rows.
+
+### How it was verified
+
+The contract checker, the regenerated operations and web types (no difference), the unit tests of `ops`, `sysdb`, `httpapi`, `contract` and `cli`, and `vue-tsc` and `vitest` of the console.
+
+## 2026-11-30 (branch p18-anchors): merge of release 0.2.0 and the places of the placeholders
+
+### What was done
+
+- The main branch at 3e5c5da47d (release 0.2.0) is merged; conflicts were only in the status table of `README.md` and in the phase 18 section of `architecture.md` (both sides kept: the owner's decision L2, task 1 ships in 0.2.1, and the statement that task 1 is built).
+- **Placeholders, all the places to change at landing.** Contract `0.37.0`: the one constant `ContractRevision` in `control-plane/internal/ops/dbexport_build.go` (the test `TestContractRevisionIsTheVersionOfTheContract` ties it to `api/openapi.yaml` `info.version`); `api/openapi.yaml` (`info.version` and the sentences "Added in 0.37.0" and "implemented since 0.37.0" of seven operations); `web/src/api/schema.d.ts` (regenerated: `npm run api:generate`); `api/scripts/check-contract.mjs` (the table entry `'0.37.0'`, the `info.version` check, the rules block "0.37.0 rules"); `api/README.md` (the heading and the sentence on the version); `control-plane/README.md` (the revision sentence); the counts tables of `web/tests/contract-0-4.test.ts`, `web/tests/ledger-0-11.test.ts`, `web/tests/kind-labels.test.ts` and the file `web/tests/ledger-checks-0-37.test.ts`; comments in `web/src/api/{endpoints,queries,types}.ts`, `web/src/mocks/ledger-data.ts`, the five `web/src/components/ledger` and `web/src/lib/ledger-checks.ts` files, `control-plane/internal/{api/ledgercheck.go,ledgeraudit/audit.go,ops/ledger_checks.go}`; `CHANGELOG.md`, `README.md` row 18, ADR 0040, `docs/worklog.md`. Migration `0070`: the file `control-plane/internal/sysdb/migrations/0070_ledger_checks.sql` (rename), and the mentions in `ledgeraudit/pgstore.go`, `ledgeraudit/store.go`, `ledgerreport/report.go`, `control-plane/README.md`, ADR 0040 and the worklog (the error text of the start check names "migration 0070" too).
+
+## 2026-11-30 (branch p18-anchors): the third review of phase 18 task 1, four lows fixed
+
+### What was done
+
+- **Start check for the form of the tables.** The migration `0070_ledger_checks.sql` is a placeholder number that is assigned when the branch is merged (one migration; it is not split into a second file). A development cluster that applied an earlier form of it lacks `audit_signed`, `ack_epoch`, `ledger_audit_ack` or its `report_id`. The audit now checks the columns once, before any other work of a pass, and the pass fails with a clear error that names what is missing and says to recreate those tables; nothing is written or raised.
+- **Acknowledgement and its report.** The acknowledgement itself is one statement (the records, the cleared findings and the new epochs together). Its report is written after it and linked to the records by `report_id`; when that write fails, the acknowledgement stands, the next pass writes exactly one report for the records that have none, and a retry cannot write it twice.
+- **A finding that an acknowledgement overtook.** The report of such a log now says `incomplete` with the problem `acknowledged_meanwhile` and no finding, and the report of the cycle is `incomplete` too (it was `failed` for a finding that was not recorded and raised no alert). While doing this a first audit of a log that ends in its first step (a signature that is invalid) was found not to record its sticky finding because the row of the log did not exist yet; the row is now saved before the finding is raised.
+- **A checkpoint signed only by a revoked key** stays `behind` (a warning). Decided and written down as a known limit in the limitations: the audit reads the key set as the trust file lists it, which says that a key is revoked and not since when, and the time a checkpoint says it was signed is a column that whoever can write the publication also writes, so it cannot be the basis of a finding that is critical and sticky.
+- **Operator guide:** what dropping a database and creating one of the same name does to the audit state.
+
+### How it was verified
+
+Unit tests of `ledgeraudit` (new: start check, report written by the next pass, the overtaken finding, the sticky first finding, the revoked key) and of the touched packages; no cluster test was run (the release gate has priority).
+
+### Open
+
+- The number of the migration and of the contract version are assigned at the merge.
+
+## 2026-11-29 (branch p18-anchors): the second review of phase 18 task 1, findings fixed
+
+### What was done
+
+Each finding of the re-review of 4fad03f529 was checked against the code first; none was disputed (the answer to my doubt about the repair path, that retention is applied only inside `Submit` before the evidence is built, is taken as stated).
+
+- **N1 (high).** `dropVanished` is replaced by `handleVanished`. The state of a log that is not in the publication is deleted only when its database is not in the catalogue of the cluster (`Config.DatabaseExists`, a query of `pg_database`, not a table of the publication); the reports of that database go too. A log that vanishes from a database that exists keeps its state and its mark and gets a sticky altered finding `publication_log_missing`; the alert follows it. Acknowledging it deletes the state of a log that is gone.
+- **N2.** The size of the log is read again where it is compared: in stage A the checkpoint is read first and the row after it (the collector appends before the signer checkpoints, so an honest row is at least as large), and stage B reads the row again at its start. A test appends between the start of the pass and the comparison, with a small and an unlimited budget.
+- **N3.** `SaveLog` no longer writes the finding, the mark or the epoch. They have statements of their own (`RaiseAltered`, `RaiseHigh`) that apply only while the `ack_epoch` of the log is the one the pass read; every acknowledgement raises the epoch, so a pass that began before it cannot write the old state back. The acknowledgement is per log (`shardGroupId`, `--shard-group`), is stored (`ledger_audit_ack`: who, when, why, the finding, the old mark), is written as a report with the source `acknowledged` (`publication.acknowledgements`), and the newest is in the state of each database (`lastAcknowledged*`), the console and the CLI JSON. The audit-log entry has the group.
+- **N4.** The mark is raised only after a signature that counts was verified on the checkpoint under audit (`audit_signed`). A forged checkpoint signed with a revoked key is `checkpoint_signature_not_trusted` and leaves the mark where it was. Not done: calling it altered when it is newer than the revocation, because the key set the audit reads does not carry the time of a revocation.
+- **Restore and import.** Read ADR 0028 and the collector: a restore from an older backup gives `chain_rolled_back` while the log is active, the round then stops the log, and the new epoch closes it; a dump and restore or an import gives `chain_replaced`, the round retires the old log and opens a log for the new chain (a new log id, so a new mark). The audit does not compare a stopped or closed log with the database, so one acknowledgement after the epoch settles it, and an acknowledgement before it is raised again (a test for each, and for the order). The dialog, the guide and the limitations say so.
+- **N5.** The previous sizes and the since-last-verified shortcut come from the newest report without a failed item and keep what verified: since is the largest size below the first record that did not verify. **N6.** Endpoints are compared normalised (scheme and host in lower case, default port, trailing slash); the detail says what to do after a legitimate move. **N7.** The unreadable stored result is shown as incomplete; the reports of a dropped database are removed; the staleness of the cursor and the time to detection are in the limitations. L1 and L8 as before (L8 is closed by N1's rule).
+
+### How it was verified
+
+- `ledgeraudit`: the tests of N1 (a vanished log, a dropped database), N2, N3 (an acknowledgement in a running cycle, per log, the record, the epoch guards), N4, a restore and a replaced chain; mutants killed for N1 (the existence test), N2 (the refresh), N3 (the preservation in `SaveLog`, the epoch of `RaiseAltered`), N4 (the signed condition). `ledgeranchor`: the normalisation and a cosmetic change of the endpoint; `ops`: the verified part. The HTTP and CLI tests for the group and the actor; the console tests for the display of the acknowledgement and of the restore text.
+
+### Open
+
+- Task 2 is not done. The revocation time of a key is not read by the audit.
+
+---
+
+## 2026-11-29 (branch p18-anchors): the review of phase 18 task 1, findings fixed
+
+### What was done
+
+The independent review (2 high, 6 medium, 9 low, read only) was taken one finding at a time; each was checked against the code before it was changed, and none was disputed. The merge of kingres-18 (Go 1.27.4 in `go.mod`) came first.
+
+- **H1 (no memory between cycles).** Each log has a high-water mark in kingres_cp (`ledger_audit_log.high_size`, `high_root`): the largest checkpoint that an audit verified. A log that holds no leaves after it held some (`publication_emptied`), has no checkpoint (`checkpoint_missing`), has a newest checkpoint below the mark (`publication_rolled_back`, at once, not after five intervals), has another root at the verified size (`checkpoint_root_changed`), whose tiles give another root for that size now (`older_checkpoint_mismatch`, "the history was rewritten"), or that shrinks while a cycle runs (`publication_shrunk`) is `altered`. `behindCheck` no longer swallows a read error. The report says exactly what was compared (blocks 0 to N-1 of the log of that size; the leaves above the newest checkpoint are named as covered by no checkpoint). Not done: the cross-check with the sizes of the anchor records (the mark is the log's own); the mark begins at the first audit, so what was wiped before it is not seen (said in the limitations).
+- **H2 (an altered finding was overwritten).** An altered finding is sticky (`altered_detail`): `finish` records a later clean, unreadable or behind cycle beside it, the report says `altered_unacknowledged`, the critical alert stays, and so does the count in the status. The way out is the new operation `acknowledgeLedgerPublicationAlteration` (`kingres_admin`, audited with the reason, `kingres-cli ledger audit-ack`, a button and a dialog in the console), which resets the mark and asks for an audit at once. The alerts follow the logs that exist, not the databases that have the ledger on, so switching the ledger off no longer clears it (L8).
+- **M1.** A checkpoint that an anchor record names and the publication does not store is `failed` (the thinning rule keeps every anchored checkpoint); a record marked superseded that nothing replaced is `failed`; the newest anchored size per target (read over all records) is compared with the one the last `ok` report saw (`anchor_records_missing`).
+- **M2.** The endpoint and the bucket of the evidence are compared with the target's configuration (`worm_target_changed`, incomplete, not read back); a HEAD that answers 404 is followed by a GET for the code, and only `NoSuchKey` and `NoSuchVersion` are a missing object (`NoSuchBucket` and a bare 404 are incomplete).
+- **M3.** A retention date that has passed is `worm_lock_expired`, incomplete (nothing differs, but the store no longer protects the object).
+- **M4.** More records than one run reads gives an item `records_not_checked`, so the overall result is incomplete; the summary and the console say so; `newest_not_anchored` is computed over every record (it was false for a slow target) and is not added for a target whose newest record the run read.
+- **M5.** The audit takes the keys as the trust file lists them (`ledgerkeys.TrustEntries`): a key set that is missing, empty or unreadable is `unreadable` (not a pass; the same alert rule after three cycles), and a signature counts only for a key that was not revoked, was active when the checkpoint was signed and is not retired below its size (otherwise `checkpoint_signature_not_trusted`, behind).
+- **M6.** Stage A is resumable (`ledgerlog.AuditResume`, a new exported function; `Audit` is unchanged in effect): chunks of 20000 leaves with the position and the frontier saved, the checkpoint under audit fixed for the cycle. A pass that is cut by its deadline is counted (`kingres_ledger_audit_pass_timeouts_total`) and logged, the progress is kept. The budget of a pass is shared by the databases that have work, the cycles in progress first.
+- **Lows.** L1: other attestations that failed their checks are named when an OpenTimestamps record is ok. L2: an unreachable store is tried once per target and run. L3: the errors of a check that could not run are told with the findings. L4: the report of a task is written under the term (the step fails when this server holds none) and reports are pruned (200 of each kind per database; the state of a log that no longer exists is deleted). L5: `run_requested_at` is cleared when its cycles have started, the interval is range checked before it is multiplied, the two settings bodies are closed (unknown members are 400), and the audited operations record their values. L6: a chain log with no shard group finishes its cycle, a read that returns more blocks than asked for is unreadable, an unreadable stored result is shown as incomplete. L7: pruning (above). L8: documented and fixed (above). L9: nothing to change; the rollback caveat of migration 0070 (an older binary refuses a newer schema) is for the release notes. The redaction of alert text: the audit's `clean` now redacts and cuts like the anchoring package.
+- **Contract 0.37.0** (still the placeholder; 198 operations, 158 paths): one more operation, one more audit action, one closed schema.
+
+### How it was verified
+
+- Unit: `ledgeraudit` 28 tests (the 13 of before changed where the semantics changed, 15 new: emptied, missing checkpoint, rollback, root changed, history rewritten, shrink in a cycle, altered then unreadable then clean then acknowledged, key set unreadable (3 forms) and keys that do not count (3), resumable stage A with a new leader and a cut pass, fair budget, no shard group, too many blocks, request cleared, interval overflow, pruning, redaction); `ledgeranchor` 26 tests of the check (9 new: superseded, deleted records, repointed target, 404 codes, expired lock, more records than a run reads, other claims, one try per target); `worm.Target.ReadBack` 4 tests with the fake store (ok, bytes, length, mode, retention, missing key, 503, failing GET, a cancelled context); `ledgerlog.AuditResume` 2 tests; the HTTP tests of the six operations; the CLI table.
+- Mutants killed: the high-water rollback and emptied branches, the sticky record in `finish`, the unreadable key set, the revoked key, the endpoint and bucket comparison, the expiry, the superseded skip, the truncation item (each by the test named for it).
+- Cluster tests on lanes a81 (PostgreSQL 18) and a82 (PostgreSQL 19), private installs built from this branch: the three tests (`TestLedgerAnchorsCheckAnswersWithEvidenceAndFindsWhatWasAltered`, `TestLedgerPublicationAuditRaisesTheAlertWhenThePublicationIsAltered` now with the sticky finding, the acknowledgement and a wiped checkpoint, and `TestVerificationOfThePublicationFindsAChangedTile`).
+- Console: vue-tsc, eslint, prettier, `api:check`, the whole vitest suite.
+
+### Open
+
+- Task 2 (runs against real authorities) is not done.
+- The anchor-record cross-check of H1 and the aggregate against the chain logs are not done.
+- Real S3 and MinIO were not tried for the read-back (the fake store only); a retention extension of the anchoring repair path after the evidence was recorded would show as `worm_object_changed`.
+
+---
+
+## 2026-11-29 (branch p18-anchors): phase 18 task 1, the check `anchors` and the scheduled audit of the publication
+
+### What was done
+
+- **The check `anchors`** of `startLedgerVerification` (`control-plane/internal/ledgeranchor/check.go`, new file; `worm/readback.go`, new file). For every anchor record of the database (the newest 200) it recomputes the digest from the stored note and compares it with the record and with the checkpoint the publication holds now; reads a WORM version back from the store (HEAD and GET by version id) and compares the bytes, the version id, the lock mode, the retention date and the length; verifies an RFC 3161 token against the CA bundle and the optional signer pin of its target; recomputes an OpenTimestamps proof from the digest and accepts a Bitcoin attestation only when the evidence carries a header that the library checked. It uses the control plane's own anchor library (the verifier's packages are `internal` to another module and standard library only; nothing was copied), says so in every report (`notProved`) and does not replace `kingres-verify anchors`. A result is `ok`, `failed` or `incomplete`; incomplete is never ok. Problem codes are stable (`worm_object_changed`, `checkpoint_mismatch`, `ots_no_bitcoin_header`, and so on).
+- **The scheduled audit** (`internal/ledgeraudit`, new package; job `ledger.publication.audit`, a tick every 10 s). A cycle per database in passes of at most 200000 leaves, with the cursor of each log, the findings and the cycle in kingres_cp (migration 0070, a placeholder number) under the term guard, so a new leader continues and a deposed one writes nothing. Stage A: tiles and bundles against the root of the newest checkpoint, the stored note, its signature under the cluster's key set, 16 older checkpoints; stage B: every block of the database from block 0 against the published leaf. Alerts `ledgerPublicationAltered` (critical), `ledgerPublicationBehind` (warning; the kind existed in the contract since 0.11.0 and no code raised it) and `ledgerPublicationUnreadable` (warning, critical after three cycles); derived from the stored findings, cleared by a later clean audit. Metrics `kingres_ledger_audit_*`. Settings: on, 24 hours (300 s to 7 days), "audit now".
+- **Reports** (`internal/ledgerreport`, new package): every check result is stored with its evidence and read by two operations. **REST** contract 0.37.0 (a placeholder; 0.35.0 is the main branch's): `getLedgerPublicationAudit`, `updateLedgerPublicationAudit`, `runLedgerPublicationAudit`, `listLedgerCheckReports`, `getLedgerCheckReport`; two alert kinds and two audit actions; `ops.ContractRevision`; the checker of the contract and the READMEs. **Console**: "Check reports" on the Overview tab (a report dialog with the evidence of each anchor), "Scheduled audit" on the Publication tab, labels and hints of the alert kinds. **`kingres-cli`**: `ledger check-reports`, `check-report`, `audit`, `audit-set`, `audit-now` and the flag `--checks` of `ledger verify`.
+- **Documents.** [ADR 0040, now ADR 0059](../adr/0059-the-server-checks-its-own-anchors-and-audits-its-own-publication-and-says-what-that-does-not-prove.md); the two "not built" statements are gone from the limitations and replaced by what the checks do and do not prove; the operator guide; the status note of step 20 in the phase 7 design; the phase 18 section of `architecture.md` and the row of `README.md` (task 1 built; task 2 not done, and the owner's decision L1 of 2026-11-29: only the public OpenTimestamps calendars, no RFC 3161 authority for now, so RFC 3161 stays tested against the local fake only); the changelog.
+- **Shared files touched** (small, local edits): `internal/ledgeranchor/service.go` (one field), `internal/ops/ledger.go` and `ops.go` (the step of the check, three fields), `internal/httpapi/server.go`, `handlers_core.go`, `forward.go`, `internal/monitor/alerts.go` (three titles), `cmd/kingresd/ledger_signing.go` and `main.go` (the wiring), `internal/cli/commands.go`, `web/src/lib/ledger-ops.ts`, `status.ts`, `ledger-signing.ts`, `AlertSubject.vue`, `OverviewTab.vue`, `PublicationTab.vue`, the mocks, and the tests that count operations and alert kinds. Not touched: `ledgerround`, `ledgerwitness`, `ledgerpub` and the verifier.
+
+### How it was verified
+
+- Unit tests with fakes: `ledgeranchor` 17 tests of the check (WORM ok, object changed, version gone, store down, target deleted, publication changed, checkpoint thinned, digest mismatch, evidence of another note, no targets, record not final, newest checkpoint not anchored, scope since last verified, TSA token with right and wrong roots, a pin, no roots, a token of another digest, OpenTimestamps pending, claimed without header, header checked, a proof that does not parse, a digest of another checkpoint); `ledgeraudit` 13 tests (intact, altered tile, deleted tile, unreadable store, database that differs, rolled back, chain replaced, behind, unreadable group with the alert turning critical, signature of no key, bounded work with a new leader continuing, a deposed leader, the schedule, the settings and the request, a database that is gone, metrics). Mutants killed: the comparison of the object bytes, the digest compare, the comparison of a block with the leaf, the signature check, the classification of a tile error.
+- Cluster tests on lanes a81 (PostgreSQL 18) and a82 (PostgreSQL 19), private installs built from this branch: `TestLedgerAnchorsCheckAnswersWithEvidenceAndFindsWhatWasAltered` (an intact WORM anchor answers with evidence; an object changed at the store; the checkpoint of the publication altered after it was anchored; the store unreachable is incomplete), `TestLedgerPublicationAuditRaisesTheAlertWhenThePublicationIsAltered` (the first cycle by itself, a tile changed behind the guard, "audit now", the critical alert and the report, the tile put back and the alert resolved, the settings and the audit log) and the older test of the changed tile, 3 of 3 on each major.
+- Console: 11 new vitest tests; the whole suite, `vue-tsc`, eslint, prettier and `api:check`; the contract checker (157 paths, 197 operations).
+
+### Open
+
+- Task 2 (runs against real authorities) is not done and needs the network. The server never fetches Bitcoin data, so an OpenTimestamps record is `ok` only when a header was checked; the console and the verifier tell how to finish the check.
+- The migration (0070), the contract (0.37.0) and ADR 0040 are numbered as placeholders; they are renumbered at the merge with the other lines.
+- The aggregate log is not compared with the chain logs by the audit (`kingres-verify aggregate` does it), and a stopped log is not compared with the database.
+
+---
+
+## 2026-11-30 (branch owner-decisions-r2): the owner's decisions on the second round of questions
+
+### What was done
+
+- The owner answered the 23 questions of the second round on 2026-11-30 (final submission 11:11 UTC): the points that the focused review and the cross-phase review had kept conservative because a correction would otherwise have changed or narrowed an earlier owner decision. Three answers differ from the recommendation and change the designs: R-P16-1 (the LDAP bind password of search and bind stays in the access file as PostgreSQL requires, with the exposure written in the guide; increment 9b ships in 0.3.0 and phase 16 builds the shared credential store), R-P21-2 (no short name for the resources of the operator), R-P23-1 (a third method of going back to a snapshot: copy while the database is open, then a short closure, refused where a database uses `syncApply`). Two set what ships when a gate fails: R-P21-4 (the operator ships without upgrades if phase 19 has not accepted the container requirements) and R-P24-3 (the outgoing transfer ships alone if the incoming one is held up). R-INT-1 gives the extension versions in merge order (a requirement on phase 8).
+- Each design records them in a second-round table and implements them; dated notes on the ADRs of each phase and on ADR 0058; the integration plan is updated.
+- **Phase 16.**
+  - 2026-11-30, second round: R-P16-1 (the owner chose "accept it and document it", not the recommendation): the LDAP bind password of search and bind stays in `pg_hba.conf` as PostgreSQL requires; the exposure (clear text in the access file, in base backups and standby copies, readable by a superuser through `pg_hba_file_rules`) is told plainly in the guide and the console and confirmed before the password is stored. Increment 9b is no longer held and ships in 0.3.0, and phase 16 builds the shared credential store for phases 16, 22 and 24 in it. The binding of the secret to its servers, TLS and bind DN and the refusal of plain `ldap://` stay.
+  - R-P16-2 (as decided): `kingres_admin` switches on an untrusted language; the console, the guide and ADR 0044 say plainly that it gives the power of the server's service user (it can read the certificate authority key, the ledger keys and the credential files); audited with its reason.
+  - Design `build-options-phase16.md` changed in its owner decisions, 4.3, 4.4, 7.3, 8, 9, 11 and 12 (the held and waiting text removed, the open question removed); ADR 0044 and ADR 0042 have dated notes.
+- **Phase 17.**
+  - Phase 17, owner decisions of the second round (2026-11-30) recorded: the spend ceiling is about 2,300 machine-hours ("headline cells at five repetitions"); it funds W1 and W2a at both sizes, W3, W5 and W6 at the in-memory size, W7 at three repetitions, the failover tables, the qualification, the soak of one major, the targeted scenarios on both majors and the backup-on variant (about 582 rig-hours), and does not fund Citus, W2b, the large size of W5 and W6, W4 or any re-run after a fix.
+  - 0.4.0 waits for the benchmark campaign and the soak on its release candidate, within a time limit that the owner sets (value not set yet) and may cut short at any time by releasing and carrying the rest to 0.4.1; ADR 0058 and the design (19.1) say what is stated in the release notes when the limit is reached.
+  - One variant of the write workload with backup and archiving on, and the repository reachable, is part of the first campaign; no workload is added for phases 21 to 24. Dated notes added to ADR 0056 and ADR 0058.
+- **Phase 20.**
+  - **Phase 20, the owner's second-round decisions of 2026-11-30 (M30 to M32), all as recommended**, recorded in the design's "Owner decisions" section, in the phase 20 section of the architecture and in a dated note of ADR 0047; the open points of the design are empty again except M-d (the ratios of the profiles, after the measurements).
+  - **M30, the stop of the automatic prewarm by a signal from `kingresd`:** only while a worker of the load exists, `kingresd` finds the autoprewarm leader among the children of the instance's postmaster by its process title and owner, requires exactly one candidate, pins it with `pidfd_open`, checks again, sends `SIGTERM` through the handle and then ends the worker by SQL; the design states what can go wrong (a signal to a wrong process, a lost session after the signal, a restart during the action, a system-call filter that refuses the two calls) and what the action answers in each case; the trial T-A7 gains the check of the filter on the Debian and the RPM targets.
+  - **M31, the stop only while Warm-up is on:** the action is behind the master switch and the part `autoPrewarm`; rule 1 and ADR 0047 keep no exception; the card shows the state of the load and, while the switches are off, links to the guide's manual stop.
+  - **M32, the cheap detection of a loss as a trigger only:** a new statement R7 reads the block-read counters of the warm tables every `keeper.lossCheckSeconds` (300 s) against a baseline kept in memory of each server (taken after every exact reading and every pass), and a policy at its target whose disk reads pass `keeper.lossTriggerPercent` (5) of its expected blocks brings the next exact reading forward, under the floor of its interval; the counters are never shown or stored; new tests 3.17b and T-P14, and measurement E12.
+- **Phase 21.**
+  - R-P21-1 (both): the console Ingress needs source ranges, and kingresd gets a trusted-proxy setting (K21-C10: believed only from named proxy networks, only when the deployment is Kubernetes, refused at start otherwise); the design now has its mechanism, the chart's rule against it without a network policy, settings row, tests (T37) and the stated risk of a wrong list.
+  - R-P21-2 (no short name, not the recommendation): the resource has no short name; the group db.kingresdb.com is confirmed; commands use the full name.
+  - R-P21-3 (ingress-nginx and Traefik) and R-P21-4 (if phase 19 has not accepted the container requirements, 0.3.0 ships the operator without upgrades, UpgradeUnsupported) are recorded as decisions in the design, the architecture section and a dated note in ADR 0053; the answered questions are out of the open points.
+  - R-INT-2 recorded where upgrades are described: the console upgrade ships in 0.3.0 with a backup confirmed by the administrator, and the operator passes that confirmation through and never gives it.
+- **Phase 22.**
+  - Owner decisions of the second round (2026-11-30) recorded in the phase 22 design: R-P22-1 (the switch-on dialog asks for the restore points the site wants and shows the cluster recovery point and the pauses a day; no pre-filled default), R-P22-2 (the guided manual procedure ships if the setup cannot be given an existing authority), R-P22-3 (switch-on requires an exit level or a typed acknowledgement on a shared WAL device).
+  - R-INT-3: this phase builds the barrier gate (one lock plus a cap on the barrier time held in the last minute, default 15 s, adjustable); the table `backup_barrier_hold`, the setting `barrier.capSecondsPerMinute` and the test `TestBarrierGateCap` are added; R-INT-2 is stated in the upgrade section (0.3.0 ships with the administrator-confirmed backup, 0.4.0 has the managed backup as the recovery).
+  - `enableBackup` gains the required `restorePointSchedule` and, per shared-device server, `walDevicePolicy` (409 `wal_device_choice_required`); nothing in the design waits for the owner any more.
+- **Phase 23.**
+  - Second-round decisions recorded: R-P23-1 (a third method at each going back, `copyOpen`, copy while the database is open then a short closure, refused when any database uses `syncApply`, costs stated in the plan and the confirmation, consistency unchanged because the copy is of the snapshot), R-P23-2 (`kingres.ledger_renew_chain` moved out of this phase, its design kept in 7.4 for the release that decides L-1), R-INT-1 (extension versions in merge order).
+  - Design: 13.1 to 13.5, 17, 20, 21, 25 and 26 now describe three methods and a new test T32; 7.4, 23, 27 and 28 drop the ledger function from the build and the tests; `kingres_ledger` needs no new version here and `kingres_shard` takes 0.11 (merge order) for the lock function only.
+  - ADR 0054 got a dated note for the three decisions; the architecture section was rewritten for them.
+- **Phase 24.**
+  - Phase 24, owner's second-round decisions of 2026-11-30 recorded: R-P24-1 (the outgoing direction is offered only to a server the owner trusts; the administrator confirms at every start with the acknowledgement `trusted_target`, audited; the console and guide say that the target's administrators hold the replication login and see the subscription text), R-P24-2 (push to PostgreSQL 16 to 19 only; a target of 15 is refused), R-P24-3 (the outgoing direction ships in 0.4.0 alone if the incoming direction is held up by its gating trials V4 and S1).
+  - The design's owner-decisions table, T-c and T-f rows, cost list, REST start request, console, build order and release text, open points and tests now implement them; the three questions are removed from the open points. The earlier "both directions together" is changed to both in 0.4.0 with the outgoing one shipping alone if the incoming one is held up.
+  - ADR 0055 has a dated note (decisions 2, 3 and 9 read accordingly; the condition under which ADR 0058 point 7 is taken for this phase). ADR 0058 is not edited here: the integrator should cite R-P24-3 as the owner's condition for a split of 0.4.0 in the phase 24 case.
+
+### How it was verified
+
+Documents only; nothing was built or run. Every answer was checked against the options of its question. The changed files hold only ASCII with LF line endings, contain no machine-local path, and their relative links resolve.
+
+### Needs-verification items
+
+Unchanged in kind; new ones are named in the phase sections (for example whether the system-call filter of the unit allows `pidfd_open` and `pidfd_send_signal` for the stop of the automatic prewarm).
+
+### Decisions and deviations
+
+- Nothing in the designs of phases 16 to 24 waits for the owner any more, except: the time limit of the wait of 0.4.0 for phase 17 (set when the campaign is planned), the profile ratios of phase 20 (after the measurements), when pull ships in phase 24 and what to do if its throughput gate fails, and L-1 of phase 23.
+- Requirements on the work of phases 19 and 8 are in the integration plan.
+
+### Still open
+
+- Phase 19 accepting the container requirements and the stop-state allowances; phase 8 gating on its own objects and taking the next free versions at its merge.
+
+### Core patches
+
+None.
+
+---
+
+## 2026-11-30 (branch review-fixes-1130): a focused review of the parts rewritten after the owner's decisions, a cross-phase review, and the integration plan of 0.3.0 and 0.4.0
+
+### What was done
+
+- The parts of the designs of phases 16, 17, 20, 21, 22, 23 and 24 that were rewritten to implement the owner's decisions of 2026-11-30 had not been reviewed. Each was reviewed independently for its facts and its safety, and the designs of all phases that ship in 0.3.0 and 0.4.0 were read together for the first time (a cross-phase review). The reviews found blocking defects in every phase and two that span phases (a restore of phase 22 under a live transfer of phase 24; the WAL that phases 22 and 24 pile up on the shared WAL device of phase 20). Every design was corrected; where a correction would change or narrow an owner decision, the design stays conservative and the point is put to the owner.
+- Every design now writes numbers it will take at merge (migrations, contract revisions, exclusion codes, extension versions) as placeholders, adds its own rows to one exclusion matrix instead of replacing shared trigger functions, says what it does in a container, and states in one sentence what it relies on from other phases.
+- [design/releases-0.3-0.4-integration.md](design/releases-0.3-0.4-integration.md): the allocation table, the one exclusion matrix, the ledger of what each design relies on from the others, the shared mechanisms and who builds them first, and the build order of 0.2.1, 0.3.0 and 0.4.0 with their critical paths. The plan was then used to correct the five designs where two sides disagreed (8 conflicts of the exclusion matrix, 11 of the mismatches); what remains open is requirements on the work of phases 19 and 8 and points for the owner (questions R-INT-1 to R-INT-3).
+- **Phase 16.**
+  - 2026-11-30, review of the rewritten phase 16 design: search and bind with a stored bind password is held for the owner. PostgreSQL reads the password in clear from `pg_hba.conf` (`hba.c`), so it is in the file of every server, in base backups and standby copies and in `pg_hba_file_rules` for a superuser, which the owner was not told when answering LDAP9B. Section 4.3 states the exposure, the ways to reduce it (a separate include file outside the data directory, a decryption hook that exists upstream, or a later release) and question R-P16-1; simple bind and anonymous search and bind stay in increment 4.
+  - When a stored password is approved the design now requires: the secret tied to its servers, port, TLS mode and bind and base DN (a stolen administrator session cannot redirect it), plain `ldap://` refused for it, every change audited; one shared credential store with phases 22 and 24 (per-server key, generation, no record in the system database) instead of a fifth mechanism; rules for key creation, join, `remove_node`, a stale promoted server, rotation, disaster recovery, reload, safe file names and refused characters; and the security review before the code merges.
+  - Untrusted languages: the install runs as the service role (stated as the privilege Q2 described), the confirmation and reason are required REST and `kingres-cli` fields, and the reopening condition is rewritten; ADR 0044 has a note. ADR 0043 has a note that Q1 was decided; ADR 0046 has a note that the install commands follow what phase 19 decides, and design 3.3 says its tests depend on it and adds the step for the first upgrade to the new hard dependencies.
+  - Cross-phase review (phase 16 side): the shared credential store of phases 16, 22 and 24 is built by phase 16 (increment 9b) if the owner lets the stored LDAP password ship in 0.3.0, otherwise by phase 22 (written in 4.3 item 2); every restart lists all staged changes of the instance, the keytab path included (4.2); the packaging of 0.3.0 takes turns (19 helper, 16 packages, 20 unit lines, 21 image) and the first upgrade to 0.3.0 is by hand and restarts the instances (7.2); phase 21 is told of the two images and the value `image.variant`, which it must add (3.5).
+- **Phase 17.**
+  - Phase 17 design, focused review of the parts rewritten after the owner's decisions of 2026-11-30: the laptop budget now bounds everything a run can write or use (an itemised sum of the six-instance cluster at 59 percent of 4 GiB, stop lines at 65 and 75 percent checked every half second, a watcher of the root file system, `/tmp`, C: and memory, crash dumps off with a probe, every temporary path and `KINGRES_TEST_ROOT` inside the budget, memory, process, CPU and write-volume caps, a fill-on-purpose self-test); the two-group four-instance layout was dropped because the product forms one group per server.
+  - The owner's follow-up decision of 2026-11-30 on B1 ("Laptop to build, rented machines for publishable figures") is quoted in the design and in a dated note of ADR 0056; ADR 0058 got a dated note that "0.4.0 is released after phase 17" is a reading and not the owner's words.
+  - The cost table was rebuilt at five repetitions with W2b and W6 at both sizes and W8 at ten failovers a cell: about 640 rig-hours and about 3,560 machine-hours against the ceiling of 1,640; a re-run after a fix is in neither (new section 15.6). Owner questions R-P17-1 to R-P17-3 (spend gap, whether 0.4.0 waits, a backup-on variant and workloads for phases 21 to 24).
+  - Publication: results of an unpublished campaign stay off the repository and release assets; a campaign is a file fixed before its first run; a safety finding goes to the guide and the changelog and its fix is tracked whatever the owner decides about figures. The failover comparison was renamed (each product at its lowest documented setting), a table at equal detection time and a count of unasked failovers were added, and W8 pairs each S4 fault with an S2 fault at ten failovers a cell.
+  - Cross-phase: the settings-gate diff records every switch of phases 20 to 24 and the headline campaign has them off (19.1); chaos on pods and the fault matrices of phases 22 to 24 are not in this design and are decided at the end of 0.4.0.
+- **Phase 20.**
+  - **Phase 20, the stop of the automatic prewarm (M25):** a review of PostgreSQL's source (18.7, the structure of 19 compared) showed that the autoprewarm leader never connects to a database, so it is neither in `pg_stat_activity` nor in the process array and `pg_terminate_backend` cannot reach it; ending only the per-database worker lets the leader start the next one, and ending an idle leader writes a full dump and ends the periodic dumps until the next start. The design now describes the only deterministic stop (a `SIGTERM` from `kingresd` to the leader, found by its parent, process title and owner, pinned by a process handle, and only while a worker of the load exists, then the worker by SQL in a reserved third session) and puts it, and whether the stop may run while Warm-up is off, to the owner; until then the console shows the state of the load and the guide's manual stop, no signal is sent, and the action is behind the switch (rule 1 and ADR 0047 unchanged; a dated note in ADR 0047 records M25 and this outcome).
+  - **Phase 20, other corrections of the review:** the adopt of a recreated table carries the identity the page showed (`adopt_stale`) and re-runs the acceptance of a new policy (`table_not_found` for a missing table); a table made unlogged after its policy is `failed` with `table_not_warmable` at every pass; the leftovers of the stop in the dialog texts and in section 24 (`kingres/bench/`) corrected. The cheap detection of a loss (O9b), which removes an item of task 7 the owner approved, is put to the owner instead of being settled by the design.
+  - **Phase 20, cross-phase corrections:** every number is a placeholder (`0.x.0 (taken at merge)`, `NNNN_20_warmup`, `KX-P20-A`); the exclusion rules are a function and trigger of the phase's own, written as a table with a rule for an unfinished `cluster.upgrade` (nothing warms, moves, stages or installs in a mixed cluster), and what the phase relies on from phases 22, 23 and 24; the calculator's memory is `serverinfo.Resources`, bounded by the container limit through phase 21's K21-C2, which is merged before the calculator; the WAL device size takes a WAL allowance that phases 22 and 24 fill and bound; the WAL root is not offered in a container; the confirmation of every restart lists every change it takes up; the release notes say that the first upgrade to 0.3.0 restarts the instances; the order in which the packaging changes of 0.3.0 take turns.
+  - **Owner questions:** R-P20-1 (how the stop stops the leader), R-P20-2 (whether it may run while Warm-up is off), R-P20-3 (the cheap detection of a loss, O9b).
+- **Phase 21.**
+  - Focused review of the 2026-11-30 rewrite of the phase 21 design found two blockers. The console Ingress shares one client address for every browser: `kingresd`'s sign-in limit counts every attempt (10 a minute per address) and ignores forwarded headers, so about ten requests a minute lock every administrator out, and the audit log and the self-lock-out check see only the controller. The design now creates no Ingress without source ranges and none before the formation is complete; the trusted-proxy setting waits for the owner (R-P21-1). Phase 19's image variant was offered to any cluster that reports `packaging: image`; it is now offered only when every server reports `orchestrator: kubernetes` and the operator starts the run.
+  - Phase 19 requirements tightened: the template is patched only after the first `awaitingServer` (the run has set `mixed`), a pod is deleted only under guards (running step, attempt, UID, revision), the signed-manifest checks and P1 are kept, and the approval carries an image digest and the approver's name.
+  - Restarts that are not a version change are no longer driven by the operator in 0.3.0; the escrow no longer gates the formation (`CaKeyEscrowPending`, with an honest statement that a person fails the map group over); the `N-ca-bundle` Secret is defined; the Ingress needs `proxy-ssl-name` or `serverName`; the group `db.kingresdb.com` is recorded as the design's choice awaiting confirmation; the changes are renamed K21-C1 to K21-C9 to avoid phase 19's names; ADR 0053 has a dated note.
+  - Cross-phase findings handled on phase 21's side: the build order now starts with phase 19's image variant as the first dependency and says the operator ships without upgrades if it is not accepted (owner question R-P21-4); a section 11.1 says what phases 22 to 24 find in a pod (ports, addresses, egress, volumes, restart semantics) and that the console says not available under Kubernetes for what cannot work; memory says phase 20's calculator must use the one cgroup-aware function and that profiles apply through it only after it; the chart and the CRD get an image variant (plain or full) that an update never changes; WAL setup and move and the huge-pages script are stated as unavailable in a pod; the first upgrade to 0.3.0 is by hand.
+- **Phase 22.**
+  - Phase 22 review of 2026-11-30 (focused review of the parts rewritten for the owner's decisions, and the cross-phase review): the WAL summarizer made every promotion wait (xlog.c:5372-5393), so `summarize_wal` is now on only in the primary of each group and a failover never waits for it; the price is a full backup after a failover or switchover, and incrementals only from the primary.
+  - Restore corrections: the end of an archive recovery is the last complete record with `inclusive = on` (a target at a segment end could never be reached); the held helper drains the segments that recovery restores (`always` marks them `.ready`); one disk formula (data, downloaded chain, bounded `pg_wal`, old directory); the final sequence reading is taken from the live primaries at the end of step 4, so the old data directory is never started.
+  - Archive exits and sizing: a local abandon and a summaries-off exit that need no system database; the summarizer and the shared WAL device of phase 20 are monitored; the backlog is an input to phase 20's size check; the end-segment wait of `-X none` is forced from the primary and bounded.
+  - Cross-phase: a restore epoch that phase 24's keeper must refuse to resume across, and the refusal or marking of active transfers; an instance restore fences only its own group; backup tasks are refused during an upgrade's `mixed` state and a cluster restore is the documented exit from a failed upgrade; a section for clusters formed by the operator; an own exclusion trigger and placeholder numbers instead of replacing shared functions.
+  - The cluster recovery point is the age of the newest restore point, not 300 seconds: stated in the design, the architecture row and the ADR note; three owner questions written (default restore point schedule, the fallback of the empty-cluster restore, an exit level on a shared WAL device).
+- **Phase 23.**
+  - Review of the rewritten parts of phase 23: two blockers, six major, six minor findings; all accepted. The owner's choice for `copy` (told: closure as long as a clone) is restored as the default; the copy made before the closure is described with its costs and waits for the owner (R-P23-1); ADR 0054 got a dated note that it was never the owner's decision.
+  - The ledger function now passes the guard by the C counter, is checked for emptiness by data under the locks, writes `ledger_removed`, and is executable by nobody until the owner decides L-1 (R-P23-2 asks whether it ships now). The table lock function registers its sessions as writes so a lost session aborts the transaction, waits briefly and retries, has a fixed order, privilege check and a hold bounded by the task.
+  - The two limits of C-a are explained together (with standbys on a non-sharing file system only about a minute of copy is allowed), the copy-speed estimate is measured on a large synced sample with a factor of 2, the emergency delete, size accounting, `pg_upgrade` and backup costs of kept states are stated, and leftovers (task rows, failure rows, alert list, version rule) are fixed.
+  - Cross-phase review: numbers are placeholders (contract, migration, `KX-P23-*`, extension versions, phase 8 relied on to gate by capability); the exclusion sets now include phase 19, 20, 22 and 24 kinds and name the input field `database`; helpers shared with phases 22 and 24 are named with four private prefixes; the barrier is stated to be cluster-wide and not exclusive (a second caller invalidates the first, so a cut is used only if `held` was true); a section for clusters formed by the operator.
+- **Phase 24.**
+  - Phase 24, focused review of the push parts (2026-11-30): three blockers fixed in the design. No task of the phase is in a failover exclusion any more (the long steps wait on foreign servers; creation, distribution and rename use the existing tasks or pause and resume); the abandon of a push records each subscription's OID and drops every slot of the transfer on the groups, the permanent tablesync slots of the target included, after stopping the target from reconnecting, with an alert and a bounded WAL for a slot it cannot drop; "stored encrypted" now means a passphrase file on every server, said exactly, and a connection is refused otherwise.
+  - Majors: a level cut needs every table of every subscription ready; the target is observed by its own goroutine with hard deadlines; the egress rule refuses loopback, link-local and cluster addresses even when typed, and only `verify-full` or `verify-ca` is allowed; names and markers on a target carry the cluster id and a random part; rotation uses a second role and the transfer has a hard end with an alert and an extension; the T-h refusal counts only a transfer with a live slot and covers every operation that moves buckets; failover slots on 15 and 16 targets, the tablesync failover flag and the order of `synchronized_standby_slots` are stated.
+  - Cross-phase: a restore under a running transfer ends it loudly (restore epoch and slot-against-row check; relies on phase 22 to raise the epoch); transfer slots are counted in the WAL allowance and a free-space guard of phase 20's device; both directions are refused under the Kubernetes chart; the private-name registration of phase 23 and the shared credential store are used by name; the shared exclusion matrix gets rows, not a replaced function; numbers are placeholders.
+  - Owner questions written: R-P24-1 (push leaves the replication login with the target's administrators), R-P24-2 (a stored superuser login for a PostgreSQL 15 target; push is 16 to 19 until the owner answers), R-P24-3 (a failed V4 or S1 holds the whole of 0.4.0). ADR 0055 has a dated note quoting the owner's correction of T-b. Phase 22's text should say that a copy left running is a copy of limited life and not a backup substitute.
+
+### How it was verified
+
+Documents only; nothing was built or run. Each finding was checked against the source it cites before it was acted on; none was rejected. The changed files hold only ASCII with LF line endings, contain no machine-local path, and their relative links resolve.
+
+### Needs-verification items
+
+Each design keeps its list of trials and tests; the new ones are named in the phase sections.
+
+### Decisions and deviations
+
+- Points put to the owner (questions R-P16-1 to R-P24-3): among them the clear-text LDAP bind password, the power that switching on an untrusted language gives, the spend of phase 17's chosen scope and whether 0.4.0 waits for it, how the console stops the automatic prewarm, the console behind an Ingress, what 0.3.0 ships if phase 19 does not support containers in time, the recovery point of a cluster restore, when the copy of a going back is made, and who holds the login of an outgoing transfer.
+- Nothing of phases 8, 18 or 19 was changed; what phases 20 to 24 require of phase 19 is written as requirements in their designs and in the integration plan.
+
+### Still open
+
+- The owner's answers to the questions of this round.
+- Phase 19 accepting the container requirements for 0.3.0.
+
+### Core patches
+
+None.
+
+---
+
+## 2026-11-30 (branch release-040): release 0.4.0 carries phases 22, 23, 24 and 17
+
+### What was done
+
+- **Phase 8** has no fixed release, by the owner's decision of the same day: it ships in the next release once all its increments are finished (ADR 0058, the status row, the roadmap paragraph on phase 8). The content of 0.3.0 is now stated in the phase 19 section, which still said it was undefined.
+- The project owner decided, on 2026-11-30, that release 0.4.0 carries phases 22, 23, 24 and 17: phase 22 first, then phases 23 and 24 (24 after 22, both directions together), and phase 17 last, run when all the phases are finished and before 0.4.0 is released. Recorded as the new Accepted [ADR 0058](adr/0058-release-0-4-0-carries-phases-22-23-24-and-17.md), which states the whole plan after 0.2.0: 0.2.1 carries phase 18 task 1, 0.3.0 carries phases 16, 19, 20 and 21, 0.4.0 carries phases 22, 23, 24 and 17.
+- [ADR 0057](adr/0057-the-release-plan-after-0-2-0.md) keeps its text; its status and its row in the index say that its plan after 0.3.0 is superseded by 0058. ADRs 0052, 0054, 0055 and 0056 got a dated note at the end where their text names the release.
+- `architecture.md` (the sections of phases 17, 21 to 24, 22, 23 and 24), the designs of phases 17, 22, 23 and 24 and the status rows 17, 22, 23 and 24 of `kingres/README.md` name release 0.4.0 and the order. Phase 17's design now says it runs at the end of 0.4.0 on 0.4.0's code.
+- The owner's earlier note on phase 17 ("at the end of all phases, in the last version") is read as: the last version is 0.4.0 and phase 17 runs at its end; "the main version is released" is read as: every other phase of 0.4.0 is finished.
+
+### How it was verified
+
+Documents only; nothing was built or run. Every statement of a release for phases 17, 22, 23 and 24 was searched for in the architecture, the designs, the ADRs and the README (the words 0.4.0, 0.3.0, next release, release after, last of all, no fixed release) and checked against the new plan; the relative links of the changed files were checked.
+
+### Needs-verification items
+
+None: no fact about code or about third-party tools was added.
+
+### Decisions and deviations
+
+- Phase 8 still has no release; none was invented.
+- The old internal version numbers of the control plane in `docs/reviews/` and `docs/design/control-plane-3.md` and `CHANGELOG.md` were not changed.
+- Phase 17's own decisions (4 GiB on the laptop, rented machines within the ceiling, regressions as findings the owner decides on) were not changed; a regression can hold 0.4.0 only if the owner says so.
+
+### Still open
+
+- 0.4.0 is a large release; its date depends on the slowest of its phases and on the machine time of phase 17's campaign (its design and ADR 0056).
+
+### Core patches
+
+None.
+
+---
+
+## 2026-11-30 (branch owner-decisions-1130): the owner's decisions on the open questions of phases 16, 17, 18, 20, 21, 22, 23 and 24
+
+### What was done
+
+- The project owner answered the open questions of phases 16, 17, 18, 20, 21, 22, 23 and 24 (96 questions, each with its context, an example, the options with their consequences and a recommendation) on 2026-11-30, and settled three contradictions between answers the same day: the outgoing transfer of phase 24 is pushed first and pulled later; for phase 17 the developer's machine builds the tooling and runs correctness chaos under a hard disk budget while published figures come from rented dedicated machines; phase 22 ships after release 0.3.0 as the first item of the next release. 19 answers differ from the recommendation of the design; each design was changed to implement them, with the cost stated where the design had argued for the other option.
+- **The release plan** ([ADR 0057](adr/0057-the-release-plan-after-0-2-0.md)): 0.2.1 carries phase 18 task 1; 0.3.0 carries phases 16, 19, 20 and 21; after 0.3.0, phase 22 first, then phases 23 and 24; phase 17 last, after every phase up to 24 and the main release.
+- New ADRs, Accepted: [0052](adr/0052-backups-are-made-with-postgresql-incremental-backup-and-a-wal-archive-managed-by-kingresd.md) (phase 22), [0053](adr/0053-kingresdb-on-kubernetes-is-a-helm-chart-and-an-operator-that-leave-failover-to-kingresd.md) (phase 21), [0054](adr/0054-a-clone-or-snapshot-of-a-database-closes-its-source-briefly-and-a-database-with-the-ledger-is-refused.md) (phase 23), [0055](adr/0055-a-live-transfer-is-applied-by-kingresd-through-the-router-and-the-outgoing-direction-is-pushed-first.md) (phase 24), [0056](adr/0056-benchmarks-are-published-only-from-rented-dedicated-machines-and-chaos-runs-under-a-hard-disk-budget-on-the-laptop.md) (phase 17), [0057](adr/0057-the-release-plan-after-0-2-0.md) (the release plan). ADRs 0044, 0045 and 0046 of phase 16 are accepted.
+- Each design has a section "Owner decisions of 2026-11-30", and each phase section of `architecture.md` a table of the decisions; the status rows of `kingres/README.md` and the index of the ADRs follow.
+- **Phase 16.**
+  - 2026-11-30: the owner decided the open points of phase 16: untrusted languages allowed with the package check and the audit (D4, ADR 0044 accepted) and switched on by `kingres_admin` with a confirmation and a reason (Q2); SELinux, libcurl and libxslt stay off until a customer asks (D5); ADR 0045 (alert on a different package set) and ADR 0046 (install by set, ordering rule) accepted as proposed; the limits of the "unusual" rule accepted (Q1); two images per major, plain and `-full` (Q3); LDAP, PAM and Kerberos for SQL clients only (Q6); the keytab placed by the administrator (Q7).
+  - Release: phase 16 ships in release 0.3.0 with phases 19, 20 and 21, not in its own release after 0.3.0 (D6; ADR 0057). It adds five packages per platform, two images per major, `kingres-dev`, three authentication methods and a security review to 0.3.0, and its packages wait for the helper of phase 19 to take a set (ADR 0046), now inside one release.
+  - Differs from the recommendation: LDAP search and bind ships in the first release together with simple bind (LDAP9B). The design (`design/build-options-phase16.md`) now has increment 9b as part of the phase with the options of the rule, the write-only secret call, a sealed per-cluster record and a sealed copy per server; the three points the design held back (sealing key, availability at start, request path) are written as decisions of the design, to be confirmed by the security review, not decisions of the owner.
+  - ADRs 0044, 0045 and 0046 changed from Proposed to Accepted (dated 2026-11-30, with a note in each); the design has a section "Owner decisions of 2026-11-30", and its open questions are reduced to Q4, Q5 and Q8.
+- **Phase 17.**
+  - Recorded the owner's decisions of 2026-11-30 for phase 17 (benchmarking, chaos testing and performance) as [ADR 0056](adr/0056-benchmarks-are-published-only-from-rented-dedicated-machines-and-chaos-runs-under-a-hard-disk-budget-on-the-laptop.md) (Accepted): published figures only from four rented dedicated machines within a ceiling of about 1,640 machine-hours (the soak on one major, the second major gets the short correctness chaos and the sentinel set); the laptop builds the tooling and runs correctness chaos under a hard 4 GiB disk budget; pgbench with own scripts and a Go driver; Citus as S5 after the first campaign; two data sizes for the main workloads; own Go chaos harness and own linearizability check; chaos shares the benchmark rig; S2 only through the failover workload; the exit criterion of 30 runs of 4 hours per soaked major with 150 automatic failovers; failover headline matched at the lowest documented settings with defaults beside it; the owner decides each campaign's publication; Patroni and Citus are named and an outside expert chosen by the owner reviews the baseline; a regression is a finding the owner decides on; no fixed release.
+  - Phase 17 moves to the end of the roadmap: after every phase up to 24 and the main release (the owner's note on T1), no 0.4.0 or 0.5.0 commitment. The phase 20 measurements that phase 17 was to share stay with phase 20 and are made in 0.3.0; phase 20 creates `kingres/bench/` first and phase 17 extends it.
+  - The design changed where a choice differed from the recommendation: L1 4 GiB instead of 8 GiB (the Tier 0 write-ahead log limits, data caps and history caps were cut, and the laptop cluster is three `kingresd` processes with two groups, four instances, because six no longer fit; the design says what 4 GiB cannot show); P1 the owner decides each campaign instead of publishing everything valid (the honesty rule that holds: a published figure carries its setup and spread, and an unpublished campaign is still recorded in the work log); C-c S2 only through the failover workload; F1 a matched headline; B3 Citus after the first campaign.
+  - Recorded as open, not papered over: the ceiling of B6 does not contain the Citus campaign (about 100 machine-hours) or the targeted scenarios and switchover repetitions on both majors (about 200 machine-hours); C-d asks for the evidence per major and B6 pays the soak for one, so whether automatic failover may be switched on by default for the second major is open; the soaked major, the provider and the outside reviewer are not named yet. Documents only; nothing is built.
+- **Phase 18.**
+  - 2026-11-30: the owner decided L2: phase 18 task 1 (the server's own check of the anchors and the scheduled audit of the publication) ships in release 0.2.1; 0.2.0 is tagged as prepared without it. Recorded in the phase 18 section and in ADR 0057 (the release plan after 0.2.0). Task 1 is built on the branch `p18-anchors` by another team and is not merged; this record does not state any other content of 0.2.1.
+  - L1 (decided earlier) is recorded in the section: the real runs of task 2 use only the public OpenTimestamps calendars; the RFC 3161 path stays tested against the local fake, which the section now says.
+  - The section had no decisions table; it has one now, and its open decisions are closed.
+- **Phase 20.**
+  - 2026-11-30: the owner decided the open points of phase 20 (M19 to M29): worker-slot refusal only for pg_prewarm (O4), a recreated table adopted by one click (O7), unlogged tables refused (O8), the quota divided among instances when an advice is applied (O13), the simple WAL move without pre-copy or way back (O17), whole tables only (O19), the service role with safeguards (O24), the allowlist of WAL file systems (O29), standbys of syncApply groups not warmed by default (O30), refusal of a standby move when the slot risk is high (O31). M-d (profile ratios) stays open until the measurements.
+  - Differs from the recommendation: O23 (M25), a console button that stops the automatic prewarm. The design (`design/memory-warmup-phase20.md`) now has the subsection "Stopping the automatic prewarm from the console": it ends the autoprewarm leader and then its worker, writes no list, leaves the loaded pages, is for kingres_ops and kingres_admin with a reason and an audit row, is reachable whatever the switches say, and needs the trial T-A7 first (if the trial fails the action is not shipped and the owner is told); the automatic prewarm starts again at the next start of the instance unless the library is taken out. REST, the internal call, console, CLI, the setting `autoPrewarm.stopWaitSeconds`, tests T-A7 to T-A9 and build order step 11 were changed.
+  - The points the design settled itself as recommended (O1, O2, O6, O9, O9b, O10, O11, O12, O15, O16, O18) are recorded as decisions of the design, not of the owner. Section 26 of the design now lists them; no question is open.
+  - Because phase 17 comes last, the measurements of task 21 are made first and phase 20 creates `kingres/bench/` (documented in `docs/dev/repository-layout.md` when built); recorded in the design and the section.
+  - No ADR of its own; ADR 0057 records the release (0.3.0).
+- **Phase 21.**
+  - Phase 21 (KingresDB on Kubernetes): the owner answered K-a to K-q on 2026-11-30 and the decisions are recorded in the design (new section "Owner decisions of 2026-11-30"), the phase 21 section of the architecture and the new Accepted [ADR 0053](adr/0053-kingresdb-on-kubernetes-is-a-helm-chart-and-an-operator-that-leave-failover-to-kingresd.md): one pod is one server, `kingresd` stays the authority for failover, the operator holds a `kingres_admin` account, approvals carry the human confirmations with no automatic mode, the CA key escrow is on at creation, signed checksums only, the controller libraries in a separate module, automatic failover off.
+  - Release: the chart and the operator ship together in 0.3.0 with phases 16, 19 and 20 (K-a, K-b), not chart first and not after 0.3.0; C3 and the other changes of `kingresd` ship in 0.3.0 too, so the design no longer allows C3 as a release of its own and notes that the merges with phases 19 and 20 on `serverinfo`, `config.go` and `openapi.yaml` must take turns.
+  - K-e differs from the recommendation (Services only): the design gains section 10.1, an optional console Ingress, off by default, TLS re-encrypted to the pods, presets for ingress-nginx and Traefik, a network-policy selector for the controller, a threat row (Th22), a test (T37), a failure row, spike S10 and the verbs of `ingresses` in the operator's role. It records that the REST API cannot be kept off the Ingress because the console and the API are one origin on one port; the internal API and the PostgreSQL protocol are never on it.
+  - K-q yes: the four asks of the design to phase 19 (A1 to A4) are now requirements that phase 19 must meet for 0.3.0; phase 19 is built by another team on `p19-upgrade` and must accept them and change its answer to Q5; this is a dependency of the 0.3.0 release, and if it cannot be met the owner decides what the release does (the fallback of 15.3 is kept as a fallback, not the plan).
+  - K-j: the owner gave the domain `kingresdb.com` only; the API group is `db.kingresdb.com` (a subdomain, following the question's `db.<domain>` form), so manifests start with `apiVersion: db.kingresdb.com/v1alpha1`; the example versions in the design are now 0.3.0.
+- **Phase 22.**
+  - Phase 22 (backup and restore): the owner decided B-a to B-q on 2026-11-30 and the release plan: everything in one release (B-b), shipped after 0.3.0 as the first item of the next release (0.4.0 unless named otherwise). Recorded in [ADR 0052](adr/0052-backups-are-made-with-postgresql-incremental-backup-and-a-wal-archive-managed-by-kingresd.md), the design and the architecture section.
+  - B-a differs from the recommendation: PostgreSQL's native incremental backup is the engine, not pgBackRest. The design's section 3 was rewritten: the repository layer (helper, repository format, S3 client on `sigv4`, chain-aware retention, verification) is the plan, pgBackRest is an alternative that was not chosen, its trials (T1, T2, T5, T9 to T13) left the build order, the `engine` column and `engine_mismatch` code are gone, and "native only" options (administrator-held key) are plain features. The cost is stated: the project proves the whole storage layer itself.
+  - B-i (verification only on request) removed the `verify` schedule kind and the default alert about a missing verified backup (`alerts.noVerifiedBackupDays` now defaults to off, because the alert would be open on every cluster that never asked); every backup is shown unverified until someone tests it, and the finishing of a major upgrade needs a complete backup of the new major instead of a verified one.
+  - B-f and B-q: no schedule of restore points by default, only the two points around every backup run (and before an extension update); an administrator can add a schedule in the console (the owner's note). A point that cannot be taken around a run is retried and then recorded as missing, the run goes on.
+  - B-l and B-n and B-h: the `on` mode and its hole check, the `replace` mode of a restore and the `backup.prepare` option are not built; `archive.standbyMode` is no longer a setting.
+  - Unchanged and now decided: S3 and directory only (B-c), phase 24 for another PostgreSQL (B-d), both key custodies (B-e), same addresses (B-g), local abandon plus optional automatic abandon (B-k), 300 seconds (B-m), unencrypted allowed (B-o), automatic full backup after a restore (B-p), ledger table restorable alone (B-j).
+- **Phase 23.**
+  - Phase 23 (clone and snapshot): the owner answered C-a to C-n on 2026-11-30 and the decisions are recorded in the design (new section "Owner decisions of 2026-11-30"), the phase 23 section of the architecture and the new Accepted [ADR 0054](adr/0054-a-clone-or-snapshot-of-a-database-closes-its-source-briefly-and-a-database-with-the-ledger-is-refused.md): files copied first with the source closed (confirmation, 30-minute limit, 60-second standby limit), a database with the ledger refused for clone and going back, structure-only clone by copy then empty (10 GiB), exclusions that never hold up a failover, snapshots refused after a change of primaries, table snapshots reloaded under a lock and kept hidden in the database, ordinary, reference and distributed tables in the same release as database snapshots.
+  - Release: the release after 0.3.0, after phase 22 (C-f); the open points of the design are reduced to one (whether an empty-ledger database may be cloned, L-1) and the technical items marked as needing verification.
+  - C-d differs from the recommendation (always swap): going back now takes `method` (`swap` or `copy`) at every going back, with no default; the design gains the two-column comparison of 13.1, the extra steps and refusals of `copy`, a confirmation text per method, the required `--method` of the CLI, the two choices of the console, `methods` in the plan, a test (T30) and a changed step 9 of the build order. The copy of `copy` is made before the closure with the live database open, so both closed windows are seconds; the question had described it as as long as a clone, and T30 decides whether this holds.
+  - C-j differs from the recommendation (7 days): the kept state never expires; the design drops the seven-day default of `beforeGoBack` and the three-day alert, makes `expireAfterDays` apply only to manual snapshots an administrator dates, adds the statement of the cost (snapshots accumulate and a forgotten one blocks new snapshots and `copy`), and keeps the limits that stop a full disk (5 per database, 30 percent, 15 percent free space).
+  - C-n differs from the recommendation (not in this phase): both functions are added, `kingres.lock_table_everywhere` in `kingres_shard` (replacing the no-op `OWNER TO` lock and its fallback; new problem code `extension_version_required`) and `kingres.ledger_renew_chain` in `kingres_ledger`, each a new version on both majors with an update script and tests (T31), under the rule of one line of work at a time; the ledger refusal of C-c stays, so the ledger function is shipped but not called until the owner decides L-1.
+- **Phase 24.**
+  - Phase 24 (live transfer): the owner decided T-a to T-j on 2026-11-30 and corrected one answer the same day: the outgoing direction is push first and pull later (T-i stands; T-b's "pull first" is replaced). Recorded in [ADR 0055](adr/0055-a-live-transfer-is-applied-by-kingresd-through-the-router-and-the-outgoing-direction-is-pushed-first.md): the incoming applier of `kingresd` through the router (M2), PostgreSQL 15 to 19, structure changes detected and stopped, foreign slots watched with alerts only, failover-safe slots off by default with an administrator switch, bucket moves refused during an outgoing transfer with a way to end it, the bound on the remote role not weakened, both directions in one release after phase 22. It also answers B-d of phase 22.
+  - The design (`design/live-transfer-phase24.md`) changed where a choice differed from the recommendation: push moved to the first build steps of the outgoing side and designed in full (a `target` connection with a purpose and a single-use mark, the target's password sealed in the credential store, the connection from the manager leader through the egress rule, the structure and subscriptions `kingresd` creates on the target and records before it makes them, the removal of an abandoned push with the tables left and listed unless the abandon asks to drop the marked ones, the transfer role's password sealed as a secret of the transfer); pull kept designed but built after push, its two REST operations out of the contract and `mode: pull` refused with 422 `mode_not_available` until then. The cost of T-b (KingresDB keeps the target's password) and the residual risk of T-i (the target's subscriptions hold the replication password) are stated where the design argued for pull.
+  - T-j: the fallback in which the structure runs as the service account was removed from the design; if the test V4 fails the incoming direction waits for another way to write as the user (candidates listed, each to be tested). T-f: both directions ship together, so a failed V4 delays the release unless the owner decides otherwise (open point P24-3).
+  - New open points: P24-1 (does pull ship with phase 24 or later), P24-2 (if the throughput spike S1 fails), P24-3 (if V4 fails). New spike V12 (the rights of a push login on targets 15 to 19; `pg_create_subscription` exists from 16, so a 15 target needs a superuser). New build step for pull (step 9) and new tests 16 to 18 in the design; the build order was renumbered.
+
+### How it was verified
+
+Documents only; no code was changed and nothing was built or run. The answers were read from the decisions page and checked against the options of each question (every answer is one of its options; the one question without an option, the API group of phase 21, was answered by a note giving the domain). The changed files hold only ASCII with LF line endings, contain no machine-local path, and their relative links resolve.
+
+### Needs-verification items
+
+Unchanged in kind: each design lists the trials and tests that settle what reading could not, now ordered by the decided build order. New ones that follow from the decisions are named in the phase sections (for example the trial of the console button that stops the automatic prewarm, and the push of the outgoing transfer to a PostgreSQL 15 target).
+
+### Decisions and deviations
+
+- Where an answer left a detail open, the designs settle it as a decision of the design and say so (for example the API group `db.kingresdb.com` under the owner's domain, the function names added to the extensions for phase 23, the alert about an unverified backup off by default under verification on request).
+- Points that remain open for the owner are listed in each phase section (among them: shipping the operator of phase 21 without updates if phase 19 cannot support container clusters in time; the spend that phase 17's chosen scope needs beyond its ceiling; whether an empty-ledger database may be cloned; whether the outgoing direction of phase 24 may ship alone if the incoming direction is held up).
+
+### Still open
+
+- Phase 19 (built by another team) must support all-container clusters for phase 21 in 0.3.0.
+- The build of the phases in the order of the release plan.
+
+### Core patches
+
+None.
+
+---
+
+## 2026-11-30 (branch kingres-18): the designs of phases 17, 21, 22, 23 and 24
+
+### What was done
+
+- Five design documents, written at the owner's request that every planned phase be designed before the owner answers all open questions at once: [design/benchmark-chaos-phase17.md](design/benchmark-chaos-phase17.md) (benchmarking against PostgreSQL and PostgreSQL with Patroni, chaos testing of failover, measurements of bucket moves, performance work), [design/kubernetes-phase21.md](design/kubernetes-phase21.md) (a Helm chart and an operator; `kingresd` stays the authority for failover, fencing and membership), [design/backup-restore-phase22.md](design/backup-restore-phase22.md) (incremental backups, a WAL archive, repositories, a cluster restored to a coordinated restore point, one database or one table restored through a scratch restore), [design/clone-snapshot-phase23.md](design/clone-snapshot-phase23.md) (a clone of a database as a template or with data, snapshots of a database and of a table, going back) and [design/live-transfer-phase24.md](design/live-transfer-phase24.md) (a live transfer from another PostgreSQL into KingresDB and from KingresDB into another PostgreSQL).
+- Each phase section of `architecture.md` links its design, and the status rows 17 and 21 to 24 of `kingres/README.md` say designed, reviewed and awaiting the owner's decisions.
+
+### How it was verified
+
+Documents only; no code was changed and nothing was built or run. Each design cites the file and line of every fact it states about the repository and about PostgreSQL in this tree (18.7, and the 19 variant where it matters), and marks every claim it could not check by reading as needing verification, with the test or trial that settles it. Each design was then reviewed by an independent reviewer for its facts and its safety; the reviews found blocking defects in every design (among them: a soak that would hardly exercise automatic failover and write workloads shorter than a checkpoint; operator rights wider than claimed and a certificate authority key on one volume; a `restore_command` without an exit-code contract, a restored cluster promoted with archiving off, standbys that do not archive what they receive, a failing archive that stops a primary; a closure of the source that held up failover and a table reload that could lose rows; a replication role that can drop any slot of its group, an exactly-once rule without a fence, and a stream without fixed date and number formats). Every design was corrected and then checked for internal consistency. The relative links of the designs were checked, and the files hold only ASCII with LF line endings.
+
+### Needs-verification items
+
+Listed in each design with the trial or test that settles it; among them: pgBackRest on the PostgreSQL 19 of this fork, a scratch restore that touches no live node, the apply worker of a native subscription and the router, failover-safe slots on 18 and 19, file systems that share blocks for a clone, Kubernetes behaviours (DNS of a terminating pod, pod disruption budgets), and the tooling of a benchmark rig.
+
+### Decisions and deviations
+
+- What each design recommends is not decided. The owner's open questions of phases 16, 17, 18, 20, 21, 22, 23 and 24 (96 questions) were collected, each with its context, an example, the options with their consequences and a recommendation, for the owner to answer at once; the answers will be recorded in the phase sections and in ADRs.
+- The designs add things the roadmap sections did not have, and say where they narrow what the owner asked for (for example the outgoing transfer is pulled by the other server in its first version; a database with ledger tables is not cloned and does not go back to a snapshot; the operator does not upgrade a cluster until phase 19 supports containers).
+- Contract revisions, migration numbers and ADR numbers in the designs are written as placeholders and are taken when a phase is built.
+
+### Still open
+
+- The owner's answers.
+- The trials and tests named as needing verification, which come first in each build order.
+
+### Core patches
+
+None.
+
+---
+
+---
+
+## 2026-11-29 (branch no-cron-020): pg_cron is taken out of release 0.2.0
+
+### What was done
+
+- By the owner's decision of 2026-11-29 pg_cron is not part of 0.2.0: the release gate proved on the release image that it cannot be switched on through any supported interface (its required settings `cron.use_background_workers`, `cron.max_running_jobs` and `cron.database_name` are hidden parameters that the configuration API refuses; the cron database and the grant on the schema `cron` have no supported route). The fix is built on the branch `cron-enable` for a later release.
+- The registry entry `pg_cron` is now `status: refused` (no versions, files, preload or settings; the reason "Not part of 0.2.0: it cannot be switched on through the control plane yet; planned for a later release."; `KE002`), so that the catalogue, the console, `kingres-cli` and `CREATE EXTENSION` show the reason; this is a refusal of this release only. The recipe folder `kingres/extensions/pg_cron` was removed (`build-all.sh` builds every folder that has a `source.yaml`); it is in the git history. The Debian copyright stanza, the checks of `check-bundled.sh`, `test-rpm.sh`, `test-release.sh`, `t/300`, `t/350`, the Go and console tests and the documents were changed to two bundled extensions.
+- Earlier entries of this worklog that say pg_cron was bundled are the record of their day and are not rewritten.
+
+### Still open
+
+- The release gate rebuilds and retests the package matrix on the final commit. pg_cron returns with the branch `cron-enable`.
+
+## 2026-11-29 (branch kingres-18): phases 21 to 24 added to the roadmap
+
+### What was done
+
+- The project owner asked on 2026-11-29 for six features, each usable from the console and from `kingres-cli`: a Helm chart for Kubernetes, an operator "like CloudNativePG", a clone of a database (as a template or with its data), incremental backup and restore (to S3, NFS, a disk or another PostgreSQL, "like pgBackRest", per database and per table), a live transfer of a database in both directions (from another PostgreSQL into KingresDB and from KingresDB into another PostgreSQL), and snapshots of a database or a table with a way back. The owner asked for wishes that are close to each other to be one phase.
+- `architecture.md` has a common section "Phases 21 to 24" (the grouping, the rules common to the four) and one section per phase: **21** KingresDB on Kubernetes (a Helm chart and an operator); **22** backup and restore; **23** clone and snapshot of a database and of a table; **24** live transfer of a database, in and out. Each states what exists today, the facts that shape it, its tasks and its open decisions (K-a to K-g, B-a to B-f, C-a to C-f, T-a to T-f).
+- The status table of `kingres/README.md` has rows 21 to 24, and `guide/limitations.md` points at phases 21 and 22 from the line on backups.
+
+### How it was verified
+
+Documents only; no code was changed and no test was run. The present state was read in the repository at `13f1769255`: the image and the compose file (`kingres/packaging/docker`), the setup and join operations and the readiness call (`kingres/api/openapi.yaml`), the instance manager (several instances per server, `-stop-instances`), the refusals of the archive parameters (`internal/pgconfig/policy.go`, `internal/instance/render.go`), `kingres.create_restore_point` (`contrib/kingres_shard`), the export and import of phase 14, the S3 code of the ledger anchoring (`internal/anchor`), `database.create` and `database.drop` (`internal/ops/databases.go`), the refused entries `postgres_fdw` and `dblink`, the logical replication of bucket moves, and in the PostgreSQL tree `pg_basebackup --incremental`, `pg_combinebackup`, `summarize_wal`, `file_copy_method` and `CREATE DATABASE ... STRATEGY` (present on both majors). The relative links of the changed files were checked and the added lines hold only ASCII.
+
+### Needs-verification items
+
+Named in the sections and not checked here: what `kingresd` reads as physical memory in a container; which file systems share blocks for `file_copy_method = clone` on the supported platforms; whether a subscription's apply worker passes the router of `kingres_shard`; whether replication slots follow a failover on 18 and 19.
+
+### Decisions and deviations
+
+- The grouping is a proposal of the roadmap: the chart and the operator are one phase because both deploy on Kubernetes; clone and snapshot are one because both copy a database or a table inside the cluster; the transfer is its own because it crosses to another server. "Another PostgreSQL as a backup target" is answered by the outgoing transfer of phase 24, an open decision of phase 22 (B-d).
+- The operator does not fail over or fence: `kingresd` is the authority (ADR 0021), and the project adds nothing that does a job KingresDB already does.
+
+### Still open
+
+- The designs of the four phases, which are being written, and the owner's decisions of each.
+- The order among the four phases (recommended: 22 first).
+
+### Core patches
+
+None.
+
+---
+
+## 2026-11-29 (branch p20-design): the design of phase 20 revised a third time: a check of the second revision, M14 replaced, and the owner's decisions M16 to M18
+
+### What was done
+
+- **M14 replaced** by the owner the same day: the WAL of the instances of a server lives below one fixed root, `/var/lib/kingres/wal`, and the service gets no new access (the unit keeps `ProtectSystem=strict`, its `ReadWritePaths` and its empty capability sets; no helper). The operator only mounts the device there; the package creates the directory and puts its owner right by a fixed `tmpfiles.d` rule that systemd applies at boot and that the unit applies again at each start of the service by an `ExecStartPre=+` line; the unit names the root in `RequiresMountsFor` (harmless with no device; a configured device that fails to mount keeps the service of that server from starting, with the operator's way to recover); `kingresd` checks through one handle that a file system is really mounted there, on another device than the data, its type, owner, size and a write probe, shows the mount source and point, and refuses any other path with a text that names the root. The cost stated: every instance of a server shares the one WAL device. Design section 17 rewritten; `internal/walcheck` replaces the preparing package; the contract, the internal calls, the failure table, the tests (W-M1 under the real unit on the Debian and the RPM targets) and the build order follow; the capability, the mount roots, their tests and their open point are removed.
+- **New [ADR 0051](adr/0051-the-wal-of-a-server-lives-below-one-fixed-root-and-the-service-gets-no-new-access.md)**, Accepted, with the history (the capability first chosen; the check that showed it reaching file systems mounted later and, through `/proc` of a `kingres` process outside the service, files anywhere on the host; the three ways offered; the owner's choice). [ADR 0050](adr/0050-kingresd-prepares-the-wal-directory-itself-with-cap-chown-below-a-fixed-list-of-mount-roots.md) is not rewritten: its status line is "Superseded by ADR 0051", and the ADR index has both rows. The number 0051 was checked free on every local and remote branch and in every worktree.
+- **M16** (the engine unchanged; a resume that the poll loop takes is retried automatically; the cost an occasional delay of some seconds), **M17** (the WAL of the instance that holds the system database is never moved in place; a cluster of one server or a map group without a standby gets a separate WAL for it only at the setup; in the design, the guide plan and the text of the refusal) and **M18** (a switchover before the WAL of a primary with a ready standby is moved; `acknowledgePrimaryOutage` only without a ready standby) are recorded in the table "Decided" of the architecture section, its task 20, its settings table and its open decisions, and in the design.
+- **The corrections of the check**, in the design: `wal.move` has a subject of its own (`walmove/<serverId>`), so a failover of the server is never held by a move, and a move whose server stops answering pauses (`serverUnreachable`) and is resumed by the term hook; the guard of an instance under a move never refuses the service's shutdown stop, the fence of the lease or the start of the local recovery; a rebuilt standby and a failed creation empty the instance's `pg_wal` below the root (after the marker matched); the start check applies to an instance that has a WAL root or a move's state file, never to "a link", and a `pg_wal` link that `kingresd` did not make is refused by the move (`wal_link_unknown`); one condition everywhere for the calculator (shares, a staged change, or a profile in force or staged other than `balanced`), so a quota alone on such a server is staged whole and a standby placed there gets a computed share; the first advice of a server without shares divides its memory and may lower a pool, listed and acknowledged (`acknowledgeLowering`), and the worked examples recomputed; `calculateMemory` with `fresh` needs the feature and the manual part on, and without a stored report it uses what the control plane holds without a session; the SELinux check is a write probe (the RPM package ships no policy; the service runs unconfined); the install of M12 rechecks the trust inside its transaction, creates the schema without `IF NOT EXISTS`, marks it with the task id, never undoes `pg_buffercache` in `postgres`, and says how a superuser removes them; "now" of the calculator, the revert outside it, the advice revision checked by the stage call, the bounds of a local profile change read through the leader; the backends figure called a nominal case; the root script's 60 percent limit; the per-server ceiling in the REST schema.
+- **[ADR 0049](adr/0049-a-memory-calculator-bounds-the-shared-buffers-of-a-server-by-a-ceiling-of-its-physical-memory.md)** has a dated note for the four details the check settled (the one condition, the nominal case, the first advice that divides, the share of a new instance); **the note of [ADR 0047](adr/0047-tables-are-kept-in-memory-by-warming-them-and-the-feature-is-off-until-an-administrator-switches-it-on.md)** names the packaging of the WAL root instead of the capability.
+- `kingres/docs/guide/limitations.md`: each instance takes a quarter of the quota of its server, so a server with several instances has several pools. `kingres/README.md`: the status row of phase 20.
+
+### How it was verified
+
+Documents only; no code was changed and no test was run. Each finding of the check was checked against the file it cites: `internal/failover/service.go:26` (the subject type `server`), `internal/sysdb/migrations/0001_init.sql` (the one-active-task index counts `paused`), `internal/instance/manager.go` (`StopForShutdown`, `StopImmediate`), `internal/lease/manager.go` (the start gate of a primary), `internal/instance/standby.go` (`RebaseStandby` removes the data directory and runs `pg_basebackup`), `kingres/packaging/deb/kingres.service` (`ProtectSystem=strict`, `ReadWritePaths`, the empty capability sets, `ExecStop`, `KillMode=process`; no `RequiresMountsFor` and no `tmpfiles.d` today), `kingres/packaging/README.md` (the table of restarts), `kingres/packaging/rpm/README.md` (no SELinux policy, `unconfined_service_t`, `var_lib_t`). The relative links of the changed files were checked, the files hold only ASCII and LF line endings, and no machine-local path.
+
+### Needs-verification items
+
+None of the architecture section was settled by a test. New or changed in the design, each with its test: a file system mounted at `/var/lib/kingres/wal` writable in the service's mount namespace when mounted before the start and while the service runs, the ownership rule at boot and at a service start, and what an operator does after a mount while the service runs (W-M1, under the real unit on the Debian and the RPM targets; until then the design expects a restart of the manager alone to be enough); that the unconfined domain may write the mounted file system whatever its labels (T-W9); the emptying of a rebuilt standby's `pg_wal` below the root (W-R2); the guard of an instance under a move (W-G1); the subject of a move against a failover (W-S1). The capability tests of the second revision are gone with the capability.
+
+### Decisions and deviations
+
+- **Findings of the check that fell away with M14 as now decided:** the reach of the capability, the failure of its operations, its grant in the unit and its containment in the binary, `openat2` under the system-call filter, the empty capability sets of the children, the ancestors of a directory below a root, the wider writable paths of PostgreSQL, and how `kingresd` learns the list of roots; the open point on the list of roots (O32) is moot.
+- **Open points settled:** O26 by M16, O27 by M17, O28 by M18, O32 moot.
+
+### Still open
+
+- The owner's review of the design and the decisions O1, O2, O4, O6 to O13, O15 to O19, O23, O24 and O29 to O31.
+- M-d, the ratios of the memory profiles, after the measurements of task 21.
+- Building: nothing is built; step 1 of the build order is the contract.
+
+---
+
+## 2026-11-29 (branch p20-design): the design of phase 20 revised a second time: a re-check of the first revision and the owner's decisions M10 to M15
+
+### What was done
+
+- **The owner's decisions M10 to M15** are recorded in the table "Decided" of the phase 20 section of `architecture.md`, its tasks 3, 5, 6, 12, 18 and 20, its settings table and its open decisions, and in the design: **M10** the WAL move ships with 0.3.0 without a condition (a failing fault test of it holds the release back; the cost is stated in the build order); **M11** all four profiles, three labelled "provisional until measured"; **M12** the extensions installed automatically when Warm-up is switched on for a database (a per-database switch, the task `warmup.install`, never half on, visible and audited, nothing removed at switch-off); **M13** a manual run that loses its leader stays paused until one click, the engine unchanged; **M14** `kingresd` prepares the WAL directory itself with `CAP_CHOWN` only, below the mount roots `/var/lib/kingres`, `/mnt`, `/srv`, `/data` of the packaged unit, `ProtectSystem=strict` unchanged (the root script's `wal-path` subcommand and "layout 2" are removed); **M15** a memory calculator with a ceiling per server of its physical memory (default 50 percent, at most 60), which every memory path of the phase passes and which never refuses or changes the existing state.
+- **Two new ADRs, Accepted:** [ADR 0049](adr/0049-a-memory-calculator-bounds-the-shared-buffers-of-a-server-by-a-ceiling-of-its-physical-memory.md) (M15) and [ADR 0050](adr/0050-kingresd-prepares-the-wal-directory-itself-with-cap-chown-below-a-fixed-list-of-mount-roots.md) (M14), with their rows in the ADR index. The numbers were checked free on every local and remote branch.
+- **The note of ADR 0047** now covers the words of rules 1 and 3 that its decision also holds, besides rules 5 and 7.
+- **[design/memory-warmup-phase20.md](design/memory-warmup-phase20.md)**, the corrections of the re-check: the start guard no longer refuses on a changed device number (the marker and its token are the identity); the markers live beside `pg_wal`, never in it (`<root>/<instance>/pg_wal`), so `pg_rewind` and `--waldir` never see them; a read of the switch has three answers (on, off, unreadable), and an unreadable one stops and closes nothing; tasks start with `SubmitHeld`, a step that the poll loop claims pauses itself without claiming a change of leader, a paused move is resumed by a term hook without a click, and the resume race is retried and is open point O26; the failover exclusion of a move is narrowed to the groups of its server and to `pending`/`running` (K21 corrected: today's rule does not count `paused`); every operation of the manager and the standby agent on an instance under a move is refused, and the tasks that would reach it are excluded (KX010) or skip it; the holes of the move's state machine are closed (a link is removed only with the renamed directory present, the control-file check comes first, the token is written at `swapped`); a rebuilt standby keeps its share and a new instance gets the calculator's share; a request with a profile is staged whole; the order of the two rollbacks of a preload restart is stated; the reading database is `postgres` with a private schema; rule 5 adds a lock probe of the root before each relation; the give-way reads stay inside the session cap and the statement list; `default_transaction_read_only` is no longer called a guard; the paused run's items become `interrupted`; contract and data-model leftovers (`wal_move_slot_risk` as a task code, `passId`, the per-instance re-warm allowance in `warm_instance`, `memory_change_rolled_back`); P14, the status line, a build-step test name and the architecture tasks 3, 6 and 12 brought up to date; rules 6 and 9 aligned between the design and the architecture section.
+- **Open points:** O3, O5, O14, O20, O21, O22, O25 settled and removed; O24 now recommends the service role for 0.3.0; added O26 (a held resume in the engine), O27 to O31 (the narrowings of M8, M3 and M4 that safety needs: the WAL of the server that holds the system database, the switchover before a primary's move, the file system allowlist, the standbys of `syncApply` groups, the slot risk) and O32 (the list of mount roots).
+- `kingres/README.md`: the status row of phase 20.
+
+### How it was verified
+
+Documents only; no code was changed and no test was run. Each finding of the re-check was checked against the file it cites: `internal/sysdb/migrations/0016_failover_excludes_database_changes.sql` (KX005 counts `pending` and `running`), `internal/failover/service.go:836`, `internal/task/pgstore.go` (`claimSQL`, `GuardKey`), `internal/task/task.go` (`SubmitHeld`, `Resume`, `RunNow`), `src/bin/pg_rewind/filemap.c` and `libpq_source.c`, `src/bin/initdb/initdb.c`, `src/backend/utils/misc/guc_tables.c`, `internal/instance/manager.go` (`WriteIdent`), `internal/instance/standby.go:274`, `internal/cluster/init.go` (`HardenSystemDatabase`), `kingres/packaging/deb/kingres.service`. The relative links of the changed files were checked, the files hold only ASCII and LF line endings, and no machine-local path.
+
+### Needs-verification items
+
+None of the architecture section was settled by a test. New in the design, each with its test: the capability granted by the unit with `NoNewPrivileges` (W-C1), the per-thread raise and drop in Go (W-C2), the empty capability sets of every child (W-C3), `openat2` on the targets (W-C4), a device mounted below an allowed root after the service started (W-C5), the local recovery's start of a primary under the lease's start gate (W-R1), the retried resume (T-E2), the paths of a rebuild that clone the settings (13.3), `CREATE EXTENSION` in the schema `kingres_warmup` under the hook of `kingres_shard` and in `postgres` (T-X3), the SELinux type below an allowed root (T-W9), the calculator's estimate against real memory (E11).
+
+### Decisions and deviations
+
+- **Points of the re-check that were rejected or narrowed:** its correction "the engine needs a held resume" was not taken as a change: the race was confirmed in the code, it cannot be closed without touching the engine (a task's guard keeps every claimer away, the resume's own one included), and the owner chose "engine unchanged" (M13), so the design makes it harmless by retries and puts the held resume to the owner as O26. Its "resume a move automatically at the next term" was taken; its "make the narrowing of O20 the design" was taken. Its point on the root script's `wal-path` subcommand falls away with M14.
+- **Narrowings of owner decisions that safety needs**, each an open point with what the owner gains and loses: O27 to O32.
+
+### Still open
+
+- The owner's review of the design and the decisions O1, O2, O4, O6 to O13, O15 to O19, O23, O24 and O26 to O32.
+- M-d, the ratios of the memory profiles, after the measurements of task 21.
+- Building: nothing is built; step 1 of the build order is the contract.
+
+### Core patches
+
+None.
+
+---
+
+## 2026-11-29 (branch p20-design): the design of phase 20 revised after three reviews; the rules of the phase reworded to what is true
+
+### What was done
+
+- **[design/memory-warmup-phase20.md](design/memory-warmup-phase20.md)** revised after three reviews (one of the facts against the code, two of safety and operability). Every finding was checked against the code or the PostgreSQL source it cited before the design was changed. The changes, by part:
+  - **Facts.** P6 split into what both majors share, 18 (P6a: the load stops when no buffer is free) and 19 (P6b: no free-buffer test; the list is sorted, cut to `NBuffers` records and read to its end, displacing pages); P12 corrected (`shared_memory_size_in_huge_pages` is runtime-computed, so `postgres -C` takes the lock file and cannot run beside an instance); new P15 (`pg_get_expr` with a relation locks it; `inhdetachpending`), P16 (PostgreSQL never creates `pg_wal`), K18 to K25 (the project's trust check of an extension's schema and the forced search path; alert subjects; internal-call limits and timeouts; the exclusion triggers of the kinds that stop an instance; slots, the paths that start a stopped instance by themselves, the synchronous grace; how the other cluster settings are read; the sandbox of the packaged unit; what PostgreSQL grants on `pg_prewarm` and `pg_buffercache`), and K9 extended with the single poll loop of the leader's engine.
+  - **Switches.** No process-wide copy: every decision reads the switch from the system database, a scheduler gate is evaluated at every term start, a failed read is off. A switch stops starting and reading, never finishing: a submitted `memory.apply` or `wal.move` reads it only before it is submitted, and its way out stays reachable while the feature is off. A sixth switch, `walMove`, separate from the master. `pauseAllWarming` as the operator's "stop reading now". The list of what is not behind the switch.
+  - **Tasks.** The engine is not changed. A manual run is one task (`memory.run`) started by `RunNow` in its own goroutine, its servers in goroutines of one step; a keeper pass is a goroutine of the leader's term, not a task; a run claimed by a new leader's poll loop pauses itself and is resumed from the page; every kind has a `Cancellable`. The child kind `memory.warm` is gone.
+  - **Memory apply.** Staged, no reload: nothing the apply writes changes a running instance; the staged values are taken up only at a restart an administrator starts, with a rollback when the instance does not start; any other start uses the values in force; `revertStagedMemory`; `work_mem` in `DerivedDefaults`; an instance made later takes no share and the server is marked `adviceStale`; the local profile change stages for every instance of the server.
+  - **Sessions in user databases.** `extguard.Verify` on both extensions before anything of them is used; every statement schema-qualified and typed under the forced search path; a chunk session and a reading session with its own time limit; at most two sessions per instance; the plan and the list of relations stay on the server (a cursor over the wire); the install revokes the functions of `pg_prewarm` from PUBLIC and puts `pg_buffercache` in one database per instance, never in a user database; a dedicated role without `SUPERUSER` recommended (O24).
+  - **Rules 5 to 9.** A refused lock parks the whole table; the ceiling of a chunk plus a write in flight; the default chunk target 100 ms; give-way evaluated uncached before every slice of 1 s, also from the catalog of `kingres_shard`, failing closed; the standbys of a `syncApply` group not warmed by default and a replay-delay limit; one-off runs under the budget; a re-warm allowance per hour; no estimated figure (the `pg_statio_*` detection left out, O9b); the exact reading's temporary file, its single flight and an interval that grows with the pool; `GET` operations that never read a server; the preview for administrators.
+  - **The automatic prewarm.** Its behaviour per major, its costs stated where it is switched on (no budget, no rate, no chunk, a lock per whole relation, the dump, no off without a restart), the limit texts of both registry entries, test 14.3 per major; the worker-slot rule refuses only the addition of `pg_prewarm`.
+  - **Huge pages.** The planned figure from a scratch data directory; the root script owned by root, reading its own need, a 50 percent ceiling, a read-back, `HugePages_Rsvd`, and a `wal-path` subcommand.
+  - **The WAL directory and its move.** The two layouts the packaged unit allows; the file system type; a size computed from the server's instances and slots; resolved paths; a marker checked at every start of an instance; the move refused for the instance of the system database and for a primary with a ready standby; the synchronous set and the slot risk handled; no pre-copy; an intent-first state file, every step re-checking that the instance is stopped and holding its lifecycle lock; a point of no return at the start on the new directory; a local recovery by `kingresd` at its start without the system database, and after `orphanMinutes` without a leader; no base backup from an instance during a move; the exclusion triggers as for `instance.stop`, plus rebalance; `walMoveIncomplete` and `walDirectoryUnrecognised` raised by the monitor's runner from local state.
+  - The data model, the settings (tested ranges), the contract draft, the internal calls, the console, the CLI, the alerts, the failure table (each row with its test), the test plan, the measurements, the build order (the WAL move ships only with every fault test green), the open points (O3 settled and removed; O5, O14, O17 rewritten; O9b and O20 to O25 added) and the differences from the architecture section were brought into agreement.
+- **`architecture.md`, phase 20 section:** rules 1 to 9 reworded to what the design can deliver (rule 5 is now "a bounded wait", rule 7 says what a full pool displaces), task 10 corrected (the automatic prewarm differs between 18 and 19 when the pool is full), two sentences of task 23 corrected, the status line.
+- **ADR 0047:** a dated note at the end (the procedure of `adr/README.md` for a later detail of an accepted ADR) with the true wording of rules 5 and 7; the decision is unchanged.
+- **`kingres/README.md`:** the status row of phase 20.
+
+### How it was verified
+
+Documents only; no code was changed and no test was run. Each finding of the reviews was checked against the file it cited before the design was changed: `cmd/kingresd/internal.go` (`runEngineOnLeader`), `internal/task/task.go` (`RunOnce`, `RunNow`, `SubmitHeld`, `Resume`, `watchCancel`, `Env`, the derivation of the step context), `internal/extguard/extguard.go`, `internal/cluster/cluster.go` (`safeServiceSession`), `internal/ops/extensions.go`, `ext_tasks.go`, `ext_preload.go`, `internal/monitor/alerts.go` (`parseSubject`), `internal/instance/managed.go` and `render.go`, `internal/standby/agent_ops.go` and `syncnames.go`, `internal/lease/manager.go`, `internal/instance/manager.go`, `internal/sysdb/migrations/0014`, `0016`, `0046`, `internal/config/ha.go`, `internal/internalapi/internalapi.go`, `internal/peerclient/peerclient.go`, `internal/scheduler/scheduler.go`, `internal/localsettings/localsettings.go`, `kingres/packaging/deb/kingres.service`, `kingres/extensions/extensions.yaml`, `src/backend/postmaster/postmaster.c`, `src/backend/utils/adt/ruleutils.c`, `src/backend/access/transam/xlog.c`, `contrib/pg_prewarm/autoprewarm.c`, `pg_prewarm.c` and `pg_prewarm--1.1--1.2.sql` of 18, `autoprewarm.c` and `pg_prewarm.c` of 19 (`git show origin/kingres-19:...`), and `contrib/kingres_shard/src/kingres_shard.c` with the extension script (`kingres.table_operation`). The relative links of the changed files were checked, the files hold only ASCII and LF line endings, and no machine-local path.
+
+### Needs-verification items
+
+None of the architecture section was settled by a test. Settled by reading: the automatic prewarm differs between the majors (now P6a and P6b); `postgres -C` cannot run beside an instance for the huge-page figure (P12). New items in the design, each with its test: `pg_get_expr(bound, 0)` (R-2), `autoprewarm_start_worker()` without the preloaded library (T-A6), what the autoprewarm leader does when its worker is ended (T-A7), the context value through `RunNow` (T-E1), the paths that start an instance and which adopt a staged change (13.1), that no tenant role connects to the database `postgres` (O21), the synchronous set during a move (T-W5), the scratch-directory figure of huge pages (T-P12). T-P14 is not needed in this release (O9b).
+
+### Decisions and deviations
+
+- **Corrections to the architecture section:** the wordings of rules 1 to 9, task 10, and two sentences of task 23; each states what the design delivers instead of what it cannot.
+- **Points of the reviews that were rejected or narrowed** (the evidence is in the code): that a standby stopped for 30 minutes is replaced (`StandbyReplaceAfter` applies to an old primary whose server does not answer; the real risk is the slot limit, which the design handles); that PostgreSQL creates a missing `pg_wal` (it creates only `archive_status` and `summaries` inside an existing one); that 19 loads the first `NBuffers` lines of the file in dump order (the list is sorted first and then cut); a submit hook in the task engine (the design keeps the engine unchanged and bounds the window by a one-second slice instead); a request field that allows the move of a primary that has a ready standby (refused: a completed switchover is required).
+- **Differences of the design, for the owner:** O5 (the task shape, and one click after a change of the leader), O9b (no cheap loss detection), O14 and O21 (where the extensions live, the revoke), O20 (narrowing the failover exclusion of a move), O22 (the WAL move ships only with its fault tests green), O23 (no console stop of a running automatic prewarm), O24 (a dedicated role for the sessions), O25 (two profiles until the measurements).
+
+### Still open
+
+- The owner's review of the design and the decisions O1, O2, O4 to O25.
+- M-d, the ratios of the memory profiles, after the measurements of task 21.
+- Building: nothing is built; step 1 of the build order is the contract.
+
+### Core patches
+
+None.
+
+---
+
+## 2026-11-29 (branch p20-design): the design of phase 20, memory warm-up of tables
+
+### What was done
+
+- **[design/memory-warmup-phase20.md](design/memory-warmup-phase20.md)**, one document for all four parts of phase 20 (M9): the scope and the decisions it implements; the facts read in PostgreSQL 18.7 and 19 and in this repository (P1 to P14, K1 to K17); the ten rules with the mechanism and the test of each (rule 1 by the exact code paths that read the switch, rule 5 by the exact statement, its timeouts and what a concurrent `ALTER`, `DROP`, bucket move, shadow swap or detach does to it); the migration of the system database (policies with the identity of the table they were made for, the last observed state, the runs); every setting with range, default, level and effect; the REST contract draft; the internal calls; the tasks; the chunk and the catalog queries that resolve the relations of a table on an instance without a relation lock; the keeper; the size report and the memory advice with the arithmetic; the automatic prewarm; the profiles; huge pages and the root script; the WAL directory at setup and join and the task that moves an existing one; the console, the CLI, alerts, metrics, audit and roles; upgrade and mixed versions; the failure modes; the test plan; the measurement plan; the build order with the turns taken with phase 19; the open points.
+- `architecture.md`, section of phase 20: the design is linked and three statements that the code does not support are corrected (the quota gives each instance of a server its quarter, the registry's worker slots are not counted by any code, the log directory is not checked for being empty). The status row of `kingres/README.md` says that the design is written and awaits review.
+
+### How it was verified
+
+Documents only; no code was changed and no test was run (the design says which tests settle each open fact). Every statement about the present code was read in the file it cites: `pg_prewarm.c`, `autoprewarm.c`, `pg_buffercache_pages.c` and the SQL scripts of both majors, `bufmgr.c` `PinBuffer`, `partitionfuncs.c`, `regproc.c`, `sysv_shmem.c`, `ipci.c`, `postmaster.c`, `initdb.c`, `pg_basebackup.c`, `basebackup.c`, the control plane's instance, cluster, localsettings, extregistry, ops, pgconfig, task, scheduler, internalapi and sysdb files, `extensions.yaml`, the shard and columnar READMEs and sources, the contract, the console and the CLI. The relative links of the changed files were checked, the files hold only ASCII and LF line endings, and no machine-local path.
+
+### Needs-verification items
+
+The design lists them in section 26; the ones that change a decision if they fail are: P3 (usage count of a resident block), P4 (replay conflict on a standby), P7 (the base backup copies the list of the automatic prewarm), P12 (`postgres -C` beside a running instance), P14 (whether our own reads count in the statistics), K13 (the columnar scan after a warm-up), the oid of a table across the operations of `kingres_shard` (the identity of a policy), T-W5 (the stall of a synchronous group when its standby stops for a WAL move) and U-1 (a 0.2.0 `kingresd` reading new optional fields).
+
+### Decisions and deviations
+
+- **Corrections to the architecture section:** the quota is in effect per instance (a standby instance copies the settings of the server's own instance); the registry records `workerSlots` and no code reads it; the log directory's check does not test emptiness.
+- **Differences of the design, for the owner (open points O1 to O19):** a dormant job in the scheduler so that "no job" is literal; a parent task with a child per server so that servers warm in parallel; a reload after an applied advice so that the existing restart task finds the instances; the division of a server's memory among its instances (`MemoryShareMB`), with `balanced` unchanged for a server that does not use it; `pg_buffercache` read once per instance and not installed per database on its own; eleven settings beyond the architecture table; four alert kinds.
+- **What the requirements cannot give in their literal words** (section 26): rule 5 (a bounded, measured and small wait instead of none), rule 7 (a full pool displaces other pages), rule 1 (the scheduler cannot start a job after `Run` without the small change of O1), rule 3 (an instance shows "restart pending" only after a reload, which applies part of a memory change early).
+
+### Still open
+
+- The owner's review of the design and the decisions O1 to O19.
+- M-d, the ratios of the memory profiles, after the measurements of task 21.
+- Building: nothing is built; step 1 of the build order is the contract.
+
+### Core patches
+
+None.
+
+---
+
+## 2026-11-29 (branch p20-design): the owner's decisions M6 to M9 of phase 20
+
+### What was done
+
+- The project owner answered the open decisions of phase 20 on 2026-11-29, and the section of `architecture.md` records them: **M6**, the whole phase ships with release 0.3.0, not in stages (the recommendation had been stages); **M7**, the mark of a warm table is a policy in the system database of the control plane, not a catalog of `kingres_shard`; **M8**, moving the WAL of an existing server is part of the phase, as its last task; **M9**, the design of the whole phase is written in one document before any code.
+- **ADR 0048**, Accepted, records M7 with its consequences (no SQL object; a rename or a drop by SQL is seen at the next pass; the policies are in the backup of the system database and not in a dump of a user database).
+- The status row of `kingres/README.md` and the index of the ADRs follow.
+
+### How it was verified
+
+Documents only; no code was changed and no test was run. The relative links of the changed files were checked, and the added lines hold only ASCII.
+
+### Needs-verification items
+
+None new.
+
+### Decisions and deviations
+
+- The owner chose the whole phase for 0.3.0 against the recommendation of stages. Phase 19 is built for the same release on the same parts (the control plane, the console, the REST contract, `kingres-cli`), so the section now says that each revision of the contract and each migration of the system database is taken by one phase at a time.
+
+### Still open
+
+- M-d, the ratios of the memory profiles, after the measurements of task 21.
+- The design document `design/memory-warmup-phase20.md`, which is the next step.
+
+### Core patches
+
+None.
+
+---
+
+## 2026-11-29 (branch kingres-18): phase 20 added to the roadmap, memory warm-up of tables from the console
+
+Written after the release commit of 0.2.0 (the entry below), which the project owner dated 2026-11-30.
+
+### What was done
+
+- **Phase 20 in `architecture.md`**: "memory warm-up of tables from the console". The project owner asked how a table can be kept in memory so that reading it does not wait for the disk, and asked for a phase of its own. The section says what PostgreSQL can and cannot do (no in-memory table, no pinning; warming, keeping warm, room, restoring after a restart), what exists in 0.2.0, what the phase does not do (unlogged tables, a tablespace on a memory file system, an in-memory access method, a core patch), the owner's decisions M1 to M5, ten rules that keep the feature from disturbing the use of the system, 24 tasks in four parts (the warm-up from the console, the automatic prewarm, warm tables, the memory architecture) and the common tasks, the table of settings with starting values, and four open decisions (M-a to M-d).
+- **ADR 0047**, Accepted: tables are kept in memory by warming them, and the feature is off until an administrator switches it on.
+- The status table of `kingres/README.md` has a row for phase 20, the index of the ADRs has 0047, and `guide/limitations.md` says what is missing today and points at the phase.
+
+### How it was verified
+
+Documents only; no code was changed and no test was run. The facts about the present state were read in the code and the documents at `3579c69081`: the derivation of the memory settings (`internal/instance/localsettings.go`, and the copies in `internal/cluster/init.go` and `member.go`), the local settings call (`internal/localsettings`), the registry entries of `pg_prewarm` and `pg_buffercache` (`kingres/extensions/extensions.yaml`), the preload list and its restart order (`internal/extregistry/preload.go`, `internal/ops/ext_preload.go`), the refusal of `huge_pages` (`internal/pgconfig/policy.go`), the refusal of `walDirectory` (`internal/cluster/init.go`, `join.go`), the layout of a distributed table on a node (`contrib/kingres_shard/README.md`), the task engine and the scheduler (`internal/task`, `internal/scheduler`). The relative links of the changed files were checked, and the added lines hold only ASCII.
+
+### Needs-verification items
+
+Named in the phase and not checked here: that `pg_prewarm` and the automatic prewarm work on a standby and after a promotion on PostgreSQL 18 and 19 (task 10); that `pg_prewarm` of a columnar table reads what the columnar scan then uses (task 15); every number of the table of settings (task 21).
+
+### Decisions and deviations
+
+- The owner's decisions M1 to M5 of 2026-11-29 are recorded in ADR 0047. The recommendations of the section are not decisions: where the mark of a warm table lives (the control plane), the profiles and their ratios, how huge pages are reserved, the roles.
+- The phase is not scheduled. The owner named no release for it.
+- The ADR number is 0047: 0038 to 0040 are taken on the branches of phases 18 and 19, and 0046 is the highest number on `kingres-18`.
+
+### Still open
+
+- The open decisions M-a to M-d of the phase.
+- The design document and the REST contract (task 1) come before any code.
+
+### Core patches
+
+None.
+
+---
+
+## 2026-11-30 (branch rel-020): the release commit of 0.2.0
+
+### What was done
+
+- **The release commit of 0.2.0**, documents only. The section `## [Unreleased]` of the CHANGELOG became `## [0.2.0] - 2026-11-30` (an opening paragraph, the subsections of the work of this release, "Security", "Upgrade" and "Documents"; a new empty `[Unreleased]` above it; the sections of 0.1.1 and 0.1.0 are unchanged). `kingres_version` in `meson.build` was already 0.2.0 and is not touched.
+- The status texts name 0.2.0 as the current release: the top README, `kingres/README.md`, the guide (README, install, quickstart, upgrade, limitations), the developer documents (getting started, releases, packaging, the RPM README). The phrases "from the release after 0.1.1" became "since 0.2.0".
+- `docs/dev/releases.md` has a section on the release 0.2.0.
+
+### How it was verified
+
+The relative links of the changed files were checked, the diff holds only `.md` files, the heading `## [0.2.0] - 2026-11-30` exists once, and the sections of 0.1.1 and 0.1.0 of the CHANGELOG are byte-identical to the commit before. No code was changed and no test was run for this entry; the release gate and its record are the checks of the release itself.
+
+### Needs-verification items
+
+None.
+
+### Decisions and deviations
+
+- The release is dated 2026-11-30 by the project owner.
+
+### Still open
+
+- Phase 8 (design) and the phases 16 to 19 are not part of 0.2.0; the design documents of phases 8 and 16 are listed under "Documents" in the CHANGELOG as designs of later work.
+- The verifier files stay on the release page of `kingres-0.1.0-pg18`.
+
+### Core patches
+
+None.
+
+---
+
+## 2026-11-29 (branch p16-design): design of phase 16, build options of the released packages
+
+### What was done
+
+- Wrote [design/build-options-phase16.md](design/build-options-phase16.md) after the owner decided D1 to D3 of phase 16 on 2026-11-29: the six options (GSSAPI, LDAP, PAM, PL/Python, PL/Perl, JIT) per option with the meson option on both majors, the build and run-time libraries per platform, what each changes in the server and libpq and what the control plane must do (new `pg_hba.conf` methods and options, the keytab, LDAP secrets, the PAM service file, `jit` settings, languages as registry entries); the package split (one build, a manifest, five packages per platform, exact-version dependencies, the RPM subpackages, the image tags); the D3 measurement plan and the rule for an unusual figure; the effects on `release.sh`, the signed sums, reproducibility, the upgrade, phase 19 (a set of packages in one transaction) and the extension digest sets; the tests per option; the security review points; eleven increments with relative sizes; eight open questions with defaults.
+- ADRs [0041](adr/0041-the-released-packages-switch-on-gssapi-ldap-pam-pl-python-pl-perl-and-jit.md), [0042](adr/0042-authentication-in-the-main-package-languages-and-jit-as-optional-packages-and-kingres-dev-separate.md) and [0043](adr/0043-the-authentication-libraries-become-hard-dependencies-after-their-size-and-dependencies-are-measured.md) (Accepted, the owner's decisions), [0044](adr/0044-untrusted-languages-are-registry-entries-that-need-their-package-and-are-audited.md) and [0045](adr/0045-every-server-of-a-cluster-has-the-same-package-set-and-a-difference-is-an-alert.md) (Proposed). The numbers 0038 to 0040 belong to other lines of work. Index, `README.md` row 16, the roadmap section of `architecture.md` (D1 to D3 recorded, "designed, not built") and the changelog were updated.
+
+### How it was verified
+
+- Nothing was built or run; this is documentation. Read: `packaging/build/build.sh`, `versions.env`, `deb/build-deb.sh`, `deb/lintian-overrides`, `deb/kingres.service`, `rpm/kingres.spec`, `make-rpm.sh`, `builder-packages.sh`, `targets.txt`, `targets-minimum.txt`, `docker/Dockerfile`, `release/release.sh`, `docs/dev/releases.md`, `extensions/extensions.yaml`, the phase 15 design, `instance/render.go`, `instance/managed.go`, `pgconfig/policy.go`, `ops/network.go`, `api/network.go`, `auth/postgres.go`, `openapi.yaml` (rules and roles), `meson_options.txt` and `meson.build` of the tree and of the read-only worktree of `kingres-19` (the option names are identical), `src/backend/jit/jit.c`, `src/backend/libpq/hba.c`, `src/include/libpq/libpq-be.h`, `src/makefiles/pgxs.mk`.
+
+### Needs-verification items
+
+- Every package name, size and dependency count is marked and settled by the measurement of increment 1 (section 6 of the design). Two findings of the reading that matter: a `pg_hba.conf` line for a method the server was built without stops the server from starting, so rules are never written to a server that lacks the method; and `jit.c` disables JIT silently when the provider file is absent, which is what makes the optional JIT package safe.
+
+### Decisions and deviations
+
+- D4 to D6 keep their recommendations; the reading of the code gave no reason to ask again, except one condition recorded in section 4.4 of the design (if the console can create a superuser, D4 is reopened). The deb and the RPM names follow each family's convention (Q4). No numbers of the "unusual" rule are decided: they are Proposed (Q1).
+
+### Still open
+
+- The eight questions of section 11 of the design, with defaults. Increments 1 to 9 that need Docker wait until the 0.2.0 release gate is over. Phase 19's design has to take the package-set rule of section 7.2 into account.
+- **Revision after the independent review (same day):** the set is the unit of upgrade (`apt install --no-remove`, `Breaks`, RPM marker-file `%posttrans`, tests; ADR 0046 for phase 19's helper); a rule is never rendered for a build that lacks the method (`reject` instead, preflights); the first increment is LDAP simple bind only and search and bind is increment 9b with its delivery fixed; the language entries are contrib-style with no digest (availability, KE004); `hostgssenc` for `gss`; the lock-out check uses the console's own address `127.0.0.1`; the LDAP TLS check; `REVOKE USAGE` for `plperl`; the forced-JIT suites as the condition for `jit` on; package-set preflights for import, restore and `add_node`; stale phase 15 statements corrected; the lows. One disagreement: a refusing `preinst` of the main package cannot see a removal that apt does before it runs (section 3.3).
+
+- **Second revision after the re-check:** the Debian `Breaks` covers both directions; `reject` after a failover is stated (critical alert, switchover preflight, capable candidate preferred); the capability set comes from `BUILD-OPTIONS` (missing means none, checked against the binary's NEEDED entries, render at start is a requirement); the open decisions of increment 9b are listed; the RPM marker is gated on systemd with more tests; ADR 0046 lists the helper's duties for a set and ADR 0036 has a see-also line.
+
+
+### Core patches
+
+None.
+
+---
+
+## 2026-11-28 (branch p15-merge): phase 15 merged onto the released base
+
+### What was done
+
+- `p15-shard` (which holds `p15-cp` and `p15-web`) and `p15-design` merged into `kingres-18` after release 0.1.0. Conflicts kept both sides: the test list of `kingres_shard`, the task exclusions of the import and of the preload list, the allowed skips, the ADR index, the changelog, the contract changelog and checker.
+- **Renumbering.** REST contract **0.35.0** (192 operations, 153 paths; the placeholders 0.30.0 and 0.33.0 are gone from the files that phase 15 added: openapi, generated Go and console types, the contract checker, the README of the contract and of the control plane, the console, ops.ContractRevision). sysdb migration **0046** (0045 is the import exclusion of the release). `kingres_shard` 0.10 installs from the released 0.9 script, which is byte-identical to the tag (`git diff kingres-0.1.0-pg18 -- contrib/kingres_shard/kingres_shard--0.9.sql` is empty); the 0.10 install script was generated again from it, so every fix that kingres-18 made to the 0.9 pieces is in 0.10 (the old 0.10 script was built from the 0.9 text of the old base and lacked the move-start lock and the orphan blockers).
+- **Security rule.** The tasks, the preload topology and the feature use read the schema `kingres` only after `extguard` has found the extension and its schema trusted.
+- **Small findings.** The comment on `partition_method` is corrected for 0.10 only, by the generator. The two seconds of the confirmation question in `recovery.c` are intended (a no is kept for the next pass); the code says so. The configuration of the cluster refuses `allow_unlisted_extensions` and `fixture_extensions`. The cluster test of the preload order skips while the registry has no library outside the fixed head.
+- ADR 0029 accepted; the open questions of the design answered with the owner's decisions of 2026-11-25; the status of the increments is honest (3, the lock enforcement of the other extensions, 7, 8, 9 and 10 are not built; 11 is not planned).
+
+### How it was verified
+
+`kingres_shard` TAP 259 files (60 636 tests on 18, 60 686 on 19) and regress 26 of 26 on both majors; Go unit tests 72 packages (Windows) and 63 + 9 packages in WSL on both majors; Go integration of the extension, sysdb, task, rebalance, membership, instance, cluster, httpapi and kingresd packages on both majors; the whole clustertest package once per major (219 tests; failures were load and were rerun alone, see the report); console typecheck, lint, api:check, 2254 unit tests, build.
+
+---
+
+## 2026-11-24 (branch p15-shard): the security review of the extension side of phase 15, fixed
+
+Work after the first release; it is not merged into g2. The review (four medium and seven low findings, none critical or high) was by code reading; each finding has its commit, a test that fails before it and a mutant check.
+
+### What was done
+
+- **M1** the guard and the extension operations no longer use the advisory key `(1263353936, 1)` that any login can take: `kingres.internal_feature_lock` locks an object of the extension (exclusive side for superusers and the event triggers of an extension statement), the wait is bounded by `kingres_shard.feature_lock_timeout` (30 s) and fails with `55P03`. `t/303`.
+- **M2** `kingres.internal_ext_apply` answers superusers and the event triggers of an extension statement of the transaction (the extension row made or changed in it); a repeat of what a node has done is for superusers. `t/304`.
+- **M3** the guard and the needs-free check refuse `REPEATABLE READ` and `SERIALIZABLE` (25001) where they would read a stale snapshot. `t/305`.
+- **M4** `SET SCHEMA` and `ADD` / `DROP` of a member of a managed extension are refused (0A000); `DROP SCHEMA ... CASCADE` and `DROP OWNED` that would take one are `KE008`; a `CASCADE` that makes an unlisted extension is `KE001`, a refused one `KE002`; `add_node` asks whether the node belongs to a cluster before it makes the extensions. `t/306`.
+- **L1, L2** the registry check fails closed when the schema `kingres` is not closed; the unproved `forwarded` claim on a node with local id 0 exempts superusers only. `t/307`.
+- **L3** a refused extension that is installed can be switched off and dropped on every node (code in the M4 commit, test `t/308`).
+- **L4** the seven guarded entry points are one C function that calls the guard and then the body without needing a privilege on it; the bodies are closed to every role but the owner. `t/309`.
+- **L5** `internal_ext_sync` leaves `partial` / `pending-removal` rows to a superuser; `installed_by` is the session user. `t/310`.
+- **L6** the registry generator refuses a `trustedOk` entry with `locks` (`extregistry`, `TestValidateRules`).
+- **L7** `KE003` and `KE008` name a node by its id; the address is in the DETAIL for a superuser and in the log. `t/311`.
+- Older tests that named the version 0.9 of this node (`t/047`, `t/058`) follow 0.10.
+
+### How it was verified
+
+`kingres_shard` TAP, every file of `t/` except `t/046` (needs two installations): 253 files, 60 371 tests on PostgreSQL 18 and 60 428 on 19, all pass (`t/207` once failed by 0.3 s under the load of six parallel runs on 19 and passed alone); regress 26 of 26 on both; built with `EXT_WERROR=1`. The full run also found four things that were in the branch before the review fixes and are fixed in the last commit: `check_cluster` asked a node again that it had found not answering (`t/086`, `t/207`), `add_node` of an unreachable address changed its error (`t/091`), `t/047` and `t/058` named version 0.9. Go: `extregistry` (with the new rule), `ops` and `instance` unit tests, and `TestIntegrationClusterExtAgainstTheShardingExtension` on lane `p15` (PostgreSQL 18). Every fix has a mutant that its test kills.
+
+### Second review (re-review of 8a8a1708f3): N1, L-a to L-g, I-1
+
+- **N1** the proof "an extension statement passed the hook" is set only after the hook's checks and when the statement has an effect, cleared by the event triggers of the statement, at the end of the transaction and on a sub-transaction abort; the shared lock is taken only inside an entry point; `internal_feature_guard` is closed to PUBLIC. `t/312`.
+- **L-b** KE008 for a managed extension dropped as a dependency; **L-c** `add_node` checks major, collation, version and roles before it commits the extensions; **L-d** the untrusted-schema refusal covers `SET SCHEMA`, `ADD`, `DROP`, `DROP CASCADE`; **L-e** `SET ROLE` to a superuser role recovers a partial row; **L-f** `locks` / `needsFree` entries are for superusers at run time; **L-g** no addresses in the errors of an extension operation for a role that is not a superuser; **I-1** `extension_check_failed`; **L-a** COALESCE. `t/313`.
+- Verified: `kingres_shard` TAP, 255 files on each major (10 766 + 49 644 tests on 18, 10 767 + 49 626 on 19), all pass; regress 26 of 26 on both; `TestIntegrationClusterExtAgainstTheShardingExtension` on 18 and 19 (lane p15); `extregistry`. Every fix has a mutant that its test kills.
+
+### Open
+
+- kingresd does not map `55P03` (feature lock timeout), `25001` and `42501` of these functions to problem codes of its own; they come back as the generic error with the message.
+- The statement that proves a caller of `internal_ext_apply` stays true for the rest of the transaction, so a role that has made an extension in a transaction can call the function again in it (it can already make extensions).
+
+---
+
+## 2026-11-24 (branch p15-shard, from g2 and the merge of p15-web): the extension side of phase 15 (kingres_shard 0.10)
+
+Work after the first release; it is not merged into g2.
+
+### What was done
+
+- **Merge.** `p15-web` (which holds `p15-cp` and the design) merged into the branch. The contract was renumbered from the placeholder 0.30.0 to **0.33.0** (g2 has 0.30.0 to 0.32.0: 192 operations, 153 paths), the sysdb migration `0051` to `0045`, the registry header moved to `contrib/kingres_shard/src/ext_registry.h` (the build copies `contrib/<extension>` only). The fixed preload head now has `pg_stat_statements` (g2): the fakes of the preload tests carry four libraries.
+- **`kingres_shard` 0.10** (`contrib/kingres_shard`, plan in the scratch area `p15shard-plan.md`): the registry compiled in (`src/ext_manage.c`), `KE001` and `KE002` before any script runs (ProcessUtility hook), `KE008` for `DROP EXTENSION ... CASCADE`, `kingres.supported_extensions`, `kingres.extension_registry`, event triggers that make `CREATE`, `ALTER ... UPDATE` and `DROP EXTENSION` of a listed extension happen on every node in one transaction after every node has been asked (`KE003`), `kingres.switch_extension_on/off` and `update_extension` (the three functions kingresd calls), `add_node` that makes the managed extensions on the new node first, `kingres.feature_set` with locks (`KE006`, `KE007`) and the guard at `create_distributed_table`, `create_reference_table` (and the `_concurrently` forms), `distribute_schema`, `move_bucket`, `split_bucket`, `check_cluster` findings for extensions. README of the extension: "Extension management".
+- **kingresd.** `keProblem` turns the SQLSTATEs `KE001` to `KE008` of the three functions into the problem codes of the tasks. The query for the dependents of an extension no longer counts the rules, triggers, defaults and constraints of the members of the extension itself (found with `pg_stat_statements`, whose views would have counted as two dependents: a defect of the first version of p15-cp).
+- **Packaging layout.** `kingres/extensions/README.md`: the staged tree and `$extdir`; `gen -stage <dir> -major N` checks a staged folder against the digests of the registry and refuses a file that no entry lists.
+- **Tests.** TAP `t/300_extension_registry.pl`, `t/301_extension_cluster.pl`, `t/302_feature_locks.pl` with pure SQL fixtures (`t/fixtures/extension/kingres_fx_*`, made known by the developer setting `kingres_shard.fixture_extensions`), the regression test `ext_registry`, the changed `catalog`, `security` and `upgrade`; Go: `ext_seam_test.go`, `ext_seam_pg_test.go` (a real instance with the real extension), `gen/main_test.go` (`TestCheckStage`).
+
+### How it was verified
+
+- Both majors from one source, built with `EXT_WERROR=1`. TAP of `kingres_shard`: the three new tests and 28 older ones (the install and upgrade scripts, the security and spoof tests, `add_node`, `check_cluster`, moves, splits, distribution, extension search path) on PostgreSQL 18 (31 files, 2618 assertions) and on 19 (31 files, 2618), `t/046_two_majors.pl` with both installations (30); `pg_regress` 26 of 26 on both (the new `ext_registry` gives the same output on both, `catalog`, `security`, `upgrade` changed).
+- Go on lane `p15`, both majors: `ops` (`TestIntegrationClusterExtAgainstTheShardingExtension`, the server state, the dependents, the preload on a real instance), `instance`, `sysdb`, `task`, `rebalance` exclusion; unit tests of `ops`, `extregistry`, `httpapi`, `contract`; `vitest` 2252 of 2252, `vue-tsc`, `prettier`, the contract check (153 paths, 192 operations).
+- Eight mutants of the new code, all killed: the refusal of an unlisted extension, the refusal of a refused one, the probe of the other nodes (`KE003`), the record on the other nodes, the guard at `move_bucket`, the needs-free check (`KE006`), the install on a new node, the dependents query.
+- Not green and not from this branch: `TestIntegrationSetStorage*` of `ops` (the start of a task reads `kingres_cp.task`, which the in-memory store of that test does not have; the same files are in g2).
+
+### Needs-verification items
+
+None of `architecture.md`. Of the design: the hook order with other extensions (class D) is not verified here: no real extension is in the registry.
+
+### Decisions and deviations
+
+- The registry check is in the hook, the record and the propagation are in event triggers (the design says "the hook" for both); `ddl_command_end` lists the extension that a `CASCADE` makes for the one that is typed only through its dependencies, so the trigger follows them.
+- The overlay table of the design is not built; the tests use a developer setting (like `fault_injection`) that makes five fixture entries part of a test node's registry.
+- The guarded functions keep their bodies under `internal_<name>_body`; a later script that replaces one of them replaces the guard as well.
+- **Default policy.** An extension that the registry does not list is refused at `CREATE EXTENSION` after the update to 0.10 (the design's rule); `kingres_shard.allow_unlisted_extensions` is the escape. With only `plpgsql` and `pg_stat_statements` listed, tenants that make `pg_trgm`, `citext` or `pgcrypto` need them listed (the owner's list) before 0.10 is merged.
+
+### Still open
+
+Phase 15 after this branch: the table-level rules of the classes (increment 3), the lock enforcement in `kingres_timepart`, `kingres_columnar`, `kingres_ledger` and `kingres_sketch`, the standby package check at registration and `extension_library_not_loaded` / `preload_differs` in `check_cluster`, the packaging of real extensions (recipes, digests, the copy step in `build-deb.sh` and the `Dockerfile`, `test-deb` and `test-image`), the pushdown for third-party extensions (increments 8 and 9), the operator guide (increment 10), reading `kingres.feature_set` in `getDatabaseFeatureSet`, a cluster test with kingresd over three servers, and the list of extensions that the owner approves.
+## 2026-11-29 (branch kingres-18): the last open point of phase 19 is decided
+
+### What was done
+
+- The project owner decided U8 on 2026-11-29: a release key that is not endorsed by a key the cluster already trusts does not take effect from the console alone; it needs a local step run as root on each server, and the console says so. An endorsed key is added from the console and takes effect through the helper. The reason is that otherwise an administrator session would be equivalent to root on every server. Phase 19 (task 4: the pending state and the local command; task 14: the tests) and [ADR 0037](adr/0037-the-cluster-trusts-a-set-of-release-keys-rotated-in-the-standard-way-and-added-by-an-administrator.md) are updated. Phase 19 has no open decision of the owner left; the length of the overlap of two release keys is a point of the release process, and the design and the review of the helper come before code.
+
+### How it was verified
+
+- Nothing was built or run.
+
+### Core patches
+
+None.
+
+---
+
+## 2026-11-29 (branch kingres-18): the owner decides phase 19; ADRs 0035 to 0037
+
+### What was done
+
+- The project owner decided on 2026-11-29: the package comes from the GitHub releases of the project (U1); a small root-owned helper installs only packages signed by a trusted release key (U2); the pause of writes is measured first and a switchover between versions waits for a test (U3); the stop state is defined and tested first and no rollback is promised in 0.3.0 (U4); an upgrade starts only at an administrator's request (U5); a cluster without outbound access is upgraded by upload of the same signed files (U6); the release key is rotated in the standard way and added by an administrator (U7). Phase 19 in [architecture.md](architecture.md) is rewritten (15 tasks) and the status row of `kingres/README.md` says what is decided.
+- ADRs written now, because [dev/documentation.md](dev/documentation.md) says that a recommendation becomes a decision when an ADR records it: [0035](adr/0035-a-cluster-upgrade-takes-its-package-from-github-releases-or-an-upload-and-starts-only-at-an-administrators-request.md) (source, no automatic start, upload), [0036](adr/0036-a-root-owned-helper-installs-only-packages-signed-by-a-trusted-release-key.md) (the helper; the detailed design and an independent review come before code) and [0037](adr/0037-the-cluster-trusts-a-set-of-release-keys-rotated-in-the-standard-way-and-added-by-an-administrator.md) (the key set, rotation, endorsement). The numbers 0035 to 0037 are free on every branch (the highest number on any branch is 0034; 0029 is on the unmerged `p15-*` branches and is not reused).
+
+### How it was verified
+
+- Nothing was built or run. Read: the Debian unit (`kingres/packaging/deb/kingres.service`, `User=kingres`) and `make-rpm.sh`, which copies that unit into the RPM; `kingres/docs/dev/releases.md` and `kingres/packaging/README.md` for the asset names and the signed `kingres-SHA256SUMS` and its note; `kingres/verifier/README.md` for the release key. The release key that signs the sums note is the release key of the verifier, `kingres-verify-release`. Its public key is published in the verifier README and the wiki and is not shipped in the installed product; the package ships only the verifier binary.
+
+### Needs-verification items
+
+- The details of the key rotation (the overlap, the endorsement statement) are a design to be confirmed in the review.
+
+### Decisions and deviations
+
+- The decisions U1 to U7 above. Open: U8, whether a key that is not endorsed may be added from the console alone (recommended: no, a local root step).
+
+### Still open
+
+- U8; the length of the overlap of two release keys (a point of the release process); the design and the review of the helper.
+
+### Core patches
+
+None.
+
+---
+
+## 2026-11-29 (branch kingres-18): phase 19 in the roadmap, upgrade of a cluster from the console
+
+### What was done
+
+- Phase 19, "upgrade of a cluster from the console", in [architecture.md](architecture.md), a row in the status table of `kingres/README.md` (planned for release 0.3.0, built in parallel, not designed in detail, not built) and a pointer in [guide/upgrade.md](guide/upgrade.md). Twelve tasks, open decisions U1 to U4. The number 19 is free: no document and no branch uses "phase 19".
+- Facts the phase depends on, read from the files: `kingresd` runs as the user `kingres` (`kingres/packaging/deb/kingres.service`: `User=kingres`, `NoNewPrivileges=yes`, empty `CapabilityBoundingSet` and `AmbientCapabilities`, `ProtectSystem=strict`), so a package installation from the console needs a privilege design (task 6), which will need an ADR. The release signs the sums file `kingres-SHA256SUMS` from 0.1.1 on, not each package.
+
+### How it was verified
+
+- Nothing was built or run. The statements about the upgrade were checked against `kingres/docs/guide/upgrade.md`, which wins over any other page.
+
+### Needs-verification items
+
+- Whether the phase needs a SQL object (it probably does not) and whether a planned switchover between two versions can be made safe are open.
+
+### Decisions and deviations
+
+- None. U1 to U4 are the owner's.
+
+### Still open
+
+- The content of release 0.3.0 is not defined in the repository; this phase is the first item assigned to it.
+
+### Core patches
+
+None.
+
+---
+
+## 2026-11-29 (branch kingres-18): phases 17 and 18 in the roadmap; the contrib sentence of the packaging README
+
+### What was done
+
+- Phase 17, "benchmarking, chaos testing and performance", scheduled after release 0.3.0, and phase 18, "ledger: trust anchors completed", in [architecture.md](architecture.md), with rows in the status table of `kingres/README.md`. Phase 17 has three parts on one cluster rig (benchmarks against one server and a Patroni cluster, performance work, chaos testing) and lists the open decisions B1 to B4 and C-a to C-d. Phase 18 gives each of the four ledger gaps one home: gaps 1 and 2 are tasks of phase 18, gap 3 stays in step 24 of phase 7, gap 4 in phase 8.
+- Phase 17 lists the measurements of a bucket move as explicit tasks (W7, task 3a) and the faults at each of the five phases of a move among the nemeses. The only measurement of a move in the repository is a test run of `t/027_move_under_load.pl` in the phase 4 design (about 0.2 s per move, 1.6 s with a lock cycle, one machine, an assertion build); the WAL, the disk and the effect on throughput are not measured.
+- Phase 17, task 3b, makes the analytics measurements explicit (a hybrid workload on a time-partitioned table, columnar against row storage, the cost of a conversion, sketches, time partitioning) and lists the owner decision B5. No recorded measurement of `kingres_columnar` was found (`perf.sh` has no results in the work log, the reviews, the designs or the changelog). The header comment of `contrib/kingres_columnar/perf/perf.sh` said the columnar table has no parallel scan; the README has one (section "Parallel scan"), and the script reads the columnar table serially, so the comment now says that (a comment only).
+- The status row of phase 7 in `kingres/README.md` now says that the check `anchors` of a ledger verification and the scheduled audit of the publication are not built; it said "done, except step 24". `kingres/docs/guide/limitations.md` has pointers to both phases.
+- `kingres/packaging/README.md` no longer says that all contrib modules are built. `sepgsql` is not built (`contrib/sepgsql/meson.build` builds nothing without SELinux, and `-Dselinux=disabled`) and `xml2` is built without its XSLT function (`contrib/xml2/xslt_proc.c`, `-Dlibxslt=disabled`). This was read from the build files and not from a package listing.
+
+### How it was verified
+
+- Nothing was built or run. The status of release 0.2.0 and 0.3.0: no document of `kingres-18` defines their content. The count of cluster test files (92 in `clustertest`, 26 of them by name on failover, leases, fencing, standbys and faults; 22 of 247 TAP tests of `kingres_shard` on standbys, promotion, failover and switchover) was made with `ls` and name patterns. `Isolate` was read in `clustertest/faults.go` and `internal/fault/fault.go`: it blocks calls of `kingresd` to peers (`peerclient`) and from them (`internalapi`); from the code it does not cut PostgreSQL replication or client connections.
+- No numbers were measured.
+
+### Needs-verification items
+
+- The names of the failover-related files were counted by pattern, not by reading each file.
+
+### Decisions and deviations
+
+- None. The open decisions are the owner's.
+- `limitations.md` says that a failure during a rebalance is not tested on a cluster. `rebalance_failover_test.go` (a failover, a switchover and a map group failover during one bucket move) and `t/054_failover_move.pl` exist, so one move is tested and a whole rebalance is not; the sentence was not changed, a clarifying sentence was added.
+
+### Still open
+
+- The content of releases 0.2.0 and 0.3.0 is not defined. D1 to D6 of phase 16, B1 to B4 and C-a to C-d of phase 17, L1 and L2 of phase 18.
+
+### Core patches
+
+None.
+
+---
+
+## 2026-11-29 (branch kingres-18): phase 16 in the roadmap, build options and extension packages
+
+### What was done
+
+- A new roadmap phase, 16, in [architecture.md](architecture.md) ("Phase 16: build options of the released packages and extension packages"), and a row in the status table of `kingres/README.md`. The pointer was added to the build-options sentence of [guide/limitations.md](guide/limitations.md). Phase 16 takes two causes of ecosystem incompatibility that come from packaging: the options the packages are built with (JIT, LDAP, GSSAPI, PAM, NLS, PL/Python, PL/Perl, PL/Tcl; each with the reason it is off, the cost, the package it would live in, the test, an order) and what phase 15 leaves open (extension packages for the RPM targets, a `kingres-dev` package). Six open decisions for the owner (D1 to D6) are listed with a recommendation each.
+- Out of scope, as the owner asked: the rules of distributed tables and backup tooling.
+- The number 16 is free: no document of `kingres-18` and no local or remote branch uses "phase 16".
+
+### How it was verified
+
+- The reasons for each option were read in `kingres/packaging/build/build.sh` (`meson_opts` and the comment above it) and `kingres/packaging/README.md` ("What is not included"). What is on `kingres-18` of phase 15 was read from the roadmap paragraph, this log and the file tree; the design and the packaging of phase 15 were read in the local branches `p15-design` and `p15-pkg`, which are not merged. Nothing was built or run; sizes and dependency lists are not measured.
+
+### Needs-verification items
+
+- Size and dependencies of each option are not measured. `kingres/packaging/README.md` says "all contrib modules" are built and that nothing in `meson_opts` leaves one out; `contrib/sepgsql/meson.build` builds nothing without SELinux, and `-Dselinux=disabled`, so `sepgsql` is not in the package. This was read from the build files, not from a package listing.
+
+### Decisions and deviations
+
+- None. The phase is a plan; D1 to D6 are the owner's.
+
+### Still open
+
+- D1 to D6 of the phase. The text of `packaging/README.md` on "all contrib modules" should be corrected when the package contents are listed.
+
+### Core patches
+
+None.
+
+---
+
+## 2026-11-28 (branch rpm-more): the RPM for the RHEL 10 family and Fedora
+
+### What was done
+
+- **Targets.** `kingres/packaging/rpm/targets.txt` lists the targets with the base image of each pinned by digest: `el9` (AlmaLinux 9, as before), `el10` (AlmaLinux 10.3), `fc44` and `fc45` (Fedora 44 and 45; Fedora 45 was released on 2026-11-03, Fedora 43 has days left and is not built). `build-rpm.sh --target T` builds in a container of that target and the file carries its dist tag (`.el9`, `.el10`, `.fc44`, `.fc45`); the Dockerfile, the build packages (`builder-packages.sh`), the spec (conditionals only for the login shell of the service user and the user/group provides Fedora's rpm requires), `make-rpm.sh` (rpmlint 1 and 2) and `check-reproducible.sh` take the target.
+- **Tests.** `test-rpm.sh` takes the target from the package name; `test-rpm-selinux.sh` reads the policy of each target with `sesearch`, `seinfo` and `matchpathcon` (27 checks); `test-release.sh` covers the targets (gates, builds, sums).
+- **Release script.** `release.sh` reads the targets from `targets.txt` of `kingres-18`, gates each commit's packaging files and target lines, builds every target for both majors, lists every file in the signed `kingres-SHA256SUMS` (1 GiB each) and requires one `package-rpm-<target>` check per target; `--skip-rpm` is as before.
+- **Documentation.** The install guide says which file for which system, the packaging and RPM READMEs, `releases.md`, the limitations and the changelog are updated; the per-platform digest hook for the extension packages is in `make-rpm.sh` and the RPM README.
+
+### How it was verified
+
+Docker in WSL2, the pinned images. `test-rpm.sh`: 375 passed, 0 failed on each of el9, el10, fc44 and fc45 for each of the two majors (eight runs, with the other major's package and a second release); `test-rpm-selinux.sh`: 27 passed, 0 failed on each of the eight packages; rpmlint 0 errors on all; `check-reproducible.sh` twice without cache: identical on el10 and fc45 (PostgreSQL 18); `test-release.sh` all checks pass. The el9 package was compared with the one the old packaging makes from the same tree: the files, scriptlets, requires and changelog are identical except the commit stamp in `kingresd`, `kingres-watchdog` and `BUILD-INFO`.
+
+### Needs-verification items
+
+- Nothing was run with SELinux enforcing (WSL2 has no SELinux): the labels, the transition and the domain rules were read from the policy of each target.
+- Rocky Linux and RHEL themselves, Fedora 43 and earlier were not built or run.
+
+### Decisions and deviations
+
+- **rpmlint on el10 comes from EPEL** (AlmaLinux 10 has none in BaseOS, AppStream or CRB); EPEL is enabled for that one install only and nothing from it is a build or run-time dependency of the package.
+- **The Fedora targets compile with `-std=gnu17`.** GCC 15 and later default to C23, which refuses `extern pg_noreturn void` (PostgreSQL 19's `[[noreturn]]` must come first) in `kingres_columnar` (4 places) and `kingres_shard` (`placement_check.h`); the packaging does not change the extensions. The source fix is five lines and is reported to the owner of those files.
+- The el9 package keeps `/sbin/nologin` and has no user/group provides, so that it stays what it was; the other targets use `/usr/sbin/nologin`, and Fedora provides `user(kingres)` and `group(kingres)`.
+
+### Still open
+
+- The extension packages (pgvector, pg_cron, pgaudit) need one digest set per platform (`el9`, `el10`, `fc44`, `fc45`) before they can be built for the RPM targets.
+- The source fix for the C23 placement of `pg_noreturn`, after which the Fedora compiler setting can go.
+
+---
 
 ## 2026-11-28 (branch docs-011): the patch release 0.1.1 is published
 
@@ -651,6 +1669,54 @@ See "Changes made by the code" in the design: the strictness of the archive shap
 ### Core patches
 
 None.
+
+---
+
+## 2026-11-23 (branch p15-cp): fixes of the review of phase 15 (2 high, 5 medium, 3 low)
+
+### What was done
+- **C1** the preload write is idempotent and the rollback writes the list that the task recorded. **C2** preload tasks and server or configuration tasks exclude each other in the database (migration 0045, a placeholder number, KX008 and KX009) and in the memory store; the restart step re-reads the topology and rolls back on a role change; a joining server gets the cluster list before its instance is made. **C3** an update is allowed with dependents and 404 when not installed. **C4** dependents, features and installed extensions are read on every server and fail closed. **C5** a failed write rolls back. **C6** the blocker `notChecked` and the feature state `unknown`. **C7** the scratch instance rejects every connection, secret lines are dropped from messages, old scratch directories are swept. **C8** the digest of a preload library is checked. **C9** alerts compare with the record, ASCII validation of the registry, `alsoRefuses`, `libraryPresent` null when unread, restart plan only with its blocker, the restart waits for streaming. **P1** a relation is read only when the extension owns it. **P2** the progress of restarts and rollback is recorded per task. **P3** 60 s digest cache, two reads at once.
+- Contract (still 0.30.0): `FeatureState.state` has `unknown`; `SwitchBlocker.code` has `notChecked`; texts of update, install and setPreloadLibraries.
+
+### How it was verified
+- New tests for every item (ops/ext_review_test.go, instance, task, cluster, wire, extregistry, rebalance PG test); full suites of the touched packages on Windows; PG-backed tests and the preload cluster test on PostgreSQL 18 and 19 in lane l12 with private installs (removed afterwards).
+- Mutants of C1, C2, C4, C6 and P1: 21 made, 19 killed, 1 build error, 1 survived (the unreachable-server check in the dependents read, covered a second way by the missing-server blocker).
+
+### Open
+The extension side; the number of migration 0045.
+
+---
+
+## 2026-11-23 (branch p15-cp): phase 15, the control-plane parts that need nothing from the sharding extension
+
+### What was done
+
+- **Contract 0.30.0 (placeholder revision)** in its own commit, then amended twice by decisions of the project owner: thirteen operations (tag Extensions), five task kinds, six problem codes (snake_case, so `feature_locked` and not `featureLocked`), reserved alert kinds, `bundled`, `testedVersion`, `overlaps`, `digestState`, the class `refused`, the escape hatch text and the optional `unsupported` flag of `ClusterOverview`. The checker has the rules; the operation table and the route test follow.
+- **The registry** moved to `kingres/extensions/` with a recipe directory per supported entry; it holds `plpgsql`, `pg_stat_statements` and six refused entries until the owner approves a list. A generator writes the Go package and the C header (not included by `kingres_shard`, whose code is untouched).
+- **Delivery is bundled:** the entries carry digests of their files below the extensions directory; `kingresd` checks them on every server before a switch is turned on (KE004 for a missing file, KE003 for another digest).
+- **Increment 5, the preload allowlist:** the cluster-wide ordered list, the check on every server with a scratch instance, the restart orders (standbys first on add, primaries first on remove), the rollback, `getPreloadLibraries`, `setPreloadLibraries`, `checkPreloadLibraries`.
+- **The read-only operations:** the catalogue, the plan and the feature set, from the registry and live reads of every server; the parts of the feature set that wait for `kingres.feature_set` are marked in the answer.
+- **The install, update and remove tasks,** against the interface `clusterExt` that stands for the extension side; a fake tests them, and a real server answers 422 `unsupported_operation`.
+- **The escape hatch** `extensions-allow-unlisted` (config file only), with the audit flag and `ClusterOverview.unsupported`.
+
+- **Second round (2026-11-23, after the review of the first):** the cluster test of three servers with a standby for every group (order of the restarts when a library is added and when it is removed; a standby cut down in the middle of its restart ends the task with `preload_rolled_back` and every server has the previous list), which found two real defects (the catalog id of an instance is not the name of its directory on its server, so the step now sends the port and the server finds its instance; a rollback must restart the instances that already run the new list, which it now does in the order of the opposite direction); the alerts `extensionDiffers`, `extensionUnmanaged` and `preloadDiffers` are raised by the leader (decision: raise them, they need nothing of the sharding extension); `kingres.update_extension(name, version)` is named as a seam in the design; the contract answers the notes of the console writer (`planPreloadLibraries`, the shape of `Problem.reasons`, `reason`, `sqlState` and `preloadLibraries` on the catalogue entry, a typed `digestState` and a nullable `libraryPresent` of the packages, `AuditEvent.taskId` filled, the text of the disabled switch of a refused entry).
+
+### How it was verified
+
+- Unit tests with fakes and a fixture registry in `extregistry`, `ops`, `config`, `httpapi` and `instance`; PostgreSQL-backed tests on PostgreSQL 18 and 19 in lane l12 (the state and the digests of a server, the use of the features, the dependents of an index, a column and a view, the preload list written, pending, loaded and rolled back, the scratch instance with a library that loads and one that does not). Two real defects came out of them: `array_agg` of an unknown-typed literal, and a socket path that is too long for the scratch instance (it now listens on a free loopback port and has no unix socket); the dependents query also listed the entries of the operator classes as dependents.
+- Mutants: 110 one-line mutants of the new code (the rules of the registry and of the preload list, every blocker of the plan in both directions, the feature set, the digest states, the tasks and their order, the rollback, the file-only setting) were applied one at a time. Twelve survived the first run and each is now killed by a test (the worst digest state of several servers, one object in use, a package that is not bundled, a restart that did not load the list, the same version in two schemas, a rank order that differs from the name order, a hook that needs no library, ids of instances on one server and group); one was equivalent (the call ran before the condition) and was rewritten; one check that no test could separate from another (an update of an extension that is not installed) was redundant and was removed. In the second round about 25 more mutants (the rollback set and its order, the instance found by port, the alerts and their clearing, the plan of a preload change, the reasons of a problem, the reason and libraries of the catalogue, the fault) were applied: four survived (the order of a rollback after a failed primary, two instances that do not come back with the old list, an alert cleared while a database could not be read, a plan that is always allowed) and are killed by new tests; two did not build and were rewritten.
+
+### Open
+
+The extension side (functions, view, table, `KE` SQLSTATEs, `check_cluster` kinds); the packages that fill the extensions directory; a cluster test with three servers and a standby that kills a restart; the console; the alerts; the name `kingres.update_extension`, which the design does not give.
+
+---
+
+## 2026-11-23 (branch p15-design): design of phase 15, extension management
+
+Wrote [design/extension-management-phase15.md](design/extension-management-phase15.md) and [ADR 0029](adr/0029-third-party-extensions-come-from-a-registry-and-are-installed-cluster-wide.md), and added "Phase 15" to the roadmap in architecture.md as after the first release. Documentation only; no code, no test run. The facts about the code were read in `schema_ddl.c`, `shippable.c`, `render.go` and the sharding README. Items that depend on third-party behaviour are marked **[Needs verification]** in the design. Second commit adds the feature sets and mutual locks (KE006 to KE008), the console catalogue of switches with compatibility colours, three REST operations and increments 3b and 11. Open: three questions for the owner (who installs files, Citus and TimescaleDB refused or under a lock, the escape hatch), listed at the end of the design.
+
+Later the same day: extensions are bundled with the packages (digest check, KE009); the no-overlap rule refuses Citus, TimescaleDB, pg_partman and the other overlapping extensions; the candidate list awaits the owner approval; the layout is kingres/extensions/; the escape hatch is a configuration-file setting.
 
 ---
 
