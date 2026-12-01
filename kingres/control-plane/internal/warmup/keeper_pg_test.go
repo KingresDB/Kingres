@@ -59,6 +59,10 @@ func (w *keeperWorld) Inspect(_ context.Context, req wire.WarmInspectRequest) ([
 			w.probes++
 			in.PostmasterStart = w.start.Format(time.RFC3339)
 			in.AutoprewarmRunning = w.prewarm[key]
+			iv := 300
+			mw := 16
+			en := true
+			in.AutoPrewarm = &wire.WarmAutoPrewarm{Loaded: true, Worker: w.prewarm[key], Database: "shop", Enabled: &en, IntervalSeconds: &iv, MaxWorkerProcesses: &mw, PreloadLibraries: []string{"kingres_shard", "pg_prewarm"}}
 		}
 		for _, d := range req.Databases {
 			for _, p := range d.Policies {
@@ -654,5 +658,65 @@ func TestKeeperBelowTargetAlert(t *testing.T) {
 	r.eng.CloseAlerts(context.Background())
 	if len(r.alerts.open) != 0 {
 		t.Errorf("CloseAlerts left %v", r.alerts.open)
+	}
+}
+
+// Step 11: the light probe of every tick is stored (warmup.probe) with the time of the reading, and getAutoPrewarm answers from it. A tick of the
+// keeper stores it, a job whose only part on is autoPrewarm stores it too, and a server that cannot be read is listed as such.
+func TestTheProbeIsStoredByTheTickAndByTheProbeAlone(t *testing.T) {
+	r := newKeeperRig(t, keeperOnDoc)
+	ctx := context.Background()
+	if p, err := r.core.LoadProbe(ctx); err != nil || p != nil {
+		t.Fatalf("a probe before any tick: %v %v", p, err)
+	}
+	r.world.prewarm["s1/1"] = true
+	r.tick(t)
+	p, err := r.core.LoadProbe(ctx)
+	if err != nil || p == nil {
+		t.Fatalf("no probe after a tick: %v", err)
+	}
+	if !p.ObservedAt.Equal(r.clock()) || len(p.Servers) != 1 || len(p.Servers[0].Instances) != 2 {
+		t.Fatalf("probe %+v", p)
+	}
+	one, two := p.Servers[0].Instances[0], p.Servers[0].Instances[1]
+	if one.InstanceID != 1 || !one.Reachable || one.AutoPrewarm == nil || !one.AutoPrewarm.Worker || one.AutoPrewarm.Database != "shop" || two.AutoPrewarm.Worker {
+		t.Errorf("instances %+v %+v", one, two)
+	}
+	// The probe alone (the part autoPrewarm is the only one on) stores a newer reading and plans no pass.
+	r.advance(time.Minute)
+	slices := len(r.world.slicesBy)
+	if err := r.eng.ProbeOnly(ctx, 1, warmup.Default()); err != nil {
+		t.Fatal(err)
+	}
+	p2, _ := r.core.LoadProbe(ctx)
+	if p2 == nil || !p2.ObservedAt.Equal(r.clock()) || len(r.world.slicesBy) != slices {
+		t.Errorf("probe %+v, slices %d then %d", p2, slices, len(r.world.slicesBy))
+	}
+	// An instance that cannot be read is listed with reachable false and no figures.
+	r.world.mu.Lock()
+	r.world.down["s1/2"] = true
+	r.world.mu.Unlock()
+	if err := r.eng.ProbeOnly(ctx, 1, warmup.Default()); err != nil {
+		t.Fatal(err)
+	}
+	p3, _ := r.core.LoadProbe(ctx)
+	if p3 == nil || p3.Servers[0].Instances[1].Reachable || p3.Servers[0].Instances[1].AutoPrewarm != nil {
+		t.Errorf("an unreadable instance: %+v", p3)
+	}
+}
+
+// A keeper with no policy still stores the probe: the automatic prewarm is shown whether or not a table is warmed.
+func TestTheProbeIsStoredWithoutAnyPolicy(t *testing.T) {
+	core, _ := pgCore(t)
+	switchOn(t, core, keeperOnDoc)
+	w := newKeeperWorld()
+	now := w.start.Add(time.Hour)
+	eng := &warmup.KeeperEngine{Core: core, Inspect: w, Now: func() time.Time { return now }}
+	s, _ := core.Reader.Read(context.Background())
+	if err := eng.Tick(context.Background(), 1, s); err != nil {
+		t.Fatal(err)
+	}
+	if p, _ := core.LoadProbe(context.Background()); p == nil || !p.ObservedAt.Equal(now) {
+		t.Errorf("probe %+v", p)
 	}
 }

@@ -19,12 +19,13 @@ type WarmupServer interface {
 	Stop(req wire.WarmStopRequest)
 	Install(ctx context.Context, req wire.WarmInstallRequest) wire.WarmInstallResponse
 	MemoryStage(ctx context.Context, req wire.MemoryStageRequest) (wire.MemoryStageResponse, error)
+	StopAutoPrewarm(ctx context.Context, req wire.AutoPrewarmStopRequest) wire.AutoPrewarmStopResponse
 }
 
 // handleWarmupCall answers POST /warmup/inspect, /warmup/slice and /warmup/stop (all leader-only, see internalapi.Calls).
 func (r *Receiver) handleWarmupCall(ctx context.Context, key string, body []byte) (any, bool, error) {
 	switch key {
-	case "POST /warmup/inspect", "POST /warmup/slice", "POST /warmup/stop", "POST /warmup/install", "POST /memory/stage":
+	case "POST /warmup/inspect", "POST /warmup/slice", "POST /warmup/stop", "POST /warmup/install", "POST /memory/stage", "POST /warmup/autoprewarm/stop":
 	default:
 		return nil, false, nil
 	}
@@ -51,6 +52,12 @@ func (r *Receiver) handleWarmupCall(ctx context.Context, key string, body []byte
 			return nil, true, err
 		}
 		return w.Install(ctx, req), true, nil
+	case "POST /warmup/autoprewarm/stop":
+		req, err := decode[wire.AutoPrewarmStopRequest](body)
+		if err != nil {
+			return nil, true, err
+		}
+		return w.StopAutoPrewarm(ctx, req), true, nil
 	case "POST /memory/stage":
 		req, err := decode[wire.MemoryStageRequest](body)
 		if err != nil {
@@ -101,5 +108,12 @@ func (m *Manager) WarmInstall(ctx context.Context, server string, req wire.WarmI
 func (m *Manager) MemoryStage(ctx context.Context, server string, req wire.MemoryStageRequest) (wire.MemoryStageResponse, error) {
 	var out wire.MemoryStageResponse
 	err := m.do(ctx, server, "POST", "/memory/stage", req, &out)
+	return out, err
+}
+
+// WarmStopAutoPrewarm asks a server to end the load of the automatic prewarm of its instances.
+func (m *Manager) WarmStopAutoPrewarm(ctx context.Context, server string, req wire.AutoPrewarmStopRequest) (wire.AutoPrewarmStopResponse, error) {
+	var out wire.AutoPrewarmStopResponse
+	err := m.do(ctx, server, "POST", "/warmup/autoprewarm/stop", req, &out)
 	return out, err
 }

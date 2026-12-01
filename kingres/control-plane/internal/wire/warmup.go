@@ -106,6 +106,28 @@ type WarmInstanceInspect struct {
 	PostmasterStart string `json:"postmasterStart,omitempty"`
 	// AutoprewarmRunning says that an autoprewarm backend runs on the instance now (the light probe).
 	AutoprewarmRunning bool `json:"autoprewarmRunning,omitempty"`
+	// AutoPrewarm is the light probe of the automatic prewarm of the instance (set only with Probe).
+	AutoPrewarm *WarmAutoPrewarm `json:"autoPrewarm,omitempty"`
+}
+
+// WarmAutoPrewarm is what the light probe reads of the automatic prewarm of one instance (design section 14): the library in the preload list, the
+// worker of the load, the leader (never expected in pg_stat_activity, trial T-A5), the two settings and max_worker_processes.
+type WarmAutoPrewarm struct {
+	// Loaded says that pg_prewarm is in shared_preload_libraries of the instance.
+	Loaded bool `json:"loaded"`
+	// Worker is true when a backend of type "autoprewarm worker" exists (a load runs); Database is the database it loads.
+	Worker   bool   `json:"worker"`
+	Database string `json:"database,omitempty"`
+	// Leader is true when a backend of type "autoprewarm leader" is visible in pg_stat_activity (it is not, on 18 and 19; the field records the fact).
+	Leader bool `json:"leader"`
+	// Enabled is pg_prewarm.autoprewarm and IntervalSeconds pg_prewarm.autoprewarm_interval; nil when the setting does not exist.
+	Enabled            *bool `json:"enabled,omitempty"`
+	IntervalSeconds    *int  `json:"intervalSeconds,omitempty"`
+	MaxWorkerProcesses *int  `json:"maxWorkerProcesses,omitempty"`
+	// RestartPending is the pending_restart flag of one of the two settings.
+	RestartPending bool `json:"restartPending,omitempty"`
+	// PreloadLibraries is shared_preload_libraries as a list (the leader computes the worker slots the list needs from it).
+	PreloadLibraries []string `json:"preloadLibraries,omitempty"`
 }
 
 // WarmInspectResponse is the answer of POST /warmup/inspect.
@@ -218,4 +240,26 @@ type WarmInstallResponse struct {
 	Code       string          `json:"code,omitempty"`
 	Reason     string          `json:"reason,omitempty"`
 	InstanceID int             `json:"instanceId,omitempty"`
+}
+
+// AutoPrewarmStopRequest is POST /warmup/autoprewarm/stop (design section 14, M25 and M30): the instances of this server whose load is to be ended
+// (empty: all). The leader checked the switches and the part before it called.
+type AutoPrewarmStopRequest struct {
+	InstanceIDs []int `json:"instanceIds,omitempty"`
+	// WaitSeconds is autoPrewarm.stopWaitSeconds.
+	WaitSeconds int `json:"waitSeconds"`
+}
+
+// AutoPrewarmStopLine is the outcome for one instance: stopped, noLoadRunning, notLoaded, unreachable or failed with Reason.
+type AutoPrewarmStopLine struct {
+	InstanceID     int    `json:"instanceId"`
+	Outcome        string `json:"outcome"`
+	WorkersEnded   int    `json:"workersEnded"`
+	LeaderSignaled bool   `json:"leaderSignalled"`
+	Reason         string `json:"reason,omitempty"`
+}
+
+// AutoPrewarmStopResponse is the answer of POST /warmup/autoprewarm/stop.
+type AutoPrewarmStopResponse struct {
+	Instances []AutoPrewarmStopLine `json:"instances"`
 }

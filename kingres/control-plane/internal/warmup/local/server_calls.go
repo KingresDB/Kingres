@@ -265,7 +265,7 @@ func (s *Server) readLoss(ctx context.Context, q Querier, ref InstanceRef, req w
 	st.LossDue = bl.Due(p.PolicyID, sum, st.ExpectedBytes/blockSize, req.LossPercent)
 }
 
-// probe is the light probe of the keeper's tick: the start time of the postmaster, the state of recovery and whether an autoprewarm backend runs.
+// probe is the light probe of the keeper's tick: the start time of the postmaster, the state of recovery and whether an autoprewarm worker runs, with the library, the settings and the leader (readAutoPrewarm).
 func (s *Server) probe(ctx context.Context, ref InstanceRef, req wire.WarmInspectRequest, res *wire.WarmInstanceInspect, timeout, lock time.Duration) {
 	db := req.ReadingDatabase
 	if db == "" {
@@ -290,5 +290,5 @@ func (s *Server) probe(ctx context.Context, ref InstanceRef, req wire.WarmInspec
 	} else {
 		_ = c.QueryRow(ctx, `SELECT pg_catalog.pg_is_in_recovery()`).Scan(&res.InRecovery)
 	}
-	_ = c.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_stat_activity WHERE backend_type OPERATOR(pg_catalog.~~) 'autoprewarm%')`).Scan(&res.AutoprewarmRunning)
+	s.readAutoPrewarm(ctx, c, res)
 }

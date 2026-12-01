@@ -63,6 +63,8 @@ func (s *Server) warmupHandlers() map[string]handlerFunc {
 		"applyMemoryAdvice":       s.applyMemoryAdvice,
 		"revertStagedMemory":      s.revertStagedMemory,
 		"calculateMemory":         s.calculateMemory,
+		"getAutoPrewarm":          s.getAutoPrewarm,
+		"stopAutoPrewarm":         s.stopAutoPrewarm,
 	}
 	return m
 }

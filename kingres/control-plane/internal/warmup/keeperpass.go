@@ -178,7 +178,7 @@ func (k *KeeperEngine) CloseAlerts(ctx context.Context) {
 
 // Job is the scheduler job of the keeper; every is the default of keeper.probeSeconds (the scheduler fixes it when a loop starts).
 func (k *KeeperEngine) Job(r *Reader, every time.Duration, reconcile func(context.Context)) scheduler.Job {
-	return KeeperJob(r, every, reconcile, k.Tick)
+	return KeeperJob(r, every, reconcile, k.Tick, k.ProbeOnly)
 }
 
 func (k *KeeperEngine) inspectServers(ctx context.Context, req wire.WarmInspectRequest) ([]ServerInspect, map[string]bool) {
@@ -237,7 +237,8 @@ func (k *KeeperEngine) Tick(ctx context.Context, _ scheduler.Term, s Settings) e
 	k.publishStates(ts, obs)
 	k.sweepAlerts(ctx, ts, obs)
 	if len(ts) == 0 {
-		return nil
+		// No policy to look at: the light probe still runs, because the state of the automatic prewarm is shown from it.
+		return k.ProbeOnly(ctx, 0, s)
 	}
 	probes := k.probeAll(ctx, s, ts, now)
 	runs, err := k.Core.RunInstances(ctx)
@@ -407,7 +408,11 @@ func (k *KeeperEngine) probeAll(ctx context.Context, s Settings, ts []target, no
 		req.LossPercent = s.Keeper.LossTriggerPercent
 		req.MaxRelations = s.Limits.MaxRelationsPerPolicy
 	}
-	servers, _ := k.inspectServers(ctx, req)
+	servers, down := k.inspectServers(ctx, req)
+	// The probe is also what getAutoPrewarm shows: it is stored at every tick of the keeper (a failed store is logged, the tick goes on).
+	if err := k.Core.StoreProbe(ctx, BuildProbe(servers, down, now)); err != nil {
+		k.log("warm-up: the light probe could not be stored", "error", err)
+	}
 	var out []probeResult
 	newLoss := map[Key]bool{}
 	for _, sv := range servers {

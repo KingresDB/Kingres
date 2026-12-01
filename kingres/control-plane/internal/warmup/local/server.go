@@ -45,6 +45,11 @@ type Server struct {
 	MaxRelations int
 	// Memory gives the memory facts and the staged records of the instances (nil: this server cannot say or stage memory).
 	Memory MemoryHost
+	// DataDir gives the data directory of an instance (the stop of the automatic prewarm reads postmaster.pid there); nil: the stop fails with that reason.
+	DataDir func(id int) (string, error)
+	// Procs is the operating-system side of the stop (nil: the real one); Sleep replaces time.Sleep in the tests.
+	Procs ProcTable
+	Sleep func(time.Duration)
 
 	mu       sync.Mutex
 	sessions map[int]*Sessions

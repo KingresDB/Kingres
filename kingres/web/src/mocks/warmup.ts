@@ -23,6 +23,8 @@ export interface WarmupState {
   nextPolicyId: number
   nextRunId: number
   overrides: S['ServerWarmupSettings'][]
+  /** The load of the automatic prewarm that runs now, as `serverId/instanceId`, with the database it loads (the mock has the library in every list). */
+  loading: Record<string, string>
 }
 
 function defaults(): Settings {
@@ -90,6 +92,8 @@ export function createWarmupState(): WarmupState {
     nextPolicyId: 1,
     nextRunId: 1,
     overrides: [],
+    // The first server loads its list after a start, so that the page has a load to show and to stop.
+    loading: { '10.0.0.11/1': 'shop' },
   }
 }
 
@@ -483,20 +487,73 @@ export function warmupHandlers(): Partial<Record<OperationId, Handler>> {
       throw problem('nothing_staged', 'Nothing is staged.')
     },
     getAutoPrewarm: (c) => {
-      need(c.s, 'autoPrewarm')
-      return ok({ libraryInList: false, observedAt: null, servers: [] })
+      const w = need(c.s, 'autoPrewarm')
+      const servers = c.s.servers.map((sv) => ({
+        serverId: sv.id,
+        loaded: true,
+        workerSlotsNeeded: 10,
+        workerSlotsAvailable: 16,
+        autoprewarm: true,
+        autoprewarmIntervalSeconds: 300,
+        restartPending: false,
+        instances: [1].map((instanceId) => {
+          const database = w.loading[`${sv.id}/${instanceId}`] ?? null
+          return {
+            instanceId,
+            state: database === null ? ('idle' as const) : ('loading' as const),
+            database,
+          }
+        }),
+      }))
+      return ok({
+        libraryInList: servers.length > 0,
+        observedAt: new Date().toISOString(),
+        servers,
+      })
     },
     stopAutoPrewarm: (c) => {
-      need(c.s, 'autoPrewarm')
-      const b = (c.body ?? {}) as { reason?: string; confirm?: boolean }
+      const w = need(c.s, 'autoPrewarm')
+      const b = (c.body ?? {}) as {
+        reason?: string
+        confirm?: boolean
+        instances?: { serverId: string; instanceId: number }[] | null
+      }
       if (!b.reason || b.confirm !== true)
         throw validationFailed([
           { field: '/confirm', message: 'must be true, with a reason', code: 'required' },
         ])
-      throw problem(
-        'autoprewarm_not_available',
-        'The library is not in the preload list of any instance.',
-      )
+      const wanted = b.instances ?? c.s.servers.map((sv) => ({ serverId: sv.id, instanceId: 1 }))
+      for (const t of wanted) {
+        if (!c.s.servers.some((sv) => sv.id === t.serverId))
+          throw validationFailed([
+            {
+              field: '/instances',
+              message: 'names a server that is not in the cluster',
+              code: 'unknown',
+            },
+          ])
+      }
+      const items = wanted.map((t) => {
+        const key = `${t.serverId}/${t.instanceId}`
+        const running = key in w.loading
+        delete w.loading[key]
+        return running
+          ? {
+              serverId: t.serverId,
+              instanceId: t.instanceId,
+              outcome: 'stopped' as const,
+              workersEnded: 1,
+              reason: null,
+            }
+          : {
+              serverId: t.serverId,
+              instanceId: t.instanceId,
+              outcome: 'noLoadRunning' as const,
+              workersEnded: 0,
+              reason: null,
+            }
+      })
+      return ok({ items })
     },
     getHostReport: (c) => {
       need(c.s, null)

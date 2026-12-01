@@ -21,6 +21,7 @@ type keeperEnv struct {
 	r      *warmup.Reader
 	sched  *scheduler.Scheduler
 	passes atomic.Int64
+	probes atomic.Int64
 	terms  atomic.Int64
 	leader atomic.Value // string
 	cancel context.CancelFunc
@@ -43,6 +44,9 @@ func newKeeperEnv(t *testing.T) *keeperEnv {
 	e.sched = s
 	job := warmup.KeeperJob(e.r, 5*time.Millisecond, e.sched.Reconcile, func(context.Context, scheduler.Term, warmup.Settings) error {
 		e.passes.Add(1)
+		return nil
+	}, func(context.Context, scheduler.Term, warmup.Settings) error {
+		e.probes.Add(1)
 		return nil
 	})
 	if err := s.Add(job); err != nil {
@@ -195,5 +199,44 @@ func TestPauseHoldsThePassesNotTheLoop(t *testing.T) {
 	time.Sleep(80 * time.Millisecond)
 	if e.passes.Load() != n || len(e.running()) != 1 {
 		t.Errorf("paused: passes %d then %d, running %v", n, e.passes.Load(), e.running())
+	}
+}
+
+const prewarmOnly = `{"enabled": true, "keeper": {"enabled": false}, "autoPrewarm": {"enabled": true}}`
+
+// Step 11: the job of the keeper also runs while only the part autoPrewarm is on, and then it runs the light probe, never a pass of the keeper;
+// with both parts on it runs the passes (which probe themselves); with neither on it is dormant; the master switch is above both.
+func TestTheJobRunsTheProbeAloneWhenOnlyTheAutoPrewarmIsOn(t *testing.T) {
+	e := newKeeperEnv(t)
+	e.start()
+	defer e.stop(t)
+	eventually(t, "a term", func() bool { _, ok := e.sched.Term(); return ok })
+	e.set(t, prewarmOnly)
+	e.sched.Reconcile(context.Background())
+	eventually(t, "the probe runs", func() bool { return e.probes.Load() > 2 })
+	if e.passes.Load() != 0 || !slices.Equal(e.running(), []string{warmup.KeeperJobName}) {
+		t.Fatalf("passes %d, running %v: a keeper pass ran with the keeper part off", e.passes.Load(), e.running())
+	}
+	// Both on: the passes take over and the probe alone stops.
+	e.set(t, `{"enabled": true, "keeper": {"enabled": true}, "autoPrewarm": {"enabled": true}}`)
+	e.sched.Reconcile(context.Background())
+	eventually(t, "passes", func() bool { return e.passes.Load() > 2 })
+	time.Sleep(30 * time.Millisecond)
+	n := e.probes.Load()
+	time.Sleep(60 * time.Millisecond)
+	if e.probes.Load() > n+1 {
+		t.Errorf("the probe alone ran beside the passes: %d then %d", n, e.probes.Load())
+	}
+	// The master switch off: dormant at once.
+	e.set(t, `{"enabled": false, "keeper": {"enabled": true}, "autoPrewarm": {"enabled": true}}`)
+	e.sched.Reconcile(context.Background())
+	if len(e.running()) != 0 {
+		t.Errorf("the loop runs with the master switch off: %v", e.running())
+	}
+	// Neither part: dormant.
+	e.set(t, `{"enabled": true, "keeper": {"enabled": false}, "autoPrewarm": {"enabled": false}}`)
+	e.sched.Reconcile(context.Background())
+	if len(e.running()) != 0 {
+		t.Errorf("the loop runs with both parts off: %v", e.running())
 	}
 }

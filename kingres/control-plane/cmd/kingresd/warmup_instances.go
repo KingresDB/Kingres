@@ -85,6 +85,14 @@ func (w warmupInstaller) Stop(ctx context.Context, server string, req wire.WarmS
 	return w.members.WarmStop(ctx, server, req)
 }
 
+// StopAutoPrewarm ends the load of the automatic prewarm on this server directly and on another one over the internal API.
+func (w warmupInstaller) StopAutoPrewarm(ctx context.Context, server string, req wire.AutoPrewarmStopRequest) (wire.AutoPrewarmStopResponse, error) {
+	if server == w.self {
+		return w.local.StopAutoPrewarm(ctx, req), nil
+	}
+	return w.members.WarmStopAutoPrewarm(ctx, server, req)
+}
+
 // warmupMemory gives the server side of Warm-up the managed settings, the staged records and the memory of the machine.
 type warmupMemory struct{ svc *cluster.Service }
 
