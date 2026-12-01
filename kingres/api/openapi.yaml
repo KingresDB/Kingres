@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: KingresDB Management API
-  version: 0.37.0
+  version: 0.40.0
   summary: REST API of the KingresDB management panel, CLI and manager.
   description: |
     The single REST API served by `kingresd` on every KingresDB server. The web panel
@@ -99,6 +99,8 @@ tags:
     description: Export a table to a CSV file and import a CSV file into a table (0.19.0). Files are staged on the manager leader, encrypted at rest and kept for a limited time; every operation needs `kingres_admin` and the cluster setting `dataTransfer.enabled`.
   - name: Extensions
     description: Third-party PostgreSQL extensions and the preload list (0.35.0, phase 15). The reviewed registry, the switches of a database, its feature set, and the tasks that install, update and remove an extension on every server or change the cluster-wide `shared_preload_libraries`.
+  - name: Warm-up
+    description: Keep chosen tables in memory by warming them, the memory advice and the memory profiles, the automatic prewarm and the WAL on its own device (0.40.0, phase 20; a placeholder number). Everything is off until an administrator switches it on; every part has its own switch.
 paths:
   /healthz:
     get:
@@ -3457,6 +3459,771 @@ paths:
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
         '409': { $ref: '#/components/responses/Conflict' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /warmup:
+    get:
+      operationId: getWarmup
+      summary: Get the state of Warm-up
+      description: |
+        Added in 0.40.0 (placeholder number, phase 20). Works while Warm-up is off: it answers `enabled: false`, the switches of the parts and the operations of the phase that were started before and are not finished (WAL moves, memory applies, staged memory); nothing is read from a server (the unfinished operations come from the system database, so that the page can show them while the feature is off).
+      tags: [Warm-up]
+      x-required-role: kingres_readonly
+      responses:
+        '200':
+          description: The switches and the unfinished operations of the phase.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WarmupOverview' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /warmup/settings:
+    get:
+      operationId: getWarmupSettings
+      summary: Get the settings of Warm-up
+      description: |
+        Added in 0.40.0 (placeholder number, phase 20). The document `warmup` of the cluster settings with the per-server overrides. Every part is off in a new cluster and in a cluster upgraded from 0.2.x; a missing document reads as off. Every default is provisional until the measurements of the phase.
+      tags: [Warm-up]
+      x-required-role: kingres_readonly
+      responses:
+        '200':
+          description: The settings document.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WarmupSettings' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+    patch:
+      operationId: updateWarmupSettings
+      summary: Change the settings of Warm-up
+      description: |
+        Added in 0.40.0 (placeholder number, phase 20). The only way to switch the feature or one of its parts on. Partial: nested objects merge, a member that is absent is not changed. 400 `validation_failed` with the JSON pointer of the member that is out of its range; 422 `warmup_setting_conflict` when members disagree (`limits.chunkStatementTimeoutMs` below `limits.chunkTargetMillis`); 409 `revision_conflict` when `generation` is sent and is not the stored one. A value outside the tested range is accepted and listed in `warnings` of the answer. Switching a part or the master switch off cancels the runs that only read, stops the passes of the keeper of that part, closes the open alerts of that part and reconciles the scheduler; it does not touch a submitted `memory.apply` or `wal.move`, which are brought to their end. Switching on stores the switch and starts nothing by itself. Every write raises `generation`. Audited as `updateWarmupSettings`.
+      tags: [Warm-up]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/WarmupSettingsUpdate' }
+      responses:
+        '200':
+          description: The settings after the change.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WarmupSettings' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /warmup/pause-all:
+    post:
+      operationId: pauseAllWarming
+      summary: Stop all warming for a time
+      description: |
+        Added in 0.40.0 (placeholder number, phase 20). Stops every read of the feature at its next slice (the keeper's passes and every run) for `minutes` (at most `limits.maxPauseMinutes`) and nothing else: the page, the figures, the alerts and an unfinished WAL move or memory apply stay visible and reachable. `minutes: 0` ends the pause. It is the operator's "stop reading now", which the master switch is not. 409 `warmup_disabled` while Warm-up is off.
+      tags: [Warm-up]
+      x-required-role: kingres_ops
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PauseAllWarmingRequest' }
+      responses:
+        '200':
+          description: The overview with `pausedUntil` set.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WarmupOverview' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /warmup/servers/{serverId}/settings:
+    parameters:
+      - $ref: '#/components/parameters/ServerId'
+    put:
+      operationId: setServerWarmupSettings
+      summary: Set the Warm-up overrides of a server
+      description: |
+        Added in 0.40.0 (placeholder number, phase 20). Replaces the per-server overrides: `budgetPercent` (5..90), `readLimitMegabytesPerSecond` (1..1024) and `memoryCeilingPercent` (10..60, the memory ceiling of the server). `null` removes an override. 404 `not_found` for an unknown server; 409 `warmup_disabled` while Warm-up is off.
+      tags: [Warm-up]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ServerWarmupSettingsRequest' }
+      responses:
+        '200':
+          description: The overrides after the change.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ServerWarmupSettings' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /warmup/report:
+    get:
+      operationId: getWarmupReport
+      summary: Get the last size and memory report
+      description: |
+        Added in 0.40.0 (placeholder number, phase 20). The last stored report per server and per instance with its time; a GET never reads a server. 409 `warmup_disabled` (part `manual`).
+      tags: [Warm-up]
+      x-required-role: kingres_readonly
+      responses:
+        '200':
+          description: The last stored report.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WarmupReport' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+    post:
+      operationId: refreshWarmupReport
+      summary: Read the servers and make a new report
+      description: |
+        Added in 0.40.0 (placeholder number, phase 20). Reads the servers now, with an exact reading of the buffers when `exact` is true (default false). Single flight (a second request while one runs gets its result); bounded by `timeoutSeconds` (default 30, at most 120) and by the session cap of an instance (503 `warmup_busy` with `Retry-After`). An unreachable server is listed with `reachable: false`. Part `manual`; 409 `warmup_disabled` otherwise.
+      tags: [Warm-up]
+      x-required-role: kingres_ops
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/WarmupReportRequest' }
+      responses:
+        '200':
+          description: The new report.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WarmupReport' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /warmup/databases:
+    get:
+      operationId: listWarmupDatabases
+      summary: List the databases and their Warm-up switch
+      description: |
+        Added in 0.40.0 (placeholder number, phase 20). Per database: the switch, its state (`installing`, `on`, `off`, `failed` with the reason) and what was installed: per instance the extension, its schema and version, and whether this switch created it. Read from the system database; no server is read.
+      tags: [Warm-up]
+      x-required-role: kingres_readonly
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: A page of databases.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WarmupDatabasePage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /warmup/databases/{databaseName}:
+    parameters:
+      - $ref: '#/components/parameters/DatabaseName'
+    put:
+      operationId: setWarmupDatabase
+      summary: Switch Warm-up on or off for a database
+      description: |
+        Added in 0.40.0 (placeholder number, phase 20). Body `{enabled}`. `true` starts the task `warmup.install` (subject `warmup`, id `database:<name>`), which installs the extensions `pg_prewarm` and `pg_buffercache` on every node where they are missing (automatic: the switch is the administrator's consent) and switches the database on only when every node succeeded; otherwise it undoes what it created and the database stays off. 409 `extension_untrusted` (an existing installation fails the trust check and is not taken over), 409 `operation_in_progress` (an extension task of the database runs), 409 `warmup_disabled`. `false` answers 200: the database is off for the phase and nothing is removed; it stays reachable while the feature is off.
+      tags: [Warm-up]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/WarmupDatabaseRequest' }
+      responses:
+        '200':
+          description: The database is switched off (nothing is removed).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WarmupDatabase' }
+        '202': { $ref: '#/components/responses/AcceptedTask' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /warmup/tables:
+    get:
+      operationId: listWarmTables
+      summary: List the warm tables
+      description: |
+        Added in 0.40.0 (placeholder number, phase 20). All policies with their state per instance. 409 `warmup_disabled` (part `keeper`).
+      tags: [Warm-up]
+      x-required-role: kingres_readonly
+      parameters:
+        - name: database
+          in: query
+          description: Only the policies of this database.
+          schema: { type: string, maxLength: 255 }
+        - name: state
+          in: query
+          description: Only the policies whose worst instance state is this one.
+          schema: { $ref: '#/components/schemas/WarmInstanceStateName' }
+        - name: binding
+          in: query
+          description: Only the policies whose binding is in this state.
+          schema: { $ref: '#/components/schemas/WarmBindingState' }
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: A page of policies with their state per instance.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WarmTablePage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/warm-policy:
+    parameters:
+      - $ref: '#/components/parameters/DatabaseName'
+      - $ref: '#/components/parameters/SchemaName'
+      - $ref: '#/components/parameters/TableName'
+    get:
+      operationId: getWarmPolicy
+      summary: Get the warm policy of a table
+      description: |
+        Added in 0.40.0 (placeholder number, phase 20). 404 `not_found` when the table has no policy, and the same code when the table does not exist (the `detail` says which). 409 `warmup_disabled` (part `keeper`).
+      tags: [Warm-up]
+      x-required-role: kingres_readonly
+      responses:
+        '200':
+          description: The policy.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WarmPolicy' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+    put:
+      operationId: putWarmPolicy
+      summary: Mark a table warm
+      description: |
+        Added in 0.40.0 (placeholder number, phase 20). Creates or replaces the policy of a table; `revision` in the body for a replace. 409 `revision_conflict`; 409 `warm_budget_exceeded` with `instances` (the figures) when the policy does not fit the budget; 409 `table_not_warmable` (a view, a foreign table, a temporary table, an unlogged table, a table of a system schema, a partition on its own, an access method other than heap and columnar); 409 `newest_not_supported` (the table is not range-partitioned on one column); 409 `warmup_database_off` (Warm-up is not switched on for the database); 404 `not_found`; 409 `warmup_disabled` (part `keeper`). The policy is a row of the system database; nothing is created in the user's database. Audited as `putWarmPolicy`.
+      tags: [Warm-up]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/WarmPolicyRequest' }
+      responses:
+        '200':
+          description: The policy as stored.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WarmPolicy' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+    delete:
+      operationId: deleteWarmPolicy
+      summary: Remove the warm policy of a table
+      description: |
+        Added in 0.40.0 (placeholder number, phase 20). 404 `not_found` when the table has no policy; 409 `warmup_disabled` (part `keeper`).
+      tags: [Warm-up]
+      x-required-role: kingres_admin
+      responses:
+        '204': { description: Removed. Nothing is evicted. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/warm-policy/preview:
+    parameters:
+      - $ref: '#/components/parameters/DatabaseName'
+      - $ref: '#/components/parameters/SchemaName'
+      - $ref: '#/components/parameters/TableName'
+    post:
+      operationId: previewWarmPolicy
+      summary: Preview the size of a warm policy
+      description: |
+        Added in 0.40.0 (placeholder number, phase 20). The relations (counts) and their sizes per instance, the budget check and the room the budget leaves; writes nothing. It reads the servers (no exact reading), single flight per table, under the session cap (503 `warmup_busy`). It needs `kingres_admin` because it makes every server work and only an administrator can save a policy. 409 `warmup_disabled` (part `keeper`).
+      tags: [Warm-up]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/WarmPolicyRequest' }
+      responses:
+        '200':
+          description: The sizes and the budget check.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WarmPolicyPreview' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/warm-policy/adopt:
+    parameters:
+      - $ref: '#/components/parameters/DatabaseName'
+      - $ref: '#/components/parameters/SchemaName'
+      - $ref: '#/components/parameters/TableName'
+    post:
+      operationId: adoptWarmPolicy
+      summary: Adopt the table now at the name
+      description: |
+        Added in 0.40.0 (placeholder number, phase 20). Re-binds a policy in state `tableChanged` to the table now at the name; nothing is adopted automatically. The body carries the identity of the table that the page showed; 409 `adopt_stale` when the table at the name has another identity now. The same acceptance as `putWarmPolicy` runs on that table. 409 `policy_binding_ok` when there is nothing to adopt, 409 `table_not_found` for a policy in state `tableMissing`, 404 `not_found`, 409 `warmup_disabled`. Audited with the old and the new identity.
+      tags: [Warm-up]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AdoptWarmPolicyRequest' }
+      responses:
+        '200':
+          description: The policy, bound to the table now at the name.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WarmPolicy' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /warmup/runs:
+    post:
+      operationId: startWarmupRun
+      summary: Warm tables now
+      description: |
+        Added in 0.40.0 (placeholder number, phase 20). Starts the task `memory.run` (subject `warmup`, id `run`): the chosen tables are read into the buffers of every instance, in order of priority, within the budget. 409 `warmup_run_in_progress` (the `detail` names it), 409 `warmup_no_target`, 409 `warmup_database_off`, 409 `extension_missing`, 409 `extension_untrusted`, 409 `warm_budget_exceeded`, 409 `warmup_disabled` (part `manual`).
+      tags: [Warm-up]
+      x-required-role: kingres_ops
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/WarmupRunRequest' }
+      responses:
+        '202': { $ref: '#/components/responses/AcceptedTask' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+    get:
+      operationId: listWarmupRuns
+      summary: List the warm-up runs
+      description: |
+        Added in 0.40.0 (placeholder number, phase 20). Newest first. The relations of a listed run are empty; read the run for them.
+      tags: [Warm-up]
+      x-required-role: kingres_readonly
+      parameters:
+        - name: state
+          in: query
+          description: Only the runs in this state.
+          schema: { type: string, enum: [pending, running, paused, succeeded, partial, failed, canceled] }
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: A page of runs, newest first.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WarmupRunPage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /warmup/runs/{runId}:
+    parameters:
+      - name: runId
+        in: path
+        required: true
+        description: Identifier of a warm-up run (a positive integer).
+        schema: { type: integer, format: int64, minimum: 1 }
+    get:
+      operationId: getWarmupRun
+      summary: Get a warm-up run
+      description: |
+        Added in 0.40.0 (placeholder number, phase 20). With the items per instance and the first relations of the run (at most 2000). 404 `not_found`.
+      tags: [Warm-up]
+      x-required-role: kingres_readonly
+      responses:
+        '200':
+          description: The run with its items and its first relations.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WarmupRun' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /warmup/runs/{runId}/pause:
+    parameters:
+      - name: runId
+        in: path
+        required: true
+        description: Identifier of a warm-up run (a positive integer).
+        schema: { type: integer, format: int64, minimum: 1 }
+    post:
+      operationId: pauseWarmupRun
+      summary: Pause a warm-up run
+      description: |
+        Added in 0.40.0 (placeholder number, phase 20). Sets `paused`: every instance waits at its next slice; the run ends canceled after `limits.maxPauseMinutes`. 409 `warmup_run_finished`, 409 `warmup_disabled`, 404 `not_found`.
+      tags: [Warm-up]
+      x-required-role: kingres_ops
+      responses:
+        '200':
+          description: The run, paused.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WarmupRun' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /warmup/runs/{runId}/resume:
+    parameters:
+      - name: runId
+        in: path
+        required: true
+        description: Identifier of a warm-up run (a positive integer).
+        schema: { type: integer, format: int64, minimum: 1 }
+    post:
+      operationId: resumeWarmupRun
+      summary: Resume a warm-up run
+      description: |
+        Added in 0.40.0 (placeholder number, phase 20). Clears `paused`. For a run whose task paused itself after the poll loop of the task engine claimed it (`pauseReason: claimedByLoop`) it resumes the task and runs it in a goroutine of the handler, and resumes it again up to three times if the loop takes it once more. 409 `warmup_run_finished`, 409 `warmup_disabled`, 404 `not_found`. A run is ended with `cancelTask`.
+      tags: [Warm-up]
+      x-required-role: kingres_ops
+      responses:
+        '200':
+          description: The run, resumed.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WarmupRun' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /warmup/advice:
+    post:
+      operationId: computeMemoryAdvice
+      summary: Compute the memory advice
+      description: |
+        Added in 0.40.0 (placeholder number, phase 20). A read: it asks every server and changes nothing. Single flight, under the session cap (503 `warmup_busy`). `reset` proposes the removal of the instance shares and keeps the quota. Part `advice`; 409 `warmup_disabled` otherwise.
+      tags: [Warm-up]
+      x-required-role: kingres_ops
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MemoryAdviceRequest' }
+      responses:
+        '200':
+          description: The advice per server.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MemoryAdvice' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /warmup/memory/calculate:
+    post:
+      operationId: calculateMemory
+      summary: Calculate the memory of the servers
+      description: |
+        Added in 0.40.0 (placeholder number, phase 20). The memory calculator: per server and instance what is taken, what the backends may take, the reserve and what is left, against the ceiling and the physical memory, and what would be refused and why. It works from the figures already collected (the last report); nothing is read from a server and nothing is written, so it is reachable while the feature is off. `fresh: true` first refreshes the report (it opens sessions), so it needs `kingres_ops` and the parts `enabled` and `manual` (409 `warmup_disabled` otherwise; 503 `warmup_busy` under the cap).
+      tags: [Warm-up]
+      x-required-role: kingres_readonly
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MemoryCalculationRequest' }
+      responses:
+        '200':
+          description: The figures per server and instance.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MemoryCalculation' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /warmup/advice/apply:
+    post:
+      operationId: applyMemoryAdvice
+      summary: Stage the memory advice
+      description: |
+        Added in 0.40.0 (placeholder number, phase 20). Starts the task `memory.apply` (subject `memory`, id `apply`), which stages the values after the memory calculator accepted them for every server concerned: nothing in a running instance changes and nothing is reloaded; the values are taken up at the next restart that an administrator starts. 409 `memory_lowering_not_acknowledged`, 409 `memory_ceiling_exceeded`, 409 `memory_overcommitted`, 409 `advice_stale`, 409 `advice_cannot_fit`, 409 `memory_override_present`, 409 `warmup_disabled` (part `advice`). 422 with a field error of code `exceeds_memory` per server before anything is written.
+      tags: [Warm-up]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ApplyMemoryAdviceRequest' }
+      responses:
+        '202': { $ref: '#/components/responses/AcceptedTask' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /warmup/memory/revert:
+    post:
+      operationId: revertStagedMemory
+      summary: Take back staged memory settings
+      description: |
+        Added in 0.40.0 (placeholder number, phase 20). Starts the task `memory.apply` in its revert mode: removes the staged record of each instance, so the instance keeps the values it runs. It does not pass the calculator and stays reachable while Warm-up is off. 409 `nothing_staged`.
+      tags: [Warm-up]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RevertStagedMemoryRequest' }
+      responses:
+        '202': { $ref: '#/components/responses/AcceptedTask' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /warmup/autoprewarm:
+    get:
+      operationId: getAutoPrewarm
+      summary: Get the state of the automatic prewarm
+      description: |
+        Added in 0.40.0 (placeholder number, phase 20). Whether the library `pg_prewarm` is in the preload list and loaded per server, the worker slots needed and available, the two settings and their values, `restartPending`, and per instance the state of the load (`loading` or `idle`). From what the last light probe stored, with its time; no server is read. Part `autoPrewarm`; 409 `warmup_disabled` otherwise.
+      tags: [Warm-up]
+      x-required-role: kingres_readonly
+      responses:
+        '200':
+          description: The state per server and instance.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AutoPrewarmState' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /warmup/autoprewarm/stop:
+    post:
+      operationId: stopAutoPrewarm
+      summary: Stop the automatic prewarm while it loads
+      description: |
+        Added in 0.40.0 (placeholder number, phase 20). A short, synchronous, idempotent action, not a task: the leader asks the servers to end the autoprewarm leader and its workers of the instances named (all when `instances` is null). The result has one line per instance: `stopped`, `noLoadRunning`, `notLoaded`, `unreachable` or `failed` with the reason. 400 `validation_failed` (no reason, or `confirm` is not true), 409 `autoprewarm_not_available`, 409 `warmup_disabled` (part `autoPrewarm`; no exception while Warm-up is off). A change of the leader during the call fails it with 503; repeating it is safe. Audited as `stopAutoPrewarm`.
+      tags: [Warm-up]
+      x-required-role: kingres_ops
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/StopAutoPrewarmRequest' }
+      responses:
+        '200':
+          description: One line per instance.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AutoPrewarmStopResult' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /warmup/hosts:
+    get:
+      operationId: getHostReport
+      summary: Get the host memory report
+      description: |
+        Added in 0.40.0 (placeholder number, phase 20). Per server: huge pages and the memory settings of the host. The stored report; no server is read. 409 `warmup_disabled`.
+      tags: [Warm-up]
+      x-required-role: kingres_readonly
+      responses:
+        '200':
+          description: The stored report with its time.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HostReport' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+    post:
+      operationId: refreshHostReport
+      summary: Read the host memory settings now
+      description: |
+        Added in 0.40.0 (placeholder number, phase 20). Reads now; single flight; the planned figures start a scratch `postgres -C` on each server. 409 `warmup_disabled`.
+      tags: [Warm-up]
+      x-required-role: kingres_ops
+      responses:
+        '200':
+          description: The new report.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HostReport' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /servers/{serverId}/wal-directory:
+    parameters:
+      - $ref: '#/components/parameters/ServerId'
+    get:
+      operationId: getWalDirectory
+      summary: Get the WAL directory of a server
+      description: |
+        Added in 0.40.0 (placeholder number, phase 20). The WAL directory of each instance of the server, its file system type and marker state, free space against the computed need, the size of the WAL and the state of an unfinished move. The one GET of this phase that asks a server: that one server, file metadata only (no session), single flight per server and cached 10 seconds. It is reachable while Warm-up is off, like the resume and the cancel of a move. 404 `not_found`.
+      tags: [Warm-up]
+      x-required-role: kingres_readonly
+      responses:
+        '200':
+          description: The WAL directory of each instance of the server.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WalDirectoryState' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /servers/{serverId}/wal-directory/move:
+    parameters:
+      - $ref: '#/components/parameters/ServerId'
+    post:
+      operationId: moveWalDirectory
+      summary: Move the WAL of a server to its own device
+      description: |
+        Added in 0.40.0 (placeholder number, phase 20). Starts the task `wal.move` (subject `walmove`, id the server): the instances of the server are stopped one at a time, their WAL is copied to `/var/lib/kingres/wal` (the one accepted directory; a device must be mounted there) and they are started again. It needs the parts `enabled` and `walMove` (409 `warmup_disabled` naming the part). 400 `validation_failed` (`acknowledgeDowntime` is false); 409 `operation_in_progress` (also the exclusions of other tasks); 409 `wal_directory_unusable` with `reasons`; 409 `wal_move_system_database`; 409 `wal_move_switchover_required`; 422 `unsupported_operation` on a server that has no instance.
+      tags: [Warm-up]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MoveWalDirectoryRequest' }
+      responses:
+        '202': { $ref: '#/components/responses/AcceptedTask' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /setup/memory-check:
+    post:
+      operationId: checkSetupMemory
+      summary: Check the memory quota and the WAL directory at the setup
+      description: |
+        Added in 0.40.0 (placeholder number, phase 20). The check of the WAL directory (`reasons`, `warnings`) and the huge page figures for this machine, for the setup form. Local, reads only, needs no cluster. Valid only while the node state is `uninitialized`. Rate limited (429).
+      tags: [Warm-up]
+      x-required-role: none
+      security:
+        - setupToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SetupMemoryCheckRequest' }
+      responses:
+        '200':
+          description: The checks of this machine.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SetupMemoryCheck' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
 
   /cluster-roles:
@@ -7406,6 +8173,8 @@ components:
       description: |
         Stable machine-readable error code. Clients branch on this, not on `title` or `detail`.
 
+        Added in 0.40.0 (placeholder number, phase 20; Warm-up): 409 `warmup_disabled` (the master switch or the switch of the part that the operation needs is off; `detail` names it), `warm_budget_exceeded` (the policy does not fit the budget of an instance; `instances` has the figures), `table_not_warmable`, `newest_not_supported`, `policy_binding_ok`, `adopt_stale`, `table_not_found`, `revision_conflict`, `warmup_run_in_progress`, `warmup_run_finished`, `warmup_no_target`, `extension_untrusted`, `advice_stale`, `advice_cannot_fit`, `memory_lowering_not_acknowledged`, `memory_override_present`, `memory_shares_present`, `memory_change_staged`, `nothing_staged`, `preload_worker_slots`, `wal_directory_unusable`, `wal_move_system_database`, `wal_move_switchover_required`, `wal_move_in_progress`, `warmup_database_off`, `memory_ceiling_exceeded`, `memory_overcommitted`, `autoprewarm_not_available`; 422 `warmup_setting_conflict`; 503 `warmup_busy` (with `Retry-After`: the session cap of an instance or a single-flight reading).
+
         422: `table_not_eligible` (added in 0.14.0: the table cannot take the requested change; `blockers` says why).
 
         Added in 0.35.0 (extension management, phase 15; the `KE` SQLSTATE of the sharding extension is in `detail`): 422 `extension_not_listed` (`KE001`: the name or the version is not in the registry) and `extension_refused` (`KE002`: the registry refuses it, `detail` has the reason); 409 `server_requirement_missing` (`KE004`: a library, a file or a setting that a server needs is missing, `detail` names the server), `feature_locked` (`KE006`: the database uses a feature that the extension cannot live next to, or `KE007`: a feature is locked by an extension; `reasons` names the objects or the extension), `extension_has_dependents` (`KE008`: objects depend on the extension, `reasons` lists them, there is no cascade) and, for a task, `preload_rolled_back` (an instance did not come back with the new preload list and got the previous one). A difference of versions or files between servers (`KE003`) is the existing 409 `extension_version_mismatch`. An install, update or remove on a cluster whose sharding extension has no cluster-wide install yet is 422 `unsupported_operation`.
@@ -7557,6 +8326,36 @@ components:
         - extension_has_dependents
         - feature_locked
         - preload_rolled_back
+        - warmup_disabled
+        - warmup_setting_conflict
+        - warm_budget_exceeded
+        - table_not_warmable
+        - newest_not_supported
+        - policy_binding_ok
+        - adopt_stale
+        - table_not_found
+        - revision_conflict
+        - warmup_run_in_progress
+        - warmup_run_finished
+        - warmup_no_target
+        - extension_untrusted
+        - warmup_busy
+        - advice_stale
+        - advice_cannot_fit
+        - memory_lowering_not_acknowledged
+        - memory_override_present
+        - memory_shares_present
+        - memory_change_staged
+        - nothing_staged
+        - preload_worker_slots
+        - wal_directory_unusable
+        - wal_move_system_database
+        - wal_move_switchover_required
+        - wal_move_in_progress
+        - warmup_database_off
+        - memory_ceiling_exceeded
+        - memory_overcommitted
+        - autoprewarm_not_available
     ValidationIssue:
       type: object
       description: One invalid field of a request.
@@ -11710,6 +12509,970 @@ components:
         actions:
           type: array
           items: { $ref: '#/components/schemas/PartitionAction' }
+    WarmupSettings:
+      type: object
+      description: |
+        Added in 0.40.0 (placeholder number, phase 20). The settings of Warm-up (the cluster setting `warmup`). Every part is off in a new cluster and in a cluster upgraded from 0.2.x. Every default is provisional until the measurements of the phase. `warnings` lists the members that are outside their tested range.
+      additionalProperties: false
+      required: [enabled, generation, manual, autoPrewarm, keeper, advice, profiles, walMove, limits, budget, alerts, runRetentionDays, pausedUntil, servers, warnings]
+      properties:
+        generation: { type: integer, format: int64, minimum: 0, readOnly: true, description: Raised by every write of the document. }
+        pausedUntil: { type: [string, 'null'], format: date-time, readOnly: true, description: Set by `pauseAllWarming`; `null` when warming is not paused. }
+        servers:
+          type: array
+          readOnly: true
+          items: { $ref: '#/components/schemas/ServerWarmupSettings' }
+        warnings:
+          type: array
+          readOnly: true
+          description: 'The members outside their tested range (the page says: outside the tested range, so the limits of a chunk and of the rate may not hold as stated).'
+          items: { $ref: '#/components/schemas/WarmupSettingWarning' }
+        enabled: { type: boolean, description: 'The master switch. Off in a new cluster and in a cluster upgraded from 0.2.x; with it off the feature does nothing (no session, no task, no setting changed). Default false.' }
+        manual:
+          type: object
+          additionalProperties: false
+          required: [enabled]
+          properties:
+            enabled: { type: boolean, description: 'Manual runs, the size report, the table list. Default false.' }
+        autoPrewarm:
+          type: object
+          additionalProperties: false
+          required: [enabled, stopWaitSeconds]
+          properties:
+            enabled: { type: boolean, description: 'Offers the preload change and the settings of the library on the page; it starts nothing. Default false.' }
+            stopWaitSeconds: { type: integer, minimum: 1, maximum: 60, default: 10, description: 'How long the stop action waits for the leader and the workers of an instance to be gone before it answers `failed` for that instance.' }
+        keeper:
+          type: object
+          additionalProperties: false
+          required: [enabled, intervalSeconds, probeSeconds, maxPassMinutes, afterStartDelaySeconds, bufferReadIntervalSeconds, bufferReadSecondsPerGiB, bufferReadTimeoutSeconds, lossCheckSeconds, lossTriggerPercent, maxRewarmMegabytesPerHour, warmSyncApplyStandbys, events, warmStandbys, hysteresisPercent, maxFailureBackoffMinutes]
+          properties:
+            enabled: { type: boolean, description: 'The policies and the keeper. Default false.' }
+            intervalSeconds: { type: integer, minimum: 60, maximum: 86400, default: 300, description: 'The time between two passes of the keeper over one instance.' }
+            probeSeconds: { type: integer, minimum: 10, maximum: 600, default: 30, description: 'The period of the keeper job, the time between two light probes for events.' }
+            maxPassMinutes: { type: integer, minimum: 5, maximum: 720, default: 60, description: 'The longest one warming pass of an instance runs.' }
+            afterStartDelaySeconds: { type: integer, minimum: 0, maximum: 3600, default: 60, description: 'The keeper does not look at an instance for this long after its start.' }
+            bufferReadIntervalSeconds: { type: integer, minimum: 60, maximum: 86400, default: 300, description: 'The shortest time between two exact readings of the buffers of one instance.' }
+            bufferReadSecondsPerGiB: { type: integer, minimum: 0, maximum: 3600, default: 60, description: 'The floor of that interval grows with the pool: seconds times GiB of shared buffers.' }
+            bufferReadTimeoutSeconds: { type: integer, minimum: 5, maximum: 600, default: 60, description: 'The statement timeout of the reading session; a reading cut by it is reported as not made, never as a figure.' }
+            lossCheckSeconds: { type: integer, minimum: 0, maximum: 3600, default: 300, description: 'How often the block-read counters of the warm tables are read; 0 switches that trigger off, otherwise 60 to 3600. The counters only bring the next exact reading forward.' }
+            lossTriggerPercent: { type: integer, minimum: 1, maximum: 50, default: 5, description: 'The share of the expected blocks of a policy read from disk since the baseline that brings the next exact reading forward.' }
+            maxRewarmMegabytesPerHour: { type: integer, minimum: 0, maximum: 1048576, default: 4096, description: 'What the keeper may read in an hour for policies that were already at their target once, per instance; 0 means no re-warming.' }
+            warmSyncApplyStandbys: { type: boolean, description: 'Warm the standbys of a group that holds a database with durability `syncApply`, whose commits wait for the replay that a chunk can delay. Default false.' }
+            events:
+              type: object
+              additionalProperties: false
+              required: [start, promotion, moveEnd, newPartition]
+              properties:
+                start: { type: boolean, description: 'A pass after the start of an instance. Default true.' }
+                promotion: { type: boolean, description: 'A pass after a promotion. Default true.' }
+                moveEnd: { type: boolean, description: 'A pass after the end of a bucket move. Default true.' }
+                newPartition: { type: boolean, description: 'A pass when a new partition appears. Default true.' }
+            warmStandbys: { type: boolean, description: 'Warm the standbys too; a policy can override it. Default true.' }
+            hysteresisPercent: { type: integer, minimum: 0, maximum: 20, default: 5, description: 'A policy is warmed again when its share is below its target minus this.' }
+            maxFailureBackoffMinutes: { type: integer, minimum: 5, maximum: 1440, default: 360, description: 'The longest back-off after repeated failures of a pass.' }
+        advice:
+          type: object
+          additionalProperties: false
+          required: [enabled]
+          properties:
+            enabled: { type: boolean, description: 'The memory advice and its apply. Default false.' }
+        profiles:
+          type: object
+          additionalProperties: false
+          required: [enabled]
+          properties:
+            enabled: { type: boolean, description: 'Offers the memory profile choice; a profile that is stored stays in force when this is switched off. Default false.' }
+        walMove:
+          type: object
+          additionalProperties: false
+          required: [enabled, stopWaitMinutes, orphanMinutes]
+          properties:
+            enabled: { type: boolean, description: 'The move of the WAL of an existing server. Separate from the master switch: switching `enabled` on never switches it on, and a move needs both. Default false.' }
+            stopWaitMinutes: { type: integer, minimum: 5, maximum: 240, default: 30, description: 'How long the stop step waits for a requested shutdown to end before the task pauses.' }
+            orphanMinutes: { type: integer, minimum: 2, maximum: 120, default: 10, description: 'How long a server waits for the leader''s next call after a phase of a move before it brings the move to a safe end by itself.' }
+        limits:
+          type: object
+          additionalProperties: false
+          required: [readLimitMegabytesPerSecond, chunkBlocks, chunkTargetMillis, chunkStatementTimeoutMs, lockTimeoutMs, sliceMillis, maxStandbyLagBytes, maxReplayDelayMillis, maxRelationsPerPolicy, hours, maxWaitMinutes, maxPauseMinutes]
+          properties:
+            readLimitMegabytesPerSecond: { type: integer, minimum: 1, maximum: 1024, default: 64, description: 'The read rate of one instance. Tested range 1 to 256; a value outside it is accepted with a warning.' }
+            chunkBlocks: { type: integer, minimum: 32, maximum: 8192, default: 1024, description: 'The upper bound of the adaptive chunk, in blocks. Tested range 32 to 2048; a value outside it is accepted with a warning.' }
+            chunkTargetMillis: { type: integer, minimum: 20, maximum: 1000, default: 100, description: 'The time one chunk aims for. Tested range 20 to 150; a value outside it is accepted with a warning.' }
+            chunkStatementTimeoutMs: { type: integer, minimum: 100, maximum: 5000, default: 1000, description: 'The ceiling of one chunk; at least `chunkTargetMillis`. Tested range 100 to 1000; a value outside it is accepted with a warning.' }
+            lockTimeoutMs: { type: integer, minimum: 10, maximum: 1000, default: 100, description: 'The lock timeout of a chunk. Tested range 10 to 200; a value outside it is accepted with a warning.' }
+            sliceMillis: { type: integer, minimum: 200, maximum: 5000, default: 1000, description: 'How long a slice runs before the leader decides again whether to give way. Tested range 200 to 1000; a value outside it is accepted with a warning.' }
+            maxStandbyLagBytes: { type: [integer, 'null'], format: int64, minimum: 0, description: 'The replication lag of a standby above which warming gives way; `null` follows `rebalance.maxStandbyLagBytes`.' }
+            maxReplayDelayMillis: { type: integer, minimum: 50, maximum: 60000, default: 200, description: 'Give way when the replay of a standby of the group is behind by more than this. Tested range 50 to 1000; a value outside it is accepted with a warning.' }
+            maxRelationsPerPolicy: { type: integer, minimum: 1000, maximum: 200000, default: 20000, description: 'A policy with more relations on one instance is refused. Tested range 1000 to 50000; a value outside it is accepted with a warning.' }
+            hours: { type: array, maxItems: 4, items: { $ref: '#/components/schemas/RebalanceWindow' }, description: 'Up to four windows in which warming may run (the type of the rebalance windows); empty means always.' }
+            maxWaitMinutes: { type: integer, minimum: 1, maximum: 1440, default: 30, description: 'How long a step waits for a reason to give way to end before it skips.' }
+            maxPauseMinutes: { type: integer, minimum: 5, maximum: 1440, default: 240, description: 'A paused run ends canceled after this.' }
+        budget:
+          type: object
+          additionalProperties: false
+          required: [budgetPercent, serverMemoryCeilingPercent, osReservePercent, backendWorkMemFactor, backendBaseMegabytes]
+          properties:
+            budgetPercent: { type: integer, minimum: 5, maximum: 90, default: 50, description: 'The share of the shared buffers of an instance that the warm tables may take. Tested range 5 to 60; a value outside it is accepted with a warning.' }
+            serverMemoryCeilingPercent: { type: integer, minimum: 10, maximum: 60, default: 50, description: 'The memory ceiling: the largest share of the physical memory of a server that the shared buffers of all its instances together may take. Tested range 10 to 50; a value outside it is accepted with a warning.' }
+            osReservePercent: { type: integer, minimum: 5, maximum: 50, default: 10, description: 'The part of the physical memory kept for the operating system and `kingresd` (at least 1 GiB).' }
+            backendWorkMemFactor: { type: integer, minimum: 1, maximum: 8, default: 2, description: 'How many `work_mem` one connection is counted for in the worst case of the calculator.' }
+            backendBaseMegabytes: { type: integer, minimum: 1, maximum: 64, default: 8, description: 'The private memory counted for each connection besides its `work_mem`.' }
+        alerts:
+          type: object
+          additionalProperties: false
+          required: [belowTargetMinutes]
+          properties:
+            belowTargetMinutes: { type: integer, minimum: 1, maximum: 1440, default: 15, description: 'How long a warm table stays below its target before the alert is raised.' }
+        runRetentionDays: { type: integer, minimum: 1, maximum: 365, default: 14, description: 'Finished runs are removed after this many days.' }
+    WarmupSettingsUpdate:
+      type: object
+      description: |
+        Added in 0.40.0 (placeholder number, phase 20). A partial update of `WarmupSettings`: every member is optional and nested objects merge. An unknown member is refused (400). `generation`, when sent, must be the stored one (409 `revision_conflict`).
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        generation: { type: integer, format: int64, minimum: 0, description: 'The generation the caller read; the update is refused when it is not the stored one.' }
+        enabled: { type: boolean, description: 'The master switch. Off in a new cluster and in a cluster upgraded from 0.2.x; with it off the feature does nothing (no session, no task, no setting changed).' }
+        manual:
+          type: object
+          additionalProperties: false
+          minProperties: 1
+          properties:
+            enabled: { type: boolean, description: 'Manual runs, the size report, the table list.' }
+        autoPrewarm:
+          type: object
+          additionalProperties: false
+          minProperties: 1
+          properties:
+            enabled: { type: boolean, description: 'Offers the preload change and the settings of the library on the page; it starts nothing.' }
+            stopWaitSeconds: { type: integer, minimum: 1, maximum: 60, description: 'How long the stop action waits for the leader and the workers of an instance to be gone before it answers `failed` for that instance.' }
+        keeper:
+          type: object
+          additionalProperties: false
+          minProperties: 1
+          properties:
+            enabled: { type: boolean, description: 'The policies and the keeper.' }
+            intervalSeconds: { type: integer, minimum: 60, maximum: 86400, description: 'The time between two passes of the keeper over one instance.' }
+            probeSeconds: { type: integer, minimum: 10, maximum: 600, description: 'The period of the keeper job, the time between two light probes for events.' }
+            maxPassMinutes: { type: integer, minimum: 5, maximum: 720, description: 'The longest one warming pass of an instance runs.' }
+            afterStartDelaySeconds: { type: integer, minimum: 0, maximum: 3600, description: 'The keeper does not look at an instance for this long after its start.' }
+            bufferReadIntervalSeconds: { type: integer, minimum: 60, maximum: 86400, description: 'The shortest time between two exact readings of the buffers of one instance.' }
+            bufferReadSecondsPerGiB: { type: integer, minimum: 0, maximum: 3600, description: 'The floor of that interval grows with the pool: seconds times GiB of shared buffers.' }
+            bufferReadTimeoutSeconds: { type: integer, minimum: 5, maximum: 600, description: 'The statement timeout of the reading session; a reading cut by it is reported as not made, never as a figure.' }
+            lossCheckSeconds: { type: integer, minimum: 0, maximum: 3600, description: 'How often the block-read counters of the warm tables are read; 0 switches that trigger off, otherwise 60 to 3600. The counters only bring the next exact reading forward.' }
+            lossTriggerPercent: { type: integer, minimum: 1, maximum: 50, description: 'The share of the expected blocks of a policy read from disk since the baseline that brings the next exact reading forward.' }
+            maxRewarmMegabytesPerHour: { type: integer, minimum: 0, maximum: 1048576, description: 'What the keeper may read in an hour for policies that were already at their target once, per instance; 0 means no re-warming.' }
+            warmSyncApplyStandbys: { type: boolean, description: 'Warm the standbys of a group that holds a database with durability `syncApply`, whose commits wait for the replay that a chunk can delay.' }
+            events:
+              type: object
+              additionalProperties: false
+              minProperties: 1
+              properties:
+                start: { type: boolean, description: 'A pass after the start of an instance.' }
+                promotion: { type: boolean, description: 'A pass after a promotion.' }
+                moveEnd: { type: boolean, description: 'A pass after the end of a bucket move.' }
+                newPartition: { type: boolean, description: 'A pass when a new partition appears.' }
+            warmStandbys: { type: boolean, description: 'Warm the standbys too; a policy can override it.' }
+            hysteresisPercent: { type: integer, minimum: 0, maximum: 20, description: 'A policy is warmed again when its share is below its target minus this.' }
+            maxFailureBackoffMinutes: { type: integer, minimum: 5, maximum: 1440, description: 'The longest back-off after repeated failures of a pass.' }
+        advice:
+          type: object
+          additionalProperties: false
+          minProperties: 1
+          properties:
+            enabled: { type: boolean, description: 'The memory advice and its apply.' }
+        profiles:
+          type: object
+          additionalProperties: false
+          minProperties: 1
+          properties:
+            enabled: { type: boolean, description: 'Offers the memory profile choice; a profile that is stored stays in force when this is switched off.' }
+        walMove:
+          type: object
+          additionalProperties: false
+          minProperties: 1
+          properties:
+            enabled: { type: boolean, description: 'The move of the WAL of an existing server. Separate from the master switch: switching `enabled` on never switches it on, and a move needs both.' }
+            stopWaitMinutes: { type: integer, minimum: 5, maximum: 240, description: 'How long the stop step waits for a requested shutdown to end before the task pauses.' }
+            orphanMinutes: { type: integer, minimum: 2, maximum: 120, description: 'How long a server waits for the leader''s next call after a phase of a move before it brings the move to a safe end by itself.' }
+        limits:
+          type: object
+          additionalProperties: false
+          minProperties: 1
+          properties:
+            readLimitMegabytesPerSecond: { type: integer, minimum: 1, maximum: 1024, description: 'The read rate of one instance.' }
+            chunkBlocks: { type: integer, minimum: 32, maximum: 8192, description: 'The upper bound of the adaptive chunk, in blocks.' }
+            chunkTargetMillis: { type: integer, minimum: 20, maximum: 1000, description: 'The time one chunk aims for.' }
+            chunkStatementTimeoutMs: { type: integer, minimum: 100, maximum: 5000, description: 'The ceiling of one chunk; at least `chunkTargetMillis`.' }
+            lockTimeoutMs: { type: integer, minimum: 10, maximum: 1000, description: 'The lock timeout of a chunk.' }
+            sliceMillis: { type: integer, minimum: 200, maximum: 5000, description: 'How long a slice runs before the leader decides again whether to give way.' }
+            maxStandbyLagBytes: { type: [integer, 'null'], format: int64, minimum: 0, description: 'The replication lag of a standby above which warming gives way; `null` follows `rebalance.maxStandbyLagBytes`.' }
+            maxReplayDelayMillis: { type: integer, minimum: 50, maximum: 60000, description: 'Give way when the replay of a standby of the group is behind by more than this.' }
+            maxRelationsPerPolicy: { type: integer, minimum: 1000, maximum: 200000, description: 'A policy with more relations on one instance is refused.' }
+            hours: { type: array, maxItems: 4, items: { $ref: '#/components/schemas/RebalanceWindow' }, description: 'Up to four windows in which warming may run (the type of the rebalance windows); empty means always.' }
+            maxWaitMinutes: { type: integer, minimum: 1, maximum: 1440, description: 'How long a step waits for a reason to give way to end before it skips.' }
+            maxPauseMinutes: { type: integer, minimum: 5, maximum: 1440, description: 'A paused run ends canceled after this.' }
+        budget:
+          type: object
+          additionalProperties: false
+          minProperties: 1
+          properties:
+            budgetPercent: { type: integer, minimum: 5, maximum: 90, description: 'The share of the shared buffers of an instance that the warm tables may take.' }
+            serverMemoryCeilingPercent: { type: integer, minimum: 10, maximum: 60, description: 'The memory ceiling: the largest share of the physical memory of a server that the shared buffers of all its instances together may take.' }
+            osReservePercent: { type: integer, minimum: 5, maximum: 50, description: 'The part of the physical memory kept for the operating system and `kingresd` (at least 1 GiB).' }
+            backendWorkMemFactor: { type: integer, minimum: 1, maximum: 8, description: 'How many `work_mem` one connection is counted for in the worst case of the calculator.' }
+            backendBaseMegabytes: { type: integer, minimum: 1, maximum: 64, description: 'The private memory counted for each connection besides its `work_mem`.' }
+        alerts:
+          type: object
+          additionalProperties: false
+          minProperties: 1
+          properties:
+            belowTargetMinutes: { type: integer, minimum: 1, maximum: 1440, description: 'How long a warm table stays below its target before the alert is raised.' }
+        runRetentionDays: { type: integer, minimum: 1, maximum: 365, description: 'Finished runs are removed after this many days.' }
+    WarmupSettingWarning:
+      type: object
+      description: Added in 0.40.0 (placeholder number, phase 20). A setting outside its tested range.
+      required: [field, message]
+      properties:
+        field: { type: string, description: JSON pointer of the setting. }
+        message: { type: string }
+    WarmupParts:
+      type: object
+      description: Added in 0.40.0 (placeholder number, phase 20). Whether each part of Warm-up works now (the master switch and the switch of the part).
+      required: [manual, autoPrewarm, keeper, advice, profiles, walMove]
+      properties:
+        manual: { type: boolean }
+        autoPrewarm: { type: boolean }
+        keeper: { type: boolean }
+        advice: { type: boolean }
+        profiles: { type: boolean }
+        walMove: { type: boolean }
+    WarmupOverview:
+      type: object
+      description: |
+        Added in 0.40.0 (placeholder number, phase 20). The state of Warm-up. It is the answer while the feature is off: the unfinished operations of the phase come from the system database, so that the page can show them without any switch.
+      required: [enabled, generation, parts, pausedUntil, unfinished, pausedRuns]
+      properties:
+        enabled: { type: boolean, description: The master switch. }
+        generation: { type: integer, format: int64, minimum: 0, description: The generation of the settings document. }
+        parts: { $ref: '#/components/schemas/WarmupParts' }
+        pausedUntil: { type: [string, 'null'], format: date-time, description: 'Set while `pauseAllWarming` holds the reads of the feature.' }
+        unfinished:
+          type: object
+          description: What was started before and is not finished.
+          required: [walMoves, memoryApplies, stagedMemory]
+          properties:
+            walMoves:
+              type: array
+              items:
+                type: object
+                required: [taskId, serverId, state]
+                properties:
+                  taskId: { type: integer, format: int64 }
+                  serverId: { $ref: '#/components/schemas/ServerId' }
+                  state: { type: string }
+            memoryApplies:
+              type: array
+              items:
+                type: object
+                required: [taskId, state]
+                properties:
+                  taskId: { type: integer, format: int64 }
+                  state: { type: string }
+            stagedMemory:
+              type: array
+              description: The instances that hold a staged memory change that no restart has taken up.
+              items:
+                type: object
+                required: [serverId, instanceId]
+                properties:
+                  serverId: { $ref: '#/components/schemas/ServerId' }
+                  instanceId: { type: integer }
+        pausedRuns:
+          type: array
+          description: Every paused run with its age (a paused run ends canceled after `limits.maxPauseMinutes`).
+          items:
+            type: object
+            required: [runId, pausedAt]
+            properties:
+              runId: { type: integer, format: int64 }
+              pausedAt: { type: string, format: date-time }
+    PauseAllWarmingRequest:
+      type: object
+      description: Added in 0.40.0 (placeholder number, phase 20).
+      additionalProperties: false
+      required: [minutes]
+      properties:
+        minutes: { type: integer, minimum: 0, maximum: 1440, description: 'How long all warming stops, at most `limits.maxPauseMinutes`; 0 ends the pause.' }
+    ServerWarmupSettings:
+      type: object
+      description: Added in 0.40.0 (placeholder number, phase 20). The overrides of one server; `null` means no override.
+      required: [serverId, budgetPercent, readLimitMegabytesPerSecond, memoryCeilingPercent, updatedAt, updatedBy]
+      properties:
+        serverId: { $ref: '#/components/schemas/ServerId' }
+        budgetPercent: { type: [integer, 'null'], minimum: 5, maximum: 90 }
+        readLimitMegabytesPerSecond: { type: [integer, 'null'], minimum: 1, maximum: 1024 }
+        memoryCeilingPercent: { type: [integer, 'null'], minimum: 10, maximum: 60, description: The memory ceiling of this server. }
+        updatedAt: { type: string, format: date-time }
+        updatedBy: { type: string }
+    ServerWarmupSettingsRequest:
+      type: object
+      description: Added in 0.40.0 (placeholder number, phase 20). Replaces the overrides of a server; a member that is absent or `null` removes its override.
+      additionalProperties: false
+      properties:
+        budgetPercent: { type: [integer, 'null'], minimum: 5, maximum: 90 }
+        readLimitMegabytesPerSecond: { type: [integer, 'null'], minimum: 1, maximum: 1024 }
+        memoryCeilingPercent: { type: [integer, 'null'], minimum: 10, maximum: 60 }
+    WarmupReportRequest:
+      type: object
+      description: Added in 0.40.0 (placeholder number, phase 20).
+      additionalProperties: false
+      properties:
+        exact: { type: boolean, default: false, description: Read the buffers exactly (a longer read of `pg_buffercache`). }
+        timeoutSeconds: { type: integer, minimum: 1, maximum: 120, default: 30 }
+        serverIds: { type: [array, 'null'], items: { $ref: '#/components/schemas/ServerId' }, description: 'The servers to read; `null` is every server.' }
+    WarmupReport:
+      type: object
+      description: |
+        Added in 0.40.0 (placeholder number, phase 20). The size of the warm set against the memory of every server and instance. A figure that was not read is `null`, never zero, and a resident figure is always read from the buffers.
+      required: [generatedAt, exact, servers, warmSet]
+      properties:
+        generatedAt: { type: string, format: date-time }
+        exact: { type: boolean }
+        servers:
+          type: array
+          items:
+            type: object
+            required: [serverId, reachable, physicalMemoryMegabytes, quotaMegabytes, profile, memoryOverrides, restartPending, adviceStale, instances]
+            properties:
+              serverId: { $ref: '#/components/schemas/ServerId' }
+              name: { type: [string, 'null'] }
+              reachable: { type: boolean }
+              physicalMemoryMegabytes: { type: [integer, 'null'], format: int64 }
+              quotaMegabytes: { type: [integer, 'null'], format: int64 }
+              profile: { type: string }
+              memoryOverrides: { type: array, items: { type: string }, description: The memory settings that the Configuration page overrides. }
+              restartPending: { type: boolean }
+              adviceStale: { type: boolean }
+              instances: { type: array, items: { $ref: '#/components/schemas/InstanceMemory' } }
+              hugePages: { $ref: '#/components/schemas/HugePagesInfo' }
+        warmSet:
+          type: object
+          required: [bytes, fits]
+          properties:
+            bytes: { type: [integer, 'null'], format: int64 }
+            fits: { type: [boolean, 'null'] }
+    InstanceMemory:
+      type: object
+      description: Added in 0.40.0 (placeholder number, phase 20). The memory of one instance and the warm set against it.
+      required: [instanceId, role, shardGroupId, sharedBuffersBytes, budgetBytes, warmSetBytes, warmSetExact, fits]
+      properties:
+        instanceId: { type: integer }
+        role: { type: string, enum: [primary, standby] }
+        shardGroupId: { type: integer }
+        sharedBuffersBytes: { type: [integer, 'null'], format: int64 }
+        effectiveCacheSizeBytes: { type: [integer, 'null'], format: int64 }
+        maintenanceWorkMemBytes: { type: [integer, 'null'], format: int64 }
+        workMemBytes: { type: [integer, 'null'], format: int64 }
+        shareMegabytes: { type: [integer, 'null'] }
+        staged:
+          type: [array, 'null']
+          items:
+            type: object
+            required: [setting, current, staged, restartRequired]
+            properties:
+              setting: { type: string }
+              current: { type: string }
+              staged: { type: string }
+              restartRequired: { type: boolean }
+        budgetBytes: { type: integer, format: int64 }
+        warmSetBytes: { type: integer, format: int64 }
+        warmSetExact: { type: boolean }
+        fits: { type: boolean }
+        buffers:
+          type: [object, 'null']
+          properties:
+            used: { type: integer, format: int64 }
+            unused: { type: integer, format: int64 }
+            dirty: { type: integer, format: int64 }
+            pinned: { type: integer, format: int64 }
+            averageUsage: { type: number }
+        residentWarmBytes: { type: [integer, 'null'], format: int64 }
+        observedAt: { type: [string, 'null'], format: date-time }
+        postmasterStartedAt: { type: [string, 'null'], format: date-time }
+        autoPrewarm:
+          type: object
+          properties:
+            loaded: { type: boolean }
+            workerRunning: { type: boolean }
+    HugePagesInfo:
+      type: object
+      description: Added in 0.40.0 (placeholder number, phase 20). The huge page figures of a server; a figure that was not read is `null`.
+      properties:
+        hugePagesSetting: { type: string }
+        status: { type: string, enum: ['on', 'off', unknown] }
+        instances:
+          type: array
+          items:
+            type: object
+            properties:
+              instanceId: { type: integer }
+              neededPages: { type: [integer, 'null'], format: int64 }
+              plannedPages: { type: [integer, 'null'], format: int64 }
+              plannedSource: { type: string, enum: [scratch, none] }
+        host:
+          type: [object, 'null']
+          properties:
+            pageSizeKiB: { type: integer }
+            total: { type: integer, format: int64 }
+            free: { type: integer, format: int64 }
+            reserved: { type: integer, format: int64 }
+            surplus: { type: integer, format: int64 }
+        thp:
+          type: [object, 'null']
+          properties:
+            enabled: { type: string }
+            defrag: { type: string }
+        swappiness: { type: [integer, 'null'] }
+        overcommitMemory: { type: [integer, 'null'] }
+        overcommitRatio: { type: [integer, 'null'] }
+        recommendations:
+          type: array
+          items:
+            type: object
+            required: [key, current, recommended, text]
+            properties:
+              key: { type: string }
+              current: { type: [string, 'null'] }
+              recommended: { type: string }
+              text: { type: string }
+        script:
+          type: object
+          properties:
+            present: { type: boolean }
+    HostReport:
+      type: object
+      description: Added in 0.40.0 (placeholder number, phase 20). The host memory settings per server, with the time they were read.
+      required: [generatedAt, servers]
+      properties:
+        generatedAt: { type: [string, 'null'], format: date-time }
+        servers:
+          type: array
+          items:
+            type: object
+            required: [serverId, reachable]
+            properties:
+              serverId: { $ref: '#/components/schemas/ServerId' }
+              reachable: { type: boolean }
+              hugePages: { $ref: '#/components/schemas/HugePagesInfo' }
+    WarmupDatabaseRequest:
+      type: object
+      description: Added in 0.40.0 (placeholder number, phase 20).
+      additionalProperties: false
+      required: [enabled]
+      properties:
+        enabled: { type: boolean }
+    WarmupDatabase:
+      type: object
+      description: Added in 0.40.0 (placeholder number, phase 20). The Warm-up switch of one database and what it installed.
+      required: [database, enabled, state, reason, installed, changedAt, changedBy, taskId]
+      properties:
+        database: { type: string }
+        enabled: { type: boolean }
+        state: { type: string, enum: [installing, 'on', 'off', failed] }
+        reason: { type: [string, 'null'], description: 'For `failed`: a fixed key and the node it names.' }
+        installed:
+          type: array
+          items:
+            type: object
+            required: [serverId, instanceId, extension, schema, version, createdBySwitch]
+            properties:
+              serverId: { $ref: '#/components/schemas/ServerId' }
+              instanceId: { type: integer }
+              extension: { type: string }
+              schema: { type: string }
+              version: { type: string }
+              createdBySwitch: { type: boolean }
+        changedAt: { type: string, format: date-time }
+        changedBy: { type: string }
+        taskId: { type: [integer, 'null'], format: int64 }
+    WarmupDatabasePage:
+      type: object
+      description: Added in 0.40.0 (placeholder number, phase 20).
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/WarmupDatabase' } }
+        nextCursor: { $ref: '#/components/schemas/NextCursor' }
+    WarmInstanceStateName:
+      type: string
+      description: Added in 0.40.0 (placeholder number, phase 20). The state of a policy on one instance.
+      enum: [unknown, 'off', absent, warming, warm, belowTarget, overBudget, waiting, tableMissing, tableChanged, failed]
+    WarmBindingState:
+      type: string
+      description: Added in 0.40.0 (placeholder number, phase 20). Whether the policy still means the table it was made for.
+      enum: [ok, tableMissing, tableChanged]
+    WarmPolicyOptions:
+      type: object
+      description: Added in 0.40.0 (placeholder number, phase 20). The options of a warm policy.
+      additionalProperties: false
+      required: [enabled, indexes, toast, newestPartitions, priority, targetPercent, standbys]
+      properties:
+        enabled: { type: boolean, default: true, description: 'false keeps the policy and warms nothing (a pause of one table).' }
+        indexes: { type: boolean, default: true }
+        toast: { type: boolean, default: false }
+        newestPartitions: { type: [integer, 'null'], minimum: 1, maximum: 100000, description: 'Warm only the newest N partitions of a range-partitioned table; `null` is all.' }
+        priority: { type: integer, minimum: 1, maximum: 1000, default: 100, description: A higher number is warmed first. }
+        targetPercent: { type: integer, minimum: 50, maximum: 100, default: 95 }
+        standbys: { type: [boolean, 'null'], description: '`null` follows `keeper.warmStandbys`.' }
+    WarmPolicyRequest:
+      type: object
+      description: Added in 0.40.0 (placeholder number, phase 20). Creates or replaces the policy of a table.
+      additionalProperties: false
+      properties:
+        options: { $ref: '#/components/schemas/WarmPolicyOptions' }
+        revision: { type: integer, format: int64, minimum: 1, description: The revision the caller read, for a replace; 409 `revision_conflict` when it is not the stored one. }
+    AdoptWarmPolicyRequest:
+      type: object
+      description: Added in 0.40.0 (placeholder number, phase 20). The identity of the table that the page showed.
+      additionalProperties: false
+      required: [expectedTableOid, expectedDatabaseOid]
+      properties:
+        expectedTableOid: { type: integer, format: int64, minimum: 1 }
+        expectedDatabaseOid: { type: integer, format: int64, minimum: 1 }
+    WarmInstanceState:
+      type: object
+      description: Added in 0.40.0 (placeholder number, phase 20). What the keeper last saw of a policy on one instance. `residentBytes` is always read from the buffers, never estimated.
+      required: [serverId, instanceId, role, state, reason, relations, expectedBytes, expectedExact, residentBytes, observedAt, stale, targetPercent, lastPassAt, lastPassReason, nextPassNotBefore]
+      properties:
+        serverId: { $ref: '#/components/schemas/ServerId' }
+        instanceId: { type: integer }
+        role: { type: string, enum: [primary, standby] }
+        state: { $ref: '#/components/schemas/WarmInstanceStateName' }
+        reason: { type: [string, 'null'] }
+        relations: { type: integer }
+        expectedBytes: { type: integer, format: int64 }
+        expectedExact: { type: boolean, description: false means estimated from the page counts of the catalog. }
+        residentBytes: { type: [integer, 'null'], format: int64 }
+        observedAt: { type: [string, 'null'], format: date-time }
+        stale: { type: boolean, description: 'True when the keeper is dormant, paused or giving way and the reading is older than its interval.' }
+        targetPercent: { type: integer }
+        lastPassAt: { type: [string, 'null'], format: date-time }
+        lastPassReason: { type: [string, 'null'] }
+        nextPassNotBefore: { type: [string, 'null'], format: date-time }
+    WarmPolicy:
+      type: object
+      description: 'Added in 0.40.0 (placeholder number, phase 20). A warm table: a policy in the system database of the control plane (the user''s database holds nothing of it).'
+      required: [id, database, schema, table, options, binding, state, instances, revision, createdAt, createdBy, updatedAt, updatedBy]
+      properties:
+        id: { type: integer, format: int64 }
+        database: { type: string }
+        schema: { type: string }
+        table: { type: string }
+        options: { $ref: '#/components/schemas/WarmPolicyOptions' }
+        binding:
+          type: object
+          required: [state, boundOid, boundSignature, nowOid, nowSignature, sameColumns, checkedAt]
+          properties:
+            state: { $ref: '#/components/schemas/WarmBindingState' }
+            boundOid: { type: integer, format: int64 }
+            boundSignature: { type: string }
+            nowOid: { type: [integer, 'null'], format: int64 }
+            nowSignature: { type: [string, 'null'] }
+            sameColumns: { type: [boolean, 'null'] }
+            checkedAt: { type: [string, 'null'], format: date-time }
+        state: { $ref: '#/components/schemas/WarmInstanceStateName' }
+        instances: { type: array, items: { $ref: '#/components/schemas/WarmInstanceState' } }
+        revision: { type: integer, format: int64 }
+        createdAt: { type: string, format: date-time }
+        createdBy: { type: string }
+        updatedAt: { type: string, format: date-time }
+        updatedBy: { type: string }
+    WarmTablePage:
+      type: object
+      description: Added in 0.40.0 (placeholder number, phase 20).
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/WarmPolicy' } }
+        nextCursor: { $ref: '#/components/schemas/NextCursor' }
+    WarmPolicyPreview:
+      type: object
+      description: Added in 0.40.0 (placeholder number, phase 20). What a policy would cost per instance; nothing is written.
+      required: [fits, instances]
+      properties:
+        fits: { type: boolean }
+        instances:
+          type: array
+          items:
+            type: object
+            required: [serverId, instanceId, relations, bytes, exact, budgetBytes, usedBytes, leftBytes]
+            properties:
+              serverId: { $ref: '#/components/schemas/ServerId' }
+              instanceId: { type: integer }
+              relations: { type: integer }
+              bytes: { type: integer, format: int64 }
+              exact: { type: boolean }
+              budgetBytes: { type: integer, format: int64 }
+              usedBytes: { type: integer, format: int64, description: What the other policies take. }
+              leftBytes: { type: integer, format: int64, description: The room the budget leaves after this policy; negative when it does not fit. }
+    WarmupRunTable:
+      type: object
+      description: Added in 0.40.0 (placeholder number, phase 20). A table named in a request.
+      additionalProperties: false
+      required: [database, schema, table]
+      properties:
+        database: { type: string }
+        schema: { type: string }
+        table: { type: string }
+    WarmupRunRequest:
+      type: object
+      description: |
+        Added in 0.40.0 (placeholder number, phase 20). Both lists `null` means every enabled policy; `tables` without a policy warms that table once with the default options (a one-off run), after the same checks as a policy. `force` only skips the hours window and the hysteresis, never a safety rule.
+      additionalProperties: false
+      properties:
+        policyIds: { type: [array, 'null'], items: { type: integer, format: int64 } }
+        tables: { type: [array, 'null'], items: { $ref: '#/components/schemas/WarmupRunTable' } }
+        serverIds: { type: [array, 'null'], items: { $ref: '#/components/schemas/ServerId' } }
+        force: { type: boolean, default: false }
+    WarmupRun:
+      type: object
+      description: Added in 0.40.0 (placeholder number, phase 20). One run and what came of it. `pauseReason` is `claimedByLoop` when the task paused itself after the poll loop of the engine claimed it.
+      required: [id, taskId, state, paused, pauseReason, startedBy, startedAt, finishedAt, totals, items, relations]
+      properties:
+        id: { type: integer, format: int64 }
+        taskId: { type: [integer, 'null'], format: int64 }
+        state: { type: string, enum: [pending, running, paused, succeeded, partial, failed, canceled] }
+        paused: { type: boolean }
+        pauseReason: { type: [string, 'null'] }
+        startedBy: { type: string }
+        startedAt: { type: string, format: date-time }
+        finishedAt: { type: [string, 'null'], format: date-time }
+        totals:
+          type: object
+          required: [relations, blocksRead, secondsReading, chunks, chunksLocked, chunksTimeout, secondsGaveWay]
+          properties:
+            relations: { type: integer, format: int64 }
+            blocksRead: { type: integer, format: int64 }
+            secondsReading: { type: number }
+            chunks: { type: integer, format: int64 }
+            chunksLocked: { type: integer, format: int64 }
+            chunksTimeout: { type: integer, format: int64 }
+            secondsGaveWay: { type: number }
+        items:
+          type: array
+          items:
+            type: object
+            required: [serverId, instanceId, state, relations, blocksRead, millis, skippedLocked, waitingReason, errorCode]
+            properties:
+              serverId: { $ref: '#/components/schemas/ServerId' }
+              instanceId: { type: integer }
+              role: { type: string, enum: [primary, standby] }
+              state: { type: string, enum: [pending, running, succeeded, skipped, failed, canceled, interrupted] }
+              relations: { type: integer }
+              blocksRead: { type: integer, format: int64 }
+              millis: { type: integer, format: int64 }
+              skippedLocked: { type: integer }
+              waitingReason: { type: [string, 'null'] }
+              errorCode: { type: [string, 'null'] }
+        relations:
+          type: [array, 'null']
+          description: At most 2000, the first ones in the order of the plan; `null` in a list of runs.
+          items:
+            type: object
+            required: [serverId, instanceId, relation, kind, blocksTotal, blocksRead, millis, outcome]
+            properties:
+              serverId: { $ref: '#/components/schemas/ServerId' }
+              instanceId: { type: integer }
+              relation: { type: string }
+              kind: { type: string, enum: [heap, index, toast, columnar] }
+              blocksTotal: { type: integer, format: int64 }
+              blocksRead: { type: integer, format: int64 }
+              millis: { type: integer, format: int64 }
+              outcome: { type: string, enum: [done, locked, changed, timeout, conflict, failed, gaveWay] }
+    WarmupRunPage:
+      type: object
+      description: Added in 0.40.0 (placeholder number, phase 20).
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/WarmupRun' } }
+        nextCursor: { $ref: '#/components/schemas/NextCursor' }
+    MemoryAdviceRequest:
+      type: object
+      description: Added in 0.40.0 (placeholder number, phase 20).
+      additionalProperties: false
+      properties:
+        profile: { type: [string, 'null'], enum: [balanced, cache, analytic, custom, null] }
+        budgetPercent: { type: [integer, 'null'], minimum: 5, maximum: 90 }
+        servers: { type: [array, 'null'], items: { $ref: '#/components/schemas/ServerId' } }
+        reset: { type: boolean, default: false, description: Propose the removal of the instance shares and keep the quota. }
+    MemoryFigures:
+      type: object
+      description: Added in 0.40.0 (placeholder number, phase 20). What is taken, what the backends may take, the reserve and what is left, in bytes.
+      required: [takenBytes, backendsBytes, reserveBytes, leftBytes]
+      properties:
+        takenBytes: { type: integer, format: int64 }
+        backendsBytes: { type: integer, format: int64 }
+        reserveBytes: { type: integer, format: int64 }
+        leftBytes: { type: integer, format: int64 }
+    ServerMemoryCalculation:
+      type: object
+      description: Added in 0.40.0 (placeholder number, phase 20). The memory of one server against its ceiling.
+      required: [serverId, physicalBytes, ceilingPercent, ceilingBytes, now, after, aboveCeilingNow, refused, instances]
+      properties:
+        serverId: { $ref: '#/components/schemas/ServerId' }
+        physicalBytes: { type: [integer, 'null'], format: int64 }
+        ceilingPercent: { type: integer }
+        ceilingBytes: { type: [integer, 'null'], format: int64 }
+        now: { $ref: '#/components/schemas/MemoryFigures' }
+        after: { $ref: '#/components/schemas/MemoryFigures' }
+        aboveCeilingNow: { type: boolean }
+        refused:
+          type: array
+          items:
+            type: object
+            required: [reason, detail]
+            properties:
+              reason: { type: string, enum: [memory_ceiling_exceeded, memory_overcommitted] }
+              detail: { type: string }
+        instances:
+          type: array
+          items:
+            type: object
+            required: [instanceId, role, sharedBuffersBytes, backendsBytes, workMemBytes, maxConnections, after]
+            properties:
+              instanceId: { type: integer }
+              role: { type: string, enum: [primary, standby] }
+              sharedBuffersBytes: { type: integer, format: int64 }
+              backendsBytes: { type: integer, format: int64 }
+              workMemBytes: { type: integer, format: int64 }
+              maxConnections: { type: integer }
+              after:
+                type: object
+                properties:
+                  sharedBuffersBytes: { type: integer, format: int64 }
+                  backendsBytes: { type: integer, format: int64 }
+    MemoryCalculationRequest:
+      type: object
+      description: Added in 0.40.0 (placeholder number, phase 20). The changes to calculate; `fresh` first refreshes the report.
+      additionalProperties: false
+      properties:
+        servers: { type: [array, 'null'], items: { $ref: '#/components/schemas/ServerId' } }
+        changes:
+          type: object
+          additionalProperties: false
+          properties:
+            quotaMegabytes: { type: [integer, 'null'], minimum: 512, maximum: 16777216 }
+            profile: { type: [string, 'null'], enum: [balanced, cache, analytic, custom, null] }
+            custom: { type: [object, 'null'], additionalProperties: true }
+            shares: { type: [array, 'null'], items: { type: object, additionalProperties: true } }
+            policies: { type: [array, 'null'], items: { type: object, additionalProperties: true } }
+        fresh: { type: boolean, default: false }
+    MemoryCalculation:
+      type: object
+      description: Added in 0.40.0 (placeholder number, phase 20).
+      required: [generatedAt, figuresObservedAt, servers]
+      properties:
+        generatedAt: { type: string, format: date-time }
+        figuresObservedAt: { type: [string, 'null'], format: date-time }
+        servers: { type: array, items: { $ref: '#/components/schemas/ServerMemoryCalculation' } }
+    MemoryAdvice:
+      type: object
+      description: |
+        Added in 0.40.0 (placeholder number, phase 20). The proposed memory of every server. `cannotFit.reason` is one of `exceeds_physical_memory`, `exceeds_ceiling`, `overcommitted`, `single_instance_too_large`, `unreachable`, `override_present`, `quota_range`.
+      required: [adviceId, revision, generatedAt, assumptions, servers, summary]
+      properties:
+        adviceId: { type: string }
+        revision: { type: string, description: A token of every input of the advice; the apply is refused (409 `advice_stale`) when an input changed. }
+        generatedAt: { type: string, format: date-time }
+        assumptions:
+          type: object
+          properties:
+            budgetPercent: { type: integer }
+            serverMemoryCeilingPercent: { type: integer }
+            profile: { type: string }
+        servers:
+          type: array
+          items:
+            type: object
+            required: [serverId, current, proposed, calculation, canFit, cannotFit, needsRestart, changes]
+            properties:
+              serverId: { $ref: '#/components/schemas/ServerId' }
+              current:
+                type: object
+                properties:
+                  quotaMegabytes: { type: integer, format: int64 }
+                  profile: { type: string }
+              proposed:
+                type: object
+                properties:
+                  quotaMegabytes: { type: integer, format: int64 }
+                  profile: { type: string }
+                  instances:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        instanceId: { type: integer }
+                        shareMegabytes: { type: [integer, 'null'] }
+                        sharedBuffersBytes: { type: integer, format: int64 }
+                        effectiveCacheSizeBytes: { type: integer, format: int64 }
+                        maintenanceWorkMemBytes: { type: integer, format: int64 }
+                        workMemBytes: { type: integer, format: int64 }
+              calculation: { $ref: '#/components/schemas/ServerMemoryCalculation' }
+              canFit: { type: boolean }
+              cannotFit:
+                type: array
+                items:
+                  type: object
+                  required: [reason, detail]
+                  properties:
+                    reason: { type: string }
+                    detail: { type: string }
+              needsRestart: { type: boolean }
+              changes: { type: array, items: { type: string } }
+        summary: { type: string }
+    ApplyMemoryAdviceRequest:
+      type: object
+      description: Added in 0.40.0 (placeholder number, phase 20).
+      additionalProperties: false
+      required: [adviceId, acknowledgeLowering]
+      properties:
+        adviceId: { type: string }
+        servers: { type: [array, 'null'], items: { $ref: '#/components/schemas/ServerId' } }
+        acknowledgeLowering: { type: boolean, description: 'Required true when the advice lowers the shared buffers of an instance.' }
+    RevertStagedMemoryRequest:
+      type: object
+      description: Added in 0.40.0 (placeholder number, phase 20).
+      additionalProperties: false
+      properties:
+        servers: { type: [array, 'null'], items: { $ref: '#/components/schemas/ServerId' }, description: 'null is every server.' }
+    AutoPrewarmState:
+      type: object
+      description: Added in 0.40.0 (placeholder number, phase 20). The automatic prewarm per server, from what the last probe stored.
+      required: [libraryInList, observedAt, servers]
+      properties:
+        libraryInList: { type: boolean }
+        observedAt: { type: [string, 'null'], format: date-time }
+        servers:
+          type: array
+          items:
+            type: object
+            required: [serverId, loaded, instances]
+            properties:
+              serverId: { $ref: '#/components/schemas/ServerId' }
+              loaded: { type: boolean }
+              workerSlotsNeeded: { type: [integer, 'null'] }
+              workerSlotsAvailable: { type: [integer, 'null'] }
+              autoprewarm: { type: [boolean, 'null'] }
+              autoprewarmIntervalSeconds: { type: [integer, 'null'] }
+              restartPending: { type: boolean }
+              instances:
+                type: array
+                items:
+                  type: object
+                  required: [instanceId, state]
+                  properties:
+                    instanceId: { type: integer }
+                    state: { type: string, enum: [loading, idle, unknown] }
+                    database: { type: [string, 'null'], description: The database being loaded. }
+    StopAutoPrewarmRequest:
+      type: object
+      description: Added in 0.40.0 (placeholder number, phase 20).
+      additionalProperties: false
+      required: [reason, confirm]
+      properties:
+        instances:
+          type: [array, 'null']
+          description: 'null is every instance.'
+          items:
+            type: object
+            additionalProperties: false
+            required: [serverId, instanceId]
+            properties:
+              serverId: { $ref: '#/components/schemas/ServerId' }
+              instanceId: { type: integer }
+        reason: { type: string, minLength: 1, maxLength: 500 }
+        confirm: { type: boolean, description: Must be true. }
+    AutoPrewarmStopResult:
+      type: object
+      description: Added in 0.40.0 (placeholder number, phase 20). One line per instance.
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required: [serverId, instanceId, outcome]
+            properties:
+              serverId: { $ref: '#/components/schemas/ServerId' }
+              instanceId: { type: integer }
+              outcome: { type: string, enum: [stopped, noLoadRunning, notLoaded, unreachable, failed] }
+              workersEnded: { type: integer }
+              reason: { type: [string, 'null'] }
+    MoveWalDirectoryRequest:
+      type: object
+      description: Added in 0.40.0 (placeholder number, phase 20).
+      additionalProperties: false
+      required: [directory, acknowledgeDowntime]
+      properties:
+        directory: { type: string, enum: [/var/lib/kingres/wal], description: The one accepted directory. }
+        acknowledgeDowntime: { type: boolean }
+        acknowledgePrimaryOutage: { type: boolean, default: false, description: Required only for a primary without a ready standby. }
+    WalDirectoryState:
+      type: object
+      description: Added in 0.40.0 (placeholder number, phase 20). The WAL directory of a server. A figure that was not read is `null`.
+      required: [serverId, walRoot, mounted, instances]
+      properties:
+        serverId: { $ref: '#/components/schemas/ServerId' }
+        walRoot: { type: string, enum: [/var/lib/kingres/wal] }
+        mounted: { type: boolean }
+        mountSource: { type: [string, 'null'] }
+        filesystemType: { type: [string, 'null'] }
+        owner: { type: [string, 'null'] }
+        deviceChanged: { type: boolean, description: A warning only; the device number differs from the one recorded, which can happen at a reboot. }
+        instances:
+          type: array
+          items:
+            type: object
+            required: [instanceId, walPath, walBytes, linkTarget, marker]
+            properties:
+              instanceId: { type: integer }
+              walPath: { type: string }
+              walBytes: { type: [integer, 'null'], format: int64 }
+              linkTarget: { type: [string, 'null'] }
+              marker: { type: [string, 'null'], enum: [ok, missing, mismatch, null] }
+        freeBytes: { type: [integer, 'null'], format: int64 }
+        neededBytes: { type: [integer, 'null'], format: int64 }
+        sameDeviceAsData: { type: [boolean, 'null'] }
+        move:
+          type: [object, 'null']
+          properties:
+            taskId: { type: integer, format: int64 }
+            phase: { type: string }
+            instanceId: { type: [integer, 'null'] }
+            state: { type: string }
+            pointOfNoReturnPassed: { type: boolean }
+    SetupMemoryCheckRequest:
+      type: object
+      description: Added in 0.40.0 (placeholder number, phase 20).
+      additionalProperties: false
+      properties:
+        memoryQuota: { type: [object, 'null'], additionalProperties: true }
+        walDirectory: { type: [string, 'null'] }
+    SetupMemoryCheck:
+      type: object
+      description: Added in 0.40.0 (placeholder number, phase 20). The WAL check and the huge page figures of this machine.
+      required: [reasons, warnings]
+      properties:
+        reasons:
+          type: array
+          items:
+            type: object
+            required: [code, text]
+            properties:
+              code: { type: string }
+              text: { type: string }
+        warnings: { type: array, items: { type: string } }
+        hugePages: { $ref: '#/components/schemas/HugePagesInfo' }
     TaskKind:
       type: string
       description: |
@@ -11767,6 +13530,10 @@ components:
         - extension.remove
         - preload.update
         - preload.check
+        - memory.run
+        - memory.apply
+        - warmup.install
+        - wal.move
     TaskStep:
       type: object
       description: One step of a task.
@@ -12547,7 +14314,7 @@ components:
       properties:
         type:
           type: string
-          enum: [cluster, server, instance, database, table, rebalance, replication, ledgerVerification, networkAccess, config, ledgerKey, bucket, schema, upload, extension]
+          enum: [cluster, server, instance, database, table, rebalance, replication, ledgerVerification, networkAccess, config, ledgerKey, bucket, schema, upload, extension, warmup, memory, walmove]
           description: Resource type.
         id:
           type: string
@@ -13110,6 +14877,26 @@ components:
         - setPreloadLibraries
         - checkPreloadLibraries
         - planPreloadLibraries
+        - updateWarmupSettings
+        - setServerWarmupSettings
+        - setWarmupDatabase
+        - putWarmPolicy
+        - deleteWarmPolicy
+        - adoptWarmPolicy
+        - startWarmupRun
+        - pauseWarmupRun
+        - resumeWarmupRun
+        - applyMemoryAdvice
+        - revertStagedMemory
+        - pauseAllWarming
+        - moveWalDirectory
+        - refreshWarmupReport
+        - refreshHostReport
+        - stopAutoPrewarm
+        - warmupKeeperPass
+        - walMoveLocalRecovery
+        - warmupExtensionInstalled
+        - warmupExtensionRemoved
     CaEscrowStatus:
       type: object
       description: The escrow of the key of the cluster certificate authority (0.26.0).
@@ -15723,6 +17510,11 @@ components:
         - extensionDiffers
         - extensionUnmanaged
         - preloadDiffers
+        - warmTableBelowTarget
+        - warmBudgetExceeded
+        - warmupFailing
+        - walMoveIncomplete
+        - walDirectoryUnrecognised
     Alert:
       type: object
       description: An alert.

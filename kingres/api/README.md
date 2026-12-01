@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # KingresDB management REST API
 
-`openapi.yaml` (OpenAPI 3.1, version 0.37.0) is the contract between the Go backend (`kingresd`) and the
+`openapi.yaml` (OpenAPI 3.1, version 0.40.0, a placeholder number) is the contract between the Go backend (`kingresd`) and the
 Vue/TypeScript panel and `kingres-cli` (`kingres/control-plane/cmd/kingres-cli`). Lint it and run the mechanical rule check with:
 
 ```
@@ -170,6 +170,8 @@ Each task kind has exactly one `subject.type`; `subject.id` is always a string.
 | `networkAccess.apply` | `networkAccess` | `network-access` |
 | `extension.install`, `extension.update`, `extension.remove` (0.35.0) | `extension` | `database/name`: one extension task at a time per database (a second is 409 `operation_in_progress`). `extension.install` steps: `Check the registry`, `Check the packages on server <id>` and `Check the requirements on server <id>` (one each per server), `Create the extension on every node`, `Read back on server <id>` (one per server), `Record the extension`. `extension.update` adds `Take a restore point` before the create step; `extension.remove` has `Check the dependents`, `Drop the extension on every node`, `Read back on server <id>`, `Record the removal`. The create, update and drop steps need the sharding extension of phase 15; a cluster that has not got it answers 422 `unsupported_operation` at the request |
 | `preload.update`, `preload.check` (0.35.0) | `cluster` | `preload`: the cluster-wide preload list; one preload or configuration task at a time. `preload.update` steps: `Check the libraries on server <id>`, `Write the list on server <id>`, `Record the list`, `Restart instance <n> (<role>) on server <id>` (with `restart`), `Read back`. `preload.check` has the first kind of step only and ends `failed` when any server failed, after all were checked |
+| `memory.run`, `memory.apply`, `warmup.install` (0.40.0) | `warmup` (`memory.run`: id `run`, one manual run at a time; `warmup.install`: id `database:<name>`), `memory` (`memory.apply`: id `apply`) | Warm-up (phase 20). `memory.run` steps: `Plan the run`, `Warm` (every server of the scope at once, inside a server its instances one after the other), `Record the run`; it only reads, so it takes part in no exclusion and a switch that is turned off ends it canceled. `memory.apply` steps: `Check the plan on server <id>`, `Stage the memory settings on server <id>`, `Record`; its input has `mode` `stage` or `revert`; it stages values that no running instance reads. `warmup.install` installs the two extensions on every node of a database and switches the database on only when every node succeeded, otherwise it undoes what it created |
+| `wal.move` (0.40.0) | `walmove` | the `ServerId` whose instances move their WAL to `/var/lib/kingres/wal`: one move per server (not `server`, which is the subject of a failover of the server). The instances of the server are stopped one at a time, their WAL is copied, and they are started again; after the first stop the task is committed and is brought to its end or to its rollback, never left half-done |
 | `config.apply` (0.8.0) | `config` | `cluster`: one configuration task at a time; one step per server (`TaskStep.detail` names the server a step waits for) |
 | `config.restart` (0.8.0) | `config` | `restart`: restarts the instances that wait for a restart, one server at a time |
 | `standby.reconcile` (0.7.0) | `replication` | `standbys`: adds, removes and rebuilds standby instances until every group has `defaultReplicaCount` of them; the step `standby.register_in_catalog` ends in the step state `skipped` (0.9.0; `done` before) with the task `detail` `skipped: needs kingres_shard 0.5` until `kingresd` registers standbys in the sharding catalog |
@@ -414,6 +416,27 @@ Tag `Extensions`: fourteen operations for phase 15 (`kingres/docs/design/extensi
   `KE` SQLSTATE of the sharding extension is in the `detail`.
 
 ## Changelog
+
+### 0.40.0
+
+Warm-up (phase 20; the revision number is a placeholder that the merge renames). Summary for the panel:
+31 operations added (230 operations, 184 paths): the tag `Warm-up` with the operations `getWarmup`, `getWarmupSettings`, `updateWarmupSettings`, `pauseAllWarming`, `setServerWarmupSettings`, `getWarmupReport`, `refreshWarmupReport`, `listWarmupDatabases`, `setWarmupDatabase`, `listWarmTables`, `getWarmPolicy`, `putWarmPolicy`, `deleteWarmPolicy`, `previewWarmPolicy`, `adoptWarmPolicy`, `startWarmupRun`, `listWarmupRuns`, `getWarmupRun`, `pauseWarmupRun`, `resumeWarmupRun`, `computeMemoryAdvice`, `calculateMemory`, `applyMemoryAdvice`, `revertStagedMemory`, `getAutoPrewarm`, `stopAutoPrewarm`, `getHostReport`, `refreshHostReport`, `getWalDirectory`, `moveWalDirectory` and `checkSetupMemory`; four task kinds, five alert kinds, twenty audit actions and thirty problem codes added; **no change that is not additive**.
+
+#### Breaking
+
+None.
+
+#### Additive
+
+- Every part of Warm-up is off in a new cluster and in a cluster upgraded from 0.2.x. The master switch `enabled` and the switch of each part (`manual`, `autoPrewarm`, `keeper`, `advice`, `profiles`, `walMove`) are members of `WarmupSettings`, written only by `updateWarmupSettings`; an operation whose part is off answers 409 `warmup_disabled`. `getWarmup`, `getWarmupSettings`, `updateWarmupSettings`, the ways out of what was started before (`getWalDirectory`, `revertStagedMemory`, the cancel and the resume of a move or an apply, `setWarmupDatabase` with `enabled: false`) and `calculateMemory` without `fresh` stay reachable while it is off.
+- `TaskKind` has `memory.run`, `memory.apply`, `warmup.install` and `wal.move`; `TaskSubject.type` has `warmup`, `memory` and `walmove`; `AlertKind` has `warmTableBelowTarget`, `warmBudgetExceeded`, `warmupFailing`, `walMoveIncomplete` and `walDirectoryUnrecognised`.
+- `AuditAction` has the audited operations above and the events `warmupKeeperPass`, `walMoveLocalRecovery`, `warmupExtensionInstalled` and `warmupExtensionRemoved`.
+- `ProblemCode` has thirty codes for Warm-up, listed in the description of the enum (`warmup_disabled` first).
+- The exclusion code `KX012` (a placeholder, renamed at the merge) is raised by the system database when a `wal.move` meets an instance task of its server or an unfinished upgrade; the API answers it as 409 `operation_in_progress`.
+
+#### Documentation
+
+The design is `kingres/docs/design/memory-warmup-phase20.md`. This revision carries the whole contract of the phase; the operations are answered as the build of each part lands, and until then an operation that is not built answers 422 `unsupported_operation`.
 
 ### 0.37.0
 
