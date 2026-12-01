@@ -10,6 +10,7 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ### Fixed
 
+- **`pg_read_server_logs` is no longer in the list of dangerous predefined roles.** It is not a predefined role of PostgreSQL 18 or 19 (`pg_authid.dat`), so the entry protected nothing; the three roles that exist (`pg_execute_server_program`, `pg_read_server_files`, `pg_write_server_files`) stay, and any other `pg_*` target is still refused by the role API.
 - **`KINGRES_IMAGE_JOBS` and `KINGRES_RPM_JOBS` reach the bundled extensions.** The job count of the package and image builds held the compile of PostgreSQL and KingresDB but not the build of pgvector, pg_cron and pgaudit, which still used every CPU. `packaging/build/build.sh --jobs` now gives it to `extensions/build-all.sh --jobs` and so to every `build-extension.sh`; without a value every CPU is used, as before.
 
 ## [0.2.1] - not released
