@@ -123,6 +123,44 @@ The independent review (2 high, 6 medium, 9 low, read only) was taken one findin
 ---
 
 
+## 2026-12-01 (branch p19-upgrade), fifteenth part: the step hook, kills at named steps, and the third cluster run
+
+The coordinator asked for the fixtures of the failure cases (a kill at a named step, a failing extension update, a failover of group 0 at a chosen point) and the rest of the list on the lanes p191 (PostgreSQL 18) and p192 (PostgreSQL 19), the seven first-round tests once more at the new tip, and the PG-backed packages with the race detector once.
+
+### The fixture that was built
+
+**The step hook.** `clusterupgrade.StepHook` is nil in every build; the build with the tag `kingres_testhooks` installs it in kingresd when `KINGRES_TEST_UPGRADE_SOCKET_DIR` names a directory. A step whose name is in the file `<dir>/<host>.hold` (or the file holds `*`) writes its name to `<dir>/<host>.at` and waits until the hold file is removed. The rig then kills the kingresd of that server by PID (`Node.Kill`, SIGKILL), lets the step go, and restarts or leaves the server. Tests: the hook is called before every step with its name (`clusterupgrade`), the hook holds the named step and releases it (testhooks build), and a product build never installs it (a test with the environment set).
+
+### The cluster tests of this part (PG 18 / PG 19, seconds, at the tip of the part)
+
+| Test | PG 18 | PG 19 |
+|---|---|---|
+| 4/6 The leader is killed before its own install, comes back, the run goes on from that step and ends done, leader last | pass 136.6 | pass 136.7 |
+| 12 A follower dies at its own install and stays dead: the run fails by its name (retryable), the state is mixed, the console refuses to declare the cluster consistent (409) while servers answering are below the target; the server returns and a new run to the same target ends done | pass 119.5 | pass 84.9 |
+| 16 Bulk `INSERT ... SELECT` into a distributed table is refused while the routing settings are off (`no partition of relation found`), a single row with a constant key is not, the bulk works again after the run | pass 102.5 | pass 93.9 |
+| 18 A release that changes what a rolling upgrade refuses: an internal API bump (P4), a preload change (P10), a new mandatory key of kingresd.json (P14), a release that upgrades from a newer version (P4): the preflight blocks, the start is 409, no task | pass 164.2 | pass 173.5 |
+| 19 A mixed pair of versions: one server on the target and two on the old release, state mixed, every server answers, the list of databases is served, the run then ends done | pass 76.6 | pass 94.7 |
+| 7/8 again, after a fix: a cancel while the first install step is still reading the state of its key | pass 169.1 | pass 167.7 |
+
+The rerun of the whole group `TestUpgrade*` at the tip before the last fix: every test passed on both majors except the cancel test (both) and the happy run (PG 19 only), which are the two items below. The seven first-round tests, in seconds (PG 18 / PG 19): preflight 34.9 / 26.8, restore of the primaries 21.0 / 23.5, upload and fetch 39.3 / 31.0, mixed state 28.4 / 24.6, pause and cancel while paused 40.6 / 37.1, a helper that refuses 35.2 / 22.5, the happy run 96.7 / (4 of 4 runs passed in a loop: 69.3, 96.7, 106.1, 87.3).
+
+### Defects found, each with a unit test before the fix
+
+1. **A server that runs the target already blocked the next run.** After a run stopped with some servers installed, a new run to the same target put every server in its list, and the preflight (P3) asked the helper for the dry run of a set that is "not newer" (`E_NOT_NEWER`) on the server that was done. The plan leaves out a server that runs the target (`BuildInput`) and the facts of such a server do not ask for the dry run (`serverFacts`). Unit test: `TestAServerThatRunsTheTargetAlreadyIsLeftOutOfTheNextRun`.
+2. **A cancel that came while the first install step was reading the state of its key did not take effect.** The step is not interruptible; it went on to mark the cluster mixed and to install after the administrator had cancelled. The step now looks at the cancel request before it marks or installs (and only while the task has no commit mark). Unit test: `TestACancelDuringTheStatusReadOfTheFirstInstallEndsTheRunBeforeTheInstall`. The first-round cancel test had passed by accident, because the status read of a slow helper used to fail with an unknown state; the fix of the first part of this round, which maps that state, exposed it.
+3. **The rig restarted a server again at every poll** while it waited for a held step (a test defect: the set of restarted servers is now one per test).
+
+### Open, not fixed in this part
+
+- **The happy run on PG 19 failed twice in the rerun group** (once `paused` with no error text 32 s after the start, once not ended after 12 minutes), both after the leader restarted as the target in its own install; four runs of the same test in a loop then passed, and the rig now prints the state, detail and steps of a run that does not end, so the next occurrence names the step. Treat as an intermittent defect of the leader's own install on PG 19 until it is explained.
+- **The extension step only updates user databases** (the system database is the migration's), so a failing extension update needs a user database with the extension. A user database that is not sharded makes P6 block (`check_cluster()` cannot run in it) and a sharded one needs groups with synchronous standbys, which the rig does not have. The test of a failing update script (`TestUpgradeAnExtensionUpdateThatFailsStopsAtTheStepAndSaysWhich`) is written, with a fixture that installs an update path in the private install, and is skipped with that reason. P7 also lists every project extension of the user database, so the manifest of the release must list all of them.
+
+### Not done in this part
+
+5 (a failover of group 0 at each point of the leader's own install), 9 in all its forms beyond the database creation, 14 (above), 15 (a failover during the run and the restore at the end) and the matrix of 21/22 all need the same fixture: a rig with standbys (groups with synchronous standbys that the run restarts in order and fails over). It is the next fixture; the kill at a named step is the half that is built. 17 is skipped (phase 8 is not in the tree). 23 is the owner's: the section of the list says what the owner does and sees.
+
+---
+
 ## 2026-12-01 (branch p19-upgrade), fourteenth part: the fixtures of the cluster tests and the second cluster run
 
 The coordinator asked for the missing fixtures, each with its own unit test, and then the rest of the list on the lanes p191 (PostgreSQL 18) and p192 (PostgreSQL 19). Private installs per run (copies), the machine rules before each run, every command under a timeout.
