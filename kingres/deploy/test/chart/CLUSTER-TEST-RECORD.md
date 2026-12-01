@@ -79,3 +79,15 @@ D1 the operator watched its own namespace without a Role there (the cache never 
 D14 (found on k3d): Traefik reads the scheme of the backend, the sticky cookie and the servers transport from the **Service**, not from the Ingress; with them on the Ingress Traefik spoke plain HTTP to the pods ("client sent an HTTP request to an HTTPS server", HTTP 400 and exit 92). Fixed in the chart (the console Service carries them) and in the operator (`ConsoleService`; an annotation of the resource that starts with `traefik.ingress.kubernetes.io/service.` goes to the Service); the annotations are now part of the hash of a Service, so an existing Service is updated. Tests: `TestIngressAndServiceEqualTheChartForTraefik` (against the chart golden), `TestTraefikPresetAnnotatesTheExistingConsoleService`.
 
 Finalizer (asked for): a forbidden delete keeps the finalizer and raises the event `CleanupForbidden` that says what to do (`TestCleanupForbiddenKeepsTheFinalizerAndSaysWhatToDo`). When the Role itself is gone with the namespace nothing can be written, not even an event, and the operator cannot remove its own finalizer, so no behaviour can be safer there; the order of deletion and the manual patch are in the README of the operator, the chart README and the guide.
+
+# Third review (2026-12-01): the one run that tests could not show
+
+The fixes of the third review are unit, render and golden tested, except that the formation Job really deletes the Ingress that an earlier upgrade made (M3): the rights of its role, the call to the API and the hook semantics of Helm. One short run on kind 1.35.8 with the chart, the released 0.2.0 pg18 server image and the operator image built by `operator/scripts/build-image.sh` from the tip of that review (`sha256:35f038b1766551072bb94e0d0fc9a5877d4de2b78f7a5778f9b7de7eb6e6995e`):
+
+| Case | Result |
+|---|---|
+| install with the console Ingress on (preset nginx) | the Ingress `rel-console` exists, with the hook annotation, after the formation (34 s) |
+| `helm upgrade` with the console Ingress off | the Job logs `removed [Ingress rel-console] (ingress.console.enabled is false)`; no Ingress is left; the cluster API has no Traefik, and the 404 of the Middleware is not an error |
+| an Ingress of the same name made by hand (no labels, no hook annotation), then the upgrade with the Ingress off | it is left alone |
+
+The cluster and the images were deleted by name afterwards.
