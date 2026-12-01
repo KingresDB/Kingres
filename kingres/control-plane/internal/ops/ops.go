@@ -157,6 +157,10 @@ type Ops struct {
 	// WarmTopology reads the replication topology for the give-way function (the lag of the standbys, a group without a primary); nil leaves those two
 	// reasons out.
 	WarmTopology warmup.Topology
+	// WarmKeeperPreempt ends the passes of the keeper on the instances where a run starts or resumes (O6); nil does nothing.
+	WarmKeeperPreempt func(ctx context.Context, keys []warmup.Key)
+	// WarmMetrics writes the series of the keeper into the page of metrics; nil writes none.
+	WarmMetrics func(w io.Writer)
 	// OnWarmupRunChange is called when a run was paused or ended in a way that the scheduler must see (a gated job that ends a pause that lasted too long);
 	// nil does nothing.
 	OnWarmupRunChange func(ctx context.Context)

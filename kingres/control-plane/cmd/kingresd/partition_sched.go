@@ -98,6 +98,9 @@ func partitionMetrics(o *ops.Ops) func(w io.Writer) {
 		fmt.Fprintf(w, "# HELP kingres_partition_runs_total Runs of time-partitioning policies finished by this server as the leader.\n# TYPE kingres_partition_runs_total counter\nkingres_partition_runs_total %d\n", runs)
 		fmt.Fprintf(w, "# HELP kingres_partition_runs_failed_total Runs that ended failed or partial.\n# TYPE kingres_partition_runs_failed_total counter\nkingres_partition_runs_failed_total %d\n", bad)
 		fmt.Fprintf(w, "# HELP kingres_partition_actions_failed_total Actions of runs that failed (a lock timeout, a refusal).\n# TYPE kingres_partition_actions_failed_total counter\nkingres_partition_actions_failed_total %d\n", failed)
+		if o.WarmMetrics != nil {
+			o.WarmMetrics(w)
+		}
 	}
 }
 

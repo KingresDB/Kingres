@@ -56,6 +56,9 @@ var (
 )
 
 // Supervisor is the supervisor of the leader: the give-way function over the system database and the replication topology, and the calls to the servers.
+// WarmSupervisor is the supervisor of the leader (the keeper and the runs work through the same one).
+func (o *Ops) WarmSupervisor() *warmup.Supervisor { return o.warmSupervisor() }
+
 func (o *Ops) warmSupervisor() *warmup.Supervisor {
 	return &warmup.Supervisor{Gate: &warmup.GiveWayer{Core: o.Warmup(), Topology: o.WarmTopology}, Slicer: warmSlicer{o: o}}
 }
@@ -163,6 +166,7 @@ func (o *Ops) stepRunWarm(ctx context.Context, env *task.Env) error {
 		}
 		return task.Pause("taken over by the task engine's poll loop; resume to continue")
 	}
+	o.preemptKeeper(ctx, in.RunID)
 	res, err := core.ExecuteRun(ctx, o.warmSupervisor(), in.RunID)
 	if err != nil {
 		return err
@@ -252,6 +256,7 @@ func (o *Ops) ResumeWarmupRun(ctx context.Context, id int64) (warmup.Run, error)
 	if err != nil {
 		return warmup.Run{}, err
 	}
+	o.preemptKeeper(ctx, id)
 	if was.PauseReason != nil && *was.PauseReason == warmup.PauseClaimedByLoop && was.TaskID != nil {
 		if err := o.resumeLoopTask(ctx, id, *was.TaskID, 0); err != nil {
 			return warmup.Run{}, err
@@ -357,4 +362,22 @@ func (o *Ops) WarmupStopAll(ctx context.Context) {
 		}()
 	}
 	wg.Wait()
+}
+
+// preemptKeeper tells the keeper that a run works on its instances (O6): the passes of the keeper on them end at their next slice and keep their
+// cursors; the give-way function keeps the keeper away for as long as the run works there.
+func (o *Ops) preemptKeeper(ctx context.Context, runID int64) {
+	h := o.WarmKeeperPreempt
+	if h == nil {
+		return
+	}
+	items, err := o.Warmup().LoadItems(ctx, runID)
+	if err != nil {
+		return
+	}
+	keys := make([]warmup.Key, 0, len(items))
+	for _, it := range items {
+		keys = append(keys, warmup.Key{ServerID: it.ServerID, InstanceID: it.InstanceID})
+	}
+	h(ctx, keys)
 }

@@ -82,5 +82,17 @@ func (w warmupInspector) Inspect(ctx context.Context, req wire.WarmInspectReques
 	return out, nil
 }
 
+// Servers lists the servers of the cluster (the keeper probes them one by one, so that a server that is down does not stop the probe of the others).
+func (w warmupInspector) Servers(ctx context.Context) []string { return w.o.preloadServers(ctx) }
+
+// InspectServer reads one server.
+func (w warmupInspector) InspectServer(ctx context.Context, server string, req wire.WarmInspectRequest) (warmup.ServerInspect, error) {
+	if w.o.WarmInspector == nil {
+		return warmup.ServerInspect{}, fmt.Errorf("this server cannot inspect the instances")
+	}
+	r, err := w.o.WarmInspector.Inspect(ctx, server, req)
+	return warmup.ServerInspect{ServerID: server, Instances: r.Instances}, err
+}
+
 // WarmupInspector returns the Inspector of the leader.
 func (o *Ops) WarmupInspector() warmup.Inspector { return warmupInspector{o: o} }

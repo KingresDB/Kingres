@@ -48,6 +48,20 @@ type Server struct {
 	sessions map[int]*Sessions
 	// running are the slices that run now, with their token.
 	running map[*atomic.Bool]string
+	// baselines are the R7 baselines per instance (design section 12, M32); they live in the memory of the server only.
+	baselines map[int]*Baselines
+}
+
+func (s *Server) baselinesOf(id int) *Baselines {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.baselines == nil {
+		s.baselines = map[int]*Baselines{}
+	}
+	if s.baselines[id] == nil {
+		s.baselines[id] = &Baselines{}
+	}
+	return s.baselines[id]
 }
 
 func (s *Server) sess(id int) *Sessions {

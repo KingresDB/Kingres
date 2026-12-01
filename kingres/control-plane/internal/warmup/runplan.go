@@ -320,19 +320,7 @@ func (c *Core) PlanRun(ctx context.Context, insp Inspector, req RunRequest, s Se
 			for _, p := range in.Policies {
 				states[p.PolicyID] = p
 			}
-			applicable := func(t target) bool {
-				if in.Role != "standby" {
-					return true
-				}
-				want := s.Keeper.WarmStandbys
-				if t.standbys != nil {
-					want = *t.standbys
-				}
-				if want && syncApply && !s.Keeper.WarmSyncApplyStandbys {
-					want = false // M28: the standbys of a group with a syncApply database are not warmed unless a setting says so
-				}
-				return want
-			}
+			applicable := func(t target) bool { return in.Role != "standby" || standbyWanted(s, syncApply, t) }
 			st := ItemState{Port: in.Port, Role: in.Role, Group: in.Group}
 			for _, t := range ts {
 				p, ok := states[t.id]
@@ -462,4 +450,17 @@ func RoleOrder(role string, group int) int {
 		return 2
 	}
 	return 1
+}
+
+// standbyWanted says whether a policy is warmed on a standby: the policy's own choice, else keeper.warmStandbys; never when a database of the cluster has
+// the durability syncApply (M28: a chunk on such a standby delays the replay that its commits wait for), unless keeper.warmSyncApplyStandbys says so.
+func standbyWanted(s Settings, syncApply bool, t target) bool {
+	want := s.Keeper.WarmStandbys
+	if t.standbys != nil {
+		want = *t.standbys
+	}
+	if want && syncApply && !s.Keeper.WarmSyncApplyStandbys {
+		return false
+	}
+	return want
 }

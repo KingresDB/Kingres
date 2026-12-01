@@ -193,6 +193,7 @@ const (
 	ReasonPausedAll         = "pausedForAllWarming"
 	ReasonRunPaused         = "runPaused"
 	ReasonRunFinished       = "runFinished"
+	ReasonRunWorks          = "runWorks"
 	ReasonOutsideHours      = "outsideTheHours"
 	ReasonTask              = "task"
 	ReasonTasksUnreadable   = "tasksUnreadable"
@@ -298,6 +299,16 @@ func (g *GiveWayer) decide(ctx context.Context, t Target, st State, s Settings) 
 		}
 		if paused {
 			return wait(ReasonRunPaused)
+		}
+	}
+	// 2b. O6: a manual run that works on the instance ends the pass of the keeper at its next slice (the pass keeps its cursor).
+	if t.Part == PartKeeper && t.RunID == 0 {
+		works, err := g.Core.RunWorksOn(ctx, t.ServerID, t.InstanceID)
+		if err != nil {
+			return wait(ReasonUnreadable)
+		}
+		if works {
+			return Decision{Cancel: true, Reason: ReasonRunWorks}
 		}
 	}
 	// 3. The hours window.

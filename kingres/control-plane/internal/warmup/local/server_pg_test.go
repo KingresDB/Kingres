@@ -216,3 +216,64 @@ func TestTheServerRefusesAnUntrustedExtension(t *testing.T) {
 		t.Errorf("slice: %+v", r)
 	}
 }
+
+// The light probe of the keeper's tick reads the start time of the postmaster, the state of recovery and whether an autoprewarm backend runs, with no
+// table named; the settings come with it (the floor of the readings needs shared_buffers).
+func TestProbeReadsTheStartAndTheState(t *testing.T) {
+	s, _, _ := newServer(t)
+	res := s.Inspect(context.Background(), wire.WarmInspectRequest{Probe: true, ReadingDatabase: "warm"})
+	in := res.Instances[0]
+	if in.Error != "" || in.PostmasterStart == "" || in.InRecovery || in.AutoprewarmRunning || in.Settings["shared_buffers"].Setting == "" || len(in.Policies) != 0 {
+		t.Fatalf("probe %+v", in)
+	}
+	start, err := time.Parse(time.RFC3339, in.PostmasterStart)
+	if err != nil || time.Since(start) < 0 || time.Since(start) > time.Hour {
+		t.Errorf("start %q %v", in.PostmasterStart, err)
+	}
+	// Without the probe flag nothing of it is read (an inspect for the page costs no more than before).
+	if p := s.Inspect(context.Background(), wire.WarmInspectRequest{Databases: refsN(1)}).Instances[0]; p.PostmasterStart != "" {
+		t.Errorf("start read without the probe: %q", p.PostmasterStart)
+	}
+}
+
+// R7, the trigger of the loss check (M32): the baseline is taken at an exact reading; the blocks read from disk by any session since then, as a share of
+// the expected blocks of the policy, make LossDue true above the percentage. The figure itself never leaves the server.
+func TestLossTriggerFollowsTheBlocksReadSinceTheBaseline(t *testing.T) {
+	s, c, _ := newServer(t)
+	ctx := context.Background()
+	one := refsN(2)[0:1]
+	one[0].Policies = one[0].Policies[1:2] // table b alone
+	read := wire.WarmInspectRequest{Databases: one, Exact: true, ReadBuffers: true, ReadingDatabase: "warm"}
+	loss := wire.WarmInspectRequest{Databases: one, Exact: true, LossPercent: 5}
+	due := func() bool {
+		return s.Inspect(ctx, loss).Instances[0].Policies[0].LossDue
+	}
+	if due() {
+		t.Fatalf("no baseline yet: the first look takes it and is not due")
+	}
+	s.Inspect(ctx, read) // the exact reading takes the baseline
+	if due() {
+		t.Fatalf("nothing was read since the baseline")
+	}
+	// Evict the table from the pool and read it all: its blocks come from outside the shared buffers.
+	exec(t, c, `SELECT kingres_warmup.pg_buffercache_evict(bufferid) FROM kingres_warmup.pg_buffercache WHERE relfilenode = pg_relation_filenode('public.b'::regclass)`)
+	exec(t, c, `SELECT count(*) FROM public.b`)
+	exec(t, c, `SELECT pg_stat_force_next_flush()`)
+	exec(t, c, `SELECT 1`)
+	deadline := time.Now().Add(10 * time.Second)
+	for !due() && time.Now().Before(deadline) {
+		time.Sleep(200 * time.Millisecond)
+	}
+	if !due() {
+		t.Fatalf("a table read back from disk must bring the next exact reading forward")
+	}
+	// A new exact reading takes a new baseline, so the keeper's own reads never count.
+	s.Inspect(ctx, read)
+	if due() {
+		t.Errorf("the baseline was not taken again at the reading")
+	}
+	// Without LossPercent nothing is asked.
+	if s.Inspect(ctx, wire.WarmInspectRequest{Databases: one, Exact: true}).Instances[0].Policies[0].LossDue {
+		t.Errorf("LossDue set without a request")
+	}
+}

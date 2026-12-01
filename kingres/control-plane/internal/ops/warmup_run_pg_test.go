@@ -456,3 +456,24 @@ func TestAStopOfAllWarmingReachesTheServers(t *testing.T) {
 	}
 	_ = fmt.Sprint
 }
+
+// O6: a run that starts, and a run that resumes, tell the keeper which instances it works on, so that the passes of the keeper there end at their next
+// slice (the keeper itself keeps away from them while a run works there, which the tests of the keeper cover).
+func TestARunStopsTheKeepersPassesOnItsInstances(t *testing.T) {
+	r := newRunRig(t)
+	var mu sync.Mutex
+	var got [][]warmup.Key
+	r.o.WarmKeeperPreempt = func(_ context.Context, keys []warmup.Key) {
+		mu.Lock()
+		got = append(got, keys)
+		mu.Unlock()
+	}
+	r.fake.slices = 1
+	_, id := r.start()
+	r.waitRun(id, "succeeded")
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) != 1 || len(got[0]) != 1 || got[0][0].ServerID == "" || got[0][0].InstanceID == 0 {
+		t.Fatalf("preempt calls %+v: the run names its instances once", got)
+	}
+}

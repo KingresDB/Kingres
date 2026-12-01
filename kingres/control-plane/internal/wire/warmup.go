@@ -37,6 +37,12 @@ type WarmInspectRequest struct {
 	ReadBuffers     bool   `json:"readBuffers"`
 	ReadingDatabase string `json:"readingDatabase,omitempty"`
 	MaxRelations    int    `json:"maxRelations,omitempty"`
+	// Probe asks for the light probe of the keeper tick: the postmaster start time, the state of recovery and whether an autoprewarm backend runs, read in
+	// ReadingDatabase (postgres when empty) even when no table is named.
+	Probe bool `json:"probe,omitempty"`
+	// LossPercent, when above zero, reads R7 for every resolved policy and sets LossDue when the blocks read from disk since the baseline of the policy
+	// exceed that share of its expected blocks. The baseline is taken at every exact reading (ReadBuffers).
+	LossPercent int `json:"lossPercent,omitempty"`
 }
 
 // WarmPolicyState is what an instance found for one policy.
@@ -58,6 +64,8 @@ type WarmPolicyState struct {
 	RootKind string `json:"rootKind,omitempty"`
 	// ResidentBytes is read from the buffers (R5); null when it was not read, never an estimate.
 	ResidentBytes *int64 `json:"residentBytes"`
+	// LossDue is R7: the next exact reading of the instance is due now (set only when the request asked for it).
+	LossDue bool `json:"lossDue,omitempty"`
 }
 
 // WarmSetting is a value of pg_settings with its unit.
@@ -89,6 +97,10 @@ type WarmInstanceInspect struct {
 	// Error is set when the instance could not be read (busy, down): the leader treats it as unreachable, not as empty.
 	Error  string            `json:"error,omitempty"`
 	Totals *WarmBufferTotals `json:"totals,omitempty"`
+	// PostmasterStart is pg_postmaster_start_time() as RFC 3339 (the light probe; empty when it was not read).
+	PostmasterStart string `json:"postmasterStart,omitempty"`
+	// AutoprewarmRunning says that an autoprewarm backend runs on the instance now (the light probe).
+	AutoprewarmRunning bool `json:"autoprewarmRunning,omitempty"`
 }
 
 // WarmInspectResponse is the answer of POST /warmup/inspect.

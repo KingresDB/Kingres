@@ -64,6 +64,7 @@ func (s *Server) inspectOne(ctx context.Context, ref InstanceRef, req wire.WarmI
 						st.ExpectedBytes += r.Relpages * blockSize
 					}
 				}
+				s.readLoss(ctx, c, ref, req, p, plan, &st, blockSize)
 				plans[p.PolicyID] = plan
 				res.Policies = append(res.Policies, st)
 			}
@@ -71,6 +72,9 @@ func (s *Server) inspectOne(ctx context.Context, ref InstanceRef, req wire.WarmI
 	}
 	if req.ReadBuffers && req.ReadingDatabase != "" {
 		s.readBuffers(ctx, ref, req.ReadingDatabase, &res, plans, blockSize, timeout, lock)
+	}
+	if req.Probe {
+		s.probe(ctx, ref, req, &res, timeout, lock)
 	}
 	return res
 }
@@ -240,4 +244,51 @@ func (s *Server) Slice(ctx context.Context, req wire.WarmSliceRequest) wire.Warm
 	}
 	out.Outcome, out.Cursor = string(OutDone), wire.WarmCursor{}
 	return out
+}
+
+// readLoss is R7 for one policy (design section 12, M32). An exact reading takes the baseline of the policy right after it (the keeper's own reads
+// never count); a request with LossPercent asks whether the blocks read since the baseline exceed that share of the expected blocks. It is only a
+// trigger: the figure never leaves this function. A statement that fails leaves LossDue false (a missed trigger costs a reading that was due anyway).
+func (s *Server) readLoss(ctx context.Context, q Querier, ref InstanceRef, req wire.WarmInspectRequest, p wire.WarmPolicyRef, plan Plan, st *wire.WarmPolicyState, blockSize int64) {
+	if !req.ReadBuffers && req.LossPercent <= 0 {
+		return
+	}
+	sum, err := BlocksRead(ctx, q, plan)
+	if err != nil {
+		return
+	}
+	bl := s.baselinesOf(ref.ID)
+	if req.ReadBuffers {
+		bl.Set(p.PolicyID, sum)
+		return
+	}
+	st.LossDue = bl.Due(p.PolicyID, sum, st.ExpectedBytes/blockSize, req.LossPercent)
+}
+
+// probe is the light probe of the keeper's tick: the start time of the postmaster, the state of recovery and whether an autoprewarm backend runs.
+func (s *Server) probe(ctx context.Context, ref InstanceRef, req wire.WarmInspectRequest, res *wire.WarmInstanceInspect, timeout, lock time.Duration) {
+	db := req.ReadingDatabase
+	if db == "" {
+		db = "postgres"
+	}
+	c, err := s.Instances.Open(ctx, ref, db, Read, lock, timeout)
+	if err != nil {
+		if res.Error == "" {
+			res.Error = "the instance cannot be read"
+		}
+		return
+	}
+	defer func() { _ = c.Close(ctx) }()
+	var start time.Time
+	if err := c.QueryRow(ctx, `SELECT pg_catalog.pg_postmaster_start_time()`).Scan(&start); err != nil {
+		res.Error = "the instance cannot be read"
+		return
+	}
+	res.PostmasterStart = start.UTC().Format(time.RFC3339)
+	if len(req.Databases) == 0 {
+		s.readInstance(ctx, c, res) // the settings (shared_buffers for the floor of the readings) and the state of recovery
+	} else {
+		_ = c.QueryRow(ctx, `SELECT pg_catalog.pg_is_in_recovery()`).Scan(&res.InRecovery)
+	}
+	_ = c.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_stat_activity WHERE backend_type OPERATOR(pg_catalog.~~) 'autoprewarm%')`).Scan(&res.AutoprewarmRunning)
 }
