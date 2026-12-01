@@ -97,7 +97,7 @@ func formationConfig(kc *v1.KingresCluster) formation.Config {
 
 func (r *Reconciler) former(kc *v1.KingresCluster, cl Cluster) *formation.Former {
 	return &formation.Former{
-		Cfg: formationConfig(kc), K8s: cl, REST: cl,
+		Cfg: formationConfig(kc), K8s: cl, REST: sessionRest{Cluster: cl, r: r, kc: kc},
 		// One look at each thing per pass: what is not there yet is waited for by the
 		// next pass, not by a sleep inside this one.
 		PollAttempts: 1, Sleep: func(time.Duration) {}, SetupRetries: 1,
@@ -147,6 +147,7 @@ func (r *Reconciler) converse(ctx context.Context, kc *v1.KingresCluster) (time.
 
 	if !kc.FormationComplete() {
 		err := r.former(kc, cl).Run(ctx)
+		r.afterRun(kc, err)
 		r.mirrorRecord(ctx, kc, cl)
 		switch {
 		case err == nil:
@@ -267,6 +268,14 @@ func (r *Reconciler) podStates(ctx context.Context, kc *v1.KingresCluster) (map[
 	return out, nil
 }
 
+// afterRun forgets the kept sessions of the cluster when a call of the run was answered 401
+// (the server restarted or the token expired), so that the next pass signs in again.
+func (r *Reconciler) afterRun(kc *v1.KingresCluster, err error) {
+	if err != nil && unauthorized(err) {
+		r.forgetTokens(kc)
+	}
+}
+
 func unauthorized(err error) bool {
 	var ae *kingres.APIError
 	if errors.As(err, &ae) {
@@ -278,18 +287,51 @@ func unauthorized(err error) bool {
 // signIn gives a bearer token of the operator's account for a server: the one that
 // is kept from an earlier pass, or a new one. A token is kept until the server
 // says 401, so a pass does not make a new session on the server every 30 s.
+//
+// One session is kept for each server until it is near its expiry (when the server said it)
+// or the server says 401. A server that answered 429 is not asked again before the wait that
+// it named (Retry-After; ten seconds when it named none, never more than five minutes), so a
+// pass that cannot sign in costs no request at all.
 func (r *Reconciler) signIn(ctx context.Context, kc *v1.KingresCluster, cl Cluster, id, pw string, fresh bool) (string, error) {
 	if !fresh {
 		if t := r.token(kc, id); t != "" {
 			return t, nil
 		}
 	}
+	if wait := r.loginWait(kc, id); wait > 0 {
+		return "", &backoffError{id: id, wait: wait}
+	}
 	tok, err := cl.Login(ctx, id, formation.OperatorUser, pw)
 	if err != nil {
+		r.noteLoginError(kc, id, err)
 		return "", err
 	}
-	r.setToken(kc, id, tok)
+	exp := time.Time{}
+	if te, ok := cl.(interface {
+		TokenExpiry(string) (time.Time, bool)
+	}); ok {
+		if t, ok := te.TokenExpiry(tok); ok {
+			exp = t
+		}
+	}
+	r.setTokenUntil(kc, id, tok, exp)
 	return tok, nil
+}
+
+// sessionRest is the REST side of a formation run: the sign-in of the operator's account
+// goes through the same kept sessions and the same back-off as the passes of the controller,
+// so the formation and the scale-up do not sign in again on every pass.
+type sessionRest struct {
+	Cluster
+	r  *Reconciler
+	kc *v1.KingresCluster
+}
+
+func (s sessionRest) Login(ctx context.Context, id, user, password string) (string, error) {
+	if user != formation.OperatorUser {
+		return s.Cluster.Login(ctx, id, user, password)
+	}
+	return s.r.signIn(ctx, s.kc, s.Cluster, id, password, false)
 }
 
 // observe signs in as the operator on the first server that answers and reads
@@ -546,8 +588,13 @@ func (r *Reconciler) scale(ctx context.Context, kc *v1.KingresCluster, cl Cluste
 				return RequeueWaiting, nil
 			}
 			err := r.former(kc, cl).Run(ctx)
+			r.afterRun(kc, err)
 			switch {
 			case err == nil:
+			case errors.Is(err, formation.ErrNoSession):
+				// No session could be had (the server limits logins, or does not know the account):
+				// said plainly, tried again by the next pass; the administrator's Secret is not used.
+				r.progress(ctx, kc, "NoSession", err.Error())
 			case errors.Is(err, formation.ErrNotReady):
 				r.progress(ctx, kc, "Joining", err.Error())
 			default:

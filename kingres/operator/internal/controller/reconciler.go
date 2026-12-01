@@ -64,8 +64,9 @@ type Reconciler struct {
 	// of a cluster admits them from there (empty: the namespace of the cluster).
 	OperatorNamespace string
 
-	tokenMu sync.Mutex
-	tokens  map[string]string
+	tokenMu        sync.Mutex
+	tokens         map[string]keptToken
+	loginNotBefore map[string]time.Time
 }
 
 // SetupWithManager registers the controller.

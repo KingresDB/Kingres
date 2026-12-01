@@ -261,6 +261,8 @@ func (f *Former) Run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("reading the formation record: %w", err)
 	}
+	// A record that says Complete (read before any rebuild of it) means the operator's account exists.
+	formedBefore := rec != nil && rec.Phase == PhaseComplete
 	var clustered, empty []int
 	clusterID := ""
 	for i, s := range states {
@@ -321,7 +323,7 @@ func (f *Former) Run(ctx context.Context) error {
 	}
 
 	// 4. The operator's account and its session.
-	bearer, err := f.operatorSession(ctx, leader)
+	bearer, err := f.operatorSession(ctx, leader, formedBefore)
 	if err != nil {
 		return err
 	}
@@ -491,7 +493,13 @@ func (f *Former) waitSetup(ctx context.Context) (NodeState, error) {
 }
 
 // operatorSession makes the operator's account (13.1 step 4) and signs in as it.
-func (f *Former) operatorSession(ctx context.Context, leader int) (string, error) {
+//
+// formed says that the record is Complete and was not just rebuilt: the operator's account
+// exists, so a sign-in that fails is never answered with the administrator's Secret. That
+// Secret is used only while the cluster is being formed (or adopted without a record), and
+// only when the server rejected the operator's credentials (401); a limit on logins (429),
+// a timeout or a server error is a reason to try again later.
+func (f *Former) operatorSession(ctx context.Context, leader int, formed bool) (string, error) {
 	id := f.ServerID(leader)
 	opSec, err := f.K8s.Secret(ctx, f.Cfg.Secrets.Operator)
 	if err != nil {
@@ -502,8 +510,12 @@ func (f *Former) operatorSession(ctx context.Context, leader int) (string, error
 		return "", errors.New("the operator's password is shorter than 8 characters")
 	}
 	// Sign in as the operator first: the account may exist from an earlier pass.
-	if tok, err := f.REST.Login(ctx, id, OperatorUser, pw); err == nil {
-		return tok, nil
+	tok0, lerr := f.REST.Login(ctx, id, OperatorUser, pw)
+	if lerr == nil {
+		return tok0, nil
+	}
+	if formed || !isRejected(lerr) {
+		return "", fmt.Errorf("%w: %w: cannot sign in as %s on %s (%v); the administrator's Secret is not used for this, the next pass tries again", ErrNoSession, ErrNotReady, OperatorUser, id, lerr)
 	}
 	admin, err := f.K8s.Secret(ctx, f.Cfg.Secrets.AdminBootstrap)
 	if err != nil {
@@ -656,6 +668,28 @@ func NormalizePin(p string) string {
 // a task has not ended: the caller waits and tries again (it is not a reason a
 // person must resolve).
 var ErrNotReady = errors.New("not ready yet")
+
+// ErrNoSession is returned when the operator's account cannot be signed in to and nothing
+// else may be tried: a formed cluster never falls back to the administrator's Secret (the
+// operator drops it at the end of the formation), so the pass says what is wrong and the
+// next one tries again. It always wraps ErrNotReady.
+var ErrNoSession = errors.New("no session of the operator's account")
+
+// RetryAfterer is an error that says how long to wait before the call is repeated (a 429).
+type RetryAfterer interface{ RetryAfter() time.Duration }
+
+// Limited is an error that says the server limited the calls (429).
+type Limited interface{ RateLimited() bool }
+
+// Rejected is an error that says the server did not accept the credentials (a 401). Only
+// that answer, and only while the cluster is being formed, lets the formation make the
+// operator's account with the administrator's Secret.
+type Rejected interface{ Unauthorized() bool }
+
+func isRejected(err error) bool {
+	var r Rejected
+	return errors.As(err, &r) && r.Unauthorized()
+}
 
 // ServerInfo is one server of the catalog as kingresd reports it.
 type ServerInfo struct {

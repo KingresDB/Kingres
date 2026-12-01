@@ -84,7 +84,12 @@ type Fake struct {
 	// the cluster it runs in, so that the Secret that the controller changes is the one read).
 	SecretFunc     func(name string) (map[string][]byte, bool)
 	ForgetSessions bool // the next use of the operator token is a 401
-	StuckDrain     bool // a drain task ends but the server stays listed (the manager restarted)
+	// LimitLogins makes the next that many logins answer 429 with RetryAfterSeconds.
+	LimitLogins       int
+	RetryAfterSeconds int
+	// Logins counts every call of Login (also the refused ones), by user.
+	Logins     map[string]int
+	StuckDrain bool // a drain task ends but the server stays listed (the manager restarted)
 
 	Calls   map[string]int
 	Count   int
@@ -266,7 +271,28 @@ func (f *Fake) InitCluster(_ context.Context, id, token string, r InitRequest) e
 	f.Inits++
 	return nil
 }
+
+// FakeAPIError is an answer of the fake with a status; it has the two methods that the formation
+// reads from the client's error.
+type FakeAPIError struct {
+	Status int
+	Retry  time.Duration
+}
+
+func (e *FakeAPIError) Error() string             { return fmt.Sprintf("fake: %d", e.Status) }
+func (e *FakeAPIError) RateLimited() bool         { return e.Status == 429 }
+func (e *FakeAPIError) Unauthorized() bool        { return e.Status == 401 }
+func (e *FakeAPIError) RetryAfter() time.Duration { return e.Retry }
+
 func (f *Fake) Login(_ context.Context, id, user, pw string) (string, error) {
+	if f.Logins == nil {
+		f.Logins = map[string]int{}
+	}
+	f.Logins[user]++
+	if f.LimitLogins > 0 {
+		f.LimitLogins--
+		return "", &FakeAPIError{Status: 429, Retry: time.Duration(f.RetryAfterSeconds) * time.Second}
+	}
 	if err := f.tick("login"); err != nil {
 		return "", err
 	}
@@ -279,7 +305,7 @@ func (f *Fake) Login(_ context.Context, id, user, pw string) (string, error) {
 	if user == OperatorUser && f.Roles[user] && pw == f.operatorPassword() {
 		return "operator-token", nil
 	}
-	return "", errors.New("401")
+	return "", &FakeAPIError{Status: 401}
 }
 func (f *Fake) CreateRole(_ context.Context, _, bearer, name, pw string, clusterRoles []string) error {
 	if err := f.tick("createRole"); err != nil {

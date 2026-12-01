@@ -6,7 +6,9 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -15,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/KingresDB/Kingres/kingres/operator/api/v1alpha1"
+	"github.com/KingresDB/Kingres/kingres/operator/internal/formation"
 )
 
 // PassTimeout bounds one pass over one resource.
@@ -102,20 +105,112 @@ func tokenKey(kc *v1.KingresCluster, server string) string {
 func (r *Reconciler) token(kc *v1.KingresCluster, server string) string {
 	r.tokenMu.Lock()
 	defer r.tokenMu.Unlock()
-	return r.tokens[tokenKey(kc, server)]
+	k := tokenKey(kc, server)
+	t, ok := r.tokens[k]
+	if !ok {
+		return ""
+	}
+	// A token is not used in the last minute of its life: the call that carries it would meet the expiry.
+	if !t.expires.IsZero() && !r.now().Time.Add(tokenMargin).Before(t.expires) {
+		delete(r.tokens, k)
+		return ""
+	}
+	return t.value
 }
 
+// tokenMargin is how long before its expiry a kept token is replaced.
+const tokenMargin = time.Minute
+
 func (r *Reconciler) setToken(kc *v1.KingresCluster, server, tok string) {
+	r.setTokenUntil(kc, server, tok, time.Time{})
+}
+
+func (r *Reconciler) setTokenUntil(kc *v1.KingresCluster, server, tok string, expires time.Time) {
 	r.tokenMu.Lock()
 	defer r.tokenMu.Unlock()
 	if r.tokens == nil {
-		r.tokens = map[string]string{}
+		r.tokens = map[string]keptToken{}
 	}
 	if tok == "" {
 		delete(r.tokens, tokenKey(kc, server))
 		return
 	}
-	r.tokens[tokenKey(kc, server)] = tok
+	r.tokens[tokenKey(kc, server)] = keptToken{value: tok, expires: expires}
+	delete(r.loginNotBefore, tokenKey(kc, server))
+}
+
+// forgetTokens drops every kept session of a cluster (a call answered 401 with one of them).
+func (r *Reconciler) forgetTokens(kc *v1.KingresCluster) {
+	r.tokenMu.Lock()
+	defer r.tokenMu.Unlock()
+	prefix := kc.Namespace + "/" + kc.Name + "/"
+	for k := range r.tokens {
+		if strings.HasPrefix(k, prefix) {
+			delete(r.tokens, k)
+		}
+	}
+}
+
+type keptToken struct {
+	value   string
+	expires time.Time
+}
+
+// Bounds of the wait after a 429.
+const (
+	defaultLoginWait = 10 * time.Second
+	maxLoginWait     = 5 * time.Minute
+)
+
+// backoffError is the answer of a sign-in that was not tried because the server asked to wait.
+type backoffError struct {
+	id   string
+	wait time.Duration
+}
+
+func (e *backoffError) Error() string {
+	return fmt.Sprintf("the sign-in on %s is held for %s: the server limited the logins (429)", e.id, e.wait.Round(time.Second))
+}
+func (e *backoffError) RetryAfter() time.Duration { return e.wait }
+
+// loginWait is how long a sign-in on the server is still held back; zero when it may be tried.
+func (r *Reconciler) loginWait(kc *v1.KingresCluster, server string) time.Duration {
+	r.tokenMu.Lock()
+	defer r.tokenMu.Unlock()
+	until, ok := r.loginNotBefore[tokenKey(kc, server)]
+	if !ok {
+		return 0
+	}
+	if d := until.Sub(r.now().Time); d > 0 {
+		return d
+	}
+	delete(r.loginNotBefore, tokenKey(kc, server))
+	return 0
+}
+
+// noteLoginError starts the hold after a 429 and honours the wait that the server named.
+func (r *Reconciler) noteLoginError(kc *v1.KingresCluster, server string, err error) {
+	var lim formation.Limited
+	var ra formation.RetryAfterer
+	wait := time.Duration(0)
+	if errors.As(err, &ra) {
+		wait = ra.RetryAfter()
+	}
+	if !errors.As(err, &lim) || !lim.RateLimited() {
+		return
+	}
+	if wait <= 0 {
+		wait = defaultLoginWait
+	}
+	if wait > maxLoginWait {
+		wait = maxLoginWait
+	}
+	r.tokenMu.Lock()
+	defer r.tokenMu.Unlock()
+	if r.loginNotBefore == nil {
+		r.loginNotBefore = map[string]time.Time{}
+	}
+	r.loginNotBefore[tokenKey(kc, server)] = r.now().Time.Add(wait)
 }
 
 // event records an event on the resource when a recorder is set.

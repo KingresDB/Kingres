@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"sigs.k8s.io/yaml"
 
@@ -363,5 +364,37 @@ func TestDrainWithNothingToMoveIsASentinel(t *testing.T) {
 	}
 	if _, err := c.Drain(ctx, "x", "b", "s2"); err == nil || errors.Is(err, formation.ErrNothingToDrain) || !errors.Is(err, formation.ErrConflict) {
 		t.Errorf("last_server: %v", err)
+	}
+}
+
+// A 429 carries the wait that the server names, and the error says it is a limit.
+func TestA429CarriesTheRetryAfter(t *testing.T) {
+	c, _ := newServer(t, map[string]answer{
+		"POST /api/v1/auth/login": {429, `{"code":"rate_limited","detail":"Too many requests"}`, map[string]string{"Retry-After": "37"}},
+	})
+	_, err := c.Login(context.Background(), "x", "u", "p")
+	var ae *APIError
+	if !errors.As(err, &ae) || !ae.RateLimited() || ae.RetryAfter() != 37*time.Second || ae.Unauthorized() {
+		t.Fatalf("%#v %v", ae, err)
+	}
+	c2, _ := newServer(t, map[string]answer{"POST /api/v1/auth/login": {401, `{"code":"unauthenticated"}`, nil}})
+	_, err = c2.Login(context.Background(), "x", "u", "p")
+	if !errors.As(err, &ae) || !ae.Unauthorized() || ae.RateLimited() || ae.RetryAfter() != 0 {
+		t.Fatalf("%#v %v", ae, err)
+	}
+}
+
+// The expiry that the server gives with a token is remembered for that token.
+func TestTheExpiryOfATokenIsRemembered(t *testing.T) {
+	c, _ := newServer(t, map[string]answer{
+		"POST /api/v1/auth/login": {200, `{"username":"u","token":"tok-9","expiresAt":"2026-12-02T10:00:00Z"}`, nil},
+	})
+	tok, err := c.Login(context.Background(), "x", "u", "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	exp, ok := c.TokenExpiry(tok)
+	if !ok || !exp.Equal(time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)) {
+		t.Errorf("%v %v", exp, ok)
 	}
 }

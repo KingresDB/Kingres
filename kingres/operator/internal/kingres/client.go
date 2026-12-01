@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/KingresDB/Kingres/kingres/operator/internal/formation"
@@ -42,6 +43,9 @@ type Client struct {
 	// https://<id>:<port>. A test replaces it. The id is only ever one of the
 	// derived names of the pods (Th11): there is no address in the resource.
 	BaseURL func(id string) string
+
+	expMu  sync.Mutex
+	expiry map[string]time.Time
 }
 
 // New returns a client that verifies servers against caPEM.
@@ -73,7 +77,20 @@ type APIError struct {
 	Status int
 	Code   string
 	Detail string
+	// Retry is the wait that a 429 asks for (the header Retry-After, in seconds); zero when
+	// the answer names none.
+	Retry time.Duration
 }
+
+// RetryAfter is the wait that the answer asks for (formation.RetryAfterer).
+func (e *APIError) RetryAfter() time.Duration { return e.Retry }
+
+// RateLimited says that the server limited the calls (429).
+func (e *APIError) RateLimited() bool { return e.Status == http.StatusTooManyRequests }
+
+// Unauthorized says that the server did not accept the credentials or the token (401), which
+// is the only answer that lets the formation make the operator's account (formation.Rejected).
+func (e *APIError) Unauthorized() bool { return e.Status == http.StatusUnauthorized }
 
 func (e *APIError) Error() string {
 	return fmt.Sprintf("%s: %d %s %s", e.Op, e.Status, e.Code, e.Detail)
@@ -138,6 +155,11 @@ func (c *Client) do(ctx context.Context, op, method, id, path string, o reqOpts,
 	}
 	if resp.StatusCode >= 300 {
 		ae := &APIError{Op: op, Status: resp.StatusCode}
+		if resp.StatusCode == http.StatusTooManyRequests {
+			if n, err := strconv.Atoi(strings.TrimSpace(resp.Header.Get("Retry-After"))); err == nil && n > 0 {
+				ae.Retry = time.Duration(n) * time.Second
+			}
+		}
 		var p struct {
 			Code   string `json:"code"`
 			Title  string `json:"title"`
@@ -220,7 +242,8 @@ func (c *Client) InitCluster(ctx context.Context, id, setupToken string, r forma
 // the caller in memory only.
 func (c *Client) Login(ctx context.Context, id, user, password string) (string, error) {
 	var s struct {
-		Token *string `json:"token"`
+		Token     *string `json:"token"`
+		ExpiresAt *string `json:"expiresAt"`
 	}
 	_, err := c.do(ctx, "login", http.MethodPost, id, "/auth/login", reqOpts{},
 		map[string]any{"username": user, "password": password, "issueToken": true}, &s)
@@ -230,7 +253,31 @@ func (c *Client) Login(ctx context.Context, id, user, password string) (string, 
 	if s.Token == nil || *s.Token == "" {
 		return "", errors.New("login: the answer has no token")
 	}
+	if s.ExpiresAt != nil {
+		if t, err := time.Parse(time.RFC3339, *s.ExpiresAt); err == nil {
+			c.remember(*s.Token, t)
+		}
+	}
 	return *s.Token, nil
+}
+
+// remember keeps the expiry of a token that Login returned (at most a few hundred are kept).
+func (c *Client) remember(tok string, exp time.Time) {
+	c.expMu.Lock()
+	defer c.expMu.Unlock()
+	if c.expiry == nil || len(c.expiry) > 512 {
+		c.expiry = map[string]time.Time{}
+	}
+	c.expiry[tok] = exp
+}
+
+// TokenExpiry is the time at which a token that Login returned stops being valid, when the
+// server said it.
+func (c *Client) TokenExpiry(tok string) (time.Time, bool) {
+	c.expMu.Lock()
+	defer c.expMu.Unlock()
+	t, ok := c.expiry[tok]
+	return t, ok
 }
 
 // CreateRole makes a role that can log in, with its cluster roles when given.
