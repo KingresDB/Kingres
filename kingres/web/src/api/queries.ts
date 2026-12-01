@@ -135,6 +135,7 @@ export const keys = {
   ledgerStatus: ['ledgerStatus'] as const,
   ledger: (name: string) => ['ledger', name] as const,
   ledgerSettings: ['ledgerSettings'] as const,
+  cloneSnapshotSettings: ['cloneSnapshotSettings'] as const,
   ledgerSigning: ['ledgerSigning'] as const,
   ledgerPublication: ['ledgerPublication'] as const,
   ledgerAudit: ['ledgerAudit'] as const,
@@ -224,6 +225,14 @@ export const useServer = (id: MaybeRefOrGetter<string>) =>
 
 export const useServerGroups = () =>
   useQuery({ queryKey: keys.serverGroups, queryFn: endpoints.listServerGroups })
+
+/** 0.43.0: the settings of clone and snapshot (the three parts are off until an administrator turns them on). */
+export const useCloneSnapshotSettings = (enabled: MaybeRefOrGetter<boolean> = true) =>
+  useQuery({
+    queryKey: keys.cloneSnapshotSettings,
+    queryFn: endpoints.getCloneSnapshotSettings,
+    enabled: computed(() => toValue(enabled)),
+  })
 
 export const useClusterSettings = () =>
   useQuery({ queryKey: keys.clusterSettings, queryFn: endpoints.getClusterSettings })

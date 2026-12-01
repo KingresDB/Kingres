@@ -18,6 +18,9 @@ import (
 type fakeCloneSnapshot struct {
 	cur  clonesnap.Settings
 	fail error
+	// planArgs are the arguments of the last plan; planFail is what the plan answers instead of a plan.
+	planArgs []string
+	planFail error
 }
 
 func (f *fakeCloneSnapshot) CloneSnapshotSettings(context.Context) (clonesnap.Settings, error) {
@@ -124,4 +127,66 @@ func TestCloneSnapshotSettingsProblemsPassThroughAndAServerWithoutOpsAnswersUnsu
 	e2 := newEnv(t)
 	e2.initialize()
 	wantProblem(t, e2.do(req{method: "GET", path: "/api/v1/settings/clone-snapshot", bearer: e2.token(auth.RoleReadonly)}), 422, "unsupported_operation")
+}
+
+// ClonePlan is the plan that the fake returns for the tests of getDatabaseClonePlan.
+func (f *fakeCloneSnapshot) DatabaseClonePlanOf(_ context.Context, db, mode, from, strategy string) (clonesnap.Plan, error) {
+	f.planArgs = []string{db, mode, from, strategy}
+	if f.planFail != nil {
+		return clonesnap.Plan{}, f.planFail
+	}
+	return clonesnap.BuildPlan(clonesnap.PlanInput{Mode: orDefault(mode, clonesnap.ModeData), Source: db, From: from, Settings: f.cur.Clone,
+		Reports: []clonesnap.InstanceStorage{{ServerID: "s1", InstanceID: 1, GroupID: 1, Role: "primary", DeviceID: "d1", WalDeviceID: "d1", FsType: "0xef53",
+			DataDirTotalBytes: 100 << 30, DataDirFreeBytes: 80 << 30, WalDirFreeBytes: 80 << 30, DatabaseBytes: 1 << 30, FileCopyMethodEffective: "copy", BlocksShare: clonesnap.ShareNo, CopyBytesPerSecond: 100 << 20}}}), nil
+}
+
+func orDefault(s, d string) string {
+	if s == "" {
+		return d
+	}
+	return s
+}
+
+func TestDatabaseClonePlanMatchesTheContractAndTheRoles(t *testing.T) {
+	fake := &fakeCloneSnapshot{cur: clonesnap.Default()}
+	e := newEnv(t, func(d *Deps) { d.CloneSnapshot = fake })
+	e.initialize()
+	chk := newSchemaChecker(t)
+	admin, ops, ro := e.token(auth.RoleAdmin), e.token(auth.RoleOps), e.token(auth.RoleReadonly)
+
+	if w := e.do(req{method: "GET", path: "/api/v1/databases/sales/clone-plan", bearer: ro}); w.Code != 403 {
+		t.Errorf("readonly: %d", w.Code)
+	}
+	if w := e.do(req{method: "GET", path: "/api/v1/databases/sales/clone-plan"}); w.Code != 401 {
+		t.Errorf("no sign-in: %d", w.Code)
+	}
+	for name, tok := range map[string]string{"ops": ops, "admin": admin} {
+		w := e.do(req{method: "GET", path: "/api/v1/databases/sales/clone-plan?mode=structure&strategy=walLog", bearer: tok})
+		if w.Code != 200 {
+			t.Fatalf("%s: %d %s", name, w.Code, w.Body.String())
+		}
+		if err := chk.validateResponse("getDatabaseClonePlan", "200", w.Body.Bytes()); err != nil {
+			t.Errorf("the plan does not match the contract: %v\n%s", err, w.Body.String())
+		}
+		if got := strings.Join(fake.planArgs, "|"); got != "sales|structure||walLog" {
+			t.Errorf("the arguments of the plan: %s", got)
+		}
+	}
+	// A value that is not in the enum is a 400 and the service is not asked.
+	fake.planArgs = nil
+	if w := e.do(req{method: "GET", path: "/api/v1/databases/sales/clone-plan?mode=everything", bearer: ops}); w.Code != 400 || fake.planArgs != nil {
+		t.Errorf("a wrong mode: %d %v", w.Code, fake.planArgs)
+	}
+	if !forwardsToLeader(operationOf(t, "getDatabaseClonePlan")) {
+		t.Error("the plan is not run by the leader (the storage report is a leader-only call)")
+	}
+	// The refusals of the service pass through with their codes: off (403), the limit of ten seconds (429 with Retry-After).
+	fake.planFail = problem.New(problem.CloneSnapshotDisabled, "off")
+	wantProblem(t, e.do(req{method: "GET", path: "/api/v1/databases/sales/clone-plan", bearer: ops}), 403, "clone_snapshot_disabled")
+	fake.planFail = problem.New(problem.RateLimited, "too soon").WithRetryAfter(7)
+	w := e.do(req{method: "GET", path: "/api/v1/databases/sales/clone-plan", bearer: ops})
+	wantProblem(t, w, 429, "rate_limited")
+	if w.Header().Get("Retry-After") != "7" {
+		t.Errorf("Retry-After: %q", w.Header().Get("Retry-After"))
+	}
 }

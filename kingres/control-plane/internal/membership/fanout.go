@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clonesnap"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/internalapi"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ops"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/wire"
@@ -55,6 +56,17 @@ func (m *Manager) Query(ctx context.Context, server, db, sql string) ([][]any, e
 	}
 	return res.Rows, nil
 }
+
+// StorageReport asks a server for the storage report of each instance it runs (the internal call POST /storage/report, phase 23).
+func (m *Manager) StorageReport(ctx context.Context, server, database string) ([]clonesnap.InstanceStorage, error) {
+	var res clonesnap.StorageReport
+	if err := m.do(ctx, server, "POST", "/storage/report", clonesnap.StorageReportRequest{Database: database}, &res); err != nil {
+		return nil, err
+	}
+	return res.Instances, nil
+}
+
+var _ ops.StorageReporter = (*Manager)(nil)
 
 // Manager reads the instances of another server for the preload list (the internal call POST /preload/instances).
 var _ ops.PreloadInstanceReader = (*Manager)(nil)

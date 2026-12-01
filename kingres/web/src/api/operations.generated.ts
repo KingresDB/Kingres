@@ -64,6 +64,7 @@ export const operations = {
   getConfigParameter: { role: 'kingres_readonly', method: 'GET', path: '/config/parameters/{name}' },
   getConfigSummary: { role: 'kingres_readonly', method: 'GET', path: '/config/summary' },
   getDatabase: { role: 'kingres_readonly', method: 'GET', path: '/databases/{databaseName}' },
+  getDatabaseClonePlan: { role: 'kingres_ops', method: 'GET', path: '/databases/{databaseName}/clone-plan' },
   getDatabaseCreateOptions: { role: 'kingres_readonly', method: 'GET', path: '/database-create-options' },
   getDatabaseExtensionCatalogue: { role: 'kingres_readonly', method: 'GET', path: '/databases/{databaseName}/extensions/catalogue' },
   getDatabaseFeatureSet: { role: 'kingres_readonly', method: 'GET', path: '/databases/{databaseName}/features' },

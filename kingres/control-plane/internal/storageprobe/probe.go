@@ -78,3 +78,10 @@ func (c *Cache) Get(dir string, probe func() Result) (Result, bool) {
 	c.entries[dir] = r
 	return r, true
 }
+
+// Forget drops the kept result of dir (a probe that was cut short must not be kept for ten minutes).
+func (c *Cache) Forget(dir string) {
+	c.mu.Lock()
+	delete(c.entries, dir)
+	c.mu.Unlock()
+}

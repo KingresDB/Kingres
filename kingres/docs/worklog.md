@@ -7,6 +7,43 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-01 (branch p23-impl): phase 23, step 5 wired: the storage report, the plan of a clone (`getDatabaseClonePlan`), the problem codes of 17.3, the CLI, the mock and the console
+
+Not landed (the branch waits for the release gate and for phase 22). Build-order step 5 of design section 27 is complete; the cluster tests T1, T2 and T24 are owed.
+
+### What was done
+
+- **Contract first** (revision 0.43.0, the placeholder reused): `getDatabaseClonePlan` (`GET /databases/{databaseName}/clone-plan?mode=&from=&strategy=`, `kingres_ops`, a GET with a side effect, 429 `rate_limited`), the schemas `ClonePlan`, `ClonePlanServer`, `ClonePlanInstance` and `ClonePlanNote`, and the 31 problem codes of 17.3 in `ProblemCode` (with the paragraph of `ProblemCode` and the changelog of `api/README.md`; `check-contract.mjs` follows). The hard counts moved together: 202 operations and 161 paths (`httpapi/contract_test.go`, the table and the revision line of `control-plane/README.md`, `web/tests/contract-0-4.test.ts`, `ledger-0-11.test.ts`, the changelog of `api/README.md`). The generated Go and web files were regenerated with the repository generators.
+- **Internal call**: `POST /storage/report` in the closed table `internalapi.Calls` (`LeaderOnly`, dispatched by the backend, not fenced), the wire types `clonesnap.StorageReportRequest` and `StorageReport`, `membership.Manager.StorageReport` (the peer-client method) and its handler in `membership/handle.go`; `internal-api.md` has the row and a section. `InstanceStorage` gains `tablespaceInUse`.
+- **The report** (`ops.StorageReportLocal`): for each instance this server runs, `statfs` of the data directory and of `pg_wal` (`storageprobe.StatFS`), `pg_database_size`, `SHOW file_copy_method` and whether the build offers `clone`, a tablespace in use (`pg_tablespace_databases`), the replay lag of a standby, and the probe (`storageprobe.Cache`, ten minutes, a budget of 20 seconds that is not kept when it is cut short, `Cache.Forget`, `storageprobe.MemoryBytes`). The SQL is one function (`readDatabaseFacts`) so that it is tested on a real instance. `CleanProbeFiles` runs at the start of `kingresd`.
+- **The plan**: `clonesnap.BuildPlan` (pure: `ChooseStrategy`, `SpaceCheck`, `PlanClosure`, `ReplayCheck`, the shared blocks that the settings require, the tablespace, the size limit of a structure-only clone, every refusal at once and sorted) and `ops.DatabaseClonePlan` (the part off is 403 `clone_snapshot_disabled`, the database must exist, one plan per database per ten seconds with `Retry-After`, every server asked at once, a server that cannot be asked is a refusal). The HTTP handler is `getDatabaseClonePlan` (answered by the leader).
+- **kingres-cli**: `database clone plan DATABASE [--mode --from --strategy]`.
+- **Console**: the typed endpoint, the query hook, the texts of the 31 codes (`describeProblem`), the mock (`getDatabaseClonePlan` with the rules of the server, the statuses of the codes and `Retry-After` for `rate_limited`), the Clone tab of a database (off: where to switch it on and nothing is asked; on: the form, the button that makes the plan, the verdict, the refusals in red, the warnings, the table by server, what the clone carries and leaves out) and **the section "Clone and snapshots" of the Settings page** (design section 20: the three switches with the sentence that says what is off, every limit with its range, only the changed members are sent, "a snapshot is not a backup").
+
+### How it was verified
+
+- Go on the Windows host: `./internal/clonesnap` (the new table tests of `BuildPlan`), `./internal/internalapi` (the call is leader only, handled, not fenced, and a server that is not the leader is refused with 403), `./internal/membership`, `./internal/problem`, `./internal/contract`, `./internal/storageprobe`, `./internal/cli` (the new command in the table test and the coverage test), `./internal/httpapi` (the plan against the contract schema, the roles, the arguments, the leader, 403 and 429 with `Retry-After`), `./internal/ops`, `./internal/importdb`, `./internal/task`, `./cmd/kingresd`: all ok; `go vet ./...` clean.
+- PostgreSQL-backed, against the private installs (ports 58000 range for 18 and 58100 for 19), on **PG18 and PG19**: `TestIntegrationDatabaseClonePlan` (off is 403 and no server is asked; every server asked; a second plan within ten seconds is 429 with `Retry-After`; another database is not limited; a server that is down is a refusal that names it; a wrong mode or strategy, an unknown database and a snapshot that does not exist are refused before any server is asked) and `TestIntegrationStorageReportFacts` (the statements of the report on a real instance: size, `file_copy_method` and the offer of `clone`, no tablespace, no lag, a database that is not there is an error, a name that is not an identifier never reaches the instance), with `TestIntegrationCloneSnapshotSettings` unchanged.
+- Web: `vue-tsc`, eslint and prettier clean; the whole suite passes (128 files, 2286 tests) including the new `clone-plan-0-43.test.ts` (12 tests: the plan on the mock, the refusals, the limit of ten seconds, the Clone tab and the settings section); `gen-api.mjs --check` is up to date.
+- Mutants, all killed: `BuildPlan` without the shared-blocks refusal, without the tablespace refusal, with an unreachable server skipped, a clone from a snapshot that closes the source, a template limit a thousand times looser (the table tests fail); `DatabaseClonePlan` with the rate limit off, with an unreachable server skipped, with the part-off check removed (the PostgreSQL-backed test fails on PG18).
+
+### Needs-verification items and cluster tests owed
+
+T1 (the probe against the real behaviour of `CREATE DATABASE ... STRATEGY file_copy` on ext4, XFS with and without reflink, Btrfs, OpenZFS and NFS), T2 (the real report of a standby: the replay lag and its own file system) and T24 (the plan on a multi-node cluster, a server down, a mixed version) wait for the end of the release gate. The report of a real standby and the 20-second budget on a slow disk are the two things this part could not exercise.
+
+### Decisions and deviations
+
+Choices 17 to 20 of design section 30.
+
+### Still open
+
+- Steps 6 to 16 of the build order (the closure engine first), and the additions that phase 20 needs (`giveWayKinds`, `ActiveFor`, `preloadHazardKinds` list the eight kinds of this phase when phase 20 merges).
+- `servers_mixed_versions` and `database_closed` are checked by the task and by the closure record; the plan does not make them yet.
+
+### Core patches
+
+None.
+---
 ## 2026-12-01 (branch p23-impl): phase 23, step 4 (the four private prefixes), `serverDown`, and the first half of step 5 (strategy, space and estimates, the probe)
 
 Not landed (see the parts below). Build-order steps of design section 27: 4, and the pure and the file-system halves of 5; the wiring of 5 (the internal call, the plan operation) is the next piece.

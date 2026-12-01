@@ -16,12 +16,15 @@ type CloneSnapshotSettings interface {
 	CloneSnapshotSettings(ctx context.Context) (clonesnap.Settings, error)
 	// UpdateCloneSnapshotSettings returns the settings before and after the change.
 	UpdateCloneSnapshotSettings(ctx context.Context, u clonesnap.Update) (before, after clonesnap.Settings, err error)
+	// DatabaseClonePlan makes the plan of a clone (the leader asks every server for its storage report).
+	DatabaseClonePlanOf(ctx context.Context, db, mode, from, strategy string) (clonesnap.Plan, error)
 }
 
 func (s *Server) cloneSnapshotHandlers() map[string]handlerFunc {
 	return map[string]handlerFunc{
 		"getCloneSnapshotSettings":    s.getCloneSnapshotSettings,
 		"updateCloneSnapshotSettings": s.updateCloneSnapshotSettings,
+		"getDatabaseClonePlan":        s.getDatabaseClonePlan,
 	}
 }
 
@@ -66,5 +69,27 @@ func (s *Server) updateCloneSnapshotSettings(c *call, w http.ResponseWriter, r *
 		c.addDetails(map[string]any{"changed": ch})
 	}
 	s.writeJSON(w, r, http.StatusOK, after)
+	return nil
+}
+
+// getDatabaseClonePlan is a GET with a side effect (the probe of every server writes and removes files), so it is limited to one plan per database per ten seconds.
+func (s *Server) getDatabaseClonePlan(_ *call, w http.ResponseWriter, r *http.Request) error {
+	cs, err := s.needCloneSnapshot()
+	if err != nil {
+		return err
+	}
+	pp := newParams(r)
+	db := pp.pathName("databaseName")
+	mode := pp.enum("mode", clonesnap.ModeData, clonesnap.ModeStructure)
+	strategy := pp.enum("strategy", "auto", clonesnap.StrategyFileCopy, clonesnap.StrategyWalLog)
+	from := pp.maxLen("from", 128)
+	if p := pp.err(); p != nil {
+		return p
+	}
+	out, err := cs.DatabaseClonePlanOf(r.Context(), db, mode, from, strategy)
+	if err != nil {
+		return err
+	}
+	s.writeJSON(w, r, http.StatusOK, out)
 	return nil
 }

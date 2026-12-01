@@ -706,6 +706,19 @@ export const endpoints = {
 
   // --- settings
   getClusterSettings: () => j(api.GET('/settings/cluster')),
+  getDatabaseClonePlan: (
+    databaseName: string,
+    query: {
+      mode?: 'data' | 'structure'
+      from?: string
+      strategy?: 'auto' | 'fileCopy' | 'walLog'
+    } = {},
+  ) =>
+    j(
+      api.GET('/databases/{databaseName}/clone-plan', {
+        params: { path: { databaseName }, query },
+      }),
+    ) as Promise<S['ClonePlan']>,
   getCloneSnapshotSettings: () =>
     j(api.GET('/settings/clone-snapshot')) as Promise<S['CloneSnapshotSettings']>,
   updateCloneSnapshotSettings: (body: S['CloneSnapshotSettingsUpdate']) =>

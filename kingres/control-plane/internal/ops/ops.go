@@ -32,6 +32,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clonesnap"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extregistry"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fault"
@@ -39,6 +40,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/scheduler"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlx"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/storageprobe"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/store"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
@@ -186,6 +188,11 @@ type Ops struct {
 	vals     validations
 	// imps holds what the steps of the database imports that run share in this process (dbimport.go).
 	imps imports
+	// planLimit and probes serve the plan of a clone (clonesnap_plan.go); the two overrides replace the storage report of this server and the reporter of the other servers (tests).
+	planLimit               clonePlanLimiter
+	probes                  storageprobe.Cache
+	storageReportOverride   func(ctx context.Context, db string) ([]clonesnap.InstanceStorage, error)
+	storageReporterOverride StorageReporter
 }
 
 // SetEngine installs the task engine once the system database exists.

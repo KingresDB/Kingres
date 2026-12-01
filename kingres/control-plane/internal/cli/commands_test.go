@@ -138,6 +138,7 @@ func TestBodiesAndQueries(t *testing.T) {
 		{"ledger audit-ack one group", []string{"ledger", "audit-ack", "sales", "--reason", "restored", "--shard-group", "1", "--yes"}, "/api/v1/databases/sales/ledger/publication/audit/acknowledge", `{"reason":"restored","shardGroupId":1}`, ""},
 		{"ledger audit-ack needs a reason", []string{"ledger", "audit-ack", "sales", "--yes"}, "", "", ""},
 		{"clone-snapshot settings set", []string{"settings", "clone-snapshot", "set", "--clone", "--clone-quiet-seconds", "90", "--table-snapshots=false"}, "/api/v1/settings/clone-snapshot", `{"clone":{"enabled":true,"quietSeconds":90},"tableSnapshots":{"enabled":false}}`, ""},
+		{"database clone plan", []string{"database", "clone", "plan", "sales", "--mode", "structure", "--strategy", "walLog"}, "/api/v1/databases/sales/clone-plan?mode=structure&strategy=walLog", "", ""},
 		{"clone-snapshot settings show", []string{"settings", "clone-snapshot", "show"}, "/api/v1/settings/clone-snapshot", "", ""},
 		{"ledger audit-set", []string{"ledger", "audit-set", "--enabled=false", "--interval-seconds", "600"}, "/api/v1/ledger/publication/audit", `{"enabled":false,"intervalSeconds":600}`, ""},
 		{"ledger check-reports", []string{"ledger", "check-reports", "sales", "--kind", "anchors", "--task", "41"}, "/api/v1/databases/sales/ledger/check-reports?kind=anchors&taskId=41", "", ""},

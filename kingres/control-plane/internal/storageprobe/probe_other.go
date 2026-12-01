@@ -22,3 +22,6 @@ func Probe(_ context.Context, _ string, _ int64) Result { return Result{Share: c
 
 // CleanStale does nothing on this platform.
 func CleanStale(_ string) int { return 0 }
+
+// MemoryBytes is not known on this platform.
+func MemoryBytes() int64 { return 0 }

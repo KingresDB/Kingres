@@ -6,7 +6,7 @@
 // value outside its range is 400 `validation_failed` (every refused field at once), and nothing is stored when one is refused.
 import type { components } from '@/api/schema'
 import type { OperationId } from '@/api/operations.generated'
-import { ok, validationFailed, type Ctx, type Handler } from './http'
+import { ok, problem, validationFailed, type Ctx, type Handler } from './http'
 import type { MockState } from './state'
 
 type S = components['schemas']
@@ -130,10 +130,141 @@ function update(c: Ctx): Settings {
   return c.s.cloneSnapshot
 }
 
+const MiB = 1024 ** 2
+/** The least time between two plans of one database, as on the server (design 16.4). */
+export const CLONE_PLAN_INTERVAL_MS = 10_000
+
+/**
+ * The plan of a clone (`getDatabaseClonePlan`). The mock has one primary instance on each server, on a file system that does not share
+ * blocks, 1000 GiB in all and 800 GiB free; the strategy and the refusals follow the rules of the server (design 16.2, rule 7): a database
+ * up to `clone.walLogBelowBytes` uses `walLog`, a bigger one a file copy; the plan is refused when less than `clone.freeSpacePercent` of the
+ * disk would remain, and the plan of one database asked twice within ten seconds is 429.
+ */
+function clonePlan(c: Ctx): S['ClonePlan'] {
+  const settings = cloneSnapshotOf(c.s)
+  if (!settings.clone.enabled)
+    throw problem('clone_snapshot_disabled', 'Clone is turned off (Settings, Clone and snapshots).')
+  const name = c.params.databaseName ?? ''
+  const db = c.s.databases.find((d) => d.info.name === name)
+  if (!db) throw problem('not_found', `Database "${name}" does not exist.`)
+  const q = c.url.searchParams
+  const mode = q.get('mode') ?? 'data'
+  const from = q.get('from')
+  const strategy = q.get('strategy') ?? 'auto'
+  if (!['data', 'structure'].includes(mode) || !['auto', 'fileCopy', 'walLog'].includes(strategy))
+    throw validationFailed([
+      {
+        field: !['data', 'structure'].includes(mode) ? 'mode' : 'strategy',
+        message: 'not an allowed value',
+        code: 'unknown_value',
+      },
+    ])
+  if (from) throw problem('not_found', 'The snapshot does not exist.')
+  const last = (c.s.clonePlanAt ??= {})[name]
+  const now = Date.now()
+  if (last !== undefined && now - last < CLONE_PLAN_INTERVAL_MS)
+    throw problem(
+      'rate_limited',
+      'The plan of this database was asked for less than 10 seconds ago.',
+      {},
+    )
+  c.s.clonePlanAt[name] = now
+
+  const cl = settings.clone
+  const bytes = db.info.stats.sizeBytes || 720 * MiB
+  const total = 1000 * GiB
+  const free = 800 * GiB
+  const refusals: S['ClonePlanNote'][] = []
+  const warnings: S['ClonePlanNote'][] = []
+  let worst = 0
+  const servers = c.s.servers.map((srv, i) => {
+    const walLog =
+      strategy === 'walLog' ||
+      (strategy === 'auto' && cl.strategy !== 'fileCopy' && bytes <= cl.walLogBelowBytes)
+    const seconds = Math.ceil(bytes / (100 * MiB)) * 2
+    worst = Math.max(worst, seconds)
+    const after = free - bytes
+    if (after < (total / 100) * cl.freeSpacePercent)
+      refusals.push({
+        code: 'insufficient_disk',
+        serverId: srv.id,
+        instanceId: i + 1,
+        detail: `server ${srv.id}, instance ${i + 1}: ${after} bytes would be free after the copy, and ${cl.freeSpacePercent}% of the disk must remain`,
+      })
+    if (cl.requireSharedBlocks)
+      refusals.push({
+        code: 'shared_blocks_required',
+        serverId: srv.id,
+        instanceId: i + 1,
+        detail: `clone.requireSharedBlocks is on and the copy on server ${srv.id} would not share blocks`,
+      })
+    return {
+      serverId: srv.id,
+      instances: [
+        {
+          instanceId: i + 1,
+          groupId: i + 1,
+          role: 'primary' as const,
+          deviceId: `dev${i + 1}`,
+          fsType: '0xef53',
+          databaseBytes: bytes,
+          blocksShare: 'no' as const,
+          probedAt: new Date(now).toISOString(),
+          strategy: walLog ? ('walLog' as const) : ('fileCopy' as const),
+          method: walLog ? '' : 'copy',
+          why: walLog
+            ? 'blocks are not shared and the database is below clone.walLogBelowBytes'
+            : 'blocks are not shared',
+          fileCopyMethodEffective: 'copy',
+          replayLagBytes: 0,
+          freeBytesBefore: free,
+          freeBytesAfterWorstCase: after,
+          walFreeBytesAfterWorstCase: after,
+          estimatedSeconds: seconds,
+          estimateBasis: 'measured' as const,
+        },
+      ],
+    }
+  })
+  if (mode === 'structure' && bytes > cl.templateMaxBytes)
+    refusals.push({
+      code: 'unprocessable',
+      detail: `a structure-only clone copies the data first: the source is ${bytes} bytes, more than clone.templateMaxBytes (${cl.templateMaxBytes})`,
+    })
+  if (worst > cl.maxClosedSeconds)
+    refusals.push({
+      code: 'closure_deadline',
+      detail: `the closed time is estimated at ${worst} seconds, more than clone.maxClosedSeconds (${cl.maxClosedSeconds})`,
+    })
+  return {
+    mode: mode as 'data' | 'structure',
+    source: name,
+    from: null,
+    servers,
+    closure: {
+      willClose: true,
+      estimatedSeconds: worst,
+      estimateBasis: ['measured'],
+      deadlineSeconds: cl.maxClosedSeconds,
+    },
+    carries: [
+      'tables, rows, indexes, sequences, views, functions, triggers, policies, types, comments and the grants inside the database, as they were at the closure',
+      'the owner, the grants on the database, its connection limit, its comment and its settings',
+    ],
+    leavesOut: [
+      'the cluster secret of the sharding extension: the clone gets a new one',
+      'logical replication slots, subscriptions and replication origins',
+    ],
+    warnings,
+    refusals,
+  }
+}
+
 export function cloneSnapshotHandlers(): Partial<Record<OperationId, Handler>> {
   return {
     getCloneSnapshotSettings: (c) => ok(cloneSnapshotOf(c.s)),
     updateCloneSnapshotSettings: (c) => ok(update(c)),
+    getDatabaseClonePlan: (c) => ok(clonePlan(c)),
   }
 }
 

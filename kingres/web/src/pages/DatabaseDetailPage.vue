@@ -6,6 +6,7 @@ import TableWrap from '@/components/TableWrap.vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import TabBar from '@/components/TabBar.vue'
 import DatabaseExtensionsTab from '@/components/extensions/DatabaseExtensionsTab.vue'
+import CloneTab from '@/components/clone/CloneTab.vue'
 import { useFeatureLocks } from '@/composables/useFeatureLocks'
 import PageHeader from '@/components/PageHeader.vue'
 import QueryBoundary from '@/components/QueryBoundary.vue'
@@ -43,9 +44,11 @@ const featureLocks = useFeatureLocks(() => props.name)
 const TABS = [
   { id: 'overview', label: 'Overview' },
   { id: 'extensions', label: 'Extensions' },
+  { id: 'clone', label: 'Clone' },
 ]
 const tab = computed({
-  get: () => (route.query.tab === 'extensions' ? 'extensions' : 'overview'),
+  get: () =>
+    route.query.tab === 'extensions' || route.query.tab === 'clone' ? route.query.tab : 'overview',
   set: (id: string) => {
     void router.replace({ query: id === 'overview' ? {} : { tab: id } })
   },
@@ -130,8 +133,11 @@ function storageBlocked(t: Table): string {
   >
     <div v-if="db" class="stack-lg">
       <TabBar v-model="tab" :tabs="TABS" label="Database" class="db-tabs" />
+      <div v-if="tab === 'clone'" id="panel-clone" role="tabpanel" aria-labelledby="tab-clone">
+        <CloneTab :name="name" />
+      </div>
       <div
-        v-if="tab === 'extensions'"
+        v-else-if="tab === 'extensions'"
         id="panel-extensions"
         role="tabpanel"
         aria-labelledby="tab-extensions"

@@ -13,6 +13,7 @@ import FormField from '@/components/FormField.vue'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import AutoFailoverCounter from '@/components/AutoFailoverCounter.vue'
 import AnchorSettings from '@/components/ledger/AnchorSettings.vue'
+import CloneSnapshotSettings from '@/components/clone/CloneSnapshotSettings.vue'
 import { AUTO_FAILOVER_REQUIREMENTS } from '@/lib/failover'
 import { vBlockEnterSubmit } from '@/lib/forms'
 import { endpoints } from '@/api/endpoints'
@@ -463,6 +464,9 @@ function submit(): void {
   </QueryBoundary>
   <div style="max-width: 720px; margin-top: var(--s-5)">
     <AnchorSettings />
+  </div>
+  <div style="max-width: 720px; margin-top: var(--s-5)">
+    <CloneSnapshotSettings />
   </div>
   <ConfirmDialog
     v-if="confirmingOwners"

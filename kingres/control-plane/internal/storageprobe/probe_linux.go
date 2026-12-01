@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -173,4 +174,20 @@ func copySpeed(ctx context.Context, base string, size int64) int64 {
 		el = time.Microsecond
 	}
 	return int64(float64(size) / el.Seconds())
+}
+
+// MemoryBytes is the memory of the server (MemTotal of /proc/meminfo), 0 when it cannot be read: the sample of the speed is then the smallest.
+func MemoryBytes() int64 {
+	b, err := os.ReadFile("/proc/meminfo")
+	if err != nil {
+		return 0
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if f := strings.Fields(line); len(f) >= 2 && f[0] == "MemTotal:" {
+			if kb, err := strconv.ParseInt(f[1], 10, 64); err == nil {
+				return kb << 10
+			}
+		}
+	}
+	return 0
 }

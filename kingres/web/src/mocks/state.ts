@@ -365,6 +365,8 @@ export interface MockState {
   extensions?: ExtensionsState
   /** Phase 23 (0.43.0): the settings of clone and snapshot, created with the defaults (all three parts off) at the first read; see mocks/clonesnap.ts. */
   cloneSnapshot?: components['schemas']['CloneSnapshotSettings']
+  /** When each database was last planned for a clone, in milliseconds (the plan is limited to one in ten seconds per database). */
+  clonePlanAt?: Record<string, number>
   tasks: TaskRec[]
   nextTaskId: number
   roles: Role[]

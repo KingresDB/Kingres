@@ -1650,6 +1650,47 @@ paths:
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
 
+  /databases/{databaseName}/clone-plan:
+    parameters:
+      - $ref: '#/components/parameters/DatabaseName'
+    get:
+      operationId: getDatabaseClonePlan
+      summary: Plan a clone of a database
+      description: |
+        Added in 0.43.0 (phase 23). What a clone of the database would do, before anything is closed: for each server and each instance the share of the database, the file system and whether it can share blocks, the strategy (`fileCopy` with the method `clone` or `copy`, or `walLog`), the free space before and after the worst case, the estimated closed time and what that estimate rests on (`shared`, `measured` or `assumed`), the estimated replay time of each standby, what the clone carries and leaves out, the warnings and the refusals. A plan with a refusal cannot be started: the refusals use the codes of the problem list (`insufficient_disk`, `shared_blocks_required`, `server_unreachable`, `tablespace_in_use`, `standby_replay_too_long`, `closure_deadline`).
+        **This `GET` has a side effect.** Each server writes two files of 8 MiB below the data directory of each of its instances, shares the blocks of one with the other to see whether the file system can, copies a sample to measure the speed of the disk, and removes them (design section 16.4). The result is kept ten minutes per instance in memory only, so a server is probed at most once in ten minutes. A plan of one database asked more than once in ten seconds is 429 `rate_limited`. Nothing in any database changes.
+        `mode` is `data` (default) or `structure` (a copy that is then emptied, limited by `clone.templateMaxBytes`). `from` is the id of a snapshot of the database, for a clone that closes nothing; a snapshot that does not exist is 404 `not_found`. 403 `clone_snapshot_disabled` while `clone.enabled` is off. A server that cannot be asked is a refusal in the plan, never a skipped server.
+      tags: [Databases]
+      x-required-role: kingres_ops
+      parameters:
+        - name: mode
+          in: query
+          description: What the clone has. `data` is the default.
+          schema: { type: string, enum: [data, structure], default: data }
+        - name: from
+          in: query
+          description: The id of a snapshot of the database to clone from (the live database is not closed).
+          schema: { type: string, maxLength: 128 }
+        - name: strategy
+          in: query
+          description: The strategy of the request; `auto` (the default) follows the settings and the probe.
+          schema: { type: string, enum: [auto, fileCopy, walLog], default: auto }
+      responses:
+        '200':
+          description: The plan.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ClonePlan' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+
+
   /databases/{databaseName}/approximate-aggregates:
     parameters:
       - $ref: '#/components/parameters/DatabaseName'
@@ -7453,6 +7494,8 @@ components:
 
         422: `table_not_eligible` (added in 0.14.0: the table cannot take the requested change; `blockers` says why).
 
+        Added in 0.43.0 (phase 23, clone and snapshot): 403 `clone_snapshot_disabled` (the part is switched off in the settings); 409 `source_busy`, `database_task_running`, `database_closed`, `closure_task_running`, `closure_deadline`, `plan_changed`, `shared_blocks_required`, `servers_mixed_versions`, `in_doubt_transactions`, `layout_changed`, `server_unreachable`, `sync_apply_in_use`, `ledger_in_use`, `extension_version_required`, `standby_replay_too_long`, `tablespace_in_use`, `truncate_trigger_present`, `snapshot_limit`, `snapshot_not_ready`, `topology_changed`, `settings_changed`, `logical_slots_present`, `table_is_ledger`, `table_not_supported`, `table_has_code`, `table_referenced`, `table_changed`, `table_has_snapshots`, `restore_violates_constraints` and `restore_count_mismatch` (the problem names the server, the instance, the table or the object that causes it; the codes of the operations that are added later in this revision are listed here so that a client can show them); `insufficient_disk` is now used (it names the server and the instance). A plan asked more than once in ten seconds is 429 `rate_limited`.
+
         Added in 0.35.0 (extension management, phase 15; the `KE` SQLSTATE of the sharding extension is in `detail`): 422 `extension_not_listed` (`KE001`: the name or the version is not in the registry) and `extension_refused` (`KE002`: the registry refuses it, `detail` has the reason); 409 `server_requirement_missing` (`KE004`: a library, a file or a setting that a server needs is missing, `detail` names the server), `feature_locked` (`KE006`: the database uses a feature that the extension cannot live next to, or `KE007`: a feature is locked by an extension; `reasons` names the objects or the extension), `extension_has_dependents` (`KE008`: objects depend on the extension, `reasons` lists them, there is no cascade) and, for a task, `preload_rolled_back` (an instance did not come back with the new preload list and got the previous one). A difference of versions or files between servers (`KE003`) is the existing 409 `extension_version_mismatch`. An install, update or remove on a cluster whose sharding extension has no cluster-wide install yet is 422 `unsupported_operation`.
 
         Added in 0.19.0 (data transfer): 403 `data_transfer_disabled` (the cluster setting is off) and `insecure_transport` (the request did not arrive over TLS); 409 `transfer_quota_exceeded` (the staging quota or the number of running transfers; `Retry-After` for the second), `upload_incomplete` and `upload_offset_mismatch` (the response header `Upload-Offset` has the right offset); 413 `chunk_too_large`; 422 `upload_checksum_mismatch`, `import_header_mismatch`, `import_ledger_policy`, `import_too_large` (a file above 2 GiB decompressed: split it), `import_end_marker` (an unquoted `.` line) and `export_untrusted_code`. An expired file is 410 with the code `not_found`. The error text of a data transfer never carries a value, a row or text of the server. Clients must tolerate codes they do not know.
@@ -7602,6 +7645,37 @@ components:
         - extension_has_dependents
         - feature_locked
         - preload_rolled_back
+        - clone_snapshot_disabled
+        - source_busy
+        - database_task_running
+        - database_closed
+        - closure_task_running
+        - closure_deadline
+        - plan_changed
+        - shared_blocks_required
+        - servers_mixed_versions
+        - in_doubt_transactions
+        - layout_changed
+        - server_unreachable
+        - sync_apply_in_use
+        - ledger_in_use
+        - extension_version_required
+        - standby_replay_too_long
+        - tablespace_in_use
+        - truncate_trigger_present
+        - snapshot_limit
+        - snapshot_not_ready
+        - topology_changed
+        - settings_changed
+        - logical_slots_present
+        - table_is_ledger
+        - table_not_supported
+        - table_has_code
+        - table_referenced
+        - table_changed
+        - table_has_snapshots
+        - restore_violates_constraints
+        - restore_count_mismatch
     ValidationIssue:
       type: object
       description: One invalid field of a request.
@@ -13235,6 +13309,83 @@ components:
             lockWaitSeconds: { type: integer, minimum: 1, maximum: 600 }
             maxLockHoldSeconds: { type: integer, minimum: 5, maximum: 7200 }
             maxCopySeconds: { type: integer, minimum: 30, maximum: 86400 }
+    ClonePlanNote:
+      type: object
+      description: Added in 0.43.0. A warning or a refusal of a clone plan. The `code` of a refusal is a code of the problem list; the code of a warning is a short name (`forcedCloneCopies`, `noCloneInBuild`, `estimateAssumed`, `standbyReplaysTheCopy`).
+      required: [code, detail]
+      properties:
+        code: { type: string }
+        detail: { type: string }
+        serverId: { type: string, description: The server the note is about, when it is about one. }
+        instanceId: { type: integer, format: int32, description: The instance the note is about, when it is about one. }
+    ClonePlanInstance:
+      type: object
+      description: Added in 0.43.0. One instance in a clone plan, as its server reported it and as the leader decided.
+      required: [instanceId, groupId, role, deviceId, fsType, databaseBytes, blocksShare, probedAt, strategy, method, why, fileCopyMethodEffective, replayLagBytes, freeBytesBefore, freeBytesAfterWorstCase, walFreeBytesAfterWorstCase, estimatedSeconds, estimateBasis]
+      properties:
+        instanceId: { type: integer, format: int32 }
+        groupId: { type: integer, format: int32 }
+        role: { type: string, enum: [primary, standby] }
+        deviceId: { type: string, description: Opaque; equal for instances on one file system. }
+        fsType: { type: string, description: 'The statfs type of the file system as hex, for display.' }
+        databaseBytes: { type: integer, format: int64, description: The size of the database on this instance. }
+        blocksShare: { type: string, enum: [yes, no, unknown], description: Whether the probe found that the file system can share the blocks of two files. }
+        probedAt: { type: [string, 'null'], format: date-time, description: When the probe ran; null when it did not. }
+        strategy: { type: string, enum: [fileCopy, walLog] }
+        method: { type: string, description: 'The `file_copy_method` of a `fileCopy` (`clone` or `copy`); empty for `walLog`.' }
+        why: { type: string, description: What decided the strategy. }
+        fileCopyMethodEffective: { type: string, description: 'The value of `file_copy_method` the instance runs with.' }
+        replayLagBytes: { type: integer, format: int64, description: The replay lag of a standby; 0 for a primary. }
+        freeBytesBefore: { type: integer, format: int64 }
+        freeBytesAfterWorstCase: { type: integer, format: int64 }
+        walFreeBytesAfterWorstCase: { type: integer, format: int64 }
+        estimatedSeconds: { type: integer, format: int64, description: The estimated copy time of a primary, or the estimated replay time of a standby. }
+        estimateBasis: { type: string, enum: [shared, measured, assumed] }
+    ClonePlanServer:
+      type: object
+      description: Added in 0.43.0. The instances of one server in a clone plan.
+      required: [serverId, instances]
+      properties:
+        serverId: { type: string }
+        instances:
+          type: array
+          items: { $ref: '#/components/schemas/ClonePlanInstance' }
+    ClonePlan:
+      type: object
+      description: Added in 0.43.0 (phase 23). What a clone of a database would do. A plan whose `refusals` is not empty cannot be started.
+      required: [mode, source, from, servers, closure, carries, leavesOut, warnings, refusals]
+      properties:
+        mode: { type: string, enum: [data, structure] }
+        source: { type: string, description: The database that is cloned. }
+        from: { type: [string, 'null'], description: The id of the snapshot the clone is made from; null for a clone of the live database. }
+        servers:
+          type: array
+          items: { $ref: '#/components/schemas/ClonePlanServer' }
+        closure:
+          type: object
+          description: The closed time of the source. A clone from a snapshot closes nothing.
+          required: [willClose, estimatedSeconds, estimateBasis, deadlineSeconds]
+          properties:
+            willClose: { type: boolean }
+            estimatedSeconds: { type: integer, format: int64, description: The longest copy of any primary, with the safety factor. }
+            estimateBasis:
+              type: array
+              items: { type: string, enum: [shared, measured, assumed] }
+            deadlineSeconds: { type: integer, description: 'The setting `clone.maxClosedSeconds`.' }
+        carries:
+          type: array
+          description: What the clone has, in words.
+          items: { type: string }
+        leavesOut:
+          type: array
+          description: What the clone does not have, in words.
+          items: { type: string }
+        warnings:
+          type: array
+          items: { $ref: '#/components/schemas/ClonePlanNote' }
+        refusals:
+          type: array
+          items: { $ref: '#/components/schemas/ClonePlanNote' }
     CaEscrowStatus:
       type: object
       description: The escrow of the key of the cluster certificate authority (0.26.0).

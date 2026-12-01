@@ -124,8 +124,40 @@ const (
 	ExtensionHasDependents   Code = "extension_has_dependents"
 	FeatureLocked            Code = "feature_locked"
 	PreloadRolledBack        Code = "preload_rolled_back"
-	ConversionRefused        Code = "conversion_refused"
-	PartitionPolicyConflict  Code = "partition_policy_conflict"
+	// Added in contract 0.43.0 (phase 23, clone and snapshot).
+	CloneSnapshotDisabled      Code = "clone_snapshot_disabled"
+	SourceBusy                 Code = "source_busy"
+	DatabaseTaskRunning        Code = "database_task_running"
+	DatabaseClosed             Code = "database_closed"
+	ClosureTaskRunning         Code = "closure_task_running"
+	ClosureDeadline            Code = "closure_deadline"
+	PlanChanged                Code = "plan_changed"
+	SharedBlocksRequired       Code = "shared_blocks_required"
+	ServersMixedVersions       Code = "servers_mixed_versions"
+	InDoubtTransactions        Code = "in_doubt_transactions"
+	LayoutChanged              Code = "layout_changed"
+	ServerUnreachable          Code = "server_unreachable"
+	SyncApplyInUse             Code = "sync_apply_in_use"
+	LedgerInUse                Code = "ledger_in_use"
+	ExtensionVersionRequired   Code = "extension_version_required"
+	StandbyReplayTooLong       Code = "standby_replay_too_long"
+	TablespaceInUse            Code = "tablespace_in_use"
+	TruncateTriggerPresent     Code = "truncate_trigger_present"
+	SnapshotLimit              Code = "snapshot_limit"
+	SnapshotNotReady           Code = "snapshot_not_ready"
+	TopologyChanged            Code = "topology_changed"
+	SettingsChanged            Code = "settings_changed"
+	LogicalSlotsPresent        Code = "logical_slots_present"
+	TableIsLedger              Code = "table_is_ledger"
+	TableNotSupported          Code = "table_not_supported"
+	TableHasCode               Code = "table_has_code"
+	TableReferenced            Code = "table_referenced"
+	TableChanged               Code = "table_changed"
+	TableHasSnapshots          Code = "table_has_snapshots"
+	RestoreViolatesConstraints Code = "restore_violates_constraints"
+	RestoreCountMismatch       Code = "restore_count_mismatch"
+	ConversionRefused          Code = "conversion_refused"
+	PartitionPolicyConflict    Code = "partition_policy_conflict"
 	// Added in contract 0.19.0 (data transfer).
 	DataTransferDisabled   Code = "data_transfer_disabled"
 	InsecureTransport      Code = "insecure_transport"
@@ -300,6 +332,37 @@ var specs = map[Code]struct {
 	ExtensionHasDependents:          {409, "Objects depend on the extension", "extension-has-dependents"},
 	FeatureLocked:                   {409, "A feature is locked or in use", "feature-locked"},
 	PreloadRolledBack:               {409, "The preload list was rolled back", "preload-rolled-back"},
+	CloneSnapshotDisabled:           {403, "Clone and snapshot are switched off", "clone-snapshot-disabled"},
+	SourceBusy:                      {409, "The database has a layout task", "source-busy"},
+	DatabaseTaskRunning:             {409, "A task is running on the database", "database-task-running"},
+	DatabaseClosed:                  {409, "The database is closed", "database-closed"},
+	ClosureTaskRunning:              {409, "The task of the closure is still running", "closure-task-running"},
+	ClosureDeadline:                 {409, "The closed time passed its limit", "closure-deadline"},
+	PlanChanged:                     {409, "The plan changed", "plan-changed"},
+	SharedBlocksRequired:            {409, "Shared blocks are required", "shared-blocks-required"},
+	ServersMixedVersions:            {409, "The servers run different versions", "servers-mixed-versions"},
+	InDoubtTransactions:             {409, "There are prepared transactions in doubt", "in-doubt-transactions"},
+	LayoutChanged:                   {409, "The layout changed during the task", "layout-changed"},
+	ServerUnreachable:               {409, "A server cannot be reached", "server-unreachable"},
+	SyncApplyInUse:                  {409, "A database uses synchronous apply", "sync-apply-in-use"},
+	LedgerInUse:                     {409, "The database has the ledger", "ledger-in-use"},
+	ExtensionVersionRequired:        {409, "A newer extension version is required", "extension-version-required"},
+	StandbyReplayTooLong:            {409, "A standby would replay the copy for too long", "standby-replay-too-long"},
+	TablespaceInUse:                 {409, "The database has objects in a tablespace", "tablespace-in-use"},
+	TruncateTriggerPresent:          {409, "A table has a truncate trigger", "truncate-trigger-present"},
+	SnapshotLimit:                   {409, "The snapshot limit is reached", "snapshot-limit"},
+	SnapshotNotReady:                {409, "The snapshot is not ready", "snapshot-not-ready"},
+	TopologyChanged:                 {409, "The topology changed since the snapshot", "topology-changed"},
+	SettingsChanged:                 {409, "The settings changed since the snapshot", "settings-changed"},
+	LogicalSlotsPresent:             {409, "Logical replication ties the database", "logical-slots-present"},
+	TableIsLedger:                   {409, "The table is a ledger table", "table-is-ledger"},
+	TableNotSupported:               {409, "The table is not supported", "table-not-supported"},
+	TableHasCode:                    {409, "The table has code that would run", "table-has-code"},
+	TableReferenced:                 {409, "The table is referenced", "table-referenced"},
+	TableChanged:                    {409, "The table changed since the snapshot", "table-changed"},
+	TableHasSnapshots:               {409, "The table has snapshots", "table-has-snapshots"},
+	RestoreViolatesConstraints:      {409, "The snapshot violates the constraints", "restore-violates-constraints"},
+	RestoreCountMismatch:            {409, "The restored count does not match", "restore-count-mismatch"},
 	ConversionRefused:               {409, "The storage format cannot be changed", "conversion-refused"},
 	PartitionPolicyConflict:         {409, "The table cannot have this policy", "partition-policy-conflict"},
 	DataTransferDisabled:            {403, "Data transfer is disabled", "data-transfer-disabled"},

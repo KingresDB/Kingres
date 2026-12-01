@@ -54,6 +54,8 @@ type InstanceStorage struct {
 	// ReplayLagBytes is the replay lag of a standby. CopyBytesPerSecond is the copy speed that the probe measured (0: not measured).
 	ReplayLagBytes     int64 `json:"replayLagBytes"`
 	CopyBytesPerSecond int64 `json:"copyBytesPerSecond"`
+	// TablespaceInUse says that the database has objects in a tablespace other than its default (a clone is refused: 16.4).
+	TablespaceInUse bool `json:"tablespaceInUse"`
 }
 
 // The strategies and methods of a copy.

@@ -418,7 +418,7 @@ Tag `Extensions`: fourteen operations for phase 15 (`kingres/docs/design/extensi
 ### 0.43.0
 
 Revision for phase 23 (clone and snapshot of a database and of a table), written first so that the control plane, the console and the CLI are built against it; the number is a placeholder of the integration plan until the merge. Summary for the panel:
-2 operations added (201 operations, 160 paths): `getCloneSnapshotSettings` and `updateCloneSnapshotSettings`; two schemas and one audit action added; **no change that is not additive**. The other operations of the phase are added to this revision as they are built.
+3 operations added (202 operations, 161 paths): `getCloneSnapshotSettings`, `updateCloneSnapshotSettings` and `getDatabaseClonePlan`; seven schemas, one audit action and 31 problem codes added; **no change that is not additive**. The other operations of the phase are added to this revision as they are built.
 
 #### Breaking
 
@@ -428,6 +428,8 @@ None.
 
 - Tag `Settings` has `getCloneSnapshotSettings` (`GET /settings/clone-snapshot`, `kingres_readonly`) and `updateCloneSnapshotSettings` (`PUT /settings/clone-snapshot`, `kingres_admin`, audit action `updateCloneSnapshotSettings`). The three switches `clone.enabled`, `databaseSnapshots.enabled` and `tableSnapshots.enabled` are off until an administrator turns them on; every other member is a limit with its range and default in the schema. A change applies to the next task. Every member of the update is optional, a member that is not in the schema and a value outside its range are 400 `validation_failed` (every refused field is reported at once).
 - Schemas `CloneSnapshotSettings` and `CloneSnapshotSettingsUpdate` (closed). `AuditAction` has `updateCloneSnapshotSettings`.
+- Tag `Databases` has `getDatabaseClonePlan` (`GET /databases/{databaseName}/clone-plan?mode=data|structure&from=<snapshotId>&strategy=`, `kingres_ops`): what a clone would do, per server and instance (the strategy, the space before and after the worst case, the estimated closed time and its basis, the replay of each standby, what is carried and what is left out, the warnings and the refusals). **A `GET` with a side effect**: each server writes and removes a few files below the data directory of each instance to probe the file system; the result is kept ten minutes per instance, and a plan of one database asked more than once in ten seconds is 429 `rate_limited`. 403 `clone_snapshot_disabled` while `clone.enabled` is off. Schemas `ClonePlan`, `ClonePlanServer`, `ClonePlanInstance` and `ClonePlanNote`.
+- `ProblemCode` has the codes of the phase: `clone_snapshot_disabled`, `source_busy`, `database_task_running`, `database_closed`, `closure_task_running`, `closure_deadline`, `plan_changed`, `shared_blocks_required`, `servers_mixed_versions`, `in_doubt_transactions`, `layout_changed`, `server_unreachable`, `sync_apply_in_use`, `ledger_in_use`, `extension_version_required`, `standby_replay_too_long`, `tablespace_in_use`, `truncate_trigger_present`, `snapshot_limit`, `snapshot_not_ready`, `topology_changed`, `settings_changed`, `logical_slots_present`, `table_is_ledger`, `table_not_supported`, `table_has_code`, `table_referenced`, `table_changed`, `table_has_snapshots`, `restore_violates_constraints` and `restore_count_mismatch`; `insufficient_disk` is now used.
 
 #### Documentation
 
