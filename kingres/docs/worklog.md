@@ -7,6 +7,24 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-01 (branch p22-impl): phase 22, the retention, the codec decision and the contract 0.42.0
+
+### What was done
+
+- **Codec (owner, 2026-12-01).** The default of `archive.compression` is `gzip`; `zstd` and `lz4` stay refused with `ErrCompressionUnsupported`; no dependency. The design says so (R-P22-4).
+- **Retention and `Expire`** (design 11.3, R11): `internal/backup/retention` plans whole chains, never the newest full backup, never a protected chain, never a backup whose parent is missing, and proves against the archive listing that no WAL a kept backup needs is deleted; `native.Engine.Expire` applies it tail first (the `complete` marker, the files, the WAL) and has a dry run.
+- **Contract 0.42.0 (placeholder)**: tag `Backup` with thirteen operations (overview, settings, repositories, probe, expire, archive, lineages, backups, run), task kinds, audit actions and problem codes at the ends of their enums, generated types, `check-contract.mjs`, the README of the contract, kingres-cli commands with request-shape tests, the words and the mock of the web. The handlers are not written: the operations answer `unsupported_operation` and the README of the control plane lists them under "Not yet".
+
+### How it was verified
+
+- Windows host: the Go unit tests of the packages touched, the contract checker (170 paths, 212 operations), the CLI tests (42 subtests of the new commands), the web tests of the contract, the labels, the problems and the mock (the full web suite had one failure, the mock without a handler for the new operations, which is fixed).
+- A full Go run on the Windows host had two failures in files that this phase did not touch: `internal/ledgeranchor` (`TestAFailedRecordRaisesAnAlertThatARetryClears`) and `internal/peerclient` (`TestPeerErrorTextIsBoundedAndClean`), while the host was loaded (TLS handshake and timeout errors). Run alone, each passed three times on Windows and once on Linux (WSL). Nothing in this phase explains the failures and nothing says they are known flakes: if either fails again alone, the output is to be sent to the coordinator.
+
+### Still open
+
+`backup.enable` and `backup.disable` with the managed block, the access rule, the state files and the reload; the archive monitor and the abandon; verification; the restore of a table and of a database; the handlers of the thirteen operations.
+
+---
 ## 2026-12-01 (branch p22-impl): phase 22, first run: the foundations of backup and restore
 
 ### What was done
