@@ -157,6 +157,7 @@ const (
 	RepositoryBelongsToAnotherCluster Code = "repository_belongs_to_another_cluster"
 	RepositoryUnreachable             Code = "repository_unreachable"
 	RepositoryOnDataDisk              Code = "repository_on_data_disk"
+	ScheduleIntervalTooShort          Code = "schedule_interval_too_short"
 )
 
 // FieldError is one entry of the "errors" extension (schema ValidationIssue).
@@ -335,6 +336,7 @@ var specs = map[Code]struct {
 	RepositoryBelongsToAnotherCluster: {409, "The repository belongs to another cluster", "repository-belongs-to-another-cluster"},
 	RepositoryUnreachable:             {409, "The repository cannot be reached", "repository-unreachable"},
 	RepositoryOnDataDisk:              {409, "The repository is on the disk of the instances", "repository-on-data-disk"},
+	ScheduleIntervalTooShort:          {422, "The schedule runs too often", "schedule-interval-too-short"},
 }
 
 // New returns a Problem for the code with the standard status, title and

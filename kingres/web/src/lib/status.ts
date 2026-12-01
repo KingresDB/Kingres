@@ -344,6 +344,7 @@ export const TASK_KIND_LABEL: Record<TaskKind, string> = {
   'backup.run': 'Back up the cluster',
   'backup.expire': 'Expire old backups of a repository',
   'backup.repository.probe': 'Probe a repository of backups',
+  'backup.verify': 'Verify a backup by a test restore',
 }
 
 /**
@@ -477,6 +478,10 @@ export const AUDIT_ACTION_LABEL: Record<AuditAction, string> = {
   probeBackupRepository: 'Probe a repository of backups',
   expireBackups: 'Expire old backups',
   startBackupRun: 'Start a backup run',
+  verifyBackup: 'Verify a backup by a test restore',
+  createBackupSchedule: 'Add a schedule of backups',
+  updateBackupSchedule: 'Change a schedule of backups',
+  deleteBackupSchedule: 'Remove a schedule of backups',
   createRole: 'Create a role',
   updateRole: 'Change a role',
   deleteRole: 'Delete a role',

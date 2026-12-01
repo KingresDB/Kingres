@@ -47,6 +47,25 @@ var backupSpecs = []Spec{
 			bf("groups", "groups", "intlist", "the shard groups to back up (every group when left out)"), bf("fallback-to-full", "fallbackToFull", "bool", "take a failed incremental backup again as a full one")}},
 	{Name: "backup expire", Short: "expire old backups and WAL of a repository by its retention policy; --dry-run only says what would go", Op: "expireBackups", Async: true, Args: []ArgSpec{repoArg},
 		Flags: []FlagSpec{{Name: "dry-run", Query: "dryRun", Kind: "bool", Help: "only say what would be expired"}}},
+	{Name: "backup verify", Short: "verify a backup by a test restore: level repository, restore or full (starts a task)", Op: "verifyBackup", Async: true, Args: []ArgSpec{{Name: "BACKUP", Path: "backupId"}},
+		Flags: []FlagSpec{{Name: "level", Body: "level", Kind: "string", Help: "repository (the files and the WAL), restore (and a restore to a scratch place) or full (and pg_verifybackup)", Required: true}}},
+	{Name: "backup schedule list", Short: "the schedules of backup runs, expiries and restore points", Op: "listBackupSchedules", Items: "items", Paged: true,
+		Cols: []Col{{Head: "id", Path: "id"}, {Head: "name", Path: "name"}, {Head: "kind", Path: "kind"}, {Head: "cron", Path: "cron"}, {Head: "zone", Path: "timezone"}, {Head: "enabled", Path: "enabled"}, {Head: "next", Path: "nextRunAt"}}},
+	{Name: "backup schedule show", Short: "one schedule with its next time and the reason of its last skipped time", Op: "getBackupSchedule", Args: []ArgSpec{scheduleArg}},
+	{Name: "backup schedule create", Short: "add a schedule: kind full, incremental, restorePoint or expire, a cron expression and its time zone", Op: "createBackupSchedule", Args: []ArgSpec{{Name: "NAME", Body: "name"}},
+		Flags: scheduleFlags()},
+	{Name: "backup schedule update", Short: "replace a schedule (give all of its values again)", Op: "updateBackupSchedule", Args: []ArgSpec{scheduleArg, {Name: "NAME", Body: "name"}},
+		Flags: scheduleFlags()},
+	{Name: "backup schedule delete", Short: "remove a schedule", Op: "deleteBackupSchedule", Args: []ArgSpec{scheduleArg}, Confirm: "remove the schedule %s"},
+}
+
+var scheduleArg = ArgSpec{Name: "SCHEDULE", Path: "scheduleId"}
+
+func scheduleFlags() []FlagSpec {
+	return []FlagSpec{{Name: "kind", Body: "kind", Kind: "string", Help: "full, incremental, restorePoint or expire", Required: true},
+		{Name: "cron", Body: "cron", Kind: "string", Help: "five fields: minute hour day-of-month month day-of-week", Required: true},
+		bf("timezone", "timezone", "string", "the time zone of the expression (default UTC)"), bf("repository", "repositoryId", "int", "the repository of a run or an expiry (the default repository when left out)"),
+		bf("enabled", "enabled", "bool", "give --enabled=false to keep the schedule without running it"), bf("fallback-to-full", "options.fallbackToFull", "bool", "an incremental schedule takes a failed incremental backup again as a full one")}
 }
 
 func init() { specs = append(specs, backupSpecs...) }

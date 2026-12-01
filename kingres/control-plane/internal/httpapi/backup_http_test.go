@@ -22,6 +22,8 @@ type fakeBackup struct {
 	created  service.CreateRepositoryRequest
 	filter   catalog.BackupFilter
 	taskFake
+	scheduleFake
+	tooShort bool
 }
 
 func (f *fakeBackup) off() error {

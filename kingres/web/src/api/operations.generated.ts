@@ -24,6 +24,7 @@ export const operations = {
   checkSetupToken: { role: 'none', method: 'POST', path: '/setup/token-check' },
   configureApproximateAggregates: { role: 'kingres_admin', method: 'PUT', path: '/databases/{databaseName}/approximate-aggregates' },
   createBackupRepository: { role: 'kingres_admin', method: 'POST', path: '/backup/repositories' },
+  createBackupSchedule: { role: 'kingres_admin', method: 'POST', path: '/backup/schedules' },
   createDatabase: { role: 'kingres_admin', method: 'POST', path: '/databases' },
   createDataUpload: { role: 'kingres_admin', method: 'POST', path: '/data-uploads' },
   createGrant: { role: 'kingres_admin', method: 'POST', path: '/grants' },
@@ -34,6 +35,7 @@ export const operations = {
   createRole: { role: 'kingres_admin', method: 'POST', path: '/roles' },
   createServerGroup: { role: 'kingres_ops', method: 'POST', path: '/server-groups' },
   createTablePartition: { role: 'kingres_admin', method: 'POST', path: '/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/partitions' },
+  deleteBackupSchedule: { role: 'kingres_admin', method: 'DELETE', path: '/backup/schedules/{scheduleId}' },
   deleteDataExport: { role: 'kingres_admin', method: 'DELETE', path: '/data-exports/{exportId}' },
   deleteDataUpload: { role: 'kingres_admin', method: 'DELETE', path: '/data-uploads/{uploadId}' },
   deleteLedgerAnchorTarget: { role: 'kingres_admin', method: 'DELETE', path: '/ledger/anchor-targets/{targetId}' },
@@ -60,6 +62,7 @@ export const operations = {
   getBackupArchive: { role: 'kingres_readonly', method: 'GET', path: '/backup/archive' },
   getBackupOverview: { role: 'kingres_readonly', method: 'GET', path: '/backup' },
   getBackupRepository: { role: 'kingres_readonly', method: 'GET', path: '/backup/repositories/{repositoryId}' },
+  getBackupSchedule: { role: 'kingres_readonly', method: 'GET', path: '/backup/schedules/{scheduleId}' },
   getBackupSettings: { role: 'kingres_readonly', method: 'GET', path: '/backup/settings' },
   getBucketDistribution: { role: 'kingres_readonly', method: 'GET', path: '/databases/{databaseName}/bucket-distribution' },
   getCaEscrow: { role: 'kingres_admin', method: 'GET', path: '/certificate-authority/escrow' },
@@ -121,6 +124,7 @@ export const operations = {
   listBackupLineages: { role: 'kingres_readonly', method: 'GET', path: '/backup/lineages' },
   listBackupRepositories: { role: 'kingres_readonly', method: 'GET', path: '/backup/repositories' },
   listBackups: { role: 'kingres_readonly', method: 'GET', path: '/backup/backups' },
+  listBackupSchedules: { role: 'kingres_readonly', method: 'GET', path: '/backup/schedules' },
   listBuckets: { role: 'kingres_readonly', method: 'GET', path: '/databases/{databaseName}/colocation-groups/{colocationId}/buckets' },
   listClusterRoles: { role: 'kingres_readonly', method: 'GET', path: '/cluster-roles' },
   listColocationGroups: { role: 'kingres_readonly', method: 'GET', path: '/databases/{databaseName}/colocation-groups' },
@@ -207,6 +211,7 @@ export const operations = {
   testLedgerAnchorTarget: { role: 'kingres_admin', method: 'POST', path: '/ledger/anchor-targets/{targetId}/test' },
   undistributeSchema: { role: 'kingres_admin', method: 'DELETE', path: '/databases/{databaseName}/schemas/{schemaName}/distribution' },
   undistributeTable: { role: 'kingres_admin', method: 'DELETE', path: '/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/distribution' },
+  updateBackupSchedule: { role: 'kingres_admin', method: 'PUT', path: '/backup/schedules/{scheduleId}' },
   updateBackupSettings: { role: 'kingres_admin', method: 'PATCH', path: '/backup/settings' },
   updateClusterSettings: { role: 'kingres_admin', method: 'PATCH', path: '/settings/cluster' },
   updateDatabase: { role: 'kingres_admin', method: 'PATCH', path: '/databases/{databaseName}' },
@@ -220,6 +225,7 @@ export const operations = {
   upgradeLedgerExtension: { role: 'kingres_admin', method: 'POST', path: '/databases/{databaseName}/ledger/upgrade' },
   uploadDataChunk: { role: 'kingres_admin', method: 'PATCH', path: '/data-uploads/{uploadId}' },
   validateDatabaseArchive: { role: 'kingres_admin', method: 'POST', path: '/data-uploads/{uploadId}/validation' },
+  verifyBackup: { role: 'kingres_ops', method: 'POST', path: '/backup/backups/{backupId}/verify' },
 } as const satisfies Record<
   string,
   { role: RequiredRole; method: string; path: string }
@@ -228,4 +234,4 @@ export const operations = {
 export type OperationId = keyof typeof operations
 
 /** The closed list of audit actions (components/schemas/AuditAction). */
-export const auditActions = ['login', 'logout', 'loginFailed', 'setupTokenRejected', 'initCluster', 'joinCluster', 'updateThisServerSettings', 'restartThisServerInstance', 'stopThisServerInstance', 'startThisServerInstance', 'leaveCluster', 'addServer', 'updateServer', 'removeServer', 'failoverServer', 'abandonMapGroupBootstrap', 'releaseMapGroupHold', 'autoFailover', 'createServerGroup', 'deleteServerGroup', 'createDatabase', 'updateDatabase', 'dropDatabase', 'distributeTable', 'enableTableLedger', 'restorePreferredPrimaries', 'startRebalance', 'stopRebalance', 'cancelTask', 'resumeTask', 'createRole', 'updateRole', 'deleteRole', 'setRoleMemberships', 'setRoleClusterRoles', 'createGrant', 'revokeGrants', 'applyGrantTemplate', 'replaceNetworkAccess', 'updateClusterSettings', 'generateLedgerDigest', 'startLedgerVerification', 'updateLedgerPublicationAudit', 'acknowledgeLedgerPublicationAlteration', 'runLedgerPublicationAudit', 'executeQuery', 'acknowledgeAlert', 'renewServerCertificates', 'revokeServerCertificates', 'certificateRenewed', 'certificateRenewalFailed', 'cancelStatement', 'leaseLost', 'leaseFenced', 'leaseAcquired', 'standbyCreated', 'standbyRemoved', 'standbyRebuilt', 'standbyInstanceStarted', 'standbyInstanceRemoved', 'standbyInstanceRebuilt', 'synchronousStandbyNamesChanged', 'replicationSlotDropped', 'applyConfigChange', 'revertConfigChange', 'restartPendingInstances', 'resetAutoFailoverCounter', 'failoverGroupStarted', 'failoverGroupPromoted', 'failoverGroupFailed', 'oldPrimaryRebuilt', 'updateLedgerSettings', 'createLedgerSigningKey', 'retireLedgerSigningKey', 'revokeLedgerSigningKey', 'createLedgerAnchorTarget', 'updateLedgerAnchorTarget', 'deleteLedgerAnchorTarget', 'testLedgerAnchorTarget', 'anchorLedgerNow', 'retryLedgerAnchor', 'createLedgerBundle', 'registerLedgerClientKey', 'revokeLedgerClientKey', 'setTableSignaturePolicy', 'upgradeLedgerExtension', 'acknowledgeLedgerDivergence', 'previewTableChange', 'undistributeTable', 'alterTableDistribution', 'createTablePartition', 'attachTablePartition', 'detachTablePartition', 'dropTablePartition', 'drainServer', 'splitBucket', 'previewBucketSplit', 'distributeSchema', 'undistributeSchema', 'moveSchema', 'updateBackupSettings', 'createBackupRepository', 'probeBackupRepository', 'expireBackups', 'startBackupRun', 'configureApproximateAggregates', 'setTableStorage', 'setPartitionStorage', 'putPartitionPolicy', 'deletePartitionPolicy', 'runPartitionPolicy', 'exportTable', 'importTable', 'createDataUpload', 'deleteDataUpload', 'downloadDataExport', 'deleteDataExport', 'exportDatabase', 'validateDatabaseArchive', 'importDatabase', 'dataTransfer.completed', 'dataTransfer.purged', 'setCaEscrow', 'rotateCaEscrow', 'installDatabaseExtension', 'updateDatabaseExtension', 'removeDatabaseExtension', 'planDatabaseExtensionSwitch', 'setPreloadLibraries', 'checkPreloadLibraries', 'planPreloadLibraries'] as const
+export const auditActions = ['login', 'logout', 'loginFailed', 'setupTokenRejected', 'initCluster', 'joinCluster', 'updateThisServerSettings', 'restartThisServerInstance', 'stopThisServerInstance', 'startThisServerInstance', 'leaveCluster', 'addServer', 'updateServer', 'removeServer', 'failoverServer', 'abandonMapGroupBootstrap', 'releaseMapGroupHold', 'autoFailover', 'createServerGroup', 'deleteServerGroup', 'createDatabase', 'updateDatabase', 'dropDatabase', 'distributeTable', 'enableTableLedger', 'restorePreferredPrimaries', 'startRebalance', 'stopRebalance', 'cancelTask', 'resumeTask', 'createRole', 'updateRole', 'deleteRole', 'setRoleMemberships', 'setRoleClusterRoles', 'createGrant', 'revokeGrants', 'applyGrantTemplate', 'replaceNetworkAccess', 'updateClusterSettings', 'generateLedgerDigest', 'startLedgerVerification', 'updateLedgerPublicationAudit', 'acknowledgeLedgerPublicationAlteration', 'runLedgerPublicationAudit', 'executeQuery', 'acknowledgeAlert', 'renewServerCertificates', 'revokeServerCertificates', 'certificateRenewed', 'certificateRenewalFailed', 'cancelStatement', 'leaseLost', 'leaseFenced', 'leaseAcquired', 'standbyCreated', 'standbyRemoved', 'standbyRebuilt', 'standbyInstanceStarted', 'standbyInstanceRemoved', 'standbyInstanceRebuilt', 'synchronousStandbyNamesChanged', 'replicationSlotDropped', 'applyConfigChange', 'revertConfigChange', 'restartPendingInstances', 'resetAutoFailoverCounter', 'failoverGroupStarted', 'failoverGroupPromoted', 'failoverGroupFailed', 'oldPrimaryRebuilt', 'updateLedgerSettings', 'createLedgerSigningKey', 'retireLedgerSigningKey', 'revokeLedgerSigningKey', 'createLedgerAnchorTarget', 'updateLedgerAnchorTarget', 'deleteLedgerAnchorTarget', 'testLedgerAnchorTarget', 'anchorLedgerNow', 'retryLedgerAnchor', 'createLedgerBundle', 'registerLedgerClientKey', 'revokeLedgerClientKey', 'setTableSignaturePolicy', 'upgradeLedgerExtension', 'acknowledgeLedgerDivergence', 'previewTableChange', 'undistributeTable', 'alterTableDistribution', 'createTablePartition', 'attachTablePartition', 'detachTablePartition', 'dropTablePartition', 'drainServer', 'splitBucket', 'previewBucketSplit', 'distributeSchema', 'undistributeSchema', 'moveSchema', 'updateBackupSettings', 'createBackupRepository', 'probeBackupRepository', 'expireBackups', 'startBackupRun', 'verifyBackup', 'createBackupSchedule', 'updateBackupSchedule', 'deleteBackupSchedule', 'configureApproximateAggregates', 'setTableStorage', 'setPartitionStorage', 'putPartitionPolicy', 'deletePartitionPolicy', 'runPartitionPolicy', 'exportTable', 'importTable', 'createDataUpload', 'deleteDataUpload', 'downloadDataExport', 'deleteDataExport', 'exportDatabase', 'validateDatabaseArchive', 'importDatabase', 'dataTransfer.completed', 'dataTransfer.purged', 'setCaEscrow', 'rotateCaEscrow', 'installDatabaseExtension', 'updateDatabaseExtension', 'removeDatabaseExtension', 'planDatabaseExtensionSwitch', 'setPreloadLibraries', 'checkPreloadLibraries', 'planPreloadLibraries'] as const

@@ -1622,6 +1622,153 @@ paths:
         '409': { $ref: '#/components/responses/Conflict' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /backup/backups/{backupId}/verify:
+    parameters:
+      - name: backupId
+        in: path
+        required: true
+        description: Identifier of the backup.
+        schema: { type: integer, format: int64 }
+    post:
+      operationId: verifyBackup
+      summary: Verify a backup by a test restore
+      description: |
+        Added in 0.42.0 (phase 22). Starts the task `backup.verify` (subject type `backup`, id the backup): a backup counts as good only after a test restore (decision B-i), and a verification starts only here, never by itself. `level` is `repository` (the chain, every stored object against its digest, the WAL the backup needs, no gap), `restore` (and a restore of the chain into a scratch place, recovery to the end of the backup and a query in every database) or `full` (and `pg_verifybackup` of the combined directory). The scratch place is removed in every case. The backup becomes `verified` or `verify_failed`; the answer of the task says in words what the result proves. 404 `not_found`; 409 `backup_disabled` while the feature is off, 409 `operation_in_progress` while an expiry or a restore runs, 422 `validation_failed` for a backup that is running, failed or expired.
+      tags: [Backup]
+      x-required-role: kingres_ops
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BackupVerifyRequest' }
+      responses:
+        '202': { $ref: '#/components/responses/AcceptedTask' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /backup/schedules:
+    get:
+      operationId: listBackupSchedules
+      summary: List the schedules of backups
+      description: |
+        Added in 0.42.0 (phase 22). The schedules of backup runs, expiries and restore points, by id. There is no schedule of verification. 409 `backup_disabled` while the feature is off.
+      tags: [Backup]
+      x-required-role: kingres_readonly
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: A page of schedules.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BackupSchedulePage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+    post:
+      operationId: createBackupSchedule
+      summary: Add a schedule
+      description: |
+        Added in 0.42.0 (phase 22). Adds a schedule of kind `full`, `incremental`, `restorePoint` or `expire`. `cron` has five fields (minute, hour, day of the month, month, day of the week) and is read in `timezone` (default UTC). A kind has a shortest interval: a restore point every 5 minutes, any other kind every 15 minutes; a faster expression is 422 `schedule_interval_too_short`. Once a minute the leader starts what is due and never queues a backlog: a run missed by an hour is one run. A start that is refused (an exclusion, a repository that is not ready) is recorded in `lastSkip` and the schedule is tried at its next time. 400 `validation_failed`; 409 `already_exists` for a name that is taken, 409 `backup_disabled` while the feature is off.
+      tags: [Backup]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BackupScheduleRequest' }
+      responses:
+        '201':
+          description: The schedule.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BackupSchedule' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /backup/schedules/{scheduleId}:
+    parameters:
+      - name: scheduleId
+        in: path
+        required: true
+        description: Identifier of the schedule.
+        schema: { type: integer, format: int64 }
+    get:
+      operationId: getBackupSchedule
+      summary: Read one schedule
+      description: |
+        Added in 0.42.0 (phase 22). One schedule with its next time, its last start and the reason of its last skipped time. 404 `not_found`; 409 `backup_disabled` while the feature is off.
+      tags: [Backup]
+      x-required-role: kingres_readonly
+      responses:
+        '200':
+          description: The schedule.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BackupSchedule' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+    put:
+      operationId: updateBackupSchedule
+      summary: Replace a schedule
+      description: |
+        Added in 0.42.0 (phase 22). Replaces everything an administrator edits; the next time is counted again from now, so that an edit never makes a run due that the old expression had due. The same checks as `createBackupSchedule`. 404 `not_found`.
+      tags: [Backup]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BackupScheduleRequest' }
+      responses:
+        '200':
+          description: The schedule.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BackupSchedule' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+    delete:
+      operationId: deleteBackupSchedule
+      summary: Remove a schedule
+      description: |
+        Added in 0.42.0 (phase 22). Removes the schedule; a task it started goes on. 404 `not_found`; 409 `backup_disabled` while the feature is off.
+      tags: [Backup]
+      x-required-role: kingres_admin
+      responses:
+        '204': { description: Removed. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
   /certificate-authority/escrow:
     get:
       operationId: getCaEscrow
@@ -7888,6 +8035,7 @@ components:
         - repository_belongs_to_another_cluster
         - repository_unreachable
         - repository_on_data_disk
+        - schedule_interval_too_short
     ValidationIssue:
       type: object
       description: One invalid field of a request.
@@ -12101,6 +12249,7 @@ components:
         - backup.run
         - backup.expire
         - backup.repository.probe
+        - backup.verify
     TaskStep:
       type: object
       description: One step of a task.
@@ -13422,6 +13571,10 @@ components:
         - probeBackupRepository
         - expireBackups
         - startBackupRun
+        - verifyBackup
+        - createBackupSchedule
+        - updateBackupSchedule
+        - deleteBackupSchedule
 
         - configureApproximateAggregates
         - setTableStorage
@@ -16491,6 +16644,63 @@ components:
         expired: { type: array, items: { type: string } }
         reasons: { type: object, additionalProperties: { type: string }, description: 'Why a chain is kept, by the label of its full backup.' }
         walFilesDeleted: { type: integer }
+    BackupVerifyRequest:
+      type: object
+      description: Added in 0.42.0. A verification of one backup.
+      required: [level]
+      additionalProperties: false
+      properties:
+        level:
+          type: string
+          enum: [repository, restore, full]
+          description: '`repository` reads the repository only; `restore` also restores into a scratch place and recovers to the end of the backup; `full` also runs `pg_verifybackup`.'
+    BackupScheduleKind:
+      type: string
+      description: Added in 0.42.0. What a schedule starts. There is no schedule of verification.
+      enum: [full, incremental, restorePoint, expire]
+    BackupScheduleRequest:
+      type: object
+      description: Added in 0.42.0. A schedule as an administrator writes it.
+      required: [name, cron, kind]
+      additionalProperties: false
+      properties:
+        name: { type: string, minLength: 1, maxLength: 63, description: 'Unique, on one line.' }
+        enabled: { type: boolean, description: 'Default true. A schedule that is off has no next time.' }
+        cron: { type: string, description: 'Five fields: minute hour day-of-month month day-of-week; lists, ranges, steps, and the English names of months and days.' }
+        timezone: { type: string, description: 'An IANA zone name; default UTC.' }
+        kind: { $ref: '#/components/schemas/BackupScheduleKind' }
+        repositoryId: { type: [integer, 'null'], format: int64, description: 'The repository of a run or an expiry; the default repository of the cluster when null. A restore point has none.' }
+        options:
+          type: object
+          additionalProperties: false
+          description: 'Only `fallbackToFull`, for an incremental schedule.'
+          properties:
+            fallbackToFull: { type: boolean }
+    BackupSchedule:
+      type: object
+      description: Added in 0.42.0. A schedule with its record.
+      required: [id, name, enabled, cron, timezone, kind, nextRunAt, lastRunAt, lastTaskId, lastSkip]
+      properties:
+        id: { type: integer, format: int64 }
+        name: { type: string }
+        enabled: { type: boolean }
+        cron: { type: string }
+        timezone: { type: string }
+        kind: { $ref: '#/components/schemas/BackupScheduleKind' }
+        repositoryId: { type: [integer, 'null'], format: int64 }
+        options: { type: object, additionalProperties: true }
+        nextRunAt: { type: [string, 'null'], format: date-time }
+        lastRunAt: { type: [string, 'null'], format: date-time }
+        lastTaskId: { type: [integer, 'null'], format: int64, description: 'The task the last start created.' }
+        lastSkip: { type: [string, 'null'], description: 'Why the last due time started nothing; null when it started a task.' }
+        lastSkipAt: { type: [string, 'null'], format: date-time }
+    BackupSchedulePage:
+      type: object
+      description: Added in 0.42.0. A page of schedules.
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/BackupSchedule' } }
+        nextCursor: { $ref: '#/components/schemas/NextCursor' }
     AlertPage:
       type: object
       description: A page of alerts.

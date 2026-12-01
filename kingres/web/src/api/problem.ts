@@ -495,18 +495,21 @@ const entries: Record<ProblemCode, Entry> = {
   backup_disabled: {
     tone: 'warning',
     heading: 'Backup is switched off',
-    message: 'Backup and restore is not switched on for this cluster, so this operation is not available.',
+    message:
+      'Backup and restore is not switched on for this cluster, so this operation is not available.',
   },
   backup_setting_conflict: {
     tone: 'danger',
     heading: 'The stored backup settings are not valid',
-    message: 'The stored settings of backup and restore no longer pass their checks. Change them to valid values.',
+    message:
+      'The stored settings of backup and restore no longer pass their checks. Change them to valid values.',
     withDetail: true,
   },
   repository_belongs_to_another_cluster: {
     tone: 'danger',
     heading: 'The repository belongs to another cluster',
-    message: 'The identity file of this repository names another cluster. Use an empty directory, or the directory of this cluster.',
+    message:
+      'The identity file of this repository names another cluster. Use an empty directory, or the directory of this cluster.',
   },
   repository_unreachable: {
     tone: 'danger',
@@ -517,7 +520,15 @@ const entries: Record<ProblemCode, Entry> = {
   repository_on_data_disk: {
     tone: 'warning',
     heading: 'The repository is on the disk of the instances',
-    message: 'A copy beside the original is no protection against the loss of the disk or of the server. Confirm that the directory is a plain directory, or use a mounted disk or share.',
+    message:
+      'A copy beside the original is no protection against the loss of the disk or of the server. Confirm that the directory is a plain directory, or use a mounted disk or share.',
+  },
+  schedule_interval_too_short: {
+    tone: 'warning',
+    heading: 'The schedule runs too often',
+    message:
+      'A restore point may be taken every 5 minutes at the most and a backup or an expiry every 15 minutes. Choose a longer interval.',
+    withDetail: true,
   },
   preload_rolled_back: {
     tone: 'danger',

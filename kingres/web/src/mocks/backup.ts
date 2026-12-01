@@ -11,9 +11,21 @@ import { ok, problem, type Handler } from './http'
 type S = components['schemas']
 
 const settings: S['BackupSettings'] = {
-  archive: { compression: 'gzip', compressionLevel: 3, pushParallelism: 2, autoAbandonAtPercentOfWalDisk: 0, helperDeadlineSeconds: 120, timeoutSeconds: 300 },
+  archive: {
+    compression: 'gzip',
+    compressionLevel: 3,
+    pushParallelism: 2,
+    autoAbandonAtPercentOfWalDisk: 0,
+    helperDeadlineSeconds: 120,
+    timeoutSeconds: 300,
+  },
   alerts: { noVerifiedBackupDays: 0, keySheetDays: 90 },
-  backup: { fallbackToFull: true, switchWalSeconds: 30, endSegmentDeadlineSeconds: 900, source: 'standbyPreferred' },
+  backup: {
+    fallbackToFull: true,
+    switchWalSeconds: 30,
+    endSegmentDeadlineSeconds: 900,
+    source: 'standbyPreferred',
+  },
 }
 
 const disabled: Handler = () => {
@@ -35,5 +47,11 @@ export function backupHandlers(): Partial<Record<OperationId, Handler>> {
     listBackups: disabled,
     getBackup: disabled,
     startBackupRun: disabled,
+    verifyBackup: disabled,
+    listBackupSchedules: disabled,
+    createBackupSchedule: disabled,
+    getBackupSchedule: disabled,
+    updateBackupSchedule: disabled,
+    deleteBackupSchedule: disabled,
   }
 }

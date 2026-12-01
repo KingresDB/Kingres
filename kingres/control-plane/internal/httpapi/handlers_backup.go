@@ -11,6 +11,7 @@ import (
 	"net/http"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/catalog"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/engine"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/jobs"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/service"
 	backupsettings "github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/settings"
@@ -36,6 +37,12 @@ type BackupService interface {
 	StartProbe(ctx context.Context, id int64, actor string) (task.Task, error)
 	ExpireBackups(ctx context.Context, id int64, dryRun bool, actor string) (*jobs.ExpirePlan, task.Task, error)
 	StartRun(ctx context.Context, req service.RunRequest, actor string) (task.Task, error)
+	StartVerify(ctx context.Context, backupID int64, level int, actor string) (task.Task, error)
+	Schedules(ctx context.Context, limit int, cursor string) (service.Page[map[string]any], error)
+	Schedule(ctx context.Context, id int64) (map[string]any, error)
+	CreateSchedule(ctx context.Context, req service.ScheduleRequest, actor string) (map[string]any, error)
+	UpdateSchedule(ctx context.Context, id int64, req service.ScheduleRequest, actor string) (map[string]any, error)
+	DeleteSchedule(ctx context.Context, id int64) error
 }
 
 func (s *Server) backupHandlers() map[string]handlerFunc {
@@ -53,6 +60,12 @@ func (s *Server) backupHandlers() map[string]handlerFunc {
 		"probeBackupRepository":  s.probeBackupRepository,
 		"expireBackups":          s.expireBackups,
 		"startBackupRun":         s.startBackupRun,
+		"verifyBackup":           s.verifyBackup,
+		"listBackupSchedules":    s.listBackupSchedules,
+		"createBackupSchedule":   s.createBackupSchedule,
+		"getBackupSchedule":      s.getBackupSchedule,
+		"updateBackupSchedule":   s.updateBackupSchedule,
+		"deleteBackupSchedule":   s.deleteBackupSchedule,
 	}
 }
 
@@ -86,6 +99,8 @@ func backupProblem(err error) error {
 		return problem.New(problem.OperationInProgress, "Another operation on this object is still running.")
 	case errors.Is(err, jobs.ErrEngineNotRunning):
 		return problem.New(problem.ServiceUnavailable, "The task engine is not running yet.").WithRetryAfter(5)
+	case errors.Is(err, service.ErrIntervalTooShort):
+		return problem.New(problem.ScheduleIntervalTooShort, err.Error())
 	case errors.Is(err, service.ErrConflict):
 		return problem.New(problem.AlreadyExists, err.Error())
 	case errors.As(err, &xe):
@@ -337,5 +352,133 @@ func (s *Server) startBackupRun(c *call, w http.ResponseWriter, r *http.Request)
 	}
 	c.addDetails(map[string]any{"kind": req.Kind, "groups": req.Groups, "fallbackToFull": req.FallbackToFull, "taskId": t.ID})
 	s.accepted(w, r, t)
+	return nil
+}
+
+// verifyLevels maps the words of the contract to the levels of the engine.
+var verifyLevels = map[string]engine.VerifyLevel{"repository": engine.VerifyRepository, "restore": engine.VerifyRestore, "full": engine.VerifyCombined}
+
+func (s *Server) verifyBackup(c *call, w http.ResponseWriter, r *http.Request) error {
+	b, err := s.needBackup()
+	if err != nil {
+		return err
+	}
+	pp := newParams(r)
+	id := pp.pathInt64("backupId")
+	if p := pp.err(); p != nil {
+		return p
+	}
+	var req struct {
+		Level string `json:"level"`
+	}
+	if err := s.bodyClosed(w, r, &req); err != nil {
+		return err
+	}
+	level, ok := verifyLevels[req.Level]
+	if !ok {
+		return problem.Validation("The level of a verification is repository, restore or full.", problem.FieldError{Field: "/level", Message: "the level of a verification is repository, restore or full", Code: "invalid"})
+	}
+	c.addDetails(map[string]any{"backupId": id, "level": req.Level})
+	t, err := b.StartVerify(r.Context(), id, int(level), c.session.Username)
+	if err != nil {
+		return backupProblem(err)
+	}
+	c.addDetails(map[string]any{"backupId": id, "level": req.Level, "taskId": t.ID})
+	s.accepted(w, r, t)
+	return nil
+}
+
+func (s *Server) listBackupSchedules(_ *call, w http.ResponseWriter, r *http.Request) error {
+	b, err := s.needBackup()
+	if err != nil {
+		return err
+	}
+	pp := newParams(r)
+	pg := pp.page()
+	if p := pp.err(); p != nil {
+		return p
+	}
+	out, err := b.Schedules(r.Context(), pg.Limit, pg.Cursor)
+	if err != nil {
+		return backupProblem(err)
+	}
+	s.writeJSON(w, r, http.StatusOK, out)
+	return nil
+}
+
+func (s *Server) getBackupSchedule(_ *call, w http.ResponseWriter, r *http.Request) error {
+	b, err := s.needBackup()
+	if err != nil {
+		return err
+	}
+	pp := newParams(r)
+	id := pp.pathInt64("scheduleId")
+	if p := pp.err(); p != nil {
+		return p
+	}
+	out, err := b.Schedule(r.Context(), id)
+	if err != nil {
+		return backupProblem(err)
+	}
+	s.writeJSON(w, r, http.StatusOK, out)
+	return nil
+}
+
+func (s *Server) createBackupSchedule(c *call, w http.ResponseWriter, r *http.Request) error {
+	b, err := s.needBackup()
+	if err != nil {
+		return err
+	}
+	var req service.ScheduleRequest
+	if err := s.bodyClosed(w, r, &req); err != nil {
+		return err
+	}
+	out, err := b.CreateSchedule(r.Context(), req, c.session.Username)
+	if err != nil {
+		return backupProblem(err)
+	}
+	c.addDetails(map[string]any{"name": req.Name, "kind": req.Kind})
+	s.writeJSON(w, r, http.StatusCreated, out)
+	return nil
+}
+
+func (s *Server) updateBackupSchedule(c *call, w http.ResponseWriter, r *http.Request) error {
+	b, err := s.needBackup()
+	if err != nil {
+		return err
+	}
+	pp := newParams(r)
+	id := pp.pathInt64("scheduleId")
+	if p := pp.err(); p != nil {
+		return p
+	}
+	var req service.ScheduleRequest
+	if err := s.bodyClosed(w, r, &req); err != nil {
+		return err
+	}
+	out, err := b.UpdateSchedule(r.Context(), id, req, c.session.Username)
+	if err != nil {
+		return backupProblem(err)
+	}
+	c.addDetails(map[string]any{"scheduleId": id, "name": req.Name, "kind": req.Kind})
+	s.writeJSON(w, r, http.StatusOK, out)
+	return nil
+}
+
+func (s *Server) deleteBackupSchedule(c *call, w http.ResponseWriter, r *http.Request) error {
+	b, err := s.needBackup()
+	if err != nil {
+		return err
+	}
+	pp := newParams(r)
+	id := pp.pathInt64("scheduleId")
+	if p := pp.err(); p != nil {
+		return p
+	}
+	if err := b.DeleteSchedule(r.Context(), id); err != nil {
+		return backupProblem(err)
+	}
+	c.addDetails(map[string]any{"scheduleId": id})
+	w.WriteHeader(http.StatusNoContent)
 	return nil
 }
