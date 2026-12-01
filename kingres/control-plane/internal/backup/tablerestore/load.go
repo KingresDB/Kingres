@@ -214,8 +214,8 @@ func Table(ctx context.Context, src, dst *pgx.Conn, from, to Object) (TableRepor
 	if err := src.QueryRow(ctx, `SELECT count(*) FROM ONLY `+from.quoted()).Scan(&srcRows); err != nil {
 		return TableReport{}, nil, err
 	}
-	if srcRows != rep.Rows {
-		return TableReport{}, nil, fmt.Errorf("%s has %d rows at that point and %d were loaded", from, srcRows, rep.Rows)
+	if err := checkRows(from, srcRows, rep.Rows); err != nil {
+		return TableReport{}, nil, err
 	}
 	oid, _, _ := inspect(ctx, src, from)
 	// constraints (not the foreign keys: they name other tables), then the indexes that no constraint owns
@@ -273,4 +273,13 @@ func Table(ctx context.Context, src, dst *pgx.Conn, from, to Object) (TableRepor
 		return TableReport{}, nil, err
 	}
 	return rep, notes, nil
+}
+
+// checkRows compares the rows that the source has at the restore point with the rows that were loaded: a table with fewer or more rows than it had is never handed over
+// as the restored table (design 15.4). It is its own function so that the rule has a test that does not need a failure of the copy.
+func checkRows(from Object, source, loaded int64) error {
+	if source != loaded {
+		return fmt.Errorf("%s has %d rows at that point and %d were loaded", from, source, loaded)
+	}
+	return nil
 }
