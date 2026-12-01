@@ -570,14 +570,23 @@ func TestARecordedTaskIsNotRecordedAgainAfterACrash(t *testing.T) {
 	}
 }
 
-// tempDir is a directory that is removed without failing the test when the machine still holds a file in it (an indexer on Windows).
+// tempDir is a directory that is removed again until the machine lets go of it (an indexer on Windows holds a file for a moment); one that cannot be removed within a minute fails the test.
 func tempDir(t *testing.T) string {
 	t.Helper()
 	d, err := os.MkdirTemp("", "kg")
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.RemoveAll(d) })
+	t.Cleanup(func() {
+		// Tried again until the machine lets go of the directory: a single try left an empty directory behind on Windows.
+		var last error
+		for deadline := time.Now().Add(time.Minute); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+			if last = os.RemoveAll(d); last == nil {
+				return
+			}
+		}
+		t.Errorf("the temporary directory cannot be removed: %v", last)
+	})
 	return d
 }
 
