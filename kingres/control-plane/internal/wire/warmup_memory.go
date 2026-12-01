@@ -59,7 +59,7 @@ type MemoryStageInstance struct {
 
 // MemoryStageRequest is POST /memory/stage.
 type MemoryStageRequest struct {
-	// Mode is stage or revert.
+	// Mode is stage, check (the same refusals as stage and nothing written) or revert. A revert with TaskID set removes only the records that task staged.
 	Mode string `json:"mode"`
 	// AdviceRevision is the revision of the advice that is being applied (stage only); TaskID the task that applies it.
 	AdviceRevision string                `json:"adviceRevision,omitempty"`

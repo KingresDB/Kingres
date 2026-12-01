@@ -8689,6 +8689,8 @@ export interface components {
             maintenanceWorkMemBytes?: number | null;
             /** Format: int64 */
             workMemBytes?: number | null;
+            /** @description max_connections of the instance */
+            maxConnections?: number;
             shareMegabytes?: number | null;
             staged?: {
                 setting: string;
@@ -9160,6 +9162,14 @@ export interface components {
                 }[];
                 needsRestart: boolean;
                 changes: string[];
+                /** @description The instances whose shared buffers the advice makes smaller; the apply needs `acknowledgeLowering` when it is not empty. */
+                lowered?: {
+                    instanceId: number;
+                    /** Format: int64 */
+                    currentSharedBuffersBytes: number;
+                    /** Format: int64 */
+                    proposedSharedBuffersBytes: number;
+                }[];
             }[];
             summary: string;
         };

@@ -389,7 +389,7 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		warmSrv := &local.Server{Instances: warmupInstances{svc: svc}, Memory: warmupMemory{svc: svc}}
 		members.Warmup = warmSrv
 		wi := warmupInstaller{self: serverHost, local: warmSrv, members: members}
-		opsSvc.WarmInstaller, opsSvc.WarmInspector, opsSvc.WarmSlicer = wi, wi, wi
+		opsSvc.WarmInstaller, opsSvc.WarmInspector, opsSvc.WarmSlicer, opsSvc.WarmMemory = wi, wi, wi, wi
 		members.OnCertificateInstalled = func() { pc.ForgetAll(); members.Client.ForgetAll(); certHooks.run() }
 		opsSvc.Fanout, opsSvc.InstanceOwner = members, members.InstanceBelongsTo
 		opsSvc.Remote = members

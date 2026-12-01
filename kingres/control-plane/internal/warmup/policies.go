@@ -25,6 +25,8 @@ import (
 type ServerInspect struct {
 	ServerID  string
 	Instances []wire.WarmInstanceInspect
+	// Memory is the memory of the server and its instances (only when the request asked for it).
+	Memory *wire.WarmServerMemory
 }
 
 // Inspector asks every server of the cluster to inspect its instances (the leader's call to /warmup/inspect, the local server directly).

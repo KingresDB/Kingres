@@ -12878,6 +12878,7 @@ components:
         effectiveCacheSizeBytes: { type: [integer, 'null'], format: int64 }
         maintenanceWorkMemBytes: { type: [integer, 'null'], format: int64 }
         workMemBytes: { type: [integer, 'null'], format: int64 }
+        maxConnections: { type: integer, description: max_connections of the instance, which the memory calculator counts the backends with; absent when it was not read. }
         shareMegabytes: { type: [integer, 'null'] }
         staged:
           type: [array, 'null']
@@ -13335,6 +13336,16 @@ components:
                     detail: { type: string }
               needsRestart: { type: boolean }
               changes: { type: array, items: { type: string } }
+              lowered:
+                type: array
+                description: The instances whose shared buffers the advice makes smaller; the apply needs `acknowledgeLowering` when it is not empty.
+                items:
+                  type: object
+                  required: [instanceId, currentSharedBuffersBytes, proposedSharedBuffersBytes]
+                  properties:
+                    instanceId: { type: integer }
+                    currentSharedBuffersBytes: { type: integer, format: int64 }
+                    proposedSharedBuffersBytes: { type: integer, format: int64 }
         summary: { type: string }
     ApplyMemoryAdviceRequest:
       type: object

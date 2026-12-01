@@ -70,7 +70,7 @@ func (w warmupInspector) Inspect(ctx context.Context, req wire.WarmInspectReques
 		go func() {
 			defer wg.Done()
 			r, err := w.o.WarmInspector.Inspect(ctx, s, req)
-			out[i], errs[i] = warmup.ServerInspect{ServerID: s, Instances: r.Instances}, err
+			out[i], errs[i] = warmup.ServerInspect{ServerID: s, Instances: r.Instances, Memory: r.Memory}, err
 		}()
 	}
 	wg.Wait()
@@ -91,8 +91,13 @@ func (w warmupInspector) InspectServer(ctx context.Context, server string, req w
 		return warmup.ServerInspect{}, fmt.Errorf("this server cannot inspect the instances")
 	}
 	r, err := w.o.WarmInspector.Inspect(ctx, server, req)
-	return warmup.ServerInspect{ServerID: server, Instances: r.Instances}, err
+	return warmup.ServerInspect{ServerID: server, Instances: r.Instances, Memory: r.Memory}, err
 }
 
 // WarmupInspector returns the Inspector of the leader.
 func (o *Ops) WarmupInspector() warmup.Inspector { return warmupInspector{o: o} }
+
+// WarmupMemoryRemote is the stage, check and revert of the staged memory on one server (POST /memory/stage).
+type WarmupMemoryRemote interface {
+	MemoryStage(ctx context.Context, server string, req wire.MemoryStageRequest) (wire.MemoryStageResponse, error)
+}

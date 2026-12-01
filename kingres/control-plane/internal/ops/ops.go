@@ -150,6 +150,8 @@ type Ops struct {
 	maxWorkerProcessesOverride func(context.Context) (int, error)
 	// WarmInstaller reaches the install of the extensions of Warm-up on a server (phase 20); nil: the task fails at its first step.
 	WarmInstaller WarmupInstaller
+	// WarmMemory stages and reverts the memory of the instances of a server (phase 20, the memory advice); nil: the task fails at its first step.
+	WarmMemory WarmupMemoryRemote
 	// WarmInspector reaches the inspect of the instances of a server (phase 20); nil: the writes of a policy answer 503.
 	WarmInspector WarmupInspectRemote
 	// WarmSlicer reaches the slice and the stop calls of a server (phase 20, the runs and the keeper); nil: a run waits for a server that cannot be reached.

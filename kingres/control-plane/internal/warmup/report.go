@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -54,22 +55,24 @@ type ReportServer struct {
 
 // InstanceMemory is one instance of the report (schema InstanceMemory).
 type InstanceMemory struct {
-	InstanceID           int         `json:"instanceId"`
-	Role                 string      `json:"role"`
-	ShardGroupID         int         `json:"shardGroupId"`
-	SharedBuffersBytes   *int64      `json:"sharedBuffersBytes"`
-	EffectiveCacheBytes  *int64      `json:"effectiveCacheSizeBytes"`
-	MaintenanceWorkBytes *int64      `json:"maintenanceWorkMemBytes"`
-	WorkMemBytes         *int64      `json:"workMemBytes"`
-	ShareMegabytes       *int64      `json:"shareMegabytes"`
-	Staged               any         `json:"staged"`
-	BudgetBytes          int64       `json:"budgetBytes"`
-	WarmSetBytes         int64       `json:"warmSetBytes"`
-	WarmSetExact         bool        `json:"warmSetExact"`
-	Fits                 bool        `json:"fits"`
-	Buffers              *BuffersRow `json:"buffers"`
-	ResidentWarmBytes    *int64      `json:"residentWarmBytes"`
-	ObservedAt           *time.Time  `json:"observedAt"`
+	InstanceID           int    `json:"instanceId"`
+	Role                 string `json:"role"`
+	ShardGroupID         int    `json:"shardGroupId"`
+	SharedBuffersBytes   *int64 `json:"sharedBuffersBytes"`
+	EffectiveCacheBytes  *int64 `json:"effectiveCacheSizeBytes"`
+	MaintenanceWorkBytes *int64 `json:"maintenanceWorkMemBytes"`
+	WorkMemBytes         *int64 `json:"workMemBytes"`
+	ShareMegabytes       *int64 `json:"shareMegabytes"`
+	Staged               any    `json:"staged"`
+	// MaxConnections is max_connections of the instance (the memory calculator counts the backends with it); 0 when it was not read.
+	MaxConnections    int         `json:"maxConnections,omitempty"`
+	BudgetBytes       int64       `json:"budgetBytes"`
+	WarmSetBytes      int64       `json:"warmSetBytes"`
+	WarmSetExact      bool        `json:"warmSetExact"`
+	Fits              bool        `json:"fits"`
+	Buffers           *BuffersRow `json:"buffers"`
+	ResidentWarmBytes *int64      `json:"residentWarmBytes"`
+	ObservedAt        *time.Time  `json:"observedAt"`
 }
 
 // BuffersRow is R6.
@@ -143,7 +146,7 @@ func (c *Core) RefreshReport(ctx context.Context, insp Inspector, exact bool, no
 	if len(dbs) > 0 {
 		readingDB = "postgres"
 	}
-	servers, err := insp.Inspect(ctx, wire.WarmInspectRequest{Databases: refsOf(live), Exact: exact, ReadBuffers: exact && readingDB != "", ReadingDatabase: readingDB, MaxRelations: s.Limits.MaxRelationsPerPolicy})
+	servers, err := insp.Inspect(ctx, wire.WarmInspectRequest{Databases: refsOf(live), Exact: exact, ReadBuffers: exact && readingDB != "", ReadingDatabase: readingDB, MaxRelations: s.Limits.MaxRelationsPerPolicy, ReadMemory: true})
 	if err != nil {
 		return Report{}, problem.New(problem.WarmupBusy, "A server could not be read for the report; try again.").WithRetryAfter(5)
 	}
@@ -162,12 +165,45 @@ func (c *Core) RefreshReport(ctx context.Context, insp Inspector, exact bool, no
 	allFit := true
 	for _, sv := range servers {
 		rs := ReportServer{ServerID: sv.ServerID, Reachable: true, Profile: "balanced", MemoryOverrides: []string{}, Instances: []InstanceMemory{}}
+		facts := map[int]wire.WarmMemoryInstance{}
+		if sv.Memory != nil {
+			if sv.Memory.PhysicalMegabytes > 0 {
+				rs.PhysicalMemoryMegabytes = i64(sv.Memory.PhysicalMegabytes)
+			}
+			for _, m := range sv.Memory.Instances {
+				facts[m.InstanceID] = m
+				if m.QuotaMegabytes > 0 {
+					rs.QuotaMegabytes = i64(max(int64(m.QuotaMegabytes), derefOr(rs.QuotaMegabytes)))
+				}
+				if m.Profile != "" {
+					rs.Profile = m.Profile
+				}
+				for _, n := range m.Overrides {
+					if !slices.Contains(rs.MemoryOverrides, n) {
+						rs.MemoryOverrides = append(rs.MemoryOverrides, n)
+					}
+				}
+				if len(m.Staged) > 0 {
+					rs.RestartPending = true
+				}
+			}
+			sort.Strings(rs.MemoryOverrides)
+		}
 		for _, in := range sv.Instances {
 			if in.Error != "" {
 				rs.Reachable = false
 				continue
 			}
 			im := InstanceMemory{InstanceID: in.InstanceID, Role: in.Role, ShardGroupID: in.Group, ObservedAt: &t, WarmSetExact: true, Staged: nil}
+			if m, ok := facts[in.InstanceID]; ok {
+				im.MaxConnections = m.MaxConnections
+				if m.ShareMegabytes > 0 {
+					im.ShareMegabytes = i64(int64(m.ShareMegabytes))
+				}
+				if len(m.Staged) > 0 {
+					im.Staged = m.Staged
+				}
+			}
 			bs := int64(8192)
 			if b, ok := in.Settings["block_size"]; ok {
 				bs = unitBytes(b.Setting, "")
@@ -241,4 +277,11 @@ func (c *Core) enabledPolicyIDs(ctx context.Context) (map[int64]bool, error) {
 		return rows.Err()
 	})
 	return out, err
+}
+
+func derefOr(p *int64) int64 {
+	if p == nil {
+		return 0
+	}
+	return *p
 }

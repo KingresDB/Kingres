@@ -145,6 +145,10 @@ func failedState(p wire.WarmPolicyRef, db string, err error) wire.WarmPolicyStat
 // reading session is the one of the instance for the whole call; a busy instance is reported with Error, never as empty.
 func (s *Server) Inspect(ctx context.Context, req wire.WarmInspectRequest) wire.WarmInspectResponse {
 	var out wire.WarmInspectResponse
+	if req.MemoryOnly {
+		out.Memory = s.MemoryFacts()
+		return out
+	}
 	for _, ref := range s.Instances.List() {
 		out.Instances = append(out.Instances, s.inspectOne(ctx, ref, req))
 	}

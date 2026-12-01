@@ -46,6 +46,8 @@ type WarmInspectRequest struct {
 	// ReadMemory asks for the memory facts of the server (WarmInspectResponse.Memory): the managed settings, the physical memory, the staged
 	// records and the overrides. It opens no session.
 	ReadMemory bool `json:"readMemory,omitempty"`
+	// MemoryOnly answers only the memory facts and opens no session (the revert of a staged change works while Warm-up is off, so it reads nothing else).
+	MemoryOnly bool `json:"memoryOnly,omitempty"`
 }
 
 // WarmPolicyState is what an instance found for one policy.

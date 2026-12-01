@@ -92,8 +92,8 @@ func (s *Server) MemoryStage(_ context.Context, req wire.MemoryStageRequest) (wi
 	if s.Memory == nil {
 		return out, callErr(http.StatusNotImplemented, "not_available", "this server cannot stage memory")
 	}
-	if req.Mode != "stage" && req.Mode != "revert" {
-		return out, callErr(http.StatusBadRequest, "validation_failed", "the mode must be stage or revert")
+	if req.Mode != "stage" && req.Mode != "check" && req.Mode != "revert" {
+		return out, callErr(http.StatusBadRequest, "validation_failed", "the mode must be stage, check or revert")
 	}
 	known := map[int]bool{}
 	for _, ref := range s.Instances.List() {
@@ -150,9 +150,22 @@ func (s *Server) MemoryStage(_ context.Context, req wire.MemoryStageRequest) (wi
 		plans = append(plans, plan{in: in, st: st})
 	}
 	now := time.Now()
+	if req.Mode == "check" {
+		for _, p := range plans {
+			out.Instances = append(out.Instances, wire.MemoryStageResult{InstanceID: p.in.InstanceID, Staged: []wire.WarmStagedSetting{}})
+		}
+		return out, nil
+	}
 	for _, p := range plans {
 		res := wire.MemoryStageResult{InstanceID: p.in.InstanceID, Staged: []wire.WarmStagedSetting{}}
 		if req.Mode == "revert" {
+			if req.TaskID != 0 {
+				if cur, err := s.Memory.Settings(p.in.InstanceID); err == nil && (cur.Staged == nil || cur.Staged.TaskID != req.TaskID) {
+					res.NothingStaged = true
+					out.Instances = append(out.Instances, res)
+					continue
+				}
+			}
 			had, err := s.Memory.Unstage(p.in.InstanceID)
 			if err != nil {
 				return out, fmt.Errorf("removing the staged record of instance %d: %w", p.in.InstanceID, err)
