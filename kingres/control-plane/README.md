@@ -469,7 +469,7 @@ and "Results of the spikes and changes made by the code (phase 14c)").
 The server implements revision **0.41.0** of the contract (200 operations, 160
 paths). "Real" means the operation works against PostgreSQL or the local node
 state. An operation that a server does not implement answers, after authentication, CSRF and role checks,
-**HTTP 422 with `code: unsupported_operation`**, which every authenticated operation lists. **200 of 200 operations are real; 0 answer "not yet".**
+**HTTP 422 with `code: unsupported_operation`**, which every authenticated operation lists. **206 of 206 operations are real; 0 answer "not yet".**
 
 | Tag | Real | Not yet |
 |---|---|---|
@@ -495,7 +495,7 @@ state. An operation that a server does not implement answers, after authenticati
 | Servers | `listServers`, `getServer`, `addServer`, `removeServer`, `updateServer`, `renewServerCertificates`, `revokeServerCertificates`, `failoverServer`, `drainServer`, `previewServerDrain`, `getCaEscrow`, `setCaEscrow`, `rotateCaEscrow`, `getServerPackages` |  |
 | Configuration | `listConfigParameters`, `getConfigParameter`, `previewConfigChange`, `applyConfigChange`, `listConfigChanges`, `revertConfigChange`, `listConfigServers`, `getConfigSummary`, `getClusterTime`, `listTimeZones`, `restartPendingInstances` |  |
 | Settings | `getClusterSettings`, `updateClusterSettings`, `resetAutoFailoverCounter` |  |
-| Network access | `getNetworkAccess`, `replaceNetworkAccess` |  |
+| Network access | `getNetworkAccess`, `replaceNetworkAccess`, `listLdapBindSecrets`, `getLdapBindSecretStatus`, `setLdapBindSecret`, `deleteLdapBindSecret`, `activateLdapBindSecret`, `confirmLdapBindPasswordChanged` |  |
 | Data transfer | `exportTable`, `importTable`, `createDataUpload`, `getDataUpload`, `uploadDataChunk`, `deleteDataUpload`, `listDataExports`, `getDataExport`, `downloadDataExport`, `deleteDataExport`, `exportDatabase`, `validateDatabaseArchive`, `importDatabase` |  |
 | Setup | `initCluster`, `joinCluster`, `getNodeState`, `checkSetupToken` |  |
 | Tasks | `listTasks`, `getTask`, `cancelTask`, `resumeTask` |  |

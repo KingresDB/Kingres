@@ -4,11 +4,14 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/auth"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/contract"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ops"
@@ -76,4 +79,25 @@ func TestNoEchoOverHTTP(t *testing.T) {
 	// an unsafe reference name
 	w = e.do(req{method: "PUT", path: "/api/v1/settings/ldap-bind-secrets/a.b", bearer: admin, body: map[string]any{"password": "p", "servers": []string{"h"}, "bindDn": "x", "acknowledgeClearPassword": true}})
 	wantProblem(t, w, 400, "validation_failed")
+}
+
+// The answers of the stored-password operations are validated against the schemas of the contract, and no answer type has a member that could hold a password.
+func TestSecretAnswersMatchTheContract(t *testing.T) {
+	chk := newSchemaChecker(t)
+	one := api.LdapBindSecret{SecretID: "dir", ActiveGeneration: 2, StagedGeneration: 3, Tuple: api.LdapBindSecretTuple{Servers: []string{"ldap.example.org"}, Scheme: "ldaps", Port: 636, BindDN: "cn=svc", BaseDN: ""},
+		TupleDigest: strings.Repeat("a", 64), ReferencedBy: 1, Servers: []api.LdapBindSecretServerState{{ServerID: "a", State: api.SecretCurrent, ActiveGeneration: 2, StagedGeneration: 3}},
+		SetBy: "alice", SetAt: time.Now().UTC(), PendingReminders: []string{"b"}}
+	for op, v := range map[string]any{"getLdapBindSecretStatus": one, "listLdapBindSecrets": api.LdapBindSecretList{Items: []api.LdapBindSecret{one}},
+		"confirmLdapBindPasswordChanged": api.LdapBindPasswordConfirmationResult{Cleared: []string{"a"}}} {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := chk.validateResponse(op, "200", b); err != nil {
+			t.Errorf("%s: %v\n%s", op, err, b)
+		}
+		if strings.Contains(strings.ToLower(string(b)), "password\"") {
+			t.Errorf("%s: a password member: %s", op, b)
+		}
+	}
 }
