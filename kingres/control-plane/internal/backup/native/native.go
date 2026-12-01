@@ -28,6 +28,9 @@ type Options struct {
 	// state from ("" lets the helper use its default).
 	Helper  string
 	DataDir string
+	// BinDir holds the PostgreSQL programs of the major this server runs (pg_combinebackup, pg_verifybackup, pg_waldump, pg_ctl): a verification needs them without
+	// being given an instance. ScratchRoot is where the scratch directories of a verification and of a restore of a table are made (default <DataDir>/restore-scratch).
+	BinDir, ScratchRoot string
 	// ProbeTimeout bounds every call of a directory repository that does not stream a body (design 8.7); 0 means 30 seconds.
 	CallTimeout time.Duration
 }
@@ -156,14 +159,4 @@ func (e *Engine) List(ctx context.Context, lin engine.Lineage) ([]repo.BackupRec
 	}
 	recs, _, err := repo.ListBackups(ctx, st, lin.Ref())
 	return recs, err
-}
-
-// Restore implements engine.Engine.
-func (e *Engine) Restore(context.Context, engine.Lineage, engine.BackupRef, engine.RecoveryTarget, string, engine.RestoreOpts) error {
-	return engine.ErrNotImplemented
-}
-
-// Verify implements engine.Engine.
-func (e *Engine) Verify(context.Context, engine.Lineage, engine.BackupRef, engine.VerifyLevel) (engine.VerifyResult, error) {
-	return engine.VerifyResult{}, engine.ErrNotImplemented
 }

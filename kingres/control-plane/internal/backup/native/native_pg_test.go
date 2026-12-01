@@ -88,7 +88,7 @@ func newRig(t *testing.T) *pgRig {
 		t.Fatal(err)
 	}
 	r.major, r.sysid = ver/10000, sysid
-	r.eng = native.New(native.Options{Helper: exe, DataDir: r.dataDir})
+	r.eng = native.New(native.Options{Helper: exe, DataDir: r.dataDir, BinDir: pgtest.BinDir(), ScratchRoot: filepath.Join(in.Root, "sc")})
 	repository := engine.Repository{Name: "main", Kind: "directory", Directory: r.repoDir, AcknowledgePlainDirectory: true, ClusterID: "cluster-test", Encryption: engine.EncryptionNone}
 	r.lin = engine.Lineage{Repository: repository, GroupID: 0, SystemIdentifier: sysid}
 	r.inst = engine.InstanceRef{ID: 1, Role: "primary", BinDir: pgtest.BinDir(), Host: "127.0.0.1", Port: in.Port, User: instance.ServiceRole, Password: engine.Secret(pgtest.Password)}

@@ -215,14 +215,43 @@ type (
 		WALDeleted int
 		DryRun     bool
 	}
-	// RecoveryTarget is where a restore ends.
-	RecoveryTarget struct{}
+	// RecoveryTarget is where a restore ends. Every restore has an explicit end (design 9.2, R19): a recovery with no target ends in a promotion, so there is no empty
+	// target. Kind is one of the Target constants; Value is the LSN, the time or the name. The action at the target is always pause: the caller promotes.
+	RecoveryTarget struct {
+		Kind  string
+		Value string
+	}
 	// RestoreOpts are the options of a restore.
-	RestoreOpts struct{}
-	// VerifyLevel is how far a verification goes.
+	RestoreOpts struct {
+		// BinDir holds pg_combinebackup, pg_verifybackup and pg_waldump of the major of the backup (required).
+		BinDir string
+		// RestoreID is the id of the state file that the restore command of the helper reads (<data-dir>/backup/restores/<id>.json), which the restore writes.
+		RestoreID int
+		// WorkDir is where the downloaded chain is put (default: beside dir); it is removed when the restore ends.
+		WorkDir string
+		// Scratch makes the directory a scratch instance (design 15.3): its configuration is replaced, not added to.
+		Scratch bool
+		// SkipVerify leaves out the pg_verifybackup of the combined directory (it is on by default: a restore always checks its own output).
+		SkipVerify bool
+	}
+	// VerifyLevel is how far a verification goes: each level includes the one before (design 12).
 	VerifyLevel int
-	// VerifyResult is the outcome of a verification.
-	VerifyResult struct{}
+	// VerifyStep is one check of a verification.
+	VerifyStep struct {
+		Name   string `json:"name"`
+		OK     bool   `json:"ok"`
+		Millis int64  `json:"millis"`
+		Detail string `json:"detail,omitempty"`
+	}
+	// VerifyResult is the outcome of a verification. Failure is the first failed step.
+	VerifyResult struct {
+		Level   VerifyLevel  `json:"level"`
+		OK      bool         `json:"ok"`
+		Steps   []VerifyStep `json:"steps"`
+		Failure string       `json:"failure,omitempty"`
+		// Proves says in plain words what a pass of this level proves (the report of the console).
+		Proves string `json:"proves"`
+	}
 )
 
 // Engine is what the rest of KingresDB calls to make and read backups (design 3.4).
@@ -263,3 +292,26 @@ func ArchiveCommandLines(helper, dataDir string, instanceID int) (archive, resto
 	id := strconv.Itoa(instanceID)
 	return helper + " push --instance " + id + dd + " %p", helper + " fetch --restore " + id + dd + " %f %p", true
 }
+
+// The kinds of a recovery target.
+const (
+	// TargetImmediate ends recovery at the consistency point of the backup: the backup restores to its own end (its WAL range is read from the archive).
+	TargetImmediate = "immediate"
+	// TargetLSN is recovery_target_lsn with recovery_target_inclusive on; TargetTime and TargetName are recovery_target_time and recovery_target_name.
+	TargetLSN  = "lsn"
+	TargetTime = "time"
+	TargetName = "name"
+	// TargetLatest is the end of the archive: the start LSN of the last record that lies completely inside it, found with pg_waldump (design 9.2, P19). A target at the
+	// end of the last segment would never be reached, because the next record is in a segment that is not there.
+	TargetLatest = "latest"
+)
+
+// The levels of a verification (design 12).
+const (
+	// VerifyRepository checks the repository only: every object against its recorded digest, the manifest, the chain, the WAL of the backup and of the archive after it.
+	VerifyRepository VerifyLevel = 1
+	// VerifyRestore also restores into a scratch directory, recovers to the end of the backup and runs the checks of a session.
+	VerifyRestore VerifyLevel = 2
+	// VerifyCombined also checks the combined directory with pg_verifybackup (the restore does this itself; level 3 is the check on request).
+	VerifyCombined VerifyLevel = 3
+)
