@@ -61,6 +61,7 @@ func TestTheKeeperChecksTheBindings(t *testing.T) {
 	core, admin := pgCore(t)
 	ctx := context.Background()
 	exec(t, admin, `INSERT INTO kingres_cp.warm_database (database_name, enabled, state, changed_by) VALUES ('shop', true, 'on', 'a')`)
+	unwarm := addPolicy(t, admin, "unwarm", 106, 5)
 	same, gone, other, otherDB, broken := addPolicy(t, admin, "same", 100, 5), addPolicy(t, admin, "gone", 101, 5), addPolicy(t, admin, "other", 102, 5), addPolicy(t, admin, "otherdb", 103, 5), addPolicy(t, admin, "broken", 104, 5)
 	exec(t, admin, `INSERT INTO kingres_cp.warm_database (database_name, enabled, state, changed_by) VALUES ('cold', false, 'off', 'a')`)
 	cold := addPolicy(t, admin, "cold", 105, 5)
@@ -71,12 +72,14 @@ func TestTheKeeperChecksTheBindings(t *testing.T) {
 		other:   {State: "ok", RootOID: 999, DatabaseOID: 5, RootSignature: "sig"}, // another table with the same columns: still not the table
 		otherDB: {State: "ok", RootOID: 103, DatabaseOID: 77},
 		broken:  {State: "failed", Code: "extension_missing"},
+		// a table that cannot be warmed but whose identity was read: the identity still counts
+		unwarm: {State: "failed", Code: "table_not_warmable", RootOID: 888, DatabaseOID: 5},
 	})}
 	n, err := core.CheckBindings(ctx, insp)
-	if err != nil || n != 3 {
+	if err != nil || n != 4 {
 		t.Fatalf("changed %d: %v", n, err)
 	}
-	for id, want := range map[int64]string{same: "ok", gone: "tableMissing", other: "tableChanged", otherDB: "tableChanged", broken: "ok", cold: "ok"} {
+	for id, want := range map[int64]string{same: "ok", gone: "tableMissing", other: "tableChanged", otherDB: "tableChanged", broken: "ok", unwarm: "tableChanged", cold: "ok"} {
 		if got, _ := bindingOf(t, admin, id); got != want {
 			t.Errorf("policy %d: %s, want %s", id, got, want)
 		}
