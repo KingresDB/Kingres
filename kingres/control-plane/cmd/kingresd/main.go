@@ -29,6 +29,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/auth"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/archmon"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restorestate"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/config"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/failover"
@@ -579,6 +580,9 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 			}
 			if fos != nil && foDeps.mf != nil {
 				auto := newAutoFailover(foDeps.mf, fos, rbs, leaders, serverHost, cfg.HA.FailureTimeout, log)
+				if ap, ok := auto.P.(*autoPorts); ok {
+					ap.restoreMarker = func() (restorestate.Marker, bool, error) { return restorestate.ReadMarker(cfg.DataDir) }
+				}
 				wg.Add(1)
 				go func() { defer wg.Done(); auto.Run(bgCtx) }()
 				mm := newMapMonitor(foDeps.mf, cfg.HA.FailureTimeout)

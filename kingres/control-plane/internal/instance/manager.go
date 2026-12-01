@@ -363,6 +363,9 @@ func (m *Manager) start(ctx context.Context, id int) error {
 	if _, err := m.Managed(id); err != nil {
 		return err
 	}
+	if _, held := m.Restoring(id); held && !startedByRestore(ctx) {
+		return ErrRestoring
+	}
 	up, err := m.Running(ctx, id)
 	if err != nil {
 		return err
@@ -476,7 +479,7 @@ func startOptionsOf(ctx context.Context) string {
 	return s
 }
 
-// StartWithOptions starts the instance with settings given on the command line of the postmaster (pg_ctl -o, each as -c name=value): they act for this run only and are
+// StartWithOptions is the start that the restore of an instance makes (it is the only one that a restoring mark lets through), with settings given on the command line of the postmaster (pg_ctl -o, each as -c name=value): they act for this run only and are
 // written to no file. The restore of an instance (design 13.2 step 6) starts the restored directory this way, so that the target of the recovery never survives in a file. The
 // names and values are the caller's own constants; a value is quoted for the shell that pg_ctl hands the options to.
 func (m *Manager) StartWithOptions(ctx context.Context, id int, options []string) error {
@@ -487,7 +490,8 @@ func (m *Manager) StartWithOptions(ctx context.Context, id int, options []string
 		}
 		parts = append(parts, "-c '"+strings.ReplaceAll(o, "'", `'\''`)+"'")
 	}
-	return m.Start(context.WithValue(ctx, startOptionsKey{}, strings.Join(parts, " ")), id)
+	ctx = context.WithValue(context.WithValue(ctx, startOptionsKey{}, strings.Join(parts, " ")), restoreStartKey{}, true)
+	return m.Start(ctx, id)
 }
 
 // Stop stops the instance with a fast shutdown and waits. Stopping a stopped

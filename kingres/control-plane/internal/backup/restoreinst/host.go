@@ -41,9 +41,6 @@ func (h *ManagerHost) Running(ctx context.Context, id int) (bool, error) {
 
 // Start implements Host.
 func (h *ManagerHost) Start(ctx context.Context, id int, options []string) error {
-	if len(options) == 0 {
-		return h.Manager.Start(ctx, id)
-	}
 	return h.Manager.StartWithOptions(ctx, id, options)
 }
 

@@ -62,6 +62,10 @@ type AutoView struct {
 	// LastEnded is when a failover of the group ended (the cool-down of 5 minutes).
 	LastEnded map[int32]time.Time
 	Now       time.Time
+	// RestoreAll says that a restore of the whole cluster is under way (the marker of the restore on this server, design 13.3): no failover is decided. RestoreGroups are
+	// the groups of a restore of one instance: only their failover is held back, the evaluation of every other group goes on.
+	RestoreAll    bool
+	RestoreGroups []int32
 }
 
 // AutoCooldown is the fixed cool-down against ping-pong (a manual failover is not subject to it).
@@ -91,12 +95,22 @@ func Evaluate(v AutoView) AutoDecision {
 		d.LimitReached, d.Reason = true, fmt.Sprintf("the limit of %d automatic failovers is reached", s.MaxCount)
 		return d
 	}
+	if v.RestoreAll {
+		d.Reason = "a restore is in progress"
+		return d
+	}
 	if !v.HearsMajority {
 		d.Reason = "this server does not hear a majority of the servers"
 		return d
 	}
 	timeout := s.EffectiveTimeout()
 	servers := append([]AutoServer(nil), v.Servers...)
+	if len(v.RestoreGroups) > 0 {
+		for i := range servers {
+			servers[i].Groups = withoutGroups(servers[i].Groups, v.RestoreGroups)
+			servers[i].WithStandby = withoutGroups(servers[i].WithStandby, v.RestoreGroups)
+		}
+	}
 	sort.Slice(servers, func(i, j int) bool { return servers[i].ID < servers[j].ID })
 	for _, sv := range servers {
 		if !sv.Dead || sv.Silence < timeout {
@@ -143,6 +157,21 @@ func Evaluate(v AutoView) AutoDecision {
 		return d
 	}
 	return d
+}
+
+// withoutGroups returns the groups that are not in drop; it never changes its argument.
+func withoutGroups(in, drop []int32) []int32 {
+	var out []int32
+	for _, g := range in {
+		held := false
+		for _, d := range drop {
+			held = held || d == g
+		}
+		if !held {
+			out = append(out, g)
+		}
+	}
+	return out
 }
 
 // ErrAutoNotLeader is what View answers on a server that is not the manager leader: the loop then does nothing.
