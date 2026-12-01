@@ -135,6 +135,7 @@ func clustertestKill(n *clustertest.Node) {
 // by a word; the leader's own install happens once.
 func TestUpgradeAFailoverOfGroupZeroBeforeTheLeadersOwnInstall(t *testing.T) {
 	r := newUpgradeRigOpts(t, 3, upgradetest.Spec{}, true, rigOpts{standbys: true})
+	r.loginMayFail = true
 	leader := r.c.Leader()
 	r.fetched(t)
 	r.hold(leader.Host, clusterupgrade.StepInstall+leader.Host)
