@@ -24,7 +24,7 @@ func TestUpgradeAReleaseThatChangesWhatARollingUpgradeRefuses(t *testing.T) {
 		{"an internal API version bump", upgradetest.Spec{InternalVersion: "2"}, "P4"},
 		{"a preload change", upgradetest.Spec{PreloadChanges: true}, "P10"},
 		{"a new mandatory key of kingresd.json", upgradetest.Spec{NewMandatoryKeys: []string{"a_key_that_no_server_has"}}, "P14"},
-		{"a release that is not an upgrade from this one", upgradetest.Spec{MinFrom: "9.0.0"}, "P4"},
+		{"a release that is not an upgrade from this one", upgradetest.Spec{MinFrom: "0.2.0"}, "P4"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

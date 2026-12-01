@@ -196,6 +196,11 @@ func extensionUpdate(t *testing.T, ext string, failing bool) (newVersion string,
 func TestUpgradeAnExtensionUpdateThatFailsStopsAtTheStepAndSaysWhich(t *testing.T) {
 	ver, apply, fix := extensionUpdate(t, "kingres_shard", true)
 	r := newUpgradeRig(t, 3, upgradetest.Spec{Extensions: map[string]string{"kingres_shard": ver}})
+	bodyDB := r.c.Leader().Expect(202, "POST", "/databases", map[string]any{"name": "app"})
+	r.c.Leader().WaitTaskDone(clustertest.TaskID(bodyDB), 4*time.Minute)
+	if _, err := r.c.Leader().ServicePG("app").Exec(context.Background(), `CREATE EXTENSION kingres_shard`); err != nil {
+		t.Fatal(err)
+	}
 	apply() // after the cluster was made: its own set-up installs the extension at the default version
 	leader := r.c.Leader()
 	r.fetched(t)
@@ -239,9 +244,7 @@ func TestUpgradeBulkWritesAreRefusedWhileTheRoutingSettingsAreOff(t *testing.T) 
 	leader := r.c.Leader()
 	ctx := context.Background()
 	r.fetched(t)
-	body := leader.Expect(202, "POST", "/databases", map[string]any{"name": "bx", "sharding": map[string]any{"enabled": true, "bucketCount": 12}})
-	leader.WaitTaskDone(clustertest.TaskID(body), 4*time.Minute)
-	db := leader.ServicePG("bx")
+	db := leader.ServicePG("kingres_system")
 	if _, err := db.Exec(ctx, `CREATE TABLE items (id bigint PRIMARY KEY, v text)`); err != nil {
 		t.Fatal(err)
 	}
@@ -266,7 +269,7 @@ func TestUpgradeBulkWritesAreRefusedWhileTheRoutingSettingsAreOff(t *testing.T) 
 	if tb["state"] != "done" {
 		t.Fatalf("the run: %v %v", tb["state"], tb["error"])
 	}
-	if _, err := leader.ServicePG("bx").Exec(ctx, `INSERT INTO items SELECT g, 'x' FROM generate_series(2, 100) g`); err != nil {
+	if _, err := leader.ServicePG("kingres_system").Exec(ctx, `INSERT INTO items SELECT g, 'x' FROM generate_series(2, 100) g`); err != nil {
 		t.Errorf("the bulk insert after the run: %v", err)
 	}
 }
