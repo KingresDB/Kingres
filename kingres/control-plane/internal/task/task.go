@@ -1188,6 +1188,11 @@ func (e *Engine) pause(ctx context.Context, t Task, i int, reason string) (bool,
 	if cancelReq {
 		return true, nil
 	}
+	if strings.TrimSpace(reason) == "" {
+		// every pause says why; a step that pauses with no text gets the step and what to do
+		reason = "The task paused at the step \"" + t.Steps[i].Name + "\" without saying why. Look at the log of the server that runs it, then resume."
+		e.log.Error("a task was paused without a reason", "task", t.ID, "kind", t.Kind, "step", t.Steps[i].Name)
+	}
 	c := context.WithoutCancel(ctx)
 	return false, e.retry(c, func() error { return ps.Pause(c, t.ID, e.leaseOf(t), clip(reason)) })
 }
