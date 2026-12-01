@@ -13,10 +13,12 @@ package pgtest
 
 import (
 	"context"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -106,44 +108,135 @@ func envInt(k string, def int) int {
 	return def
 }
 
-// Start creates, starts and registers cleanup of an instance with the given
-// managed rules (nil gets a rule that lets any local role in with a password).
-func Start(t testing.TB, hba []instance.HBARule) *Instance {
+// startAttempts is how many ports Start tries before it gives up: a clash is rare, so a second clash in a row
+// means something else is wrong with the range.
+const startAttempts = 5
+
+// afterPortChosen is a hook of the tests of this package, called with the port an attempt is about to use, before
+// the instance is created. Nil in every other test.
+var afterPortChosen func(port int)
+
+// portClash is a failed start whose server log names a bind failure on the TCP port.
+type portClash struct{ error }
+
+func (e portClash) Unwrap() error { return e.error }
+
+func isPortClash(err error) bool {
+	var pc portClash
+	return errors.As(err, &pc)
+}
+
+// bindFailureInLogs reports whether a log file of the data directory shows that a TCP port could not be bound
+// because it was taken. The startup log of pg_ctl is not enough: the test instances run the logging collector, which
+// takes the messages of the postmaster before it binds, so the reason is in the files of the log directory. A
+// failure on the Unix-domain socket and every other failure is not a clash.
+func bindFailureInLogs(dataDir string) bool {
+	files, _ := filepath.Glob(filepath.Join(dataDir, "log", "*"))
+	files = append(files, filepath.Join(dataDir, "kingres-startup.log"))
+	for _, f := range files {
+		b, err := os.ReadFile(f) //nolint:gosec // a log of the test instance
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(string(b), "\n") {
+			if (strings.Contains(line, "could not bind IPv4 address") || strings.Contains(line, "could not bind IPv6 address")) &&
+				strings.Contains(line, "Address already in use") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// retryOnClash runs attempt up to n times, as long as it fails with a port clash; any other error ends it at once.
+// The reason: FreePort checks a port and frees it, and the postmaster binds it later, so two test processes with
+// the same range can choose one port and the second postmaster exits. The second one then takes a new port.
+func retryOnClash(n int, attempt func(i int) error) error {
+	var err error
+	for i := 0; i < n; i++ {
+		if err = attempt(i); err == nil || !isPortClash(err) {
+			return err
+		}
+	}
+	return err
+}
+
+// create makes, initialises and starts an instance in a new directory. A start that fails on a bind failure
+// is repeated in a new directory with a new port (never any other failure); the port of the failed attempt stays
+// reserved in this process. replication adds the rule of a standby's base backup.
+func create(t testing.TB, hba []instance.HBARule, replication, cleanup bool) *Instance {
 	t.Helper()
 	if !Available() {
 		t.Skip("KINGRES_PG_BIN is not set; skipping the test that needs a real PostgreSQL instance")
-	}
-	root, err := os.MkdirTemp(os.Getenv("KINGRES_TEST_ROOT"), "kgt-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	mgr, err := instance.New(instance.Options{Root: root, BinDir: BinDir()})
-	if err != nil {
-		t.Fatal(err)
 	}
 	if hba == nil {
 		hba = []instance.HBARule{{Type: "host", Databases: []string{"all"}, Users: []string{"all"},
 			Address: "127.0.0.0/8", Method: "scram-sha-256"}}
 	}
-	in := &Instance{Manager: mgr, ID: 1, Port: FreePort(t), Root: root}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-	defer cancel()
-	err = mgr.Init(ctx, instance.Spec{ID: 1, SuperuserPassword: Password, HBA: hba,
-		Settings: instance.ManagedSettings{Port: in.Port, ListenAddresses: "127.0.0.1", MaxConnections: 50}})
-	if err != nil {
-		_ = os.RemoveAll(root)
-		t.Fatalf("init: %v", err)
-	}
-	t.Cleanup(func() {
-		c, cancel := context.WithTimeout(context.Background(), time.Minute)
+	var in *Instance
+	err := retryOnClash(startAttempts, func(int) error {
+		root, err := os.MkdirTemp(os.Getenv("KINGRES_TEST_ROOT"), "kgt-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		mgr, err := instance.New(instance.Options{Root: root, BinDir: BinDir()})
+		if err != nil {
+			_ = os.RemoveAll(root)
+			t.Fatal(err)
+		}
+		cand := &Instance{Manager: mgr, ID: 1, Port: FreePort(t), Root: root}
+		if afterPortChosen != nil {
+			afterPortChosen(cand.Port)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 		defer cancel()
-		_ = mgr.Stop(c, 1)
-		_ = os.RemoveAll(root)
+		if err := mgr.Init(ctx, instance.Spec{ID: 1, SuperuserPassword: Password, HBA: hba,
+			Settings: instance.ManagedSettings{Port: cand.Port, ListenAddresses: "127.0.0.1", MaxConnections: 50}}); err != nil {
+			_ = os.RemoveAll(root)
+			t.Fatalf("init: %v", err)
+		}
+		if replication {
+			// Replication connections need a rule that the managed rules cannot
+			// express (the keyword "replication" would be quoted); test instances only.
+			hbaPath := filepath.Join(root, "1", "pgdata", "pg_hba.conf")
+			b, _ := os.ReadFile(hbaPath)
+			b = append(b, []byte("host replication kingresd 127.0.0.1/32 scram-sha-256\n")...)
+			if err := os.WriteFile(hbaPath, b, 0o600); err != nil {
+				_ = os.RemoveAll(root)
+				t.Fatal(err)
+			}
+		}
+		if err := mgr.Start(ctx, 1); err != nil {
+			clash := instance.IsPortInUse(err) || bindFailureInLogs(filepath.Join(root, "1", "pgdata"))
+			_ = os.RemoveAll(root)
+			if clash {
+				t.Logf("the port %d was taken between the check and the start; trying another: %v", cand.Port, err)
+				return portClash{err}
+			}
+			t.Fatalf("start: %v", err)
+		}
+		in = cand
+		return nil
 	})
-	if err := mgr.Start(ctx, 1); err != nil {
+	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
+	if cleanup {
+		t.Cleanup(func() {
+			c, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			_ = in.Manager.Stop(c, 1)
+			_ = os.RemoveAll(in.Root)
+		})
+	}
 	return in
+}
+
+// Start creates, starts and registers cleanup of an instance with the given
+// managed rules (nil gets a rule that lets any local role in with a password).
+func Start(t testing.TB, hba []instance.HBARule) *Instance {
+	t.Helper()
+	return create(t, hba, false, true)
 }
 
 // StartNoCleanup is Start for helpers that outlive one test (a fixture shared
@@ -152,40 +245,7 @@ func Start(t testing.TB, hba []instance.HBARule) *Instance {
 // 127.0.0.1 (for a standby made with pg_basebackup).
 func StartNoCleanup(t testing.TB, hba []instance.HBARule) *Instance {
 	t.Helper()
-	if !Available() {
-		t.Skip("KINGRES_PG_BIN is not set; skipping the test that needs a real PostgreSQL instance")
-	}
-	root, err := os.MkdirTemp(os.Getenv("KINGRES_TEST_ROOT"), "kgt-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	mgr, err := instance.New(instance.Options{Root: root, BinDir: BinDir()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if hba == nil {
-		hba = []instance.HBARule{{Type: "host", Databases: []string{"all"}, Users: []string{"all"}, Address: "127.0.0.0/8", Method: "scram-sha-256"}}
-	}
-	in := &Instance{Manager: mgr, ID: 1, Port: FreePort(t), Root: root}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-	defer cancel()
-	if err := mgr.Init(ctx, instance.Spec{ID: 1, SuperuserPassword: Password, HBA: hba,
-		Settings: instance.ManagedSettings{Port: in.Port, ListenAddresses: "127.0.0.1", MaxConnections: 50}}); err != nil {
-		_ = os.RemoveAll(root)
-		t.Fatalf("init: %v", err)
-	}
-	// Replication connections need a rule that the managed rules cannot
-	// express (the keyword "replication" would be quoted); test instances only.
-	hbaPath := filepath.Join(root, "1", "pgdata", "pg_hba.conf")
-	b, _ := os.ReadFile(hbaPath)
-	b = append(b, []byte("host replication kingresd 127.0.0.1/32 scram-sha-256\n")...)
-	if err := os.WriteFile(hbaPath, b, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := mgr.Start(ctx, 1); err != nil {
-		t.Fatalf("start: %v", err)
-	}
-	return in
+	return create(t, hba, true, false)
 }
 
 // Stop stops the instance and removes its directory.
