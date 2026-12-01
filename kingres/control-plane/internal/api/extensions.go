@@ -258,11 +258,11 @@ type PreloadServerState struct {
 	Running        []string `json:"running"`
 	PendingRestart bool     `json:"pendingRestart"`
 	Differs        bool     `json:"differs"`
-	// Instances are the instances of the server (contract 0.39.0, a placeholder number): the ones that are behind first.
+	// Instances are the instances of the server (contract 0.37.0): the ones that are behind first.
 	Instances []PreloadInstanceState `json:"instances"`
 }
 
-// PreloadInstanceState is the preload list of one instance of a server (contract 0.39.0).
+// PreloadInstanceState is the preload list of one instance of a server (contract 0.37.0).
 type PreloadInstanceState struct {
 	InstanceID   int32  `json:"instanceId"`
 	Role         string `json:"role"`

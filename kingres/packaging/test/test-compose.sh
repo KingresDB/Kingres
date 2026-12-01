@@ -83,6 +83,7 @@ export KINGRES_PANEL_PORT_1=$((base + 1)) KINGRES_PANEL_PORT_2=$((base + 2)) KIN
 export KINGRES_PG_PORT_1=$((base + 11)) KINGRES_PG_PORT_2=$((base + 12)) KINGRES_PG_PORT_3=$((base + 13))
 
 cleanup() {
+    finish_check
     if [ "${keep}" = 1 ]; then
         echo "--keep: the nodes are left running (docker compose -f ${compose} down --volumes)"
         return
@@ -127,7 +128,7 @@ done
 check_extension_files "image of the nodes" imgx
 if [ "${unhealthy}" -gt 0 ]; then
     echo "info: ${unhealthy} of the three nodes did not become healthy; the log of kingres-1:"
-    docker logs --tail 12 kingres-1 2>&1 | cut -c1-260
+    docker logs --tail 12 kingres-1 2>&1 | cut -c1-260 || true
     echo "NOT RUN  tokens, the cluster of three nodes (init, addServer, joinCluster), the restarts and the tear-down checks (the nodes do not start: kingresd stops at start)"
     docker compose -f "${compose}" down --volumes --remove-orphans >/dev/null 2>&1 || true
     summary
@@ -465,11 +466,11 @@ for n in 1 2 3; do
         recovered="${recovered} kingres-${n}"
         echo "info: kingres-${n} went through crash recovery; its instance logged:"
         docker exec "kingres-${n}" sh -c 'grep -H -i -B2 -A1 "shutdown request\|automatic recovery in progress\|not properly shut down\|was interrupted" /var/lib/kingres/instances/*/pgdata/log/*' 2>&1 |
-            sed 's|^/var/lib/kingres/instances/||' | cut -c1-200 | tail -40
+            sed 's|^/var/lib/kingres/instances/||' | cut -c1-200 | tail -40 || true
         echo "info: kingresd of kingres-${n} on leases, the watchdog and stopping:"
-        docker logs "kingres-${n}" 2>&1 | grep -i 'lease\|fenc\|watchdog\|shutting down\|stopping' | cut -c1-260 | tail -20
+        docker logs "kingres-${n}" 2>&1 | grep -i 'lease\|fenc\|watchdog\|shutting down\|stopping' | cut -c1-260 | tail -20 || true
         echo "info: the watchdog of kingres-${n} logged:"
-        docker exec "kingres-${n}" sh -c 'tail -n 12 /var/lib/kingres/lease/watchdog.log' 2>&1 | cut -c1-220
+        docker exec "kingres-${n}" sh -c 'tail -n 12 /var/lib/kingres/lease/watchdog.log' 2>&1 | cut -c1-220 || true
     fi
 done
 check_eq "no node needed crash recovery" "" "${recovered}"

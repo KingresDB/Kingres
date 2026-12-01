@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # KingresDB management REST API
 
-`openapi.yaml` (OpenAPI 3.1, version 0.39.0) is the contract between the Go backend (`kingresd`) and the
+`openapi.yaml` (OpenAPI 3.1, version 0.37.0) is the contract between the Go backend (`kingresd`) and the
 Vue/TypeScript panel and `kingres-cli` (`kingres/control-plane/cmd/kingres-cli`). Lint it and run the mechanical rule check with:
 
 ```
@@ -407,7 +407,7 @@ Tag `Extensions`: fourteen operations for phase 15 (`kingres/docs/design/extensi
 - **Preload.** `getPreloadLibraries`, `setPreloadLibraries` (task `preload.update`) and `checkPreloadLibraries` (task `preload.check`) edit the cluster-wide ordered list. The fixed head (`kingres_shard`, `kingres_ledger`, `kingres_columnar`, and the
   first release's `pg_stat_statements` once it is part of the fixed list) is always present and first; the rest follows the registry's rank. Standbys restart first when a library is added, primaries first when one is removed.
 - **Delivery is bundled.** Only tested versions ship inside the KingresDB package and image, in the extensions directory of the installed layout; there is no download and no URL anywhere in the registry. `ExtensionCatalogEntry.bundled` and `testedVersion` say what ships; `DatabaseExtensionCatalogueEntry.bundled` and `digestState` (per server in `ExtensionServerState`) say whether the files are there and equal the registry's SHA-256 (`match`, `mismatch`, `missing`, `notApplicable` for contrib and for what is not bundled, `unknown`). Before an extension is switched on the task checks the files on every server: a missing file is 409 `server_requirement_missing` (`KE004`), another digest 409 `extension_version_mismatch` (`KE003`).
-- **Refused entries.** The class `refused` marks an extension that duplicates a function of KingresDB (sharding, time partitioning, ledger, columnar storage, sketches, failover): Citus, TimescaleDB, pg_partman, a second columnar engine, pglogical. `overlaps` names the component, `reason` says so, the entry is visible in the catalogue and never switchable. Until the project owner approves a list, the registry has only the first release's `plpgsql` and `pg_stat_statements` and the refused entries.
+- **Refused entries.** The class `refused` marks an extension that is never installed. It duplicates a function of KingresDB (sharding, time partitioning, ledger, columnar storage, sketches, failover): Citus, TimescaleDB, pg_partman, a second columnar engine, pglogical; then `overlaps` names the component and `reason` says so. The entry is visible in the catalogue and never switchable. Until the project owner approves a list, the registry has only the first release's `plpgsql` and `pg_stat_statements` and the refused entries.
 - **Escape hatch (provisional).** An extension that the registry does not list can be accepted only when the configuration file of `kingresd` has `extensions-allow-unlisted` (off by default; a restart changes it). Every use is audited with the flag `unsupported`, `ClusterOverview.unsupported` is true while it is on, and it never overrides a refused entry, a locked feature or a ledger lock. No operation of this API sets it.
 - **Problem.reasons** has the shape of `blockers` (`code`, `object`, `message`), one entry for each object. **Refused entries** are shown with a disabled switch and their reason (the catalogue entry carries `reason`, `sqlState`, `overlaps` and `preloadLibraries`). `planPreloadLibraries` plans a change of the preload list without a database. `ExtensionSwitchPlan.restartPlan` is set only for state on, with allowed false and the blocker `libraryNotPreloaded`; `libraryPresent` is null for an entry that lists no library file and `ExtensionPackageFiles.digestState` is typed. `AuditEvent.taskId` is filled for every operation that starts a task. In `FeatureState` `locked` wins over `inUse`. `FeatureState.state` is also `unknown` when the use of the feature could not be read on every server (`known` false, `inUseCount` null): nothing is shown as free that was not seen. The blocker `notChecked` says that a check could not be made; it blocks, so `canTurnOn`, `canTurnOff` and `allowed` are false. An update of an extension is not refused for its dependents (only the removal is).
 - **Problem codes** are snake_case like the others (`feature_locked`, `extension_not_listed`, `extension_refused`, `server_requirement_missing`, `extension_has_dependents`, `preload_rolled_back`); the design wrote them in camelCase. The
@@ -415,10 +415,10 @@ Tag `Extensions`: fourteen operations for phase 15 (`kingres/docs/design/extensi
 
 ## Changelog
 
-### 0.39.0
+### 0.37.0
 
-**Placeholder number** (revision written by the branch `preload-standby`; the coordinator renumbers it at landing). Full fix of the standby/preload race: the preload list is read and shown for every instance, not only the primary instance of each server. Summary for the panel:
-1 operation added (193 operations, 154 paths): `resumeTask`; one schema added, one member added to an existing schema; **no change that is not additive**.
+Full fix of the standby/preload race: the preload list is read and shown for every instance, not only the primary instance of each server. Summary for the panel:
+1 operation added (199 operations, 159 paths): `resumeTask`; one schema added, one member added to an existing schema; **no change that is not additive**.
 
 #### Breaking
 
@@ -433,6 +433,31 @@ None.
 #### Documentation
 
 The description of `setPreloadLibraries` and of the schemas says so; the console shows the instances of a server in the table of the preload list.
+
+### 0.36.0
+
+Revision for phase 18 task 1: the check `anchors` of a ledger verification and the scheduled audit of the ledger publication. Summary for the panel:
+6 operations added (198 operations, 158 paths); two alert kinds and three audit actions added; **no change that is not additive**.
+
+#### Breaking
+
+None.
+
+#### Additive
+
+- Tag `Ledger` with `getLedgerPublicationAudit`, `updateLedgerPublicationAudit`, `runLedgerPublicationAudit`, `acknowledgeLedgerPublicationAlteration`, `listLedgerCheckReports` and `getLedgerCheckReport`. An altered finding of the audit is sticky until the acknowledgement.
+- `LedgerVerifyRequest.checks` `anchors` is implemented: the task verifies the anchors of the database on the server and stores a report with its evidence (`listLedgerCheckReports` with the `taskId`). It no longer answers 422
+  `unsupported_operation` on a server that anchors.
+- `AlertKind` has `ledgerPublicationAltered` and `ledgerPublicationUnreadable`; `ledgerPublicationBehind`, which was in the enum since 0.11.0 and never raised, is raised by the audit. `AuditAction` has the operation ids
+  `updateLedgerPublicationAudit`, `runLedgerPublicationAudit` and `acknowledgeLedgerPublicationAlteration`.
+- `LedgerCheckReport.source` has `acknowledged` (the report that an acknowledgement writes, with `publication.acknowledgements`), `acknowledgeLedgerPublicationAlteration` takes an optional `shardGroupId`, and every database of `LedgerPublicationAudit` says its newest acknowledgement (`lastAcknowledgedAt`, `lastAcknowledgedBy`, `lastAcknowledgedReason`).
+- Schemas: `LedgerCheckProblem`, `LedgerAnchorCheckItem`, `LedgerAnchorsCheck`, `LedgerPublicationLogCheck`, `LedgerPublicationCheck`, `LedgerCheckReport`, `LedgerCheckReportPage`, `LedgerAuditDatabase`,
+  `LedgerPublicationAudit`, `LedgerPublicationAuditUpdate` and `LedgerPublicationAcknowledge` (closed).
+
+#### Documentation
+
+- A result of `incomplete` is never `ok`: an input the check needs was missing (a store that cannot be reached, no CA bundle, no Bitcoin header, an anchor that is not final). Every item says what was checked and what was
+  not, and every report says what no result proves (`notProved`). The server's check is not the independent check: `kingres-verify anchors` run by an auditor with a trust file of their own is.
 
 ### 0.35.0
 
@@ -460,7 +485,7 @@ None.
 - The section "Extension management" says what is served from the registry and the catalogues, what waits for the sharding extension (the install, update and drop steps, `kingres.feature_set`), and that an unlisted extension is
   `extension_not_listed` for the tasks and a blocker, not an error, for the plan. The task table has the new kinds. `unsupported_operation` is the answer of the three extension tasks until the extension side exists; it is additive:
   no earlier operation changes.
-- Description text only, in the revision of release 0.2.0 (no schema, no operation, no enum changes): the blocker `unsupportedHere` of `planDatabaseExtensionSwitch` now says that the database cannot take a cluster-wide install because the install, update and removal of an extension go through the sharding extension of the database (a database with sharding off has none), and the `PlanCheck` subject `sharding` is named in the description of its `check` values. The registry also lists `pg_cron` as a refused entry for 0.2.0 only (`status: refused`, no `overlaps`, its reason says it is not part of the release); the contract text of `refused` ("the class of an extension that duplicates a function of KingresDB") describes the refusals of principle, and `overlaps` stays null for this one.
+- Description text only, in the revision of release 0.2.0 (no schema, no operation, no enum changes): the blocker `unsupportedHere` of `planDatabaseExtensionSwitch` now says that the database cannot take a cluster-wide install because the install, update and removal of an extension go through the sharding extension of the database (a database with sharding off has none), and the `PlanCheck` subject `sharding` is named in the description of its `check` values. The registry also lists `pg_cron` as a refused entry for 0.2.0 only (`status: refused`, no `overlaps`, its reason says it is not part of the release); the contract text of `refused` ("the class of an extension that duplicates a function of KingresDB") describes the refusals of principle, and `overlaps` stays null for this one. Corrected after the release gate of 0.2.0 (description text only, no schema, operation or enum changes, so the contract version stays 0.35.0): the descriptions of `ExtensionStatus`, `ExtensionClass` and `overlaps` (in `ExtensionCatalogEntry` and `DatabaseExtensionCatalogueEntry`) now say that a refused entry either duplicates a component (with `overlaps`) or is withheld from the release (no `overlaps`, the reason says why).
 
 ### 0.34.0
 

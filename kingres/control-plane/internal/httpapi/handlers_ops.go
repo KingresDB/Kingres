@@ -775,7 +775,7 @@ func (s *Server) resetAutoFailoverCounter(c *call, w http.ResponseWriter, r *htt
 	return nil
 }
 
-// resumeTask is resumeTask (contract 0.39.0, a placeholder number): a paused change of the preload list goes on.
+// resumeTask is resumeTask (contract 0.37.0): a paused change of the preload list goes on.
 func (s *Server) resumeTask(_ *call, w http.ResponseWriter, r *http.Request) error {
 	o, err := s.needOps()
 	if err != nil {

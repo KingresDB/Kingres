@@ -22,6 +22,7 @@ import AcknowledgeDivergenceDialog from '@/components/ledger/AcknowledgeDivergen
 import LedgerRefusal from '@/components/ledger/LedgerRefusal.vue'
 import { CHECKS, verifyBody, type CheckId } from '@/lib/ledger-ops'
 import { anchoringMeta, NOT_ANCHORED_TEXT, publicationMeta } from '@/lib/ledger-signing'
+import CheckReportsPanel from '@/components/ledger/CheckReportsPanel.vue'
 import VerificationDialog from '@/components/ledger/VerificationDialog.vue'
 import {
   coverageOf,
@@ -371,6 +372,8 @@ const verify = useTaskAction(
         @close="openVerification = null"
       />
     </section>
+
+    <CheckReportsPanel :database-name="dbName" />
 
     <section class="card stack" aria-labelledby="blocks-h">
       <h2 id="blocks-h">Blocks</h2>

@@ -61,7 +61,8 @@ describe('contract 0.4.0', () => {
       '0.33.0',
       '0.34.0',
       '0.35.0',
-      '0.39.0', // placeholder of the standby/preload fix; the coordinator renumbers it
+      '0.36.0',
+      '0.37.0', // resumeTask and the instances of the preload list
     ]).toContain(spec.info.version)
     // 0.8.0 added the eleven operations of the Configuration tag: 100. 0.10.0 added four (getFailoverStatus,
     // listFailoverReports, getFailoverReport, resetAutoFailoverCounter): 104. 0.11.0 added the 28 operations of the ledger of
@@ -95,7 +96,8 @@ describe('contract 0.4.0', () => {
       '0.33.0': 178,
       '0.34.0': 178,
       '0.35.0': 192,
-      '0.39.0': 193,
+      '0.36.0': 198,
+      '0.37.0': 199,
     }
     expect(Object.keys(operations)).toHaveLength(operationsOf[spec.info.version]!)
   })

@@ -11,7 +11,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
 
-// ResumeTask is resumeTask (contract 0.39.0, a placeholder number): a paused preload.update task goes on from the step where it paused. The preload task pauses
+// ResumeTask is resumeTask (contract 0.37.0): a paused preload.update task goes on from the step where it paused. The preload task pauses
 // for a failover or an instance task that is unfinished, for a standby copy that outlasts the wait of the read back, and for an instance that an operator stopped
 // or whose server is being stopped; every step of it is idempotent, so it simply runs again. Other kinds are not resumable by this call (a rebalance or a drain
 // has its own request; a database import goes on when its request is repeated).

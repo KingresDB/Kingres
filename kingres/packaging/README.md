@@ -129,7 +129,7 @@ Target: Ubuntu 24.04, amd64. Everything below was run on Windows 11 with WSL2
 - The systemd unit `kingres.service` and default configuration (package only). The unit sets
   `LimitCORE=0`: `kingresd` can hold the ledger signing key in memory, and a core file would
   write it to disk. `build-deb.sh` refuses a unit without that line, and the tests check it.
-- The bundled third-party extensions **pgvector** (the extension `vector`) and **pgaudit**, in the same package, in the RPMs of all four targets (el9, el10, fc44, fc45: [rpm/README.md](rpm/README.md), "The bundled extensions in the RPMs") and in the image: see
+- The bundled third-party extensions **pgvector** (the extension `vector`), **pg_cron** and **pgaudit**, in the same package, in the RPMs of all four targets (el9, el10, fc44, fc45: [rpm/README.md](rpm/README.md), "The bundled extensions in the RPMs") and in the image: see
   [Bundled third-party extensions](#bundled-third-party-extensions).
 
 Not included: see [What is not included](#what-is-not-included).
@@ -139,16 +139,16 @@ Not included: see [What is not included](#what-is-not-included).
 Phase 15 ([design](../docs/design/extension-management-phase15.md), [ADR 0029](../docs/adr/0029-third-party-extensions-come-from-a-registry-and-are-installed-cluster-wide.md)):
 the extensions that the registry lists as `bundled` ship **inside the main package (the Debian package and each RPM) and the image**, and `kingresd` only checks their files against the SHA-256 of the registry
 before it switches one on (`KE009`). There is **no separate package and no separate image** for them, and no overlay file (the design dropped it); PostGIS, when it comes, is a
-second package that is pinned to the exact KingresDB version. The first list, approved by the owner on 2026-11-25, is **pgvector 0.8.7**, **pg_cron 1.6.8** and **pgaudit**; **pg_cron was taken out of release 0.2.0** (2026-11-29: it cannot be switched on through the control plane yet; the registry lists it as refused for this release, and nothing builds or ships it)
-(18.1 for PostgreSQL 18, 19.0 for PostgreSQL 19); both are under the PostgreSQL License. How they are built, how a version changes and what the registry says is in
+second package that is pinned to the exact KingresDB version. The first list, approved by the owner on 2026-11-25, is **pgvector 0.8.7**, **pg_cron 1.6.8** and **pgaudit**
+(18.1 for PostgreSQL 18, 19.0 for PostgreSQL 19); all three are under the PostgreSQL License. How they are built, how a version changes and what the registry says is in
 [../docs/dev/building-extensions.md](../docs/dev/building-extensions.md); the scripts are in `extensions/`.
 
 | What | Where in the package and the image |
 |---|---|
-| the library, the control file, the install and update scripts | `/opt/kingres/extensions/<project>/<file>` (`<project>` is `pgvector`, `pgaudit`): the one copy, root-owned, read-only. This is the folder whose files `kingresd` hashes (`$extdir` of the registry) |
+| the library, the control file, the install and update scripts | `/opt/kingres/extensions/<project>/<file>` (`<project>` is `pgvector`, `pg_cron`, `pgaudit`): the one copy, root-owned, read-only. This is the folder whose files `kingresd` hashes (`$extdir` of the registry) |
 | where PostgreSQL finds them | links `lib/postgresql/<library>.so` and `share/postgresql/extension/<file>` to the files above |
 | licence notice, licence text, SBOM (CycloneDX 1.5), ABI digests | `/usr/share/doc/kingres/extensions/<project>/{NOTICE,LICENSE,sbom.cdx.json,abi.txt}`; the Debian `copyright` file has a stanza for each extension |
-| what `BUILD-INFO` says | the line `bundled third-party extensions: pgaudit 18.1 (PostgreSQL), pgvector 0.8.7 (PostgreSQL)` |
+| what `BUILD-INFO` says | the line `bundled third-party extensions: pg_cron 1.6.8 (PostgreSQL), pgaudit 18.1 (PostgreSQL), pgvector 0.8.7 (PostgreSQL)` |
 
 - **The build** (`build/build.sh`, step "bundled third-party extensions") calls `extensions/build-all.sh` after it has staged the server and **before** it prunes the headers and the PGXS kit
   (which the build of an extension needs), builds each recipe of `kingres/extensions/<project>/` from its pinned upstream release against the staged `pg_config` (the ABI of KingresDB, not of
@@ -162,8 +162,8 @@ second package that is pinned to the exact KingresDB version. The first list, ap
 - **Who builds, and tests.** In the image build the extension step runs as the unprivileged user `kingres-ext` (not root), without a network where the kernel allows a user namespace, and the regression tests of
   each extension run in that step as that user. `KINGRES_EXT_ALLOW_UNPINNED` (the only way to build when the digests differ) is marked in BUILD-INFO, in the SBOM and in the image label, and refused by `check-bundled.sh` and `release.sh`.
 - **Check of an artifact**: `extensions/test/check-bundled.sh --tree DIR | --deb FILE | --image IMAGE` compares every listed file with the registry, checks the links, the documents and the SBOMs, and
-  (tree and image) starts a throw-away server with the library preloaded and uses the two extensions (an HNSW index scan, an audit line).
-- **Runs.** Under [What was run](#what-was-run): the build of the extensions on both majors (the run of 2026-11-28 had three; pg_cron was taken out of 0.2.0), the image checks and the matrix.
+  (tree and image) starts a throw-away server with the libraries preloaded and uses the three extensions (an HNSW index scan, a pg_cron job, an audit line).
+- **Runs.** Under [What was run](#what-was-run): the build of the three extensions on both majors, the image checks and the matrix.
 
 ## Build
 
@@ -280,6 +280,11 @@ PostgreSQL version and the major from the context and passes them to the
 Dockerfile, which compares them with what the recipe found (a plain `docker
 build` without them fails with a message). Use a volume with one major only: a
 data directory of one major does not start under the other.
+
+The image build compiles with every CPU of the machine. On a machine that is shared,
+`KINGRES_IMAGE_JOBS=8 kingres/packaging/docker/build-image.sh --rev kingres-18` holds it to 8 jobs (the build
+argument `JOBS` of `docker/Dockerfile`, the same as `KINGRES_RPM_JOBS` for `rpm/build-rpm.sh`); a plain
+`docker build` without it uses every CPU, as before.
 
 - Labels: `org.opencontainers.image.version` (`0.1.0-pg18`),
   `org.opencontainers.image.licenses` (`AGPL-3.0-only AND PostgreSQL`),
@@ -919,8 +924,6 @@ extension versions and counts of those days. The current state is described abov
 [guide](../docs/guide/README.md).
 
 ### The run of 2026-11-28 (bundled third-party extensions)
-
-*(Record of the run of that day, made while pg_cron was still bundled. pg_cron was taken out of release 0.2.0 on 2026-11-29; see "Bundled third-party extensions" above.)*
 
 pgvector 0.8.7, pg_cron 1.6.8, pgaudit 18.1 (PostgreSQL 18.7) and 19.0 (PostgreSQL 19.0), from the pinned archives:
 

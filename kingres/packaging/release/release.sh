@@ -49,7 +49,7 @@
 #   --skip-images      do not build the container images (the build machine has no
 #                      Docker); the package-image and package-compose checks are then
 #                      not required, and the notes say the images were not built
-#   --rpm-without-extensions NAME  say that the RPM of this target ships without pgvector and pgaudit on purpose (the registry has no digest
+#   --rpm-without-extensions NAME  say that the RPM of this target ships without pgvector, pg_cron and pgaudit on purpose (the registry has no digest
 #                      set for it); without it a target without a set is refused (repeatable; a warning is printed, the notes name it)
 #   --drop-rpm-target NAME  say that a target of rpm/targets-minimum.txt that is missing from targets.txt is dropped on purpose (repeatable);
 #                      without it the release is refused; with it a warning is printed and the notes name the drop
@@ -88,7 +88,7 @@
 # <major> is 18 or 19, or "all" for a check that does not depend on the major. A
 # later line for the same major and check replaces an earlier one. Lines that start
 # with # and blank lines are ignored. Required checks, per major: tree-build,
-# core-regress, extension-suites, integration, package-deb, package-rpm-<target> for every target of
+# core-regress, extension-suites, integration, packaging-modes (test-modes.sh --rev <commit>), package-deb, package-rpm-<target> for every target of
 # kingres/packaging/rpm/targets.txt of kingres-18 (el9, el10, fc44, fc45 at the time of writing; not with
 # --skip-rpm), package-image, package-compose (the last two not with --skip-images); for
 # "all": console. The
@@ -98,7 +98,7 @@
 # Test hooks (environment): KINGRES_REL_REPO (the repository, default: the one that
 # holds this script), KINGRES_REL_BUILD_SH, KINGRES_REL_DEB_SH, KINGRES_REL_RPM_SH,
 # KINGRES_REL_IMAGE_SH (replacements of build/build.sh, deb/build-deb.sh,
-# rpm/build-rpm.sh, docker/build-image.sh),
+# rpm/build-rpm.sh, docker/build-image.sh), KINGRES_REL_FETCH_SH (extensions/fetch-sources.sh),
 # KINGRES_REL_DOCKER (the docker command, default docker),
 # KINGRES_REL_TOOL and KINGRES_REL_VERIFY (ready-made kingres-release-tool and
 # kingres-verify programs; default: built with go from kingres/verifier of the commit of
@@ -112,8 +112,10 @@ repo="${KINGRES_REL_REPO:-$(cd "${pkg}/../.." && pwd)}"
 build_sh="${KINGRES_REL_BUILD_SH:-${pkg}/build/build.sh}"
 deb_sh="${KINGRES_REL_DEB_SH:-${pkg}/deb/build-deb.sh}"
 rpm_sh="${KINGRES_REL_RPM_SH:-${pkg}/rpm/build-rpm.sh}"
+modes_sh="${KINGRES_REL_MODES_SH:-${pkg}/test/test-modes.sh}"
 image_sh="${KINGRES_REL_IMAGE_SH:-${pkg}/docker/build-image.sh}"
 extract_sh="${KINGRES_REL_EXTRACT_SH:-${pkg}/extensions/extract-from-image.sh}"
+fetch_sh="${KINGRES_REL_FETCH_SH:-${pkg}/extensions/fetch-sources.sh}"
 docker_cmd="${KINGRES_REL_DOCKER:-docker}"
 source_info="${pkg}/build/source-info.sh"
 
@@ -193,6 +195,15 @@ if [ -n "${KINGRES_EXT_ALLOW_UNPINNED:-}" ]; then
     gate_fail "KINGRES_EXT_ALLOW_UNPINNED is set in the environment: a release never builds its extensions unpinned (unset it)"
 else
     gate_pass "KINGRES_EXT_ALLOW_UNPINNED is not set"
+fi
+# The builder of an RPM is pinned (rpm/pins) and the extension sources are fetched and checked before the builds: the variables that turn either off are for discovery builds only.
+if [ -n "${KINGRES_RPM_UNPINNED_BUILDER:-}" ]; then
+    gate_fail "KINGRES_RPM_UNPINNED_BUILDER is set in the environment: a release never builds an RPM in an unpinned builder (unset it)"
+else
+    gate_pass "KINGRES_RPM_UNPINNED_BUILDER is not set"
+fi
+if [ "${KINGRES_EXT_FETCH:-1}" = 0 ]; then
+    gate_fail "KINGRES_EXT_FETCH=0 is set in the environment: a release never lets the Docker build download the extension sources (unset it)"
 fi
 # After a build: its BUILD-INFO must not say that the extensions are unpinned.
 refuse_unpinned() { # refuse_unpinned WORKDIR
@@ -322,6 +333,21 @@ if [ -n "${actual18}" ] && [ -n "${actual19}" ]; then
     fi
 fi
 
+# ---- gate 4b: the packaging scripts are executable ---------------------------
+# A script committed without the executable bit works on a Windows checkout and fails on every Linux clone and archive with
+# "Permission denied". test-modes.sh reads the committed modes of a commit and of its git archive and names every file that is not 100755.
+for m in 18 19; do
+    actual="actual${m}"
+    sha="${!actual}"
+    if [ -z "${sha}" ]; then continue; fi
+    if modes_out="$(bash "${modes_sh}" --repo "${repo}" --rev "${sha}" 2>&1)"; then
+        gate_pass "kingres-${m}: every packaging script is executable (test-modes.sh)"
+    else
+        bad="$(printf '%s\n' "${modes_out}" | sed -n 's/^FAIL  \([^ ]*\) .*/\1/p' | tr '\n' ' ')"
+        gate_fail "kingres-${m}: packaging scripts that are not executable: ${bad:-test-modes.sh failed: $(printf '%s' "${modes_out}" | tail -1)}"
+    fi
+done
+
 # ---- gate 5: the tags are free ----------------------------------------------
 for t in "${tag18}" "${tag19}"; do
     if g rev-parse --verify --quiet "refs/tags/${t}" >/dev/null; then
@@ -411,7 +437,7 @@ if [ "${skip_rpm}" -eq 0 ] && [ -n "${actual18}" ]; then
         for known in "${rpm_targets[@]}"; do [ "${known}" = "${dt}" ] && found=1; done
         [ "${found}" -eq 0 ] || gate_fail "--drop-rpm-target ${dt}: ${dt} is still in targets.txt; remove the line first, or do not drop it"
     done
-    # The bundled third-party extensions of each target (pgvector, pgaudit): the registry must have a set of digests for the target and
+    # The bundled third-party extensions of each target (pgvector, pg_cron, pgaudit): the registry must have a set of digests for the target and
     # each major (files[].platform).  A target without one builds no extension and kingresd refuses to switch them on there, which is a package
     # with less than the Debian package and the image: the release is refused, unless --rpm-without-extensions NAME says that target ships
     # without them on purpose (a loud warning, and the notes say so).
@@ -427,7 +453,7 @@ if [ "${skip_rpm}" -eq 0 ] && [ -n "${actual18}" ]; then
             if [ "${has_set}" -eq 1 ] && [ "${allowed}" -eq 1 ]; then
                 gate_fail "--rpm-without-extensions ${t}: the registry has a set of digests for ${t} and PostgreSQL ${m}; do not say it ships without extensions"
             elif [ "${has_set}" -eq 0 ] && [ "${allowed}" -eq 0 ]; then
-                gate_fail "the registry (kingres/extensions/extensions.yaml of kingres-18) has no digests of the bundled extensions for the target ${t} and PostgreSQL ${m} (no set for: ${missing_entries:-nothing readable}): its RPM would ship without pgvector and pgaudit (make the discovery build and pin the set, or give --rpm-without-extensions ${t} if that is meant)"
+                gate_fail "the registry (kingres/extensions/extensions.yaml of kingres-18) has no digests of the bundled extensions for the target ${t} and PostgreSQL ${m} (no set for: ${missing_entries:-nothing readable}): its RPM would ship without pgvector, pg_cron and pgaudit (make the discovery build and pin the set, or give --rpm-without-extensions ${t} if that is meant)"
             elif [ "${has_set}" -eq 0 ]; then
                 [ "${m}" -ne 18 ] || { printf 'WARNING  the RPM target %s ships WITHOUT the bundled extensions (--rpm-without-extensions): no digest set in the registry\n' "${t}"; noext_notes="${noext_notes}${t} "; }
             fi
@@ -441,7 +467,7 @@ if [ "${skip_rpm}" -eq 0 ] && [ -n "${actual18}" ]; then
 fi
 
 # ---- gate 7: the record of the final checks ---------------------------------
-required18="tree-build core-regress extension-suites integration package-deb"
+required18="tree-build core-regress extension-suites integration packaging-modes package-deb"
 if [ "${skip_rpm}" -eq 0 ]; then
     # one check per target: the install, upgrade, conflict, removal and reinstall life cycle (test-rpm.sh) and the SELinux policy
     # analysis (test-rpm-selinux.sh) on that target
@@ -639,6 +665,25 @@ pubkey="$("${rel_tool}" pub --key-file "${key_file}" 2>/dev/null | sed -n 's/^pu
 [ -n "${pubkey}" ] || die "the key file ${key_file} is not a release key (the file that kingres-release-tool keygen made, mode 0600; nothing was built or tagged)"
 printf 'Release key: %s\n' "${pubkey}"
 
+# ---- the source archives of the bundled extensions, before the first build ---------------------------------
+# The pinned archives (the url and the SHA-256 of kingres/extensions/<project>/source.yaml of each commit) are fetched ONCE here into a cache outside the repository
+# (KINGRES_EXT_CACHE, default ${XDG_CACHE_HOME:-$HOME/.cache}/kingres/ext-sources) and checked, so that no build below depends on a download at the moment it runs: the
+# image and RPM builds get them through their build context, the host build of build.sh reads the cache and may not download (KINGRES_EXT_NO_DOWNLOAD=1).  When the
+# network is down and an archive is missing, the release stops here, before anything is built, and says which file to put where (docs/dev/building-extensions.md,
+# "Fetching the sources before the build").
+printf '\n==> the source archives of the bundled extensions\n'
+for m in 18 19; do
+    want="actual${m}"
+    rm -rf "${tmp}/extsrc-${m}"
+    mkdir -p "${tmp}/extsrc-${m}/kingres/extensions"
+    if [ -n "$(g ls-tree --name-only "${!want}" -- kingres/extensions)" ]; then
+        g archive --format=tar "${!want}" kingres/extensions | tar -x -C "${tmp}/extsrc-${m}" || die "cannot take kingres/extensions from the commit of PostgreSQL ${m} (nothing was built or tagged)"
+    fi
+    ext_cache_dir="$("${fetch_sh}" --ext-root "${tmp}/extsrc-${m}/kingres/extensions" --major "${m}" ${KINGRES_EXT_CACHE:+--cache "${KINGRES_EXT_CACHE}"} | tail -n 1)" ||
+        die "the source archives of the bundled extensions for PostgreSQL ${m} are not in the cache and could not be fetched (nothing was built or tagged)"
+done
+export KINGRES_EXT_CACHE="${ext_cache_dir}" KINGRES_EXT_NO_DOWNLOAD=1
+
 # release verify and the sums tool refuse a file above this size (release.MaxFile of kingres/verifier): a file that large is found right after it is
 # built, not after the signing, and the message says why.
 max_file_bytes=1073741824
@@ -714,7 +759,7 @@ for m in 18 19; do
     fi
 done
 if [ -n "${noext_notes}" ]; then
-    artifact_lines="${artifact_lines}- RPM targets that ship **without** pgvector and pgaudit for this release (--rpm-without-extensions): ${noext_notes}"$(printf "
+    artifact_lines="${artifact_lines}- RPM targets that ship **without** pgvector, pg_cron and pgaudit for this release (--rpm-without-extensions): ${noext_notes}"$(printf "
 _")
     artifact_lines="${artifact_lines%_}"
 fi

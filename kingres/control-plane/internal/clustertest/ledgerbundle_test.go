@@ -199,8 +199,12 @@ func TestVerificationOfThePublicationFindsAChangedTile(t *testing.T) {
 	if st, _ := leader.Do("POST", base, map[string]any{"checks": []string{"publication", "publication"}}, nil); st != 400 {
 		t.Errorf("a check twice: %d", st)
 	}
-	if st, e := leader.Do("POST", base, map[string]any{"checks": []string{"anchors"}}, nil); st != 422 || e["code"] != "unsupported_operation" {
-		t.Errorf("the check of the anchors: %d %v", st, e)
+	// the check of the anchors is built (phase 18): with no anchor target it is accepted and ends incomplete, not ok (ledgerchecks_test.go has
+	// the anchored cases)
+	anchorsTask := leader.Expect(202, "POST", base, map[string]any{"checks": []string{"anchors"}})
+	leader.WaitTaskDone(clustertest.TaskID(anchorsTask), 4*time.Minute)
+	if rs := items(t, leader.Expect(200, "GET", "/databases/audit_db/ledger/check-reports?kind=anchors", nil)); len(rs) != 1 || rs[0]["result"] != "incomplete" {
+		t.Errorf("the check of the anchors with no target: %v", rs)
 	}
 	// intact
 	task := leader.Expect(202, "POST", base, map[string]any{"scope": "full", "checks": []string{"chain", "publication"}})

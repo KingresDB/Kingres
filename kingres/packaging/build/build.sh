@@ -64,9 +64,11 @@
 #   SOURCE_DATE_EPOCH               timestamp for the staged files (default:
 #                                   the commit time of the snapshot)
 #   KINGRES_EXT_CACHE=DIR           keeps the archives of the bundled third-party
-#                                   extensions (pgvector, pgaudit); an
+#                                   extensions (pgvector, pg_cron, pgaudit); an
 #                                   archive from the cache is checked against its
 #                                   pinned SHA-256 like a downloaded one
+#   KINGRES_EXT_NO_DOWNLOAD=1       the archives must already be in KINGRES_EXT_CACHE (put there by
+#                                   extensions/fetch-sources.sh); nothing is downloaded
 #   KINGRES_EXT_ALLOW_UNPINNED=1    a difference between the built extensions and
 #                                   the registry is reported and does not fail the
 #                                   build; for reading the digests of a new version
@@ -253,7 +255,7 @@ log "staging the server into ${stage}"
 DESTDIR="${stage}" meson install -C "${build_dir}" --no-rebuild --strip >"${info}/meson-install.log"
 
 # ----------------------------------------------- bundled third-party extensions
-# The extensions of kingres/extensions (pgvector, pgaudit; phase 15, docs/dev/building-extensions.md) are built from their pinned upstream
+# The extensions of kingres/extensions (pgvector, pg_cron, pgaudit; phase 15, docs/dev/building-extensions.md) are built from their pinned upstream
 # releases against the server that was just staged, which still has the headers and the PGXS files, and the staged tree is checked against the SHA-256
 # of the registry.  They go to <prefix>/extensions/<project>/ with links where PostgreSQL looks for them; their licence notices and SBOMs are written to
 # WORK/info/doc/extensions, from which the package and the image take them.  KINGRES_EXT_CACHE keeps the downloaded archives (each is checked again before
@@ -289,15 +291,25 @@ elif ls "${src}"/kingres/extensions/*/source.yaml >/dev/null 2>&1; then
         # work area and extout).  Root then checks that tree against the registry and copies only the extension files, with their links, into the stage (stage-prebuilt.sh).
         ext_user="${KINGRES_EXT_BUILD_USER}"
         id "${ext_user}" >/dev/null 2>&1 || die "the user ${ext_user} of KINGRES_EXT_BUILD_USER does not exist"
-        rm -rf "${work}/extensions" "${work}/extstage" "${work}/extout" "${work}/extfrom"
+        rm -rf "${work}/extensions" "${work}/extstage" "${work}/extout" "${work}/extfrom" "${work}/extcache"
         mkdir -p "${work}/extensions" "${work}/extstage" "${work}/extout"
         chown -R "${ext_user}" "${work}/extensions" "${work}/extstage" "${work}/extout"
         chmod -R a+rX "${src}" "${ext_bin}"
+        # The archives are copied into a folder of the build user (a cache in the home of root, mode 0700, cannot be read by that user); removed after the step.
+        ext_user_cache=""
+        if [ -n "${KINGRES_EXT_CACHE:-}" ]; then
+            trap 'rm -rf "${work}/extcache"' EXIT   # on every way out of the step, die included
+            bash "${here}/stage-ext-cache.sh" "${ext_user}" "${KINGRES_EXT_CACHE}" "${work}/extcache" || die "the source archives could not be staged for ${ext_user}"
+            ext_user_cache="${work}/extcache"
+        fi
         runuser -u "${ext_user}" -- env PATH="${PATH}" HOME="${work}/extensions" KINGRES_BUILD_AS_ROOT= KINGRES_EXT_OFFLINE="${KINGRES_EXT_OFFLINE:-}" \
+            KINGRES_EXT_NO_DOWNLOAD="${KINGRES_EXT_NO_DOWNLOAD:-}" \
             KINGRES_FINAL_PREFIX="${prefix}" KINGRES_EXTREGISTRY_GEN="${ext_bin}/extregistry-gen" KINGRES_EXT_ALLOW_UNPINNED="${KINGRES_EXT_ALLOW_UNPINNED:-}" \
             bash "${src}/kingres/packaging/extensions/build-all.sh" --pg "${stage}${prefix}" --major "${pg_major}" --stage "${work}/extstage" --work "${work}/extensions" \
                 --doc-out "${work}/extout/doc" --info "${work}/extout/info" --epoch "${SOURCE_DATE_EPOCH}" --extbuild "${ext_bin}/extbuild" \
+                ${ext_user_cache:+--cache "${ext_user_cache}"} \
             || die "the bundled extensions did not build"
+        rm -rf "${work}/extcache"
         # Back as root: what the user made is read, checked against the registry and copied; the user's tree is not used afterwards.
         mkdir -p "${work}/extfrom/doc"
         cp -a "${work}/extstage/extensions" "${work}/extfrom/extensions"

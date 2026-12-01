@@ -53,7 +53,7 @@ mkdir -p "${work}"
 run="$(mktemp -d "${work}/run.XXXXXX")"
 case "${run}" in "${work}"/run.*) ;; *) echo "unexpected directory ${run}" >&2; exit 2 ;; esac
 # shellcheck disable=SC2317  # run by the EXIT trap
-cleanup() { chmod -R u+w "${run}" 2>/dev/null || true; rm -rf "${run}"; }
+cleanup() { finish_check; chmod -R u+w "${run}" 2>/dev/null || true; rm -rf "${run}"; }
 trap cleanup EXIT
 
 repo="${run}/repo"
@@ -110,6 +110,13 @@ set -euo pipefail
 mkdir -p "$2"
 echo "extract $1 $2" >>"${KINGRES_TEST_LOG}"
 STUB
+cat >"${stubs}/fetch.sh" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+echo "fetch $*" >>"${KINGRES_TEST_LOG}"
+[ -z "${KINGRES_TEST_FETCH_FAIL:-}" ] || { echo "fetch-sources.sh: error: stand-in: offline" >&2; exit 1; }
+echo "${KINGRES_TEST_CACHE:-/cache-of-the-test}"
+STUB
 cat >"${stubs}/docker" <<'STUB'
 #!/usr/bin/env bash
 case "$1" in
@@ -127,6 +134,7 @@ export KINGRES_REL_DEB_SH="${stubs}/build-deb.sh"
 export KINGRES_REL_RPM_SH="${stubs}/build-rpm.sh"
 export KINGRES_REL_IMAGE_SH="${stubs}/build-image.sh"
 export KINGRES_REL_EXTRACT_SH="${stubs}/extract.sh"
+export KINGRES_REL_FETCH_SH="${stubs}/fetch.sh"
 export KINGRES_REL_DOCKER="${stubs}/docker"
 
 # ---- the signing tools and a throwaway key ---------------------------------------
@@ -188,6 +196,8 @@ mkdir -p "${repo}/kingres/extensions"
     done; done
 } >"${repo}/kingres/extensions/extensions.yaml"
 echo "# KINGRES_SKIP_SHLIBDEPS is known here" >"${repo}/kingres/packaging/build/build.sh"
+# the packaging scripts are executable in the repository, as test-modes.sh requires of a release (the hook of gate 4b)
+chmod +x "${repo}"/kingres/packaging/rpm/*.sh "${repo}"/kingres/packaging/build/*.sh
 cat >"${repo}/kingres/CHANGELOG.md" <<'CL'
 # Changelog
 
@@ -227,7 +237,7 @@ checks="${run}/checks.txt"
 write_checks() { # COMMIT18 COMMIT19 [CHECK_TO_LEAVE_OUT]
     {
         echo "# a record written by hand"
-        for k in tree-build core-regress extension-suites integration package-deb package-rpm-el9 package-rpm-el10 package-rpm-fc45 package-rpm-selinux-el9 package-rpm-selinux-el10 package-rpm-selinux-fc45 package-image package-compose; do
+        for k in tree-build core-regress extension-suites integration packaging-modes package-deb package-rpm-el9 package-rpm-el10 package-rpm-fc45 package-rpm-selinux-el9 package-rpm-selinux-el10 package-rpm-selinux-fc45 package-image package-compose; do
             [ "${k}" = "${3:-}" ] || echo "$1 18 ${k} pass"
             echo "$2 19 ${k} pass"
         done
@@ -274,6 +284,25 @@ refuses() { # DESCRIPTION PATTERN ARGS...
     if [ "${rc}" -ne 0 ] && has "${pat}"; then pass "refused: ${what}"; else fail "refused: ${what} (rc ${rc}; wanted [${pat}])"; fi
     if no_tags && [ ! -e "${KINGRES_TEST_LOG}" ]; then pass "nothing built or tagged after: ${what}"; else fail "something was built or tagged after: ${what}"; fi
 }
+# a stand-in repository whose kingres-19 carries a packaging script committed as 100644 (a Windows checkout cannot tell)
+bad="${run}/repo-bad"
+cp -a "${repo}" "${bad}"
+bg() { git -c safe.directory='*' -C "${bad}" "$@"; }
+bg checkout -q kingres-19
+chmod -x "${bad}/kingres/packaging/rpm/make-rpm.sh"
+bg commit -q -a -m "a script without the executable bit"
+c19bad="$(bg rev-parse HEAD)"
+bg checkout -q kingres-18
+write_checks "${c18}" "${c19bad}"
+KINGRES_REL_REPO="${bad}" release --version "${version}" --commit18 "${c18}" --commit19 "${c19bad}" --checks-file "${checks}" --key-file "${keyfile}" --out "${run}/o0" --dry-run
+if [ "${rc}" -ne 0 ] && has "kingres-19: packaging scripts that are not executable: kingres/packaging/rpm/make-rpm.sh" && ! has "kingres-18: packaging scripts that are not executable"; then
+    pass "refused: a packaging script committed as 100644 (named, and only on the branch that has it)"
+else
+    fail "refused: a packaging script committed as 100644 (rc ${rc}): ${text}"
+fi
+check "the stand-in repository passes test-modes.sh on kingres-18 and fails on kingres-19" bash -c \
+    "bash '${here}/test-modes.sh' --repo '${bad}' --rev '${c18}' && ! bash '${here}/test-modes.sh' --repo '${bad}' --rev '${c19bad}'"
+write_checks "${c18}" "${c19}"
 refuses "a wrong --version" "kingres_version is 0.1.0, --version is 0.2.0" \
     --version 0.2.0 --commit18 "${c18}" --commit19 "${c19}" --checks-file "${checks}" --out "${run}/o1"
 refuses "kingres-18 at another commit" "kingres-18 is at" \
@@ -407,7 +436,7 @@ if [ "${rc}" -eq 0 ]; then pass "with --skip-rpm the digest sets are not looked 
 rm -f "${KINGRES_TEST_LOG}"
 release --version "${version}" --commit18 "${c18_noset}" --commit19 "${c19_noset}" --checks-file "${checks}" --key-file "${keyfile}" --work "${run}/work" --out "${run}/o14e" --skip-images --rpm-without-extensions fc45
 check_eq "the real run for a target without extensions exits 0" 0 "${rc}"
-check "the notes name the target that ships without the extensions" grep -q 'ship \*\*without\*\* pgvector and pgaudit.*: fc45 ' "${run}/o14e/RELEASE-NOTES.md"
+check "the notes name the target that ships without the extensions" grep -q 'ship \*\*without\*\* pgvector, pg_cron and pgaudit.*: fc45 ' "${run}/o14e/RELEASE-NOTES.md"
 check "the other targets are in the notes as usual" grep -q 'kingres-pg18-.*\.el10\.x86_64\.rpm' "${run}/o14e/RELEASE-NOTES.md"
 tg tag -d "kingres-${version}-pg18" "kingres-${version}-pg19" >/dev/null 2>&1 || true
 rm -f "${KINGRES_TEST_LOG}"
@@ -515,6 +544,36 @@ check "the notes carry both commits" bash -c "grep -q '${c18}' '${out1}/RELEASE-
 check "the notes carry both PostgreSQL versions" grep -q "PostgreSQL 18.7 and 19.0" "${out1}/RELEASE-NOTES.md"
 check "no placeholder is left in the notes" bash -c "! grep -q '@[A-Z0-9_]*@' '${out1}/RELEASE-NOTES.md'"
 check "the notes carry the checks table" grep -q "| 19 | package-deb | pass |" "${out1}/RELEASE-NOTES.md"
+# the real template of the release notes (the test repository has its own): it says the checksums are signed and how to check them
+tpl="${pkg}/../docs/release-notes-template.md"
+check "the release-notes template tells how to check the signed checksums (kingres-verify release verify, the note, VERIFIED, the key from the verifier README)" bash -c 'grep -q "kingres-verify release verify --sums kingres-SHA256SUMS --note kingres-SHA256SUMS.note" "$1" && grep -q VERIFIED "$1" && grep -q "The release key" "$1" && grep -q "kingres/verifier/README.md" "$1"' _ "${tpl}"
+check "the release-notes template no longer says the checksums are unsigned" bash -c '! grep -qi "not signed in this release" "$1"' _ "${tpl}"
+# the EXIT trap of a test script: finish_check must not stop the cleanup after it (under set -e a non-zero return would),
+# and the exit status of the script must stay non-zero when a check failed or the run ended early
+cat >"${run}/standin-cleanup.sh" <<'STANDIN'
+set -euo pipefail
+. "${LIB}"
+cleanup() { finish_check; echo "cleanup ran" >>"${MARKER}"; }
+trap cleanup EXIT
+check "a check that passes" true
+case "${MODE}" in
+    failed-check) check "a check that fails" sh -c 'echo why-it-failed; exit 1'; summary ;;
+    early-end) false; echo not-reached ;;
+esac
+STANDIN
+for mode in failed-check early-end; do
+    rm -f "${run}/standin-marker"
+    set +e
+    standin_out="$(LIB="${here}/lib.sh" MARKER="${run}/standin-marker" MODE="${mode}" bash "${run}/standin-cleanup.sh" 2>&1)"
+    standin_rc=$?
+    set -e
+    check_eq "a script with a ${mode}: its exit status stays non-zero" 1 "${standin_rc}"
+    check_eq "a script with a ${mode}: the cleanup after finish_check ran" "cleanup ran" "$(cat "${run}/standin-marker" 2>/dev/null || true)"
+    case "${mode}" in
+        failed-check) check "a failed check shows its output under the FAIL line" bash -c 'grep -q "why-it-failed" <<<"$1"' _ "${standin_out}" ;;
+        early-end) check "an early end prints the counts and why it ended" bash -c 'grep -q "RUN ENDED EARLY" <<<"$1" && grep -q "1 passed, 0 failed" <<<"$1"' _ "${standin_out}" ;;
+    esac
+done
 check_eq "the tag of pg18 is on kingres-18" "${c18}" "$(tg rev-parse 'kingres-0.1.0-pg18^{commit}')"
 check_eq "the tag of pg19 is on kingres-19" "${c19}" "$(tg rev-parse 'kingres-0.1.0-pg19^{commit}')"
 check "the tags are annotated" bash -c "[ \"\$(git -c safe.directory='*' -C '${repo}' cat-file -t kingres-0.1.0-pg18)\" = tag ]"
@@ -625,6 +684,39 @@ KINGRES_REL_DOCKER="${stubs}/no-such-docker" release "${good_args[@]}" --out "${
 check_eq "the run without images exits 0" 0 "${rc}"
 check "without images the build gets no extension tree" bash -c "grep -q '^build ' '${KINGRES_TEST_LOG}' && ! grep -q 'prebuilt\|^extract' '${KINGRES_TEST_LOG}'"
 
+# ---- the source archives of the extensions are fetched before the first build ----------------------------------
+note "the source archives of the bundled extensions"
+tg tag -d "kingres-${version}-pg18" "kingres-${version}-pg19" >/dev/null 2>&1 || true
+rm -f "${KINGRES_TEST_LOG}"
+KINGRES_REL_DOCKER="${stubs}/no-such-docker" release "${good_args[@]}" --out "${run}/o-fetch" --revision 5 --skip-images --skip-rpm --date 2026-11-30
+check_eq "the run that fetches the sources exits 0" 0 "${rc}"
+check "the first thing in the log is a fetch, for PostgreSQL 18 and then 19, before any build" bash -c "[ \"\$(grep -c '^fetch' '${KINGRES_TEST_LOG}')\" = 2 ] && [ \"\$(head -1 '${KINGRES_TEST_LOG}' | cut -c1-5)\" = fetch ] && [ \"\$(grep -n '^fetch' '${KINGRES_TEST_LOG}' | tail -1 | cut -d: -f1)\" -lt \"\$(grep -n '^build ' '${KINGRES_TEST_LOG}' | head -1 | cut -d: -f1)\" ]"
+check "each fetch names the extension folder of the commit and the major" bash -c "grep -q -- '--major 18' '${KINGRES_TEST_LOG}' && grep -q -- '--major 19' '${KINGRES_TEST_LOG}' && grep -q -- '--ext-root .*/kingres/extensions' '${KINGRES_TEST_LOG}'"
+rm -f "${KINGRES_TEST_LOG}"
+tg tag -d "kingres-${version}-pg18" "kingres-${version}-pg19" >/dev/null 2>&1 || true
+KINGRES_TEST_FETCH_FAIL=1 KINGRES_REL_DOCKER="${stubs}/no-such-docker" release "${good_args[@]}" --out "${run}/o-fetch2" --revision 6 --skip-images --skip-rpm --date 2026-11-30
+if [ "${rc}" -ne 0 ] && has "could not be fetched" && has "offline"; then pass "refused: an archive cannot be fetched (the message of the fetch is shown)"; else fail "fetch failure: rc ${rc}"; fi
+check "nothing was built after the failed fetch" bash -c "! grep -q '^build \|^deb\|^image' '${KINGRES_TEST_LOG}'"
+check "no tag was made after the failed fetch" no_tags
+rm -f "${KINGRES_TEST_LOG}"; touch "${KINGRES_TEST_LOG}"
+KINGRES_TEST_FETCH_FAIL=1 release "${good_args[@]}" --out "${run}/o-fetch3" --dry-run
+check_eq "a dry run is not stopped by a failing fetch" 0 "${rc}"
+check "a dry run fetches nothing" bash -c "! grep -q '^fetch' '${KINGRES_TEST_LOG}'"
+tg tag -d "kingres-${version}-pg18" "kingres-${version}-pg19" >/dev/null 2>&1 || true
+
+# the switches of the discovery builds are refused by a release (a dry run runs every gate)
+note "environment switches that a release refuses"
+KINGRES_RPM_UNPINNED_BUILDER=1 release "${good_args[@]}" --out "${run}/o-env1" --dry-run
+if [ "${rc}" -ne 0 ] && has "KINGRES_RPM_UNPINNED_BUILDER is set in the environment"; then pass "refused: the RPM builder may not be unpinned"; else fail "unpinned RPM builder accepted: rc ${rc}"; fi
+KINGRES_RPM_UNPINNED_BUILDER=0 release "${good_args[@]}" --out "${run}/o-env1b" --dry-run
+if [ "${rc}" -ne 0 ] && has "KINGRES_RPM_UNPINNED_BUILDER is set in the environment"; then pass "refused: the variable is refused with any value"; else fail "KINGRES_RPM_UNPINNED_BUILDER=0 accepted: rc ${rc}"; fi
+KINGRES_EXT_FETCH=0 release "${good_args[@]}" --out "${run}/o-env2" --dry-run
+if [ "${rc}" -ne 0 ] && has "KINGRES_EXT_FETCH=0 is set in the environment"; then pass "refused: the docker build may not download the extension sources"; else fail "KINGRES_EXT_FETCH=0 accepted: rc ${rc}"; fi
+KINGRES_EXT_FETCH=1 release "${good_args[@]}" --out "${run}/o-env3" --dry-run
+check_eq "KINGRES_EXT_FETCH=1 is the default and is not refused" 0 "${rc}"
+release "${good_args[@]}" --out "${run}/o-env4" --dry-run
+check "the gates that pass say so" has "PASS  KINGRES_RPM_UNPINNED_BUILDER is not set"
+
 # ---- the platform rule of build.sh for the bundled extensions (skip-platform.sh) -----------------------------
 note "which platforms build the third-party extensions"
 skip="${pkg}/extensions/skip-platform.sh"
@@ -646,10 +738,10 @@ entries:
       - {major: 18, path: "$extdir/pgvector/vector.so", sha256: "bb", platform: "el9"}
       - {major: 19, path: "$extdir/pgvector/vector.so", sha256: "cc", platform: el9}
       - {major: 18, path: "$extdir/pgvector/vector.so", sha256: "dd", platform: "el10"}
-  - name: pgaudit
+  - name: pg_cron
     files:
-      - {major: 18, path: "$extdir/pgaudit/pgaudit.so", sha256: "ee", platform: el9}
-      - {major: 19, path: "$extdir/pgaudit/pgaudit.so", sha256: "ff", platform: "el9"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron.so", sha256: "ee", platform: el9}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron.so", sha256: "ff", platform: "el9"}
 REG
 check "a platform spelled with quotes is a set" "${ps}" has "${reg2}" el10
 check "a platform spelled without quotes is a set" "${ps}" has "${reg2}" el9
@@ -658,7 +750,7 @@ check "the unquoted spelling is a set for skip-platform.sh as well (builds the e
 miss="$("${ps}" missing "${reg2}" el9 18 || true)"
 check_eq "el9 PostgreSQL 18 lacks nothing" "" "${miss}"
 miss="$("${ps}" missing "${reg2}" el10 18 || true)"
-check_eq "el10 has a set of vector only: pgaudit is named as missing" "pgaudit" "${miss}"
+check_eq "el10 has a set of vector only: pg_cron is named as missing" "pg_cron" "${miss}"
 miss="$("${ps}" missing "${reg2}" el9 19 || true)"
 check_eq "el9 PostgreSQL 19 has both" "" "${miss}"
 summary

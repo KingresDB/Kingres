@@ -4,14 +4,14 @@
 #
 # kingres/packaging/extensions/test/check-bundled.sh
 #
-# Check the bundled third-party extensions (pgvector, pgaudit) of an installed tree, a Debian package or an image
+# Check the bundled third-party extensions (pgvector, pg_cron, pgaudit) of an installed tree, a Debian package or an image
 # against the registry (kingres/extensions/extensions.yaml):
 #   - every file that the registry lists for the major of the tree is below <prefix>/extensions/<project>/ as a regular file with
 #     the SHA-256 of the registry, and nothing else is there;
 #   - PostgreSQL finds each library, control file and script through a link to that file (lib/postgresql, share/postgresql/extension);
 #   - the licence notice, the licence text and the SBOM of each extension are in the documentation directory;
 #   - (a tree whose programs run, and an image) a throw-away server with the libraries preloaded creates each extension and uses it: a
-#     vector query that uses an HNSW index, an audit line of pgaudit.
+#     vector query that uses an HNSW index, a pg_cron job that runs, an audit line of pgaudit.
 #
 # Usage:
 #   check-bundled.sh --tree PREFIX [--registry FILE] [--doc DIR] [--no-smoke]
@@ -155,7 +155,9 @@ if [ "${smoke}" = 1 ]; then
 listen_addresses = ''
 port = ${port}
 unix_socket_directories = '${sd}'
-shared_preload_libraries = 'pg_stat_statements,pgaudit'
+shared_preload_libraries = 'pg_stat_statements,pgaudit,pg_cron'
+cron.use_background_workers = on
+cron.database_name = 'postgres'
 max_worker_processes = 24
 pgaudit.log = 'write, ddl'
 pgaudit.log_relation = on
@@ -163,19 +165,22 @@ log_destination = 'stderr'
 logging_collector = off
 log_line_prefix = '%m [%p] %a '
 EOF
-    "${prefix}/bin/pg_ctl" -D "${sd}/data" -l "${sd}/server.log" -w -t 60 start >/dev/null 2>&1 || { bad "the server starts with the two libraries preloaded"; tail -20 "${sd}/server.log"; finish; exit $?; }
-    ok "the server starts with pgaudit preloaded"
+    "${prefix}/bin/pg_ctl" -D "${sd}/data" -l "${sd}/server.log" -w -t 60 start >/dev/null 2>&1 || { bad "the server starts with the three libraries preloaded"; tail -20 "${sd}/server.log"; finish; exit $?; }
+    ok "the server starts with pgaudit and pg_cron preloaded"
     psqlc() { "${prefix}/bin/psql" -X -A -t -q -h "${sd}" -p "${port}" -U postgres -d postgres -v ON_ERROR_STOP=1 "$@"; }
-    check "pg_available_extensions lists vector and pgaudit" test "$(psqlc -c "SELECT count(*) FROM pg_available_extensions WHERE name IN ('vector','pgaudit')")" = 2
-    for e in vector pgaudit; do check "CREATE EXTENSION ${e}" psqlc -c "CREATE EXTENSION ${e}"; done
-    for e in vector pgaudit; do
+    check "pg_available_extensions lists vector, pg_cron and pgaudit" test "$(psqlc -c "SELECT count(*) FROM pg_available_extensions WHERE name IN ('vector','pg_cron','pgaudit')")" = 3
+    for e in vector pg_cron pgaudit; do check "CREATE EXTENSION ${e}" psqlc -c "CREATE EXTENSION ${e}"; done
+    for e in vector pg_cron pgaudit; do
         check "${e} is at the version of the registry ($(reg_default "${e}" "${major}"))" test "$(psqlc -c "SELECT extversion FROM pg_extension WHERE extname = '${e}'")" = "$(reg_default "${e}" "${major}")"
     done
     psqlc -c "CREATE TABLE public.v (id int PRIMARY KEY, e vector(3)); INSERT INTO public.v SELECT i, ('[' || i % 7 || ',' || i % 11 || ',' || i % 13 || ']')::vector FROM generate_series(1, 200) i; CREATE INDEX ON public.v USING hnsw (e vector_l2_ops)" >/dev/null 2>&1
     check "a vector query uses the HNSW index" test "$(psqlc -c "SET enable_seqscan = off; EXPLAIN (COSTS OFF) SELECT id FROM public.v ORDER BY e <-> '[3,4,5]' LIMIT 3" | grep -c 'Index Scan using v_e_idx')" = 1
-    psqlc -c "INSERT INTO public.v VALUES (1000, '[1,1,1]')" >/dev/null 2>&1
+    psqlc -c "CREATE TABLE public.j (n int); SELECT cron.schedule('t', '1 seconds', \$\$INSERT INTO public.j VALUES (1)\$\$)" >/dev/null 2>&1
+    n=0; for _ in $(seq 1 20); do n="$(psqlc -c 'SELECT count(*) FROM public.j')"; [ "${n}" -ge 1 ] && break; sleep 1; done
+    check "a pg_cron job runs" test "${n}" -ge 1
+    psqlc -c "CREATE TABLE public.k (n int); INSERT INTO public.k VALUES (2)" >/dev/null 2>&1
     sleep 1
-    check "pgaudit writes an audit line for a write" grep -q 'AUDIT: SESSION,[0-9]*,[0-9]*,WRITE,INSERT,TABLE,public.v,' "${sd}/server.log"
+    check "pgaudit writes an audit line for a write of this session (a table that the job does not write)" grep -q 'AUDIT: SESSION,[0-9]*,[0-9]*,WRITE,INSERT,TABLE,public.k,' "${sd}/server.log"
 fi
 
 finish

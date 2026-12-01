@@ -48,7 +48,7 @@ mkdir -p "${work}"
 run="$(mktemp -d "${work}/run.XXXXXX")"
 case "${run}" in "${work}"/run.*) ;; *) echo "unexpected directory ${run}" >&2; exit 2 ;; esac
 # shellcheck disable=SC2317  # run by the EXIT trap
-cleanup() { chmod -R u+w "${run}" 2>/dev/null || true; rm -rf "${run}"; }
+cleanup() { finish_check; chmod -R u+w "${run}" 2>/dev/null || true; rm -rf "${run}"; }
 trap cleanup EXIT
 
 version=0.1.0
