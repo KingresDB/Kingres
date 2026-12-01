@@ -7,6 +7,13 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-01 (branch p22-impl): phase 22, an open item from the runs on PostgreSQL 18
+
+### Open
+
+- `TestTheReadBackOfARemovalReadsEveryPrimary` (internal/standby) failed once on PostgreSQL 18 under the load of the gate (the instance did not start: `pg_ctl start: exit status 1`, after 6.6 seconds, with the default wait of 60 seconds, so the postmaster exited and did not start slowly), then passed three times alone and in a full run of the package with the server logs captured. The log of the failed start was not kept, the cause is unknown, and a port clash is the likely one: `pgtest.FreePort` only checks that a port is free at that moment (a listener on the wildcard address that it closes again) and the instance starts later, and two runs that share a range (the default 56000 to 56199, when no range is set) can hand out one port twice. The ranges of the gate (20000 to 27999 and 28000 to 31999, by the slice lock of `run-wsl-tests.sh`) are outside the default, and the runs of this phase used 57000 to 57199. The landing run is to rerun the test with the logs.
+
+---
 ## 2026-12-01 (branch p22-impl): phase 22, the writers of the managed settings
 
 ### What was done
