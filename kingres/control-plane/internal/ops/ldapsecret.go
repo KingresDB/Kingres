@@ -1201,3 +1201,28 @@ func unprocessable(detail string, errs ...problem.FieldError) *problem.Problem {
 	p.Errors = errs
 	return p
 }
+
+// SecretTupleDigest is the digest of the tuple of a write request, for the audit record (the tuple is where the password may be sent, not a secret).
+func (o *Ops) SecretTupleDigest(req api.LdapBindSecretWriteRequest, id string) string {
+	tp, err := tupleOf(id, req)
+	if err != nil {
+		return ""
+	}
+	c, err := tp.Canonical()
+	if err != nil {
+		return ""
+	}
+	return secretstore.TupleDigest(c)
+}
+
+// TaskGeneration reads the generation that a task of the stored bind password works on (the task input holds the reference and the generation, never the value).
+func TaskGeneration(t task.Task) int64 {
+	var p ldapSecretParams
+	if json.Unmarshal(t.Input, &p) != nil {
+		return 0
+	}
+	if p.Generation == 0 {
+		return p.Tombstone
+	}
+	return p.Generation
+}

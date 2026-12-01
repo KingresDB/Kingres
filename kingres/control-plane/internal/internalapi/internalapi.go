@@ -114,6 +114,14 @@ var Calls = map[string]Policy{
 	"POST /preload/instances": LeaderOnly,
 	// The package state of this server (phase 16): build options, optional packages, keytab, PAM service file, LDAP TLS setting; the leader reads every server.
 	"POST /host/facts": LeaderOnly,
+	// The sealed store of the stored LDAP bind password (phase 16, design 4.3a A.3): the leader stages, promotes and deletes on every server; any server reads the
+	// generations of another and fetches a slot from a holder (a server that joins or comes back brings itself up to date by generation). The body of a call that
+	// carries a slot holds the password and is never logged.
+	"POST /secret/state":   AnyPeer,
+	"POST /secret/fetch":   AnyPeer,
+	"POST /secret/install": LeaderOnly,
+	"POST /secret/promote": LeaderOnly,
+	"POST /secret/delete":  LeaderOnly,
 
 	// Certificate renewal: a server asks the manager leader, which holds the CA, for a
 	// new certificate for itself; the leader asks a server for a certificate
@@ -224,6 +232,7 @@ var handled = map[string]bool{
 	"POST /add-server": true, "GET /instance/status": true, "POST /instance/create": true, "POST /instance/start": true,
 	"POST /instance/stop": true, "POST /instance/remove": true, "POST /instance/trust": true, "POST /pki/install": true,
 	"POST /peers": true, "POST /globals/apply": true, "POST /node/finish": true, "POST /node/reset": true, "POST /apply": true, "POST /preload/instances": true, "POST /host/facts": true,
+	"POST /secret/state": true, "POST /secret/fetch": true, "POST /secret/install": true, "POST /secret/promote": true, "POST /secret/delete": true,
 	"POST /pki/renew": true, "GET /pki/csr": true,
 	"POST /pki/escrow/offer": true, "POST /pki/escrow/store": true, "POST /pki/escrow/drop": true,
 	"POST /heartbeat": true, "POST /lease/grant": true, "GET /lease/state": true, "POST /standby/plan": true,

@@ -210,6 +210,9 @@ func (o *Ops) PrepareReplaceNetworkAccess(ctx context.Context, actor, clientIP s
 	if err := o.refuseMissingMethods(ctx, req.Rules, cur.Rules); err != nil {
 		return nil, err
 	}
+	if err := o.checkLdapRules(ctx, req.Rules, cur.Rules); err != nil {
+		return nil, err
+	}
 	if cur.Revision != req.Revision {
 		return nil, problem.New(problem.OptimisticLockFail, fmt.Sprintf("The rules changed (revision %d); reload and try again.", cur.Revision))
 	}

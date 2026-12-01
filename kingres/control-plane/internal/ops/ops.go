@@ -164,6 +164,8 @@ type Ops struct {
 	secretMu              sync.Mutex
 	ldap                  ldapTLS
 	ldapGuardOverride     LdapGuard
+	refUsedOverride       func(ref string) bool
+	loginRolesOverride    func(ctx context.Context) ([]string, error)
 	secretRecordsOverride secretRecords
 	secretNodeOverride    func(server string) secretNode
 	secretMembersOverride func(ctx context.Context) []string
