@@ -693,3 +693,22 @@ func TestTheStepHookIsCalledBeforeEveryStep(t *testing.T) {
 		t.Errorf("hook calls:\n got %v\nwant %v", seen, want)
 	}
 }
+
+// A cancel that arrives while the step of the first install is still asking the helper for the state of its key (before anything is installed) ends the run there: the step does
+// not go on to mark the cluster mixed or to install, and the early steps are put back.
+func TestACancelDuringTheStatusReadOfTheFirstInstallEndsTheRunBeforeTheInstall(t *testing.T) {
+	f := newFake()
+	r := newRig(t, f, func(in *Input) { in.Servers = servers3()[:2] })
+	f.onStatus = func(Server) {
+		if err := r.eng.Cancel(r.ctx, r.task.ID); err != nil {
+			t.Error(err)
+		}
+	}
+	got := r.run()
+	if got.State != task.Failed || got.Error == nil || got.Error.Code != task.CodeCanceled {
+		t.Fatalf("%s %+v", got.State, got.Error)
+	}
+	if f.count("MarkMixed") != 0 || f.count("Install") != 0 {
+		t.Errorf("the run installed after the cancel: %v", f.calls())
+	}
+}

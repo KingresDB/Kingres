@@ -17,8 +17,10 @@ import (
 
 // fake is a Cluster that records every call and answers from tables the tests fill. It stands for the helpers and the instances of the servers.
 type fake struct {
-	mu  sync.Mutex
-	log []string
+	// onStatus is called once, at the first read of the state of an install key, before the answer (a test cancels the run there).
+	onStatus func(s Server)
+	mu       sync.Mutex
+	log      []string
 	// noInput counts the steps that were given a context without the input of the run.
 	noInput int
 
@@ -146,6 +148,10 @@ func (f *fake) SwitchRoutingOff(_ context.Context, in Input) error {
 }
 
 func (f *fake) InstallStatus(_ context.Context, s Server, key string) (string, error) {
+	if h := f.onStatus; h != nil {
+		f.onStatus = nil
+		h(s)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.log = append(f.log, "Status "+s.ID)

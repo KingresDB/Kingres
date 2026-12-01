@@ -230,6 +230,11 @@ func (r *run) install(ctx context.Context, env *task.Env, position int, s Server
 	case InstallInterrupted:
 		return task.Pause(fmt.Sprintf("the install on server %s was interrupted. Run `kingres-upgrade-helper recover` as root on that server, then resume the run.", s.ID))
 	}
+	// A cancel that came while the state of the key was being read (the call can take long) is taken here, before anything is installed or marked: the step is not one that a cancel
+	// interrupts, and an install that has not begun must not begin after the administrator cancelled the run.
+	if env.CancelRequested(ctx) && !strings.HasPrefix(env.Task.Mark, markCommittedPrefix) {
+		return &failure{code: task.CodeCanceled, msg: "the run was canceled before the install on server " + s.ID + " began"}
+	}
 	if err := r.leaderOrder(ctx, env, position, s); err != nil {
 		return err
 	}
