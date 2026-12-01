@@ -7,6 +7,26 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-01 (branch p22-impl): phase 22, the button of the restart card (design 9.3, 21)
+
+### What was done
+
+- The card "Archiving needs a restart of N instances" of the Overview tab has the button "Restart these instances now". It opens the existing dialog of the configuration (`RestartPendingDialog`, the operation `restartPendingInstances`, the task `config.restart`) for exactly the servers that the card names (`serverIds`), says first that a primary that restarts is downtime for its shard group, and keeps the button off until the downtime is acknowledged (the request carries `acknowledgeDowntime`). No new operation: the card of 9.3 starts the existing restart, as the design says. The page text and the test no longer say that nothing offers the restart; nothing takes it by itself.
+
+### Choices taken
+
+- The order of the restart is the one of the existing task (server by server, a standby before its primary where a setting needs it); the card lists the steps in the order the monitor computed (standbys first, then the primaries). The task does not take that order for `archive_mode` yet.
+
+### How it was verified
+
+- Web: `vue-tsc`, `eslint --max-warnings 0`, `prettier --check`, `backup-console-0-42` (25 tests; the test of the card now opens the dialog, reads the downtime note and sees the button off until the box is ticked).
+
+### Cluster tests owed (they wait for the gate)
+
+- The restart taken from the card on a cluster of two servers with a standby: `archive_mode` is `always` in every instance afterwards, the card goes away, the primary of each group is down only while it restarts, and a segment reaches the repository. Whether `config.restart` picks up an instance whose only pending change is `archive_mode` (it reads `pg_settings.pending_restart`) is to be checked there; if it does not, the next agent makes the task take the servers of the card.
+- The order standby-first for `archive_mode` (the card says it; the task follows its own rule).
+
+---
 ## 2026-12-01 (branch p22-impl): phase 22, an instance made after the switch-on gets the archive block from its first start (design 9.3)
 
 ### What was done

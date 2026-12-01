@@ -232,7 +232,8 @@ describe('the page, with the feature on', () => {
     expect(await axe(container)).toHaveNoViolations()
   })
 
-  it('a restart that archiving waits for is shown with its downtime and the other staged changes, and nothing offers to take it by itself', async () => {
+  it('a restart that archiving waits for is shown with its downtime and the other staged changes, and the button that takes it asks for the acknowledgement of the downtime first', async () => {
+    const user = userEvent.setup()
     setBackupRestartPending(true)
     await renderApp('/backup')
     const overview = within(await screen.findByTestId('backup-overview'))
@@ -241,7 +242,12 @@ describe('the page, with the feature on', () => {
     )
     expect(overview.getByTestId('archiving-downtime')).toHaveTextContent(/group 0 restarts/i)
     expect(overview.getByTestId('archiving-staged')).toHaveTextContent(/shared_buffers/)
-    expect(overview.queryByRole('button', { name: /restart/i })).toBeNull()
+    // nothing restarts by itself: the button opens the restart of the configuration, which needs the downtime to be acknowledged
+    await user.click(overview.getByTestId('restart-archiving'))
+    const dlg = await dialogOf(/restart pending instances/i)
+    expect(dlg.getByTestId('downtime-note')).toHaveTextContent(/downtime for its shard group/i)
+    const now = dlg.getByRole('button', { name: /restart now/i })
+    await waitFor(() => expect(now).toHaveAttribute('aria-disabled', 'true'))
   })
 
   it('the repositories tab lists the repository and adds one; a directory on the disk of the instances needs the acknowledgement', async () => {

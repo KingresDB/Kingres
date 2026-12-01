@@ -6,6 +6,7 @@
 import { computed, ref } from 'vue'
 import GateButton from '@/components/GateButton.vue'
 import DisableBackupDialog from '@/components/backup/DisableBackupDialog.vue'
+import RestartPendingDialog from '@/components/config/RestartPendingDialog.vue'
 import SafeName from '@/components/SafeName.vue'
 import TableWrap from '@/components/TableWrap.vue'
 import QueryBoundary from '@/components/QueryBoundary.vue'
@@ -17,6 +18,7 @@ type Overview = components['schemas']['BackupOverview']
 const props = defineProps<{ overview: Overview }>()
 const runs = useBackupRuns()
 const disabling = ref(false)
+const restarting = ref(false)
 const lastRuns = computed(() => runs.items.value.slice(0, 5))
 const card = computed(() => props.overview.archiving?.restart)
 const staged = computed(() => (card.value?.staged ?? []).filter((s) => s.name !== 'archive_mode'))
@@ -61,6 +63,19 @@ const staged = computed(() => (card.value?.staged ?? []).filter((s) => s.name !=
             {{ s.group }}, {{ s.role }}<span v-if="s.downtime">, downtime</span>
           </li>
         </ol>
+        <div class="row">
+          <GateButton
+            op="restartPendingInstances"
+            variant="danger"
+            data-testid="restart-archiving"
+            @click="restarting = true"
+            >Restart these instances now</GateButton
+          >
+          <span class="muted"
+            >The restart is the existing one of the configuration: you acknowledge the downtime
+            first, and it takes the staged changes listed below as well.</span
+          >
+        </div>
         <p v-if="staged.length" class="muted" data-testid="archiving-staged">
           The restart also applies other staged changes: {{ staged.map((s) => s.name).join(', ') }}.
         </p>
@@ -146,5 +161,10 @@ const staged = computed(() => (card.value?.staged ?? []).filter((s) => s.name !=
       >
     </section>
     <DisableBackupDialog v-if="disabling" @close="disabling = false" />
+    <RestartPendingDialog
+      v-if="restarting && card"
+      :server-ids="card.serverIds"
+      @close="restarting = false"
+    />
   </div>
 </template>
