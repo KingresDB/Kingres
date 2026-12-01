@@ -155,6 +155,12 @@ function close(): void {
           The primary of a group that has a ready standby is moved after a switchover of its group.
         </li>
         <li>
+          While a standby is stopped, its slot holds back the WAL of its primary. The move is
+          refused (<code>wal_move_slot_risk</code>) when the primary writes so much that the slot
+          could pass half of its limit, and it is rolled back before its point of no return when the
+          slot passes three quarters. Move the WAL when the primary is quiet.
+        </li>
+        <li>
           <strong>There is no way back into the data directory in this release.</strong> The old
           directory is kept until the instance has started on the new one.
         </li>

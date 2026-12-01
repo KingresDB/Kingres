@@ -11,6 +11,7 @@ import QueryBoundary from '../QueryBoundary.vue'
 import TableWrap from '../TableWrap.vue'
 import TaskActionDialog from '../TaskActionDialog.vue'
 import AppDialog from '../AppDialog.vue'
+import WarmupHugePagesCard from './WarmupHugePagesCard.vue'
 import WarmupWalCard from './WarmupWalCard.vue'
 import WarmupCalculatorDialog from './WarmupCalculatorDialog.vue'
 import { useServers } from '@/api/queries'
@@ -26,7 +27,7 @@ import type { components } from '@/api/schema'
 
 type Advice = components['schemas']['MemoryAdvice']
 
-const { part, overview } = useWarmupParts()
+const { part, overview, on } = useWarmupParts()
 const manual = part('manual')
 const advicePart = part('advice')
 const report = useWarmupQuery(warmupKeys.report, endpoints.getWarmupReport, manual)
@@ -201,6 +202,8 @@ const CANNOT: Record<string, string> = {
         </section>
       </QueryBoundary>
     </template>
+
+    <WarmupHugePagesCard v-if="on" />
 
     <section
       v-if="serverIds.length"

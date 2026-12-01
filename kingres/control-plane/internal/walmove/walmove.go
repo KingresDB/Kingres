@@ -316,6 +316,8 @@ func Run(ctx context.Context, p Paths, st *State, h Host, fault Fault) error {
 			if err := advance(p, st, Done); err != nil {
 				return err
 			}
+		default:
+			return fmt.Errorf("%w: the phase %q is not one of the move", ErrUnexpectedState, st.Phase)
 		}
 	}
 	if err := hit(fault, "before:remove-state"); err != nil {

@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A fake instance: a flag for the postmaster, the control file, and the settings that the move writes.
@@ -413,5 +414,43 @@ func TestACanceledRunStopsBeforeTheCopyAndTheStateStaysForTheRecovery(t *testing
 	}
 	if out, err := Recover(r.p, r.h, nil); err != nil || out != RolledBack || r.isLink() || r.contentOK() != nil {
 		t.Fatalf("recover: %s %v", out, err)
+	}
+}
+
+// The check at the top of every phase: a cancel that arrives while a phase that does not look at the context runs is seen before the next phase begins,
+// so the copy is not even started (no directory is made below the root).
+func TestACancelIsSeenBeforeTheNextPhaseBegins(t *testing.T) {
+	r := newRig(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	err := Run(ctx, r.p, &r.st, r.h, func(p string) error {
+		if p == "before:stopped" {
+			cancel()
+		}
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v", err)
+	}
+	if r.st.Phase != Copying {
+		t.Fatalf("the move went on to %s", r.st.Phase)
+	}
+	if exists(r.target + "/pg_wal") {
+		t.Error("the copy was started after the cancel")
+	}
+}
+
+// A state that is not there must not make a resume loop for ever: the move of an instance with no state file has nothing to run.
+func TestARunWithAnEmptyStateEndsAtOnce(t *testing.T) {
+	r := newRig(t)
+	st := State{}
+	done := make(chan error, 1)
+	go func() { done <- Run(context.Background(), r.p, &st, r.h, nil) }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("a run of a state with no phase must not succeed")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a run of a state with no phase loops")
 	}
 }

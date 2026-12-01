@@ -27,6 +27,47 @@ export interface WarmupState {
   loading: Record<string, string>
   /** A device is mounted at the WAL root (the mock answers the read of the WAL directory with it). */
   walMounted?: boolean
+  /** The time of the host report, set by the first refresh (null: none was read yet). */
+  hostReadAt?: string
+}
+
+/** The host report of the mock: the first server has huge pages reserved short of the need, the others have none reserved. */
+function hostServers(s: MockState): S['HostReport']['servers'] {
+  return s.servers.map((sv, i) => ({
+    serverId: sv.id,
+    reachable: true,
+    hugePages: {
+      hugePagesSetting: 'try',
+      status: i === 0 ? 'off' : 'unknown',
+      instances: [{ instanceId: 1, neededPages: 1030, plannedPages: null, plannedSource: 'none' }],
+      host: {
+        pageSizeKiB: 2048,
+        total: i === 0 ? 512 : 0,
+        free: i === 0 ? 512 : 0,
+        reserved: 0,
+        surplus: 0,
+      },
+      thp: { enabled: 'madvise', defrag: 'madvise' },
+      swappiness: 60,
+      overcommitMemory: 0,
+      overcommitRatio: 50,
+      recommendations: [
+        {
+          key: 'vm.nr_hugepages',
+          current: i === 0 ? '512' : '0',
+          recommended: '1031',
+          text: 'The instances of this server need 1031 huge pages (the pages of each instance plus one as slack).',
+        },
+        {
+          key: 'vm.swappiness',
+          current: '60',
+          recommended: '10',
+          text: 'A low value keeps the buffers of the database in memory; provisional until the measurements of the phase.',
+        },
+      ],
+      script: { present: true },
+    },
+  }))
 }
 
 function defaults(): Settings {
@@ -559,11 +600,18 @@ export function warmupHandlers(): Partial<Record<OperationId, Handler>> {
     },
     getHostReport: (c) => {
       need(c.s, null)
-      return ok({ generatedAt: null, servers: [] })
+      const w = warmupOf(c.s)
+      return ok(
+        w.hostReadAt
+          ? { generatedAt: w.hostReadAt, servers: hostServers(c.s) }
+          : { generatedAt: null, servers: [] },
+      )
     },
     refreshHostReport: (c) => {
       need(c.s, null)
-      return ok({ generatedAt: new Date().toISOString(), servers: [] })
+      const w = warmupOf(c.s)
+      w.hostReadAt = new Date().toISOString()
+      return ok({ generatedAt: w.hostReadAt, servers: hostServers(c.s) })
     },
     getWalDirectory: (c) => {
       const id = c.params.serverId ?? ''

@@ -78,3 +78,22 @@ describe('the settings marks', () => {
     expect(screen.getByTestId('server-overrides')).toBeInTheDocument()
   })
 })
+
+describe('the huge pages card', () => {
+  it('asks to read the hosts first, then shows the report and the command built from its number', async () => {
+    const user = userEvent.setup()
+    await renderApp('/warmup?tab=servers')
+    switchOn([])
+    expect(
+      await screen.findByText(/The hosts have not been read yet/, {}, { timeout: 30_000 }),
+    ).toBeInTheDocument()
+    await user.click(screen.getByTestId('hosts-refresh'))
+    const card = await screen.findAllByTestId('hp-status', {}, { timeout: 30_000 })
+    expect(card[0]).toHaveTextContent(/huge_pages = try: huge pages are not in use/)
+    const cmd = await screen.findAllByText(
+      '/usr/libexec/kingres/kingres-memory-host.sh reserve --pages 1031',
+    )
+    expect(cmd.length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/lost silently/)[0]).toBeInTheDocument()
+  })
+})
