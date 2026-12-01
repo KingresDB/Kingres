@@ -107,7 +107,8 @@ RUN retry() { n=0; until "$@"; do n=$((n + 1)); if [ "${n}" -ge 3 ]; then return
 RUN groupadd --gid 10001 kingres \
  && useradd --uid 10001 --gid kingres --home-dir /var/lib/kingres \
         --no-create-home --shell /usr/sbin/nologin kingres \
- && install -d -o kingres -g kingres -m 0750 /var/lib/kingres
+ && install -d -o kingres -g kingres -m 0750 /var/lib/kingres \
+ && install -d -o kingres -g kingres -m 0700 /var/lib/kingres/secrets
 
 COPY --from=build /work/stage/opt/kingres /opt/kingres
 # Licences: the text of the AGPL, the lists of the third-party modules and the

@@ -477,6 +477,7 @@ before the package is looked at.
 | `/usr/lib/systemd/system/kingres.service` | the one service of the node |
 | `/etc/kingres/kingresd.json` | settings (conffile, 0644): listen address, data directory, `pg-bin-dir`, `socket-dir`, `pg-port`, `pg-listen`, log settings |
 | `/etc/kingres/kingresd.env` | environment and secrets such as `KINGRES_METRICS_TOKEN`, TLS file names (conffile, 0600 root) |
+| `/var/lib/kingres/secrets` | the sealed store of the secrets that `kingresd` hands to a server process (the bind password of an LDAP rule, phase 16): mode 0700, owner `kingres`, made empty by the package, outside every instance directory so that no base backup or standby copy carries it; a backup of the data directory by hand must leave it out or protect it as the access files (the key `store.key` and the sealed files stay together or not at all) |
 | `/var/lib/kingres` | the node's state (0750 `kingres:kingres`, created by `postinst`, not shipped): `node-state.json`, `setup-token` (0600, only while uninitialized), `audit.jsonl`, `pki/` (cluster CA `ca.key` 0600 and certificates, 0700), `service-credentials` (0600), `instances/1/pgdata` (the database, 0700) |
 | `/var/lib/kingres/instances/1/pgdata/log/` | PostgreSQL server log (weekday-rotated `postgresql-Mon.log`...); the manager's log is in the journal: `journalctl -u kingres` |
 | `/run/kingres/1` | the instance's Unix socket (`/run/kingres` is created by the unit, 0750; the directory of each instance by `kingresd`, 0700) |

@@ -244,6 +244,9 @@ exit 0
 # setup token, the certificate authority key and the databases.  The directory is
 # listed so that rpm makes it with the right owner and label; what is inside is not.
 %dir %attr(0750,kingres,kingres) /var/lib/kingres
+# The sealed store of the secrets that kingresd hands to a server process (phase 16): owner only, outside every instance directory and every backup of the data.
+# Only the directory is listed; the key and the sealed files are made by kingresd and are never owned or verified by the package.
+%dir %attr(0700,kingres,kingres) /var/lib/kingres/secrets
 %dir /usr/share/doc/kingres
 %license /usr/share/doc/kingres/AGPL-3.0.txt
 %license /usr/share/doc/kingres/copyright

@@ -32,6 +32,7 @@
 #   /usr/share/doc/kingres/...           copyright, AGPL-3.0.txt (the licence text),
 #                                        changelog, README.Debian, dependency lists
 #   /var/lib/kingres                     created by the postinst, not shipped
+#   /var/lib/kingres/secrets             the sealed store of the secrets (0700, kingres): made by the postinst, empty, never shipped
 
 set -euo pipefail
 

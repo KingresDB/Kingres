@@ -274,6 +274,8 @@ export const ALERT_KIND_LABEL: Record<AlertKind, string> = {
   kerberosKeytabMissing: 'A server has no usable Kerberos keytab',
   ldapBindSecretStale: 'A server holds an old LDAP bind password',
   ldapTlsUnverified: 'LDAP over TLS does not verify the directory certificate',
+  ldapBindPasswordChangeDue: 'Change the password of the LDAP service account in the directory',
+  ldapRoleNameUnsafe: 'A role name could change an LDAP request',
 }
 
 /** The label of an alert kind; a kind from a newer server is shown as sent (through SafeName). */
@@ -335,6 +337,9 @@ export const TASK_KIND_LABEL: Record<TaskKind, string> = {
   'extension.remove': 'Remove an extension from a database',
   'preload.update': 'Change the preload libraries of the cluster',
   'preload.check': 'Check the preload libraries on every server',
+  'ldapSecret.stage': 'Store a new LDAP bind password on every server',
+  'ldapSecret.activate': 'Use the new LDAP bind password on every server',
+  'ldapSecret.delete': 'Delete a stored LDAP bind password',
 }
 
 /**
@@ -541,6 +546,10 @@ export const AUDIT_ACTION_LABEL: Record<AuditAction, string> = {
   'language.untrusted.enable': 'Switch on an untrusted language',
   'language.untrusted.disable': 'Switch off an untrusted language',
   'package.set.changed': 'The packages of a server changed',
+  setLdapBindSecret: 'Stored a new LDAP bind password (staged)',
+  activateLdapBindSecret: 'Activated a stored LDAP bind password',
+  deleteLdapBindSecret: 'Deleted a stored LDAP bind password',
+  confirmLdapBindPasswordChanged: 'Confirmed that the directory password was changed',
 }
 
 /** The words for an audit action; an action from a newer server is shown as sent. */

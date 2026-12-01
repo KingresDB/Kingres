@@ -152,6 +152,7 @@ export const keys = {
   timeZones: ['config', 'timeZones'] as const,
   extensionCatalog: ['extensions', 'catalog'] as const,
   serverPackages: ['servers', 'packages'] as const,
+  ldapSecrets: ['ldapBindSecrets'] as const,
   extensionPackages: ['extensions', 'packages'] as const,
   extensionCatalogue: (name: string) => ['extensions', 'catalogue', name] as const,
   featureSet: (name: string) => ['extensions', 'features', name] as const,
