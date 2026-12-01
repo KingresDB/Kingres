@@ -51,6 +51,9 @@ type State struct {
 	DeadlineSeconds int          `json:"deadlineSeconds,omitempty"`
 	// Abandoned is set by the abandon of the archive (design 9.5): only then does the state off drop segments and answer success for them.
 	Abandoned bool `json:"abandoned,omitempty"`
+	// SummariesOff is set by the local exit for a summarizer that holds WAL back (design 9.5, exit 2a): the monitor then leaves summarize_wal off in the primary,
+	// whatever its role says, until the next full backup (or a new switch-on) clears it.
+	SummariesOff bool `json:"summariesOff,omitempty"`
 	// Dropped counts the segments an off state let go and DroppedNames keeps the last 64, so that an off set by mistake shows as a counter that grows.
 	Dropped      int      `json:"dropped,omitempty"`
 	DroppedNames []string `json:"droppedNames,omitempty"`
