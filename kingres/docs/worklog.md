@@ -33,6 +33,12 @@ The numbers are still the placeholders (contract 0.40.0, migration 0920, KX012).
 8. **The below-target clock of the alert is in the memory of the leader**: a change of the leader restarts the clock of `alerts.belowTargetMinutes`, which only delays an alert.
 9. **A paused run does not keep the keeper away** (it does not work); its resume preempts the keeper.
 
+### How it was verified
+- Unit (host): `Backoff`, the hysteresis, the allowance, `IsDue` (17 cases, one condition at a time), the floor of the readings; `go vet` of `warmup`, `wire` and `kingresd`.
+- PostgreSQL-backed (private copies, own port range, one binary at a time per major), on 18.7 and on 19: `internal/warmup` 9 new tests of the engine (the first pass with its rows and audit events, hysteresis and the re-warm charge, the allowance spent, a run on the instance (O6, the three states of a run), the preempt of a running pass, failures with the back-off and the alert, unreachable and over budget, events and the switches of events, the alert warmTableBelowTarget and its end); `internal/warmup/local` 2 new tests (the probe, the loss trigger with a real eviction and a real read); `internal/ops` 1 new test (a run names its instances to the keeper).
+- Whole packages after the change: `internal/warmup` 58 passed and 1 skipped on each major (the skip is the test of the task kinds, which needs the contract file in its working directory); `internal/warmup/local` 27 passed on each; `internal/ops` the 40 tests of Warm-up, runs and the partition tests that share the names, 40 passed on each.
+- Mutants, all killed: the hysteresis band dropped, the back-off without doubling, the delay applied to every event, a run on the instance ignored by the due decision, the re-warm allowance ignored by the due decision (all unit); the give-way function without the run check (the O6 test fails on 18); the re-warm check of the pass dropped (the allowance test fails on 18).
+
 ### Not built of step 9
 - The relation-level plan of choice 1; the series `kingres_warmup_buffercache_read_seconds`, `_buffercache_temp_bytes`, `_sessions` and `_runs_total`; the `resident_ratio` into the ring of the monitor (the page reads `warm_observed`).
 - Tests of the keeper against the real `kingresd` wiring with several servers (cluster tests are not run in this wave).
