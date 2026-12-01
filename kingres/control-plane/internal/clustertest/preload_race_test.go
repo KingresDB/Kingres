@@ -33,6 +33,39 @@ func settledTask(t *testing.T, n *clustertest.Node, id any, d time.Duration) map
 			}
 		}
 		if time.Now().After(deadline) {
+			sc := n.ServicePG("kingres_system")
+			if rows, err := sc.Query(context.Background(), `SELECT standby_id, group_id, server_id, instance_id, coalesce(port, 0), state FROM kingres_cp.standby ORDER BY standby_id`); err == nil {
+				for rows.Next() {
+					var a, b, d, e int
+					var s1, s2 string
+					_ = rows.Scan(&a, &b, &s1, &d, &e, &s2)
+					t.Logf("standby record %d: group %d server %s instance %d port %d state %s", a, b, s1, d, e, s2)
+				}
+				rows.Close()
+			}
+			if rows, err := sc.Query(context.Background(), `SELECT id, kind, state, lease_holder, lease_epoch, (lease_expires_at - clock_timestamp())::text FROM kingres_cp.task WHERE state IN ('running', 'pending', 'paused') OR id > (SELECT max(id) - 5 FROM kingres_cp.task) ORDER BY id`); err == nil {
+				for rows.Next() {
+					var a, ep int64
+					var k, s string
+					var h, ex *string
+					_ = rows.Scan(&a, &k, &s, &h, &ep, &ex)
+					t.Logf("task %d %s %s holder %v epoch %d lease in %v", a, k, s, h, ep, ex)
+				}
+				rows.Close()
+			}
+			var keep []string
+			for _, l := range strings.Split(n.Log(), "\n") {
+				if strings.Contains(l, `"msg":"request"`) || strings.Contains(l, "internal exec") {
+					continue
+				}
+				if strings.Contains(l, "standby") || strings.Contains(l, "task") || strings.Contains(l, "lease") || strings.Contains(l, "scheduler") || strings.Contains(l, "ERROR") {
+					keep = append(keep, l)
+				}
+			}
+			if len(keep) > 70 {
+				keep = keep[len(keep)-70:]
+			}
+			t.Logf("log of the leader (standby, task, lease lines):\n%s", strings.Join(keep, "\n"))
 			t.Fatalf("task %v did not settle within %s: %v", id, d, body)
 		}
 		time.Sleep(2 * time.Second)
@@ -387,8 +420,8 @@ func TestPreloadWaitingForACopyDoesNotKeepTheEngineFromMakingIt(t *testing.T) {
 		return epoch > epoch0
 	})
 	lg("the leases lapsed and the preload change was claimed again")
-	// The change ends in about 2.5 minutes (the copy, the restarts); a read back that holds the loop ends only when something else frees it, after about 6.
-	task := settledTask(t, leader, id, 4*time.Minute)
+	// The change ends in 2.5 to 4 minutes (the copy, the restarts); a read back that holds the loop ended after about 6 minutes in the one run that was made of it.
+	task := settledTask(t, leader, id, 5*time.Minute)
 	for _, n := range c.Nodes {
 		n.SetFaults(fault.Spec{})
 	}
