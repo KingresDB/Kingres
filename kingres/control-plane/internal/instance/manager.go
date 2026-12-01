@@ -501,6 +501,12 @@ func (m *Manager) stop(ctx context.Context, id int) error {
 // The lock of the instance is held for the whole of it, so another start, stop or restart of this instance waits behind a long shutdown (its own caller's
 // context ends that wait); the operator's restart task stays "running" for as long as the shutdown takes.
 func (m *Manager) Restart(ctx context.Context, id int) error {
+	return m.restart(ctx, id, nil)
+}
+
+// restart is Restart with an optional step between the stop and the start (phase 20: the adoption of a staged memory change). The step may return a
+// function that is called with the error of a failed start: when it returns nil the instance is started once more with what the function restored.
+func (m *Manager) restart(ctx context.Context, id int, before func() (func(error) error, error)) error {
 	unlock, err := m.lifecycle(ctx, id)
 	if err != nil {
 		return err
@@ -532,7 +538,23 @@ func (m *Manager) Restart(ctx context.Context, id int) error {
 		startCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), m.startTO+30*time.Second)
 		defer cancel()
 	}
+	var undo func(error) error
+	if before != nil && stopErr == nil {
+		var berr error
+		if undo, berr = before(); berr != nil {
+			return berr
+		}
+	}
 	if serr := m.start(startCtx, id); serr != nil {
+		if undo != nil {
+			if uerr := undo(serr); uerr != nil {
+				return errors.Join(serr, uerr)
+			}
+			if serr2 := m.start(startCtx, id); serr2 != nil {
+				return errors.Join(serr, serr2)
+			}
+			return ErrStagedRolledBack
+		}
 		return errors.Join(stopErr, serr)
 	}
 	return stopErr // nil for a stop that ended late; the stop error when the instance still runs unchanged
