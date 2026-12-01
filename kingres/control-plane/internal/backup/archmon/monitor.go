@@ -15,7 +15,9 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -38,10 +40,11 @@ const (
 	AlertSummarizerBehind   = "summarizerBehind"
 	AlertSummarizerCritical = "summarizerBehindCritical"
 	AlertSummarizerStandby  = "summarizerOnStandby"
+	AlertRestartPending     = "backupRestartPending"
 )
 
 // Kinds are the alert kinds a pass raises and clears.
-var Kinds = []string{AlertArchiveBehind, AlertArchiveBehindCrit, AlertArchiveFailing, AlertArchiveWalDiskLow, AlertArchiveStuck, AlertSummarizerBehind, AlertSummarizerCritical, AlertSummarizerStandby}
+var Kinds = []string{AlertArchiveBehind, AlertArchiveBehindCrit, AlertArchiveFailing, AlertArchiveWalDiskLow, AlertArchiveStuck, AlertSummarizerBehind, AlertSummarizerCritical, AlertSummarizerStandby, AlertRestartPending}
 
 // FailingCriticalPasses is how many passes in a row the archiver must have been failing for the alert archiveFailing to become critical.
 const FailingCriticalPasses = 3
@@ -67,10 +70,22 @@ type Action struct {
 	What string
 }
 
+// RestartItem is the pending restart of one instance.
+type RestartItem struct {
+	Instance int
+	Group    int32
+	Role     string
+	// ArchivePending is true while archive_mode waits for the restart; Pending lists every setting that waits.
+	ArchivePending bool
+	Pending        []string
+}
+
 // Report is the result of one pass.
 type Report struct {
 	Findings []Finding
 	Actions  []Action
+	// Restarts says, for every running instance, what waits for its restart (design 9.3): the restart card is built from them.
+	Restarts []RestartItem
 	// Unread lists the instances whose state could not be read in this pass: their alerts are left as they are.
 	Unread []int
 	// Errors are the problems of the pass that did not stop it.
@@ -234,6 +249,13 @@ func (mo *Monitor) instance(ctx context.Context, cfg settings.Settings, id int, 
 	}
 	if !running {
 		return
+	}
+
+	archivePending := slices.Contains(rd.PendingRestart, "archive_mode")
+	rep.Restarts = append(rep.Restarts, RestartItem{Instance: id, Group: role.Group, Role: role.Role, ArchivePending: archivePending, Pending: rd.PendingRestart})
+	if archivePending {
+		rep.Findings = append(rep.Findings, Finding{AlertRestartPending, "info", subj,
+			fmt.Sprintf("Archiving of instance %d on server %s waits for a restart of the instance (archive_mode is read at a restart); the restart also takes: %s. Nothing restarts by itself.", id, mo.Host, otherNames(rd.PendingRestart))})
 	}
 
 	dataDir, derr := mo.Instances.DataDir(id)
@@ -445,4 +467,18 @@ func (mo *Monitor) publish(ctx context.Context, rep Report) error {
 		}
 	}
 	return first
+}
+
+// otherNames lists the settings that wait for a restart besides archive_mode, for the text of the alert and of the card.
+func otherNames(pending []string) string {
+	var o []string
+	for _, n := range pending {
+		if n != "archive_mode" {
+			o = append(o, n)
+		}
+	}
+	if len(o) == 0 {
+		return "no other staged change"
+	}
+	return strings.Join(o, ", ")
 }

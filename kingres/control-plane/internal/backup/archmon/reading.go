@@ -50,6 +50,9 @@ type Reading struct {
 	Archiver     ArchiverStat
 	// Summarizer is nil on an instance that is not a primary or has the summarizer off.
 	Summarizer *SummarizerStat
+	// PendingRestart are the settings that wait for a restart of the instance (pg_settings.pending_restart), sorted: archive_mode is among them from the switch-on
+	// until the restart that an administrator takes (design 9.3).
+	PendingRestart []string
 }
 
 // Reader reads one running instance. It returns ErrNotRunning for an instance that is down.
@@ -74,6 +77,8 @@ const readSQL = `SELECT current_setting('summarize_wal') = 'on', current_setting
 	COALESCE(last_archived_wal, ''), last_archived_time, COALESCE(last_failed_wal, ''), last_failed_time, failed_count
 	FROM pg_stat_archiver`
 
+const pendingSQL = `SELECT COALESCE(array_agg(name::text ORDER BY name), ARRAY[]::text[]) FROM pg_settings WHERE pending_restart`
+
 const summarizerSQL = `SELECT summarizer_pid IS NOT NULL, COALESCE((pg_current_wal_flush_lsn() - summarized_lsn)::bigint, 0) FROM pg_get_wal_summarizer_state()`
 
 // Read implements Reader.
@@ -87,6 +92,9 @@ func (r *PGReader) Read(ctx context.Context, id int, primary bool) (Reading, err
 	a := &rd.Archiver
 	if err := q.QueryRow(ctx, readSQL).Scan(&rd.SummarizeOn, &rd.ArchiveMode, &rd.SegmentBytes, &a.LastArchivedWAL, &a.LastArchivedTime, &a.LastFailedWAL, &a.LastFailedTime, &a.FailedCount); err != nil {
 		return Reading{}, fmt.Errorf("reading the archiver of instance %d: %w", id, err)
+	}
+	if err := q.QueryRow(ctx, pendingSQL).Scan(&rd.PendingRestart); err != nil {
+		return Reading{}, fmt.Errorf("reading the pending restart of instance %d: %w", id, err)
 	}
 	if primary && rd.SummarizeOn {
 		var s SummarizerStat

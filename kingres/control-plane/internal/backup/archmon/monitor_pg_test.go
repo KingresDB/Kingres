@@ -111,8 +111,10 @@ func TestTheMonitorAndTheAbandonOnARealInstance(t *testing.T) {
 		}
 		return string(b)
 	}
-	if rep := run(); len(rep.Actions) != 0 || len(rep.Findings) != 0 {
-		t.Fatalf("a primary with the summarizer on: %+v", rep)
+	rep0 := run()
+	if len(rep0.Actions) != 0 || len(rep0.Findings) != 1 || rep0.Findings[0].Kind != archmon.AlertRestartPending || rep0.Findings[0].Severity != "info" ||
+		len(rep0.Restarts) != 1 || !rep0.Restarts[0].ArchivePending || rep0.Restarts[0].Role != instance.RolePrimary {
+		t.Fatalf("a primary with the summarizer on, archive_mode waiting for its restart: %+v", rep0)
 	}
 
 	// a demotion: the role file says standby; the monitor writes the file, reloads, and the summarizer stops
@@ -120,14 +122,14 @@ func TestTheMonitorAndTheAbandonOnARealInstance(t *testing.T) {
 		t.Fatal(err)
 	}
 	rep := run()
-	if len(rep.Actions) != 1 || rep.Actions[0].What != "summarizer-off" || len(rep.Findings) != 1 || rep.Findings[0].Kind != archmon.AlertSummarizerStandby {
+	if len(rep.Actions) != 1 || rep.Actions[0].What != "summarizer-off" || len(rep.Findings) != 2 || rep.Findings[0].Kind != archmon.AlertSummarizerStandby {
 		t.Fatalf("%+v", rep)
 	}
 	if !strings.Contains(read(conf), "summarize_wal = 'off'") {
 		t.Fatalf("the managed file still has the summarizer on:\n%s", read(conf))
 	}
 	waitSetting(t, in, "summarize_wal", "off")
-	if rep := run(); len(rep.Actions) != 0 || len(rep.Findings) != 0 {
+	if rep := run(); len(rep.Actions) != 0 || len(rep.Findings) != 1 {
 		t.Fatalf("not stable after the flip: %+v", rep)
 	}
 
@@ -139,6 +141,15 @@ func TestTheMonitorAndTheAbandonOnARealInstance(t *testing.T) {
 		t.Fatalf("%+v", rep)
 	}
 	waitSetting(t, in, "summarize_wal", "on")
+
+	// the restart that an administrator takes ends the wait: the card has nothing to say and the alert is gone
+	if err := m.Restart(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	waitSetting(t, in, "summarize_wal", "on")
+	if rep := run(); len(rep.Findings) != 0 || len(rep.Restarts) != 1 || rep.Restarts[0].ArchivePending || len(rep.Restarts[0].Pending) != 0 {
+		t.Fatalf("after the restart: %+v", rep)
+	}
 
 	// the local abandon (no system database): the typed confirmation, the journal before the files, the reload over the socket
 	req := abandon.Request{Instance: 1, Confirm: "1 abandon", Reason: "a test of the exit", Actor: "tester"}

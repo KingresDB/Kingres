@@ -279,6 +279,7 @@ export const ALERT_KIND_LABEL: Record<AlertKind, string> = {
   summarizerOnStandby: 'The WAL summarizer was on in a standby and was switched off',
   summarizerStopped: 'The WAL summaries were switched off: the next backup is a full one',
   archiveAbandoned: 'The archive was abandoned: a new full backup is required',
+  backupRestartPending: 'Archiving waits for a restart of an instance',
 }
 
 /** The label of an alert kind; a kind from a newer server is shown as sent (through SafeName). */

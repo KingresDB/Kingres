@@ -479,3 +479,32 @@ func TestTheAutomaticExit(t *testing.T) {
 		}
 	})
 }
+
+// Design 9.3: archive_mode waits for a restart, the monitor says so (an info alert, never an action) and the card reads the same facts; a restart that is not the archive's
+// raises nothing, and the alert goes when the restart has been taken.
+func TestTheRestartTheArchiveWaitsFor(t *testing.T) {
+	f := newFake(t)
+	f.add(1, instance.RolePrimary, true, archive.StateActive, 0)
+	f.read[1] = archmon.Reading{SummarizeOn: true, SegmentBytes: seg, PendingRestart: []string{"archive_mode", "shared_buffers"}}
+	pc := 10
+	m := f.monitor(&pc, settings.Defaults())
+	rep := pass(t, m)
+	if !has(rep, archmon.AlertRestartPending) || len(rep.Actions) != 0 || f.reloads[1] != 0 {
+		t.Fatalf("%+v", rep)
+	}
+	if len(rep.Restarts) != 1 || !rep.Restarts[0].ArchivePending || len(rep.Restarts[0].Pending) != 2 {
+		t.Fatalf("%+v", rep.Restarts)
+	}
+	if f.open[partsched.OpenAlert{Kind: archmon.AlertRestartPending, Subject: "server:s1|aspect:instance:1"}] != "info" {
+		t.Fatalf("%v", f.open)
+	}
+	if alarm, err := os.Stat(archmon.AlarmPath(f.dir)); err == nil {
+		t.Fatalf("an info alert wrote the alarm file: %v", alarm)
+	}
+	// another setting waits, not the archive's: no alert
+	f.read[1] = archmon.Reading{SummarizeOn: true, SegmentBytes: seg, PendingRestart: []string{"shared_buffers"}}
+	rep = pass(t, m)
+	if has(rep, archmon.AlertRestartPending) || rep.Restarts[0].ArchivePending || len(f.open) != 0 {
+		t.Fatalf("%+v %v", rep, f.open)
+	}
+}
