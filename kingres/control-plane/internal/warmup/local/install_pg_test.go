@@ -126,3 +126,54 @@ func TestInstallRefusesAnUntrustedInstallationAndUsesATrustedOne(t *testing.T) {
 		t.Error("an unknown phase was accepted")
 	}
 }
+
+// (b) An existing trusted installation is used as it is, and the report says whether PUBLIC may still execute its functions; the one-click revoke
+// takes EXECUTE from PUBLIC on the three functions, only when it is asked for, and only on a trusted installation; doing it again changes nothing.
+func TestInstallReportsAndRevokesPublicExecuteOfAnExistingInstallation(t *testing.T) {
+	s, fi := installServer(t)
+	ctx := context.Background()
+	c := fi.in.Connect(t, "shop")
+	exec(t, c, "CREATE SCHEMA kingres_warmup")
+	exec(t, c, "CREATE EXTENSION pg_prewarm SCHEMA kingres_warmup") // made by hand: PostgreSQL leaves the functions to PUBLIC
+	const pub = `SELECT has_function_privilege('public', 'kingres_warmup.pg_prewarm(regclass, text, text, bigint, bigint)', 'EXECUTE')
+		OR has_function_privilege('public', 'kingres_warmup.autoprewarm_start_worker()', 'EXECUTE') OR has_function_privilege('public', 'kingres_warmup.autoprewarm_dump_now()', 'EXECUTE')`
+	if !has(t, fi, "shop", pub) {
+		t.Fatal("the setup: PUBLIC has no EXECUTE on a hand-made installation")
+	}
+	req := wire.WarmInstallRequest{Database: "shop", Phase: "check", TaskID: 5}
+	r := s.Install(ctx, req)
+	if r.Code != "" || len(r.Installed) != 1 || r.Installed[0].PublicExecute == nil || !*r.Installed[0].PublicExecute || r.Installed[0].CreatedBySwitch {
+		t.Fatalf("check: %+v", r)
+	}
+	req.Phase = "create"
+	if r = s.Install(ctx, req); r.Installed[0].PublicExecute == nil || !*r.Installed[0].PublicExecute || !has(t, fi, "shop", pub) {
+		t.Errorf("a create without the revoke changed the grants: %+v", r.Installed)
+	}
+	req.RevokePublic = true
+	r = s.Install(ctx, req)
+	if r.Code != "" || r.Installed[0].PublicExecute == nil || *r.Installed[0].PublicExecute || has(t, fi, "shop", pub) {
+		t.Fatalf("the revoke: %+v", r)
+	}
+	if r = s.Install(ctx, req); r.Code != "" || *r.Installed[0].PublicExecute {
+		t.Errorf("a second revoke: %+v", r)
+	}
+	// An untrusted installation is never touched: nothing is revoked from a schema that others may write.
+	exec(t, c, "DROP EXTENSION pg_prewarm")
+	exec(t, c, "DROP SCHEMA kingres_warmup")
+	exec(t, c, "CREATE EXTENSION pg_prewarm SCHEMA public")
+	exec(t, c, "CREATE ROLE tenant4")
+	exec(t, c, "GRANT CREATE ON SCHEMA public TO tenant4")
+	if r = s.Install(ctx, req); r.Code != "extension_untrusted" {
+		t.Errorf("untrusted with the revoke: %+v", r)
+	}
+	if !has(t, fi, "shop", `SELECT has_function_privilege('public', 'public.pg_prewarm(regclass, text, text, bigint, bigint)', 'EXECUTE')`) {
+		t.Error("the revoke touched an untrusted installation")
+	}
+	// What the switch itself creates is revoked from the start (publicExecute false).
+	s2, fi2 := installServer(t)
+	_ = fi2
+	r = s2.Install(ctx, wire.WarmInstallRequest{Database: "shop", Phase: "create", TaskID: 6})
+	if len(r.Installed) != 1 || r.Installed[0].PublicExecute == nil || *r.Installed[0].PublicExecute {
+		t.Errorf("a fresh install: %+v", r.Installed)
+	}
+}

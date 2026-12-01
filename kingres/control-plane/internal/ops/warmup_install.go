@@ -6,10 +6,12 @@ package ops
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
@@ -37,6 +39,8 @@ type warmupInstallInput struct {
 	Database string   `json:"database"`
 	Servers  []string `json:"servers"`
 	Actor    string   `json:"actor"`
+	// RevokePublic takes EXECUTE from PUBLIC on an existing trusted installation of pg_prewarm (the action of the page, audited with the switch).
+	RevokePublic bool `json:"revokePublic,omitempty"`
 }
 
 const (
@@ -67,7 +71,7 @@ func (o *Ops) warmInstall(ctx context.Context, server string, req wire.WarmInsta
 
 // PrepareWarmupInstall reads the switches (the part manual or keeper must be on, rule 1: nothing is created while off), checks the database and
 // writes the row of the database as installing. It returns the task input.
-func (o *Ops) PrepareWarmupInstall(ctx context.Context, actor, database string) (any, error) {
+func (o *Ops) PrepareWarmupInstall(ctx context.Context, actor, database string, revokePublic bool) (any, error) {
 	core := o.Warmup()
 	s, err := core.Reader.Read(ctx)
 	if err != nil {
@@ -87,7 +91,7 @@ func (o *Ops) PrepareWarmupInstall(ctx context.Context, actor, database string) 
 			}
 		}
 	}
-	in := warmupInstallInput{Database: database, Servers: o.preloadServers(ctx), Actor: actor}
+	in := warmupInstallInput{Database: database, Servers: o.preloadServers(ctx), Actor: actor, RevokePublic: revokePublic}
 	err = o.asService(ctx, sysdb.Database, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `INSERT INTO kingres_cp.warm_database (database_name, enabled, state, changed_by) VALUES ($1, false, 'installing', $2)
 			ON CONFLICT (database_name) DO UPDATE SET state = CASE WHEN kingres_cp.warm_database.enabled THEN kingres_cp.warm_database.state ELSE 'installing' END,
@@ -160,7 +164,7 @@ func (o *Ops) stepWarmInstall(ctx context.Context, env *task.Env, server, phase 
 	if err != nil {
 		return err
 	}
-	res, err := o.warmInstall(ctx, server, wire.WarmInstallRequest{Database: p.Database, Phase: phase, TaskID: env.Task.ID, ReadingDatabase: ReadingDatabase})
+	res, err := o.warmInstall(ctx, server, wire.WarmInstallRequest{Database: p.Database, Phase: phase, TaskID: env.Task.ID, ReadingDatabase: ReadingDatabase, RevokePublic: p.RevokePublic})
 	if err != nil {
 		return fmt.Errorf("server %s: %w", server, err)
 	}
@@ -170,10 +174,15 @@ func (o *Ops) stepWarmInstall(ctx context.Context, env *task.Env, server, phase 
 	if phase != "create" {
 		return nil
 	}
-	// What is there now is recorded at once, per server, so that the page and the undo know it.
+	// What this step made is in the audit log, one event per extension and instance; what is there now is recorded at once, per server.
+	for _, x := range res.Installed {
+		if x.CreatedBySwitch {
+			o.auditWarm(ctx, "warmupExtensionInstalled", env.Task, server, p.Database, x)
+		}
+	}
 	raw, _ := json.Marshal(installedRows(server, res.Installed))
 	return o.asService(ctx, sysdb.Database, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `UPDATE kingres_cp.warm_database SET installed = (SELECT COALESCE(jsonb_agg(e), '[]'::jsonb) FROM jsonb_array_elements(installed) e WHERE e ->> 'server' <> $2) || $3::jsonb, install_task_id = $4
+		_, err := tx.Exec(ctx, `UPDATE kingres_cp.warm_database SET installed = (SELECT COALESCE(jsonb_agg(e), '[]'::jsonb) FROM jsonb_array_elements(installed) e WHERE e ->> 'serverId' <> $2) || $3::jsonb, install_task_id = $4
 			WHERE database_name = $1`, p.Database, server, raw, env.Task.ID)
 		return err
 	})
@@ -182,7 +191,7 @@ func (o *Ops) stepWarmInstall(ctx context.Context, env *task.Env, server, phase 
 func installedRows(server string, in []wire.WarmInstalled) []map[string]any {
 	out := []map[string]any{}
 	for _, x := range in {
-		out = append(out, map[string]any{"server": server, "instance": x.InstanceID, "database": x.Database, "extension": x.Extension, "schema": x.Schema, "version": x.Version, "created": x.CreatedBySwitch})
+		out = append(out, map[string]any{"serverId": server, "instanceId": x.InstanceID, "database": x.Database, "extension": x.Extension, "schema": x.Schema, "version": x.Version, "createdBySwitch": x.CreatedBySwitch, "publicExecute": x.PublicExecute})
 	}
 	return out
 }
@@ -206,8 +215,14 @@ func (o *Ops) warmInstallUndo(ctx context.Context, t task.Task) {
 		return
 	}
 	for _, s := range p.Servers {
-		if _, err := o.warmInstall(ctx, s, wire.WarmInstallRequest{Database: p.Database, Phase: "undo", TaskID: t.ID}); err != nil && o.Log != nil {
+		res, err := o.warmInstall(ctx, s, wire.WarmInstallRequest{Database: p.Database, Phase: "undo", TaskID: t.ID})
+		if err != nil && o.Log != nil {
 			o.Log.Warn("warm-up: the undo of the install failed", "server", s, "error", err)
+		}
+		for _, x := range res.Installed {
+			if x.Removed {
+				o.auditWarm(ctx, "warmupExtensionRemoved", t, s, p.Database, x)
+			}
 		}
 	}
 	reason := "failed"
@@ -218,4 +233,41 @@ func (o *Ops) warmInstallUndo(ctx context.Context, t task.Task) {
 		_, err := tx.Exec(ctx, `UPDATE kingres_cp.warm_database SET state = CASE WHEN enabled THEN state ELSE 'failed' END, reason = $2, changed_at = now() WHERE database_name = $1`, p.Database, clip(reason))
 		return err
 	})
+}
+
+// auditWarm writes the event of an extension that the task created or that its undo dropped: one per extension and instance, with the database, the schema
+// and the instance (M12). The actor is the role that switched the database on; the source is system, as for the standby events.
+func (o *Ops) auditWarm(ctx context.Context, action string, t task.Task, server, database string, x wire.WarmInstalled) {
+	if o.Audit == nil {
+		return
+	}
+	id := t.ID
+	o.Audit(context.WithoutCancel(ctx), audit.Event{Actor: t.CreatedBy, Source: "system", Action: action, ResourceType: "database", ResourceID: database,
+		Outcome: audit.OutcomeSuccess, TaskID: &id,
+		Details: map[string]any{"server": server, "instance": x.InstanceID, "database": x.Database, "extension": x.Extension, "schema": x.Schema, "version": x.Version, "taskId": t.ID}})
+}
+
+// StartTaskHeld submits a task and claims it in one step that the poll loop of the engine cannot interleave with (SubmitHeld), and runs it in a goroutine
+// of its own (design section 9, point 1): a task of the phase never runs through the poll loop, which runs one claimed task to its end before it
+// claims the next. The record of the task and its claim are one step, so the task is never seen pending by a loop that would run its steps on its own.
+func (o *Ops) StartTaskHeld(ctx context.Context, kind, subjType, subjID string, input any, actor string) (task.Task, error) {
+	eng := o.Engine()
+	if eng == nil {
+		return task.Task{}, problem.New(problem.ServiceUnavailable, "The task engine is not running yet.").WithRetryAfter(5)
+	}
+	t, run, err := eng.SubmitHeld(ctx, kind, task.Subject{Type: subjType, ID: subjID}, input, actor)
+	if err != nil {
+		var x *task.ExcludedError
+		if errors.As(err, &x) {
+			return t, x.Problem()
+		}
+		return t, err
+	}
+	go func() {
+		bg := o.bg()
+		if err := run(bg, nil); err != nil && o.Log != nil {
+			o.Log.Warn("a held task ended with an error", "kind", kind, "task", t.ID, "error", err)
+		}
+	}()
+	return t, nil
 }

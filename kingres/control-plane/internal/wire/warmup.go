@@ -152,6 +152,8 @@ type WarmInstallRequest struct {
 	Phase           string `json:"phase"`
 	TaskID          int64  `json:"taskId"`
 	ReadingDatabase string `json:"readingDatabase,omitempty"`
+	// RevokePublic revokes EXECUTE from PUBLIC on the functions of an existing trusted installation of pg_prewarm (the one-click action of the page).
+	RevokePublic bool `json:"revokePublic,omitempty"`
 }
 
 // WarmInstalled is one extension on one instance.
@@ -162,6 +164,8 @@ type WarmInstalled struct {
 	Schema          string `json:"schema"`
 	Version         string `json:"version"`
 	CreatedBySwitch bool   `json:"createdBySwitch"`
+	// PublicExecute says whether PUBLIC still has EXECUTE on the functions of pg_prewarm (nil: not read, or not pg_prewarm).
+	PublicExecute *bool `json:"publicExecute,omitempty"`
 	// Removed is set by an undo for what it dropped.
 	Removed bool `json:"removed,omitempty"`
 }

@@ -78,7 +78,7 @@ func (s *Server) installOne(ctx context.Context, ref InstanceRef, req wire.WarmI
 			case "check":
 				return checkInstall(ctx, c, t.ext, t.db, ref.ID, out)
 			case "create":
-				return createInstall(ctx, c, t.ext, t.db, req.TaskID, ref.ID, out)
+				return createInstall(ctx, c, t.ext, t.db, req.TaskID, ref.ID, req.RevokePublic, out)
 			default:
 				return undoInstall(ctx, c, t.ext, t.db, req.TaskID, ref.ID, out)
 			}
@@ -112,7 +112,7 @@ func checkInstall(ctx context.Context, q Querier, ext, db string, id int, out *w
 		return rs[0].Err
 	}
 	if r.Present {
-		out.Installed = append(out.Installed, wire.WarmInstalled{InstanceID: id, Database: db, Extension: ext, Schema: r.Schema, Version: r.Version})
+		out.Installed = append(out.Installed, wire.WarmInstalled{InstanceID: id, Database: db, Extension: ext, Schema: r.Schema, Version: r.Version, PublicExecute: publicExecute(ctx, q, ext, r.Schema)})
 		return nil
 	}
 	ok, err := available(ctx, q, ext)
@@ -135,12 +135,17 @@ func checkInstall(ctx context.Context, q Querier, ext, db string, id int, out *w
 // createInstall makes the schema and the extension in one transaction of its own, with the pre-install check repeated inside it and a plain CREATE
 // SCHEMA (never IF NOT EXISTS), so that a schema made between the check and the create fails the step instead of being used. The schema carries the
 // mark of the task: a repeated create that finds its own mark succeeds without creating again.
-func createInstall(ctx context.Context, c Conn, ext, db string, taskID int64, id int, out *wire.WarmInstallResponse) error {
+func createInstall(ctx context.Context, c Conn, ext, db string, taskID int64, id int, revoke bool, out *wire.WarmInstallResponse) error {
 	if rs, err := extguard.VerifyAll(ctx, c, ext); err == nil && rs[0].Err == nil && rs[0].Info.Present {
 		var comment *string
 		_ = c.QueryRow(ctx, `SELECT pg_catalog.obj_description(n.oid, 'pg_namespace'::pg_catalog.name) FROM pg_catalog.pg_namespace n WHERE n.nspname = $1::pg_catalog.name`, rs[0].Info.Schema).Scan(&comment)
 		own := comment != nil && *comment == mark(taskID)
-		out.Installed = append(out.Installed, wire.WarmInstalled{InstanceID: id, Database: db, Extension: ext, Schema: rs[0].Info.Schema, Version: rs[0].Info.Version, CreatedBySwitch: own})
+		if revoke && ext == "pg_prewarm" {
+			if err := revokePublic(ctx, c, rs[0].Info.Schema); err != nil {
+				return err
+			}
+		}
+		out.Installed = append(out.Installed, wire.WarmInstalled{InstanceID: id, Database: db, Extension: ext, Schema: rs[0].Info.Schema, Version: rs[0].Info.Version, CreatedBySwitch: own, PublicExecute: publicExecute(ctx, c, ext, rs[0].Info.Schema)})
 		return nil
 	} else if err == nil && rs[0].Err != nil {
 		var ue *extguard.UntrustedError
@@ -194,7 +199,7 @@ func createInstall(ctx context.Context, c Conn, ext, db string, taskID int64, id
 	}
 	var ver string
 	_ = c.QueryRow(ctx, `SELECT extversion::pg_catalog.text FROM pg_catalog.pg_extension WHERE extname = $1::pg_catalog.name`, ext).Scan(&ver)
-	out.Installed = append(out.Installed, wire.WarmInstalled{InstanceID: id, Database: db, Extension: ext, Schema: SchemaName, Version: ver, CreatedBySwitch: true})
+	out.Installed = append(out.Installed, wire.WarmInstalled{InstanceID: id, Database: db, Extension: ext, Schema: SchemaName, Version: ver, CreatedBySwitch: true, PublicExecute: publicExecute(ctx, c, ext, SchemaName)})
 	return nil
 }
 
@@ -243,4 +248,52 @@ func beginTx(ctx context.Context, c Conn) (txConn, error) {
 		return b.Begin(ctx)
 	}
 	return nil, fmt.Errorf("the session cannot begin a transaction")
+}
+
+// prewarmFunctions are the functions of pg_prewarm that PostgreSQL leaves executable by PUBLIC: any role could read a whole table into the pool in one
+// call, start the autoprewarm leader or force a dump.
+var prewarmFunctions = []string{"pg_prewarm", "autoprewarm_start_worker", "autoprewarm_dump_now"}
+
+// publicExecute reads whether PUBLIC may still execute those functions in the schema of an installed pg_prewarm (nil for another extension, or when it
+// cannot be read).
+func publicExecute(ctx context.Context, q Querier, ext, schema string) *bool {
+	if ext != "pg_prewarm" {
+		return nil
+	}
+	var any *bool
+	err := q.QueryRow(ctx, `SELECT pg_catalog.bool_or(pg_catalog.has_function_privilege('public'::pg_catalog.name, p.oid, 'EXECUTE'::pg_catalog.text))
+FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+WHERE n.nspname = $1::pg_catalog.name AND p.proname = ANY ($2::pg_catalog.name[])`, schema, prewarmFunctions).Scan(&any)
+	if err != nil {
+		return nil
+	}
+	return any
+}
+
+// revokePublic is the action of the administrator on an existing trusted installation (the one-click revoke): EXECUTE is taken from PUBLIC on the
+// three functions. It changes nothing else of the installation, and doing it again changes nothing.
+func revokePublic(ctx context.Context, q Querier, schema string) error {
+	rows, err := q.Query(ctx, `SELECT p.oid::pg_catalog.regprocedure::pg_catalog.text FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+WHERE n.nspname = $1::pg_catalog.name AND p.proname = ANY ($2::pg_catalog.name[])`, schema, prewarmFunctions)
+	if err != nil {
+		return err
+	}
+	var sigs []string
+	for rows.Next() {
+		var sg string
+		if err := rows.Scan(&sg); err != nil {
+			rows.Close()
+			return err
+		}
+		sigs = append(sigs, sg)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(sigs) == 0 {
+		return nil
+	}
+	_, err = q.Exec(ctx, "REVOKE EXECUTE ON FUNCTION "+strings.Join(sigs, ", ")+" FROM PUBLIC")
+	return err
 }

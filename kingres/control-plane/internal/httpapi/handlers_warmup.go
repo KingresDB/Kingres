@@ -335,7 +335,8 @@ func (s *Server) setWarmupDatabase(c *call, w http.ResponseWriter, r *http.Reque
 		return p
 	}
 	var req struct {
-		Enabled *bool `json:"enabled"`
+		Enabled      *bool `json:"enabled"`
+		RevokePublic bool  `json:"revokePublic"`
 	}
 	if err := s.bodyClosed(w, r, &req); err != nil {
 		return err
@@ -355,15 +356,15 @@ func (s *Server) setWarmupDatabase(c *call, w http.ResponseWriter, r *http.Reque
 		s.writeJSON(w, r, http.StatusOK, d)
 		return nil
 	}
-	in, err := o.PrepareWarmupInstall(r.Context(), c.session.Username, name)
+	in, err := o.PrepareWarmupInstall(r.Context(), c.session.Username, name, req.RevokePublic)
 	if err != nil {
 		return err
 	}
-	t, err := o.StartTask(r.Context(), ops.KindWarmupInstall, "warmup", "database:"+name, in, c.session.Username)
+	t, err := o.StartTaskHeld(r.Context(), ops.KindWarmupInstall, "warmup", "database:"+name, in, c.session.Username)
 	if err != nil {
 		return s.taskProblem(r, err)
 	}
-	c.addDetails(map[string]any{"database": name, "enabled": true, "taskId": t.ID})
+	c.addDetails(map[string]any{"database": name, "enabled": true, "revokePublic": req.RevokePublic, "taskId": t.ID})
 	s.accepted(w, r, t)
 	return nil
 }

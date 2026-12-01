@@ -32,6 +32,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extregistry"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fault"
@@ -148,7 +149,10 @@ type Ops struct {
 	// maxWorkerProcessesOverride replaces the read of max_worker_processes of the local instance (tests of the worker-slot rule).
 	maxWorkerProcessesOverride func(context.Context) (int, error)
 	// WarmInstaller reaches the install of the extensions of Warm-up on a server (phase 20); nil: the task fails at its first step.
-	WarmInstaller             WarmupInstaller
+	WarmInstaller WarmupInstaller
+	// Audit records an audit event of a task that is not an operation of the REST API (warmupExtensionInstalled and warmupExtensionRemoved); nil records none.
+	// The leader wires the sink of the audit log here, as the membership and the standbys have it.
+	Audit                     func(ctx context.Context, ev audit.Event)
 	extSemOnce                sync.Once
 	extSem                    chan struct{}
 	extDatabaseExistsOverride func(context.Context, string) error
