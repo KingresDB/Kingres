@@ -77,6 +77,11 @@ type Worker struct {
 	// Restore runs the steps of the restore of an instance on this server; nil on a server that cannot.
 	Restore *restoreinst.Server
 
+	// Sequences reads and raises the sequences of the primary of a group that runs here (the restore of a cluster); Exit schedules the exit of this kingresd after the
+	// answer of the call that asked for it (the unit starts it again). Nil on a server that cannot.
+	Sequences SequenceHost
+	Exit      func()
+
 	// RemoteSwitch asks the server that runs the primary of a group to close its segment; it is what a backup of a standby whose primary is on another server uses.
 	RemoteSwitch func(ctx context.Context, server string, req SwitchRequest) error
 
@@ -328,6 +333,8 @@ func (w *Worker) handle(ctx context.Context, key string, body []byte) (any, erro
 		return w.handleCredentials(key, body)
 	case CallRestoreFence, CallRestoreStep:
 		return w.handleRestore(ctx, key, body)
+	case CallRestoreSequences, CallRestoreExit:
+		return w.handleRestoreCluster(ctx, key, body)
 	case CallControl:
 		var req ControlRequest
 		if err := strict(body, &req); err != nil {

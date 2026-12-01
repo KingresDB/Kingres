@@ -675,6 +675,9 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	}
 	if bkp != nil {
 		bkp.register(haCalls)
+		if members != nil {
+			bkp.wireCluster(svc, &foPeers{self: serverHost, calls: haCalls, client: members.Client}, serverHost)
+		}
 		haCalls.Register(archmon.CallReport, newArchiveReceiver(svc).HandleCall)
 		isLeader := func(ctx context.Context) bool { id, err := leaders.Get(ctx); return err == nil && id == serverHost }
 		bkp.startResumer(bgCtx, &wg, isLeader)

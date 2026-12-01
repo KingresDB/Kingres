@@ -48,6 +48,20 @@ type ClusterHooks interface {
 	FirstPoint(ctx context.Context) (string, error)
 }
 
+// ManagerRestarter is implemented by hooks that can ask every kingresd of the cluster to exit and be started again by the unit (design 13.2 step 10): the instances keep running,
+// and the leader that comes back takes the term of the ledger forward and reads the restored system database. The step is in two halves so that the executor, which exits last,
+// has written to its journal that the others were asked: RestartOthers asks every other server; RestartSelf exits this kingresd and does not return when it works.
+type ManagerRestarter interface {
+	RestartOthers(ctx context.Context) error
+	RestartSelf(ctx context.Context) error
+}
+
+// The journal entries of the restart of the managers (a step that is run again after the executor came back does not ask again).
+const (
+	stepOthersRestarted = "managers-others-restarted"
+	stepSelfRestarted   = "managers-self-restarted"
+)
+
 // RestoreClusterInput is the input of backup.restore.cluster.
 type RestoreClusterInput struct {
 	RestoreID    int64            `json:"restoreId"`
@@ -425,6 +439,32 @@ func (t *Tasks) rcClaim(ctx context.Context, env *task.Env) error {
 	}
 	if err := r.hooks.Claim(ctx, mapGroup, prim[mapGroup]); err != nil {
 		return fmt.Errorf("claiming the map group in the catalogue: %w", err)
+	}
+	if mr, ok := r.hooks.(ManagerRestarter); ok {
+		if !r.j.Done(stepOthersRestarted) {
+			if err := mr.RestartOthers(ctx); err != nil {
+				return fmt.Errorf("asking the other kingresd to restart: %w", err)
+			}
+			if err := r.save(ctx, stepOthersRestarted, ""); err != nil {
+				return err
+			}
+		}
+		if !r.j.Done(stepSelfRestarted) {
+			// the entry is written first: the process is gone when the call works, and what comes back goes on from the journal at the reconciliation
+			if err := r.save(ctx, stepSelfRestarted, ""); err != nil {
+				return err
+			}
+			if err := mr.RestartSelf(ctx); err != nil {
+				// the exit did not happen: the entry is taken back, so that the step that is run again asks again
+				for i := range r.j.Steps {
+					if r.j.Steps[i].Name == stepSelfRestarted {
+						r.j.Steps[i].Done = false
+					}
+				}
+				_ = r.save(ctx, "", "")
+				return fmt.Errorf("restarting this kingresd: %w", err)
+			}
+		}
 	}
 	if err := r.hooks.Reconcile(ctx, r.in.RestoreID); err != nil {
 		return fmt.Errorf("reconciling the system database: %w", err)

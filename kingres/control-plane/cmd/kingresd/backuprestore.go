@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/catalog"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/clusterhooks"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/jobs"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/native"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restoreinst"
@@ -147,6 +148,9 @@ type restoreHooks struct {
 	parts *backupParts
 	// rebuild makes the standbys of a group again (nil: this server has no standby service).
 	rebuild func(ctx context.Context, group int) error
+	// cluster and hooks are what a restore of a cluster needs of the cluster (wireCluster; nil: this server cannot restore a cluster).
+	cluster *restoreCluster
+	hooks   *clusterhooks.Hooks
 }
 
 var _ jobs.RestoreHooks = (*restoreHooks)(nil)

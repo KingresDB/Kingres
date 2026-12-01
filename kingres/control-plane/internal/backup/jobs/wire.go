@@ -45,7 +45,7 @@ const (
 )
 
 // Calls lists the keys, for the table of the internal API and the registration of the handlers.
-var Calls = []string{CallProbe, CallRun, CallStatus, CallControl, CallSwitch, CallEnableCheck, CallEnable, CallDisable, CallRestoreFence, CallRestoreStep, CallStatePut, CallCredentialsPut, CallCredentialsGeneration}
+var Calls = []string{CallProbe, CallRun, CallStatus, CallControl, CallSwitch, CallEnableCheck, CallEnable, CallDisable, CallRestoreFence, CallRestoreStep, CallStatePut, CallCredentialsPut, CallCredentialsGeneration, CallRestoreSequences, CallRestoreExit}
 
 // Paths of the calls without the method and the prefix, for the client of the internal API.
 const (
