@@ -22,12 +22,20 @@ type fakeInst struct {
 	tok      string
 	writes   int
 	writeErr error
+	// afterRead, when set, runs once right after a Settings call: another writer that changes the settings between the read and the write of the caller.
+	afterRead func(f *fakeInst)
 }
 
 func (f *fakeInst) Settings(int) (instance.ManagedSettings, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.s, nil
+	s := f.s
+	hook := f.afterRead
+	f.afterRead = nil
+	f.mu.Unlock()
+	if hook != nil {
+		hook(f)
+	}
+	return s, nil
 }
 
 func (f *fakeInst) WriteManaged(_ int, s instance.ManagedSettings) error {
@@ -223,5 +231,42 @@ func TestAnswerAlwaysNamesTheOptionalDirectories(t *testing.T) {
 	got, _ = m.Get()
 	if got.DataPaths.LogDirectory == nil || *got.DataPaths.LogDirectory != "/var/log/pg" {
 		t.Errorf("logDirectory = %v", got.DataPaths.LogDirectory)
+	}
+}
+
+func (f *fakeInst) Modify(id int, fn func(*instance.ManagedSettings) error) error {
+	f.mu.Lock()
+	s := f.s
+	f.mu.Unlock()
+	if err := fn(&s); err != nil {
+		return err
+	}
+	return f.WriteManaged(id, s)
+}
+
+// A writer that changes the managed settings between the read and the write of a quota change is not undone: the change names its own fields only, on the settings as
+// they are when it is written.
+func TestAQuotaChangeKeepsWhatAnotherWriterSetMeanwhile(t *testing.T) {
+	fi := &fakeInst{s: instance.ManagedSettings{MemoryMegabytes: 1024, Extra: map[string]string{"work_mem": "4MB"}}}
+	fi.afterRead = func(f *fakeInst) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.s.ListenAddresses = "127.0.0.1"
+		f.s.Extra = map[string]string{"work_mem": "4MB", "set_by_another": "1"}
+	}
+	m, _ := newManager(t, fi, t.TempDir())
+	if _, err := m.Update([]byte(`{"memoryQuota":{"totalMegabytes":2048}}`)); err != nil {
+		t.Fatal(err)
+	}
+	fi.mu.Lock()
+	defer fi.mu.Unlock()
+	if fi.s.MemoryMegabytes != 2048 {
+		t.Fatalf("the quota is %d", fi.s.MemoryMegabytes)
+	}
+	if fi.s.ListenAddresses != "127.0.0.1" {
+		t.Fatal("a field that another writer set was dropped")
+	}
+	if fi.s.Extra["set_by_another"] != "1" || fi.s.Extra["work_mem"] != "4MB" {
+		t.Fatalf("a setting of another writer was dropped: %v", fi.s.Extra)
 	}
 }
