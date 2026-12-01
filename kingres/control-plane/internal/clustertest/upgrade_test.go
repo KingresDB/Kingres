@@ -575,7 +575,8 @@ func (r *upgradeRig) waitRun(t *testing.T, id any, d time.Duration) map[string]a
 			return tb
 		}
 	}
-	t.Fatalf("the run did not end in %s\n%s", d, leader.LogTail(4000))
+	_, last := leader.Do("GET", fmt.Sprintf("/tasks/%v", id), nil, nil)
+	t.Fatalf("the run did not end in %s; the task: state %v, error %v, detail %v, steps %v\n%s", d, last["state"], last["error"], last["detail"], stepStatesByName(last), leader.LogTail(4000))
 	return nil
 }
 
