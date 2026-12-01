@@ -63,3 +63,15 @@ Each says what it proves and what it needs beyond the fixtures.
 
 2. **The key of the synthetic release.** It is generated per test run and is never the project release key. The test trusts it through the same key-store path that a real endorsement uses (the repository record and the key-add of the helper), so no start hook is needed in a release build.
 3. **The size of the lane clusters.** Three servers: one group with a standby plus one more. One two-server case covers the rule that the leader is upgraded last.
+
+## Test 23: the owner's recorded run against a real GitHub release
+
+This test is the owner's. No agent makes it, because it needs a release signed with the project key and the real service of GitHub. What the owner does and sees:
+
+1. **Before.** Two or more servers of the installed release N, with the packages of the project, each with `kingres-upgrade-helper` running as root and a backup that the owner has restored once. The project release key is in the key set of every server (`GET /upgrade/keys` shows it as trusted on each). The owner publishes the release N+1 on GitHub with the signed sums, the manifest and the packages of the platform.
+2. **Check.** `kingres-cli upgrade check` (or "Check for upgrades" on the Upgrade page). Sees: the release N+1 listed with its notes and publication time, `source: github`, `stored: false`.
+3. **Fetch.** `kingres-cli upgrade release fetch N+1`. Sees: a task that downloads the files from `api.github.com` and the hosts of GitHub only, verifies the signed sums against the project key and ends `done`; the release now shows `stored: true`, `verified: true` and the fingerprint of the project key as `signedBy`; every server has verified its own copy.
+4. **Preflight.** `kingres-cli upgrade preflight N+1`. Sees: P1 to P14 with their states. Warnings are expected for groups without a synchronous standby (P9) and for the backup (P11); nothing is `blocked`.
+5. **Run.** `kingres-cli upgrade start N+1 --confirm N+1 --confirm-backup` with the groups that the owner accepts. Sees: the task with its steps in order (the receive and verify on each server, the restore point, the routing settings off, an install and a wait for each server with the leader last, the migration, the extensions, the routing settings back, the final check, the clean-up). Each server restarts as it is installed and reports N+1; the state is `mixed` from the first install and `none` at the end; `kingres-cli upgrade show` ends `done`.
+6. **After.** Every server reports N+1 (`GET /upgrade`), `check_cluster()` is clean, the routing settings are back to what they were, the store of the leader holds no release that is older than the oldest server and not newer than the last day, and a write that the owner makes during the run is in the table at the end.
+7. **Recorded.** The owner records the date, the two versions, the durations of the steps, any warning, and what was seen if it differs from this list. A step that behaves otherwise than described is a defect to report, with the task id and the log of the leader.
