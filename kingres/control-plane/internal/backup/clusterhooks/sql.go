@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/catalog"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
 
 // Dial opens a session of the service role on one database of the primary that the call is about.
@@ -127,11 +128,24 @@ type ReconcileInput struct {
 	// start every missed run at once.
 	ScheduleGrace time.Duration
 	Now           time.Time
+	// Own is the task that runs the restore. It is not ended with the others, and its row is written into the restored system database (which was made before the task
+	// existed) with the lease the run holds, so that the run and the leader that comes after the managers were restarted go on with it; nil writes none.
+	Own *OwnTask
+}
+
+// OwnTask is the restore's own task as the run holds it.
+type OwnTask struct {
+	Task task.Task
+	// Lease is the holder and the epoch of the lease of the run, and LeaseFor how long a renewal makes it last.
+	Lease    task.Lease
+	LeaseFor time.Duration
 }
 
 // ReconcileResult is what Reconcile changed.
 type ReconcileResult struct {
 	TasksEnded, SchedulesMoved int64
+	// OwnRecorded is true when the row of the restore's own task was written by this call.
+	OwnRecorded bool
 }
 
 // Reconcile makes the restored system database fit the new reality (design 13.2 step 11): every task that was pending, running or paused when the point was taken is ended as
@@ -148,12 +162,22 @@ func Reconcile(ctx context.Context, db catalog.DB, in ReconcileInput) (Reconcile
 		grace = 15 * time.Minute
 	}
 	errDoc, _ := json.Marshal(map[string]any{"code": Superseded, "message": "the cluster was restored to an earlier point while this task was unfinished; it was ended and must be started again if it is still wanted", "retryable": false})
+	var own int64
+	if in.Own != nil {
+		own = in.Own.Task.ID
+	}
 	tag, err := db.Exec(ctx, `UPDATE kingres_cp.task SET state = 'failed', error = $1::jsonb, cancel_requested = false, lease_holder = NULL, lease_expires_at = NULL, updated_at = now()
-		WHERE state IN ('pending', 'running', 'paused')`, string(errDoc))
+		WHERE state IN ('pending', 'running', 'paused') AND id <> $2`, string(errDoc), own)
 	if err != nil {
 		return res, fmt.Errorf("ending the tasks of the restored system database: %w", err)
 	}
 	res.TasksEnded = tag.RowsAffected()
+	if in.Own != nil {
+		// after the tasks of the past are ended, so that the exclusions of the system database do not refuse the row
+		if res.OwnRecorded, err = task.RecordRunning(ctx, db, in.Own.Task, in.Own.Lease, in.Own.LeaseFor); err != nil {
+			return res, fmt.Errorf("recording the task of the restore: %w", err)
+		}
+	}
 	tag, err = db.Exec(ctx, `UPDATE kingres_cp.backup_schedule SET next_run_at = $1, updated_at = now() WHERE enabled`, now.Add(grace))
 	if err != nil {
 		return res, fmt.Errorf("moving the schedules: %w", err)

@@ -59,7 +59,7 @@ func TestAManagerThatCannotBeAskedStopsTheRestoreBeforeTheReconciliation(t *test
 		t.Fatalf("%s %+v", tk.State, tk.Error)
 	}
 	got := strings.Join(h.calls, ",")
-	if strings.Contains(got, "reconcile") || !strings.Contains(got, "restart others") || strings.Contains(got, "restart self") {
+	if strings.Count(got, "reconcile") != 1 || !strings.Contains(got, "restart others") || strings.Contains(got, "restart self") {
 		t.Fatalf("the hooks were called as %q", got)
 	}
 	if j, _, _ := restorestate.ReadJournal(f.dataDir); j.Done(stepOthersRestarted) || j.Done(stepSelfRestarted) {
@@ -76,7 +76,7 @@ func TestARestartOfThisManagerThatDidNotHappenIsNotRecordedAsDone(t *testing.T) 
 	if !j.Done(stepOthersRestarted) || j.Done(stepSelfRestarted) {
 		t.Fatalf("%+v", j.Steps)
 	}
-	if strings.Contains(strings.Join(h.calls, ","), "reconcile") {
-		t.Fatal("the system database was reconciled although this kingresd was not restarted")
+	if strings.Count(strings.Join(h.calls, ","), "reconcile") != 1 {
+		t.Fatal("the system database was reconciled again although this kingresd was not restarted")
 	}
 }

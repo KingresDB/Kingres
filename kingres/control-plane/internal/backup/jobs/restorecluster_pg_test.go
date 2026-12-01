@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/catalog"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/clusterhooks"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restoreplan"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restorestate"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/seqmargin"
@@ -23,6 +24,7 @@ import (
 type clusterHooks struct {
 	recordingHooks
 	mu      sync.Mutex
+	owns    []*clusterhooks.OwnTask
 	reads   int
 	holdErr error
 	raised  []seqmargin.Raise
@@ -50,7 +52,11 @@ func (h *clusterHooks) RaiseSequences(_ context.Context, r []seqmargin.Raise) er
 	h.raised = r
 	return nil
 }
-func (h *clusterHooks) Reconcile(_ context.Context, id int64) error { h.note("reconcile"); return nil }
+func (h *clusterHooks) Reconcile(_ context.Context, id int64, own *clusterhooks.OwnTask) error {
+	h.note("reconcile")
+	h.owns = append(h.owns, own)
+	return nil
+}
 func (h *clusterHooks) FirstPoint(context.Context) (string, error) {
 	h.note("first point")
 	return "kingres-rp-after-restore", nil
@@ -97,8 +103,27 @@ func TestRestoreOfAClusterToARestorePointThroughTheTask(t *testing.T) {
 	}
 	// the order: the sequences are read, the clients are held, the sequences are read again, then the claim, the reconciliation, the resolution, the third reading and the raise,
 	// the standbys, and at the end the clients are let in, the first point and the first backup
-	if got := strings.Join(h.calls, ","); got != "sequences,hold,sequences,claim ,reconcile,resolve,sequences,raise,standbys,release,first point,first backup" {
+	if got := strings.Join(h.calls, ","); got != "sequences,hold,sequences,reconcile,claim ,reconcile,resolve,sequences,raise,standbys,release,first point,first backup" {
 		t.Fatalf("the cluster hooks were called as %q", got)
+	}
+	// the restore's own task is handed to the reconciliation twice: when the map group is promoted (the restored system database is writable and has no row of it) and again
+	// after the managers were restarted; the steps before the one that is running are done
+	if len(h.owns) != 2 || h.owns[0] == nil || h.owns[1] == nil || h.owns[0].Task.ID != tk.ID || h.owns[0].Task.Kind != KindRestoreCluster || h.owns[0].Lease.Holder == "" || h.owns[0].LeaseFor <= 0 {
+		t.Fatalf("the own task of the restore: %+v", h.owns)
+	}
+	for i, want := range []string{rcStepPromote, rcStepClaim} {
+		running := ""
+		for _, s := range h.owns[i].Task.Steps {
+			if s.State == task.StepRunning {
+				running = s.Name
+			}
+		}
+		if running != want || h.owns[i].Task.DoneSteps() == 0 || h.owns[i].Task.State != task.Running {
+			t.Fatalf("the steps handed over at the %d. call: %+v", i+1, h.owns[i].Task.Steps)
+		}
+	}
+	if h.owns[0].Task.DoneSteps() >= h.owns[1].Task.DoneSteps() {
+		t.Fatalf("done steps %d then %d", h.owns[0].Task.DoneSteps(), h.owns[1].Task.DoneSteps())
 	}
 	if len(h.raised) != 1 || h.raised[0].Restored != 120 || h.raised[0].To != 250+1500 {
 		t.Fatalf("the sequence was raised as %+v: it must go above what was issued before the clients were put out (250) by ten times the use that was observed (150)", h.raised)

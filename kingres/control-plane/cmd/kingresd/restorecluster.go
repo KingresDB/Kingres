@@ -220,8 +220,8 @@ func (h *restoreHooks) restoreInput(restoreID int64) (jobs.RestoreClusterInput, 
 }
 
 // Reconcile makes the restored system database fit the new reality (design 13.2 step 11): the tasks of the past are ended, the schedules go to the future and the restore is
-// recorded under the id that was announced at its start.
-func (h *restoreHooks) Reconcile(ctx context.Context, restoreID int64) error {
+// recorded under the id that was announced at its start, and so is the restore's own task (the restored system database was written before the task existed).
+func (h *restoreHooks) Reconcile(ctx context.Context, restoreID int64, own *clusterhooks.OwnTask) error {
 	in, err := h.restoreInput(restoreID)
 	if err != nil {
 		return err
@@ -233,7 +233,7 @@ func (h *restoreHooks) Reconcile(ctx context.Context, restoreID int64) error {
 	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
 	target, _ := json.Marshal(in.Plan.Request)
 	plan, _ := json.Marshal(in.Plan)
-	_, err = clusterhooks.Reconcile(ctx, c, clusterhooks.ReconcileInput{RestoreID: restoreID, Kind: "cluster", Target: target, Plan: plan, Digest: in.Plan.Digest, Actor: in.Role})
+	_, err = clusterhooks.Reconcile(ctx, c, clusterhooks.ReconcileInput{RestoreID: restoreID, Kind: "cluster", Target: target, Plan: plan, Digest: in.Plan.Digest, Actor: in.Role, Own: own})
 	return err
 }
 

@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/catalog"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/clusterhooks"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restoreinst"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restoreplan"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restorestate"
@@ -41,9 +42,10 @@ type ClusterHooks interface {
 	Sequences(ctx context.Context) (seqmargin.Reading, error)
 	// RaiseSequences sets the sequences forward.
 	RaiseSequences(ctx context.Context, raises []seqmargin.Raise) error
-	// Reconcile ends every task of the restored system database that is pending, running or paused as failed with the code superseded_by_restore, moves the schedules to the
-	// future, and records this restore (with the id announced at the start) in the restored system database.
-	Reconcile(ctx context.Context, restoreID int64) error
+	// Reconcile ends every task of the restored system database that is pending, running or paused as failed with the code superseded_by_restore (but not the task of the
+	// restore itself), moves the schedules to the future, records this restore (with the id announced at the start) in the restored system database, and writes the row of the
+	// restore's own task there (the database is the one of the restore point, which was written before the task existed). It is repeatable.
+	Reconcile(ctx context.Context, restoreID int64, own *clusterhooks.OwnTask) error
 	// FirstPoint takes a restore point inline and returns its name.
 	FirstPoint(ctx context.Context) (string, error)
 }
@@ -81,6 +83,12 @@ type rcRun struct {
 
 const mapGroup = 0
 
+// The names of the steps that the row of the restore's own task needs to know (the steps before the one that writes it are done, it is running).
+const (
+	rcStepPromote = "Promote the groups, the map group last"
+	rcStepClaim   = "Claim the map group and reconcile the system database"
+)
+
 func (t *Tasks) restoreClusterDefinition() task.Definition {
 	return task.Definition{Kind: KindRestoreCluster, OnFail: t.restoreClusterOnFail, Committed: restoreCommitted, CanceledNote: restoreCanceledNote,
 		Steps: []task.Step{
@@ -91,8 +99,8 @@ func (t *Tasks) restoreClusterDefinition() task.Definition {
 			{Name: "Restore the chain of every group beside its old data directory", Run: t.rcEach(restoreinst.StepPrepare)},
 			{Name: "Swap the directories (the old ones are kept)", Run: t.rcEach(restoreinst.StepSwap)},
 			{Name: "Replay every group to its restore point", Run: t.rcStart},
-			{Name: "Promote the groups, the map group last", Run: t.rcPromote},
-			{Name: "Claim the map group and reconcile the system database", Run: t.rcClaim},
+			{Name: rcStepPromote, Run: t.rcPromote},
+			{Name: rcStepClaim, Run: t.rcClaim},
 			{Name: "Resolve the prepared transactions and the bucket moves", Run: t.rcResolve},
 			{Name: "Release the archive and start every group on its managed settings", Run: t.rcEach(restoreinst.StepSettle)},
 			{Name: "Raise the sequences", Run: t.rcSequences},
@@ -100,6 +108,31 @@ func (t *Tasks) restoreClusterDefinition() task.Definition {
 			{Name: "Wait for the new timelines in the archive", Run: t.rcArchive},
 			{Name: "Open the cluster, take the first restore point and start the first backup", Run: t.rcFinish},
 		}}
+}
+
+// own is the restore's own task as the run holds it, for the row that Reconcile writes: the steps before the one that is named are done, that one is running.
+func (r *rcRun) own(current string) *clusterhooks.OwnTask {
+	tk := r.env.Task
+	tk.State = task.Running
+	def := r.t.restoreClusterDefinition()
+	tk.Steps = make([]task.StepState, len(def.Steps))
+	before := true
+	for i, s := range def.Steps {
+		st := task.StepPending
+		switch {
+		case s.Name == current:
+			st, before = task.StepRunning, false
+		case before:
+			st = task.StepDone
+		}
+		tk.Steps[i] = task.StepState{Name: s.Name, State: st}
+	}
+	for i, s := range tk.Steps {
+		if s.State == task.StepRunning {
+			tk.Percent = float64(i) * 100 / float64(len(tk.Steps))
+		}
+	}
+	return &clusterhooks.OwnTask{Task: tk, Lease: r.env.Lease(), LeaseFor: r.env.LeaseLength()}
 }
 
 func (t *Tasks) rcLoad(ctx context.Context, env *task.Env) (*rcRun, error) {
@@ -425,6 +458,10 @@ func (t *Tasks) rcPromote(ctx context.Context, env *task.Env) error {
 	}); err != nil {
 		return err
 	}
+	// the system database is the restored one from here: the task is written into it, so that its own records and the leader that comes after the managers restarted find it
+	if err := r.hooks.Reconcile(ctx, r.in.RestoreID, r.own(rcStepPromote)); err != nil {
+		return fmt.Errorf("reconciling the restored system database: %w", err)
+	}
 	return r.save(ctx, "promote", strings.Join(tl, ","))
 }
 
@@ -466,7 +503,7 @@ func (t *Tasks) rcClaim(ctx context.Context, env *task.Env) error {
 			}
 		}
 	}
-	if err := r.hooks.Reconcile(ctx, r.in.RestoreID); err != nil {
+	if err := r.hooks.Reconcile(ctx, r.in.RestoreID, r.own(rcStepClaim)); err != nil {
 		return fmt.Errorf("reconciling the system database: %w", err)
 	}
 	return r.save(ctx, "claim", "")
