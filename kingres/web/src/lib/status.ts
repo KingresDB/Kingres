@@ -269,6 +269,16 @@ export const ALERT_KIND_LABEL: Record<AlertKind, string> = {
   extensionDiffers: 'An extension differs between servers',
   extensionUnmanaged: 'An extension was installed outside KingresDB',
   preloadDiffers: 'The preload list differs between servers',
+  archiveBehind: 'The WAL archive is behind',
+  archiveBehindCritical: 'The WAL archive is far behind',
+  archiveFailing: 'The WAL archiver is failing',
+  archiveWalDiskLow: 'The WAL disk is filling because the archive does not drain',
+  archiveStuck: 'An archive helper does not finish',
+  summarizerBehind: 'The WAL summarizer is behind',
+  summarizerBehindCritical: 'The WAL summarizer is far behind',
+  summarizerOnStandby: 'The WAL summarizer was on in a standby and was switched off',
+  summarizerStopped: 'The WAL summaries were switched off: the next backup is a full one',
+  archiveAbandoned: 'The archive was abandoned: a new full backup is required',
 }
 
 /** The label of an alert kind; a kind from a newer server is shown as sent (through SafeName). */
