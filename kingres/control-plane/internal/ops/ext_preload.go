@@ -203,7 +203,7 @@ func (t catalogTopology) Instances(ctx context.Context) ([]extregistry.Instance,
 // preloadHazardKinds are the tasks that change which instance is a primary, or stop and start instances, while a restart of the preload list goes on: a failover
 // or a restore of the preferred primaries (the catalog role of an instance changes late in them, so checkInstanceRole alone does not see them), and an
 // operator's stop or restart of an instance (the instance record that the other restarts are checked against).
-var preloadHazardKinds = []string{"server.failover", "replication.restorePreferredPrimaries", "instance.stop", "instance.restart"}
+var preloadHazardKinds = []string{"server.failover", "replication.restorePreferredPrimaries", "instance.stop", "instance.restart", "wal.move"}
 
 // unfinishedHazard reads the system database for an unfinished task of preloadHazardKinds and returns its kind, or "". An answer that cannot be read is an error:
 // the caller treats it like a task that is there, because nothing proves that there is none.

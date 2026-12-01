@@ -232,7 +232,7 @@ func TestWarmupOperationsThatAreNotBuiltAnswer422(t *testing.T) {
 	we := newWarmEnv(t)
 	admin := we.token(auth.RoleAdmin)
 	we.store.raw = []byte(`{"enabled": true, "manual": {"enabled": true}, "keeper": {"enabled": true}}`)
-	for _, id := range []string{"getHostReport", "moveWalDirectory", "getWalDirectory"} {
+	for _, id := range []string{"getHostReport"} {
 		var op contract.Operation
 		for _, o := range contract.Operations() {
 			if o.ID == id {

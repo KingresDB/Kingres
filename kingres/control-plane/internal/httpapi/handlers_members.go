@@ -128,6 +128,9 @@ func (s *Server) joinCluster(c *call, w http.ResponseWriter, r *http.Request) er
 			return p
 		}
 	}
+	if _, err := s.checkWalDirectory(req.DataPaths.WalDirectory, 1); err != nil {
+		return err
+	}
 	pin, err := pinOf(r, req.ExpectedFingerprint)
 	if err != nil {
 		return err

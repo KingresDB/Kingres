@@ -65,6 +65,8 @@ func (s *Server) warmupHandlers() map[string]handlerFunc {
 		"calculateMemory":         s.calculateMemory,
 		"getAutoPrewarm":          s.getAutoPrewarm,
 		"stopAutoPrewarm":         s.stopAutoPrewarm,
+		"getWalDirectory":         s.getWalDirectory,
+		"moveWalDirectory":        s.moveWalDirectory,
 	}
 	return m
 }
@@ -361,7 +363,17 @@ func (s *Server) checkSetupMemory(_ *call, w http.ResponseWriter, r *http.Reques
 		out["memory"] = m
 	}
 	if req.WalDirectory != nil && *req.WalDirectory != "" {
-		out["warnings"] = []string{"The WAL directory is not checked by this version of the control plane."}
+		if c, ok := s.deps.SetupService.(walChecker); ok {
+			resp := c.CheckWalDirectory(*req.WalDirectory, 1)
+			out["reasons"] = resp.Reasons
+			warn := []string{}
+			for _, w := range resp.Warnings {
+				warn = append(warn, w.Text)
+			}
+			out["warnings"] = warn
+		} else {
+			out["warnings"] = []string{"This server cannot check a WAL directory."}
+		}
 	}
 	s.writeJSON(w, r, http.StatusOK, out)
 	return nil

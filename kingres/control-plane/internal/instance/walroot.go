@@ -342,3 +342,15 @@ func removeMovedWalDirs(data string) error {
 	}
 	return nil
 }
+
+// WalMarkerState says whether the marker beside the WAL directory of the instance is its own: ok, missing or mismatch.
+func (m *Manager) WalMarkerState(id int, s ManagedSettings) string {
+	cl, token, err := instanceMarkerAt(m.walDirOf(id), id)
+	switch {
+	case err != nil && errors.Is(err, os.ErrNotExist):
+		return "missing"
+	case err != nil, cl != s.WalCluster, token != s.WalToken:
+		return "mismatch"
+	}
+	return "ok"
+}

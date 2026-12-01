@@ -20,6 +20,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pki"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/setup"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/walcheck"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/wire"
 )
 
@@ -393,10 +394,20 @@ func (s *Service) CreateInstance(ctx context.Context, req wire.CreateInstanceReq
 		}
 		// The profile the server chose at the join (balanced when none): an installation option, not behind the switch of Warm-up.
 		prof, custom := MemoryProfileOf(api.MemoryQuota{Profile: req.MemoryProfile, Custom: req.MemoryCustom})
-		settings, err := s.withTLS(instance.ManagedSettings{
+		wal := req.WalDirectory != ""
+		if wal {
+			// The WAL root (phase 20): prepared here, on this server's own handle, with the cluster id the leader sent; the size is the one of the instance the join creates.
+			if req.WalDirectory != walcheck.Root || req.ClusterID == "" {
+				return errors.New("the WAL directory of the join is not the WAL root or the cluster is not named")
+			}
+			if _, err := s.prepareWalRoot(req.ClusterID, 1); err != nil {
+				return err
+			}
+		}
+		settings, err := s.withTLS(s.maybeWal(instance.ManagedSettings{
 			Port: s.cfg.PGPort, ListenAddresses: s.cfg.PGListen, ClusterName: req.ClusterName, MemoryMegabytes: mb,
 			Profile: prof, Custom: custom, Extra: instance.MemoryExtra(mb, prof, custom),
-		})
+		}, wal, req.ClusterID))
 		if err != nil {
 			return err
 		}

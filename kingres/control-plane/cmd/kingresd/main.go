@@ -53,6 +53,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/standby"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/store/pgstore"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/walserver"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/warmup/local"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/webui"
 )
@@ -200,6 +201,14 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	}
 	svc.SetExtensionSkippedHandler(raiseExtensionSkipped(serviceAlertSys(svc), serverHost, log))
 	svc.SetExtensionAppliedHandler(clearExtensionSkipped(serviceAlertSys(svc), serverHost, log))
+	// The WAL root of this server (phase 20): the server side of its internal calls, the local recovery of an interrupted move, and the token an instance under a
+	// move must carry when it starts.
+	var walSrv *walserver.Server
+	walAud := &walAudit{host: serverHost}
+	if svc.Enabled() {
+		walSrv = newWalServer(svc, serverHost, log)
+		svc.Manager().SetWalMoveHook(walSrv.Expect)
+	}
 	if svc.Enabled() {
 		// An instance that fenced itself (its group lease was lost) is not started as a
 		// primary again until the lease manager holds a lease (package lease).
@@ -397,6 +406,11 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		receiver = &membership.Receiver{M: members, Authn: joinAuthn, VerifyToken: svc.VerifyToken}
 		warmSrv := &local.Server{Instances: warmupInstances{svc: svc}, Memory: warmupMemory{svc: svc}, DataDir: func(id int) (string, error) { return svc.Manager().DataDir(id) }}
 		members.Warmup = warmSrv
+		if walSrv != nil {
+			members.Wal = walSrv
+			opsSvc.Wal = walRemote{self: serverHost, local: walSrv, members: members}
+			walAud.emit = members.Audit
+		}
 		wi := warmupInstaller{self: serverHost, local: warmSrv, members: members}
 		opsSvc.WarmInstaller, opsSvc.WarmInspector, opsSvc.WarmSlicer, opsSvc.WarmMemory, opsSvc.WarmAutoPrewarm = wi, wi, wi, wi, wi
 		members.OnCertificateInstalled = func() { pc.ForgetAll(); members.Client.ForgetAll(); certHooks.run() }
@@ -528,7 +542,7 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 			opsSvc.SetEngine(eng)
 			run := &monitor.Runner{Src: monSource{svc}, Ring: ring, Host: serverHost, Leases: func() []ha.LeaseInfo { return haReg.Leases().Info() }, DataDir: filepath.Join(cfg.DataDir, "instances"), Log: log, System: "kingres_system",
 				Interval: cfg.MonitorInterval, LedgerPendingMaxAge: cfg.LedgerPendingMaxAge, RenewFraction: cfg.CertificateRenewFraction,
-				Probes: append(probesOf(stby), transferProbe(opsSvc, serverHost)), Extra: transferMetrics(opsSvc),
+				Probes: append(append(probesOf(stby), transferProbe(opsSvc, serverHost)), walProbes(walSrv, serverHost)...), Extra: transferMetrics(opsSvc),
 				Cert: svc.ServerCertificate, CA: func() *x509.Certificate {
 					if ca, err := svc.CA(); err == nil {
 						return ca.Cert()
@@ -591,6 +605,12 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 			wg.Wait()
 			return fmt.Errorf("resetting the role mapping: %w", err)
 		}
+	}
+	if walSrv != nil {
+		// The local recovery of an interrupted move of the WAL, before any instance is started: with no leader, no task and no system database.
+		walAud.add(walSrv.RecoverAll(bgCtx))
+		wg.Add(1)
+		go func() { defer wg.Done(); runWalSweep(bgCtx, walSrv, walAud) }()
 	}
 	if err := svc.Resume(bgCtx); err != nil {
 		cancelBG()

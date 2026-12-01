@@ -191,6 +191,8 @@ func (s *Server) WalMove(ctx context.Context, req wire.WalMoveRequest) (wire.Wal
 		return s.status(m, req.InstanceID)
 	case wire.WalMoveRollback:
 		return s.rollback(m, req.InstanceID)
+	case wire.WalMoveInspect:
+		return s.inspect(m, req.InstanceID)
 	}
 	return wire.WalMoveResponse{}, refuse("invalid_phase", "the phase %q is not known", req.Phase)
 }
@@ -223,7 +225,10 @@ func (s *Server) prepare(_ context.Context, m *instance.Manager, req wire.WalMov
 	if st, ok, err := walmove.Load(p); err != nil {
 		return wire.WalMoveResponse{}, refuse("wal_move_in_progress", "the state file of the move of instance %d cannot be read: %v", id, err)
 	} else if ok {
-		if st.Task == req.TaskID && st.Ended == "" {
+		if st.Task == req.TaskID {
+			if st.Ended != "" {
+				return respond(st, "ended", st.Ended), nil
+			}
 			return respond(st, "idle", ""), nil // a prepare that is asked again
 		}
 		return wire.WalMoveResponse{}, refuse("wal_move_in_progress", "instance %d is under another move", id)
@@ -485,4 +490,41 @@ func (s *Server) Sweep(ctx context.Context) []Recovered {
 		out = append(out, Recovered{Instance: id, Task: st.Task, Outcome: o, Err: rerr})
 	}
 	return out
+}
+
+// inspect reads the metadata of the WAL directory of one instance (no session, no file content): where pg_wal is, what it links to, its size, and whether
+// the marker beside it is this instance's own.
+func (s *Server) inspect(m *instance.Manager, id int) (wire.WalMoveResponse, error) {
+	data, _ := m.DataDir(id)
+	pgwal := filepath.Join(data, "pg_wal")
+	out := wire.WalMoveResponse{Phase: "inspect", State: "idle", WalPath: pgwal}
+	if tgt, err := os.Readlink(pgwal); err == nil {
+		out.LinkTarget = tgt
+	}
+	if n, err := dirSize(pgwal); err == nil {
+		out.WalBytes = &n
+	}
+	cur, err := m.Settings(id)
+	if err != nil || !cur.WantsWal() {
+		return out, nil
+	}
+	out.Marker = m.WalMarkerState(id, cur)
+	return out, nil
+}
+
+// Idle says that no goroutine of this server moves the WAL of the instance now (the state file, if there is one, belongs to a move that is waiting for a call
+// of the leader or for the local recovery).
+func (s *Server) Idle(id int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r := s.runs[id]
+	if r == nil {
+		return true
+	}
+	select {
+	case <-r.done:
+		return true
+	default:
+		return false
+	}
 }

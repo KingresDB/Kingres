@@ -31,6 +31,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pgconninfo"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/setup"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/walcheck"
 )
 
 // NodeID is the node id of the first instance of a server.
@@ -93,6 +94,8 @@ type Service struct {
 	resetting atomic.Bool
 	proxyMu   sync.Mutex
 	identRef  func() error
+	// wal replaces the check of the WAL root of this machine (tests; nil: the machine's own).
+	wal *walcheck.Local
 
 	mu       sync.Mutex
 	dsnSinks []func(dsn string) error

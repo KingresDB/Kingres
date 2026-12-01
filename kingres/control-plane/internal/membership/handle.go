@@ -314,7 +314,7 @@ func (r *Receiver) join(ctx context.Context, addr string, body []byte) (any, err
 	}
 	ar := wire.AddServerRequest{Actor: req.Username, ServerID: req.ServerID, CSR: req.CSR, PGPort: req.PGPort,
 		InternalAddress: req.InternalAddress, ServerGroup: req.ServerGroup, MemoryMegabytes: req.MemoryMegabytes,
-		MemoryProfile: req.MemoryProfile, MemoryCustom: req.MemoryCustom}
+		MemoryProfile: req.MemoryProfile, MemoryCustom: req.MemoryCustom, WalDirectory: req.WalDirectory}
 	leaderID, err := m.Leaders.Get(ctx)
 	if err != nil || leaderID == "" {
 		return nil, &internalapi.CallError{Status: http.StatusServiceUnavailable, Code: "leader_unavailable", Message: "The manager leader is not known."}

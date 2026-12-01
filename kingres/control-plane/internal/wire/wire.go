@@ -63,6 +63,8 @@ type JoinRequest struct {
 	// MemoryProfile and MemoryCustom are the memory profile the new server chose at the join (phase 20; balanced when empty).
 	MemoryProfile string                  `json:"memoryProfile,omitempty"`
 	MemoryCustom  *api.MemoryCustomRatios `json:"memoryCustom,omitempty"`
+	// WalDirectory is /var/lib/kingres/wal when the new server chose to keep the WAL of its instances there (phase 20; omitted otherwise).
+	WalDirectory string `json:"walDirectory,omitempty"`
 }
 
 // AddServerRequest is the call from the server that verified the
@@ -77,6 +79,7 @@ type AddServerRequest struct {
 	MemoryMegabytes int                     `json:"memoryMegabytes,omitempty"`
 	MemoryProfile   string                  `json:"memoryProfile,omitempty"`
 	MemoryCustom    *api.MemoryCustomRatios `json:"memoryCustom,omitempty"`
+	WalDirectory    string                  `json:"walDirectory,omitempty"`
 	// Fingerprint is the SHA-256 fingerprint of the certificate the joining
 	// server saw on first contact (hex); PinnedByCaller says whether the
 	// administrator supplied it beforehand.
@@ -106,6 +109,10 @@ type CreateInstanceRequest struct {
 	// PreloadExtra is the cluster's list of extra preload libraries (the record of the preload task), written before the instance is created so that it
 	// starts with the same libraries as the others.
 	PreloadExtra []string `json:"preloadExtra,omitempty"`
+	// WalDirectory (the WAL root, when the server chose it at the join) and ClusterID (the id the markers of the root name) are omitted when empty, so that
+	// a mixed-version pair does not see them.
+	WalDirectory string `json:"walDirectory,omitempty"`
+	ClusterID    string `json:"clusterId,omitempty"`
 }
 
 // TrustRequest sets the other servers an instance trusts and its managed

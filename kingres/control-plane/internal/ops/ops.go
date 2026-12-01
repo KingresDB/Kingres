@@ -154,6 +154,12 @@ type Ops struct {
 	WarmMemory WarmupMemoryRemote
 	// WarmAutoPrewarm ends the load of the automatic prewarm on a server (phase 20, the stop of M25); nil: the stop answers 503.
 	WarmAutoPrewarm WarmupAutoPrewarmRemote
+	// Wal reaches the WAL root of a server (phase 20, the task wal.move and the reads of the WAL directory); nil: those answer 503 or 422.
+	Wal WalRemote
+	// WalPollInterval is the time between two polls of a server during a move (default 2 s; tests).
+	WalPollInterval time.Duration
+	// walOrphanUnit is the unit of walMove.orphanMinutes (a minute; tests make it a millisecond).
+	walOrphanUnit time.Duration
 	// WarmInspector reaches the inspect of the instances of a server (phase 20); nil: the writes of a policy answer 503.
 	WarmInspector WarmupInspectRemote
 	// WarmSlicer reaches the slice and the stop calls of a server (phase 20, the runs and the keeper); nil: a run waits for a server that cannot be reached.

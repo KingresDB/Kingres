@@ -58,6 +58,7 @@ const (
 	WalMoveRun      WalMovePhase = "run"
 	WalMoveStatus   WalMovePhase = "status"
 	WalMoveRollback WalMovePhase = "rollback"
+	WalMoveInspect  WalMovePhase = "inspect"
 	WalMoveResume   WalMovePhase = "resume"
 )
 
@@ -85,4 +86,9 @@ type WalMoveResponse struct {
 	Passed  bool   `json:"pointOfNoReturnPassed"`
 	Pause   string `json:"pauseReason,omitempty"`
 	Warning string `json:"warning,omitempty"`
+	// The answer of the phase inspect: where the WAL of the instance is, how big it is, what it links to and whether its marker is ours.
+	WalPath    string `json:"walPath,omitempty"`
+	WalBytes   *int64 `json:"walBytes,omitempty"`
+	LinkTarget string `json:"linkTarget,omitempty"`
+	Marker     string `json:"marker,omitempty"` // ok, missing, mismatch
 }
