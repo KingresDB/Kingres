@@ -227,3 +227,51 @@ func TestUpgradeEveryRefusedKindWhileTheClusterIsMixed(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Test 9, the form with valid inputs (to run after the release gate): a sharded database with a table and a schema exists before the state is mixed, so that each request is
+// valid and reaches the exclusion rule. Refused with 409 cluster_upgrade_in_progress: a database creation, the distribution of a table, the distribution of a schema to a group,
+// an extension install (a listed contrib one). Logged and not asserted, because their input cannot be made valid in this rig: a rebalance (it needs an imbalance to plan; the
+// answer without one is nothing_to_rebalance), an export or an import (TLS: the request is refused as insecure_transport on plain HTTP before any rule), the addition of a server
+// (it needs a candidate server that runs the target version) and a configuration change that needs a restart (config.apply, which is allowed by design, starts config.restart
+// itself, nested).
+func TestUpgradeEveryRefusedKindWithValidInputs(t *testing.T) {
+	r := newUpgradeRigOpts(t, 3, upgradetest.Spec{}, true, rigOpts{before: func(t *testing.T, c *clustertest.Cluster) {
+		body := c.Leader().Expect(202, "POST", "/databases", map[string]any{"name": "sk", "sharding": map[string]any{"enabled": true, "bucketCount": 12}})
+		c.Leader().WaitTaskDone(clustertest.TaskID(body), 6*time.Minute)
+		q := func(sql string) {
+			t.Helper()
+			c.Leader().Expect(200, "POST", "/query", map[string]any{"database": "sk", "sql": sql, "timeoutMs": 300000})
+		}
+		q(`CREATE TABLE public.items (id bigint PRIMARY KEY, val text)`)
+		q(`CREATE SCHEMA sx`)
+		q(`CREATE TABLE sx.t (id bigint PRIMARY KEY, v text)`)
+	}})
+	leader := r.c.Leader()
+	ctx := context.Background()
+	if _, err := leader.ServicePG("kingres_system").Exec(ctx, `UPDATE kingres_cp.cluster_upgrade_state SET state = 'mixed', target = '0.3.0', started_at = now()`); err != nil {
+		t.Fatal(err)
+	}
+	asserted := []struct {
+		name, method, path string
+		body               any
+	}{
+		{"create a database", "POST", "/databases", map[string]any{"name": "other"}},
+		{"distribute a table", "PUT", "/databases/sk/schemas/public/tables/items/distribution", map[string]any{"method": "hash", "distributionColumn": "id"}},
+		{"distribute a schema to a group", "PUT", "/databases/sk/schemas/sx/distribution", map[string]any{"shardGroupId": 1}},
+		{"install an extension", "POST", "/databases/sk/extensions", map[string]any{"name": "pgcrypto"}},
+	}
+	for _, c := range asserted {
+		code, body := leader.Do(c.method, c.path, c.body, nil)
+		t.Logf("%-34s %d %v", c.name, code, body["code"])
+		if code != 409 || fmt.Sprint(body["code"]) != "cluster_upgrade_in_progress" {
+			t.Errorf("%s while the cluster is mixed: %d %v", c.name, code, body)
+		}
+	}
+	for _, c := range []struct{ name, method, path string }{{"rebalance", "POST", "/rebalance"}, {"export a database", "POST", "/databases/sk/export"}} {
+		code, body := leader.Do(c.method, c.path, map[string]any{}, nil)
+		t.Logf("%-34s %d %v (not asserted)", c.name, code, body["code"])
+	}
+	if _, err := leader.ServicePG("kingres_system").Exec(ctx, `UPDATE kingres_cp.cluster_upgrade_state SET state = 'none', target = NULL, started_at = NULL`); err != nil {
+		t.Fatal(err)
+	}
+}
