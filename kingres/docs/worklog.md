@@ -123,6 +123,31 @@ The independent review (2 high, 6 medium, 9 low, read only) was taken one findin
 ---
 
 
+## 2026-12-01 (branch p19-upgrade), seventeenth part: analysis during the release gate (code and unit tests only)
+
+### The capture of a run that does not end
+
+The rig prints the rows of `kingres_cp.standby` (group, standby id, server, primary, state, needs_rebuild, diverged, generation, updated) and the last 20 tasks of kind `standby.*` (state, current step, detail) with the topology and the standby log (`internal/clustertest/upgrade_capture_test.go`; the formatter has a unit test).
+
+### Why a failed-over server is not a standby again when the final check runs (test 15)
+
+This is the documented behaviour, and the run's final check is too impatient for it.
+- The design says the old primary returns as a standby by itself: `docs/design/ha-phase5-part2.md:49-50` ("rebuilt with pg_rewind or a new base backup"), `:208` ("OLD's server returns: it is fenced; the leader rebuilds it as a standby"), and `:736-742` (the failover task does **not** rebuild it: it hands the old primary to the leader's reconcile loop, because a base backup takes minutes and must not hold the task).
+- The loop plans it in `internal/standby/leader.go:316-318` (a diverged standby that is not ready is rebuilt with pg_rewind), `:324-325` (`creating` and `rebuilding` are resumed) and `:326-327` (`needs_rebuild` is rebuilt).
+- The final check of the run is one read, with no wait: `internal/clusterupgrade/run.go:369-372` calls `FinalCheck` once and fails the step with `CodeCheckFailed` (`upgradebackend/observe.go:211-240` lists a server "not ready" while its standbys are not `ready`). The task is already past its point of no return, so the failure is a pause (the committed-task note), which is why test 15 ends `paused` with the reason.
+- Proposal: the final check waits like the wait step does. It reads again every poll for up to the wait timeout while the only problems are standbys that the leader is rebuilding (`creating`, `rebuilding`, `needs_rebuild`, a server that is `waitingForServer`), and keeps the detail "waiting for the standbys of group(s) N to be rebuilt by the leader (automatic; minutes)". After the timeout it pauses with the reason naming the action: "wait until `GET /replication/topology` shows the standbys of group(s) N as streaming, or start the rebuild by hand with `POST /standby/rebuild` on that server, then resume". Any other problem (a server that does not answer, a version below the target) stays an immediate pause as now. Not built: it changes the product step and wants a unit test with the fake cluster, which I will add after the gate if you agree.
+- In test 15 itself the killed server's standby instances were stopped by the helper `foKillServer` and its kingresd was restarted, so nothing the test did prevents the automatic rebuild; the run simply asked before it was done.
+
+### "no trusted release key signed the note" in test 15 on PG 19
+
+Not settled by reading; what the code shows:
+- The message comes from the final check reading the release on the server that runs the task (`upgradebackend/observe.go:236-240`, `release.go:61`). The keys are `repo.Keys` of the system database filtered to `state = trusted` (`cmd/kingresd/upgrade.go:386-399`); a key string that does not parse is dropped without a word (`:395`).
+- The fixture writes the key with one INSERT on the leader's `kingres_system` (`upgrade_test.go`, rig), so it is a row of the system database, which every server reads from the primary of group 0; it is not per server. That argues against "the key is on the first leader only". It would only be missing if the reading server read a copy that lacks the row or an empty result; the key was written at the start, long before.
+- The same test passed on PG 18 and on PG 19 in the first run; the line appeared on PG 19 in one of three runs. No evidence yet for a rig artifact or for a product defect.
+- Done in code, to settle it: the error now says how many trusted keys the server knew (`release.go:62`; `TestAReleaseThatDoesNotVerifySaysHowManyKeysTheServerKnew`). "knows 0 trusted release keys" means the key set was not read (a repository or replica problem: a product defect); "knows 1" means the note was signed by another key (a fixture problem).
+
+---
+
 ## 2026-12-01 (branch p19-upgrade), sixteenth part: the PG 19 loop, the rig with standbys, and the tests that need it
 
 ### The intermittent happy run on PG 19

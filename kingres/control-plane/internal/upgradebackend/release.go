@@ -59,7 +59,7 @@ func LoadRelease(st *upgradestore.Store, keys []upgradestore.Key, version string
 		return r, fmt.Errorf("the note of the signed sums of %s is not in the store: %w", version, err)
 	}
 	if r.Signers, err = upgradestore.VerifyNote(r.Sums, r.Note, keys); err != nil {
-		return r, fmt.Errorf("the signed sums of %s do not verify: %w", version, err)
+		return r, fmt.Errorf("the signed sums of %s do not verify (this server knows %d trusted release keys): %w", version, len(keys), err)
 	}
 	if r.Entries, err = upgradestore.ParseSums(r.Sums); err != nil {
 		return r, err

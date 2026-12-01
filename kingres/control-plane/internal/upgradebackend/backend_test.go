@@ -587,3 +587,13 @@ func TestAServerThatRunsTheTargetAlreadyIsLeftOutOfTheNextRun(t *testing.T) {
 		t.Error("the dry run was made for a server that runs the target")
 	}
 }
+
+// A release that does not verify says how many trusted keys the server knew: no key at all (a key set that was not read) is told from keys that did not sign the note.
+func TestAReleaseThatDoesNotVerifySaysHowManyKeysTheServerKnew(t *testing.T) {
+	f := newFx(t)
+	f.install()
+	_, err := LoadRelease(f.store, nil, "0.3.0", 18)
+	if err == nil || !strings.Contains(err.Error(), "knows 0 trusted release keys") {
+		t.Fatalf("%v", err)
+	}
+}
