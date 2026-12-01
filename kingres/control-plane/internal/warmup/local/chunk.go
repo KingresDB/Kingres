@@ -1,0 +1,227 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package local
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+// Outcome of one chunk (design section 10, point 5).
+type Outcome string
+
+// The outcomes.
+const (
+	OutOK       Outcome = "ok"
+	OutLocked   Outcome = "locked"   // 55P03: the whole table is parked on this instance for the back-off
+	OutTimeout  Outcome = "timeout"  // 57014 by statement_timeout: the storage is slow, the pass of the instance stops, the chunk is halved
+	OutConflict Outcome = "conflict" // a recovery conflict on a standby
+	OutChanged  Outcome = "changed"  // the relation is gone or shrank: the plan is made again
+	OutFailed   Outcome = "failed"
+	OutGaveWay  Outcome = "gaveWay" // the stop flag or the deadline
+	OutDone     Outcome = "done"    // the plan is finished
+)
+
+// Classify maps the error of a chunk to its outcome.
+func Classify(err error) Outcome {
+	if err == nil {
+		return OutOK
+	}
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) {
+		switch pe.Code {
+		case "55P03":
+			return OutLocked
+		case "57014":
+			return OutTimeout
+		case "40001", "40P01":
+			return OutConflict
+		case "22023", "42P01", "42704":
+			return OutChanged
+		}
+	}
+	return OutFailed
+}
+
+// pg_prewarm in the buffer mode, for the blocks first..last of the main fork, named with the verified schema of the extension (a quoted identifier).
+func prewarmSQL(extSchemaQuoted string) string {
+	return `SELECT ` + extSchemaQuoted + `.pg_prewarm($1::pg_catalog.oid::pg_catalog.regclass, 'buffer'::pg_catalog.text, 'main'::pg_catalog.text, $2::pg_catalog.int8, $3::pg_catalog.int8)`
+}
+
+const sqlR4 = `SELECT pg_catalog.pg_relation_size($1::pg_catalog.oid::pg_catalog.regclass, 'main'::pg_catalog.text) / $2::pg_catalog.int8`
+
+// Size is R4: the size of the main fork in blocks. -1 (and no error) when the relation is gone.
+func Size(ctx context.Context, q Querier, oid uint32, blockSize int64) (int64, error) {
+	var n *int64
+	err := q.QueryRow(ctx, sqlR4, oid, blockSize).Scan(&n)
+	if err != nil {
+		if Classify(err) == OutChanged {
+			return -1, nil
+		}
+		return 0, err
+	}
+	if n == nil {
+		return -1, nil
+	}
+	return *n, nil
+}
+
+// Cursor is where a slice goes on: the signature of the plan it was made for, the ordinal of the relation and the next block in it.
+type Cursor struct {
+	PlanSignature string `json:"planSignature"`
+	Ordinal       int    `json:"ordinal"`
+	Block         int64  `json:"block"`
+}
+
+// SliceParams are the limits of a slice (section 6).
+type SliceParams struct {
+	// ExtSchema is the verified schema of pg_prewarm, quoted as an identifier.
+	ExtSchema string
+	// Root is the oid of the root, for R3.
+	Root      uint32
+	BlockSize int64
+	Deadline  time.Time
+	// ChunkBlocks is the upper bound of a chunk; TargetMillis the time a chunk aims for.
+	ChunkBlocks  int64
+	TargetMillis int64
+	// ReadLimitBytesPerSecond is the token bucket: after a chunk the slice sleeps until the bytes asked fit the limit (0: no limit).
+	ReadLimitBytesPerSecond int64
+	// Stop is read before every chunk (the stop flag of the leader).
+	Stop func() bool
+	// Now and Sleep are the clock of the tests.
+	Now   func() time.Time
+	Sleep func(context.Context, time.Duration)
+}
+
+// Counters of a slice.
+type Counters struct {
+	Chunks        int64
+	BlocksPassed  int64
+	Locked        int64
+	Timeouts      int64
+	GaveWayMillis int64
+	Relations     int64 // relations finished in this slice
+}
+
+// SliceResult is the answer of a slice.
+type SliceResult struct {
+	Cursor   Cursor
+	Counters Counters
+	Outcome  Outcome
+	// Detail names the statement that failed when it is not a chunk.
+	Detail string
+}
+
+func (p *SliceParams) now() time.Time {
+	if p.Now != nil {
+		return p.Now()
+	}
+	return time.Now()
+}
+
+func (p *SliceParams) sleep(ctx context.Context, d time.Duration) {
+	if p.Sleep != nil {
+		p.Sleep(ctx, d)
+		return
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+	case <-t.C:
+	}
+}
+
+// Slice works on the plan from the cursor until the deadline, the stop flag, the end of the plan or a chunk that is not ok. A cursor made for
+// another plan signature starts the plan again (a partition came or went: the cost is a read of what is resident). Relations of size 0 are done.
+// It never retries a locked chunk inside the slice and never cancels another session.
+func Slice(ctx context.Context, q Querier, plan Plan, cur Cursor, p SliceParams) SliceResult {
+	res := SliceResult{Cursor: cur}
+	if cur.PlanSignature != plan.Signature {
+		res.Cursor = Cursor{PlanSignature: plan.Signature}
+	}
+	start := p.now()
+	var asked int64
+	chunk := p.ChunkBlocks
+	if chunk < 1 {
+		chunk = 1
+	}
+	sql := prewarmSQL(p.ExtSchema)
+	for res.Cursor.Ordinal < len(plan.Relations) {
+		rel := plan.Relations[res.Cursor.Ordinal]
+		if rel.Kind != KindIndex && rel.Kind != KindToast {
+			ok, err := Attached(ctx, q, rel.OID, p.Root)
+			if err != nil {
+				res.Outcome, res.Detail = Classify(err), "R3"
+				return res
+			}
+			if !ok {
+				res.Outcome = OutChanged
+				return res
+			}
+		}
+		size, err := Size(ctx, q, rel.OID, p.BlockSize)
+		if err != nil {
+			res.Outcome = Classify(err)
+			return res
+		}
+		if size < 0 {
+			res.Outcome = OutChanged
+			return res
+		}
+		for res.Cursor.Block < size {
+			if (p.Stop != nil && p.Stop()) || ctx.Err() != nil {
+				res.Outcome = OutGaveWay
+				return res
+			}
+			if !p.now().Before(p.Deadline) {
+				res.Outcome = OutGaveWay
+				return res
+			}
+			last := min(res.Cursor.Block+chunk-1, size-1)
+			t0 := p.now()
+			var passed int64
+			err := q.QueryRow(ctx, sql, rel.OID, res.Cursor.Block, last).Scan(&passed)
+			took := p.now().Sub(t0)
+			res.Counters.Chunks++
+			if out := Classify(err); out != OutOK {
+				res.Outcome = out
+				switch out {
+				case OutLocked:
+					res.Counters.Locked++
+				case OutTimeout:
+					res.Counters.Timeouts++
+					chunk = max(chunk/2, 1)
+				}
+				return res
+			}
+			res.Counters.BlocksPassed += passed
+			res.Cursor.Block = last + 1
+			asked += passed * p.BlockSize
+			// The chunk follows the target: a fast chunk grows, a slow one shrinks.
+			switch {
+			case took < time.Duration(p.TargetMillis)*time.Millisecond/2 && chunk < p.ChunkBlocks:
+				chunk = min(chunk*2, p.ChunkBlocks)
+			case took > time.Duration(p.TargetMillis)*time.Millisecond && chunk > 1:
+				chunk = max(chunk/2, 1)
+			}
+			if p.ReadLimitBytesPerSecond > 0 {
+				due := time.Duration(float64(asked) / float64(p.ReadLimitBytesPerSecond) * float64(time.Second))
+				if elapsed := p.now().Sub(start); due > elapsed {
+					wait := due - elapsed
+					res.Counters.GaveWayMillis += wait.Milliseconds()
+					p.sleep(ctx, wait)
+				}
+			}
+		}
+		res.Cursor.Ordinal++
+		res.Cursor.Block = 0
+		res.Counters.Relations++
+	}
+	res.Outcome = OutDone
+	return res
+}
