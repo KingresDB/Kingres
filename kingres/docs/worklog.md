@@ -7,6 +7,27 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-01 (branch p22-impl): phase 22, step 6: backup.enable and backup.disable on one server
+
+### What was done
+
+- **`instance.BackupBlock` and `ManagedSettings.Backup`**: the four archive parameters reach the managed file only through this typed field, rendered in the fixed block after the include of the override file (`archive_mode = always`, `archive_command = <helper> push --instance <id> [--data-dir <dir>] %p`, `archive_timeout`, `wal_summary_keep_time`, `summarize_wal` on only where `Summarize` is set, which is the primary). Nothing is rendered while the field is nil. The helper and the data directory must be plain absolute paths (letters, digits, `_ . / -`, no `..`): a space, a quote, `$`, a backtick, a newline or a pipe is refused, so the line never carries a string of a user. `Extra` and the Configuration page still refuse the parameters, also while the block is set.
+- **The replication rule** `local replication kingresd scram-sha-256` is written after the service role's own local line only while the block is set and not marked `Off`; `WriteHBA` keeps or leaves it out by the same condition, so the one writer of the access rules is the only writer, and `SetBackupAccess` changes just that line of a running instance through `writeRulesAt` (a held instance keeps its hold).
+- **`Manager.UpdateManaged`** is the read-modify-write of the managed settings under a per-instance lock that `WriteManaged` takes too. A writer that reads the settings and writes them back later without it can still lose another writer's change: the callers that exist (cluster join, local settings, the standby failover and old-primary paths) copy the settings they read and are not changed in this step; the new writers (backup, the memory settings of phase 20, the failover slots of phase 24) are to use `UpdateManaged`.
+- **`internal/backup/enable`**: `Enable` writes the state file, the block and the rule and reloads, never restarts, and reports `archive_mode` as pending (a callback asks the running instance); a compression the helper does not have (zstd, lz4) is refused before anything is written. `Disable` sets the state to off with an abandon, writes the neutral values (no `archive_timeout`, no summarizer) and reloads them at once, takes the rule out, and keeps the block (marked `Off`) until `RemoveBlock` and the next restart, because `archive_mode = always` with no command would keep every segment (design 9.6).
+- **Two defects found by the tests and fixed**: the state file was written through a temporary file with a fixed name, so two writers of one state file collided (it is now a temporary file of its own); and a helper used as a library with no `Stderr` panicked when it logged.
+
+### How it was verified
+
+PostgreSQL 18.7 and 19.0 (private copies of the install in WSL): a cluster without the feature has no archive line and no replication rule; the switch-on writes the block and the rule, reloads (`archive_timeout` and `summarize_wal` take effect, `archive_mode` is pending) and the postmaster start time is unchanged; a repeated switch-on changes nothing; after the restart that an administrator takes `archive_mode` is `always`, a switched segment reaches the repository through the helper, and the service role takes a base backup over the private socket with the new rule; the switch-off leaves the block with the neutral values, the rule gone (also after `WriteHBA`), the helper dropping and counting segments; `RemoveBlock` and a restart return `archive_mode` to off; an instance that is not the primary renders `summarize_wal` off; eight rounds of three concurrent writers (the switch-on, the memory field, an `Extra` setting) lose nothing. Mutants, all killed: the block rendered when nil, the summarizer always on, the rule written while off (the unit test and the `WriteHBA` condition), the switch-off removing the block, and `UpdateManaged` without its lock.
+
+On PostgreSQL 18 two older tests of the instance package failed (`TestEnsureConfigBringsThePreloadUpToDate`, `TestLifecycle`): the preload list they read has no `kingres_columnar` library, which points at the installation used and not at this change; on 19 the package passes. They were not run against the branch without this change.
+
+### Still open
+
+The archive monitor and the abandon, the restart card, verification, the restore of a table and of a database, the handlers of the thirteen operations, the flip of `summarize_wal` at a failover (the monitor of 9.4), and the use of `UpdateManaged` by the callers that read and write back.
+
+---
 ## 2026-12-01 (branch p22-impl): phase 22, the retention, the codec decision and the contract 0.42.0
 
 ### What was done
