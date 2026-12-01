@@ -161,7 +161,10 @@ type InitialSpec struct {
 	// +kubebuilder:default=true
 	// +optional
 	CAKeyEscrow bool `json:"caKeyEscrow"`
-	// NetworkRules are the rules of the network access page, applied once.
+	// NetworkRules are the rules of the network access page, applied once. Not supported yet: applying them
+	// needs the current revision of the page, which is not an operation of the closed table; a resource
+	// that sets them is refused.
+	// +kubebuilder:validation:XValidation:rule="size(self) == 0",message="initial.networkRules is not supported yet: set the network access in the console after the formation"
 	// +optional
 	NetworkRules []NetworkRule `json:"networkRules,omitempty"`
 }

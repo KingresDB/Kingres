@@ -38,7 +38,7 @@
         "ledger": {"type": "boolean"},
         "autoFailover": {"type": "boolean"},
         "caKeyEscrow": {"type": "boolean"},
-        "networkRules": {"type": "array"}
+        "networkRules": {"type": "array", "maxItems": 0, "description": "not supported yet: set the network access in the console after the formation"}
       }
     },
     "auth": {

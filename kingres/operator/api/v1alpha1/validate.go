@@ -117,6 +117,10 @@ func (c *KingresCluster) Validate(old *KingresClusterSpec) []string {
 		add("tls.mode must be operator, certManager or secret")
 	}
 
+	if len(s.Initial.NetworkRules) > 0 {
+		add("initial.networkRules is not supported yet: set the network access in the console after the formation")
+	}
+
 	ing := s.Services.Console.Ingress
 	if ing.Enabled {
 		if ing.ClassName == "" || ing.Host == "" || ing.TLSSecretName == "" {

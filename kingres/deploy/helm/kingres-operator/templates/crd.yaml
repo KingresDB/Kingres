@@ -150,8 +150,10 @@ spec:
                     default: true
                     type: boolean
                   networkRules:
-                    description: NetworkRules are the rules of the network access
-                      page, applied once.
+                    description: |-
+                      NetworkRules are the rules of the network access page, applied once. Not supported yet: applying them
+                      needs the current revision of the page, which is not an operation of the closed table; a resource
+                      that sets them is refused.
                     items:
                       description: NetworkRule is one rule of the network access page
                         (applied once).
@@ -165,6 +167,10 @@ spec:
                       - source
                       type: object
                     type: array
+                    x-kubernetes-validations:
+                    - message: 'initial.networkRules is not supported yet: set the
+                        network access in the console after the formation'
+                      rule: size(self) == 0
                   sharding:
                     default: true
                     type: boolean

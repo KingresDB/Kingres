@@ -258,6 +258,7 @@ func TestRefusals(t *testing.T) {
 		{"trusted proxies without the policy", "ingress-nginx.yaml", []string{"--set", "networkPolicy.enabled=false"}, "network policy"},
 		{"nginx backend check without a Secret", "ingress-nginx.yaml", []string{"--set", "ingress.console.verifyBackendCaSecret="}, "verifyBackendCaSecret"},
 		{"traefik backend check without a transport", "ingress-traefik.yaml", []string{"--set", "ingress.console.traefik.serversTransport="}, "serversTransport"},
+		{"initial.networkRules is refused until it is supported", "default.yaml", []string{"--set-json", `initial.networkRules=[{"source":"10.0.0.0/8"}]`}, "networkRules"},
 	}
 	long := strings.Repeat("n", 50) // a namespace that makes the id exceed 63 characters
 	for _, c := range cases {

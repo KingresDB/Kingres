@@ -57,7 +57,7 @@ initial:
   ledger: true
   autoFailover: false    # off, as in the product (K-i)
   caKeyEscrow: true      # switch the CA key escrow on at the formation (K-n)
-  networkRules: []       # rules for the network access page, applied once
+  networkRules: []       # NOT SUPPORTED YET: must stay empty; set the network access in the console
 
 # The administrator and the Secrets of the cluster (design 13.3). The Secrets
 # are named <prefix>-admin-bootstrap, <prefix>-operator, <prefix>-formation and,

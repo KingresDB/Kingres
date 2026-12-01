@@ -84,6 +84,10 @@ kingres/deploy/test/chart/render_test.go.
 {{- end -}}
 {{- end -}}
 
+{{- if .Values.initial.networkRules -}}
+{{- fail "initial.networkRules is not supported yet (applying the rules needs the current revision of the network access page): leave it empty and set the network access in the console after the formation" -}}
+{{- end -}}
+
 {{- /* The console Ingress (10.1) */ -}}
 {{- $ing := .Values.ingress.console -}}
 {{- if $ing.enabled -}}

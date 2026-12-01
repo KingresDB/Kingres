@@ -54,6 +54,7 @@ func TestValidateRefusals(t *testing.T) {
 		{"tls unknown mode", func(c *KingresCluster) { c.Spec.TLS.Mode = "plain" }, "tls.mode"},
 		{"ingress incomplete", func(c *KingresCluster) { c.Spec.Services.Console.Ingress.Enabled = true }, "className"},
 		{"approval without a digest", func(c *KingresCluster) { c.Spec.Update.Approve.Revision = 1 }, "imageDigest"},
+		{"initial.networkRules", func(c *KingresCluster) { c.Spec.Initial.NetworkRules = []NetworkRule{{Source: "10.0.0.0/8"}} }, "initial.networkRules is not supported yet"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
