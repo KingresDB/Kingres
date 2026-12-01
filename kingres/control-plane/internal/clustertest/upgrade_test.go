@@ -693,3 +693,80 @@ func TestUpgradeAFaultAtTheInstallOfAServer(t *testing.T) {
 		})
 	}
 }
+
+// Tests 13 and 20: the keys of the project. A second key that the key of the run endorsed (a statement made by the real release tool) is accepted on every server; a key
+// without a statement is only recorded as pending and no helper holds it; a statement about another key is refused; the key of the run retires the second key and every
+// helper then holds it as retired.
+func TestUpgradeAKeyEndorsedByTheKeyOfTheRunIsAcceptedEverywhere(t *testing.T) {
+	tool := os.Getenv("KINGRES_RELEASE_TOOL")
+	if tool == "" {
+		t.Fatal("KINGRES_RELEASE_TOOL (kingres-release-tool) is not set: run-integration.ps1 builds it")
+	}
+	r := newUpgradeRig(t, 3, upgradetest.Spec{})
+	leader := r.c.Leader()
+	next, fp, _, err := upgradetest.NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	note, err := upgradetest.StatementWithTool(tool, "endorse", r.rel.Private, next, 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := func(h *upgradetest.Helper, fp string) (found, retired bool) {
+		resp, err := h.Client.Status(context.Background(), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, k := range resp.Keys {
+			if k.Fingerprint == fp {
+				return true, k.Retired
+			}
+		}
+		return false, false
+	}
+	// a statement about another key is refused, and nothing is held
+	other, _, _, _ := upgradetest.NewKey()
+	code, body := leader.Do("POST", "/upgrade/keys", map[string]any{"key": other, "endorsement": string(note)}, nil)
+	t.Logf("a statement about another key: %d %v", code, body["code"])
+	if code < 400 {
+		t.Errorf("a statement about another key was accepted: %d %v", code, body)
+	}
+	// the endorsed key
+	code, body = leader.Do("POST", "/upgrade/keys", map[string]any{"key": next, "endorsement": string(note)}, nil)
+	t.Logf("the endorsed key: %d %v", code, body)
+	if code != 200 && code != 201 {
+		t.Fatalf("the endorsed key was refused: %d %v", code, body)
+	}
+	for h, hp := range r.helpers {
+		if f, _ := held(hp, fp); !f {
+			t.Errorf("server %s does not hold the endorsed key", h)
+		}
+	}
+	// a key with no statement waits as pending
+	pend, pfp, _, _ := upgradetest.NewKey()
+	code, body = leader.Do("POST", "/upgrade/keys", map[string]any{"key": pend}, nil)
+	t.Logf("a key without a statement: %d %v", code, body)
+	if code != 200 && code != 201 {
+		t.Fatalf("a key without a statement: %d %v", code, body)
+	}
+	for h, hp := range r.helpers {
+		if f, _ := held(hp, pfp); f {
+			t.Errorf("server %s holds a key that nobody endorsed", h)
+		}
+	}
+	// the key of the run retires the endorsed key
+	ret, err := upgradetest.StatementWithTool(tool, "retire", r.rel.Private, fp, 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, body = leader.Do("POST", "/upgrade/keys/"+fp+"/retire", map[string]any{"statement": string(ret)}, nil)
+	t.Logf("the retirement: %d %v", code, body)
+	if code != 200 && code != 202 {
+		t.Fatalf("the retirement was refused: %d %v", code, body)
+	}
+	for h, hp := range r.helpers {
+		if f, rt := held(hp, fp); !f || !rt {
+			t.Errorf("server %s: found %v retired %v", h, f, rt)
+		}
+	}
+}

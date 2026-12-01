@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -261,4 +262,42 @@ func (r *Release) KeyFile(dir string) (string, error) {
 	}
 	p := filepath.Join(dir, "release.key")
 	return p, os.WriteFile(p, []byte(r.Key+"\n"), 0o600)
+}
+
+// NewKey makes a key that no release is signed with: the key string, its fingerprint and the private key.
+func NewKey() (keyString, fingerprint string, priv ed25519.PrivateKey, err error) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return "", "", nil, err
+	}
+	keyString, fingerprint = KeyOf(pub)
+	return keyString, fingerprint, priv, nil
+}
+
+// StatementWithTool makes a statement of the project about a key with kingres-release-tool (the real tool, as an operator would): "endorse" with the key string of the key to
+// endorse, or "retire" with its fingerprint. signer is the private key of a key that the servers trust (the key of the run); days is how long the statement is valid.
+func StatementWithTool(tool, kind string, signer ed25519.PrivateKey, subject string, days int) ([]byte, error) {
+	dir, err := os.MkdirTemp(os.Getenv("KINGRES_TEST_ROOT"), "stmt")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	kf := filepath.Join(dir, "signer.key")
+	if err := os.WriteFile(kf, []byte(base64.StdEncoding.EncodeToString(signer.Seed())+"\n"), 0o600); err != nil {
+		return nil, err
+	}
+	out := filepath.Join(dir, "statement")
+	args := []string{kind, "--key-file", kf, "--days", fmt.Sprint(days), "--out", out}
+	switch kind {
+	case "endorse":
+		args = append(args, "--key-string", subject)
+	case "retire":
+		args = append(args, "--fingerprint", subject)
+	default:
+		return nil, fmt.Errorf("the statement %q is not one that the tool makes", kind)
+	}
+	if b, err := exec.Command(tool, args...).CombinedOutput(); err != nil {
+		return nil, fmt.Errorf("%s %s: %v: %s", tool, kind, err, b)
+	}
+	return os.ReadFile(out)
 }

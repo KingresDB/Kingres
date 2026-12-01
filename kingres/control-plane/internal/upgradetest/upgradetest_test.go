@@ -4,9 +4,12 @@
 package upgradetest
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -242,4 +245,73 @@ func contains(l []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// The statements of the project are made by the real release tool: a second key endorsed by the key of a release is accepted by the helper (key-add), a key that nobody
+// endorsed or that the signer did not endorse is not.
+func TestAnEndorsementMadeByTheReleaseToolIsAcceptedByTheHelper(t *testing.T) {
+	tool := os.Getenv("KINGRES_RELEASE_TOOL")
+	if tool == "" {
+		vd, err := VerifierDir()
+		if err != nil {
+			t.Fatal(err)
+		}
+		tool = filepath.Join(t.TempDir(), "kingres-release-tool")
+		if runtime.GOOS == "windows" {
+			tool += ".exe"
+		}
+		cmd := exec.Command("go", "build", "-o", tool, "./cmd/kingres-release-tool")
+		cmd.Dir = vd
+		if b, err := cmd.CombinedOutput(); err != nil {
+			t.Skipf("the release tool cannot be built here: %v: %s", err, b)
+		}
+	}
+	r, err := NewRelease(Spec{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, _, _, err := NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	note, err := StatementWithTool(tool, "endorse", r.Private, next, 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(note) == 0 {
+		t.Fatalf("the statement is empty")
+	}
+	if runtime.GOOS != "linux" {
+		t.Skip("the wire of the helper is the descriptor passing of Linux")
+	}
+	stub, err := BuildHelper(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := StartHelper(stub, filepath.Join(t.TempDir(), "h"), HelperOptions{Release: r, Installed: []Installed{{Name: "kingres", Version: "0.2.0+pg18-1"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Stop()
+	if err := keyAdd(h, next, note); err != nil {
+		t.Errorf("an endorsed key was refused: %v", err)
+	}
+	other, _, _, _ := NewKey()
+	if err := keyAdd(h, other, note); err == nil {
+		t.Errorf("a statement about another key was accepted")
+	}
+	if _, err := StatementWithTool(tool, "wipe", r.Private, next, 30); err == nil {
+		t.Errorf("a statement that the tool does not make")
+	}
+}
+
+func keyAdd(h *Helper, key string, note []byte) error {
+	resp, err := h.Client.Do(context.Background(), helperclient.Request{Op: helperclient.OpKeyAdd, Key: key, Endorsement: note}, nil)
+	if err != nil {
+		return err
+	}
+	if resp.Code != helperclient.CodeOK {
+		return fmt.Errorf("the helper answered %s", resp.Code)
+	}
+	return nil
 }
