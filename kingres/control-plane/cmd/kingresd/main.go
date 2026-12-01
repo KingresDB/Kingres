@@ -593,6 +593,10 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		} else if err := reloadWritable(rctx, svc); err != nil {
 			log.Warn("reloading the instance", "error", err)
 		}
+		// A role that lost kingres_admin under 0.2.0 has no administration grant (a role that is not an administrator has one): heal it once per start.
+		if err := svc.ReconcileAdminOptions(rctx); err != nil {
+			log.Warn("reconciling the administration grants of the roles", "error", err)
+		}
 		rcancel()
 	}
 

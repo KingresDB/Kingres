@@ -452,35 +452,18 @@ func (o *Ops) setClusterRoles(ctx context.Context, actor, role string, want []st
 				return err
 			}
 		}
+		// createRole made every role administrable by kingres_admin (kingres_admin is a member of the role, with ADMIN OPTION). That grant is a membership
+		// cycle with the membership of kingres_admin that is granted below, so it goes first; a role that is not an administrator has it, also one that just
+		// stopped being one (the same rule is kept on every server by cluster.ReconcileAdminOption).
+		if err := cluster.ReconcileAdminOption(ctx, tx, role, want); err != nil {
+			return err
+		}
 		for _, c := range add {
-			if c == "kingres_admin" {
-				// createRole made every role administrable by kingres_admin (kingres_admin is a member of the role, with ADMIN OPTION). That
-				// grant is a membership cycle with the grant below, so it goes first; an administrator is managed by the service role.
-				if err := revokeAll(ctx, tx, role, "kingres_admin"); err != nil {
-					return err
-				}
-			}
 			if err := grantClusterRole(ctx, tx, r, c); err != nil {
 				return err
 			}
 		}
-		// A role that stopped being an administrator is administrable by kingres_admin again, as createRole made it (unless it is still an
-		// administrator through another role: the grant would be a cycle).
-		for _, c := range del {
-			if c != "kingres_admin" {
-				continue
-			}
-			isAdm, err := isAdminMember(ctx, tx, role)
-			if err != nil {
-				return err
-			}
-			if !isAdm {
-				if err := grantAdminOption(ctx, tx, r); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
+		return cluster.ReconcileAdminOption(ctx, tx, role, nil)
 	}))
 }
 

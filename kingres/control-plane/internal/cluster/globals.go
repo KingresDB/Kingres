@@ -278,14 +278,23 @@ func (s *Service) applyRolesAt(ctx context.Context, id int, roles []wire.RoleSpe
 		}
 	}
 	for _, r := range roles {
-		if err := applyMemberships(ctx, c, r); err != nil {
+		// one transaction for the role: its memberships and its administration grant (see ReconcileAdminOption) change together
+		tx, err := c.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		if err := applyMemberships(ctx, tx, r); err != nil {
+			_ = tx.Rollback(context.WithoutCancel(ctx))
 			return fmt.Errorf("copying the memberships of role %s: %w", truncName(r.Name), err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return fmt.Errorf("copying the memberships of role %s: %w", truncName(r.Name), pgReason(err))
 		}
 	}
 	return nil
 }
 
-func applyMemberships(ctx context.Context, c *pgx.Conn, r wire.RoleSpec) error {
+func applyMemberships(ctx context.Context, c roleQuerier, r wire.RoleSpec) error {
 	rows, err := c.Query(ctx, `SELECT p.rolname FROM pg_catalog.pg_auth_members am
 		JOIN pg_catalog.pg_roles p ON p.oid = am.roleid JOIN pg_catalog.pg_roles m ON m.oid = am.member
 		WHERE m.rolname = $1 AND p.rolname <> $2`, r.Name, instance.ServiceRole)
@@ -302,10 +311,19 @@ func applyMemberships(ctx context.Context, c *pgx.Conn, r wire.RoleSpec) error {
 	}
 	for _, p := range have {
 		if _, keep := want[p]; !keep {
-			if err := execB(ctx, c, new(sqlx.Builder).Text("REVOKE").ID(sqlx.MustIdent(p)).Text("FROM").ID(sqlx.MustIdent(r.Name))); err != nil {
+			if err := execQ(ctx, c, new(sqlx.Builder).Text("REVOKE").ID(sqlx.MustIdent(p)).Text("FROM").ID(sqlx.MustIdent(r.Name))); err != nil {
 				return pgReason(err)
 			}
 		}
+	}
+	// The administration grant (kingres_admin as a member of the role) is not part of what a sync sends: a role that is about to become a member of
+	// kingres_admin loses it first (it would be a cycle), a role that is not one has it.
+	parents := make([]string, 0, len(r.MemberOf))
+	for _, m := range r.MemberOf {
+		parents = append(parents, m.Role)
+	}
+	if err := ReconcileAdminOption(ctx, c, r.Name, parents); err != nil {
+		return err
 	}
 	tf := func(v bool) sqlx.Fixed {
 		if v {
@@ -316,7 +334,7 @@ func applyMemberships(ctx context.Context, c *pgx.Conn, r wire.RoleSpec) error {
 	for _, m := range r.MemberOf {
 		b := new(sqlx.Builder).Text("GRANT").ID(sqlx.MustIdent(m.Role)).Text("TO").ID(sqlx.MustIdent(r.Name))
 		b.Text("WITH ADMIN").Text(tf(m.Admin)).Text(", INHERIT").Text(tf(m.Inherit)).Text(", SET").Text(tf(m.Set))
-		if err := execB(ctx, c, b); err != nil {
+		if err := execQ(ctx, c, b); err != nil {
 			return pgReason(err)
 		}
 	}
