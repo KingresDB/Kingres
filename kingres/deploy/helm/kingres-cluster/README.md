@@ -104,3 +104,7 @@ Also: a snapshot of the volumes is not a backup of a cluster of several groups; 
 ## Values
 
 All values are documented in [values.yaml](values.yaml) and checked by [values.schema.json](values.schema.json).
+
+## Known limits
+
+See "Known limits of the first version" in [docs/guide/kubernetes.md](../../../docs/guide/kubernetes.md): drift of the objects of the operator is found by a hash, the operator pod has no NetworkPolicy of its own (the guide gives one), the replacement of the CA has no overlap, and what the cluster tests proved and did not prove (the packaging of PostgreSQL 19, storage classes, upgrades).

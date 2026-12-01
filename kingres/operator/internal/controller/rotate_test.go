@@ -78,8 +78,8 @@ func TestRotationOfTheOperatorsPassword(t *testing.T) {
 	if sec["password"] == "operator-password-1" || sec["password"] != l.f.OperatorPassword || len(sec["password"]) < 32 {
 		t.Fatalf("secret %v, cluster %q", sec, l.f.OperatorPassword)
 	}
-	if sec["previous"] != "operator-password-1" {
-		t.Errorf("the old password is not kept as previous")
+	if _, has := sec["previous"]; has {
+		t.Errorf("the old password stays after every server accepted the new one: %v", sec)
 	}
 	if _, has := sec["next"]; has {
 		t.Errorf("the second key stays")
@@ -121,7 +121,7 @@ func TestRotationOfTheOperatorsPassword(t *testing.T) {
 	old := l.opSecret()["password"]
 	l.rotate(2)
 	l.reconcile()
-	if l.opSecret()["password"] == old || l.opSecret()["previous"] != old || l.get().Status.OperatorPasswordRotation != 2 {
+	if l.opSecret()["password"] == old || l.get().Status.OperatorPasswordRotation != 2 {
 		t.Errorf("second rotation: %v", l.opSecret())
 	}
 }
@@ -235,5 +235,28 @@ func TestRotationCounterIsWrittenAtOnce(t *testing.T) {
 	}
 	if l.f.Calls["setPassword"] != n {
 		t.Errorf("the rotation was done again after an error of a later step")
+	}
+}
+
+// Once the rotation is confirmed on every live server the previous password is removed from the Secret; a
+// server that is not live holds it back (review 3, L6).
+func TestPreviousPasswordIsRemovedWhenEveryServerAcceptsTheNewOne(t *testing.T) {
+	l := rotating(t)
+	l.rotate(1)
+	l.f.Catalog[id(2)] = "suspect"
+	l.reconcile()
+	l.reconcile()
+	if l.opSecret()["previous"] == "" {
+		t.Fatalf("previous was removed while a server is not live: %v", l.opSecret())
+	}
+	l.f.Catalog[id(2)] = "live"
+	l.reconcile()
+	l.reconcile()
+	sec := l.opSecret()
+	if _, has := sec["previous"]; has || sec["password"] == "" || sec["password"] != l.f.OperatorPassword {
+		t.Errorf("secret %v, cluster %q", sec, l.f.OperatorPassword)
+	}
+	if l.get().Status.OperatorPasswordRotation != 1 {
+		t.Errorf("rotation %d", l.get().Status.OperatorPasswordRotation)
 	}
 }

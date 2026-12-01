@@ -67,3 +67,7 @@ issuer must give a `ca.crt` in the Secret, because the servers verify each other
 ## Order of deletion
 
 The Role of the operator lives in the namespace of each cluster. Delete the `KingresCluster` first and the namespace after it; a namespace deleted first leaves the resource in `Terminating` and the finalizer `db.kingresdb.com/cleanup` has to be removed by hand. See `kingres/operator/README.md`.
+
+## Known limits
+
+The operator finds drift by a hash of what it wants, not by comparing the live object (a manual edit of an object is not undone until the resource changes); its metrics and health ports are plain HTTP without authentication and its pod has no NetworkPolicy (the guide gives one to add); a replacement of its CA has no overlap; and its rights inside a namespace stay wide where Kubernetes cannot name them (the optional admission policy narrows them). See "Known limits of the first version" in [docs/guide/kubernetes.md](../../../docs/guide/kubernetes.md).

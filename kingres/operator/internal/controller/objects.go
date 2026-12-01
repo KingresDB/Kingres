@@ -151,6 +151,11 @@ func specNP(o client.Object) any { return o.(*networkingv1.NetworkPolicy).Spec }
 // built in this version, so replicas that are above the resource's stay and the
 // status says so (R4: below it they are raised again).
 func (r *Reconciler) ownObjects(ctx context.Context, kc *v1.KingresCluster) error {
+	// The ServiceAccount first: if it exists and is not the operator's the resource is Blocked here and no Secret
+	// has been made in the namespace of somebody else's cluster (review 3, L2).
+	if err := r.apply(ctx, builder.ServiceAccount(kc), specSA, nil); err != nil {
+		return err
+	}
 	if err := r.ensureAuthSecrets(ctx, kc); err != nil {
 		return err
 	}
@@ -174,9 +179,6 @@ func (r *Reconciler) ownObjects(ctx context.Context, kc *v1.KingresCluster) erro
 	}
 	sts, err := builder.StatefulSet(stsSource)
 	if err != nil {
-		return err
-	}
-	if err := r.apply(ctx, builder.ServiceAccount(kc), specSA, nil); err != nil {
 		return err
 	}
 	// The headless Service has a fixed name, so it records which cluster made it: a second

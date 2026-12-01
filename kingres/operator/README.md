@@ -60,9 +60,7 @@ only the number is not exact.
 
 ## The Secret of the operator's own account
 
-`<prefix>-operator` holds `password` (the current one) and `previous` (the one before the last
-rotation, kept so that a person can recover if a rotation is interrupted); delete `previous`
-when you no longer need it. The new password is first written to `next` and is never in a
+`<prefix>-operator` holds `password` (the current one). During a rotation it also holds `next` (the new one, written first) and, after the change, `previous` (the old one, kept so that a person can recover if the rotation is interrupted); the operator removes `previous` as soon as every live server has accepted a fresh sign-in with the new password. The new password is first written to `next` and is never in a
 status, an event or a log.
 
 ## Deleting a cluster and its namespace

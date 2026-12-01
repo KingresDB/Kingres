@@ -83,6 +83,29 @@ With the operator, delete the `KingresCluster` first and the namespace after it:
 
 OpenShift's restricted user numbers (the image runs as 10001), an ARM server image, an IPv6-only cluster, more than one cluster per namespace, one REST certificate per pod (the certificate is shared by the cluster's pods), volume expansion by the operator, a second volume for the WAL, and a Gateway API route for the console are not supported. The pod meets the Pod Security Standard "restricted" and was admitted under it on kind. Managed Kubernetes services are expected to work and are not tested by the project.
 
+
+## Known limits of the first version (accepted)
+
+- **Drift is found by a hash, not by comparing the live object.** The operator stores a hash of what it wants in an annotation of each object and rewrites the object only when the hash of the resource changes. A manual edit of a Service port or of the StatefulSet template is not undone until the resource changes (replicas have their own check). Do not edit the objects of the operator by hand; change the resource.
+- **The operator pod has no NetworkPolicy of its own, and its metrics (:8080) and health (:8081) are plain HTTP without authentication.** Restrict them yourself where the network is shared. A policy that admits only your monitoring to the operator pod, in the namespace of the operator:
+
+  ```yaml
+  apiVersion: networking.k8s.io/v1
+  kind: NetworkPolicy
+  metadata: {name: kingres-operator, namespace: kingres-system}
+  spec:
+    podSelector: {matchLabels: {app.kubernetes.io/name: kingres-operator}}
+    policyTypes: [Ingress]
+    ingress:
+      - from: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}}]
+        ports: [{port: 8080, protocol: TCP}]
+      # the probes of the kubelet are not blocked by a policy; add 8081 only for your own checks
+  ```
+
+  The pods of the clusters only need the operator to reach them; nothing reaches the operator.
+- **Replacing the CA has no overlap.** The operator renews its own CA (due at one third of its ten years) and then the leaf: `ca.crt` changes at once, pods serve the old leaf until their volume updates, and clients that trust the old CA must take the new `<name>-ca`. It is transient and years away.
+- **Evidence.** The PostgreSQL 19 server image of the cluster tests was the released 0.2.0 image with the branch `kingresd` copied over it, and the chart Job was run on PostgreSQL 18 only; the packaging of PostgreSQL 19, storage classes other than the local provisioner and upgrades are not proved. The operator's rights inside its namespace stay wide where Kubernetes cannot name them (create of StatefulSets, accounts and Secrets, `pods/log`): the optional admission policy narrows them.
+
 ## What is tested, and what is not
 
 Offline: `helm lint`, the render tests (refusals, security context, probes, no secret in a ConfigMap, the major of every image, the quota, the network objects, the Ingress, the setup-token script) and `kubeconform` against Kubernetes 1.35 to 1.37 (`kingres/deploy/test/chart/run.sh`); for the operator, unit tests with the fake client and the CRD with its CEL rules run through the machinery of the API server. On clusters (kind, k3d; CLUSTER-TEST-RECORD.md): the formation, scaling, an Ingress controller, the pod security admission and the network policy. Not yet: an update (phase 19), storage classes other than the local provisioner, the packaging of PostgreSQL 19.

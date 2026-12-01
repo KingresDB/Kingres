@@ -190,6 +190,9 @@ func (r *Reconciler) converse(ctx context.Context, kc *v1.KingresCluster) (time.
 	if err := r.rotatePassword(ctx, kc, cl, obs); err != nil {
 		return 0, true, err
 	}
+	if err := r.dropPreviousPassword(ctx, kc, cl, obs); err != nil {
+		return 0, true, err
+	}
 	delay, err := r.scale(ctx, kc, cl, obs)
 	if err != nil {
 		return 0, true, err

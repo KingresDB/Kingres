@@ -90,3 +90,38 @@ func (r *Reconciler) rotatePassword(ctx context.Context, kc *v1.KingresCluster, 
 	r.event(kc, corev1.EventTypeNormal, "OperatorPasswordRotated", "the password of the operator's account was rotated")
 	return nil
 }
+
+// dropPreviousPassword removes the key previous of the Secret of the operator's account once the rotation
+// is done and every live server has accepted a fresh sign-in with the current password: the old password
+// is then of no use to anybody (review 3, L6). Until then it stays, so that a person can recover from an
+// interrupted rotation. A server that is not live holds it back; the next pass looks again.
+func (r *Reconciler) dropPreviousPassword(ctx context.Context, kc *v1.KingresCluster, cl Cluster, o *observation) error {
+	if kc.Status.OperatorPasswordRotation == 0 || kc.Spec.Auth.RotateOperatorPassword > kc.Status.OperatorPasswordRotation {
+		return nil
+	}
+	name := builder.SecretPrefix(kc) + "-operator"
+	var sec corev1.Secret
+	if err := r.reader().Get(ctx, client.ObjectKey{Namespace: kc.Namespace, Name: name}, &sec); err != nil {
+		return err
+	}
+	if len(sec.Data["previous"]) == 0 || len(sec.Data["next"]) != 0 {
+		return nil
+	}
+	cur := strings.TrimRight(string(sec.Data["password"]), "\n")
+	if len(o.servers) == 0 {
+		return nil
+	}
+	for _, s := range o.servers {
+		if s.Status != "live" {
+			return nil
+		}
+		if _, err := cl.Login(ctx, s.ID, formation.OperatorUser, cur); err != nil {
+			return nil
+		}
+	}
+	delete(sec.Data, "previous")
+	if err := r.Update(ctx, &sec); err != nil {
+		return fmt.Errorf("removing the previous password from %s: %w", name, err)
+	}
+	return nil
+}

@@ -25,6 +25,7 @@ import (
 	v1 "github.com/KingresDB/Kingres/kingres/operator/api/v1alpha1"
 	"github.com/KingresDB/Kingres/kingres/operator/internal/builder"
 	"github.com/KingresDB/Kingres/kingres/operator/internal/formation"
+	"github.com/KingresDB/Kingres/kingres/operator/internal/upgrade"
 )
 
 // Tests of the findings of the independent review of the first rounds (review-p21).
@@ -562,5 +563,26 @@ func TestHeadlessServiceWithoutTheAnnotationIsAnnotated(t *testing.T) {
 	l.mustGet(builder.HeadlessName, &hl)
 	if hl.Annotations[ClusterAnnotation] != "kdb" {
 		t.Errorf("annotations %v", hl.Annotations)
+	}
+}
+
+// A resource whose ServiceAccount name is taken by an object that is not the operator's (a Helm release of
+// the same name) makes no Secret in that namespace (review 3, L2).
+func TestAForeignServiceAccountMeansNoSecretIsMade(t *testing.T) {
+	h := newHarness(t, upgrade.Unsupported{}, cluster("kdb", nil))
+	if err := h.c.Create(context.Background(), &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "kdb", Namespace: "db"}}); err != nil {
+		t.Fatal(err)
+	}
+	h.reconcile()
+	c := cond(h.get(), v1.ConditionBlocked)
+	if c == nil || c.Status != metav1.ConditionTrue || c.Reason != v1.ReasonObjectNotManaged {
+		t.Fatalf("blocked %+v", c)
+	}
+	var l corev1.SecretList
+	if err := h.c.List(context.Background(), &l, client.InNamespace("db")); err != nil {
+		t.Fatal(err)
+	}
+	if len(l.Items) != 0 {
+		t.Errorf("Secrets were made: %d", len(l.Items))
 	}
 }
