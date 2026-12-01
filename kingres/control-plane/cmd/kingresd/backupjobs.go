@@ -38,9 +38,11 @@ import (
 type backupParts struct {
 	worker     *jobs.Worker
 	dispatcher *jobs.Dispatcher
-	tasks      *jobs.Tasks
-	starter    *jobs.Starter
-	topology   jobs.Topology
+	// switcher is the part of this server in the switch-on; it also stages an instance that is made after the switch-on (design 9.3).
+	switcher *switcher.Switcher
+	tasks    *jobs.Tasks
+	starter  *jobs.Starter
+	topology jobs.Topology
 	// service is the service of the operations; the schedules start their tasks through it.
 	service *service.Service
 
@@ -95,7 +97,8 @@ func newBackupParts(svc *cluster.Service, node *setup.Manager, opsSvc *ops.Ops, 
 			return out, nil
 		}}
 	p.starter = &jobs.Starter{Engine: opsSvc.Engine, BG: p.background, Log: log.With("component", "backup-tasks")}
-	p.worker.Switch = &switcher.Switcher{Host: serverHost, Helper: eng.Helper(), DataDir: dataDir, S: switchServer{Manager: svc.Manager(), svc: svc}, Pending: pendingSettings(svc)}
+	p.switcher = &switcher.Switcher{Host: serverHost, Helper: eng.Helper(), DataDir: dataDir, S: switchServer{Manager: svc.Manager(), svc: svc}, Pending: pendingSettings(svc)}
+	p.worker.Switch = p.switcher
 	p.tasks.Restorer = &tablerestore.Runner{Eng: eng, BinDir: binDir, ScratchRoot: filepath.Join(dataDir, "restore-scratch")}
 	p.tasks.RoleConn = restoreRoleConn(opsSvc)
 	p.tasks.CancelRunning = cancelBackupTasks(opsSvc.Engine)

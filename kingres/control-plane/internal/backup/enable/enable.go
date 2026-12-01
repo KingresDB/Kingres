@@ -79,6 +79,11 @@ func Enable(ctx context.Context, m Instances, cfg Config, insts []Instance, pend
 	if comp != settings.CompressionGzip && comp != settings.CompressionNone {
 		return nil, fmt.Errorf("%w: %q (use gzip or none)", archive.ErrCompressionUnsupported, comp)
 	}
+	// the file that an instance made later is staged from (design 9.3), written before the instances so that none starts without it
+	if err := WriteServerConfig(cfg.DataDir, ServerConfig{Repository: cfg.Repository, ClusterID: cfg.ClusterID, Compression: comp, CompressionLvl: cfg.Settings.Archive.CompressionLevel,
+		DeadlineSeconds: cfg.Settings.Archive.HelperDeadlineSecs, TimeoutSeconds: cfg.Settings.Archive.TimeoutSeconds, KeepDays: cfg.Settings.Summaries.KeepDays, Helper: cfg.Helper}); err != nil {
+		return nil, fmt.Errorf("backup enable: the file of the server: %w", err)
+	}
 	var out []Result
 	for _, in := range insts {
 		if err := in.Lineage.Validate(); err != nil {
@@ -117,6 +122,10 @@ func Enable(ctx context.Context, m Instances, cfg Config, insts []Instance, pend
 // so that nothing keeps forcing a segment every few minutes; the replication rule goes. The block stays until the next restart of the instance (archive_mode is
 // still always, and an empty archive_command with it would keep every segment): RemoveBlock takes it out.
 func Disable(ctx context.Context, m Instances, dataDir string, insts []Instance) ([]Result, error) {
+	// an instance made from now on starts without an archive
+	if err := RemoveServerConfig(dataDir); err != nil {
+		return nil, fmt.Errorf("backup disable: the file of the server: %w", err)
+	}
 	var out []Result
 	for _, in := range insts {
 		p := archive.StatePath(dataDir, false, in.ID)

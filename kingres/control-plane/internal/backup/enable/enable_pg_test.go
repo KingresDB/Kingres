@@ -334,3 +334,131 @@ func TestWritersOfTheManagedSettingsLoseNothing(t *testing.T) {
 		t.Fatalf("%s", conf)
 	}
 }
+
+// Design 9.3: an instance that is made after the switch-on is staged from the file of the server, by the step before its start, and starts with archive_mode on at its
+// first start (no restart is offered for it). A repeated start writes nothing twice, an abandoned instance stays abandoned, and after a switch-off a new instance starts
+// without an archive.
+func TestAnInstanceMadeAfterTheSwitchOnStartsWithItsArchive(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	m := r.in.Manager
+	dataDir := r.cfg.DataDir
+	statePath := archive.StatePath(dataDir, false, 1)
+	hook := func(ctx context.Context, id int) error {
+		_, err := enable.Provision(ctx, m, dataDir, enable.Instance{ID: id, Primary: true, Lineage: r.lin})
+		return err
+	}
+
+	// no file of the switch-on: nothing is staged, the instance starts as it is
+	m.SetBeforeStart(hook)
+	if err := m.Stop(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Start(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(statePath); err == nil {
+		t.Fatal("an instance was staged by a server that is switched off")
+	}
+	if strings.Contains(r.read(r.conf), "archive_") {
+		t.Fatalf("archive lines without a switch-on:\n%s", r.read(r.conf))
+	}
+
+	// the switch-on of a server that has no instance to stage writes the file and nothing else
+	if res, err := enable.Enable(ctx, m, r.cfg, nil, nil); err != nil || len(res) != 0 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if _, err := os.Stat(statePath); err == nil {
+		t.Fatal("the switch-on staged an instance that it was not given")
+	}
+	if cfg, err := enable.ReadServerConfig(dataDir); err != nil || cfg.ClusterID != "cluster-test" || cfg.Helper != r.cfg.Helper || cfg.Repository.Path != r.repoDir {
+		t.Fatalf("%+v %v", cfg, err)
+	}
+
+	// the first start of the instance that was made after it
+	if err := m.Stop(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Start(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	st, err := archive.ReadState(statePath)
+	if err != nil || st.State != archive.StateActive || st.Lineage != r.lin || st.ClusterID != "cluster-test" {
+		t.Fatalf("%+v %v", st, err)
+	}
+	conf := r.read(r.conf)
+	if !strings.Contains(conf, "archive_mode = 'always'") || !strings.Contains(conf, "summarize_wal = 'on'") || !strings.Contains(r.read(r.hba), "local   replication  kingresd") {
+		t.Fatalf("no block at the first start:\n%s", conf)
+	}
+	if got := r.setting("archive_mode"); got != "always" {
+		t.Fatalf("archive_mode is %s: the first start did not take the block", got)
+	}
+	c := r.in.Connect(t, "postgres")
+	if _, err := c.Exec(ctx, `CREATE TABLE t AS SELECT g FROM generate_series(1, 1000) g; SELECT pg_switch_wal()`); err != nil {
+		t.Fatal(err)
+	}
+	d, _ := repo.NewDirStore(r.repoDir, repo.DirOptions{})
+	for deadline := time.Now().Add(90 * time.Second); ; {
+		tls, err := repo.InspectArchive(ctx, d, r.lin, 16<<20)
+		if err == nil && len(tls) > 0 && tls[0].Count > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no segment reached the repository: %v %v", tls, err)
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+
+	// a repeated start writes nothing twice
+	if err := m.Restart(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(r.read(r.conf), "archive_command") != 1 || strings.Count(r.read(r.hba), "local   replication") != 1 {
+		t.Fatal("a repeated start doubled the block or the rule")
+	}
+
+	// an abandoned instance stays abandoned: the state file says off and no start stages it again
+	st.State, st.Abandoned = archive.StateOff, true
+	if err := archive.WriteState(statePath, st); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Restart(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := archive.ReadState(statePath); got.State != archive.StateOff {
+		t.Fatalf("an abandoned instance was staged again: %+v", got)
+	}
+
+	// after the switch-off an instance that is made later starts without an archive
+	if err := os.Remove(statePath); err != nil {
+		t.Fatal(err)
+	}
+	if err := enable.RemoveBlock(ctx, m, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := enable.Disable(ctx, m, dataDir, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(enable.ConfigPath(dataDir)); err == nil {
+		t.Fatal("the switch-off left the file of the server")
+	}
+	if err := m.Restart(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(statePath); err == nil {
+		t.Fatal("an instance was staged after the switch-off")
+	}
+	if got := r.setting("archive_mode"); got != "off" {
+		t.Fatalf("archive_mode is %s after the switch-off", got)
+	}
+
+	// a failure of the step refuses the start: an instance is never started half staged
+	m.SetBeforeStart(func(context.Context, int) error { return errors.New("the group is not known") })
+	if err := m.Restart(ctx, 1); err == nil || !strings.Contains(err.Error(), "the group is not known") {
+		t.Fatalf("a failing step did not refuse the start: %v", err)
+	}
+	m.SetBeforeStart(nil)
+	if err := m.Start(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+}

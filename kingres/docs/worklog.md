@@ -7,6 +7,31 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-01 (branch p22-impl): phase 22, an instance made after the switch-on gets the archive block from its first start (design 9.3)
+
+### What was done
+
+- **The file of the server** (`internal/backup/enable/provision.go`). The switch-on writes, on every server, `<data-dir>/backup/server.json` (the repository, the cluster, the compression, the helper deadline, the archive timeout, the summary keep time, the helper): the part of the switch-on that every instance of the server shares. It holds no secret. `enable.Enable` writes it first, also on a server that has no finished instance yet (the switcher no longer returns early for an empty list); `enable.Disable` removes it, so an instance made after the switch-off starts without an archive.
+- **The step before a start** (`instance.Manager.SetBeforeStart`, wired in kingresd to `switcher.Switcher.Provision`). It runs before every start of an instance that is not running, after the lease gate, with the lifecycle lock held, and an error refuses the start (an instance is never started half staged). `Provision` does nothing while the server has no file, for a copy that is not finished and for an instance that has a state file (so a repeated start writes nothing twice, and an abandoned instance stays abandoned); otherwise it reads the group and the role of the instance and its system identifier (`pg_controldata`, the instance need not run) and writes the state file, the block (the summarizer in a primary only) and the replication rule, with no reload. An instance whose group is not known yet, or whose identifier cannot be read, is refused.
+- This covers a new standby, a rebuilt old primary and the first instance of a server **whose file is there**. It needs no restart: the instance starts with archive_mode on.
+
+### Choices taken
+
+- **A step before the start and a file of the server** instead of a template in the code that makes an instance: the managed block belongs to the backup feature and the instance package must not know the repository; one hook covers every way an instance comes to exist (standby build, rebuild, init, a start after a long stop) and an instance that existed before the switch-on but was not staged (its copy was unfinished) is staged at its next start.
+- The step reads no system database: a new server's system database is not up when its first instance starts.
+
+### How it was verified
+
+- Windows host: `internal/backup/enable` (2 new tests with a fake: a server that is off, the file of a server with no instance, a primary and a standby, a repeated start, an abandoned instance, the switch-off, a broken file, a bad lineage, a failing write), `internal/backup/switcher` (1 new), `internal/instance`, `cmd/kingresd`.
+- PostgreSQL 18.7 (private copy in WSL, ports 57000-57099): `TestAnInstanceMadeAfterTheSwitchOnStartsWithItsArchive` on a real instance (no file: nothing staged; a server with no instance: the file only; the first start takes the block, archive_mode is `always` at once and a segment reaches the repository; a restart writes nothing twice; an abandoned instance stays abandoned; after the switch-off a new instance starts with archive_mode off; a failing step refuses the start).
+- Mutants, each killed by a named test: the existing state file ignored (an instance staged again), the switch-off leaving the file, the switch-on writing no file, the summarizer in a standby, a copy that is not finished staged, an instance with no known group staged, the step not called, a failing step not refusing the start.
+
+### Cluster tests owed (they wait for the gate)
+
+- A server that **joins** after the switch-on: its file of the server must be written before its first instance starts. The leader sends it with the join (the internal call `backup/state/put` of design 19 with the file of the server); the join task does not send it yet, so a server that joins today starts its instances without an archive and the server that joins is not refused. Next agent: add the call to the join (and to the server-add task's preflight, refusing with `server_requirement_missing` when the call is not known), then the cluster test: add a server and a standby after the switch-on, check `archive_mode` and a segment in the repository for each.
+- A new standby of an existing group in a cluster of two servers (the standby build path through the real internal API).
+
+---
 ## 2026-12-01 (branch p22-impl): phase 22, planRestore and the restore of a table and of a database, wired to REST, tasks, the CLI and the console
 
 ### What was done

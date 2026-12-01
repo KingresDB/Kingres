@@ -92,6 +92,8 @@ type Manager struct {
 	stopTOHook          func() time.Duration // tests only (SetStopTimeoutHook)
 	serviceStopCheck    func() bool          // SetServiceStopCheck
 	gate                func(id int) error
+	// beforeStart runs before every start of an instance that is not running, after the gate (SetBeforeStart).
+	beforeStart func(ctx context.Context, id int) error
 	// runner replaces the execution of the PostgreSQL programs in a test (nil: run them).
 	runner func(ctx context.Context, prog string, args ...string) (string, error)
 	// afterPortStep ends setStandbyPort after a step in a test, as a crash would (nil: never).
@@ -390,6 +392,11 @@ func (m *Manager) start(ctx context.Context, id int) error {
 	if m.gate != nil {
 		if err := m.gate(id); err != nil {
 			return err
+		}
+	}
+	if m.beforeStart != nil {
+		if err := m.beforeStart(ctx, id); err != nil {
+			return fmt.Errorf("instance %d: before the start: %w", id, err)
 		}
 	}
 	// A change of the port of a standby that never ran may have been cut short: the files follow the marker before the start.
@@ -794,6 +801,11 @@ func (m *Manager) WriteIdent(id int, osUser string, roles []string) error {
 // start. The lease manager uses it so that an instance that fenced itself is not
 // started as a primary again without a lease. Call it before the first Start.
 func (m *Manager) SetStartGate(f func(id int) error) { m.gate = f }
+
+// SetBeforeStart installs a step that runs before every start of an instance that is not running, after the gate: the backup feature stages the archive of an instance
+// that was made after the switch-on (design 9.3). It runs with the lifecycle lock of the instance held, so it may change the managed settings (UpdateManaged) but must not
+// start, stop or restart an instance. An error refuses the start. Call it before the first Start.
+func (m *Manager) SetBeforeStart(f func(ctx context.Context, id int) error) { m.beforeStart = f }
 
 // StopImmediate stops the instance with an immediate shutdown (no checkpoint,
 // recovery on the next start) and waits. It is the fence of the lease protocol:

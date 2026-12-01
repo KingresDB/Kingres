@@ -168,9 +168,7 @@ func (s *Switcher) Enable(ctx context.Context, req jobs.EnableRequest) (jobs.Swi
 	if err != nil {
 		return jobs.SwitchReply{}, err
 	}
-	if len(insts) == 0 {
-		return jobs.SwitchReply{Server: s.Host, Instances: []jobs.SwitchedInstance{}}, nil
-	}
+	// a server with no finished instance yet is switched on as well: its file is written, and the instances it gets later are staged from it (design 9.3)
 	cfg := enable.Config{Helper: s.Helper, DataDir: s.DataDir, ClusterID: req.Repo.ClusterID, Settings: req.Settings,
 		Repository: archive.RepoRef{Kind: req.Repo.Kind, Path: req.Repo.Directory}}
 	pend := map[int][]string{}
@@ -203,14 +201,41 @@ func (s *Switcher) Disable(ctx context.Context) (jobs.SwitchReply, error) {
 	if err != nil {
 		return jobs.SwitchReply{}, err
 	}
-	if len(insts) == 0 {
-		return jobs.SwitchReply{Server: s.Host, Instances: []jobs.SwitchedInstance{}}, nil
-	}
 	res, err := enable.Disable(ctx, s.S, s.DataDir, insts)
 	if err != nil {
 		return jobs.SwitchReply{}, err
 	}
 	return s.reply(locals, res, nil), nil
+}
+
+// Provision stages the archive of an instance that is about to start and has none (design 9.3: an instance made after the switch-on gets the block from its first start).
+// It does nothing while the server has no file of the switch-on, for an instance whose copy is not complete, and for an instance that has a state file already. An
+// instance whose group is not known yet, or whose system identifier cannot be read, is refused: starting it would leave a primary whose WAL is not archived.
+func (s *Switcher) Provision(ctx context.Context, id int) error {
+	if _, err := enable.ReadServerConfig(s.DataDir); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	for _, l := range s.S.Locals() {
+		if l.ID != id {
+			continue
+		}
+		if l.Unfinished {
+			return nil
+		}
+		if l.Group < 0 {
+			return fmt.Errorf("the group of instance %d is not known yet, so its archive cannot be staged", id)
+		}
+		sid, err := s.S.SystemIdentifier(ctx, id)
+		if err != nil {
+			return fmt.Errorf("instance %d: the system identifier: %w", id, err)
+		}
+		_, err = enable.Provision(ctx, s.S, s.DataDir, enable.Instance{ID: id, Primary: l.Primary, Lineage: repo.Lineage{GroupID: l.Group, SystemIdentifier: sid}})
+		return err
+	}
+	return nil
 }
 
 // Describe is a short text of a check for a message.

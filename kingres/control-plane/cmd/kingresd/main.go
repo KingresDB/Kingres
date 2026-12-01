@@ -353,6 +353,7 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 			bkp = newBackupParts(svc, node, opsSvc, bs.Engine, serverHost, cfg.DataDir, binDir, log)
 			bs.Tasks, bs.Topology, bs.Switch = bkp.starter, bkp.topology, bkp.dispatcher
 			bkp.service = bs
+			svc.Manager().SetBeforeStart(bkp.switcher.Provision)
 		}
 		deps.Backup = bs
 	}

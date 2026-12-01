@@ -198,3 +198,58 @@ func TestTheSwitchOffTouchesOnlyWhatWasSwitchedOn(t *testing.T) {
 		t.Fatalf("an instance that was not switched on got a block")
 	}
 }
+
+// An instance that is made after the switch-on is staged by the step before its start, with the group and the system identifier of its own role, and the step refuses a
+// start that it cannot stage (design 9.3).
+func TestProvisionStagesAnInstanceThatIsMadeAfterTheSwitchOn(t *testing.T) {
+	f := newFake()
+	s := newSwitcher(t, f)
+	ctx := context.Background()
+	// the switch-off state of the server: nothing is staged
+	if err := s.Provision(ctx, 2); err != nil || f.managed[2].Backup != nil {
+		t.Fatalf("a server that is off: %v %+v", err, f.managed[2].Backup)
+	}
+	// the switch-on of a server with one instance; instance 2 is made later (a new standby of group 0)
+	f.locals = []Local{{ID: 1, Group: 0, Primary: true}}
+	if _, err := s.Enable(ctx, enableReq()); err != nil {
+		t.Fatal(err)
+	}
+	f.locals = []Local{{ID: 1, Group: 0, Primary: true}, {ID: 2, Group: 0}, {ID: 3, Group: 1, Unfinished: true}, {ID: 4, Group: -1}}
+	if err := s.Provision(ctx, 2); err != nil {
+		t.Fatal(err)
+	}
+	st, err := archive.ReadState(archive.StatePath(s.DataDir, false, 2))
+	if err != nil || st.Lineage.GroupID != 0 || st.Lineage.SystemIdentifier != "7001" || st.State != archive.StateActive {
+		t.Fatalf("%+v %v", st, err)
+	}
+	if b := f.managed[2].Backup; b == nil || b.Summarize || !f.access[2] {
+		t.Fatalf("the standby: %+v %v", b, f.access[2])
+	}
+	// a copy that is not finished is left alone, an instance whose group is not known and one whose identifier cannot be read are refused
+	if err := s.Provision(ctx, 3); err != nil || f.managed[3].Backup != nil {
+		t.Fatalf("an unfinished copy: %v %+v", err, f.managed[3].Backup)
+	}
+	if err := s.Provision(ctx, 4); err == nil || !strings.Contains(err.Error(), "group") {
+		t.Fatalf("an instance whose group is not known: %v", err)
+	}
+	f.locals = append(f.locals, Local{ID: 5, Group: 2})
+	f.managed[5] = &instance.ManagedSettings{}
+	if err := s.Provision(ctx, 5); err == nil || f.managed[5].Backup != nil {
+		t.Fatalf("an instance whose identifier cannot be read: %v %+v", err, f.managed[5].Backup)
+	}
+	// an instance that is not on this server is none of its business
+	if err := s.Provision(ctx, 99); err != nil {
+		t.Fatal(err)
+	}
+	// after the switch-off the server is off again
+	f.locals = []Local{{ID: 1, Group: 0, Primary: true}, {ID: 2, Group: 0}}
+	if _, err := s.Disable(ctx); err != nil {
+		t.Fatal(err)
+	}
+	f.managed[2].Backup, f.managed[6] = nil, &instance.ManagedSettings{}
+	f.locals = append(f.locals, Local{ID: 6, Group: 0})
+	f.sysid[6] = "7001"
+	if err := s.Provision(ctx, 6); err != nil || f.managed[6].Backup != nil {
+		t.Fatalf("after the switch-off: %v %+v", err, f.managed[6].Backup)
+	}
+}
