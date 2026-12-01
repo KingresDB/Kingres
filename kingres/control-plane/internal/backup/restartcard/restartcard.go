@@ -13,14 +13,14 @@ import (
 
 // Item is one running instance of one server and what waits for its restart.
 type Item struct {
-	ServerID string
-	Instance int
-	Group    int32
+	ServerID string `json:"serverId"`
+	Instance int    `json:"instance"`
+	Group    int32  `json:"group"`
 	// Role is "primary" or "standby".
-	Role string
+	Role string `json:"role"`
 	// ArchivePending is true while archive_mode waits; Pending lists every setting that waits, archive_mode included.
-	ArchivePending bool
-	Pending        []string
+	ArchivePending bool     `json:"archivePending"`
+	Pending        []string `json:"pending"`
 }
 
 // Step is one instance in the order of the restart.

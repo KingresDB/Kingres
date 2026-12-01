@@ -137,7 +137,7 @@ func (mo *Monitor) log() *slog.Logger {
 }
 
 func (mo *Monitor) subject(id int) string {
-	return fmt.Sprintf("server:%s|aspect:instance:%d", api.SubjectEscape(mo.Host), id)
+	return SubjectOf(mo.Host, id)
 }
 
 func (mo *Monitor) memoOf(id int) *memo {
@@ -428,19 +428,30 @@ type Alarm struct {
 // AlarmPath is the local alarm file that kingres-cli backup status --local prints.
 func AlarmPath(dataDir string) string { return filepath.Join(dataDir, "backup", "alarm.json") }
 
+// SubjectOf names the alert subject of an instance of a server (design 23).
+func SubjectOf(host string, id int) string {
+	return fmt.Sprintf("server:%s|aspect:instance:%d", api.SubjectEscape(host), id)
+}
+
 // publish raises what the pass found and clears the open alerts of its kinds that it no longer justifies, except for an instance that it could not read.
 func (mo *Monitor) publish(ctx context.Context, rep Report) error {
+	return Publish(ctx, mo.Alerts, mo.Host, mo.IDs(), rep)
+}
+
+// Publish is the rule of publish for the report of a server that is not this one: ids are all the instances of the server (an alert of any other subject is not the
+// server's to clear).
+func Publish(ctx context.Context, alerts partsched.Alerts, host string, ids []int, rep Report) error {
 	want := map[partsched.OpenAlert]Finding{}
 	for _, f := range rep.Findings {
 		want[partsched.OpenAlert{Kind: f.Kind, Subject: f.Subject}] = f
 	}
-	open, err := mo.Alerts.Open(ctx, Kinds)
+	open, err := alerts.Open(ctx, Kinds)
 	if err != nil {
 		return fmt.Errorf("reading the open alerts: %w", err)
 	}
 	unread := map[string]bool{}
 	for _, id := range rep.Unread {
-		unread[mo.subject(id)] = true
+		unread[SubjectOf(host, id)] = true
 	}
 	keys := make([]partsched.OpenAlert, 0, len(want))
 	for k := range want {
@@ -450,19 +461,19 @@ func (mo *Monitor) publish(ctx context.Context, rep Report) error {
 	var first error
 	for _, k := range keys {
 		f := want[k]
-		if err := mo.Alerts.Raise(ctx, f.Kind, f.Severity, f.Subject, f.Message); err != nil && first == nil {
+		if err := alerts.Raise(ctx, f.Kind, f.Severity, f.Subject, f.Message); err != nil && first == nil {
 			first = err
 		}
 	}
 	mine := map[string]bool{}
-	for _, id := range mo.IDs() {
-		mine[mo.subject(id)] = true
+	for _, id := range ids {
+		mine[SubjectOf(host, id)] = true
 	}
 	for _, a := range open {
 		if _, ok := want[a]; ok || unread[a.Subject] || !mine[a.Subject] {
 			continue
 		}
-		if err := mo.Alerts.Clear(ctx, a.Kind, a.Subject); err != nil && first == nil {
+		if err := alerts.Clear(ctx, a.Kind, a.Subject); err != nil && first == nil {
 			first = err
 		}
 	}

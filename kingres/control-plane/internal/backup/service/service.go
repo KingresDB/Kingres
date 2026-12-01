@@ -23,6 +23,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/jobs"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/native"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repo"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restartcard"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/settings"
 )
 
@@ -127,7 +128,18 @@ func (s *Service) Overview(ctx context.Context) (map[string]any, error) {
 		for _, r := range repos {
 			items = append(items, map[string]any{"id": r.ID, "name": r.Name, "state": r.State})
 		}
+		// what the instances wait for, as the servers last said it (design 9.3): the card is made from the readings that are fresh
+		readings, err := catalog.LoadReadings(ctx, c)
+		if err != nil {
+			return err
+		}
+		card := restartcard.Build(catalog.CurrentItems(readings, time.Now()))
+		state := "active"
+		if card.Needed {
+			state = "waitingForRestart"
+		}
 		out["enabled"], out["paused"], out["repositories"] = true, paused, items
+		out["archiving"] = map[string]any{"state": state, "restart": card}
 		return nil
 	})
 	return out, err

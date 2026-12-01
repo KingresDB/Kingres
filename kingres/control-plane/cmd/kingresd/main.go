@@ -28,6 +28,7 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/auth"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/archmon"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/config"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/failover"
@@ -492,7 +493,7 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	wg.Add(1)
 	go func() { defer wg.Done(); sessions.Run(bgCtx, time.Minute) }()
 	if svc.Enabled() {
-		startArchiveMonitor(bgCtx, &wg, svc, cfg.DataDir, serverHost, auditFn(sink, log), log)
+		startArchiveMonitor(bgCtx, &wg, svc, cfg.DataDir, serverHost, auditFn(sink, log), log, archiveReportSender(members, leaders, serverHost))
 	}
 	var engineOnce sync.Once
 	var engSwap *swapDB
@@ -654,6 +655,7 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	}
 	if bkp != nil {
 		bkp.register(haCalls)
+		haCalls.Register(archmon.CallReport, newArchiveReceiver(svc).HandleCall)
 		bkp.startResumer(bgCtx, &wg, func(ctx context.Context) bool { id, err := leaders.Get(ctx); return err == nil && id == serverHost })
 	}
 	if err := startHA(hd); err != nil {

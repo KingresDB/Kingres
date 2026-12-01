@@ -35,7 +35,11 @@ func (f *fakeBackup) Overview(context.Context) (map[string]any, error) {
 	if f.disabled {
 		return map[string]any{"enabled": false, "paused": false}, nil
 	}
-	return map[string]any{"enabled": true, "paused": false, "repositories": []map[string]any{{"id": 1, "name": "main", "state": "ready"}}}, nil
+	out := map[string]any{"enabled": true, "paused": false, "repositories": []map[string]any{{"id": 1, "name": "main", "state": "ready"}}}
+	if f.archiving != nil {
+		out["archiving"] = f.archiving
+	}
+	return out, nil
 }
 func (f *fakeBackup) Settings(context.Context) (backupsettings.Settings, error) {
 	return backupsettings.Defaults(), nil

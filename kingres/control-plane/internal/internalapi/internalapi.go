@@ -212,6 +212,8 @@ var Calls = map[string]Policy{
 	"POST /backup/probe":           LeaderOnly,
 	"POST /backup/instance/run":    LeaderOnly,
 	"POST /backup/instance/status": LeaderOnly,
+	// What the archive monitor of a server found, to the leader, which alone can write the alerts and the readings of the system database.
+	"POST /backup/report": ToLeader,
 
 	"POST /config/state":   LeaderOnly,
 	"POST /config/apply":   LeaderOnly,
@@ -241,7 +243,7 @@ var handled = map[string]bool{
 	"POST /ledger/state/get": true, "POST /ledger/state/merge": true,
 	"POST /ledger/read": true, "POST /ledger/publication/get": true,
 	"POST /config/state": true, "POST /config/apply": true, "POST /config/check": true, "POST /config/restart": true, "GET /time": true,
-	"POST /backup/probe": true, "POST /backup/instance/run": true, "POST /backup/instance/status": true,
+	"POST /backup/probe": true, "POST /backup/instance/run": true, "POST /backup/instance/status": true, "POST /backup/report": true,
 }
 
 // fenceRequired are the destructive calls of the failover: they are accepted from the leader only with the fence

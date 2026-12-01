@@ -12,6 +12,7 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/auth"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/jobs"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restartcard"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/service"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
@@ -23,6 +24,7 @@ type taskFake struct {
 	probed, expired                     int64
 	dryRun, unreachable, busy, excluded bool
 	actor                               string
+	archiving                           any
 	run                                 service.RunRequest
 }
 
@@ -177,4 +179,32 @@ func TestBackupTaskOperationsMatchTheContract(t *testing.T) {
 		}
 		fake.unreachable, fake.busy, fake.excluded, fake.disabled = false, false, false, false
 	})
+}
+
+// The overview with the archiving part is made of the card that the restart card builds: its JSON is what the contract describes, member for member.
+func TestTheOverviewWithTheRestartCardMatchesTheContract(t *testing.T) {
+	card := restartcard.Build([]restartcard.Item{
+		{ServerID: "s1", Instance: 1, Group: 0, Role: "primary", ArchivePending: true, Pending: []string{"archive_mode", "shared_buffers"}},
+		{ServerID: "s1", Instance: 2, Group: 1, Role: "standby", ArchivePending: true, Pending: []string{"archive_mode"}},
+	})
+	fake := &fakeBackup{}
+	fake.archiving = map[string]any{"state": "waitingForRestart", "restart": card}
+	e := newEnv(t, func(d *Deps) { d.Backup = fake })
+	e.initialize()
+	w := e.do(req{method: "GET", path: "/api/v1/backup", bearer: e.token(auth.RoleReadonly)})
+	if w.Code != 200 {
+		t.Fatalf("%d %s", w.Code, w.Body.String())
+	}
+	if err := newSchemaChecker(t).validateResponse("getBackupOverview", "200", w.Body.Bytes()); err != nil {
+		t.Fatalf("%v\n%s", err, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), `"downtimeGroups":[0]`) || !strings.Contains(w.Body.String(), `"serverIds":["s1"]`) {
+		t.Fatalf("%s", w.Body.String())
+	}
+	// the card of a cluster where nothing waits has its lists as empty arrays, never null
+	fake.archiving = map[string]any{"state": "active", "restart": restartcard.Build(nil)}
+	w = e.do(req{method: "GET", path: "/api/v1/backup", bearer: e.token(auth.RoleReadonly)})
+	if err := newSchemaChecker(t).validateResponse("getBackupOverview", "200", w.Body.Bytes()); err != nil || strings.Contains(w.Body.String(), "null") {
+		t.Fatalf("%v\n%s", err, w.Body.String())
+	}
 }

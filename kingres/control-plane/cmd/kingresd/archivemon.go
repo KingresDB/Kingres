@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"path/filepath"
 	"strconv"
@@ -18,9 +19,12 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/archmon"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/catalog"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/native"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restartcard"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/service"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/settings"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/leader"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/membership"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/partsched"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/setup"
 )
@@ -73,7 +77,7 @@ func (a mapAlerts) Clear(ctx context.Context, kind, subject string) error {
 // startArchiveMonitor runs the archive monitor of this server (design 9.4): it keeps summarize_wal on only in the primary of a group, measures the archive, raises the
 // alerts, writes the local alarm and, where the administrator allowed it, takes the automatic exit. It runs as long as an instance has the backup block; where backup was
 // never switched on it finds no block and does nothing. It does not need the system database: the settings of the last good reading are used when it cannot be read.
-func startArchiveMonitor(ctx context.Context, wg *sync.WaitGroup, svc *cluster.Service, dataDir, host string, auditFn func(context.Context, audit.Event), log *slog.Logger) {
+func startArchiveMonitor(ctx context.Context, wg *sync.WaitGroup, svc *cluster.Service, dataDir, host string, auditFn func(context.Context, audit.Event), log *slog.Logger, send func(context.Context, archmon.Snapshot) error) {
 	m := svc.Manager()
 	if m == nil {
 		return
@@ -155,6 +159,19 @@ func startArchiveMonitor(ctx context.Context, wg *sync.WaitGroup, svc *cluster.S
 				log.Debug("the archive monitor", "error", e)
 			}
 			reconcile(pctx)
+			// what the pass found goes to the leader, which keeps the alerts of the servers that cannot write the system database and the readings the card is made from; the
+			// leader itself keeps its own reading (its alerts were raised by the pass)
+			snap := archmon.SnapshotOf(host, m.IDs(), rep)
+			switch {
+			case alerts.here():
+				if err := alerts.sys(pctx, func(c *pgx.Conn) error { return catalog.SaveReading(pctx, c, host, time.Now(), snap.Items()) }); err != nil {
+					log.Debug("the restart reading could not be kept", "error", err)
+				}
+			case send != nil:
+				if err := send(pctx, snap); err != nil {
+					log.Debug("the report to the leader failed; the next pass sends it again", "error", err)
+				}
+			}
 			cancel()
 		}
 	}()
@@ -176,5 +193,34 @@ func newBackupService(svc *cluster.Service, node *setup.Manager, dataDir, binDir
 		Engine:    native.New(native.Options{DataDir: dataDir, BinDir: binDir, ScratchRoot: filepath.Join(dataDir, "restore-scratch")}),
 		ClusterID: func() string { return node.Snapshot().ClusterID },
 		DataDir:   dataDir,
+	}
+}
+
+// newArchiveReceiver is the leader's side of the report of the archive monitors of the other servers.
+func newArchiveReceiver(svc *cluster.Service) *archmon.Receiver {
+	sys := func(ctx context.Context, f func(c *pgx.Conn) error) error {
+		c, err := svc.SystemConn(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+		return f(c)
+	}
+	return &archmon.Receiver{Alerts: sysAlerts{sys: sys}, Save: func(ctx context.Context, server string, at time.Time, items []restartcard.Item) error {
+		return sys(ctx, func(c *pgx.Conn) error { return catalog.SaveReading(ctx, c, server, at, items) })
+	}}
+}
+
+// archiveReportSender makes the call of a server that is not the leader: it sends the report to the manager leader.
+func archiveReportSender(members *membership.Manager, leaders *leader.Resolver, self string) func(context.Context, archmon.Snapshot) error {
+	if members == nil {
+		return nil
+	}
+	return func(ctx context.Context, s archmon.Snapshot) error {
+		id, err := leaders.Get(ctx)
+		if err != nil || id == "" || id == self {
+			return fmt.Errorf("the leader is not known (%v)", err)
+		}
+		return members.Client.Do(ctx, id, "POST", archmon.PathReport, s, nil)
 	}
 }
