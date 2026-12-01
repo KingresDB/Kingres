@@ -1,12 +1,25 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026, RooyeKhat Media Co
 
-// The mock of backup and restore (contract 0.42.0, phase 22): the feature is off, as on a cluster that never switched it on. The overview and the settings answer, every
-// other operation answers 409 backup_disabled, which is what the real operations answer while the feature is off.
+// The mock of backup and restore (contract 0.42.0, phase 22). By default the feature is off, as on a cluster that never switched it on: the overview and the settings answer,
+// every other operation answers 409 backup_disabled, which is what the real operations answer while it is off. With the switch `?backup=on` (the tests call
+// `setBackupOn`) the feature is on with one repository, a chain of backups, the archive of two groups, a restore point and a schedule, and the operations behave as the
+// contract says: a schedule is checked (a faster expression than its kind allows is 422 schedule_interval_too_short), a task is a task, a repository starts `new`.
 
 import type { components } from '@/api/schema'
 import type { OperationId } from '@/api/operations.generated'
-import { ok, problem, type Handler } from './http'
+import type { TaskKind } from '@/api/types'
+import {
+  accepted,
+  created,
+  noContent,
+  ok,
+  problem,
+  validationFailed,
+  type Ctx,
+  type Handler,
+} from './http'
+import { createTask } from './state'
 
 type S = components['schemas']
 
@@ -28,30 +41,418 @@ const settings: S['BackupSettings'] = {
   },
 }
 
-const disabled: Handler = () => {
-  throw problem('backup_disabled')
+interface BackupMockState {
+  on: boolean
+  repositories: S['BackupRepository'][]
+  backups: S['Backup'][]
+  schedules: S['BackupSchedule'][]
+  points: S['RestorePoint'][]
+  runs: S['BackupRun'][]
+  nextId: number
+  /** Archiving waits for a restart of two instances (the card of the overview). */
+  restart: boolean
+}
+
+const T0 = '2026-12-01T10:00:00Z'
+
+function fresh(on: boolean): BackupMockState {
+  return {
+    on,
+    repositories: [
+      {
+        id: 1,
+        name: 'main',
+        kind: 'directory',
+        directory: '/var/lib/kingres/repositories/main',
+        encryption: 'none',
+        state: 'ready',
+        stateDetail: '',
+        lastProbeAt: T0,
+        warnings: [],
+      },
+    ],
+    backups: [
+      {
+        id: 1,
+        lineageId: 1,
+        label: '20261201T020000Z-F',
+        kind: 'full',
+        parentLabel: null,
+        state: 'verified',
+        pgMajor: 18,
+        sizeBytes: 5_000_000_000,
+        storedBytes: 5_000_000_000,
+        files: 1200,
+      },
+      {
+        id: 2,
+        lineageId: 1,
+        label: '20261201T060000Z-I',
+        kind: 'incremental',
+        parentLabel: '20261201T020000Z-F',
+        state: 'complete',
+        pgMajor: 18,
+        sizeBytes: 400_000_000,
+        storedBytes: 400_000_000,
+        files: 300,
+      },
+    ],
+    schedules: [
+      {
+        id: 1,
+        name: 'nightly',
+        enabled: true,
+        cron: '0 2 * * *',
+        timezone: 'UTC',
+        kind: 'incremental',
+        repositoryId: null,
+        options: {},
+        nextRunAt: '2026-12-02T02:00:00Z',
+        lastRunAt: T0,
+        lastTaskId: 7,
+        lastSkip: null,
+        lastSkipAt: null,
+      },
+    ],
+    points: [
+      {
+        id: 1,
+        name: 'kingres-rp-c1-20261201T060000Z-1',
+        takenAt: '2026-12-01T06:00:00Z',
+        trigger: 'beforeRun',
+        scheduleId: null,
+        mapVersion: 7,
+        nodes: [
+          { nodeId: 1, groupId: 0, restoreLsn: '0/4000028', timeline: 1, walArrived: true },
+          { nodeId: 2, groupId: 1, restoreLsn: '0/5000028', timeline: 1, walArrived: false },
+        ],
+        moves: [],
+        prepared: { '1': 0, '2': 0 },
+        state: 'taken',
+        repositoryId: 1,
+      },
+    ],
+    runs: [
+      {
+        id: 1,
+        taskId: 7,
+        trigger: 'schedule',
+        scheduleId: 1,
+        kind: 'incremental',
+        repositoryId: 1,
+        restorePointId: 1,
+        state: 'complete',
+        startedAt: T0,
+        finishedAt: T0,
+        totals: null,
+        controlFiles: null,
+      },
+    ],
+    nextId: 10,
+    restart: false,
+  }
+}
+
+let mock: BackupMockState = fresh(false)
+
+/** Puts the mock back as it is on a cluster that never switched the feature on (the mock state is reset before each test case). */
+export function resetBackupMock(): void {
+  mock = fresh(false)
+}
+
+/** Switches the feature on or off in the mock, with its dataset. */
+export function setBackupOn(on: boolean): void {
+  mock = fresh(on)
+}
+
+/** Makes the overview say that archiving waits for a restart of two instances, one of them the primary of group 0. */
+export function setBackupRestartPending(on: boolean): void {
+  mock.restart = on
+}
+
+/** The state of the mock, for the tests that look at what an operation changed. */
+export function backupMockState(): BackupMockState {
+  return mock
+}
+
+/** Wraps a handler so that it answers 409 backup_disabled while the feature is off. */
+const needsOn =
+  (h: Handler): Handler =>
+  (ctx) => {
+    if (!mock.on) throw problem('backup_disabled')
+    return h(ctx)
+  }
+
+const page = <T>(items: T[]) => ({ items, nextCursor: null })
+const idOf = (c: Ctx, name: string): number => Number(c.params[name])
+
+// A minimal reading of the cron expression: five fields, and the shortest interval of a kind.
+function checkSchedule(body: S['BackupScheduleRequest']): void {
+  const fields = body.cron.trim().split(/\s+/)
+  if (fields.length !== 5)
+    throw validationFailed([{ field: '/cron', message: 'five fields are needed' }])
+  const minute = fields[0] ?? ''
+  const every = /^\*\/(\d+)$/.exec(minute)
+  const gap = minute === '*' ? 1 : every ? Number(every[1]) : 60
+  const least = body.kind === 'restorePoint' ? 5 : 15
+  if (fields.slice(1).every((f) => f === '*') && gap < least)
+    throw problem(
+      'schedule_interval_too_short',
+      `A ${body.kind} schedule may not run more often than every ${least} minutes.`,
+    )
+}
+
+function scheduleOf(id: number, body: S['BackupScheduleRequest']): S['BackupSchedule'] {
+  return {
+    id,
+    name: body.name,
+    enabled: body.enabled ?? true,
+    cron: body.cron,
+    timezone: body.timezone ?? 'UTC',
+    kind: body.kind,
+    repositoryId: body.repositoryId ?? null,
+    options: body.options ?? {},
+    nextRunAt: body.enabled === false ? null : '2026-12-02T02:00:00Z',
+    lastRunAt: null,
+    lastTaskId: null,
+    lastSkip: null,
+    lastSkipAt: null,
+  }
+}
+
+function startTask(
+  c: Ctx,
+  kind: TaskKind,
+  type: string,
+  id: string,
+  steps: string[],
+  apply: () => void = () => undefined,
+) {
+  return accepted(
+    createTask(c.s, { kind, subject: { type, id } as never, steps, cancellable: true, apply }),
+  )
 }
 
 export function backupHandlers(): Partial<Record<OperationId, Handler>> {
   return {
-    getBackupOverview: () => ok({ enabled: false, paused: false } satisfies S['BackupOverview']),
+    getBackupOverview: () =>
+      ok(
+        mock.on
+          ? ({
+              enabled: true,
+              paused: false,
+              repositories: mock.repositories.map((r) => ({
+                id: r.id,
+                name: r.name,
+                state: r.state,
+              })),
+              archiving: mock.restart ? RESTART : ACTIVE,
+            } satisfies S['BackupOverview'])
+          : ({ enabled: false, paused: false } satisfies S['BackupOverview']),
+      ),
     getBackupSettings: () => ok(settings),
     updateBackupSettings: () => ok(settings),
-    listBackupRepositories: disabled,
-    createBackupRepository: disabled,
-    getBackupRepository: disabled,
-    probeBackupRepository: disabled,
-    expireBackups: disabled,
-    getBackupArchive: disabled,
-    listBackupLineages: disabled,
-    listBackups: disabled,
-    getBackup: disabled,
-    startBackupRun: disabled,
-    verifyBackup: disabled,
-    listBackupSchedules: disabled,
-    createBackupSchedule: disabled,
-    getBackupSchedule: disabled,
-    updateBackupSchedule: disabled,
-    deleteBackupSchedule: disabled,
+    listBackupRepositories: needsOn(() => ok(page(mock.repositories))),
+    createBackupRepository: needsOn((c) => {
+      const b = c.body as S['BackupRepositoryCreateRequest']
+      if (mock.repositories.some((r) => r.name === b.name)) throw problem('already_exists')
+      if (
+        (b.directory ?? '').startsWith('/var/lib/kingres/instances') &&
+        !b.acknowledgePlainDirectory
+      )
+        throw problem('repository_on_data_disk')
+      const r: S['BackupRepository'] = {
+        id: mock.nextId++,
+        name: b.name,
+        kind: 'directory',
+        directory: b.directory,
+        encryption: 'none',
+        state: 'new',
+        stateDetail: '',
+        lastProbeAt: null,
+        warnings: [],
+      }
+      mock.repositories.push(r)
+      return created(r)
+    }),
+    getBackupRepository: needsOn((c) => {
+      const r = mock.repositories.find((x) => x.id === idOf(c, 'repositoryId'))
+      if (!r) throw problem('not_found')
+      return ok(r)
+    }),
+    probeBackupRepository: needsOn((c) => {
+      const r = mock.repositories.find((x) => x.id === idOf(c, 'repositoryId'))
+      if (!r) throw problem('not_found')
+      return startTask(
+        c,
+        'backup.repository.probe',
+        'repository-probe',
+        String(r.id),
+        ['Probe the repository on every server and record the result'],
+        () => {
+          r.state = 'ready'
+          r.lastProbeAt = T0
+        },
+      )
+    }),
+    expireBackups: needsOn((c) => {
+      const r = mock.repositories.find((x) => x.id === idOf(c, 'repositoryId'))
+      if (!r) throw problem('not_found')
+      if (c.url.searchParams.get('dryRun') === 'true')
+        return ok({
+          kept: ['20261201T020000Z-F', '20261201T060000Z-I'],
+          expired: [],
+          reasons: { '20261201T020000Z-F': 'the newest chain' },
+          walFilesDeleted: 0,
+        } satisfies S['BackupExpirePlan'])
+      return startTask(c, 'backup.expire', 'repository', String(r.id), [
+        'Apply the retention policy',
+      ])
+    }),
+    getBackupArchive: needsOn(() =>
+      ok({
+        lineages: [
+          {
+            lineageId: 1,
+            groupId: 0,
+            hasGap: false,
+            lastArchived: '000000010000000000000009',
+            timelines: [
+              {
+                timeline: 1,
+                first: '000000010000000000000001',
+                last: '000000010000000000000009',
+                count: 9,
+              },
+            ],
+          },
+          {
+            lineageId: 2,
+            groupId: 1,
+            hasGap: true,
+            lastArchived: '000000010000000000000004',
+            timelines: [
+              {
+                timeline: 1,
+                first: '000000010000000000000001',
+                last: '000000010000000000000004',
+                count: 3,
+                gaps: ['000000010000000000000002'],
+              },
+            ],
+          },
+        ],
+      } satisfies S['BackupArchiveState']),
+    ),
+    listBackupLineages: needsOn(() => ok(page([]))),
+    listBackups: needsOn(() => ok(page(mock.backups))),
+    getBackup: needsOn((c) => {
+      const b = mock.backups.find((x) => x.id === idOf(c, 'backupId'))
+      if (!b) throw problem('not_found')
+      return ok(b)
+    }),
+    startBackupRun: needsOn((c) =>
+      startTask(c, 'backup.run', 'cluster', 'backup', [
+        'Record the run',
+        'Back up group 0',
+        'Finish the run',
+      ]),
+    ),
+    verifyBackup: needsOn((c) => {
+      const b = mock.backups.find((x) => x.id === idOf(c, 'backupId'))
+      if (!b) throw problem('not_found')
+      if (b.state === 'running' || b.state === 'failed' || b.state === 'expired')
+        throw validationFailed([{ field: '/backupId', message: 'That backup cannot be verified.' }])
+      return startTask(c, 'backup.verify', 'backup', String(b.id), ['Verify the backup'], () => {
+        b.state = 'verified'
+      })
+    }),
+    listBackupSchedules: needsOn(() => ok(page(mock.schedules))),
+    getBackupSchedule: needsOn((c) => {
+      const s = mock.schedules.find((x) => x.id === idOf(c, 'scheduleId'))
+      if (!s) throw problem('not_found')
+      return ok(s)
+    }),
+    createBackupSchedule: needsOn((c) => {
+      const b = c.body as S['BackupScheduleRequest']
+      checkSchedule(b)
+      if (mock.schedules.some((s) => s.name === b.name)) throw problem('already_exists')
+      const s = scheduleOf(mock.nextId++, b)
+      mock.schedules.push(s)
+      return created(s)
+    }),
+    updateBackupSchedule: needsOn((c) => {
+      const i = mock.schedules.findIndex((x) => x.id === idOf(c, 'scheduleId'))
+      const old = mock.schedules[i]
+      if (!old) throw problem('not_found')
+      const b = c.body as S['BackupScheduleRequest']
+      checkSchedule(b)
+      const s = scheduleOf(old.id, b)
+      mock.schedules[i] = s
+      return ok(s)
+    }),
+    deleteBackupSchedule: needsOn((c) => {
+      const i = mock.schedules.findIndex((x) => x.id === idOf(c, 'scheduleId'))
+      if (i < 0) throw problem('not_found')
+      mock.schedules.splice(i, 1)
+      return noContent()
+    }),
+    listBackupRuns: needsOn(() => ok(page(mock.runs))),
+    getBackupRun: needsOn((c) => {
+      const r = mock.runs.find((x) => x.id === idOf(c, 'runId'))
+      if (!r) throw problem('not_found')
+      return ok(r)
+    }),
+    listRestorePoints: needsOn(() => ok(page(mock.points))),
+    getRestorePoint: needsOn((c) => {
+      const p = mock.points.find((x) => x.id === idOf(c, 'restorePointId'))
+      if (!p) throw problem('not_found')
+      return ok(p)
+    }),
+    createRestorePoint: needsOn((c) =>
+      startTask(c, 'backup.restorepoint', 'cluster', 'backup-restorepoint', [
+        'Take the restore point',
+      ]),
+    ),
+    rebuildBackupCatalog: needsOn((c) =>
+      startTask(c, 'backup.catalog.rebuild', 'cluster', 'backup-catalog', [
+        'Fill the catalogue again from the repository',
+      ]),
+    ),
   }
+}
+
+const ACTIVE: S['BackupArchiving'] = {
+  state: 'active',
+  restart: { needed: false, serverIds: [], steps: [], downtimeGroups: [], staged: [] },
+}
+const RESTART: S['BackupArchiving'] = {
+  state: 'waitingForRestart',
+  restart: {
+    needed: true,
+    serverIds: ['10.0.0.11'],
+    steps: [
+      {
+        serverId: '10.0.0.11',
+        instanceId: 2,
+        group: 1,
+        role: 'standby',
+        archiveWaiting: true,
+        downtime: false,
+      },
+      {
+        serverId: '10.0.0.11',
+        instanceId: 1,
+        group: 0,
+        role: 'primary',
+        archiveWaiting: true,
+        downtime: true,
+      },
+    ],
+    downtimeGroups: [0],
+    staged: [
+      { serverId: '10.0.0.11', instanceId: 1, name: 'archive_mode' },
+      { serverId: '10.0.0.11', instanceId: 1, name: 'shared_buffers' },
+    ],
+  },
 }

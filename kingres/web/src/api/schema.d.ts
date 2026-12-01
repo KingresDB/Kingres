@@ -1168,7 +1168,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * List the backup runs
+         * @description Added in 0.42.0 (phase 22). The runs, newest first, with the outcome of every group, the restore points around each run and the report of the control files. 409 `backup_disabled` while the feature is off.
+         */
+        get: operations["listBackupRuns"];
         put?: never;
         /**
          * Start a backup run
@@ -1254,6 +1258,96 @@ export interface paths {
          * @description Added in 0.42.0 (phase 22). Removes the schedule; a task it started goes on. 404 `not_found`; 409 `backup_disabled` while the feature is off.
          */
         delete: operations["deleteBackupSchedule"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/backup/runs/{runId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Identifier of the run. */
+                runId: number;
+            };
+            cookie?: never;
+        };
+        /**
+         * Read one backup run
+         * @description Added in 0.42.0 (phase 22). One run with the outcome of every group (`totals.groups`), the restore point taken before it and after it (`totals.restorePointBefore`, `totals.restorePointAfter`; a run whose point could not be taken goes on and says so, and a backup without a point after it is not usable as the base of a cluster restore), what was swept from the repository, and the report of the control files of each server (`controlFiles`, when `backup.controlFilesEnabled` is on: what was included, what was left out and why). 404 `not_found`; 409 `backup_disabled` while the feature is off.
+         */
+        get: operations["getBackupRun"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/backup/restore-points": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the restore points
+         * @description Added in 0.42.0 (phase 22). The coordinated restore points of the cluster, newest first: the time, the node and the LSN of every primary, the bucket moves that were under way, the prepared transactions at that moment, and whether the WAL that holds each point has arrived in the repository (a point is usable only when it has). 409 `backup_disabled` while the feature is off.
+         */
+        get: operations["listRestorePoints"];
+        put?: never;
+        /**
+         * Take a restore point
+         * @description Added in 0.42.0 (phase 22). Starts the task `backup.restorepoint` (subject type `cluster`, id `backup-restorepoint`): `kingres.create_restore_point` on the primary of the map group, with the barrier of the distributed commits held for at most `restorePoints.barrierBudgetSeconds` and capped per minute across every caller (`barrier.capSecondsPerMinute`), then a switch of the WAL on every primary and the wait until the segment that holds the point is in the repository. The point is recorded in the repository and in the catalogue only when every primary answered and its WAL has arrived. The task fails with the code `moves_switching` when a bucket move stayed in its switch for `restorePoints.waitForMovesSeconds`, `barrier_gate` when the gate stayed busy, `point_incomplete`, `point_not_archived` or `no_sharding`. A restore point gives way to a failover, a server operation, a configuration task and a rebalance and never refuses one of them. 409 `backup_disabled`, 409 `operation_in_progress`, 409 `repository_unreachable`.
+         */
+        post: operations["createRestorePoint"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/backup/restore-points/{restorePointId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Identifier of the restore point. */
+                restorePointId: number;
+            };
+            cookie?: never;
+        };
+        /**
+         * Read one restore point
+         * @description Added in 0.42.0 (phase 22). One restore point. 404 `not_found`; 409 `backup_disabled` while the feature is off.
+         */
+        get: operations["getRestorePoint"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/backup/catalog/rebuild": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Fill the catalogue again from a repository
+         * @description Added in 0.42.0 (phase 22). Starts the task `backup.catalog.rebuild` (subject type `cluster`, id `backup-catalog`): the lineages, the backups and the restore points of the catalogue are read again from the repository, which is the truth (the rows are only a cache of it). A backup or a point that the rows have and the repository no longer has is marked `expired`. It stops and changes no instance, and is never refused by another task. 409 `backup_disabled`, 409 `repository_unreachable`.
+         */
+        post: operations["rebuildBackupCatalog"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -7951,7 +8045,7 @@ export interface components {
          *     (section "Task kinds and subjects"). `standby.reconcile` is added in 0.7.0; the `ledger.key.*`, `ledger.bundle.create`, `ledger.epoch.start` and `ledger.upgrade` kinds in 0.11.0; `table.export` and `table.import` (subject `database/schema.table`) in 0.19.0; `database.export` (subject type `database`) and `archive.validate` (subject type `upload`) in 0.29.0. `extension.install`, `extension.update`, `extension.remove` (subject type `extension`, id `database/name`), `preload.update` and `preload.check` (subject type `cluster`, id `preload`) in 0.35.0.
          * @enum {string}
          */
-        TaskKind: "cluster.init" | "cluster.join" | "server.add" | "server.remove" | "server.failover" | "server.leave" | "instance.start" | "instance.stop" | "instance.restart" | "database.create" | "database.update" | "database.drop" | "table.distribute" | "rebalance" | "bucket.split" | "schema.distribute" | "schema.move" | "schema.undistribute" | "replication.restorePreferredPrimaries" | "ledger.verify" | "networkAccess.apply" | "replicate.apply" | "certificate.renew" | "certificate.revoke" | "standby.reconcile" | "config.apply" | "config.restart" | "ledger.key.create" | "ledger.key.rotate" | "ledger.key.retire" | "ledger.key.revoke" | "ledger.key.distribute" | "ledger.bundle.create" | "ledger.epoch.start" | "ledger.upgrade" | "table.undistribute" | "table.alter" | "table.partition" | "database.approximateAggregates" | "table.setStorage" | "partition.maintain" | "table.export" | "table.import" | "database.export" | "archive.validate" | "database.import" | "extension.install" | "extension.update" | "extension.remove" | "preload.update" | "preload.check" | "backup.run" | "backup.expire" | "backup.repository.probe" | "backup.verify";
+        TaskKind: "cluster.init" | "cluster.join" | "server.add" | "server.remove" | "server.failover" | "server.leave" | "instance.start" | "instance.stop" | "instance.restart" | "database.create" | "database.update" | "database.drop" | "table.distribute" | "rebalance" | "bucket.split" | "schema.distribute" | "schema.move" | "schema.undistribute" | "replication.restorePreferredPrimaries" | "ledger.verify" | "networkAccess.apply" | "replicate.apply" | "certificate.renew" | "certificate.revoke" | "standby.reconcile" | "config.apply" | "config.restart" | "ledger.key.create" | "ledger.key.rotate" | "ledger.key.retire" | "ledger.key.revoke" | "ledger.key.distribute" | "ledger.bundle.create" | "ledger.epoch.start" | "ledger.upgrade" | "table.undistribute" | "table.alter" | "table.partition" | "database.approximateAggregates" | "table.setStorage" | "partition.maintain" | "table.export" | "table.import" | "database.export" | "archive.validate" | "database.import" | "extension.install" | "extension.update" | "extension.remove" | "preload.update" | "preload.check" | "backup.run" | "backup.expire" | "backup.repository.probe" | "backup.verify" | "backup.restorepoint" | "backup.catalog.rebuild";
         /** @description One step of a task. */
         TaskStep: {
             /** @description Step name. */
@@ -8753,7 +8847,7 @@ export interface components {
          *     From 0.34.0 also `releaseMapGroupHold` (written by the local command `kingresd -release-map-hold`, which ends the hold of the primary of the map group on the server of the old leader when no server can: source `cli`, actor `system`, resource type `shardGroup`, resource id `0`; `details` name the lost server, the server the command ran on and the operating system user; `outcome` is `failure` when the command was refused after it began). From 0.35.0 also `installDatabaseExtension`, `updateDatabaseExtension`, `removeDatabaseExtension`, `planDatabaseExtensionSwitch`, `setPreloadLibraries` , `checkPreloadLibraries` and `planPreloadLibraries`; the entry names the extension, the versions and the libraries and never a statement.
          * @enum {string}
          */
-        AuditAction: "login" | "logout" | "loginFailed" | "setupTokenRejected" | "initCluster" | "joinCluster" | "updateThisServerSettings" | "restartThisServerInstance" | "stopThisServerInstance" | "startThisServerInstance" | "leaveCluster" | "addServer" | "updateServer" | "removeServer" | "failoverServer" | "abandonMapGroupBootstrap" | "releaseMapGroupHold" | "autoFailover" | "createServerGroup" | "deleteServerGroup" | "createDatabase" | "updateDatabase" | "dropDatabase" | "distributeTable" | "enableTableLedger" | "restorePreferredPrimaries" | "startRebalance" | "stopRebalance" | "cancelTask" | "resumeTask" | "createRole" | "updateRole" | "deleteRole" | "setRoleMemberships" | "setRoleClusterRoles" | "createGrant" | "revokeGrants" | "applyGrantTemplate" | "replaceNetworkAccess" | "updateClusterSettings" | "generateLedgerDigest" | "startLedgerVerification" | "updateLedgerPublicationAudit" | "acknowledgeLedgerPublicationAlteration" | "runLedgerPublicationAudit" | "executeQuery" | "acknowledgeAlert" | "renewServerCertificates" | "revokeServerCertificates" | "certificateRenewed" | "certificateRenewalFailed" | "cancelStatement" | "leaseLost" | "leaseFenced" | "leaseAcquired" | "standbyCreated" | "standbyRemoved" | "standbyRebuilt" | "standbyInstanceStarted" | "standbyInstanceRemoved" | "standbyInstanceRebuilt" | "synchronousStandbyNamesChanged" | "replicationSlotDropped" | "applyConfigChange" | "revertConfigChange" | "restartPendingInstances" | "resetAutoFailoverCounter" | "failoverGroupStarted" | "failoverGroupPromoted" | "failoverGroupFailed" | "oldPrimaryRebuilt" | "updateLedgerSettings" | "createLedgerSigningKey" | "retireLedgerSigningKey" | "revokeLedgerSigningKey" | "createLedgerAnchorTarget" | "updateLedgerAnchorTarget" | "deleteLedgerAnchorTarget" | "testLedgerAnchorTarget" | "anchorLedgerNow" | "retryLedgerAnchor" | "createLedgerBundle" | "registerLedgerClientKey" | "revokeLedgerClientKey" | "setTableSignaturePolicy" | "upgradeLedgerExtension" | "acknowledgeLedgerDivergence" | "previewTableChange" | "undistributeTable" | "alterTableDistribution" | "createTablePartition" | "attachTablePartition" | "detachTablePartition" | "dropTablePartition" | "drainServer" | "splitBucket" | "previewBucketSplit" | "distributeSchema" | "undistributeSchema" | "moveSchema" | "updateBackupSettings" | "createBackupRepository" | "probeBackupRepository" | "expireBackups" | "startBackupRun" | "verifyBackup" | "createBackupSchedule" | "updateBackupSchedule" | "deleteBackupSchedule" | "configureApproximateAggregates" | "setTableStorage" | "setPartitionStorage" | "putPartitionPolicy" | "deletePartitionPolicy" | "runPartitionPolicy" | "exportTable" | "importTable" | "createDataUpload" | "deleteDataUpload" | "downloadDataExport" | "deleteDataExport" | "exportDatabase" | "validateDatabaseArchive" | "importDatabase" | "dataTransfer.completed" | "dataTransfer.purged" | "setCaEscrow" | "rotateCaEscrow" | "installDatabaseExtension" | "updateDatabaseExtension" | "removeDatabaseExtension" | "planDatabaseExtensionSwitch" | "setPreloadLibraries" | "checkPreloadLibraries" | "planPreloadLibraries";
+        AuditAction: "login" | "logout" | "loginFailed" | "setupTokenRejected" | "initCluster" | "joinCluster" | "updateThisServerSettings" | "restartThisServerInstance" | "stopThisServerInstance" | "startThisServerInstance" | "leaveCluster" | "addServer" | "updateServer" | "removeServer" | "failoverServer" | "abandonMapGroupBootstrap" | "releaseMapGroupHold" | "autoFailover" | "createServerGroup" | "deleteServerGroup" | "createDatabase" | "updateDatabase" | "dropDatabase" | "distributeTable" | "enableTableLedger" | "restorePreferredPrimaries" | "startRebalance" | "stopRebalance" | "cancelTask" | "resumeTask" | "createRole" | "updateRole" | "deleteRole" | "setRoleMemberships" | "setRoleClusterRoles" | "createGrant" | "revokeGrants" | "applyGrantTemplate" | "replaceNetworkAccess" | "updateClusterSettings" | "generateLedgerDigest" | "startLedgerVerification" | "updateLedgerPublicationAudit" | "acknowledgeLedgerPublicationAlteration" | "runLedgerPublicationAudit" | "executeQuery" | "acknowledgeAlert" | "renewServerCertificates" | "revokeServerCertificates" | "certificateRenewed" | "certificateRenewalFailed" | "cancelStatement" | "leaseLost" | "leaseFenced" | "leaseAcquired" | "standbyCreated" | "standbyRemoved" | "standbyRebuilt" | "standbyInstanceStarted" | "standbyInstanceRemoved" | "standbyInstanceRebuilt" | "synchronousStandbyNamesChanged" | "replicationSlotDropped" | "applyConfigChange" | "revertConfigChange" | "restartPendingInstances" | "resetAutoFailoverCounter" | "failoverGroupStarted" | "failoverGroupPromoted" | "failoverGroupFailed" | "oldPrimaryRebuilt" | "updateLedgerSettings" | "createLedgerSigningKey" | "retireLedgerSigningKey" | "revokeLedgerSigningKey" | "createLedgerAnchorTarget" | "updateLedgerAnchorTarget" | "deleteLedgerAnchorTarget" | "testLedgerAnchorTarget" | "anchorLedgerNow" | "retryLedgerAnchor" | "createLedgerBundle" | "registerLedgerClientKey" | "revokeLedgerClientKey" | "setTableSignaturePolicy" | "upgradeLedgerExtension" | "acknowledgeLedgerDivergence" | "previewTableChange" | "undistributeTable" | "alterTableDistribution" | "createTablePartition" | "attachTablePartition" | "detachTablePartition" | "dropTablePartition" | "drainServer" | "splitBucket" | "previewBucketSplit" | "distributeSchema" | "undistributeSchema" | "moveSchema" | "updateBackupSettings" | "createBackupRepository" | "probeBackupRepository" | "expireBackups" | "startBackupRun" | "verifyBackup" | "createBackupSchedule" | "updateBackupSchedule" | "deleteBackupSchedule" | "createRestorePoint" | "rebuildBackupCatalog" | "configureApproximateAggregates" | "setTableStorage" | "setPartitionStorage" | "putPartitionPolicy" | "deletePartitionPolicy" | "runPartitionPolicy" | "exportTable" | "importTable" | "createDataUpload" | "deleteDataUpload" | "downloadDataExport" | "deleteDataExport" | "exportDatabase" | "validateDatabaseArchive" | "importDatabase" | "dataTransfer.completed" | "dataTransfer.purged" | "setCaEscrow" | "rotateCaEscrow" | "installDatabaseExtension" | "updateDatabaseExtension" | "removeDatabaseExtension" | "planDatabaseExtensionSwitch" | "setPreloadLibraries" | "checkPreloadLibraries" | "planPreloadLibraries";
         /** @description The escrow of the key of the cluster certificate authority (0.26.0). */
         CaEscrowStatus: {
             /** @description Whether the leader keeps sealed copies of the CA key on the servers that can become leader. */
@@ -11246,6 +11340,96 @@ export interface components {
             items: components["schemas"]["BackupSchedule"][];
             nextCursor: components["schemas"]["NextCursor"];
         };
+        /** @description Added in 0.42.0. The repository a restore point or a rebuild works on. */
+        BackupRestorePointRequest: {
+            /**
+             * Format: int64
+             * @description The default repository when left out.
+             */
+            repositoryId?: number;
+        };
+        /** @description Added in 0.42.0. The restore point of one primary. */
+        RestorePointNode: {
+            nodeId: number;
+            groupId: number;
+            /** @description PostgreSQL X/Y form. */
+            restoreLsn: string;
+            timeline: number;
+            /** @description The segment that holds the point is in the repository. */
+            walArrived: boolean;
+        };
+        /** @description Added in 0.42.0. A coordinated restore point (kingres.create_restore_point). */
+        RestorePoint: {
+            /** Format: int64 */
+            id: number;
+            name: string;
+            /** Format: date-time */
+            takenAt: string;
+            /** @description manual, schedule, beforeRun or afterRun. */
+            trigger: string;
+            /** Format: int64 */
+            scheduleId?: number | null;
+            /** Format: int64 */
+            mapVersion?: number | null;
+            nodes?: components["schemas"]["RestorePointNode"][] | null;
+            /** @description The bucket moves that were not over at the point, with their phase. */
+            moves?: {
+                /** Format: int64 */
+                id: number;
+                phase: string;
+            }[] | null;
+            /** @description The prepared transactions per node at the point. */
+            prepared?: {
+                [key: string]: number;
+            } | null;
+            /** @enum {string} */
+            state: "taken" | "failed" | "expired";
+            /** Format: int64 */
+            repositoryId?: number | null;
+        };
+        /** @description Added in 0.42.0. A page of restore points. */
+        RestorePointPage: {
+            items: components["schemas"]["RestorePoint"][];
+            nextCursor: components["schemas"]["NextCursor"];
+        };
+        /** @description Added in 0.42.0. A backup run over the groups of the cluster. */
+        BackupRun: {
+            /** Format: int64 */
+            id: number;
+            /** Format: int64 */
+            taskId?: number | null;
+            /** @enum {string} */
+            trigger: "manual" | "schedule";
+            /** Format: int64 */
+            scheduleId?: number | null;
+            kind: components["schemas"]["BackupKind"];
+            /** Format: int64 */
+            repositoryId: number;
+            /**
+             * Format: int64
+             * @description The restore point taken after the run, when there is one.
+             */
+            restorePointId?: number | null;
+            /** @enum {string} */
+            state: "running" | "complete" | "partial" | "failed" | "canceled";
+            /** Format: date-time */
+            startedAt: string;
+            /** Format: date-time */
+            finishedAt?: string | null;
+            /** @description groups (the outcome of each group), restorePointBefore, restorePointAfter, swept, complete, failed. */
+            totals?: {
+                [key: string]: unknown;
+            } | null;
+            /** @description By server: what the control files included and left out, and why. */
+            controlFiles?: {
+                [key: string]: unknown;
+            } | null;
+        };
+        /** @description Added in 0.42.0. A page of backup runs. */
+        BackupRunPage: {
+            items: components["schemas"]["BackupRun"][];
+            nextCursor: components["schemas"]["NextCursor"];
+        };
         /** @description A page of alerts. */
         AlertPage: {
             /** @description Alerts, newest first. */
@@ -13257,6 +13441,38 @@ export interface operations {
             503: components["responses"]["ServiceUnavailable"];
         };
     };
+    listBackupRuns: {
+        parameters: {
+            query?: {
+                /** @description Maximum number of items to return. */
+                limit?: components["parameters"]["Limit"];
+                /** @description Opaque cursor taken from `nextCursor` of the previous page. Omit for the first page. */
+                cursor?: components["parameters"]["Cursor"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of runs. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupRunPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
     startBackupRun: {
         parameters: {
             query?: never;
@@ -13457,6 +13673,144 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getBackupRun: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Identifier of the run. */
+                runId: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The run. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupRun"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    listRestorePoints: {
+        parameters: {
+            query?: {
+                /** @description Maximum number of items to return. */
+                limit?: components["parameters"]["Limit"];
+                /** @description Opaque cursor taken from `nextCursor` of the previous page. Omit for the first page. */
+                cursor?: components["parameters"]["Cursor"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of restore points. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RestorePointPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    createRestorePoint: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BackupRestorePointRequest"];
+            };
+        };
+        responses: {
+            202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getRestorePoint: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Identifier of the restore point. */
+                restorePointId: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The restore point. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RestorePoint"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    rebuildBackupCatalog: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BackupRestorePointRequest"];
+            };
+        };
+        responses: {
+            202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
             409: components["responses"]["Conflict"];
             422: components["responses"]["UnprocessableEntity"];

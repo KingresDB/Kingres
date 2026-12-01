@@ -12,6 +12,7 @@ import type { AuditAction, Problem, ProblemCode, Task } from '@/api/types'
 import { syncLedgerAlerts } from './ledger-view'
 import { createMockState, mockConfig, tickTasks, tickHa, findTask, type MockState } from './state'
 import { resetTransferSwitches } from './transfer-data'
+import { resetBackupMock } from './backup'
 
 let state: MockState = createMockState()
 
@@ -37,6 +38,7 @@ export function resetMockState(options: { uninitialized?: boolean } = {}): MockS
   mockConfig.incompleteLedger = false
   mockConfig.ledgerStatusCoverage = 'local'
   mockConfig.clientAddress = '203.0.113.7'
+  resetBackupMock()
   mockConfig.workbenchBusy = false
   mockConfig.leaderLost = false
   mockConfig.leaseAbsent = false

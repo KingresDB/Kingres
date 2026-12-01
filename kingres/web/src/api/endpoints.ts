@@ -1230,4 +1230,63 @@ export const endpoints = {
     databaseName?: string
     groupBy?: 'server' | 'database'
   }) => j(api.GET('/metrics/query', { params: { query: q } })),
+  // --- backup and restore of phase 22 (0.42.0, placeholder revision)
+  getBackupOverview: () => j(api.GET('/backup')),
+  getBackupSettings: () => j(api.GET('/backup/settings')),
+  updateBackupSettings: (body: S['BackupSettings'] | Record<string, unknown>) =>
+    j(api.PATCH('/backup/settings', { body: body as never })),
+  listBackupRepositories: (q: Page = {}) =>
+    j(api.GET('/backup/repositories', { params: { query: q } })),
+  createBackupRepository: (body: S['BackupRepositoryCreateRequest']) =>
+    j(api.POST('/backup/repositories', { body })),
+  /** 202 + task `backup.repository.probe`. */
+  probeBackupRepository: async (repositoryId: number): Promise<Task> =>
+    (await j(
+      api.POST('/backup/repositories/{repositoryId}/probe', { params: { path: { repositoryId } } }),
+    )) as Task,
+  /** The plan of the retention policy (200); a real expiry is `expireBackups`. */
+  expireBackupsDryRun: async (repositoryId: number): Promise<S['BackupExpirePlan']> =>
+    (await j(
+      api.POST('/backup/repositories/{repositoryId}/expire', {
+        params: { path: { repositoryId }, query: { dryRun: true } },
+      }),
+    )) as S['BackupExpirePlan'],
+  /** 202 + task `backup.expire`. */
+  expireBackups: async (repositoryId: number): Promise<Task> =>
+    (await j(
+      api.POST('/backup/repositories/{repositoryId}/expire', {
+        params: { path: { repositoryId } },
+      }),
+    )) as Task,
+  getBackupArchive: () => j(api.GET('/backup/archive')),
+  listBackups: (
+    q: Page & { lineageId?: number; kind?: S['BackupKind']; state?: S['BackupState'] } = {},
+  ) => j(api.GET('/backup/backups', { params: { query: q } })),
+  /** 202 + task `backup.run`. */
+  startBackupRun: async (body: S['BackupRunRequest']): Promise<Task> =>
+    (await j(api.POST('/backup/runs', { body }))) as Task,
+  listBackupRuns: (q: Page = {}) => j(api.GET('/backup/runs', { params: { query: q } })),
+  /** 202 + task `backup.verify`. */
+  verifyBackup: async (backupId: number, level: S['BackupVerifyRequest']['level']): Promise<Task> =>
+    (await j(
+      api.POST('/backup/backups/{backupId}/verify', {
+        params: { path: { backupId } },
+        body: { level },
+      }),
+    )) as Task,
+  listBackupSchedules: (q: Page = {}) => j(api.GET('/backup/schedules', { params: { query: q } })),
+  createBackupSchedule: (body: S['BackupScheduleRequest']) =>
+    j(api.POST('/backup/schedules', { body })),
+  updateBackupSchedule: (scheduleId: number, body: S['BackupScheduleRequest']) =>
+    j(api.PUT('/backup/schedules/{scheduleId}', { params: { path: { scheduleId } }, body })),
+  deleteBackupSchedule: (scheduleId: number) =>
+    j(api.DELETE('/backup/schedules/{scheduleId}', { params: { path: { scheduleId } } })),
+  listRestorePoints: (q: Page = {}) =>
+    j(api.GET('/backup/restore-points', { params: { query: q } })),
+  /** 202 + task `backup.restorepoint`. */
+  createRestorePoint: async (body: S['BackupRestorePointRequest'] = {}): Promise<Task> =>
+    (await j(api.POST('/backup/restore-points', { body }))) as Task,
+  /** 202 + task `backup.catalog.rebuild`. */
+  rebuildBackupCatalog: async (body: S['BackupRestorePointRequest'] = {}): Promise<Task> =>
+    (await j(api.POST('/backup/catalog/rebuild', { body }))) as Task,
 } as const

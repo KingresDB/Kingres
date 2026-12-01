@@ -115,6 +115,12 @@ export const routes: RouteRecordRaw[] = [
         meta: { title: 'Ledger', operation: 'listLedgerStatus', nav: 'cluster' },
       },
       {
+        path: 'backup',
+        name: 'backup',
+        component: () => import('@/pages/BackupPage.vue'),
+        meta: { title: 'Backup', operation: 'getBackupOverview', nav: 'cluster' },
+      },
+      {
         path: 'workbench',
         name: 'workbench',
         component: () => import('@/pages/WorkbenchPage.vue'),
