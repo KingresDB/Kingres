@@ -14,9 +14,7 @@
 # downloaded. Each supported entry has a directory next to this file with its recipe (recipe.yaml: the pinned source, its sha256 and the build steps); no
 # binary is kept in git.
 #
-# pg_cron is listed as refused for release 0.2.0 only so that a user finds why it is missing (KE002 with the reason): the release gate showed that its required settings
-# (cron.use_background_workers, cron.max_running_jobs, cron.database_name) cannot be set through the configuration API, so it cannot be switched on through the control
-# plane. This is a refusal of this release only (not one of principle like Citus or TimescaleDB): it is planned to return as a supported entry, and the recipe is in the git history (removed so that nothing builds or ships it).
+# pg_cron was refused in release 0.2.0 (its required settings could not be set through the configuration API) and is supported again from 0.2.1.
 #
 # Fields of an entry:
 #   name         the extension name as pg_extension spells it

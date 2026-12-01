@@ -17,7 +17,7 @@ The bases are PostgreSQL 18.7 (`kingres-18`, upstream tag `REL_18_7`) and Postgr
 
 ## Download a release
 
-The current release is KingresDB 0.2.1 (not released yet; the date is set in the commit that is tagged). Install 0.2.1, not 0.1.0, 0.1.1 or 0.2.0: 0.1.0 has a wrong answer of the pushdown of some outer joins (fixed in 0.1.1 and, with a more general rule, in 0.2.0), and 0.2.0 has the faults that the `[0.2.1]` section of [../../CHANGELOG.md](../../CHANGELOG.md) lists as fixed (the preload list of a standby that is copied, the administration grant of a role, pg_cron missing); they are superseded. Each major has its own release page on GitHub:
+The current release is KingresDB 0.2.1 (the date is set in the commit that is tagged). Install 0.2.1, not 0.1.0, 0.1.1 or 0.2.0: 0.1.0 has a wrong answer of the pushdown of some outer joins (fixed in 0.1.1 and, with a more general rule, in 0.2.0), and 0.2.0 has the faults that the `[0.2.1]` section of [../../CHANGELOG.md](../../CHANGELOG.md) lists as fixed (the preload list of a standby that is copied, the administration grant of a role, pg_cron missing); they are superseded. Each major has its own release page on GitHub:
 
 | | Release page | Tag |
 |---|---|---|
