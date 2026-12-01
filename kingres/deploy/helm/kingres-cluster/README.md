@@ -69,6 +69,8 @@ The pods start empty. After the install the Job `<release>-formation` runs the c
 3. adds every other server, one at a time, with its derived token and its certificate pin, which it reads from two independent channels that must agree (the pod's log through the Kubernetes API and the setup state over TLS); there is no unpinned join;
 4. applies the `initial` values once (network rules, automatic failover, the CA key escrow) and records the formation in the ConfigMap `<release>-formation-record`.
 
+If the Job is killed more often than `formation.backoffLimit` allows (found on kind: four hard kills of its pod), it ends `Failed` and Helm marks the release `failed`; nothing is lost: the record in `<release>-formation-record` says how far it got, and `helm upgrade` with the same values runs the Job again, which resumes (`initCluster` is never sent twice). If the record says `Complete` and the pods are empty (the volumes were replaced), the Job stops with `FormationRecordedButPodsEmpty` and sends nothing; delete the record only if you want a new cluster in them.
+
 A scale-up (`helm upgrade --set servers=5`) creates the pods and the `post-upgrade` Job adds them. **The command `kingres-operator form` is built with the operator, which is not finished: until then this Job cannot succeed**, and the pods stay uninitialized. The chart works without a running operator once that command exists; it needs only the operator image at install time.
 
 ## Memory

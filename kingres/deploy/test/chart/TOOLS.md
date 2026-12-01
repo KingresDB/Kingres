@@ -35,3 +35,14 @@ The helm archive of v3.22.1 was fetched from the mirror `repo.huaweicloud.com` o
 | node image 1.37 | `kindest/node:v1.37.0` | image | `sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5` | the release notes of kind v0.33.0 |
 
 Both binaries came from the official URLs (no mirror) and were checked with `sha256sum -c` before use. The cluster scripts (the ones that made the record in `CLUSTER-TEST-RECORD.md`) pull the node images by these digests.
+
+## The second round (2026-12-01)
+
+| Tool | Version | File | SHA-256 | Where the digest is published |
+|---|---|---|---|---|
+| k3d | v5.9.0 | `k3d-linux-amd64` | `06d8f25bc3a971c4eb29e0ff08429b180402db0f4dec838c9eac427e296800a0` | `checksums.txt` of the release `v5.9.0` of `github.com/k3d-io/k3d`, line `_dist/k3d-linux-amd64` |
+| cilium-cli | v0.20.3 | `cilium-linux-amd64.tar.gz` | `b987ad0d195310d3fc96553aa7bcd41d1e97b64713ecdfee3eb48dd27e1ec7d7` | `cilium-linux-amd64.tar.gz.sha256sum` of the release `v0.20.3` of `github.com/cilium/cilium-cli` (fetched and checked, not needed in the end: the default CNI of kind v0.33.0, kindnet, enforces network policy, which the tests T17 and T11 showed with a positive and a negative control) |
+| ingress-nginx manifest | controller-v1.15.1, `deploy/static/provider/kind/deploy.yaml` | the file | `2a3ae008c8786431115502644e77ab398fdebfb721a5d1195ed3089cde3299df` | the project does not publish a digest of the manifest; the digest is the one this run saw, and the manifest names its images by digest (`controller:v1.15.1@sha256:594ceea7...`, `kube-webhook-certgen:v1.6.9@sha256:01038e7d...`) |
+| Traefik | 3.6.13 (`rancher/mirrored-library-traefik`), the one that k3s v1.35.5-k3s1 carries | | | the default image `rancher/k3s:v1.35.5-k3s1` of k3d v5.9.0 |
+
+kind, kubectl and the node images are in the section above. All binaries came from the official release URLs and were checked with `sha256sum -c` before use.

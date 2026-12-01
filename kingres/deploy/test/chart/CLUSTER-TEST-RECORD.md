@@ -35,3 +35,47 @@ T1, T10, T14, T27 and T37 (the ingress controllers, the eleven sign-ins, the tru
 D1 the operator watched its own namespace without a Role there (the cache never synced); D2 the operator's account was made in two calls and kingresd refuses the second on PostgreSQL 16 and later; D3 a scale-down of a cluster without distributed tables got 409 `nothing_to_rebalance` and never ended; D4 a standby that is still being built showed as `Blocked`; D5 a join under way was read as a PinMismatch; D6 a terminating pod was read as a PinMismatch; D7 a re-added server shows the certificate of the cluster it left for 10 to 20 s (a kingresd finding, see below), so differing pins of a pod younger than two minutes are waited for; D8 an Ingress asked for without the right blocked the whole resource with a text about Secrets; D9 the chart gave no `delete` on the StatefulSet, so the finalizer could never finish; D10 `Formed` stayed False after an adoption; D11 a catalog server without a pod showed as `Scaling` with no word; D12 the CRD accepted certManager without an issuer; D13 `RestartRequired` was never set.
 
 **For kingresd (not changed here, needs the PostgreSQL tests):** (a) `setRoleClusterRoles` fails with `role "kingres_admin" is a member of role "<name>"` for a role that `createRole` made without cluster roles, on PostgreSQL 18 (the creator is made a member of the new role and the grant is a circle); `createRole` with `clusterRoles` works. (b) A server whose volume holds the certificate of a cluster it left shows that certificate in `internalFingerprint` and on its internal API until it has reset itself, while its log shows the new bootstrap certificate.
+
+# Second round (2026-12-01): images built from the branch
+
+**Images.** Built from `git archive` of the branch (the full tree) with the real scripts, `KINGRES_IMAGE_JOBS=8`, one Docker build at a time, no prune. The server image is of commit `aeee4f2b92`, the final operator image of `7b15b24002`.
+
+- Server image pg18: `packaging/docker/build-image.sh --context <tree> --tag kingres/kingres:0.3.0-pg18`, 399 s, 322 MB, image id `sha256:e4b000c01ccc9034b76df9624ae92d5d3ca63a83c5b93e3cab574fd5edeb59be`, label `org.opencontainers.image.revision=aeee4f2b927f8fa2cfc5704c75b815daecffe0f1`.
+- Server image pg19: **not a build of the branch.** The branch is on `kingres-18`; the tree of PostgreSQL 19 is on `kingres-19`. The pg19 image is the released `kingres/kingres:0.2.0-pg19` with the `kingresd`, `kingres-cli`, entrypoint and health check of the pg18 branch image copied over it (`FROM 0.2.0-pg19` and `COPY --from=`), id `sha256:d2af53fb591d07d14c610f5b1dd7a5033aaf6b17fdb21f7eaad7e5c5042715fc`. `kingresd` is the same Go program for both majors, so this proves the program with a real PostgreSQL 19, not the packaging of 19.
+- Operator image: `operator/scripts/build-image.sh --context <tree> --arch amd64`; the first build `sha256:80d008415b9b561eb10bb2cc4906467d2319ebb7375232845cf013cf9f259c99`, the final build (after the fixes of this round) `sha256:c1846edce8919d9dbde54fe50c38ed409a45a7aa603e6e6c84cff078fcc62ef7`.
+
+**Platforms.** kind v0.33.0 with Kubernetes 1.35.8 (one node) and 1.37.0 (one control plane and three workers); k3d v5.9.0 with k3s v1.35.5 and its Traefik 3.6.13. Free space on `C:` was 52 to 54 GB all through.
+
+## Results
+
+| Test | Result | Evidence and time |
+|---|---|---|
+| T1 a pod gets a new address | pass (pg18, 1.35) | kdb-1 was Ready 15 s after the delete with a new IP; the two others logged "the addresses of a peer changed" within 1 s of it; no alert; no `hba-reload-pending` marker left |
+| T10 the memory limit is the memory of the server | pass | `/this-server/resources` gives `totalBytes` 2147483648 (the 2Gi limit) on a node of 31 GB; the 0.2.0 image gave the node's |
+| T14 the certificate is reloaded without a restart | pass | the leaf renewed by a change of `tls.extraDnsNames`; the served certificate changed 40 s after the change, same pod uid, restart count 0 |
+| T27 the start of a pod | pass | a pod Ready 8 to 15 s after its start; all three pods deleted at once: all Ready 8 s after the old ones were gone |
+| T2, S2, S5 stop and start of all pods | pass (pg19) | the three old pods were gone 11 s after the delete, with no crash recovery (0 lines of "not properly shut down" in the new logs, restarts 0); the cold start with `Parallel` was Ready in 19 s in all |
+| T11 Pod Security "restricted" | pass | the namespace enforced `restricted:latest`; a privileged control pod was refused; kdb-2 was re-created and Ready after 14 s under it |
+| T17 the network policy | pass | kindnet enforces (positive control: a pod reaches kube-dns). From another namespace and from a pod without labels none of 8091, 8092, 5432 is reached; with `clientSelectors app=web` only that pod reaches 5432, with a `consoleSelectors` namespace only that namespace reaches 8091; 8092 never; the probes kept working |
+| T37 ingress-nginx (pg18 and pg19, kind) | pass | 44 wrong sign-ins from 11 pods: with a proxy list that does not hold the controller, 30 are 401 and 14 are 429 (all clients share the address of the controller); with the controller `/32` all 44 are 401 and `clientAddress` is the pod of the client; a forged `X-Forwarded-For` sent straight to a server is ignored, and one sent through the controller is overwritten by it; the backend is verified (`proxy-ssl-verify on` with `<name>-ca-bundle`) and the sign-ins pass through it |
+| T37 Traefik (pg18, k3d) | pass after D14 | the same 44 sign-ins: 44 x 401, no 429, `clientAddress` of each pod; a `ServersTransport` with `rootCAsSecrets` verifies the backend |
+| The Ingress is absent until the formation is complete (pg19) | pass | the Ingress appeared after `formation=Complete`; the poll saw it absent through `Initiating` |
+| T24 and T25 the operator killed | pass (pg18, 1.35) | formation killed every 20 s: 7 kills, Ready in 143 s; scale-up 2 kills, 41 s; scale-down 4 kills, 99 s; `initCluster` 1, `createRole` 1, `addServer` 2 then 3 in all, `removeServer` 1. A kill every 3 s livelocks (a new pod waits up to 15 s for the lease), so 20 s is the shortest useful interval |
+| T4 and T33 the Job killed (chart) | pass | four forced kills of the Job pod during the formation: the Job ended `BackoffLimitExceeded`, the release `failed`, the record `Initiating`; `helm upgrade` resumed in 19 s: `initCluster` 1, `createRole` 1, `addServer` 2 |
+| T5 the record kept and the pods empty | pass | the Job stopped with `FormationRecordedButPodsEmpty` and sent nothing |
+| T30 the chart and the operator | pass | the chart alone started no controller; an operator told to manage the chart-made cluster went `Blocked` `ObjectNotManaged` (ServiceAccount `rel`), changed nothing of it, and deleting the resource left the objects of the chart |
+| T32 a stopped node | pass (1.37, three workers) | `docker stop` of the node of kdb-1: server `dead` at +52 s, `Degraded`, PDB 0; the pod stayed (the node controller set its deletion timestamp at about +5 min, nothing force-deleted it); after the node was started the cluster was Ready with three live servers 39 s later |
+| T36 the escrow | pass | `CaKeyEscrowPending` during the formation, none (complete) when Ready |
+| S8 what a run needs | | kind nodes at rest: control plane 0.35 to 0.85 GB, workers 0.35 to 0.45 GB; a formation of three servers 58 to 143 s |
+| Kubernetes 1.37.0 with the branch images | pass | pg19: Ready 73 s (one kill), scale-up 55 s, scale-down 25 s, finalizer 1 s; pg18 on the same cluster: scale-up 24 s, scale-down 47 s |
+
+## Not possible locally, or not done
+
+- T12 storage classes (a block class, a volume that ignores `fsGroup`): kind and k3d have only the local-path provisioner. The loss of the volume of pod 0 and the failover of the map group by a person (T36): not run. S1 (the symptoms of a new address without K21-C3): not repeated. T7 and T35 (the upgrade) wait for phase 19. Cilium (cilium-cli v0.20.3 is fetched and verified): not needed, kindnet enforces policy.
+- The pg19 image is an overlay (above); the packaging of pg19 of the branch needs the tree of `kingres-19`.
+
+## Defects of this round (each fixed with a unit test first)
+
+D14 (found on k3d): Traefik reads the scheme of the backend, the sticky cookie and the servers transport from the **Service**, not from the Ingress; with them on the Ingress Traefik spoke plain HTTP to the pods ("client sent an HTTP request to an HTTPS server", HTTP 400 and exit 92). Fixed in the chart (the console Service carries them) and in the operator (`ConsoleService`; an annotation of the resource that starts with `traefik.ingress.kubernetes.io/service.` goes to the Service); the annotations are now part of the hash of a Service, so an existing Service is updated. Tests: `TestIngressAndServiceEqualTheChartForTraefik` (against the chart golden), `TestTraefikPresetAnnotatesTheExistingConsoleService`.
+
+Finalizer (asked for): a forbidden delete keeps the finalizer and raises the event `CleanupForbidden` that says what to do (`TestCleanupForbiddenKeepsTheFinalizerAndSaysWhatToDo`). When the Role itself is gone with the namespace nothing can be written, not even an event, and the operator cannot remove its own finalizer, so no behaviour can be safer there; the order of deletion and the manual patch are in the README of the operator, the chart README and the guide.
