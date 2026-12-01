@@ -15,14 +15,28 @@ Every server runs `kingresd`. It manages the database instance on its server (it
 
 **Roles.** The console and the API sign in with a PostgreSQL role that can log in and is a member of at least one of four cluster roles: `kingres_readonly`, `kingres_stats` (metrics and the shell of the console), `kingres_ops` (run operations such as failover and rebalance, remove a server) and `kingres_admin` (change settings, add servers, manage roles and the ledger configuration). Each operation's required role is in `kingres/api/openapi.yaml` (`x-required-role`). A session belongs to the server that issued it: sign in on each server you use.
 
-**Giving the administration grant back to a role (release 0.2.0 only).** A role made through the API can be managed by every administrator because kingres_admin is a member of it with ADMIN OPTION. Under release 0.2.0 a role that was made an administrator and later lost kingres_admin did not get that membership back, so only a superuser could manage it. From the next release kingresd gives it back only for what it takes away itself, and does not change roles that lost it under 0.2.0. For such a role, named `app_user` here, a superuser runs on the server that you sign in to (the grant is not copied to the other servers) in the database `postgres`, after checking that it is not an administrator and not dangerous (no `REPLICATION`, `BYPASSRLS` or `SUPERUSER`, no membership in `pg_execute_server_program`, `pg_read_server_files`, `pg_write_server_files` or `pg_read_server_logs`):
+**Giving the administration grant back to a role (release 0.2.0 only).** A role made through the API can be managed by every administrator because kingres_admin is a member of it with ADMIN OPTION. Under release 0.2.0 a role that was made an administrator and later lost kingres_admin did not get that membership back, so only a superuser could manage it. From the next release kingresd gives it back only for what it takes away itself, and does not change roles that lost it under 0.2.0. For such a role, named `app_user` here, a superuser runs on the server that you sign in to (the grant is not copied to the other servers) in the database `postgres`. The first statement checks that the role, and every role it is a member of, directly or through other roles, is not an administrator (`kingres_admin`), not a superuser, not `REPLICATION`, not `BYPASSRLS` and not one of `pg_execute_server_program`, `pg_read_server_files`, `pg_write_server_files`; it must answer `true`. Only then run the second:
 
 ```sql
-SELECT pg_has_role('app_user', 'kingres_admin', 'MEMBER') AS is_administrator;   -- must be false
+WITH RECURSIVE up(roleid) AS (
+    SELECT roleid FROM pg_auth_members WHERE member = '"app_user"'::regrole
+  UNION
+    SELECT a.roleid FROM pg_auth_members a JOIN up ON a.member = up.roleid)
+SELECT NOT EXISTS (
+    SELECT 1 FROM pg_roles r
+    WHERE (r.oid = '"app_user"'::regrole OR r.oid IN (SELECT roleid FROM up))
+      AND (r.rolsuper OR r.rolreplication OR r.rolbypassrls
+           OR r.rolname IN ('kingres_admin', 'pg_execute_server_program', 'pg_read_server_files', 'pg_write_server_files'))
+) AS may_get_the_grant;                                                  -- must be true
+
 GRANT "app_user" TO kingres_admin WITH ADMIN OPTION, INHERIT FALSE, SET FALSE;
 ```
 
-The statement gives administrators the right to manage the role; it does not let them act as it (no `INHERIT`, no `SET`).
+A role name is written as an identifier: inside double quotes, and a double quote in the name is doubled. For a role named `my"role` the lines are `'"my""role"'::regrole` and `GRANT "my""role" TO kingres_admin ...`.
+
+The statement gives administrators the right to manage the role; it does not let them act as it (no `INHERIT`, no `SET`), and that is why the role must not lead to a superuser or to the roles above: whoever can manage a role can grant it to himself.
+
+**When kingresd gives the grant back.** Only for a role from which it took the grant away itself (it keeps a line `kingres:admin-grant-suspended` in the comment of the role, next to your own text; do not edit that line). It tries when the memberships of the role are applied: a change of the cluster roles of the role, or of a role above it, and a sync of the roles to a server. If the role is dangerous at that moment (it has, or is a member of a role that has, `SUPERUSER`, `REPLICATION` or `BYPASSRLS`, or it can use `pg_execute_server_program`, `pg_read_server_files` or `pg_write_server_files`), it does not get the grant, a warning is logged, and the line stays; there is no timer, so it tries again at the next such change after the danger is gone. A role that holds the grant and becomes dangerous loses it the same way.
 
 **Where things are.**
 

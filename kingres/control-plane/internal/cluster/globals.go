@@ -327,8 +327,7 @@ func applyMemberships(ctx context.Context, c roleQuerier, r wire.RoleSpec) ([]Ad
 	for _, m := range r.MemberOf {
 		parents = append(parents, m.Role)
 	}
-	notes, err := ReconcileAdminOption(ctx, c, r.Name, parents)
-	if err != nil {
+	if err := RevokeAdminOption(ctx, c, r.Name, parents); err != nil {
 		return nil, err
 	}
 	tf := func(v bool) sqlx.Fixed {
@@ -344,7 +343,8 @@ func applyMemberships(ctx context.Context, c roleQuerier, r wire.RoleSpec) ([]Ad
 			return nil, pgReason(err)
 		}
 	}
-	return notes, nil
+	// what the role gets back is judged after its memberships are granted: a role that gains a dangerous membership in the same change is not given the grant
+	return ReconcileAdminOption(ctx, c, r.Name, nil)
 }
 
 // DropRole drops a role on the local instance (not an error when it is gone).

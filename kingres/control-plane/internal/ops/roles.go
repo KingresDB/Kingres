@@ -462,17 +462,15 @@ func (o *Ops) setClusterRoles(ctx context.Context, actor, role string, want []st
 		// createRole made every role administrable by kingres_admin (kingres_admin is a member of the role, with ADMIN OPTION). That grant is a membership
 		// cycle with the membership of kingres_admin that is granted below, so it goes first, with the grant of every role below the role, and kingresd records that
 		// it took it away; a role that stops being an administrator gets back what was taken away, and nothing else (cluster.ReconcileAdminOption).
-		notes, err := cluster.ReconcileAdminOption(ctx, tx, role, want)
-		if err != nil {
+		if err := cluster.RevokeAdminOption(ctx, tx, role, want); err != nil {
 			return err
 		}
-		allNotes = append(allNotes, notes...)
 		for _, c := range add {
 			if err := grantClusterRole(ctx, tx, r, c); err != nil {
 				return err
 			}
 		}
-		notes, err = cluster.ReconcileAdminOption(ctx, tx, role, nil)
+		notes, err := cluster.ReconcileAdminOption(ctx, tx, role, nil)
 		allNotes = append(allNotes, notes...)
 		return err
 	})

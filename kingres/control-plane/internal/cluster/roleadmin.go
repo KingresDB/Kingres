@@ -80,6 +80,17 @@ func (n AdminGrantNote) String() string {
 // the other cluster roles, the service role, a superuser or a role of PostgreSQL, and nothing for a role that does not exist or an instance without kingres_admin.
 // The notes list the roles whose grant was kept back (to be logged by the caller; they are not errors).
 func ReconcileAdminOption(ctx context.Context, q roleQuerier, role string, parents []string) ([]AdminGrantNote, error) {
+	return reconcileAdminOption(ctx, q, role, parents, true)
+}
+
+// RevokeAdminOption is the revoking half of ReconcileAdminOption only, for the moment before the memberships of a change are granted: nothing is made, a grant that
+// would be a cycle with them is removed (and recorded).
+func RevokeAdminOption(ctx context.Context, q roleQuerier, role string, parents []string) error {
+	_, err := reconcileAdminOption(ctx, q, role, parents, false)
+	return err
+}
+
+func reconcileAdminOption(ctx context.Context, q roleQuerier, role string, parents []string, giveBack bool) ([]AdminGrantNote, error) {
 	if skipAdminGrant(role) {
 		return nil, nil
 	}
@@ -119,7 +130,7 @@ func ReconcileAdminOption(ctx context.Context, q roleQuerier, role string, paren
 				return nil, err
 			}
 		}
-		note, err := reconcileOne(ctx, q, r, admin)
+		note, err := reconcileOne(ctx, q, r, admin, giveBack)
 		if err != nil {
 			return nil, err
 		}
@@ -134,8 +145,9 @@ func skipAdminGrant(role string) bool {
 	return role == "" || strings.HasPrefix(role, "pg_") || role == instance.ServiceRole || isClusterRoleName(role)
 }
 
-// reconcileOne makes the grant of one role what the rule says; admin says whether the role is (or is about to be) an administrator.
-func reconcileOne(ctx context.Context, q roleQuerier, role string, admin bool) (*AdminGrantNote, error) {
+// reconcileOne makes the grant of one role what the rule says; admin says whether the role is (or is about to be) an administrator. Without giveBack nothing is
+// made and nothing is judged: only a grant that would be a cycle is removed.
+func reconcileOne(ctx context.Context, q roleQuerier, role string, admin, giveBack bool) (*AdminGrantNote, error) {
 	ident, err := sqlx.NewIdent(role)
 	if err != nil {
 		return nil, nil //nolint:nilerr // a role name that cannot be quoted here is none of ours
@@ -154,34 +166,48 @@ func reconcileOne(ctx context.Context, q roleQuerier, role string, admin bool) (
 	if err != nil {
 		return nil, err
 	}
-	marked := strings.Contains(comment, adminGrantMarker)
+	marked := hasMarkerLine(comment)
 	if admin {
 		// the grant would be a cycle: it goes, whoever made it, and what kingresd took away is recorded so that it can be given back
-		for _, g := range grantors {
-			// The grantor is a name from the catalog and any name is quoted here (the quoting of sqlx refuses names with control characters, and a grantor that
-			// someone made must not stop a sync). The grant that kingresd makes itself has the service role as its grantor, createRole's the signed-in actor.
-			sql := "REVOKE " + ident.String() + ` FROM "kingres_admin" GRANTED BY ` + pgx.Identifier{g}.Sanitize()
-			if _, err := q.Exec(ctx, sql); err != nil {
-				return nil, fmt.Errorf("removing the administration grant of a role: %w", pgReason(err))
-			}
+		if err := revokeGrants(ctx, q, ident, grantors); err != nil {
+			return nil, err
 		}
 		if len(grantors) > 0 && !marked {
 			return nil, setMarker(ctx, q, ident, comment, true)
 		}
 		return nil, nil
 	}
-	if !marked {
-		return nil, nil // never a grant that kingresd did not take away
+	if !giveBack {
+		return nil, nil
 	}
-	if len(grantors) > 0 {
-		return nil, setMarker(ctx, q, ident, comment, false) // it has the grant (someone made it): nothing to give back
+	if len(grantors) == 0 && !marked {
+		return nil, nil // never a grant that kingresd did not take away
 	}
 	var dangerous bool
 	if err := q.QueryRow(ctx, DangerousRolesSQL, DangerousPredefinedRoles, role).Scan(&dangerous); err != nil {
 		return nil, err
 	}
 	if dangerous {
-		return &AdminGrantNote{Role: role, Reason: "the role has the SUPERUSER, REPLICATION or BYPASSRLS attribute or access to server files, programs or logs"}, nil
+		// A dangerous role is not given the grant, and one that holds it loses it (narrowing only; the marker says that kingresd did it, so that the grant comes
+		// back when the danger is gone and a sync or a cluster-role change of the role or of a group above it looks at it again).
+		if len(grantors) > 0 {
+			if err := revokeGrants(ctx, q, ident, grantors); err != nil {
+				return nil, err
+			}
+			if !marked {
+				if err := setMarker(ctx, q, ident, comment, true); err != nil {
+					return nil, err
+				}
+			}
+			return &AdminGrantNote{Role: role, Reason: "the role is dangerous (it has, or is a member of a role that has, the SUPERUSER, REPLICATION or BYPASSRLS attribute, or it can use a predefined role that reaches server files or programs): the grant it held was removed"}, nil
+		}
+		return &AdminGrantNote{Role: role, Reason: "the role is dangerous (it has, or is a member of a role that has, the SUPERUSER, REPLICATION or BYPASSRLS attribute, or it can use a predefined role that reaches server files or programs)"}, nil
+	}
+	if len(grantors) > 0 {
+		if marked {
+			return nil, setMarker(ctx, q, ident, comment, false) // it has the grant: nothing to give back
+		}
+		return nil, nil
 	}
 	if err := execQ(ctx, q, new(sqlx.Builder).Text("GRANT").ID(ident).Text("TO").ID(sqlx.MustIdent("kingres_admin")).
 		Text("WITH ADMIN OPTION, INHERIT FALSE, SET FALSE")); err != nil {
@@ -190,21 +216,59 @@ func reconcileOne(ctx context.Context, q roleQuerier, role string, admin bool) (
 	return nil, setMarker(ctx, q, ident, comment, false)
 }
 
+func revokeGrants(ctx context.Context, q roleQuerier, ident sqlx.Ident, grantors []string) error {
+	for _, g := range grantors {
+		// The grantor is a name from the catalog and any name is quoted here (the quoting of sqlx refuses names with control characters, and a grantor that
+		// someone made must not stop a sync). The grant that kingresd makes itself has the service role as its grantor, createRole's the signed-in actor.
+		sql := "REVOKE " + ident.String() + ` FROM "kingres_admin" GRANTED BY ` + pgx.Identifier{g}.Sanitize()
+		if _, err := q.Exec(ctx, sql); err != nil {
+			return fmt.Errorf("removing the administration grant of a role: %w", pgReason(err))
+		}
+	}
+	return nil
+}
+
 func roleComment(ctx context.Context, q roleQuerier, role string) (string, error) {
 	var comment string
 	err := q.QueryRow(ctx, `SELECT coalesce(pg_catalog.shobj_description(oid, 'pg_authid'), '') FROM pg_catalog.pg_roles WHERE rolname = $1`, role).Scan(&comment)
 	return comment, err
 }
 
-// setMarker adds the marker to the comment of the role, or removes it (and the comment when nothing else is left).
-func setMarker(ctx context.Context, q roleQuerier, role sqlx.Ident, comment string, on bool) error {
-	next := strings.TrimSpace(strings.ReplaceAll(comment, adminGrantMarker, ""))
-	if on {
-		if next != "" {
-			next += "\n"
+// The marker is one whole line of the comment of the role: a comment that only mentions the text in a sentence has none, and the other lines of the comment are
+// the operator's, kept as they are.
+func hasMarkerLine(comment string) bool {
+	for _, l := range strings.Split(comment, "\n") {
+		if l == adminGrantMarker {
+			return true
 		}
-		next += adminGrantMarker
 	}
+	return false
+}
+
+// withMarker adds the marker line to a comment (as its last line) or removes the marker line; the text of the others is not touched.
+func withMarker(comment string, on bool) string {
+	var kept []string
+	for _, l := range strings.Split(comment, "\n") {
+		if l != adminGrantMarker {
+			kept = append(kept, l)
+		}
+	}
+	rest := strings.Join(kept, "\n")
+	if !on {
+		return rest
+	}
+	if comment == "" {
+		return adminGrantMarker
+	}
+	if hasMarkerLine(comment) {
+		return comment
+	}
+	return comment + "\n" + adminGrantMarker
+}
+
+// setMarker adds the marker to the comment of the role, or removes it (the comment is dropped when nothing else is left).
+func setMarker(ctx context.Context, q roleQuerier, role sqlx.Ident, comment string, on bool) error {
+	next := withMarker(comment, on)
 	b := new(sqlx.Builder).Text("COMMENT ON ROLE").ID(role).Text("IS")
 	if next == "" {
 		b.Text("NULL")
@@ -237,7 +301,7 @@ func MarkAdminGrantSuspended(ctx context.Context, q roleQuerier, role string) er
 	if err != nil {
 		return err
 	}
-	if strings.Contains(comment, adminGrantMarker) {
+	if hasMarkerLine(comment) {
 		return nil
 	}
 	return setMarker(ctx, q, ident, comment, true)

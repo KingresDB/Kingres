@@ -151,3 +151,30 @@ func TestIntegrationSetClusterRolesOfRoleMadeWithoutThem(t *testing.T) {
 	}
 	state("adm", "kingres_admin", false, true)
 }
+
+// The membership a role is refused for (CP-05) is followed up through any number of roles to a superuser, REPLICATION or BYPASSRLS role, not only to a predefined role.
+func TestIntegrationRefuseDangerousTargetFollowsTheChain(t *testing.T) {
+	_, in := pgOps(t)
+	ctx := context.Background()
+	c := in.Connect(t, "postgres")
+	for _, s := range []string{
+		`CREATE ROLE su_parent NOLOGIN SUPERUSER`, `CREATE ROLE repl_parent NOLOGIN REPLICATION`, `CREATE ROLE rls_parent NOLOGIN BYPASSRLS`,
+		`CREATE ROLE mid NOLOGIN`, `GRANT su_parent TO mid`, `CREATE ROLE two_levels NOLOGIN`, `GRANT mid TO two_levels`,
+		`CREATE ROLE via_su LOGIN`, `GRANT su_parent TO via_su WITH SET TRUE`, `CREATE ROLE via_repl LOGIN`, `GRANT repl_parent TO via_repl`,
+		`CREATE ROLE via_rls LOGIN`, `GRANT rls_parent TO via_rls`, `CREATE ROLE harmless LOGIN`, `CREATE ROLE grp NOLOGIN`, `GRANT grp TO harmless`,
+	} {
+		if _, err := c.Exec(ctx, s); err != nil {
+			t.Fatalf("%s: %v", s, err)
+		}
+	}
+	for _, r := range []string{"via_su", "two_levels", "via_repl", "via_rls", "su_parent"} {
+		if err := refuseDangerousTarget(ctx, c, r); err == nil {
+			t.Errorf("%s is not refused", r)
+		}
+	}
+	for _, r := range []string{"harmless", "grp"} {
+		if err := refuseDangerousTarget(ctx, c, r); err != nil {
+			t.Errorf("%s is refused: %v", r, err)
+		}
+	}
+}

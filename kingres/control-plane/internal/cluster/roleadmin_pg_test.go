@@ -24,7 +24,7 @@ func roleAdminState(t *testing.T, c *pgx.Conn, role string) (grant, member, mark
 		JOIN pg_catalog.pg_roles m ON m.oid = am.member WHERE r.rolname = $1 AND m.rolname = 'kingres_admin' AND am.admin_option AND NOT am.inherit_option AND NOT am.set_option),
 		EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members am JOIN pg_catalog.pg_roles r ON r.oid = am.roleid JOIN pg_catalog.pg_roles m ON m.oid = am.member
 		WHERE r.rolname = 'kingres_admin' AND m.rolname = $1),
-		coalesce(pg_catalog.shobj_description((SELECT oid FROM pg_catalog.pg_roles WHERE rolname = $1), 'pg_authid'), '') LIKE '%kingres:admin-grant-suspended%'`, role).
+		position(E'\nkingres:admin-grant-suspended\n' in E'\n' || coalesce(pg_catalog.shobj_description((SELECT oid FROM pg_catalog.pg_roles WHERE rolname = $1), 'pg_authid'), '') || E'\n') > 0`, role).
 		Scan(&grant, &member, &marked); err != nil {
 		t.Fatal(err)
 	}
@@ -248,4 +248,167 @@ func TestAdministrationGrantWithAnUnusualGrantor(t *testing.T) {
 		t.Fatal(err)
 	}
 	raWant(t, c, "made_by_odd", true, false, false)
+}
+
+// A marked role that is a member of a superuser, REPLICATION or BYPASSRLS role, directly or through other roles, does not get the grant back (the holder of the
+// grant could use it to reach the role: ADMIN OPTION lets him grant the role to himself); the chain is followed by any membership.
+func TestAdministrationGrantIsNotGivenBackToARoleInADangerousChain(t *testing.T) {
+	c := startRoles(t)
+	ctx := context.Background()
+	raExec(t, c, `CREATE ROLE su_parent NOLOGIN SUPERUSER`, `CREATE ROLE repl_parent NOLOGIN REPLICATION`, `CREATE ROLE rls_parent NOLOGIN BYPASSRLS`,
+		`CREATE ROLE mid_su NOLOGIN`, `GRANT su_parent TO mid_su`, `CREATE ROLE mid_mid NOLOGIN`, `GRANT mid_su TO mid_mid`)
+	chains := []struct {
+		role, parent string
+		bare         bool
+	}{
+		{"c_super", "su_parent", false}, {"c_super2", "mid_su", false}, {"c_super3", "mid_mid", false}, {"c_repl", "repl_parent", false}, {"c_rls", "rls_parent", false},
+		{"c_bareadm", "su_parent", true}, // a bare ADMIN option on the membership: its holder can grant himself the role
+	}
+	for _, ch := range chains {
+		raExec(t, c, `CREATE ROLE `+ch.role+` LOGIN`, `GRANT `+ch.role+grantSQL)
+		if _, err := raApply(t, c, wire.RoleSpec{Name: ch.role, MemberOf: adminSpec}); err != nil {
+			t.Fatalf("%s: %v", ch.role, err)
+		}
+		m := wire.Membership{Role: ch.parent, Inherit: !ch.bare, Set: !ch.bare, Admin: ch.bare}
+		notes, err := raApply(t, c, wire.RoleSpec{Name: ch.role, MemberOf: []wire.Membership{m}})
+		if err != nil {
+			t.Fatalf("%s: %v", ch.role, err)
+		}
+		if len(notes) != 1 || notes[0].Role != ch.role {
+			t.Fatalf("%s: notes %v", ch.role, notes)
+		}
+		raWant(t, c, ch.role, false, false, true)
+	}
+	// the chain is gone: the grant comes back
+	raExec(t, c, `REVOKE su_parent FROM c_super`)
+	if notes, err := ReconcileAdminOption(ctx, c, "c_super", nil); err != nil || len(notes) != 0 {
+		t.Fatalf("%v %v", notes, err)
+	}
+	raWant(t, c, "c_super", true, false, false)
+}
+
+// The give-back is judged after the memberships of the same change are granted, and a role that holds the grant and is dangerous after the change loses it
+// (recorded, so that it comes back when the danger is gone).
+func TestAdministrationGrantIsJudgedAfterTheMembershipsOfTheChange(t *testing.T) {
+	c := startRoles(t)
+	raExec(t, c, `CREATE ROLE su_parent NOLOGIN SUPERUSER`, `CREATE ROLE gets_danger LOGIN`, `GRANT gets_danger`+grantSQL)
+	if _, err := raApply(t, c, wire.RoleSpec{Name: "gets_danger", MemberOf: adminSpec}); err != nil {
+		t.Fatal(err)
+	}
+	// one change: it stops being an administrator and becomes a member of a superuser role
+	notes, err := raApply(t, c, wire.RoleSpec{Name: "gets_danger", MemberOf: []wire.Membership{{Role: "su_parent", Inherit: true, Set: true}}})
+	if err != nil || len(notes) != 1 {
+		t.Fatalf("%v %v", notes, err)
+	}
+	raWant(t, c, "gets_danger", false, false, true)
+	// a role that holds the grant and is dangerous after the change loses it, with a note
+	raExec(t, c, `CREATE ROLE holder LOGIN`, `GRANT holder`+grantSQL)
+	notes, err = raApply(t, c, wire.RoleSpec{Name: "holder", MemberOf: []wire.Membership{{Role: "su_parent", Inherit: true, Set: true}}})
+	if err != nil || len(notes) != 1 || !strings.Contains(notes[0].String(), "was removed") {
+		t.Fatalf("%v %v", notes, err)
+	}
+	raWant(t, c, "holder", false, false, true)
+	// the danger is gone: it comes back at the next change of the role
+	if _, err := raApply(t, c, wire.RoleSpec{Name: "holder", MemberOf: []wire.Membership{}}); err != nil {
+		t.Fatal(err)
+	}
+	raWant(t, c, "holder", true, false, false)
+}
+
+func commentOf(t *testing.T, c *pgx.Conn, role string) (string, bool) {
+	t.Helper()
+	var s *string
+	if err := c.QueryRow(context.Background(), `SELECT pg_catalog.shobj_description(oid, 'pg_authid') FROM pg_catalog.pg_roles WHERE rolname = $1`, role).Scan(&s); err != nil {
+		t.Fatal(err)
+	}
+	if s == nil {
+		return "", false
+	}
+	return *s, true
+}
+
+// The marker is one line of the comment; the text of the operator is kept byte for byte through the round trip, and a comment that only mentions the marker in a
+// sentence has none.
+func TestAdministrationGrantMarkerIsALineOfTheComment(t *testing.T) {
+	c := startRoles(t)
+	for name, comment := range map[string]string{
+		"c_before": "ops note\nkingres:admin-grant-suspended", "c_after": "kingres:admin-grant-suspended\nops note", "c_plain": "  an  operator note \n", "c_none": "",
+		"c_sentence": "note kingres:admin-grant-suspended note",
+	} {
+		raExec(t, c, `CREATE ROLE `+name+` LOGIN`, `GRANT `+name+grantSQL)
+		if comment != "" {
+			raExec(t, c, `COMMENT ON ROLE `+name+` IS '`+comment+`'`)
+		}
+		before, _ := commentOf(t, c, name)
+		if _, err := raApply(t, c, wire.RoleSpec{Name: name, MemberOf: adminSpec}); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		during, _ := commentOf(t, c, name)
+		if !hasMarkerLine(during) || (comment != "" && !strings.Contains(during, strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(comment, "kingres:admin-grant-suspended\n", ""), "\nkingres:admin-grant-suspended", "")))) {
+			t.Fatalf("%s: comment %q while suspended", name, during)
+		}
+		if _, err := raApply(t, c, wire.RoleSpec{Name: name, MemberOf: []wire.Membership{}}); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		after, has := commentOf(t, c, name)
+		if name == "c_none" {
+			if has {
+				t.Fatalf("%s: the comment is left as %q", name, after)
+			}
+		} else if hasMarkerLine(before) {
+			// a marker the operator wrote is cleared with the grant given back; the rest of the text is theirs, byte for byte
+			if hasMarkerLine(after) || strings.TrimSpace(after) != "ops note" {
+				t.Fatalf("%s: comment %q", name, after)
+			}
+		} else if after != before {
+			t.Fatalf("%s: comment %q after the round trip, was %q", name, after, before)
+		}
+		raWant(t, c, name, true, false, false)
+	}
+	if hasMarkerLine("note kingres:admin-grant-suspended note") || !hasMarkerLine("a\nkingres:admin-grant-suspended\nb") {
+		t.Fatal("hasMarkerLine")
+	}
+}
+
+// A marker that someone wrote by hand is honoured (the design: the record is in the comment); a failing write changes nothing; MarkAdminGrantSuspended records
+// next to the text of the operator.
+func TestAdministrationGrantMarkerWrittenByHandAndFailingWrites(t *testing.T) {
+	c := startRoles(t)
+	ctx := context.Background()
+	raExec(t, c, `CREATE ROLE handmade LOGIN`, `COMMENT ON ROLE handmade IS 'kingres:admin-grant-suspended'`)
+	if notes, err := ReconcileAdminOption(ctx, c, "handmade", nil); err != nil || len(notes) != 0 {
+		t.Fatalf("%v %v", notes, err)
+	}
+	raWant(t, c, "handmade", true, false, false)
+	// the record of createRole
+	raExec(t, c, `CREATE ROLE api_admin LOGIN`, `COMMENT ON ROLE api_admin IS 'team x'`)
+	for i := 0; i < 2; i++ {
+		if err := MarkAdminGrantSuspended(ctx, c, "api_admin"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, _ := commentOf(t, c, "api_admin"); got != "team x\nkingres:admin-grant-suspended" {
+		t.Fatalf("comment %q", got)
+	}
+	if notes, err := ReconcileAdminOption(ctx, c, "api_admin", nil); err != nil || len(notes) != 0 {
+		t.Fatalf("%v %v", notes, err)
+	}
+	raWant(t, c, "api_admin", true, false, false)
+	if got, _ := commentOf(t, c, "api_admin"); got != "team x" {
+		t.Fatalf("comment %q", got)
+	}
+	// a write that fails (a read-only transaction): an error, and nothing changed
+	raExec(t, c, `CREATE ROLE ro_case LOGIN`, `GRANT ro_case`+grantSQL)
+	tx, err := c.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `SET TRANSACTION READ ONLY`); err != nil {
+		t.Fatal(err)
+	}
+	if err := RevokeAdminOption(ctx, tx, "ro_case", []string{"kingres_admin"}); err == nil {
+		t.Fatal("a write in a read-only transaction succeeded")
+	}
+	_ = tx.Rollback(ctx)
+	raWant(t, c, "ro_case", true, false, false)
 }
