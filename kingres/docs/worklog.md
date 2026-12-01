@@ -30,6 +30,7 @@ By the task numbers of [design/build-options-phase16.md](design/build-options-ph
 - `gss` with `map` accepts a name only: the maps of `pg_ident.conf` are not managed (an unknown map refuses the login). The map name follows the same pattern as the `cert` map.
 - A server that cannot be read does not block a rule change; the alert covers it later. `addServer` and the creation of a standby compare the new host (the packages that installed extensions need, the methods that rules use) through `Ops.PreflightServer`; a server that cannot be read is not refused, and there is no confirm option for a missing method (the contract has none), so it is refused.
 - The install already ran as the service role, so the step of D4 item 2 needed no change; the new audit event for an untrusted language is written when the request is accepted, not when the task ends.
+- **externalAuth in the role list** is read from pg_authid in a second statement after the role query, because pg_roles always masks the password and pg_authid is superuser-only. The connection of kingresd is the service role (a superuser), so the product sees it; a store opened with another role gets no answer and marks no role (nothing fails, nothing is widened, no hash is read: only names with a null verifier come back). A SECURITY DEFINER function was not chosen: it needs a migration, and the plan has none for phase 16.
 - The confirmation is the identifier of its text (`untrusted-language-v1`, `public-usage-language-v1`); the console shows the words.
 
 ### Still open
