@@ -78,6 +78,9 @@ var leaderBoundReads = map[string]bool{
 	// The staged files of the data transfer and their records are on the leader (contract 0.19.0). The other operations of the tag
 	// change something and go to the leader as every mutating operation does; the two streaming ones are relayed.
 	"getDataUpload": true, "listDataExports": true, "getDataExport": true, "downloadDataExport": true,
+	// Warm-up (phase 20): the settings, the policies and the runs are in the leader's system database, and the reports and the WAL state are read by the leader from the servers.
+	"getWarmup": true, "getWarmupSettings": true, "getWarmupReport": true, "listWarmupDatabases": true, "listWarmTables": true, "getWarmPolicy": true,
+	"listWarmupRuns": true, "getWarmupRun": true, "getAutoPrewarm": true, "getHostReport": true, "getWalDirectory": true,
 }
 
 // forwardsToLeader tells whether an operation is run by the leader. Mutating

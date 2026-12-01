@@ -41,6 +41,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlx"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/store"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/warmup"
 )
 
 // ServiceConnector opens connections as the service role.
@@ -137,8 +138,13 @@ type Ops struct {
 	// The seams of extension management (tests supply their own).
 	extReaderOverride extReader
 	// extQueryOverride replaces the one statement that the reader sends to a server (tests); digestCache keeps the digests of the files of the servers for a short time.
-	extQueryOverride          func(ctx context.Context, server, db, sql string) (string, error)
-	digestCache               sync.Map
+	extQueryOverride func(ctx context.Context, server, db, sql string) (string, error)
+	digestCache      sync.Map
+	// OnWarmupChange is called after the settings of Warm-up were stored (the scheduler reconciles its gated jobs); nil does nothing. warmupOnce and
+	// warmupCore hold the part of Warm-up that lives in the system database (see Warmup).
+	OnWarmupChange            func(ctx context.Context, before, after warmup.Settings)
+	warmupOnce                sync.Once
+	warmupCore                *warmup.Core
 	extSemOnce                sync.Once
 	extSem                    chan struct{}
 	extDatabaseExistsOverride func(context.Context, string) error

@@ -46,7 +46,7 @@ const (
 // covers (so the list never grows stale).
 var notCovered = map[string]string{
 	// First-run setup.
-	"checkSetupToken": reasonSetup, "initCluster": reasonSetup, "joinCluster": reasonSetup,
+	"checkSetupToken": reasonSetup, "initCluster": reasonSetup, "joinCluster": reasonSetup, "checkSetupMemory": reasonSetup,
 	// Node-local pages.
 	"getThisServer": reasonLocal, "getThisServerResources": reasonLocal, "getThisServerSettings": reasonLocal, "updateThisServerSettings": reasonLocal,
 	"listThisServerLogs": reasonLocal, "leaveCluster": reasonLocal + " (a server leaves the cluster with its own wizard or is removed with 'server remove')",

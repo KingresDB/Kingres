@@ -1,0 +1,300 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package httpapi
+
+import (
+	"encoding/json"
+	"net/http"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/warmup"
+)
+
+// Warm-up (phase 20, contract 0.40.0, a placeholder number). Rule 1 of the design, "off means nothing": every handler of the phase that
+// is not one of the few that work while the feature is off reads the settings as its first line (a fresh read of the document, never a
+// copy) and answers 409 warmup_disabled before it reads a table, resolves a name or opens a session. An operation whose work is not built
+// yet has no handler: the router answers it with 422 unsupported_operation, and the build of each part registers its handlers with the
+// same first line (the table warmupPart says which part each operation needs).
+
+// warmupPart is the part each operation of the tag needs. An operation that is absent works while the feature is off.
+var warmupPart = map[string]warmup.Part{
+	"pauseAllWarming": warmup.PartMaster, "setServerWarmupSettings": warmup.PartMaster, "listWarmupDatabases": warmup.PartMaster,
+	"getHostReport": warmup.PartMaster, "refreshHostReport": warmup.PartMaster,
+	"getWarmupReport": warmup.PartManual, "refreshWarmupReport": warmup.PartManual,
+	"startWarmupRun": warmup.PartManual, "listWarmupRuns": warmup.PartManual, "getWarmupRun": warmup.PartManual,
+	"pauseWarmupRun": warmup.PartManual, "resumeWarmupRun": warmup.PartManual,
+	"listWarmTables": warmup.PartKeeper, "getWarmPolicy": warmup.PartKeeper, "putWarmPolicy": warmup.PartKeeper,
+	"deleteWarmPolicy": warmup.PartKeeper, "previewWarmPolicy": warmup.PartKeeper, "adoptWarmPolicy": warmup.PartKeeper,
+	"computeMemoryAdvice": warmup.PartAdvice, "applyMemoryAdvice": warmup.PartAdvice,
+	"getAutoPrewarm": warmup.PartAutoPrewarm, "stopAutoPrewarm": warmup.PartAutoPrewarm,
+	"moveWalDirectory": warmup.PartWalMove,
+}
+
+func (s *Server) warmupHandlers() map[string]handlerFunc {
+	m := map[string]handlerFunc{
+		"getWarmup":               s.getWarmup,
+		"getWarmupSettings":       s.getWarmupSettings,
+		"updateWarmupSettings":    s.updateWarmupSettings,
+		"pauseAllWarming":         s.pauseAllWarming,
+		"setServerWarmupSettings": s.setServerWarmupSettings,
+		"listWarmupDatabases":     s.listWarmupDatabases,
+		"listWarmTables":          s.listWarmTables,
+		"getWarmPolicy":           s.getWarmPolicy,
+		"deleteWarmPolicy":        s.deleteWarmPolicy,
+		"listWarmupRuns":          s.listWarmupRuns,
+		"getWarmupRun":            s.getWarmupRun,
+	}
+	return m
+}
+
+// warmupRequire is the first line of a handler: a fresh read of the settings and 409 warmup_disabled when the part the operation needs is off.
+func (s *Server) warmupRequire(r *http.Request, id string) (*warmup.Core, error) {
+	o, err := s.needOps()
+	if err != nil {
+		return nil, err
+	}
+	core := o.Warmup()
+	if part, ok := warmupPart[id]; ok {
+		if _, err := core.Reader.Require(r.Context(), part); err != nil {
+			return nil, err
+		}
+	}
+	return core, nil
+}
+
+func (s *Server) getWarmup(_ *call, w http.ResponseWriter, r *http.Request) error {
+	core, err := s.warmupRequire(r, "getWarmup")
+	if err != nil {
+		return err
+	}
+	v, err := core.Overview(r.Context())
+	if err != nil {
+		return err
+	}
+	s.writeJSON(w, r, http.StatusOK, v)
+	return nil
+}
+
+func (s *Server) getWarmupSettings(_ *call, w http.ResponseWriter, r *http.Request) error {
+	core, err := s.warmupRequire(r, "getWarmupSettings")
+	if err != nil {
+		return err
+	}
+	v, err := core.View(r.Context())
+	if err != nil {
+		return err
+	}
+	s.writeJSON(w, r, http.StatusOK, v)
+	return nil
+}
+
+func (s *Server) updateWarmupSettings(c *call, w http.ResponseWriter, r *http.Request) error {
+	core, err := s.warmupRequire(r, "updateWarmupSettings")
+	if err != nil {
+		return err
+	}
+	var raw json.RawMessage
+	if err := s.body(w, r, &raw); err != nil {
+		return err
+	}
+	before, _ := core.Reader.Read(r.Context())
+	next, _, err := core.Service.Update(r.Context(), raw)
+	if err != nil {
+		return err
+	}
+	// The audit event names the switches that changed (never a value of a limit that is not a switch).
+	c.addDetails(map[string]any{"switches": switchChanges(before, next), "generation": next.Generation})
+	v, err := core.View(r.Context())
+	if err != nil {
+		return err
+	}
+	s.writeJSON(w, r, http.StatusOK, v)
+	return nil
+}
+
+// switchChanges lists the switches whose value changed, as name to the new value.
+func switchChanges(before, after warmup.Settings) map[string]bool {
+	out := map[string]bool{}
+	if before.Enabled != after.Enabled {
+		out["enabled"] = after.Enabled
+	}
+	for _, p := range warmup.Parts {
+		b, a := partSwitch(before, p), partSwitch(after, p)
+		if a != b {
+			out[string(p)] = a
+		}
+	}
+	return out
+}
+
+// partSwitch is the switch of one part by itself (the master switch is not counted).
+func partSwitch(s warmup.Settings, p warmup.Part) bool {
+	t := s
+	t.Enabled = true
+	return t.PartEnabled(p)
+}
+
+func (s *Server) pauseAllWarming(c *call, w http.ResponseWriter, r *http.Request) error {
+	core, err := s.warmupRequire(r, "pauseAllWarming")
+	if err != nil {
+		return err
+	}
+	var req struct {
+		Minutes *int `json:"minutes"`
+	}
+	if err := s.bodyClosed(w, r, &req); err != nil {
+		return err
+	}
+	if req.Minutes == nil {
+		return problem.Validation("The request is invalid.", problem.FieldError{Field: "/minutes", Message: "is required", Code: "required"})
+	}
+	if _, err := core.Service.PauseAll(r.Context(), *req.Minutes); err != nil {
+		return err
+	}
+	c.addDetails(map[string]any{"minutes": *req.Minutes})
+	v, err := core.Overview(r.Context())
+	if err != nil {
+		return err
+	}
+	s.writeJSON(w, r, http.StatusOK, v)
+	return nil
+}
+
+func (s *Server) setServerWarmupSettings(c *call, w http.ResponseWriter, r *http.Request) error {
+	core, err := s.warmupRequire(r, "setServerWarmupSettings")
+	if err != nil {
+		return err
+	}
+	o, _ := s.needOps()
+	pp := newParams(r)
+	id := pp.pathServerID("serverId")
+	if p := pp.err(); p != nil {
+		return p
+	}
+	var req warmup.ServerSettingsRequest
+	if err := s.bodyClosed(w, r, &req); err != nil {
+		return err
+	}
+	out, err := core.SetServerSettings(r.Context(), id, c.session.Username, req, o.WarmupServerKnown)
+	if err != nil {
+		return err
+	}
+	c.addDetails(map[string]any{"serverId": id})
+	s.writeJSON(w, r, http.StatusOK, out)
+	return nil
+}
+
+func (s *Server) listWarmupDatabases(_ *call, w http.ResponseWriter, r *http.Request) error {
+	core, err := s.warmupRequire(r, "listWarmupDatabases")
+	if err != nil {
+		return err
+	}
+	pp := newParams(r)
+	pg := pp.page()
+	if p := pp.err(); p != nil {
+		return p
+	}
+	v, err := core.Databases(r.Context(), pg)
+	if err != nil {
+		return err
+	}
+	s.writeJSON(w, r, http.StatusOK, v)
+	return nil
+}
+
+func (s *Server) listWarmTables(_ *call, w http.ResponseWriter, r *http.Request) error {
+	core, err := s.warmupRequire(r, "listWarmTables")
+	if err != nil {
+		return err
+	}
+	pp := newParams(r)
+	pg := pp.page()
+	f := warmup.PolicyFilter{
+		Database: pp.maxLen("database", 255),
+		State:    pp.enum("state", "unknown", "off", "absent", "warming", "warm", "belowTarget", "overBudget", "waiting", "tableMissing", "tableChanged", "failed"),
+		Binding:  pp.enum("binding", "ok", "tableMissing", "tableChanged"),
+	}
+	if p := pp.err(); p != nil {
+		return p
+	}
+	v, err := core.Policies(r.Context(), f, pg)
+	if err != nil {
+		return err
+	}
+	s.writeJSON(w, r, http.StatusOK, v)
+	return nil
+}
+
+func (s *Server) getWarmPolicy(_ *call, w http.ResponseWriter, r *http.Request) error {
+	core, err := s.warmupRequire(r, "getWarmPolicy")
+	if err != nil {
+		return err
+	}
+	pp := newParams(r)
+	db, schema, table := pp.pathName("databaseName"), pp.pathName("schemaName"), pp.pathName("tableName")
+	if p := pp.err(); p != nil {
+		return p
+	}
+	v, err := core.Policy(r.Context(), db, schema, table)
+	if err != nil {
+		return err
+	}
+	s.writeJSON(w, r, http.StatusOK, v)
+	return nil
+}
+
+func (s *Server) deleteWarmPolicy(c *call, w http.ResponseWriter, r *http.Request) error {
+	core, err := s.warmupRequire(r, "deleteWarmPolicy")
+	if err != nil {
+		return err
+	}
+	pp := newParams(r)
+	db, schema, table := pp.pathName("databaseName"), pp.pathName("schemaName"), pp.pathName("tableName")
+	if p := pp.err(); p != nil {
+		return p
+	}
+	if err := core.DeletePolicy(r.Context(), db, schema, table); err != nil {
+		return err
+	}
+	c.addDetails(map[string]any{"database": db, "schema": schema, "table": table})
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+func (s *Server) listWarmupRuns(_ *call, w http.ResponseWriter, r *http.Request) error {
+	core, err := s.warmupRequire(r, "listWarmupRuns")
+	if err != nil {
+		return err
+	}
+	pp := newParams(r)
+	pg := pp.page()
+	state := pp.enum("state", "pending", "running", "paused", "succeeded", "partial", "failed", "canceled")
+	if p := pp.err(); p != nil {
+		return p
+	}
+	v, err := core.Runs(r.Context(), state, pg)
+	if err != nil {
+		return err
+	}
+	s.writeJSON(w, r, http.StatusOK, v)
+	return nil
+}
+
+func (s *Server) getWarmupRun(_ *call, w http.ResponseWriter, r *http.Request) error {
+	core, err := s.warmupRequire(r, "getWarmupRun")
+	if err != nil {
+		return err
+	}
+	pp := newParams(r)
+	id := pp.pathInt64("runId")
+	if p := pp.err(); p != nil {
+		return p
+	}
+	v, err := core.GetRun(r.Context(), id)
+	if err != nil {
+		return err
+	}
+	s.writeJSON(w, r, http.StatusOK, v)
+	return nil
+}

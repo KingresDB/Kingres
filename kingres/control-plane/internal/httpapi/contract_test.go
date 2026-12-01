@@ -38,8 +38,8 @@ func TestRoutingMatchesContract(t *testing.T) {
 	for _, op := range doc.Operations {
 		want[op.Method+" /api/v1"+op.Path] = op.ID
 	}
-	if len(want) != 199 {
-		t.Errorf("contract has %d operations, this test was written for 199", len(want))
+	if len(want) != 230 {
+		t.Errorf("contract has %d operations, this test was written for 230", len(want))
 	}
 	got := map[string]string{}
 	for _, r := range e.srv.Routes() {
@@ -323,6 +323,9 @@ func TestResponsesValidateAgainstContract(t *testing.T) {
 	}
 	for id := range e.srv.serverGroupHandlers() {
 		mutating[id] = true // need the system database; validated in cmd/kingresd/servergroups_e2e_test.go
+	}
+	for id := range e.srv.warmupHandlers() {
+		mutating[id] = true // need the system database; validated in warmup_http_test.go and by the tests of package warmup
 	}
 	// Alerts and metrics need the system database and the sampler.
 	for id := range s2(e) {
