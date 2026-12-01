@@ -512,7 +512,7 @@ describe('the page, with the feature on', () => {
     }
     const plan = await endpoints.planRestore(req)
     expect(plan.restorePoint).toBe(point.name)
-    const typed = { word: 'restore', clusterName: 'prod', restorePoint: point.name }
+    const typed = { word: 'restore', clusterName: 'prod-eu', restorePoint: point.name }
     const acks = {
       acknowledgeDataLoss: true,
       acknowledgeDowntime: true,

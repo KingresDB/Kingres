@@ -4,8 +4,10 @@
 // The restore of one table or one database from a backup (contract 0.42.0, design 15, 21): choose what, the point and the new name, read the plan (the backups of the chain,
 // the WAL and the proof that it is all there, the disk and the time with their inputs, what is lost and what is not restored) and start from its digest. The object comes
 // back under a new name: nothing that exists is ever overwritten. The restore of an instance (a group that lost every copy) goes to the end of its archive and is typed
-// (the word, the group, the time that the plan gives as the end of what survives); it keeps the old data directories until they are removed. The restore of a cluster is
-// not part of this build, so the assistant does not offer it.
+// (the word, the group, the time that the plan gives as the end of what survives); it keeps the old data directories until they are removed. The restore of a cluster goes
+// to a restore point, replaces every group and is typed (the word, the name of the cluster, the name of the restore point) with five acknowledgements: what was written after
+// the point is lost, every group is stopped for the length of the estimate, the ledger chains go back, the sequences are issued again above what was handed out, the standbys
+// are rebuilt.
 import { computed, ref } from 'vue'
 import { useMutation } from '@tanstack/vue-query'
 import SafeName from '@/components/SafeName.vue'
@@ -20,14 +22,16 @@ import { keys, useRestorePoints, useRestores } from '@/api/queries'
 import type { components } from '@/api/schema'
 import type { Task } from '@/api/types'
 import { formatBytes } from '@/lib/format'
+import { useSessionStore } from '@/stores/session'
 
 type Req = components['schemas']['BackupRestoreRequest']
 type Plan = components['schemas']['RestorePlan']
 
+const session = useSessionStore()
 const points = useRestorePoints()
 const restores = useRestores()
 const form = ref({
-  kind: 'table' as 'table' | 'database' | 'instance',
+  kind: 'table' as 'table' | 'database' | 'instance' | 'cluster',
   targetType: 'restorePoint' as 'restorePoint' | 'time' | 'latest',
   pointId: 0,
   time: '',
@@ -42,7 +46,37 @@ const plan = ref<Plan | null>(null)
 const typedGroup = ref('')
 const typedTime = ref('')
 const acknowledged = ref(false)
+// what the person types and ticks to confirm the restore of the cluster
+const typedCluster = ref('')
+const typedPoint = ref('')
+const acks = ref({
+  dataLoss: false,
+  downtime: false,
+  ledger: false,
+  sequences: false,
+  standbys: false,
+})
+const endTransfers = ref(false)
 const isInstance = computed(() => form.value.kind === 'instance')
+const isCluster = computed(() => form.value.kind === 'cluster')
+// a live transfer of phase 24 refuses the restore unless the request ends it: the plan says so with this code
+const transferRefusal = computed(
+  () => plan.value?.refusals.some((r) => r.code === 'transfer_active') ?? false,
+)
+const blockingRefusals = computed(
+  () => plan.value?.refusals.filter((r) => r.code !== 'transfer_active') ?? [],
+)
+const totalSeconds = computed(() =>
+  (plan.value?.groups ?? []).reduce((n, g) => n + g.estimatedSeconds, 0),
+)
+const clusterReady = computed(
+  () =>
+    !isCluster.value ||
+    (typedCluster.value === (session.session?.clusterName ?? '') &&
+      typedPoint.value === (plan.value?.restorePoint ?? '') &&
+      Object.values(acks.value).every(Boolean) &&
+      (!transferRefusal.value || endTransfers.value)),
+)
 const lastArchived = computed(() => plan.value?.groups[0]?.lastArchivedAt ?? '')
 const instanceReady = computed(
   () =>
@@ -56,6 +90,11 @@ const usablePoints = computed(() => points.items.value.filter((p) => p.state ===
 
 function request(): Req {
   const f = form.value
+  if (f.kind === 'cluster')
+    return {
+      kind: 'cluster',
+      target: { type: 'restorePoint', restorePointId: f.pointId || usablePoints.value[0]?.id },
+    }
   if (f.kind === 'instance')
     return { kind: 'instance', target: { type: 'latest' }, groupId: Number(f.groupId) }
   const target: Req['target'] =
@@ -84,6 +123,15 @@ function changed(): void {
   planning.reset()
   typedGroup.value = typedTime.value = ''
   acknowledged.value = false
+  typedCluster.value = typedPoint.value = ''
+  acks.value = {
+    dataLoss: false,
+    downtime: false,
+    ledger: false,
+    sequences: false,
+    standbys: false,
+  }
+  endTransfers.value = false
 }
 function startBody(): components['schemas']['BackupRestoreStartRequest'] {
   const p = plan.value!
@@ -98,6 +146,19 @@ function startBody(): components['schemas']['BackupRestoreStartRequest'] {
       lastArchivedTime: typedTime.value,
     }
     body.acknowledgeDataLoss = true
+  }
+  if (p.kind === 'cluster') {
+    body.confirm = {
+      word: 'restore',
+      clusterName: typedCluster.value,
+      restorePoint: typedPoint.value,
+    }
+    body.acknowledgeDataLoss = acks.value.dataLoss
+    body.acknowledgeDowntime = acks.value.downtime
+    body.acknowledgeLedger = acks.value.ledger
+    body.acknowledgeSequences = acks.value.sequences
+    body.acknowledgeStandbys = acks.value.standbys
+    if (endTransfers.value) body.endTransfers = true
   }
   return body
 }
@@ -138,8 +199,17 @@ const duration = (s: number): string =>
 <template>
   <div class="stack" data-testid="backup-restore">
     <section class="card stack">
-      <h2>Restore a table, a database or an instance</h2>
-      <p v-if="isInstance" class="muted" data-testid="restore-instance-words">
+      <h2>Restore a table, a database, an instance or the cluster</h2>
+      <p v-if="isCluster" class="muted" data-testid="restore-cluster-words">
+        Use this when the cluster itself must go back to an earlier moment. Every group is stopped,
+        restored from its backups and replayed to the restore point, the map group last, and the
+        standbys are rebuilt. Everything written after the restore point is lost on every group, the
+        clients are kept out for the whole time, and the old data directories are kept until you
+        remove them. The point is a moment at which no distributed transaction was half done; the
+        groups reach it one after the other, so the restored cluster is "no half-committed
+        transaction", not "one instant".
+      </p>
+      <p v-else-if="isInstance" class="muted" data-testid="restore-instance-words">
         Use this when a group lost every copy of its data. The newest backup of the group and all
         its WAL are restored beside the old data directory, replayed to the end of the archive and
         promoted. What the group wrote after the last archived segment is lost, and a distributed
@@ -166,9 +236,10 @@ const duration = (s: number): string =>
             <option value="table">One table</option>
             <option value="database">One database</option>
             <option value="instance">A group that lost every copy (an instance)</option>
+            <option value="cluster">The whole cluster, to a restore point</option>
           </select>
         </FormField>
-        <FormField v-if="!isInstance" v-slot="slot" label="Back to">
+        <FormField v-if="!isInstance && !isCluster" v-slot="slot" label="Back to">
           <select
             v-bind="slot"
             v-model="form.targetType"
@@ -182,7 +253,7 @@ const duration = (s: number): string =>
           </select>
         </FormField>
         <FormField
-          v-if="!isInstance && form.targetType === 'restorePoint'"
+          v-if="isCluster || (!isInstance && form.targetType === 'restorePoint')"
           v-slot="slot"
           label="Restore point"
         >
@@ -199,7 +270,11 @@ const duration = (s: number): string =>
             </option>
           </select>
         </FormField>
-        <FormField v-else-if="!isInstance && form.targetType === 'time'" v-slot="slot" label="Time">
+        <FormField
+          v-else-if="!isInstance && !isCluster && form.targetType === 'time'"
+          v-slot="slot"
+          label="Time"
+        >
           <input
             v-bind="slot"
             v-model="form.time"
@@ -209,7 +284,7 @@ const duration = (s: number): string =>
             @input="changed"
           />
         </FormField>
-        <FormField v-if="!isInstance" v-slot="slot" label="Database">
+        <FormField v-if="!isInstance && !isCluster" v-slot="slot" label="Database">
           <input
             v-bind="slot"
             v-model="form.database"
@@ -229,7 +304,7 @@ const duration = (s: number): string =>
           />
         </FormField>
         <FormField
-          v-if="!isInstance"
+          v-if="!isInstance && !isCluster"
           v-slot="slot"
           :label="form.kind === 'table' ? 'New table (a name or schema.name)' : 'New database'"
         >
@@ -242,6 +317,7 @@ const duration = (s: number): string =>
           />
         </FormField>
         <FormField
+          v-if="!isCluster"
           v-slot="slot"
           :label="
             isInstance ? 'Group that lost every copy' : 'Group (when the cluster has several)'
@@ -323,8 +399,38 @@ const duration = (s: number): string =>
         The archive of the group ends at <strong>{{ lastArchived }}</strong>: everything the group
         wrote after that time is lost.
       </p>
-      <p v-for="r in plan.refusals" :key="r.text" class="tone-danger notice" role="alert">
+      <template v-if="plan.kind === 'cluster'">
+        <p data-testid="restore-cluster-total">
+          All {{ plan.groups.length }} groups are stopped and the clients are kept out for about
+          <strong>{{ duration(totalSeconds) }}</strong> (the groups are restored in turn; an
+          estimate, not a promise).
+        </p>
+        <div v-if="plan.rewinds.ledgerChains.length" data-testid="restore-cluster-ledger">
+          <strong>The ledger goes back:</strong>
+          <ul>
+            <li v-for="c in plan.rewinds.ledgerChains" :key="c">{{ c }}</li>
+          </ul>
+          <p class="muted">
+            The publisher refuses to sign until an administrator accepts the restore on the host of
+            the leader; the report names the file to write.
+          </p>
+        </div>
+        <p v-if="plan.reissues.sequences" data-testid="restore-cluster-sequences">
+          The sequences are set above what was handed out before the clients were put out, so a
+          value is not handed out twice.
+        </p>
+      </template>
+      <p v-for="r in blockingRefusals" :key="r.text" class="tone-danger notice" role="alert">
         {{ r.text }}
+      </p>
+      <p
+        v-if="transferRefusal"
+        class="tone-warning notice"
+        role="alert"
+        data-testid="restore-transfer"
+      >
+        A live transfer is active. The restore ends it first (you confirm that below), because the
+        restored progress would be older than the position its source has already given up.
       </p>
       <div v-if="plan.notRestored?.length">
         <strong>Not restored:</strong>
@@ -337,10 +443,16 @@ const duration = (s: number): string =>
         <GateButton
           op="startRestore"
           variant="primary"
-          :blocked-reason="plan.refusals.length ? plan.refusals[0]?.text : ''"
+          :blocked-reason="blockingRefusals.length ? blockingRefusals[0]?.text : ''"
           data-testid="restore-start"
           @click="starting = true"
-          >{{ isInstance ? 'Restore the group' : 'Restore under the new name' }}</GateButton
+          >{{
+            isCluster
+              ? 'Restore the cluster'
+              : isInstance
+                ? 'Restore the group'
+                : 'Restore under the new name'
+          }}</GateButton
         >
       </div>
     </section>
@@ -428,17 +540,76 @@ const duration = (s: number): string =>
 
     <TaskActionDialog
       v-if="starting && plan"
-      :title="isInstance ? 'Restore a group that lost every copy' : 'Restore under a new name'"
+      :title="
+        isCluster
+          ? 'Restore the cluster'
+          : isInstance
+            ? 'Restore a group that lost every copy'
+            : 'Restore under a new name'
+      "
       confirm-label="Start the restore"
       wide
-      :danger="isInstance"
-      :type-to-confirm="isInstance ? 'restore' : undefined"
-      :confirm-disabled="!instanceReady"
+      :danger="isInstance || isCluster"
+      :type-to-confirm="isInstance || isCluster ? 'restore' : undefined"
+      :confirm-disabled="!instanceReady || !clusterReady"
       :start="() => endpoints.startRestore(startBody())"
       :invalidate="[keys.backup]"
       @close="starting = false"
     >
-      <template v-if="isInstance">
+      <template v-if="isCluster">
+        <p>
+          Every group is stopped and its instances are not started again until the restore ends; the
+          clients cannot connect, and the standbys are rebuilt from the restored primaries. The old
+          data directories are kept beside the new ones. Type the name of the cluster and the name
+          of the restore point, and confirm each of the five things that follow.
+        </p>
+        <FormField v-slot="slot" label="Name of the cluster">
+          <input
+            v-bind="slot"
+            v-model="typedCluster"
+            class="input"
+            data-testid="restore-type-cluster"
+          />
+        </FormField>
+        <FormField v-slot="slot" label="Name of the restore point (as in the plan)">
+          <input
+            v-bind="slot"
+            v-model="typedPoint"
+            class="input mono"
+            data-testid="restore-type-point"
+          />
+        </FormField>
+        <fieldset class="stack" data-testid="restore-cluster-acks">
+          <legend>I confirm that</legend>
+          <label class="row">
+            <input v-model="acks.dataLoss" type="checkbox" />
+            everything written after the restore point is lost, on every group.
+          </label>
+          <label class="row">
+            <input v-model="acks.downtime" type="checkbox" />
+            every group is stopped for about {{ duration(totalSeconds) }} and no client can connect.
+          </label>
+          <label class="row">
+            <input v-model="acks.ledger" type="checkbox" />
+            the ledger chains go back and the publisher stays silent until an administrator accepts
+            the restore.
+          </label>
+          <label class="row">
+            <input v-model="acks.sequences" type="checkbox" />
+            the sequences are raised above what was handed out, and a value after the point that was
+            printed somewhere else is not handed out again.
+          </label>
+          <label class="row">
+            <input v-model="acks.standbys" type="checkbox" />
+            the standbys are rebuilt and are not there until they have been.
+          </label>
+        </fieldset>
+        <label v-if="transferRefusal" class="row">
+          <input v-model="endTransfers" type="checkbox" data-testid="restore-end-transfers" />
+          End every live transfer that is active before anything is replaced.
+        </label>
+      </template>
+      <template v-else-if="isInstance">
         <p>
           The group is stopped and its instances are not started again until the restore ends. The
           old data directory is kept beside the new one. Type the group number and the time that the

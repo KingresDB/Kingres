@@ -7,6 +7,30 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-02 (branch p22-impl): phase 22, the restore of a cluster in the console (design 13.2 and 21)
+
+### What was done
+
+- **`RestoreTab.vue`** offers "The whole cluster, to a restore point": the fields of a table, a database and an instance, and the choice of a time, are not shown (a cluster goes to a restore point only); the plan view adds, for a cluster, the time that every group is stopped (the estimates added up: the groups are restored in turn), the ledger chains that go back and the sequences that are raised; the start dialog is typed (the word through the common confirmation, the name of the cluster as the session knows it, the name of the restore point as the plan gives it) and has the five acknowledgements of the design (data loss on every group, downtime with the estimate, the ledger, the sequences, the standbys); a live transfer in the plan (`transfer_active`) is shown in words and the restore can start only when the person ticks that it is ended (`endTransfers`); any other refusal of the plan keeps the button off with its words. The button of the dialog stays off until every part is right.
+- **The mock** answers the plan of a cluster with the ledger chains and the sequences, checks the name of the cluster as the real service does (`prod-eu`, the cluster of the mock) and asks for `endTransfers` when the plan carries a transfer (`planRefusals` of the mock state, which the tests set).
+- The README of the console has the row of the Restore tab.
+
+### Choices taken
+
+- **The name of the cluster comes from the session** (`clusterName`), the one the header of the console shows.
+- **Resume, roll back and remove the old directories stay for an instance only**: the server has them for an instance only in this build (`service.ResumeRestore` and its neighbours say so), so the console does not offer buttons that would answer 422.
+
+### How it was verified
+
+- The web suite (`vue-tsc`, `eslint`, `prettier`, vitest with the new `tests/backup-cluster-restore-0-42.test.ts`: the plan and what it costs, the typed words with a wrong cluster name and an acknowledgement taken back, the whole restore through the mock to its end, the live transfer that has to be ended, a refusal that blocks the button; `contract.test.ts` and `kind-labels.test.ts` pass).
+
+- Mutants, each killed: the name of the cluster is not compared, an acknowledgement is not needed, the live transfer need not be ended.
+
+### Cluster tests owed (they wait for the gate)
+
+- A restore of a cluster from the console on a real cluster of three servers with standbys (the same test as for the task, started from the dialog), and the resume, the rollback and the cleanup of a cluster restore (the server side is owed).
+
+---
 ## 2026-12-02 (branch p22-impl): phase 22, the fence of a restore enforced where tasks are taken and run, and at the election of the manager (design 13.3)
 
 ### What was done

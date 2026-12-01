@@ -60,6 +60,8 @@ interface BackupMockState {
   enableBody: S['BackupEnableRequest'] | null
   /** The key of each shared-key repository as its recovery sheet shows it (the id is the key); the mock keeps it to answer the check of the sheet. */
   sheets: Record<number, string>
+  /** What every plan is refused for (a live transfer, for example); the tests set it. */
+  planRefusals: S['RestorePlan']['refusals']
   /** The last body of setBackupRepositoryCredentials, for the tests (a real server keeps none). */
   lastCredentials: S['BackupCredentialsRequest'] | null
 }
@@ -72,6 +74,7 @@ function fresh(on: boolean): BackupMockState {
     sharedWal: [],
     enableBody: null,
     sheets: {},
+    planRefusals: [],
     lastCredentials: null,
     repositories: on
       ? [
@@ -316,8 +319,10 @@ function planOf(b: S['BackupRestoreRequest']): S['RestorePlan'] {
       hoursAfterPoint: 4,
       text: 'nothing: the object is restored under a new name and nothing that exists is changed',
     },
-    rewinds: { ledgerChains: [] },
-    reissues: { sequences: false },
+    rewinds: {
+      ledgerChains: b.kind === 'cluster' ? ['shop: 1200 blocks published, 1180 restored'] : [],
+    },
+    reissues: { sequences: b.kind === 'cluster' },
     notRestored: ['owners and grants', 'functions, procedures and triggers', 'foreign keys'],
     notes: ['a table that was a ledger table is restored as an ordinary table: not a ledger'],
     confirmations:
@@ -330,7 +335,7 @@ function planOf(b: S['BackupRestoreRequest']): S['RestorePlan'] {
             'acknowledgeDataLoss',
           ]
         : ['planDigest'],
-    refusals: [],
+    refusals: mock.planRefusals,
   }
 }
 
@@ -749,12 +754,21 @@ export function backupHandlers(): Partial<Record<OperationId, Handler>> {
       if (mock.restores.some((r) => r.state === 'planned' || r.state === 'running'))
         throw problem('restore_in_progress')
       if (b.kind === 'cluster') {
-        if (b.confirm?.word !== 'restore' || b.confirm.restorePoint !== plan.restorePoint)
+        if (
+          b.confirm?.word !== 'restore' ||
+          b.confirm.restorePoint !== plan.restorePoint ||
+          b.confirm.clusterName !== c.s.clusterName
+        )
           throw validationFailed([
             {
               field: '/confirm',
-              message: 'Type the word restore and the name of the restore point.',
+              message:
+                'Type the word restore, the name of the cluster and the name of the restore point.',
             },
+          ])
+        if (mock.planRefusals.some((r) => r.code === 'transfer_active') && !b.endTransfers)
+          throw validationFailed([
+            { field: '/endTransfers', message: 'A live transfer is active: say that it is ended.' },
           ])
         for (const k of [
           'acknowledgeDataLoss',
