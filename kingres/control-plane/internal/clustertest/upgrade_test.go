@@ -163,6 +163,22 @@ func newUpgradeRigOpts(t *testing.T, n int, spec upgradetest.Spec, withRelease b
 			t.Fatal(err)
 		}
 	}
+	if o.standbys {
+		// streaming is not yet in sync: the groups commit synchronously only when the standby is in sync (P6)
+		for end := time.Now().Add(4 * time.Minute); time.Now().Before(end); time.Sleep(2 * time.Second) {
+			_, body := c.Leader().Do("POST", "/upgrade/preflight", map[string]any{"version": r.rel.Spec.Version}, nil)
+			blocked := false
+			checks, _ := body["checks"].([]any)
+			for _, raw := range checks {
+				if m, _ := raw.(map[string]any); m["id"] == "P6" && m["status"] == "blocked" {
+					blocked = true
+				}
+			}
+			if !blocked {
+				break
+			}
+		}
+	}
 	return r
 }
 
