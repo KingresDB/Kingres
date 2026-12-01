@@ -11,7 +11,7 @@ The owner decided D1, D2 and D3 on 2026-11-29 ([ADR 0041](../adr/0041-the-releas
 the questions Q1, Q2, Q3, Q6, Q7 and LDAP9B were decided on 2026-11-30 (the table below). What this design added is now **Accepted**:
 [ADR 0044](../adr/0044-untrusted-languages-are-registry-entries-that-need-their-package-and-are-audited.md),
 [ADR 0045](../adr/0045-every-server-of-a-cluster-has-the-same-package-set-and-a-difference-is-an-alert.md) and
-[ADR 0046](../adr/0046-the-unit-of-a-package-installation-is-a-set-and-phase-19s-helper-must-take-one.md). What stays a **[Recommendation]** of the design
+[ADR 0046](../adr/0046-the-unit-of-a-package-installation-is-a-set-and-phase-19s-helper-must-take-one.md). The early security review of 4.3 (0 critical, 3 high, 10 medium, 6 low) is answered in section 4.3a and tabled in section 13. What stays a **[Recommendation]** of the design
 are the sizes in section 9, Q4, Q5 and Q8 (section 11). **Search and bind with a stored bind password (increment 9b) ships in 0.3.0** with the exposure told plainly (section 4.3, decision R-P16-1).
 
 The three kinds of statement of architecture.md are kept apart: sourced facts cite a file, **[Recommendation]** items are proposals,
@@ -367,8 +367,8 @@ Today (`render.go`, `api/network.go`): the method of a rule is one of `scram-sha
 
    | Method | Options (names are the console's; the file receives the PostgreSQL names) |
    |---|---|
-   | `gss` | `includeRealm` (default true, as PostgreSQL's), `krbRealm`, `map` (a `pg_ident.conf` map name, as for `cert`) |
-   | `ldap` | `scheme` (`ldap` or `ldaps`), `servers` (list), `port`, `startTls` (`ldaptls`), and one of two modes (decision LDAP9B: both are in the first release). **Simple bind:** `prefix` and `suffix`. **Search and bind:** `baseDn`, `scope` (`base`, `one`, `sub`), either `searchAttribute` (default `uid`) or `searchFilter` (the two are exclusive in PostgreSQL), and `bindDn` with `bindPasswordRef` (a stored bind password, section 4.3: `acknowledgeClearPassword` is required with it; without `bindDn` the search is anonymous and needs no secret). Option names and their exclusivity on 18 and 19 are **[Needs verification]** by the rule-rendering tests of increment 4 |
+   | `gss` | `includeRealm` (default true, as PostgreSQL's), `krbRealm`, `map` (a `pg_ident.conf` map name, as for `cert`); `includeRealm: false` is refused without `krbRealm` or `map` (4.3a A.6) |
+   | `ldap` | `scheme` (`ldap` or `ldaps`), `servers` (list), `port`, `startTls` (`ldaptls`), and one of two modes (decision LDAP9B: both are in the first release). **Simple bind:** `prefix` and `suffix`. **Search and bind:** `baseDn`, `scope` (`base`, `one`, `sub`), either `searchAttribute` (default `uid`) or `searchFilter` (the two are exclusive in PostgreSQL), and `bindDn` with `bindPasswordRef` (a stored bind password, section 4.3: `acknowledgeClearPassword` is required with it; without `bindDn` the search is anonymous and needs no secret). A `searchFilter` must contain `$username` (4.3a A.6); `bindDn` and `bindPasswordRef` are accepted only together (4.3a A.2); `externalAuth` role names are limited (4.3a A.6). Option names and their exclusivity on 18 and 19 are **[Needs verification]** by the rule-rendering tests of increment 4 |
    | `pam` | none (the renderer always writes `pamservice=kingres`; PostgreSQL's own default would be `postgresql`) |
 
 2. **A rule with a method is never written to a server whose build lacks it.** This is enforced where the file is written, not only when the rules
@@ -450,6 +450,8 @@ service principal `postgres/<fqdn>@REALM`: it is per server (the host name diffe
 
 **A restart takes every staged change of the instance.** The managed `krb_server_keyfile` is written to the instance's settings like any managed value, and an instance that starts again reads the whole file, so a restart that an administrator starts for another reason (for example the restart that takes up a staged memory change of phase 20, or the restart of a preload change) also takes up a changed keytab path, and the reverse. The confirmation of **every** restart in the console and in `kingres-cli` therefore lists all the changes that the instance will take up, not only the one that the restart was started for; this phase adds its managed settings to that list, and relies on phases 20 and 22 listing theirs in the same card.
 
+**Amended by the early review (4.3a A.10):** the keytab is a dedicated one (only `postgres/<fqdn>`), the check also refuses a symlink and a writable `/etc/kingres`, never reads the file, and the guide gives the consequences of a leak and the rekey step.
+
 The alternative, an upload through the console, would put the key into the REST API, the task engine and the system database; it is rejected in
 section 10.
 
@@ -490,14 +492,14 @@ section 10.
   password. Increment 9b is no longer held; it ships in 0.3.0 and builds the shared credential store (item 2 below). The options (b) a separate include file, (c) a decryption hook and (d) a later release
   were considered and not chosen; (b) and (c) stay possible later without a change of the contract.
 - **The requirements that apply to the stored password** (the design of each is below and is **to be reviewed before the code of 9b is merged**, an early review of this section and not the last increment, section 9):
-  1. **The secret is tied to what it may be sent to.** The write-only call that stores the password records the tuple (scheme, servers, port, `startTls`, `bindDn`,
+  1. **The secret is tied to what it may be sent to** (checked on every server at render, from the authenticated sealed file: 4.3a A.2). The write-only call that stores the password records the tuple (scheme, servers, port, `startTls`, `bindDn`,
      `baseDn`). A rule that names `bindPasswordRef` must carry the same tuple or it is refused with 422; any change of the tuple needs a new write-only call with the
      password; the renderer never substitutes a secret into a rule whose tuple differs from the record's. Without this, anyone who can edit an access rule (a stolen
      administrator session) could point the stored password at a server they control. **A rule that uses a stored password is refused unless it uses `ldaps` or `startTls`**
      and no server reports an effective `ldap.conf` that does not verify the certificate (`never`, `allow`, `try`; the alert `ldapTlsUnverified` below becomes a refusal at the request
      for such a rule, and a critical alert if it turns so later). Every change of such a rule, and every use of the write-only call, is in the audit log with the
      reference name (never the password).
-  2. **One mechanism for secrets, not a fifth.** The repository has the sealed credential file per secret on every server with a **generation** and a distribution by
+  2. **One mechanism for secrets, not a fifth** (correction of the review, finding F3: the anchor credential store seals only with an operator passphrase file and has no per-server key, so 9b builds a new store modelled on it: 4.3a A.1; the sentence below that says the reused code seals under a per-server key is wrong for what exists today). The repository has the sealed credential file per secret on every server with a **generation** and a distribution by
      generation (`internal/ledgeranchor/creds.go` and `credsync.go`, the anchor credentials; phase 22 section 8.5 for the repositories; phase 24 rule R4 for the
      credentials of another server), sealed under a **per-server key** (phase 22: `backup.key`; the escrow of the CA key, `internal/pki/escrow.go`, uses a per-recipient key
      for the same reason). Phase 16 uses **that** mechanism (called here "the shared credential store"): a sealed file per secret on every server, a per-server key, a generation, distribution by generation over
@@ -508,14 +510,11 @@ section 10.
      cannot create a second one). A new server obtains the secrets by generation from the holders when it joins (`FetchFirst` of the same code), a standby that is
      promoted already holds them. **`remove_node` removes nothing from the removed server**: the guide and the task say that the directory password must be changed
      after a server is removed, and the removal records a reminder in its result.
-  4. **Reconciliation and failover.** A server that was down when the secret was stored or rotated brings itself up to date by generation at its start and at an
+  4. **Reconciliation and failover** (state, per-server generation and the alert: 4.3a A.4; a missing, stale or wrong-tuple secret renders a reject rule, never an empty bind: A.2). A server that was down when the secret was stored or rotated brings itself up to date by generation at its start and at an
      interval (the credsync loop); the alert `ldapBindSecretStale` is raised while the generation is behind. A **stale server that is promoted** keeps using its copy,
      which works until the directory password changes; so the rotation (item 5) does not change the password in the directory until every server of the cluster holds
      the new generation, which the task checks and shows. The failover code is not changed and never waits for this.
-  5. **Rotation.** The administrator stores the new password (write-only call); the task writes the new generation to every server and renders and reloads; only when
-     every server holds it does the console say that the directory may now change the account's password. For an unbroken window the guide advises two service accounts
-     (old and new) and a rule that changes from one to the other, which is the same operation. A server that cannot be reached blocks the "now change the directory" step
-     and says which.
+  5. **Rotation** is two-phase and the two-account route is the default (finding F1): see 4.3a A.3. The text that stood here (render the new generation, then tell the administrator to change the directory) made every login fail until the directory was changed and is withdrawn.
   6. **Disaster recovery.** A system database restored into a new cluster carries no secret (item 2): the administrator stores the password again. The guide says so.
   7. **The render and the reload.** The password is rendered only into the file of its server (`0600`), and a change of the file needs a reload of every instance of the server
      (the instances of other groups included): the task names the step, and an instance that fails to reload is shown. The path of a secret's file is built from a **safe
@@ -538,6 +537,76 @@ section 10.
   **[Needs verification]**, so the `ldaps` test (section 7.3) runs on both with a certificate whose name does not match and must see a refusal.
 - **PAM:** the file `/etc/pam.d/kingres` is the package's conffile (section 1.2). The console shows "PAM service file: present, default (denies all)"
   or "modified" per server and cannot change it; the guide gives example stacks (SSSD, a RADIUS module).
+
+### 4.3a Amendments of the early security review (binding on increment 9b and on the rules of 4.1)
+
+An independent early review of 4.1, 4.2, 4.3, 7.3 and 8 (0 critical, 3 high, 10 medium, 6 low) found that the text above under-specified the secret. **Decision R-P16-1 is not reopened**: the bind password stays in clear in `pg_hba.conf`, and the exposure is told plainly. Everything below narrows *how* the control plane handles the secret and the rules around it; where an item below differs from an item of 4.3 above, **this subsection wins**. Items 4.3 requirements 1, 2, 4 and 5 are corrected in place; the table at the end of the document (section 13) lists every finding with its resolution.
+
+**A.1 The store is a new store (F3).** "One mechanism, not a fifth" is kept in the sense of one mechanism for phases 16, 22 and 24, but the text above was wrong about what it reuses. The anchor credential store (`internal/ledgeranchor/creds.go`) seals only with an operator passphrase file (clear text without one), keys its files by `int64` target id, parses anchor-specific members and is driven by the anchor job; `backup.key` of phase 22 does not exist. **9b builds a new store, `internal/secretstore`, modelled on it**: it reuses the generation and stamp rules, the bounded jump, the refusal of an older or a rival generation, the atomic write (A.5) and the mode rules, and nothing else. Specification:
+
+- **Key.** One key per server, 32 random bytes from the operating system, made by the server itself the first time it receives a secret, in `/var/lib/kingres/secrets/store.key`, mode `0600`, owner `kingres`; the directory `/var/lib/kingres/secrets` is `0700`. The directory is **outside** every instance directory (so a base backup and `pg_basebackup` of a standby never carry it), outside the standby sync (`SyncAccess` copies only `pg_hba.conf` and `pg_ident.conf`), outside `/var/lib/kingres/ledger-keys`, and outside the backup of the system database (the system database holds no secret at all). A test lists the files of a base backup, of a standby copy and of the quiesce copy and finds none of them under the secret directory.
+- **File.** One file per secret, `secrets/<id>.sealed`, `<id>` a safe name (letters, digits, `-`, `_`, at most 64 characters). The content is an authenticated encryption (AES-256-GCM, a fresh 96-bit nonce per write, key from `store.key` by HKDF with the context `kingres-secret-v1`). **The associated data is the secret id, the generation and the tuple (A.2)**, so a file cannot be renamed to another reference, an older generation cannot be put in place of a newer one without the stamp check, and a changed tuple fails the open. The plaintext holds the password only.
+- **What the sealing protects, said plainly (in the guide).** The key is on the same disk as the file, so the sealing protects the copy of the control plane and the leader's view (the system database, a copy of one tree taken without the other), **not** the rendered `pg_hba.conf` next to it, which holds the password in clear by decision R-P16-1, nor the base backups that carry that file. It is not a defence against a user who can read both directories (the service user, an untrusted-language function).
+- **Key lost or unreadable.** The server never regenerates the key silently over existing files (that would make every sealed file unreadable without telling anyone). A missing key with existing files, or a file that does not open, marks the secret *unreadable* on that server: it reports itself stale (A.4), fetches the secret again from a holder by generation over the mutual-TLS server-to-server API, and writes it under a **new** key only after the old files are moved aside with a name that the cleanup of A.5 removes. A fresh server (no files) makes its key and proceeds.
+
+**A.2 The tuple is enforced on every server, from the authenticated file (F2, F4).**
+
+- The **tuple** is (`secretId`, `servers` as the ordered list, lower-cased, `scheme`, `port` with the default made explicit (389 for `ldap`, 636 for `ldaps`), `startTls`, `bindDn`, `baseDn`). `bindDn` and `baseDn` are compared as exact text. `searchAttribute`, `searchFilter`, `prefix` and `suffix` are **not** in it: they decide which entry is found, not where the password is sent. (The filter is checked by A.6.) The tuple is stored inside the sealed file as authenticated data (A.1), and the leader keeps only the tuple's SHA-256 digest and the generation in the system database.
+- **Where it is checked.** Not at the leader only: **every server checks, at render time**, the rule it is about to write against the tuple of the file it holds for `bindPasswordRef`. The rule reaches the follower as a task parameter without the password; the follower opens its own file and compares. On a mismatch, a missing file, an older generation than the staged one, an unreadable key or file, or a failed open, the rule is written as a **`reject` line for the same type, databases, users and address** (the pattern of the missing method of 4.1 item 2), `applyStatus[].rejectedRules` lists it, the alert `ldapBindSecretStale` names the server, and **`ldapbindpasswd` is never written empty or with a placeholder** (an empty bind password is an unauthenticated bind that many directories treat as anonymous). A render error of one rule no longer fails the whole write of the file for the secret cases.
+- **No call changes a tuple without a new password.** There is no "keep the password, change the servers". The reference name is cluster-wide and is never reused for another tuple without a new write-only call that carries the password again; the same call on an existing reference with another tuple creates a new generation under the new tuple (the old generation stays until activation, A.3). A rule whose tuple differs from the record's is refused with 422 at the request, and refused again by A.2 at render.
+- **`bindDn` and `bindPasswordRef` are required together (F4):** the validation refuses either one alone. A search without `bindDn` is anonymous and carries neither.
+
+**A.3 Two-phase rotation (F1).** Replaces requirement 5 of 4.3. Rendering the new password while the directory still has the old one would reject every login (`auth.c`: a failed initial bind rejects, with no fall-through) for an unbounded time. So:
+
+1. **Stage.** The write-only call stores the new generation in every server's store **and renders nothing**. The old generation keeps being rendered. The task ends when every server holds the staged generation; a server that cannot be reached blocks the task and is named.
+2. **The administrator changes the directory** (or creates the second account).
+3. **Activate.** A second call (`activateLdapBindSecret`) renders and reloads on every server from the staged generation. It is refused unless every server holds the staged generation. The servers reload at slightly different moments: there is a stated window of seconds in which a server still uses the old password; it is zero only on the documented default route.
+4. **The default route is two accounts.** The guide documents it as the default for an unbroken window: the new account is created in the directory first, the rule is changed to name the new reference (a new write-only call under a new reference name, a new tuple with the new `bindDn`), and the old account is removed afterwards. Rotating the password of one account is the second-best route and has the window of item 3.
+
+A **promoted stale server** keeps using the copy it holds; the failover code is not changed and never waits for this. Activation is what moves the cluster, and it refuses while a server is behind, so a server that is behind at activation time is named and does not silently keep an old generation.
+
+**A.4 Reconciliation, state and the alert.** A server brings itself up to date by generation at its start and at an interval (the loop of the store); `ldapBindSecretStale` is raised for a server whose generation, tuple or file does not match the record, and clears when it does. The alert is raised by the leader from the per-server state that `getLdapBindSecretStatus` returns (A.7).
+
+**A.5 Deletion, copies and cleanup (F5).**
+
+- **Delete.** `deleteLdapBindSecret` (`kingres_admin`) is refused while any rule references the reference. It writes a **tombstone generation** (the id and the generation, no secret) to every server and removes the sealed file there; a server that was down gets the tombstone by generation and does not bring the old file back; the call shows the servers that still hold the secret. A `leaveCluster` or `remove_node` removes nothing from the removed server, and **the reminder is not the control**: the delete call, `removeServer` and `leaveCluster` each leave an alert `ldapBindSecretStale`-style reminder (kind `ldapBindSecretStale`, subject `server:<id>`, message "change the directory password of the service account") that stays until the administrator confirms in the console or in `kingres-cli` that the password was changed in the directory.
+- **Writing a file that can hold a secret.** The temp file is created in the same directory with `O_EXCL` and mode `0600`, written, fsynced, renamed, and the directory is fsynced. This applies to the sealed files and to `pg_hba.conf` and its quiesce copy when a rule carries a secret. Every start of an instance and every render **removes a stale `*.tmp`** next to those files (a crash between write and rename must not leave `pg_hba.conf.tmp` with the password for a base backup to carry).
+- **Which copies are rewritten at the next render:** the active `pg_hba.conf`, the quiesce copy `pg_hba.conf.kingres-quiesced`, and the standby copies by `SyncAccess`. After a rotation (activation) or a delete, a test greps the whole data directory of every instance and finds the old password nowhere, also after a simulated crash between the write and the rename. The old password stays, by decision, in base backups that were taken earlier and on a removed server.
+
+**A.6 Rules of the rule (F6, F7, F11, F14, F15, F19).**
+
+- **F6.** A `searchFilter` must contain `$username` at least once and at most eight times; one without it would match one entry for every user, and every role matched by the rule would log in with that one person's password. The guide says the filter must restrict the entry to the requested user.
+- **F7.** Role names that can change the LDAP DN or filter: a role with `externalAuth` accepts only letters, digits and `. _ - @` (an allow list; no `, + = " < > ; \ * ( ) / #`, no control character). A rule that uses `ldap` is refused (422, naming the role) when a role that it matches, and that is `externalAuth`, has a name outside the list, and a role with such a name is not made `externalAuth`. PostgreSQL's own asymmetry is recorded: search and bind refuses `* ( ) \ /` in the user name (`auth.c`), simple bind puts the name between prefix and suffix with no check at all.
+- **F11.** `gss` with `includeRealm: false` is refused unless `krbRealm` or `map` is given (a principal `bob@OTHER.REALM` would otherwise be the role `bob`).
+- **F14.** In PostgreSQL a rule that matches (type, database, user, address) and whose method fails **rejects** the connection; there is no fall-through after a failed authentication. Fall-through happens only to the next rule when a rule does not match. The real risks are an earlier, broader rule that shadows a later one, and an `externalAuth` role that an earlier `scram-sha-256` rule matches. The console shows, for each role, the first rule that matches it. (Section 8 item 1 is corrected accordingly.)
+- **F15.** `ldapscheme=ldaps` with `ldaptls=1` is accepted by the reload (`hba.c` parses the options independently) and fails at **login** (`auth.c` starts TLS whenever `ldaptls` is set). The renderer refuses the pair for that reason; the comment of the code says so, and a test shows what the server does.
+- **F19.** `servers` takes host names and IPv4 addresses; an IPv6 literal or a `host:port` is refused (the port has its own member). This is a stated usability limit, not a security change.
+
+**A.7 The calls, who may use them, and what is audited (F10).** All of these are `kingres_admin` only (not `kingres_ops`):
+
+| Operation id | Method and path | Body | Answer | Audit action and details |
+|---|---|---|---|---|
+| `setLdapBindSecret` | `PUT /settings/ldap-bind-secrets/{secretId}` | `password` (write-only), `servers`, `scheme`, `port`, `startTls`, `bindDn`, `baseDn`, `acknowledgeClearPassword` (required, true) | the task | `setLdapBindSecret`: secret id, new generation, tuple digest, `acknowledged`, the servers reached; never the value |
+| `activateLdapBindSecret` | `POST /settings/ldap-bind-secrets/{secretId}/activation` | none | the task | `activateLdapBindSecret`: id, generation, servers |
+| `deleteLdapBindSecret` | `DELETE /settings/ldap-bind-secrets/{secretId}` | none | the task | `deleteLdapBindSecret`: id, generation of the tombstone, servers still holding it |
+| `getLdapBindSecretStatus` | `GET /settings/ldap-bind-secrets/{secretId}` and the list | none | **metadata only**: id, active and staged generation, tuple, per-server state and generation, who and when last set | not audited (a read) |
+
+There is **no read-back of the value, ever**; the contract test asserts that no response schema of any operation has a password member and that the request schema's `password` is `writeOnly`. `acknowledgeClearPassword` lives on the write-only call (once for each write) and is also required on a rule that first references an existing secret, so a later `replaceNetworkAccess` that resends all the rules does not need to resend it for unchanged rules. The request body is never logged; the audit `details` are added with `addDetails` and are limited to the fields above.
+
+**A.8 Echo and the path of the body (F9, F17, F18).**
+
+- The validator of the write-only call returns **fixed texts that name the rule that was broken** ("contains a character that is not allowed", "is too long") and **never any part of the value**; the existing helpers (`invalid("name %q ...", trunc(n))`) must not be used for a secret field. The field has the type of `anchor.Secret` so that `%v`, `%q` and JSON print `[redacted]`, and error texts that come from other layers pass through `credRedactor`. A test sends each refused character and a long password and greps the problem body, the audit record and the log.
+- **The forwarding layer** (`httpapi/forward.go` reads the whole body into memory and sends it over the mutual-TLS server-to-server API) is part of the path: the body is not kept in any relay or replay cache, and the secret is **never put into a task input** (`task/task.go` stores the whole input as JSON): the call completes on one leader, the secret goes straight to the stores through the server-to-server calls, and the task input carries the id and the generation only. If the leader changes during a store, the caller repeats the call (the generation makes it idempotent). A test greps the task rows after a call that was forwarded from a follower.
+- **The console and the command line.** The console form: a password field with `autocomplete="new-password"`, cleared after the submit, never in the URL, never in browser storage, no echo in the confirmation text. `kingres-cli` takes the password from a prompt or a file only (never from an argument, which would show in the process list) and checks that the file's mode is `0600` or stricter.
+
+**A.9 LDAP TLS trust, fail closed (F8).** The check of 4.3 is per server and **fails closed at render**, not only as an alert after the password was sent: a server whose effective `TLS_REQCERT` is `never`, `allow` or `try` renders a rule that uses a stored password as `reject` (the pattern of A.2) and raises `ldapTlsUnverified`; a server for which the check cannot be completed renders it as `reject` too. The check reads, in addition to the files of 4.3: the environment variables `LDAPCONF` and `LDAPRC`, `ldaprc` and `.ldaprc` in the home of the service user, and **`ldaprc` in the data directory of the instance**, because a PostgreSQL backend runs with the data directory as its current directory and OpenLDAP also reads a file of that name from the current directory. **[Needs verification]** the exact set of files and the default of `TLS_REQCERT` per library (OpenSSL build on the RPM targets, GnuTLS on Debian), and whether the name of the host is checked: settled by the `ldaps` tests of 7.3 on each platform with a wrong name and with each source of the setting. If no CA is configured, `ldaps` fails closed; the guide says so. The guide also states that the sealed store does not make an untrusted directory safe.
+
+**A.10 The keytab (F12) and brute force (F13).**
+
+- **The keytab is dedicated:** it holds only `postgres/<fqdn>`, never a host keytab with other service keys. The check of 4.2 is stronger: a regular file (not a symlink), owner root, group the service group, mode not wider than `0640`, `/etc/kingres` owned by root and not writable by the service user, repeated before `krb_server_keyfile` is set, and it never reads the file. **What a leak means, said plainly:** any SQL path that reads server files (a superuser with `pg_read_binary_file`, `COPY ... FROM`, `file_fdw`, a member of `pg_read_server_files`) and any code that runs as the service user reads the keytab. A stolen keytab lets the holder forge tickets for this service principal (any user to this server) and impersonate the server to clients, and it stays valid until the principal is **rekeyed**. The guide gives the rekey step after a suspected leak and after the removal of a server.
+- **Brute force through the port.** An `ldap` or `pam` rule on a reachable address lets any client try passwords for directory accounts through the PostgreSQL port, and the directory's lockout policy can then lock real accounts. The guide and the console tell the administrator to restrict the address of such rules to the networks that need them and to the roles that need them; PostgreSQL logs failed attempts; `auth_delay` is a preload library of the contrib tree whose presence in the build is **[Needs verification]** (settled by `ls` of the staged tree); if it is in the build it is mentioned in the guide and is not switched on by the product.
+
+**A.11 Smaller points.** (F16) The rendered LDAP rule is built in one function (`ldapOptions`), so that option (b), an include file, can be chosen later without a change of the contract. (The review also asks to add `pg_hba_file_rules` and the server-file functions to the workbench's denylist as belt and braces; the workbench is not changed by this phase and the point is an **open item**, section 13.)
 
 ### 4.4 Languages in the extension registry, and D4
 
@@ -787,6 +856,33 @@ containers and the throw-away servers of `kingres/packaging/test/`. Each fails o
 | Package set | A cluster of three servers where one lacks `plpython`: the install is refused with KE004 before any SQL, `add_node` of a server without it is refused, `packageSetDiffers` is raised and clears when the package is installed |
 | Control plane | Unit tests of the rule rendering and validation (every option, injection characters, the method absent on a server, TLS rules), the contract tests, the lock-out cases, the role without a verifier; a cluster test that a rule with each method reaches every server |
 
+
+**The security rules of 4.3a as named tests** (increment 9b and the rules of 4.1; every row has a mutant: break the rule in the code, the test must fail, restore). "slapd" is the throw-away OpenLDAP of the table above.
+
+| Test | What it proves | Mutant |
+|---|---|---|
+| `TestRotationIsTwoPhase` (F1) | after the write-only call the old password still logs in and no rendered file holds the new one; after activation the new one logs in; activation is refused while one server lacks the staged generation and names it; a rotation under a new reference (the two-account route) has no failed login | render at stage time |
+| `TestTupleIsCheckedOnEveryServer` (F2) | a follower that receives a rule differing in each tuple member (each of servers, scheme, port, startTls, bindDn, baseDn, secret id) writes a `reject` line and never the password, even when the leader sent the rule | skip the follower's comparison |
+| `TestNoCallChangesATupleWithoutAPassword` (F2) | the same reference with another tuple and no password is 422; with a password it makes a new generation and the old one keeps being rendered until activation | allow "keep password" |
+| `TestSealedFileBindsNameGenerationAndTuple` (F2, F3) | a sealed file copied to another reference name, an older generation put over a newer one, and a file with a changed tuple do not open | take the name and tuple out of the associated data |
+| `TestStoreFilesAndKey` (F3) | the key is `0600`, the files `0600`, the directory `0700`, all outside every instance directory; a base backup, a standby copy and the quiesce copy contain no file of the secret directory; a lost key with files present marks the secret unreadable and does not regenerate silently | make the key with the default umask |
+| `TestMissingStaleOrUnreadableSecretRendersReject` (F4) | a server with no file, an older generation, another tuple, an unreadable key or a file that does not open writes `reject` for the rule, never `ldapbindpasswd=""`, lists the position in `rejectedRules` and raises `ldapBindSecretStale`; the rest of the file is written | write an empty password |
+| `TestBindDnAndReferenceTogether` (F4) | `bindDn` without a reference and a reference without `bindDn` are 422 | accept one alone |
+| `TestDeleteLeavesATombstone` (F5) | the file is gone on every server; a server that was down does not bring it back; delete is refused while a rule references the secret; the reminder alert stays until it is confirmed (also after `removeServer` and `leaveCluster`) | no tombstone |
+| `TestNoFileHoldsTheOldPassword` (F5) | after an activation and after a delete, a search of the whole data directory of every instance (also after a simulated crash between the write and the rename, which leaves a `.tmp`) finds the old password nowhere; the next start removes a stale `.tmp`; the temp file is `0600` and created with `O_EXCL` | write with a plain `WriteFile` |
+| `TestAcceptedCopiesStillHoldTheClearPassword` (R-P16-1) | the base backup, the standby copy and the quiesce copy contain the clear password (the accepted exposure, so that the guide stays true) and contain no `.tmp` | none (it asserts the documentation) |
+| `TestFilterNeedsUsername` (F6) | a filter without `$username`, and one with more than eight, is refused; slapd: a filter that matches one entry for everybody is not accepted by the validator | drop the check |
+| `TestExternalRoleNames` (F7) | an `externalAuth` role with a name outside `[A-Za-z0-9._@-]` is refused; an `ldap` rule is refused while a matched `externalAuth` role has such a name; slapd, both modes: a role named `bob,ou=admins` cannot be made | allow the characters |
+| `TestLdapTlsFailsClosedAtRender` (F8) | for each source of the setting (system `ldap.conf`, `.ldaprc` of the service user, `ldaprc` in the data directory, `LDAPTLS_REQCERT`, `LDAPCONF`, `LDAPRC`) with `never`, `allow` and `try`, the rule with a stored password is written as `reject` and `ldapTlsUnverified` is raised; with `demand` it is written; a check that cannot complete renders `reject`; on Debian and on an RPM target; a wrong certificate name is refused | ignore one source |
+| `TestNoEchoOfASecret` (F9) | each refused character and a very long password: the problem body, the audit record and every log line contain no part of the value; the type prints `[redacted]` with `%v`, `%q` and JSON | use `invalid("%q", value)` |
+| `TestAuditAndPermissionsOfTheSecretCalls` (F10) | each call is `kingres_admin` only (`kingres_ops` and below get 403); each writes its audit action with id, generation and tuple digest and never a value; the status answer has metadata only; no response schema of the contract has a password member and the request member is `writeOnly` | audit the body |
+| `TestSecretNeverInATaskRow` (F17) | after a call forwarded from a follower, after a rotation and after a failed call, the task rows, step records, journal and logs hold no password; the leader changes during a store and the repeated call ends with one generation | put the body in the task input |
+| `TestConsoleAndCliHandlingOfThePassword` (F18) | the form field is `autocomplete="new-password"`, is cleared after the submit, is not in the URL or in browser storage and is not echoed; `kingres-cli` refuses a password argument and a password file with a mode wider than `0600` | accept an argument |
+| `TestGssRealmRule` (F11) | `includeRealm: false` without `krbRealm` or `map` is refused; with one it is accepted | drop the check |
+| `TestFailedLdapRuleRejects` (F14) | an `ldap` rule with a wrong filter rejects and does not reach a later `scram-sha-256` rule for the same user; the console shows the first matching rule of a role | none (it asserts the upstream behaviour) |
+| `TestLdapSchemeAndTlsPair` (F15) | the renderer refuses `ldaps` with `startTls`; the server accepts the line at reload and fails at login (the proof that the refusal is needed) | allow the pair |
+| `TestKeytabCheck` (F12) | a symlink, a wrong owner, a mode wider than `0640`, a group-writable `/etc/kingres` and a non-empty check that would read the file are refused or not done; the check never opens the file for reading its content | accept a symlink |
+
 The KDC and LDAP containers are test infrastructure and are never part of a package. They run in Docker and wait for the release gate (section 9).
 
 ### 7.4 What does not change
@@ -801,8 +897,9 @@ These are the points the review of the implementation (an independent reader, as
 1. **New authentication code paths in the server** (`gss`, `ldap`, `pam`): they are upstream code; the new things are the rules `kingresd` writes
    (injection into `pg_hba.conf` through a name, a base DN, a filter, a realm: every value is validated and quoted, with tests for the characters
    that `hbaName` already refuses and for the LDAP filter and DN syntax), the lock-out logic, and what a failed method does (a rule that does not
-   match falls through to the next rule, so an `ldap` rule with a wrong filter must not fall through to a weaker method: the console shows the
-   order).
+   match is skipped for the next rule; a rule that matches and whose method then fails **rejects** the connection and there is no fall-through to a weaker
+   rule (review finding F14, 4.3a A.6): the real risks are an earlier, broader rule that shadows a later one and an `externalAuth` role that an earlier
+   `scram-sha-256` rule matches, so the console shows for each role the first rule that matches it).
 2. **Secrets:** the keytab (never read, stored or returned by `kingresd`); the PAM stack (root-owned). No secret in logs: `log_statement` and the parameter logging are
    already forced off by the managed list. The LDAP bind password (decision R-P16-1) is reviewed against all of 4.3 (the exposure, the tuple, the TLS rule, the single mechanism, the characters, the request path).
 3. **Cleartext password methods:** `ldap` and `pam` receive the password in clear; the types and TLS requirements of section 4.1, and a test that no
@@ -829,6 +926,13 @@ These are the points the review of the implementation (an independent reader, as
     **The review of 4.3 and 4.4 happens before the code that stores a bind password or runs an untrusted-language install is merged** (an early review of the design and of the first
     version of that code, the same independent reader), and again with the rest in increment 11; it is not left to the last increment.
 11. **Package-removal order and the single-file upgrade** (3.3): the guide and the tests.
+12. **LDAP-level injection (F6, F7):** the file-level injection is closed by the validation of 4.1 and by `hbaValue`; what remains is at the directory: a filter without `$username`, and a role name that changes the DN of a simple bind. Rules A.6; tests `TestFilterNeedsUsername` and `TestExternalRoleNames`.
+13. **The SQL read paths of the secrets:** a superuser, a member of `pg_read_server_files` and any SQL file function (`pg_read_file`, `COPY ... FROM`, `file_fdw`) read `pg_hba.conf`, its copies and the keytab, and `pg_hba_file_rules` shows `ldapbindpasswd`. This is the accepted exposure of R-P16-1 for the password and a stated consequence for the keytab (A.10); the guide says so.
+14. **Rotation order and the lifecycle of a secret (F1, F5):** two-phase rotation, the delete and tombstone, the cleanup of `.tmp` and of the quiesce and standby copies (A.3, A.5).
+15. **Where the tuple is checked (F2):** on every server, from the authenticated file (A.2), not at the leader only.
+16. **The store itself (F3):** the key, its place and mode, its exclusion from every copy, the lost-key behaviour (A.1).
+17. **The keytab rekey and brute force through the port (F12, F13):** A.10.
+18. **The calls and the audit (F10), the echo (F9) and the path of the body (F17, F18):** A.7 and A.8.
 
 ## 9. Increments
 
@@ -847,7 +951,7 @@ tested before.
 | 7 | **`kingres-dev` and the ABI guard.** The package, its test, `Port` in the ABI digest, `with_llvm=no` in the extension recipes, `building-extensions.md` | M | 3 | yes |
 | 8 | **Extension packages for the RPM targets** (part B.1): the hook of `make-rpm.sh`, per-platform digest sets, the install test per target | M | 3 and the extension packaging line of phase 15 | yes |
 | 9 | **The images.** `Dockerfile` for the two tags per major, `build-image.sh`, `test-image.sh`, `release.sh` and `test-release.sh` for the new files and gates, the release notes template, the Docker Hub steps | M | 3 | yes |
-| 9b | **LDAP search and bind with a stored bind password** (decisions LDAP9B and R-P16-1: ships in 0.3.0, the password stays in the access file as PostgreSQL requires, with the exposure told in the guide and the console): **this increment builds the shared credential store** for phases 16, 22 and 24 (4.3 item 2), the tuple binding, the TLS rule, `bindPasswordRef`, the write-only call, delivery and rotation by generation, the alert `ldapBindSecretStale`, the exposure text in the console and the guide, the tests of 7.3 | M (L with the store) | 4, and the **early security review of 4.3 before its code merges** | partly |
+| 9b | **LDAP search and bind with a stored bind password** (decisions LDAP9B and R-P16-1: ships in 0.3.0, the password stays in the access file as PostgreSQL requires, with the exposure told in the guide and the console): **this increment builds the shared credential store** for phases 16, 22 and 24 (4.3 item 2), the tuple binding, the TLS rule, `bindPasswordRef`, the write-only call, delivery and rotation by generation, the alert `ldapBindSecretStale`, the exposure text in the console and the guide, the tests of 7.3 | L (a new store, a rotation state machine, four operations, the tests of 4.3a) | 4, and the **early security review of 4.3 before its code merges** | partly |
 | 10 | **JIT in the console and the config policy** (`jit_*` notes, developer-option refusals) | S | 6 | no |
 | 11 | **Documentation and the review.** The operator guide chapters (authentication, languages, JIT, package sets), `guide/limitations.md`, `packaging/README.md` ("What is not included"), the wiki, the independent security review of section 8 and its fixes | M | all | no |
 
@@ -904,3 +1008,35 @@ recommended default; the work proceeds with the default unless the owner says ot
 | Whether `ca-certificates` must be a `Depends` (1.2) | The `ldaps` test on a minimal image |
 | SELinux behaviour for the new network and file accesses (8) | `test-rpm-selinux.sh` extended |
 | All sizes and dependency counts | Section 6 |
+| The files and the default of `TLS_REQCERT` that the LDAP library reads, per platform (4.3a A.9, F8) | The `ldaps` tests of 7.3 on Debian and on each RPM target, with each source of the setting |
+| Whether `auth_delay` is in the build (4.3a A.10, F13) | `ls` of the staged tree |
+| The tuple check, the two-phase rotation and the store (4.3a) on PostgreSQL 19 | The named tests of 7.3 on both majors; `hba.c` and `auth.c` of 19 are read when the 9b code is written |
+| That `pg_basebackup`, the standby creation and `pg_rewind` carry no file of the secret directory (4.3a A.1) | `TestStoreFilesAndKey` |
+
+## 13. The early security review of 4.3: finding by finding
+
+The review (0 critical, 3 high, 10 medium, 6 low) is of this document and of increment 4 as far as it was written. Every high and medium finding is resolved **in the design**; the code of 9b is not written. A second short review of this amendment comes before 9b starts.
+
+| Id | Severity | Finding | Resolution | Where |
+|---|---|---|---|---|
+| F1 | high | Rotation renders the new password before the directory has it | Two-phase: stage (store only), the directory is changed, activate; the two-account route is the default | 4.3 req. 5, A.3; test `TestRotationIsTwoPhase` |
+| F2 | high | The tuple is checked at the leader only | The tuple is authenticated data of the sealed file and is checked by every server at render; mismatch renders `reject`; no call changes a tuple without a new password | A.2; tests `TestTupleIsCheckedOnEveryServer`, `TestNoCallChangesATupleWithoutAPassword` |
+| F3 | high | The anchor store has no per-server key and seals only with a passphrase | A new store modelled on it: key path, mode, owner, exclusion from backups, standby copies and the system database; name and tuple in the associated data; lost-key behaviour; what the sealing protects | A.1; tests `TestSealedFileBindsNameGenerationAndTuple`, `TestStoreFilesAndKey` |
+| F4 | medium | A missing, stale, wrong-tuple or unreadable secret could render an empty bind or fail the whole write | `reject` for that rule, never an empty password; `bindDn` and the reference together | A.2; tests `TestMissingStaleOrUnreadableSecretRendersReject`, `TestBindDnAndReferenceTogether` |
+| F5 | medium | No delete; copies of the old password in `.tmp`, the quiesce copy and old generations | Delete with a tombstone, `O_EXCL` fsynced writes, cleanup of `.tmp`, a reminder alert that stays, which copies are rewritten | A.5; tests `TestDeleteLeavesATombstone`, `TestNoFileHoldsTheOldPassword` |
+| F6 | medium | A filter without `$username` makes everybody one entry | Refused (at least one, at most eight) | A.6; `TestFilterNeedsUsername` |
+| F7 | medium | Role names change the DN of a simple bind | Allow list for `externalAuth` role names; an `ldap` rule is refused while a matched role has another name | A.6; `TestExternalRoleNames` |
+| F8 | medium | The LDAP TLS check is incomplete and alert-only | Fail closed at render; `LDAPCONF`, `LDAPRC`, `ldaprc` in the data directory included; library differences are [Needs verification] | A.9; `TestLdapTlsFailsClosedAtRender` |
+| F9 | medium | The validators echo 30 characters of the value | Fixed texts, `anchor.Secret` type, `credRedactor` | A.8; `TestNoEchoOfASecret` |
+| F10 | medium | No operations, permissions or audit fields for the new calls | Four operations, `kingres_admin` only, audit fields without the value, metadata-only status, contract test | A.7; `TestAuditAndPermissionsOfTheSecretCalls` |
+| F11 | medium | `includeRealm=false` without a realm | Refused | A.6; `TestGssRealmRule` |
+| F12 | medium | Keytab leak and rekey are not described | Dedicated keytab, stronger file check, the consequences and the rekey step in the guide | A.10; `TestKeytabCheck` |
+| F13 | medium | Brute force through the PostgreSQL port against the directory | Guide and console text, restrict the address, `auth_delay` [Needs verification] | A.10 |
+| F14 | low | Section 8 item 1 says a failed rule falls through | Corrected: there is no fall-through after a failed method | A.6, section 8 item 1; `TestFailedLdapRuleRejects` |
+| F15 | low | The reason for refusing `ldaps` with `startTls` is wrong | The reason is stated as "fails at login"; a test shows it | A.6; `TestLdapSchemeAndTlsPair` |
+| F16 | low | `include_if_exists` as option (b) | One rendering function, so (b) stays possible | A.11 |
+| F17 | low | The forwarding layer and the task input are not on the path of the body | Added; the secret is never in a task input | A.8; `TestSecretNeverInATaskRow` |
+| F18 | low | Console and CLI handling of the password | Specified and tested | A.8; `TestConsoleAndCliHandlingOfThePassword` |
+| F19 | low | IPv6 literals and `host:port` cannot be given in `servers` | Left as a stated usability limit (safe) | A.6 |
+
+**New open items of this amendment.** (1) The workbench's denylist should add `pg_hba_file_rules` and the server-file functions as belt and braces (the review could not show a console path to them; the workbench is not changed by this phase): a decision for the owner or a later increment. (2) `auth_delay` in the build, and the TLS defaults and files per library: [Needs verification] in section 12. (3) 9b is larger than "M (L with the store)": it builds a new store, a rotation state machine, three more operations and the tests above; the size is **L** and the dates of 0.3.0 are affected only through this increment. (4) The contract of 9b adds the four operations of A.7 and the alert reminders; `ldapBindSecretStale` is already in the 0.41.0 placeholder.
