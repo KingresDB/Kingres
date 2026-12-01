@@ -1,0 +1,132 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 RooyeKhat Media Co
+
+//go:build linux
+
+package ops
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pgtest"
+)
+
+// roleActor opens the connection of a signed-in role: the service connection, then SET ROLE to the actor, so that PostgreSQL's own checks apply to it.
+type roleActor struct{ in *pgtest.Instance }
+
+func (a roleActor) Connect(ctx context.Context, db, role string) (*pgx.Conn, error) {
+	c, err := pgx.Connect(ctx, a.in.DSN(db))
+	if err != nil {
+		return nil, err
+	}
+	if _, err := c.Exec(ctx, "SET ROLE "+pgx.Identifier{role}.Sanitize()); err != nil {
+		_ = c.Close(ctx)
+		return nil, err
+	}
+	return c, nil
+}
+
+func (roleActor) Revoke(context.Context, string) {}
+
+// clusterRoleState reads, for a role, which cluster roles it is a member of, whether kingres_admin is a member of it (the ADMIN OPTION grant that createRole
+// makes) and whether it has CREATEROLE.
+func clusterRoleState(t *testing.T, c *pgx.Conn, role string) (member []string, adminOverIt, createRole bool) {
+	t.Helper()
+	ctx := context.Background()
+	rows, err := c.Query(ctx, `SELECT g.rolname FROM pg_catalog.pg_auth_members am JOIN pg_catalog.pg_roles g ON g.oid = am.roleid
+		JOIN pg_catalog.pg_roles m ON m.oid = am.member WHERE m.rolname = $1 AND g.rolname LIKE 'kingres\_%' ORDER BY 1`, role)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if member, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members am JOIN pg_catalog.pg_roles g ON g.oid = am.roleid
+		JOIN pg_catalog.pg_roles m ON m.oid = am.member WHERE g.rolname = $1 AND m.rolname = 'kingres_admin' AND am.admin_option)`, role).Scan(&adminOverIt); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.QueryRow(ctx, `SELECT rolcreaterole FROM pg_catalog.pg_roles WHERE rolname = $1`, role).Scan(&createRole); err != nil {
+		t.Fatal(err)
+	}
+	return member, adminOverIt, createRole
+}
+
+// A role made without cluster roles can be given kingres_admin afterwards (the ADMIN OPTION grant that createRole made to kingres_admin is a membership
+// cycle with the new membership and has to go first), and can lose it again (the grant comes back); the same for the other cluster roles, in both directions.
+func TestIntegrationSetClusterRolesOfRoleMadeWithoutThem(t *testing.T) {
+	o, in := pgOps(t)
+	o.Roles = roleActor{in: in}
+	ctx := context.Background()
+	c := in.Connect(t, "postgres")
+	for _, s := range []string{
+		`CREATE ROLE kingres_admin NOLOGIN`, `CREATE ROLE kingres_ops NOLOGIN`, `CREATE ROLE kingres_readonly NOLOGIN`, `CREATE ROLE kingres_stats NOLOGIN`,
+		// the signed-in administrator, and a second one so that the last administrator is never the one that is changed
+		`CREATE ROLE adm LOGIN CREATEROLE CREATEDB`, `GRANT kingres_admin TO adm`,
+		`CREATE ROLE adm2 LOGIN CREATEROLE CREATEDB`, `GRANT kingres_admin TO adm2`,
+	} {
+		if _, err := c.Exec(ctx, s); err != nil {
+			t.Fatalf("%s: %v", s, err)
+		}
+	}
+	set := func(role string, want ...string) {
+		t.Helper()
+		if err := o.SetClusterRoles(ctx, "adm", role, want); err != nil {
+			t.Fatalf("setClusterRoles %s %v: %v", role, want, err)
+		}
+	}
+	state := func(role string, member string, admin, createRole bool) {
+		t.Helper()
+		got, adm, cr := clusterRoleState(t, c, role)
+		if strings.Join(got, ",") != member || adm != admin || cr != createRole {
+			t.Fatalf("%s: member of [%s], kingres_admin administers it %v, createrole %v; want [%s] %v %v", role, strings.Join(got, ","), adm, cr, member, admin, createRole)
+		}
+	}
+
+	// made without cluster roles: kingres_admin administers the role
+	if err := o.CreateRole(ctx, "adm", api.RoleCreateRequest{Name: "plain"}); err != nil {
+		t.Fatal(err)
+	}
+	state("plain", "", true, false)
+
+	set("plain", "kingres_admin") // the reported failure: role "kingres_admin" is a member of role "plain"
+	state("plain", "kingres_admin", false, true)
+	set("plain", "kingres_admin") // the same again changes nothing
+	state("plain", "kingres_admin", false, true)
+
+	set("plain", "kingres_ops", "kingres_readonly") // the removal of kingres_admin: the administration grant is back
+	state("plain", "kingres_ops,kingres_readonly", true, true)
+	set("plain", "kingres_admin", "kingres_stats") // and the reverse, together with another cluster role
+	state("plain", "kingres_admin,kingres_stats", false, true)
+
+	set("plain") // no cluster role at all
+	state("plain", "", true, true)
+	set("plain", "kingres_ops") // an ordinary cluster role on a role that kingres_admin administers
+	state("plain", "kingres_ops", true, true)
+	set("plain")
+	state("plain", "", true, true)
+
+	// made with kingres_admin: it loses it and gains it again
+	adminFlag := []string{"kingres_admin"}
+	if err := o.CreateRole(ctx, "adm", api.RoleCreateRequest{Name: "boss", ClusterRoles: adminFlag}); err != nil {
+		t.Fatal(err)
+	}
+	state("boss", "kingres_admin", false, true)
+	set("boss", "kingres_readonly")
+	state("boss", "kingres_readonly", true, true)
+	set("boss", "kingres_admin", "kingres_readonly")
+	state("boss", "kingres_admin,kingres_readonly", false, true)
+
+	// the last administrator that can sign in is still protected
+	set("adm2")
+	set("boss")
+	// adm is the only administrator that can sign in now (boss and adm2 gave theirs up): taking it away is refused
+	if err := o.SetClusterRoles(ctx, "adm", "adm", nil); err == nil {
+		t.Fatal("the last administrator lost kingres_admin")
+	}
+	state("adm", "kingres_admin", false, true)
+}

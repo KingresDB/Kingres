@@ -180,8 +180,7 @@ func (o *Ops) createRole(ctx context.Context, actor string, req api.RoleCreateRe
 				return nil
 			}
 		}
-		return run(ctx, tx, stmt().Text("GRANT").ID(name).Text("TO").ID(sqlx.MustIdent("kingres_admin")).
-			Text("WITH ADMIN OPTION, INHERIT FALSE, SET FALSE"))
+		return grantAdminOption(ctx, tx, name)
 	})
 	if err != nil {
 		return wrap(err)
@@ -454,12 +453,42 @@ func (o *Ops) setClusterRoles(ctx context.Context, actor, role string, want []st
 			}
 		}
 		for _, c := range add {
+			if c == "kingres_admin" {
+				// createRole made every role administrable by kingres_admin (kingres_admin is a member of the role, with ADMIN OPTION). That
+				// grant is a membership cycle with the grant below, so it goes first; an administrator is managed by the service role.
+				if err := revokeAll(ctx, tx, role, "kingres_admin"); err != nil {
+					return err
+				}
+			}
 			if err := grantClusterRole(ctx, tx, r, c); err != nil {
 				return err
 			}
 		}
+		// A role that stopped being an administrator is administrable by kingres_admin again, as createRole made it (unless it is still an
+		// administrator through another role: the grant would be a cycle).
+		for _, c := range del {
+			if c != "kingres_admin" {
+				continue
+			}
+			isAdm, err := isAdminMember(ctx, tx, role)
+			if err != nil {
+				return err
+			}
+			if !isAdm {
+				if err := grantAdminOption(ctx, tx, r); err != nil {
+					return err
+				}
+			}
+		}
 		return nil
 	}))
+}
+
+// grantAdminOption lets every kingres_admin manage role later: kingres_admin is made a member of role, with ADMIN OPTION but without
+// inheriting it or being able to become it.
+func grantAdminOption(ctx context.Context, x execer, role sqlx.Ident) error {
+	return run(ctx, x, stmt().Text("GRANT").ID(role).Text("TO").ID(sqlx.MustIdent("kingres_admin")).
+		Text("WITH ADMIN OPTION, INHERIT FALSE, SET FALSE"))
 }
 
 // grantClusterRole makes role a member of a cluster role. A member of
