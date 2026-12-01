@@ -151,6 +151,10 @@ type Ops struct {
 	// (phase 16; nil: an empty state, as for an installation without the files). SystemAudit writes an event of the system actor (nil: none).
 	HostFacts   func() api.ServerPackageState
 	SystemAudit func(ctx context.Context, action string, details map[string]any)
+	// ActorAudit writes an audit event for the role that made a request (the events of an untrusted language, phase 16; nil: none); revokeOverride replaces the
+	// revoke of USAGE from PUBLIC (tests).
+	ActorAudit     func(ctx context.Context, actor, action string, details map[string]any)
+	revokeOverride func(ctx context.Context, db, lang string) error
 	// hostFactsOverride replaces the read of one server (tests); pkgSeen is the optional packages of each server at the last check.
 	hostFactsOverride func(ctx context.Context, server string) (api.ServerPackageState, error)
 	rulesOverride     func(ctx context.Context) ([]api.NetworkAccessRule, error)

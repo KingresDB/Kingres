@@ -326,6 +326,9 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		opsSvc = &ops.Ops{Service: svc, Local: svc, Roles: proxy, Instances: svc.Manager(), WritableIDs: svc.WritableIDs, ServerHost: serverHost, PGPort: cfg.PGPort, Log: log, DiskFree: diskFreeOf(serverHost, cfg.DataDir), ExtAllowUnlisted: cfg.ExtensionsAllowUnlisted, Fault: faultHook}
 		opsSvc.Transfer = transferConfig(cfg, checkedAuthn, auditFn(sink, log))
 		opsSvc.HostFacts = hostFactsOf(cfg)
+		opsSvc.ActorAudit = func(ctx context.Context, actor, action string, details map[string]any) {
+			auditFn(sink, log)(ctx, audit.Event{Actor: actor, Source: "rest", Action: action, ResourceType: "extension", Outcome: audit.OutcomeSuccess, Details: details})
+		}
 		opsSvc.SystemAudit = func(ctx context.Context, action string, details map[string]any) {
 			auditFn(sink, log)(ctx, audit.Event{Actor: "system", Source: "system", Action: action, ResourceType: "server", Outcome: audit.OutcomeSuccess, Details: details})
 		}

@@ -19,6 +19,7 @@ import (
 // cluster roles and the predefined pg_* roles are not listed as accounts.
 const roleSQL = `
 SELECT r.rolname, r.rolcanlogin, r.rolsuper, r.rolcreatedb, r.rolcreaterole, r.rolconnlimit, NULLIF(r.rolvaliduntil, 'infinity'::timestamptz),
+  (r.rolcanlogin AND EXISTS (SELECT 1 FROM pg_catalog.pg_authid x WHERE x.oid = r.oid AND x.rolpassword IS NULL)),
   coalesce((SELECT array_agg(g.rolname ORDER BY g.rolname) FROM pg_auth_members m
             JOIN pg_roles g ON g.oid = m.roleid
             WHERE m.member = r.oid AND m.inherit_option
@@ -66,7 +67,7 @@ func (s *Store) readRoles(ctx context.Context, f store.RoleFilter, name, after s
 		var role api.Role
 		var until *time.Time
 		err := r.Scan(&role.Name, &role.CanLogin, &role.IsSuperuser, &role.CanCreateDatabase,
-			&role.CanCreateRole, &role.ConnectionLimit, &until, &role.MemberOf, &role.ClusterRoles)
+			&role.CanCreateRole, &role.ConnectionLimit, &until, &role.ExternalAuth, &role.MemberOf, &role.ClusterRoles)
 		if until != nil {
 			u := until.UTC()
 			// PostgreSQL reports "infinity" as a far-future timestamp.

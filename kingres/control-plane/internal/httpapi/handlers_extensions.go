@@ -220,7 +220,7 @@ func (s *Server) removeDatabaseExtension(c *call, w http.ResponseWriter, r *http
 		s.writeJSON(w, r, http.StatusOK, out)
 		return nil
 	}
-	in, err := o.PrepareRemoveExtension(r.Context(), c.session.Username, db, name)
+	in, err := o.PrepareRemoveExtensionWithReason(r.Context(), c.session.Username, db, name, r.URL.Query().Get("reason"))
 	if err != nil {
 		return err
 	}

@@ -41,6 +41,9 @@ type HBARule struct {
 	Options *HBAOptions
 }
 
+// KeytabFile is the path of the Kerberos keytab on every server (phase 16, section 4.2): owner root, group of the service, mode 0640.
+const KeytabFile = "/etc/kingres/krb5.keytab"
+
 // IdentMap is the name of the pg_ident.conf map used for proxy connections.
 const IdentMap = "kingres_proxy"
 
@@ -275,6 +278,9 @@ func RenderManaged(s ManagedSettings) (string, error) {
 		// physical part of the same WAL. (An instance created before this setting needs a restart.)
 		{"wal_level", "logical"},
 		{"password_encryption", "scram-sha-256"},
+		// The keytab of Kerberos (decision Q7): the administrator places it here as root. Always set, because the compiled default depends on the build and is
+		// not a path that anyone would choose; the server reads the file only when a gss rule is used.
+		{"krb_server_keyfile", KeytabFile},
 		{"logging_collector", "on"},
 		{"log_directory", logDir},
 		{"log_filename", "postgresql-%a.log"},

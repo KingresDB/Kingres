@@ -233,12 +233,12 @@ var specs = []Spec{
 
 	// Users and roles.
 	{Name: "role list", Short: "PostgreSQL roles with their cluster roles", Op: "listRoles", Paged: true,
-		Cols:  []Col{{Head: "name", Path: "name"}, {Head: "login", Path: "canLogin"}, {Head: "superuser", Path: "isSuperuser"}, {Head: "createdb", Path: "canCreateDatabase"}, {Head: "createrole", Path: "canCreateRole"}, {Head: "cluster roles", Path: "clusterRoles"}, {Head: "member of", Path: "memberOf"}},
+		Cols:  []Col{{Head: "name", Path: "name"}, {Head: "login", Path: "canLogin"}, {Head: "superuser", Path: "isSuperuser"}, {Head: "createdb", Path: "canCreateDatabase"}, {Head: "createrole", Path: "canCreateRole"}, {Head: "external", Path: "externalAuth"}, {Head: "cluster roles", Path: "clusterRoles"}, {Head: "member of", Path: "memberOf"}},
 		Flags: []FlagSpec{qs("search", "search", "part of the name"), qs("can-login", "canLogin", "true or false")}},
 	{Name: "role show", Short: "one role", Op: "getRole", Args: []ArgSpec{{Name: "NAME", Path: "roleName"}}},
 	{Name: "role create", Short: "create a role (a password comes from --password-file or KINGRES_ROLE_PASSWORD, never from an argument)", Op: "createRole", Args: []ArgSpec{{Name: "NAME", Body: "name"}},
 		Secret: &SecretSpec{Flag: "password-file", Env: "KINGRES_ROLE_PASSWORD", Body: "password", What: "password of the new role", Optional: true},
-		Flags: []FlagSpec{bf("login", "canLogin", "bool", "LOGIN attribute (default true)"), bf("createdb", "canCreateDatabase", "bool", "CREATEDB attribute"), bf("createrole", "canCreateRole", "bool", "CREATEROLE attribute"),
+		Flags: []FlagSpec{bf("login", "canLogin", "bool", "LOGIN attribute (default true)"), bf("external-auth", "externalAuth", "bool", "a role that logs in with gss, ldap or pam: no password is accepted or stored, and it cannot sign in to the console"), bf("createdb", "canCreateDatabase", "bool", "CREATEDB attribute"), bf("createrole", "canCreateRole", "bool", "CREATEROLE attribute"),
 			bf("connection-limit", "connectionLimit", "int", "connection limit, -1 for none"), bf("cluster-roles", "clusterRoles", "list", "cluster roles, comma separated"), bf("member-of", "memberOf", "list", "roles to be a member of, comma separated"), bf("valid-until", "validUntil", "string", "password expiry (RFC 3339)")}},
 	{Name: "role delete", Short: "drop a role", Op: "deleteRole", Args: []ArgSpec{{Name: "NAME", Path: "roleName"}}, Confirm: "drop the role %s"},
 	{Name: "role set-cluster-roles", Short: "replace the cluster roles of a role (kingres_admin, kingres_ops, kingres_readonly, kingres_stats)", Op: "setRoleClusterRoles", Args: []ArgSpec{{Name: "NAME", Path: "roleName"}},
@@ -246,9 +246,16 @@ var specs = []Spec{
 	{Name: "role set-members", Short: "replace the roles this role is a member of", Op: "setRoleMemberships", Args: []ArgSpec{{Name: "NAME", Path: "roleName"}},
 		Flags: []FlagSpec{{Name: "member-of", Body: "memberOf", Kind: "list", Help: "role names, comma separated", Required: true}}},
 	{Name: "network show", Short: "the client network rules (pg_hba style) of the cluster", Op: "getNetworkAccess"},
+	{Name: "network set", Short: "replace the client network rules: --rules is the complete list as JSON or @file (the methods scram-sha-256, cert, reject, gss, ldap and pam; the options of gss and ldap are in 'options' of a rule); --revision is the revision that 'network show' answered",
+		Op: "replaceNetworkAccess", Async: true,
+		Flags: []FlagSpec{{Name: "revision", Body: "revision", Kind: "int", Help: "the revision the change is based on", Required: true}, bf("tls-required", "tlsRequired", "bool", "accept only hostssl, hostgssenc and cert rules"),
+			{Name: "rules", Body: "rules", Kind: "json", Help: "the complete ordered list of rules, as a JSON document or @file", Required: true}}, Confirm: "replace the network access rules of the cluster"},
 	{Name: "grant list", Short: "privileges on databases, schemas and tables", Op: "listGrants", Paged: true,
 		Flags: []FlagSpec{qs("grantee", "grantee", "only this role"), qs("database", "database", "only this database"), qs("schema", "schema", "only this schema"), qs("table", "table", "only this table"), qs("level", "level", "database, schema or table")}},
 	{Name: "cluster-roles", Short: "the built-in cluster roles and what they allow", Op: "listClusterRoles"},
+	{Name: "server packages", Short: "the build options, the optional packages and the state of the keytab, the PAM service file and the LDAP TLS check of every server (phase 16)", Op: "getServerPackages", Items: "items",
+		Cols: []Col{{Head: "server", Path: "serverId"}, {Head: "gssapi", Path: "buildOptions.gssapi"}, {Head: "ldap", Path: "buildOptions.ldap"}, {Head: "pam", Path: "buildOptions.pam"}, {Head: "jit", Path: "buildOptions.jit"},
+			{Head: "packages", Path: "packages"}, {Head: "keytab", Path: "keytab.state"}, {Head: "pam file", Path: "pamService.state"}, {Head: "ldap tls verified", Path: "ldapTls.verified"}}},
 }
 
 // Commands returns every command of the CLI.

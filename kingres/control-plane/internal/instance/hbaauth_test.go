@@ -289,3 +289,17 @@ func TestSyncedRulesFitTheStandbysBuild(t *testing.T) {
 		t.Fatalf("%v %v", changed, err)
 	}
 }
+
+// The keytab path is always written, so that the compiled default of the build (which depends on its sysconfdir) never decides where the key is looked for.
+func TestManagedFileNamesTheKeytab(t *testing.T) {
+	text, err := RenderManaged(ManagedSettings{Port: 5432})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(text, "krb_server_keyfile = '/etc/kingres/krb5.keytab'\n") {
+		t.Fatalf("no keytab line:\n%s", text)
+	}
+	if _, ok := ManagedParameters["krb_server_keyfile"]; !ok {
+		t.Fatal("krb_server_keyfile must be a managed parameter")
+	}
+}
