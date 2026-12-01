@@ -95,11 +95,20 @@ func TestIntegrationSetClusterRolesOfRoleMadeWithoutThem(t *testing.T) {
 
 	set("plain", "kingres_admin") // the reported failure: role "kingres_admin" is a member of role "plain"
 	state("plain", "kingres_admin", false, true)
+	marker := func(role string, on bool) {
+		t.Helper()
+		var got bool
+		if err := c.QueryRow(ctx, `SELECT coalesce(shobj_description(oid, 'pg_authid'), '') LIKE '%kingres:admin-grant-suspended%' FROM pg_roles WHERE rolname = $1`, role).Scan(&got); err != nil || got != on {
+			t.Fatalf("%s: marker of a suspended grant %v (%v), want %v", role, got, err, on)
+		}
+	}
+	marker("plain", true)         // kingresd took the grant away and says so
 	set("plain", "kingres_admin") // the same again changes nothing
 	state("plain", "kingres_admin", false, true)
 
 	set("plain", "kingres_ops", "kingres_readonly") // the removal of kingres_admin: the administration grant is back
 	state("plain", "kingres_ops,kingres_readonly", true, true)
+	marker("plain", false)
 	set("plain", "kingres_admin", "kingres_stats") // and the reverse, together with another cluster role
 	state("plain", "kingres_admin,kingres_stats", false, true)
 
@@ -120,6 +129,18 @@ func TestIntegrationSetClusterRolesOfRoleMadeWithoutThem(t *testing.T) {
 	state("boss", "kingres_readonly", true, true)
 	set("boss", "kingres_admin", "kingres_readonly")
 	state("boss", "kingres_admin,kingres_readonly", false, true)
+
+	// a role that kingresd never took the grant from does not get it: one that a superuser made, or one that lost kingres_admin under 0.2.0
+	if _, err := c.Exec(ctx, `CREATE ROLE by_hand LOGIN`); err != nil {
+		t.Fatal(err)
+	}
+	set("by_hand")
+	state("by_hand", "", false, false)
+	set("by_hand", "kingres_admin")
+	state("by_hand", "kingres_admin", false, true)
+	set("by_hand")
+	state("by_hand", "", false, true)
+	marker("by_hand", false)
 
 	// the last administrator that can sign in is still protected
 	set("adm2")

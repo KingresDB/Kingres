@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pgframe"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlx"
@@ -358,18 +359,11 @@ func acquireWorkbench(role string) (release func(), ok bool) {
 // cannot use the role and does not count: counting it locked the administrator
 // that created a role out of the workbench as soon as that role was given a
 // dangerous predefined role in SQL.
-const dangerousRolesSQL = `
-WITH RECURSIVE me AS (SELECT oid, rolsuper, rolreplication, rolbypassrls FROM pg_catalog.pg_roles WHERE rolname = coalesce($2::text, current_user)),
-m(roleid) AS (
-    SELECT a.roleid FROM pg_catalog.pg_auth_members a WHERE a.member = (SELECT oid FROM me) AND (a.inherit_option OR a.set_option)
-  UNION
-    SELECT a.roleid FROM pg_catalog.pg_auth_members a JOIN m ON a.member = m.roleid WHERE a.inherit_option OR a.set_option)
-SELECT (SELECT rolsuper OR rolreplication OR rolbypassrls FROM me)
-    OR EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.oid IN (SELECT roleid FROM m) AND r.rolname = ANY($1))`
+const dangerousRolesSQL = cluster.DangerousRolesSQL
 
 // DangerousPredefinedRoles are the predefined roles that no cluster API grants
 // and whose members the workbench refuses.
-var DangerousPredefinedRoles = []string{"pg_execute_server_program", "pg_read_server_files", "pg_write_server_files", "pg_read_server_logs"}
+var DangerousPredefinedRoles = cluster.DangerousPredefinedRoles
 
 // dangerousRole answers whether the role is one that the workbench and the imports refuse; an error means that the question could not be asked.
 func dangerousRole(ctx context.Context, conn *pgx.Conn) (bool, error) {

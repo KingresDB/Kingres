@@ -17,9 +17,22 @@ import (
 
 // The administration grant. createRole lets every kingres_admin manage a role it makes by making kingres_admin a MEMBER of the new role, with ADMIN OPTION and
 // without INHERIT or SET (PostgreSQL has no other way to give an administrator the right to manage a role). That grant is a membership cycle with a membership of
-// the role in kingres_admin, so a role is either an administrator (a member of kingres_admin, directly or through another role) and is managed by the service role,
-// or it carries the grant. The rule is kept by ReconcileAdminOption on every server, wherever memberships are applied, so that a server that never saw the
-// grant (it is not part of the memberships a role sync sends) or saw it at another time converges.
+// the role in kingres_admin, so a role that is an administrator, or a member of one, cannot carry it and is managed by the service role.
+//
+// ReconcileAdminOption keeps that rule on every server, wherever memberships are applied (the cluster-role change, a role sync, the full sync of a new server):
+//
+//   - The revoking direction is unconditional: a role that is, or is about to become, kingres_admin or a member of it loses the grant, and so does every role
+//     below it (its members, directly or through other roles), because the cycle would be made by any of them. A grant is only ever removed, which narrows power.
+//   - The granting direction is only for what kingresd took away itself. When it revokes a grant it records that, in the role on the instance it revoked it on (a
+//     marker in the comment of the role, a shared object that is dropped with the role and travels with the instance to its standbys); when the role is no longer an
+//     administrator, kingresd gives the grant back to a role that has the marker, clears the marker, and never to a role that has none: a role that a superuser made,
+//     a role made by 0.2.0 that lost kingres_admin, a role whose grant an operator removed on purpose all stay as they are. The record is kept per server because
+//     the grant itself is not replicated: a server that never had the grant records nothing and so never makes one. A role that is a superuser, has REPLICATION or
+//     BYPASSRLS, or leads to a predefined role that reaches the server's files or programs (DangerousRolesSQL) does not get the grant back; that is reported, and the
+//     marker stays.
+
+// adminGrantMarker is the text kingresd adds to the comment of a role whose administration grant it suspended.
+const adminGrantMarker = "kingres:admin-grant-suspended"
 
 // roleQuerier is what the reconcile needs of a connection or a transaction.
 type roleQuerier interface {
@@ -37,87 +50,169 @@ func execQ(ctx context.Context, q roleQuerier, b *sqlx.Builder) error {
 	return err
 }
 
-// adminReachable is the SQL that says whether a role is kingres_admin or a member of it, directly or through other roles (any membership edge: PostgreSQL refuses a
-// cycle whatever the options).
+// adminReachableSQL says whether a role is kingres_admin or a member of it, directly or through other roles (any membership edge: PostgreSQL refuses a cycle
+// whatever the options).
 const adminReachableSQL = `WITH RECURSIVE g(member) AS (
     SELECT a.member FROM pg_catalog.pg_auth_members a WHERE a.roleid = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = 'kingres_admin')
   UNION
     SELECT a.member FROM pg_catalog.pg_auth_members a JOIN g ON a.roleid = g.member)
 SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.rolname = $1 AND (r.rolname = 'kingres_admin' OR r.oid IN (SELECT member FROM g)))`
 
-// ReconcileAdminOption makes the administration grant of role what the rule says. parents are the roles that role is about to become a member of (what a membership
+// rolesBelowSQL lists the roles below a role: its members, directly or through other roles. The administration grant itself (kingres_admin as a member of the role)
+// is not an edge of the walk.
+const rolesBelowSQL = `WITH RECURSIVE d(member) AS (
+    SELECT a.member FROM pg_catalog.pg_auth_members a WHERE a.roleid = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = $1)
+      AND a.member <> (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = 'kingres_admin')
+  UNION
+    SELECT a.member FROM pg_catalog.pg_auth_members a JOIN d ON a.roleid = d.member
+      WHERE a.member <> (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = 'kingres_admin'))
+SELECT r.rolname FROM pg_catalog.pg_roles r WHERE r.oid IN (SELECT member FROM d) ORDER BY 1`
+
+// AdminGrantNote says that the administration grant of a role was not given back, and why.
+type AdminGrantNote struct{ Role, Reason string }
+
+func (n AdminGrantNote) String() string {
+	return "the administration grant of the role " + truncName(n.Role) + " was not given back: " + n.Reason
+}
+
+// ReconcileAdminOption applies the rule above to role and to every role below it. parents are the roles that role is about to become a member of (what a membership
 // change is going to grant, so that the grant that would make a cycle goes first); nil for a role that is not changing. Idempotent. It never touches kingres_admin,
 // the other cluster roles, the service role, a superuser or a role of PostgreSQL, and nothing for a role that does not exist or an instance without kingres_admin.
-func ReconcileAdminOption(ctx context.Context, q roleQuerier, role string, parents []string) error {
-	if role == "" || strings.HasPrefix(role, "pg_") || role == instance.ServiceRole || isClusterRoleName(role) {
-		return nil
+// The notes list the roles whose grant was kept back (to be logged by the caller; they are not errors).
+func ReconcileAdminOption(ctx context.Context, q roleQuerier, role string, parents []string) ([]AdminGrantNote, error) {
+	if skipAdminGrant(role) {
+		return nil, nil
 	}
-	ident, err := sqlx.NewIdent(role)
-	if err != nil {
-		return nil
+	var exists, adminExists bool
+	if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = $1), EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'kingres_admin')`, role).
+		Scan(&exists, &adminExists); err != nil {
+		return nil, err
 	}
-	var exists, super, adminExists bool
-	if err := q.QueryRow(ctx, `SELECT COALESCE((SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = $1), false),
-		EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = $1), EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'kingres_admin')`, role).Scan(&super, &exists, &adminExists); err != nil {
-		return err
+	if !exists || !adminExists {
+		return nil, nil
 	}
-	if !exists || super || !adminExists {
-		return nil
-	}
-	admin := false
-	if err := q.QueryRow(ctx, adminReachableSQL, role).Scan(&admin); err != nil {
-		return err
-	}
+	becoming := false
 	for _, p := range parents {
-		if admin {
+		if err := q.QueryRow(ctx, adminReachableSQL, p).Scan(&becoming); err != nil {
+			return nil, err
+		}
+		if becoming {
 			break
 		}
-		if err := q.QueryRow(ctx, adminReachableSQL, p).Scan(&admin); err != nil {
-			return err
+	}
+	rows, err := q.Query(ctx, rolesBelowSQL, role)
+	if err != nil {
+		return nil, err
+	}
+	below, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+	var notes []AdminGrantNote
+	for _, r := range append([]string{role}, below...) {
+		if skipAdminGrant(r) {
+			continue
+		}
+		admin := becoming
+		if !admin {
+			if err := q.QueryRow(ctx, adminReachableSQL, r).Scan(&admin); err != nil {
+				return nil, err
+			}
+		}
+		note, err := reconcileOne(ctx, q, r, admin)
+		if err != nil {
+			return nil, err
+		}
+		if note != nil {
+			notes = append(notes, *note)
 		}
 	}
-	rows, err := q.Query(ctx, `SELECT g.rolname, am.admin_option, am.inherit_option, am.set_option FROM pg_catalog.pg_auth_members am
+	return notes, nil
+}
+
+func skipAdminGrant(role string) bool {
+	return role == "" || strings.HasPrefix(role, "pg_") || role == instance.ServiceRole || isClusterRoleName(role)
+}
+
+// reconcileOne makes the grant of one role what the rule says; admin says whether the role is (or is about to be) an administrator.
+func reconcileOne(ctx context.Context, q roleQuerier, role string, admin bool) (*AdminGrantNote, error) {
+	ident, err := sqlx.NewIdent(role)
+	if err != nil {
+		return nil, nil //nolint:nilerr // a role name that cannot be quoted here is none of ours
+	}
+	rows, err := q.Query(ctx, `SELECT g.rolname FROM pg_catalog.pg_auth_members am
 		JOIN pg_catalog.pg_roles r ON r.oid = am.roleid JOIN pg_catalog.pg_roles m ON m.oid = am.member JOIN pg_catalog.pg_roles g ON g.oid = am.grantor
 		WHERE r.rolname = $1 AND m.rolname = 'kingres_admin'`, role)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	type grant struct {
-		grantor                string
-		admin, inherit, setOpt bool
+	grantors, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
 	}
-	var have []grant
-	for rows.Next() {
-		var g grant
-		if err := rows.Scan(&g.grantor, &g.admin, &g.inherit, &g.setOpt); err != nil {
-			rows.Close()
-			return err
-		}
-		have = append(have, g)
+	comment, err := roleComment(ctx, q, role)
+	if err != nil {
+		return nil, err
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
-	}
+	marked := strings.Contains(comment, adminGrantMarker)
 	if admin {
-		// an administrator is managed by the service role: the grant that would make a cycle goes, whoever made it
-		for _, g := range have {
-			gi, err := sqlx.NewIdent(g.grantor)
-			if err != nil {
-				return err
-			}
-			if err := execQ(ctx, q, new(sqlx.Builder).Text("REVOKE").ID(ident).Text("FROM").ID(sqlx.MustIdent("kingres_admin")).Text("GRANTED BY").ID(gi)); err != nil {
-				return fmt.Errorf("removing the administration grant of a role: %w", pgReason(err))
+		// the grant would be a cycle: it goes, whoever made it, and what kingresd took away is recorded so that it can be given back
+		for _, g := range grantors {
+			// The grantor is a name from the catalog and any name is quoted here (the quoting of sqlx refuses names with control characters, and a grantor that
+			// someone made must not stop a sync). The grant that kingresd makes itself has the service role as its grantor, createRole's the signed-in actor.
+			sql := "REVOKE " + ident.String() + ` FROM "kingres_admin" GRANTED BY ` + pgx.Identifier{g}.Sanitize()
+			if _, err := q.Exec(ctx, sql); err != nil {
+				return nil, fmt.Errorf("removing the administration grant of a role: %w", pgReason(err))
 			}
 		}
-		return nil
+		if len(grantors) > 0 && !marked {
+			return nil, setMarker(ctx, q, ident, comment, true)
+		}
+		return nil, nil
 	}
-	if len(have) > 0 {
-		return nil
+	if !marked {
+		return nil, nil // never a grant that kingresd did not take away
+	}
+	if len(grantors) > 0 {
+		return nil, setMarker(ctx, q, ident, comment, false) // it has the grant (someone made it): nothing to give back
+	}
+	var dangerous bool
+	if err := q.QueryRow(ctx, DangerousRolesSQL, DangerousPredefinedRoles, role).Scan(&dangerous); err != nil {
+		return nil, err
+	}
+	if dangerous {
+		return &AdminGrantNote{Role: role, Reason: "the role has the SUPERUSER, REPLICATION or BYPASSRLS attribute or access to server files, programs or logs"}, nil
 	}
 	if err := execQ(ctx, q, new(sqlx.Builder).Text("GRANT").ID(ident).Text("TO").ID(sqlx.MustIdent("kingres_admin")).
 		Text("WITH ADMIN OPTION, INHERIT FALSE, SET FALSE")); err != nil {
-		return fmt.Errorf("making the administration grant of a role: %w", pgReason(err))
+		return nil, fmt.Errorf("making the administration grant of a role: %w", pgReason(err))
+	}
+	return nil, setMarker(ctx, q, ident, comment, false)
+}
+
+func roleComment(ctx context.Context, q roleQuerier, role string) (string, error) {
+	var comment string
+	err := q.QueryRow(ctx, `SELECT coalesce(pg_catalog.shobj_description(oid, 'pg_authid'), '') FROM pg_catalog.pg_roles WHERE rolname = $1`, role).Scan(&comment)
+	return comment, err
+}
+
+// setMarker adds the marker to the comment of the role, or removes it (and the comment when nothing else is left).
+func setMarker(ctx context.Context, q roleQuerier, role sqlx.Ident, comment string, on bool) error {
+	next := strings.TrimSpace(strings.ReplaceAll(comment, adminGrantMarker, ""))
+	if on {
+		if next != "" {
+			next += "\n"
+		}
+		next += adminGrantMarker
+	}
+	b := new(sqlx.Builder).Text("COMMENT ON ROLE").ID(role).Text("IS")
+	if next == "" {
+		b.Text("NULL")
+	} else {
+		b.Lit(next)
+	}
+	if err := execQ(ctx, q, b); err != nil {
+		return fmt.Errorf("recording the administration grant of a role: %w", pgReason(err))
 	}
 	return nil
 }
@@ -131,47 +226,19 @@ func isClusterRoleName(n string) bool {
 	return false
 }
 
-// ReconcileAdminOptions runs ReconcileAdminOption for every role of every writable instance of this server, once: a role that lost kingres_admin under 0.2.0 has no
-// grant, and the next membership change would only heal that role. It runs at the start of a clustered server. A failure of one role is reported and does not stop
-// the others.
-func (s *Service) ReconcileAdminOptions(ctx context.Context) error {
-	var first error
-	for _, id := range s.WritableIDs() {
-		c, err := s.InstanceConn(ctx, id, "postgres")
-		if err != nil {
-			if first == nil {
-				first = fmt.Errorf("connecting to the instance: %w", err)
-			}
-			continue
-		}
-		rows, err := c.Query(ctx, `SELECT rolname FROM pg_catalog.pg_roles WHERE rolname !~ '^pg_' AND rolname <> $1 AND NOT rolsuper ORDER BY 1`, instance.ServiceRole)
-		var names []string
-		if err == nil {
-			names, err = pgx.CollectRows(rows, pgx.RowTo[string])
-		}
-		if err == nil {
-			for _, n := range names {
-				tx, terr := c.Begin(ctx)
-				if terr != nil {
-					err = terr
-					break
-				}
-				if rerr := ReconcileAdminOption(ctx, tx, n, nil); rerr != nil {
-					_ = tx.Rollback(context.WithoutCancel(ctx))
-					if first == nil {
-						first = rerr
-					}
-					continue
-				}
-				if cerr := tx.Commit(ctx); cerr != nil && first == nil {
-					first = cerr
-				}
-			}
-		}
-		_ = c.Close(context.WithoutCancel(ctx))
-		if err != nil && first == nil {
-			first = err
-		}
+// MarkAdminGrantSuspended records, for a role that createRole makes an administrator at once (so it has no grant to take away), that kingresd chose not to make the
+// grant: the role is one that the API made, and the grant is given back when it stops being an administrator.
+func MarkAdminGrantSuspended(ctx context.Context, q roleQuerier, role string) error {
+	ident, err := sqlx.NewIdent(role)
+	if err != nil {
+		return err
 	}
-	return first
+	comment, err := roleComment(ctx, q, role)
+	if err != nil {
+		return err
+	}
+	if strings.Contains(comment, adminGrantMarker) {
+		return nil
+	}
+	return setMarker(ctx, q, ident, comment, true)
 }

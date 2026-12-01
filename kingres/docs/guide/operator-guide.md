@@ -15,6 +15,15 @@ Every server runs `kingresd`. It manages the database instance on its server (it
 
 **Roles.** The console and the API sign in with a PostgreSQL role that can log in and is a member of at least one of four cluster roles: `kingres_readonly`, `kingres_stats` (metrics and the shell of the console), `kingres_ops` (run operations such as failover and rebalance, remove a server) and `kingres_admin` (change settings, add servers, manage roles and the ledger configuration). Each operation's required role is in `kingres/api/openapi.yaml` (`x-required-role`). A session belongs to the server that issued it: sign in on each server you use.
 
+**Giving the administration grant back to a role (release 0.2.0 only).** A role made through the API can be managed by every administrator because kingres_admin is a member of it with ADMIN OPTION. Under release 0.2.0 a role that was made an administrator and later lost kingres_admin did not get that membership back, so only a superuser could manage it. From the next release kingresd gives it back only for what it takes away itself, and does not change roles that lost it under 0.2.0. For such a role, named `app_user` here, a superuser runs on the server that you sign in to (the grant is not copied to the other servers) in the database `postgres`, after checking that it is not an administrator and not dangerous (no `REPLICATION`, `BYPASSRLS` or `SUPERUSER`, no membership in `pg_execute_server_program`, `pg_read_server_files`, `pg_write_server_files` or `pg_read_server_logs`):
+
+```sql
+SELECT pg_has_role('app_user', 'kingres_admin', 'MEMBER') AS is_administrator;   -- must be false
+GRANT "app_user" TO kingres_admin WITH ADMIN OPTION, INHERIT FALSE, SET FALSE;
+```
+
+The statement gives administrators the right to manage the role; it does not let them act as it (no `INHERIT`, no `SET`).
+
 **Where things are.**
 
 | What | Where |

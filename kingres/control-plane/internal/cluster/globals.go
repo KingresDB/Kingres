@@ -283,27 +283,31 @@ func (s *Service) applyRolesAt(ctx context.Context, id int, roles []wire.RoleSpe
 		if err != nil {
 			return err
 		}
-		if err := applyMemberships(ctx, tx, r); err != nil {
+		notes, err := applyMemberships(ctx, tx, r)
+		if err != nil {
 			_ = tx.Rollback(context.WithoutCancel(ctx))
 			return fmt.Errorf("copying the memberships of role %s: %w", truncName(r.Name), err)
 		}
 		if err := tx.Commit(ctx); err != nil {
 			return fmt.Errorf("copying the memberships of role %s: %w", truncName(r.Name), pgReason(err))
 		}
+		for _, n := range notes {
+			s.log.Warn(n.String())
+		}
 	}
 	return nil
 }
 
-func applyMemberships(ctx context.Context, c roleQuerier, r wire.RoleSpec) error {
+func applyMemberships(ctx context.Context, c roleQuerier, r wire.RoleSpec) ([]AdminGrantNote, error) {
 	rows, err := c.Query(ctx, `SELECT p.rolname FROM pg_catalog.pg_auth_members am
 		JOIN pg_catalog.pg_roles p ON p.oid = am.roleid JOIN pg_catalog.pg_roles m ON m.oid = am.member
 		WHERE m.rolname = $1 AND p.rolname <> $2`, r.Name, instance.ServiceRole)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	have, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		return err
+		return nil, err
 	}
 	want := map[string]wire.Membership{}
 	for _, m := range r.MemberOf {
@@ -312,18 +316,20 @@ func applyMemberships(ctx context.Context, c roleQuerier, r wire.RoleSpec) error
 	for _, p := range have {
 		if _, keep := want[p]; !keep {
 			if err := execQ(ctx, c, new(sqlx.Builder).Text("REVOKE").ID(sqlx.MustIdent(p)).Text("FROM").ID(sqlx.MustIdent(r.Name))); err != nil {
-				return pgReason(err)
+				return nil, pgReason(err)
 			}
 		}
 	}
 	// The administration grant (kingres_admin as a member of the role) is not part of what a sync sends: a role that is about to become a member of
-	// kingres_admin loses it first (it would be a cycle), a role that is not one has it.
+	// kingres_admin, or of an administrator, loses it first together with every role below it (it would be a cycle), and a role that stopped being an
+	// administrator gets back the grant that kingresd took away (see ReconcileAdminOption).
 	parents := make([]string, 0, len(r.MemberOf))
 	for _, m := range r.MemberOf {
 		parents = append(parents, m.Role)
 	}
-	if err := ReconcileAdminOption(ctx, c, r.Name, parents); err != nil {
-		return err
+	notes, err := ReconcileAdminOption(ctx, c, r.Name, parents)
+	if err != nil {
+		return nil, err
 	}
 	tf := func(v bool) sqlx.Fixed {
 		if v {
@@ -335,10 +341,10 @@ func applyMemberships(ctx context.Context, c roleQuerier, r wire.RoleSpec) error
 		b := new(sqlx.Builder).Text("GRANT").ID(sqlx.MustIdent(m.Role)).Text("TO").ID(sqlx.MustIdent(r.Name))
 		b.Text("WITH ADMIN").Text(tf(m.Admin)).Text(", INHERIT").Text(tf(m.Inherit)).Text(", SET").Text(tf(m.Set))
 		if err := execQ(ctx, c, b); err != nil {
-			return pgReason(err)
+			return nil, pgReason(err)
 		}
 	}
-	return nil
+	return notes, nil
 }
 
 // DropRole drops a role on the local instance (not an error when it is gone).

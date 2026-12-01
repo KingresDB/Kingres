@@ -201,6 +201,12 @@ func (o *Ops) createRole(ctx context.Context, actor string, req api.RoleCreateRe
 			if err := grantClusterRole(ctx, tx, name, c); err != nil {
 				return err
 			}
+			if c == "kingres_admin" {
+				// made an administrator at once: there is no grant to take away, but this is a role the API made and the grant is what it gives back
+				if err := cluster.MarkAdminGrantSuspended(ctx, tx, req.Name); err != nil {
+					return err
+				}
+			}
 		}
 		return nil
 	})
@@ -424,7 +430,8 @@ func (o *Ops) setClusterRoles(ctx context.Context, actor, role string, want []st
 	if _, err := sqlx.NewIdent(role); err != nil {
 		return problem.New(problem.NotFound, "No such role.")
 	}
-	return wrap(o.asService(ctx, roleDB, func(tx pgx.Tx) error {
+	var allNotes []cluster.AdminGrantNote
+	err := o.asService(ctx, roleDB, func(tx pgx.Tx) error {
 		if ok, err := roleExistsTx(ctx, tx, role); err != nil {
 			return err
 		} else if !ok {
@@ -453,18 +460,28 @@ func (o *Ops) setClusterRoles(ctx context.Context, actor, role string, want []st
 			}
 		}
 		// createRole made every role administrable by kingres_admin (kingres_admin is a member of the role, with ADMIN OPTION). That grant is a membership
-		// cycle with the membership of kingres_admin that is granted below, so it goes first; a role that is not an administrator has it, also one that just
-		// stopped being one (the same rule is kept on every server by cluster.ReconcileAdminOption).
-		if err := cluster.ReconcileAdminOption(ctx, tx, role, want); err != nil {
+		// cycle with the membership of kingres_admin that is granted below, so it goes first, with the grant of every role below the role, and kingresd records that
+		// it took it away; a role that stops being an administrator gets back what was taken away, and nothing else (cluster.ReconcileAdminOption).
+		notes, err := cluster.ReconcileAdminOption(ctx, tx, role, want)
+		if err != nil {
 			return err
 		}
+		allNotes = append(allNotes, notes...)
 		for _, c := range add {
 			if err := grantClusterRole(ctx, tx, r, c); err != nil {
 				return err
 			}
 		}
-		return cluster.ReconcileAdminOption(ctx, tx, role, nil)
-	}))
+		notes, err = cluster.ReconcileAdminOption(ctx, tx, role, nil)
+		allNotes = append(allNotes, notes...)
+		return err
+	})
+	if err == nil {
+		for _, n := range allNotes {
+			o.Log.Warn(n.String())
+		}
+	}
+	return wrap(err)
 }
 
 // grantAdminOption lets every kingres_admin manage role later: kingres_admin is made a member of role, with ADMIN OPTION but without
