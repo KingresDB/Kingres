@@ -15,6 +15,31 @@ Every server runs `kingresd`. It manages the database instance on its server (it
 
 **Roles.** The console and the API sign in with a PostgreSQL role that can log in and is a member of at least one of four cluster roles: `kingres_readonly`, `kingres_stats` (metrics and the shell of the console), `kingres_ops` (run operations such as failover and rebalance, remove a server) and `kingres_admin` (change settings, add servers, manage roles and the ledger configuration). Each operation's required role is in `kingres/api/openapi.yaml` (`x-required-role`). A session belongs to the server that issued it: sign in on each server you use.
 
+**Giving the administration grant back to a role (release 0.2.0 only).** A role made through the API can be managed by every administrator because kingres_admin is a member of it with ADMIN OPTION. Under release 0.2.0 a role that was made an administrator and later lost kingres_admin did not get that membership back, so only a superuser could manage it. From the next release kingresd gives it back only for what it takes away itself, and does not change roles that lost it under 0.2.0. For such a role, named `app_user` here, a superuser runs on the server that you sign in to (the grant is not copied to the other servers) in the database `postgres`. The first statement checks that the role, and every role it is a member of, directly or through other roles, is not an administrator (`kingres_admin`), not a superuser, not `REPLICATION`, not `BYPASSRLS` and not one of `pg_execute_server_program`, `pg_read_server_files`, `pg_write_server_files`; it must answer `true`. Only then run the second:
+
+```sql
+WITH RECURSIVE up(roleid) AS (
+    SELECT roleid FROM pg_auth_members WHERE member = '"app_user"'::regrole
+  UNION
+    SELECT a.roleid FROM pg_auth_members a JOIN up ON a.member = up.roleid)
+SELECT NOT EXISTS (
+    SELECT 1 FROM pg_roles r
+    WHERE (r.oid = '"app_user"'::regrole OR r.oid IN (SELECT roleid FROM up))
+      AND (r.rolsuper OR r.rolreplication OR r.rolbypassrls
+           OR r.rolname IN ('kingres_admin', 'pg_execute_server_program', 'pg_read_server_files', 'pg_write_server_files'))
+) AS may_get_the_grant;                                                  -- must be true
+
+GRANT "app_user" TO kingres_admin WITH ADMIN OPTION, INHERIT FALSE, SET FALSE;
+```
+
+A role name is written as an identifier: inside double quotes, and a double quote in the name is doubled. For a role named `my"role` the lines are `'"my""role"'::regrole` and `GRANT "my""role" TO kingres_admin ...`.
+
+The statement gives administrators the right to manage the role; it does not let them act as it (no `INHERIT`, no `SET`), and that is why the role must not lead to a superuser or to the roles above: whoever can manage a role can grant it to himself.
+
+**When kingresd gives the grant back.** Only for a role from which it took the grant away itself (it keeps a line `kingres:admin-grant-suspended` in the comment of the role, next to your own text; do not edit that line). It tries when the memberships of the role are applied: a change of the cluster roles of the role, or of a role above it, and a sync of the roles to a server. If the role is dangerous at that moment (it has, or is a member of a role that has, `SUPERUSER`, `REPLICATION` or `BYPASSRLS`, or it can use `pg_execute_server_program`, `pg_read_server_files` or `pg_write_server_files`), it does not get the grant, a warning is logged, and the line stays; there is no timer, so it tries again at the next such change after the danger is gone. A role that holds the grant and becomes dangerous loses it the same way.
+
+**A role that is handed out is judged by every membership.** When you make a role a member of another (`memberOf`), the role it joins is refused with 400 if it, or any role it is a member of through any kind of membership, is dangerous in the sense above. This includes a membership that has only `ADMIN OPTION`: since PostgreSQL 16 the members of a role that inherit it can use its `ADMIN OPTION`, so joining a login role that created (and so administers) a role that later got `BYPASSRLS` would let the new member grant itself that role. Such a login role is refused as a group until the dangerous role is changed or dropped; groups, the cluster roles, the query workbench and the imports are not affected.
+
 **Where things are.**
 
 | What | Where |
@@ -302,8 +327,8 @@ Phases 14b and 14c (contract 0.29.0 and 0.30.0). A whole database can be written
 **Import.** `POST /api/v1/database-imports` (`importDatabase`, task `database.import`) takes the `uploadId` of a complete upload, and optionally `database` (the new name; default the name in the manifest), `expectedSha256` (bind the import to a checksum you got elsewhere), `acknowledgeLedgerRestart`, `onForeignKeyViolation` (`fail`, the default, or `keepNotValid`) and `keepOnFailure`. The target must be a **new** database (409 `already_exists`).
 
 - **Who may import.** The caller needs `kingres_admin`, and the statements of the archive run **as the PostgreSQL role that signed in**, one by one, never as the service role, so that PostgreSQL's own privileges are the guarantee. For that reason some roles are refused with 403 `forbidden` and must sign in as another administrator:
-  - a role with the attribute `SUPERUSER`, `REPLICATION` or `BYPASSRLS` (these three attributes of the role itself, nothing else: `CREATEROLE`, `CREATEDB`, `LOGIN` and `INHERIT` are not dangerous);
-  - a role that is a member, with the `SET` or the `INHERIT` option and through any number of roles, of one of **four predefined roles**: `pg_read_server_files`, `pg_write_server_files`, `pg_execute_server_program` and `pg_read_server_logs`. A membership that has neither option does not count. The query workbench and the CSV transfer refuse the same roles;
+  - a role with the attribute `SUPERUSER`, `REPLICATION` or `BYPASSRLS`, or that is a member, with the `SET` or the `INHERIT` option and through any number of roles, of a role that has one of them (only these three attributes: `CREATEROLE`, `CREATEDB`, `LOGIN` and `INHERIT` are not dangerous);
+  - a role that is a member, with the `SET` or the `INHERIT` option and through any number of roles, of one of **three predefined roles**: `pg_read_server_files`, `pg_write_server_files` and `pg_execute_server_program`. A membership that has neither option (only `ADMIN OPTION`, as an administrator has over the roles it manages) does not count. The query workbench and the CSV transfer refuse the same roles;
   - **a role that has a member that can log in and can act as it**, directly or through other roles, by `SET` or by `INHERIT`. The import works in a private database while the service role checks what the role made. A login member of the role could keep a session open in that database and, between two checks, replace a table by a view that calls a function of its own, which the service role would then read as if it were the table. The import ends every other session of the database and withdraws `CONNECT`, but a role whose members can act as it is refused as well, so that no single layer is all that stands. The creator of a role is a member with `ADMIN OPTION` only, which adds no path and does not count.
 
   A role that has `CREATEROLE` (an administrator made through the API has it) or `CREATEDB` is **not** refused for that. Import with a role that has no such members, or remove the membership first.
