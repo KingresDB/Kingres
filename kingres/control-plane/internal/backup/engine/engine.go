@@ -224,6 +224,8 @@ type (
 	RecoveryTarget struct {
 		Kind  string
 		Value string
+		// Timeline, when not zero, is recovery_target_timeline as a number: the restore follows exactly that timeline (a restore point names the timeline it was taken on).
+		Timeline uint32
 	}
 	// RestoreOpts are the options of a restore.
 	RestoreOpts struct {
@@ -235,6 +237,12 @@ type (
 		WorkDir string
 		// Scratch makes the directory a scratch instance (design 15.3): its configuration is replaced, not added to.
 		Scratch bool
+		// Instance makes the directory the data directory of a live instance that will be promoted (design 13.2 step 6): no recovery setting is written to any file,
+		// postgresql.auto.conf is deleted (it is read after the managed file and would beat it), and the settings are returned in StartOptions as name=value, to be given
+		// as options of the start command.
+		Instance bool
+		// StartOptions receives the recovery settings of an Instance restore.
+		StartOptions *[]string
 		// SkipVerify leaves out the pg_verifybackup of the combined directory (it is on by default: a restore always checks its own output).
 		SkipVerify bool
 	}

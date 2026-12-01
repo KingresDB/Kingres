@@ -426,7 +426,11 @@ func (m *Manager) start(ctx context.Context, id int) error {
 		// of a start (the caller gave up, the leader ended) must not kill pg_ctl and leave a postmaster that nobody waits for.
 		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), m.startTO+startBackstop)
 		defer cancel()
-		return m.run(sctx, "pg_ctl", "start", "-D", data, "-w", "-t", secs(m.startTO), "-l", logPath)
+		args := []string{"start", "-D", data, "-w", "-t", secs(m.startTO), "-l", logPath}
+		if o := startOptionsOf(ctx); o != "" {
+			args = append(args, "-o", o)
+		}
+		return m.run(sctx, "pg_ctl", args...)
 	}
 	out, err := pgStart()
 	if err != nil {
@@ -463,6 +467,27 @@ func (m *Manager) start(ctx context.Context, id int) error {
 		}
 	}
 	return nil
+}
+
+type startOptionsKey struct{}
+
+func startOptionsOf(ctx context.Context) string {
+	s, _ := ctx.Value(startOptionsKey{}).(string)
+	return s
+}
+
+// StartWithOptions starts the instance with settings given on the command line of the postmaster (pg_ctl -o, each as -c name=value): they act for this run only and are
+// written to no file. The restore of an instance (design 13.2 step 6) starts the restored directory this way, so that the target of the recovery never survives in a file. The
+// names and values are the caller's own constants; a value is quoted for the shell that pg_ctl hands the options to.
+func (m *Manager) StartWithOptions(ctx context.Context, id int, options []string) error {
+	var parts []string
+	for _, o := range options {
+		if strings.ContainsAny(o, "\x00\r\n") || !strings.Contains(o, "=") {
+			return invalid("start option %q", trunc(o))
+		}
+		parts = append(parts, "-c '"+strings.ReplaceAll(o, "'", `'\''`)+"'")
+	}
+	return m.Start(context.WithValue(ctx, startOptionsKey{}, strings.Join(parts, " ")), id)
 }
 
 // Stop stops the instance with a fast shutdown and waits. Stopping a stopped

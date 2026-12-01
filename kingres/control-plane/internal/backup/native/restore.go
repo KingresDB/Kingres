@@ -14,6 +14,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/archive"
@@ -178,11 +179,41 @@ func (e *Engine) Restore(ctx context.Context, lin engine.Lineage, ref engine.Bac
 	if !ok {
 		return fail(errors.New("the helper or the data directory is not a plain path: no restore command can be made"))
 	}
+	if o.Instance {
+		return e.finishInstanceRestore(dir, restoreLine, lines, target, o, fail)
+	}
 	conf := append([]string{"restore_command = '" + strings.ReplaceAll(restoreLine, "'", "''") + "'"}, lines...)
+	if target.Timeline != 0 {
+		conf = append(conf, "recovery_target_timeline = '"+strconv.FormatUint(uint64(target.Timeline), 10)+"'")
+	}
 	conf = append(conf, "recovery_target_action = 'pause'", "hot_standby = on", "archive_mode = off", "archive_command = ''", "summarize_wal = off", "archive_timeout = 0")
 	if err := e.writeRecoveryConf(dir, conf, o.Scratch, o.BinDir); err != nil {
 		return fail(err)
 	}
+	if err := os.WriteFile(filepath.Join(dir, "recovery.signal"), nil, 0o600); err != nil {
+		return fail(err)
+	}
+	return nil
+}
+
+// finishInstanceRestore ends a restore whose directory becomes a live instance: the recovery settings go to the caller as start options and to no file.
+func (e *Engine) finishInstanceRestore(dir, restoreLine string, lines []string, target engine.RecoveryTarget, o engine.RestoreOpts, fail func(error) error) error {
+	if o.StartOptions == nil {
+		return fail(errors.New("restore: an instance restore needs a place for the start options"))
+	}
+	if err := os.Remove(filepath.Join(dir, "postgresql.auto.conf")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fail(err)
+	}
+	opts := []string{"restore_command=" + restoreLine}
+	for _, l := range lines {
+		name, val, _ := strings.Cut(l, " = ")
+		opts = append(opts, name+"="+strings.ReplaceAll(strings.Trim(val, "'"), "''", "'"))
+	}
+	if target.Timeline != 0 {
+		opts = append(opts, "recovery_target_timeline="+strconv.FormatUint(uint64(target.Timeline), 10))
+	}
+	opts = append(opts, "recovery_target_action=pause", "hot_standby=on")
+	*o.StartOptions = opts
 	if err := os.WriteFile(filepath.Join(dir, "recovery.signal"), nil, 0o600); err != nil {
 		return fail(err)
 	}
