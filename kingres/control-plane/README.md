@@ -1909,6 +1909,17 @@ also work on a standalone server and while the leader is down.
   and `restartRequired` is "the token of the running postmaster equals the saved one". Every way of restarting
   (`restartThisServerInstance`, stop and start, an operator, a reboot) ends it, kingresd's own restart does not, and no
   code path that restarts the instance needs a hook.
+* **The memory profile (phase 20, contract 0.40.0, a placeholder number; `internal/localsettings/memory.go`).** `memoryQuota` also
+  takes `profile` (`balanced`, `cache`, `analytic`, `custom`) and, for `custom`, `custom` (the ratios; 400 with the field for a missing,
+  unknown or out-of-range ratio). A request with a profile needs the switch `profiles` of Warm-up (409 `warmup_disabled`), reads the
+  bounds of the memory calculator from the system database (503 when it cannot, never a default), is refused by the calculator (409
+  `memory_ceiling_exceeded`, `memory_overcommitted`), and is **staged whole**, its quota included, for every instance of the server
+  (`Manager.Stage`: a record beside the managed settings, no configuration file, no reload). The answer keeps the values in force in
+  `memoryQuota` and shows the waiting change and its settings now and after in `memoryStaged`; `restartRequired` is true while a record
+  waits, and the restart an administrator starts takes it up (a start that fails with the values is rolled back). A quota alone on a
+  server whose profile is not `balanced` is staged the same way and is not behind the switch; on a server the phase has not touched it is
+  written as above. 409 `memory_shares_present` while the instances have shares (the advice of the Warm-up page divided the memory) and 409
+  `memory_change_staged` while another change waits. `kingres-cli this-server memory-set` does it.
 
 ## Fix round for the second review (contract 0.6.0)
 
