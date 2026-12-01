@@ -18,3 +18,17 @@ type StorageReportRequest struct {
 type StorageReport struct {
 	Instances []InstanceStorage `json:"instances"`
 }
+
+// CloneRequest is the body of cloneDatabase (design 10.1 and 10.3); Source is the database of the path.
+type CloneRequest struct {
+	Source                   string `json:"-"`
+	Name                     string `json:"name"`
+	Mode                     string `json:"mode"`
+	Owner                    string `json:"owner,omitempty"`
+	CopyGrants               *bool  `json:"copyGrants,omitempty"`
+	CopySettings             *bool  `json:"copySettings,omitempty"`
+	ConnectionLimit          *int   `json:"connectionLimit,omitempty"`
+	Strategy                 string `json:"strategy,omitempty"`
+	AcknowledgeClosure       bool   `json:"acknowledgeClosure"`
+	ExpectedClosedSecondsMax int    `json:"expectedClosedSecondsMax"`
+}

@@ -1714,6 +1714,37 @@ paths:
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
 
 
+  /databases/{databaseName}/clone:
+    parameters:
+      - $ref: '#/components/parameters/DatabaseName'
+    post:
+      operationId: cloneDatabase
+      summary: Clone a database (with its data)
+      description: |
+        Added in 0.43.0 (phase 23). Makes a new database that is a copy of this one, by copying the files of the database on every group (`CREATE DATABASE ... TEMPLATE`). **The source is closed to every client on every server while the files are copied**: an ordinary role is refused with "too many connections" and the open sessions are ended. The closed time is shown by `getDatabaseClonePlan`; the request must confirm it with `acknowledgeClosure: true` and `expectedClosedSecondsMax` (the number of the plan). A plan that is now more than twice that number is refused with 409 `plan_changed`.
+        Starts the task `database.clone` (subject type `database`, id the new name). The clone gets a new cluster secret, its policies of time partitioning are switched off, and what a clone carries and leaves out is listed by the plan. A database with the ledger extension is refused (409 `ledger_in_use`).
+        403 `clone_snapshot_disabled` while `clone.enabled` is off; 403 `forbidden` when the signed-in role could not make the copy itself (it must be a superuser, or be able to act as the owner of the source and have `CREATEDB`). 404 when the source does not exist. 409 `already_exists`, `operation_in_progress`, `source_busy`, `database_closed`, and the refusals of the plan (`insufficient_disk`, `servers_mixed_versions`, `shared_blocks_required`, `in_doubt_transactions`, `ledger_in_use`, `standby_replay_too_long`, `tablespace_in_use`). Only `mode: data` is accepted in this revision. Needs `kingres_admin`.
+      tags: [Databases]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CloneDatabaseRequest' }
+            examples:
+              data: { value: { name: shop_test, mode: data, acknowledgeClosure: true, expectedClosedSecondsMax: 40 } }
+      responses:
+        '202': { $ref: '#/components/responses/AcceptedTask' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+
+
   /databases/{databaseName}/approximate-aggregates:
     parameters:
       - $ref: '#/components/parameters/DatabaseName'
@@ -9511,10 +9542,20 @@ components:
         `off` no ledger; `optIn` tables choose ledger individually; `appendOnly` or `updatable` make every
         new table a ledger table of that type.
       enum: [off, optIn, appendOnly, updatable]
+    DatabaseClosure:
+      type: object
+      description: "Present on a database that a task has closed (phase 23, 0.43.0): the task that closed it, why, how far it has come and when it must end. The database is open again when the task ends; `reopenDatabase` puts it back when a task left it closed."
+      required: [taskId, reason, stage, closedAt, deadlineAt]
+      properties:
+        taskId: { type: integer, format: int64 }
+        reason: { type: string, description: "clone, snapshot or revert." }
+        stage: { type: string, description: "door, quiet, copying, copied or opening." }
+        closedAt: { type: string, format: date-time }
+        deadlineAt: { type: string, format: date-time }
     DatabaseStatus:
       type: string
-      description: Lifecycle status of a database.
-      enum: [creating, ready, dropping, failed]
+      description: "Lifecycle status of a database. `closed` (0.43.0) is a database that a clone or a snapshot is copying: it refuses ordinary roles until the task ends (see `closure`)."
+      enum: [creating, ready, dropping, failed, closed]
     DatabaseGeneral:
       type: object
       description: General settings as read back. Per-database settings the backend cannot determine yet are null ("not available").
@@ -9741,6 +9782,8 @@ components:
           x-immutable: true
         status:
           $ref: '#/components/schemas/DatabaseStatus'
+        closure:
+          $ref: '#/components/schemas/DatabaseClosure'
         general:
           $ref: '#/components/schemas/DatabaseGeneral'
         sharding:
@@ -11910,6 +11953,7 @@ components:
         - preload.update
         - preload.check
         - database.reopen
+        - database.clone
     TaskStep:
       type: object
       description: One step of a task.
@@ -13255,6 +13299,22 @@ components:
         - planPreloadLibraries
         - updateCloneSnapshotSettings
         - reopenDatabase
+        - cloneDatabase
+    CloneDatabaseRequest:
+      type: object
+      description: The request of `cloneDatabase` (phase 23). Closed.
+      additionalProperties: false
+      required: [name, acknowledgeClosure, expectedClosedSecondsMax]
+      properties:
+        name: { type: string, description: "The name of the new database. It must not start with `kingres_import_`, `kingres_clone_`, `kingres_snap_` or `kingres_transfer_`." }
+        mode: { type: string, enum: [data], default: data, description: "Only `data` in this revision." }
+        owner: { type: string, description: "The owner of the clone (default the signed-in role). It must exist, and the signed-in role must be able to act as it." }
+        copyGrants: { type: boolean, default: true, description: "Copy the grants on the database to the roles that exist." }
+        copySettings: { type: boolean, default: true, description: "Copy the settings of the database and of the roles in it." }
+        connectionLimit: { type: integer, minimum: -1, description: "The connection limit of the clone (default the source's)." }
+        strategy: { type: string, enum: [auto, fileCopy, walLog], default: auto }
+        acknowledgeClosure: { type: boolean, description: "Must be true; the administrator confirms that the source is closed while it is copied." }
+        expectedClosedSecondsMax: { type: integer, minimum: 0, description: "The `closure.estimatedSeconds` of the plan the administrator saw, rounded up." }
     CloneSnapshotSettings:
       type: object
       description: |
@@ -15961,7 +16021,7 @@ components:
     AlertKind:
       type: string
       description: |
-        Alert type. Clients must tolerate kinds they do not know. Added in 0.35.0: `extensionDiffers` (an installed extension is not the same on every server: another version or schema, a server without it, or a bundled file that does not match the registry; subject `databaseName` and `aspect` the extension; `warning`), `extensionUnmanaged` (an extension that the registry does not list is installed in a database; same subject; `warning`) and `preloadDiffers` (the configured preload list of a server differs from the first server's; subject `serverId`; `warning`). The manager leader reads every server and raises or clears them; a server that cannot be read leaves them as they are. Added in 0.30.0: `extensionSkipped` (an extension of a database was not installed on a server because a role of the tenant made a schema of the extension its own, so its owner there differs from the owner on the leader; the operation that found it, adding a server among them, went on without that extension; `kingresd` raises it when it applies the database to the server, and clears it when a later apply of that extension on that server succeeds or when the database is dropped; the message names the extension, the schema and the two owners; one alert for each skipped extension; subject `server` and `database`, and `aspect` is `extension:<name>`; `warning`). Added in 0.24.0: `extensionSchemaUntrusted` (the schema of a KingresDB extension in a database is not owned by a superuser, or an object in it is not a member of an extension, or a role that is not a superuser can create objects in it, so the service role does not read or call anything in it; the monitor raises it for the database and the readings of that database that depend on the extension are not available; subject `server` and `database`; `critical`). Added in 0.19.0: `transferStagingLow` (the reservations of the staged files of the data transfer hold 90 percent of `dataTransfer.stagingQuotaBytes`, `critical` at 98 percent; subject `server`; raised by the server that holds the files, the manager leader). Added in 0.15.0: `rebalanceFailed` (the last automatic rebalance failed and the mode is suspended until an operator starts a rebalance; subject `cluster`; `warning`). Added in 0.13.0: `certificateAuthorityUnavailable` (the map group was failed over and the new manager leader holds no key of the certificate authority, so no certificate can be issued, renewed or revoked until the operator restores `pki/ca.key` and `pki/revoked.json` from the backup of the old leader; subject `cluster`; `critical`). Added in 0.36.0 (phase 18): `ledgerPublicationAltered` (the scheduled audit found that a published log is not what its checkpoint, its signature or the database's own chain says; `critical`) and `ledgerPublicationUnreadable` (the audit could not read the publication, the key set or a shard group; `warning`, `critical` after three audits in a row); `ledgerPublicationBehind` is raised by the same audit from 0.36.0 (subjects `database:<name>|group:<n>`, and `database:<name>` for the aggregate). Added in 0.11.0 (ledger phase 7; subjects at `AlertSubject`): `ledgerNotAnchored` (a database has ledger tables and no anchor target is enabled; `info`, `warning` when the setting `anchor.required` is on), `ledgerAnchorBehind` (`warning`, `critical`), `ledgerAnchorFailed` (an anchor record is `failed` or `expired`; `critical`), `ledgerAnchorConflict` (the store holds a different object under the name of an anchor; `critical`), `ledgerChainDiverged` (a chain no longer extends its published log; `critical`), `ledgerGroupUnread` (a shard group's chain could not be read; `warning`, `critical`), `ledgerPublicationBehind` (the newest signed checkpoint of a chain is older than five publication intervals while its head advanced; `warning`), `ledgerSignerUnavailable` (no checkpoint could be signed for two rounds, or the key set is damaged, or the key file is missing on the leader; `critical`) and `ledgerDigestOverdue` (no digest within twice `digestIntervalSeconds`; `warning`). Added in 0.8.0: `clockDifference` (a server's clock differs from the manager leader's by more than `ClusterSettings.clock.maxDifferenceMs`, less the uncertainty of the measurement; `warning`, `critical` at ten times the threshold; `kingresd` does not set the system clock, run NTP or chrony). Added in 0.7.0: `leaseLost` (the `kingresd` that
+        Alert type. Clients must tolerate kinds they do not know. Added in 0.43.0 (phase 23): `databaseClosedStale` (a database that a clone or a snapshot closed and that no task is putting back: a closure whose task ended, or a closure stamp with no record; subject `database:<name>`; `warning`; the manager leader scans at its start and raises or clears it; `reopenDatabase` puts the database back). Added in 0.35.0: `extensionDiffers` (an installed extension is not the same on every server: another version or schema, a server without it, or a bundled file that does not match the registry; subject `databaseName` and `aspect` the extension; `warning`), `extensionUnmanaged` (an extension that the registry does not list is installed in a database; same subject; `warning`) and `preloadDiffers` (the configured preload list of a server differs from the first server's; subject `serverId`; `warning`). The manager leader reads every server and raises or clears them; a server that cannot be read leaves them as they are. Added in 0.30.0: `extensionSkipped` (an extension of a database was not installed on a server because a role of the tenant made a schema of the extension its own, so its owner there differs from the owner on the leader; the operation that found it, adding a server among them, went on without that extension; `kingresd` raises it when it applies the database to the server, and clears it when a later apply of that extension on that server succeeds or when the database is dropped; the message names the extension, the schema and the two owners; one alert for each skipped extension; subject `server` and `database`, and `aspect` is `extension:<name>`; `warning`). Added in 0.24.0: `extensionSchemaUntrusted` (the schema of a KingresDB extension in a database is not owned by a superuser, or an object in it is not a member of an extension, or a role that is not a superuser can create objects in it, so the service role does not read or call anything in it; the monitor raises it for the database and the readings of that database that depend on the extension are not available; subject `server` and `database`; `critical`). Added in 0.19.0: `transferStagingLow` (the reservations of the staged files of the data transfer hold 90 percent of `dataTransfer.stagingQuotaBytes`, `critical` at 98 percent; subject `server`; raised by the server that holds the files, the manager leader). Added in 0.15.0: `rebalanceFailed` (the last automatic rebalance failed and the mode is suspended until an operator starts a rebalance; subject `cluster`; `warning`). Added in 0.13.0: `certificateAuthorityUnavailable` (the map group was failed over and the new manager leader holds no key of the certificate authority, so no certificate can be issued, renewed or revoked until the operator restores `pki/ca.key` and `pki/revoked.json` from the backup of the old leader; subject `cluster`; `critical`). Added in 0.36.0 (phase 18): `ledgerPublicationAltered` (the scheduled audit found that a published log is not what its checkpoint, its signature or the database's own chain says; `critical`) and `ledgerPublicationUnreadable` (the audit could not read the publication, the key set or a shard group; `warning`, `critical` after three audits in a row); `ledgerPublicationBehind` is raised by the same audit from 0.36.0 (subjects `database:<name>|group:<n>`, and `database:<name>` for the aggregate). Added in 0.11.0 (ledger phase 7; subjects at `AlertSubject`): `ledgerNotAnchored` (a database has ledger tables and no anchor target is enabled; `info`, `warning` when the setting `anchor.required` is on), `ledgerAnchorBehind` (`warning`, `critical`), `ledgerAnchorFailed` (an anchor record is `failed` or `expired`; `critical`), `ledgerAnchorConflict` (the store holds a different object under the name of an anchor; `critical`), `ledgerChainDiverged` (a chain no longer extends its published log; `critical`), `ledgerGroupUnread` (a shard group's chain could not be read; `warning`, `critical`), `ledgerPublicationBehind` (the newest signed checkpoint of a chain is older than five publication intervals while its head advanced; `warning`), `ledgerSignerUnavailable` (no checkpoint could be signed for two rounds, or the key set is damaged, or the key file is missing on the leader; `critical`) and `ledgerDigestOverdue` (no digest within twice `digestIntervalSeconds`; `warning`). Added in 0.8.0: `clockDifference` (a server's clock differs from the manager leader's by more than `ClusterSettings.clock.maxDifferenceMs`, less the uncertainty of the measurement; `warning`, `critical` at ten times the threshold; `kingresd` does not set the system clock, run NTP or chrony). Added in 0.7.0: `leaseLost` (the `kingresd` that
         runs the primary of a shard group could not renew the group's lease in time; for a group with a standby the
         instance was stopped (fenced), for a group without one it keeps running and this alert is the only effect;
         `critical`), `groupWithoutSynchronousStandby` (the group's standby has been unreachable for longer than the
@@ -16024,6 +16084,7 @@ components:
         - extensionDiffers
         - extensionUnmanaged
         - preloadDiffers
+        - databaseClosedStale
     Alert:
       type: object
       description: An alert.

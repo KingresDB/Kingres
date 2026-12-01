@@ -7,6 +7,31 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-01 (branch p23-impl): phase 23, step 7: clone with data (`database.clone`, `cloneDatabase`)
+
+Not landed (the branch waits for the release gate and for phase 22). Build-order step 7 of design section 27 is built except what "Still open" lists; the cluster tests T5, T8, T9, T6, T7, T15 and the real peer `/clone/step` call are owed.
+
+### What was done
+
+- **`/clone/step` kinds** `copy`, `cancelcopy`, `drop-private`, `rename`, `catalog` (read only) and `props`, each fenced by kind (`clonesnap.ReadOnlyStep`); the table of the fence test names every kind and its decision, so a kind that is made read only by mistake fails it. Server side in `internal/ops/clonesnap_step_private.go`; every name is validated, the protected databases are refused, and a database is acted on only when it carries the marker of its own name and the service role owns it. Choice 29.
+- **The refactor of choice 15** (choice 30): `renameTakeOn`, `renameBackOn`, `openOn`, `finishOn` and `rollbackPreparedVia` (the import's local layer, now taking the connection of any instance) and `rollForwardLoop` (the import's `importRollForward` is a wrapper). The import's own tests are unchanged.
+- **`database.clone`** (`internal/ops/clonesnap_clone.go`): the twelve steps of 10.2, `closureSteps` for 3 to 7; the strategy per primary instance in the input; the facts per group in `db_clone.strategy`; N1 and N2 (step 8); N4, N6, N7, N9, N10 and N11 (step 9); the registry row and the `config_value` rows (N5), the rename on every group and the catalog check again (step 10); the commit mark `clone-committed:<private>`, the opening on every group and the roll forward (step 11); `OnFail` reopens the source, puts the names back, drops the private copies by marker and removes the row. Choices 31 to 33.
+- **`cloneDatabase`** (contract 0.43.0 placeholder; the hard counts moved together to 204 operations and 163 paths): `POST /databases/{databaseName}/clone`, `CloneDatabaseRequest`, the task kind `database.clone`, the audit action `cloneDatabase`; handler, `ops.CloneDatabase` (10.1 in order), kingres-cli `database clone`, the mock and the form of the Clone tab. Choice 34.
+- **The closure in the database schema** (`Database.closure`, the status `closed`, the banner of the database page, the mock) and **the alert `databaseClosedStale`** with the scan at the start of a leader (the scheduler job `closure-scan`). Choice 35.
+
+### Still open
+
+- Structure-only clone (build step 10) and clone from a snapshot (build step 11): the request answers 400 for `mode: structure`.
+- Cluster tests owed: T5, T8, T9, T6, T7, T15, the real peer call of `/clone/step` over certificates, the update of `kingres_shard` 0.10 to 0.11 on a multi-node cluster, T31.
+- Phase 20's additions (`giveWayKinds`, `ActiveFor`, `preloadHazardKinds` list `database.clone` and the other kinds of the phase) wait for the merge of phase 20.
+- The audit event of a finished clone: the step "Finish" only sets the detail.
+- Steps 8 to 16 of the build order.
+
+### Core patches
+
+None.
+
+---
 ## 2026-12-01 (branch p23-impl): phase 23, step 6: the closure engine, `POST /clone/step`, `database.reopen` and `reopenDatabase`
 
 Not landed (the branch waits for the release gate and for phase 22). Build-order step 6 of design section 27 is complete except the alert `databaseClosedStale` (open, below); the cluster tests T3, T4, T6, T7, T27 and T29 are owed.

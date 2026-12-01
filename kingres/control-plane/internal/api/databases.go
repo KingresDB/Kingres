@@ -84,8 +84,10 @@ type DatabaseLedgerSummary struct {
 type Database struct {
 	// Name is the database name.
 	Name string `json:"name"`
-	// Status is creating, ready, dropping or failed.
+	// Status is creating, ready, dropping, failed or closed (a clone or a snapshot is copying it).
 	Status string `json:"status"`
+	// Closure is set while a task has the database closed (contract 0.43.0).
+	Closure *DatabaseClosure `json:"closure,omitempty"`
 	// General are the general settings.
 	General DatabaseGeneral `json:"general"`
 	// Sharding are the sharding settings.
@@ -334,4 +336,13 @@ type DatabaseCreateOptions struct {
 	ShardingModeDefault string   `json:"shardingModeDefault,omitempty"`
 	// LedgerDigestIntervalSeconds is the ledger digest interval range.
 	LedgerDigestIntervalSeconds IntegerRange `json:"ledgerDigestIntervalSeconds"`
+}
+
+// DatabaseClosure is what a task that has closed a database says of it (contract 0.43.0, phase 23).
+type DatabaseClosure struct {
+	TaskID     int64  `json:"taskId"`
+	Reason     string `json:"reason"`
+	Stage      string `json:"stage"`
+	ClosedAt   Time   `json:"closedAt"`
+	DeadlineAt Time   `json:"deadlineAt"`
 }

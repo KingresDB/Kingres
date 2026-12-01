@@ -946,6 +946,23 @@ function newDatabase(s: MockState, b: S['DatabaseCreateRequest']): Database {
 
 /** Database as the API returns it: health and ledger summary are derived from the live state. */
 function databaseView(s: MockState, name: string): Database {
+  const v = databaseViewBase(s, name)
+  if (!(s.closedDatabases ?? []).includes(name)) return v
+  const now = Date.now()
+  return {
+    ...v,
+    status: 'closed',
+    closure: {
+      taskId: 1,
+      reason: 'clone',
+      stage: 'copying',
+      closedAt: new Date(now - 60_000).toISOString(),
+      deadlineAt: new Date(now + 1_740_000).toISOString(),
+    },
+  }
+}
+
+function databaseViewBase(s: MockState, name: string): Database {
   const rec = db(s, name)
   const counts = [...rec.buckets.values()].flat()
   let under = 0

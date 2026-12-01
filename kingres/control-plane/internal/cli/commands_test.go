@@ -140,6 +140,7 @@ func TestBodiesAndQueries(t *testing.T) {
 		{"clone-snapshot settings set", []string{"settings", "clone-snapshot", "set", "--clone", "--clone-quiet-seconds", "90", "--table-snapshots=false"}, "/api/v1/settings/clone-snapshot", `{"clone":{"enabled":true,"quietSeconds":90},"tableSnapshots":{"enabled":false}}`, ""},
 		{"database clone plan", []string{"database", "clone", "plan", "sales", "--mode", "structure", "--strategy", "walLog"}, "/api/v1/databases/sales/clone-plan?mode=structure&strategy=walLog", "", ""},
 		{"database reopen", []string{"database", "reopen", "sales"}, "/api/v1/databases/sales/reopen", "", ""},
+		{"database clone", []string{"database", "clone", "sales", "sales_test", "--acknowledge-closure", "--expected-closed-seconds", "40", "--copy-grants=false"}, "/api/v1/databases/sales/clone", `{"name":"sales_test","acknowledgeClosure":true,"expectedClosedSecondsMax":40,"copyGrants":false}`, ""},
 		{"clone-snapshot settings show", []string{"settings", "clone-snapshot", "show"}, "/api/v1/settings/clone-snapshot", "", ""},
 		{"ledger audit-set", []string{"ledger", "audit-set", "--enabled=false", "--interval-seconds", "600"}, "/api/v1/ledger/publication/audit", `{"enabled":false,"intervalSeconds":600}`, ""},
 		{"ledger check-reports", []string{"ledger", "check-reports", "sales", "--kind", "anchors", "--task", "41"}, "/api/v1/databases/sales/ledger/check-reports?kind=anchors&taskId=41", "", ""},

@@ -111,3 +111,14 @@ func addExtensionAlertJob(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx c
 		return o.CheckExtensionAlerts(ctx, sysAlerts{sys: sys})
 	}})
 }
+
+// addClosureScanJob adds the job that is the startup scan of the closures of a leader (phase 23, 9.1): a closure whose task ended is put back by a task database.reopen, and
+// the alert databaseClosedStale is raised and cleared. It starts at the start of a leader and costs one read of the closure table when no database is closed.
+func addClosureScanJob(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Context, f func(c *pgx.Conn) error) error, every time.Duration) error {
+	if o == nil {
+		return nil
+	}
+	return sched.Add(scheduler.Job{Name: "closure-scan", Every: every, Jitter: 0.1, Run: func(ctx context.Context, _ scheduler.Term) error {
+		return o.CheckClosureAlerts(ctx, sysAlerts{sys: sys})
+	}})
+}

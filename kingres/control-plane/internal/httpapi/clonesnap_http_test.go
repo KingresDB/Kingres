@@ -25,6 +25,10 @@ type fakeCloneSnapshot struct {
 	// reopenArgs are the arguments of the last reopen; reopenFail is what it answers instead of a task.
 	reopenArgs []string
 	reopenFail error
+	// cloneReq is the last request of cloneDatabase and cloneActor its actor; cloneFail is what it answers instead of a task.
+	cloneReq   *clonesnap.CloneRequest
+	cloneActor string
+	cloneFail  error
 }
 
 func (f *fakeCloneSnapshot) CloneSnapshotSettings(context.Context) (clonesnap.Settings, error) {
@@ -236,4 +240,50 @@ func TestReopenDatabaseMatchesTheContractAndTheRoles(t *testing.T) {
 	wantProblem(t, e.do(req{method: "POST", path: "/api/v1/databases/sales/reopen", bearer: admin}), 409, "closure_task_running")
 	fake.reopenFail = problem.New(problem.NotFound, "not closed")
 	wantProblem(t, e.do(req{method: "POST", path: "/api/v1/databases/sales/reopen", bearer: admin}), 404, "not_found")
+}
+
+func (f *fakeCloneSnapshot) CloneDatabase(_ context.Context, req clonesnap.CloneRequest, actor string) (task.Task, error) {
+	f.cloneReq, f.cloneActor = &req, actor
+	if f.cloneFail != nil {
+		return task.Task{}, f.cloneFail
+	}
+	t := fakeTask("database.clone")
+	t.SubjectType, t.SubjectID = "database", req.Name
+	return t, nil
+}
+
+// cloneDatabase: the role admin, a closed body, 202 with the task, the source of the path and the actor reach the service, and its refusals keep their codes.
+func TestCloneDatabaseMatchesTheContractAndTheRoles(t *testing.T) {
+	fake := &fakeCloneSnapshot{cur: clonesnap.Default()}
+	e := newEnv(t, func(d *Deps) { d.CloneSnapshot = fake })
+	e.initialize()
+	admin, ops := e.token(auth.RoleAdmin), e.token(auth.RoleOps)
+	body := `{"name":"sales_test","mode":"data","acknowledgeClosure":true,"expectedClosedSecondsMax":40}`
+	if w := e.do(req{method: "POST", path: "/api/v1/databases/sales/clone", bearer: ops, body: body}); w.Code != 403 {
+		t.Errorf("ops: %d", w.Code)
+	}
+	if w := e.do(req{method: "POST", path: "/api/v1/databases/sales/clone", body: body}); w.Code != 401 {
+		t.Errorf("no sign-in: %d", w.Code)
+	}
+	if fake.cloneReq != nil {
+		t.Fatal("a refused request reached the service")
+	}
+	// A body with a member that is not in the schema is refused before the service is asked.
+	if w := e.do(req{method: "POST", path: "/api/v1/databases/sales/clone", bearer: admin, body: `{"name":"x","mode":"data","acknowledgeClosure":true,"expectedClosedSecondsMax":1,"bogus":1}`}); w.Code != 400 || fake.cloneReq != nil {
+		t.Errorf("an unknown member: %d", w.Code)
+	}
+	w := e.do(req{method: "POST", path: "/api/v1/databases/sales/clone", bearer: admin, body: body})
+	if w.Code != 202 || w.Header().Get("Location") == "" || !strings.Contains(w.Body.String(), "database.clone") {
+		t.Fatalf("cloneDatabase: %d %s", w.Code, w.Body.String())
+	}
+	if r := fake.cloneReq; r == nil || r.Source != "sales" || r.Name != "sales_test" || !r.AcknowledgeClosure || r.ExpectedClosedSecondsMax != 40 || fake.cloneActor == "" {
+		t.Errorf("the request that reached the service: %+v by %q", r, fake.cloneActor)
+	}
+	if !forwardsToLeader(operationOf(t, "cloneDatabase")) {
+		t.Error("cloneDatabase is not run by the leader")
+	}
+	for code, st := range map[problem.Code]int{problem.CloneSnapshotDisabled: 403, problem.PlanChanged: 409, problem.DatabaseClosed: 409, problem.InsufficientDisk: 409, problem.LedgerInUse: 409, problem.NotFound: 404, problem.AlreadyExists: 409} {
+		fake.cloneFail = problem.New(code, "refused")
+		wantProblem(t, e.do(req{method: "POST", path: "/api/v1/databases/sales/clone", bearer: admin, body: body}), st, string(code))
+	}
 }

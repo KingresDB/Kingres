@@ -184,6 +184,7 @@ export const DATABASE_STATUS: Record<Database['status'], StatusMeta> = tolerant(
   creating: { tone: 'info', icon: HALF, label: 'Creating' },
   dropping: { tone: 'info', icon: HALF, label: 'Dropping' },
   failed: { tone: 'danger', icon: BAD, label: 'Failed' },
+  closed: { tone: 'warn', icon: HALF, label: 'Closed for a clone' },
 })
 
 export const LEDGER_STATE: Record<LedgerVerification['state'], StatusMeta> = tolerant({
@@ -269,6 +270,7 @@ export const ALERT_KIND_LABEL: Record<AlertKind, string> = {
   extensionDiffers: 'An extension differs between servers',
   extensionUnmanaged: 'An extension was installed outside KingresDB',
   preloadDiffers: 'The preload list differs between servers',
+  databaseClosedStale: 'A database was left closed by a clone or a snapshot',
 }
 
 /** The label of an alert kind; a kind from a newer server is shown as sent (through SafeName). */
@@ -308,6 +310,7 @@ export const TASK_KIND_LABEL: Record<TaskKind, string> = {
   'archive.validate': 'Validate a database archive',
   'database.import': 'Import a database from an archive',
   'database.reopen': 'Reopen a closed database',
+  'database.clone': 'Clone a database',
   rebalance: 'Rebalance',
   'replication.restorePreferredPrimaries': 'Restore preferred primaries',
   'ledger.verify': 'Verify the ledger',
@@ -471,6 +474,7 @@ export const AUDIT_ACTION_LABEL: Record<AuditAction, string> = {
   updateClusterSettings: 'Change the cluster settings',
   updateCloneSnapshotSettings: 'Change the clone and snapshot settings',
   reopenDatabase: 'Reopen a closed database',
+  cloneDatabase: 'Clone a database',
   generateLedgerDigest: 'Generate a ledger digest',
   startLedgerVerification: 'Start a ledger verification',
   updateLedgerPublicationAudit: 'Change the audit of the ledger publication',

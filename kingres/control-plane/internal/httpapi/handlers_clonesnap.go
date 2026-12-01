@@ -21,6 +21,8 @@ type CloneSnapshotSettings interface {
 	DatabaseClonePlanOf(ctx context.Context, db, mode, from, strategy string) (clonesnap.Plan, error)
 	// ReopenDatabase starts the task database.reopen (always allowed; 404 when the database is not closed, 409 closure_task_running while the closing task is alive).
 	ReopenDatabase(ctx context.Context, db, actor string) (task.Task, error)
+	// CloneDatabase starts the task database.clone after the checks of design 10.1.
+	CloneDatabase(ctx context.Context, req clonesnap.CloneRequest, actor string) (task.Task, error)
 }
 
 func (s *Server) cloneSnapshotHandlers() map[string]handlerFunc {
@@ -29,6 +31,7 @@ func (s *Server) cloneSnapshotHandlers() map[string]handlerFunc {
 		"updateCloneSnapshotSettings": s.updateCloneSnapshotSettings,
 		"getDatabaseClonePlan":        s.getDatabaseClonePlan,
 		"reopenDatabase":              s.reopenDatabase,
+		"cloneDatabase":               s.cloneDatabase,
 	}
 }
 
@@ -113,6 +116,31 @@ func (s *Server) reopenDatabase(c *call, w http.ResponseWriter, r *http.Request)
 	if err != nil {
 		return s.taskProblem(r, err)
 	}
+	s.accepted(w, r, t)
+	return nil
+}
+
+// cloneDatabase starts the clone of a database (design 10.1): the body is closed, the checks and the plan are the service's.
+func (s *Server) cloneDatabase(c *call, w http.ResponseWriter, r *http.Request) error {
+	cs, err := s.needCloneSnapshot()
+	if err != nil {
+		return err
+	}
+	pp := newParams(r)
+	db := pp.pathName("databaseName")
+	if p := pp.err(); p != nil {
+		return p
+	}
+	var req clonesnap.CloneRequest
+	if err := s.body(w, r, &req); err != nil {
+		return err
+	}
+	req.Source = db
+	t, err := cs.CloneDatabase(r.Context(), req, c.session.Username)
+	if err != nil {
+		return s.taskProblem(r, err)
+	}
+	c.addDetails(map[string]any{"taskId": t.ID, "name": req.Name})
 	s.accepted(w, r, t)
 	return nil
 }

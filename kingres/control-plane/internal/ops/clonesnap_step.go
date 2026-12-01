@@ -83,7 +83,11 @@ func (o *Ops) CloneStepLocal(ctx context.Context, req clonesnap.StepRequest) (cl
 	}
 	switch req.Kind {
 	case clonesnap.StepInspect:
-		return inspectDatabase(ctx, c, req.Database)
+		r, err := inspectDatabase(ctx, c, req.Database)
+		if err == nil && r.Exists && req.Params.WithProps {
+			err = readProps(ctx, c, req.Database, &r)
+		}
+		return r, err
 	case clonesnap.StepStamps:
 		return listStamps(ctx, c)
 	case clonesnap.StepDoor:
@@ -94,8 +98,9 @@ func (o *Ops) CloneStepLocal(ctx context.Context, req clonesnap.StepRequest) (cl
 		return o.stepEnd(ctx, c, req)
 	case clonesnap.StepOpen:
 		return o.stepOpen(ctx, c, req)
+	default:
+		return o.stepCloneKinds(ctx, c, req)
 	}
-	return clonesnap.StepResult{}, fmt.Errorf("%w: unknown kind", ErrCloneStep)
 }
 
 // inspectDatabase reads the state of db on the instance of c (a connection to the database postgres): the original connection limit and comment, the sessions, the

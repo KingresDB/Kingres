@@ -36,6 +36,17 @@ const strategyText = (s: string, m: string): string =>
   s === 'walLog' ? 'WAL log' : m === 'clone' ? 'File copy, sharing blocks' : 'File copy'
 const shareText = (s: string): string =>
   s === 'yes' ? 'shares blocks' : s === 'no' ? 'does not share blocks' : 'not known'
+const newName = ref('')
+const acknowledged = ref(false)
+const clone = useMutation({
+  mutationFn: () =>
+    endpoints.cloneDatabase(props.name, {
+      name: newName.value,
+      mode: 'data',
+      acknowledgeClosure: acknowledged.value,
+      expectedClosedSecondsMax: Math.ceil(result.value?.closure.estimatedSeconds ?? 0),
+    }),
+})
 const reopen = useMutation({ mutationFn: () => endpoints.reopenDatabase(props.name) })
 const minutes = (s: number): string =>
   s < 90 ? `${formatNumber(s)} seconds` : `${formatNumber(Math.ceil(s / 60))} minutes`
@@ -154,6 +165,48 @@ const minutes = (s: number): string =>
               </tbody>
             </table>
           </TableWrap>
+          <form
+            v-if="!refused && result.mode === 'data'"
+            class="stack"
+            novalidate
+            data-testid="clone-start"
+            @submit.prevent="clone.mutate()"
+          >
+            <FormField v-slot="slot" label="Name of the new database">
+              <input
+                v-bind="slot"
+                v-model="newName"
+                class="input"
+                autocomplete="off"
+                data-testid="clone-name"
+              />
+            </FormField>
+            <label class="row">
+              <input v-model="acknowledged" type="checkbox" data-testid="clone-ack" />
+              The source is closed to every client on every server for about
+              {{ minutes(result.closure.estimatedSeconds) }} while its files are copied.
+            </label>
+            <div>
+              <GateButton
+                op="cloneDatabase"
+                type="submit"
+                variant="primary"
+                :disabled="clone.isPending.value || !acknowledged || !newName"
+                data-testid="clone-start-button"
+              >
+                Close the database on every server and clone
+              </GateButton>
+            </div>
+            <ProblemNotice v-if="clone.error.value" :error="clone.error.value" />
+            <p
+              v-else-if="clone.data.value"
+              class="notice tone-ok"
+              role="status"
+              data-testid="clone-started"
+            >
+              Task {{ clone.data.value.id }} clones the database.
+            </p>
+          </form>
           <h3>The clone has</h3>
           <ul>
             <li v-for="(c, i) in result.carries" :key="i">{{ c }}</li>

@@ -69,12 +69,32 @@ const (
 	StepEnd = "end"
 	// StepOpen puts the original connection limit and comment back (phase D).
 	StepOpen = "open"
+	// StepCopy makes the private copy of the database on the instance: CREATE DATABASE <private> TEMPLATE <database> with the strategy and the file copy method of the
+	// parameters, and the marker of the private database (phase C, 10.2 step 6).
+	StepCopy = "copy"
+	// StepCancelCopy cancels the statement of a StepCopy that runs for a private name (the watch of 8.4); it changes nothing else.
+	StepCancelCopy = "cancelcopy"
+	// StepDropPrivate drops a private database (its name has a private prefix, it carries its marker and the service role owns it); anything else is refused.
+	StepDropPrivate = "drop-private"
+	// StepRename gives the private database its final name ("take") or puts the private name back ("back"); both only on a database that carries the marker.
+	StepRename = "rename"
+	// StepCatalog reads the nodes of kingres.node of a database (the check against the system database, N2 and N11). Read only.
+	StepCatalog = "catalog"
+	// StepProps applies the properties of 7.2 to a private database (the limit, the comment, the grants, the settings), and, with Open, the owner and CONNECT; with Finish it
+	// removes the marker.
+	StepProps = "props"
+)
+
+// The strategies and file copy methods of StepCopy, and the two directions of StepRename.
+const (
+	RenameTake = "take"
+	RenameBack = "back"
 )
 
 // StepKinds are the kinds of the closure engine; ReadOnlyStep are those that need no fence header (they change nothing).
 var (
-	StepKinds    = []string{StepInspect, StepStamps, StepDoor, StepQuiet, StepEnd, StepOpen}
-	readOnlyStep = map[string]bool{StepInspect: true, StepStamps: true}
+	StepKinds    = []string{StepInspect, StepStamps, StepDoor, StepQuiet, StepEnd, StepOpen, StepCopy, StepCancelCopy, StepDropPrivate, StepRename, StepCatalog, StepProps}
+	readOnlyStep = map[string]bool{StepInspect: true, StepStamps: true, StepCatalog: true}
 )
 
 // ReadOnlyStep says whether a kind changes nothing, so that the internal API accepts it without the fence header of a task run.
@@ -108,6 +128,45 @@ type StepParams struct {
 	Comment   *string `json:"comment,omitempty"`
 	// WaitSeconds bounds the wait of StepQuiet for the extension to resolve its transactions.
 	WaitSeconds int `json:"waitSeconds,omitempty"`
+	// WithProps asks StepInspect to read the properties of 7.2 too (the owner, the grants, the settings).
+	WithProps bool `json:"withProps,omitempty"`
+	// Private is the name of the private database that StepCopy makes and StepCancelCopy cancels. Strategy and Method are those of StepCopy (the Strategy* and Method*
+	// constants; an empty Method leaves file_copy_method as the instance has it).
+	Private  string `json:"private,omitempty"`
+	Strategy string `json:"strategy,omitempty"`
+	Method   string `json:"method,omitempty"`
+	// To and Direction are those of StepRename: the database the call names (Database) is renamed to To.
+	To        string `json:"to,omitempty"`
+	Direction string `json:"direction,omitempty"`
+	// Props are those of StepProps.
+	Props *Props `json:"props,omitempty"`
+}
+
+// Grant is one privilege of the ACL of a database (7.2): a role (empty: PUBLIC) and the privileges it holds.
+type Grant struct {
+	Grantee    string   `json:"grantee"`
+	Privileges []string `json:"privileges"`
+}
+
+// Setting is one row of pg_db_role_setting: a setting of the database (Role empty) or of a role in the database.
+type Setting struct {
+	Role  string `json:"role,omitempty"`
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+// Props are the properties that StepProps puts on a private database. A member that is nil or empty is not touched.
+type Props struct {
+	ConnLimit *int `json:"connLimit,omitempty"`
+	// Comment is the comment on the database: nil leaves it, a pointer to the empty string removes it (the marker stays until Finish).
+	Comment  *string   `json:"comment,omitempty"`
+	Grants   []Grant   `json:"grants,omitempty"`
+	Settings []Setting `json:"settings,omitempty"`
+	// Open gives the database to Owner and lets PUBLIC connect (the opening of 10.2 step 11); Finish removes the marker (the last act). Both only on a database that
+	// carries the marker of its name.
+	Open   bool   `json:"open,omitempty"`
+	Owner  string `json:"owner,omitempty"`
+	Finish bool   `json:"finish,omitempty"`
 }
 
 // Prepared is one prepared transaction of the database.
@@ -146,6 +205,30 @@ type StepResult struct {
 	Resolved int `json:"resolved"`
 	// Stamped lists the databases that StepStamps found.
 	Stamped []StampedDatabase `json:"stamped,omitempty"`
+	// Owner, Grants and Settings are what StepInspect reads of the properties of 7.2; Marked says that the database carries the marker of its own name (a private one).
+	Owner    string    `json:"owner,omitempty"`
+	Grants   []Grant   `json:"grants,omitempty"`
+	Settings []Setting `json:"settings,omitempty"`
+	Marked   bool      `json:"marked,omitempty"`
+	// Nodes are the rows of kingres.node of the database that StepCatalog read; HasCatalog says that it has the table.
+	Nodes      []CatalogNode `json:"nodes,omitempty"`
+	HasCatalog bool          `json:"hasCatalog,omitempty"`
+	// Pid is the backend of the copy that StepCopy ran, and Cancelled the number of backends StepCancelCopy cancelled.
+	Pid       int `json:"pid,omitempty"`
+	Cancelled int `json:"cancelled,omitempty"`
+	// Renamed says that StepRename or StepDropPrivate changed something; false is "it was done already".
+	Renamed bool `json:"renamed,omitempty"`
+}
+
+// CatalogNode is a row of kingres.node as the checks of the catalog read it.
+type CatalogNode struct {
+	ID     int32    `json:"id"`
+	Host   string   `json:"host"`
+	Port   int32    `json:"port"`
+	Role   string   `json:"role"`
+	Active bool     `json:"active"`
+	Should bool     `json:"should"`
+	Weight *float64 `json:"weight,omitempty"`
 }
 
 // StampedDatabase is a database that carries a closure stamp.

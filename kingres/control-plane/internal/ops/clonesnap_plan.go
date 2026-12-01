@@ -68,6 +68,8 @@ type ClonePlanRequest struct {
 	Mode     string
 	From     string
 	Strategy string
+	// skipLimit leaves out the limit of one plan in ten seconds: the request of a clone makes its own plan right after the administrator made one to confirm.
+	skipLimit bool
 }
 
 // DatabaseClonePlan is getDatabaseClonePlan, made by the leader: the settings, the rate limit, the storage report of every server and the plan.
@@ -113,7 +115,7 @@ func (o *Ops) DatabaseClonePlan(ctx context.Context, req ClonePlanRequest) (clon
 		// The snapshots of a database are made by a later step of the phase; until then no id names one.
 		return clonesnap.Plan{}, problem.New(problem.NotFound, "The snapshot does not exist.")
 	}
-	if ok, wait := o.planLimit.allow(req.Database, time.Now()); !ok {
+	if ok, wait := o.planLimit.allow(req.Database, time.Now()); !req.skipLimit && !ok {
 		secs := int(wait/time.Second) + 1
 		return clonesnap.Plan{}, problem.New(problem.RateLimited, fmt.Sprintf("The plan of this database was asked for less than %d seconds ago; the probe writes files on every server.", int(ClonePlanInterval/time.Second))).WithRetryAfter(secs)
 	}

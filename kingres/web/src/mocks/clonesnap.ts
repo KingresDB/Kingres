@@ -265,6 +265,7 @@ export function cloneSnapshotHandlers(): Partial<Record<OperationId, Handler>> {
     getCloneSnapshotSettings: (c) => ok(cloneSnapshotOf(c.s)),
     updateCloneSnapshotSettings: (c) => ok(update(c)),
     getDatabaseClonePlan: (c) => ok(clonePlan(c)),
+    cloneDatabase: (c) => cloneDatabase(c),
     reopenDatabase: (c) => {
       const name = c.params.databaseName ?? ''
       const closed = c.s.closedDatabases ?? []
@@ -284,3 +285,59 @@ export function cloneSnapshotHandlers(): Partial<Record<OperationId, Handler>> {
 }
 
 export type { Update as CloneSnapshotSettingsUpdate }
+
+// cloneDatabase (phase 23, 10.1): the part is on, the source exists, the new name is free and is a name a client may choose, the closure is acknowledged and the number of the
+// plan is given; the task has the twelve steps of 10.2 and, when it ends, the new database is a copy of the source's record.
+function cloneDatabase(c: Ctx): ReturnType<typeof accepted> {
+  const settings = cloneSnapshotOf(c.s)
+  if (!settings.clone.enabled)
+    throw problem('clone_snapshot_disabled', 'Clone is turned off (Settings, Clone and snapshots).')
+  const src = c.params.databaseName ?? ''
+  const rec = c.s.databases.find((d) => d.info.name === src)
+  if (!rec) throw problem('not_found', `Database "${src}" does not exist.`)
+  const b = (c.body ?? {}) as S['CloneDatabaseRequest']
+  const bad: { field: string; message: string; code: string }[] = []
+  if (
+    !/^[a-z_][a-z0-9_]{0,62}$/.test(b.name ?? '') ||
+    /^kingres_(import|clone|snap|transfer)_/.test(b.name ?? '')
+  )
+    bad.push({ field: '/name', message: 'not a name a client may choose', code: 'invalid' })
+  if (b.mode !== undefined && b.mode !== 'data')
+    bad.push({ field: '/mode', message: 'only data is accepted', code: 'invalid' })
+  if (b.acknowledgeClosure !== true)
+    bad.push({ field: '/acknowledgeClosure', message: 'must be true', code: 'required' })
+  if (bad.length) throw validationFailed(bad)
+  if (c.s.databases.some((d) => d.info.name === b.name))
+    throw problem('already_exists', `Database "${b.name}" already exists.`)
+  if ((c.s.closedDatabases ?? []).includes(src))
+    throw problem('database_closed', 'The database is closed by another task.')
+  return accepted(
+    createTask(c.s, {
+      kind: 'database.clone',
+      subject: { type: 'database', id: b.name },
+      steps: [
+        'Check the request',
+        'Plan the copy',
+        'Record the closure',
+        'Close the door',
+        'Wait for quiet',
+        'Copy the database',
+        'Open the source',
+        'Check the copies',
+        'Make the copy new',
+        'Take the final name and check again',
+        'Open the database',
+        'Finish',
+      ],
+      apply: () => {
+        c.s.databases.push({
+          ...rec,
+          info: { ...rec.info, name: b.name },
+          tables: [],
+          colocations: [],
+          buckets: new Map(),
+        })
+      },
+    }),
+  )
+}

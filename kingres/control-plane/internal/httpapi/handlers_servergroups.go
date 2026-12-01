@@ -335,6 +335,9 @@ func (s *Server) completeDatabases(c *call, r *http.Request, op string, params m
 			dbs[i].Ledger = l.Ledger
 		}
 		dbs[i].CreatedBy, dbs[i].CreatedAt = l.CreatedBy, l.CreatedAt
+		if l.Closure != nil && dbs[i].Closure == nil {
+			dbs[i].Closure, dbs[i].Status = l.Closure, l.Status
+		}
 	}
 }
 

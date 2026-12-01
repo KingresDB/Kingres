@@ -40,6 +40,16 @@ func TestCloneStepIsFencedPerKind(t *testing.T) {
 		_ = jsonDecode(resp, &out)
 		return resp.StatusCode, out.Error
 	}
+	// The decision is per kind and written out here, so that a kind that is made read only by mistake fails this test and not only the loop below (which asks the same function).
+	wantReadOnly := map[string]bool{"inspect": true, "stamps": true, "catalog": true, "door": false, "quiet": false, "end": false, "open": false, "copy": false, "cancelcopy": false, "drop-private": false, "rename": false, "props": false}
+	if len(wantReadOnly) != len(clonesnap.StepKinds) {
+		t.Fatalf("the table names %d kinds and the call has %d: a new kind needs a decision here", len(wantReadOnly), len(clonesnap.StepKinds))
+	}
+	for _, kind := range clonesnap.StepKinds {
+		if ro, ok := wantReadOnly[kind]; !ok || ro != clonesnap.ReadOnlyStep(kind) {
+			t.Errorf("kind %s: read only is %v, the table says %v", kind, clonesnap.ReadOnlyStep(kind), ro)
+		}
+	}
 	for _, kind := range clonesnap.StepKinds {
 		body := `{"kind":"` + kind + `","instance":1,"database":"shop","params":{}}`
 		st, code := post(lc, body, "")

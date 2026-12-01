@@ -151,6 +151,12 @@ function storageBlocked(t: Table): string {
         aria-labelledby="tab-overview"
         class="stack-lg"
       >
+        <p v-if="db.closure" class="notice tone-warn" role="status" data-testid="closure-banner">
+          Closed for a {{ db.closure.reason }} (task {{ db.closure.taskId }}) since
+          {{ formatDateTime(db.closure.closedAt) }}, until
+          {{ formatDateTime(db.closure.deadlineAt) }} at most. Every ordinary role is refused until
+          the task ends.
+        </p>
         <section class="grid-2" aria-label="Settings">
           <div class="card stack">
             <h2>General</h2>

@@ -15,7 +15,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clonesnap"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/partsched"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/peerclient"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
@@ -977,4 +979,81 @@ func (o *Ops) ScanClosures(ctx context.Context) (ClosureScan, error) {
 	sort.Strings(out.Stale)
 	sort.Strings(out.Reopened)
 	return out, nil
+}
+
+// AlertDatabaseClosedStale is the alert of a database that a closure left closed and that no task is putting back (phase 23, 9.1).
+const AlertDatabaseClosedStale = "databaseClosedStale"
+
+// CheckClosureAlerts is the startup scan of a leader (ScanClosures) followed by the alert: databaseClosedStale (warning, subject database:<name>) for each database that carries
+// a stamp and has no record, and for each record whose task ended (the reopen task that the scan started clears it when it succeeds). It clears the alerts of databases that
+// are open. It costs one read of the closure table when there is nothing to do.
+func (o *Ops) CheckClosureAlerts(ctx context.Context, sink partsched.Alerts) error {
+	scan, err := o.ScanClosures(ctx)
+	if err != nil {
+		return fmt.Errorf("the scan of the closures: %w", err)
+	}
+	want := map[string]string{}
+	for _, n := range scan.Stale {
+		want[n] = "The database carries a closure stamp and no record: it was closed by a task whose record is lost. Reopen it (reopenDatabase)."
+	}
+	recs, err := o.listClosures(ctx)
+	if err != nil {
+		return err
+	}
+	for _, r := range recs {
+		active, err := o.taskIsActive(ctx, r.Task)
+		if err != nil {
+			return err
+		}
+		if !active {
+			want[r.Database] = fmt.Sprintf("The database is closed and task %d, which closed it, has ended. A task database.reopen puts it back; reopenDatabase does the same on request.", r.Task)
+		}
+	}
+	open, err := sink.Open(ctx, []string{AlertDatabaseClosedStale})
+	if err != nil {
+		return err
+	}
+	var first error
+	names := make([]string, 0, len(want))
+	for n := range want {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		if err := sink.Raise(ctx, AlertDatabaseClosedStale, "warning", "database:"+api.SubjectEscape(n), want[n]); err != nil && first == nil {
+			first = err
+		}
+	}
+	for _, a := range open {
+		name := api.SubjectUnescape(strings.TrimPrefix(a.Subject, "database:"))
+		if _, ok := want[name]; ok {
+			continue
+		}
+		if err := sink.Clear(ctx, a.Kind, a.Subject); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
+}
+
+// AnnotateClosures sets the closure and the status closed on the databases that a task has closed (design 17.1). A server that is not the leader reads an empty table
+// and the HTTP layer takes the leader's answer for these members.
+func (o *Ops) AnnotateClosures(ctx context.Context, dbs []api.Database) {
+	if len(dbs) == 0 || o.Service == nil {
+		return
+	}
+	recs, err := o.listClosures(ctx)
+	if err != nil || len(recs) == 0 {
+		return
+	}
+	by := map[string]closureRecord{}
+	for _, r := range recs {
+		by[r.Database] = r
+	}
+	for i := range dbs {
+		if r, ok := by[dbs[i].Name]; ok {
+			dbs[i].Status = "closed"
+			dbs[i].Closure = &api.DatabaseClosure{TaskID: r.Task, Reason: r.Reason, Stage: r.Stage, ClosedAt: api.Time(r.ClosedAt), DeadlineAt: api.Time(r.DeadlineAt)}
+		}
+	}
 }
