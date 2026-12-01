@@ -21,9 +21,10 @@ type Conn interface {
 
 // InstanceRef is one instance of this server.
 type InstanceRef struct {
-	ID   int
-	Port int
-	Role string // primary or standby
+	ID    int
+	Port  int
+	Role  string // primary or standby
+	Group int    // the shard group the instance serves (0: the map group)
 }
 
 // Instances is what the server needs from the cluster service: the instances of this server and a session to one of them with the startup

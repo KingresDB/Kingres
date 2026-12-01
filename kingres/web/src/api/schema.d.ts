@@ -5329,6 +5329,10 @@ export interface components {
             blockers?: components["schemas"]["TableBlocker"][];
             /** @description Added in 0.19.0, optional. Further reasons in the shape of `blockers`. From 0.29.0: for `export_not_readable` one entry per object the role cannot read (at most 20; `code` is `no_privilege` or `no_usage`, `object` the name), and for `archive_incompatible` the reasons the archive does not fit. From 0.35.0 also the objects behind a refusal of extension management (extension_has_dependents, feature_locked, server_requirement_missing and the other codes that name objects). */
             reasons?: components["schemas"]["TableBlocker"][];
+            /** @description Added in 0.40.0 (placeholder number, phase 20). For `warm_budget_exceeded`: the figures of every instance, not only of the ones that fail, the worst first: `serverId`, `instanceId`, `role`, `sharedBuffersBytes`, `budgetBytes`, `demandBytes`, `withPolicyBytes` and `overByBytes` (null when the instance fits). */
+            instances?: {
+                [key: string]: unknown;
+            }[];
             /** @description Added in 0.12.0, optional. The whole plan of the request (the same body as `dryRun` answers), present only when `code` is `failover_needs_decision`: the console shows the groups, the candidates and the verdict without asking again. */
             plan?: components["schemas"]["FailoverPlan"];
             /** @description Added in 0.9.0, optional. Servers that can be opened instead; set for `leader_unavailable`: the manager leader first when this server knows it, then the other servers of the cluster as this server knows them. Empty or absent when it knows none. */

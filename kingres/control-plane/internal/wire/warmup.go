@@ -54,6 +54,8 @@ type WarmPolicyState struct {
 	RootOID       uint32 `json:"rootOid,omitempty"`
 	DatabaseOID   uint32 `json:"databaseOid,omitempty"`
 	RootSignature string `json:"rootSignature,omitempty"`
+	// RootKind is the relkind of the root (r or p).
+	RootKind string `json:"rootKind,omitempty"`
 	// ResidentBytes is read from the buffers (R5); null when it was not read, never an estimate.
 	ResidentBytes *int64 `json:"residentBytes"`
 }
@@ -78,7 +80,9 @@ type WarmInstanceInspect struct {
 	InstanceID int    `json:"instanceId"`
 	Port       int    `json:"port"`
 	Role       string `json:"role"`
-	InRecovery bool   `json:"inRecovery"`
+	// Group is the shard group the instance serves (0 is the map group); -1 when the catalog has not said.
+	Group      int  `json:"group"`
+	InRecovery bool `json:"inRecovery"`
 	// Settings are read from pg_settings (never the text of SHOW).
 	Settings map[string]WarmSetting `json:"settings"`
 	Policies []WarmPolicyState      `json:"policies"`

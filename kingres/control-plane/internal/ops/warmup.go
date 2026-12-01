@@ -5,11 +5,14 @@ package ops
 
 import (
 	"context"
+	"fmt"
+	"sync"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/warmup"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/wire"
 )
 
 // Warmup returns the part of Warm-up (phase 20) that lives in the system database of the control plane: its settings, its policies and its runs.
@@ -44,3 +47,40 @@ func (o *Ops) WarmupServerKnown(ctx context.Context, serverID string) (bool, err
 func (o *Ops) UseWarmup(c *warmup.Core) {
 	o.warmupOnce.Do(func() { o.warmupCore = c })
 }
+
+// WarmupInspect is what the writes of a policy need of the servers: the inspect of every server, in parallel. A server that cannot be reached makes
+// the answer an error (a figure that was not read is never replaced by a guess).
+type WarmupInspectRemote interface {
+	Inspect(ctx context.Context, server string, req wire.WarmInspectRequest) (wire.WarmInspectResponse, error)
+}
+
+// warmupInspector is the Inspector of the leader over the servers of the cluster.
+type warmupInspector struct{ o *Ops }
+
+func (w warmupInspector) Inspect(ctx context.Context, req wire.WarmInspectRequest) ([]warmup.ServerInspect, error) {
+	if w.o.WarmInspector == nil {
+		return nil, fmt.Errorf("this server cannot inspect the instances")
+	}
+	servers := w.o.preloadServers(ctx)
+	out := make([]warmup.ServerInspect, len(servers))
+	errs := make([]error, len(servers))
+	var wg sync.WaitGroup
+	for i, s := range servers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r, err := w.o.WarmInspector.Inspect(ctx, s, req)
+			out[i], errs[i] = warmup.ServerInspect{ServerID: s, Instances: r.Instances}, err
+		}()
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// WarmupInspector returns the Inspector of the leader.
+func (o *Ops) WarmupInspector() warmup.Inspector { return warmupInspector{o: o} }

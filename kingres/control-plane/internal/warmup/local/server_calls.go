@@ -13,7 +13,7 @@ import (
 )
 
 func (s *Server) inspectOne(ctx context.Context, ref InstanceRef, req wire.WarmInspectRequest) wire.WarmInstanceInspect {
-	res := wire.WarmInstanceInspect{InstanceID: ref.ID, Port: ref.Port, Role: ref.Role, Policies: []wire.WarmPolicyState{}, Settings: map[string]wire.WarmSetting{}}
+	res := wire.WarmInstanceInspect{InstanceID: ref.ID, Port: ref.Port, Role: ref.Role, Group: ref.Group, Policies: []wire.WarmPolicyState{}, Settings: map[string]wire.WarmSetting{}}
 	release, err := s.sess(ref.ID).Acquire(ctx, Read, s.wait())
 	if err != nil {
 		res.Error = err.Error()
@@ -51,7 +51,7 @@ func (s *Server) inspectOne(ctx context.Context, ref InstanceRef, req wire.WarmI
 					continue
 				}
 				st := wire.WarmPolicyState{PolicyID: p.PolicyID, Database: d.Name, State: "ok", Relations: len(plan.Relations), PlanSignature: plan.Signature,
-					RootOID: plan.Root.OID, DatabaseOID: plan.Root.DBOID, RootSignature: plan.Root.Signature, ExpectedExact: req.Exact}
+					RootOID: plan.Root.OID, DatabaseOID: plan.Root.DBOID, RootSignature: plan.Root.Signature, RootKind: plan.Root.Relkind, ExpectedExact: req.Exact}
 				for _, r := range plan.Relations {
 					if req.Exact {
 						n, err := Size(ctx, c, r.OID, blockSize)

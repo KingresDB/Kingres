@@ -26,7 +26,7 @@ func (w warmupInstances) List() []local.InstanceRef {
 		if li.Port == 0 || li.Unfinished {
 			continue // a copy that is not complete has no port to dial
 		}
-		out = append(out, local.InstanceRef{ID: li.ID, Port: li.Port, Role: li.Role.Role})
+		out = append(out, local.InstanceRef{ID: li.ID, Port: li.Port, Role: li.Role.Role, Group: int(li.Role.Group)})
 	}
 	return out
 }
@@ -56,4 +56,12 @@ func (w warmupInstaller) Install(ctx context.Context, server string, req wire.Wa
 		return w.local.Install(ctx, req), nil
 	}
 	return w.members.WarmInstall(ctx, server, req)
+}
+
+// Inspect runs the inspect on this server directly and on another one over the internal API.
+func (w warmupInstaller) Inspect(ctx context.Context, server string, req wire.WarmInspectRequest) (wire.WarmInspectResponse, error) {
+	if server == w.self {
+		return w.local.Inspect(ctx, req), nil
+	}
+	return w.members.WarmInspect(ctx, server, req)
 }

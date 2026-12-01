@@ -33,6 +33,7 @@ func pgCore(t *testing.T) (*warmup.Core, *pgx.Conn) {
 	}
 	run := func(ctx context.Context, f func(tx pgx.Tx) error) error {
 		c := in.Connect(t, "kingres_system")
+		defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
 		tx, err := c.Begin(ctx)
 		if err != nil {
 			return err

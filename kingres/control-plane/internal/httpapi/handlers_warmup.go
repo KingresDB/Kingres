@@ -48,6 +48,9 @@ func (s *Server) warmupHandlers() map[string]handlerFunc {
 		"getWarmupRun":            s.getWarmupRun,
 		"checkSetupMemory":        s.checkSetupMemory,
 		"setWarmupDatabase":       s.setWarmupDatabase,
+		"putWarmPolicy":           s.putWarmPolicy,
+		"previewWarmPolicy":       s.previewWarmPolicy,
+		"adoptWarmPolicy":         s.adoptWarmPolicy,
 	}
 	return m
 }
@@ -366,5 +369,94 @@ func (s *Server) setWarmupDatabase(c *call, w http.ResponseWriter, r *http.Reque
 	}
 	c.addDetails(map[string]any{"database": name, "enabled": true, "revokePublic": req.RevokePublic, "taskId": t.ID})
 	s.accepted(w, r, t)
+	return nil
+}
+
+func (s *Server) tableRefs(r *http.Request) (db, schema, table string, err error) {
+	pp := newParams(r)
+	db, schema, table = pp.pathName("databaseName"), pp.pathName("schemaName"), pp.pathName("tableName")
+	if p := pp.err(); p != nil {
+		return "", "", "", p
+	}
+	return db, schema, table, nil
+}
+
+func (s *Server) readPolicyRequest(w http.ResponseWriter, r *http.Request) (warmup.PolicyRequest, error) {
+	var raw json.RawMessage
+	if err := s.body(w, r, &raw); err != nil {
+		return warmup.PolicyRequest{}, err
+	}
+	return warmup.ParsePolicyRequest(raw)
+}
+
+func (s *Server) putWarmPolicy(c *call, w http.ResponseWriter, r *http.Request) error {
+	core, err := s.warmupRequire(r, "putWarmPolicy")
+	if err != nil {
+		return err
+	}
+	db, schema, table, err := s.tableRefs(r)
+	if err != nil {
+		return err
+	}
+	req, err := s.readPolicyRequest(w, r)
+	if err != nil {
+		return err
+	}
+	o, _ := s.needOps()
+	p, err := core.PutPolicy(r.Context(), o.WarmupInspector(), c.session.Username, db, schema, table, req)
+	if err != nil {
+		return err
+	}
+	c.addDetails(map[string]any{"database": db, "schema": schema, "table": table, "revision": p.Revision})
+	s.writeJSON(w, r, http.StatusOK, p)
+	return nil
+}
+
+func (s *Server) previewWarmPolicy(_ *call, w http.ResponseWriter, r *http.Request) error {
+	core, err := s.warmupRequire(r, "previewWarmPolicy")
+	if err != nil {
+		return err
+	}
+	db, schema, table, err := s.tableRefs(r)
+	if err != nil {
+		return err
+	}
+	req, err := s.readPolicyRequest(w, r)
+	if err != nil {
+		return err
+	}
+	o, _ := s.needOps()
+	v, err := core.PreviewPolicy(r.Context(), o.WarmupInspector(), db, schema, table, req)
+	if err != nil {
+		return err
+	}
+	s.writeJSON(w, r, http.StatusOK, v)
+	return nil
+}
+
+func (s *Server) adoptWarmPolicy(c *call, w http.ResponseWriter, r *http.Request) error {
+	core, err := s.warmupRequire(r, "adoptWarmPolicy")
+	if err != nil {
+		return err
+	}
+	db, schema, table, err := s.tableRefs(r)
+	if err != nil {
+		return err
+	}
+	var req warmup.AdoptRequest
+	if err := s.bodyClosed(w, r, &req); err != nil {
+		return err
+	}
+	if req.ExpectedTableOID < 1 || req.ExpectedDatabaseOID < 1 {
+		return problem.Validation("The request is invalid.", problem.FieldError{Field: "/expectedTableOid", Message: "the identity of the table that was shown is required", Code: "required"})
+	}
+	o, _ := s.needOps()
+	before, _ := core.Policy(r.Context(), db, schema, table)
+	p, err := core.AdoptPolicy(r.Context(), o.WarmupInspector(), c.session.Username, db, schema, table, req)
+	if err != nil {
+		return err
+	}
+	c.addDetails(map[string]any{"database": db, "schema": schema, "table": table, "oldTableOid": before.Binding.BoundOid, "newTableOid": p.Binding.BoundOid})
+	s.writeJSON(w, r, http.StatusOK, p)
 	return nil
 }

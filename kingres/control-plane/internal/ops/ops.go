@@ -150,6 +150,8 @@ type Ops struct {
 	maxWorkerProcessesOverride func(context.Context) (int, error)
 	// WarmInstaller reaches the install of the extensions of Warm-up on a server (phase 20); nil: the task fails at its first step.
 	WarmInstaller WarmupInstaller
+	// WarmInspector reaches the inspect of the instances of a server (phase 20); nil: the writes of a policy answer 503.
+	WarmInspector WarmupInspectRemote
 	// Audit records an audit event of a task that is not an operation of the REST API (warmupExtensionInstalled and warmupExtensionRemoved); nil records none.
 	// The leader wires the sink of the audit log here, as the membership and the standbys have it.
 	Audit                     func(ctx context.Context, ev audit.Event)

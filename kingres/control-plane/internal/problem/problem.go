@@ -226,6 +226,8 @@ type Problem struct {
 	Blockers any `json:"blockers,omitempty"`
 	// Reasons are further reasons in the shape of Blockers (contract 0.19.0, optional).
 	Reasons any `json:"reasons,omitempty"`
+	// Instances are the figures of every instance for warm_budget_exceeded (contract 0.40.0).
+	Instances any `json:"instances,omitempty"`
 
 	// retryAfter, when positive, is sent as a Retry-After header (seconds).
 	retryAfter int
