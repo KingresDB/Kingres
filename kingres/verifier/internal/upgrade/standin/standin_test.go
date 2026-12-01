@@ -166,3 +166,16 @@ func TestEveryCallIsRecordedAndASlowRuleWaits(t *testing.T) {
 		t.Errorf("0.10.0 against 0.9.0: %d", c)
 	}
 }
+
+// A rule with "not" fails the install and leaves its dry run alone.
+func TestARuleCanLeaveTheDryRunAlone(t *testing.T) {
+	r, _ := newRunner(t, "dpkg", Installed{Name: "kingres", Version: "0.2.0+pg18-1"})
+	m := upgrade.Dpkg{R: r}
+	writeRules(t, r, `[{"match":"--install","not":"--dry-run","mode":"fail","output":"dpkg: error: out of space"}]`)
+	if _, err := m.Install(ctx, []string{"/x/" + debMain}); err == nil {
+		t.Error("the install was not failed")
+	}
+	if _, err := m.Check(ctx, []string{"/x/" + debMain}); err != nil {
+		t.Errorf("the dry run was failed by a rule that excludes it: %v", err)
+	}
+}

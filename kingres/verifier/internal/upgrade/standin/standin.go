@@ -7,7 +7,7 @@
 //
 // The state file is JSON: {"installed":[{"name":"kingres","version":"0.2.0+pg18-1"}],"system":[...],"depends":{"<package file>":"Depends: libx (>= 1)"}}. The version of a
 // deb is what dpkg prints (X.Y.Z+pgNN-REVISION); for an rpm version and release are separate fields. The fail file is a JSON list of rules, read again at every call so that
-// a test changes it between two requests: {"match":"--install","mode":"fail","times":1,"output":"..."}; match is a substring of the command line, times 0 means every time,
+// a test changes it between two requests: {"match":"--install","mode":"fail","times":1,"output":"..."}; match is a substring of the command line (not, when given, one that it must not contain), times 0 means every time,
 // and the modes are "fail" (exit status 1, nothing changes), "half" (an install unpacks the packages, leaves them "install ok unpacked", and fails) and "slow" (the call waits
 // for the milliseconds of "delay_ms" and then goes on).
 package standin
@@ -53,7 +53,9 @@ type State struct {
 
 // Rule makes a call fail, half-complete or slow.
 type Rule struct {
-	Match   string `json:"match"`
+	Match string `json:"match"`
+	// Not is a substring that the command line must not contain (a rule for an install and not for its dry run: "--install" with Not "--dry-run").
+	Not     string `json:"not,omitempty"`
 	Mode    string `json:"mode"`
 	Times   int    `json:"times,omitempty"`
 	Output  string `json:"output,omitempty"`
@@ -130,7 +132,7 @@ func (r *Runner) rule(line string) (Rule, bool) {
 		return Rule{}, false
 	}
 	for i, ru := range rules {
-		if ru.Match == "" || !strings.Contains(line, ru.Match) {
+		if ru.Match == "" || !strings.Contains(line, ru.Match) || (ru.Not != "" && strings.Contains(line, ru.Not)) {
 			continue
 		}
 		if ru.Times > 0 {

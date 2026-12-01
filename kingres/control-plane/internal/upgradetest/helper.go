@@ -31,6 +31,7 @@ type Installed struct {
 // Rule makes a call of the stand-in fail ("fail"), half-complete ("half") or wait ("slow"); Match is a substring of the command line and Times 0 means every time.
 type Rule struct {
 	Match   string `json:"match"`
+	Not     string `json:"not,omitempty"`
 	Mode    string `json:"mode"`
 	Times   int    `json:"times,omitempty"`
 	Output  string `json:"output,omitempty"`

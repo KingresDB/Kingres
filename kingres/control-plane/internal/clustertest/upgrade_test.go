@@ -663,7 +663,7 @@ func TestUpgradeAFaultAtTheInstallOfAServer(t *testing.T) {
 			}
 			sort.Strings(followers)
 			bad := followers[pos]
-			if err := r.helpers[bad].SetRules(upgradetest.Rule{Match: "--install", Mode: "fail", Output: "dpkg: error processing package kingres (--install): no space left on device"}); err != nil {
+			if err := r.helpers[bad].SetRules(upgradetest.Rule{Match: "--install", Not: "--dry-run", Mode: "fail", Output: "dpkg: error processing package kingres (--install): no space left on device"}); err != nil {
 				t.Fatal(err)
 			}
 			body = leader.Expect(202, "POST", "/upgrade/runs", map[string]any{"version": r.rel.Spec.Version, "confirm": r.rel.Spec.Version, "confirmBackup": true, "acceptOutageGroups": []int{0, 1, 2}})
