@@ -666,7 +666,7 @@ func TestReadBackWaitsThroughTheErrorsOfTheStore(t *testing.T) {
 		o.preloadStoreOverride = flaky
 	}
 	m := withInstances(c, &PreloadInstance{ID: 100, Role: "standby", Group: 1, Copying: true})
-	m.readyAfter = 3
+	m.readyAfter = 40 // the copy is still going on when the read back begins, however many times the planned restarts looked at it
 	in, err := c.preloadIn(t, []string{"fxlib", "fxlib2"}, true)
 	if err != nil {
 		t.Fatal(err)
