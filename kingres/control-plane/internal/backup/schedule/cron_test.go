@@ -84,7 +84,7 @@ func TestTimeZoneAndClockChanges(t *testing.T) {
 	if want := time.Date(2026, 3, 30, 2, 30, 0, 0, berlin); !n.Equal(want) {
 		t.Fatalf("the skipped 02:30 of 29 March: next is %v, want %v", n, want)
 	}
-	// On 25 October 2026 02:30 happens twice in Berlin: it runs once.
+	// On 25 October 2026 02:30 happens twice in Berlin: it runs once that night.
 	from = time.Date(2026, 10, 25, 0, 0, 0, 0, berlin)
 	first := spec.Next(from)
 	second := spec.Next(first)
