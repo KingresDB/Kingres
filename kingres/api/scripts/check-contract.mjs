@@ -192,7 +192,7 @@ for (const o of operations) {
 
 // Audit actions: operationIds plus a small closed list of non-operation events.
 // certificateRenewed and certificateRenewalFailed are the events of the certificate renewal job (0.5.0).
-const NON_OPERATION_EVENTS = ['releaseMapGroupHold', 'loginFailed', 'setupTokenRejected', 'autoFailover', 'certificateRenewed', 'certificateRenewalFailed', 'leaseLost', 'leaseFenced', 'leaseAcquired', 'standbyCreated', 'standbyRemoved', 'standbyRebuilt', 'standbyInstanceStarted', 'standbyInstanceRemoved', 'standbyInstanceRebuilt', 'synchronousStandbyNamesChanged', 'replicationSlotDropped', 'failoverGroupStarted', 'failoverGroupPromoted', 'failoverGroupFailed', 'oldPrimaryRebuilt', 'dataTransfer.completed', 'dataTransfer.purged'];
+const NON_OPERATION_EVENTS = ['releaseMapGroupHold', 'loginFailed', 'setupTokenRejected', 'autoFailover', 'certificateRenewed', 'certificateRenewalFailed', 'leaseLost', 'leaseFenced', 'leaseAcquired', 'standbyCreated', 'standbyRemoved', 'standbyRebuilt', 'standbyInstanceStarted', 'standbyInstanceRemoved', 'standbyInstanceRebuilt', 'synchronousStandbyNamesChanged', 'replicationSlotDropped', 'failoverGroupStarted', 'failoverGroupPromoted', 'failoverGroupFailed', 'oldPrimaryRebuilt', 'dataTransfer.completed', 'dataTransfer.purged', 'language.untrusted.enable', 'language.untrusted.disable', 'package.set.changed'];
 // uploadDataChunk: a chunk of an upload is not an event (the creation, the completion and the use of the upload are).
 const NOT_AUDITED_MUTATIONS = ['previewRebalancePlan', 'createInclusionProof', 'checkSetupToken', 'previewConfigChange', 'planPartitionPolicy', 'uploadDataChunk'];
 const auditEnum = schemas.AuditAction?.enum;
@@ -388,6 +388,7 @@ const MUST_MENTION = {
   '0.13.0': ['certificateAuthorityUnavailable', 'failoverServer', 'taskId', 'additive'],
   '0.15.0': ['byDiskSize', 'RebalanceOptions', 'weight', 'RebalanceSettingsUpdate', 'excludeServerIds', 'drainServer', 'previewServerDrain', 'replicas_cannot_be_kept', 'RebalanceAutomaticSettings', 'rebalanceFailed', 'previewBucketSplit', 'splitBucket', 'bucket.split', 'splitting', 'listSchemas', 'distributeSchema', 'moveSchema', 'schema_pinned', 'ShardingMode', 'additive'],
   '0.17.0': ['getApproximateAggregates', 'configureApproximateAggregates', 'setTableStorage', 'setPartitionStorage', 'putPartitionPolicy', 'runPartitionPolicy', 'planPartitionPolicy', 'database.approximateAggregates', 'table.setStorage', 'partition.maintain', 'extension_missing', 'conversion_refused', 'partition_policy_conflict', 'partitionsAheadLow', 'additive'],
+  '0.41.0': ['getServerPackages', 'NetworkRuleOptions', 'hostgssenc', 'externalAuth', 'packageSetDiffers', 'authMethodUnavailable', 'kerberosKeytabMissing', 'ldapTlsUnverified', 'language.untrusted.enable', 'acknowledgeUntrustedLanguage', 'additive'],
   '0.37.0': ['resumeTask', 'PreloadInstanceState', 'instances', 'operation_in_progress', 'additive'],
   '0.36.0': ['getLedgerPublicationAudit', 'updateLedgerPublicationAudit', 'runLedgerPublicationAudit', 'acknowledgeLedgerPublicationAlteration', 'listLedgerCheckReports', 'getLedgerCheckReport', 'ledgerPublicationAltered', 'ledgerPublicationUnreadable', 'anchors', 'incomplete', 'additive'],
   '0.35.0': ['getDatabaseExtensionCatalogue', 'planDatabaseExtensionSwitch', 'getDatabaseFeatureSet', 'installDatabaseExtension', 'setPreloadLibraries', 'checkPreloadLibraries', 'extension.install', 'preload.update', 'feature_locked', 'extension_not_listed', 'unsupported_operation', 'additive'],
@@ -409,7 +410,7 @@ const MUST_MENTION = {
   '0.9.0': ['startRebalance', 'previewRebalancePlan', 'nothing_to_rebalance', 'cluster_inconsistent', 'skipped', 'ledgerSummary', 'Prefer', 'additive'],
   '0.5.0': ['renewServerCertificates', 'revokeServerCertificates', 'certificate_authority_unavailable', 'certificate_revoked', 'certificateRenewalFailed', 'partial', 'additive'],
 };
-for (const version of ['0.4.0', '0.5.0', '0.6.0', '0.7.0', '0.8.0', '0.9.0', '0.10.0', '0.11.0', '0.12.0', '0.13.0', '0.14.0', '0.15.0', '0.16.0', '0.17.0', '0.18.0', '0.19.0', '0.25.0', '0.26.0', '0.27.0', '0.28.0', '0.29.0', '0.30.0', '0.31.0', '0.32.0', '0.33.0', '0.34.0', '0.35.0', '0.36.0', '0.37.0']) {
+for (const version of ['0.4.0', '0.5.0', '0.6.0', '0.7.0', '0.8.0', '0.9.0', '0.10.0', '0.11.0', '0.12.0', '0.13.0', '0.14.0', '0.15.0', '0.16.0', '0.17.0', '0.18.0', '0.19.0', '0.25.0', '0.26.0', '0.27.0', '0.28.0', '0.29.0', '0.30.0', '0.31.0', '0.32.0', '0.33.0', '0.34.0', '0.35.0', '0.36.0', '0.37.0', '0.41.0']) {
   const changelog = changelogOf(version);
   if (!changelog) { fail('README.md', `changelog heading for ${version} is missing`); continue; }
   for (const h of ['#### Breaking', '#### Additive', '#### Documentation']) if (!changelog.includes(h)) fail('README.md', `changelog of ${version} lacks "${h}"`);
@@ -421,7 +422,7 @@ for (const version of ['0.4.0', '0.5.0', '0.6.0', '0.7.0', '0.8.0', '0.9.0', '0.
   if (!m) fail('README.md', `the changelog summary of ${version} must state "N operations added (M operations, P paths)"`);
   else if (version === doc.info?.version && (Number(m[2]) !== operations.length || Number(m[3]) !== Object.keys(doc.paths ?? {}).length)) fail('README.md', `changelog says ${m[2]} operations and ${m[3]} paths, the contract has ${operations.length} and ${Object.keys(doc.paths ?? {}).length}`);
 }
-if (doc.info?.version !== '0.37.0') fail('info.version', 'the contract is revision 0.37.0');
+if (doc.info?.version !== '0.41.0') fail('info.version', 'the contract is revision 0.41.0');
 
 
 // 0.5.0 rules: certificate operations, partial answers, additive changes only.
@@ -793,6 +794,28 @@ for (const [name, props] of [['PlannedMove', schemas.PlannedMove?.properties], [
   for (const n of ['checked', 'notChecked', 'problems']) if (!(schemas.LedgerAnchorCheckItem?.required ?? []).includes(n)) fail('LedgerAnchorCheckItem', n + ' must be required: every item says what it compared and what it did not');
   if (schemas.LedgerPublicationAuditUpdate?.additionalProperties !== false) fail('LedgerPublicationAuditUpdate', 'must be closed (additionalProperties: false)');
   if (!opDesc('startLedgerVerification').includes('implemented')) fail('startLedgerVerification', 'the description of checks must say that anchors is implemented since 0.36.0');
+}
+// 0.41.0 rules, build options and package split (phase 16; additive only).
+{
+  const o = opById.get('getServerPackages');
+  if (!o) fail('getServerPackages', 'operation of 0.41.0 does not exist');
+  else {
+    if (o.method !== 'get') fail('getServerPackages', 'must be a GET');
+    if (o.op['x-required-role'] !== 'kingres_readonly') fail('getServerPackages', 'must need kingres_readonly');
+    if (!opDesc('getServerPackages').includes('0.41.0')) fail('getServerPackages', 'the description must say "Added in 0.41.0"');
+  }
+  for (const k of ['packageSetDiffers', 'authMethodUnavailable', 'kerberosKeytabMissing', 'ldapBindSecretStale', 'ldapTlsUnverified']) if (!(schemas.AlertKind?.enum ?? []).includes(k)) fail('AlertKind', 'missing ' + k);
+  for (const a of ['language.untrusted.enable', 'language.untrusted.disable', 'package.set.changed']) if (!(schemas.AuditAction?.enum ?? []).includes(a)) fail('AuditAction', 'missing ' + a);
+  const rule = schemas.NetworkAccessRule?.properties ?? {};
+  for (const m of ['scram-sha-256', 'cert', 'reject', 'gss', 'ldap', 'pam']) if (!(rule.method?.enum ?? []).includes(m)) fail('NetworkAccessRule', 'method must list ' + m);
+  if (!(rule.type?.enum ?? []).includes('hostgssenc')) fail('NetworkAccessRule', 'type must list hostgssenc');
+  if ((schemas.NetworkAccessRule?.required ?? []).includes('options')) fail('NetworkAccessRule', 'options must stay optional (additive change)');
+  if (schemas.NetworkRuleOptions?.additionalProperties !== false) fail('NetworkRuleOptions', 'must be closed (additionalProperties: false)');
+  for (const n of ['externalAuth']) {
+    if ((schemas.Role?.required ?? []).includes(n)) fail('Role', n + ' must stay optional (additive change)');
+    if ((schemas.RoleCreateRequest?.required ?? []).includes(n)) fail('RoleCreateRequest', n + ' must stay optional (additive change)');
+  }
+  for (const n of ['acknowledgeUntrustedLanguage', 'reason']) if ((schemas.InstallExtensionRequest?.required ?? []).includes(n)) fail('InstallExtensionRequest', n + ' must stay optional in the schema (the server requires it for an untrusted language)');
 }
 // ------------------------------------------------------------------ report
 const pathCount = Object.keys(doc.paths ?? {}).length;

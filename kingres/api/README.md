@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # KingresDB management REST API
 
-`openapi.yaml` (OpenAPI 3.1, version 0.37.0) is the contract between the Go backend (`kingresd`) and the
+`openapi.yaml` (OpenAPI 3.1, version 0.41.0) is the contract between the Go backend (`kingresd`) and the
 Vue/TypeScript panel and `kingres-cli` (`kingres/control-plane/cmd/kingres-cli`). Lint it and run the mechanical rule check with:
 
 ```
@@ -414,6 +414,27 @@ Tag `Extensions`: fourteen operations for phase 15 (`kingres/docs/design/extensi
   `KE` SQLSTATE of the sharding extension is in the `detail`.
 
 ## Changelog
+
+### 0.41.0
+
+Revision for phase 16 (build options and package split): three more authentication methods in the network rules, roles that log in without a password, the package state of every server, the language entries of the registry (the mechanics: the package, the confirmation and the reason) and five alert kinds. This is a placeholder number of the integration plan of releases 0.3 and 0.4; it is renumbered when the branch lands. Summary for the panel:
+1 operation added (200 operations, 160 paths): `getServerPackages`; four schemas of the package state, one of the rule options and several members added to existing schemas; **no change that is not additive**.
+
+#### Breaking
+
+None.
+
+#### Additive
+
+- `NetworkAccessRule.method` has `gss`, `ldap` and `pam`, `NetworkAccessRule.type` has `hostgssenc` (valid for `gss` only; `ldap` and `pam` need `hostssl`), and the rule has an optional `options` object (`NetworkRuleOptions`, closed: `includeRealm`, `krbRealm`, `map` for `gss`; `scheme`, `servers`, `port`, `startTls`, `prefix`, `suffix`, `baseDn`, `searchAttribute`, `searchFilter` for `ldap`). A rule set that uses a method is refused with 422 while a server of the cluster has no build with it; a server whose build lacks it later writes the rule as `reject`, and `applyStatus[].rejectedRules` lists the positions. The bind DN and the stored bind password of LDAP search and bind are not in this revision.
+- `Role.externalAuth` and `RoleCreateRequest.externalAuth`: a role that logs in without a password verifier; it cannot sign in to the console.
+- `getServerPackages` (`GET /servers/packages`, `kingres_readonly`): per server the build options, the optional packages, the state of the keytab file, of the PAM service file and of the LDAP TLS verification; the cluster's required packages and whether the servers differ.
+- Alert kinds `packageSetDiffers`, `authMethodUnavailable`, `kerberosKeytabMissing`, `ldapBindSecretStale` (reserved) and `ldapTlsUnverified`; audit actions `language.untrusted.enable`, `language.untrusted.disable` and `package.set.changed`.
+- `InstallExtensionRequest.acknowledgeUntrustedLanguage` and `reason` (required by the server for an untrusted language, optional in the schema), the query `reason` of `removeDatabaseExtension`, and the members `package`, `untrustedLanguage` and `untrustedLanguageText` of `ExtensionCatalogEntry`.
+
+#### Documentation
+
+The descriptions of the schemas and of `getServerPackages` say so.
 
 ### 0.37.0
 

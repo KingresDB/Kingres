@@ -235,6 +235,8 @@ func (m *Manager) SyncAccess(ctx context.Context, from, to int, osUser string) (
 		var want string
 		want = string(b)
 		if f == "pg_hba.conf" {
+			// The copy is for this host: a rule of a method that its build lacks is a reject rule here.
+			want, _ = FilterHBAForBuild(want, m.BuildOptions())
 			// A source that is itself a standby (or a rewound former primary) has the rule already.
 			if !strings.Contains(want, "peer map="+StandbyIdentMap) {
 				want = "local   all  " + ServiceRole + "  peer map=" + StandbyIdentMap + "\n" + want

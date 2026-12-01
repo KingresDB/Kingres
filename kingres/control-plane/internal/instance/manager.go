@@ -94,6 +94,8 @@ type Manager struct {
 	gate                func(id int) error
 	// runner replaces the execution of the PostgreSQL programs in a test (nil: run them).
 	runner func(ctx context.Context, prog string, args ...string) (string, error)
+	// buildOptions replaces the reading of share/BUILD-OPTIONS in a test (nil: read the file).
+	buildOptions func() BuildOptions
 	// afterPortStep ends setStandbyPort after a step in a test, as a crash would (nil: never).
 	afterPortStep func(step string) error
 }
@@ -218,7 +220,8 @@ func (m *Manager) Init(ctx context.Context, s Spec) (err error) {
 	if err != nil {
 		return err
 	}
-	hba, err := RenderHBA(s.HBA, s.TLSRequired)
+	caps := m.BuildOptions()
+	hba, err := RenderHBAForBuild(s.HBA, s.TLSRequired, NodeTrust{}, &caps)
 	if err != nil {
 		return err
 	}
@@ -404,6 +407,12 @@ func (m *Manager) start(ctx context.Context, id int) error {
 	}
 	if err := os.MkdirAll(sock, 0o700); err != nil {
 		return fmt.Errorf("instance: creating the socket directory: %w", err)
+	}
+	// The rules are made to fit the build that starts now (a method that the build lacks is a reject rule: the server does not start with such a line).
+	if n, err := m.refilterHBA(id); err != nil {
+		return fmt.Errorf("instance: making the access rules fit the build: %w", err)
+	} else if n > 0 {
+		m.log.Warn("access rules of a method that this build lacks were written as reject", "instance", id, "rules", n)
 	}
 	data, _ := m.DataDir(id)
 	logPath := filepath.Join(data, "kingres-startup.log")
@@ -596,7 +605,8 @@ func (m *Manager) WriteHBA(id int, rules []HBARule, tlsRequired bool) error {
 	if err != nil {
 		return err
 	}
-	text, err := RenderHBAWithNodes(rules, tlsRequired, trust)
+	caps := m.BuildOptions()
+	text, err := RenderHBAForBuild(rules, tlsRequired, trust, &caps)
 	if err != nil {
 		return err
 	}

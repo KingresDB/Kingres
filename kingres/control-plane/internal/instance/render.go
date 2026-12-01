@@ -27,16 +27,18 @@ func invalid(format string, a ...any) error {
 
 // HBARule is one rule of the managed part of pg_hba.conf.
 type HBARule struct {
-	// Type is host, hostssl or hostnossl.
+	// Type is host, hostssl, hostnossl or hostgssenc.
 	Type string
 	// Databases and Users are names or the single word "all".
 	Databases, Users []string
 	// Address is a CIDR or "all".
 	Address string
-	// Method is scram-sha-256, cert or reject.
+	// Method is scram-sha-256, cert, reject, gss, ldap or pam.
 	Method string
 	// Map is the pg_ident.conf map of a cert rule (optional).
 	Map string
+	// Options are the options of a gss or ldap rule (nil for the other methods).
+	Options *HBAOptions
 }
 
 // IdentMap is the name of the pg_ident.conf map used for proxy connections.
@@ -99,6 +101,13 @@ func RenderHBA(rules []HBARule, tlsRequired bool) (string, error) {
 // RenderHBAWithNodes is RenderHBA with the certificate rules for the other
 // servers of the cluster (design D3) in front of everything else.
 func RenderHBAWithNodes(rules []HBARule, tlsRequired bool, nodes NodeTrust) (string, error) {
+	return RenderHBAForBuild(rules, tlsRequired, nodes, nil)
+}
+
+// RenderHBAForBuild is RenderHBAWithNodes for an installation with the given options: a rule whose method the build lacks is written as a reject rule
+// with the same type, databases, users and address (phase 16, section 4.1: the server does not start with the line, and a rule that is left out would
+// let a later rule admit the users). caps nil means that the build has every method (the validation of a request, which is not for one server).
+func RenderHBAForBuild(rules []HBARule, tlsRequired bool, nodes NodeTrust, caps *BuildOptions) (string, error) {
 	if err := nodes.Validate(); err != nil {
 		return "", err
 	}
@@ -118,6 +127,10 @@ func RenderHBAWithNodes(rules []HBARule, tlsRequired bool, nodes NodeTrust) (str
 		if err != nil {
 			return "", fmt.Errorf("rule %d: %w", i+1, err)
 		}
+		if caps != nil && ExternalMethod(r.Method) && !caps.HasMethod(r.Method) {
+			f := strings.Fields(line)
+			line = rejectLine(f[0], f[1], f[2], f[3], r.Method)
+		}
 		sb.WriteString(line)
 		sb.WriteByte('\n')
 	}
@@ -125,17 +138,11 @@ func RenderHBAWithNodes(rules []HBARule, tlsRequired bool, nodes NodeTrust) (str
 }
 
 func renderRule(r HBARule, tlsRequired bool) (string, error) {
-	switch r.Type {
-	case "hostssl":
-	case "host", "hostnossl":
-		if tlsRequired {
-			return "", invalid("type %s is not allowed while TLS is required", r.Type)
-		}
-	default:
-		return "", invalid("unknown connection type %q", trunc(r.Type))
+	if err := ruleType(r.Type, r.Method, tlsRequired); err != nil {
+		return "", err
 	}
 	switch r.Method {
-	case "scram-sha-256", "reject":
+	case "scram-sha-256", "reject", "gss", "ldap", "pam":
 	case "cert":
 		if r.Type != "hostssl" {
 			return "", invalid("method cert needs type hostssl")
@@ -159,7 +166,11 @@ func renderRule(r HBARule, tlsRequired bool) (string, error) {
 		}
 		addr = p.String() // canonical text, no zone, no surprises
 	}
-	line := fmt.Sprintf("%-9s %s %s %s %s", r.Type, dbs, users, addr, r.Method)
+	opts, err := methodOptions(r.Method, r.Options)
+	if err != nil {
+		return "", err
+	}
+	line := fmt.Sprintf("%-9s %s %s %s %s", r.Type, dbs, users, addr, r.Method) + opts
 	if r.Map != "" {
 		if r.Method != "cert" || !identMapRE.MatchString(r.Map) {
 			return "", invalid("map %q is only valid for the cert method and must be a plain name", trunc(r.Map))
