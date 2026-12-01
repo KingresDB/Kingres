@@ -238,7 +238,9 @@ func (o *Ops) observeLdapTLS() {
 	if o.HostFacts != nil {
 		st = o.HostFacts().LdapTLS
 	} else {
-		st = api.LdapTLSState{Verified: true, Request: "demand"} // no reader of the facts (a server without the installation): nothing to check
+		// No reader of the facts: the TLS state cannot be established, so it counts as unverified (design A.9, fail closed). It matters only to a server that
+		// has an ldap rule: a render without one writes nothing that this state could change.
+		st = api.LdapTLSState{Verified: false, Request: "unknown", Source: "no reader of the TLS setting"}
 	}
 	o.ldap.mu.Lock()
 	defer o.ldap.mu.Unlock()

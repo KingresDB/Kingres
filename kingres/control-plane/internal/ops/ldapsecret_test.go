@@ -760,3 +760,40 @@ type badNode struct{ secFakeNode }
 func (badNode) Install(_ context.Context, w SecretWire) error {
 	return &peerclient.APIError{Status: 422, Code: "secret_refused", Message: "the store said no to " + string(w.Password)}
 }
+
+// TestLdapTlsFailsClosedWithoutAState: a server whose TLS state cannot be established (no facts reader, a missing state) is unverified and its ldap rules are
+// rejected; only a verified read restores them. An older peer without the facts call is refused at the request like a server that does not verify.
+func TestLdapTlsFailsClosedWithoutAState(t *testing.T) {
+	ctx := context.Background()
+	o := &Ops{Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	g := &secGuard{}
+	o.ldapGuardOverride = g
+	o.rulesOverride = func(context.Context) ([]api.NetworkAccessRule, error) { return nil, nil }
+	// no facts reader at all
+	if o.LdapVerified() {
+		t.Fatal("a server with no facts reader must not count as verified")
+	}
+	if ch, _ := o.RecheckLdapTLS(ctx); !ch || g.rejected != 1 {
+		t.Fatal("the ldap rules were not rejected")
+	}
+	// a state that is missing (zero value) is unverified too
+	o2 := &Ops{Log: o.Log, ldapGuardOverride: &secGuard{}, HostFacts: func() api.ServerPackageState { return api.ServerPackageState{} }}
+	if o2.LdapVerified() {
+		t.Fatal("a missing state must not count as verified")
+	}
+	// only a verified read restores
+	o.HostFacts = func() api.ServerPackageState { return api.ServerPackageState{LdapTLS: api.LdapTLSState{Verified: true, Request: "demand"}} }
+	if _, _ = o.RecheckLdapTLS(ctx); !o.LdapVerified() || g.applied != 1 {
+		t.Fatalf("not restored: %+v", g)
+	}
+	// an older peer: the facts call fails, the rule set is refused
+	w := ruleWorld(t)
+	l := w.leaderOps()
+	l.hostFactsOverride = func(_ context.Context, s string) (api.ServerPackageState, error) {
+		if s == "b" {
+			return api.ServerPackageState{}, errUnreachableHost
+		}
+		return api.ServerPackageState{BuildOptions: api.ServerBuildOptions{LDAP: true}, LdapTLS: api.LdapTLSState{Verified: true, Request: "demand"}}, nil
+	}
+	wantUnprocessable(t, l.checkLdapRules(ctx, []api.NetworkAccessRule{searchRule("dir", nil)}, nil), "could not be read")
+}

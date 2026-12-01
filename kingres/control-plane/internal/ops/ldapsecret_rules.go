@@ -130,7 +130,10 @@ func (o *Ops) checkLdapRules(ctx context.Context, next, cur []api.NetworkAccessR
 	for _, m := range o.secretMembers(ctx) {
 		st, err := o.serverHostFacts(ctx, m)
 		if err != nil {
-			continue // a server that cannot be read is rejected at its own render and raises the alert
+			// A server whose TLS state cannot be established (down, or an older peer without the facts call) is refused like one that does not verify: it
+			// would write the rule as reject, and a rule that no server can use is not stored (design A.9, fail closed).
+			bad = append(bad, m+" (its TLS setting could not be read)")
+			continue
 		}
 		if st.BuildOptions.LDAP && !st.LdapTLS.Verified {
 			bad = append(bad, m)
