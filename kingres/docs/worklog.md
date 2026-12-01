@@ -123,6 +123,42 @@ The independent review (2 high, 6 medium, 9 low, read only) was taken one findin
 ---
 
 
+## 2026-12-01 (branch p19-upgrade), fourteenth part: the fixtures of the cluster tests and the second cluster run
+
+The coordinator asked for the missing fixtures, each with its own unit test, and then the rest of the list on the lanes p191 (PostgreSQL 18) and p192 (PostgreSQL 19). Private installs per run (copies), the machine rules before each run, every command under a timeout.
+
+### The fixtures
+
+1. **The stand-in that replaces kingresd (the build with the tag `kingres_testhooks` only).** A flag `-test-version` (and the variable `KINGRES_TEST_VERSION`) makes a server report another version; the setting is added by an `init()` in a file with the tag, so a product build knows no such flag: a test shows that the product build refuses the flag as unknown and ignores the variable, and that the testhooks build accepts it. The rig restarts a server's kingresd with the flag when the stand-in package manager of that server holds the target (`pump`). Each server's helper socket is `<host>.sock` in a directory that the rig names (`KINGRES_TEST_UPGRADE_SOCKET_DIR`, again only in the testhooks build).
+2. **The free-space source.** The file `<data-dir>/upgrade/free-bytes` replaces the answer of the volume of the store, the uploads and the status that the leader reads (testhooks build; the product build never reads it, with a test); the test helper reads the file given by `-free-file`.
+3. **The endorsement path.** `kingres-release-tool` is built in the lane staging (`KINGRES_RELEASE_TOOL`); `upgradetest.StatementWithTool` makes an `endorse` or `retire` statement with the real tool, signed by the key of the run; `NewKey` makes the second key. Unit test: the statement is accepted by the helper.
+4. **The fake GitHub.** `upgradetest.NewFakeGitHub`: an HTTPS server on 127.0.0.1 with a certificate authority of its own. kingresd reaches it only in the testhooks build, through `KINGRES_TEST_GITHUB_API` and `KINGRES_TEST_GITHUB_CA` (`upgradeGitHub()`); the one host of the address is then the only allowed host. The product client, its allowlist (`DefaultHosts`) and its address (`APIBase`) are unchanged, and a test of the product build fails when they change or when the environment has any effect. A unit test shows that the client of production does not trust the authority and that the real client lists and fetches from the fake.
+5. **The write load.** `clustertest.StartLoad`: rows of 8 KB at the rate asked for, at most 8 MB/s and 1 GB in all, stopped by itself at the total and when the test ends (unit test of the limits and of a failed write). The cluster test uses 2 MB/s and at most 256 MB.
+6. **A rule `not` for the stand-in package manager**, so that a rule can fail an install and leave its dry run alone (found by the first run of the fault test: the rule on `--install` also failed the dry run of the preflight). Unit test.
+
+### The cluster runs (tip of the branch is in the report of the coordinator)
+
+| Test | PG 18 | PG 19 |
+|---|---|---|
+| 1 The happy run, 3 servers, the leader last (installs 127.0.0.3, 127.0.0.4, 127.0.0.2) | pass 105.0 s | pass 89.9 s |
+| 4 The leader's own install (the last step of the same run: the leader's kingresd restarts, the task goes on, the state is `none`) | pass (same run) | pass (same run) |
+| 6 A fault at the install of a server (the first and the second to be installed): the run fails at that step by the name of the server, no later server is touched, the state is `mixed` | pass 89.4 s | pass 89.0 s |
+| 3 The fetch from the fake GitHub: an outage fails the fetch with the status, a second try stores and verifies | pass 35.3 s | pass 33.4 s |
+| 20 The keys: an endorsed key accepted on every helper, a key without a statement pending and held by none, a statement about another key refused, the key retired | pass 35.6 s | pass 35.1 s |
+| 13 The key of the release retired in the middle of a run: the console refuses while a run goes on; a helper told directly refuses the next install (`E_NOTE_SIGNATURE`) and the run fails by the name of the server | pass 56.2 s | pass 57.3 s |
+| 8/10/11 A full volume: a nearly full volume blocks P8 by the name of the server, the start is refused, with the space back it is allowed; a helper that sees a full volume | pass 31.9 s | pass 41.2 s |
+| 21/22 A run under a bounded write load (2 MB/s): done, the load ran before and after, no acknowledged row is lost (15 436 and 15 279 rows, no failed write) | pass 248.9 s | pass 276.1 s |
+
+Findings that are not defects: the state is `mixed` after a failure at the first install too (it becomes `mixed` when the first install starts); the console does not retire a key while a run goes on (stricter than the list said, and the test follows the product).
+
+Defects found by these runs, each with a unit test before the fix: the install state `unknown` and `install-interrupted` of the helper were not mapped (the first happy run failed at the first install); the rule of the stand-in could not leave out the dry run.
+
+### Not done in this part
+
+Test 17 (atomic visibility; phase 8 is not in the tree). Not yet run: 5 (a failover of group 0 at each point of the leader's own install), 9 (each refused kind while mixed, beyond the database creation that is covered), 12 (a server that dies during its own install and the forced clear), 14 (an extension update that fails on one node), 15 (a failover during the run and the restore), 16 (the routing settings under a bulk insert), 18, 19, 21/22 in the matrix of the design (the measurement rig), and 23 (the owner's run against the real GitHub). They need fixtures of the kind built here (a kill of one kingresd at a step, a failing extension script) and are the next round.
+
+---
+
 ## 2026-12-01 (branch p19-upgrade), thirteenth part: the first cluster run, on PostgreSQL 18 and 19
 
 The go for the lanes p191 (PostgreSQL 18) and p192 (PostgreSQL 19) was given; the placeholders are unchanged (contract 0.38.0, migration 0071).

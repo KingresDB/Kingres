@@ -14,7 +14,7 @@ What a fake cannot answer: whether the real helper, the real package manager, th
 
 ## Run status (2026-12-01)
 
-The first cluster run was made on the lanes p191 (PostgreSQL 18) and p192 (PostgreSQL 19) with the tests 2, 3, 7, 8, 9 (the first form of each), 10 and the restore of the primaries: all pass on both majors; the work log, thirteenth part, has the durations and the defects that the run found. Not run yet: 1, 4, 5, 6, 11 to 23 (they need a stand-in that replaces the binary of the server in the install step, a fake GitHub, a write load and the second trust path).
+The first cluster run was made on the lanes p191 (PostgreSQL 18) and p192 (PostgreSQL 19) with the tests 2, 3, 7, 8, 9 (the first form of each), 10 and the restore of the primaries: all pass on both majors; the work log, thirteenth part, has the durations and the defects that the run found. The second round (work log, fourteenth part) built the stand-in that replaces the binary, the free-space source, the endorsement path, the fake GitHub and the write load, and ran on both majors: 1, 4, 3 (the fake GitHub), 6 (a fault at the install of a server), 8/10/11 (a full volume), 13, 20 (keys) and 21/22 (a run under a write load). Not run yet: 5, 9 (beyond the first form), 12, 14, 15, 16, 18, 19, the matrix of 21/22, 23; 17 is skipped (phase 8 is not in the tree).
 
 ## Parts that were connected before the list (2026-12-01)
 
