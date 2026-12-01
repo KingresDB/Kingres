@@ -159,6 +159,16 @@ func (s *Switcher) reply(locals []Local, res []enable.Result, pending func(int) 
 	return rep
 }
 
+// PutState writes the file of the archive of the cluster on this server, with this server's own helper (design 9.3): the leader sends it to a server that joins after the
+// switch-on, before its first instance is made, so that the instance is staged at its first start (Provision).
+func (s *Switcher) PutState(_ context.Context, cfg enable.ServerConfig) error {
+	if p := s.helperProblem(); p != "" {
+		return errors.New(p)
+	}
+	cfg.Helper = s.Helper
+	return enable.WriteServerConfig(s.DataDir, cfg)
+}
+
 // Enable stages the archive on every finished instance of the server.
 func (s *Switcher) Enable(ctx context.Context, req jobs.EnableRequest) (jobs.SwitchReply, error) {
 	if p := s.helperProblem(); p != "" {

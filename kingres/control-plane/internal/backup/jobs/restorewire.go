@@ -28,6 +28,8 @@ const (
 const (
 	FencePut    = "put"
 	FenceDelete = "delete"
+	// FenceGet reads the journal that the server holds (the takeover of a restore asks every server which journal is the newest).
+	FenceGet = "get"
 )
 
 // RestoreFenceRequest puts the marker (and, when given, the mirror of the journal) on a server, or removes them.
@@ -45,6 +47,8 @@ type RestoreFenceReply struct {
 	Server string `json:"server"`
 	// Held is true when the server holds the marker after the call.
 	Held bool `json:"held"`
+	// Journal is the journal of the restore on the server (FenceGet), nil when it holds none.
+	Journal *restorestate.Journal `json:"journal,omitempty"`
 }
 
 // RestoreTarget is where recovery ends, on the wire.
@@ -101,8 +105,18 @@ func (w *Worker) RestoreFence(_ context.Context, req RestoreFenceRequest) (Resto
 		}
 		_, held, err := restorestate.ReadMarker(w.DataDir)
 		rep.Held = held && err == nil
+	case FenceGet:
+		j, ok, err := restorestate.ReadJournal(w.DataDir)
+		if err != nil {
+			return rep, err
+		}
+		if ok && j.RestoreID == req.RestoreID {
+			rep.Journal = &j
+		}
+		_, held, merr := restorestate.ReadMarker(w.DataDir)
+		rep.Held = held && merr == nil
 	default:
-		return rep, errors.New("the fence operation is put or delete")
+		return rep, errors.New("the fence operation is put, delete or get")
 	}
 	return rep, nil
 }

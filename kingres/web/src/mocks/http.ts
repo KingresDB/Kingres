@@ -160,6 +160,7 @@ const STATUS: Record<ProblemCode, number> = {
   restore_in_progress: 409,
   new_name_exists: 409,
   scratch_no_room: 409,
+  restore_promoted: 409,
   data_transfer_disabled: 403,
   insecure_transport: 403,
   transfer_quota_exceeded: 409,

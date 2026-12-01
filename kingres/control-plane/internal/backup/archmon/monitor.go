@@ -78,6 +78,9 @@ type RestartItem struct {
 	// ArchivePending is true while archive_mode waits for the restart; Pending lists every setting that waits.
 	ArchivePending bool
 	Pending        []string
+	// BehindSegments and LastSuccessUnix are the numbers of the archive of the instance (see restartcard.Item).
+	BehindSegments  int
+	LastSuccessUnix int64
 }
 
 // Report is the result of one pass.
@@ -267,6 +270,13 @@ func (mo *Monitor) instance(ctx context.Context, cfg settings.Settings, id int, 
 	if rerr2 != nil {
 		rep.Errors = append(rep.Errors, fmt.Errorf("instance %d: %w", id, rerr2))
 		ready = 0
+	}
+	// the numbers of the metrics: what waits, and when the archiver last succeeded
+	if n := len(rep.Restarts); n > 0 && rep.Restarts[n-1].Instance == id {
+		rep.Restarts[n-1].BehindSegments = ready
+		if rd.Archiver.LastArchivedTime != nil {
+			rep.Restarts[n-1].LastSuccessUnix = rd.Archiver.LastArchivedTime.Unix()
+		}
 	}
 	used := mo.walPercent(dataDir, ready, rep, id)
 	a := cfg.Archive

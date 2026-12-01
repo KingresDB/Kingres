@@ -19,8 +19,8 @@ import (
 )
 
 // Write writes the series of the catalogue and of this server. scratchDir is the scratch place of the restores of this server and server the name it is labelled with.
-// The series of the archive that the monitors of the servers report (kingres_backup_archive_behind_segments and kingres_backup_archive_last_success_timestamp_seconds)
-// are not written here yet.
+// The two series of the archive (kingres_backup_archive_behind_segments and kingres_backup_archive_last_success_timestamp_seconds) are made from what the monitors of the
+// servers reported to the leader (catalog.LoadReadings): a group has the largest backlog of its instances and the newest success, and a reading that is stale is not used.
 func Write(ctx context.Context, w io.Writer, db catalog.DB, scratchDir, server string, now time.Time) error {
 	on, err := catalog.Enabled(ctx, db)
 	if err != nil {
@@ -75,6 +75,9 @@ func Write(ctx context.Context, w io.Writer, db catalog.DB, scratchDir, server s
 	if age != nil {
 		head(w, "kingres_backup_restore_point_age_seconds", "gauge", "The age of the newest restore point that was taken.")
 		fmt.Fprintf(w, "kingres_backup_restore_point_age_seconds %g\n", *age)
+	}
+	if err := archiveSeries(ctx, w, db, now); err != nil {
+		return err
 	}
 	head(w, "kingres_backup_scratch_bytes", "gauge", "The size of the scratch place of the restores and verifications of this server.")
 	fmt.Fprintf(w, "kingres_backup_scratch_bytes{server=%q} %d\n", server, dirSize(scratchDir))

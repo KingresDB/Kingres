@@ -88,6 +88,25 @@ func (s *Starter) Start(ctx context.Context, kind, subjType, subjID string, inpu
 	return t, nil
 }
 
+// Resume resumes a paused task and runs it in a goroutine of its own, as a run that this starter began (the task engine's Resume refuses a task that is not paused).
+func (s *Starter) Resume(ctx context.Context, id int64) error {
+	eng := s.Engine()
+	if eng == nil {
+		return ErrEngineNotRunning
+	}
+	if err := eng.Resume(ctx, id); err != nil {
+		return err
+	}
+	s.wg.Add(1)
+	go func() { //nolint:contextcheck // the run outlives the request
+		defer s.wg.Done()
+		if err := eng.RunNow(WithHeld(s.bg()), id, nil); err != nil && s.bg().Err() == nil {
+			s.log().Error("a resumed backup task ended with an error", "task", id, "error", err)
+		}
+	}()
+	return nil
+}
+
 // Wait waits for the runs that were started (for the end of the process and for tests).
 func (s *Starter) Wait() { s.wg.Wait() }
 

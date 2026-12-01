@@ -6,6 +6,7 @@ package jobs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -29,10 +30,15 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
 
-// soloServer is a cluster of one server that runs the primary of group 1.
-type soloServer struct{}
+// soloServer is a cluster of one server that runs the primary of group 1; with extra set it has a second server that no call reaches.
+type soloServer struct{ extra string }
 
-func (soloServer) Servers(context.Context) ([]string, error) { return []string{"a"}, nil }
+func (s soloServer) Servers(context.Context) ([]string, error) {
+	if s.extra != "" {
+		return []string{"a", s.extra}, nil
+	}
+	return []string{"a"}, nil
+}
 func (soloServer) Primaries(context.Context) (map[int]string, error) {
 	return map[int]string{1: "a"}, nil
 }
@@ -82,7 +88,10 @@ type riFixture struct {
 	sysid   string
 }
 
-func newRIFixture(t *testing.T) *riFixture {
+func newRIFixture(t *testing.T) *riFixture { return newRIFixtureWith(t, "") }
+
+// newRIFixtureWith makes the fixture with a second server (named extra, when not empty) that cannot be reached.
+func newRIFixtureWith(t *testing.T, extra string) *riFixture {
 	t.Helper()
 	if !pgtest.Available() {
 		t.Skip("KINGRES_PG_BIN is not set; skipping the test that needs a real PostgreSQL instance")
@@ -156,7 +165,9 @@ func newRIFixture(t *testing.T) *riFixture {
 			return []restoreinst.Located{{ID: 1, Role: instance.RolePrimary}}, nil
 		}}
 	w := &Worker{Self: "a", Engine: f.eng, Instances: fakeInstances{}, DataDir: f.dataDir, Restore: srv}
-	disp := &Dispatcher{Self: "a", Worker: w, Topology: soloServer{}}
+	disp := &Dispatcher{Self: "a", Worker: w, Topology: soloServer{extra: extra}, Call: func(_ context.Context, server, _, _ string, _, _ any) error {
+		return errors.New("the connection to " + server + " broke")
+	}}
 	f.tasks = &Tasks{Sys: func(ctx context.Context, fn func(c *pgx.Conn) error) error {
 		cc, err := pgx.Connect(ctx, sysIn.DSN(sysdb.Database))
 		if err != nil {
@@ -316,6 +327,15 @@ func TestRestoreOfAnInstanceThroughTheTask(t *testing.T) {
 		t.Fatalf("the old data directory was not kept: %v", err)
 	}
 
+	// a rollback of a restore whose instance was promoted is refused, and changes nothing
+	rbIn := RestoreEndInput{RestoreID: restoreID, RepositoryID: f.repoID, GroupID: 1, Plan: restoreplan.Plan{Groups: []restoreplan.GroupPlan{{GroupID: 1, SystemIdentifier: f.sysid, Backups: []string{f.label}}}}, Role: "alice"}
+	if rb := f.end(KindRestoreRollback, rbIn); rb.State != task.Failed || rb.Error == nil || !strings.Contains(rb.Error.Message, "promoted") {
+		t.Fatalf("a rollback after the promotion: %s %+v", rb.State, rb.Error)
+	}
+	if n := f.count(); n != 2200 {
+		t.Fatalf("the refused rollback changed the group: %d rows", n)
+	}
+
 	// the cleanup removes it, on request
 	in := RestoreEndInput{RestoreID: restoreID, RepositoryID: f.repoID, GroupID: 1, Plan: restoreplan.Plan{Groups: []restoreplan.GroupPlan{{GroupID: 1, SystemIdentifier: f.sysid, Backups: []string{f.label}}}}, Role: "alice"}
 	if tk := f.end(KindRestoreCleanup, in); tk.State != task.Done {
@@ -393,5 +413,34 @@ func TestAnInstanceRestoreOfTheMapGroupChangesNothing(t *testing.T) {
 	}
 	if _, ok, _ := restorestate.ReadMarker(f.dataDir); ok {
 		t.Fatal("a marker was written for a restore that was refused")
+	}
+}
+
+// A server that cannot take the marker refuses the restore before anything is stopped, swapped or written: a failover of the group could still be decided there.
+func TestARestoreIsRefusedWhenAServerCannotBeFenced(t *testing.T) {
+	f := newRIFixtureWith(t, "b")
+	f.fill()
+	data, _ := f.in.Manager.DataDir(1)
+	tk, restoreID := f.start(restoreplan.GroupTarget{Kind: "latest"})
+	if tk.State != task.Failed || tk.Error == nil || tk.Error.Code != "server_requirement_missing" {
+		t.Fatalf("%s %+v", tk.State, tk.Error)
+	}
+	if tk.Mark == MarkCommitted {
+		t.Fatal("the task was committed although a server was not fenced")
+	}
+	if _, ok, _ := restorestate.ReadMarker(f.dataDir); ok {
+		t.Fatal("the marker stayed on the server that took it: the failed restore must lift it")
+	}
+	if _, held := f.in.Manager.Restoring(1); held {
+		t.Fatal("the instance was marked restoring")
+	}
+	for _, d := range []string{data + ".restore-" + itoa(restoreID), data + ".before-restore-" + itoa(restoreID)} {
+		if _, err := os.Stat(d); err == nil {
+			t.Fatalf("%s exists: nothing may be made before every server holds the marker", d)
+		}
+	}
+	row, _ := catalog.GetRestore(context.Background(), f.sys, restoreID)
+	if row.State != "failed" {
+		t.Fatalf("the restore row is %q", row.State)
 	}
 }

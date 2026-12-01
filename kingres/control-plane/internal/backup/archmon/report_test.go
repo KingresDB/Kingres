@@ -180,6 +180,8 @@ func TestAReportThatIsNotTheCallersOrNotValidIsRefusedWhole(t *testing.T) {
 		"a restart of an other":   mut(func(s *archmon.Snapshot) { s.Restarts[0].Instance = 9 }),
 		"a role":                  mut(func(s *archmon.Snapshot) { s.Restarts[0].Role = "witness" }),
 		"a setting name":          mut(func(s *archmon.Snapshot) { s.Restarts[0].Pending = []string{"a\nb"} }),
+		"a negative backlog":      mut(func(s *archmon.Snapshot) { s.Restarts[0].BehindSegments = -1 }),
+		"a negative time":         mut(func(s *archmon.Snapshot) { s.Restarts[0].LastSuccessUnix = -5 }),
 		"unread of an other":      mut(func(s *archmon.Snapshot) { s.Unread = []int{5} }),
 	} {
 		err := send(t, rcv, "s1", s)

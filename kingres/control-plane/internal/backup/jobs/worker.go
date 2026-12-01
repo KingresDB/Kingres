@@ -313,6 +313,8 @@ func (w *Worker) handle(ctx context.Context, key string, body []byte) (any, erro
 		return map[string]any{"ok": true}, nil
 	case CallEnableCheck, CallEnable, CallDisable:
 		return w.handleSwitch(ctx, key, body)
+	case CallStatePut:
+		return w.handleStatePut(ctx, body)
 	case CallRestoreFence, CallRestoreStep:
 		return w.handleRestore(ctx, key, body)
 	case CallControl:

@@ -56,6 +56,10 @@ type BackupService interface {
 	StartRestore(ctx context.Context, req service.RestoreRequest, actor string) (task.Task, int64, error)
 	Restores(ctx context.Context, limit int, cursor string) (service.Page[map[string]any], error)
 	Restore(ctx context.Context, id int64) (map[string]any, error)
+	ResumeRestore(ctx context.Context, id int64, actor string) error
+	RollbackRestore(ctx context.Context, id int64, confirm, actor string) (task.Task, error)
+	TakeOverRestore(ctx context.Context, id int64, confirm, actor string) error
+	CleanupRestore(ctx context.Context, id int64, confirm, actor string) (task.Task, error)
 }
 
 func (s *Server) backupHandlers() map[string]handlerFunc {
@@ -91,6 +95,10 @@ func (s *Server) backupHandlers() map[string]handlerFunc {
 		"startRestore":           s.startRestore,
 		"listRestores":           s.listRestores,
 		"getRestore":             s.getRestore,
+		"resumeRestore":          s.resumeRestore,
+		"rollbackRestore":        s.rollbackRestore,
+		"takeOverRestore":        s.takeOverRestore,
+		"cleanupRestore":         s.cleanupRestore,
 	}
 }
 
@@ -135,6 +143,10 @@ func backupProblem(err error) error {
 		return problem.New(problem.AlreadyExists, err.Error())
 	case errors.Is(err, service.ErrPlanStale):
 		return problem.New(problem.PlanStale, "A backup, a restore point or the topology changed since the plan was made: plan the restore again.")
+	case errors.Is(err, service.ErrRestorePromoted):
+		return problem.New(problem.RestorePromoted, "The restored instance was promoted: the old data is an alternate history and a rollback cannot put it back. A way back is a new restore.")
+	case errors.Is(err, service.ErrNotPaused), errors.Is(err, service.ErrNewerJournal):
+		return problem.New(problem.RestoreInProgress, err.Error())
 	case errors.Is(err, service.ErrRestoreInProgress):
 		return problem.New(problem.RestoreInProgress, "A restore is under way; one restore runs at a time.")
 	case errors.Is(err, service.ErrNewNameExists):

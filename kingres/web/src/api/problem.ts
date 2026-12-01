@@ -584,6 +584,13 @@ const entries: Record<ProblemCode, Entry> = {
       'The server has not the disk that the restore needs and the reserve. The text gives the sizes. Free space or restore a smaller object.',
     withDetail: true,
   },
+  restore_promoted: {
+    tone: 'danger',
+    heading: 'The restored instance was promoted',
+    message:
+      'The restored instance of the group is already the primary, so the old data is an alternate history and cannot be put back by a rollback. A way back is a new restore.',
+    withDetail: true,
+  },
   preload_rolled_back: {
     tone: 'danger',
     heading: 'The preload change was rolled back',

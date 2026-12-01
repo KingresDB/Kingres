@@ -1989,7 +1989,7 @@ paths:
       operationId: startRestore
       summary: Start a restore
       description: |
-        Added in 0.42.0 (phase 22). Starts the task `backup.restore.table` or `backup.restore.database` (subject type `cluster`, id `backup-restore`: one restore at a time) from a plan: the body is the request of `planRestore` and the `planDigest` of its answer. The plan is made again and compared; a plan that is not what a plan made now says is 409 `plan_stale`. The object is restored from the backup into a scratch instance, read from there and loaded into the live cluster under `newName` with the right of the signed-in database role (the role of the person who asked; a role with the SUPERUSER, REPLICATION or BYPASSRLS attribute is refused); nothing that exists is overwritten, nothing of the live cluster changes but the new object, and the scratch place is removed in every case. `kingres_ops` is the role of a table or database restore. The restore of an `instance` or a `cluster` is `kingres_admin` and is 422 `unsupported_operation` in this build. 400 `validation_failed`; 409 `plan_stale`, `restore_in_progress`, `operation_in_progress`, `new_name_exists`, `scratch_no_room` (the answer names the sizes), `backup_disabled`, `archive_gap`, `topology_changed`; 422 `target_not_allowed`.
+        Added in 0.42.0 (phase 22). Starts the task `backup.restore.table` or `backup.restore.database` (subject type `cluster`, id `backup-restore`: one restore at a time) from a plan: the body is the request of `planRestore` and the `planDigest` of its answer. The plan is made again and compared; a plan that is not what a plan made now says is 409 `plan_stale`. The object is restored from the backup into a scratch instance, read from there and loaded into the live cluster under `newName` with the right of the signed-in database role (the role of the person who asked; a role with the SUPERUSER, REPLICATION or BYPASSRLS attribute is refused); nothing that exists is overwritten, nothing of the live cluster changes but the new object, and the scratch place is removed in every case. `kingres_ops` is the role of a table or database restore. The restore of an `instance` is `kingres_admin` and runs the task `backup.restore.instance` (the group lost every copy: its newest backup and all its WAL are restored beside the old data directory, replayed to the end of the archive, promoted, claimed in the catalogue; the data written after the last archived segment is lost and the plan names the time); it needs the typed `confirm` (the word, the group, the time) and `acknowledgeDataLoss`, refuses the map group (422 `target_not_allowed`: it is part of the restore of a cluster) and is the first act of the markers that hold the failover of that group back. The restore of a `cluster` is `kingres_admin` and is 422 `unsupported_operation` in this build. 400 `validation_failed`; 409 `plan_stale`, `restore_in_progress`, `operation_in_progress`, `new_name_exists`, `scratch_no_room` (the answer names the sizes), `backup_disabled`, `archive_gap`, `topology_changed`; 422 `target_not_allowed`.
       tags: [Backup]
       x-required-role: kingres_ops
       requestBody:
@@ -2026,6 +2026,116 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Restore' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /backup/restores/{restoreId}/resume:
+    parameters:
+      - name: restoreId
+        in: path
+        required: true
+        description: Identifier of the restore.
+        schema: { type: integer, format: int64 }
+    post:
+      operationId: resumeRestore
+      summary: Resume a restore that is paused
+      description: |
+        Added in 0.42.0 (phase 22). A restore of an instance that passed its point of no return pauses when a step fails (the instances of the group were stopped and the old data directories are kept beside the new ones). This resumes its task from the step that failed, once the cause is dealt with; every step is repeatable. The same as `resumeTask` for that task, and recorded as a restore operation. 404 `not_found` for a restore that does not exist or whose task is not paused; 409 `backup_disabled`, `operation_in_progress`.
+      tags: [Backup]
+      x-required-role: kingres_admin
+      responses:
+        '202': { $ref: '#/components/responses/AcceptedTask' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /backup/restores/{restoreId}/rollback:
+    parameters:
+      - name: restoreId
+        in: path
+        required: true
+        description: Identifier of the restore.
+        schema: { type: integer, format: int64 }
+    post:
+      operationId: rollbackRestore
+      summary: Roll a paused restore back
+      description: |
+        Added in 0.42.0 (phase 22). Starts the task `backup.restore.rollback` (subject type `cluster`, id `backup-restore-end`): the restored instance is stopped, the old data directory that the restore kept is renamed back and the old instances are started as they were, the marker of the restore is taken off every server and the paused restore ends as cancelled. It is valid only while the restored instance was not promoted; after that the old data is an alternate history and the way back is a new restore (409 `restore_promoted`). The body names the operation (`confirm: rollback`). 404 `not_found`; 409 `backup_disabled`, `restore_promoted`, `operation_in_progress`.
+      tags: [Backup]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BackupRestoreEndRequest' }
+      responses:
+        '202': { $ref: '#/components/responses/AcceptedTask' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /backup/restores/{restoreId}/takeover:
+    parameters:
+      - name: restoreId
+        in: path
+        required: true
+        description: Identifier of the restore.
+        schema: { type: integer, format: int64 }
+    post:
+      operationId: takeOverRestore
+      summary: Continue a restore on this server
+      description: |
+        Added in 0.42.0 (phase 22). For a restore whose executor server is lost for good: this server reads its mirror of the journal of the restore, checks that no server that answers holds a newer one, makes itself the executor and resumes the task from the journal. The body names the operation (`confirm: takeover`). 404 `not_found`; 409 `backup_disabled`, `restore_in_progress` (a server holds a newer journal, or the restore is not paused).
+      tags: [Backup]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BackupRestoreEndRequest' }
+      responses:
+        '202': { $ref: '#/components/responses/AcceptedTask' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /backup/restores/{restoreId}/cleanup:
+    parameters:
+      - name: restoreId
+        in: path
+        required: true
+        description: Identifier of the restore.
+        schema: { type: integer, format: int64 }
+    post:
+      operationId: cleanupRestore
+      summary: Remove the old data directories that a restore kept
+      description: |
+        Added in 0.42.0 (phase 22). Starts the task `backup.restore.cleanup` (subject type `cluster`, id `backup-restore-end`): the old data directory that a finished restore kept beside the new one is removed, on every server that has one, and the journal of the restore is removed. Never done by a timer. The body names the operation (`confirm: cleanup`). 404 `not_found`; 409 `backup_disabled`, `operation_in_progress` (the restore is not finished).
+      tags: [Backup]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BackupRestoreEndRequest' }
+      responses:
+        '202': { $ref: '#/components/responses/AcceptedTask' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -8330,6 +8440,7 @@ components:
         - restore_in_progress
         - new_name_exists
         - scratch_no_room
+        - restore_promoted
     ValidationIssue:
       type: object
       description: One invalid field of a request.
@@ -12550,6 +12661,10 @@ components:
         - backup.disable
         - backup.restore.table
         - backup.restore.database
+        - backup.restore.instance
+        - backup.restore.cluster
+        - backup.restore.rollback
+        - backup.restore.cleanup
     TaskStep:
       type: object
       description: One step of a task.
@@ -13881,6 +13996,10 @@ components:
         - disableBackup
         - planRestore
         - startRestore
+        - resumeRestore
+        - rollbackRestore
+        - takeOverRestore
+        - cleanupRestore
 
         - configureApproximateAggregates
         - setTableStorage
@@ -17153,6 +17272,23 @@ components:
         newName: { type: string }
         repositoryId: { type: integer, format: int64 }
         planDigest: { type: string, description: 'The digest of the plan that the person has read.' }
+        confirm:
+          type: object
+          description: 'The typed confirmation of the restore of an instance (the word, the group and the time that the plan gives as the end of what survives) or of a cluster. Required for those kinds.'
+          required: [word]
+          additionalProperties: false
+          properties:
+            word: { type: string, description: 'The word restore.' }
+            groupId: { type: integer, description: 'The group that is restored (an instance).' }
+            lastArchivedTime: { type: string, description: 'The time the plan gives as the end of what survives, RFC 3339 in UTC to the second (an instance).' }
+            clusterName: { type: string }
+            restorePoint: { type: string }
+        acknowledgeDataLoss: { type: boolean, description: 'Required for an instance and a cluster: what was written after the last archived segment (an instance) or after the point (a cluster) is lost.' }
+        acknowledgeDowntime: { type: boolean }
+        acknowledgeLedger: { type: boolean }
+        acknowledgeSequences: { type: boolean }
+        acknowledgeStandbys: { type: boolean }
+        endTransfers: { type: boolean }
     RestoreGroupPlan:
       type: object
       description: Added in 0.42.0. The plan for one group.
@@ -17190,6 +17326,14 @@ components:
             timeline: { type: integer }
         restoredBytes: { type: integer, format: int64 }
         lastArchivedSegment: { type: string }
+        lastArchivedAt: { type: string, format: date-time, description: 'When that segment reached the repository (an instance restore loses everything after it).' }
+    BackupRestoreEndRequest:
+      type: object
+      description: Added in 0.42.0. The typed word of rollbackRestore, takeOverRestore and cleanupRestore.
+      required: [confirm]
+      additionalProperties: false
+      properties:
+        confirm: { type: string, description: 'The name of the operation: rollback, takeover or cleanup.' }
     RestorePlan:
       type: object
       description: Added in 0.42.0. The plan of a restore, with its digest.
@@ -17250,7 +17394,7 @@ components:
         kind: { type: string, enum: [table, database, instance, cluster] }
         target: { type: [object, 'null'], additionalProperties: true, description: 'The request that was confirmed.' }
         plan: { type: [object, 'null'], additionalProperties: true, description: 'The plan that was confirmed (RestorePlan).' }
-        state: { type: string, enum: [planned, running, completed, failed, canceled] }
+        state: { type: string, enum: [planned, running, completed, failed, canceled, rolledBack] }
         startedAt: { type: [string, 'null'], format: date-time }
         finishedAt: { type: [string, 'null'], format: date-time }
         report: { type: [object, 'null'], additionalProperties: true, description: 'restoredAt, restorePoint, backup and report (tables with their rows, notRestored, notes); or error.' }

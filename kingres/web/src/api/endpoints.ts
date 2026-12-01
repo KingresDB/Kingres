@@ -1298,6 +1298,35 @@ export const endpoints = {
   startRestore: async (body: S['BackupRestoreStartRequest']): Promise<Task> =>
     (await j(api.POST('/backup/restores', { body }))) as Task,
   listRestores: (q: Page = {}) => j(api.GET('/backup/restores', { params: { query: q } })),
+  /** 202 + the paused task of the restore, resumed. */
+  resumeRestore: async (restoreId: number): Promise<Task> =>
+    (await j(
+      api.POST('/backup/restores/{restoreId}/resume', { params: { path: { restoreId } } }),
+    )) as Task,
+  /** 202 + task `backup.restore.rollback`: the old data directories come back (valid until the restored instance was promoted). */
+  rollbackRestore: async (restoreId: number): Promise<Task> =>
+    (await j(
+      api.POST('/backup/restores/{restoreId}/rollback', {
+        params: { path: { restoreId } },
+        body: { confirm: 'rollback' },
+      }),
+    )) as Task,
+  /** 202 + the task of the restore, continued on the server that answers. */
+  takeOverRestore: async (restoreId: number): Promise<Task> =>
+    (await j(
+      api.POST('/backup/restores/{restoreId}/takeover', {
+        params: { path: { restoreId } },
+        body: { confirm: 'takeover' },
+      }),
+    )) as Task,
+  /** 202 + task `backup.restore.cleanup`: the old data directories of a finished restore are removed. */
+  cleanupRestore: async (restoreId: number): Promise<Task> =>
+    (await j(
+      api.POST('/backup/restores/{restoreId}/cleanup', {
+        params: { path: { restoreId } },
+        body: { confirm: 'cleanup' },
+      }),
+    )) as Task,
   /** 202 + task `backup.catalog.rebuild`. */
   rebuildBackupCatalog: async (body: S['BackupRestorePointRequest'] = {}): Promise<Task> =>
     (await j(api.POST('/backup/catalog/rebuild', { body }))) as Task,

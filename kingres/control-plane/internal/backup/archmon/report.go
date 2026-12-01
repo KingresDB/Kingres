@@ -45,6 +45,9 @@ type WireRestart struct {
 	Role           string   `json:"role"`
 	ArchivePending bool     `json:"archivePending"`
 	Pending        []string `json:"pending"`
+	// BehindSegments and LastSuccessUnix are the numbers of the archive of the instance (metrics, design 23).
+	BehindSegments  int   `json:"behindSegments,omitempty"`
+	LastSuccessUnix int64 `json:"lastSuccessUnix,omitempty"`
 }
 
 // Snapshot is what one server reports after a pass.
@@ -65,7 +68,7 @@ func SnapshotOf(host string, ids []int, rep Report) Snapshot {
 		s.Findings = append(s.Findings, WireFinding{f.Kind, f.Severity, f.Subject, f.Message})
 	}
 	for _, r := range rep.Restarts {
-		s.Restarts = append(s.Restarts, WireRestart{r.Instance, r.Group, r.Role, r.ArchivePending, append([]string{}, r.Pending...)})
+		s.Restarts = append(s.Restarts, WireRestart{r.Instance, r.Group, r.Role, r.ArchivePending, append([]string{}, r.Pending...), r.BehindSegments, r.LastSuccessUnix})
 	}
 	return s
 }
@@ -110,6 +113,9 @@ func (s Snapshot) Validate(peer string) error {
 		if !containsInt(s.Instances, r.Instance) || len(r.Pending) > maxInstances || (r.Role != instance.RolePrimary && r.Role != instance.RoleStandby) {
 			return errors.New("a restart reading is not about an instance of the server")
 		}
+		if r.BehindSegments < 0 || r.LastSuccessUnix < 0 {
+			return errors.New("the numbers of the archive of an instance are not negative")
+		}
 		for _, p := range r.Pending {
 			if p == "" || len(p) > 128 || strings.ContainsAny(p, "\r\n") {
 				return errors.New("the name of a setting is not valid")
@@ -137,7 +143,8 @@ func containsInt(s []int, v int) bool {
 func (s Snapshot) Items() []restartcard.Item {
 	out := make([]restartcard.Item, 0, len(s.Restarts))
 	for _, r := range s.Restarts {
-		out = append(out, restartcard.Item{ServerID: s.Server, Instance: r.Instance, Group: r.Group, Role: r.Role, ArchivePending: r.ArchivePending, Pending: append([]string{}, r.Pending...)})
+		out = append(out, restartcard.Item{ServerID: s.Server, Instance: r.Instance, Group: r.Group, Role: r.Role, ArchivePending: r.ArchivePending, Pending: append([]string{}, r.Pending...),
+			BehindSegments: r.BehindSegments, LastSuccessUnix: r.LastSuccessUnix})
 	}
 	return out
 }

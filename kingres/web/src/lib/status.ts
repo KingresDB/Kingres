@@ -352,6 +352,10 @@ export const TASK_KIND_LABEL: Record<TaskKind, string> = {
   'backup.catalog.rebuild': 'Rebuild the catalogue of backups from a repository',
   'backup.restore.table': 'Restore a table from a backup under a new name',
   'backup.restore.database': 'Restore a database from a backup under a new name',
+  'backup.restore.instance': 'Restore the instance of a group that lost every copy',
+  'backup.restore.cluster': 'Restore the cluster to a restore point',
+  'backup.restore.rollback': 'Roll a restore back',
+  'backup.restore.cleanup': 'Remove the old data directories of a restore',
 }
 
 /**
@@ -489,6 +493,10 @@ export const AUDIT_ACTION_LABEL: Record<AuditAction, string> = {
   disableBackup: 'Switch backup off',
   planRestore: 'Plan a restore',
   startRestore: 'Start a restore',
+  resumeRestore: 'Resume a restore',
+  rollbackRestore: 'Roll a restore back',
+  takeOverRestore: 'Continue a restore on this server',
+  cleanupRestore: 'Remove the old data directories of a restore',
   verifyBackup: 'Verify a backup by a test restore',
   createBackupSchedule: 'Add a schedule of backups',
   updateBackupSchedule: 'Change a schedule of backups',

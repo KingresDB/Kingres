@@ -166,6 +166,7 @@ const (
 	RestoreInProgress                 Code = "restore_in_progress"
 	NewNameExists                     Code = "new_name_exists"
 	ScratchNoRoom                     Code = "scratch_no_room"
+	RestorePromoted                   Code = "restore_promoted"
 )
 
 // FieldError is one entry of the "errors" extension (schema ValidationIssue).
@@ -353,6 +354,7 @@ var specs = map[Code]struct {
 	RestoreInProgress:                 {409, "A restore is under way", "restore-in-progress"},
 	NewNameExists:                     {409, "The new name is taken", "new-name-exists"},
 	ScratchNoRoom:                     {409, "There is no room for the scratch restore", "scratch-no-room"},
+	RestorePromoted:                   {409, "The restored instance was promoted", "restore-promoted"},
 }
 
 // New returns a Problem for the code with the standard status, title and

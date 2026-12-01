@@ -13,7 +13,9 @@ import (
 	"testing"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/archive"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/enable"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/jobs"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repo"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/settings"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 )
@@ -251,5 +253,37 @@ func TestProvisionStagesAnInstanceThatIsMadeAfterTheSwitchOn(t *testing.T) {
 	f.sysid[6] = "7001"
 	if err := s.Provision(ctx, 6); err != nil || f.managed[6].Backup != nil {
 		t.Fatalf("after the switch-off: %v %+v", err, f.managed[6].Backup)
+	}
+}
+
+// A server that joins after the switch-on is given the file of the archive with its own helper, and then stages the instance it makes at its first start; a server with no
+// helper refuses the file (it could not archive).
+func TestPutStateWritesTheFileWithTheHelperOfThisServer(t *testing.T) {
+	f := newFake()
+	s := newSwitcher(t, f)
+	var _ jobs.StatePutter = s
+	in := enable.ServerConfig{Repository: archive.RepoRef{Kind: "directory", Path: "/r"}, ClusterID: "c1", Compression: "gzip", CompressionLvl: 1, DeadlineSeconds: 30, TimeoutSeconds: 300, KeepDays: 7,
+		Helper: "/the/leaders/helper"}
+	if err := s.PutState(context.Background(), in); err != nil {
+		t.Fatal(err)
+	}
+	got, err := enable.ReadServerConfig(s.DataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Helper != s.Helper || got.ClusterID != "c1" || got.Repository.Path != "/r" || got.TimeoutSeconds != 300 {
+		t.Fatalf("%+v", got)
+	}
+	// the first start of an instance of this server is staged from it
+	ok, err := enable.Provision(context.Background(), f, s.DataDir, enable.Instance{ID: 1, Primary: true, Lineage: repo.Lineage{GroupID: 0, SystemIdentifier: "7001"}})
+	if err != nil || !ok {
+		t.Fatalf("provision: %v %v", ok, err)
+	}
+	if f.managed[1].Backup == nil || f.managed[1].Backup.Helper != s.Helper {
+		t.Fatalf("the managed block: %+v", f.managed[1].Backup)
+	}
+	s.Stat = func(string) (os.FileInfo, error) { return nil, os.ErrNotExist }
+	if err := s.PutState(context.Background(), in); err == nil {
+		t.Fatal("a server with no helper took the file")
 	}
 }

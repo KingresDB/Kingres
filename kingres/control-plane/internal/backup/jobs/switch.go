@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/catalog"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/enable"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restartcard"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/schedule"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/settings"
@@ -34,12 +35,18 @@ const (
 )
 
 const (
+	// CallStatePut gives a server that joins after the switch-on the file of what the archive of an instance is made of (design 9.3 and 19): the instances it makes are
+	// staged from it at their first start. A server of an older package set does not know the call, and the join is refused for it.
+	CallStatePut = "POST /backup/state/put"
+
 	CallEnableCheck = "POST /backup/instance/enable-check"
 	CallEnable      = "POST /backup/instance/enable"
 	CallDisable     = "POST /backup/instance/disable"
 )
 
 const (
+	PathStatePut = "/backup/state/put"
+
 	PathEnableCheck = "/backup/instance/enable-check"
 	PathEnable      = "/backup/instance/enable"
 	PathDisable     = "/backup/instance/disable"
@@ -57,6 +64,46 @@ type SwitchCheck struct {
 	SharedWALDevice bool `json:"sharedWalDevice"`
 	// Problems say, in words, why the server cannot take part.
 	Problems []string `json:"problems,omitempty"`
+}
+
+// StatePutRequest is the body of CallStatePut: what the archive of the cluster is (the repository, the compression, the deadlines). The receiving server puts its own
+// helper path in: the leader's would be the leader's.
+type StatePutRequest struct {
+	Config enable.ServerConfig `json:"config"`
+}
+
+// StatePutReply is the answer of CallStatePut.
+type StatePutReply struct {
+	Server  string `json:"server"`
+	Written bool   `json:"written"`
+}
+
+// StatePutter is implemented by a Switcher that can take the file of a server that joins (internal/backup/switcher).
+type StatePutter interface {
+	PutState(ctx context.Context, cfg enable.ServerConfig) error
+}
+
+// ErrNoStatePutter is returned by a server whose switcher cannot take the file.
+var ErrNoStatePutter = errors.New("this server cannot take the settings of the backup of the cluster")
+
+// PutState gives a server the file of the archive: the server that receives it writes <data-dir>/backup/server.json with its own helper path.
+func (d *Dispatcher) PutState(ctx context.Context, server string, cfg enable.ServerConfig) error {
+	if server == d.Self {
+		s, err := d.switcher()
+		if err != nil {
+			return err
+		}
+		sp, ok := s.(StatePutter)
+		if !ok {
+			return ErrNoStatePutter
+		}
+		return sp.PutState(ctx, cfg)
+	}
+	if err := d.remote(server); err != nil {
+		return err
+	}
+	var out StatePutReply
+	return d.Call(ctx, server, "POST", PathStatePut, StatePutRequest{Config: cfg}, &out)
 }
 
 // SwitchCheckRequest is the body of CallEnableCheck.
@@ -164,6 +211,21 @@ func (d *Dispatcher) Disable(ctx context.Context, server string) (SwitchReply, e
 	}
 	err := d.Call(ctx, server, "POST", PathDisable, DisableRequest{}, &out)
 	return out, err
+}
+
+func (w *Worker) handleStatePut(ctx context.Context, body []byte) (any, error) {
+	var req StatePutRequest
+	if err := strict(body, &req); err != nil {
+		return nil, &internalapi.CallError{Status: http.StatusBadRequest, Code: "bad_request", Message: errBadBody.Error()}
+	}
+	sp, ok := w.Switch.(StatePutter)
+	if !ok {
+		return nil, &internalapi.CallError{Status: http.StatusConflict, Code: "switch_unavailable", Message: ErrNoStatePutter.Error()}
+	}
+	if err := sp.PutState(ctx, req.Config); err != nil {
+		return nil, err
+	}
+	return StatePutReply{Server: w.Self, Written: true}, nil
 }
 
 // handleSwitch answers the three calls on the server that receives them.

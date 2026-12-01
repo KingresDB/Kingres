@@ -64,6 +64,8 @@ type Service struct {
 	// Live reads the live cluster for the checks of a restore (a name that is taken); ServerID names this server in a plan.
 	Live     Live
 	ServerID string
+	// RestorePeers reaches the other servers for the takeover of a restore (the journals they hold); nil on a server that cannot.
+	RestorePeers jobs.RestorePeers
 }
 
 // Page is a page of items and the cursor of the next one ("" when there is none).

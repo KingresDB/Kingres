@@ -11,7 +11,12 @@ import { createPinia } from 'pinia'
 import { endpoints } from '@/api/endpoints'
 import { ApiError } from '@/api/problem'
 import { getState } from '@/mocks/http'
-import { backupMockState, setBackupRestartPending, setBackupSharedWal } from '@/mocks/backup'
+import {
+  backupMockState,
+  INSTANCE_LAST_ARCHIVED,
+  setBackupRestartPending,
+  setBackupSharedWal,
+} from '@/mocks/backup'
 import { applySwitches } from '@/mocks/switches'
 import { ok } from './schema-check'
 import { renderApp, signInAs } from './helpers'
@@ -433,6 +438,68 @@ describe('the page, with the feature on', () => {
         target: { type: 'time', time: '2026-12-01T10:00:00Z' },
       }),
     ).rejects.toMatchObject({ code: 'target_not_allowed' })
+  })
+
+  it('the restore of an instance is typed: the plan gives the end of what survives, and the button stays off until the person has typed it', async () => {
+    const user = userEvent.setup()
+    await renderApp('/backup?tab=restore')
+    await user.selectOptions(await screen.findByTestId('restore-kind'), 'instance')
+    expect(screen.queryByTestId('restore-database')).not.toBeInTheDocument()
+    expect(screen.getByTestId('restore-instance-words')).toHaveTextContent(/lost every copy/i)
+    await user.type(screen.getByTestId('restore-group'), '2')
+    await user.click(screen.getByTestId('restore-plan'))
+    const view = within(await screen.findByTestId('restore-plan-view'))
+    expect(view.getByTestId('restore-last-archived')).toHaveTextContent(INSTANCE_LAST_ARCHIVED)
+    await user.click(view.getByTestId('restore-start'))
+    const dlg = await dialogOf(/restore a group that lost every copy/i)
+    const go = dlg.getByRole('button', { name: /start the restore/i })
+    expect(go).toBeDisabled()
+    await user.type(dlg.getByLabelText(/^type/i), 'restore')
+    await user.type(dlg.getByTestId('restore-type-group'), '2')
+    await user.type(dlg.getByTestId('restore-type-time'), INSTANCE_LAST_ARCHIVED)
+    expect(go).toBeDisabled()
+    await user.click(dlg.getByTestId('restore-acknowledge'))
+    await waitFor(() => expect(go).toBeEnabled())
+    await user.click(go)
+    expect(await dlg.findByText(/finished/i, undefined, { timeout: 30_000 })).toBeInTheDocument()
+    const r = backupMockState().restores[0]!
+    expect(r.kind).toBe('instance')
+    expect(r.state).toBe('completed')
+    // the old data directories are removed on request
+    await user.click(await screen.findByTestId(`restore-cleanup-${r.id}`))
+    const end = await dialogOf(/remove the old data directories/i)
+    await user.click(end.getByRole('button', { name: /remove the old data directories/i }))
+    expect(await end.findByText(/finished/i, undefined, { timeout: 30_000 })).toBeInTheDocument()
+  })
+
+  it('the map group is not restored alone, a restore of an instance without the typed words is refused, and a rollback after the promotion is refused', async () => {
+    sw('backup=on')
+    await signInAs(createPinia())
+    const req = { kind: 'instance' as const, target: { type: 'latest' as const }, groupId: 2 }
+    const plan = await endpoints.planRestore(req)
+    await expect(
+      endpoints.startRestore({ ...req, groupId: 0, planDigest: plan.digest }),
+    ).rejects.toMatchObject({ code: 'target_not_allowed' })
+    await expect(endpoints.startRestore({ ...req, planDigest: plan.digest })).rejects.toMatchObject(
+      { code: 'validation_failed' },
+    )
+    await endpoints.startRestore({
+      ...req,
+      planDigest: plan.digest,
+      confirm: { word: 'restore', groupId: 2, lastArchivedTime: INSTANCE_LAST_ARCHIVED },
+      acknowledgeDataLoss: true,
+    })
+    const done = backupMockState().restores[0]!
+    await expect(endpoints.rollbackRestore(done.id)).rejects.toMatchObject({
+      code: 'restore_in_progress',
+    })
+    done.state = 'running'
+    backupMockState().promoted.push(done.id)
+    await expect(endpoints.rollbackRestore(done.id)).rejects.toMatchObject({
+      code: 'restore_promoted',
+    })
+    backupMockState().promoted.length = 0
+    expect((await endpoints.rollbackRestore(done.id)).kind).toBe('backup.restore.rollback')
   })
 
   it('a role below the operation sees the buttons disabled with the reason', async () => {

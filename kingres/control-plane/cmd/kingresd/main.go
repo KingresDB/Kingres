@@ -353,7 +353,9 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		if opsSvc != nil {
 			bkp = newBackupParts(svc, node, opsSvc, bs.Engine, serverHost, cfg.DataDir, binDir, log)
 			bs.Tasks, bs.Topology, bs.Switch = bkp.starter, bkp.topology, bkp.dispatcher
+			bs.RestorePeers, bs.ServerID = bkp.dispatcher, serverHost
 			bkp.service = bs
+			bkp.wireRestore(svc, bs.Engine, serverHost, cfg.DataDir, binDir, opsSvc.Engine)
 			svc.Manager().SetBeforeStart(bkp.switcher.Provision)
 		}
 		deps.Backup = bs
@@ -417,6 +419,10 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		stby, err = newStandbyParts(cfg, svc, serverHost, log, members.Audit, members, opsSvc, haReg)
 		if err != nil {
 			return fmt.Errorf("preparing the standbys: %w", err)
+		}
+		if bkp != nil {
+			members.BackupJoin = bkp.joinHook(svc, cfg.DataDir)
+			bkp.wireStandbys(stby.leader, opsSvc.Engine)
 		}
 		deps.Members = members
 		deps.Gatherer, deps.GatherTimeout = membership.Gatherer{M: members}, cfg.GatherTimeout

@@ -68,6 +68,9 @@ type Manager struct {
 	// LedgerRetire ends the publication of the ledger chains of the groups that a server runs, before the server is removed: a final read, the
 	// chain-retired events and one aggregate leaf in which the members are retired (nil: the ledger is not published).
 	LedgerRetire func(ctx context.Context, server string) error
+	// BackupJoin gives a server that joins the settings of the backup of the cluster before its first instance is made, and refuses the join for a server that cannot take
+	// them (nil: backup is not wired). It returns an error that carries the code server_requirement_missing for a refusal.
+	BackupJoin func(ctx context.Context, server string) error
 	// Standbys removes the standbys that go with a server that is removed or leaves
 	// (nil: none are managed).
 	Standbys interface {
@@ -636,6 +639,11 @@ func (m *Manager) stepAddPrepare(ctx context.Context, env *task.Env) error {
 	extra, err := m.Ops.PreloadRecord(ctx)
 	if err != nil {
 		return fmt.Errorf("reading the preload libraries of the cluster: %w", err)
+	}
+	if m.BackupJoin != nil {
+		if err := m.BackupJoin(ctx, in.ServerID); err != nil {
+			return err
+		}
 	}
 	if err := m.do(ctx, in.ServerID, "POST", "/instance/create", wire.CreateInstanceRequest{ClusterName: name, MemoryMegabytes: in.MemoryMB,
 		Peers: infos, Rules: rules, TLSRequired: tlsReq, PreloadExtra: extra}, nil); err != nil {

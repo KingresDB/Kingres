@@ -6,6 +6,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,6 +23,7 @@ type restoreFake struct {
 	restoreActor   string
 	restoreFail    error
 	restoreStarted int
+	ended          []string
 }
 
 func (f *restoreFake) PlanRestore(_ context.Context, req restoreplan.Request) (restoreplan.Plan, error) {
@@ -56,6 +58,26 @@ func (f *restoreFake) StartRestore(_ context.Context, req service.RestoreRequest
 	}
 	f.restoreStarted++
 	return backupFakeTask("backup.restore."+req.Kind, "cluster", "backup-restore"), 5, nil
+}
+
+func (f *restoreFake) ResumeRestore(_ context.Context, id int64, actor string) error {
+	f.ended = append(f.ended, "resume:"+actor)
+	return f.restoreFail
+}
+
+func (f *restoreFake) RollbackRestore(_ context.Context, id int64, confirm, actor string) (task.Task, error) {
+	f.ended = append(f.ended, "rollback:"+confirm)
+	return backupFakeTask("backup.restore.rollback", "cluster", "backup-restore-end"), f.restoreFail
+}
+
+func (f *restoreFake) TakeOverRestore(_ context.Context, id int64, confirm, actor string) error {
+	f.ended = append(f.ended, "takeover:"+confirm)
+	return f.restoreFail
+}
+
+func (f *restoreFake) CleanupRestore(_ context.Context, id int64, confirm, actor string) (task.Task, error) {
+	f.ended = append(f.ended, "cleanup:"+confirm)
+	return backupFakeTask("backup.restore.cleanup", "cluster", "backup-restore-end"), f.restoreFail
 }
 
 func (f *restoreFake) Restores(context.Context, int, string) (service.Page[map[string]any], error) {
@@ -186,4 +208,60 @@ func TestTheRestoreOperationsMatchTheContractAndTheRoles(t *testing.T) {
 		}
 		fake.restoreFail = nil
 	})
+}
+
+// The four operations that continue or end a restore are the administrator's, take the typed word and answer the problems of the contract.
+func TestTheOperationsThatContinueOrEndARestore(t *testing.T) {
+	fake := &fakeBackup{}
+	e := newEnv(t, func(d *Deps) { d.Backup = fake })
+	e.initialize()
+	chk := newSchemaChecker(t)
+	opsTok, admin := e.token(auth.RoleOps), e.token(auth.RoleAdmin)
+	for _, c := range []struct{ op, word string }{{"rollback", "rollback"}, {"cleanup", "cleanup"}, {"takeover", "takeover"}, {"resume", ""}} {
+		path := "/api/v1/backup/restores/5/" + c.op
+		var body any
+		if c.word != "" {
+			body = map[string]any{"confirm": c.word}
+		}
+		if w := e.do(req{method: "POST", path: path, bearer: opsTok, body: body}); w.Code != 403 {
+			t.Errorf("%s by an operator: %d", c.op, w.Code)
+		}
+		w := e.do(req{method: "POST", path: path, bearer: admin, body: body})
+		if w.Code != 202 {
+			t.Fatalf("%s: %d %s", c.op, w.Code, w.Body.String())
+		}
+		if c.op == "rollback" || c.op == "cleanup" {
+			if err := chk.validateSchema("Task", w.Body.Bytes()); err != nil {
+				t.Errorf("%s: %v", c.op, err)
+			}
+		}
+	}
+	if got := strings.Join(fake.ended, " "); got != "rollback:rollback cleanup:cleanup takeover:takeover resume:"+fake.restoreActor && !strings.HasPrefix(got, "rollback:rollback cleanup:cleanup takeover:takeover resume:") {
+		t.Errorf("the service was asked: %s", got)
+	}
+	// a body that has a member the contract does not have, and no body where one is needed
+	if w := e.do(req{method: "POST", path: "/api/v1/backup/restores/5/rollback", bearer: admin, body: map[string]any{"confirm": "rollback", "force": true}}); w.Code != 400 {
+		t.Errorf("an unknown member: %d", w.Code)
+	}
+	for _, c := range []struct {
+		name string
+		fail error
+		code int
+		prob string
+	}{
+		{"promoted", service.ErrRestorePromoted, 409, "restore_promoted"},
+		{"not paused", service.ErrNotPaused, 409, "restore_in_progress"},
+		{"a newer journal", service.ErrNewerJournal, 409, "restore_in_progress"},
+		{"not there", service.ErrNotFound, 404, "not_found"},
+		{"off", service.ErrDisabled, 409, "backup_disabled"},
+	} {
+		fake.restoreFail = c.fail
+		w := e.do(req{method: "POST", path: "/api/v1/backup/restores/5/rollback", bearer: admin, body: map[string]any{"confirm": "rollback"}})
+		var pr struct{ Code string }
+		_ = json.Unmarshal(w.Body.Bytes(), &pr)
+		if w.Code != c.code || pr.Code != c.prob {
+			t.Errorf("%s: %d %s", c.name, w.Code, w.Body.String())
+		}
+	}
+	fake.restoreFail = nil
 }

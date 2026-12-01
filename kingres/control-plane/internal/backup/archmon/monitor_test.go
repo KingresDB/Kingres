@@ -508,3 +508,35 @@ func TestTheRestartTheArchiveWaitsFor(t *testing.T) {
 		t.Fatalf("%+v %v", rep, f.open)
 	}
 }
+
+// The two numbers of the metrics come from the pass: what waits to be archived (the .ready files) and the time the archiver last succeeded, for each instance, and they travel
+// in the report to the leader.
+func TestThePassReadsTheNumbersOfTheArchive(t *testing.T) {
+	f := newFake(t)
+	f.add(1, instance.RolePrimary, true, archive.StateActive, 3)
+	last := time.Date(2026, 12, 1, 9, 58, 0, 0, time.UTC)
+	rd := f.read[1]
+	rd.Archiver.LastArchivedTime = &last
+	f.read[1] = rd
+	pc := 10
+	m := f.monitor(&pc, settings.Defaults())
+	rep := pass(t, m)
+	if len(rep.Restarts) != 1 || rep.Restarts[0].BehindSegments != 3 || rep.Restarts[0].LastSuccessUnix != last.Unix() {
+		t.Fatalf("%+v", rep.Restarts)
+	}
+	snap := archmon.SnapshotOf("s1", []int{1}, rep)
+	if snap.Restarts[0].BehindSegments != 3 || snap.Restarts[0].LastSuccessUnix != last.Unix() {
+		t.Fatalf("the report lost the numbers: %+v", snap.Restarts)
+	}
+	if it := snap.Items(); len(it) != 1 || it[0].BehindSegments != 3 || it[0].LastSuccessUnix != last.Unix() {
+		t.Fatalf("the items lost the numbers: %+v", it)
+	}
+	// an archiver that never succeeded has no time
+	f.add(2, instance.RoleStandby, false, archive.StateActive, 0)
+	rep = pass(t, f.monitor(&pc, settings.Defaults()))
+	for _, r := range rep.Restarts {
+		if r.Instance == 2 && r.LastSuccessUnix != 0 {
+			t.Fatalf("a time for an archiver that never succeeded: %+v", r)
+		}
+	}
+}

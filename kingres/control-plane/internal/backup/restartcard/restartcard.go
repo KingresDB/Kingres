@@ -21,6 +21,10 @@ type Item struct {
 	// ArchivePending is true while archive_mode waits; Pending lists every setting that waits, archive_mode included.
 	ArchivePending bool     `json:"archivePending"`
 	Pending        []string `json:"pending"`
+	// BehindSegments is how many WAL segments of the instance wait to be archived and LastSuccessUnix when the archiver last archived one (0: never): the two numbers of
+	// the metrics kingres_backup_archive_behind_segments and kingres_backup_archive_last_success_timestamp_seconds, read by the monitor of the server that runs the instance.
+	BehindSegments  int   `json:"behindSegments,omitempty"`
+	LastSuccessUnix int64 `json:"lastSuccessUnix,omitempty"`
 }
 
 // Step is one instance in the order of the restart.

@@ -48,6 +48,8 @@ interface BackupMockState {
   schedules: S['BackupSchedule'][]
   points: S['RestorePoint'][]
   restores: S['Restore'][]
+  /** The restores whose restored instance was promoted (a rollback is refused). */
+  promoted: number[]
   runs: S['BackupRun'][]
   nextId: number
   /** Archiving waits for a restart of two instances (the card of the overview). */
@@ -148,6 +150,7 @@ function fresh(on: boolean): BackupMockState {
         ]
       : [],
     restores: [],
+    promoted: [],
     runs: on
       ? [
           {
@@ -244,6 +247,9 @@ function scheduleOf(id: number, body: S['BackupScheduleRequest']): S['BackupSche
 }
 
 // The plan of the mock: the chain of the first backups up to the restore point, with a digest that depends on the request, so that a changed request is a stale plan.
+/** The time that the plan of an instance restore gives as the end of what survives; the person types it. */
+export const INSTANCE_LAST_ARCHIVED = '2026-12-01T09:58:00Z'
+
 function planOf(b: S['BackupRestoreRequest']): S['RestorePlan'] {
   if (b.kind === 'cluster' && b.target.type !== 'restorePoint')
     throw problem('target_not_allowed', 'A cluster is restored only to a restore point.')
@@ -280,6 +286,13 @@ function planOf(b: S['BackupRestoreRequest']): S['RestorePlan'] {
         },
         target: { kind: 'name', value: 'kingres-rp-c1-20261201T060000Z-1', timeline: 1 },
         restoredBytes: 5_000_000_000,
+        ...(b.kind === 'instance'
+          ? {
+              lastArchivedSegment: '000000010000000000000009',
+              lastArchivedAt: INSTANCE_LAST_ARCHIVED,
+              target: { kind: 'latest' as const, timeline: 1 },
+            }
+          : {}),
       },
     ],
     servers: [
@@ -299,7 +312,16 @@ function planOf(b: S['BackupRestoreRequest']): S['RestorePlan'] {
     reissues: { sequences: false },
     notRestored: ['owners and grants', 'functions, procedures and triggers', 'foreign keys'],
     notes: ['a table that was a ledger table is restored as an ordinary table: not a ledger'],
-    confirmations: ['planDigest'],
+    confirmations:
+      b.kind === 'instance'
+        ? [
+            'confirm: the word restore',
+            'groupId',
+            'lastArchivedTime',
+            'planDigest',
+            'acknowledgeDataLoss',
+          ]
+        : ['planDigest'],
     refusals: [],
   }
 }
@@ -315,6 +337,12 @@ function startTask(
   return accepted(
     createTask(c.s, { kind, subject: { type, id } as never, steps, cancellable: true, apply }),
   )
+}
+
+function restoreOf(c: Ctx): S['Restore'] {
+  const r = mock.restores.find((x) => x.id === idOf(c, 'restoreId'))
+  if (!r) throw problem('not_found')
+  return r
 }
 
 export function backupHandlers(): Partial<Record<OperationId, Handler>> {
@@ -601,11 +629,36 @@ export function backupHandlers(): Partial<Record<OperationId, Handler>> {
     }),
     startRestore: needsOn((c) => {
       const b = c.body as S['BackupRestoreStartRequest']
-      if (b.kind === 'instance' || b.kind === 'cluster') throw problem('unsupported_operation')
+      if (b.kind === 'cluster') throw problem('unsupported_operation')
+      if (b.kind === 'instance' && b.groupId === 0)
+        throw problem(
+          'target_not_allowed',
+          'The restore of the map group is part of the restore of a cluster.',
+        )
       const plan = planOf(b)
       if (b.planDigest !== plan.digest) throw problem('plan_stale')
       if (mock.restores.some((r) => r.state === 'planned' || r.state === 'running'))
         throw problem('restore_in_progress')
+      if (b.kind === 'instance') {
+        const cf = b.confirm
+        if (cf?.word !== 'restore')
+          throw validationFailed([{ field: '/confirm/word', message: 'Type the word restore.' }])
+        if (cf.groupId !== b.groupId)
+          throw validationFailed([
+            { field: '/confirm/groupId', message: 'Type the number of the group.' },
+          ])
+        if (cf.lastArchivedTime !== INSTANCE_LAST_ARCHIVED)
+          throw validationFailed([
+            {
+              field: '/confirm/lastArchivedTime',
+              message: 'Type the time that the plan gives: ' + INSTANCE_LAST_ARCHIVED,
+            },
+          ])
+        if (!b.acknowledgeDataLoss)
+          throw validationFailed([
+            { field: '/acknowledgeDataLoss', message: 'Acknowledge the loss of data.' },
+          ])
+      }
       const restore: S['Restore'] = {
         id: mock.nextId++,
         taskId: null,
@@ -622,17 +675,80 @@ export function backupHandlers(): Partial<Record<OperationId, Handler>> {
       mock.restores.unshift(restore)
       return startTask(
         c,
-        b.kind === 'table' ? 'backup.restore.table' : 'backup.restore.database',
+        b.kind === 'table'
+          ? 'backup.restore.table'
+          : b.kind === 'instance'
+            ? 'backup.restore.instance'
+            : 'backup.restore.database',
         'cluster',
         'backup-restore',
-        ['Restore the object from the backup into a scratch place and load it under the new name'],
+        b.kind === 'instance'
+          ? [
+              'Check the plan and put the marker on every server',
+              'Stop the instances of the group (point of no return)',
+              'Restore the chain beside the old data directory',
+              'Promote the restored instance',
+              'End the marker, start the first backup and record the report',
+            ]
+          : [
+              'Restore the object from the backup into a scratch place and load it under the new name',
+            ],
         () => {
           restore.state = 'completed'
           restore.finishedAt = T0
-          restore.report = {
-            restoredAt: T0,
-            report: { tables: [{ rows: 1200 }], notRestored: plan.notRestored ?? [] },
-          }
+          restore.report =
+            b.kind === 'instance'
+              ? {
+                  restoredAt: T0,
+                  group: b.groupId,
+                  newTimeline: 2,
+                  oldDirectories: [{ serverId: '10.0.0.11', bytes: 5_000_000_000 }],
+                }
+              : {
+                  restoredAt: T0,
+                  report: { tables: [{ rows: 1200 }], notRestored: plan.notRestored ?? [] },
+                }
+        },
+      )
+    }),
+    resumeRestore: needsOn((c) => {
+      const r = restoreOf(c)
+      if (r.state !== 'running') throw problem('restore_in_progress', 'The restore is not paused.')
+      return startTask(c, 'backup.restore.instance', 'cluster', 'backup-restore', ['Resume'])
+    }),
+    rollbackRestore: needsOn((c) => {
+      const r = restoreOf(c)
+      if (r.state !== 'running') throw problem('restore_in_progress', 'The restore is not paused.')
+      if (mock.promoted.includes(r.id)) throw problem('restore_promoted')
+      return startTask(
+        c,
+        'backup.restore.rollback',
+        'cluster',
+        'backup-restore-end',
+        ['Put the old data directories back and start the old instances'],
+        () => {
+          r.state = 'rolledBack'
+          r.finishedAt = T0
+        },
+      )
+    }),
+    takeOverRestore: needsOn((c) => {
+      const r = restoreOf(c)
+      if (r.state !== 'running') throw problem('restore_in_progress', 'The restore is not paused.')
+      return startTask(c, 'backup.restore.instance', 'cluster', 'backup-restore', ['Continue'])
+    }),
+    cleanupRestore: needsOn((c) => {
+      const r = restoreOf(c)
+      if (r.state !== 'completed')
+        throw problem('restore_in_progress', 'The restore is not finished.')
+      return startTask(
+        c,
+        'backup.restore.cleanup',
+        'cluster',
+        'backup-restore-end',
+        ['Remove the old data directories'],
+        () => {
+          r.report = { ...(r.report ?? {}), oldDirectories: [] }
         },
       )
     }),
