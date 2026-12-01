@@ -8,6 +8,7 @@ package engine
 
 import (
 	"context"
+	"crypto/ecdh"
 	"errors"
 	"fmt"
 	"io"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repo"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/settings"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/storeopen"
 )
 
 // ErrNotImplemented is returned by a call that a later step of the build adds (restore, verification, expiry).
@@ -51,6 +53,10 @@ type Repository struct {
 	// Encryption is the mode of the repository; KeyID names the key and is not a secret.
 	Encryption string
 	KeyID      string
+	// S3 says where the bucket of an S3 repository is (no secret: the keys are in the sealed file of this server).
+	S3 *storeopen.S3Config
+	// PrivateKey is the administrator's private key of a public-key repository, given by a restore that has it; it is never written anywhere.
+	PrivateKey *ecdh.PrivateKey `json:"-"`
 }
 
 // Identity is the content of the identity file.

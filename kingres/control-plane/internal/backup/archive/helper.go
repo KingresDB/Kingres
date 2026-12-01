@@ -5,6 +5,8 @@ package archive
 
 import (
 	"context"
+	"crypto/ecdh"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -15,7 +17,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/credstore"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repo"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/storeopen"
 )
 
 // The states of an instance's archive, in its state file (design 9.2).
@@ -35,6 +39,11 @@ type RepoRef struct {
 	Path string `json:"path,omitempty"`
 	// Base is the place a directory repository must lie below.
 	Base string `json:"base,omitempty"`
+	// S3 says where the bucket of an S3 repository is; RepositoryID names the credentials and the keys that this server holds in its sealed file, and Encryption is the
+	// mode of the repository (none, shared-key or public-key). None of them is a secret.
+	S3           *storeopen.S3Config `json:"s3,omitempty"`
+	RepositoryID int64               `json:"repositoryId,omitempty"`
+	Encryption   string              `json:"encryption,omitempty"`
 }
 
 // State is the state file of one instance (<data-dir>/backup/instances/<id>.json) or of one restore (<data-dir>/backup/restores/<id>.json), written by kingresd with a
@@ -113,12 +122,28 @@ func WriteState(path string, st State) error {
 	return os.Rename(tf.Name(), path)
 }
 
-// Open returns the archive that a state file names.
-func (st State) Open() (Archive, repo.Store, error) {
-	if st.Repository.Kind != "directory" {
-		return Archive{}, nil, fmt.Errorf("repository kind %q is not supported by this build", st.Repository.Kind)
+// PrivateKeyEnv is the environment variable that a restore of a public-key repository gives the process of the restore command: the 32 bytes of the administrator's private key
+// in hexadecimal. It lives in the environment of the processes of that one restore and in no file, no log and no state file.
+const PrivateKeyEnv = "KINGRES_BACKUP_PRIVATE_KEY"
+
+// Open returns the archive that a state file names, for a server that holds no credentials (a directory repository that is not encrypted).
+func (st State) Open() (Archive, repo.Store, error) { return st.OpenIn("") }
+
+// OpenIn returns the archive that a state file names. dataDir is the data directory of kingresd, where this server keeps the sealed credentials and keys of S3 and of encrypted
+// repositories.
+func (st State) OpenIn(dataDir string) (Archive, repo.Store, error) {
+	var priv *ecdh.PrivateKey
+	if h := os.Getenv(PrivateKeyEnv); h != "" && st.Repository.Encryption == "public-key" {
+		b, err := hex.DecodeString(h)
+		if err == nil {
+			priv, err = ecdh.X25519().NewPrivateKey(b)
+		}
+		if err != nil {
+			return Archive{}, nil, errors.New("the private key of the repository in the environment is not valid")
+		}
 	}
-	d, err := repo.NewDirStore(st.Repository.Path, repo.DirOptions{Base: st.Repository.Base})
+	d, err := storeopen.Open(storeopen.Params{Kind: st.Repository.Kind, Directory: st.Repository.Path, Base: st.Repository.Base, S3: st.Repository.S3, RepositoryID: st.Repository.RepositoryID,
+		Encryption: st.Repository.Encryption, PrivateKey: priv, Creds: credstore.Store{Dir: dataDir}})
 	if err != nil {
 		return Archive{}, nil, err
 	}
@@ -227,7 +252,7 @@ func (h *Helper) Push(ctx context.Context, id int, path string) int {
 		h.logf(id, "push %s: dropped (the archive was abandoned; %d dropped in all)", name, st.Dropped)
 		return 0
 	}
-	a, _, err := st.Open()
+	a, _, err := st.OpenIn(h.DataDir)
 	if err != nil {
 		h.logf(id, "push %s: %v", name, err)
 		return 1
@@ -275,7 +300,7 @@ func (h *Helper) Fetch(ctx context.Context, id int, name, dest string) int {
 		h.logf(id, "fetch %s: %v", name, err)
 		return ExitFatal
 	}
-	a, store, err := st.Open()
+	a, store, err := st.OpenIn(h.DataDir)
 	if err != nil {
 		h.logf(id, "fetch %s: %v", name, err)
 		return ExitFatal

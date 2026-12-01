@@ -8,12 +8,13 @@ package native
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/credstore"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/engine"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repo"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/storeopen"
 )
 
 // DefaultHelper is the path of the helper in a package.
@@ -53,33 +54,20 @@ func New(o Options) *Engine {
 	return &Engine{opts: o}
 }
 
-// Store opens the store of a repository. Only a directory exists in this build.
+// Store opens the store of a repository: a directory or an S3 bucket, sealed when the repository is encrypted. The credentials and the keys are those that this server holds
+// in its sealed files (internal/backup/credstore); a server that has none fails with credstore.ErrMissing.
 func (e *Engine) Store(r engine.Repository) (repo.Store, error) {
-	switch r.Kind {
-	case "directory":
-		d, err := repo.NewDirStore(r.Directory, repo.DirOptions{Base: r.Base})
-		if err != nil {
-			return nil, err
-		}
-		return repo.Bounded(d, e.opts.CallTimeout), nil
-	case "s3":
-		return nil, errors.New("an S3 repository is not available in this build")
+	switch r.Encryption {
+	case "", engine.EncryptionNone, engine.EncryptionSharedKey, engine.EncryptionPublicKey:
+	default:
+		return nil, fmt.Errorf("%w: mode %q", engine.ErrEncryptionUnsupported, r.Encryption)
 	}
-	return nil, fmt.Errorf("unknown repository kind %q", r.Kind)
-}
-
-func checkEncryption(r engine.Repository) error {
-	if r.Encryption != "" && r.Encryption != engine.EncryptionNone {
-		return fmt.Errorf("%w: mode %q", engine.ErrEncryptionUnsupported, r.Encryption)
-	}
-	return nil
+	return storeopen.Open(storeopen.Params{Kind: r.Kind, Directory: r.Directory, Base: r.Base, S3: r.S3, RepositoryID: r.ID, Encryption: r.Encryption, PrivateKey: r.PrivateKey,
+		Creds: credstore.Store{Dir: e.opts.DataDir}, CallTimeout: e.opts.CallTimeout})
 }
 
 // RepositoryInit implements engine.Engine.
 func (e *Engine) RepositoryInit(ctx context.Context, r engine.Repository, ident engine.Identity) error {
-	if err := checkEncryption(r); err != nil {
-		return err
-	}
 	st, err := e.Store(r)
 	if err != nil {
 		return err

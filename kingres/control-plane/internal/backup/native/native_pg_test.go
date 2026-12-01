@@ -5,6 +5,7 @@ package native_test
 
 import (
 	"context"
+	"crypto/ecdh"
 	"errors"
 	"fmt"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/archive"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/credstore"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/engine"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/native"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repo"
@@ -44,13 +46,17 @@ type pgRig struct {
 	inst    engine.InstanceRef
 	sysid   string
 	major   int
+	// mode is the encryption of the repository (none, shared-key or public-key) and repoID its id; the keys are in the sealed file of this server.
+	mode    string
+	repoID  int64
+	private *ecdh.PrivateKey
 }
 
 func (r *pgRig) conn() *pgx.Conn { return r.in.Connect(r.t, "postgres") }
 
 func (r *pgRig) setState(state string, abandoned bool) {
 	r.t.Helper()
-	st := archive.State{Instance: 1, State: state, Repository: archive.RepoRef{Kind: "directory", Path: r.repoDir}, ClusterID: "cluster-test",
+	st := archive.State{Instance: 1, State: state, Repository: archive.RepoRef{Kind: "directory", Path: r.repoDir, RepositoryID: r.repoID, Encryption: r.mode}, ClusterID: "cluster-test",
 		Lineage: r.lin.Ref(), Compression: archive.Gzip, CompressionLvl: 1, DeadlineSeconds: 30, Abandoned: abandoned}
 	if err := archive.WriteState(archive.StatePath(r.dataDir, false, 1), st); err != nil {
 		r.t.Fatal(err)
@@ -63,7 +69,10 @@ func (r *pgRig) setState(state string, abandoned bool) {
 }
 
 // newRig starts an instance with archiving on through the helper (this test binary) and the WAL summarizer on, in a private repository directory.
-func newRig(t *testing.T) *pgRig {
+func newRig(t *testing.T) *pgRig { return newRigMode(t, engine.EncryptionNone) }
+
+// newRigMode is newRig for a repository with the given encryption: the keys are made here and put in the sealed file of the server, as the switch-on of a repository does.
+func newRigMode(t *testing.T, mode string) *pgRig {
 	t.Helper()
 	if !pgtest.Available() {
 		t.Skip("KINGRES_PG_BIN is not set; skipping the test that needs a real PostgreSQL instance")
@@ -74,7 +83,10 @@ func newRig(t *testing.T) *pgRig {
 	}
 	in := pgtest.StartNoCleanup(t, nil)
 	t.Cleanup(in.Stop)
-	r := &pgRig{t: t, in: in, dataDir: filepath.Join(in.Root, "kingresd"), repoDir: filepath.Join(in.Root, "repository")}
+	r := &pgRig{t: t, in: in, dataDir: filepath.Join(in.Root, "kingresd"), repoDir: filepath.Join(in.Root, "repository"), mode: mode}
+	if mode != engine.EncryptionNone {
+		r.repoID = 1
+	}
 	for _, d := range []string{r.dataDir, r.repoDir} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			t.Fatal(err)
@@ -89,7 +101,8 @@ func newRig(t *testing.T) *pgRig {
 	}
 	r.major, r.sysid = ver/10000, sysid
 	r.eng = native.New(native.Options{Helper: exe, DataDir: r.dataDir, BinDir: pgtest.BinDir(), ScratchRoot: filepath.Join(in.Root, "sc")})
-	repository := engine.Repository{Name: "main", Kind: "directory", Directory: r.repoDir, AcknowledgePlainDirectory: true, ClusterID: "cluster-test", Encryption: engine.EncryptionNone}
+	repository := engine.Repository{ID: r.repoID, Name: "main", Kind: "directory", Directory: r.repoDir, AcknowledgePlainDirectory: true, ClusterID: "cluster-test", Encryption: mode}
+	r.putKeys(repository)
 	r.lin = engine.Lineage{Repository: repository, GroupID: 0, SystemIdentifier: sysid}
 	r.inst = engine.InstanceRef{ID: 1, Role: "primary", BinDir: pgtest.BinDir(), Host: "127.0.0.1", Port: in.Port, User: instance.ServiceRole, Password: engine.Secret(pgtest.Password)}
 
@@ -418,12 +431,14 @@ func TestBackupRefusals(t *testing.T) {
 			t.Fatalf("%v", err)
 		}
 	})
-	t.Run("encryption is refused until it is built", func(t *testing.T) {
+	t.Run("a repository that is encrypted is not opened by a server that holds no key", func(t *testing.T) {
 		enc := r.lin
 		enc.Repository.Encryption = engine.EncryptionSharedKey
-		if _, err := r.eng.Backup(ctx, r.inst, enc, engine.Full, r.opts()); !errors.Is(err, engine.ErrEncryptionUnsupported) {
+		enc.Repository.ID = 77
+		if _, err := r.eng.Backup(ctx, r.inst, enc, engine.Full, r.opts()); !errors.Is(err, credstore.ErrMissing) {
 			t.Fatalf("%v", err)
 		}
+		enc.Repository.Encryption = "rot13"
 		if err := r.eng.RepositoryInit(ctx, enc.Repository, engine.Identity{ClusterID: "cluster-test"}); !errors.Is(err, engine.ErrEncryptionUnsupported) {
 			t.Fatalf("%v", err)
 		}

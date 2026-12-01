@@ -15,6 +15,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/catalog"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/engine"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repo"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/storeopen"
 )
 
 // The task kinds of this package.
@@ -62,12 +63,16 @@ type RepoSpec struct {
 	Directory                 string `json:"directory"`
 	AcknowledgePlainDirectory bool   `json:"acknowledgePlainDirectory,omitempty"`
 	ClusterID                 string `json:"clusterId"`
+	// S3 says where the bucket is (no secret: the keys are in the sealed file of each server) and Encryption is the mode of the repository: none, shared-key or public-key.
+	S3         *storeopen.S3Config `json:"s3,omitempty"`
+	Encryption string              `json:"encryption,omitempty"`
 }
 
 // repoConfig is the document that the repository row keeps in config.
 type repoConfig struct {
-	Directory                 string `json:"directory"`
-	AcknowledgePlainDirectory bool   `json:"acknowledgePlainDirectory"`
+	Directory                 string              `json:"directory"`
+	AcknowledgePlainDirectory bool                `json:"acknowledgePlainDirectory"`
+	S3                        *storeopen.S3Config `json:"s3,omitempty"`
 }
 
 // SpecOf reads the specification of a repository row.
@@ -76,14 +81,29 @@ func SpecOf(r catalog.Repository, clusterID string) (RepoSpec, error) {
 	if err := json.Unmarshal(r.Config, &c); err != nil {
 		return RepoSpec{}, fmt.Errorf("the configuration of repository %d cannot be read", r.ID)
 	}
-	return RepoSpec{ID: r.ID, Name: r.Name, Kind: r.Kind, Directory: c.Directory, AcknowledgePlainDirectory: c.AcknowledgePlainDirectory, ClusterID: clusterID}, nil
+	mode := engine.EncryptionNone
+	var enc struct {
+		Mode string `json:"mode"`
+	}
+	if len(r.Encryption) > 0 && json.Unmarshal(r.Encryption, &enc) == nil && enc.Mode != "" {
+		mode = enc.Mode
+	}
+	return RepoSpec{ID: r.ID, Name: r.Name, Kind: r.Kind, Directory: c.Directory, AcknowledgePlainDirectory: c.AcknowledgePlainDirectory, ClusterID: clusterID, S3: c.S3, Encryption: mode}, nil
 }
 
 // Repository builds the repository of the engine for the server that calls it: the directory must lie below base (the data directory of kingresd of that server) and the
 // data directories of its instances are the file systems it must not lie on.
 func (s RepoSpec) Repository(base string, dataPaths []string) engine.Repository {
 	return engine.Repository{ID: s.ID, Name: s.Name, Kind: s.Kind, Directory: s.Directory, Base: base, AcknowledgePlainDirectory: s.AcknowledgePlainDirectory, DataPaths: dataPaths,
-		ClusterID: s.ClusterID, Encryption: engine.EncryptionNone}
+		ClusterID: s.ClusterID, Encryption: s.mode(), S3: s.S3}
+}
+
+// mode is the encryption of the repository: none when the specification says nothing (a specification from a server of an older build).
+func (s RepoSpec) mode() string {
+	if s.Encryption == "" {
+		return engine.EncryptionNone
+	}
+	return s.Encryption
 }
 
 // ProbeRequest is the body of CallProbe.

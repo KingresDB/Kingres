@@ -204,9 +204,6 @@ func (e *Engine) backupOnce(ctx context.Context, inst engine.InstanceRef, lin en
 	if kind == engine.Incremental && inst.Role != "primary" {
 		return engine.BackupRef{}, engine.Errorf(CodeIncrementalNeedsPrimary, "an incremental backup is taken from the primary of the group only: the WAL summaries live there (design 9.1a)")
 	}
-	if err := checkEncryption(lin.Repository); err != nil {
-		return engine.BackupRef{}, err
-	}
 	st, err := e.Store(lin.Repository)
 	if err != nil {
 		return engine.BackupRef{}, err
@@ -379,6 +376,7 @@ func (e *Engine) backupOnce(ctx context.Context, inst engine.InstanceRef, lin en
 	}
 
 	report("files")
+	var manifestBytes bytes.Buffer
 	tr := tar.NewReader(rd)
 	seen := map[string]bool{}
 	for {
@@ -398,6 +396,10 @@ func (e *Engine) backupOnce(ctx context.Context, inst engine.InstanceRef, lin en
 			rec.Dirs = append(rec.Dirs, name)
 		case tar.TypeReg:
 			cr := &countReader{r: tr}
+			if name == "backup_manifest" {
+				// the manifest is kept in memory as it is stored: the backup reads it to record its WAL ranges, and a repository that this server cannot read back must not stop it
+				cr = &countReader{r: io.TeeReader(tr, &limitedCapture{buf: &manifestBytes, max: maxManifestBytes})}
+			}
 			if _, err := st.Put(ctx, repo.BackupDataKey(l, label, name), cr, repo.PutOptions{Relaxed: true}); err != nil {
 				return fail(fmt.Errorf("storing %s: %w", name, err))
 			}
@@ -444,8 +446,13 @@ func (e *Engine) backupOnce(ctx context.Context, inst engine.InstanceRef, lin en
 		return engine.BackupRef{}, err
 	}
 	rec.ManifestSHA256 = oi.SHA256
-	mf, err := readManifest(ctx, st, repo.BackupDataKey(l, label, "backup_manifest"))
-	if err != nil {
+	var mf manifestFile
+	if manifestBytes.Len() > 0 && manifestBytes.Len() <= maxManifestBytes {
+		if err := json.Unmarshal(manifestBytes.Bytes(), &mf); err != nil {
+			cleanup()
+			return engine.BackupRef{}, fmt.Errorf("the manifest of the backup: %w", err)
+		}
+	} else if mf, err = readManifest(ctx, st, repo.BackupDataKey(l, label, "backup_manifest")); err != nil {
 		cleanup()
 		return engine.BackupRef{}, err
 	}
