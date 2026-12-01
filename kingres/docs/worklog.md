@@ -8,6 +8,34 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-12-02 (branch p20-impl): phase 20, twelfth increment: step 12 (the Warm-up page), step 13 first part (the WAL root checks and packaging), step 15 first part (guide, limitations, changelog)
+
+The numbers are still the placeholders (contract 0.40.0, migration 0920, KX012). No contract change.
+
+### What was built
+- **The page** (`web/src/pages/WarmupPage.vue`, `web/src/components/warmup/*`, `web/src/composables/useWarmup.ts`, route `warmup` in the cluster navigation): seven tabs. Rule 1 holds in the page: `getWarmup` is asked first and every tab asks only when its part is on (a test shows the off state asks for nothing else). Overview: master switch with a confirmation that says what switching on and off does, the part switches, pause and resume of all warming, the unfinished operations and paused runs. Tables: list with the expandable state per instance (the bar resident over expected, the age, `stale`), the add and edit dialog with the preview of the budget of every instance before Save (a table that does not fit cannot be saved), pause, warm now, remove with the sentence that nothing is evicted, the `table changed` and `table missing` texts. Servers: the stored size report, read now, Advise (a table with the proposed quota and the reasons in words), apply (a task dialog whose text says that nothing changes in a running instance and nothing restarts, and asks for the acknowledgement when shared buffers become smaller), the staged banner and the revert (works while off). Runs, Automatic prewarm (state, the stop dialog with a reason and a check box, the result per instance), Databases (switch with the confirmation of what is installed), Settings (the numeric and boolean members of the settings with their change count and the warnings).
+- **The profile and the memory check:** a profile select on This server (staged text), and in the setup and join forms (`balanced` default, the others labelled provisional until measured) with a **Check the memory on this machine** button (`checkSetupMemory`).
+- **The WAL root, first part:** `internal/walcheck` (`Check` over a `Host`: container, path exactly the root, real directories, mount point, other device than the data, allowlist of file systems, owner and mode, markers, size, write probe; `SystemHost` through one handle with `O_DIRECTORY|O_NOFOLLOW`, `fstatfs`, `mountinfo`), `packaging/deb/kingres-wal.conf`, the unit lines `RequiresMountsFor=/var/lib/kingres /var/lib/kingres/wal` and `ExecStartPre=+/usr/bin/systemd-tmpfiles --create /usr/lib/tmpfiles.d/kingres-wal.conf`, the install in `build-deb.sh`, `make-rpm.sh` and the spec file list.
+- **Documents:** operator guide section 16, the limitations, the changelog.
+
+### Choices
+1. The Settings tab is a generic editor of the numeric and boolean members (the server checks every range and returns the warnings); the tested ranges, the "starting value" marks and the per-server overrides table of the design are not drawn yet.
+2. The tab "What the next pass would do", the cards on the table and server pages, the huge-pages card, the WAL directory card with the wizard, and the memory calculator dialog are not built (the operations they need exist; the WAL operations of the page wait for the WAL steps).
+3. The Warm-up page is in the cluster navigation for every role that can read the cluster; every action is a `GateButton`.
+4. The refusal of a separate WAL directory at the setup and the join (`unsupported`) stays until the creation of an instance with `--waldir` exists: accepting the value without using it would silently ignore it.
+
+### How it was verified
+- Web: `vue-tsc`, `eslint` and `prettier` clean; the whole suite passes (129 files, 2282 tests), among them four tests of the page (off asks nothing, the master switch confirmation, the stop with reason and check box, the preview before save) and four of the mock of the automatic prewarm.
+- Go: `walcheck` unit tests (every refusal code, the markers, the foreign root of a reset server, no probe in a refused directory), nine mutants killed (the mount check, the same-device check, the allowlist, the owner, the symbolic link, the exact path, the foreign marker rule, the size, the probe condition).
+
+### Not built, owed
+- Step 13 rest: the setup and join wiring with `POST /wal/check` and `/wal/prepare`, the layout below the root and the markers in `Manager.Init`, `InitStandby`, `RebaseStandby`, `Remove`; `--waldir` for `initdb` and `pg_basebackup`; the marker check and the retry in `Manager.Start`; the size computation and its warning on the Configuration push; the disk report purpose `wal`; the packaging tests under the real unit (W-M1), the SELinux rules test (T-W9), the README and image notes of the packaging.
+- Step 14 (measurements) is not run: the release gate is running.
+- Step 16 (the WAL move) is not started.
+- Console: the pieces listed in choice 2; console words for the problem codes of the phase beyond those added in the first increment were not needed so far.
+
+---
+
 ## 2026-12-02 (branch p20-impl): phase 20, eleventh increment: step 11, the automatic prewarm in the page and the stop of M25
 
 The numbers are still the placeholders (contract 0.40.0, migration 0920, KX012). The contract did not change: the two operations, their schemas and the problem code were in it since the first increment. The Go table of operations did not change either; the README table of the control plane moves `getAutoPrewarm` and `stopAutoPrewarm` from "Not yet" to "Real" (226 of 230).
