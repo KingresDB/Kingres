@@ -64,6 +64,8 @@ type Service struct {
 	// Live reads the live cluster for the checks of a restore (a name that is taken); ServerID names this server in a plan.
 	Live     Live
 	ServerID string
+	// ClusterName gives the name of the cluster that a cluster restore asks to be typed (nil: not checked).
+	ClusterName func() string
 	// RestorePeers reaches the other servers for the takeover of a restore (the journals they hold); nil on a server that cannot.
 	RestorePeers jobs.RestorePeers
 }

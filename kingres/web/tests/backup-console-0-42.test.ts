@@ -502,6 +502,45 @@ describe('the page, with the feature on', () => {
     expect((await endpoints.rollbackRestore(done.id)).kind).toBe('backup.restore.rollback')
   })
 
+  it('the restore of a cluster is typed, and every acknowledgement is needed', async () => {
+    sw('backup=on')
+    await signInAs(createPinia())
+    const point = backupMockState().points[0]!
+    const req = {
+      kind: 'cluster' as const,
+      target: { type: 'restorePoint' as const, restorePointId: point.id },
+    }
+    const plan = await endpoints.planRestore(req)
+    expect(plan.restorePoint).toBe(point.name)
+    const typed = { word: 'restore', clusterName: 'prod', restorePoint: point.name }
+    const acks = {
+      acknowledgeDataLoss: true,
+      acknowledgeDowntime: true,
+      acknowledgeLedger: true,
+      acknowledgeSequences: true,
+      acknowledgeStandbys: true,
+    }
+    await expect(
+      endpoints.startRestore({ ...req, planDigest: plan.digest, confirm: typed }),
+    ).rejects.toMatchObject({ code: 'validation_failed' })
+    await expect(
+      endpoints.startRestore({
+        ...req,
+        planDigest: plan.digest,
+        confirm: typed,
+        ...acks,
+        acknowledgeStandbys: false,
+      }),
+    ).rejects.toMatchObject({ code: 'validation_failed' })
+    const task = await endpoints.startRestore({
+      ...req,
+      planDigest: plan.digest,
+      confirm: typed,
+      ...acks,
+    })
+    expect(task.kind).toBe('backup.restore.cluster')
+  })
+
   it('a role below the operation sees the buttons disabled with the reason', async () => {
     await renderApp('/backup?tab=backups', { user: 'viewer' })
     const run = await screen.findByTestId('run-backup')

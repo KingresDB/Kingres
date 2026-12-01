@@ -86,6 +86,8 @@ type riFixture struct {
 	lin     engine.Lineage
 	label   string
 	sysid   string
+	// pointLSN is the LSN of the restore point rp1, taken after the backup and 1500 rows.
+	pointLSN string
 }
 
 func newRIFixture(t *testing.T) *riFixture { return newRIFixtureWith(t, "") }
@@ -225,7 +227,11 @@ func (f *riFixture) fill() {
 		f.t.Fatal(err)
 	}
 	f.label = ref.Label
-	f.exec(c, `INSERT INTO t SELECT g, 'b' FROM generate_series(1001, 2200) g`)
+	f.exec(c, `INSERT INTO t SELECT g, 'b' FROM generate_series(1001, 1500) g`)
+	if err := c.QueryRow(ctx, `SELECT pg_create_restore_point('rp1')::text`).Scan(&f.pointLSN); err != nil {
+		f.t.Fatal(err)
+	}
+	f.exec(c, `INSERT INTO t SELECT g, 'c' FROM generate_series(1501, 2200) g`)
 	var name string
 	if err := c.QueryRow(ctx, `SELECT pg_walfile_name(pg_current_wal_lsn()), pg_switch_wal()::text`).Scan(&name, new(string)); err != nil {
 		f.t.Fatal(err)

@@ -247,6 +247,30 @@ type RestoreRequest struct {
 	EndTransfers         bool `json:"endTransfers,omitempty"`
 }
 
+// checkClusterConfirm checks the typed confirmation of a cluster restore against the plan: the word, the name of the cluster, the name of the restore point, and the
+// five acknowledgements (design 13.2). A cluster whose name this server does not know is checked on the other things only.
+func (s *Service) checkClusterConfirm(req RestoreRequest, plan restoreplan.Plan) error {
+	c := req.Confirm
+	if c == nil || c.Word != "restore" {
+		return &ValidationError{"confirm.word", "type the word restore to confirm"}
+	}
+	if s.ClusterName != nil {
+		if want := s.ClusterName(); want != "" && c.ClusterName != want {
+			return &ValidationError{"confirm.clusterName", "type the name of the cluster: " + want}
+		}
+	}
+	if plan.Point == nil || c.RestorePoint != *plan.Point {
+		return &ValidationError{"confirm.restorePoint", "type the name of the restore point that the plan names"}
+	}
+	for field, ok := range map[string]bool{"acknowledgeDataLoss": req.AcknowledgeDataLoss, "acknowledgeDowntime": req.AcknowledgeDowntime, "acknowledgeLedger": req.AcknowledgeLedger,
+		"acknowledgeSequences": req.AcknowledgeSequences, "acknowledgeStandbys": req.AcknowledgeStandbys} {
+		if !ok {
+			return &ValidationError{field, "acknowledge what the plan says: " + field}
+		}
+	}
+	return nil
+}
+
 // checkInstanceConfirm checks what a person typed against the plan the digest names.
 func checkInstanceConfirm(req RestoreRequest, plan restoreplan.Plan) error {
 	if req.GroupID != nil && *req.GroupID == 0 {
@@ -279,9 +303,6 @@ func checkInstanceConfirm(req RestoreRequest, plan restoreplan.Plan) error {
 // StartRestore starts the restore of a table or a database from a plan that was confirmed with its digest. The role is the database role of the person who asked; the
 // load runs as it.
 func (s *Service) StartRestore(ctx context.Context, req RestoreRequest, actor string) (task.Task, int64, error) {
-	if req.Kind == restoreplan.KindCluster {
-		return task.Task{}, 0, fmt.Errorf("%w: the restore of a cluster is not available in this build", ErrUnsupported)
-	}
 	if err := s.needTasks(); err != nil {
 		return task.Task{}, 0, err
 	}
@@ -320,6 +341,11 @@ func (s *Service) StartRestore(ctx context.Context, req RestoreRequest, actor st
 				return err
 			}
 		}
+		if req.Kind == restoreplan.KindCluster {
+			if err := s.checkClusterConfirm(req, plan); err != nil {
+				return err
+			}
+		}
 		open, err := catalog.OpenRestores(ctx, c)
 		if err != nil {
 			return err
@@ -341,6 +367,9 @@ func (s *Service) StartRestore(ctx context.Context, req RestoreRequest, actor st
 	case restoreplan.KindInstance:
 		kind = jobs.KindRestoreInstance
 		input = jobs.RestoreInstanceInput{RestoreID: row.ID, RepositoryID: rep.ID, GroupID: *req.GroupID, Plan: plan, Role: actor}
+	case restoreplan.KindCluster:
+		kind = jobs.KindRestoreCluster
+		input = jobs.RestoreClusterInput{RestoreID: row.ID, RepositoryID: rep.ID, Plan: plan, Role: actor}
 	}
 	t, err := s.Tasks.Start(ctx, kind, jobs.SubjectRestoreType, jobs.SubjectRestoreID, input, actor)
 	if err != nil {

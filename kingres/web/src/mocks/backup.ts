@@ -263,9 +263,11 @@ function planOf(b: S['BackupRestoreRequest']): S['RestorePlan'] {
   if ((b.kind === 'table' || b.kind === 'database') && b.newName === b.database)
     throw validationFailed([{ field: '/newName', message: 'A restore never overwrites.' }])
   const chain = mock.backups.slice(0, 2).map((x) => x.label)
+  const point = mock.points.find((p) => p.id === b.target.restorePointId)
   return {
     digest: 'mock-' + JSON.stringify([b.kind, b.target, b.database, b.table, b.newName, b.groupId]),
     kind: b.kind,
+    ...(b.kind === 'cluster' && point ? { restorePoint: point.name } : {}),
     target: b.target,
     request: b,
     groups: [
@@ -629,7 +631,6 @@ export function backupHandlers(): Partial<Record<OperationId, Handler>> {
     }),
     startRestore: needsOn((c) => {
       const b = c.body as S['BackupRestoreStartRequest']
-      if (b.kind === 'cluster') throw problem('unsupported_operation')
       if (b.kind === 'instance' && b.groupId === 0)
         throw problem(
           'target_not_allowed',
@@ -639,6 +640,23 @@ export function backupHandlers(): Partial<Record<OperationId, Handler>> {
       if (b.planDigest !== plan.digest) throw problem('plan_stale')
       if (mock.restores.some((r) => r.state === 'planned' || r.state === 'running'))
         throw problem('restore_in_progress')
+      if (b.kind === 'cluster') {
+        if (b.confirm?.word !== 'restore' || b.confirm.restorePoint !== plan.restorePoint)
+          throw validationFailed([
+            {
+              field: '/confirm',
+              message: 'Type the word restore and the name of the restore point.',
+            },
+          ])
+        for (const k of [
+          'acknowledgeDataLoss',
+          'acknowledgeDowntime',
+          'acknowledgeLedger',
+          'acknowledgeSequences',
+          'acknowledgeStandbys',
+        ] as const)
+          if (!b[k]) throw validationFailed([{ field: '/' + k, message: 'Acknowledge it.' }])
+      }
       if (b.kind === 'instance') {
         const cf = b.confirm
         if (cf?.word !== 'restore')
@@ -679,7 +697,9 @@ export function backupHandlers(): Partial<Record<OperationId, Handler>> {
           ? 'backup.restore.table'
           : b.kind === 'instance'
             ? 'backup.restore.instance'
-            : 'backup.restore.database',
+            : b.kind === 'cluster'
+              ? 'backup.restore.cluster'
+              : 'backup.restore.database',
         'cluster',
         'backup-restore',
         b.kind === 'instance'

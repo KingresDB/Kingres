@@ -354,6 +354,7 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 			bkp = newBackupParts(svc, node, opsSvc, bs.Engine, serverHost, cfg.DataDir, binDir, log)
 			bs.Tasks, bs.Topology, bs.Switch = bkp.starter, bkp.topology, bkp.dispatcher
 			bs.RestorePeers, bs.ServerID = bkp.dispatcher, serverHost
+			bs.ClusterName = func() string { return node.Snapshot().ClusterName }
 			bkp.service = bs
 			bkp.wireRestore(svc, bs.Engine, serverHost, cfg.DataDir, binDir, opsSvc.Engine)
 			svc.Manager().SetBeforeStart(bkp.switcher.Provision)

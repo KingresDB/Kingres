@@ -31,6 +31,7 @@ type recordingStarter struct {
 	kind     string
 	input    jobs.RestoreInput
 	instance jobs.RestoreInstanceInput
+	cluster  jobs.RestoreClusterInput
 	calls    int
 }
 
@@ -42,6 +43,8 @@ func (r *recordingStarter) Start(_ context.Context, kind, _, _ string, input any
 		r.input = in
 	case jobs.RestoreInstanceInput:
 		r.instance = in
+	case jobs.RestoreClusterInput:
+		r.cluster = in
 	}
 	return task.Task{ID: 77, Kind: kind}, nil
 }
@@ -183,10 +186,6 @@ func TestPlanAndStartOfATableRestoreOnTheSystemDatabase(t *testing.T) {
 	if _, _, err := s.StartRestore(ctx, req, "alice"); !errors.Is(err, service.ErrPlanStale) || rs.calls != 0 {
 		t.Fatalf("a plan that is not the plan of now: %v (%d tasks)", err, rs.calls)
 	}
-	// instance and cluster restores are not in this build
-	if _, _, err := s.StartRestore(ctx, service.RestoreRequest{Request: restoreplan.Request{Kind: restoreplan.KindCluster}, PlanDigest: "x"}, "alice"); !errors.Is(err, service.ErrUnsupported) {
-		t.Errorf("a cluster restore: %v", err)
-	}
 
 	// a taken name
 	s.Live = liveNames{table: map[string]bool{"shop.public.orders_old": true}}
@@ -315,5 +314,55 @@ func TestTheMapGroupIsNotRestoredAlone(t *testing.T) {
 		Confirm: &service.RestoreConfirm{Word: "restore", GroupID: &zero, LastArchivedTime: plan.Groups[0].LastArchivedAt.UTC().Format(time.RFC3339)}}
 	if _, _, err := s.StartRestore(ctx, req, "alice"); !isRefusal(err, restoreplan.CodeTargetNotAllowed) || rs.calls != 0 {
 		t.Fatalf("the map group: %v (%d tasks)", err, rs.calls)
+	}
+}
+
+// The restore of a cluster starts only from a plan to a restore point and the typed words: the word, the name of the cluster, the name of the point, and the five
+// acknowledgements.
+func TestStartOfAClusterRestoreNeedsTheTypedConfirmation(t *testing.T) {
+	s, rs, _, _, _ := restoreRig(t, 1<<30)
+	s.ClusterName = func() string { return "prod" }
+	ctx := context.Background()
+	pts, err := s.RestorePoints(ctx, 10, "")
+	if err != nil || len(pts.Items) != 1 {
+		t.Fatalf("%+v %v", pts, err)
+	}
+	pid := pts.Items[0]["id"].(int64)
+	creq := restoreplan.Request{Kind: restoreplan.KindCluster, Target: restoreplan.Target{Type: restoreplan.TargetRestorePoint, RestorePointID: &pid}}
+	plan, err := s.PlanRestore(ctx, creq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Point == nil || plan.Groups[0].RestoreLSN == "" {
+		t.Fatalf("the plan does not carry the LSN of the point that the replay must reach: %+v", plan.Groups)
+	}
+	good := func() service.RestoreRequest {
+		return service.RestoreRequest{Request: creq, PlanDigest: plan.Digest, Confirm: &service.RestoreConfirm{Word: "restore", ClusterName: "prod", RestorePoint: *plan.Point},
+			AcknowledgeDataLoss: true, AcknowledgeDowntime: true, AcknowledgeLedger: true, AcknowledgeSequences: true, AcknowledgeStandbys: true}
+	}
+	var ve *service.ValidationError
+	for name, mod := range map[string]func(r *service.RestoreRequest){
+		"no confirmation": func(r *service.RestoreRequest) { r.Confirm = nil },
+		"another word":    func(r *service.RestoreRequest) { r.Confirm.Word = "yes" },
+		"another cluster": func(r *service.RestoreRequest) { r.Confirm.ClusterName = "test" },
+		"another point":   func(r *service.RestoreRequest) { r.Confirm.RestorePoint = "rp-9" },
+		"no data loss":    func(r *service.RestoreRequest) { r.AcknowledgeDataLoss = false },
+		"no downtime":     func(r *service.RestoreRequest) { r.AcknowledgeDowntime = false },
+		"no ledger":       func(r *service.RestoreRequest) { r.AcknowledgeLedger = false },
+		"no sequences":    func(r *service.RestoreRequest) { r.AcknowledgeSequences = false },
+		"no standbys":     func(r *service.RestoreRequest) { r.AcknowledgeStandbys = false },
+	} {
+		r := good()
+		mod(&r)
+		if _, _, err := s.StartRestore(ctx, r, "alice"); !errors.As(err, &ve) || rs.calls != 0 {
+			t.Errorf("%s: %v (%d tasks)", name, err, rs.calls)
+		}
+	}
+	tk, id, err := s.StartRestore(ctx, good(), "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tk.ID != 77 || rs.kind != jobs.KindRestoreCluster || rs.cluster.RestoreID != id || rs.cluster.Plan.Digest != plan.Digest {
+		t.Fatalf("the task that was started: %s %+v", rs.kind, rs.cluster)
 	}
 }

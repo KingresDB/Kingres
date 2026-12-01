@@ -236,6 +236,8 @@ type GroupPlan struct {
 	RestoredBytes int64 `json:"restoredBytes"`
 	// LastArchivedSegment is the newest segment of the archive of the group (an instance restore ends there).
 	LastArchivedSegment string `json:"lastArchivedSegment,omitempty"`
+	// RestoreLSN is the LSN of the restore point of the group (a restore to a point): the replay must have reached it before the group is promoted.
+	RestoreLSN string `json:"restoreLsn,omitempty"`
 	// LastArchivedAt is when that segment reached the repository (an instance restore loses everything after it; the person types this time to confirm).
 	LastArchivedAt time.Time `json:"lastArchivedAt,omitempty"`
 }
@@ -507,6 +509,7 @@ func planGroup(ctx context.Context, in Inputs, g Group, point *Point) (GroupPlan
 			return gp, &Refusal{CodeNoBackup, fmt.Sprintf("group %d has no complete backup that ended before the restore point and lies on its timeline", g.GroupID)}
 		}
 		gp.Target = GroupTarget{Kind: "name", Value: point.Name, Timeline: node.Timeline}
+		gp.RestoreLSN = node.RestoreLSN
 		if err := proveRange(ctx, in.Store, g.Lineage, rec, path, node.Timeline, pointLSN, segFor(rec), &gp); err != nil {
 			return gp, err
 		}
