@@ -617,6 +617,9 @@ func (r *upgradeRig) waitRun(t *testing.T, id any, d time.Duration) map[string]a
 		}
 	}
 	_, last := leader.Do("GET", fmt.Sprintf("/tasks/%v", id), nil, nil)
+	_, topo := leader.Do("GET", "/replication/topology", nil, nil)
+	t.Logf("the topology: %v
+%s", topo, standbyLog(r.c))
 	leader.DumpGoroutines() // the stacks of the leader go into its log: where is it stuck
 	t.Fatalf("the run did not end in %s; the task: state %v, error %v, detail %v, steps %v\n%s", d, last["state"], last["error"], last["detail"], stepStatesByName(last), leader.LogTail(4000))
 	return nil
