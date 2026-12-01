@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/hostcheck"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ops"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
@@ -322,13 +323,41 @@ func (s *Server) getWarmupRun(_ *call, w http.ResponseWriter, r *http.Request) e
 // warning that says so (and never a reassurance).
 func (s *Server) checkSetupMemory(_ *call, w http.ResponseWriter, r *http.Request) error {
 	var req struct {
-		MemoryQuota  map[string]any `json:"memoryQuota"`
-		WalDirectory *string        `json:"walDirectory"`
+		MemoryQuota  json.RawMessage `json:"memoryQuota"`
+		WalDirectory *string         `json:"walDirectory"`
 	}
 	if err := s.bodyClosed(w, r, &req); err != nil {
 		return err
 	}
+	q, errs := cluster.ParseSetupMemoryRequest(req.MemoryQuota)
+	if len(errs) > 0 {
+		fe := make([]problem.FieldError, len(errs))
+		for i, e := range errs {
+			fe[i] = problem.FieldError{Field: e.Field, Message: e.Message, Code: e.Code}
+		}
+		return problem.Validation("The memory check request is invalid.", fe...)
+	}
 	out := map[string]any{"reasons": []any{}, "warnings": []string{}, "hugePages": hostcheck.Read("").Info(nil)}
+	if q != nil {
+		phys, known := cluster.PhysicalMB()
+		if !known {
+			phys = 0
+		}
+		res, err := cluster.SetupMemory(*q, phys)
+		if err != nil {
+			return problem.Validation("The memory profile is invalid.", problem.FieldError{Field: "/memoryQuota", Message: err.Error(), Code: "invalid_value"})
+		}
+		refused := []map[string]string{}
+		for _, r := range res.Refused {
+			refused = append(refused, map[string]string{"reason": r.Reason, "detail": r.Detail})
+		}
+		m := map[string]any{"ceilingPercent": res.Params.CeilingPercent, "takenBytes": res.Calc.After.Taken, "backendsBytes": res.Calc.After.Backends,
+			"reserveBytes": res.Calc.After.Reserve, "leftBytes": res.Calc.After.Left, "refused": refused, "physicalMegabytes": nil, "largestQuotaMegabytes": nil}
+		if phys > 0 {
+			m["physicalMegabytes"], m["largestQuotaMegabytes"] = phys, res.LargestQuotaMB
+		}
+		out["memory"] = m
+	}
 	if req.WalDirectory != nil && *req.WalDirectory != "" {
 		out["warnings"] = []string{"The WAL directory is not checked by this version of the control plane."}
 	}

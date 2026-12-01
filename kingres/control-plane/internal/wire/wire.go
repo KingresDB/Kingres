@@ -60,18 +60,23 @@ type JoinRequest struct {
 	InternalAddress string  `json:"internalAddress"`
 	ServerGroup     *string `json:"serverGroup,omitempty"`
 	MemoryMegabytes int     `json:"memoryMegabytes,omitempty"`
+	// MemoryProfile and MemoryCustom are the memory profile the new server chose at the join (phase 20; balanced when empty).
+	MemoryProfile string                  `json:"memoryProfile,omitempty"`
+	MemoryCustom  *api.MemoryCustomRatios `json:"memoryCustom,omitempty"`
 }
 
 // AddServerRequest is the call from the server that verified the
 // administrator to the leader. Actor is that administrator's role name.
 type AddServerRequest struct {
-	Actor           string  `json:"actor"`
-	ServerID        string  `json:"serverId"`
-	CSR             string  `json:"csr"`
-	PGPort          int     `json:"pgPort"`
-	InternalAddress string  `json:"internalAddress"`
-	ServerGroup     *string `json:"serverGroup,omitempty"`
-	MemoryMegabytes int     `json:"memoryMegabytes,omitempty"`
+	Actor           string                  `json:"actor"`
+	ServerID        string                  `json:"serverId"`
+	CSR             string                  `json:"csr"`
+	PGPort          int                     `json:"pgPort"`
+	InternalAddress string                  `json:"internalAddress"`
+	ServerGroup     *string                 `json:"serverGroup,omitempty"`
+	MemoryMegabytes int                     `json:"memoryMegabytes,omitempty"`
+	MemoryProfile   string                  `json:"memoryProfile,omitempty"`
+	MemoryCustom    *api.MemoryCustomRatios `json:"memoryCustom,omitempty"`
 	// Fingerprint is the SHA-256 fingerprint of the certificate the joining
 	// server saw on first contact (hex); PinnedByCaller says whether the
 	// administrator supplied it beforehand.
@@ -93,6 +98,8 @@ type JoinResponse struct {
 type CreateInstanceRequest struct {
 	ClusterName     string                  `json:"clusterName"`
 	MemoryMegabytes int                     `json:"memoryMegabytes"`
+	MemoryProfile   string                  `json:"memoryProfile,omitempty"`
+	MemoryCustom    *api.MemoryCustomRatios `json:"memoryCustom,omitempty"`
 	Peers           []PeerInfo              `json:"peers"`
 	Rules           []api.NetworkAccessRule `json:"rules"`
 	TLSRequired     bool                    `json:"tlsRequired"`

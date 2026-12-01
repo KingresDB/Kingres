@@ -69,6 +69,10 @@ type Agent struct {
 	Grace     time.Duration
 	SlotWarn  int64
 	SlotLimit int64
+	// MemoryBounds reads the bounds of the memory calculator for the share of a new instance on a server the phase has touched (nil, or an error:
+	// the provisional defaults; a creation is never refused for memory). PhysicalMB is the memory of the machine (nil: measured).
+	MemoryBounds func(ctx context.Context) (instance.CalcParams, error)
+	PhysicalMB   func() (int64, bool)
 	// PortBase is the first port tried for a standby instance (0: pg-port plus 1000).
 	PortBase int
 	// PortEnd is the last port tried for a standby instance (0: 499 ports from the first).

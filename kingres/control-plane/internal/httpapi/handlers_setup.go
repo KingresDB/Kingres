@@ -46,6 +46,9 @@ func (s *Server) initCluster(c *call, w http.ResponseWriter, r *http.Request) er
 		}
 		return problem.Validation("The initialization request is invalid.", fe...)
 	}
+	if p := cluster.SetupMemoryProblem(req.MemoryQuota); p != nil {
+		return p
+	}
 	t, err := s.deps.SetupService.Init(req, "setup")
 	switch {
 	case errors.Is(err, task.ErrSubjectBusy):

@@ -15,6 +15,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/config"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ha"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/membership"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/monitor"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ops"
@@ -44,6 +45,10 @@ func newStandbyParts(cfg config.Config, svc *cluster.Service, self string, log *
 		Grace: cfg.HA.StandbySyncGrace, SlotWarn: cfg.HA.SlotWarnBytes, SlotLimit: cfg.HA.SlotLimitBytes, PortBase: cfg.HA.StandbyPortBase, PortEnd: cfg.HA.StandbyPortEnd})
 	if err != nil {
 		return nil, err
+	}
+	// The share of a standby made on a server the phase has touched is computed from the bounds of the system database (phase 20, design 13.3).
+	agent.MemoryBounds = func(ctx context.Context) (instance.CalcParams, error) {
+		return opsSvc.WarmupMemoryBounds(ctx, self, false)
 	}
 	sys := func(ctx context.Context, f func(c *pgx.Conn) error) error {
 		c, err := svc.ServiceConn(ctx, sysdb.Database)

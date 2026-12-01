@@ -9,6 +9,7 @@ import { createPinia } from 'pinia'
 import { endpoints } from '@/api/endpoints'
 import { ApiError } from '@/api/problem'
 import { getState } from '@/mocks/http'
+import { setupFigures } from '@/mocks/memory'
 import { ok } from './schema-check'
 import { signInAs } from './helpers'
 
@@ -89,5 +90,27 @@ describe('the memory profile of this server', () => {
     expect(l.memoryQuota.totalMegabytes).toBe(8192)
     expect(l.memoryStaged ?? null).toBeNull()
     expect(l.restartRequired).toBe(true)
+  })
+})
+
+describe('the memory check of the setup', () => {
+  it('shows the figures of the calculator through the operation', async () => {
+    const r = await endpoints.checkSetupMemory({
+      memoryQuota: { totalMegabytes: 16_384, profile: 'cache' },
+    })
+    ok(r, 'SetupMemoryCheck')
+    expect(r.memory).toMatchObject({ physicalMegabytes: 65_536, ceilingPercent: 50, refused: [] })
+    expect(r.memory?.takenBytes).toBe(Math.floor((16_384 * 2) / 5) * 1024 * 1024)
+    expect((await endpoints.checkSetupMemory({})).memory).toBeUndefined()
+  })
+
+  it('refuses a profile that would overcommit the machine and says the largest quota that fits', () => {
+    const small = setupFigures({ totalMegabytes: 4096, profile: 'analytic' }, 4096)
+    expect(small.refused.map((x) => x.reason)).toEqual(['memory_overcommitted'])
+    expect(small.largestQuotaMegabytes).toBeGreaterThan(512)
+    expect(small.largestQuotaMegabytes).toBeLessThan(4096)
+    const balanced = setupFigures({ totalMegabytes: 4096, profile: 'balanced' }, 4096)
+    expect(balanced.refused).toEqual([])
+    expect(balanced.largestQuotaMegabytes).toBe(4096)
   })
 })

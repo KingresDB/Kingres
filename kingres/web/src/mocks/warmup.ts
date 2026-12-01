@@ -9,6 +9,7 @@ import type { components } from '@/api/schema'
 import type { OperationId } from '@/api/operations.generated'
 import { accepted, noContent, ok, problem, validationFailed, type Ctx, type Handler } from './http'
 import { createTask, type MockState } from './state'
+import { setupFigures } from './memory'
 
 type S = components['schemas']
 type Settings = S['WarmupSettings']
@@ -534,6 +535,9 @@ export function warmupHandlers(): Partial<Record<OperationId, Handler>> {
         ],
       })
     },
-    checkSetupMemory: () => ok({ reasons: [], warnings: [] }),
+    checkSetupMemory: (c) => {
+      const q = ((c.body ?? {}) as { memoryQuota?: S['MemoryQuota'] | null }).memoryQuota
+      return ok({ reasons: [], warnings: [], ...(q ? { memory: setupFigures(q, 65_536) } : {}) })
+    },
   }
 }

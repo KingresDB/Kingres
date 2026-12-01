@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"sort"
 	"strings"
 	"sync"
@@ -15,9 +16,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/auth"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/contract"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ops"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/warmup"
 )
 
@@ -284,4 +288,101 @@ func TestSetWarmupDatabaseOnNeedsAPart(t *testing.T) {
 	wantProblem(t, we.do(req{method: "PUT", path: path, bearer: admin, body: map[string]any{}}), 400, "validation_failed")
 	wantProblem(t, we.do(req{method: "PUT", path: path, bearer: admin, body: map[string]any{"enabled": true, "x": 1}}), 400, "validation_failed")
 	wantProblem(t, we.do(req{method: "PUT", path: path, bearer: we.token(auth.RoleOps), body: map[string]any{"enabled": true}}), 403, "forbidden")
+}
+
+// With a memory quota the check shows the figures of the calculator for the one instance the setup creates and what a profile would be refused for;
+// balanced is never refused, and a bad profile is a 400 that names the field.
+func TestCheckSetupMemoryShowsTheCalculatorForTheProfile(t *testing.T) {
+	old := cluster.PhysicalMB
+	cluster.PhysicalMB = func() (int64, bool) { return 4096, true }
+	defer func() { cluster.PhysicalMB = old }()
+	e := newEnv(t)
+	tok := readToken(t, e)
+	path := "/api/v1/setup/memory-check"
+	post := func(body map[string]any) *httptest.ResponseRecorder {
+		return e.do(req{method: "POST", path: path, header: map[string]string{"X-Setup-Token": tok}, body: body})
+	}
+	m := decode(t, post(map[string]any{"memoryQuota": map[string]any{"totalMegabytes": 4096, "profile": "analytic"}}))
+	mem, _ := m["memory"].(map[string]any)
+	if mem == nil || mem["physicalMegabytes"] != float64(4096) || mem["ceilingPercent"] != float64(50) {
+		t.Fatalf("memory figures: %v", m)
+	}
+	if r, _ := mem["refused"].([]any); len(r) != 1 || r[0].(map[string]any)["reason"] != "memory_overcommitted" {
+		t.Errorf("analytic on the whole memory: %v", mem["refused"])
+	}
+	if l, _ := mem["largestQuotaMegabytes"].(float64); l < 512 || l >= 4096 {
+		t.Errorf("largest quota %v", mem["largestQuotaMegabytes"])
+	}
+	m = decode(t, post(map[string]any{"memoryQuota": map[string]any{"totalMegabytes": 4096}}))
+	if r, _ := m["memory"].(map[string]any)["refused"].([]any); len(r) != 0 {
+		t.Errorf("a quota alone is accepted as before: %v", r)
+	}
+	if _, has := decode(t, post(map[string]any{}))["memory"]; has {
+		t.Error("figures without a quota")
+	}
+	wantProblem(t, post(map[string]any{"memoryQuota": map[string]any{"totalMegabytes": 4096, "profile": "fast"}}), 400, "validation_failed")
+}
+
+// fakeSetup is the setup service of a server that can manage an instance; it records what it was asked to start.
+type fakeSetup struct {
+	inits []api.InitClusterRequest
+	joins []api.JoinClusterRequest
+}
+
+func (f *fakeSetup) Enabled() bool { return true }
+func (f *fakeSetup) Init(r api.InitClusterRequest, _ string) (task.Task, error) {
+	f.inits = append(f.inits, r)
+	return task.Task{ID: 1}, nil
+}
+func (f *fakeSetup) Join(r api.JoinClusterRequest, _ string) (task.Task, error) {
+	f.joins = append(f.joins, r)
+	return task.Task{ID: 2}, nil
+}
+func (f *fakeSetup) Joinable() bool { return true }
+
+// The memory profile at the setup and the join is checked on this machine before a task starts: balanced is accepted as in 0.2.0, a profile the
+// calculator refuses is 409 and starts nothing, and the accepted profile reaches the service.
+func TestInitAndJoinRefuseAProfileTheCalculatorRefuses(t *testing.T) {
+	old := cluster.PhysicalMB
+	cluster.PhysicalMB = func() (int64, bool) { return 4096, true }
+	defer func() { cluster.PhysicalMB = old }()
+	fs := &fakeSetup{}
+	dir := t.TempDir()
+	e := newEnv(t, func(d *Deps) { d.SetupService, d.DataDir = fs, dir })
+	tok := readToken(t, e)
+	initBody := func(q map[string]any) map[string]any {
+		return map[string]any{"clusterName": "c", "admin": map[string]any{"username": "admin", "password": "a-very-long-password"},
+			"dataPaths": map[string]any{"dataDirectory": dir}, "memoryQuota": q}
+	}
+	post := func(path string, body map[string]any) *httptest.ResponseRecorder {
+		return e.do(req{method: "POST", path: path, header: map[string]string{"X-Setup-Token": tok}, body: body})
+	}
+	w := post("/api/v1/setup/init-cluster", initBody(map[string]any{"totalMegabytes": 4096, "profile": "analytic"}))
+	wantProblem(t, w, 409, "memory_overcommitted")
+	if len(fs.inits) != 0 {
+		t.Fatal("a refused profile started the setup")
+	}
+	if w := post("/api/v1/setup/init-cluster", initBody(map[string]any{"totalMegabytes": 4096})); w.Code != 202 {
+		t.Fatalf("balanced on the whole memory is accepted as before: %d %s", w.Code, w.Body.String())
+	}
+	if w := post("/api/v1/setup/init-cluster", initBody(map[string]any{"totalMegabytes": 2048, "profile": "cache"})); w.Code != 202 {
+		t.Fatalf("cache on half: %d %s", w.Code, w.Body.String())
+	}
+	if len(fs.inits) != 2 || fs.inits[1].MemoryQuota.Profile != "cache" {
+		t.Errorf("the profile did not reach the service: %+v", fs.inits)
+	}
+	join := func(q map[string]any) map[string]any {
+		return map[string]any{"existingNodeAddress": "10.0.0.1:8091", "admin": map[string]any{"username": "admin", "password": "x"},
+			"dataPaths": map[string]any{"dataDirectory": dir}, "memoryQuota": q, "allowUnpinned": true}
+	}
+	wantProblem(t, post("/api/v1/setup/join-cluster", join(map[string]any{"totalMegabytes": 4096, "profile": "analytic"})), 409, "memory_overcommitted")
+	if len(fs.joins) != 0 {
+		t.Fatal("a refused profile started the join")
+	}
+	if w := post("/api/v1/setup/join-cluster", join(map[string]any{"totalMegabytes": 2048, "profile": "cache"})); w.Code != 202 {
+		t.Fatalf("join with cache: %d %s", w.Code, w.Body.String())
+	}
+	if len(fs.joins) != 1 || fs.joins[0].MemoryQuota.Profile != "cache" {
+		t.Errorf("the profile did not reach the service: %+v", fs.joins)
+	}
 }

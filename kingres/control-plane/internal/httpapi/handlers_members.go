@@ -122,6 +122,12 @@ func (s *Server) joinCluster(c *call, w http.ResponseWriter, r *http.Request) er
 		}
 		return problem.Validation("The join request is invalid.", fe...)
 	}
+	if req.MemoryQuota != nil {
+		// The memory profile of the new server, checked on this machine (phase 20; balanced and a quota alone are accepted as before).
+		if p := cluster.SetupMemoryProblem(*req.MemoryQuota); p != nil {
+			return p
+		}
+	}
 	pin, err := pinOf(r, req.ExpectedFingerprint)
 	if err != nil {
 		return err

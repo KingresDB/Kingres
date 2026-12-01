@@ -5561,7 +5561,7 @@ export interface components {
         MemoryProfile: "balanced" | "cache" | "analytic" | "custom";
         /** @description Added in 0.40.0 (placeholder number, phase 20). The ratios of the profile `custom`, as fractions of the share of an instance. */
         MemoryCustomRatios: {
-            /** @description Above 0.25 the answer warns of double buffering. The sum with maintenanceWorkMem is at most 0.9. */
+            /** @description Above 0.25 a page of the console warns of double buffering. The sum with maintenanceWorkMem is at most 0.9. */
             sharedBuffers: number;
             /** @description At least sharedBuffers. */
             effectiveCacheSize: number;
@@ -5626,7 +5626,12 @@ export interface components {
              */
             password: string;
         };
-        /** @description Settings for creating a new cluster on this server. */
+        /**
+         * @description Settings for creating a new cluster on this server. From 0.40.0 (placeholder number, phase 20) `memoryQuota.profile` and `custom` choose the
+         *     memory profile of this server (balanced when left out); a profile other than `balanced` that the memory calculator refuses for this machine is
+         *     409 `memory_ceiling_exceeded` or `memory_overcommitted` (`checkSetupMemory` shows the figures first). It is an installation option and is not
+         *     behind the switch of Warm-up.
+         */
         InitClusterRequest: {
             /** @description Display name of the cluster. */
             clusterName: string;
@@ -5641,7 +5646,10 @@ export interface components {
             defaultReplicaCount?: number;
             defaultDurability?: components["schemas"]["Durability"];
         };
-        /** @description Settings for joining this server to an existing cluster. */
+        /**
+         * @description Settings for joining this server to an existing cluster. From 0.40.0 (placeholder number, phase 20) `memoryQuota.profile` and `custom` choose the
+         *     memory profile of this server, checked on this machine as for `initCluster`.
+         */
         JoinClusterRequest: {
             existingNodeAddress: components["schemas"]["NodeAddress"];
             admin: components["schemas"]["AdminCredentials"];
@@ -9327,10 +9335,35 @@ export interface components {
         };
         /** @description Added in 0.40.0 (placeholder number, phase 20). */
         SetupMemoryCheckRequest: {
-            memoryQuota?: {
-                [key: string]: unknown;
-            } | null;
+            /** @description The quota and the profile the form is about to send; with them the answer has the figures of the memory calculator for the one instance the setup creates. */
+            memoryQuota?: components["schemas"]["MemoryQuota"] | null;
             walDirectory?: string | null;
+        };
+        /**
+         * @description Added in 0.40.0 (placeholder number, phase 20). The memory calculator for the instance the setup creates on this machine (the provisional
+         *     defaults of the budget: the system database does not exist yet). `refused` lists what `initCluster` or `joinCluster` would refuse for a profile
+         *     other than `balanced` (409 `memory_ceiling_exceeded`, `memory_overcommitted`); `balanced` and a quota alone are accepted as in 0.2.0, and their
+         *     figures are shown. `largestQuotaMegabytes` is the largest quota the profile fits with on this machine.
+         */
+        SetupMemoryFigures: {
+            /** Format: int64 */
+            physicalMegabytes: number | null;
+            ceilingPercent: number;
+            /** Format: int64 */
+            takenBytes: number;
+            /** Format: int64 */
+            backendsBytes: number;
+            /** Format: int64 */
+            reserveBytes: number;
+            /** Format: int64 */
+            leftBytes: number;
+            /** Format: int64 */
+            largestQuotaMegabytes: number | null;
+            refused: {
+                /** @enum {string} */
+                reason: "memory_ceiling_exceeded" | "memory_overcommitted";
+                detail: string;
+            }[];
         };
         /** @description Added in 0.40.0 (placeholder number, phase 20). The WAL check and the huge page figures of this machine. */
         SetupMemoryCheck: {
@@ -9340,6 +9373,8 @@ export interface components {
             }[];
             warnings: string[];
             hugePages?: components["schemas"]["HugePagesInfo"];
+            /** @description Present when the request carried a memory quota. */
+            memory?: components["schemas"]["SetupMemoryFigures"] | null;
         };
         /**
          * @description Kind of task. Each kind has one fixed `subject.type`; the table is in the README

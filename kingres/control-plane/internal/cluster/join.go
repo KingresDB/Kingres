@@ -29,12 +29,15 @@ type joinParams struct {
 	// ExistingInternal is host:port of the internal API of the server the
 	// administrator named (its REST address with the port above it, see the
 	// README).
-	ExistingInternal string  `json:"existingInternal"`
-	AdminUser        string  `json:"adminUser"`
-	Pin              string  `json:"pinnedFingerprint,omitempty"`
-	MemoryMB         int     `json:"memoryMegabytes"`
-	AdvertiseHost    string  `json:"advertiseHost"`
-	ServerGroup      *string `json:"serverGroup,omitempty"`
+	ExistingInternal string `json:"existingInternal"`
+	AdminUser        string `json:"adminUser"`
+	Pin              string `json:"pinnedFingerprint,omitempty"`
+	MemoryMB         int    `json:"memoryMegabytes"`
+	// Profile and Custom are the memory profile this server chose (phase 20; balanced when empty).
+	Profile       string                  `json:"memoryProfile,omitempty"`
+	Custom        *api.MemoryCustomRatios `json:"memoryCustom,omitempty"`
+	AdvertiseHost string                  `json:"advertiseHost"`
+	ServerGroup   *string                 `json:"serverGroup,omitempty"`
 }
 
 var nodeAddrRE = regexp.MustCompile(`^(\[[0-9a-fA-F:]+\]|[A-Za-z0-9.-]+):([1-9][0-9]{0,4})$`)
@@ -80,6 +83,9 @@ func ValidateJoin(req api.JoinClusterRequest, dataDir string) []FieldError {
 	if req.MemoryQuota != nil && (req.MemoryQuota.TotalMegabytes < 512 || req.MemoryQuota.TotalMegabytes > 1<<24) {
 		bad("/memoryQuota/totalMegabytes", "must be at least 512", "out_of_range")
 	}
+	if req.MemoryQuota != nil {
+		errs = append(errs, validateMemoryProfile(*req.MemoryQuota, "/memoryQuota")...)
+	}
 	if req.ServerGroup != nil {
 		bad("/serverGroup", "server groups are not supported yet; use null", "unsupported")
 	}
@@ -108,6 +114,7 @@ func (s *Service) Join(req api.JoinClusterRequest, pin string) (task.Task, error
 	p := joinParams{ExistingInternal: internal, AdminUser: req.Admin.Username, Pin: pin, MemoryMB: 1024, AdvertiseHost: s.cfg.ServerHost}
 	if req.MemoryQuota != nil {
 		p.MemoryMB = req.MemoryQuota.TotalMegabytes
+		p.Profile, p.Custom = req.MemoryQuota.Profile, req.MemoryQuota.Custom
 	}
 	if req.AdvertiseAddress != nil {
 		if h, _, err := net.SplitHostPort(*req.AdvertiseAddress); err == nil {
@@ -159,7 +166,7 @@ func (s *Service) stepJoinIntroduce(ctx context.Context, env *task.Env) error {
 	seen, err := peerclient.BootstrapCall(ctx, p.ExistingInternal, p.Pin, "POST", "/bootstrap/join", nil, wire.JoinRequest{
 		Username: p.AdminUser, Password: pw, ServerID: prep.ServerID, CSR: prep.CSR, PGPort: prep.PGPort,
 		InternalAddress: net.JoinHostPort(p.AdvertiseHost, strconv.Itoa(s.cfg.InternalPort)),
-		ServerGroup:     p.ServerGroup, MemoryMegabytes: p.MemoryMB,
+		ServerGroup:     p.ServerGroup, MemoryMegabytes: p.MemoryMB, MemoryProfile: p.Profile, MemoryCustom: p.Custom,
 	}, &resp)
 	if seen != "" {
 		mode := "first use, not verified; compare it with the fingerprint shown on the existing server"

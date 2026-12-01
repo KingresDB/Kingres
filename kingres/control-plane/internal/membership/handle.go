@@ -310,7 +310,8 @@ func (r *Receiver) join(ctx context.Context, addr string, body []byte) (any, err
 		return nil, &internalapi.CallError{Status: http.StatusForbidden, Code: "forbidden", Message: "Only a cluster administrator (kingres_admin) can add a server."}
 	}
 	ar := wire.AddServerRequest{Actor: req.Username, ServerID: req.ServerID, CSR: req.CSR, PGPort: req.PGPort,
-		InternalAddress: req.InternalAddress, ServerGroup: req.ServerGroup, MemoryMegabytes: req.MemoryMegabytes}
+		InternalAddress: req.InternalAddress, ServerGroup: req.ServerGroup, MemoryMegabytes: req.MemoryMegabytes,
+		MemoryProfile: req.MemoryProfile, MemoryCustom: req.MemoryCustom}
 	leaderID, err := m.Leaders.Get(ctx)
 	if err != nil || leaderID == "" {
 		return nil, &internalapi.CallError{Status: http.StatusServiceUnavailable, Code: "leader_unavailable", Message: "The manager leader is not known."}

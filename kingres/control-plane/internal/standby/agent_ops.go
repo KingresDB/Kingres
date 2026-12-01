@@ -20,6 +20,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pki"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/serverinfo"
 )
 
 // ErrConflict means the directory of the standby's group on this server holds
@@ -42,6 +43,7 @@ func (a *Agent) Create(ctx context.Context, e Entry) (CreateResponse, error) {
 }
 
 func (a *Agent) createLocked(ctx context.Context, e Entry) (CreateResponse, error) {
+	var replaced *instance.ManagedSettings
 	if !a.Svc.Enabled() || !a.mgr().Exists(cluster.NodeID) {
 		return CreateResponse{}, errors.New("standby: this server has no instance")
 	}
@@ -57,6 +59,10 @@ func (a *Agent) createLocked(ctx context.Context, e Entry) (CreateResponse, erro
 		// positive mark of InitStandby (F2-08) or a standby proved by its role file and standby.signal (FO-04); anything else stays.
 		if err := a.provedStandby(ctx, id, a.mgr().CopyUnfinished(id)); err != nil {
 			return CreateResponse{}, err
+		}
+		// The instance that is made again keeps its own memory fields (phase 20, design 13.3): its share, profile and staged record.
+		if o, err := a.mgr().Settings(id); err == nil {
+			replaced = &o
 		}
 		if err := a.mgr().Remove(ctx, id); err != nil {
 			return CreateResponse{}, fmt.Errorf("standby: removing an unfinished copy: %w", err)
@@ -87,9 +93,11 @@ func (a *Agent) createLocked(ctx context.Context, e Entry) (CreateResponse, erro
 	if err != nil {
 		return CreateResponse{}, fmt.Errorf("standby: reading the trust of the primary instance: %w", err)
 	}
-	s := base
+	// The memory of the new instance (phase 20): the copy of the own instance's settings would copy its whole quota, and its staged record, which
+	// nobody applied to this instance; on a server the phase has touched the new instance gets a share the calculator accepts.
+	s := base.ForNewInstance(replaced, a.newInstanceShare(ctx, id, replaced))
 	s.Port = 0 // chosen after the copy (StandbySpec.PickPort)
-	s.Extra = maps.Clone(base.Extra)
+	s.Extra = maps.Clone(s.Extra)
 	if s.Extra == nil {
 		s.Extra = map[string]string{}
 	}
@@ -518,4 +526,75 @@ func syncMetaPort(portOf func() (int, bool), id int, e Entry, write func(int, En
 		return e, fmt.Errorf("standby: recording the port %d of a standby: %w", port, err)
 	}
 	return e, nil
+}
+
+// memSource is what the share of a new instance reads of the instances of this server.
+type memSource interface {
+	IDs() []int
+	CopyUnfinished(id int) bool
+	Settings(id int) (instance.ManagedSettings, error)
+}
+
+// newInstanceShare is the share of an instance that is made on this server: 0 when the instance replaces one in place (it keeps its own) or when the
+// phase has not touched the memory of the server (the instance is made as in 0.2.0), else the share of the calculator. The bounds come from the system
+// database; when they cannot be read the provisional defaults are used, because the creation of an instance is never refused for memory.
+func (a *Agent) newInstanceShare(ctx context.Context, id int, replaced *instance.ManagedSettings) int {
+	return a.shareOfNew(ctx, id, replaced, a.mgr(), a.Svc.AccessSourceID())
+}
+
+func (a *Agent) shareOfNew(ctx context.Context, id int, replaced *instance.ManagedSettings, src memSource, baseID int) int {
+	if replaced != nil {
+		return 0
+	}
+	var all []instance.ManagedSettings
+	var existing []instance.ExistingMem
+	for _, other := range src.IDs() {
+		if other == id || src.CopyUnfinished(other) {
+			continue
+		}
+		s, err := src.Settings(other)
+		if err != nil {
+			continue
+		}
+		all = append(all, s)
+		mem, err := instance.MemOfSettings(other, s)
+		if err != nil {
+			continue
+		}
+		existing = append(existing, instance.ExistingMem{ShareMB: s.MemoryShareMB, QuotaMB: s.MemoryMegabytes, Mem: mem})
+	}
+	if !instance.ServerTouched(all) {
+		return 0
+	}
+	base, err := src.Settings(baseID)
+	if err != nil {
+		return 0
+	}
+	params := instance.DefaultCalcParams()
+	if a.MemoryBounds != nil {
+		if p, err := a.MemoryBounds(ctx); err == nil {
+			params = p
+		} else {
+			a.Log.Warn("standby: the bounds of the memory calculator could not be read, the provisional defaults decide the share of the new instance", "error", err)
+		}
+	}
+	phys := a.PhysicalMB
+	if phys == nil {
+		phys = physicalMB
+	}
+	mb, _ := phys()
+	share, constrained := instance.NewInstanceShare(instance.ShareInput{PhysicalMB: mb, Existing: existing, Params: params, Profile: base.Profile,
+		Custom: base.Custom, MaxConnections: base.MaxConnections})
+	if constrained {
+		a.Log.Warn("standby: the new instance has the smallest share and the server is above a bound of the memory calculator", "instance", id, "shareMB", share)
+	}
+	return share
+}
+
+func physicalMB() (int64, bool) {
+	r := serverinfo.Resources(nil, nil)
+	if r.Memory.TotalBytes == nil || *r.Memory.TotalBytes <= 0 {
+		return 0, false
+	}
+	return *r.Memory.TotalBytes >> 20, true
 }

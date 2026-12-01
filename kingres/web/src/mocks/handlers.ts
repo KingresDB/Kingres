@@ -14,6 +14,7 @@ import { archiveHandlers } from './transfer-archive'
 import { importHandlers } from './transfer-import'
 import { extensionHandlers, withFeatureLocks } from './extensions'
 import { need as needWarmup, warmupHandlers } from './warmup'
+import { profileValues } from './memory'
 import { AGGREGATE_SIZE, anchoringOf, digestAnchorsOf, l7, publicationOf } from './ledger-view'
 import type { HttpHandler } from 'msw'
 import type { components } from '@/api/schema'
@@ -3391,22 +3392,6 @@ function memoryProfileErrors(q: S['MemoryQuota']): { field: string; message: str
   else if (q.custom && !(q.custom.sharedBuffers >= 0.05 && q.custom.sharedBuffers <= 0.4))
     out.push({ field: '/memoryQuota/custom', message: 'sharedBuffers must be 0.05 to 0.40.' })
   return out
-}
-
-/** The values a profile gives the four memory settings of an instance, in MiB (the ratios of the server, provisional). */
-function profileValues(mb: number, profile: string, custom?: S['MemoryCustomRatios'] | null) {
-  const f = (x: number) => Math.floor(x)
-  if (profile === 'cache')
-    return { sb: f((mb * 2) / 5), ec: f((mb * 3) / 5), mw: Math.min(f(mb / 16), 2048) }
-  if (profile === 'analytic')
-    return { sb: f(mb / 4), ec: f((mb * 3) / 5), mw: Math.min(f(mb / 8), 4096) }
-  if (profile === 'custom' && custom)
-    return {
-      sb: f(mb * custom.sharedBuffers),
-      ec: f(mb * custom.effectiveCacheSize),
-      mw: Math.min(f(mb * custom.maintenanceWorkMem), custom.maintenanceWorkMemMaxMB),
-    }
-  return { sb: f(mb / 4), ec: f(mb / 2), mw: Math.min(f(mb / 16), 2048) }
 }
 
 /** The staged memory change the answer shows: the settings now and after the restart that an administrator starts. */

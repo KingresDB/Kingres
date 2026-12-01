@@ -391,9 +391,11 @@ func (s *Service) CreateInstance(ctx context.Context, req wire.CreateInstanceReq
 		if mb < 512 {
 			mb = 512
 		}
+		// The profile the server chose at the join (balanced when none): an installation option, not behind the switch of Warm-up.
+		prof, custom := MemoryProfileOf(api.MemoryQuota{Profile: req.MemoryProfile, Custom: req.MemoryCustom})
 		settings, err := s.withTLS(instance.ManagedSettings{
 			Port: s.cfg.PGPort, ListenAddresses: s.cfg.PGListen, ClusterName: req.ClusterName, MemoryMegabytes: mb,
-			Extra: instance.MemoryExtra(mb, instance.ProfileBalanced, nil),
+			Profile: prof, Custom: custom, Extra: instance.MemoryExtra(mb, prof, custom),
 		})
 		if err != nil {
 			return err

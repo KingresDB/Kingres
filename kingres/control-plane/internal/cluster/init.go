@@ -66,6 +66,7 @@ func ValidateInit(req api.InitClusterRequest, dataDir string) []FieldError {
 	if req.MemoryQuota.TotalMegabytes < 512 || req.MemoryQuota.TotalMegabytes > 1<<24 {
 		bad("/memoryQuota/totalMegabytes", "must be at least 512", "out_of_range")
 	}
+	errs = append(errs, validateMemoryProfile(req.MemoryQuota, "/memoryQuota")...)
 	if req.DefaultReplicaCount != nil && (*req.DefaultReplicaCount < 0 || *req.DefaultReplicaCount > 3) {
 		bad("/defaultReplicaCount", "must be 0 to 3", "out_of_range")
 	}
@@ -97,6 +98,9 @@ type initParams struct {
 	Replicas    int    `json:"defaultReplicaCount"`
 	Durability  string `json:"defaultDurability"`
 	MemoryMB    int    `json:"memoryMegabytes"`
+	// Profile and Custom are the memory profile of this server (phase 20; balanced when empty).
+	Profile string                  `json:"memoryProfile,omitempty"`
+	Custom  *api.MemoryCustomRatios `json:"memoryCustom,omitempty"`
 }
 
 // Init validates nothing (call ValidateInit first), creates the setup task
@@ -111,7 +115,8 @@ func (s *Service) Init(req api.InitClusterRequest, actor string) (task.Task, err
 		return task.Task{}, err
 	}
 	p := initParams{ClusterID: id, ClusterName: req.ClusterName, AdminUser: req.Admin.Username,
-		Sharding: true, Ledger: true, Replicas: 1, Durability: "sync", MemoryMB: req.MemoryQuota.TotalMegabytes}
+		Sharding: true, Ledger: true, Replicas: 1, Durability: "sync", MemoryMB: req.MemoryQuota.TotalMegabytes,
+		Profile: req.MemoryQuota.Profile, Custom: req.MemoryQuota.Custom}
 	if f := req.Features; f != nil {
 		p.Sharding, p.Ledger = f.Sharding, f.Ledger
 	}
@@ -241,12 +246,13 @@ func (s *Service) stepInstance(ctx context.Context, env *task.Env) error {
 	}
 	if !s.mgr.Exists(NodeID) {
 		mb := p.MemoryMB
+		prof, custom := MemoryProfileOf(api.MemoryQuota{Profile: p.Profile, Custom: p.Custom})
 		err := s.mgr.Init(ctx, instance.Spec{
 			ID: NodeID, SuperuserPassword: pw, HBA: HBARules(defaultRules()),
 			Settings: instance.ManagedSettings{
 				Port: s.cfg.PGPort, ListenAddresses: s.cfg.PGListen, ClusterName: p.ClusterName, MemoryMegabytes: mb,
 				TLSCertFile: s.cfg.TLSCertFile, TLSKeyFile: s.cfg.TLSKeyFile,
-				Extra: instance.MemoryExtra(mb, instance.ProfileBalanced, nil),
+				Profile: prof, Custom: custom, Extra: instance.MemoryExtra(mb, prof, custom),
 			},
 		})
 		if err != nil {
