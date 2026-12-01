@@ -189,6 +189,7 @@ func TestTheInternalCallsAnswerWithTheirCodes(t *testing.T) {
 // A task claimed by the poll loop pauses itself and the resumer runs it the right way; a run that the starter made goes straight on (design 11.1).
 func TestATaskTheSweepClaimedIsPausedAndResumed(t *testing.T) {
 	ran := make(chan bool, 4)
+	other := task.Definition{Kind: KindProbe, Steps: []task.Step{{Name: "wait", Run: func(context.Context, *task.Env) error { return task.Pause("an operator paused this task") }}}}
 	def := task.Definition{Kind: KindExpire, Steps: []task.Step{{Name: "work", Run: func(ctx context.Context, _ *task.Env) error {
 		if err := checkHeld(ctx); err != nil {
 			return err
@@ -196,7 +197,7 @@ func TestATaskTheSweepClaimedIsPausedAndResumed(t *testing.T) {
 		ran <- true
 		return nil
 	}}}}
-	eng, err := task.NewEngine(task.NewMemStore(), []task.Definition{def}, task.Options{Holder: "h"})
+	eng, err := task.NewEngine(task.NewMemStore(), []task.Definition{def, other}, task.Options{Holder: "h"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,6 +223,17 @@ func TestATaskTheSweepClaimedIsPausedAndResumed(t *testing.T) {
 	got, _ = eng.Get(context.Background(), tk.ID)
 	if got.State != task.Done || len(ran) != 1 {
 		t.Fatalf("%+v ran %d", got, len(ran))
+	}
+	// a task that was paused for another reason is not the resumer's to resume
+	paused, err := eng.Submit(context.Background(), KindProbe, task.Subject{Type: SubjectProbe, ID: "1"}, struct{}{}, "t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.RunOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := eng.Get(context.Background(), paused.ID); got.State != task.Paused {
+		t.Fatalf("%+v", got)
 	}
 	// nothing is left to resume, and a server that does not lead resumes nothing
 	if n, _ := r.Once(context.Background()); n != 0 {
