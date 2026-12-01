@@ -707,7 +707,9 @@ func TestCommandsCallTheOperationsTheyClaim(t *testing.T) {
 	// must be added to this list.
 	covered := map[string]bool{"login": true, "logout": true, "task wait": true, "table import": true, "table export": true, "export download": true,
 		"database export": true, "database import": true, "database validate-archive": true, "config preview": true, "config apply": true,
-		"ledger proof": true, "query": true, "api call": true, "api list": true, "version": true}
+		"ledger proof": true, "query": true, "api call": true, "api list": true, "version": true,
+		// the local exits of the archive call no operation: they run the server binary on this host (backup archive abandon, backup summaries off)
+		"backup archive abandon": true, "backup summaries off": true}
 	specNames := map[string]bool{}
 	for _, s := range specs {
 		specNames[s.Name] = true
