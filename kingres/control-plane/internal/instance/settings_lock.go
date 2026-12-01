@@ -5,6 +5,8 @@ package instance
 
 import (
 	"context"
+	"errors"
+	"os"
 	"sync"
 )
 
@@ -20,6 +22,16 @@ func settingsLock(data string) *sync.Mutex {
 // (WriteManaged takes it for its own write). A writer that reads the settings and writes them back later without UpdateManaged can lose a change that another writer
 // made in between.
 func (m *Manager) UpdateManaged(ctx context.Context, id int, f func(*ManagedSettings) error) error {
+	return m.update(ctx, id, nil, f)
+}
+
+// UpdateOrCreateManaged is UpdateManaged for an instance that may have no recorded settings yet (one made before they were recorded): when the file is absent, f
+// changes a copy of base instead, and the result is written, all under the same lock.
+func (m *Manager) UpdateOrCreateManaged(ctx context.Context, id int, base ManagedSettings, f func(*ManagedSettings) error) error {
+	return m.update(ctx, id, &base, f)
+}
+
+func (m *Manager) update(ctx context.Context, id int, base *ManagedSettings, f func(*ManagedSettings) error) error {
 	data, err := m.DataDir(id)
 	if err != nil {
 		return err
@@ -32,7 +44,10 @@ func (m *Manager) UpdateManaged(ctx context.Context, id int, f func(*ManagedSett
 	}
 	s, err := m.Settings(id)
 	if err != nil {
-		return err
+		if base == nil || !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		s = *base
 	}
 	if err := f(&s); err != nil {
 		return err
@@ -45,4 +60,9 @@ func (m *Manager) UpdateManaged(ctx context.Context, id int, f func(*ManagedSett
 // read, and drops whatever another writer wrote in between.
 func (m *Manager) Modify(id int, f func(*ManagedSettings) error) error {
 	return m.UpdateManaged(context.Background(), id, f)
+}
+
+// ModifyOrCreate is Modify for an instance that may have no recorded settings yet: base is what f starts from then (see UpdateOrCreateManaged).
+func (m *Manager) ModifyOrCreate(id int, base ManagedSettings, f func(*ManagedSettings) error) error {
+	return m.UpdateOrCreateManaged(context.Background(), id, base, f)
 }

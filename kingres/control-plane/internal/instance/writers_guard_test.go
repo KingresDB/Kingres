@@ -6,43 +6,50 @@ package instance
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
 
+// writeManagedUse matches a call, a call with a space before the bracket and a method value (`f := m.WriteManaged`).
+var writeManagedUse = regexp.MustCompile(`\.WriteManaged\b`)
+
 // The managed settings have several writers (the standby and the failover paths, the local settings, the cluster trust). WriteManaged replaces the whole record with
 // the caller's copy, so a caller that read the settings earlier writes back what it read and drops what another writer set in between. Every writer outside this
-// package therefore uses Modify, which changes the fields it names on the settings as they are. This test fails when production code outside the package calls
-// WriteManaged again, except the one place that has nothing to read (an instance made before the settings were recorded).
+// package therefore uses Modify (or ModifyOrCreate), which changes the fields it names on the settings as they are. This test fails when production code outside
+// the package uses WriteManaged again; nothing is allowed.
 func TestNoWriterOutsideThePackageWritesBackWhatItRead(t *testing.T) {
-	root := "../"
-	if _, err := os.Stat(filepath.Join(root, "instance")); err != nil {
-		t.Skip("the source tree is not beside the test binary")
+	root := filepath.Join("..", "..") // the control plane: internal/instance is the working directory of the test
+	for _, d := range []string{"cmd", "internal"} {
+		if st, err := os.Stat(filepath.Join(root, d)); err != nil || !st.IsDir() {
+			t.Fatalf("the source tree is not where the test expects it: %s is missing below %s", d, root)
+		}
 	}
-	allowed := map[string]bool{"cluster/member.go": true}
 	var found []string
-	err := filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, _ := filepath.Rel(root, p)
-		rel = filepath.ToSlash(rel)
-		if d.IsDir() || !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") || strings.HasPrefix(rel, "instance/") {
+	for _, d := range []string{"cmd", "internal"} {
+		err := filepath.WalkDir(filepath.Join(root, d), func(p string, e os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			rel, _ := filepath.Rel(root, p)
+			rel = filepath.ToSlash(rel)
+			if e.IsDir() || !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") || strings.HasPrefix(rel, "internal/instance/") {
+				return nil
+			}
+			b, rerr := os.ReadFile(p) //nolint:gosec // the source tree
+			if rerr != nil {
+				return rerr
+			}
+			if writeManagedUse.Match(b) {
+				found = append(found, rel)
+			}
 			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
 		}
-		b, rerr := os.ReadFile(p) //nolint:gosec // the source tree
-		if rerr != nil {
-			return rerr
-		}
-		if strings.Contains(string(b), ".WriteManaged(") && !allowed[rel] {
-			found = append(found, rel)
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
 	if len(found) > 0 {
-		t.Fatalf("these files call WriteManaged and drop what another writer set meanwhile: use Modify: %v", found)
+		t.Fatalf("these files use WriteManaged and drop what another writer set meanwhile: use Modify or ModifyOrCreate: %v", found)
 	}
 }
