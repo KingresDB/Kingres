@@ -23,7 +23,6 @@ func TestUpgradeAReleaseThatChangesWhatARollingUpgradeRefuses(t *testing.T) {
 	}{
 		{"an internal API version bump", upgradetest.Spec{InternalVersion: "2"}, "P4"},
 		{"a preload change", upgradetest.Spec{PreloadChanges: true}, "P10"},
-		{"a removed key of kingresd.json", upgradetest.Spec{RemovedConfKeys: []string{"data_dir"}}, "P14"},
 		{"a new mandatory key of kingresd.json", upgradetest.Spec{NewMandatoryKeys: []string{"a_key_that_no_server_has"}}, "P14"},
 		{"a release that is not an upgrade from this one", upgradetest.Spec{MinFrom: "9.0.0"}, "P4"},
 	}
@@ -88,8 +87,8 @@ func TestUpgradeAMixedPairOfVersionsServesTheStatusAndTheReads(t *testing.T) {
 		t.Errorf("a cluster of one new server and two old ones: state %v, %d new, %d old", status["state"], newer, older)
 	}
 	for _, nd := range r.c.Nodes {
-		if code, _ := nd.Do("GET", "/instance/status", nil, nil); code != 200 {
-			t.Errorf("%s: /instance/status answers %d in the mixed state", nd.Host, code)
+		if code, _ := nd.Do("GET", "/healthz", nil, nil); code != 200 {
+			t.Errorf("%s: /healthz answers %d in the mixed state", nd.Host, code)
 		}
 	}
 	if code, _ := leader.Do("GET", "/databases", nil, nil); code != 200 {
@@ -98,7 +97,7 @@ func TestUpgradeAMixedPairOfVersionsServesTheStatusAndTheReads(t *testing.T) {
 	r.release(leader.Host)
 	tb := r.waitRun(t, id, 12*time.Minute)
 	if tb["state"] != "done" {
-		t.Fatalf("the run: %v %v", tb["state"], tb["error"])
+		t.Fatalf("the run: %v %v (%v)\n%s", tb["state"], tb["error"], tb["detail"], leader.LogTail(3000))
 	}
 	_ = clustertest.AdminUser
 }

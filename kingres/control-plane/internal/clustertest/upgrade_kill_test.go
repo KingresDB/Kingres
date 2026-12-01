@@ -147,7 +147,7 @@ func TestUpgradeAServerThatDiesAtItsInstallStopsTheRunAndTheNextRunFinishes(t *t
 
 // extensionUpdate gives the extension a new default version with an update path from the installed one, in the private PostgreSQL install of the test (a copy that no other run
 // uses; the control file is put back when the test ends). With failing the update script raises an error; the returned function makes the script work.
-func extensionUpdate(t *testing.T, ext string, failing bool) (newVersion string, fix func()) {
+func extensionUpdate(t *testing.T, ext string, failing bool) (newVersion string, apply, fix func()) {
 	t.Helper()
 	pgbin := os.Getenv("KINGRES_PG_BIN")
 	if pgbin == "" {
@@ -174,26 +174,29 @@ func extensionUpdate(t *testing.T, ext string, failing bool) (newVersion string,
 	if failing {
 		body = "DO $$ BEGIN RAISE EXCEPTION 'the update script of the test fails'; END $$;\n"
 	}
-	if err := os.WriteFile(script, []byte(body), 0o644); err != nil {
-		t.Fatal(err)
-	}
 	t.Cleanup(func() { _ = os.Remove(script); _ = os.WriteFile(control, orig, 0o644) })
 	changed := strings.Replace(string(orig), "'"+old+"'", "'"+newVersion+"'", 1)
 	if changed == string(orig) {
 		t.Fatalf("the control file of %s does not name its version in quotes", ext)
 	}
-	if err := os.WriteFile(control, []byte(changed), 0o644); err != nil {
-		t.Fatal(err)
+	apply = func() {
+		if err := os.WriteFile(script, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(control, []byte(changed), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
-	return newVersion, func() { _ = os.WriteFile(script, []byte("SELECT 1;\n"), 0o644) }
+	return newVersion, apply, func() { _ = os.WriteFile(script, []byte("SELECT 1;\n"), 0o644) }
 }
 
 // Test 14: an extension update that fails. The release has a new version of kingres_shard with an update path whose script fails: the preflight passes (the path exists), the run
 // reaches the step of the extensions after every server was installed, the step fails and says which extension, and the state stays mixed. With the script mended, a resume or
 // a new run of the same target ends it.
 func TestUpgradeAnExtensionUpdateThatFailsStopsAtTheStepAndSaysWhich(t *testing.T) {
-	ver, fix := extensionUpdate(t, "kingres_shard", true)
+	ver, apply, fix := extensionUpdate(t, "kingres_shard", true)
 	r := newUpgradeRig(t, 3, upgradetest.Spec{Extensions: map[string]string{"kingres_shard": ver}})
+	apply() // after the cluster was made: its own set-up installs the extension at the default version
 	leader := r.c.Leader()
 	r.fetched(t)
 	if checks, _ := r.preflight(t); checks["P7"].Status == "blocked" {
@@ -236,10 +239,9 @@ func TestUpgradeBulkWritesAreRefusedWhileTheRoutingSettingsAreOff(t *testing.T) 
 	leader := r.c.Leader()
 	ctx := context.Background()
 	r.fetched(t)
-	db := leader.ServicePG("postgres")
-	if _, err := db.Exec(ctx, `CREATE EXTENSION IF NOT EXISTS kingres_shard`); err != nil {
-		t.Fatal(err)
-	}
+	body := leader.Expect(202, "POST", "/databases", map[string]any{"name": "bx", "sharding": map[string]any{"enabled": true, "bucketCount": 12}})
+	leader.WaitTaskDone(clustertest.TaskID(body), 4*time.Minute)
+	db := leader.ServicePG("bx")
 	if _, err := db.Exec(ctx, `CREATE TABLE items (id bigint PRIMARY KEY, v text)`); err != nil {
 		t.Fatal(err)
 	}
@@ -264,7 +266,7 @@ func TestUpgradeBulkWritesAreRefusedWhileTheRoutingSettingsAreOff(t *testing.T) 
 	if tb["state"] != "done" {
 		t.Fatalf("the run: %v %v", tb["state"], tb["error"])
 	}
-	if _, err := leader.ServicePG("postgres").Exec(ctx, `INSERT INTO items SELECT g, 'x' FROM generate_series(2, 100) g`); err != nil {
+	if _, err := leader.ServicePG("bx").Exec(ctx, `INSERT INTO items SELECT g, 'x' FROM generate_series(2, 100) g`); err != nil {
 		t.Errorf("the bulk insert after the run: %v", err)
 	}
 }

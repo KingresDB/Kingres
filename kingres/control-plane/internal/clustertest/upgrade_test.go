@@ -62,7 +62,10 @@ func newUpgradeRigWith(t *testing.T, n int, spec upgradetest.Spec, withRelease b
 		t.Fatal(err)
 	}
 	r.major = ver
-	spec.Major, spec.MinFrom = ver, "0.1.0"
+	spec.Major = ver
+	if spec.MinFrom == "" {
+		spec.MinFrom = "0.1.0"
+	}
 	// the release is one that this tree can run: the schema version of its system database is the one that the binary migrates to, and the extensions are at the versions that
 	// the cluster has now (the update path of the extensions is covered by the unit tests; a run over a release that changes none leaves them as they are)
 	if spec.SysdbVersion == 0 {
