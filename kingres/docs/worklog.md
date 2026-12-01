@@ -7,6 +7,40 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-01 (branch p23-impl): phase 23, step 4 (the four private prefixes), `serverDown`, and the first half of step 5 (strategy, space and estimates, the probe)
+
+Not landed (see the parts below). Build-order steps of design section 27: 4, and the pure and the file-system halves of 5; the wiring of 5 (the internal call, the plan operation) is the next piece.
+
+### What was done
+
+- **Step 4, `importdb`**: `importdb.IsPrivate` knows the four prefixes `kingres_import_`, `kingres_clone_`, `kingres_snap_` and `kingres_transfer_`, each with its own marker (`kingres-import:`, `kingres-clone:`, `kingres-snap:`, `kingres-transfer:` and the part of the name after the prefix); a database is private only when its name, its marker and its owner (the service role) all agree, and a marker of another kind never matches. `HasPrefix` and `Prefixes` are new. Every walk that used `IsPrivate` (the failover, the rebalance, the drain check, the registration of the standbys) follows without a change. The name that a client gives (the final name of an import, `createDatabase`) is refused when it starts with any of the four prefixes (`usableImportName`, `PrepareCreateDatabase`). The rename, the commit of the name and the drop of the import (`importRenameLocal`, `importDropLocal`, the marker) now check the four prefixes, which is the shared helper that a clone, a snapshot and a transfer use; the import's own tests are unchanged. The larger refactor of `renameFinal`, `importForwardOnce` and `importRollForward` into functions that are parameterised by the task is **not** done: it is made with the first task that needs it (step 7, `database.clone`), so that it is shaped by a second user and not by a guess; this is the one deviation from the wording of step 4.
+- **Owed from the first increment, `serverDown`**: the code that makes `server.remove` and `server.leave` (`membership.RemoveServer`, `LeaveFromPeer`) sets `serverDown: true` in the input when the catalog says the server has no instance running (`removeInputFor`, `leaveInputFor`, from the same facts that decide the removal). Today `decideRemoval` refuses a dead server (422 `node_state_invalid`), so no task carries the field yet; it is set when phases 19 and 21 let the removal of a dead server through, and the exclusion rule reads exactly this field (`task.InLayoutSet`; the test drives both sides).
+- **Step 5, the decisions of 16.2, 16.1 and 8.5** as pure functions in `internal/clonesnap/storage.go`: `ChooseStrategy` (clone where blocks are shared, `WAL_LOG` below `walLogBelowBytes`, else a file copy; the request and the settings override; a forced clone that copies says so), `SpaceCheck` (the worst case summed per file system, the WAL of `walLog` on the device of `pg_wal`, the WAL that a lagging standby retains, twice the reserve for a standby, every refusal named by server and instance), `CopySeconds`, `ReplayCheck` (a standby with no measurement is refused) and `PlanClosure` (the slowest primary, the basis `shared`, `measured` or `assumed`, the deadline).
+- **Step 5, the probe**: `internal/storageprobe` reads `statfs` and the device of a data directory, runs the probe of 16.4 (two files below `base/pgsql_tmp`, `FICLONE`, the copy speed with a sample, removal in every case, `CleanStale` at the start), and keeps a result ten minutes (`Cache`). Non-Linux answers `unknown`.
+
+### How it was verified
+
+- `go test` of `./internal/clonesnap`, `./internal/membership`, `./internal/importdb`, `./internal/storageprobe` (the probe on WSL, with the verdicts driven by a replaced clone call) and the unit tests of `./internal/ops` pass. PostgreSQL-backed, against the private installs, ports 58000 range (18) and 58100 range (19): `./internal/importdb` (the list with every kind of private database, forged and unmarked ones left in) passes on PG18 and PG19; the whole group of import tests of `./internal/ops` (47 PostgreSQL tests of the import, unchanged, with the new prefix checks in the rename and the drop) is recorded in the report of the increment.
+- Mutants, all killed: the marker of every kind made the import's (`TestFourPrefixesEachWithItsOwnMarker`), the owner test dropped from `IsPrivate`, one prefix removed from the list; `serverDown` not set from the facts (the test fails: the removal of a down server would be in the layout set); the reserve of a standby of 2 changed to 1, the safety factor 2 changed to 1, a shared copy charged to the disk, the WAL retained by a lagging standby not counted, the refusal of a standby that was not measured removed; the probe: `EXDEV` not a "no", the `kingres_probe_` prefix dropped from `CleanStale`, the share forced to "yes".
+
+### Needs-verification items
+
+T1 (the probe against the real behaviour of `CREATE DATABASE ... STRATEGY file_copy` on the file systems of section 16.4) is not run here: the WSL file system is ext4, which answers "no", so only the "no" and the error paths are exercised on a real file system.
+
+### Decisions and deviations
+
+Choice 15 and 16 of design section 30, and the deviation of step 4 above.
+
+### Still open
+
+- Step 5 wiring: the internal call `POST /storage/report` (closed table, `LeaderOnly`), the report built by each server from `StatFS`, `pg_database_size` and `SHOW file_copy_method`, the plan built by the leader (`getDatabaseClonePlan`, the refusals of 17.3, the rate limit), the contract revision entry, the CLI `database clone plan`, the mock and the console.
+- Steps 6 to 16 of the build order. Cluster tests owed (below the table of the report).
+- The additions that phase 20 needs for the kinds of this phase (design section 24): `giveWayKinds`, `ActiveFor` and `preloadHazardKinds` list `database.clone`, `database.reopen`, `database.snapshot.create`, `.delete`, `.revert`, `table.snapshot.create`, `.delete`, `.revert` when phase 20 merges; they are not made here because the files are phase 20's.
+
+### Core patches
+
+None.
+---
 ## 2026-12-01 (branch p23-impl): phase 23, the settings operations (`GET` and `PUT /settings/clone-snapshot`)
 
 Not landed; the branch waits for the release gate and for phase 22 (see the part below). This part is the first operation of the REST contract of phase 23 (design section 17.1, section 27 step 3 and the first line of the build order of the second increment).
