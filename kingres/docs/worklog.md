@@ -7,6 +7,37 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-01 (branch p22-impl): phase 22, the archive monitor and the local abandon
+
+### What was done
+
+- **`internal/backup/archmon`** (design 9.1a, 9.4): one pass per minute over the instances of a server that have the backup block. It keeps `summarize_wal` on only where the role file says primary, the archive is `active` and the administrator has not switched the summaries off (`WantSummarize`); a role file that cannot be read is never read as primary. A disagreement is corrected in the managed file by `UpdateManaged` and reloaded (a signal, not a restart); the running value is read too, so a reload that did not take is repeated. It reads `pg_stat_archiver`, `pg_get_wal_summarizer_state()` and `wal_segment_size` through a safe session, counts `.ready` files by name and measures the file system that really holds `pg_wal` (a link is followed). Alerts: `archiveBehind`, `archiveBehindCritical`, `archiveFailing`, `archiveWalDiskLow`, `archiveStuck`, `summarizerBehind`, `summarizerBehindCritical`, `summarizerOnStandby`. A full disk with nothing waiting to be archived raises no archive alert (the archive does not explain it). An instance that was not read (down, connection error, unreadable state file) keeps its alerts as they are and never clears the local alarm. `<data-dir>/backup/alarm.json` holds the critical findings and is removed when there are none.
+- **`internal/backup/abandon`** (design 9.5): the local abandon and the local switch-off of the summaries need a typed confirmation (`<id> abandon`, `<id> summaries-off`) and a reason, write the journal line first and only then the state file and the managed file, and reload the instance over its own socket (no REST, no task, no system database). They are safe to repeat. `Handler.Reconcile` is the leader's step: it reads the journal of a server, marks the lineage `chain_broken` for an archive abandon, raises `archiveAbandoned` or `summarizerStopped` (critical), audits the act with the actor and reason of the journal, and acknowledges entry by entry, stopping at the first one it cannot record.
+- **The optional automatic exit** (B-k) is in the monitor of the server itself: only when `archive.autoAbandonAtPercentOfWalDisk` is set, the WAL file system is at the level, a segment waits and the backlog did not shrink since the last pass; the summarizer is switched off first when it is the one that holds the WAL (it is behind the critical level), the archive is abandoned otherwise. The first pass after a start never takes the exit (nothing to compare with).
+- **`archive.State.SummariesOff`** keeps the monitor from switching the summarizer on again after exit 2a; a new switch-on writes a new state and clears it.
+- **kingresd**: the monitor runs in every server (`cmd/kingresd/archivemon.go`) and works without the system database (the last good settings, or the defaults); the alerts go to the system database only on the server that runs the primary of the map group (see the choices). `kingresd -abandon-archive <id>` and `-summaries-off <id>` with `-confirm` and `-reason` are the same code as a command, and do not take the lock of the data directory (they must work while kingresd runs).
+- **kingres-cli**: `backup archive abandon --local` and `backup summaries off --local` run the sibling `kingresd` with those words (the CLI does not link the server's packages), `backup status --local` prints the alarm file. Contract 0.42.0 (placeholder): ten alert kinds added to the end of `AlertKind`; the web has their labels.
+
+### Choices taken (the design left them open)
+
+- **The journal is `abandoned.jsonl`** (one JSON object per line, appended with a sync) with `abandoned.ack` holding the number of handled lines; the design names `abandoned.json`. A line cannot be half-written into the middle of an older record, and no lock is needed between kingresd and the command.
+- **Alerts of servers that do not run the map group primary**: they cannot write the alert table, so they keep the local alarm and the journal; the report call to the leader (an internal call) is added with the handlers of the operations. Until then an alert of an instance on such a server appears only through `kingres-cli backup status --local` on that server. This is the one gap against 9.4 ("raised by the leader").
+- **`archiveFailing` is `critical` after three passes in a row** of a failing archiver (the design says "then critical with the failed count"; a count that must grow needs a baseline that a restart of kingresd loses, a streak of passes does not). "Failing" is: the last failure is newer than the last success.
+- **Percent levels need a waiting segment**: the warning and critical percentages of the WAL disk raise the archive alerts only when at least one segment waits (a disk filled by data is the alert `diskSpaceLow`).
+- **The local exits live in kingresd, the CLI runs them**, so `kingres-cli` keeps its dependency on the contract only.
+- The settings in force are the cluster document; the per-server overrides are not merged yet (they come with the settings handler).
+
+### How it was verified
+
+- Windows host: `archmon` (11 unit tests), `abandon` (5), `cmd/kingresd` (`TestSplitBackupExit`), `internal/cli` (all, with 3 new tests), the contract checker (170 paths, 212 operations), the web `kind-labels` and `contract` tests.
+- PostgreSQL 18.7 and 19.0 (private copies in WSL, ports 57000-57199): `TestTheMonitorAndTheAbandonOnARealInstance` (the role file flips `summarize_wal` through the managed file and a reload, both ways; the reader reads the archiver and the summarizer; the abandon writes the journal, the state file and the file, takes effect by a reload, is repeatable; the monitor leaves an abandoned instance alone) and `TestTheLeaderMarksTheLineageBrokenFromTheJournal` (a summaries exit does not break the archive chain, an abandon does) pass on both majors.
+- Mutants (each killed by a named test): the summarizer wanted without the role; without the summaries mark; the automatic exit without a standing backlog and below its level; a full disk alone raising the archive alert; the abandon without the typed confirmation; the abandon with the journal failure ignored.
+
+### Still open
+
+`TestFailoverNotHeldBySummarizer` (a failover under a write load with a standby; needs the two-instance rig) is not written: the unit and the real-instance tests prove the flip and its rule, not the timing of a promotion. The restart card, verification, the restore of a table and of a database, the handlers of the thirteen operations (with the report call of the servers that are not the map group's) and the metrics of 23.
+
+---
 ## 2026-12-01 (branch p22-impl): phase 22, an open item from the runs on PostgreSQL 18
 
 ### Open
