@@ -111,14 +111,19 @@ func (s *Scratch) WaitPaused(ctx context.Context, timeout time.Duration) error {
 			return fmt.Errorf("the scratch instance ended before it reached its target: %s", s.logTail())
 		}
 		if c, err := s.Conn(ctx, "postgres"); err == nil {
+			// pg_is_wal_replay_paused() is an error outside recovery, so the two questions are asked one after the other
 			var rec, paused bool
-			qerr := c.QueryRow(ctx, `SELECT pg_is_in_recovery(), pg_is_wal_replay_paused()`).Scan(&rec, &paused)
-			_ = c.Close(context.WithoutCancel(ctx))
-			if qerr == nil && rec && paused {
-				return nil
-			}
+			qerr := c.QueryRow(ctx, `SELECT pg_is_in_recovery()`).Scan(&rec)
 			if qerr == nil && !rec {
+				_ = c.Close(context.WithoutCancel(ctx))
 				return errors.New("the scratch instance left recovery without a pause: it would have been promoted")
+			}
+			if qerr == nil {
+				qerr = c.QueryRow(ctx, `SELECT pg_is_wal_replay_paused()`).Scan(&paused)
+			}
+			_ = c.Close(context.WithoutCancel(ctx))
+			if qerr == nil && paused {
+				return nil
 			}
 		}
 		if time.Now().After(end) {
