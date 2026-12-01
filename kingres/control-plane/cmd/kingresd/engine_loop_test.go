@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
 
@@ -88,5 +90,50 @@ func TestAStepThatWaitsFreesTheOnlyLoopForTheTaskItWaitsFor(t *testing.T) {
 			cancel()
 			<-finished
 		})
+	}
+}
+
+// flakyStore fails its first claims the way a restarted system database does (SQLSTATE 57P01), and then works.
+type flakyStore struct {
+	*task.MemStore
+	failures int
+}
+
+func (f *flakyStore) Claim(ctx context.Context, holder string, lease time.Duration) (*task.Task, error) {
+	if f.failures > 0 {
+		f.failures--
+		return nil, &pgconn.PgError{Code: "57P01", Message: "terminating connection due to administrator command"}
+	}
+	return f.MemStore.Claim(ctx, holder, lease)
+}
+
+// An error of the store never ends the polling loop: the claims that fail while the system database restarts are logged, and the loop claims the task when the
+// store answers again.
+func TestTheEngineLoopSurvivesTheErrorsOfARestartingStore(t *testing.T) {
+	ran := make(chan struct{})
+	defs := []task.Definition{{Kind: "test.once", Steps: []task.Step{{Name: "run", Run: func(context.Context, *task.Env) error { close(ran); return nil }}}}}
+	st := &flakyStore{MemStore: task.NewMemStore(), failures: 5}
+	eng, err := task.NewEngine(st, defs, task.Options{Holder: "A", Poll: 5 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	if _, err := eng.Submit(ctx, "test.once", task.Subject{Type: "x", ID: "1"}, nil, "test"); err != nil {
+		t.Fatal(err)
+	}
+	finished := make(chan struct{})
+	go func() {
+		runEngineLoop(ctx, eng, func(context.Context) bool { return true }, nil, 5*time.Millisecond, slog.New(slog.DiscardHandler))
+		close(finished)
+	}()
+	select {
+	case <-ran:
+	case <-time.After(3 * time.Second):
+		t.Error("the task was not claimed after the store recovered")
+	}
+	cancel()
+	<-finished
+	if st.failures != 0 {
+		t.Errorf("%d of the failing claims were not made", st.failures)
 	}
 }
