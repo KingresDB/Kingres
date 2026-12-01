@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) 2026 RooyeKhat Media Co
+// Copyright (c) 2026, RooyeKhat Media Co
 
 package task_test
 
@@ -72,5 +72,40 @@ func TestLaterReleasesTheLoopAndRunsTheStepAgain(t *testing.T) {
 	got, _ = e.Get(ctx, first.ID)
 	if got.State != task.Done || runs["a"] != 1 || runs["b"] != 3 || runs["c"] != 1 || runs["x"] != 1 {
 		t.Fatalf("end: %s, runs %v", got.State, runs)
+	}
+}
+
+// A cancel that is asked for while the step runs is honoured at once when the step returns Later (as at a step boundary), not at the next claim; the task ends
+// as cancelled and the step is not run again.
+func TestACancelDuringALaterEndsTheTaskAtOnce(t *testing.T) {
+	runs := 0
+	var e *task.Engine
+	var id int64
+	d := task.Definition{Kind: "test.waiter", Steps: []task.Step{{Name: "wait", Run: func(ctx context.Context, _ *task.Env) error {
+		runs++
+		if err := e.Cancel(ctx, id); err != nil {
+			t.Errorf("cancel: %v", err)
+		}
+		return task.Later(time.Minute, "waiting")
+	}}}}
+	clk := newClock()
+	st := task.NewMemStoreClock(clk.Now)
+	e = engine(t, st, "h1", clk, d)
+	ctx := context.Background()
+	tk, err := e.Submit(ctx, "test.waiter", task.Subject{Type: "cluster", ID: "1"}, nil, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id = tk.ID
+	if ran, err := e.RunOnce(ctx); !ran || err != nil {
+		t.Fatalf("RunOnce = %v, %v", ran, err)
+	}
+	got, _ := e.Get(ctx, id)
+	if got.State != task.Failed || got.Error == nil || got.Error.Code != task.CodeCanceled {
+		t.Fatalf("after the cancel: %s %+v", got.State, got.Error)
+	}
+	clk.Add(2 * time.Minute)
+	if ran, _ := e.RunOnce(ctx); ran || runs != 1 {
+		t.Errorf("the step ran again after the cancel: ran=%v runs=%d", ran, runs)
 	}
 }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) 2026 RooyeKhat Media Co
+// Copyright (c) 2026, RooyeKhat Media Co
 
 package instance
 
@@ -36,7 +36,12 @@ func TestEnsureAllConfigsSkipsACopyInProgress(t *testing.T) {
 	m := newFakeManager(t, fs)
 	ready := newStandbyDir(t, m, 57010, false) // 101: a complete standby with its managed configuration
 	newCopyDir(t, m, 102, 57011, false)        // no data directory yet
-	newCopyDir(t, m, 103, 57012, true)         // a data directory, no managed configuration yet
+	newCopyDir(t, m, 103, 57012, true)         // a data directory, no managed configuration yet, and the mark of an unfinished copy
+	if d, _ := m.Dir(103); true {
+		if err := os.WriteFile(filepath.Join(d, CopyUnfinishedMarker), []byte("started"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := m.SetExtraPreload([]string{"pgaudit"}); err != nil {
 		t.Fatal(err)
 	}
@@ -62,6 +67,9 @@ func TestEnsureAllConfigsSkipsACopyInProgress(t *testing.T) {
 	if err := m.WriteManaged(103, standbySettings(57012)); err != nil {
 		t.Fatal(err)
 	}
+	if d, _ := m.Dir(103); true {
+		_ = os.Remove(filepath.Join(d, CopyUnfinishedMarker)) // the copy ended: the mark goes last
+	}
 	if m.CopyInProgress(103) {
 		t.Fatal("103 has its configuration now")
 	}
@@ -80,4 +88,21 @@ func containsStr(l []string, x string) bool {
 		}
 	}
 	return false
+}
+
+// A data directory without its managed configuration and without the mark of an unfinished copy is damaged, not a copy: it is not skipped, the write fails at once
+// (as it did before the copies were told apart), and it is not waited for.
+func TestAStandbyWithoutItsConfigurationAndWithoutTheMarkIsNotACopy(t *testing.T) {
+	fs := &fakeServer{}
+	m := newFakeManager(t, fs)
+	newCopyDir(t, m, 104, 57013, true)
+	if m.CopyInProgress(104) {
+		t.Fatal("a data directory without the mark is not a copy in progress")
+	}
+	if err := m.SetExtraPreload([]string{"pgaudit"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.EnsureAllConfigs(); err == nil {
+		t.Fatal("the write passed over a damaged instance")
+	}
 }

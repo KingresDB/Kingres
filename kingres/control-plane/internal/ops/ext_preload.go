@@ -686,8 +686,15 @@ func (o *Ops) preloadDefinitions() []task.Definition {
 				return nil, err
 			}
 			var steps []task.Step
-			for _, s := range p.Servers {
+			for i, s := range p.Servers {
+				first := i == 0
 				steps = append(steps, task.Step{Name: fmt.Sprintf(stepPreloadCheck, s), Interruptible: true, Run: func(ctx context.Context, env *task.Env) error {
+					if first {
+						// before anything is written or restarted: a server of an earlier version cannot be read back (rolling upgrade)
+						if err := o.refuseUnsupportedPeers(ctx, p.Servers); err != nil {
+							return err
+						}
+					}
 					return o.stepPreloadCheck(ctx, env, s)
 				}})
 			}
@@ -1079,6 +1086,10 @@ func (o *Ops) PreparePreloadUpdate(ctx context.Context, actor string, req api.Pr
 	// A standby that is being copied meets the list half way: the change waits until it streams (the read back of the task is for a copy that begins later).
 	if err := o.refuseWhileCopying(ctx); err != nil {
 		return nil, err
+	}
+	// A server of an earlier version cannot be read back (rolling upgrade): refused before anything is written or restarted, and asked again at the first step.
+	if err := o.refuseUnsupportedPeers(ctx, o.preloadServers(ctx)); err != nil {
+		return nil, asProblem(err)
 	}
 	dir, added, removed, err := extregistry.PreloadDirection(p.Previous, p.Extra)
 	if err != nil {

@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) 2026 RooyeKhat Media Co
+// Copyright (c) 2026, RooyeKhat Media Co
 
 package ops
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/peerclient"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
@@ -588,5 +590,94 @@ func TestReadBackEndsItsRunWhileItWaitsForACopy(t *testing.T) {
 	}
 	if c.store.prog.WaitSince != "" {
 		t.Errorf("a paused task keeps the start of the wait: %q", c.store.prog.WaitSince)
+	}
+}
+
+// A server of an earlier version answers 404 to the call that reads its instances (a rolling upgrade that is not finished): the change of the list is refused
+// at the request, and the task, if it was made before, fails at its first step; nothing is written or restarted in either case.
+func TestPreloadChangeIsRefusedWhileAServerDoesNotKnowTheInstancesCall(t *testing.T) {
+	c := preloadCluster(t, "a", "b")
+	m := withInstances(c)
+	in, err := c.preloadIn(t, []string{"fxlib", "fxlib2"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := &peerclient.APIError{Status: 404, Code: "not_found", Message: "No such call."}
+	for _, o := range c.ops {
+		o.preloadInstancesOverride = func(ctx context.Context, server string) ([]PreloadInstance, error) {
+			if server == "b" {
+				return nil, old
+			}
+			return m.read(ctx, server)
+		}
+	}
+	_, err = c.preloadIn(t, []string{"fxlib", "fxlib2"}, true)
+	p := wantCode(t, err, problem.ServerRequirementMissing)
+	if !strings.Contains(p.Detail, "finish the upgrade of every server first") || !strings.Contains(p.Detail, "server b") {
+		t.Errorf("the refusal does not say what to do: %q", p.Detail)
+	}
+	got := c.run(t, KindPreloadUpdate, "cluster", "preload", in)
+	if got.State != task.Failed || got.Error == nil || got.Error.Code != string(problem.ServerRequirementMissing) || !strings.Contains(got.Error.Message, "finish the upgrade") {
+		t.Fatalf("the task: %s %+v", got.State, got.Error)
+	}
+	if len(c.log) != 0 {
+		t.Fatalf("something was written or restarted before the refusal: %v", c.log)
+	}
+	if strings.Join(c.store.libs, ",") != "fxlib" {
+		t.Errorf("the record changed: %v", c.store.libs)
+	}
+	// A server that cannot be reached is not an unsupported one: the request goes on (the check of the task deals with it).
+	for _, o := range c.ops {
+		o.preloadInstancesOverride = func(ctx context.Context, server string) ([]PreloadInstance, error) {
+			if server == "b" {
+				return nil, errors.New("connection refused")
+			}
+			return m.read(ctx, server)
+		}
+	}
+	if _, err := c.preloadIn(t, []string{"fxlib", "fxlib2"}, true); err != nil {
+		t.Errorf("an unreachable server was taken for an old one: %v", err)
+	}
+}
+
+// flakyProgressStore fails its first reads of the progress record (the system database restarts while the read back waits for a copy).
+type flakyProgressStore struct {
+	active func() bool // the failures begin when the read back is waiting (the planned restarts before it are not what this tests)
+	*fakePreloadStore
+	failures int
+}
+
+func (s *flakyProgressStore) Progress(ctx context.Context) (preloadProgress, error) {
+	if s.failures > 0 && s.active() {
+		s.failures--
+		return preloadProgress{}, errors.New("failed to connect: the database system is starting up (SQLSTATE 57P03)")
+	}
+	return s.fakePreloadStore.Progress(ctx)
+}
+
+// A store that cannot be read while the read back waits for a copy is not a failure of the task: the pass is repeated (task.Later) and the task ends done when
+// the copy is over, never step_failed.
+func TestReadBackWaitsThroughTheErrorsOfTheStore(t *testing.T) {
+	quickReadBack(t, time.Minute)
+	c := preloadCluster(t, "a", "b")
+
+	flaky := &flakyProgressStore{fakePreloadStore: c.store, failures: 4, active: func() bool { return countLog(c, "restart a 1") > 0 }}
+	for _, o := range c.ops {
+		o.preloadStoreOverride = flaky
+	}
+	m := withInstances(c, &PreloadInstance{ID: 100, Role: "standby", Group: 1, Copying: true})
+	m.readyAfter = 3
+	in, err := c.preloadIn(t, []string{"fxlib", "fxlib2"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.later = []preloadStandbyRec{{Group: 1, Server: "a", InstanceID: 100, State: "creating"}}
+	m.armed = true
+	got := c.runSettled(t, KindPreloadUpdate, "cluster", "preload", in)
+	if got.State != task.Done {
+		t.Fatalf("%s %+v %q", got.State, got.Error, got.Detail)
+	}
+	if flaky.failures != 0 {
+		t.Errorf("%d failures of the store were not met", flaky.failures)
 	}
 }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) 2026 RooyeKhat Media Co
+// Copyright (c) 2026, RooyeKhat Media Co
 
 package ops
 
@@ -17,6 +17,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extregistry"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/peerclient"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
@@ -431,76 +432,71 @@ func catalogNodeFor(ins []extregistry.Instance, v preloadInst) (extregistry.Inst
 // stepPreloadRead reads every instance of every server back (the catalog and the standby records included): the file of each one has the effective list, and,
 // when the task restarts, each one runs it. An instance that runs another list is restarted here, in the order of the design (standbys first when a library is
 // added); a standby that is being copied is waited for, and when the wait is over the task pauses and names it (the list is written and recorded everywhere,
-// so the task neither fails nor is done).
+// so the task neither fails nor is done). The step is one pass: the wait for a copy ends the run (task.Later) and the step begins again a few seconds later.
 func (o *Ops) stepPreloadRead(ctx context.Context, env *task.Env) error {
 	p, err := inputOf[preloadParams](env.Task)
 	if err != nil {
 		return err
 	}
 	servers := p.Servers
-	var rewroteOnce bool
-	{ // one pass: the wait for a copy ends the run (task.Later) and the step begins again
-		view := o.preloadCluster(ctx, servers, nil)
-		var bad []string
-		if len(view.Unreadable) == 0 && !rewroteOnce {
-			wrote, failed, werr := o.rewriteBehindServers(ctx, env, p, view)
-			if werr != nil {
-				return werr
-			}
-			bad = append(bad, failed...)
-			if wrote {
-				rewroteOnce = true
-				view = o.preloadCluster(ctx, servers, nil)
-			}
+	view := o.preloadCluster(ctx, servers, nil)
+	var bad []string
+	if len(view.Unreadable) == 0 {
+		wrote, failed, werr := o.rewriteBehindServers(ctx, env, p, view)
+		if werr != nil {
+			return werr
 		}
-		if p.Restart {
-			// An instance that an operator stopped on purpose, or whose server is being stopped, is never started by this task: it pauses and names it.
-			for _, in := range view.Instances {
-				if in.Held != "" && behindOf(in, p.Effective) {
-					return task.Pause(heldText(in) + ". The list is written and recorded everywhere. Start the instance (or let the service start) and resume the task, or leave it stopped and cancel the task.")
-				}
-			}
+		bad = append(bad, failed...)
+		if wrote {
+			view = o.preloadCluster(ctx, servers, nil)
 		}
-		if p.Restart && len(view.Unreadable) == 0 {
-			restarted, err := o.restartBehind(ctx, env, p, view)
-			if err != nil {
-				return err
-			}
-			if restarted {
-				view = o.preloadCluster(ctx, servers, nil)
-			}
-		}
-		if p.Restart {
-			var copying []preloadInst
-			for _, in := range view.Instances {
-				if in.State == instCopying {
-					copying = append(copying, in)
-				}
-			}
-			if len(copying) > 0 {
-				// The wait does not hold the polling loop of the engine: the run ends with task.Later and the step begins again in a few seconds, from the
-				// recorded start of the wait. The loop meanwhile claims the task that makes the copy (it can only be claimed by the poll when its lease has
-				// lapsed, for example when the instance that holds the system database was restarted).
-				since, err := o.markCopyWait(ctx, env, true)
-				if err != nil {
-					return err
-				}
-				if time.Since(since) > preloadCopyWait {
-					_, _ = o.markCopyWait(ctx, env, false) // a resumed task begins a new wait
-					return task.Pause(fmt.Sprintf("The list is written and recorded everywhere; %s is still being copied, so it has not been read back. When the copy has finished, resume the task (POST /api/v1/tasks/{id}/resume, or cancel it and send the same request again): the read back then restarts the instance if it came up with the old list.", copying[0].label()))
-				}
-				return task.Later(preloadReadPoll, fmt.Sprintf("Waiting for the copy of %s.", copying[0].label()))
-			}
-			if p.Restart {
-				_, _ = o.markCopyWait(ctx, env, false)
-			}
-		}
-		bad = append(bad, readBackProblems(view, p.Effective, p.Restart)...)
-		if len(bad) > 0 {
-			return extErr(problem.ServerRequirementMissing, "the servers do not have one preload list: %s", strings.Join(bad, "; "))
-		}
-		return nil
 	}
+	if p.Restart {
+		// An instance that an operator stopped on purpose, or whose server is being stopped, is never started by this task: it pauses and names it.
+		for _, in := range view.Instances {
+			if in.Held != "" && behindOf(in, p.Effective) {
+				return task.Pause(heldText(in) + ". The list is written and recorded everywhere. Start the instance (or let the service start) and resume the task, or leave it stopped and cancel the task.")
+			}
+		}
+	}
+	if p.Restart && len(view.Unreadable) == 0 {
+		restarted, err := o.restartBehind(ctx, env, p, view)
+		if err != nil {
+			return err
+		}
+		if restarted {
+			view = o.preloadCluster(ctx, servers, nil)
+		}
+	}
+	if p.Restart {
+		var copying []preloadInst
+		for _, in := range view.Instances {
+			if in.State == instCopying {
+				copying = append(copying, in)
+			}
+		}
+		if len(copying) > 0 {
+			// The wait does not hold the polling loop of the engine: the run ends with task.Later and the step begins again in a few seconds, from the
+			// recorded start of the wait. The loop meanwhile claims the task that makes the copy (it can only be claimed by the poll when its lease has
+			// lapsed, for example when the instance that holds the system database was restarted). A store that cannot be read or written now (that same
+			// restart) is not a failure of the task: the pass is repeated, and the bound of the wait is the recorded start.
+			since, err := o.markCopyWait(ctx, env, true)
+			if err != nil {
+				return task.Later(preloadReadPoll, fmt.Sprintf("Waiting for the copy of %s (the record of the wait cannot be read now: %s).", copying[0].label(), clipText(err.Error())))
+			}
+			if time.Since(since) > preloadCopyWait {
+				_, _ = o.markCopyWait(ctx, env, false) // a resumed task begins a new wait
+				return task.Pause(fmt.Sprintf("The list is written and recorded everywhere; %s is still being copied, so it has not been read back. When the copy has finished, resume the task (POST /api/v1/tasks/{id}/resume, or cancel it and send the same request again): the read back then restarts the instance if it came up with the old list.", copying[0].label()))
+			}
+			return task.Later(preloadReadPoll, fmt.Sprintf("Waiting for the copy of %s.", copying[0].label()))
+		}
+		_, _ = o.markCopyWait(ctx, env, false)
+	}
+	bad = append(bad, readBackProblems(view, p.Effective, p.Restart)...)
+	if len(bad) > 0 {
+		return extErr(problem.ServerRequirementMissing, "the servers do not have one preload list: %s", strings.Join(bad, "; "))
+	}
+	return nil
 }
 
 // restartBehind restarts the instances that run another list than the effective one, standbys first when a library is added (the order of RestartOrder), the map
@@ -528,7 +524,7 @@ func (o *Ops) restartBehind(ctx context.Context, env *task.Env, p preloadParams,
 	store := o.preloadStore()
 	prog, err := store.Progress(ctx)
 	if err != nil {
-		return false, err
+		return false, task.Later(preloadReadPoll, "the record of the progress cannot be read now: "+clipText(err.Error()))
 	}
 	if prog.Task != env.Task.ID {
 		prog = preloadProgress{Task: env.Task.ID}
@@ -563,7 +559,7 @@ func (o *Ops) restartBehind(ctx context.Context, env *task.Env, p preloadParams,
 		did = true
 		prog.ReadBack = append(prog.ReadBack, in.key())
 		if err := store.SetProgress(ctx, prog); err != nil {
-			return did, err
+			return did, task.Later(preloadReadPoll, "the record of the progress cannot be written now: "+clipText(err.Error()))
 		}
 	}
 	return did, nil
@@ -675,4 +671,29 @@ func (o *Ops) markCopyWait(ctx context.Context, env *task.Env, set bool) (time.T
 	now := time.Now()
 	prog.WaitSince = now.Format(time.RFC3339Nano)
 	return now, store.SetProgress(ctx, prog)
+}
+
+// unsupportedCall says that a server answered 404 to an internal call: it is of an earlier version that does not know the call.
+func unsupportedCall(err error) bool {
+	var ae *peerclient.APIError
+	return errors.As(err, &ae) && (ae.Status == 404 || ae.Code == "not_found")
+}
+
+const finishUpgradeText = "A server of the cluster does not know the call that reads its instances for the preload list (it runs an earlier version of KingresDB): finish the upgrade of every server first, then change the preload list. Nothing was changed."
+
+// refuseUnsupportedPeers refuses the change of the preload list while a server of the cluster is of a version that does not answer POST /internal/v1/preload/instances
+// (a rolling upgrade that is not finished): the read back could not look at that server's instances, and the task would fail after the restarts were made. It is
+// asked at the request and again at the first step of the task, before anything is written or restarted. A server that cannot be reached is not "unsupported": the
+// check of the task and the guards of the restarts deal with it.
+func (o *Ops) refuseUnsupportedPeers(ctx context.Context, servers []string) error {
+	for _, s := range servers {
+		if s == o.ServerHost || s == "" {
+			continue
+		}
+		_, asked, err := o.serverPreloadInstances(ctx, s)
+		if asked && err != nil && unsupportedCall(err) {
+			return extErr(problem.ServerRequirementMissing, "server %s: %s", s, finishUpgradeText)
+		}
+	}
+	return nil
 }

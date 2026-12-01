@@ -217,6 +217,7 @@ type LaterError struct {
 
 func (e *LaterError) Error() string { return "task waits: " + e.Reason }
 
+// The engine does not count the times a step asks: the step must bound itself (record when it began to wait, and pause or fail when the time is over).
 // Later returns the error that makes the engine run the step again after about after (at least one second), and run other tasks meanwhile.
 func Later(after time.Duration, reason string) error {
 	return &LaterError{After: after, Reason: reason}
@@ -921,7 +922,7 @@ func (e *Engine) run(ctx context.Context, t Task, started time.Time, secrets map
 			}
 			var le *LaterError
 			if errors.As(err, &le) && runCtx.Err() == nil {
-				return e.later(ctx, t, i, env, guard, cancel, le)
+				return e.later(ctx, t, def, i, env, guard, cancel, le)
 			}
 			var pe *PauseError
 			if errors.As(err, &pe) && runCtx.Err() == nil {
@@ -1465,13 +1466,20 @@ func (e *Engine) honourCancel(ctx context.Context, t Task, def Definition) bool 
 
 // later ends a run whose step asked to be run again after a while (LaterError): the step goes back to pending, the detail says why, the lease of the task is
 // shortened to the asked time (the renewals of this run are stopped first, so that none lengthens it again) and the run returns without a verdict; the poll
-// claims the task when the lease has run out.
-func (e *Engine) later(ctx context.Context, t Task, i int, env *Env, g *leaseGuard, stopRun context.CancelFunc, le *LaterError) error {
-	if _, err := e.setStep(ctx, t, i, StepPending, percent(i, len(t.Steps))); err != nil {
+// claims the task when the lease has run out. A cancel that was asked for while the step ran is honoured at once (setStep reports it), as at a boundary. The
+// engine does not bound the number of times a step asks: the step must bound itself (the read back of a preload change records when it began to wait).
+func (e *Engine) later(ctx context.Context, t Task, def Definition, i int, env *Env, g *leaseGuard, stopRun context.CancelFunc, le *LaterError) error {
+	cancelReq, err := e.setStep(ctx, t, i, StepPending, percent(i, len(t.Steps)))
+	if err != nil {
 		return err
 	}
+	if cancelReq && e.honourCancel(ctx, t, def) {
+		return e.cancelTask(ctx, t, def, i)
+	}
 	if le.Reason != "" {
-		_ = env.SetDetail(ctx, le.Reason)
+		if derr := env.SetDetail(ctx, le.Reason); derr != nil {
+			e.log.Warn("task engine: the detail of a waiting task was not recorded", "task", t.ID, "error", derr)
+		}
 	}
 	after := le.After
 	if after < time.Second {

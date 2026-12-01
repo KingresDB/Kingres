@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) 2026 RooyeKhat Media Co
+// Copyright (c) 2026, RooyeKhat Media Co
 
 package main
 
@@ -107,7 +107,7 @@ func (f *flakyStore) Claim(ctx context.Context, holder string, lease time.Durati
 	return f.MemStore.Claim(ctx, holder, lease)
 }
 
-// An error of the store never ends the polling loop: the claims that fail while the system database restarts are logged, and the loop claims the task when the
+// A regression guard (the loop already behaved so before it was extracted into runEngineLoop; it is not a test of the fix of the stalled copy): an error of the store never ends the polling loop: the claims that fail while the system database restarts are logged, and the loop claims the task when the
 // store answers again.
 func TestTheEngineLoopSurvivesTheErrorsOfARestartingStore(t *testing.T) {
 	ran := make(chan struct{})

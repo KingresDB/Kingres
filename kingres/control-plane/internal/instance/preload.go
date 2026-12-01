@@ -380,29 +380,22 @@ func (m *Manager) HasDataDir(id int) bool {
 	return err == nil && st.IsDir()
 }
 
-// CopyInProgress says that the instance is a copy that is not complete: the mark of an unfinished copy is there, or there is no data directory yet, or no
-// managed configuration in it. Nothing is written into such an instance by the preload task; the copy reads the list itself when it is done.
+// CopyInProgress says that the instance is a copy that is not complete: the mark of an unfinished copy is there (InitStandby writes it first and clears it last, so
+// it covers the whole copy), or there is no data directory yet. Nothing is written into such an instance by the preload task; the copy reads the list itself when it
+// is done. A data directory without its managed configuration and without the mark is NOT a copy: it is damaged, and the write fails at once, as it always did.
 func (m *Manager) CopyInProgress(id int) bool {
-	if m.CopyUnfinished(id) || !m.HasDataDir(id) {
-		return true
-	}
-	data, _ := m.DataDir(id)
-	_, err := os.Stat(filepath.Join(data, "kingres-managed.conf"))
-	return errors.Is(err, fs.ErrNotExist)
+	return m.CopyUnfinished(id) || !m.HasDataDir(id)
 }
 
 // EnsureAllConfigs brings the managed configuration of every instance of this server up to date with the preload list. An instance that is a copy in progress
-// (CopyInProgress: a standby that is being made has no data directory or no managed configuration yet) is left out: it is not there yet, and it reads the list
-// itself when its copy is done. The read back of the preload task finds it and waits for it. A directory that goes away while the list is written is a copy too.
+// (CopyInProgress: a standby that is being made has the mark of an unfinished copy, or no data directory yet) is left out: it is not there yet, and it reads the list
+// itself when its copy is done. The read back of the preload task finds it and waits for it. A directory that is damaged (a data directory without its managed configuration and without the mark) is an error at once.
 func (m *Manager) EnsureAllConfigs() error {
 	for _, id := range m.IDs() {
 		if m.CopyInProgress(id) {
 			continue
 		}
 		if _, err := m.EnsureConfig(id); err != nil {
-			if errors.Is(err, fs.ErrNotExist) {
-				continue
-			}
 			return fmt.Errorf("instance %d: %w", id, err)
 		}
 	}
