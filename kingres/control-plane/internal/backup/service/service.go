@@ -59,6 +59,8 @@ type Service struct {
 	// nil on a server that cannot start tasks, and the operations then answer unsupported_operation.
 	Tasks    TaskStarter
 	Topology jobs.Topology
+	// Switch asks every server to check, stage and switch off the archive (the switch-on and the switch-off); nil on a server that cannot.
+	Switch jobs.SwitchPeers
 }
 
 // Page is a page of items and the cursor of the next one ("" when there is none).
@@ -221,9 +223,6 @@ func repositoryJSON(r catalog.Repository) map[string]any {
 func (s *Service) Repositories(ctx context.Context, limit int, cursor string) (Page[map[string]any], error) {
 	var all []map[string]any
 	err := s.Sys(ctx, func(c *pgx.Conn) error {
-		if err := s.enabled(ctx, c); err != nil {
-			return err
-		}
 		repos, err := catalog.ListRepositories(ctx, c)
 		for _, r := range repos {
 			all = append(all, repositoryJSON(r))
@@ -240,9 +239,6 @@ func (s *Service) Repositories(ctx context.Context, limit int, cursor string) (P
 func (s *Service) Repository(ctx context.Context, id int64) (map[string]any, error) {
 	var out map[string]any
 	err := s.Sys(ctx, func(c *pgx.Conn) error {
-		if err := s.enabled(ctx, c); err != nil {
-			return err
-		}
 		r, err := catalog.GetRepository(ctx, c, id)
 		if errors.Is(err, catalog.ErrNotFound) {
 			return ErrNotFound
@@ -284,9 +280,6 @@ func (s *Service) CreateRepository(ctx context.Context, req CreateRepositoryRequ
 	}
 	var out map[string]any
 	err = s.Sys(ctx, func(c *pgx.Conn) error {
-		if err := s.enabled(ctx, c); err != nil {
-			return err
-		}
 		eng := engine.Repository{Name: req.Name, Kind: "directory", Directory: dir, Base: filepath.Clean(s.DataDir), AcknowledgePlainDirectory: req.AcknowledgePlainDirectory,
 			ClusterID: s.ClusterID(), Encryption: engine.EncryptionNone, DataPaths: []string{filepath.Join(s.DataDir, "instances")}}
 		rep, err := repo.CheckDirectory(repo.DirCheck{Path: dir, Base: eng.Base, DataPaths: eng.DataPaths, AcknowledgePlainDirectory: req.AcknowledgePlainDirectory})

@@ -4,9 +4,11 @@
 // Backup and restore (contract 0.42.0, phase 22): the state of archiving, the repositories, the archive, the backups with their chains and the verification, the schedules and
 // the restore points, and the settings. While the feature is off only the overview and the settings answer, so the other tabs say that and ask for nothing. Every tab has its
 // own off, error and empty state. The restore of a cluster, an instance, a database or a table is not part of this release: there is no tab for it.
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import PageHeader from '@/components/PageHeader.vue'
+import GateButton from '@/components/GateButton.vue'
+import EnableBackupDialog from '@/components/backup/EnableBackupDialog.vue'
 import QueryBoundary from '@/components/QueryBoundary.vue'
 import TabBar from '@/components/TabBar.vue'
 import OverviewTab from '@/components/backup/OverviewTab.vue'
@@ -21,6 +23,7 @@ const route = useRoute()
 const router = useRouter()
 const overview = useBackupOverview()
 const enabled = computed(() => overview.data.value?.enabled === true)
+const switching = ref(false)
 
 const TABS = [
   { id: 'overview', label: 'Overview' },
@@ -61,11 +64,20 @@ const tab = computed({
           backups, the schedules and the restore points are not read.
         </p>
         <p class="muted">
-          Switching it on writes the archive parameters of every instance and offers a restart of
-          the instances, which is never taken by itself. That operation is not part of this panel
-          yet.
+          Switching it on writes the archive parameters of every instance and reloads them. It
+          offers the restart that archiving needs and never takes it by itself.
         </p>
+        <div class="row">
+          <GateButton
+            op="enableBackup"
+            variant="primary"
+            data-testid="enable-backup"
+            @click="switching = true"
+            >Switch backup on</GateButton
+          >
+        </div>
       </section>
+      <EnableBackupDialog v-if="switching" @close="switching = false" />
       <template v-else-if="overview.data.value">
         <OverviewTab v-if="tab === 'overview'" :overview="overview.data.value" />
         <RepositoriesTab v-else-if="tab === 'repositories'" />

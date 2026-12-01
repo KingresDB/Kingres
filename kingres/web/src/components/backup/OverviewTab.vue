@@ -3,7 +3,9 @@
 <script setup lang="ts">
 // The overview of backup and restore (contract 0.42.0): whether backups are paused, the repositories and their state, whether archiving waits for a restart (the card says
 // what the restart costs; nothing restarts by itself) and the last runs. The card lists every staged change of the instances, because a restart takes all of them.
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
+import GateButton from '@/components/GateButton.vue'
+import DisableBackupDialog from '@/components/backup/DisableBackupDialog.vue'
 import SafeName from '@/components/SafeName.vue'
 import TableWrap from '@/components/TableWrap.vue'
 import QueryBoundary from '@/components/QueryBoundary.vue'
@@ -14,6 +16,7 @@ import { formatDateTime } from '@/lib/format'
 type Overview = components['schemas']['BackupOverview']
 const props = defineProps<{ overview: Overview }>()
 const runs = useBackupRuns()
+const disabling = ref(false)
 const lastRuns = computed(() => runs.items.value.slice(0, 5))
 const card = computed(() => props.overview.archiving?.restart)
 const staged = computed(() => (card.value?.staged ?? []).filter((s) => s.name !== 'archive_mode'))
@@ -127,5 +130,21 @@ const staged = computed(() => (card.value?.staged ?? []).filter((s) => s.name !=
         </TableWrap>
       </QueryBoundary>
     </section>
+
+    <section class="card" aria-labelledby="bk-off">
+      <h2 id="bk-off">Switch backup off</h2>
+      <p class="muted">
+        Stops archiving on every instance and breaks the chain of every lineage; nothing in a
+        repository is deleted.
+      </p>
+      <GateButton
+        op="disableBackup"
+        variant="danger"
+        data-testid="disable-backup"
+        @click="disabling = true"
+        >Switch backup off</GateButton
+      >
+    </section>
+    <DisableBackupDialog v-if="disabling" @close="disabling = false" />
   </div>
 </template>

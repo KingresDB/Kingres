@@ -158,6 +158,7 @@ const (
 	RepositoryUnreachable             Code = "repository_unreachable"
 	RepositoryOnDataDisk              Code = "repository_on_data_disk"
 	ScheduleIntervalTooShort          Code = "schedule_interval_too_short"
+	WalDeviceChoiceRequired           Code = "wal_device_choice_required"
 )
 
 // FieldError is one entry of the "errors" extension (schema ValidationIssue).
@@ -337,6 +338,7 @@ var specs = map[Code]struct {
 	RepositoryUnreachable:             {409, "The repository cannot be reached", "repository-unreachable"},
 	RepositoryOnDataDisk:              {409, "The repository is on the disk of the instances", "repository-on-data-disk"},
 	ScheduleIntervalTooShort:          {422, "The schedule runs too often", "schedule-interval-too-short"},
+	WalDeviceChoiceRequired:           {409, "A choice is needed for the shared WAL device", "wal-device-choice-required"},
 }
 
 // New returns a Problem for the code with the standard status, title and

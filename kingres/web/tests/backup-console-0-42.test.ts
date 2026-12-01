@@ -11,7 +11,7 @@ import { createPinia } from 'pinia'
 import { endpoints } from '@/api/endpoints'
 import { ApiError } from '@/api/problem'
 import { getState } from '@/mocks/http'
-import { backupMockState, setBackupRestartPending } from '@/mocks/backup'
+import { backupMockState, setBackupRestartPending, setBackupSharedWal } from '@/mocks/backup'
 import { applySwitches } from '@/mocks/switches'
 import { ok } from './schema-check'
 import { renderApp, signInAs } from './helpers'
@@ -30,7 +30,6 @@ describe('the mock of backup and restore', () => {
     expect((await endpoints.getBackupOverview()).enabled).toBe(false)
     ok(await endpoints.getBackupSettings(), 'BackupSettings')
     for (const call of [
-      () => endpoints.listBackupRepositories(),
       () => endpoints.listBackups(),
       () => endpoints.listBackupSchedules(),
       () => endpoints.listRestorePoints(),
@@ -95,6 +94,129 @@ describe('the page, with the feature off', () => {
     expect(((await screen.findByTestId('settings-text')) as HTMLTextAreaElement).value).toContain(
       'compression',
     )
+  })
+})
+
+const REPO = {
+  name: 'main',
+  kind: 'directory' as const,
+  directory: '/var/lib/kingres/repositories/main',
+}
+
+describe('the switch-on and the switch-off', () => {
+  it('the repositories are made and read while the feature is off; the switch-on needs the acknowledgement, the restore point choice, a repository and an interval that cron can say', async () => {
+    await signInAs(createPinia())
+    expect((await endpoints.listBackupRepositories()).items).toEqual([])
+    const bad = (body: Record<string, unknown>) =>
+      endpoints.enableBackup(body as never).then(
+        () => null,
+        (e: unknown) => e as ApiError,
+      )
+    const around = { mode: 'aroundBackupsOnly' }
+    expect((await bad({ restorePointSchedule: around }))?.code).toBe('validation_failed')
+    expect((await bad({ acknowledgeReload: true }))?.code).toBe('validation_failed')
+    expect((await bad({ acknowledgeReload: true, restorePointSchedule: around }))?.code).toBe(
+      'validation_failed',
+    ) // no repository yet
+    await endpoints.createBackupRepository(REPO)
+    expect(
+      (
+        await bad({
+          acknowledgeReload: true,
+          restorePointSchedule: { mode: 'interval', everyMinutes: 7 },
+        })
+      )?.code,
+    ).toBe('validation_failed')
+    expect((await endpoints.listBackupRepositories()).items).toHaveLength(1)
+    expect(backupMockState().on).toBe(false)
+  })
+
+  it('the dialog asks for the restore points before it sends anything, then sends the choice', async () => {
+    const user = userEvent.setup()
+    await renderApp('/backup')
+    await endpoints.createBackupRepository(REPO)
+    const off = await screen.findByTestId('backup-off')
+    expect(off).not.toHaveTextContent(/not part of this panel/i)
+    await user.click(within(off).getByTestId('enable-backup'))
+    const dlg = await dialogOf(/switch backup on/i)
+    // nothing is pre-filled: both radio buttons are off, and a send without a choice stays in the dialog
+    expect(dlg.getByLabelText(/only around the backups/i)).not.toBeChecked()
+    expect(dlg.getByLabelText(/also at a fixed interval/i)).not.toBeChecked()
+    await user.click(dlg.getByRole('button', { name: /^switch backup on$/i }))
+    expect(await dlg.findByText(/choose the restore points the site wants/i)).toBeInTheDocument()
+    expect(backupMockState().enableBody).toBeNull()
+    // the interval shows what it gives
+    await user.click(dlg.getByLabelText(/also at a fixed interval/i))
+    await user.selectOptions(dlg.getByLabelText(/interval of the restore points/i), '60')
+    expect(dlg.getByTestId('enable-consequence')).toHaveTextContent(/24 restore points a day/i)
+    await user.click(dlg.getByLabelText(/every instance is reloaded now/i))
+    await user.click(dlg.getByRole('button', { name: /^switch backup on$/i }))
+    await waitFor(() => expect(backupMockState().on).toBe(true), { timeout: 30_000 })
+    expect(backupMockState().enableBody).toMatchObject({
+      acknowledgeReload: true,
+      restorePointSchedule: { mode: 'interval', everyMinutes: 60 },
+    })
+    expect(backupMockState().enableBody?.walDevicePolicy).toBeUndefined()
+    expect(backupMockState().schedules.map((x) => x.kind)).toEqual(['restorePoint'])
+  })
+
+  it('a server on the shared WAL device needs a choice: the refusal names it and the choice is sent', async () => {
+    const user = userEvent.setup()
+    await renderApp('/backup')
+    const server = (await endpoints.listServers()).items[0]!.id
+    setBackupSharedWal([server])
+    await endpoints.createBackupRepository(REPO)
+    await user.click(await screen.findByTestId('enable-backup'))
+    const dlg = await dialogOf(/switch backup on/i)
+    await user.click(dlg.getByLabelText(/only around the backups/i))
+    await user.click(dlg.getByLabelText(/every instance is reloaded now/i))
+    await user.click(dlg.getByRole('button', { name: /^switch backup on$/i }))
+    expect(await dlg.findByText(/choice is needed for the shared wal device/i)).toBeInTheDocument()
+    expect(backupMockState().on).toBe(false)
+    await user.selectOptions(dlg.getByLabelText(`WAL device choice for ${server}`), 'level')
+    const level = dlg.getByLabelText(`Level in percent for ${server}`)
+    await user.clear(level)
+    await user.type(level, '70')
+    await user.click(dlg.getByRole('button', { name: /^switch backup on$/i }))
+    await waitFor(() => expect(backupMockState().on).toBe(true), { timeout: 30_000 })
+    expect(backupMockState().enableBody?.walDevicePolicy).toEqual([
+      { serverId: server, autoAbandonPercent: 70 },
+    ])
+  })
+
+  it('the switch-on offers the restart and the switch-off needs the word and breaks the chain', async () => {
+    const user = userEvent.setup()
+    await renderApp('/backup')
+    await endpoints.createBackupRepository(REPO)
+    await user.click(await screen.findByTestId('enable-backup'))
+    let dlg = await dialogOf(/switch backup on/i)
+    await user.click(dlg.getByLabelText(/only around the backups/i))
+    await user.click(dlg.getByLabelText(/every instance is reloaded now/i))
+    await user.click(dlg.getByRole('button', { name: /^switch backup on$/i }))
+    await waitFor(() => expect(backupMockState().on).toBe(true), { timeout: 30_000 })
+    await user.click(await dlg.findByRole('button', { name: /^close$/i }))
+    // the card: archiving waits for the restart, which is offered and not taken
+    expect(
+      await screen.findByTestId('archiving-waiting', undefined, { timeout: 10_000 }),
+    ).toBeInTheDocument()
+    // the switch-off: the button of the dialog stays off until the word is typed and the break is acknowledged
+    await user.click(screen.getByTestId('disable-backup'))
+    dlg = await dialogOf(/switch backup off/i)
+    const go = dlg.getByRole('button', { name: /^switch backup off$/i })
+    expect(go).toBeDisabled()
+    await user.type(dlg.getByRole('textbox'), 'disable')
+    expect(go).toBeDisabled()
+    await user.click(dlg.getByLabelText(/chain of every lineage is broken/i))
+    expect(go).toBeEnabled()
+    await user.click(go)
+    await waitFor(() => expect(backupMockState().on).toBe(false), { timeout: 30_000 })
+  })
+
+  it('a role below the administrator sees the switch disabled with the reason', async () => {
+    await renderApp('/backup', { user: 'viewer' })
+    const sw1 = await screen.findByTestId('enable-backup')
+    await waitFor(() => expect(sw1).toHaveAttribute('aria-disabled', 'true'))
+    expect(sw1).toHaveAttribute('title', expect.stringMatching(/kingres_admin/))
   })
 })
 

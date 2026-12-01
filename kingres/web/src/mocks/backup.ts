@@ -51,6 +51,10 @@ interface BackupMockState {
   nextId: number
   /** Archiving waits for a restart of two instances (the card of the overview). */
   restart: boolean
+  /** The servers whose WAL is on the shared WAL device: the switch-on needs a choice for each of them. */
+  sharedWal: string[]
+  /** The body of the last accepted switch-on, for the tests. */
+  enableBody: S['BackupEnableRequest'] | null
 }
 
 const T0 = '2026-12-01T10:00:00Z'
@@ -58,96 +62,108 @@ const T0 = '2026-12-01T10:00:00Z'
 function fresh(on: boolean): BackupMockState {
   return {
     on,
-    repositories: [
-      {
-        id: 1,
-        name: 'main',
-        kind: 'directory',
-        directory: '/var/lib/kingres/repositories/main',
-        encryption: 'none',
-        state: 'ready',
-        stateDetail: '',
-        lastProbeAt: T0,
-        warnings: [],
-      },
-    ],
-    backups: [
-      {
-        id: 1,
-        lineageId: 1,
-        label: '20261201T020000Z-F',
-        kind: 'full',
-        parentLabel: null,
-        state: 'verified',
-        pgMajor: 18,
-        sizeBytes: 5_000_000_000,
-        storedBytes: 5_000_000_000,
-        files: 1200,
-      },
-      {
-        id: 2,
-        lineageId: 1,
-        label: '20261201T060000Z-I',
-        kind: 'incremental',
-        parentLabel: '20261201T020000Z-F',
-        state: 'complete',
-        pgMajor: 18,
-        sizeBytes: 400_000_000,
-        storedBytes: 400_000_000,
-        files: 300,
-      },
-    ],
-    schedules: [
-      {
-        id: 1,
-        name: 'nightly',
-        enabled: true,
-        cron: '0 2 * * *',
-        timezone: 'UTC',
-        kind: 'incremental',
-        repositoryId: null,
-        options: {},
-        nextRunAt: '2026-12-02T02:00:00Z',
-        lastRunAt: T0,
-        lastTaskId: 7,
-        lastSkip: null,
-        lastSkipAt: null,
-      },
-    ],
-    points: [
-      {
-        id: 1,
-        name: 'kingres-rp-c1-20261201T060000Z-1',
-        takenAt: '2026-12-01T06:00:00Z',
-        trigger: 'beforeRun',
-        scheduleId: null,
-        mapVersion: 7,
-        nodes: [
-          { nodeId: 1, groupId: 0, restoreLsn: '0/4000028', timeline: 1, walArrived: true },
-          { nodeId: 2, groupId: 1, restoreLsn: '0/5000028', timeline: 1, walArrived: false },
-        ],
-        moves: [],
-        prepared: { '1': 0, '2': 0 },
-        state: 'taken',
-        repositoryId: 1,
-      },
-    ],
-    runs: [
-      {
-        id: 1,
-        taskId: 7,
-        trigger: 'schedule',
-        scheduleId: 1,
-        kind: 'incremental',
-        repositoryId: 1,
-        restorePointId: 1,
-        state: 'complete',
-        startedAt: T0,
-        finishedAt: T0,
-        totals: null,
-        controlFiles: null,
-      },
-    ],
+    sharedWal: [],
+    enableBody: null,
+    repositories: on
+      ? [
+          {
+            id: 1,
+            name: 'main',
+            kind: 'directory',
+            directory: '/var/lib/kingres/repositories/main',
+            encryption: 'none',
+            state: 'ready',
+            stateDetail: '',
+            lastProbeAt: T0,
+            warnings: [],
+          },
+        ]
+      : [],
+    backups: on
+      ? [
+          {
+            id: 1,
+            lineageId: 1,
+            label: '20261201T020000Z-F',
+            kind: 'full',
+            parentLabel: null,
+            state: 'verified',
+            pgMajor: 18,
+            sizeBytes: 5_000_000_000,
+            storedBytes: 5_000_000_000,
+            files: 1200,
+          },
+          {
+            id: 2,
+            lineageId: 1,
+            label: '20261201T060000Z-I',
+            kind: 'incremental',
+            parentLabel: '20261201T020000Z-F',
+            state: 'complete',
+            pgMajor: 18,
+            sizeBytes: 400_000_000,
+            storedBytes: 400_000_000,
+            files: 300,
+          },
+        ]
+      : [],
+    schedules: on
+      ? [
+          {
+            id: 1,
+            name: 'nightly',
+            enabled: true,
+            cron: '0 2 * * *',
+            timezone: 'UTC',
+            kind: 'incremental',
+            repositoryId: null,
+            options: {},
+            nextRunAt: '2026-12-02T02:00:00Z',
+            lastRunAt: T0,
+            lastTaskId: 7,
+            lastSkip: null,
+            lastSkipAt: null,
+          },
+        ]
+      : [],
+    points: on
+      ? [
+          {
+            id: 1,
+            name: 'kingres-rp-c1-20261201T060000Z-1',
+            takenAt: '2026-12-01T06:00:00Z',
+            trigger: 'beforeRun',
+            scheduleId: null,
+            mapVersion: 7,
+            nodes: [
+              { nodeId: 1, groupId: 0, restoreLsn: '0/4000028', timeline: 1, walArrived: true },
+              { nodeId: 2, groupId: 1, restoreLsn: '0/5000028', timeline: 1, walArrived: false },
+            ],
+            moves: [],
+            prepared: { '1': 0, '2': 0 },
+            state: 'taken',
+            repositoryId: 1,
+          },
+        ]
+      : [],
+    runs: on
+      ? [
+          {
+            id: 1,
+            taskId: 7,
+            trigger: 'schedule',
+            scheduleId: 1,
+            kind: 'incremental',
+            repositoryId: 1,
+            restorePointId: 1,
+            state: 'complete',
+            startedAt: T0,
+            finishedAt: T0,
+            totals: null,
+            controlFiles: null,
+          },
+        ]
+      : [],
     nextId: 10,
     restart: false,
   }
@@ -168,6 +184,11 @@ export function setBackupOn(on: boolean): void {
 /** Makes the overview say that archiving waits for a restart of two instances, one of them the primary of group 0. */
 export function setBackupRestartPending(on: boolean): void {
   mock.restart = on
+}
+
+/** Says which servers have their WAL on the shared WAL device (the switch-on then needs a choice for each). */
+export function setBackupSharedWal(servers: string[]): void {
+  mock.sharedWal = servers
 }
 
 /** The state of the mock, for the tests that look at what an operation changed. */
@@ -252,8 +273,9 @@ export function backupHandlers(): Partial<Record<OperationId, Handler>> {
       ),
     getBackupSettings: () => ok(settings),
     updateBackupSettings: () => ok(settings),
-    listBackupRepositories: needsOn(() => ok(page(mock.repositories))),
-    createBackupRepository: needsOn((c) => {
+    // the repositories are made and read before the switch-on
+    listBackupRepositories: () => ok(page(mock.repositories)),
+    createBackupRepository: (c) => {
       const b = c.body as S['BackupRepositoryCreateRequest']
       if (mock.repositories.some((r) => r.name === b.name)) throw problem('already_exists')
       if (
@@ -274,11 +296,107 @@ export function backupHandlers(): Partial<Record<OperationId, Handler>> {
       }
       mock.repositories.push(r)
       return created(r)
-    }),
-    getBackupRepository: needsOn((c) => {
+    },
+    getBackupRepository: (c) => {
       const r = mock.repositories.find((x) => x.id === idOf(c, 'repositoryId'))
       if (!r) throw problem('not_found')
       return ok(r)
+    },
+    enableBackup: (c) => {
+      const b = c.body as S['BackupEnableRequest']
+      if (b.acknowledgeReload !== true)
+        throw validationFailed([
+          { field: '/acknowledgeReload', message: 'acknowledgeReload must be true.' },
+        ])
+      const rp = b.restorePointSchedule
+      if (!rp || (rp.mode !== 'aroundBackupsOnly' && rp.mode !== 'interval'))
+        throw validationFailed([
+          {
+            field: '/restorePointSchedule/mode',
+            message: 'Choose the restore points the site wants.',
+          },
+        ])
+      if (
+        rp.mode === 'interval' &&
+        ![5, 6, 10, 12, 15, 20, 30, 60, 120, 180, 240, 360, 480, 720, 1440].includes(
+          rp.everyMinutes ?? 0,
+        )
+      )
+        throw validationFailed([
+          {
+            field: '/restorePointSchedule/everyMinutes',
+            message: 'That interval cannot be scheduled.',
+          },
+        ])
+      const repo = b.repositoryId
+        ? mock.repositories.find((x) => x.id === b.repositoryId)
+        : mock.repositories.length === 1
+          ? mock.repositories[0]
+          : undefined
+      if (!repo) {
+        if (b.repositoryId) throw problem('not_found')
+        throw validationFailed([{ field: '/repositoryId', message: 'Name the repository.' }])
+      }
+      const missing = mock.sharedWal.filter(
+        (s) => !(b.walDevicePolicy ?? []).some((p) => p.serverId === s),
+      )
+      if (missing.length > 0)
+        throw problem(
+          'wal_device_choice_required',
+          `The WAL of ${missing.join(', ')} is on the shared WAL device.`,
+        )
+      mock.enableBody = b
+      return startTask(
+        c,
+        'backup.enable',
+        'cluster',
+        'backup-enable',
+        [
+          'Check every server and the repository',
+          'Switch the feature on in the catalogue',
+          'Stage the archive on every server',
+          'Offer the restart that archiving needs',
+        ],
+        () => {
+          repo.state = 'ready'
+          repo.lastProbeAt = T0
+          mock.on = true
+          mock.restart = true
+          if (rp.mode === 'interval')
+            mock.schedules.push(
+              scheduleOf(mock.nextId++, {
+                name: 'restore points (from the switch-on)',
+                kind: 'restorePoint',
+                cron:
+                  rp.everyMinutes && rp.everyMinutes < 60
+                    ? `*/${rp.everyMinutes} * * * *`
+                    : `0 */${(rp.everyMinutes ?? 60) / 60} * * *`,
+              }),
+            )
+        },
+      )
+    },
+    disableBackup: needsOn((c) => {
+      const b = c.body as S['BackupDisableRequest']
+      if (b.confirm !== 'disable' || b.acknowledgeChainBreak !== true)
+        throw validationFailed([
+          { field: '/confirm', message: 'Type disable and confirm the break of the chain.' },
+        ])
+      return startTask(
+        c,
+        'backup.disable',
+        'cluster',
+        'backup-enable',
+        [
+          'Cancel the backup tasks that run',
+          'Switch the archive off on every server',
+          'Record the switch-off',
+        ],
+        () => {
+          mock.on = false
+          mock.restart = false
+        },
+      )
     }),
     probeBackupRepository: needsOn((c) => {
       const r = mock.repositories.find((x) => x.id === idOf(c, 'repositoryId'))

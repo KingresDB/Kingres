@@ -530,6 +530,13 @@ const entries: Record<ProblemCode, Entry> = {
       'A restore point may be taken every 5 minutes at the most and a backup or an expiry every 15 minutes. Choose a longer interval.',
     withDetail: true,
   },
+  wal_device_choice_required: {
+    tone: 'warning',
+    heading: 'A choice is needed for the shared WAL device',
+    message:
+      'The WAL of a server is on the shared WAL device, which a repository outage can fill. Choose an automatic exit level or acknowledge the risk for each server named.',
+    withDetail: true,
+  },
   preload_rolled_back: {
     tone: 'danger',
     heading: 'The preload change was rolled back',

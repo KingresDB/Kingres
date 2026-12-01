@@ -1360,12 +1360,56 @@ paths:
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /backup/enable:
+    post:
+      operationId: enableBackup
+      summary: Switch backup and restore on
+      description: |
+        Added in 0.42.0 (phase 22). Starts the task `backup.enable` (subject type `cluster`, id `backup-enable`). Switching on is two acts and this is the first: on every server the task writes the state file of each instance, puts the archive parameters into its managed file, adds the replication rule of the service role, reloads the instance, and records which instances wait for a restart. `archive_mode` is read only at a restart, so the task never restarts anything: the overview carries the card "Archiving needs a restart of N instances", and an administrator takes the restart (`restartPendingInstances`), or switches backup off again. Archiving works only after that restart. Before it writes anything the task probes the repository from every server and refuses (409 `server_requirement_missing`, nothing written) while a server lacks the helper `kingres-backup` or runs a package set that does not have this feature. `restorePointSchedule` is required and has no default (`aroundBackupsOnly`: restore points are taken only around backup runs; `interval`: also one every `everyMinutes`, 5 or more, stored as a schedule of the kind `restorePoint` that stays editable). `walDevicePolicy` names, for every server whose WAL is on the shared WAL device, either `autoAbandonPercent` (50 to 95) or `acknowledgeSharedDevice: true`; without it for such a server the answer is 409 `wal_device_choice_required` naming the servers. `acknowledgeReload` must be true: the switch-on reloads every instance. 400 `validation_failed`; 404 `not_found` for a repository that does not exist; 409 `operation_in_progress` while another backup task runs, 409 `repository_unreachable` when the repository does not work from every server, 409 `wal_device_choice_required`, 409 `server_requirement_missing`.
+      tags: [Backup]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BackupEnableRequest' }
+      responses:
+        '202': { $ref: '#/components/responses/AcceptedTask' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /backup/disable:
+    post:
+      operationId: disableBackup
+      summary: Switch backup and restore off
+      description: |
+        Added in 0.42.0 (phase 22). Starts the task `backup.disable` (subject type `cluster`, id `backup-enable`). A backup task that is running is cancelled at its next safe point, the state file of every instance becomes `off` and counts as an abandon of the archive (the chain of every lineage is broken: switching on again needs a new full backup), the replication rule is taken out and the neutral values are reloaded at once. The block of archive parameters stays in the managed file until the next start of the instance, because `archive_mode` is still `always` and an empty command would keep every segment: the page says "archiving residue, removed at the next restart". No repository is touched and nothing in it is deleted. `confirm` must be `disable` and `acknowledgeChainBreak` true. 400 `validation_failed`; 409 `backup_disabled` while the feature is off; 409 `operation_in_progress`.
+      tags: [Backup]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BackupDisableRequest' }
+      responses:
+        '202': { $ref: '#/components/responses/AcceptedTask' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
   /backup/repositories:
     get:
       operationId: listBackupRepositories
       summary: List the repositories of backups
       description: |
-        Added in 0.42.0 (phase 22). Every repository with its state and the result of its last probe. No field holds a secret. While the feature is off: 409 `backup_disabled`.
+        Added in 0.42.0 (phase 22). Every repository with its state and the result of its last probe. No field holds a secret. Works while the feature is off (the first repository is made before the switch-on).
       tags: [Backup]
       x-required-role: kingres_readonly
       parameters:
@@ -1388,7 +1432,7 @@ paths:
       operationId: createBackupRepository
       summary: Add a repository of backups
       description: |
-        Added in 0.42.0 (phase 22). Creates a repository of the kind `directory` (the only kind of this release; `s3` is refused with 422 `unsupported_operation`). The directory is a path below the data directory that the administrator has mounted before; the repository is made in the state `new` and is `ready` only after a probe. 409 `repository_belongs_to_another_cluster` when the path holds the identity of another cluster, 409 `repository_on_data_disk` when it is on the disk of the instances and `acknowledgePlainDirectory` is not true, 409 `backup_disabled` while the feature is off.
+        Added in 0.42.0 (phase 22). Creates a repository of the kind `directory` (the only kind of this release; `s3` is refused with 422 `unsupported_operation`). The directory is a path below the data directory that the administrator has mounted before; the repository is made in the state `new` and is `ready` only after a probe. 409 `repository_belongs_to_another_cluster` when the path holds the identity of another cluster, 409 `repository_on_data_disk` when it is on the disk of the instances and `acknowledgePlainDirectory` is not true. Works while the feature is off: the repository must exist before `enableBackup`, which probes it.
       tags: [Backup]
       x-required-role: kingres_admin
       requestBody:
@@ -1420,7 +1464,7 @@ paths:
       operationId: getBackupRepository
       summary: Read one repository of backups
       description: |
-        Added in 0.42.0 (phase 22). One repository with its state, its identity and the steps of its last probe for every server. 404 `not_found`; 409 `backup_disabled` while the feature is off.
+        Added in 0.42.0 (phase 22). One repository with its state, its identity and the steps of its last probe for every server. 404 `not_found`. Works while the feature is off.
       tags: [Backup]
       x-required-role: kingres_readonly
       responses:
@@ -8180,6 +8224,7 @@ components:
         - repository_unreachable
         - repository_on_data_disk
         - schedule_interval_too_short
+        - wal_device_choice_required
     ValidationIssue:
       type: object
       description: One invalid field of a request.
@@ -12396,6 +12441,8 @@ components:
         - backup.verify
         - backup.restorepoint
         - backup.catalog.rebuild
+        - backup.enable
+        - backup.disable
     TaskStep:
       type: object
       description: One step of a task.
@@ -13723,6 +13770,8 @@ components:
         - deleteBackupSchedule
         - createRestorePoint
         - rebuildBackupCatalog
+        - enableBackup
+        - disableBackup
 
         - configureApproximateAggregates
         - setTableStorage
@@ -16773,6 +16822,44 @@ components:
                     last: { type: string }
                     count: { type: integer }
                     gaps: { type: array, items: { type: string } }
+    BackupEnableRequest:
+      type: object
+      description: Added in 0.42.0. The switch-on of backup and restore.
+      required: [acknowledgeReload, restorePointSchedule]
+      additionalProperties: false
+      properties:
+        repositoryId: { type: integer, format: int64, description: 'The repository the archive goes to; the default repository (or the only one) when left out.' }
+        acknowledgeReload: { type: boolean, description: 'Must be true: every instance is reloaded; none is restarted.' }
+        restorePointSchedule: { $ref: '#/components/schemas/BackupRestorePointSchedule' }
+        walDevicePolicy:
+          type: array
+          description: Required for every server whose WAL is on the shared WAL device.
+          items: { $ref: '#/components/schemas/BackupWalDevicePolicy' }
+    BackupRestorePointSchedule:
+      type: object
+      description: Added in 0.42.0. Which restore points the site wants; there is no default.
+      required: [mode]
+      additionalProperties: false
+      properties:
+        mode: { type: string, enum: [aroundBackupsOnly, interval], description: '`aroundBackupsOnly`: a point before and after every backup run and none else. `interval`: also one every `everyMinutes`.' }
+        everyMinutes: { type: integer, minimum: 5, maximum: 10080, description: 'Required with `interval`.' }
+    BackupWalDevicePolicy:
+      type: object
+      description: Added in 0.42.0. The choice for one server whose WAL is on the shared WAL device. Exactly one of the two fields.
+      required: [serverId]
+      additionalProperties: false
+      properties:
+        serverId: { type: string }
+        autoAbandonPercent: { type: integer, minimum: 50, maximum: 95, description: 'The level of the WAL device at which the archive is abandoned automatically.' }
+        acknowledgeSharedDevice: { type: boolean, description: 'True: a repository outage can fill the shared device and stop the primaries on it.' }
+    BackupDisableRequest:
+      type: object
+      description: Added in 0.42.0. The switch-off of backup and restore.
+      required: [confirm, acknowledgeChainBreak]
+      additionalProperties: false
+      properties:
+        confirm: { type: string, enum: [disable] }
+        acknowledgeChainBreak: { type: boolean, description: 'Must be true: the chain of every lineage is broken and the next backup is a full one.' }
     BackupRunRequest:
       type: object
       description: Added in 0.42.0. A backup run.

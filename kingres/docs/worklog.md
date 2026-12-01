@@ -7,6 +7,40 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-01 (branch p22-impl): phase 22, enableBackup and disableBackup, the tasks backup.enable and backup.disable and the switch of the console
+
+### What was done
+
+- **Contract 0.42.0 (placeholder) grew to 226 operations**: `enableBackup` (`POST /backup/enable`, 202 Task `backup.enable`; body `repositoryId?`, `acknowledgeReload`, `restorePointSchedule` (required, no default), `walDevicePolicy`) and `disableBackup` (`POST /backup/disable`, `confirm: disable`, `acknowledgeChainBreak`); the task kinds `backup.enable` and `backup.disable` (subject `cluster/backup-enable`), the audit actions, the problem code `wal_device_choice_required`; Go and web types regenerated, `check-contract.mjs` passes (179 paths, 226 operations).
+- **The tasks** (`internal/backup/jobs/switch.go`). `backup.enable`: (1) every server is asked (`POST /backup/instance/enable-check`) whether it can take part and the repository is probed from every server; a server that lacks the helper, cannot be asked or does not know the call (an older package set, the internal API answers 404) refuses the whole switch-on with `server_requirement_missing` before anything is written; a server on the shared WAL device without a choice is refused with `wal_device_choice_required`; (2) the switch, the default repository, the level of the automatic exit and the schedule of restore points are recorded in one transaction (the feature is on before the servers are touched, so a failure leaves something that switching off can finish); (3) every server stages the archive (`POST /backup/instance/enable`: the library `internal/backup/enable`, one lineage per finished instance from its group and its system identifier, the summarizer in the primary only, no restart); (4) the restart card is recorded from what the servers answered and the task ends with the sentence that archiving works after the offered restart. `backup.disable`: running backup tasks are cancelled, every server switches its archive off (`POST /backup/instance/disable`), and only then the chains of the lineages are marked `chain_broken`, the card is cleared and the switch is turned off. Every step can be repeated.
+- **The part of a server** (`internal/backup/switcher`, wired in `cmd/kingresd/backupswitch.go`): the check (helper present and runnable, a known group and a readable system identifier for each finished instance, `SharedWAL` hook for phase 20), the enable and the disable over `instance.Manager` (`UpdateManaged`, `SetBackupAccess`, `Reload`); the system identifier is read with `pg_controldata`, so an instance that is down is staged too.
+- **The service and the handlers** check at once what they can: the body, the choices, the servers (`RequirementError`, `WalChoiceError`), the repository; then the task is started. A second switch-on is allowed (it repeats a task that failed half way).
+- **kingres-cli**: `backup enable` (`--restore-points`, `--every-minutes`, `--wal-device` as JSON, `--acknowledge-reload`) and `backup disable` (`--confirm disable`, `--acknowledge-chain-break`), with request-shape tests; internal API docs for the three calls.
+- **Console**: the off state of the Backup page has the switch (`EnableBackupDialog`: the repository, the restore points with no pre-filled answer and what each choice gives, one row per server for the shared WAL device, the reload acknowledgement); the Overview tab has the switch-off (`DisableBackupDialog`, typed word and acknowledgement). Mock handlers, words and tests follow.
+
+### Choices taken (the design left them open)
+
+- **A repository is made and read while the feature is off** (`listBackupRepositories`, `getBackupRepository`, `createBackupRepository`). The design says every operation but the overview and the settings answers `backup_disabled` while off, but the switch-on needs an existing repository (`repositoryId?`) and a repository can only be made through that operation: the three operations of the repositories work while off, the other operations are unchanged. `enableBackup` probes the repository itself, so a repository in the state `new` is accepted.
+- **The restore point interval is one that five cron fields can say**: 5, 6, 10, 12, 15, 20 or 30 minutes, or 1, 2, 3, 4, 6, 8, 12 or 24 hours (400 otherwise); it is stored as the schedule "restore points (from the switch-on)" of the kind `restorePoint`, editable like any schedule.
+- **The exit level is a cluster setting**: the lowest `autoAbandonPercent` of the choices is stored in `archive.autoAbandonAtPercentOfWalDisk` (the design names a choice per server, the setting is one value).
+- **The restart card is written by the task** from the answers of the servers (the monitor of each server keeps it fresh afterwards); the card has no button yet.
+- **The shared WAL device is a hook** (`Switcher.SharedWAL`, nil in this tree): phase 20 fills it when it lands; until then no server needs the choice, and the handling is tested with fakes.
+
+### How it was verified
+
+- Windows host: `internal/httpapi` (contract, routing, the new operations), `internal/cli`, `internal/problem`, `internal/contract`, `internal/backup/switcher` (3 tests), `check-contract.mjs`; web: `vue-tsc`, `eslint --max-warnings 0`, `prettier --check`, `backup-console-0-42` (22 tests, 5 of them new), `contract-0-4`, `kind-labels`, `ledger-0-11`.
+- PostgreSQL 18.7 and 19.0 (private copies in WSL, ports 57000-57199): the new tests of `jobs` (4) and `service` (1) pass on both majors, with the packages `jobs`, `service`, `switcher` and `enable` as a whole (counts in the report of the increment).
+- Mutants, each killed by a named test: the requirement check skipped, the choice for the shared device skipped, the feature not switched on by the task, a failing server ignored at the switch-off, the record of the switch-off made before the servers, the restore point choice not required by the service, the default repository not set, an interval of 7 minutes accepted, the summarizer in every instance.
+
+### Cluster tests owed (they wait for the gate)
+
+- A switch-on and a switch-off over a real cluster of two servers with a standby (the three internal calls through the real internal API, a server of an older package set answering 404, the restart taken from the card and archiving working afterwards, a server joining after the switch-on). Instances created after the switch-on (a new standby, a new server) take the block from their first start: not built yet.
+
+### Still open
+
+The alert `restorePointFailing`, `planRestore` and the restores, the roles and metrics of the design, the credentials of a repository, the S3 client and encryption.
+
+---
 ## 2026-12-01 (branch p22-impl): phase 22, the schedules, verifyBackup, the sweep, the restore points, the control files, the catalogue rebuild, the source of a backup and the console
 
 ### What was done
@@ -29,7 +63,7 @@ in [dev/documentation.md](dev/documentation.md).
 - The standby to take a backup from is the first server in the order the topology gives; the least-loaded server of the design needs a load figure that the system database does not hold (not built).
 - The sweep waits two hours after the last write of an incomplete backup (`Tasks.SweepAge`).
 - Moves in their switch and a busy gate are skips, not faults; they are not counted towards `restorePointFailing`.
-- The console has no tab for a restore (the operations are not in this release) and no switch-on dialog: **`enableBackup` and `disableBackup` and the task `backup.enable` do not exist in the contract of this branch** (the library `internal/backup/enable` exists and nothing calls it). The page says so in its off state. This is the largest piece the phase still lacks for a user to be able to switch the feature on.
+- The console has no tab for a restore (the operations are not in this release); **`enableBackup` and `disableBackup` came with the next part** (the library `internal/backup/enable` exists and nothing calls it). The page says so in its off state. This is the largest piece the phase still lacks for a user to be able to switch the feature on.
 
 ### How it was verified
 

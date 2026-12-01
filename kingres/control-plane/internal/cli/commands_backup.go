@@ -21,6 +21,15 @@ func backupSettingFlags() []FlagSpec {
 }
 
 var backupSpecs = []Spec{
+	{Name: "backup enable", Short: "switch backup on: stage the archive on every server (starts a task; the restart that archiving needs is offered, not taken)", Op: "enableBackup", Async: true,
+		Flags: []FlagSpec{bf("repository", "repositoryId", "int", "the repository (the default repository when left out)"),
+			{Name: "restore-points", Body: "restorePointSchedule.mode", Kind: "string", Help: "aroundBackupsOnly (a restore point before and after every run) or interval (also one every --every-minutes)", Required: true},
+			bf("every-minutes", "restorePointSchedule.everyMinutes", "int", "with interval: 5, 6, 10, 12, 15, 20 or 30 minutes, or 60, 120, 180, 240, 360, 480, 720 or 1440"),
+			{Name: "wal-device", Body: "walDevicePolicy", Kind: "json", Help: "for each server whose WAL is on the shared WAL device, as a JSON array or @file: [{\"serverId\":\"s1\",\"autoAbandonPercent\":80}] or [{\"serverId\":\"s1\",\"acknowledgeSharedDevice\":true}]"},
+			{Name: "acknowledge-reload", Body: "acknowledgeReload", Kind: "bool", Help: "confirm that every instance is reloaded (none is restarted)", Required: true}}},
+	{Name: "backup disable", Short: "switch backup off: the archive stops and the chain of every lineage is broken (starts a task)", Op: "disableBackup", Async: true,
+		Flags: []FlagSpec{{Name: "confirm", Body: "confirm", Kind: "string", Help: "the word disable", Required: true},
+			{Name: "acknowledge-chain-break", Body: "acknowledgeChainBreak", Kind: "bool", Help: "confirm that the next backup is a full one", Required: true}}},
 	{Name: "backup status", Short: "whether backup is on, and the repositories with their state", Op: "getBackupOverview", Items: "repositories",
 		Cols: []Col{{Head: "id", Path: "id"}, {Head: "name", Path: "name"}, {Head: "state", Path: "state"}}},
 	{Name: "backup settings show", Short: "the settings of backup and restore", Op: "getBackupSettings"},

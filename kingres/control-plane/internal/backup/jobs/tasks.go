@@ -39,7 +39,10 @@ type Tasks struct {
 	Points PointTaker
 	// SweepAge is how long an incomplete backup must have been left alone before its objects are swept (default 2 hours): a backup that a job still writes is never swept.
 	SweepAge time.Duration
-	Now      func() time.Time
+	// CancelRunning cancels the backup tasks that are running, except the task with the id given (the switch-off itself), and returns how many it cancelled; nil
+	// cancels nothing.
+	CancelRunning func(ctx context.Context, except int64) (int, error)
+	Now           func() time.Time
 }
 
 func (t *Tasks) now() time.Time {
@@ -75,7 +78,7 @@ func (t *Tasks) pollEvery() time.Duration {
 
 // Definitions returns the definitions of the kinds of this package.
 func (t *Tasks) Definitions() []task.Definition {
-	return []task.Definition{t.probeDefinition(), t.expireDefinition(), t.runDefinition(), t.verifyDefinition(), t.restorePointDefinition(), t.rebuildDefinition()}
+	return []task.Definition{t.probeDefinition(), t.expireDefinition(), t.runDefinition(), t.verifyDefinition(), t.restorePointDefinition(), t.rebuildDefinition(), t.enableDefinition(), t.disableDefinition()}
 }
 
 // failure is the error of a step that carries the code of the task's failure.
@@ -151,12 +154,22 @@ func (t *Tasks) probeStep(ctx context.Context, env *task.Env) error {
 	if err != nil {
 		return err
 	}
+	doc, _, err := t.probeAll(ctx, in.RepositoryID, spec)
+	if err != nil {
+		return err
+	}
+	_ = env.SetDetail(ctx, probeSummary(doc))
+	return nil
+}
+
+// probeAll probes the repository from every server, records the result and says what failed (the detail is the first failure).
+func (t *Tasks) probeAll(ctx context.Context, repositoryID int64, spec RepoSpec) (probeDoc, string, error) {
 	servers, err := t.Peers.Servers(ctx)
 	if err != nil {
-		return fmt.Errorf("reading the servers of the cluster: %w", err)
+		return probeDoc{}, "", fmt.Errorf("reading the servers of the cluster: %w", err)
 	}
 	if len(servers) == 0 {
-		return fail("no_servers", "the cluster lists no server to probe from")
+		return probeDoc{}, "", fail("no_servers", "the cluster lists no server to probe from")
 	}
 	var mb int
 	if err := t.Sys(ctx, func(c *pgx.Conn) error {
@@ -164,7 +177,7 @@ func (t *Tasks) probeStep(ctx context.Context, env *task.Env) error {
 		mb = st.Probe.Megabytes
 		return err
 	}); err != nil {
-		return fmt.Errorf("reading the settings: %w", err)
+		return probeDoc{}, "", fmt.Errorf("reading the settings: %w", err)
 	}
 	sort.Strings(servers)
 	results := make([]engine.ProbeResult, len(servers))
@@ -183,7 +196,7 @@ func (t *Tasks) probeStep(ctx context.Context, env *task.Env) error {
 	}
 	wg.Wait()
 	if ctx.Err() != nil {
-		return ctx.Err()
+		return probeDoc{}, "", ctx.Err()
 	}
 	doc := probeDoc{At: t.now().UTC(), OK: true, Servers: results}
 	detail := ""
@@ -200,11 +213,10 @@ func (t *Tasks) probeStep(ctx context.Context, env *task.Env) error {
 			doc.Warning = appendUnique(doc.Warning, w.Code)
 		}
 	}
-	if err := t.Sys(ctx, func(c *pgx.Conn) error { return catalog.RecordProbe(ctx, c, in.RepositoryID, doc.OK, detail, doc) }); err != nil {
-		return fmt.Errorf("recording the probe: %w", err)
+	if err := t.Sys(ctx, func(c *pgx.Conn) error { return catalog.RecordProbe(ctx, c, repositoryID, doc.OK, detail, doc) }); err != nil {
+		return doc, detail, fmt.Errorf("recording the probe: %w", err)
 	}
-	_ = env.SetDetail(ctx, probeSummary(doc))
-	return nil
+	return doc, detail, nil
 }
 
 func failedStep(r engine.ProbeResult) string {

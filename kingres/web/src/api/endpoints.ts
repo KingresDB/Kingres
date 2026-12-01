@@ -1262,6 +1262,12 @@ export const endpoints = {
   listBackups: (
     q: Page & { lineageId?: number; kind?: S['BackupKind']; state?: S['BackupState'] } = {},
   ) => j(api.GET('/backup/backups', { params: { query: q } })),
+  /** 202 + task `backup.enable`: stages the archive on every server; the restart it needs is offered, not taken. */
+  enableBackup: async (body: S['BackupEnableRequest']): Promise<Task> =>
+    (await j(api.POST('/backup/enable', { body }))) as Task,
+  /** 202 + task `backup.disable`. */
+  disableBackup: async (body: S['BackupDisableRequest']): Promise<Task> =>
+    (await j(api.POST('/backup/disable', { body }))) as Task,
   /** 202 + task `backup.run`. */
   startBackupRun: async (body: S['BackupRunRequest']): Promise<Task> =>
     (await j(api.POST('/backup/runs', { body }))) as Task,

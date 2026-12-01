@@ -152,6 +152,7 @@ const STATUS: Record<ProblemCode, number> = {
   repository_unreachable: 409,
   repository_on_data_disk: 409,
   schedule_interval_too_short: 422,
+  wal_device_choice_required: 409,
   data_transfer_disabled: 403,
   insecure_transport: 403,
   transfer_quota_exceeded: 409,

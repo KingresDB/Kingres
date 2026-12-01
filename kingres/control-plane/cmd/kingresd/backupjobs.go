@@ -21,6 +21,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restorepoint"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/schedule"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/service"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/switcher"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extguard"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
@@ -91,6 +92,8 @@ func newBackupParts(svc *cluster.Service, node *setup.Manager, opsSvc *ops.Ops, 
 			return out, nil
 		}}
 	p.starter = &jobs.Starter{Engine: opsSvc.Engine, BG: p.background, Log: log.With("component", "backup-tasks")}
+	p.worker.Switch = &switcher.Switcher{Host: serverHost, Helper: eng.Helper(), DataDir: dataDir, S: switchServer{Manager: svc.Manager(), svc: svc}, Pending: pendingSettings(svc)}
+	p.tasks.CancelRunning = cancelBackupTasks(opsSvc.Engine)
 	return p
 }
 

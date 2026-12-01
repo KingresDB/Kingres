@@ -49,6 +49,8 @@ type BackupService interface {
 	RestorePoints(ctx context.Context, limit int, cursor string) (service.Page[map[string]any], error)
 	RestorePoint(ctx context.Context, id int64) (map[string]any, error)
 	StartCatalogRebuild(ctx context.Context, repositoryID *int64, actor string) (task.Task, error)
+	StartEnable(ctx context.Context, req service.EnableRequest, actor string) (task.Task, error)
+	StartDisable(ctx context.Context, req service.DisableRequest, actor string) (task.Task, error)
 }
 
 func (s *Server) backupHandlers() map[string]handlerFunc {
@@ -78,6 +80,8 @@ func (s *Server) backupHandlers() map[string]handlerFunc {
 		"listRestorePoints":      s.listRestorePoints,
 		"getRestorePoint":        s.getRestorePoint,
 		"rebuildBackupCatalog":   s.rebuildBackupCatalog,
+		"enableBackup":           s.enableBackup,
+		"disableBackup":          s.disableBackup,
 	}
 }
 
@@ -91,6 +95,8 @@ func (s *Server) needBackup() (BackupService, error) {
 // backupProblem maps what the service says to a problem of the contract.
 func backupProblem(err error) error {
 	var ve *service.ValidationError
+	var re *service.RequirementError
+	var we *service.WalChoiceError
 	var xe *task.ExcludedError
 	switch {
 	case err == nil:
@@ -115,6 +121,10 @@ func backupProblem(err error) error {
 		return problem.New(problem.ScheduleIntervalTooShort, err.Error())
 	case errors.Is(err, service.ErrConflict):
 		return problem.New(problem.AlreadyExists, err.Error())
+	case errors.As(err, &re):
+		return problem.New(problem.ServerRequirementMissing, "Nothing was changed. "+re.Error())
+	case errors.As(err, &we):
+		return problem.New(problem.WalDeviceChoiceRequired, we.Error())
 	case errors.As(err, &xe):
 		return xe.Problem()
 	case errors.As(err, &ve):

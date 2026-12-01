@@ -69,6 +69,9 @@ type Worker struct {
 	Log *slog.Logger
 	Now func() time.Time
 
+	// Switch does the part of this server in the switch-on and the switch-off of the feature; nil on a server that cannot.
+	Switch Switcher
+
 	// RemoteSwitch asks the server that runs the primary of a group to close its segment; it is what a backup of a standby whose primary is on another server uses.
 	RemoteSwitch func(ctx context.Context, server string, req SwitchRequest) error
 
@@ -304,6 +307,8 @@ func (w *Worker) handle(ctx context.Context, key string, body []byte) (any, erro
 			return nil, err
 		}
 		return map[string]any{"ok": true}, nil
+	case CallEnableCheck, CallEnable, CallDisable:
+		return w.handleSwitch(ctx, key, body)
 	case CallControl:
 		var req ControlRequest
 		if err := strict(body, &req); err != nil {

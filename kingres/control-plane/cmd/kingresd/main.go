@@ -351,7 +351,7 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		bs := newBackupService(svc, node, cfg.DataDir, binDir)
 		if opsSvc != nil {
 			bkp = newBackupParts(svc, node, opsSvc, bs.Engine, serverHost, cfg.DataDir, binDir, log)
-			bs.Tasks, bs.Topology = bkp.starter, bkp.topology
+			bs.Tasks, bs.Topology, bs.Switch = bkp.starter, bkp.topology, bkp.dispatcher
 			bkp.service = bs
 		}
 		deps.Backup = bs

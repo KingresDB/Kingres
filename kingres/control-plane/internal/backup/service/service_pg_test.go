@@ -69,20 +69,32 @@ func TestTheBackupServiceOnTheSystemDatabase(t *testing.T) {
 		t.Fatalf("%+v %v", st, err)
 	}
 	for name, f := range map[string]func() error{
-		"repositories": func() error { _, err := s.Repositories(ctx, 10, ""); return err },
-		"repository":   func() error { _, err := s.Repository(ctx, 1); return err },
-		"archive":      func() error { _, err := s.Archive(ctx); return err },
-		"lineages":     func() error { _, err := s.Lineages(ctx, 10, ""); return err },
-		"backups":      func() error { _, err := s.Backups(ctx, catalog.BackupFilter{}, 10, ""); return err },
-		"backup":       func() error { _, err := s.Backup(ctx, 1); return err },
-		"create": func() error {
-			_, err := s.CreateRepository(ctx, service.CreateRepositoryRequest{Name: "a", Kind: "directory", Directory: filepath.Join(dataDir, "x")}, "t")
-			return err
-		},
+		"archive":  func() error { _, err := s.Archive(ctx); return err },
+		"lineages": func() error { _, err := s.Lineages(ctx, 10, ""); return err },
+		"backups":  func() error { _, err := s.Backups(ctx, catalog.BackupFilter{}, 10, ""); return err },
+		"backup":   func() error { _, err := s.Backup(ctx, 1); return err },
 	} {
 		if err := f(); !errors.Is(err, service.ErrDisabled) {
 			t.Errorf("%s while off: %v", name, err)
 		}
+	}
+
+	// the repositories are made and read before the switch-on (the switch-on probes the one that is chosen): they answer while the feature is off
+	if err := os.MkdirAll(filepath.Join(dataDir, "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	made, err := s.CreateRepository(ctx, service.CreateRepositoryRequest{Name: "a", Kind: "directory", Directory: filepath.Join(dataDir, "x"), AcknowledgePlainDirectory: true}, "t")
+	if err != nil {
+		t.Fatalf("create while off: %v", err)
+	}
+	if page, err := s.Repositories(ctx, 10, ""); err != nil || len(page.Items) != 1 {
+		t.Fatalf("repositories while off: %+v %v", page, err)
+	}
+	if _, err := s.Repository(ctx, made["id"].(int64)); err != nil {
+		t.Fatalf("repository while off: %v", err)
+	}
+	if _, err := s.Repository(ctx, 999); !errors.Is(err, service.ErrNotFound) {
+		t.Fatalf("a repository that is not there: %v", err)
 	}
 
 	// settings: a patch changes only what it names, an unknown name and a value out of range are validation errors, nothing is stored on a failure
@@ -161,7 +173,10 @@ func TestTheBackupServiceOnTheSystemDatabase(t *testing.T) {
 
 	// reads
 	pg, err := s.Repositories(ctx, 1, "")
-	if err != nil || len(pg.Items) != 1 || pg.NextCursor != nil || pg.Items[0]["name"] != "main" {
+	if err != nil || len(pg.Items) != 1 || pg.NextCursor == nil || pg.Items[0]["name"] != "a" {
+		t.Fatalf("%+v %v", pg, err)
+	}
+	if pg, err = s.Repositories(ctx, 1, *pg.NextCursor); err != nil || len(pg.Items) != 1 || pg.NextCursor != nil || pg.Items[0]["name"] != "main" {
 		t.Fatalf("%+v %v", pg, err)
 	}
 	id := pg.Items[0]["id"].(int64)

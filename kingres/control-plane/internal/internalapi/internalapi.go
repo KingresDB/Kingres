@@ -214,6 +214,10 @@ var Calls = map[string]Policy{
 	"POST /backup/instance/status":    LeaderOnly,
 	"POST /backup/control/run":        LeaderOnly,
 	"POST /backup/instance/switchwal": LeaderOnly,
+	// The switch-on and the switch-off of the feature: the leader asks every server to check what it needs, to stage the archive on its instances or to switch it off.
+	"POST /backup/instance/enable-check": LeaderOnly,
+	"POST /backup/instance/enable":       LeaderOnly,
+	"POST /backup/instance/disable":      LeaderOnly,
 	// What the archive monitor of a server found, to the leader, which alone can write the alerts and the readings of the system database.
 	"POST /backup/report": ToLeader,
 
@@ -245,7 +249,7 @@ var handled = map[string]bool{
 	"POST /ledger/state/get": true, "POST /ledger/state/merge": true,
 	"POST /ledger/read": true, "POST /ledger/publication/get": true,
 	"POST /config/state": true, "POST /config/apply": true, "POST /config/check": true, "POST /config/restart": true, "GET /time": true,
-	"POST /backup/probe": true, "POST /backup/instance/run": true, "POST /backup/instance/status": true, "POST /backup/control/run": true, "POST /backup/instance/switchwal": true, "POST /backup/report": true,
+	"POST /backup/probe": true, "POST /backup/instance/run": true, "POST /backup/instance/status": true, "POST /backup/control/run": true, "POST /backup/instance/switchwal": true, "POST /backup/report": true, "POST /backup/instance/enable-check": true, "POST /backup/instance/enable": true, "POST /backup/instance/disable": true,
 }
 
 // fenceRequired are the destructive calls of the failover: they are accepted from the leader only with the fence

@@ -160,3 +160,6 @@ func (e *Engine) List(ctx context.Context, lin engine.Lineage) ([]repo.BackupRec
 	recs, _, err := repo.ListBackups(ctx, st, lin.Ref())
 	return recs, err
 }
+
+// Helper is the path of kingres-backup that the archive line names.
+func (e *Engine) Helper() string { return e.opts.Helper }
