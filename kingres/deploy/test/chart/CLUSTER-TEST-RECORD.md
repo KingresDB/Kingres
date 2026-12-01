@@ -91,3 +91,16 @@ The fixes of the third review are unit, render and golden tested, except that th
 | an Ingress of the same name made by hand (no labels, no hook annotation), then the upgrade with the Ingress off | it is left alone |
 
 The cluster and the images were deleted by name afterwards.
+
+# Fourth review (2026-12-01): the Traefik Middleware, on k3d
+
+One short run on k3d v5.9.0 (k3s 1.35.5, Traefik 3.6.13) with the released 0.2.0 pg18 server image and the operator image built by `operator/scripts/build-image.sh` from commit `6f90049a82` (`sha256:a21a06fa03c7ade1ce293d56a0698a75f999d0ea5f756da50bea80565daa5126`). Operator mode, preset traefik, `allowedSourceRanges` the address of the pod `c1` only (`/32`), `trustedProxyRanges` the Traefik pod, two client pods `c1` (allowed) and `c2` (not) in another namespace, a `ServersTransport` that verifies the backend.
+
+| Case | Result |
+|---|---|
+| the objects | the operator made the Middleware `kdb-console-allow` with `ipAllowList.sourceRange` `[10.42.0.8/32]` and attached it to the Ingress as `db-kdb-console-allow@kubernetescrd` |
+| a wrong sign-in from the allowed pod, twice | HTTP 401 (it reached `kingresd`; `/api/v1/healthz` answered `{"status":"ok"}`) |
+| the same from the other pod, twice | HTTP 403 `Forbidden` from Traefik, `kingresd` never saw it |
+| the preset switched to `generic` with `sourceRangesEnforcedExternally` | the Middleware the operator made was removed, the Ingress stayed |
+
+The two clients reach Traefik by its ClusterIP and keep their own addresses, so the peer that the Middleware judged was the client; see the chart README for what happens behind a balancer that translates the source address. The cluster and the images were deleted by name afterwards.
