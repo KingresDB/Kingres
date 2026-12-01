@@ -7,6 +7,26 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-01 (branch p20-impl): phase 20, fifth increment: the three gaps of the install, and step 7 (the writes of a policy)
+
+### The gaps of increment 4
+- **(a) The audit events.** Other tasks write their events through a function that the leader wires from the audit sink (`Manager.Audit` of the membership, `Audit` of the standby leader, both `func(ctx, audit.Event)` over `sink.Append`, source `system`, the actor the creator of the task, `details.taskId`). `Ops` had none; it has `Ops.Audit` now, wired in `kingresd` with `auditFn(sink, log)`. The create step writes `warmupExtensionInstalled` for each extension and instance that the switch created (an installation that was already there, and trusted, is not an event), and the undo writes `warmupExtensionRemoved` for each one it dropped; the event has the database as its resource, the server, instance, extension, schema and version in its details, and the task id.
+- **(b) The PUBLIC revoke.** The report of an existing trusted installation says whether PUBLIC still has EXECUTE on the three functions (`installed[].publicExecute`); `PUT /warmup/databases/{db}` takes `revokePublic: true` with `enabled: true`, which revokes it on an existing trusted installation (never on one that fails the trust check), idempotently, and is audited as the operation `setWarmupDatabase` with `revokePublic` in its details. The contract gained the two members (additive; same placeholder revision); `kingres-cli warmup database-set --revoke-public`. The keys of the recorded installation are now the ones of the contract (`serverId`, `instanceId`, `createdBySwitch`).
+- **(c) SubmitHeld.** Submit is not equivalent: a task that is pending is claimed by the poll loop of the engine, which runs one claimed task to its end before it claims the next, and the install runs a statement on every server (up to a minute each). `Ops.StartTaskHeld` creates and claims the task in one step (`SubmitHeld`, under the `claimMu` of the engine) and runs it in a goroutine of its own; `setWarmupDatabase` uses it. Test: fifty held tasks beside a running poller each come back `running` and run exactly once.
+
+### Step 7: the writes of a policy
+- `warmup.Evaluate` (rule 7: the demand of the other policies plus the size of the new one against floor(shared buffers x percent), the figures of every instance, the worst first; a replace that makes no bigger demand is not refused for an instance that is over budget already) and `warmup.Select` (a policy is in or out as a whole, by priority, a small one behind a large one is still taken; the keeper uses it).
+- `Core.PutPolicy`, `PreviewPolicy`, `AdoptPolicy` and the three REST operations: the database must be switched on (`warmup_database_off`); every server is asked to inspect (exact sizes, the plan of the candidate table, the trust check); the anchor is the primary of the map group, and its answer binds the policy (database oid, table oid, relkind, signature); a refusal of a server becomes `table_not_warmable`, `newest_not_supported`, `extension_missing` or `extension_untrusted`; a table absent on the anchor is 404; a replace carries the revision (`revision_conflict`); the budget refusal is 409 `warm_budget_exceeded` with `instances` (new member of the `Problem` schema); adopt needs the state `tableChanged`, the identity the page showed (`adopt_stale`), and the same acceptance. The options that are absent in a body keep the defaults of a new policy, so a replace is a full replace.
+- The inspect answer gained `group` (the shard group of the instance) and `rootKind`; the leader's call goes to every server of the cluster in parallel.
+- **Not built of step 7:** `getWarmupReport` and `refreshWarmupReport`, the hook `warmup.Rebind` at the end of the table operations of the console, the keeper's check of the binding (so `tableMissing` and `tableChanged` are only ever set by hand today), and the budget check of adopt (adopt runs the acceptance but not the arithmetic).
+
+### How it was verified
+Unit: `Evaluate`, `Select`, `ParsePolicyRequest`, the audit events and `StartTaskHeld` (ops), the HTTP gates. PostgreSQL 18 and 19 (private copies): the install tests with the revoke, and `TestPutPreviewAndAdoptAPolicy` with a canned inspector over the real tables of the system database. Mutants killed: the audit of every installed extension (not only the created ones), SubmitHeld replaced by Submit, the revoke skipped, the "makes no bigger demand" condition, the stale check of adopt.
+
+### Still open
+Steps 8 to 16: the runs and the supervisor, the keeper passes, the advice and staging, the console page, the WAL root and its move (with the term hook).
+
+---
 ## 2026-12-01 (branch p20-impl): phase 20, fourth increment: the rest of step 6 and the install of the extensions
 
 - **ServiceConnAtApp** (`internal/cluster/instances.go`): the design does not place it, so it sits next to `ServiceConnAt`, which now calls it with the application name `kingresd`. It takes the application name and extra startup parameters, applied after the safe session (`search_path = pg_catalog`), and refuses a parameter name that is not a plain setting name.
