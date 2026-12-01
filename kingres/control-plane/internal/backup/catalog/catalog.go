@@ -384,3 +384,62 @@ func Rebuild(ctx context.Context, db DB, repositoryID int64, store repo.Store, a
 	}
 	return res, nil
 }
+
+// ListLineages reads every lineage, by id.
+func ListLineages(ctx context.Context, db DB) ([]Lineage, error) {
+	rows, err := db.Query(ctx, `SELECT id, repository_id, group_id, system_identifier, state, first_timeline, current_timeline FROM kingres_cp.backup_lineage ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Lineage
+	for rows.Next() {
+		var x Lineage
+		if err := rows.Scan(&x.ID, &x.RepositoryID, &x.GroupID, &x.SystemIdentifier, &x.State, &x.FirstTimeline, &x.CurrentTimeline); err != nil {
+			return nil, err
+		}
+		out = append(out, x)
+	}
+	return out, rows.Err()
+}
+
+const backupCols = `id, lineage_id, run_id, label, kind, parent_label, state, start_lsn::text, end_lsn::text, timeline, size_bytes, stored_bytes, files, pg_major`
+
+func scanBackup(r pgx.Row) (Backup, error) {
+	var b Backup
+	err := r.Scan(&b.ID, &b.LineageID, &b.RunID, &b.Label, &b.Kind, &b.ParentLabel, &b.State, &b.StartLSN, &b.EndLSN, &b.Timeline, &b.SizeBytes, &b.StoredBytes, &b.Files, &b.PGMajor)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return b, ErrNotFound
+	}
+	return b, err
+}
+
+// GetBackup reads one backup by id.
+func GetBackup(ctx context.Context, db DB, id int64) (Backup, error) {
+	return scanBackup(db.QueryRow(ctx, `SELECT `+backupCols+` FROM kingres_cp.backup_backup WHERE id = $1`, id))
+}
+
+// BackupFilter narrows ListAllBackups; an empty field does not filter.
+type BackupFilter struct {
+	LineageID   *int64
+	Kind, State string
+}
+
+// ListAllBackups reads the backups of every lineage, newest first (by label, which starts with the time).
+func ListAllBackups(ctx context.Context, db DB, f BackupFilter) ([]Backup, error) {
+	rows, err := db.Query(ctx, `SELECT `+backupCols+` FROM kingres_cp.backup_backup
+		WHERE ($1::bigint IS NULL OR lineage_id = $1) AND ($2 = '' OR kind = $2) AND ($3 = '' OR state = $3) ORDER BY label DESC, id DESC`, f.LineageID, f.Kind, f.State)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Backup
+	for rows.Next() {
+		b, err := scanBackup(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}

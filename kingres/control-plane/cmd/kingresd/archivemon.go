@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"log/slog"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"time"
@@ -16,9 +17,12 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/abandon"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/archmon"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/catalog"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/native"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/service"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/settings"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/partsched"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/setup"
 )
 
 // archiveMonitorInterval is how often a server looks at its archive and its summarizer.
@@ -154,4 +158,23 @@ func startArchiveMonitor(ctx context.Context, wg *sync.WaitGroup, svc *cluster.S
 			cancel()
 		}
 	}()
+}
+
+// newBackupService makes the service of the Backup operations that read the catalogue and change the settings and the repositories. It works on the system database of
+// this server (the primary of the map group when it runs here, the local copy otherwise: a read on another server reads what replication gave it, and the operations
+// that change something are forwarded to the manager leader before they reach it).
+func newBackupService(svc *cluster.Service, node *setup.Manager, dataDir, binDir string) *service.Service {
+	return &service.Service{
+		Sys: func(ctx context.Context, f func(c *pgx.Conn) error) error {
+			c, err := svc.SystemConn(ctx)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+			return f(c)
+		},
+		Engine:    native.New(native.Options{DataDir: dataDir, BinDir: binDir, ScratchRoot: filepath.Join(dataDir, "restore-scratch")}),
+		ClusterID: func() string { return node.Snapshot().ClusterID },
+		DataDir:   dataDir,
+	}
 }

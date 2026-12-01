@@ -1,0 +1,255 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/catalog"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/service"
+	backupsettings "github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/settings"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
+)
+
+// Phase 22 (contract 0.42.0): backup and restore. This file serves the operations that read the catalogue and change the settings and the repositories. The operations
+// that start a task (probeBackupRepository, expireBackups, startBackupRun) answer unsupported_operation until the tasks are built.
+
+// BackupService is what the handlers need of internal/backup/service; a test gives a fake.
+type BackupService interface {
+	Overview(ctx context.Context) (map[string]any, error)
+	Settings(ctx context.Context) (backupsettings.Settings, error)
+	UpdateSettings(ctx context.Context, patch []byte) (backupsettings.Settings, error)
+	Repositories(ctx context.Context, limit int, cursor string) (service.Page[map[string]any], error)
+	Repository(ctx context.Context, id int64) (map[string]any, error)
+	CreateRepository(ctx context.Context, req service.CreateRepositoryRequest, actor string) (map[string]any, error)
+	Archive(ctx context.Context) (map[string]any, error)
+	Lineages(ctx context.Context, limit int, cursor string) (service.Page[map[string]any], error)
+	Backups(ctx context.Context, f catalog.BackupFilter, limit int, cursor string) (service.Page[map[string]any], error)
+	Backup(ctx context.Context, id int64) (map[string]any, error)
+}
+
+func (s *Server) backupHandlers() map[string]handlerFunc {
+	return map[string]handlerFunc{
+		"getBackupOverview":      s.getBackupOverview,
+		"getBackupSettings":      s.getBackupSettings,
+		"updateBackupSettings":   s.updateBackupSettings,
+		"listBackupRepositories": s.listBackupRepositories,
+		"createBackupRepository": s.createBackupRepository,
+		"getBackupRepository":    s.getBackupRepository,
+		"getBackupArchive":       s.getBackupArchive,
+		"listBackupLineages":     s.listBackupLineages,
+		"listBackups":            s.listBackups,
+		"getBackup":              s.getBackup,
+	}
+}
+
+func (s *Server) needBackup() (BackupService, error) {
+	if s.deps.Backup == nil {
+		return nil, problem.New(problem.UnsupportedOp, "This server does not manage a cluster with a system database, so it has no backup and restore.")
+	}
+	return s.deps.Backup, nil
+}
+
+// backupProblem maps what the service says to a problem of the contract.
+func backupProblem(err error) error {
+	var ve *service.ValidationError
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, service.ErrDisabled):
+		return problem.New(problem.BackupDisabled, "Backup and restore is not switched on for this cluster.")
+	case errors.Is(err, service.ErrNotFound):
+		return problem.New(problem.NotFound, "There is no such object.")
+	case errors.Is(err, service.ErrUnsupported):
+		return problem.New(problem.UnsupportedOp, err.Error())
+	case errors.Is(err, service.ErrConflict):
+		return problem.New(problem.AlreadyExists, err.Error())
+	case errors.As(err, &ve):
+		return problem.Validation(ve.Message, problem.FieldError{Field: ve.Field, Message: ve.Message, Code: "invalid"})
+	}
+	return err
+}
+
+func (s *Server) getBackupOverview(_ *call, w http.ResponseWriter, r *http.Request) error {
+	b, err := s.needBackup()
+	if err != nil {
+		return err
+	}
+	out, err := b.Overview(r.Context())
+	if err != nil {
+		return backupProblem(err)
+	}
+	s.writeJSON(w, r, http.StatusOK, out)
+	return nil
+}
+
+func (s *Server) getBackupSettings(_ *call, w http.ResponseWriter, r *http.Request) error {
+	b, err := s.needBackup()
+	if err != nil {
+		return err
+	}
+	out, err := b.Settings(r.Context())
+	if err != nil {
+		return backupProblem(err)
+	}
+	s.writeJSON(w, r, http.StatusOK, out)
+	return nil
+}
+
+func (s *Server) updateBackupSettings(c *call, w http.ResponseWriter, r *http.Request) error {
+	b, err := s.needBackup()
+	if err != nil {
+		return err
+	}
+	if p := requireJSON(r); p != nil {
+		return p
+	}
+	patch, rerr := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+	if rerr != nil {
+		return problem.New(problem.BadRequest, "The request body could not be read.")
+	}
+	if !json.Valid(patch) {
+		return problem.New(problem.BadRequest, "The request body is not valid JSON.")
+	}
+	out, err := b.UpdateSettings(r.Context(), patch)
+	if err != nil {
+		return backupProblem(err)
+	}
+	var names map[string]json.RawMessage
+	_ = json.Unmarshal(patch, &names)
+	groups := make([]string, 0, len(names))
+	for g := range names {
+		groups = append(groups, g)
+	}
+	c.addDetails(map[string]any{"groups": groups}) // the names of the groups that changed; never a value
+	s.writeJSON(w, r, http.StatusOK, out)
+	return nil
+}
+
+func (s *Server) listBackupRepositories(_ *call, w http.ResponseWriter, r *http.Request) error {
+	b, err := s.needBackup()
+	if err != nil {
+		return err
+	}
+	pp := newParams(r)
+	pg := pp.page()
+	if p := pp.err(); p != nil {
+		return p
+	}
+	out, err := b.Repositories(r.Context(), pg.Limit, pg.Cursor)
+	if err != nil {
+		return backupProblem(err)
+	}
+	s.writeJSON(w, r, http.StatusOK, out)
+	return nil
+}
+
+func (s *Server) createBackupRepository(c *call, w http.ResponseWriter, r *http.Request) error {
+	b, err := s.needBackup()
+	if err != nil {
+		return err
+	}
+	var req service.CreateRepositoryRequest
+	if err := s.body(w, r, &req); err != nil {
+		return err
+	}
+	out, err := b.CreateRepository(r.Context(), req, c.session.Username)
+	if err != nil {
+		return backupProblem(err)
+	}
+	c.addDetails(map[string]any{"name": req.Name, "kind": req.Kind}) // never the path of the directory's contents and never a secret
+	s.writeJSON(w, r, http.StatusCreated, out)
+	return nil
+}
+
+func (s *Server) getBackupRepository(_ *call, w http.ResponseWriter, r *http.Request) error {
+	b, err := s.needBackup()
+	if err != nil {
+		return err
+	}
+	pp := newParams(r)
+	id := pp.pathInt64("repositoryId")
+	if p := pp.err(); p != nil {
+		return p
+	}
+	out, err := b.Repository(r.Context(), id)
+	if err != nil {
+		return backupProblem(err)
+	}
+	s.writeJSON(w, r, http.StatusOK, out)
+	return nil
+}
+
+func (s *Server) getBackupArchive(_ *call, w http.ResponseWriter, r *http.Request) error {
+	b, err := s.needBackup()
+	if err != nil {
+		return err
+	}
+	out, err := b.Archive(r.Context())
+	if err != nil {
+		return backupProblem(err)
+	}
+	s.writeJSON(w, r, http.StatusOK, out)
+	return nil
+}
+
+func (s *Server) listBackupLineages(_ *call, w http.ResponseWriter, r *http.Request) error {
+	b, err := s.needBackup()
+	if err != nil {
+		return err
+	}
+	pp := newParams(r)
+	pg := pp.page()
+	if p := pp.err(); p != nil {
+		return p
+	}
+	out, err := b.Lineages(r.Context(), pg.Limit, pg.Cursor)
+	if err != nil {
+		return backupProblem(err)
+	}
+	s.writeJSON(w, r, http.StatusOK, out)
+	return nil
+}
+
+func (s *Server) listBackups(_ *call, w http.ResponseWriter, r *http.Request) error {
+	b, err := s.needBackup()
+	if err != nil {
+		return err
+	}
+	pp := newParams(r)
+	pg := pp.page()
+	f := catalog.BackupFilter{LineageID: pp.int64Query("lineageId", 1), Kind: pp.enum("kind", "full", "incremental"),
+		State: pp.enum("state", "running", "complete", "failed", "expired", "verifying", "verified", "verify_failed")}
+	if p := pp.err(); p != nil {
+		return p
+	}
+	out, err := b.Backups(r.Context(), f, pg.Limit, pg.Cursor)
+	if err != nil {
+		return backupProblem(err)
+	}
+	s.writeJSON(w, r, http.StatusOK, out)
+	return nil
+}
+
+func (s *Server) getBackup(_ *call, w http.ResponseWriter, r *http.Request) error {
+	b, err := s.needBackup()
+	if err != nil {
+		return err
+	}
+	pp := newParams(r)
+	id := pp.pathInt64("backupId")
+	if p := pp.err(); p != nil {
+		return p
+	}
+	out, err := b.Backup(r.Context(), id)
+	if err != nil {
+		return backupProblem(err)
+	}
+	s.writeJSON(w, r, http.StatusOK, out)
+	return nil
+}

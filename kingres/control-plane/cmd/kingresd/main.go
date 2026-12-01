@@ -345,6 +345,9 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	if proxy != nil {
 		deps.Proxy = proxy
 	}
+	if svc.Enabled() && svc.Manager() != nil {
+		deps.Backup = newBackupService(svc, node, cfg.DataDir, binDir)
+	}
 	if opsSvc != nil {
 		deps.ExtraMetrics = partitionMetrics(opsSvc)
 	}

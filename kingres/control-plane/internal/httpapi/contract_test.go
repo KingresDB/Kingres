@@ -321,6 +321,9 @@ func TestResponsesValidateAgainstContract(t *testing.T) {
 	for id := range e.srv.extensionHandlers() {
 		mutating[id] = true // they need the servers and the system database; validated by the unit tests of package ops and by extensions_http_test.go
 	}
+	for id := range e.srv.backupHandlers() {
+		mutating[id] = true // validated in backup_http_test.go with a fake service
+	}
 	for id := range e.srv.serverGroupHandlers() {
 		mutating[id] = true // need the system database; validated in cmd/kingresd/servergroups_e2e_test.go
 	}
