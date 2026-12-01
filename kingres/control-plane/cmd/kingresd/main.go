@@ -103,9 +103,16 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	if err != nil {
 		return err
 	}
+	args, bx, err := splitBackupExit(args)
+	if err != nil {
+		return err
+	}
 	cfg, err := config.Load(args, env, stderr)
 	if err != nil {
 		return err
+	}
+	if bx.kind != "" {
+		return backupExit(cfg, bx, os.Stdout)
 	}
 	if rh.requested {
 		var lvl slog.LevelVar
@@ -469,6 +476,9 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	bgCtx, cancelBG := context.WithCancel(ctx)
 	wg.Add(1)
 	go func() { defer wg.Done(); sessions.Run(bgCtx, time.Minute) }()
+	if svc.Enabled() {
+		startArchiveMonitor(bgCtx, &wg, svc, cfg.DataDir, serverHost, auditFn(sink, log), log)
+	}
 	var engineOnce sync.Once
 	var engSwap *swapDB
 	startEngine := func(dsn string) error {
