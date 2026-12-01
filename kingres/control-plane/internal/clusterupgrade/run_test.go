@@ -4,6 +4,7 @@
 package clusterupgrade
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -672,5 +673,23 @@ func TestAMigrationThatCannotRunPausesTheRun(t *testing.T) {
 	r.resume()
 	if got := r.run(); got.State != task.Done || f.count("Install 10.0.0.1") != 1 {
 		t.Fatalf("%s %+v %v", got.State, got.Error, f.calls())
+	}
+}
+
+// The hook that a test installs is called before every step, with the name of the step, in the order of the steps; without a hook nothing is called.
+func TestTheStepHookIsCalledBeforeEveryStep(t *testing.T) {
+	var seen []string
+	StepHook = func(_ context.Context, step string) { seen = append(seen, step) }
+	t.Cleanup(func() { StepHook = nil })
+	r := newRig(t, newFake("10.0.0.1", "10.0.0.2", "10.0.0.3"), nil)
+	if got := r.run(); got.State != task.Done {
+		t.Fatalf("%s %+v", got.State, got.Error)
+	}
+	var want []string
+	for _, s := range r.task.Steps {
+		want = append(want, s.Name)
+	}
+	if strings.Join(seen, "|") != strings.Join(want, "|") {
+		t.Errorf("hook calls:\n got %v\nwant %v", seen, want)
 	}
 }

@@ -186,6 +186,10 @@ func DefaultTiming() Timing {
 }
 
 // Deps are what the definition of the task needs.
+// StepHook is nil in every build but the one of the cluster tests (the tag kingres_testhooks installs it in kingresd): it is called before each step of a run, with the
+// name of the step, and a test uses it to hold the run at a named step.
+var StepHook func(ctx context.Context, step string)
+
 type Deps struct {
 	Cluster Cluster
 	Clock   Clock

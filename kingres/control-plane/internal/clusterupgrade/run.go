@@ -139,6 +139,9 @@ func (r *run) steps() []task.Step {
 				}
 				return task.Pause("paused at the request of an administrator, before the step \"" + name + "\". Resume to go on.")
 			}
+			if h := StepHook; h != nil {
+				h(ctx, name)
+			}
 			return inner(ctx, env)
 		}
 	}
