@@ -46,13 +46,14 @@ What is not in this plan: the content of any phase (its own design), the owner's
 | Release | Expected order | Revision | Phase |
 |---|---|---|---|
 | 0.2.1 | 1 | 0.36.0 | 18 task 1 |
-| 0.3.0 | 1 | 0.37.0 | 19 (its operations and the fields `awaitingServer`, `packaging`, `driver`, `approvedBy` that phase 21 asks for) |
-| 0.3.0 | 2 | 0.38.0 | 21 (additive fields: `memory.limitBytes`, `memory.source`, `cpu.limitCores`, `orchestrator`) |
-| 0.3.0 | 3 | 0.39.0 | 20 |
-| 0.3.0 | 4 | 0.40.0 | 16 |
-| 0.4.0 | 1 | 0.41.0 | 22 |
-| 0.4.0 | 2 | 0.42.0 | 23 |
-| 0.4.0 | 3 | 0.43.0 | 24 |
+| 0.2.1 | 2 | 0.37.0 | `preload-standby`: the instances of the preload list (`PreloadInstanceState`) and `resumeTask` (taken at the landing of that branch; the numbers of 0.3.0 and 0.4.0 below are one higher than before) |
+| 0.3.0 | 1 | 0.38.0 | 19 (its operations and the fields `awaitingServer`, `packaging`, `driver`, `approvedBy` that phase 21 asks for) |
+| 0.3.0 | 2 | 0.39.0 | 21 (additive fields: `memory.limitBytes`, `memory.source`, `cpu.limitCores`, `orchestrator`) |
+| 0.3.0 | 3 | 0.40.0 | 20 |
+| 0.3.0 | 4 | 0.41.0 | 16 |
+| 0.4.0 | 1 | 0.42.0 | 22 |
+| 0.4.0 | 2 | 0.43.0 | 23 |
+| 0.4.0 | 3 | 0.44.0 | 24 |
 | 0.4.0 | | none | 17 (it changes no contract) |
 
 **Migrations of the system database.** Each phase adds the files named; its exclusion rules are a function and a trigger of their own.

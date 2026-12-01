@@ -1016,3 +1016,7 @@ func (m *Manager) SetServiceStopCheck(f func() bool) { m.serviceStopCheck = f }
 func (m *Manager) serviceAskedStop() bool {
 	return m.serviceStopping.Load() || (m.serviceStopCheck != nil && m.serviceStopCheck())
 }
+
+// ServiceStopping says that the service of this server was asked to stop (this process, or the orderly stop of the service, which leaves a mark): an instance
+// is not started then, and a preload change leaves the instances of this server alone.
+func (m *Manager) ServiceStopping() bool { return m.serviceAskedStop() }

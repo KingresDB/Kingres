@@ -34,6 +34,8 @@ var extensionSpecs = []Spec{
 	{Name: "database feature-set", Short: "which features of KingresDB a database uses and which are locked by an extension", Op: "getDatabaseFeatureSet", Args: []ArgSpec{dbArg}, Items: "features",
 		Cols: []Col{{Head: "feature", Path: "feature"}, {Head: "state", Path: "state"}, {Head: "known", Path: "known"}, {Head: "in use", Path: "inUseCount"}, {Head: "lock", Path: "lockReason"}}},
 	{Name: "preload show", Short: "the preload list of the cluster: the fixed libraries, the extra ones and what every server has", Op: "getPreloadLibraries"},
+	{Name: "preload servers", Short: "the preload list of every server and how many of its instances are not as the list is (an instance that runs another list or is being copied); `preload show` has the instances of each server", Op: "getPreloadLibraries", Items: "servers",
+		Cols: []Col{{Head: "server", Path: "serverId"}, {Head: "differs", Path: "differs"}, {Head: "pending restart", Path: "pendingRestart"}, {Head: "instances", Path: "instances", Fmt: "count"}, {Head: "running", Path: "running"}}},
 	{Name: "preload plan", Short: "the order of the restarts that a new list of extra libraries would need (changes nothing)", Op: "planPreloadLibraries",
 		Flags: []FlagSpec{preloadLibs("the complete list of extra libraries (comma separated; an empty value is none)")}},
 	{Name: "preload check", Short: "check on every server that the libraries of a list can be loaded (starts a task, changes nothing)", Op: "checkPreloadLibraries", Async: true,

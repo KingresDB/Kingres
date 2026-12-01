@@ -140,6 +140,7 @@ var specs = []Spec{
 		Flags: []FlagSpec{qs("state", "state", "pending, running, paused, failed or done"), qs("kind", "kind", "task kind, for example database.create")}},
 	{Name: "task show", Short: "one task with its progress and error", Op: "getTask", Args: []ArgSpec{taskArg}, Cols: taskCols},
 	{Name: "task cancel", Short: "ask a task to stop", Op: "cancelTask", Args: []ArgSpec{taskArg}, Cols: taskCols},
+	{Name: "task resume", Short: "resume a paused change of the preload list (it goes on from the step where it paused)", Op: "resumeTask", Args: []ArgSpec{taskArg}, Cols: taskCols},
 
 	// Alerts and audit.
 	{Name: "alert list", Short: "alerts of the cluster", Op: "listAlerts", Paged: true,

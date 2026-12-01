@@ -65,6 +65,10 @@ type preloadProgress struct {
 	// RollingBack is set when the rollback started; RolledBack are the instances restarted again with the old list.
 	RollingBack bool  `json:"rollingBack"`
 	RolledBack  []int `json:"rolledBack"`
+	// ReadBack are the instances (server/port) that the read back of the task restarted: it restarts one only once.
+	ReadBack []string `json:"readBack,omitempty"`
+	// WaitSince is when the read back of the task began to wait for the copy of a standby (empty: it does not wait); the wait is bounded from this moment, not by a timer of a run.
+	WaitSince string `json:"waitSince,omitempty"`
 }
 
 func (p preloadProgress) restarted(id int) bool  { return containsInt(p.Restarted, id) }
@@ -289,9 +293,31 @@ func (o *Ops) GetPreloadLibraries(ctx context.Context) (api.PreloadLibraries, er
 	out.Effective = eff
 	g := o.gather(ctx, "postgres", nil)
 	out.Partial, out.MissingServers = len(g.missing) > 0, g.missing
+	var names []string
+	states := map[string]extServerState{}
+	for _, s := range g.reachable() {
+		names = append(names, s.Server)
+		states[s.Server] = s
+	}
+	view := o.preloadCluster(ctx, names, states)
 	for _, s := range g.reachable() {
 		ps := api.PreloadServerState{ServerID: s.Server, Running: nzs(s.Preload), Configured: nzs(s.PreloadConfigured), PendingRestart: s.PreloadPending}
 		ps.Differs = len(s.PreloadConfigured) > 0 && !equalLists(s.PreloadConfigured, eff)
+		var mine []preloadInst
+		for _, in := range view.Instances {
+			if in.Server != s.Server {
+				continue
+			}
+			mine = append(mine, in)
+			// The server differs when ANY of its instances has or runs another list: the page showed "no difference" while a standby ran the old list.
+			if instanceDiffers(in, eff) {
+				ps.Differs = true
+			}
+			if in.pending() {
+				ps.PendingRestart = true
+			}
+		}
+		ps.Instances = instanceStates(mine, eff)
 		out.Servers = append(out.Servers, ps)
 	}
 	return out, nil
@@ -363,12 +389,7 @@ func (b managerBackend) ExtensionFile(rel string) (string, error) {
 func (b managerBackend) SetExtraPreload(l []string) error { return b.m.SetExtraPreload(l) }
 func (b managerBackend) ExtraPreload() ([]string, error)  { return b.m.ExtraPreload() }
 func (b managerBackend) Refresh(ctx context.Context) error {
-	for _, id := range b.m.IDs() {
-		if _, err := b.m.EnsureConfig(id); err != nil {
-			return fmt.Errorf("instance %d: %w", id, err)
-		}
-	}
-	return nil
+	return b.m.EnsureAllConfigs()
 }
 func (b managerBackend) Restart(ctx context.Context, id int) (err error) {
 	if extra, _ := b.m.ExtraPreload(); len(extra) > 0 && b.o.Fault.PreloadRestartKilled(id) {
@@ -590,6 +611,13 @@ func (o *Ops) restartLocal(ctx context.Context, node, port int) error {
 }
 
 func (o *Ops) preloadWriteLocal(ctx context.Context, extra []string) error {
+	if d := o.Fault.PreloadWriteDelay(); d > 0 {
+		// Tests only (fault-dir): the write begins late, so that a standby can be copied meanwhile.
+		select {
+		case <-time.After(d):
+		case <-ctx.Done():
+		}
+	}
 	b, err := o.preloadLocal()
 	if err != nil {
 		return err
@@ -658,13 +686,27 @@ func (o *Ops) preloadDefinitions() []task.Definition {
 				return nil, err
 			}
 			var steps []task.Step
-			for _, s := range p.Servers {
+			for i, s := range p.Servers {
+				first := i == 0
 				steps = append(steps, task.Step{Name: fmt.Sprintf(stepPreloadCheck, s), Interruptible: true, Run: func(ctx context.Context, env *task.Env) error {
+					if first {
+						// before anything is written or restarted: a server of an earlier version cannot be read back (rolling upgrade)
+						if err := o.refuseUnsupportedPeers(ctx, p.Servers); err != nil {
+							return err
+						}
+					}
 					return o.stepPreloadCheck(ctx, env, s)
 				}})
 			}
-			for _, s := range p.Servers {
+			for i, s := range p.Servers {
+				first := i == 0
 				steps = append(steps, task.Step{Name: fmt.Sprintf(stepPreloadWrite, s), Interruptible: true, Run: func(ctx context.Context, env *task.Env) error {
+					if first {
+						// asked again just before the first write: a server that was unreachable at the request and at the first step may be back, and old
+						if err := o.refuseUnsupportedPeers(ctx, p.Servers); err != nil {
+							return err
+						}
+					}
 					return o.stepPreloadWrite(ctx, env, s)
 				}})
 			}
@@ -822,6 +864,10 @@ func (o *Ops) stepPreloadRestart(ctx context.Context, env *task.Env, idx int, st
 	if err := o.pauseForHazard(ctx); err != nil {
 		return err
 	}
+	// An instance that an operator stopped on purpose, or whose server's service is being stopped, is not started by the task: it pauses and names it.
+	if in, held := o.heldStep(ctx, st); held {
+		return task.Pause(heldText(in) + ". The list is written and recorded everywhere. Start the instance (or let the service start) and resume the task, or leave it stopped and cancel the task.")
+	}
 	if err := o.checkInstanceRole(ctx, st); err != nil {
 		return o.rollbackRestart(ctx, env, p, idx, st, prog, err)
 	}
@@ -942,7 +988,7 @@ func (o *Ops) rollbackRestart(ctx context.Context, env *task.Env, p preloadParam
 		}
 		set = append(set, extregistry.Instance{Server: x.Server, ID: x.Instance, Role: role, Group: x.Group, Port: x.Port})
 	}
-	var notBack []string
+	var notBack, notStarted []string
 	for _, in := range extregistry.RestartOrder(opposite, set) {
 		if prog.rolledBack(in.ID) {
 			continue
@@ -956,6 +1002,20 @@ func (o *Ops) rollbackRestart(ctx context.Context, env *task.Env, p preloadParam
 			return perr
 		}
 		x := preloadStep{Server: in.Server, Instance: in.ID, Role: in.Role, Group: in.Group, Port: in.Port}
+		// An instance that an operator stopped on purpose, or on a server whose service is being stopped, is not started by the rollback either: the old list is
+		// written for it as for the others (it starts with it when it is started), and the error names it.
+		if h, held := o.heldStep(rctx, x); held {
+			why := "stopped by the operator"
+			if h.Held == "service" {
+				why = "service stopping"
+			}
+			notStarted = append(notStarted, fmt.Sprintf("instance %d on server %s (not restarted: %s; it starts with the previous list when it is started)", in.ID, in.Server, why))
+			prog.RolledBack = append(prog.RolledBack, in.ID)
+			if e := store.SetProgress(rctx, prog); e != nil {
+				rbErr = append(rbErr, "progress: "+e.Error())
+			}
+			continue
+		}
 		if e := o.restartStepCovered(rctx, env, x, false); e != nil {
 			if isServiceStopping(e) {
 				return fmt.Errorf("%w: %s", task.ErrLeaseLost, e.Error()) // nothing is started behind the stop of the service; the next run goes on
@@ -972,36 +1032,13 @@ func (o *Ops) rollbackRestart(ctx context.Context, env *task.Env, p preloadParam
 	if len(notBack) > 0 {
 		msg += ", but they did not all come back with it: " + strings.Join(notBack, ", ") + ": start them by hand"
 	}
+	if len(notStarted) > 0 {
+		msg += "; " + strings.Join(notStarted, ", ")
+	}
 	if len(rbErr) > 0 {
 		msg += "; the rollback itself failed on: " + strings.Join(rbErr, ", ")
 	}
 	return &extError{code: problem.PreloadRolledBack, msg: msg}
-}
-
-// stepPreloadRead reads every server back: the configured list is the effective one, and after the restarts the running one too.
-func (o *Ops) stepPreloadRead(ctx context.Context, env *task.Env) error {
-	p, err := inputOf[preloadParams](env.Task)
-	if err != nil {
-		return err
-	}
-	rd := o.extReaderOrDefault()
-	var bad []string
-	for _, s := range p.Servers {
-		st, err := rd.ServerState(ctx, s, "postgres", nil)
-		if err != nil {
-			bad = append(bad, s+" cannot be read")
-			continue
-		}
-		if len(st.PreloadConfigured) > 0 && !equalLists(st.PreloadConfigured, p.Effective) {
-			bad = append(bad, fmt.Sprintf("%s has the list %s", s, strings.Join(st.PreloadConfigured, ",")))
-		} else if p.Restart && !equalLists(st.Preload, p.Effective) {
-			bad = append(bad, fmt.Sprintf("%s runs the list %s", s, strings.Join(st.Preload, ",")))
-		}
-	}
-	if len(bad) > 0 {
-		return extErr(problem.ServerRequirementMissing, "the servers do not have one preload list: %s", strings.Join(bad, "; "))
-	}
-	return nil
 }
 
 // ---------------------------------------------------------------- the requests
@@ -1052,6 +1089,14 @@ func (o *Ops) PreparePreloadUpdate(ctx context.Context, actor string, req api.Pr
 	p, err := o.preloadPrepare(ctx, actor, req.Libraries)
 	if err != nil {
 		return nil, err
+	}
+	// A standby that is being copied meets the list half way: the change waits until it streams (the read back of the task is for a copy that begins later).
+	if err := o.refuseWhileCopying(ctx); err != nil {
+		return nil, err
+	}
+	// A server of an earlier version cannot be read back (rolling upgrade): refused before anything is written or restarted, and asked again at the first step.
+	if err := o.refuseUnsupportedPeers(ctx, o.preloadServers(ctx)); err != nil {
+		return nil, asProblem(err)
 	}
 	dir, added, removed, err := extregistry.PreloadDirection(p.Previous, p.Extra)
 	if err != nil {

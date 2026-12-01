@@ -328,6 +328,7 @@ type extCluster struct {
 	log      []string
 	ids      []string
 	engine   *task.Engine
+	clk      *testClock
 }
 
 type extFanout struct {
@@ -401,6 +402,7 @@ func newExtCluster(t *testing.T, ids ...string) *extCluster {
 	}
 	c.ops[ids[0]].SetEngine(e)
 	c.engine = e
+	c.clk = clk
 	return c
 }
 

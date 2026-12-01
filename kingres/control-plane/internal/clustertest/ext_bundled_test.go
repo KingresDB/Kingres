@@ -36,6 +36,7 @@ func TestBundledExtensionsWithTheRealFiles(t *testing.T) {
 		leader.WaitTaskDone(clustertest.TaskID(body), 4*time.Minute)
 	})
 	leader := c.Leader()
+	waitStandbys(t, c, 1) // a change of the preload list is refused (409) while a standby is being copied
 	everywhere := func(name string) string {
 		var got []string
 		for _, n := range c.Nodes {

@@ -646,6 +646,8 @@ export const endpoints = {
   listTasks: (q: Page & { state?: TaskState; kind?: TaskKind } = {}) =>
     j(api.GET('/tasks', { params: { query: q } })),
   getTask: (taskId: number) => j(api.GET('/tasks/{taskId}', { params: { path: { taskId } } })),
+  resumeTask: (taskId: number) =>
+    j(api.POST('/tasks/{taskId}/resume', { params: { path: { taskId } } })),
   cancelTask: (taskId: number) =>
     j(api.POST('/tasks/{taskId}/cancel', { params: { path: { taskId } } })),
 
