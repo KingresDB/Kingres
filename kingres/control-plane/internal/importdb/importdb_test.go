@@ -120,3 +120,86 @@ func TestListAllNamesThePrivateDatabases(t *testing.T) {
 		t.Fatalf("names = %v", names)
 	}
 }
+
+// The four private prefixes: each has its own marker, a database is private under its own marker only, and a name of a client never starts with one of them.
+func TestFourPrefixesEachWithItsOwnMarker(t *testing.T) {
+	want := map[string]string{
+		Prefix:         "kingres-import:",
+		ClonePrefix:    "kingres-clone:",
+		SnapshotPrefix: "kingres-snap:",
+		TransferPrefix: "kingres-transfer:",
+	}
+	if got := Prefixes(); len(got) != 4 {
+		t.Fatalf("Prefixes() = %v", got)
+	}
+	for _, p := range Prefixes() {
+		name := p + "31_a8ad1b646370"
+		if m := Marker(name); m != want[p]+"31_a8ad1b646370" {
+			t.Errorf("Marker(%q) = %q", name, m)
+		}
+		if !HasPrefix(name) || !IsPrivate(name, Marker(name), true) {
+			t.Errorf("%q is a private database under its own marker and the service role", name)
+		}
+		// not owned by the service role, the empty comment, and the marker of another kind are all refused
+		if IsPrivate(name, Marker(name), false) || IsPrivate(name, "", true) {
+			t.Errorf("%q is private without its owner or its marker", name)
+		}
+		for _, other := range Prefixes() {
+			if other != p && IsPrivate(name, Marker(other+"31_a8ad1b646370"), true) {
+				t.Errorf("%q is private under the marker of %q", name, other)
+			}
+		}
+	}
+	for _, n := range []string{"kingres_clone", "kingres_snap", "kingres_transfer", "kingres_import", "kingres_system", "shop", "kingres_clones_1", "snap_kingres_1"} {
+		if HasPrefix(n) || IsPrivate(n, Marker(n), true) {
+			t.Errorf("%q must not be private", n)
+		}
+	}
+	// the names that earlier versions made keep their marker
+	if Marker(priv) != "kingres-import:15_a8ad1b646370" {
+		t.Errorf("the marker of an import changed: %q", Marker(priv))
+	}
+}
+
+// List leaves out the private database of every kind, and only the ones that the service role made and marked.
+func TestListLeavesOutEveryKindOfPrivateDatabase(t *testing.T) {
+	if !pgtest.Available() {
+		t.Skip("KINGRES_PG_BIN is not set; skipping the PostgreSQL integration test")
+	}
+	in := pgtest.Start(t, nil)
+	c := in.Connect(t, "postgres")
+	ctx := context.Background()
+	qs := []string{"create role tenant login createdb", "create database shop"}
+	var private, ordinary []string
+	for i, p := range Prefixes() {
+		good := p + "4" + string(rune('0'+i)) + "_0123456789ab"
+		forged := p + "5" + string(rune('0'+i)) + "_0123456789ab"
+		unmarked := p + "6" + string(rune('0'+i)) + "_0123456789ab"
+		qs = append(qs,
+			"create database "+good, "comment on database "+good+" is '"+Marker(good)+"'",
+			"create database "+forged+" owner tenant", "comment on database "+forged+" is '"+Marker(forged)+"'",
+			"create database "+unmarked)
+		private = append(private, good)
+		ordinary = append(ordinary, forged, unmarked)
+	}
+	for _, q := range qs {
+		if _, err := c.Exec(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	names, got, err := ListAll(ctx, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sort.Strings(got)
+	sort.Strings(private)
+	if !reflect.DeepEqual(got, private) {
+		t.Fatalf("private = %v, want %v", got, private)
+	}
+	sort.Strings(names)
+	want := append([]string{"postgres", "shop"}, ordinary...)
+	sort.Strings(want)
+	if !reflect.DeepEqual(names, want) {
+		t.Fatalf("names = %v, want %v", names, want)
+	}
+}

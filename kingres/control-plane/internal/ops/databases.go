@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extguard"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/importdb"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlx"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
@@ -186,8 +188,8 @@ func dbExists(ctx context.Context, x execer, name string) (bool, error) {
 // input; nothing is created yet.
 func (o *Ops) PrepareCreateDatabase(ctx context.Context, actor string, req api.DatabaseCreateRequest) (any, error) {
 	var errs []problem.FieldError
-	if !dbNameRE.MatchString(req.Name) || protectedDB[req.Name] {
-		errs = append(errs, field("/name", "must match ^[a-z_][a-z0-9_]{0,62}$ and not be a system database", "pattern"))
+	if !dbNameRE.MatchString(req.Name) || protectedDB[req.Name] || importdb.HasPrefix(req.Name) {
+		errs = append(errs, field("/name", "must match ^[a-z_][a-z0-9_]{0,62}$, not be a system database and not start with "+strings.Join(importdb.Prefixes(), ", "), "pattern"))
 	}
 	servers := o.others(ctx)
 	p := createParams{Name: req.Name, Owner: actor, Servers: ids(servers), Encoding: "UTF8", ConnectionLimit: -1, BucketCount: 128,

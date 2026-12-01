@@ -21,6 +21,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/archive"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extguard"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fence"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/importdb"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlx"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
@@ -812,7 +813,7 @@ func (o *Ops) stepIMVerify(ctx context.Context, env *task.Env) error {
 // importRenameLocal gives the private database of this server its final name (a database at that name that carries the marker of the task is its own earlier rename). The importing role becomes the owner only in the Open step.
 func (o *Ops) importRenameLocal(ctx context.Context, op importRenameOp) error {
 	if op.Finish || op.Open {
-		if !dbNameRE.MatchString(op.From) || protectedDB[op.From] || strings.HasPrefix(op.From, privatePrefix) || !strings.HasPrefix(op.To, privatePrefix) {
+		if !dbNameRE.MatchString(op.From) || protectedDB[op.From] || importdb.HasPrefix(op.From) || !importdb.HasPrefix(op.To) {
 			return errors.New("this rename is not allowed")
 		}
 		if op.Open {
@@ -825,14 +826,14 @@ func (o *Ops) importRenameLocal(ctx context.Context, op importRenameOp) error {
 	}
 	if op.Back {
 		// The marker of the task is the proof that the database at the final name is the one that this task renamed: without it nothing is touched.
-		if !strings.HasPrefix(op.To, privatePrefix) || !dbNameRE.MatchString(op.To) || !dbNameRE.MatchString(op.From) || protectedDB[op.From] || strings.HasPrefix(op.From, privatePrefix) ||
+		if !importdb.HasPrefix(op.To) || !dbNameRE.MatchString(op.To) || !dbNameRE.MatchString(op.From) || protectedDB[op.From] || importdb.HasPrefix(op.From) ||
 			op.Marker == "" || op.Marker != importMarker(op.To) {
 			return errors.New("this rename is not allowed")
 		}
 		_, err := o.renameBack(ctx, op.From, op.To, op.Marker)
 		return err
 	}
-	if !strings.HasPrefix(op.From, privatePrefix) || !dbNameRE.MatchString(op.From) || !dbNameRE.MatchString(op.To) || protectedDB[op.To] || strings.HasPrefix(op.To, privatePrefix) {
+	if !importdb.HasPrefix(op.From) || !dbNameRE.MatchString(op.From) || !dbNameRE.MatchString(op.To) || protectedDB[op.To] || importdb.HasPrefix(op.To) {
 		return errors.New("this rename is not allowed")
 	}
 	from, err := sqlx.NewIdent(op.From)
@@ -1604,7 +1605,7 @@ func (o *Ops) withdrawEverywhere(ctx context.Context, p dbImportParams, priv str
 // database is owned by the service role (a database that a role made with a guessed name is not) and it carries the marker of the task. A database that is not
 // there is not an error.
 func (o *Ops) importDropLocal(ctx context.Context, name string) error {
-	if !strings.HasPrefix(name, privatePrefix) || !dbNameRE.MatchString(name) || protectedDB[name] {
+	if !importdb.HasPrefix(name) || !dbNameRE.MatchString(name) || protectedDB[name] {
 		return errors.New("this database cannot be dropped")
 	}
 	c, err := o.Service.ServiceConn(ctx, "postgres")

@@ -14,6 +14,7 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/archive"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/importdb"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/transfer"
@@ -236,6 +237,49 @@ func TestPrivateNameIsTheTasksOwn(t *testing.T) {
 	for _, n := range []string{"shop", "_x", "a1_b2", strings.Repeat("a", 63)} {
 		if !usableImportName(n) {
 			t.Errorf("%q is not usable as a final name", n)
+		}
+	}
+}
+
+// The four private prefixes are reserved for the tasks: a name that a client gives (the final name of an import, the name of a new database) never starts with one,
+// and the rename and the drop of the shared helpers know them all.
+func TestEveryPrivatePrefixIsReservedAndTheSharedHelpersKnowThem(t *testing.T) {
+	for _, p := range importdb.Prefixes() {
+		if usableImportName(p + "7") {
+			t.Errorf("%q is usable as the final name of an import", p+"7")
+		}
+		if !dbNameRE.MatchString(p + "7_0123456789ab") {
+			t.Errorf("the private name %q is not a valid database name", p+"7_0123456789ab")
+		}
+	}
+	o := &Ops{}
+	ctx := context.Background()
+	// Neither side of a rename between two private names, nor a private name as the final name, nor a foreign name as the private one, passes the guard.
+	for _, op := range []importRenameOp{
+		{From: "kingres_clone_1", To: "kingres_snap_2", Owner: "a"}, {From: "kingres_snap_1", To: "kingres_transfer_2", Owner: "a"},
+		{From: "shop", To: "kingres_clone_1", Owner: "a"}, {From: "kingres_transfer_1", To: "postgres", Owner: "a"},
+		{From: "shop", To: "other", Owner: "a", Back: true}, {From: "kingres_clone_1", To: "kingres_snap_2", Back: true},
+		{From: "kingres_clone_1", To: "kingres_snap_2", Finish: true}, {From: "kingres_clone_1", To: "kingres_snap_2", Open: true},
+	} {
+		if err := o.importRenameLocal(ctx, op); err == nil || !strings.Contains(err.Error(), "not allowed") {
+			t.Errorf("%+v: %v", op, err)
+		}
+	}
+	for _, n := range []string{"shop", "postgres", "kingres_system", "kingres_clone", "kingres_snap"} {
+		if err := o.importDropLocal(ctx, n); err == nil || !strings.Contains(err.Error(), "cannot be dropped") {
+			t.Errorf("drop of %q: %v", n, err)
+		}
+	}
+}
+
+// A new database cannot be given a private name either (createDatabase).
+func TestCreateDatabaseRefusesEveryPrivatePrefix(t *testing.T) {
+	o := &Ops{}
+	for _, p := range importdb.Prefixes() {
+		_, err := o.PrepareCreateDatabase(context.Background(), "alice", api.DatabaseCreateRequest{Name: p + "9"})
+		var pr *problem.Problem
+		if !errors.As(err, &pr) || pr.Code != problem.ValidationFailed || len(pr.Errors) == 0 || pr.Errors[0].Field != "/name" {
+			t.Errorf("%q: %v", p+"9", err)
 		}
 	}
 }
