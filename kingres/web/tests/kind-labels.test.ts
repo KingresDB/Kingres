@@ -27,8 +27,8 @@ describe('labels', () => {
     // 0.15.0 added rebalanceFailed: 40; 0.17.0 added partitionsAheadLow and partitionPolicyFailed: 42; 0.19.0 and 0.24.0 added transferStagingLow and extensionSchemaUntrusted: 44; 0.30.0 added extensionSkipped: 45.
     // 0.35.0 added extensionDiffers, extensionUnmanaged and preloadDiffers: 48.
     // 0.36.0 added ledgerPublicationAltered and ledgerPublicationUnreadable: 50.
-    // 0.42.0 added archiveBehind, archiveBehindCritical, archiveFailing, archiveWalDiskLow, archiveStuck, summarizerBehind, summarizerBehindCritical, summarizerOnStandby, summarizerStopped, archiveAbandoned and backupRestartPending: 61; restorePointFailing: 62; keySheetUnchecked: 63.
-    expect(Object.keys(ALERT_KIND_LABEL)).toHaveLength(63)
+    // 0.42.0 added archiveBehind, archiveBehindCritical, archiveFailing, archiveWalDiskLow, archiveStuck, summarizerBehind, summarizerBehindCritical, summarizerOnStandby, summarizerStopped, archiveAbandoned and backupRestartPending: 61; restorePointFailing: 62; keySheetUnchecked: 63; backupOverdue, repositoryFull, restoreNeedsAttention, restoreRunning and noVerifiedBackup: 68.
+    expect(Object.keys(ALERT_KIND_LABEL)).toHaveLength(68)
     // 18 in 0.4.0, plus the two certificate kinds (0.5.0), standby.reconcile (0.7.0), config.apply and config.restart (0.8.0).
     // 0.11.0 added eight: ledger.key.create, .rotate, .retire, .revoke, .distribute, ledger.bundle.create, ledger.epoch.start
     // and ledger.upgrade: 31.

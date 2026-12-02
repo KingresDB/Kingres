@@ -159,6 +159,7 @@ func (s *Service) StartRun(ctx context.Context, req RunRequest, actor string) (t
 		return task.Task{}, &ValidationError{"groups", "the cluster has no group with an active primary"}
 	}
 	var controlOn bool
+	var parallel int
 	var repoID int64
 	err = s.Sys(ctx, func(c *pgx.Conn) error {
 		if err := s.enabled(ctx, c); err != nil {
@@ -180,7 +181,12 @@ func (s *Service) StartRun(ctx context.Context, req RunRequest, actor string) (t
 		if err != nil {
 			return err
 		}
+		if chosen.IsFull(st.Repository.FullPercentFree) {
+			pct, _ := chosen.FreePercent()
+			return fmt.Errorf("%w: %q has %.1f percent free and repository.fullPercentFree is %d: free room or retire backups, then try again", ErrRepositoryFull, chosen.Name, pct, st.Repository.FullPercentFree)
+		}
 		controlOn = st.Backup.ControlFilesEnabled
+		parallel = st.Backup.MaxParallelGroups
 		return nil
 	})
 	if err != nil {
@@ -190,7 +196,7 @@ func (s *Service) StartRun(ctx context.Context, req RunRequest, actor string) (t
 	if trigger == "" {
 		trigger = "manual"
 	}
-	in := jobs.RunInput{RepositoryID: repoID, Kind: req.Kind, Groups: groups, FallbackToFull: req.FallbackToFull, Trigger: trigger, ScheduleID: req.ScheduleID}
+	in := jobs.RunInput{RepositoryID: repoID, Kind: req.Kind, Groups: groups, FallbackToFull: req.FallbackToFull, Trigger: trigger, ScheduleID: req.ScheduleID, Parallel: parallel}
 	if controlOn {
 		servers, err := s.Topology.Servers(ctx)
 		if err != nil {

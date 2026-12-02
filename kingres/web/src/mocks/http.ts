@@ -165,6 +165,8 @@ const STATUS: Record<ProblemCode, number> = {
   credentials_missing: 409,
   key_check_failed: 422,
   key_sheet_unchecked: 409,
+  repository_full: 409,
+  engine_major_mismatch: 409,
   data_transfer_disabled: 403,
   insecure_transport: 403,
   transfer_quota_exceeded: 409,

@@ -117,6 +117,11 @@ func (s *Service) plan(ctx context.Context, c *pgx.Conn, req restoreplan.Request
 	if err != nil {
 		return restoreplan.Plan{}, zero, err
 	}
+	// the major of the servers: the system database is on one of them, and a cluster runs one major
+	var major int
+	if err := c.QueryRow(ctx, `SELECT current_setting('server_version_num')::int / 10000`).Scan(&major); err == nil {
+		in.EngineMajor = major
+	}
 	in.ReservePercent = st.Restore.ScratchReservePercent
 	in.ReplayMBps = float64(st.Restore.AssumedReplayMegabytesPerSecond)
 	in.ReadMBps = readRate(chosen.LastProbe)

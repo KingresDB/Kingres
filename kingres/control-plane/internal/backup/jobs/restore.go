@@ -124,9 +124,9 @@ func (t *Tasks) restoreObjectStep(ctx context.Context, env *task.Env) error {
 	case restoreplan.KindTable:
 		fs, ft, _ := restoreplan.SplitName(in.Plan.Request.Table)
 		ts, tt, _ := restoreplan.SplitName(in.Plan.Request.NewName)
-		rep, err = t.Restorer.RestoreTable(ctx, lin, ref, target, in.Plan.Request.Database, tablerestore.Object{Schema: fs, Table: ft}, tablerestore.Object{Schema: ts, Table: tt}, dst, in.Plan.Request.Database)
+		rep, err = t.Restorer.RestoreTable(t.withLimits(ctx), lin, ref, target, in.Plan.Request.Database, tablerestore.Object{Schema: fs, Table: ft}, tablerestore.Object{Schema: ts, Table: tt}, dst, in.Plan.Request.Database)
 	case restoreplan.KindDatabase:
-		rep, err = t.Restorer.RestoreDatabase(ctx, lin, ref, target, in.Plan.Request.Database, in.Plan.Request.NewName, dst)
+		rep, err = t.Restorer.RestoreDatabase(t.withLimits(ctx), lin, ref, target, in.Plan.Request.Database, in.Plan.Request.NewName, dst)
 	default:
 		return fail("bad_input", "the kind %q is not a restore of a table or a database", in.Plan.Kind)
 	}

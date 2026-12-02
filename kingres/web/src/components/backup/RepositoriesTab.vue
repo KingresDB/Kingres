@@ -14,6 +14,7 @@ import TaskActionDialog from '@/components/TaskActionDialog.vue'
 import CreateRepositoryDialog from './CreateRepositoryDialog.vue'
 import RepositoryKeysDialog from './RepositoryKeysDialog.vue'
 import CheckKeyDialog from './CheckKeyDialog.vue'
+import RetentionDialog from './RetentionDialog.vue'
 import { endpoints } from '@/api/endpoints'
 import { keys, useBackupRepositories } from '@/api/queries'
 import type { components } from '@/api/schema'
@@ -26,6 +27,7 @@ const adding = ref(false)
 const settingKeys = ref<Repo | null>(null)
 const checkingKey = ref<Repo | null>(null)
 const probing = ref<Repo | null>(null)
+const editingRetention = ref<Repo | null>(null)
 const expiring = ref<Repo | null>(null)
 const plan = ref<{ repo: Repo; plan?: Plan; error?: unknown } | null>(null)
 
@@ -168,6 +170,9 @@ function failedStep(r: Repo): string {
                   >Check the key</GateButton
                 >
                 <GateButton op="probeBackupRepository" small @click="probing = r">Probe</GateButton>
+                <GateButton op="setBackupRetention" small @click="editingRetention = r"
+                  >Retention policy</GateButton
+                >
                 <GateButton op="expireBackups" small @click="showPlan(r)"
                   >Retention plan</GateButton
                 >
@@ -194,6 +199,11 @@ function failedStep(r: Repo): string {
       @close="settingKeys = null"
     />
     <CheckKeyDialog v-if="checkingKey" :repository="checkingKey" @close="checkingKey = null" />
+    <RetentionDialog
+      v-if="editingRetention"
+      :repository="editingRetention"
+      @close="editingRetention = null"
+    />
     <TaskActionDialog
       v-if="probing"
       title="Probe the repository"

@@ -14,10 +14,53 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/engine"
 )
+
+// scratchGate counts the scratch instances of this process: restore.scratchPerServer of them run at once, the others wait (design 12, "one scratch instance at a time per
+// server, by default"). The count is per process because the tasks that start a scratch instance run in this process.
+var scratchGate = struct {
+	mu     sync.Mutex
+	active int
+	wake   chan struct{}
+}{wake: make(chan struct{})}
+
+// acquireScratch waits until fewer than max scratch instances run and counts one more; the function it returns gives the place back (once).
+func acquireScratch(ctx context.Context, max int) (func(), error) {
+	if max < 1 {
+		max = 1
+	}
+	for {
+		scratchGate.mu.Lock()
+		if scratchGate.active < max {
+			scratchGate.active++
+			scratchGate.mu.Unlock()
+			var once sync.Once
+			return func() {
+				once.Do(func() {
+					scratchGate.mu.Lock()
+					scratchGate.active--
+					w := scratchGate.wake
+					scratchGate.wake = make(chan struct{})
+					scratchGate.mu.Unlock()
+					close(w)
+				})
+			}, nil
+		}
+		w := scratchGate.wake
+		scratchGate.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-w:
+		}
+	}
+}
 
 // A scratch instance (design 15.3) is a restored directory started as a paused hot standby: read-only by the instance itself, never promoted, with its own
 // configuration, on a unix socket that only the service user can open (peer, mapped to the role kingresd of the restored data) and a loopback port that rejects everyone.
@@ -32,6 +75,8 @@ type Scratch struct {
 	Dir, SocketDir string
 	Port           int
 	bin            string
+	// release gives the place of the instance back to the gate (see acquireScratch).
+	release func()
 }
 
 // freeLoopbackPort picks a port that is free now; the start is retried when another process takes it before the bind.
@@ -50,6 +95,20 @@ func (e *Engine) StartScratch(ctx context.Context, dir, bin string) (*Scratch, e
 	if !plainDir.MatchString(dir) {
 		return nil, fmt.Errorf("the scratch directory %q is not a plain absolute path", dir)
 	}
+	release, err := acquireScratch(ctx, engine.LimitsOf(ctx).ScratchPerServer)
+	if err != nil {
+		return nil, err
+	}
+	sc, err := e.startScratch(ctx, dir, bin)
+	if err != nil {
+		release()
+		return nil, err
+	}
+	sc.release = release
+	return sc, nil
+}
+
+func (e *Engine) startScratch(ctx context.Context, dir, bin string) (*Scratch, error) {
 	sock := filepath.Join(dir, "s")
 	if len(sock) > maxSocketPath {
 		return nil, fmt.Errorf("the scratch directory is too deep for a unix socket (%d bytes, at most %d): choose a shorter scratch root", len(sock), maxSocketPath)
@@ -139,6 +198,9 @@ func (s *Scratch) WaitPaused(ctx context.Context, timeout time.Duration) error {
 
 // Stop stops the instance at once (a scratch has nothing to keep) and is safe to call when it is not running.
 func (s *Scratch) Stop(ctx context.Context) error {
+	if s.release != nil {
+		defer s.release()
+	}
 	cmd := exec.CommandContext(context.WithoutCancel(ctx), filepath.Join(s.bin, "pg_ctl"), "-D", s.Dir, "-m", "immediate", "-w", "-t", "60", "stop") //nolint:gosec // the programs of the PostgreSQL install
 	out, err := cmd.CombinedOutput()
 	if err != nil && !strings.Contains(string(out), "does not exist") && !strings.Contains(string(out), "not running") {

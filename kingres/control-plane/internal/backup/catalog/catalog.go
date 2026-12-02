@@ -132,6 +132,38 @@ type Repository struct {
 	KeySheetCheckedAt *time.Time
 }
 
+// DirectoryPath is the directory of a repository of the kind directory ("" for any other kind).
+func (r Repository) DirectoryPath() string {
+	if r.Kind != "directory" {
+		return ""
+	}
+	var cfg struct {
+		Directory string `json:"directory"`
+	}
+	_ = json.Unmarshal(r.Config, &cfg)
+	return cfg.Directory
+}
+
+// FreePercentOf reads how much of the file system of a directory is free; the tests replace it.
+var FreePercentOf = repo.FreePercent
+
+// FreePercent is how much of the file system of a directory repository is free, in percent. known is false for a repository whose room cannot be read from here (a bucket,
+// or a file system that cannot be read): such a repository is never full.
+func (r Repository) FreePercent() (pct float64, known bool) {
+	dir := r.DirectoryPath()
+	if dir == "" {
+		return 0, false
+	}
+	p, err := FreePercentOf(dir)
+	return p, err == nil
+}
+
+// IsFull says whether the repository has less than fullPercentFree percent free (repository.fullPercentFree, design 11.3).
+func (r Repository) IsFull(fullPercentFree int) bool {
+	pct, known := r.FreePercent()
+	return known && pct < float64(fullPercentFree)
+}
+
 const repoCols = `id, name, kind, config, cred_generation, encryption, identity, state, state_detail, last_probe_at, last_probe, cluster_default,
 	cred_salt, cred_fingerprint, cred_changed_by, cred_changed_at, cred_servers, key_sheet_checked_at`
 

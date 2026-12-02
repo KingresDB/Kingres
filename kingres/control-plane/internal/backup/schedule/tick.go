@@ -80,7 +80,7 @@ func (t *Ticker) Once(ctx context.Context) ([]Outcome, error) {
 	var all []catalog.Schedule
 	var repos []catalog.Repository
 	var on, paused bool
-	var sheetDays int
+	var sheetDays, fullPercent, verifyDays int
 	err := t.Sys(ctx, func(c *pgx.Conn) error {
 		var err error
 		if on, err = catalog.Enabled(ctx, c); err != nil {
@@ -90,7 +90,7 @@ func (t *Ticker) Once(ctx context.Context) ([]Outcome, error) {
 			return err
 		}
 		if st, err := catalog.LoadSettings(ctx, c); err == nil {
-			sheetDays = st.Alerts.KeySheetDays
+			sheetDays, fullPercent, verifyDays = st.Alerts.KeySheetDays, st.Repository.FullPercentFree, st.Alerts.NoVerifiedBackupDays
 		}
 		if !on {
 			return nil
@@ -98,19 +98,17 @@ func (t *Ticker) Once(ctx context.Context) ([]Outcome, error) {
 		if paused, err = catalog.Paused(ctx, c); err != nil {
 			return err
 		}
-		if paused {
-			return nil // nothing starts while backups are paused; a due time is run once when they are not
-		}
 		all, err = catalog.ListSchedules(ctx, c)
-		return err
+		return err // nothing starts while backups are paused (the loop below skips every schedule); a due time is run once when they are not
 	})
 	if err != nil {
 		return nil, fmt.Errorf("reading the schedules: %w", err)
 	}
 	t.keySheetAlerts(ctx, on, repos, sheetDays, now)
+	t.stateAlerts(ctx, on, paused, repos, all, fullPercent, verifyDays, now)
 	var out []Outcome
 	for _, s := range all {
-		if !s.Enabled {
+		if !s.Enabled || paused {
 			continue
 		}
 		o, err := t.one(ctx, s, repos, now)

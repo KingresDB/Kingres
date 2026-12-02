@@ -38,6 +38,9 @@ var (
 	ErrOnDataDisk = errors.New("the repository is on the file system of the instances")
 	// ErrConflict is 409 already_exists.
 	ErrConflict = errors.New("already exists")
+	// ErrRepositoryFull is 409 repository_full: the room of a directory repository is under repository.fullPercentFree, so no new backup is started (the archive is not
+	// refused: it is what must not be lost).
+	ErrRepositoryFull = errors.New("the repository is full")
 )
 
 // ValidationError is 400 validation_failed with one message.
@@ -67,6 +70,9 @@ type Service struct {
 	ClusterName func() string
 	// RestorePeers reaches the other servers for the takeover of a restore (the journals they hold); nil on a server that cannot.
 	RestorePeers jobs.RestorePeers
+	// OnSettings is called after a change of the settings was committed (the compression, the deadline of the helper, the push parallelism and the floor of free room reach
+	// the servers through it); nil does nothing. A failure is the caller's to log: the settings are saved whatever it does.
+	OnSettings func(ctx context.Context, st settings.Settings)
 }
 
 // Page is a page of items and the cursor of the next one ("" when there is none).
@@ -180,6 +186,9 @@ func (s *Service) UpdateSettings(ctx context.Context, patch []byte) (settings.Se
 		}
 		return tx.Commit(ctx)
 	})
+	if err == nil && s.OnSettings != nil {
+		s.OnSettings(ctx, st)
+	}
 	var ve *settings.ValidationError
 	if errors.As(err, &ve) || errors.Is(err, settings.ErrUnknownField) {
 		return st, &ValidationError{"settings", err.Error()}

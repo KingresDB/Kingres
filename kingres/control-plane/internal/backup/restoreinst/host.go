@@ -63,7 +63,7 @@ func (h *ManagerHost) StageArchive(ctx context.Context, id int, lin repo.Lineage
 	st, err := archive.ReadState(p)
 	if errors.Is(err, os.ErrNotExist) {
 		st = archive.State{Instance: id, Repository: cfg.Repository, ClusterID: cfg.ClusterID, Lineage: lin, Compression: cfg.Compression, CompressionLvl: cfg.CompressionLvl,
-			DeadlineSeconds: cfg.DeadlineSeconds}
+			DeadlineSeconds: cfg.DeadlineSeconds, Tunables: cfg.Tunables}
 	} else if err != nil {
 		return fmt.Errorf("instance %d: the state file: %w", id, err)
 	}

@@ -53,6 +53,8 @@ type Params struct {
 	Creds credstore.Store
 	// CallTimeout bounds the calls of a directory repository that do not stream (design 8.7).
 	CallTimeout time.Duration
+	// Parallelism is how many parts of a multipart upload to a bucket are in flight at once (archive.pushParallelism; 0 and 1 mean one at a time).
+	Parallelism int
 }
 
 // Open opens the store. An S3 repository, and an encrypted one, need the credentials of this server: a server that does not hold them fails with credstore.ErrMissing,
@@ -80,7 +82,8 @@ func Open(p Params) (repo.Store, error) {
 			return nil, errors.New("an S3 repository needs its endpoint, region and bucket")
 		}
 		cfg := s3store.Config{Endpoint: p.S3.Endpoint, Region: p.S3.Region, Bucket: p.S3.Bucket, Prefix: p.S3.Prefix, PathStyle: p.S3.PathStyle, AllowInsecure: p.S3.AcknowledgeInsecureTransport,
-			Credentials: sigv4.Credentials{AccessKeyID: anchor.Secret(creds.AccessKeyID), SecretAccessKey: anchor.Secret(creds.SecretAccessKey), SessionToken: anchor.Secret(creds.SessionToken)}}
+			Credentials: sigv4.Credentials{AccessKeyID: anchor.Secret(creds.AccessKeyID), SecretAccessKey: anchor.Secret(creds.SecretAccessKey), SessionToken: anchor.Secret(creds.SessionToken)},
+			Parallelism: p.Parallelism}
 		if p.S3.CAPEM != "" {
 			pool := x509.NewCertPool()
 			if !pool.AppendCertsFromPEM([]byte(p.S3.CAPEM)) {

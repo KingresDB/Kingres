@@ -11,7 +11,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -29,8 +32,9 @@ const (
 // Verify implements engine.Engine (design 12), on this server and without a cluster: level 1 reads the repository, level 2 restores into a scratch directory, recovers
 // to the end of the backup and runs a session in every database, level 3 also checks the combined directory with pg_verifybackup. A failed check is the result, not an
 // error; the error is for a verification that could not be run (a cancelled context, a program that is missing). The scratch instance never promotes and is removed.
-func (e *Engine) Verify(ctx context.Context, lin engine.Lineage, ref engine.BackupRef, level engine.VerifyLevel) (engine.VerifyResult, error) {
-	res := engine.VerifyResult{Level: level, OK: true, Proves: provesRepository}
+func (e *Engine) Verify(ctx context.Context, lin engine.Lineage, ref engine.BackupRef, level engine.VerifyLevel) (res engine.VerifyResult, rerr error) {
+	res = engine.VerifyResult{Level: level, OK: true, Proves: provesRepository}
+	lim := engine.LimitsOf(ctx)
 	if level < engine.VerifyRepository || level > engine.VerifyCombined {
 		return res, fmt.Errorf("verification level %d is not known", level)
 	}
@@ -83,12 +87,36 @@ func (e *Engine) Verify(ctx context.Context, lin engine.Lineage, ref engine.Back
 	if e.opts.BinDir == "" || e.opts.DataDir == "" {
 		return res, errors.New("verification at level 2 needs the PostgreSQL programs and the data directory of kingresd")
 	}
+	if lim.MaxBytes > 0 {
+		// verification.maxGigabytes: a restore into a scratch place is limited in size (design 12); the largest backup of the chain is what the scratch directory holds
+		if !step("size limit", func() (string, error) {
+			var biggest int64
+			for _, rec := range recs {
+				if rec.SizeBytes > biggest {
+					biggest = rec.SizeBytes
+				}
+			}
+			if biggest > lim.MaxBytes {
+				return "", fmt.Errorf("the backup is %d bytes and verification.maxGigabytes allows %d: nothing was restored (verify at the level of the repository, or raise the setting)", biggest, lim.MaxBytes)
+			}
+			return fmt.Sprintf("%d bytes, within the limit of %d", biggest, lim.MaxBytes), nil
+		}) {
+			return res, ctx.Err()
+		}
+	}
 	scratchDir, err := os.MkdirTemp(e.scratchRoot(), "v-")
 	if err != nil {
 		return res, err
 	}
 	dir := filepath.Join(scratchDir, "pgdata")
-	defer os.RemoveAll(scratchDir)
+	defer func() {
+		// restore.keepScratchOnFailure: the directory of a failed verification stays for the inspection, and the failure says where it is
+		if !res.OK && lim.KeepScratchOnFailure {
+			res.Failure += " (the scratch directory is kept at " + scratchDir + ")"
+			return
+		}
+		_ = os.RemoveAll(scratchDir)
+	}()
 	var sc *Scratch
 	defer func() {
 		if sc != nil {
@@ -120,8 +148,94 @@ func (e *Engine) Verify(ctx context.Context, lin engine.Lineage, ref engine.Back
 	}) {
 		return res, ctx.Err()
 	}
-	step("a session in every database", func() (string, error) { return sessionChecks(ctx, sc) })
+	if step("a session in every database", func() (string, error) { return sessionChecks(ctx, sc) }) && lim.AmcheckRelations > 0 {
+		step(fmt.Sprintf("amcheck of the %d largest relations of each database", lim.AmcheckRelations), func() (string, error) {
+			return amcheck(ctx, sc, e.opts.BinDir, lim.AmcheckRelations)
+		})
+	}
 	return res, ctx.Err()
+}
+
+// amcheckName is a name that pg_amcheck takes as a pattern without quoting; any other is counted and left out of the sample.
+var amcheckName = regexp.MustCompile(`^[a-z_][a-z0-9_$]*$`)
+
+// amcheck runs pg_amcheck on the n largest tables and materialized views of each database of the scratch instance, and on the system catalogs, in the databases that have
+// the extension (a scratch instance is read-only: the extension cannot be installed there). A database that lacks it is named in the detail, never counted as checked: the
+// step proves only what it ran.
+func amcheck(ctx context.Context, sc *Scratch, bin string, n int) (string, error) {
+	c, err := sc.Conn(ctx, "postgres")
+	if err != nil {
+		return "", err
+	}
+	rows, err := c.Query(ctx, `SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate ORDER BY 1`)
+	if err != nil {
+		_ = c.Close(ctx)
+		return "", err
+	}
+	var dbs []string
+	for rows.Next() {
+		var d string
+		if err := rows.Scan(&d); err != nil {
+			rows.Close()
+			_ = c.Close(ctx)
+			return "", err
+		}
+		dbs = append(dbs, d)
+	}
+	rows.Close()
+	_ = c.Close(ctx)
+	var checked, without []string
+	relations := 0
+	for _, db := range dbs {
+		dc, err := sc.Conn(ctx, db)
+		if err != nil {
+			return "", fmt.Errorf("database %s: %w", db, err)
+		}
+		var has bool
+		if err := dc.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'amcheck')`).Scan(&has); err != nil {
+			_ = dc.Close(ctx)
+			return "", fmt.Errorf("database %s: %w", db, err)
+		}
+		if !has {
+			_ = dc.Close(ctx)
+			without = append(without, db)
+			continue
+		}
+		rs, err := dc.Query(ctx, `SELECT n.nspname, c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+			WHERE c.relkind IN ('r', 'm') AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast') ORDER BY pg_relation_size(c.oid) DESC, c.oid LIMIT $1`, n)
+		if err != nil {
+			_ = dc.Close(ctx)
+			return "", fmt.Errorf("database %s: %w", db, err)
+		}
+		args := []string{"-h", sc.SocketDir, "-p", strconv.Itoa(sc.Port), "-U", "kingresd", "--database=" + db, "--schema=pg_catalog"}
+		for rs.Next() {
+			var sch, rel string
+			if err := rs.Scan(&sch, &rel); err != nil {
+				rs.Close()
+				_ = dc.Close(ctx)
+				return "", err
+			}
+			if amcheckName.MatchString(sch) && amcheckName.MatchString(rel) {
+				args = append(args, "--relation="+db+"."+sch+"."+rel)
+				relations++
+			}
+		}
+		rs.Close()
+		_ = dc.Close(ctx)
+		cmd := exec.CommandContext(ctx, filepath.Join(bin, "pg_amcheck"), args...) //nolint:gosec // the programs of the PostgreSQL install
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			return "", fmt.Errorf("pg_amcheck found a problem in database %s: %w: %s", db, err, tail(strings.TrimSpace(string(out)), 1500))
+		}
+		checked = append(checked, db)
+	}
+	switch {
+	case len(checked) == 0:
+		return fmt.Sprintf("nothing was checked: the extension amcheck is not installed in %s (CREATE EXTENSION amcheck in a database to have it checked)", strings.Join(without, ", ")), nil
+	case len(without) > 0:
+		return fmt.Sprintf("the system catalogs and %d relation(s) of %s are sound; not checked, the extension amcheck is not installed in: %s", relations, strings.Join(checked, ", "), strings.Join(without, ", ")), nil
+	}
+	return fmt.Sprintf("the system catalogs and %d relation(s) of %s are sound", relations, strings.Join(checked, ", ")), nil
 }
 
 // scratchRestoreID is the id of the state file of the restore of a scratch directory: a number made from the directory name, above the instance ids.

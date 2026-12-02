@@ -52,6 +52,11 @@ type Result struct {
 	Reloaded bool
 }
 
+// TunablesOf is what the helper reads of the settings at every push: archive.pushParallelism and repository.hardFloorPercentFree.
+func TunablesOf(s settings.Settings) archive.Tunables {
+	return archive.Tunables{PushParallelism: s.Archive.PushParallelism, HardFloorPercent: s.Repository.HardFloorPercentFree}
+}
+
 // PendingFunc says whether an instance has archive_mode waiting for a restart; the caller asks the running instance.
 type PendingFunc func(ctx context.Context, id int) (bool, error)
 
@@ -81,7 +86,8 @@ func Enable(ctx context.Context, m Instances, cfg Config, insts []Instance, pend
 	}
 	// the file that an instance made later is staged from (design 9.3), written before the instances so that none starts without it
 	if err := WriteServerConfig(cfg.DataDir, ServerConfig{Repository: cfg.Repository, ClusterID: cfg.ClusterID, Compression: comp, CompressionLvl: cfg.Settings.Archive.CompressionLevel,
-		DeadlineSeconds: cfg.Settings.Archive.HelperDeadlineSecs, TimeoutSeconds: cfg.Settings.Archive.TimeoutSeconds, KeepDays: cfg.Settings.Summaries.KeepDays, Helper: cfg.Helper}); err != nil {
+		DeadlineSeconds: cfg.Settings.Archive.HelperDeadlineSecs, TimeoutSeconds: cfg.Settings.Archive.TimeoutSeconds, KeepDays: cfg.Settings.Summaries.KeepDays, Helper: cfg.Helper,
+		Tunables: TunablesOf(cfg.Settings)}); err != nil {
 		return nil, fmt.Errorf("backup enable: the file of the server: %w", err)
 	}
 	var out []Result
@@ -90,7 +96,7 @@ func Enable(ctx context.Context, m Instances, cfg Config, insts []Instance, pend
 			return out, err
 		}
 		st := archive.State{Instance: in.ID, State: archive.StateActive, Repository: cfg.Repository, ClusterID: cfg.ClusterID, Lineage: in.Lineage,
-			Compression: comp, CompressionLvl: cfg.Settings.Archive.CompressionLevel, DeadlineSeconds: cfg.Settings.Archive.HelperDeadlineSecs}
+			Compression: comp, CompressionLvl: cfg.Settings.Archive.CompressionLevel, DeadlineSeconds: cfg.Settings.Archive.HelperDeadlineSecs, Tunables: TunablesOf(cfg.Settings)}
 		if err := archive.WriteState(archive.StatePath(cfg.DataDir, false, in.ID), st); err != nil {
 			return out, fmt.Errorf("instance %d: the state file: %w", in.ID, err)
 		}

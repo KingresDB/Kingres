@@ -27,9 +27,10 @@ type ServerConfig struct {
 	Compression     string          `json:"compression"`
 	CompressionLvl  int             `json:"compressionLevel"`
 	DeadlineSeconds int             `json:"helperDeadlineSeconds"`
-	TimeoutSeconds  int             `json:"archiveTimeoutSeconds"`
-	KeepDays        int             `json:"summaryKeepDays"`
-	Helper          string          `json:"helper"`
+	archive.Tunables
+	TimeoutSeconds int    `json:"archiveTimeoutSeconds"`
+	KeepDays       int    `json:"summaryKeepDays"`
+	Helper         string `json:"helper"`
 }
 
 // ConfigPath is where the file lies.
@@ -85,6 +86,35 @@ func RemoveServerConfig(dataDir string) error {
 	return nil
 }
 
+// RefreshState lays the settings of the archive that a change of the settings reaches (compression, its level, the deadline of the helper and the tunables) over the state
+// file of every instance of the server that exists, and leaves what is not a setting (the state, the repository, the lineage, the abandon counters) alone. A file in the state
+// off is left as it is: the helper writes its counters, and nothing is pushed there. It returns how many files it changed.
+func RefreshState(dataDir string, cfg ServerConfig) (int, error) {
+	files, err := filepath.Glob(filepath.Join(dataDir, "backup", "instances", "*.json"))
+	if err != nil {
+		return 0, err
+	}
+	changed := 0
+	for _, p := range files {
+		st, err := archive.ReadState(p)
+		if err != nil {
+			return changed, fmt.Errorf("%s: %w", filepath.Base(p), err)
+		}
+		if st.State == archive.StateOff {
+			continue
+		}
+		if st.Compression == cfg.Compression && st.CompressionLvl == cfg.CompressionLvl && st.DeadlineSeconds == cfg.DeadlineSeconds && st.Tunables == cfg.Tunables {
+			continue
+		}
+		st.Compression, st.CompressionLvl, st.DeadlineSeconds, st.Tunables = cfg.Compression, cfg.CompressionLvl, cfg.DeadlineSeconds, cfg.Tunables
+		if err := archive.WriteState(p, st); err != nil {
+			return changed, fmt.Errorf("%s: %w", filepath.Base(p), err)
+		}
+		changed++
+	}
+	return changed, nil
+}
+
 // Provision stages the archive of an instance that has no state file yet, from the file of the server: the state file, the block of the managed settings and the
 // replication rule. It reloads nothing (the instance is about to start, and archive_mode is read at the start). It returns true when it staged the instance, and false
 // when there was nothing to do: the server has no file (the feature is off), or the instance has a state file already, in whatever state: an instance that was
@@ -106,7 +136,7 @@ func Provision(ctx context.Context, m Instances, dataDir string, in Instance) (b
 		return false, err
 	}
 	st := archive.State{Instance: in.ID, State: archive.StateActive, Repository: cfg.Repository, ClusterID: cfg.ClusterID, Lineage: in.Lineage,
-		Compression: cfg.Compression, CompressionLvl: cfg.CompressionLvl, DeadlineSeconds: cfg.DeadlineSeconds}
+		Compression: cfg.Compression, CompressionLvl: cfg.CompressionLvl, DeadlineSeconds: cfg.DeadlineSeconds, Tunables: cfg.Tunables}
 	if err := archive.WriteState(archive.StatePath(dataDir, false, in.ID), st); err != nil {
 		return false, fmt.Errorf("instance %d: the state file: %w", in.ID, err)
 	}

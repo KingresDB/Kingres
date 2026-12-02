@@ -46,6 +46,14 @@ type RepoRef struct {
 	Encryption   string              `json:"encryption,omitempty"`
 }
 
+// Tunables are the settings of the archive that the helper reads at every push from the state file (design 7): the number of parts of an upload that are in flight
+// (archive.pushParallelism) and the floor of free room below which a directory repository on the file system of the instances refuses a push
+// (repository.hardFloorPercentFree). Zero means "not set": one part at a time and no floor.
+type Tunables struct {
+	PushParallelism  int `json:"pushParallelism,omitempty"`
+	HardFloorPercent int `json:"hardFloorPercentFree,omitempty"`
+}
+
 // State is the state file of one instance (<data-dir>/backup/instances/<id>.json) or of one restore (<data-dir>/backup/restores/<id>.json), written by kingresd with a
 // rename. The helper takes everything it needs from it and nothing from its command line but the instance id and the file.
 type State struct {
@@ -58,6 +66,7 @@ type State struct {
 	Compression     string       `json:"compression,omitempty"`
 	CompressionLvl  int          `json:"compressionLevel,omitempty"`
 	DeadlineSeconds int          `json:"deadlineSeconds,omitempty"`
+	Tunables
 	// Abandoned is set by the abandon of the archive (design 9.5): only then does the state off drop segments and answer success for them.
 	Abandoned bool `json:"abandoned,omitempty"`
 	// SummariesOff is set by the local exit for a summarizer that holds WAL back (design 9.5, exit 2a): the monitor then leaves summarize_wal off in the primary,
@@ -143,7 +152,7 @@ func (st State) OpenIn(dataDir string) (Archive, repo.Store, error) {
 		}
 	}
 	d, err := storeopen.Open(storeopen.Params{Kind: st.Repository.Kind, Directory: st.Repository.Path, Base: st.Repository.Base, S3: st.Repository.S3, RepositoryID: st.Repository.RepositoryID,
-		Encryption: st.Repository.Encryption, PrivateKey: priv, Creds: credstore.Store{Dir: dataDir}})
+		Encryption: st.Repository.Encryption, PrivateKey: priv, Creds: credstore.Store{Dir: dataDir}, Parallelism: st.PushParallelism})
 	if err != nil {
 		return Archive{}, nil, err
 	}
@@ -280,6 +289,12 @@ func (h *Helper) Push(ctx context.Context, id int, path string) int {
 		h.logf(id, "push %s: drained (already in the repository)", name)
 		return 0
 	}
+	if why := h.belowFloor(st); why != "" {
+		// the archive of an instance must not fill the file system that the instances live on (design 11.3): a repository that is a directory on that file system refuses a push
+		// under the floor, which is the same case as an unreachable repository and has the same exits (9.5)
+		h.logf(id, "push %s: refused: %s", name, why)
+		return 1
+	}
 	res, err := a.Push(c, path, name)
 	if err != nil {
 		h.logf(id, "push %s: %v", name, err)
@@ -291,6 +306,28 @@ func (h *Helper) Push(ctx context.Context, id int, path string) int {
 		h.logf(id, "push %s: stored %d bytes as %s", name, res.Bytes, res.Key)
 	}
 	return 0
+}
+
+// belowFloor says, in words, why a push is refused for lack of room: the repository is a directory on the file system of this server's data directory (the instances) and
+// less than repository.hardFloorPercentFree of that file system is free. A repository on another file system, a bucket, no floor, or a file system that cannot be read
+// never refuses.
+func (h *Helper) belowFloor(st State) string {
+	if st.HardFloorPercent <= 0 || st.Repository.Kind != "directory" {
+		return ""
+	}
+	repoFS, err := repo.StatFS(st.Repository.Path)
+	if err != nil || repoFS.TotalBytes == 0 {
+		return ""
+	}
+	dataFS, err := repo.StatFS(h.DataDir)
+	if err != nil || dataFS.Dev != repoFS.Dev {
+		return ""
+	}
+	pct := float64(repoFS.FreeBytes) * 100 / float64(repoFS.TotalBytes)
+	if pct >= float64(st.HardFloorPercent) {
+		return ""
+	}
+	return fmt.Sprintf("the repository shares the file system of the instances and only %.1f percent of it is free (repository.hardFloorPercentFree is %d)", pct, st.HardFloorPercent)
 }
 
 // Fetch is the restore command of restore id for the file name, to be written at dest.

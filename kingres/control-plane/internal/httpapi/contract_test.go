@@ -38,8 +38,8 @@ func TestRoutingMatchesContract(t *testing.T) {
 	for _, op := range doc.Operations {
 		want[op.Method+" /api/v1"+op.Path] = op.ID
 	}
-	if len(want) != 236 {
-		t.Errorf("contract has %d operations, this test was written for 236", len(want))
+	if len(want) != 238 {
+		t.Errorf("contract has %d operations, this test was written for 238", len(want))
 	}
 	got := map[string]string{}
 	for _, r := range e.srv.Routes() {

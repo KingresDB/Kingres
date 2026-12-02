@@ -166,7 +166,12 @@ func (s *Switcher) PutState(_ context.Context, cfg enable.ServerConfig) error {
 		return errors.New(p)
 	}
 	cfg.Helper = s.Helper
-	return enable.WriteServerConfig(s.DataDir, cfg)
+	if err := enable.WriteServerConfig(s.DataDir, cfg); err != nil {
+		return err
+	}
+	// a change of the settings reaches the instances that exist: the helper reads its state file at every push
+	_, err := enable.RefreshState(s.DataDir, cfg)
+	return err
 }
 
 // Enable stages the archive on every finished instance of the server.

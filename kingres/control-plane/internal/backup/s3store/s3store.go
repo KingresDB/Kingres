@@ -26,6 +26,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/anchor/sigv4"
@@ -60,6 +61,9 @@ type Config struct {
 	// AllowSmallParts lifts that limit (for a test against a store of our own).
 	PartSize        int64
 	AllowSmallParts bool
+	// Parallelism is how many parts of a multipart upload are in flight at once (archive.pushParallelism); 0 and 1 send them one after the other. Memory held is that many
+	// parts, and a part is PartSize.
+	Parallelism int
 	// Retries is how many times a request that can be repeated is repeated (default 4); Backoff is the wait before the nth repeat (default 200 ms doubling to 5 s).
 	Retries int
 	Backoff func(attempt int) time.Duration
@@ -468,8 +472,14 @@ func (s *Store) putParts(ctx context.Context, key string, first []byte, rest io.
 		}
 	}()
 	total := sha256.New()
-	var parts []completePart
 	var size int64
+	up := s.newPartUploader(ctx, key, ini.UploadID)
+	defer func() {
+		// no part is left running when the upload ends in any way
+		if werr := up.wait(); err == nil && werr != nil {
+			err = werr
+		}
+	}()
 	buf := first
 	for number := 1; ; number++ {
 		if number > maxParts {
@@ -477,11 +487,9 @@ func (s *Store) putParts(ctx context.Context, key string, first []byte, rest io.
 		}
 		total.Write(buf)
 		size += int64(len(buf))
-		et, perr := s.uploadPart(ctx, key, ini.UploadID, number, buf)
-		if perr != nil {
+		if perr := up.submit(number, buf); perr != nil {
 			return repo.ObjectInfo{}, perr
 		}
-		parts = append(parts, completePart{PartNumber: number, ETag: et})
 		next := make([]byte, partSizeOf(s.cfg.PartSize, number+1))
 		n, rerr := io.ReadFull(rest, next)
 		if errors.Is(rerr, io.EOF) {
@@ -496,13 +504,15 @@ func (s *Store) putParts(ctx context.Context, key string, first []byte, rest io.
 			number++
 			total.Write(buf)
 			size += int64(len(buf))
-			et, perr := s.uploadPart(ctx, key, ini.UploadID, number, buf)
-			if perr != nil {
+			if perr := up.submit(number, buf); perr != nil {
 				return repo.ObjectInfo{}, perr
 			}
-			parts = append(parts, completePart{PartNumber: number, ETag: et})
 			break
 		}
+	}
+	parts, werr := up.finish()
+	if werr != nil {
+		return repo.ObjectInfo{}, werr
 	}
 	digest := hex.EncodeToString(total.Sum(nil))
 	if o.ExpectSHA256 != "" && !strings.EqualFold(o.ExpectSHA256, digest) {
@@ -520,6 +530,94 @@ func (s *Store) putParts(ctx context.Context, key string, first []byte, rest io.
 		return repo.ObjectInfo{}, errors.New("s3: the store did not complete the upload")
 	}
 	return repo.ObjectInfo{Key: key, Size: size, Modified: s.cfg.Now(), Meta: o.Meta}, nil
+}
+
+// partUploader sends the parts of one multipart upload, up to Config.Parallelism of them at a time. The first error stops the submission of more parts and is the error of
+// the upload.
+type partUploader struct {
+	s             *Store
+	ctx           context.Context
+	cancel        context.CancelFunc
+	key, uploadID string
+	sem           chan struct{}
+	wg            sync.WaitGroup
+	mu            sync.Mutex
+	parts         []completePart
+	firstErr      error
+}
+
+func (s *Store) newPartUploader(ctx context.Context, key, uploadID string) *partUploader {
+	n := s.cfg.Parallelism
+	if n < 1 {
+		n = 1
+	}
+	c, cancel := context.WithCancel(ctx)
+	return &partUploader{s: s, ctx: c, cancel: cancel, key: key, uploadID: uploadID, sem: make(chan struct{}, n)}
+}
+
+func (u *partUploader) failed() error {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.firstErr
+}
+
+func (u *partUploader) record(number int, et string, err error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if err != nil {
+		if u.firstErr == nil {
+			u.firstErr = err
+			u.cancel()
+		}
+		return
+	}
+	u.parts = append(u.parts, completePart{PartNumber: number, ETag: et})
+}
+
+// submit sends a part: at once when only one is allowed in flight, otherwise in the background once a place is free. It returns the error of an earlier part.
+func (u *partUploader) submit(number int, body []byte) error {
+	if err := u.failed(); err != nil {
+		return err
+	}
+	if cap(u.sem) == 1 {
+		et, err := u.s.uploadPart(u.ctx, u.key, u.uploadID, number, body)
+		u.record(number, et, err)
+		return err
+	}
+	select {
+	case u.sem <- struct{}{}:
+	case <-u.ctx.Done():
+		if err := u.failed(); err != nil {
+			return err
+		}
+		return u.ctx.Err()
+	}
+	u.wg.Add(1)
+	go func() {
+		defer u.wg.Done()
+		defer func() { <-u.sem }()
+		et, err := u.s.uploadPart(u.ctx, u.key, u.uploadID, number, body)
+		u.record(number, et, err)
+	}()
+	return nil
+}
+
+// wait waits for the parts in flight and returns the first error; it is safe to call more than once.
+func (u *partUploader) wait() error {
+	u.wg.Wait()
+	u.cancel()
+	return u.failed()
+}
+
+// finish waits for every part and returns them in the order of their numbers.
+func (u *partUploader) finish() ([]completePart, error) {
+	if err := u.wait(); err != nil {
+		return nil, err
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	sort.Slice(u.parts, func(i, k int) bool { return u.parts[i].PartNumber < u.parts[k].PartNumber })
+	return u.parts, nil
 }
 
 func (s *Store) uploadPart(ctx context.Context, key, uploadID string, number int, body []byte) (string, error) {

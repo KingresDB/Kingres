@@ -171,6 +171,8 @@ const (
 	CredentialsMissing                Code = "credentials_missing"
 	KeyCheckFailed                    Code = "key_check_failed"
 	KeySheetUnchecked                 Code = "key_sheet_unchecked"
+	RepositoryFull                    Code = "repository_full"
+	EngineMajorMismatch               Code = "engine_major_mismatch"
 )
 
 // FieldError is one entry of the "errors" extension (schema ValidationIssue).
@@ -363,6 +365,8 @@ var specs = map[Code]struct {
 	CredentialsMissing:                {409, "A server holds no keys of the repository", "credentials-missing"},
 	KeyCheckFailed:                    {422, "The key does not open the repository", "key-check-failed"},
 	KeySheetUnchecked:                 {409, "The recovery sheet was never checked", "key-sheet-unchecked"},
+	RepositoryFull:                    {409, "The repository is full", "repository-full"},
+	EngineMajorMismatch:               {409, "The backup is of another PostgreSQL major", "engine-major-mismatch"},
 }
 
 // New returns a Problem for the code with the standard status, title and

@@ -282,6 +282,11 @@ export const ALERT_KIND_LABEL: Record<AlertKind, string> = {
   backupRestartPending: 'Archiving waits for a restart of an instance',
   restorePointFailing: 'Restore points keep failing',
   keySheetUnchecked: 'The recovery sheet of a repository was not checked',
+  backupOverdue: 'A schedule of backups has no complete run in time',
+  repositoryFull: 'A repository is full: no new backup starts',
+  restoreNeedsAttention: 'A restore stopped and waits for a decision',
+  restoreRunning: 'A restore is under way',
+  noVerifiedBackup: 'No backup was verified in time',
 }
 
 /** The label of an alert kind; a kind from a newer server is shown as sent (through SafeName). */
@@ -491,6 +496,7 @@ export const AUDIT_ACTION_LABEL: Record<AuditAction, string> = {
   probeBackupRepository: 'Probe a repository of backups',
   setBackupRepositoryCredentials: 'Set the keys of a repository in a bucket',
   checkBackupKey: 'Check the key of a repository against the recovery sheet',
+  setBackupRetention: 'Change the retention policy of a repository',
   expireBackups: 'Expire old backups',
   startBackupRun: 'Start a backup run',
   enableBackup: 'Switch backup on',

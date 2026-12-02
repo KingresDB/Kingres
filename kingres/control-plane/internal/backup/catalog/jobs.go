@@ -93,6 +93,48 @@ func GetRetention(ctx context.Context, db DB, repositoryID int64) (settings.Rete
 	return p, p.Validate()
 }
 
+// retentionRow is the part of the policy that the row of a repository holds: the two numbers that the settings document owns are not in it, so that the setting stays the
+// one place they are changed.
+type retentionRow struct {
+	FullCount          int `json:"fullCount"`
+	FullDays           int `json:"fullDays"`
+	IncrementalPerFull int `json:"incrementalPerFull"`
+	ArchiveDays        int `json:"archiveDays"`
+	KeepRestorePoints  int `json:"keepRestorePoints"`
+}
+
+// SetRetention replaces the retention policy of a repository (the five numbers the repository owns). The policy is validated, with the settings' two numbers laid over it as
+// GetRetention does. ErrNotFound is returned for a repository that does not exist.
+func SetRetention(ctx context.Context, db DB, repositoryID int64, p settings.RetentionPolicy, actor string) error {
+	st, err := LoadSettings(ctx, db)
+	if err != nil {
+		return err
+	}
+	p.KeepVerifiedDays, p.AbandonedBranchDays = st.Retention.KeepVerifiedDays, st.Retention.AbandonedBranchDays
+	if err := p.Validate(); err != nil {
+		return err
+	}
+	raw, _ := json.Marshal(retentionRow{p.FullCount, p.FullDays, p.IncrementalPerFull, p.ArchiveDays, p.KeepRestorePoints})
+	var id int64
+	err = db.QueryRow(ctx, `SELECT id FROM kingres_cp.backup_repository WHERE id = $1`, repositoryID).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	_, err = db.Exec(ctx, `INSERT INTO kingres_cp.backup_retention (repository_id, policy, actor) VALUES ($1, $2::jsonb, $3)
+		ON CONFLICT (repository_id) DO UPDATE SET policy = $2::jsonb, actor = $3, updated_at = now()`, repositoryID, string(raw), actor)
+	return err
+}
+
+// HasOwnRetention says whether the repository has a policy of its own (false: the defaults apply).
+func HasOwnRetention(ctx context.Context, db DB, repositoryID int64) (bool, error) {
+	var has bool
+	err := db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM kingres_cp.backup_retention WHERE repository_id = $1)`, repositoryID).Scan(&has)
+	return has, err
+}
+
 // Protection says what the retention must leave alone in a lineage (design 11.3).
 type Protection struct {
 	// Labels are the parent of a backup that is running and the newest verified backup: they stay with their chains.

@@ -46,6 +46,8 @@ const (
 	CodeTopologyChanged  = "topology_changed"
 	CodeScratchNoRoom    = "scratch_no_room"
 	CodeNoBackup         = "no_backup"
+	// CodeEngineMajorMismatch is the refusal of a backup that another PostgreSQL major made than the one the servers run (409 engine_major_mismatch).
+	CodeEngineMajorMismatch = "engine_major_mismatch"
 )
 
 // Refusal is a request that the planner refuses; Code is the problem code of the contract (422 for target_not_allowed, 409 for the others).
@@ -214,6 +216,9 @@ type Inputs struct {
 	ReadMBps       float64
 	// WALAllowanceBytes is the term W of the disk formula (default 1 GiB: max_wal_size of an instance made with the defaults).
 	WALAllowanceBytes int64
+	// EngineMajor is the PostgreSQL major that the servers of the cluster run (0: not read, and the check of the majors is left out). A backup is restored by the major
+	// that made it: the package of a new major does not carry the binaries of the old one, and there is no move between majors.
+	EngineMajor int
 }
 
 // GroupPlan is the plan for one group.
@@ -539,6 +544,11 @@ func planGroup(ctx context.Context, in Inputs, g Group, point *Point) (GroupPlan
 	chain, err := chainOf(g.Backups, rec)
 	if err != nil {
 		return gp, err
+	}
+	for _, c := range chain {
+		if in.EngineMajor > 0 && c.PGMajor > 0 && c.PGMajor != in.EngineMajor {
+			return gp, &Refusal{CodeEngineMajorMismatch, fmt.Sprintf("the backup %s of group %d was made by PostgreSQL %d and the servers run PostgreSQL %d: a backup is restored by the major that made it, and there is no move between majors", c.Label, g.GroupID, c.PGMajor, in.EngineMajor)}
+		}
 	}
 	var stored int64
 	for _, c := range chain {

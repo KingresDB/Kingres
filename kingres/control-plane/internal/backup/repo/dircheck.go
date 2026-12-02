@@ -203,3 +203,16 @@ func CheckNFSOptions(e MountEntry) error {
 	}
 	return nil
 }
+
+// FreePercent is the share of the file system of a directory that is free to an unprivileged writer, in percent of its size. It is the figure of design 11.3 (a repository
+// over repository.fullPercentFree is full) and of the hard floor of the helper (repository.hardFloorPercentFree).
+func FreePercent(dir string) (float64, error) {
+	fi, err := StatFS(dir)
+	if err != nil {
+		return 0, err
+	}
+	if fi.TotalBytes == 0 {
+		return 0, errors.New("the file system reports no size")
+	}
+	return float64(fi.FreeBytes) * 100 / float64(fi.TotalBytes), nil
+}

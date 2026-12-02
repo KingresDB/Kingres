@@ -56,6 +56,8 @@ interface BackupMockState {
   restart: boolean
   /** The servers whose WAL is on the shared WAL device: the switch-on needs a choice for each of them. */
   sharedWal: string[]
+  /** The retention policy of each repository that has one of its own (the two cluster settings are the defaults of the mock). */
+  retention: Record<number, S['BackupRetentionRequest']>
   /** The body of the last accepted switch-on, for the tests. */
   enableBody: S['BackupEnableRequest'] | null
   /** The key of each shared-key repository as its recovery sheet shows it (the id is the key); the mock keeps it to answer the check of the sheet. */
@@ -74,6 +76,7 @@ function fresh(on: boolean): BackupMockState {
     sharedWal: [],
     enableBody: null,
     sheets: {},
+    retention: {},
     planRefusals: [],
     lastCredentials: null,
     repositories: on
@@ -217,6 +220,25 @@ const needsOn =
     if (!mock.on) throw problem('backup_disabled')
     return h(ctx)
   }
+
+const DEFAULT_RETENTION: S['BackupRetentionRequest'] = {
+  fullCount: 2,
+  fullDays: 14,
+  incrementalPerFull: 6,
+  archiveDays: 0,
+  keepRestorePoints: 0,
+}
+
+/** The policy of a repository as the server answers it: its own numbers, or the defaults, and the two settings beside them. */
+function retentionOf(id: number): S['BackupRetention'] {
+  const own = mock.retention[id]
+  return {
+    ...(own ?? DEFAULT_RETENTION),
+    keepVerifiedDays: 30,
+    abandonedBranchDays: 14,
+    default: !own,
+  }
+}
 
 const page = <T>(items: T[]) => ({ items, nextCursor: null })
 const idOf = (c: Ctx, name: string): number => Number(c.params[name])
@@ -623,6 +645,30 @@ export function backupHandlers(): Partial<Record<OperationId, Handler>> {
           r.lastProbeAt = T0
         },
       )
+    }),
+    getBackupRetention: needsOn((c) => {
+      const id = idOf(c, 'repositoryId')
+      if (!mock.repositories.some((x) => x.id === id)) throw problem('not_found')
+      return ok(retentionOf(id))
+    }),
+    setBackupRetention: needsOn((c) => {
+      const id = idOf(c, 'repositoryId')
+      if (!mock.repositories.some((x) => x.id === id)) throw problem('not_found')
+      const b = c.body as S['BackupRetentionRequest']
+      const bad: { field: string; message: string }[] = []
+      const range = (field: keyof S['BackupRetentionRequest'], lo: number, hi: number): void => {
+        const v = b[field]
+        if (!Number.isInteger(v) || v < lo || v > hi)
+          bad.push({ field: `/${field}`, message: `Give a whole number from ${lo} to ${hi}.` })
+      }
+      range('fullCount', 1, 1000)
+      range('fullDays', 1, 3650)
+      range('incrementalPerFull', 0, 1000)
+      range('archiveDays', 0, 3650)
+      range('keepRestorePoints', 0, 100000)
+      if (bad.length > 0) throw validationFailed(bad)
+      mock.retention[id] = { ...b }
+      return ok(retentionOf(id))
     }),
     expireBackups: needsOn((c) => {
       const r = mock.repositories.find((x) => x.id === idOf(c, 'repositoryId'))

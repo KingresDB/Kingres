@@ -19,8 +19,29 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/catalog"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/engine"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repo"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/settings"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
+
+// LimitsOf makes the limits of the scratch restore from the settings (verification.amcheckRelations, verification.maxGigabytes, restore.keepScratchOnFailure and
+// restore.scratchPerServer).
+func LimitsOf(s settings.Settings) engine.Limits {
+	return engine.Limits{AmcheckRelations: s.Verification.AmcheckRelations, MaxBytes: int64(s.Verification.MaxGigabytes) << 30, KeepScratchOnFailure: s.Restore.KeepScratchOnFailure,
+		ScratchPerServer: s.Restore.ScratchPerServer}
+}
+
+// withLimits puts the limits of the settings in the context of an engine call that starts a scratch instance. Settings that cannot be read leave the defaults.
+func (t *Tasks) withLimits(ctx context.Context) context.Context {
+	st := settings.Defaults()
+	_ = t.Sys(ctx, func(c *pgx.Conn) error {
+		s, err := catalog.LoadSettings(ctx, c)
+		if err == nil {
+			st = s
+		}
+		return err
+	})
+	return engine.WithLimits(ctx, LimitsOf(st))
+}
 
 // Tasks builds the definitions of the tasks that this package runs.
 type Tasks struct {
@@ -391,6 +412,25 @@ type RunInput struct {
 	ControlServers []string `json:"controlServers,omitempty"`
 	// ScheduleID is the schedule that started the run, 0 for a run an administrator asked for.
 	ScheduleID int64 `json:"scheduleId,omitempty"`
+	// Parallel is how many groups are backed up at once (the setting backup.maxParallelGroups when the run was asked for; 0 and 1 mean one after the other).
+	Parallel int `json:"parallel,omitempty"`
+}
+
+// batches cuts the groups of a run into the sets that are backed up together: one group each, or as many as the run's parallelism allows.
+func (in RunInput) batches() [][]int {
+	n := in.Parallel
+	if n < 1 {
+		n = 1
+	}
+	var out [][]int
+	for i := 0; i < len(in.Groups); i += n {
+		end := i + n
+		if end > len(in.Groups) {
+			end = len(in.Groups)
+		}
+		out = append(out, in.Groups[i:end])
+	}
+	return out
 }
 
 func (t *Tasks) runDefinition() task.Definition {
@@ -400,8 +440,16 @@ func (t *Tasks) runDefinition() task.Definition {
 			return nil, errors.New("a backup run needs the groups it backs up")
 		}
 		steps := []task.Step{{Name: "Record the run", Run: t.startRunStep}, {Name: "Take the restore point before the run", Interruptible: true, Run: t.pointStep(sectionPointBefore, "beforeRun")}}
-		for _, g := range in.Groups {
-			steps = append(steps, task.Step{Name: fmt.Sprintf("Back up group %d", g), Interruptible: true, Run: t.groupStep(g)})
+		for _, b := range in.batches() {
+			name := fmt.Sprintf("Back up group %d", b[0])
+			if len(b) > 1 {
+				ids := make([]string, len(b))
+				for i, g := range b {
+					ids[i] = fmt.Sprint(g)
+				}
+				name = "Back up groups " + strings.Join(ids, ", ")
+			}
+			steps = append(steps, task.Step{Name: name, Interruptible: true, Run: t.groupsStep(b)})
 		}
 		for _, s := range in.ControlServers {
 			steps = append(steps, task.Step{Name: "Control files on server " + s, Interruptible: true, Run: t.controlStep(s)})
@@ -453,6 +501,27 @@ type groupDoc struct {
 	Note     string `json:"note,omitempty"`
 	Code     string `json:"code,omitempty"`
 	Error    string `json:"error,omitempty"`
+}
+
+// groupsStep backs up a set of groups at the same time (backup.maxParallelGroups): each group is a run of its own on the server of its primary, so the set takes as long as
+// its slowest group. A failed group is recorded in the run and does not stop the others; an error of the engine of the tasks (a lost lease, a cancel) stops the set.
+func (t *Tasks) groupsStep(groups []int) func(ctx context.Context, env *task.Env) error {
+	if len(groups) == 1 {
+		return t.groupStep(groups[0])
+	}
+	return func(ctx context.Context, env *task.Env) error {
+		errs := make([]error, len(groups))
+		var wg sync.WaitGroup
+		for i, g := range groups {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				errs[i] = t.groupStep(g)(ctx, env)
+			}()
+		}
+		wg.Wait()
+		return errors.Join(errs...)
+	}
 }
 
 func (t *Tasks) groupStep(group int) func(ctx context.Context, env *task.Env) error {
@@ -788,7 +857,7 @@ func (t *Tasks) verifyStep(ctx context.Context, env *task.Env) error {
 	if err != nil {
 		return err
 	}
-	res, verr := t.Engine.Verify(ctx, engine.Lineage{Repository: t.local(spec), GroupID: lin.GroupID, SystemIdentifier: lin.SystemIdentifier},
+	res, verr := t.Engine.Verify(t.withLimits(ctx), engine.Lineage{Repository: t.local(spec), GroupID: lin.GroupID, SystemIdentifier: lin.SystemIdentifier},
 		engine.BackupRef{Lineage: engine.Lineage{Repository: t.local(spec), GroupID: lin.GroupID, SystemIdentifier: lin.SystemIdentifier}, Label: b.Label}, engine.VerifyLevel(in.Level))
 	if ctx.Err() != nil {
 		return ctx.Err()

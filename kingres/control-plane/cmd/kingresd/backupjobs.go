@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/catalog"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/enable"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/engine"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/jobs"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/metrics"
@@ -25,6 +26,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restorepoint"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/schedule"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/service"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/settings"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/switcher"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/tablerestore"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
@@ -106,6 +108,32 @@ func newBackupParts(svc *cluster.Service, node *setup.Manager, opsSvc *ops.Ops, 
 	p.tasks.CancelRunning = cancelBackupTasks(opsSvc.Engine)
 	p.tasks.Alerts = sysAlerts{sys: sys}
 	return p
+}
+
+// pushSettings is what happens on the leader when the settings of backup change: the settings of the archive that the helper reads (compression, its level, the deadline, the
+// push parallelism and the floor of free room) are laid over the file of the server on every server, and each server lays them over the state file of its instances. A server
+// that cannot be reached is logged, and it has them at the next change or the next switch-on; nothing happens while backup is off.
+func (p *backupParts) pushSettings(dataDir string, log *slog.Logger) func(context.Context, settings.Settings) {
+	return func(ctx context.Context, st settings.Settings) {
+		cfg, err := enable.ReadServerConfig(dataDir)
+		if err != nil {
+			return
+		}
+		if c := st.Archive.Compression; c == settings.CompressionGzip || c == settings.CompressionNone {
+			cfg.Compression = c
+		}
+		cfg.CompressionLvl, cfg.DeadlineSeconds, cfg.Tunables = st.Archive.CompressionLevel, st.Archive.HelperDeadlineSecs, enable.TunablesOf(st)
+		servers, err := p.topology.Servers(ctx)
+		if err != nil {
+			log.Warn("the settings of the archive were saved but the servers could not be listed", "error", err)
+			return
+		}
+		for _, s := range servers {
+			if err := p.dispatcher.PutState(ctx, s, cfg); err != nil {
+				log.Warn("the settings of the archive were saved but a server did not take them", "server", s, "error", err)
+			}
+		}
+	}
 }
 
 // writeMetrics writes the series of backup and restore (design 23) for the scrape of this server; nothing while the feature is off, and nothing when the system database

@@ -114,6 +114,46 @@ func TestTheOperationsThatStartATaskCheckBeforeTheyStart(t *testing.T) {
 		t.Fatalf("the groups asked for, once each: %+v", in)
 	}
 
+	// the room of the repository (repository.fullPercentFree, default 5): a directory repository under it is full and no run starts; exactly at it is not full; a setting that
+	// is raised makes it full again; the answer names the figures
+	oldFree := catalog.FreePercentOf
+	defer func() { catalog.FreePercentOf = oldFree }()
+	catalog.FreePercentOf = func(string) (float64, error) { return 3, nil }
+	if _, err := s.StartRun(ctx, service.RunRequest{Kind: "full"}, "t"); !errors.Is(err, service.ErrRepositoryFull) {
+		t.Fatalf("a repository with 3 percent free and a limit of 5: %v", err)
+	}
+	catalog.FreePercentOf = func(string) (float64, error) { return 5, nil }
+	if _, err := s.StartRun(ctx, service.RunRequest{Kind: "full"}, "t"); err != nil {
+		t.Fatalf("a repository exactly at the limit is not full: %v", err)
+	}
+	if _, err := s.UpdateSettings(ctx, []byte(`{"repository":{"fullPercentFree":10}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.StartRun(ctx, service.RunRequest{Kind: "full"}, "t"); !errors.Is(err, service.ErrRepositoryFull) {
+		t.Fatalf("a repository with 5 percent free and a limit of 10: %v", err)
+	}
+	// a room that cannot be read is no reason to refuse
+	catalog.FreePercentOf = func(string) (float64, error) { return 0, errors.New("no statfs here") }
+	if _, err := s.StartRun(ctx, service.RunRequest{Kind: "full"}, "t"); err != nil {
+		t.Fatalf("a room that cannot be read: %v", err)
+	}
+	if _, err := s.UpdateSettings(ctx, []byte(`{"repository":{"fullPercentFree":5}}`)); err != nil {
+		t.Fatal(err)
+	}
+	// backup.maxParallelGroups goes into the run when it is asked for: the next run, not the one that is under way
+	if _, err := s.UpdateSettings(ctx, []byte(`{"backup":{"maxParallelGroups":2}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.StartRun(ctx, service.RunRequest{Kind: "full"}, "t"); err != nil {
+		t.Fatal(err)
+	}
+	if in := rec.got[len(rec.got)-1].input.(jobs.RunInput); in.Parallel != 2 {
+		t.Fatalf("the run does not carry backup.maxParallelGroups: %+v", in)
+	}
+	if _, err := s.UpdateSettings(ctx, []byte(`{"backup":{"maxParallelGroups":1}}`)); err != nil {
+		t.Fatal(err)
+	}
+
 	// the source of a backup is a setting that the run reads when a group starts, so a start with standbyOnly is accepted (a group with no standby fails there, with its reason)
 	if _, err := s.UpdateSettings(ctx, []byte(`{"backup":{"source":"standbyOnly"}}`)); err != nil {
 		t.Fatal(err)

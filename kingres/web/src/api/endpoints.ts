@@ -1258,6 +1258,24 @@ export const endpoints = {
         body: { key },
       }),
     ),
+  /** The retention policy of a repository: the five numbers it owns and the two cluster settings that are shown beside them (contract 0.42.0). */
+  getBackupRetention: (repositoryId: number): Promise<S['BackupRetention']> =>
+    j(
+      api.GET('/backup/repositories/{repositoryId}/retention', {
+        params: { path: { repositoryId } },
+      }),
+    ) as Promise<S['BackupRetention']>,
+  /** Replaces the five numbers (all of them); nothing is deleted until the next expiry. */
+  setBackupRetention: (
+    repositoryId: number,
+    body: S['BackupRetentionRequest'],
+  ): Promise<S['BackupRetention']> =>
+    j(
+      api.PUT('/backup/repositories/{repositoryId}/retention', {
+        params: { path: { repositoryId } },
+        body,
+      }),
+    ) as Promise<S['BackupRetention']>,
   /** 202 + task `backup.repository.probe`. */
   probeBackupRepository: async (repositoryId: number): Promise<Task> =>
     (await j(

@@ -101,7 +101,12 @@ func restoreRigGroup(t *testing.T, backupSize int64, group int) (*service.Servic
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec := repo.BackupRecord{Lineage: lin, Label: repo.NewLabel(time.Now().Add(-5*time.Hour), false), Kind: repo.KindFull, PGMajor: 18, Timeline: 1, WALSegmentSize: restoreSeg, Files: 1,
+	// the backup is of the major that the servers run: the plan refuses another (engine_major_mismatch)
+	var major int
+	if err := sys.QueryRow(ctx, `SELECT current_setting('server_version_num')::int / 10000`).Scan(&major); err != nil {
+		t.Fatal(err)
+	}
+	rec := repo.BackupRecord{Lineage: lin, Label: repo.NewLabel(time.Now().Add(-5*time.Hour), false), Kind: repo.KindFull, PGMajor: major, Timeline: 1, WALSegmentSize: restoreSeg, Files: 1,
 		SizeBytes: backupSize, StoredBytes: backupSize / 2, StartLSN: repo.FormatLSN(5*restoreSeg + 100), EndLSN: repo.FormatLSN(6*restoreSeg + 200), FinishedAt: time.Now().Add(-5 * time.Hour),
 		WALRanges: []repo.WALRange{{Timeline: 1, StartLSN: repo.FormatLSN(5*restoreSeg + 100), EndLSN: repo.FormatLSN(6*restoreSeg + 200)}}}
 	if _, err := st.Put(ctx, repo.BackupDataKey(lin, rec.Label, "backup_manifest"), strings.NewReader("m"), repo.PutOptions{}); err != nil {

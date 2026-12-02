@@ -70,13 +70,11 @@ func (r *Runner) scratchAt(ctx context.Context, lin engine.Lineage, ref engine.B
 	}
 	dir := filepath.Join(base, "pgdata")
 	if err := r.Eng.Restore(ctx, lin, ref, target, dir, engine.RestoreOpts{BinDir: r.BinDir, RestoreID: restoreID(base), Scratch: true, WorkDir: filepath.Join(base, "chain")}); err != nil {
-		_ = os.RemoveAll(base)
-		return nil, err
+		return nil, dropScratch(ctx, base, err)
 	}
 	sc, err := r.Eng.StartScratch(ctx, dir, r.BinDir)
 	if err != nil {
-		_ = os.RemoveAll(base)
-		return nil, err
+		return nil, dropScratch(ctx, base, err)
 	}
 	timeout := r.Timeout
 	if timeout == 0 {
@@ -84,10 +82,18 @@ func (r *Runner) scratchAt(ctx context.Context, lin engine.Lineage, ref engine.B
 	}
 	if err := sc.WaitPaused(ctx, timeout); err != nil {
 		_ = sc.Stop(ctx)
-		_ = os.RemoveAll(base)
-		return nil, err
+		return nil, dropScratch(ctx, base, err)
 	}
 	return sc, nil
+}
+
+// dropScratch removes the directory of a scratch restore that failed, or keeps it when restore.keepScratchOnFailure is set, and returns the error that says so.
+func dropScratch(ctx context.Context, base string, err error) error {
+	if engine.LimitsOf(ctx).KeepScratchOnFailure {
+		return fmt.Errorf("%w (the scratch directory is kept at %s)", err, base)
+	}
+	_ = os.RemoveAll(base)
+	return err
 }
 
 func restoreID(base string) int {
@@ -98,20 +104,26 @@ func restoreID(base string) int {
 	return 2000000 + h
 }
 
-func cleanup(ctx context.Context, sc *native.Scratch) {
+// cleanup stops the scratch instance and removes its directory. A restore that failed keeps the directory when restore.keepScratchOnFailure is set (the limits of the
+// context), and the error says where it is.
+func cleanup(ctx context.Context, sc *native.Scratch, failure *error) {
 	_ = sc.Stop(ctx)
+	if *failure != nil && engine.LimitsOf(ctx).KeepScratchOnFailure {
+		*failure = fmt.Errorf("%w (the scratch directory is kept at %s)", *failure, filepath.Dir(sc.Dir))
+		return
+	}
 	_ = os.RemoveAll(filepath.Dir(sc.Dir))
 }
 
 // RestoreTable restores the table from of database db to the point target, as the new table to of the same-named or another database of the live cluster.
-func (r *Runner) RestoreTable(ctx context.Context, lin engine.Lineage, ref engine.BackupRef, target engine.RecoveryTarget, db string, from, to Object, dst Target, dstDB string) (Report, error) {
+func (r *Runner) RestoreTable(ctx context.Context, lin engine.Lineage, ref engine.BackupRef, target engine.RecoveryTarget, db string, from, to Object, dst Target, dstDB string) (_ Report, retErr error) {
 	var rep Report
 	fixedNotes(&rep)
 	sc, err := r.scratchAt(ctx, lin, ref, target)
 	if err != nil {
 		return rep, err
 	}
-	defer cleanup(ctx, sc)
+	defer func() { cleanup(ctx, sc, &retErr) }()
 	src, err := sc.Conn(ctx, db)
 	if err != nil {
 		return rep, err
@@ -141,7 +153,7 @@ func ledgerNote(ctx context.Context, src *pgx.Conn, rep *Report) {
 
 // RestoreDatabase restores every ordinary table of the database db at the point target into the new database newDB. The new database is made first and is dropped when
 // anything fails: all or nothing by drop. A database with a distributed table is refused before anything is made.
-func (r *Runner) RestoreDatabase(ctx context.Context, lin engine.Lineage, ref engine.BackupRef, target engine.RecoveryTarget, db, newDB string, dst Target) (Report, error) {
+func (r *Runner) RestoreDatabase(ctx context.Context, lin engine.Lineage, ref engine.BackupRef, target engine.RecoveryTarget, db, newDB string, dst Target) (_ Report, retErr error) {
 	var rep Report
 	fixedNotes(&rep)
 	if !dbName.MatchString(newDB) {
@@ -151,7 +163,7 @@ func (r *Runner) RestoreDatabase(ctx context.Context, lin engine.Lineage, ref en
 	if err != nil {
 		return rep, err
 	}
-	defer cleanup(ctx, sc)
+	defer func() { cleanup(ctx, sc, &retErr) }()
 	src, err := sc.Conn(ctx, db)
 	if err != nil {
 		return rep, err

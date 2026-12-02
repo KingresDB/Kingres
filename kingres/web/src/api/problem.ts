@@ -548,6 +548,18 @@ const entries: Record<ProblemCode, Entry> = {
     message:
       'After the loss of the cluster the printed sheet is the only copy of the key of an encrypted repository. Check it against the key as printed (Backup, Repositories, Check the key sheet), then switch backup on.',
   },
+  repository_full: {
+    tone: 'warning',
+    heading: 'The repository is full',
+    message:
+      'The repository has less free room than the setting repository.fullPercentFree, so no new backup starts. The archive of the WAL is not refused. Make room (expire old backups, or free the disk), then start the backup again.',
+  },
+  engine_major_mismatch: {
+    tone: 'danger',
+    heading: 'The backup is of another PostgreSQL major',
+    message:
+      'A backup is restored by the PostgreSQL major that made it, and there is no move between majors. Choose a backup that the major of this cluster made, or restore it on a cluster of the major that made it.',
+  },
   schedule_interval_too_short: {
     tone: 'warning',
     heading: 'The schedule runs too often',

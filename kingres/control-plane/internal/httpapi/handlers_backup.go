@@ -31,6 +31,8 @@ type BackupService interface {
 	UpdateSettings(ctx context.Context, patch []byte) (backupsettings.Settings, error)
 	Repositories(ctx context.Context, limit int, cursor string) (service.Page[map[string]any], error)
 	Repository(ctx context.Context, id int64) (map[string]any, error)
+	Retention(ctx context.Context, repositoryID int64) (map[string]any, error)
+	SetRetention(ctx context.Context, repositoryID int64, req service.RetentionRequest, actor string) (map[string]any, error)
 	CreateRepository(ctx context.Context, req service.CreateRepositoryRequest, actor string) (map[string]any, error)
 	Archive(ctx context.Context) (map[string]any, error)
 	Lineages(ctx context.Context, limit int, cursor string) (service.Page[map[string]any], error)
@@ -81,6 +83,8 @@ func (s *Server) backupHandlers() map[string]handlerFunc {
 		"setBackupRepositoryCredentials": s.setBackupRepositoryCredentials,
 		"checkBackupKey":                 s.checkBackupKey,
 		"expireBackups":                  s.expireBackups,
+		"getBackupRetention":             s.getBackupRetention,
+		"setBackupRetention":             s.setBackupRetention,
 		"startBackupRun":                 s.startBackupRun,
 		"verifyBackup":                   s.verifyBackup,
 		"listBackupSchedules":            s.listBackupSchedules,
@@ -146,6 +150,8 @@ func backupProblem(err error) error {
 		return problem.New(problem.RepositoryOnDataDisk, err.Error())
 	case errors.Is(err, service.ErrUnreachable):
 		return problem.New(problem.RepositoryUnreachable, err.Error())
+	case errors.Is(err, service.ErrRepositoryFull):
+		return problem.New(problem.RepositoryFull, err.Error())
 	case errors.Is(err, service.ErrPaused):
 		return problem.New(problem.OperationInProgress, "Backups are paused while a restore is under way.")
 	case errors.Is(err, task.ErrSubjectBusy):
@@ -274,6 +280,48 @@ func (s *Server) createBackupRepository(c *call, w http.ResponseWriter, r *http.
 	// the name, the kind, how it is sealed and the acknowledgements; never the path of the directory's contents and never a key
 	c.addDetails(map[string]any{"name": req.Name, "kind": req.Kind, "encryption": req.Encryption, "acknowledgeInsecureTransport": req.AcknowledgeInsecureTransport})
 	s.writeJSON(w, r, http.StatusCreated, out)
+	return nil
+}
+
+func (s *Server) getBackupRetention(_ *call, w http.ResponseWriter, r *http.Request) error {
+	b, err := s.needBackup()
+	if err != nil {
+		return err
+	}
+	pp := newParams(r)
+	id := pp.pathInt64("repositoryId")
+	if p := pp.err(); p != nil {
+		return p
+	}
+	out, err := b.Retention(r.Context(), id)
+	if err != nil {
+		return backupProblem(err)
+	}
+	s.writeJSON(w, r, http.StatusOK, out)
+	return nil
+}
+
+func (s *Server) setBackupRetention(c *call, w http.ResponseWriter, r *http.Request) error {
+	b, err := s.needBackup()
+	if err != nil {
+		return err
+	}
+	pp := newParams(r)
+	id := pp.pathInt64("repositoryId")
+	if p := pp.err(); p != nil {
+		return p
+	}
+	var req service.RetentionRequest
+	if err := s.bodyClosed(w, r, &req); err != nil {
+		return err
+	}
+	out, err := b.SetRetention(r.Context(), id, req, c.session.Username)
+	if err != nil {
+		return backupProblem(err)
+	}
+	c.addDetails(map[string]any{"repositoryId": id, "fullCount": req.FullCount, "fullDays": req.FullDays, "incrementalPerFull": req.IncrementalPerFull, "archiveDays": req.ArchiveDays,
+		"keepRestorePoints": req.KeepRestorePoints})
+	s.writeJSON(w, r, http.StatusOK, out)
 	return nil
 }
 
@@ -729,6 +777,8 @@ func restoreRefusal(r *restoreplan.Refusal) error {
 		return problem.New(problem.TopologyChanged, r.Text)
 	case restoreplan.CodeScratchNoRoom:
 		return problem.New(problem.ScratchNoRoom, r.Text)
+	case restoreplan.CodeEngineMajorMismatch:
+		return problem.New(problem.EngineMajorMismatch, r.Text)
 	}
 	return problem.New(problem.TargetNotAllowed, r.Text)
 }
