@@ -78,7 +78,7 @@ func TestIntegrationTableSnapshot(t *testing.T) {
 		t.Fatalf("the list: %+v %v", list, err)
 	}
 	s := list.Items[0]
-	if s.State != "ready" || s.Label != "before-import" || s.TableClass != "ordinary" || s.Rows == nil || *s.Rows != 500 || s.Bytes == nil || *s.Bytes <= 0 || s.TakenAt == nil || s.ExpiresAt != nil || s.TakenBy != "su2" || s.CanGoBack {
+	if s.State != "ready" || s.Label != "before-import" || s.TableClass != "ordinary" || s.Rows == nil || *s.Rows != 500 || s.Bytes == nil || *s.Bytes <= 0 || s.TakenAt == nil || s.ExpiresAt != nil || s.TakenBy != "su2" || !s.CanGoBack {
 		t.Fatalf("the snapshot: %+v", s)
 	}
 	snap := `kingres_snapshot.` + s.SnapshotTable

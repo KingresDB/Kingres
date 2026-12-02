@@ -824,6 +824,37 @@ export const endpoints = {
         },
       ),
     ),
+  getTableSnapshotGoBackPlan: (
+    databaseName: string,
+    schemaName: string,
+    tableName: string,
+    snapshotId: number,
+    keepBefore = true,
+  ) =>
+    j(
+      api.GET(
+        '/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/snapshots/{snapshotId}/go-back-plan',
+        {
+          params: {
+            path: { databaseName, schemaName, tableName, snapshotId },
+            query: { keepBefore },
+          },
+        },
+      ),
+    ),
+  revertTableToSnapshot: (
+    databaseName: string,
+    schemaName: string,
+    tableName: string,
+    snapshotId: number,
+    body: S['TableGoBackRequest'],
+  ) =>
+    j(
+      api.POST(
+        '/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/snapshots/{snapshotId}/go-back',
+        { params: { path: { databaseName, schemaName, tableName, snapshotId } }, body },
+      ),
+    ),
   cloneDatabaseFromSnapshot: (
     databaseName: string,
     snapshotId: number,

@@ -296,7 +296,7 @@ func (o *Ops) requireDatabase(ctx context.Context, db string) error {
 
 // tablePlanOf reads the catalog and makes the plan: the facts, the refusals of 14.1, the trust check and the limits. The caller that starts the task takes the first refusal.
 func (o *Ops) tablePlanOf(ctx context.Context, db, schema, table string, s clonesnap.Settings) (api.TableSnapshotPlan, tsFacts, error) {
-	plan := api.TableSnapshotPlan{Database: db, Schema: schema, Table: table, Cut: "statement", Warnings: []string{}, Refusals: []api.GoBackNote{}}
+	plan := api.TableSnapshotPlan{Database: db, Schema: schema, Table: table, Layout: "heap", Cut: "statement", Warnings: []string{}, Refusals: []api.GoBackNote{}}
 	var f tsFacts
 	err := o.asServiceRO(ctx, db, func(tx pgx.Tx) error {
 		var err error
@@ -525,6 +525,8 @@ type snapshotComment struct {
 	Rows      *int64     `json:"rows,omitempty"`
 	Bytes     *int64     `json:"bytes,omitempty"`
 	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
+	// ReloadedBy is the marker of a going back (15.4): the id of the reload whose transaction wrote it, so that a step that finds it knows the transaction committed.
+	ReloadedBy string `json:"reloadedBy,omitempty"`
 }
 
 // tsStepMake is "Make the snapshot table": the row first (state creating), then the table with the columns of the source and nothing else, owned by the service role, closed to
@@ -534,6 +536,11 @@ func (o *Ops) tsStepMake(ctx context.Context, env *task.Env) error {
 	if err != nil {
 		return err
 	}
+	return o.tsMake(ctx, in, env.Task.ID)
+}
+
+// tsMake makes the row and the empty table of the snapshot that in describes; the task of a going back uses it for the table of the state before (15.3).
+func (o *Ops) tsMake(ctx context.Context, in tableSnapInput, taskID int64) error {
 	var f tsFacts
 	if err := o.asServiceRO(ctx, in.Database, func(tx pgx.Tx) error {
 		var err error
@@ -549,7 +556,7 @@ func (o *Ops) tsStepMake(ctx context.Context, env *task.Env) error {
 	if err := o.asService(ctx, sysdb.Database, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `INSERT INTO kingres_cp.table_snapshot (id, database_name, schema_name, table_name, label, state, table_class, snapshot_table, signature, bound_table_oid, taken_by, task_id, expires_at, note) OVERRIDING SYSTEM VALUE
 			SELECT $1, $2, $3, $4, $5, 'creating', $6, $7, $8, $9::pg_catalog.oid, $10, $11, $12, $13 WHERE NOT EXISTS (SELECT 1 FROM kingres_cp.table_snapshot WHERE id = $1)`,
-			in.Snapshot, in.Database, in.Schema, in.Table, in.Label, in.TableClass, phys, f.Signature, f.Oid, in.Actor, env.Task.ID, in.ExpiresAt, in.Note)
+			in.Snapshot, in.Database, in.Schema, in.Table, in.Label, in.TableClass, phys, f.Signature, f.Oid, in.Actor, taskID, in.ExpiresAt, in.Note)
 		return err
 	}); err != nil {
 		return err
@@ -803,9 +810,24 @@ func (o *Ops) withLiveState(ctx context.Context, db, schema, table string, rows 
 	for _, r := range rows {
 		need = need || r.State == clonesnap.SnapshotReady
 	}
-	if !need {
-		return
+	if need {
+		o.readLiveState(ctx, db, schema, table, rows)
 	}
+	// The list says what the row and the catalog say (15.2); the plan of the going back makes the other checks.
+	for i := range rows {
+		switch rows[i].State {
+		case clonesnap.SnapshotReady:
+			rows[i].CanGoBack = true
+		case "sourceMissing", "sourceChanged":
+			rows[i].CannotGoBackBecause = []string{string(problem.TableChanged)}
+		default:
+			rows[i].CannotGoBackBecause = []string{string(problem.SnapshotNotReady)}
+		}
+	}
+}
+
+// readLiveState reads the table now and turns the state ready of a row into sourceMissing or sourceChanged where the catalog says so.
+func (o *Ops) readLiveState(ctx context.Context, db, schema, table string, rows []tableSnapshotRow) {
 	var f tsFacts
 	if err := o.asServiceRO(ctx, db, func(tx pgx.Tx) error {
 		var err error

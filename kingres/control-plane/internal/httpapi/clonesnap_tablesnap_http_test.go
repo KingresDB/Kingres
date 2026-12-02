@@ -40,7 +40,7 @@ func (f *fakeCloneSnapshot) TableSnapshotPlan(_ context.Context, db, schema, tab
 		return api.TableSnapshotPlan{}, f.snapFail
 	}
 	rows := int64(1200)
-	return api.TableSnapshotPlan{Database: db, Schema: schema, Table: table, TableClass: "ordinary", Rows: &rows, Bytes: 1 << 20, Cut: "statement", Snapshots: 1,
+	return api.TableSnapshotPlan{Database: db, Schema: schema, Table: table, TableClass: "ordinary", Layout: "heap", Rows: &rows, Bytes: 1 << 20, Cut: "statement", Snapshots: 1,
 		Limits: api.TableSnapshotLimits{MaxPerTable: 3, Count: 1, MaxBytes: 1 << 30, TotalBytes: 1 << 20}, Warnings: []string{"a warning"}, Refusals: []api.GoBackNote{}}, nil
 }
 

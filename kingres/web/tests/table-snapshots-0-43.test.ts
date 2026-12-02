@@ -7,6 +7,9 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { createPinia } from 'pinia'
 import { endpoints } from '@/api/endpoints'
 import { auditActions, operations } from '@/api/operations.generated'
+import { getState } from '@/mocks/http'
+import { seedTimeseries } from '@/mocks/analytics'
+import { seedPartitioned } from '@/mocks/tables'
 import { mockConfig } from '@/mocks/state'
 import { screen, waitFor, within } from '@testing-library/vue'
 import userEvent from '@testing-library/user-event'
@@ -192,5 +195,167 @@ describe('the snapshots panel of the table page', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Delete the snapshot' }))
     await waitFor(() => expect(screen.queryByTestId('tsnap-1')).toBeNull(), { timeout: 30_000 })
     expect(await screen.findByTestId('tsnap-empty')).toBeInTheDocument()
+  })
+})
+
+describe('going back to a snapshot of a table (design 15)', () => {
+  it('is in the contract with its roles, its paths, its task kind and its audit action', () => {
+    expect(operations.getTableSnapshotGoBackPlan.role).toBe('kingres_ops')
+    expect(operations.revertTableToSnapshot.role).toBe('kingres_admin')
+    expect(auditActions).toContain('revertTableToSnapshot')
+    expect(operations.revertTableToSnapshot.path).toBe(
+      '/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/snapshots/{snapshotId}/go-back',
+    )
+    expect(operations.getTableSnapshotGoBackPlan.path).toBe(
+      '/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/snapshots/{snapshotId}/go-back-plan',
+    )
+  })
+
+  describe('on the mock API', () => {
+    beforeEach(async () => {
+      await signInAs(createPinia())
+      mockConfig.taskDurationMs = 60
+      await enable({ maxPerTable: 3 })
+    })
+
+    const snap = async (t: { schema: string; name: string }, label: string): Promise<number> => {
+      await finished((await endpoints.createTableSnapshot(db, t.schema, t.name, { label })).id)
+      return (await endpoints.listTableSnapshots(db, t.schema, t.name)).items[0]!.id
+    }
+
+    it('plans the lock, the kept state and what is lost, and says that a snapshot can be gone back to', async () => {
+      const t = await ordinary()
+      const id = await snap(t, 'monday')
+      const listed = (await endpoints.listTableSnapshots(db, t.schema, t.name)).items[0]!
+      expect(listed.canGoBack).toBe(true)
+      const plan = await endpoints.getTableSnapshotGoBackPlan(db, t.schema, t.name, id)
+      expect(plan.refusals).toEqual([])
+      expect(plan.lock).toMatchObject({ scope: 'local', maxHoldSeconds: 600, waitSeconds: 30 })
+      expect(plan.keepBefore).toMatchObject({ enabled: true, extraSnapshots: 1 })
+      expect(plan.lost.join(' ')).toMatch(/since the snapshot was taken is gone/)
+      const bare = await endpoints.getTableSnapshotGoBackPlan(db, t.schema, t.name, id, false)
+      expect(bare.keepBefore).toMatchObject({ enabled: false, extraSnapshots: 0 })
+      expect(bare.lost.join(' ')).toMatch(/not kept/)
+      // a table of every node is locked on every node
+      const d = await distributed()
+      const did = await snap(d, 'cut')
+      expect(
+        (await endpoints.getTableSnapshotGoBackPlan(db, d.schema, d.name, did)).lock.scope,
+      ).toBe('everywhere')
+    })
+
+    it('refuses a going back that is not confirmed, that is acknowledged wrongly or that is over the limit', async () => {
+      const t = await ordinary()
+      const id = await snap(t, 'monday')
+      await expect(
+        endpoints.revertTableToSnapshot(db, t.schema, t.name, id, { confirm: t.name }),
+      ).rejects.toMatchObject({ code: 'validation_failed' })
+      await expect(
+        endpoints.revertTableToSnapshot(db, t.schema, t.name, id, {
+          confirm: `${t.schema}.${t.name}`,
+          acknowledge: ['everything' as never],
+        }),
+      ).rejects.toMatchObject({ code: 'validation_failed' })
+      await snap(t, 'tuesday')
+      await snap(t, 'wednesday')
+      // three snapshots, the limit is three: the kept state would be a fourth
+      await expect(
+        endpoints.revertTableToSnapshot(db, t.schema, t.name, id, {
+          confirm: `${t.schema}.${t.name}`,
+        }),
+      ).rejects.toMatchObject({ code: 'snapshot_limit' })
+      const task = await endpoints.revertTableToSnapshot(db, t.schema, t.name, id, {
+        confirm: `${t.schema}.${t.name}`,
+        keepBefore: false,
+      })
+      expect(task.kind).toBe('table.snapshot.revert')
+      expect(task.subject).toEqual({ type: 'table', id: `${db}/${t.schema}.${t.name}` })
+      await finished(task.id)
+      expect((await endpoints.listTableSnapshots(db, t.schema, t.name)).items).toHaveLength(3)
+      await expect(
+        endpoints.revertTableToSnapshot(db, 'public', 'orders', id, {
+          confirm: 'public.orders',
+        }),
+      ).rejects.toMatchObject({ code: 'not_found' })
+    })
+
+    it('keeps the state before as a snapshot that never expires, and refuses a ledger table', async () => {
+      const t = await ordinary()
+      const id = await snap(t, 'monday')
+      const task = await endpoints.revertTableToSnapshot(db, t.schema, t.name, id, {
+        confirm: `${t.schema}.${t.name}`,
+      })
+      await finished(task.id)
+      const items = (await endpoints.listTableSnapshots(db, t.schema, t.name)).items
+      expect(items).toHaveLength(2)
+      expect(items[0]).toMatchObject({
+        label: `before going back to #${id}`,
+        state: 'ready',
+        expiresAt: null,
+        canGoBack: true,
+      })
+      await endpoints.updateCloneSnapshotSettings({ tableSnapshots: { enabled: false } })
+      await expect(
+        endpoints.getTableSnapshotGoBackPlan(db, t.schema, t.name, id),
+      ).rejects.toMatchObject({ code: 'clone_snapshot_disabled' })
+    })
+  })
+
+  describe('in the panel of the table page', () => {
+    it('shows the plan, keeps the button off until the name of the table is typed, and starts the going back', async () => {
+      mockConfig.taskDurationMs = 60
+      const user = userEvent.setup()
+      const t = await ordinary()
+      await renderApp(`/databases/${db}/tables/${t.schema}/${t.name}`)
+      await enable()
+      await finished((await endpoints.createTableSnapshot(db, t.schema, t.name, { label: 'w' })).id)
+      await user.click(await screen.findByTestId('tsnap-goback-1', {}, { timeout: 30_000 }))
+      expect(await screen.findByTestId('tsnap-goback-warning')).toHaveTextContent(/is gone/)
+      expect(await screen.findByTestId('tsnap-goback-lock')).toHaveTextContent(/on this node/)
+      expect(await screen.findByTestId('tsnap-goback-lost')).toHaveTextContent(/kept as a snapshot/)
+      const start = screen.getByTestId('tsnap-goback-start')
+      expect(start).toHaveAttribute('aria-disabled', 'true')
+      await user.type(screen.getByTestId('tsnap-goback-confirm'), `${t.schema}.${t.name}`)
+      await waitFor(() => expect(start).not.toHaveAttribute('aria-disabled', 'true'))
+      // switching the kept state off asks for the plan again, and says that nothing is kept
+      await user.click(screen.getByTestId('tsnap-goback-keep'))
+      expect(await screen.findByTestId('tsnap-goback-lost')).toHaveTextContent(/not kept/)
+      await user.click(screen.getByTestId('tsnap-goback-keep'))
+      await user.click(screen.getByTestId('tsnap-goback-start'))
+      expect(await screen.findByTestId('tsnap-goback-started')).toHaveTextContent(/goes back/i)
+      expect(await screen.findByTestId('tsnap-2', {}, { timeout: 30_000 })).toHaveTextContent(
+        'before going back to #1',
+      )
+    })
+  })
+})
+
+describe('user-partitioned and columnar tables (design 14.1, step 14)', () => {
+  beforeEach(async () => {
+    await signInAs(createPinia())
+    mockConfig.taskDurationMs = 60
+    seedTimeseries(getState())
+    seedPartitioned(getState())
+    await enable()
+  })
+
+  it('plans an ordinary partitioned table as one plain copy of every partition, and refuses a distributed one', async () => {
+    const plan = await endpoints.getTableSnapshotPlan(db, 'public', 'metrics')
+    expect(plan).toMatchObject({ tableClass: 'ordinary', layout: 'partitioned', refusals: [] })
+    const task = await endpoints.createTableSnapshot(db, 'public', 'metrics', { label: 'p' })
+    await finished(task.id)
+    const s = (await endpoints.listTableSnapshots(db, 'public', 'metrics')).items[0]!
+    expect(s.canGoBack).toBe(true)
+    const back = await endpoints.getTableSnapshotGoBackPlan(db, 'public', 'metrics', s.id)
+    expect(back.refusals).toEqual([])
+    // a distributed table that is partitioned by the user waits for the cluster test
+    const refused = await endpoints.getTableSnapshotPlan(db, 'public', 'measurements')
+    expect(refused.tableClass).toBe('other')
+    expect(refused.refusals[0]).toMatchObject({ code: 'table_not_supported' })
+  })
+
+  it('says what the copy is for a heap table', async () => {
+    const t = await ordinary()
+    expect((await endpoints.getTableSnapshotPlan(db, t.schema, t.name)).layout).toBe('heap')
   })
 })

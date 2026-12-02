@@ -191,9 +191,13 @@ type Ops struct {
 	// imps holds what the steps of the database imports that run share in this process (dbimport.go).
 	imps imports
 	// planLimit and probes serve the plan of a clone (clonesnap_plan.go); the two overrides replace the storage report of this server and the reporter of the other servers (tests).
-	planLimit               clonePlanLimiter
-	probes                  storageprobe.Cache
-	storageReportOverride   func(ctx context.Context, db string) ([]clonesnap.InstanceStorage, error)
+	planLimit             clonePlanLimiter
+	probes                storageprobe.Cache
+	storageReportOverride func(ctx context.Context, db string) ([]clonesnap.InstanceStorage, error)
+	// reloadHook, when set (tests), is called at the stages of the reload transaction of a going back of a table: "locked" after the lock is held, "beforeCommit" before COMMIT.
+	reloadHook func(stage string)
+	// reloadRateOverride, when set (tests), is the assumed bytes per second of the estimate of a going back of a table.
+	reloadRateOverride      int64
 	storageReporterOverride StorageReporter
 	// cloneConnOverride replaces the connection of a step of the closure to an instance (tests); closureNetOverride replaces the cluster that the engine reaches (tests).
 	cloneConnOverride  func(ctx context.Context, instanceID int, db string) (*pgx.Conn, error)

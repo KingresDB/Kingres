@@ -3,9 +3,11 @@
 <script setup lang="ts">
 // The snapshots of a table (phase 23, contract 0.43.0, design section 14): the list with the state read from the catalog, the plan (a read of the catalog: no probe), "Take a
 // snapshot" (the writers of the table do not wait), a change of the label, the note and the expiry (empty by default: nothing expires unless an administrator gives a date) and
-// the delete. A snapshot is a copy of the rows in the same database: it is not a backup, and the panel says so. Only an ordinary table is supported in this release.
+// the delete, and going back (design 15): the table is emptied and filled again from the snapshot in one transaction, under a lock that every reader and writer waits for; the plan
+// says how long, what is lost and what refuses it, and the name of the table is typed to confirm. A snapshot is a copy of the rows in the same database: it is not a backup, and the
+// panel says so.
 import { computed, ref } from 'vue'
-import { useMutation, useQueryClient } from '@tanstack/vue-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/vue-query'
 import { RouterLink } from 'vue-router'
 import TableWrap from '../TableWrap.vue'
 import ProblemNotice from '../ProblemNotice.vue'
@@ -95,6 +97,63 @@ const remove = useMutation({
     await refresh()
   },
 })
+// Going back (design 15): the plan is read when a snapshot is chosen and again when the kept state is switched, the name of the table is typed, and the task is started.
+const going = ref<TableSnapshot | null>(null)
+const keepBefore = ref(true)
+const goConfirm = ref('')
+const replaced = ref(false)
+const fullName = computed(() => `${props.schema}.${props.table}`)
+const goPlan = useQuery({
+  queryKey: computed(
+    () =>
+      [
+        'tableGoBackPlan',
+        props.database,
+        props.schema,
+        props.table,
+        going.value?.id ?? 0,
+        keepBefore.value,
+      ] as const,
+  ),
+  queryFn: () =>
+    endpoints.getTableSnapshotGoBackPlan(
+      props.database,
+      props.schema,
+      props.table,
+      going.value!.id,
+      keepBefore.value,
+    ),
+  enabled: computed(() => going.value !== null),
+  retry: false,
+  staleTime: 0,
+  gcTime: 0,
+})
+const needsReplaced = computed(() =>
+  (goPlan.data.value?.refusals ?? []).some((r) => r.detail.includes('tableReplaced')),
+)
+const goRefusals = computed(() =>
+  (goPlan.data.value?.refusals ?? []).filter(
+    (r) => !(replaced.value && r.detail.includes('tableReplaced')),
+  ),
+)
+const goBlocked = computed(
+  () => !goPlan.data.value || goRefusals.value.length > 0 || goConfirm.value !== fullName.value,
+)
+function startGoBack(s: TableSnapshot): void {
+  going.value = s
+  keepBefore.value = true
+  goConfirm.value = ''
+  replaced.value = false
+}
+const goBack = useMutation({
+  mutationFn: () =>
+    endpoints.revertTableToSnapshot(props.database, props.schema, props.table, going.value!.id, {
+      confirm: goConfirm.value,
+      keepBefore: keepBefore.value,
+      ...(replaced.value ? { acknowledge: ['tableReplaced' as const] } : {}),
+    }),
+  onSuccess: refresh,
+})
 const stateText = (s: string): string =>
   ({
     creating: 'Being made',
@@ -153,6 +212,17 @@ const stateText = (s: string): string =>
             <td class="num">{{ s.bytes === null ? '' : formatBytes(s.bytes) }}</td>
             <td class="row">
               <GateButton
+                op="revertTableToSnapshot"
+                small
+                :disabled="!s.canGoBack"
+                :title="
+                  s.canGoBack ? undefined : `Cannot go back: ${s.cannotGoBackBecause.join(', ')}`
+                "
+                :data-testid="`tsnap-goback-${s.id}`"
+                @click="startGoBack(s)"
+                >Go back</GateButton
+              >
+              <GateButton
                 op="updateTableSnapshot"
                 small
                 :data-testid="`tsnap-edit-${s.id}`"
@@ -172,6 +242,85 @@ const stateText = (s: string): string =>
         </tbody>
       </table>
     </TableWrap>
+    <div v-if="going" class="stack" data-testid="tsnap-goback">
+      <h3>Go back to snapshot #{{ going.id }}</h3>
+      <p class="notice tone-danger" role="note" data-testid="tsnap-goback-warning">
+        The table is emptied and filled again from the snapshot. Every change made to it since the
+        snapshot was taken is gone. Every reader and writer of the table waits from the lock to the
+        commit.
+      </p>
+      <ProblemNotice v-if="goPlan.error.value" :error="goPlan.error.value" />
+      <p v-if="goPlan.isFetching.value" class="muted" role="status">Reading the catalog</p>
+      <div v-if="goPlan.data.value" class="stack" data-testid="tsnap-goback-plan">
+        <p class="muted" data-testid="tsnap-goback-lock">
+          The lock is taken
+          {{ goPlan.data.value.lock.scope === 'local' ? 'on this node' : 'on every node' }} and is
+          estimated to last {{ goPlan.data.value.lock.estimatedSeconds }} seconds; it is given up if
+          it is not got within {{ goPlan.data.value.lock.waitSeconds }} seconds, and a reload that
+          runs past {{ goPlan.data.value.lock.maxHoldSeconds }} seconds is stopped with the table as
+          it was.
+        </p>
+        <ul class="stack" data-testid="tsnap-goback-lost">
+          <li v-for="(l, i) in goPlan.data.value.lost" :key="i">{{ l }}</li>
+        </ul>
+        <ul v-if="goPlan.data.value.publications.length" class="stack">
+          <li class="notice tone-warn">
+            A TRUNCATE and the rows are sent to the subscribers of
+            {{ goPlan.data.value.publications.join(', ') }}.
+          </li>
+        </ul>
+        <ul v-if="goPlan.data.value.warnings.length" class="stack">
+          <li v-for="(w, i) in goPlan.data.value.warnings" :key="i" class="notice tone-warn">
+            {{ w }}
+          </li>
+        </ul>
+        <ul v-if="goRefusals.length" class="stack" data-testid="tsnap-goback-refusals">
+          <li v-for="(r, i) in goRefusals" :key="i" class="notice tone-danger">
+            <strong>{{ r.code }}</strong>:
+            <SafeName :value="r.detail" kind="text" :max="400" multiline />
+          </li>
+        </ul>
+        <label class="check">
+          <input v-model="keepBefore" type="checkbox" data-testid="tsnap-goback-keep" />
+          Keep the state before as a snapshot (a full copy,
+          {{ formatBytes(goPlan.data.value.keepBefore.extraBytes) }} more; it never expires by
+          itself)
+        </label>
+        <label v-if="needsReplaced" class="check">
+          <input v-model="replaced" type="checkbox" data-testid="tsnap-goback-replaced" />
+          The table was dropped and made again with the same columns: go back anyway
+        </label>
+        <FormField v-slot="slot" label="Type the name of the table to confirm" :hint="fullName">
+          <input
+            v-bind="slot"
+            v-model="goConfirm"
+            class="input"
+            autocomplete="off"
+            data-testid="tsnap-goback-confirm"
+          />
+        </FormField>
+      </div>
+      <div class="row">
+        <GateButton
+          op="revertTableToSnapshot"
+          variant="danger"
+          :disabled="goBlocked || goBack.isPending.value"
+          data-testid="tsnap-goback-start"
+          @click="goBack.mutate()"
+          >Go back to the snapshot</GateButton
+        >
+        <button type="button" class="btn" @click="going = null">Cancel</button>
+      </div>
+      <ProblemNotice v-if="goBack.error.value" :error="goBack.error.value" />
+      <p
+        v-else-if="goBack.data.value"
+        class="notice tone-ok"
+        role="status"
+        data-testid="tsnap-goback-started"
+      >
+        Task {{ goBack.data.value.id }} goes back.
+      </p>
+    </div>
     <form
       v-if="editing"
       class="stack"
@@ -229,8 +378,9 @@ const stateText = (s: string): string =>
     <div v-if="enabled" class="stack" data-testid="tsnap-take">
       <h3>Take a snapshot</h3>
       <p class="muted">
-        The rows are copied in one statement; the writers of the table do not wait. Only an ordinary
-        table is supported in this release.
+        The rows are copied in one statement; the writers of the table do not wait. An ordinary
+        table (also a columnar one, or one partitioned by the user), a reference table and a
+        hash-distributed table are supported.
       </p>
       <div>
         <GateButton
@@ -259,7 +409,12 @@ const stateText = (s: string): string =>
           <template v-else>
             The table has
             {{ result.rows === null ? 'an unknown number of' : formatNumber(result.rows) }} rows and
-            is {{ formatBytes(result.bytes) }} with its indexes; the copy has no index.
+            is {{ formatBytes(result.bytes) }} with its indexes; the copy has no index<template
+              v-if="result.layout === 'columnar'"
+              >, and is a columnar table too</template
+            ><template v-if="result.layout === 'partitioned'"
+              >, and is one plain table that holds the rows of every partition</template
+            >.
           </template>
         </p>
         <ul v-if="refused" class="stack" data-testid="tsnap-refusals">

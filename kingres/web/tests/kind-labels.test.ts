@@ -33,8 +33,8 @@ describe('labels', () => {
     // and ledger.upgrade: 31.
     // 0.14.0 added table.undistribute, table.alter and table.partition: 34.
     // 0.15.0 added bucket.split, schema.distribute, schema.move and schema.undistribute: 38; 0.17.0 added database.approximateAggregates, table.setStorage and partition.maintain: 41; 0.19.0 added table.export and table.import: 43; transferStagingLow: 43 alert kinds; 0.24.0 added extensionSchemaUntrusted: 44 alert kinds; 0.29.0 added database.export and archive.validate: 45 task kinds; 0.30.0 added database.import: 46 task kinds.
-    // 0.35.0 added extension.install, extension.update, extension.remove, preload.update and preload.check: 51. 0.43.0 (phase 23) added database.reopen and database.clone: 53, then database.snapshot.create and database.snapshot.delete: 55, then database.snapshot.revert: 56, then table.snapshot.create and table.snapshot.delete: 58; the alerts snapshotIncomplete, snapshotExpiring, snapshotSpaceHigh and snapshotKeptStateOld: 55 alert kinds, then cloneOverDeadline: 56.
-    expect(Object.keys(TASK_KIND_LABEL)).toHaveLength(58)
+    // 0.35.0 added extension.install, extension.update, extension.remove, preload.update and preload.check: 51. 0.43.0 (phase 23) added database.reopen and database.clone: 53, then database.snapshot.create and database.snapshot.delete: 55, then database.snapshot.revert: 56, then table.snapshot.create and table.snapshot.delete: 58, then table.snapshot.revert: 59; the alerts snapshotIncomplete, snapshotExpiring, snapshotSpaceHigh and snapshotKeptStateOld: 55 alert kinds, then cloneOverDeadline: 56.
+    expect(Object.keys(TASK_KIND_LABEL)).toHaveLength(59)
   })
   it('shows an unknown kind as sent', () => {
     expect(alertKindLabel('somethingNew')).toBe('somethingNew')

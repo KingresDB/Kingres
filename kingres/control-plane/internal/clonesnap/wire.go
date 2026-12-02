@@ -56,6 +56,20 @@ type TableSnapshotRequest struct {
 	ExpireAfterDays *int   `json:"expireAfterDays,omitempty"`
 }
 
+// AckTableReplaced is the one acknowledgement of a going back of a table: the table is not the one the snapshot was taken of (it was dropped and made again with the same columns).
+const AckTableReplaced = "tableReplaced"
+
+// TableGoBackRequest is the body of revertTableToSnapshot (design 15.2); Database, Schema, Table and Snapshot are those of the path. KeepBefore nil is true.
+type TableGoBackRequest struct {
+	Database    string   `json:"-"`
+	Schema      string   `json:"-"`
+	Table       string   `json:"-"`
+	Snapshot    int64    `json:"-"`
+	Confirm     string   `json:"confirm"`
+	KeepBefore  *bool    `json:"keepBefore,omitempty"`
+	Acknowledge []string `json:"acknowledge,omitempty"`
+}
+
 // SnapshotRequest is the body of createDatabaseSnapshot (design 12.1 and 12.4); Database is the database of the path.
 type SnapshotRequest struct {
 	Database                 string `json:"-"`

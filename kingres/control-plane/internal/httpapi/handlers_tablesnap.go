@@ -21,6 +21,9 @@ func (s *Server) tableSnapshotHandlers() map[string]handlerFunc {
 		"getTableSnapshot":     s.getTableSnapshot,
 		"updateTableSnapshot":  s.updateTableSnapshot,
 		"deleteTableSnapshot":  s.deleteTableSnapshot,
+
+		"getTableSnapshotGoBackPlan": s.getTableSnapshotGoBackPlan,
+		"revertTableToSnapshot":      s.revertTableToSnapshot,
 	}
 }
 
@@ -154,6 +157,54 @@ func (s *Server) deleteTableSnapshot(c *call, w http.ResponseWriter, r *http.Req
 		return p
 	}
 	t, err := ts.DeleteTableSnapshot(r.Context(), db, schema, table, id, confirm, c.session.Username)
+	if err != nil {
+		return s.taskProblem(r, err)
+	}
+	c.addDetails(map[string]any{"taskId": t.ID, "snapshot": id, "table": schema + "." + table})
+	s.accepted(w, r, t)
+	return nil
+}
+
+// getTableSnapshotGoBackPlan is the plan of going back a table (design 15.2, 15.3): the refusals, the lock and its estimate, what is lost.
+func (s *Server) getTableSnapshotGoBackPlan(_ *call, w http.ResponseWriter, r *http.Request) error {
+	ts, err := s.needCloneSnapshot()
+	if err != nil {
+		return err
+	}
+	pp := newParams(r)
+	db, schema, table := pp.pathName("databaseName"), pp.pathName("schemaName"), pp.pathName("tableName")
+	id := pp.pathInt64("snapshotId")
+	keepQ := pp.boolQuery("keepBefore")
+	if p := pp.err(); p != nil {
+		return p
+	}
+	keep := keepQ == nil || *keepQ
+	out, err := ts.TableSnapshotGoBackPlan(r.Context(), db, schema, table, id, keep)
+	if err != nil {
+		return err
+	}
+	s.writeJSON(w, r, http.StatusOK, out)
+	return nil
+}
+
+// revertTableToSnapshot is the going back of a table (design 15): the task table.snapshot.revert after the checks of 15.2.
+func (s *Server) revertTableToSnapshot(c *call, w http.ResponseWriter, r *http.Request) error {
+	ts, err := s.needCloneSnapshot()
+	if err != nil {
+		return err
+	}
+	pp := newParams(r)
+	db, schema, table := pp.pathName("databaseName"), pp.pathName("schemaName"), pp.pathName("tableName")
+	id := pp.pathInt64("snapshotId")
+	if p := pp.err(); p != nil {
+		return p
+	}
+	var req clonesnap.TableGoBackRequest
+	if err := s.bodyClosed(w, r, &req); err != nil {
+		return err
+	}
+	req.Database, req.Schema, req.Table, req.Snapshot = db, schema, table, id
+	t, err := ts.RevertTableToSnapshot(r.Context(), req, c.session.Username)
 	if err != nil {
 		return s.taskProblem(r, err)
 	}

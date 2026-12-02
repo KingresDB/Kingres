@@ -369,7 +369,7 @@ func TestIntegrationGoBackRebuildsTheTableSnapshots(t *testing.T) {
 func TestIntegrationShardVersionFinding(t *testing.T) {
 	c := newSnapCluster(t)
 	ctx := context.Background()
-	note, err := c.o.shardVersionFinding(ctx, "shop")
+	note, err := c.o.shardVersionFinding(ctx, "shop", needCut)
 	if err != nil || note == nil || note.Code != string(problem.ExtensionVersionRequired) || !strings.Contains(note.Detail, "(not installed)") || !strings.Contains(note.Detail, "0.11") {
 		t.Fatalf("no extension: %+v %v", note, err)
 	}
@@ -379,20 +379,28 @@ func TestIntegrationShardVersionFinding(t *testing.T) {
 	exec1(t, d, `CREATE TABLE kingres.stub_versions (node_id int, group_id int, version text)`)
 	exec1(t, d, `CREATE FUNCTION kingres.node_extension_versions() RETURNS TABLE (node_id int, group_id int, version text) LANGUAGE sql AS 'SELECT node_id, group_id, version FROM kingres.stub_versions'`)
 	// the extension has the version function and not the cut: it is older
-	if note, err = c.o.shardVersionFinding(ctx, "shop"); err != nil || note == nil || note.Code != string(problem.ExtensionVersionRequired) {
+	if note, err = c.o.shardVersionFinding(ctx, "shop", needCut); err != nil || note == nil || note.Code != string(problem.ExtensionVersionRequired) {
 		t.Fatalf("the cut is missing: %+v %v", note, err)
 	}
 	exec1(t, d, `CREATE FUNCTION kingres.copy_table_cut(a regclass, b regclass, n int DEFAULT 3) RETURNS TABLE (node_id int, group_id int, rows_copied bigint) LANGUAGE sql AS 'SELECT 1, 0, 0::bigint WHERE false'`)
 	exec1(t, d, `INSERT INTO kingres.stub_versions VALUES (1, 0, '0.11'), (2, 1, '0.11'), (3, 2, '0.12')`)
-	if note, err = c.o.shardVersionFinding(ctx, "shop"); err != nil || note != nil {
+	if note, err = c.o.shardVersionFinding(ctx, "shop", needCut); err != nil || note != nil {
 		t.Fatalf("every group is current: %+v %v", note, err)
 	}
+	// the going back of a reference or a distributed table needs the lock function: another function, the same versions
+	if note, err = c.o.shardVersionFinding(ctx, "shop", needLock); err != nil || note == nil || note.Code != string(problem.ExtensionVersionRequired) || !strings.Contains(note.Detail, "going back to a snapshot of a reference or a distributed table") {
+		t.Fatalf("the lock function is missing: %+v %v", note, err)
+	}
+	exec1(t, d, `CREATE FUNCTION kingres.lock_table_everywhere(a regclass, w int DEFAULT 200) RETURNS void LANGUAGE sql AS 'SELECT 1'`)
+	if note, err = c.o.shardVersionFinding(ctx, "shop", needLock); err != nil || note != nil {
+		t.Fatalf("the lock function is there and every group is current: %+v %v", note, err)
+	}
 	exec1(t, d, `UPDATE kingres.stub_versions SET version = '0.10' WHERE node_id = 2`)
-	if note, err = c.o.shardVersionFinding(ctx, "shop"); err != nil || note == nil || !strings.Contains(note.Detail, "group 1 (node 2) runs kingres_shard 0.10") || strings.Contains(note.Detail, "node 1") {
+	if note, err = c.o.shardVersionFinding(ctx, "shop", needCut); err != nil || note == nil || !strings.Contains(note.Detail, "group 1 (node 2) runs kingres_shard 0.10") || strings.Contains(note.Detail, "node 1") {
 		t.Fatalf("an older group is named: %+v %v", note, err)
 	}
 	exec1(t, d, `UPDATE kingres.stub_versions SET version = NULL WHERE node_id = 3`)
-	if note, err = c.o.shardVersionFinding(ctx, "shop"); err != nil || note == nil || !strings.Contains(note.Detail, "group 2 (node 3) could not be asked") || !strings.Contains(note.Detail, "group 1 (node 2)") {
+	if note, err = c.o.shardVersionFinding(ctx, "shop", needCut); err != nil || note == nil || !strings.Contains(note.Detail, "group 2 (node 3) could not be asked") || !strings.Contains(note.Detail, "group 1 (node 2)") {
 		t.Fatalf("a group that cannot be asked is named with the old one: %+v %v", note, err)
 	}
 }

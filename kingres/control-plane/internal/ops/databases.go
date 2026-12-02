@@ -92,6 +92,7 @@ func (o *Ops) baseDefinitions() []task.Definition {
 		o.snapshotRevertDefinition(),
 		o.tableSnapshotCreateDefinition(),
 		o.tableSnapshotDeleteDefinition(),
+		o.tableSnapshotRevertDefinition(),
 		{Kind: KindDatabaseCreate, Dynamic: func(in json.RawMessage) ([]task.Step, error) {
 			p, err := rawInput[createParams](in)
 			if err != nil {

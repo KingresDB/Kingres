@@ -161,6 +161,10 @@ func TestBodiesAndQueries(t *testing.T) {
 		{"table snapshot create", []string{"table", "snapshot", "create", "shop/public.orders", "--label", "x", "--expires-in-days", "30"}, "/api/v1/databases/shop/schemas/public/tables/orders/snapshots", `{"label":"x","expireAfterDays":30}`, ""},
 		{"table snapshot update", []string{"table", "snapshot", "update", "shop/public.orders", "7", "--expires-at", "none"}, "/api/v1/databases/shop/schemas/public/tables/orders/snapshots/7", `{"expiresAt":null}`, ""},
 		{"table snapshot delete", []string{"table", "snapshot", "delete", "shop/public.orders", "7", "--yes"}, "/api/v1/databases/shop/schemas/public/tables/orders/snapshots/7?confirm=7", "", ""},
+		{"table snapshot go-back plan", []string{"table", "snapshot", "go-back", "plan", "shop/public.orders", "7"}, "/api/v1/databases/shop/schemas/public/tables/orders/snapshots/7/go-back-plan", "", ""},
+		{"table snapshot go-back plan without the kept state", []string{"table", "snapshot", "go-back", "plan", "shop/public.orders", "7", "--no-keep-before"}, "/api/v1/databases/shop/schemas/public/tables/orders/snapshots/7/go-back-plan?keepBefore=false", "", ""},
+		{"table snapshot go-back", []string{"table", "snapshot", "go-back", "shop/public.orders", "7", "--yes"}, "/api/v1/databases/shop/schemas/public/tables/orders/snapshots/7/go-back", `{"confirm":"public.orders"}`, ""},
+		{"table snapshot go-back without the kept state", []string{"table", "snapshot", "go-back", "shop/public.orders", "7", "--no-keep-before", "--ack", "tableReplaced", "--yes"}, "/api/v1/databases/shop/schemas/public/tables/orders/snapshots/7/go-back", `{"acknowledge":["tableReplaced"],"confirm":"public.orders","keepBefore":false}`, ""},
 		{"database snapshot clone", []string{"database", "snapshot", "clone", "sales", "7", "sales_then", "--mode", "structure", "--copy-grants=false"}, "/api/v1/databases/sales/snapshots/7/clone", `{"name":"sales_then","mode":"structure","copyGrants":false}`, ""},
 		{"database snapshot go-back plan", []string{"database", "snapshot", "go-back", "plan", "sales", "7"}, "/api/v1/databases/sales/snapshots/7/go-back-plan", "", ""},
 		{"database snapshot go-back swap", []string{"database", "snapshot", "go-back", "sales", "7", "--method", "swap", "--yes"}, "/api/v1/databases/sales/snapshots/7/go-back", `{"confirm":"sales","method":"swap"}`, ""},
@@ -486,5 +490,33 @@ func TestGoBackSaysTheLossOfTheChosenMethodBeforeItAsks(t *testing.T) {
 	e2 := newEnv(t, f2)
 	if code, _, errs := e2.run("database", "snapshot", "go-back", "sales", "7", "--method", "swap", "--yes"); code != ExitOK || f2.count() != 1 {
 		t.Fatalf("--yes: exit %d requests %d %q", code, f2.count(), errs)
+	}
+}
+
+// The question of the going back of a table is preceded by what the plan says is lost, its refusals and its notes, and only when the operator is asked: with --yes no plan is
+// asked for.
+func TestTableGoBackSaysWhatIsLostBeforeItAsks(t *testing.T) {
+	plan := `{"lost":["Every change made to public.orders since the snapshot is gone."],"warnings":["the estimate uses the slower speed"],"refusals":[{"code":"table_referenced","detail":"public.orders is referenced by a foreign key of public.items"}]}`
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request, body []byte) {
+		if strings.HasSuffix(r.URL.Path, "/go-back-plan") {
+			writeJSONBody(w, 200, plan)
+			return
+		}
+		writeJSONBody(w, 202, `{"id":5,"kind":"table.snapshot.revert","state":"queued"}`)
+	})
+	e := newEnv(t, f)
+	e.tty = true
+	e.stdin = "n\n"
+	code, _, errs := e.run("table", "snapshot", "go-back", "shop/public.orders", "7", "--no-keep-before")
+	if code != ExitCanceled {
+		t.Fatalf("declined: exit %d %q", code, errs)
+	}
+	for _, want := range []string{"Every change made to public.orders since the snapshot is gone", "table_referenced", "the estimate uses the slower speed", "Continue?"} {
+		if !strings.Contains(errs, want) {
+			t.Errorf("the output lacks %q:\n%s", want, errs)
+		}
+	}
+	if f.count() != 1 || !strings.Contains(f.last().Path, "/go-back-plan") || !strings.Contains(f.last().Path, "keepBefore=false") {
+		t.Fatalf("only the plan, for the going back that was asked, may be requested before the answer: %d requests, last %+v", f.count(), f.last())
 	}
 }

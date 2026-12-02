@@ -51,7 +51,7 @@ var leaderBoundReads = map[string]bool{
 	"listTasks": true, "getTask": true, "getClusterSettings": true, "getCaEscrow": true,
 	// The settings of clone and snapshot are a document of the leader's system database (phase 23).
 	"getCloneSnapshotSettings": true, "getDatabaseClonePlan": true, "listDatabaseSnapshots": true, "getDatabaseSnapshot": true, "getDatabaseSnapshotGoBackPlan": true,
-	"listTableSnapshots": true, "getTableSnapshot": true, "getTableSnapshotPlan": true, "listOrphanDatabaseSnapshots": true,
+	"listTableSnapshots": true, "getTableSnapshot": true, "getTableSnapshotPlan": true, "getTableSnapshotGoBackPlan": true, "listOrphanDatabaseSnapshots": true,
 	// The extension versions of the other servers are read by the leader (the internal call exec is leader-only).
 	"getApproximateAggregates": true,
 	// The policies, their runs and the partitions of a plain table are read from the instance that the leader runs.

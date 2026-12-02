@@ -2614,6 +2614,71 @@ paths:
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
 
+  /databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/snapshots/{snapshotId}/go-back-plan:
+    parameters:
+      - $ref: '#/components/parameters/DatabaseName'
+      - $ref: '#/components/parameters/SchemaName'
+      - $ref: '#/components/parameters/TableName'
+      - $ref: '#/components/parameters/SnapshotId'
+    get:
+      operationId: getTableSnapshotGoBackPlan
+      summary: Plan going back to a snapshot of a table
+      description: |
+        Added in 0.43.0 (phase 23). What going back would do, before anything is locked: the refusals (`snapshot_not_ready`, `table_changed`, `layout_changed`, `table_is_ledger`, `table_not_supported`, `table_referenced`, `table_has_code`, `extension_version_required`, `snapshot_limit`, `insufficient_disk`, `database_closed`), the lock (one node for an ordinary table, every node for a reference or a distributed table) with the estimate of how long every reader and writer of the table would wait, the cost of keeping the state before, the publications that would see a TRUNCATE, and what is lost. The estimate is an assumption at a fixed speed; the hold is limited by `tableSnapshots.maxLockHoldSeconds` and a table over it is refused. `keepBefore` (default true) makes the plan for a going back that keeps the state before as a snapshot. Reads the catalog only. 403 `clone_snapshot_disabled` while `tableSnapshots.enabled` is off. 404 `not_found` for an unknown database, table or snapshot. Needs `kingres_ops`.
+      tags: [Tables]
+      x-required-role: kingres_ops
+      parameters:
+        - name: keepBefore
+          in: query
+          required: false
+          description: Plan for a going back that keeps the state before as a snapshot of the table (the default).
+          schema: { type: boolean, default: true }
+      responses:
+        '200':
+          description: The plan.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TableGoBackPlan' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+
+  /databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/snapshots/{snapshotId}/go-back:
+    parameters:
+      - $ref: '#/components/parameters/DatabaseName'
+      - $ref: '#/components/parameters/SchemaName'
+      - $ref: '#/components/parameters/TableName'
+      - $ref: '#/components/parameters/SnapshotId'
+    post:
+      operationId: revertTableToSnapshot
+      summary: Go back to a snapshot of a table
+      description: |
+        Added in 0.43.0 (phase 23). **Empties the table and fills it again from the snapshot in one transaction**; every change made to the table since the snapshot was taken is gone. The table object, its structure, its grants and everything that depends on it are not touched. The first statement of the transaction takes `ACCESS EXCLUSIVE` on the table (on every node for a reference or a distributed table), so **every reader and writer of the table waits from the lock to the commit**; the whole hold is limited by `tableSnapshots.maxLockHoldSeconds`, the lock is tried again for `tableSnapshots.lockWaitSeconds` and then given up (409 `source_busy`), and a transaction that does not commit leaves the table as it was. With `keepBefore` (default true) the state before is first copied, inside the lock, into a snapshot of the table that never expires by itself. Identity and serial sequences are not rewound. `confirm` must be `schema.table`; `acknowledge` may carry `tableReplaced` for a table that was dropped and made again with the same columns.
+        Starts the task `table.snapshot.revert` (subject type `table`, id `<database>/<schema>.<table>`; one unfinished table task per table). The task can be cancelled until the transaction has committed; after that it only goes forward. 403 `clone_snapshot_disabled`, 403 `forbidden` (the role must be able to read, insert into, update, delete from and truncate the table). 400 `validation_failed`. 409 `snapshot_not_ready`, `table_changed`, `layout_changed`, `table_is_ledger`, `table_not_supported`, `table_referenced`, `table_has_code`, `extension_version_required`, `snapshot_limit`, `insufficient_disk`, `database_closed`, `operation_in_progress`, and from the task `source_busy`, `restore_violates_constraints` and `restore_count_mismatch`. Needs `kingres_admin`.
+      tags: [Tables]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TableGoBackRequest' }
+            examples:
+              keepBefore: { value: { confirm: public.orders } }
+      responses:
+        '202': { $ref: '#/components/responses/AcceptedTask' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+
   /databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/related-tables:
     parameters:
       - $ref: '#/components/parameters/DatabaseName'
@@ -12372,6 +12437,7 @@ components:
         - database.snapshot.revert
         - table.snapshot.create
         - table.snapshot.delete
+        - table.snapshot.revert
     TaskStep:
       type: object
       description: One step of a task.
@@ -13726,6 +13792,7 @@ components:
         - createTableSnapshot
         - updateTableSnapshot
         - deleteTableSnapshot
+        - revertTableToSnapshot
     CloneDatabaseRequest:
       type: object
       description: The request of `cloneDatabase` (phase 23). Closed.
@@ -13774,7 +13841,7 @@ components:
         takenBy: { type: string }
         expiresAt: { type: [string, 'null'], format: date-time }
         taskId: { type: [integer, 'null'], format: int64 }
-        canGoBack: { type: boolean, description: 'False in this revision: going back to a snapshot of a table is added later in the revision.' }
+        canGoBack: { type: boolean, description: 'True for a snapshot that is ready and whose table is as it was; the plan of the going back makes the other checks.' }
         cannotGoBackBecause: { type: array, items: { type: string } }
         createdAt: { type: string, format: date-time }
     TableSnapshotLimits:
@@ -13813,17 +13880,60 @@ components:
     TableSnapshotPlan:
       type: object
       description: Added in 0.43.0 (phase 23). What a snapshot of a table would do. A plan whose `refusals` is not empty cannot be started.
-      required: [database, schema, table, tableClass, rows, bytes, cut, snapshots, limits, warnings, refusals]
+      required: [database, schema, table, tableClass, layout, rows, bytes, cut, snapshots, limits, warnings, refusals]
       properties:
         database: { type: string }
         schema: { type: string }
         table: { type: string }
-        tableClass: { type: string, enum: [ordinary, reference, distributed, other], description: '`other` is a table that cannot be snapshotted (a partition, a foreign, unlogged or temporary table, a table of an extension, a user-partitioned or columnar table in this revision). A distributed table needs kingres_shard 0.11 on every group (409 `extension_version_required`).' }
+        layout: { type: string, enum: [heap, columnar, partitioned], description: 'What the copy is: `heap` (a plain table), `columnar` (the copy is a columnar table too) or `partitioned` (the table is partitioned by the user; the copy is one plain table that holds the rows of every partition, and a going back loads them through the parent). Only an ordinary table is columnar or user-partitioned here: a distributed or reference table that is either is `other` with the reason.' }
+        tableClass: { type: string, enum: [ordinary, reference, distributed, other], description: '`other` is a table that cannot be snapshotted (a partition, a foreign, unlogged or temporary table, a table of an extension, a distributed table that is user-partitioned or columnar, a reference table that is columnar). A distributed table needs kingres_shard 0.11 on every group (409 `extension_version_required`).' }
         rows: { type: [integer, 'null'], format: int64, description: The estimate of the catalog; null until the table was analyzed. }
         bytes: { type: integer, format: int64, description: 'The size of the table with its indexes now; the copy has no index, so it is smaller.' }
         cut: { type: string, enum: [statement, barrier], description: 'How the copy is consistent: `statement` is one statement at `READ COMMITTED` (an ordinary or a reference table); `barrier` is the cut across the groups of a distributed table (the commit barrier is raised for milliseconds, a `REPEATABLE READ` snapshot is taken on every group and each group copies its own rows).' }
         snapshots: { type: integer, description: The snapshots the table has now. }
         limits: { $ref: '#/components/schemas/TableSnapshotLimits' }
+        warnings: { type: array, items: { type: string } }
+        refusals: { type: array, items: { $ref: '#/components/schemas/GoBackNote' } }
+    TableGoBackRequest:
+      type: object
+      description: The request of `revertTableToSnapshot` (phase 23). Closed.
+      additionalProperties: false
+      required: [confirm]
+      properties:
+        confirm: { type: string, maxLength: 128, description: 'The name of the table, `schema.table`.' }
+        keepBefore: { type: boolean, default: true, description: 'Keep the state before as a snapshot of the table (label "before going back to #n", never expires by itself). Without it nothing can bring back the rows that are replaced.' }
+        acknowledge: { type: array, items: { type: string, enum: [tableReplaced] }, description: Accept that the table is not the one the snapshot was taken of (it was dropped and made again with the same columns). }
+    TableGoBackLock:
+      type: object
+      description: How a going back locks the table.
+      required: [scope, estimatedSeconds, maxHoldSeconds, waitSeconds]
+      properties:
+        scope: { type: string, enum: [local, everywhere], description: '`local` for an ordinary table (one node), `everywhere` for a reference or a distributed table (every node, taken by `kingres.lock_table_everywhere`).' }
+        estimatedSeconds: { type: integer, format: int64, description: 'How long every reader and writer of the table wait, at an assumed speed of the copy (the table is not measured).' }
+        maxHoldSeconds: { type: integer, description: The limit of the whole hold (`tableSnapshots.maxLockHoldSeconds`). }
+        waitSeconds: { type: integer, description: How long the task tries to get the lock (`tableSnapshots.lockWaitSeconds`). }
+    TableGoBackKeep:
+      type: object
+      description: What keeping the state before costs.
+      required: [enabled, extraBytes, extraSnapshots]
+      properties:
+        enabled: { type: boolean }
+        extraBytes: { type: integer, format: int64, description: The size of the rows that the kept copy holds (the heap of the table now). }
+        extraSnapshots: { type: integer, description: 'The snapshots it adds to the count of the table (1, or 0 without it).' }
+    TableGoBackPlan:
+      type: object
+      description: Added in 0.43.0. The answer of `getTableSnapshotGoBackPlan`. A plan whose `refusals` is not empty cannot be started.
+      required: [snapshot, tableClass, rows, bytes, snapshotRows, lock, keepBefore, publications, lost, warnings, refusals]
+      properties:
+        snapshot: { $ref: '#/components/schemas/TableSnapshot' }
+        tableClass: { type: string, enum: [ordinary, reference, distributed, other] }
+        rows: { type: [integer, 'null'], format: int64, description: The estimate of the catalog for the table now. }
+        bytes: { type: integer, format: int64 }
+        snapshotRows: { type: [integer, 'null'], format: int64, description: The rows the snapshot holds; the table must hold exactly these after the reload or the transaction is rolled back. }
+        lock: { $ref: '#/components/schemas/TableGoBackLock' }
+        keepBefore: { $ref: '#/components/schemas/TableGoBackKeep' }
+        publications: { type: array, items: { type: string }, description: The publications that publish TRUNCATE and so send it, and the rows, to their subscribers. }
+        lost: { type: array, items: { type: string }, description: 'What is lost and what happens, in the words of the confirmation.' }
         warnings: { type: array, items: { type: string } }
         refusals: { type: array, items: { $ref: '#/components/schemas/GoBackNote' } }
     DatabaseSnapshotRequest:

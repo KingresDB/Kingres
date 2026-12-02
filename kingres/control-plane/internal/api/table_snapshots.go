@@ -49,12 +49,46 @@ type TableSnapshotPlan struct {
 	Schema   string `json:"schema"`
 	Table    string `json:"table"`
 	// TableClass is ordinary, reference, distributed or other (a table that cannot be snapshotted).
-	TableClass string              `json:"tableClass"`
-	Rows       *int64              `json:"rows"`
-	Bytes      int64               `json:"bytes"`
-	Cut        string              `json:"cut"`
-	Snapshots  int                 `json:"snapshots"`
-	Limits     TableSnapshotLimits `json:"limits"`
-	Warnings   []string            `json:"warnings"`
-	Refusals   []GoBackNote        `json:"refusals"`
+	TableClass string `json:"tableClass"`
+	// Layout is heap, columnar or partitioned: what the copy is (14.1).
+	Layout    string              `json:"layout"`
+	Rows      *int64              `json:"rows"`
+	Bytes     int64               `json:"bytes"`
+	Cut       string              `json:"cut"`
+	Snapshots int                 `json:"snapshots"`
+	Limits    TableSnapshotLimits `json:"limits"`
+	Warnings  []string            `json:"warnings"`
+	Refusals  []GoBackNote        `json:"refusals"`
+}
+
+// TableGoBackLock says how the table is locked by a going back (15.3): scope local (an ordinary table, one node) or everywhere (every node), the estimate of the hold, and the two
+// limits the settings give it.
+type TableGoBackLock struct {
+	Scope            string `json:"scope"`
+	EstimatedSeconds int64  `json:"estimatedSeconds"`
+	MaxHoldSeconds   int    `json:"maxHoldSeconds"`
+	WaitSeconds      int    `json:"waitSeconds"`
+}
+
+// TableGoBackKeep says what keeping the state before costs: a full copy of the rows as one more snapshot.
+type TableGoBackKeep struct {
+	Enabled        bool  `json:"enabled"`
+	ExtraBytes     int64 `json:"extraBytes"`
+	ExtraSnapshots int   `json:"extraSnapshots"`
+}
+
+// TableGoBackPlan is the answer of getTableSnapshotGoBackPlan (15.2, 15.3): the snapshot with its reasons, the lock and its estimate, the kept state, what is lost, the
+// publications that will see a TRUNCATE, and the refusals.
+type TableGoBackPlan struct {
+	Snapshot     TableSnapshot   `json:"snapshot"`
+	TableClass   string          `json:"tableClass"`
+	Rows         *int64          `json:"rows"`
+	Bytes        int64           `json:"bytes"`
+	SnapshotRows *int64          `json:"snapshotRows"`
+	Lock         TableGoBackLock `json:"lock"`
+	KeepBefore   TableGoBackKeep `json:"keepBefore"`
+	Publications []string        `json:"publications"`
+	Lost         []string        `json:"lost"`
+	Warnings     []string        `json:"warnings"`
+	Refusals     []GoBackNote    `json:"refusals"`
 }

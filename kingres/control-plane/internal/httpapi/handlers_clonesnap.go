@@ -42,6 +42,8 @@ type CloneSnapshotSettings interface {
 	GetTableSnapshot(ctx context.Context, db, schema, table string, id int64) (api.TableSnapshot, error)
 	UpdateTableSnapshot(ctx context.Context, db, schema, table string, id int64, u clonesnap.SnapshotUpdate) (api.TableSnapshot, error)
 	DeleteTableSnapshot(ctx context.Context, db, schema, table string, id int64, confirm, actor string) (task.Task, error)
+	TableSnapshotGoBackPlan(ctx context.Context, db, schema, table string, id int64, keepBefore bool) (api.TableGoBackPlan, error)
+	RevertTableToSnapshot(ctx context.Context, req clonesnap.TableGoBackRequest, actor string) (task.Task, error)
 }
 
 func (s *Server) cloneSnapshotHandlers() map[string]handlerFunc {

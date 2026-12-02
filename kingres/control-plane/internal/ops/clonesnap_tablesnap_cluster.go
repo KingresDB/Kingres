@@ -35,7 +35,7 @@ const diskMarginPercent = 10
 // plan of a table must work for a cluster whose servers are not all reachable; the task asks again at its first step.
 func (o *Ops) tableClusterFindings(ctx context.Context, db string, f tsFacts, class string) (refusals []api.GoBackNote, warnings []string, err error) {
 	if class == tsClassDistributed {
-		n, err := o.shardVersionFinding(ctx, db)
+		n, err := o.shardVersionFinding(ctx, db, needCut)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -47,12 +47,23 @@ func (o *Ops) tableClusterFindings(ctx context.Context, db string, f tsFacts, cl
 	return refusals, warnings, nil
 }
 
-// shardVersionFinding is the refusal extension_version_required of 15.3 and 14.3: nil when every group runs kingres_shard 0.11 or later.
-func (o *Ops) shardVersionFinding(ctx context.Context, db string) (*api.GoBackNote, error) {
+// shardNeed is what an operation needs of kingres_shard 0.11 on every group: the function that must exist (a regprocedure text) and what the operation is, for the message.
+type shardNeed struct{ fn, what string }
+
+var (
+	// needCut is the cut of a snapshot of a distributed table (14.3).
+	needCut = shardNeed{fn: "kingres.copy_table_cut(pg_catalog.regclass,pg_catalog.regclass,pg_catalog.int4)", what: "the snapshot of a distributed table"}
+	// needLock is the lock of a table on every node (15.3, decision C-n), which the going back of a reference or a distributed table takes first.
+	needLock = shardNeed{fn: "kingres.lock_table_everywhere(pg_catalog.regclass,pg_catalog.int4)", what: "going back to a snapshot of a reference or a distributed table"}
+)
+
+// shardVersionFinding is the refusal extension_version_required of 15.3 and 14.3: nil when every group runs kingres_shard 0.11 or later, and the function that the operation
+// needs exists on the node that is asked.
+func (o *Ops) shardVersionFinding(ctx context.Context, db string, need shardNeed) (*api.GoBackNote, error) {
 	var note *api.GoBackNote
 	err := o.asServiceRO(ctx, db, func(tx pgx.Tx) error {
 		var has bool
-		if err := tx.QueryRow(ctx, `SELECT pg_catalog.to_regprocedure('kingres.node_extension_versions()') IS NOT NULL AND pg_catalog.to_regprocedure('kingres.copy_table_cut(pg_catalog.regclass,pg_catalog.regclass,pg_catalog.int4)') IS NOT NULL`).Scan(&has); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT pg_catalog.to_regprocedure('kingres.node_extension_versions()') IS NOT NULL AND pg_catalog.to_regprocedure($1::pg_catalog.text) IS NOT NULL`, need.fn).Scan(&has); err != nil {
 			return err
 		}
 		if !has {
@@ -61,7 +72,7 @@ func (o *Ops) shardVersionFinding(ctx context.Context, db string) (*api.GoBackNo
 				return err
 			}
 			note = &api.GoBackNote{Code: string(problem.ExtensionVersionRequired),
-				Detail: fmt.Sprintf("database %s runs kingres_shard %s: the snapshot of a distributed table needs %s on every group (ALTER EXTENSION kingres_shard UPDATE).", db, orNone(v), shardCutVersion)}
+				Detail: fmt.Sprintf("database %s runs kingres_shard %s: %s needs %s on every group (ALTER EXTENSION kingres_shard UPDATE).", db, orNone(v), need.what, shardCutVersion)}
 			return nil
 		}
 		rows, err := tx.Query(ctx, `SELECT node_id, group_id, version FROM kingres.node_extension_versions() ORDER BY node_id`)
@@ -88,7 +99,7 @@ func (o *Ops) shardVersionFinding(ctx context.Context, db string) (*api.GoBackNo
 		}
 		if len(old) > 0 {
 			note = &api.GoBackNote{Code: string(problem.ExtensionVersionRequired),
-				Detail: fmt.Sprintf("database %s: %s; the snapshot of a distributed table needs kingres_shard %s on every group (ALTER EXTENSION kingres_shard UPDATE).", db, strings.Join(old, ", "), shardCutVersion)}
+				Detail: fmt.Sprintf("database %s: %s; %s needs kingres_shard %s on every group (ALTER EXTENSION kingres_shard UPDATE).", db, strings.Join(old, ", "), need.what, shardCutVersion)}
 		}
 		return nil
 	})
@@ -106,9 +117,24 @@ func orNone(v string) string {
 // with a margin. An ordinary table is on the map group only (with its standbys); a reference table is on every instance; a distributed table is on every group, and the size is the
 // one of the buckets that the node of the leader holds, so it is an estimate for the other groups (the plan says so). An instance with no measured free space is skipped.
 func (o *Ops) tableDiskFindings(ctx context.Context, db string, f tsFacts, class string) (refusals []api.GoBackNote, warnings []string) {
+	refusals, warnings, measured := o.tableDiskCheck(ctx, db, f, class)
+	if !measured {
+		return nil, nil
+	}
+	switch class {
+	case tsClassReference:
+		warnings = append(warnings, "a reference table is copied into a reference table: every server holds the copy.")
+	case tsClassDistributed:
+		warnings = append(warnings, "a distributed table is copied by a cut across its groups: for the milliseconds of the cut transactions that are about to commit on more than one group wait, and each group keeps a long transaction for the copy (it holds back the vacuum of the database for that time). The copy is a table of the colocation group of the source and moves with it. The space is estimated from the buckets that the first server holds.")
+	}
+	return refusals, warnings
+}
+
+// tableDiskCheck is the free-space check alone, with the warnings of the servers that could not be asked; measured is false when no instance answered (no report is no check).
+func (o *Ops) tableDiskCheck(ctx context.Context, db string, f tsFacts, class string) (refusals []api.GoBackNote, warnings []string, measured bool) {
 	reports, unreachable, mixed := o.collectStorageReports(ctx, db)
 	if len(reports) == 0 {
-		return nil, nil
+		return nil, nil, false
 	}
 	need := f.Heap + f.Heap*diskMarginPercent/100
 	sort.Slice(reports, func(i, j int) bool {
@@ -133,13 +159,7 @@ func (o *Ops) tableDiskFindings(ctx context.Context, db string, f tsFacts, class
 	for _, s := range mixed {
 		warnings = append(warnings, fmt.Sprintf("the free space of server %s could not be checked: it runs an earlier version.", s))
 	}
-	switch class {
-	case tsClassReference:
-		warnings = append(warnings, "a reference table is copied into a reference table: every server holds the copy.")
-	case tsClassDistributed:
-		warnings = append(warnings, "a distributed table is copied by a cut across its groups: for the milliseconds of the cut transactions that are about to commit on more than one group wait, and each group keeps a long transaction for the copy (it holds back the vacuum of the database for that time). The copy is a table of the colocation group of the source and moves with it. The space is estimated from the buckets that the first server holds.")
-	}
-	return refusals, warnings
+	return refusals, warnings, true
 }
 
 // tsPlaceSnapshotTable turns the empty snapshot table into the class of the source: a reference table for a reference source, a distributed table colocated with the source for a
