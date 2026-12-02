@@ -7,6 +7,26 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-02: phase 24, increment 6: the test of a connection (the probe)
+
+### What was done
+
+- `internal/transferconn/probe.go`: `Guard.Probe` tests a connection with its secrets through the dial of the guard: address, connect, TLS (`verify-full` or `verify-ca`, the pinned root or the system roots, a client certificate when there is one), login, database, version, `wal_level` and the role's rights by purpose. The result is a code of the contract and the checks made; no text of the other server is kept. Choice B16.
+
+### How it was verified
+
+- PostgreSQL 18 and 19, single node, a private install with TLS on and a self-signed CA made by the test: 10 cases of one test (a source with every right, a target that may subscribe, `verify-ca` with a name that does not match, `verify-full` with it, no pinned root, another CA, a wrong password, a missing database, a source without REPLICATION, a target that may not subscribe) and a closed port, the strict guard that refuses the loopback before any connection, and the password absent from the result.
+- Mutant: the chain verification of `verify-ca` removed; the case "another CA" fails (restored).
+
+### Still open
+
+- The REST operations of the connections (list, create, get, update, delete, test), with the contract (hard counts), the CLI and the console, and the leader relay of the test; the outgoing push. Not started in this chunk: they need to land together and the independent review of the first five commits is under way.
+
+### Core patches
+
+- None.
+
+---
 ## 2026-12-02: phase 24, increment 5: the decoder of the logical replication protocol
 
 ### What was done
