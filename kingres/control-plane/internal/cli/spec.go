@@ -98,6 +98,8 @@ type SecretSpec struct {
 	What string
 	// Optional: no file and no variable means no member (no prompt is made).
 	Optional bool
+	// FileOnly never reads the secret from the environment: a variable that is set for another command must not change what this one sends.
+	FileOnly bool
 }
 
 // fval is a flag value that remembers whether it was set.
@@ -253,7 +255,7 @@ func (s Spec) request(args []string, vals map[string]*fval, data string, stdin i
 			return req, err
 		}
 		if err := json.Unmarshal(raw, &body); err != nil {
-			return req, usagef("--data is not a JSON object: %v", err)
+			return req, usagef("--data is not a JSON object")
 		}
 	}
 	for i, a := range s.Args {

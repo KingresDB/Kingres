@@ -129,3 +129,42 @@ func TestLiveTransferConnectionCommands(t *testing.T) {
 		t.Errorf("a password as an argument: exit %d", code)
 	}
 }
+
+// An environment variable that is set for another command does not rotate the password of the connection that an update names.
+func TestUpdateNeverReadsThePasswordFromTheEnvironment(t *testing.T) {
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request, body []byte) { writeJSONBody(w, 200, `{}`) })
+	e := newEnv(t, f)
+	e.vars["KINGRES_TRANSFER_PASSWORD"] = "the-password-of-another-connection"
+	if code, out, errs := e.run("live-transfer", "connection", "update", "7", "--database", "other"); code != ExitOK {
+		t.Fatalf("exit %d\n%s%s", code, out, errs)
+	}
+	if r := f.last(); strings.Contains(string(r.Body), "another-connection") || strings.Contains(string(r.Body), "password") {
+		t.Errorf("the environment reached the request: %s", r.Body)
+	}
+	// A create still reads it: it is the only password of the new connection.
+	if code, _, errs := e.run("live-transfer", "connection", "create", "x", "--purpose", "source", "--host", "h", "--port", "1", "--database", "d", "--user", "u", "--sslmode", "verify-full"); code != ExitOK {
+		t.Fatalf("create: %d %s", code, errs)
+	}
+	if r := f.last(); !strings.Contains(string(r.Body), "another-connection") {
+		t.Errorf("a create no longer reads the variable: %s", r.Body)
+	}
+	if code, _, _ := e.run("live-transfer", "connection", "update", "--help"); code != ExitOK {
+		t.Errorf("help: %d", code)
+	}
+}
+
+// The standard input has one reader; and a document that does not parse is answered with a fixed text that carries none of it.
+func TestDataAndPasswordCannotShareTheStandardInput(t *testing.T) {
+	f := newFake(t, nil)
+	e := newEnv(t, f)
+	e.stdin = "pw\n"
+	code, _, errs := e.run("live-transfer", "connection", "update", "7", "--data", "@-", "--password-file", "-")
+	if code != ExitUsage || !strings.Contains(errs, "standard input") {
+		t.Errorf("%d %s", code, errs)
+	}
+	e = newEnv(t, newFake(t, nil))
+	code, _, errs = e.run("live-transfer", "connection", "update", "7", "--data", `{"password": "leaky-secret"`)
+	if code != ExitUsage || strings.Contains(errs, "leaky-secret") || strings.Contains(errs, "EOF") {
+		t.Errorf("%d %s", code, errs)
+	}
+}
