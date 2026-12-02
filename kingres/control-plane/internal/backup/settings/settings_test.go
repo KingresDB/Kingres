@@ -267,3 +267,47 @@ func TestNamesListEverySetting(t *testing.T) {
 		t.Fatalf("%d fields and %d names", n, len(names))
 	}
 }
+
+// A PUT of the settings of one server: a number sets, null removes, a name that is left out stays; only the four settings of the design can be overridden; the result is
+// validated against the settings of the cluster.
+func TestMergeServer(t *testing.T) {
+	base := Defaults()
+	got, err := MergeServer(ServerOverride{}, []byte(`{"pushParallelism":6,"rateLimitMegabytesPerSecond":0}`), base)
+	if err != nil || got.PushParallelism == nil || *got.PushParallelism != 6 || got.RateLimitMBps == nil || *got.RateLimitMBps != 0 {
+		t.Fatalf("%+v %v", got, err)
+	}
+	// 0 is a value (no limit on this server), and a name that is left out stays
+	got, err = MergeServer(got, []byte(`{"scratchReservePercent":25}`), base)
+	if err != nil || got.PushParallelism == nil || *got.PushParallelism != 6 || got.ScratchReservePercent == nil || *got.ScratchReservePercent != 25 {
+		t.Fatalf("%+v %v", got, err)
+	}
+	// null removes one; the last one removed leaves an override that is empty
+	got, err = MergeServer(got, []byte(`{"pushParallelism":null,"rateLimitMegabytesPerSecond":null,"scratchReservePercent":null}`), base)
+	if err != nil || !got.Empty() {
+		t.Fatalf("%+v %v", got, err)
+	}
+	for name, body := range map[string]string{
+		"a setting that cannot be overridden": `{"helperDeadlineSeconds":30}`,
+		"a made-up name":                      `{"bogus":1}`,
+		"not a number":                        `{"scratchMemoryMegabytes":"big"}`,
+		"a fraction":                          `{"pushParallelism":2.5}`,
+		"above the range":                     `{"pushParallelism":9}`,
+		"below the range":                     `{"scratchReservePercent":1}`,
+		"not an object":                       `[1]`,
+		"null":                                `null`,
+	} {
+		cur := ServerOverride{}
+		one := 3
+		cur.PushParallelism = &one
+		next, err := MergeServer(cur, []byte(body), base)
+		if err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+		if next != cur {
+			t.Errorf("%s: the override changed on a refusal", name)
+		}
+	}
+	if _, err := MergeServer(ServerOverride{}, []byte(`{"helperDeadlineSeconds":30}`), base); !errors.Is(err, ErrServerSetting) {
+		t.Errorf("the refusal of a name is not ErrServerSetting: %v", err)
+	}
+}

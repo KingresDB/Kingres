@@ -402,3 +402,63 @@ func join(prefix, k string) string {
 	}
 	return prefix + "." + k
 }
+
+// ServerSettingNames are the settings that an administrator may override for one server (design 7: the rate, the parallelism, the scratch memory and the reserve). The other
+// settings of the level "server" stay the cluster's value on every server.
+var ServerSettingNames = []string{"pushParallelism", "rateLimitMegabytesPerSecond", "scratchMemoryMegabytes", "scratchReservePercent"}
+
+// ErrServerSetting is the refusal of a PUT of the settings of one server: a name that may not be overridden, or a value that is not a whole number or null.
+var ErrServerSetting = errors.New("server settings")
+
+// slot returns the field of an override that a name stands for.
+func (o *ServerOverride) slot(name string) **int {
+	switch name {
+	case "pushParallelism":
+		return &o.PushParallelism
+	case "rateLimitMegabytesPerSecond":
+		return &o.RateLimitMBps
+	case "scratchMemoryMegabytes":
+		return &o.ScratchMemoryMegabytes
+	case "scratchReservePercent":
+		return &o.ScratchReservePercent
+	}
+	return nil
+}
+
+// Empty says whether the override changes nothing.
+func (o ServerOverride) Empty() bool { return o == ServerOverride{} }
+
+// MergeServer lays a PUT body over the override that is stored for a server: a name with a number sets that value, a name with null removes it (the cluster value applies again),
+// a name that is not left out stays as it was. The result is validated against the cluster settings as a whole. A name that may not be overridden is ErrServerSetting.
+func MergeServer(cur ServerOverride, patch []byte, base Settings) (ServerOverride, error) {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(patch, &raw); err != nil || raw == nil {
+		return cur, fmt.Errorf("%w: the body is not a JSON object", ErrServerSetting)
+	}
+	out := cur
+	names := make([]string, 0, len(raw))
+	for n := range raw {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		dst := out.slot(n)
+		if dst == nil {
+			return cur, fmt.Errorf("%w: %q cannot be set for one server", ErrServerSetting, n)
+		}
+		v := bytes.TrimSpace(raw[n])
+		if string(v) == "null" {
+			*dst = nil
+			continue
+		}
+		var x int
+		if err := json.Unmarshal(v, &x); err != nil {
+			return cur, fmt.Errorf("%w: %q is not a whole number or null", ErrServerSetting, n)
+		}
+		*dst = &x
+	}
+	if _, err := out.Apply(base); err != nil {
+		return cur, err
+	}
+	return out, nil
+}

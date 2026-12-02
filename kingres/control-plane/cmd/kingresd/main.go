@@ -30,6 +30,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/auth"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/archmon"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restorestate"
+	backupsettings "github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/settings"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/config"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/failover"
@@ -355,7 +356,8 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 			bs.Tasks, bs.Topology, bs.Switch = bkp.starter, bkp.topology, bkp.dispatcher
 			bs.RestorePeers, bs.ServerID = bkp.dispatcher, serverHost
 			bs.ClusterName = func() string { return node.Snapshot().ClusterName }
-			bs.OnSettings = bkp.pushSettings(cfg.DataDir, log)
+			bkp.pusher = bkp.settingsPusher(cfg.DataDir, log)
+			bs.OnSettings = func(ctx context.Context, _ backupsettings.Settings) { bkp.pusher.Changed(ctx) }
 			bkp.service = bs
 			bkp.wireRestore(svc, bs.Engine, serverHost, cfg.DataDir, binDir, opsSvc.Engine)
 			svc.Manager().SetBeforeStart(bkp.switcher.Provision)

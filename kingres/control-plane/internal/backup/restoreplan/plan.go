@@ -194,6 +194,8 @@ type Server struct {
 	FreeBytes int64
 	// MemoryMegabytes is what the scratch instance is given.
 	MemoryMegabytes int
+	// ReservePercent is the share of the file system that this server leaves free (its own restore.scratchReservePercent); 0 takes Inputs.ReservePercent.
+	ReservePercent int
 	// Groups are the groups whose instance the server will host (a scratch restore: the one group).
 	Groups []int
 }
@@ -803,7 +805,10 @@ func serverPlans(in Inputs, groups []GroupPlan, plan *Plan) []ServerPlan {
 		}
 		sp.DiskNeededBytes = sp.Terms["D"] + sp.Terms["C"] + sp.Terms["W"] + sp.Terms["O"]
 		if s.FreeBytes >= 0 && sp.DiskNeededBytes > 0 {
-			reserve := in.ReservePercent
+			reserve := s.ReservePercent
+			if reserve == 0 {
+				reserve = in.ReservePercent
+			}
 			if reserve == 0 {
 				reserve = 10
 			}

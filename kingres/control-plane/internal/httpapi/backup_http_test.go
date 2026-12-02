@@ -30,6 +30,7 @@ type fakeBackup struct {
 	restoreFake
 	credFake
 	retentionFake
+	serverSettingsFake
 }
 
 func (f *fakeBackup) off() error {

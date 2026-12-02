@@ -345,3 +345,25 @@ func TestAnInstanceRestoreEndsAtTheNewestSegment(t *testing.T) {
 		t.Fatalf("a hole after the backup: %v", err)
 	}
 }
+
+// A server has the reserve of its own (restore.scratchReservePercent with its override over the cluster's value): the same free space is enough on a server that leaves 10 percent
+// and refused on one that leaves 40.
+func TestAServerReserveOfItsOwnDecidesTheRoom(t *testing.T) {
+	f := newFixture(t)
+	f.wal(t, 1, 1, 12)
+	b := backup("full-b", "", 1, 5, 6, now.Add(-5*time.Hour))
+	need := int64(1<<30 + 400<<20 + 1<<30)
+	in := f.inputs(tableReq(7), b)
+	in.Point = point("rp-1", 8, 1, true)
+	in.ReservePercent = 10
+	in.Servers[0].FreeBytes = need + need/5
+	plan, err := Build(context.Background(), in)
+	if err != nil || len(plan.Refusals) != 0 {
+		t.Fatalf("the cluster reserve of 10 percent: %v %v", err, plan.Refusals)
+	}
+	in.Servers[0].ReservePercent = 40
+	plan, err = Build(context.Background(), in)
+	if err != nil || len(plan.Refusals) != 1 || plan.Refusals[0].Code != CodeScratchNoRoom || !strings.Contains(plan.Refusals[0].Text, "40%") {
+		t.Fatalf("a server that leaves 40 percent: %v %v", err, plan.Refusals)
+	}
+}

@@ -19,6 +19,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/jobs"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repo"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restoreplan"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/settings"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
 
@@ -135,7 +136,11 @@ func (s *Service) plan(ctx context.Context, c *pgx.Conn, req restoreplan.Request
 		}
 		sort.Ints(in.LiveGroups)
 	}
-	in.Servers = s.restoreServers(req, groupsOfRequest(req, in), primaries, st.Restore.ScratchMemoryMegabytes)
+	over, err := catalog.LoadServerOverrides(ctx, c)
+	if err != nil {
+		return restoreplan.Plan{}, zero, err
+	}
+	in.Servers = s.restoreServers(req, groupsOfRequest(req, in), primaries, st, over)
 	plan, err := restoreplan.Build(ctx, in)
 	return plan, *chosen, err
 }
@@ -167,13 +172,22 @@ func groupsOfRequest(req restoreplan.Request, in restoreplan.Inputs) []int {
 
 // restoreServers says which servers the restore uses. A scratch restore runs on this server (the leader's, where the scratch place is below the data directory) and its
 // free space is read here; an instance or a cluster restore uses the server of each group's primary, whose free space is read by the servers themselves (not yet: -1).
-func (s *Service) restoreServers(req restoreplan.Request, groups []int, primaries map[int]string, memMB int) []restoreplan.Server {
+func (s *Service) restoreServers(req restoreplan.Request, groups []int, primaries map[int]string, st settings.Settings, over map[string]settings.ServerOverride) []restoreplan.Server {
+	// the scratch memory and the reserve are those of the server, with its own override over the cluster's value
+	own := func(id string) (memMB, reserve int) {
+		e, err := over[id].Apply(st)
+		if err != nil {
+			e = st
+		}
+		return e.Restore.ScratchMemoryMegabytes, e.Restore.ScratchReservePercent
+	}
 	if req.Kind == restoreplan.KindDatabase || req.Kind == restoreplan.KindTable {
 		free := int64(-1)
 		if fi, err := repo.StatFS(filepath.Clean(s.DataDir)); err == nil {
 			free = int64(fi.FreeBytes) //nolint:gosec // a file system is smaller than 8 EiB
 		}
-		return []restoreplan.Server{{ID: s.serverName(), FreeBytes: free, MemoryMegabytes: memMB, Groups: groups}}
+		memMB, reserve := own(s.serverName())
+		return []restoreplan.Server{{ID: s.serverName(), FreeBytes: free, MemoryMegabytes: memMB, ReservePercent: reserve, Groups: groups}}
 	}
 	by := map[string][]int{}
 	for _, g := range groups {
@@ -188,7 +202,8 @@ func (s *Service) restoreServers(req restoreplan.Request, groups []int, primarie
 	sort.Strings(ids)
 	var out []restoreplan.Server
 	for _, h := range ids {
-		out = append(out, restoreplan.Server{ID: h, FreeBytes: -1, Groups: by[h]})
+		_, reserve := own(h)
+		out = append(out, restoreplan.Server{ID: h, FreeBytes: -1, ReservePercent: reserve, Groups: by[h]})
 	}
 	return out
 }

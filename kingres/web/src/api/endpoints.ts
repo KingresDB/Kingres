@@ -1276,6 +1276,19 @@ export const endpoints = {
         body,
       }),
     ) as Promise<S['BackupRetention']>,
+  /** The overrides that one server has of the backup settings and the values it runs with (contract 0.42.0). */
+  getServerBackupSettings: (serverId: string): Promise<S['BackupServerSettings']> =>
+    j(
+      api.GET('/backup/servers/{serverId}/settings', { params: { path: { serverId } } }),
+    ) as Promise<S['BackupServerSettings']>,
+  /** A number sets a value for the server, null removes it; a name that is left out stays. */
+  setServerBackupSettings: (
+    serverId: string,
+    body: S['BackupServerSettingsRequest'],
+  ): Promise<S['BackupServerSettings']> =>
+    j(
+      api.PUT('/backup/servers/{serverId}/settings', { params: { path: { serverId } }, body }),
+    ) as Promise<S['BackupServerSettings']>,
   /** 202 + task `backup.repository.probe`. */
   probeBackupRepository: async (repositoryId: number): Promise<Task> =>
     (await j(

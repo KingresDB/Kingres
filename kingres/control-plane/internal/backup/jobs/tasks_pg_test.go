@@ -357,3 +357,23 @@ func TestARunThatEndedEarlyIsNotLeftRunning(t *testing.T) {
 		t.Fatalf("%+v", run)
 	}
 }
+
+// A server that has a read rate of its own backs up at that rate (the override of backup.rateLimitMegabytesPerSecond for that server, 0 meaning none); the others keep the
+// rate of the cluster.
+func TestAServerBacksUpAtItsOwnRate(t *testing.T) {
+	fake := engine.NewFake()
+	r := newRig(t, fake, fake, fake, map[int]string{0: "a", 1: "b"})
+	ctx := context.Background()
+	opts := RunOptions{RateLimitBytesPerSec: 50 << 20}
+	if got := r.tasks.withServerRate(ctx, "a", opts); got.RateLimitBytesPerSec != 50<<20 {
+		t.Fatalf("no override: %d", got.RateLimitBytesPerSec)
+	}
+	if _, err := r.sys.Exec(ctx, `INSERT INTO kingres_cp.cluster_setting (key, value) VALUES ('backup.serverSettings', '{"a":{"rateLimitMegabytesPerSecond":7},"b":{"rateLimitMegabytesPerSecond":0}}'::jsonb)`); err != nil {
+		t.Fatal(err)
+	}
+	for server, want := range map[string]int64{"a": 7 << 20, "b": 0, "c": 50 << 20} {
+		if got := r.tasks.withServerRate(ctx, server, opts); got.RateLimitBytesPerSec != want {
+			t.Errorf("server %s: %d, want %d", server, got.RateLimitBytesPerSec, want)
+		}
+	}
+}

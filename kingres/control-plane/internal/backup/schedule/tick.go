@@ -42,6 +42,9 @@ type Ticker struct {
 	Log      *slog.Logger
 	// Alerts raises and clears keySheetUnchecked; nil raises none.
 	Alerts AlertSink
+	// Sync is called at every tick of the leader while backup is on: it sends the settings of the archive to the servers that did not take them (a server that was down when a
+	// setting changed, or joined since); nil does nothing.
+	Sync func(ctx context.Context)
 
 	mu         sync.Mutex
 	lastSheets time.Time
@@ -106,6 +109,9 @@ func (t *Ticker) Once(ctx context.Context) ([]Outcome, error) {
 	}
 	t.keySheetAlerts(ctx, on, repos, sheetDays, now)
 	t.stateAlerts(ctx, on, paused, repos, all, fullPercent, verifyDays, now)
+	if on && t.Sync != nil {
+		t.Sync(ctx)
+	}
 	var out []Outcome
 	for _, s := range all {
 		if !s.Enabled || paused {

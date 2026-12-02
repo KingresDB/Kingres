@@ -646,12 +646,30 @@ type groupOutcome struct {
 	err    error
 }
 
+// withServerRate lays the read rate that one server has of its own (the override of backup.rateLimitMegabytesPerSecond for that server; 0 means none) over the options of a
+// run. A catalogue that cannot be read leaves the rate of the cluster.
+func (t *Tasks) withServerRate(ctx context.Context, server string, opts RunOptions) RunOptions {
+	var over map[string]settings.ServerOverride
+	if err := t.Sys(ctx, func(c *pgx.Conn) error {
+		var err error
+		over, err = catalog.LoadServerOverrides(ctx, c)
+		return err
+	}); err != nil {
+		return opts
+	}
+	if r := over[server].RateLimitMBps; r != nil {
+		opts.RateLimitBytesPerSec = int64(*r) << 20
+	}
+	return opts
+}
+
 // runOn has a server take the backup (of the primary of the group, or of a ready standby that runs there) and follows it to its end. A job that the server does not know is
 // started; a job that vanishes while it is followed (the server restarted) is a failure of the group.
 func (t *Tasks) runOn(ctx context.Context, env *task.Env, spec RepoSpec, group int, kind string, opts RunOptions, server, source, primaryServer, key string) groupOutcome {
 	out := groupOutcome{server: server, source: source}
 	st, err := t.Peers.Status(ctx, server, StatusRequest{Key: key})
 	if err == nil && st.State == JobUnknown {
+		opts = t.withServerRate(ctx, server, opts)
 		st, err = t.Peers.Start(ctx, server, RunRequest{Key: key, Repo: spec, Group: group, Kind: kind, Source: source, PrimaryServer: primaryServer, RunOptions: opts})
 	}
 	for {

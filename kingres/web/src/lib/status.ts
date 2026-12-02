@@ -497,6 +497,7 @@ export const AUDIT_ACTION_LABEL: Record<AuditAction, string> = {
   setBackupRepositoryCredentials: 'Set the keys of a repository in a bucket',
   checkBackupKey: 'Check the key of a repository against the recovery sheet',
   setBackupRetention: 'Change the retention policy of a repository',
+  setServerBackupSettings: 'Change the backup settings of one server',
   expireBackups: 'Expire old backups',
   startBackupRun: 'Start a backup run',
   enableBackup: 'Switch backup on',

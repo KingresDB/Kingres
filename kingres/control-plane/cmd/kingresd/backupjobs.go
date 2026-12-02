@@ -17,7 +17,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/catalog"
-	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/enable"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/engine"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/jobs"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/metrics"
@@ -49,6 +48,8 @@ type backupParts struct {
 	topology jobs.Topology
 	// service is the service of the operations; the schedules start their tasks through it.
 	service *service.Service
+	// pusher sends the settings of the archive to the servers.
+	pusher *jobs.SettingsPusher
 
 	mu sync.Mutex
 	bg context.Context
@@ -110,30 +111,25 @@ func newBackupParts(svc *cluster.Service, node *setup.Manager, opsSvc *ops.Ops, 
 	return p
 }
 
-// pushSettings is what happens on the leader when the settings of backup change: the settings of the archive that the helper reads (compression, its level, the deadline, the
-// push parallelism and the floor of free room) are laid over the file of the server on every server, and each server lays them over the state file of its instances. A server
-// that cannot be reached is logged, and it has them at the next change or the next switch-on; nothing happens while backup is off.
-func (p *backupParts) pushSettings(dataDir string, log *slog.Logger) func(context.Context, settings.Settings) {
-	return func(ctx context.Context, st settings.Settings) {
-		cfg, err := enable.ReadServerConfig(dataDir)
-		if err != nil {
-			return
-		}
-		if c := st.Archive.Compression; c == settings.CompressionGzip || c == settings.CompressionNone {
-			cfg.Compression = c
-		}
-		cfg.CompressionLvl, cfg.DeadlineSeconds, cfg.Tunables = st.Archive.CompressionLevel, st.Archive.HelperDeadlineSecs, enable.TunablesOf(st)
-		servers, err := p.topology.Servers(ctx)
-		if err != nil {
-			log.Warn("the settings of the archive were saved but the servers could not be listed", "error", err)
-			return
-		}
-		for _, s := range servers {
-			if err := p.dispatcher.PutState(ctx, s, cfg); err != nil {
-				log.Warn("the settings of the archive were saved but a server did not take them", "server", s, "error", err)
-			}
-		}
-	}
+// settingsPusher sends the settings of the archive that the helper reads (compression, its level, the deadline, the push parallelism and the floor of free room) to the
+// servers: every server gets the file of the cluster with its own overrides over it, and each server lays it over the state file of its instances. A change sends it at once; a
+// server that cannot be reached, or that joined since, gets it at a later tick of the leader. Nothing happens while backup is off.
+func (p *backupParts) settingsPusher(dataDir string, log *slog.Logger) *jobs.SettingsPusher {
+	return &jobs.SettingsPusher{Peers: p.dispatcher, DataDir: dataDir, Log: log.With("component", "backup-settings"),
+		Load: func(ctx context.Context) (on bool, st settings.Settings, over map[string]settings.ServerOverride, err error) {
+			err = p.tasks.Sys(ctx, func(c *pgx.Conn) error {
+				var e error
+				if on, e = catalog.Enabled(ctx, c); e != nil || !on {
+					return e
+				}
+				if st, e = catalog.LoadSettings(ctx, c); e != nil {
+					return e
+				}
+				over, e = catalog.LoadServerOverrides(ctx, c)
+				return e
+			})
+			return on, st, over, err
+		}}
 }
 
 // writeMetrics writes the series of backup and restore (design 23) for the scrape of this server; nothing while the feature is off, and nothing when the system database
@@ -223,6 +219,28 @@ func (t backupTopology) Primaries(ctx context.Context) (map[int]string, error) {
 	return out, err
 }
 
+// PrimaryNode reads the active primary node of a group and says where its instance lives on its server: the port is the one in the catalogue, and the instance directory is the
+// first one of the server (cluster.NodeID) when the node is the oldest active node on its host (the instance that the server was made with), and the directory of the group
+// (instance.StandbyDirID) otherwise (a standby that became the primary keeps its directory).
+func (t backupTopology) PrimaryNode(ctx context.Context, group int) (jobs.Node, error) {
+	var n jobs.Node
+	err := t.sys(ctx, func(c *pgx.Conn) error {
+		var home bool
+		if err := c.QueryRow(ctx, `SELECT n.port, n.node_id = (SELECT min(m.node_id) FROM kingres.node m WHERE m.host = n.host AND m.is_active)
+			FROM kingres.node n WHERE n.group_id = $1 AND n.role = 'primary' AND n.is_active`, group).Scan(&n.Port, &home); err != nil {
+			return err
+		}
+		n.ID = instance.StandbyDirID(int32(group)) //nolint:gosec // a shard group number is small
+		if home {
+			n.ID = cluster.NodeID
+		}
+		return nil
+	})
+	return n, err
+}
+
+var _ jobs.NodeTopology = backupTopology{}
+
 // backupInstances finds the primary of a group among the instances of this server.
 type backupInstances struct {
 	svc    *cluster.Service
@@ -257,6 +275,9 @@ func (p *backupParts) definitions() []task.Definition { return p.tasks.Definitio
 // startScheduler runs the tick that starts the scheduled runs, expiries and restore points (design 11.1), on the manager leader only.
 func (p *backupParts) startScheduler(ctx context.Context, wg *sync.WaitGroup, isLeader func(ctx context.Context) bool, log *slog.Logger) {
 	t := &schedule.Ticker{Sys: p.tasks.Sys, Starter: service.ScheduleStarter{S: p.service}, IsLeader: isLeader, Every: time.Minute, Log: log.With("component", "backup-schedule"), Alerts: sysAlerts{sys: p.tasks.Sys}}
+	if p.pusher != nil {
+		t.Sync = p.pusher.Sync
+	}
 	wg.Add(1)
 	go func() { defer wg.Done(); t.Run(ctx) }()
 }

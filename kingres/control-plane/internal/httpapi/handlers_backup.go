@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"sort"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/catalog"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/engine"
@@ -28,6 +29,9 @@ import (
 type BackupService interface {
 	Overview(ctx context.Context) (map[string]any, error)
 	Settings(ctx context.Context) (backupsettings.Settings, error)
+	SettingsDocument(ctx context.Context) (map[string]any, error)
+	ServerSettings(ctx context.Context, server string) (map[string]any, error)
+	SetServerSettings(ctx context.Context, server string, patch []byte) (map[string]any, error)
 	UpdateSettings(ctx context.Context, patch []byte) (backupsettings.Settings, error)
 	Repositories(ctx context.Context, limit int, cursor string) (service.Page[map[string]any], error)
 	Repository(ctx context.Context, id int64) (map[string]any, error)
@@ -85,6 +89,8 @@ func (s *Server) backupHandlers() map[string]handlerFunc {
 		"expireBackups":                  s.expireBackups,
 		"getBackupRetention":             s.getBackupRetention,
 		"setBackupRetention":             s.setBackupRetention,
+		"getServerBackupSettings":        s.getServerBackupSettings,
+		"setServerBackupSettings":        s.setServerBackupSettings,
 		"startBackupRun":                 s.startBackupRun,
 		"verifyBackup":                   s.verifyBackup,
 		"listBackupSchedules":            s.listBackupSchedules,
@@ -208,10 +214,64 @@ func (s *Server) getBackupSettings(_ *call, w http.ResponseWriter, r *http.Reque
 	if err != nil {
 		return err
 	}
-	out, err := b.Settings(r.Context())
+	out, err := b.SettingsDocument(r.Context())
 	if err != nil {
 		return backupProblem(err)
 	}
+	s.writeJSON(w, r, http.StatusOK, out)
+	return nil
+}
+
+func (s *Server) getServerBackupSettings(_ *call, w http.ResponseWriter, r *http.Request) error {
+	b, err := s.needBackup()
+	if err != nil {
+		return err
+	}
+	pp := newParams(r)
+	server := pp.pathServerID("serverId")
+	if p := pp.err(); p != nil {
+		return p
+	}
+	out, err := b.ServerSettings(r.Context(), server)
+	if err != nil {
+		return backupProblem(err)
+	}
+	s.writeJSON(w, r, http.StatusOK, out)
+	return nil
+}
+
+func (s *Server) setServerBackupSettings(c *call, w http.ResponseWriter, r *http.Request) error {
+	b, err := s.needBackup()
+	if err != nil {
+		return err
+	}
+	pp := newParams(r)
+	server := pp.pathServerID("serverId")
+	if p := pp.err(); p != nil {
+		return p
+	}
+	if p := requireJSON(r); p != nil {
+		return p
+	}
+	patch, rerr := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<16))
+	if rerr != nil {
+		return problem.New(problem.BadRequest, "The request body could not be read.")
+	}
+	if !json.Valid(patch) {
+		return problem.New(problem.BadRequest, "The request body is not valid JSON.")
+	}
+	out, err := b.SetServerSettings(r.Context(), server, patch)
+	if err != nil {
+		return backupProblem(err)
+	}
+	var names map[string]json.RawMessage
+	_ = json.Unmarshal(patch, &names)
+	set := make([]string, 0, len(names))
+	for n := range names {
+		set = append(set, n)
+	}
+	sort.Strings(set)
+	c.addDetails(map[string]any{"serverId": server, "settings": set}) // the names that were set or removed; the values are numbers of no secret and are in the answer
 	s.writeJSON(w, r, http.StatusOK, out)
 	return nil
 }

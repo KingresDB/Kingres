@@ -58,6 +58,8 @@ interface BackupMockState {
   sharedWal: string[]
   /** The retention policy of each repository that has one of its own (the two cluster settings are the defaults of the mock). */
   retention: Record<number, S['BackupRetentionRequest']>
+  /** The overrides of the backup settings that each server has of its own (only the servers that have one). */
+  serverSettings: Record<string, S['BackupServerSettings']['overrides']>
   /** The body of the last accepted switch-on, for the tests. */
   enableBody: S['BackupEnableRequest'] | null
   /** The key of each shared-key repository as its recovery sheet shows it (the id is the key); the mock keeps it to answer the check of the sheet. */
@@ -77,6 +79,7 @@ function fresh(on: boolean): BackupMockState {
     enableBody: null,
     sheets: {},
     retention: {},
+    serverSettings: {},
     planRefusals: [],
     lastCredentials: null,
     repositories: on
@@ -227,6 +230,37 @@ const DEFAULT_RETENTION: S['BackupRetentionRequest'] = {
   incrementalPerFull: 6,
   archiveDays: 0,
   keepRestorePoints: 0,
+}
+
+/** The four settings that one server may override, with their ranges. */
+const SERVER_RANGES: Record<string, [number, number]> = {
+  pushParallelism: [1, 8],
+  rateLimitMegabytesPerSecond: [0, 10000],
+  scratchMemoryMegabytes: [128, 65536],
+  scratchReservePercent: [5, 50],
+}
+
+/** The server that a request names; one that is not in the mock cluster is not found. */
+function serverOf(c: Ctx): string {
+  const id = c.params.serverId ?? ''
+  if (!c.s.servers.some((x) => x.id === id)) throw problem('not_found')
+  return id
+}
+
+/** What the server answers for one server: its override and the values it runs with. */
+function serverSettingsOf(id: string): S['BackupServerSettings'] {
+  const own = mock.serverSettings[id] ?? {}
+  const a = settings.archive
+  const b = settings.backup
+  const r = settings.restore
+  const eff = {
+    pushParallelism: own.pushParallelism ?? a?.pushParallelism ?? 2,
+    rateLimitMegabytesPerSecond:
+      own.rateLimitMegabytesPerSecond ?? b?.rateLimitMegabytesPerSecond ?? 50,
+    scratchMemoryMegabytes: own.scratchMemoryMegabytes ?? r?.scratchMemoryMegabytes ?? 1024,
+    scratchReservePercent: own.scratchReservePercent ?? r?.scratchReservePercent ?? 10,
+  }
+  return { serverId: id, overrides: { ...own }, effective: eff }
 }
 
 /** The policy of a repository as the server answers it: its own numbers, or the defaults, and the two settings beside them. */
@@ -397,7 +431,33 @@ export function backupHandlers(): Partial<Record<OperationId, Handler>> {
             } satisfies S['BackupOverview'])
           : ({ enabled: false, paused: false } satisfies S['BackupOverview']),
       ),
-    getBackupSettings: () => ok(settings),
+    getBackupSettings: () => ok({ ...settings, servers: { ...mock.serverSettings } }),
+    getServerBackupSettings: (c) => {
+      const id = serverOf(c)
+      return ok(serverSettingsOf(id))
+    },
+    setServerBackupSettings: (c) => {
+      const id = serverOf(c)
+      const b = c.body as Record<string, number | null>
+      const next = { ...(mock.serverSettings[id] ?? {}) } as Record<string, number>
+      const bad: { field: string; message: string }[] = []
+      for (const [name, v] of Object.entries(b)) {
+        const r = SERVER_RANGES[name]
+        if (!r) {
+          bad.push({ field: `/${name}`, message: 'This setting cannot be set for one server.' })
+        } else if (v === null) {
+          delete next[name]
+        } else if (!Number.isInteger(v) || v < r[0] || v > r[1]) {
+          bad.push({ field: `/${name}`, message: `Give a whole number from ${r[0]} to ${r[1]}.` })
+        } else {
+          next[name] = v
+        }
+      }
+      if (bad.length > 0) throw validationFailed(bad)
+      if (Object.keys(next).length === 0) delete mock.serverSettings[id]
+      else mock.serverSettings[id] = next
+      return ok(serverSettingsOf(id))
+    },
     updateBackupSettings: () => ok(settings),
     // the repositories are made and read before the switch-on
     listBackupRepositories: () => ok(page(mock.repositories)),

@@ -1652,6 +1652,53 @@ paths:
         '409': { $ref: '#/components/responses/Conflict' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /backup/servers/{serverId}/settings:
+    parameters:
+      - $ref: '#/components/parameters/ServerId'
+    get:
+      operationId: getServerBackupSettings
+      summary: Read the backup settings of one server
+      description: |
+        Added in 0.42.0 (phase 22). The overrides that one server has (`overrides`: only the values that differ from the cluster; an empty object when it has none) and the values it runs with (`effective`). 404 `not_found` for a server that is not in the cluster. Works while the feature is off.
+      tags: [Backup]
+      x-required-role: kingres_readonly
+      responses:
+        '200':
+          description: The override and the values the server runs with.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BackupServerSettings' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+    put:
+      operationId: setServerBackupSettings
+      summary: Override backup settings for one server
+      description: |
+        Added in 0.42.0 (phase 22). Lays the named values over the override of one server: a number sets the value for that server, `null` removes it (the cluster value applies again), a name that is left out stays as it was. Only four settings can be overridden: `pushParallelism` (the parts of an upload to a bucket in flight, 1 to 8), `rateLimitMegabytesPerSecond` (the read rate of a backup taken on that server, 0 to 10000, 0 for none), `scratchMemoryMegabytes` and `scratchReservePercent` (what the plan of a restore counts for a scratch restore on that server). A change reaches the server at once; a server that is down takes it when it is back (the leader sends it again, at the latest within a minute of the server answering). 400 `validation_failed` for a name that cannot be overridden or a value out of its range; 404 `not_found` for a server that is not in the cluster. Works while the feature is off.
+      tags: [Backup]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BackupServerSettingsRequest' }
+      responses:
+        '200':
+          description: The override and the values the server runs with after the change.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BackupServerSettings' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
   /backup/archive:
     get:
       operationId: getBackupArchive
@@ -14125,6 +14172,7 @@ components:
         - setBackupRepositoryCredentials
         - checkBackupKey
         - setBackupRetention
+        - setServerBackupSettings
 
         - configureApproximateAggregates
         - setTableStorage
@@ -16907,6 +16955,11 @@ components:
         Added in 0.42.0 (phase 22). The settings of backup and restore, grouped as in section 7 of the design. As the request of `updateBackupSettings` every property is optional and only the named values change. A value of `0` where the description says "0 = off" turns the part off.
       additionalProperties: false
       properties:
+        servers:
+          type: object
+          readOnly: true
+          description: 'In an answer only: the overrides of the servers that have one, by server id (`setServerBackupSettings`). A request that names it is refused.'
+          additionalProperties: { $ref: '#/components/schemas/BackupServerSettings/properties/overrides' }
         archive:
           type: object
           additionalProperties: false
@@ -17350,6 +17403,38 @@ components:
         keepVerifiedDays: { type: integer, readOnly: true, description: 'The cluster setting retention.keepVerifiedDays: how long the last verified backup of a lineage is kept whatever the other numbers say.' }
         abandonedBranchDays: { type: integer, readOnly: true, description: 'The cluster setting retention.abandonedBranchDays: how long the backups of an abandoned branch are kept as evidence.' }
         default: { type: boolean, description: 'True while the repository has no policy of its own.' }
+    BackupServerSettingsRequest:
+      type: object
+      description: Added in 0.42.0. The values to set for one server; null removes one; a name that is left out stays.
+      additionalProperties: false
+      properties:
+        pushParallelism: { type: [integer, 'null'], minimum: 1, maximum: 8 }
+        rateLimitMegabytesPerSecond: { type: [integer, 'null'], minimum: 0, maximum: 10000 }
+        scratchMemoryMegabytes: { type: [integer, 'null'], minimum: 128, maximum: 65536 }
+        scratchReservePercent: { type: [integer, 'null'], minimum: 5, maximum: 50 }
+    BackupServerSettings:
+      type: object
+      description: Added in 0.42.0. The override of one server and the values it runs with.
+      required: [serverId, overrides, effective]
+      properties:
+        serverId: { type: string }
+        overrides:
+          type: object
+          description: Only the values that differ from the cluster; empty when the server has none.
+          additionalProperties: false
+          properties:
+            pushParallelism: { type: integer }
+            rateLimitMegabytesPerSecond: { type: integer }
+            scratchMemoryMegabytes: { type: integer }
+            scratchReservePercent: { type: integer }
+        effective:
+          type: object
+          required: [pushParallelism, rateLimitMegabytesPerSecond, scratchMemoryMegabytes, scratchReservePercent]
+          properties:
+            pushParallelism: { type: integer }
+            rateLimitMegabytesPerSecond: { type: integer }
+            scratchMemoryMegabytes: { type: integer }
+            scratchReservePercent: { type: integer }
     BackupScheduleKind:
       type: string
       description: Added in 0.42.0. What a schedule starts. There is no schedule of verification.

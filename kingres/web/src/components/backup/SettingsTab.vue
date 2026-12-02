@@ -9,14 +9,17 @@ import QueryBoundary from '@/components/QueryBoundary.vue'
 import GateButton from '@/components/GateButton.vue'
 import ProblemNotice from '@/components/ProblemNotice.vue'
 import FormField from '@/components/FormField.vue'
+import ServerSettingsPanel from '@/components/backup/ServerSettingsPanel.vue'
 import { endpoints } from '@/api/endpoints'
 import { keys, useBackupSettings } from '@/api/queries'
 
 const settings = useBackupSettings()
 const client = useQueryClient()
 const groups = computed(() =>
+  // "servers" is the overrides of the servers, shown in the answer only: it is changed per server, below
   Object.keys(settings.data.value ?? {}).filter(
-    (k) => typeof (settings.data.value as Record<string, unknown>)[k] === 'object',
+    (k) =>
+      k !== 'servers' && typeof (settings.data.value as Record<string, unknown>)[k] === 'object',
   ),
 )
 const group = ref('')
@@ -102,6 +105,7 @@ function submit(): void {
           >
         </div>
       </form>
+      <ServerSettingsPanel />
     </QueryBoundary>
   </div>
 </template>

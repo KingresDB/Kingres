@@ -386,3 +386,26 @@ func TestAnErrorOfTheStarterIsAReason(t *testing.T) {
 		t.Fatalf("%v %+v", err, out)
 	}
 }
+
+// The tick of the leader sends the settings of the archive to the servers that have not taken them (a server that was down when a setting changed): once for each tick while
+// backup is on, never while it is off, and never on a server that is not the leader.
+func TestTheTickOfTheLeaderSendsTheSettingsToTheServersThatMissedThem(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	syncs := 0
+	e.tk.Sync = func(context.Context) { syncs++ }
+	if _, err := e.tk.Once(ctx); err != nil || syncs != 1 {
+		t.Fatalf("a tick while on: %d %v", syncs, err)
+	}
+	e.tk.IsLeader = func(context.Context) bool { return false }
+	if _, err := e.tk.Once(ctx); err != nil || syncs != 1 {
+		t.Fatalf("a tick of a server that is not the leader: %d %v", syncs, err)
+	}
+	e.tk.IsLeader = nil
+	if err := catalog.SetEnabled(ctx, e.sys, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.tk.Once(ctx); err != nil || syncs != 1 {
+		t.Fatalf("a tick while off: %d %v", syncs, err)
+	}
+}

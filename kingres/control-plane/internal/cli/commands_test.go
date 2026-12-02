@@ -169,6 +169,8 @@ func TestBodiesAndQueries(t *testing.T) {
 		{"backup lineage list", []string{"backup", "lineage", "list"}, "/api/v1/backup/lineages", "", ""},
 		{"backup list", []string{"backup", "list", "--lineage", "2", "--kind", "full"}, "/api/v1/backup/backups?kind=full&lineageId=2", "", ""},
 		{"backup show", []string{"backup", "show", "9"}, "/api/v1/backup/backups/9", "", ""},
+		{"backup server-settings show", []string{"backup", "server-settings", "show", "s2"}, "/api/v1/backup/servers/s2/settings", "", ""},
+		{"backup server-settings set", []string{"backup", "server-settings", "set", "s2", "--rate-limit", "20", "--push-parallelism", "null"}, "/api/v1/backup/servers/s2/settings", `{"pushParallelism":null,"rateLimitMegabytesPerSecond":20}`, ""},
 		{"backup retention show", []string{"backup", "retention", "show", "3"}, "/api/v1/backup/repositories/3/retention", "", ""},
 		{"backup retention set", []string{"backup", "retention", "set", "3", "--full-count", "4", "--full-days", "30", "--incremental-per-full", "6", "--archive-days", "0", "--keep-restore-points", "10"}, "/api/v1/backup/repositories/3/retention", `{"archiveDays":0,"fullCount":4,"fullDays":30,"incrementalPerFull":6,"keepRestorePoints":10}`, ""},
 		{"backup retention set needs every number", []string{"backup", "retention", "set", "3", "--full-count", "4"}, "", "", ""},
