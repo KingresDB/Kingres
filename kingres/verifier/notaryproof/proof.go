@@ -585,3 +585,32 @@ func decodeB64(s string) ([]byte, error) { return base64.StdEncoding.DecodeStrin
 // CheckValidatorKey refuses a validator key that cannot be used: not the canonical encoding of a point of the curve, or of small order (a signature under
 // such a key proves nothing).
 func CheckValidatorKey(key []byte) error { return checkEd25519(key) }
+
+// Claim is what the entry of a proof says, read WITHOUT checking anything: no signature, no audit path, no validator set. It is for a party
+// that stores or serves a proof and wants to be sure the proof is about the checkpoint it will be shown beside (the publisher of a cluster);
+// whoever relies on a proof calls Verify.
+type Claim struct {
+	Origin       string
+	Size         uint64
+	Root         string
+	Epoch        int
+	Closed       bool
+	Equivocating bool
+}
+
+// ClaimOf reads the claim of the entry of a parsed proof.
+func ClaimOf(p *Proof) (Claim, error) {
+	prefix := "L\x00" + p.Origin + "\x00"
+	if p.Origin == "" || !bytes.HasPrefix(p.Registry.Leaf, []byte(prefix)) {
+		return Claim{}, errors.New("the entry is not the entry of the origin")
+	}
+	var v view
+	if err := json.Unmarshal(p.Registry.Leaf[len(prefix):], &v); err != nil {
+		return Claim{}, fmt.Errorf("the entry is not valid: %w", err)
+	}
+	if v.Origin != p.Origin || v.State.Origin != p.Origin {
+		return Claim{}, errors.New("the entry names another origin")
+	}
+	return Claim{Origin: p.Origin, Size: v.State.Size, Root: v.State.Root, Epoch: v.State.Epoch, Closed: v.State.Closed != nil,
+		Equivocating: len(v.Equivocation) > 0 && string(v.Equivocation) != "null"}, nil
+}

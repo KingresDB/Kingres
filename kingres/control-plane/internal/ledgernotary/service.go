@@ -130,6 +130,9 @@ type Service struct {
 	lastH    int64
 	backoff  map[int64]backoffState
 	logs     map[int64]*LogState
+	// verified says that the last pass read the notary and judged every log; only then may an alert of a disagreement or of a refusal be cleared (a pass on a
+	// new leader, or against a notary that could not be reached, has seen nothing and must not close what an earlier leader raised).
+	verified bool
 }
 
 type backoffState struct {
@@ -200,6 +203,7 @@ func (s *Service) jobPass(ctx context.Context, term scheduler.Term) error {
 	}
 	s.mu.Lock()
 	s.status.Enabled = on
+	s.verified = false
 	s.mu.Unlock()
 	cl := s.cfg.Client()
 	if !on || cl == nil {
@@ -207,6 +211,7 @@ func (s *Service) jobPass(ctx context.Context, term scheduler.Term) error {
 		s.status.Configured = cl != nil
 		s.status.Node, s.status.NodeError, s.status.Down, s.downFrom = nil, "", 0, time.Time{}
 		s.status.Logs, s.logs = nil, map[int64]*LogState{}
+		s.verified = true // nothing is asked, so nothing is held against anybody
 		s.mu.Unlock()
 		return s.reconcileAlerts(ctx)
 	}
@@ -220,6 +225,10 @@ func (s *Service) jobPass(ctx context.Context, term scheduler.Term) error {
 				return err
 			}
 			s.log.Warn("the notary pass failed", "error", err.Error())
+		} else {
+			s.mu.Lock()
+			s.verified = true
+			s.mu.Unlock()
 		}
 	}
 	return s.reconcileAlerts(ctx)
@@ -464,6 +473,16 @@ func (s *Service) keepProof(ctx context.Context, term scheduler.Term, cl *Client
 	if pr.Origin != w.log.Origin {
 		return errors.New("the proof of the notary is for another log")
 	}
+	// The proof was asked for min_size = this checkpoint, but the notary answers with the registered head, which may be larger or of another history. It is
+	// stored only when its entry says exactly this checkpoint (size, root, epoch) and the log is neither closed nor frozen by evidence at the notary: a
+	// proof of another head must never be served beside this checkpoint. The entry is read unverified here; the auditor verifies the proof.
+	claim, cerr := notaryproof.ClaimOf(pr)
+	if cerr != nil {
+		return fmt.Errorf("the proof of the notary has no readable entry: %w", cerr)
+	}
+	if claim.Size != uint64(w.cp.Size) || claim.Root != base64.StdEncoding.EncodeToString(w.cp.Root) || (w.log.Epoch > 0 && claim.Epoch != w.log.Epoch) || claim.Closed || claim.Equivocating { //nolint:gosec // a stored size
+		return fmt.Errorf("the proof of the notary is not for this checkpoint (it says size %d, epoch %d, closed %v, evidence %v): it was not stored", claim.Size, claim.Epoch, claim.Closed, claim.Equivocating)
+	}
 	p := Proof{LogID: w.log.ID, Size: w.cp.Size, Height: pr.Header.Height, Data: data}
 	if err := s.cfg.Store.PutProof(ctx, term, p); err != nil {
 		return err
@@ -493,11 +512,16 @@ type wanted struct{ Kind, Subject, Severity, Message string }
 
 func dbSubject(db string) string { return "database:" + api.SubjectEscape(db) }
 
-func (s *Service) wanted() []wanted {
+func (s *Service) wanted(open map[[2]string]string) []wanted {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.status.Enabled || !s.status.Configured {
+	if !s.status.Enabled {
 		return nil
+	}
+	if !s.status.Configured {
+		// the switch is on and this leader has no notary node to submit to: nothing is sent and nothing would be said without this
+		return []wanted{{AlertStalled, "cluster", "warning",
+			"The submission to the notary is on, but this server (the manager leader) has no notary node configured (ledger-notary-api in the configuration of kingresd), so nothing is submitted."}}
 	}
 	var out []wanted
 	if s.status.Down >= StallAfter {
@@ -507,13 +531,16 @@ func (s *Service) wanted() []wanted {
 	}
 	now := s.now()
 	for _, l := range s.status.Logs {
+		sub := dbSubject(l.Database)
 		switch l.Phase {
 		case PhaseEquivocating, PhaseDiverged, PhaseAhead:
-			out = append(out, wanted{AlertEquivocation, dbSubject(l.Database), "critical",
+			out = append(out, wanted{AlertEquivocation, sub, "critical",
 				fmt.Sprintf("The aggregate log of database %s and the notary disagree: %s.", l.Database, l.LastError)})
 		case PhaseNotRegistered, PhaseBehind, PhaseClosed:
-			if !l.since.IsZero() && now.Sub(l.since) >= RefusedAfter {
-				out = append(out, wanted{AlertRefused, dbSubject(l.Database), "warning",
+			// an alert that is open stays while the problem stays: the grace of a new leader starts again from nothing and must not close it
+			_, was := open[[2]string{AlertRefused, sub}]
+			if was || (!l.since.IsZero() && now.Sub(l.since) >= RefusedAfter) {
+				out = append(out, wanted{AlertRefused, sub, "warning",
 					fmt.Sprintf("The notary does not take the checkpoints of the aggregate log of database %s: %s.", l.Database, l.LastError)})
 			}
 		}
@@ -521,12 +548,25 @@ func (s *Service) wanted() []wanted {
 	return out
 }
 
+// mayClear says whether an open alert of this kind may be closed now. The switch off or no node configured closes everything of the notary;
+// the stall closes when the node answers and is fine; a disagreement or a refusal closes only after a pass that read the notary and judged every log.
+func (s *Service) mayClear(kind string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.status.Enabled {
+		return true
+	}
+	if kind == AlertStalled {
+		return s.status.Configured && s.status.Node != nil && s.status.NodeError == ""
+	}
+	return s.status.Configured && s.verified
+}
+
 // reconcileAlerts makes the open alerts of the kinds of this package equal to the wanted ones.
 func (s *Service) reconcileAlerts(ctx context.Context) error {
 	if s.cfg.Alert == nil || s.cfg.OpenAlerts == nil {
 		return nil
 	}
-	want := s.wanted()
 	open, err := s.cfg.OpenAlerts(ctx)
 	if err != nil {
 		return err
@@ -535,6 +575,7 @@ func (s *Service) reconcileAlerts(ctx context.Context) error {
 	for _, o := range open {
 		have[[2]string{o.Kind, o.Subject}] = o.Severity
 	}
+	want := s.wanted(have)
 	wantSet := map[[2]string]bool{}
 	cctx := context.WithoutCancel(ctx)
 	for _, w := range want {
@@ -545,7 +586,7 @@ func (s *Service) reconcileAlerts(ctx context.Context) error {
 		}
 	}
 	for _, o := range open {
-		if !wantSet[[2]string{o.Kind, o.Subject}] {
+		if !wantSet[[2]string{o.Kind, o.Subject}] && s.mayClear(o.Kind) {
 			s.cfg.Alert(cctx, o.Kind, o.Severity, o.Subject, "", false)
 		}
 	}

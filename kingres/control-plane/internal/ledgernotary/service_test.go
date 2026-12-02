@@ -102,7 +102,7 @@ func newPublisher(t *testing.T) *publisher {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l, err := m.CreateLog(bg, 1, ledgerpub.LogRow{Kind: ledgerpub.KindAggregate, Database: "shop", Origin: origin})
+	l, err := m.CreateLog(bg, 1, ledgerpub.LogRow{Kind: ledgerpub.KindAggregate, Database: "shop", Epoch: 1, Origin: origin})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,6 +168,8 @@ type fakeNotary struct {
 	txs        [][]byte
 	proofCalls int
 	notYet     bool
+	// proofAs, when set, is what the entry of a proof says instead of the registered state (the notary answers with its newest head, which may not be the one asked for)
+	proofAs *proofEntry
 }
 
 type regLog struct {
@@ -220,7 +222,10 @@ func (f *fakeNotary) handle(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(`{"error":"not yet"}`))
 			return
 		}
-		fmt.Fprintf(w, `{"format":%q,"chain_id":"kingres-notary-test","origin":%q,"header":{"height":%d}}`, notaryproof.Format, o, f.height)
+		l := f.registered[o]
+		entry := f.entry(o, l)
+		b, _ := json.Marshal(notaryproof.Proof{Format: notaryproof.Format, ChainID: "kingres-notary-test", Origin: o, Registry: notaryproof.Registry{Leaf: entry}, Header: notaryproof.Header{Height: f.height}})
+		_, _ = w.Write(b)
 	case "POST /v1/tx":
 		buf := make([]byte, 1<<20)
 		n, _ := r.Body.Read(buf)
@@ -400,8 +405,15 @@ func TestNothingIsSentWhileTheSwitchIsOffOrNoNotaryIsConfigured(t *testing.T) {
 	if st := e.svc.Status(); !st.Enabled || st.Configured || len(e.notary.txs) != 0 {
 		t.Fatalf("%+v", st)
 	}
+	if e.alerts.severity(AlertStalled) != "warning" {
+		t.Fatal("the switch is on and the leader has no node: nothing is sent, and that must be said (review M3)")
+	}
+	if err := e.store.SetEnabled(bg, 1, false); err != nil {
+		t.Fatal(err)
+	}
+	e.pass()
 	if e.alerts.severity(AlertStalled) != "" {
-		t.Fatal("an alert about a notary this server does not run")
+		t.Fatal("the alert stayed after the switch was turned off")
 	}
 }
 
@@ -631,5 +643,123 @@ func TestClientRefusesWhatItCannotUse(t *testing.T) {
 	}
 	if _, err := c.Logs(bg); err == nil {
 		t.Error("a redirect was followed")
+	}
+}
+
+// proofEntry is the state a proof's entry claims.
+type proofEntry struct {
+	Size         uint64
+	Root         string
+	Epoch        int
+	Closed       bool
+	Equivocating bool
+}
+
+// entry is the leaf of a registration proof for the log: "L", the origin and the JSON of the entry, as the registry writes it.
+func (f *fakeNotary) entry(origin string, l *regLog) []byte {
+	e := proofEntry{Size: l.size, Root: l.root, Epoch: 1}
+	if f.proofAs != nil {
+		e = *f.proofAs
+	}
+	st := map[string]any{"origin": origin, "size": e.Size, "root": e.Root, "epoch": e.Epoch}
+	if e.Closed {
+		st["closed"] = map[string]any{"successor": "x"}
+	}
+	v := map[string]any{"origin": origin, "state": st, "height": 3}
+	if e.Equivocating {
+		v["equivocation"] = map[string]any{"a": 1}
+	}
+	b, _ := json.Marshal(v)
+	return append([]byte("L\x00"+origin+"\x00"), b...)
+}
+
+// Review M1: the notary answers a proof request with its newest head. A proof whose entry is not exactly this checkpoint is never stored.
+func TestAProofThatIsNotForThisCheckpointIsNotStored(t *testing.T) {
+	good := func(e *env) proofEntry {
+		cp := e.pub.latest()
+		return proofEntry{Size: uint64(cp.Size), Root: base64.StdEncoding.EncodeToString(cp.Root), Epoch: 1}
+	}
+	for name, mod := range map[string]func(p *proofEntry){
+		"a larger head":     func(p *proofEntry) { p.Size += 3 },
+		"another root":      func(p *proofEntry) { p.Root = base64.StdEncoding.EncodeToString(make([]byte, 32)) },
+		"another epoch":     func(p *proofEntry) { p.Epoch = 2 },
+		"a closed log":      func(p *proofEntry) { p.Closed = true },
+		"recorded evidence": func(p *proofEntry) { p.Equivocating = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			e.pub.publish(5, e.clk.Now())
+			bad := good(e)
+			mod(&bad)
+			e.notary.proofAs = &bad
+			_ = e.svc.jobPass(bg, e.term)
+			if _, err := e.store.Proof(bg, e.pub.log.ID); err != ErrNotFound {
+				t.Fatalf("a proof for another head was stored: %v", err)
+			}
+			g := good(e)
+			e.notary.proofAs = &g
+			e.clk.Add(2 * Every)
+			e.pass()
+			if p, err := e.store.Proof(bg, e.pub.log.ID); err != nil || p.Size != 5 {
+				t.Fatalf("the proof of this checkpoint: %+v %v", p, err)
+			}
+		})
+	}
+}
+
+// Review M2: what an earlier leader raised is not closed by a pass that saw nothing.
+func TestACriticalAlertSurvivesALeaderChangeAndAnUnreachableNotary(t *testing.T) {
+	e := newEnv(t)
+	e.pub.publish(5, e.clk.Now())
+	cp := e.pub.latest()
+	e.notary.registered[e.pub.log.Origin].size = uint64(cp.Size)
+	e.notary.registered[e.pub.log.Origin].root = base64.StdEncoding.EncodeToString(make([]byte, 32))
+	e.pass()
+	if e.alerts.severity(AlertEquivocation) != "critical" {
+		t.Fatal("no critical alert")
+	}
+	// a new leader: a service with no memory, and the notary cannot be reached
+	e.notary.mu.Lock()
+	e.notary.down = true
+	e.notary.mu.Unlock()
+	svc2, err := New(Config{Store: e.store, Pub: e.pub.store, Client: func() *Client { return e.notary.client() }, Term: func() (scheduler.Term, bool) { return 1, true },
+		Clock: e.clk.Now, Alert: e.alerts.alert, OpenAlerts: e.alerts.list})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.svc = svc2
+	e.pass()
+	if e.alerts.severity(AlertEquivocation) != "critical" {
+		t.Fatal("the alert was closed by a pass that read nothing")
+	}
+	// the notary answers again and the histories agree: now it closes
+	e.notary.mu.Lock()
+	e.notary.down = false
+	e.notary.registered[e.pub.log.Origin].root = base64.StdEncoding.EncodeToString(cp.Root)
+	e.notary.mu.Unlock()
+	e.pass()
+	if e.alerts.severity(AlertEquivocation) != "" {
+		t.Fatal("the alert stayed after a pass that judged the log and found it current")
+	}
+}
+
+func TestARefusedAlertIsNotClosedByTheGraceOfANewLeader(t *testing.T) {
+	e := newEnv(t)
+	e.notary.mu.Lock()
+	delete(e.notary.registered, e.pub.log.Origin)
+	e.notary.mu.Unlock()
+	e.pub.publish(5, e.clk.Now())
+	e.pass()
+	e.clk.Add(RefusedAfter + time.Second)
+	e.pass()
+	if e.alerts.severity(AlertRefused) != "warning" {
+		t.Fatal("no alert")
+	}
+	svc2, _ := New(Config{Store: e.store, Pub: e.pub.store, Client: func() *Client { return e.notary.client() }, Term: func() (scheduler.Term, bool) { return 1, true },
+		Clock: e.clk.Now, Alert: e.alerts.alert, OpenAlerts: e.alerts.list})
+	e.svc = svc2
+	e.pass() // its own grace has just begun: the open alert stays
+	if e.alerts.severity(AlertRefused) != "warning" {
+		t.Fatal("a new leader closed an alert that is still true")
 	}
 }
