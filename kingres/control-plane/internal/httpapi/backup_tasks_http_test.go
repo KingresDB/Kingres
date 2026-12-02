@@ -79,7 +79,7 @@ func TestBackupTaskOperationsMatchTheContract(t *testing.T) {
 	e := newEnv(t, func(d *Deps) { d.Backup = fake })
 	e.initialize()
 	chk := newSchemaChecker(t)
-	ro, opsTok := e.token(auth.RoleReadonly), e.token(auth.RoleOps)
+	ro, opsTok, adminTok := e.token(auth.RoleReadonly), e.token(auth.RoleOps), e.token(auth.RoleAdmin)
 
 	for _, c := range []struct {
 		op, method, path, status string
@@ -91,7 +91,11 @@ func TestBackupTaskOperationsMatchTheContract(t *testing.T) {
 		{"expireBackups", "POST", "/api/v1/backup/repositories/1/expire", "202", 202, nil},
 		{"startBackupRun", "POST", "/api/v1/backup/runs", "202", 202, map[string]any{"kind": "incremental", "repositoryId": 1, "groups": []int{0, 2}, "fallbackToFull": true}},
 	} {
-		w := e.do(req{method: c.method, path: c.path, bearer: opsTok, body: c.body})
+		tok := opsTok
+		if c.op == "expireBackups" {
+			tok = adminTok // it deletes backups and WAL for good (L8 of the review)
+		}
+		w := e.do(req{method: c.method, path: c.path, bearer: tok, body: c.body})
 		if w.Code != c.code {
 			t.Fatalf("%s %s: %d %s", c.op, c.path, w.Code, w.Body.String())
 		}
@@ -115,7 +119,7 @@ func TestBackupTaskOperationsMatchTheContract(t *testing.T) {
 	}
 
 	// the dry run is a 200 and never starts a task; the plan names what is kept and what goes
-	w := e.do(req{method: "POST", path: "/api/v1/backup/repositories/1/expire?dryRun=true", bearer: opsTok})
+	w := e.do(req{method: "POST", path: "/api/v1/backup/repositories/1/expire?dryRun=true", bearer: adminTok})
 	if !fake.dryRun || !strings.Contains(w.Body.String(), `"walFilesDeleted":12`) || strings.Contains(w.Body.String(), `"id":41`) {
 		t.Errorf("dry run: %v %s", fake.dryRun, w.Body.String())
 	}
@@ -143,6 +147,12 @@ func TestBackupTaskOperationsMatchTheContract(t *testing.T) {
 		if w := e.do(req{method: "POST", path: "/api/v1/backup/runs", bearer: ro, body: map[string]any{"kind": "full"}}); w.Code != 403 {
 			t.Errorf("run: %d", w.Code)
 		}
+		// the expiry deletes for good: the role that starts a backup does not remove one
+		for _, p := range []string{"/api/v1/backup/repositories/1/expire", "/api/v1/backup/repositories/1/expire?dryRun=true"} {
+			if w := e.do(req{method: "POST", path: p, bearer: opsTok}); w.Code != 403 {
+				t.Errorf("an operator expired backups (%s): %d", p, w.Code)
+			}
+		}
 	})
 
 	t.Run("problems", func(t *testing.T) {
@@ -166,7 +176,11 @@ func TestBackupTaskOperationsMatchTheContract(t *testing.T) {
 			if c.set != nil {
 				c.set()
 			}
-			w := e.do(req{method: "POST", path: c.path, bearer: opsTok, body: c.body})
+			tok := opsTok
+			if strings.HasSuffix(c.path, "/expire") {
+				tok = adminTok
+			}
+			w := e.do(req{method: "POST", path: c.path, bearer: tok, body: c.body})
 			var p struct{ Code string }
 			_ = json.Unmarshal(w.Body.Bytes(), &p)
 			if w.Code != c.code || p.Code != c.problem {

@@ -289,7 +289,9 @@ function finish(): void {
           <span>
             <strong>A key that you keep.</strong> The servers hold only your public key, so no
             server can read its own repository, which protects the backups from a stolen server. A
-            lost private key is a lost backup.
+            lost private key is a lost backup. In this release the private key cannot be given to a
+            server, so the expiry of backups, their verification and every restore of such a
+            repository are refused until a way to give it is added.
           </span>
         </label>
         <label class="check">

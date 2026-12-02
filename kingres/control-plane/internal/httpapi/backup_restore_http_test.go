@@ -67,7 +67,7 @@ func (f *restoreFake) ResumeRestore(_ context.Context, id int64, actor string) e
 
 func (f *restoreFake) RollbackRestore(_ context.Context, id int64, confirm, actor string) (task.Task, error) {
 	f.ended = append(f.ended, "rollback:"+confirm)
-	return backupFakeTask("backup.restore.rollback", "cluster", "backup-restore-end"), f.restoreFail
+	return backupFakeTask("backup.restore.rollback", "cluster", "backup-restore"), f.restoreFail
 }
 
 func (f *restoreFake) TakeOverRestore(_ context.Context, id int64, confirm, actor string) error {
@@ -77,7 +77,7 @@ func (f *restoreFake) TakeOverRestore(_ context.Context, id int64, confirm, acto
 
 func (f *restoreFake) CleanupRestore(_ context.Context, id int64, confirm, actor string) (task.Task, error) {
 	f.ended = append(f.ended, "cleanup:"+confirm)
-	return backupFakeTask("backup.restore.cleanup", "cluster", "backup-restore-end"), f.restoreFail
+	return backupFakeTask("backup.restore.cleanup", "cluster", "backup-restore"), f.restoreFail
 }
 
 func (f *restoreFake) Restores(context.Context, int, string) (service.Page[map[string]any], error) {
@@ -143,6 +143,18 @@ func TestTheRestoreOperationsMatchTheContractAndTheRoles(t *testing.T) {
 	}
 	if !forwardsToLeader(operationOf(t, "startRestore")) {
 		t.Error("startRestore is not forwarded to the leader")
+	}
+	// M8 of the review: the handler says whether the caller is an administrator (the task checks the right to read what is restored for everyone else); a body never says it
+	if fake.startReq.Admin {
+		t.Error("an operator was passed on as an administrator")
+	}
+	start["admin"] = true
+	if w := e.do(req{method: "POST", path: "/api/v1/backup/restores", bearer: opsTok, body: start}); w.Code != 400 && w.Code != 202 || fake.startReq.Admin {
+		t.Errorf("a body that says admin: %d admin %v", w.Code, fake.startReq.Admin)
+	}
+	delete(start, "admin")
+	if w := e.do(req{method: "POST", path: "/api/v1/backup/restores", bearer: e.token(auth.RoleAdmin), body: start}); w.Code != 202 || !fake.startReq.Admin {
+		t.Errorf("an administrator: %d admin %v", w.Code, fake.startReq.Admin)
 	}
 
 	// the restore of an instance or a cluster is the administrator's, whatever the role of the operation says

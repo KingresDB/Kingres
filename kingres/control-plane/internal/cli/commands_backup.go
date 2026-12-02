@@ -77,7 +77,7 @@ var backupSpecs = []Spec{
 	{Name: "backup run", Short: "take a full or an incremental backup of every group (starts a task)", Op: "startBackupRun", Async: true,
 		Flags: []FlagSpec{{Name: "kind", Body: "kind", Kind: "string", Help: "full or incremental", Required: true}, bf("repository", "repositoryId", "int", "the repository (the default repository when left out)"),
 			bf("groups", "groups", "intlist", "the shard groups to back up (every group when left out)"), bf("fallback-to-full", "fallbackToFull", "bool", "take a failed incremental backup again as a full one")}},
-	{Name: "backup expire", Short: "expire old backups and WAL of a repository by its retention policy; --dry-run only says what would go", Op: "expireBackups", Async: true, Args: []ArgSpec{repoArg},
+	{Name: "backup expire", Short: "expire old backups and WAL of a repository by its retention policy (kingres_admin: it deletes for good); --dry-run only says what would go", Op: "expireBackups", Async: true, Args: []ArgSpec{repoArg},
 		Flags: []FlagSpec{{Name: "dry-run", Query: "dryRun", Kind: "bool", Help: "only say what would be expired"}}},
 	{Name: "backup retention show", Short: "the retention policy of a repository: full backups kept, days, incremental backups per full, WAL and restore points", Op: "getBackupRetention", Args: []ArgSpec{repoArg}},
 	{Name: "backup retention set", Short: "replace the retention policy of a repository (give all five numbers; nothing is deleted until the next expiry, and --dry-run of backup expire shows it)", Op: "setBackupRetention", Args: []ArgSpec{repoArg},

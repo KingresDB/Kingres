@@ -57,7 +57,7 @@ export const operations = {
   enableBackup: { role: 'kingres_admin', method: 'POST', path: '/backup/enable' },
   enableTableLedger: { role: 'kingres_admin', method: 'PUT', path: '/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/ledger' },
   executeQuery: { role: 'kingres_readonly', method: 'POST', path: '/query' },
-  expireBackups: { role: 'kingres_ops', method: 'POST', path: '/backup/repositories/{repositoryId}/expire' },
+  expireBackups: { role: 'kingres_admin', method: 'POST', path: '/backup/repositories/{repositoryId}/expire' },
   exportDatabase: { role: 'kingres_admin', method: 'POST', path: '/databases/{databaseName}/export' },
   exportTable: { role: 'kingres_admin', method: 'POST', path: '/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/export' },
   failoverServer: { role: 'kingres_ops', method: 'POST', path: '/servers/{serverId}/failover' },
