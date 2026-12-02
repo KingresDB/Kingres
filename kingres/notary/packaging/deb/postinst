@@ -1,0 +1,42 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+#
+# kingres-notary postinst: make the service user and the configuration directory.  The service is NOT enabled or
+# started: the configuration must be edited first and the key made, and a notary that started with the example
+# configuration would only fail.  The key file is never made here.
+
+set -e
+
+case "$1" in
+    configure)
+        if ! getent group kingres-notary >/dev/null; then
+            addgroup --system --quiet kingres-notary
+        fi
+        if ! getent passwd kingres-notary >/dev/null; then
+            adduser --system --quiet --ingroup kingres-notary --home /nonexistent \
+                --no-create-home --shell /usr/sbin/nologin \
+                --gecos "KingresDB ledger notary" kingres-notary
+        fi
+        # The home directory holds the validator key and its signing state: owner only.  `kingres-notary init` is run as the service user.
+        install -d -o kingres-notary -g kingres-notary -m 0700 /var/lib/kingres-notary
+        if [ ! -e /var/lib/kingres-notary/config/priv_validator_key.json ]; then
+            echo "kingres-notary: no validator home yet. Make it with kingres-notary init (see /usr/share/doc/kingres-notary/README.Debian)." >&2
+        fi
+        ;;
+    abort-upgrade | abort-remove | abort-deconfigure) ;;
+    *)
+        echo "postinst called with unknown argument '$1'" >&2
+        exit 1
+        ;;
+esac
+
+if [ "$1" = "configure" ] && [ -d /run/systemd/system ]; then
+    systemctl --system daemon-reload >/dev/null || true
+    # An upgrade restarts a notary that was running; nothing is started the first time.
+    if [ -n "$2" ] && systemctl --quiet is-active kingres-notary.service; then
+        systemctl --system restart kingres-notary.service >/dev/null || true
+    fi
+fi
+
+exit 0
