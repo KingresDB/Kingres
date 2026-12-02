@@ -78,35 +78,65 @@ func (s Store) path(id int64) string {
 }
 func (s Store) keyPath() string { return filepath.Join(s.Dir, "backup", keyName) }
 
-// key reads the key of this server, or makes it when make is set and there is none.
+// key reads the key of this server, or makes it when make is set and there is none. A file that is empty (a creation that was cut before it was written) is no key: it is made
+// anew. The key is written to a file of its own name first, synced, and linked into place, so that a key that exists is whole, and the directory is synced after.
 func (s Store) key(make bool) ([]byte, error) {
 	b, err := os.ReadFile(s.keyPath()) //nolint:gosec // below the data directory of kingresd
-	if err == nil {
+	if err == nil && len(b) > 0 {
 		if len(b) != 32 {
 			return nil, errors.New("the key of this server for the credentials is not 32 bytes")
 		}
 		return b, nil
 	}
-	if !errors.Is(err, os.ErrNotExist) || !make {
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	if !make {
+		if err == nil {
+			return nil, os.ErrNotExist
+		}
 		return nil, err
 	}
 	if err := os.MkdirAll(filepath.Dir(s.keyPath()), 0o700); err != nil {
 		return nil, err
 	}
-	k := newBytes(32)
-	f, err := os.OpenFile(s.keyPath(), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // below the data directory of kingresd
-	if errors.Is(err, os.ErrExist) {
-		return s.key(false) // another call made it first
+	if err == nil {
+		// an empty file was left by a creation that did not finish: no credential can be sealed with it
+		_ = os.Remove(s.keyPath())
 	}
+	k := newBytes(32)
+	tf, err := os.CreateTemp(filepath.Dir(s.keyPath()), ".key-*")
 	if err != nil {
 		return nil, err
 	}
-	if _, err := f.Write(k); err != nil {
-		_ = f.Close()
-		_ = os.Remove(s.keyPath())
+	defer func() { _ = os.Remove(tf.Name()) }()
+	if _, err := tf.Write(k); err != nil {
+		_ = tf.Close()
 		return nil, err
 	}
-	return k, f.Close()
+	if err := tf.Sync(); err != nil {
+		_ = tf.Close()
+		return nil, err
+	}
+	if err := tf.Close(); err != nil {
+		return nil, err
+	}
+	if err := os.Link(tf.Name(), s.keyPath()); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return s.key(false) // another call made it first
+		}
+		return nil, err
+	}
+	syncDir(filepath.Dir(s.keyPath()))
+	return k, nil
+}
+
+// syncDir makes the entries of a directory durable (best effort: a file system that cannot sync a directory is no worse than before).
+func syncDir(dir string) {
+	if d, err := os.Open(dir); err == nil { //nolint:gosec // below the data directory of kingresd
+		_ = d.Sync()
+		_ = d.Close()
+	}
 }
 
 func newBytes(n int) []byte {
@@ -183,7 +213,11 @@ func (s Store) Put(id, generation int64, c Credentials) error {
 	if err := tf.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tf.Name(), s.path(id))
+	if err := os.Rename(tf.Name(), s.path(id)); err != nil {
+		return err
+	}
+	syncDir(s.dir())
+	return nil
 }
 
 // Generation reads the generation of the file without opening it (it is in the clear in the header).

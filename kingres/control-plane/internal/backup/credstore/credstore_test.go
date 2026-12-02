@@ -156,3 +156,37 @@ func TestTheFingerprintShowsThatTwoServersHoldTheSameSecretAndNothingMore(t *tes
 		t.Fatal("the fingerprint is not short")
 	}
 }
+
+// M11 of the review: a key of this server that was cut off before it was written (an empty file) is no key, so that the first credentials that are sealed afterwards are not
+// lost with it; the key is made whole or not at all and leaves no scratch file.
+func TestAnEmptyKeyFileIsMadeAnewAndNoScratchFileIsLeft(t *testing.T) {
+	dir := t.TempDir()
+	s := Store{Dir: dir}
+	if err := os.MkdirAll(filepath.Join(dir, "backup"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "backup", keyName), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Put(1, 1, Credentials{AccessKeyID: "a", SecretAccessKey: "b"}); err != nil {
+		t.Fatal(err)
+	}
+	c, _, err := s.Get(1)
+	if err != nil || c.SecretAccessKey != "b" {
+		t.Fatalf("%v", err)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "backup", keyName))
+	if err != nil || len(b) != 32 {
+		t.Fatalf("the key: %d bytes, %v", len(b), err)
+	}
+	ents, _ := os.ReadDir(filepath.Join(dir, "backup"))
+	for _, e := range ents {
+		if strings.HasPrefix(e.Name(), ".key-") {
+			t.Fatalf("a scratch file is left: %s", e.Name())
+		}
+	}
+	// a read never makes a key
+	if _, err := (Store{Dir: t.TempDir()}).key(false); err == nil {
+		t.Fatal("a read made a key")
+	}
+}
