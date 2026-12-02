@@ -11,7 +11,8 @@ Before you begin: back up ([operator-guide.md](operator-guide.md), section 7), a
 0.2.2 is a patch release: no extension has a new version, the REST contract is the same as in 0.2.1 (0.37.0), there is no new migration, and nothing has to be done by hand in a database. What the release changes is in the `[0.2.2]` section of the [CHANGELOG](../../CHANGELOG.md).
 
 1. **Upgrade by package or by image, one server at a time.** Replace the package (or the image) of the same major on each server and wait for it to come back (Servers page) before the next one, as in "The package" below. A rolling upgrade is allowed: servers of 0.2.1 and of 0.2.2 work together while it lasts, and the alert `versionMismatch` shows the progress.
-2. **There is no rollback.** Back up first ([operator-guide.md](operator-guide.md), section 7).
+2. **The failover of a vanished server is fixed on the leader.** The automatic failover of a server whose host drops every packet now starts on time and does not wait for an operator (see the CHANGELOG). The tasks of a failover run on the leader of the cluster, so the fix is in force when the leader runs 0.2.2; during the rolling upgrade a server that is still on 0.2.1 gives up a connection that is not made only after the connect timeout of the system, so upgrade the servers one at a time without delay. Nothing is to be configured. In a cluster of two servers a vanished server still pauses the failover for an operator.
+3. **There is no rollback.** Back up first ([operator-guide.md](operator-guide.md), section 7).
 
 When the last server runs 0.2.2, check the alert list (the Alerts page or `GET /api/v1/alerts`) and see that `versionMismatch` is gone.
 
