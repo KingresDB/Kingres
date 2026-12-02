@@ -7,6 +7,32 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-02: phase 24, increment 5: the decoder of the logical replication protocol
+
+### What was done
+
+- `internal/pgoutput` (new package, pure: bytes in, values out): the messages of pgoutput version 1 (`Begin`, `Commit`, `Origin`, `Relation`, `Type`, `Insert`, `Update`, `Delete`, `Truncate`, `LogicalMessage`), the `Decoder` that remembers the relations of a stream and checks every tuple against them, `ParseCopyData` for the two messages of the replication connection (WAL data and keepalive), `StatusUpdate.Encode` for the answer, `LSN` with its text form, and the conversion of the timestamps of PostgreSQL.
+- Every length is checked against what is left before it is allocated; a cut, an unknown type, a lie about a count or a size, a byte too many and a tuple that does not fit its relation are errors; nothing panics.
+
+### How it was verified
+
+- Host: 10 tests and a fuzzer. Every message type is decoded and compared; every message cut at every byte, and with a byte too many, is an error (10 messages); 18 lies (2 GB fields, 65535 columns, 2^31 tables, a relation never described, an unknown identity, an insert without its tuple) are refused; messages of a later protocol version are `ErrUnsupported`; a failed relation does not replace the known one; the data is a copy; an allocation test (messages of a few bytes that claim a gigabyte allocate nothing). `FuzzDecode` ran 25 seconds, 5.1 million executions, no failure (capped, as the machine rules ask).
+- PostgreSQL 18 and 19 (single node, `wal_level = logical`, private installs): `TestDecodesWhatTheServerWrites` reads the real bytes of pgoutput that the server produces for an insert with a 640 KB TOAST value, an update that leaves the TOAST value alone (marker `u`), an update of the key (old key `K`), a delete, a message of the user and a truncate, and compares every value.
+- Mutants, each failing its test and restored: the check of a length before the allocation removed (the test of the allocation: 42 GB allocated). The mutant that removes the count check of a tuple survived, and rightly: the number of columns is bounded by 1664 and each field is checked, so that check is a second line and not the only one.
+
+### Decisions and deviations
+
+- Choices B14 and B15 of section 26 of the design. B15 is a finding of the test against a real server.
+
+### Still open
+
+- V6 (`pgx` replication commands on sources 15 to 19) and the receiver itself; a corpus from sources 15 to 17 (this machine has 18 and 19).
+
+### Core patches
+
+- None.
+
+---
 ## 2026-12-02: phase 24, increment 4: the access rules of an outgoing transfer in pg_hba.conf
 
 ### What was done
