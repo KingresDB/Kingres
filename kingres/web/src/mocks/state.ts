@@ -374,6 +374,9 @@ export interface MockState {
   nextAuditId: number
   alerts: Alert[]
   settings: ClusterSettings
+  /** The connections of the live transfer (0.44.0) and the next id. */
+  liveConnections: S['TransferConnection'][]
+  nextLiveConnection: number
   /** The server a drain is emptying, null otherwise (the status says trigger drain meanwhile). */
   drain: string | null
   rebalance: {
@@ -951,6 +954,8 @@ export function createMockState(options: { uninitialized?: boolean } = {}): Mock
         resolvedAt: ago(86400 * 3 - 40),
       },
     ],
+    liveConnections: [],
+    nextLiveConnection: 1,
     settings: {
       defaultReplicaCount: 1,
       defaultDurability: 'sync',

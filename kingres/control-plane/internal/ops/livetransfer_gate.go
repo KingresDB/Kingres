@@ -22,3 +22,18 @@ func (o *Ops) liveGate() livetransfer.Gate {
 		return o.asService(ctx, sysdb.Database, f)
 	}}}
 }
+
+// SystemTx runs f in a transaction of the service role on the system database: the records of the live transfer are read and written
+// through it.
+func (o *Ops) SystemTx(ctx context.Context, f func(tx pgx.Tx) error) error {
+	return o.asService(ctx, sysdb.Database, f)
+}
+
+// RoleOID returns the OID of a role of the cluster by name (a record names its maker by name and by OID).
+func (o *Ops) RoleOID(ctx context.Context, name string) (int64, error) {
+	var oid int64
+	err := o.asService(ctx, sysdb.Database, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT oid::bigint FROM pg_catalog.pg_roles WHERE rolname = $1`, name).Scan(&oid)
+	})
+	return oid, err
+}

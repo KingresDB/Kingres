@@ -73,5 +73,13 @@ export function liveTransferErrors(
   return errors
 }
 
+/** What a test of a connection finds in the mock (tests change it): the code, one of the codes of the contract. */
+export const liveTest = { code: 'ok' as string }
+
+/** The address rule of the mock: the classes that the server refuses (a loopback, link-local or unspecified literal). */
+export function addressRefused(host: string): boolean {
+  return /^(127\.|169\.254\.|0\.0\.0\.0$|::1$|fe80:|localhost$)/i.test(host.trim())
+}
+
 /** What the mock cluster answers to the two questions that decide the switch (tests change them): a passphrase file on every server, and the transfers in an active state. */
 export const liveSwitches = { sealed: true, active: 0 }

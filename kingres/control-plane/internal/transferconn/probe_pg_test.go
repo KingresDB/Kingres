@@ -21,8 +21,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/livetransfer"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pgtest"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
 )
 
 // tlsAuthority makes a CA and a server certificate for 127.0.0.1 and localhost, and returns the paths of the server's files and the CA as PEM.
@@ -155,6 +159,55 @@ func TestProbeAgainstARealServer(t *testing.T) {
 	if r := probe(conn(PurposeSource, "p_src", SSLVerifyFull, "127.0.0.1"), sec("nope", true)); strings.Contains(fmt.Sprintf("%+v", r), "nope") {
 		t.Error("the password is in the result")
 	}
+	// The service tests a stored connection with its stored secrets and keeps the code, and nothing else of the answer.
+	if _, err := admin.Exec(ctx, "CREATE DATABASE kingres_system"); err != nil {
+		t.Fatal(err)
+	}
+	sys := in.Connect(t, "kingres_system")
+	if _, err := sysdb.Migrate(ctx, sys); err != nil {
+		t.Fatal(err)
+	}
+	store := &keep{data: map[string]Secrets{}}
+	svc := &Service{Guard: g, Store: store, Records: livetransfer.Records{Run: func(ctx context.Context, f func(tx pgx.Tx) error) error {
+		tx, err := sys.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		if err := f(tx); err != nil {
+			_ = tx.Rollback(ctx)
+			return err
+		}
+		return tx.Commit(ctx)
+	}}}
+	made, err := svc.Create(ctx, Actor{Name: "alice", OID: 1}, Input{Name: "src", Purpose: PurposeSource, Host: "127.0.0.1", Port: in.Port, Database: "postgres", User: "p_src",
+		SSLMode: SSLVerifyFull, Secrets: sec("src-pass", true)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := svc.Test(ctx, made.ID, 10*time.Second)
+	if err != nil || res.Code != CodeOK || res.Version < 180000 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	got, _ := svc.Get(ctx, made.ID)
+	if got.LastTestCode == nil || *got.LastTestCode != CodeOK || got.LastTestVersion == nil || *got.LastTestVersion != res.Version || got.LastTestAt == nil {
+		t.Errorf("the result is not kept: %+v", got)
+	}
+	// A stored password that the server refuses is a result (auth_failed), kept as a code.
+	store.data[mustSecretID(t, sys)][SecretPassword] = []byte("changed-at-the-other-end")
+	if res, err = svc.Test(ctx, made.ID, 10*time.Second); err != nil || res.Code != CodeAuthFailed {
+		t.Errorf("%+v %v", res, err)
+	}
+	if got, _ = svc.Get(ctx, made.ID); got.LastTestCode == nil || *got.LastTestCode != CodeAuthFailed {
+		t.Errorf("%+v", got)
+	}
+	// A secret that cannot be read is an error that shows nothing of the store, and a connection that is not there is not found.
+	delete(store.data, mustSecretID(t, sys))
+	if _, err = svc.Test(ctx, made.ID, time.Second); err == nil || strings.Contains(err.Error(), "lt-conn") {
+		t.Errorf("%v", err)
+	}
+	if _, err = svc.Test(ctx, made.ID+9, time.Second); err == nil {
+		t.Error("a connection that is not there was tested")
+	}
 	// A server below the supported version is refused by the version check: shown with the numbers of the limits.
 	if MinTargetVersion != 160000 || MinSourceVersion != 150000 {
 		t.Error("the supported versions are 15 to 19 for a source and 16 to 19 for a target")
@@ -165,4 +218,34 @@ func otherCA(t *testing.T) []byte {
 	t.Helper()
 	_, _, ca := tlsAuthority(t, t.TempDir())
 	return ca
+}
+
+// keep is a credential store in memory.
+type keep struct{ data map[string]Secrets }
+
+func (k *keep) SealedEverywhere(context.Context) (bool, error) { return true, nil }
+func (k *keep) Put(_ context.Context, id string, s Secrets) (int64, error) {
+	cp := Secrets{}
+	for n, v := range s {
+		cp[n] = append([]byte(nil), v...)
+	}
+	k.data[id] = cp
+	return 1, nil
+}
+func (k *keep) Get(_ context.Context, id string) (Secrets, error) {
+	s, ok := k.data[id]
+	if !ok {
+		return nil, fmt.Errorf("no secret %s in the store", id)
+	}
+	return s, nil
+}
+func (k *keep) Delete(_ context.Context, id string) error { delete(k.data, id); return nil }
+
+func mustSecretID(t *testing.T, c *pgx.Conn) string {
+	t.Helper()
+	var id string
+	if err := c.QueryRow(context.Background(), "SELECT secret_id FROM kingres_cp.transfer_connection").Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
 }

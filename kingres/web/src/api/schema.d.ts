@@ -1064,6 +1064,99 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/transfer-connections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the connections to other servers
+         * @description Added in 0.44.0 (live transfer, phase 24). The connections that an administrator saved for the live transfer of a database: a `source` is read by an incoming
+         *     transfer, a `target` is written to by an outgoing push. No secret is ever returned: `hasPassword` and `hasClientCertificate` say only whether one is held.
+         *     Needs the cluster setting `liveTransfer.enabled` (403 `live_transfer_disabled` while it is off) and a request over TLS (403 `insecure_transport`). Not paginated.
+         */
+        get: operations["listTransferConnections"];
+        put?: never;
+        /**
+         * Save a connection to another server
+         * @description Added in 0.44.0. Saves the address and the login of another PostgreSQL server for the live transfer and answers 201 with the `TransferConnection`. The password,
+         *     the client key, the client certificate and the root certificate are write-only and are stored sealed on every server of the cluster, never in the system database.
+         *     `sslmode` is `verify-full` or `verify-ca`: every connection carries a password, and a mode that does not check who answers would give it to whoever stands in
+         *     between. 422 `address_refused`: the address is a loopback, link-local, site-local, unspecified or multicast address, a metadata address, or an address of this
+         *     cluster, whether typed or resolved. 422 `credential_seal_unavailable`: a server of the cluster holds no passphrase file, so the secret would be stored in clear
+         *     there. 409 `already_exists`: the name is taken. Needs `liveTransfer.enabled` and a request over TLS. The body is not logged.
+         */
+        post: operations["createTransferConnection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/transfer-connections/{connectionId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of a connection to another server. */
+                connectionId: components["parameters"]["ConnectionId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Get a connection to another server
+         * @description Added in 0.44.0. One connection, with the result of its last test. No secret is returned. Needs `liveTransfer.enabled` and a request over TLS.
+         */
+        get: operations["getTransferConnection"];
+        /**
+         * Change a connection to another server
+         * @description Added in 0.44.0. Changes the members that are given. The name and the purpose cannot change: make another connection. **When the host, the port or the user
+         *     changes, the password (or the client certificate with its key) is given again in the same request, and so is the root certificate if one was pinned; the old
+         *     login goes nowhere else (422 `validation_failed`, code `reenter_secret`).** A new host is checked like a new address (422 `address_refused`). A change forgets the
+         *     result of the last test. Needs `liveTransfer.enabled` and a request over TLS. The body is not logged.
+         */
+        put: operations["updateTransferConnection"];
+        post?: never;
+        /**
+         * Delete a connection to another server
+         * @description Added in 0.44.0. Deletes the connection and removes its secrets from every server. 409 `connection_in_use` while an active transfer uses it; a transfer that
+         *     has ended only loses the name. Needs `liveTransfer.enabled` and a request over TLS.
+         */
+        delete: operations["deleteTransferConnection"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/transfer-connections/{connectionId}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of a connection to another server. */
+                connectionId: components["parameters"]["ConnectionId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Test a connection to another server
+         * @description Added in 0.44.0. The manager leader connects to the other server, in a session that cannot write, and checks in this order: the address, the connection, TLS and
+         *     the certificate, the login, the database, the version (a source 15 to 19, a push target 16 to 19), `wal_level = logical` and the role's attributes (a source),
+         *     and the rights of a target. It answers 200 with `code` (`ok`, or the first check that failed) and the checks made; the result is kept in the record. **The text
+         *     of the other server is never returned or kept**, only the code. A test that finds a fault is still 200: the fault is the answer. Needs `liveTransfer.enabled` and a
+         *     request over TLS.
+         */
+        post: operations["testTransferConnection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/database-create-options": {
         parameters: {
             query?: never;
@@ -8439,7 +8532,7 @@ export interface components {
          *     From 0.34.0 also `releaseMapGroupHold` (written by the local command `kingresd -release-map-hold`, which ends the hold of the primary of the map group on the server of the old leader when no server can: source `cli`, actor `system`, resource type `shardGroup`, resource id `0`; `details` name the lost server, the server the command ran on and the operating system user; `outcome` is `failure` when the command was refused after it began). From 0.35.0 also `installDatabaseExtension`, `updateDatabaseExtension`, `removeDatabaseExtension`, `planDatabaseExtensionSwitch`, `setPreloadLibraries` , `checkPreloadLibraries` and `planPreloadLibraries`; the entry names the extension, the versions and the libraries and never a statement.
          * @enum {string}
          */
-        AuditAction: "login" | "logout" | "loginFailed" | "setupTokenRejected" | "initCluster" | "joinCluster" | "updateThisServerSettings" | "restartThisServerInstance" | "stopThisServerInstance" | "startThisServerInstance" | "leaveCluster" | "addServer" | "updateServer" | "removeServer" | "failoverServer" | "abandonMapGroupBootstrap" | "releaseMapGroupHold" | "autoFailover" | "createServerGroup" | "deleteServerGroup" | "createDatabase" | "updateDatabase" | "dropDatabase" | "distributeTable" | "enableTableLedger" | "restorePreferredPrimaries" | "startRebalance" | "stopRebalance" | "cancelTask" | "resumeTask" | "createRole" | "updateRole" | "deleteRole" | "setRoleMemberships" | "setRoleClusterRoles" | "createGrant" | "revokeGrants" | "applyGrantTemplate" | "replaceNetworkAccess" | "updateClusterSettings" | "generateLedgerDigest" | "startLedgerVerification" | "updateLedgerPublicationAudit" | "acknowledgeLedgerPublicationAlteration" | "runLedgerPublicationAudit" | "executeQuery" | "acknowledgeAlert" | "renewServerCertificates" | "revokeServerCertificates" | "certificateRenewed" | "certificateRenewalFailed" | "cancelStatement" | "leaseLost" | "leaseFenced" | "leaseAcquired" | "standbyCreated" | "standbyRemoved" | "standbyRebuilt" | "standbyInstanceStarted" | "standbyInstanceRemoved" | "standbyInstanceRebuilt" | "synchronousStandbyNamesChanged" | "replicationSlotDropped" | "applyConfigChange" | "revertConfigChange" | "restartPendingInstances" | "resetAutoFailoverCounter" | "failoverGroupStarted" | "failoverGroupPromoted" | "failoverGroupFailed" | "oldPrimaryRebuilt" | "updateLedgerSettings" | "createLedgerSigningKey" | "retireLedgerSigningKey" | "revokeLedgerSigningKey" | "createLedgerAnchorTarget" | "updateLedgerAnchorTarget" | "deleteLedgerAnchorTarget" | "testLedgerAnchorTarget" | "anchorLedgerNow" | "retryLedgerAnchor" | "createLedgerBundle" | "registerLedgerClientKey" | "revokeLedgerClientKey" | "setTableSignaturePolicy" | "upgradeLedgerExtension" | "acknowledgeLedgerDivergence" | "previewTableChange" | "undistributeTable" | "alterTableDistribution" | "createTablePartition" | "attachTablePartition" | "detachTablePartition" | "dropTablePartition" | "drainServer" | "splitBucket" | "previewBucketSplit" | "distributeSchema" | "undistributeSchema" | "moveSchema" | "configureApproximateAggregates" | "setTableStorage" | "setPartitionStorage" | "putPartitionPolicy" | "deletePartitionPolicy" | "runPartitionPolicy" | "exportTable" | "importTable" | "createDataUpload" | "deleteDataUpload" | "downloadDataExport" | "deleteDataExport" | "exportDatabase" | "validateDatabaseArchive" | "importDatabase" | "dataTransfer.completed" | "dataTransfer.purged" | "setCaEscrow" | "rotateCaEscrow" | "installDatabaseExtension" | "updateDatabaseExtension" | "removeDatabaseExtension" | "planDatabaseExtensionSwitch" | "setPreloadLibraries" | "checkPreloadLibraries" | "planPreloadLibraries";
+        AuditAction: "login" | "logout" | "loginFailed" | "setupTokenRejected" | "initCluster" | "joinCluster" | "updateThisServerSettings" | "restartThisServerInstance" | "stopThisServerInstance" | "startThisServerInstance" | "leaveCluster" | "addServer" | "updateServer" | "removeServer" | "failoverServer" | "abandonMapGroupBootstrap" | "releaseMapGroupHold" | "autoFailover" | "createServerGroup" | "createTransferConnection" | "updateTransferConnection" | "deleteTransferConnection" | "testTransferConnection" | "deleteServerGroup" | "createDatabase" | "updateDatabase" | "dropDatabase" | "distributeTable" | "enableTableLedger" | "restorePreferredPrimaries" | "startRebalance" | "stopRebalance" | "cancelTask" | "resumeTask" | "createRole" | "updateRole" | "deleteRole" | "setRoleMemberships" | "setRoleClusterRoles" | "createGrant" | "revokeGrants" | "applyGrantTemplate" | "replaceNetworkAccess" | "updateClusterSettings" | "generateLedgerDigest" | "startLedgerVerification" | "updateLedgerPublicationAudit" | "acknowledgeLedgerPublicationAlteration" | "runLedgerPublicationAudit" | "executeQuery" | "acknowledgeAlert" | "renewServerCertificates" | "revokeServerCertificates" | "certificateRenewed" | "certificateRenewalFailed" | "cancelStatement" | "leaseLost" | "leaseFenced" | "leaseAcquired" | "standbyCreated" | "standbyRemoved" | "standbyRebuilt" | "standbyInstanceStarted" | "standbyInstanceRemoved" | "standbyInstanceRebuilt" | "synchronousStandbyNamesChanged" | "replicationSlotDropped" | "applyConfigChange" | "revertConfigChange" | "restartPendingInstances" | "resetAutoFailoverCounter" | "failoverGroupStarted" | "failoverGroupPromoted" | "failoverGroupFailed" | "oldPrimaryRebuilt" | "updateLedgerSettings" | "createLedgerSigningKey" | "retireLedgerSigningKey" | "revokeLedgerSigningKey" | "createLedgerAnchorTarget" | "updateLedgerAnchorTarget" | "deleteLedgerAnchorTarget" | "testLedgerAnchorTarget" | "anchorLedgerNow" | "retryLedgerAnchor" | "createLedgerBundle" | "registerLedgerClientKey" | "revokeLedgerClientKey" | "setTableSignaturePolicy" | "upgradeLedgerExtension" | "acknowledgeLedgerDivergence" | "previewTableChange" | "undistributeTable" | "alterTableDistribution" | "createTablePartition" | "attachTablePartition" | "detachTablePartition" | "dropTablePartition" | "drainServer" | "splitBucket" | "previewBucketSplit" | "distributeSchema" | "undistributeSchema" | "moveSchema" | "configureApproximateAggregates" | "setTableStorage" | "setPartitionStorage" | "putPartitionPolicy" | "deletePartitionPolicy" | "runPartitionPolicy" | "exportTable" | "importTable" | "createDataUpload" | "deleteDataUpload" | "downloadDataExport" | "deleteDataExport" | "exportDatabase" | "validateDatabaseArchive" | "importDatabase" | "dataTransfer.completed" | "dataTransfer.purged" | "setCaEscrow" | "rotateCaEscrow" | "installDatabaseExtension" | "updateDatabaseExtension" | "removeDatabaseExtension" | "planDatabaseExtensionSwitch" | "setPreloadLibraries" | "checkPreloadLibraries" | "planPreloadLibraries";
         /** @description The escrow of the key of the cluster certificate authority (0.26.0). */
         CaEscrowStatus: {
             /** @description Whether the leader keeps sealed copies of the CA key on the servers that can become leader. */
@@ -11250,6 +11343,94 @@ export interface components {
             /** @description See LiveTransferSettings.barrierWaitSeconds. */
             barrierWaitSeconds?: number;
         };
+        /** @description Added in 0.44.0. The connections to other servers. */
+        TransferConnectionList: {
+            items: components["schemas"]["TransferConnection"][];
+        };
+        /** @description Added in 0.44.0. A connection to another server, as an administrator described it. No secret is a member of it. */
+        TransferConnection: {
+            /** Format: int64 */
+            connectionId: number;
+            name: string;
+            /**
+             * @description A `source` is read by an incoming transfer; a `target` is written to by an outgoing push.
+             * @enum {string}
+             */
+            purpose: "source" | "target";
+            /** @description Removed with its secrets when the transfer that uses it ends. */
+            singleUse: boolean;
+            host: string;
+            port: number;
+            databaseName: string;
+            userName: string;
+            /** @enum {string} */
+            sslmode: "verify-full" | "verify-ca";
+            hasPassword: boolean;
+            hasClientCertificate: boolean;
+            /** @description The sha-256 of the pinned root certificate */
+            rootCertificateDigest: string | null;
+            createdBy: string;
+            /** Format: date-time */
+            createdAt: string;
+            /** @description The result of the last test, or null when there has been none since the last change. */
+            lastTest: null | {
+                /** Format: date-time */
+                at: string;
+                code: string;
+                /** @description server_version_num that the test saw. */
+                serverVersion: number | null;
+            };
+        };
+        /** @description Added in 0.44.0. A new connection. The four secret members are write-only. */
+        TransferConnectionCreate: {
+            name: string;
+            /** @enum {string} */
+            purpose: "source" | "target";
+            /** @default false */
+            singleUse?: boolean;
+            host: string;
+            port: number;
+            databaseName: string;
+            userName: string;
+            /** @enum {string} */
+            sslmode: "verify-full" | "verify-ca";
+            /** @description A password */
+            password?: string;
+            /** @description PEM; not encrypted with a passphrase. Given with the certificate. */
+            clientKey?: string;
+            /** @description PEM. Given with the key. */
+            clientCertificate?: string;
+            /** @description PEM; the certificates that the certificate of the other server must chain to. Without it the roots of the system are used. */
+            rootCertificate?: string;
+        };
+        /** @description Added in 0.44.0. A partial update. The name, the purpose and `singleUse` cannot change. See `updateTransferConnection` for what a change of the host, the port or the user needs. */
+        TransferConnectionUpdate: {
+            host?: string;
+            port?: number;
+            databaseName?: string;
+            userName?: string;
+            /** @enum {string} */
+            sslmode?: "verify-full" | "verify-ca";
+            password?: string;
+            clientKey?: string;
+            clientCertificate?: string;
+            rootCertificate?: string;
+        };
+        /** @description Added in 0.44.0. The result of a test of a connection. It carries a code and the checks that were made, and never a text of the other server. */
+        ConnectionTest: {
+            /**
+             * @description `ok`, or the first check that failed.
+             * @enum {string}
+             */
+            code: "ok" | "address_refused" | "unreachable" | "tls_failed" | "auth_failed" | "no_database" | "version_unsupported" | "wal_level_not_logical" | "role_lacks_rights";
+            /** @description server_version_num, when the login worked. */
+            serverVersion: number | null;
+            /** @description The checks that were made, in order (address, connect, tls, login, database, version, wal_level, role). */
+            checks: {
+                name: string;
+                ok: boolean;
+            }[];
+        };
     };
     responses: {
         /**
@@ -11557,6 +11738,8 @@ export interface components {
         ConfigChangeId: number;
         /** @description Server group name. */
         ServerGroupName: string;
+        /** @description The id of a connection to another server. */
+        ConnectionId: number;
         /** @description Added in 0.35.0. Name of an extension as `pg_extension.extname` spells it. */
         ExtensionName: components["schemas"]["ExtensionName"];
         /** @description Database name. */
@@ -12600,6 +12783,182 @@ export interface operations {
             404: components["responses"]["NotFound"];
             405: components["responses"]["MethodNotAllowed"];
             409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    listTransferConnections: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The connections, by name. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransferConnectionList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    createTransferConnection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TransferConnectionCreate"];
+            };
+        };
+        responses: {
+            /** @description Saved. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransferConnection"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getTransferConnection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of a connection to another server. */
+                connectionId: components["parameters"]["ConnectionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The connection. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransferConnection"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    updateTransferConnection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of a connection to another server. */
+                connectionId: components["parameters"]["ConnectionId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TransferConnectionUpdate"];
+            };
+        };
+        responses: {
+            /** @description Changed. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransferConnection"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    deleteTransferConnection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of a connection to another server. */
+                connectionId: components["parameters"]["ConnectionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    testTransferConnection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of a connection to another server. */
+                connectionId: components["parameters"]["ConnectionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The result of the test. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectionTest"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
             422: components["responses"]["UnprocessableEntity"];
             503: components["responses"]["ServiceUnavailable"];
         };

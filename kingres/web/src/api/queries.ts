@@ -91,6 +91,7 @@ export const keys = {
   servers: ['servers'] as const,
   server: (id: string) => ['server', id] as const,
   serverGroups: ['serverGroups'] as const,
+  transferConnections: ['transferConnections'] as const,
   databases: ['databases'] as const,
   createOptions: ['databaseCreateOptions'] as const,
   table: (db: string, schema: string, table: string) => ['table', db, schema, table] as const,

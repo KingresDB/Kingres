@@ -7,6 +7,28 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-02: phase 24, increment 7: the REST operations of the connections (contract, handlers, CLI, console)
+
+### What was done
+
+- Contract 0.44.0 (placeholder) gains the tag `LiveTransfer` with six operations (205 operations, 162 paths), five schemas, the parameter `connectionId` and four audit actions; `check-contract.mjs`, `api/README.md`, the README of the control plane, the hard counts of `contract_test.go` and of the console tests, the generated operations and the generated types follow.
+- `internal/httpapi/handlers_livetransfer.go`: the six handlers over `transferconn.Service` on the system database of the leader, the guard of the switch (`live_transfer_disabled`), TLS for the tag, the leader for every operation, a strict body, a list of the cluster's addresses for the address rule from the catalog; `Deps.LiveSecrets` is the seam of the credential store. `Service.Test` runs the probe with the stored secrets and keeps the code; `Ops.SystemTx` and `Ops.RoleOID` serve the records.
+- `kingres-cli live-transfer connection list, show, create, update, delete, test`; the console panel "Connections to other servers" on the Settings page (visible while the switch is on) with the mock; choice B20.
+
+### How it was verified
+
+- Host: `TestLiveTransferGuards` (every one of the six operations: anonymous 401, a role below its own 403, plain HTTP 403, switch off 403, switch on passes the guards), the switch that cannot be read refuses, the record carries no secret and the body is strict, every operation goes to the leader; the role matrix with both switches on; CLI tests (7 cases of the bodies, no password in the output or as an argument); the contract check passes. Console: 6 new tests and the whole suite (128 files, 2279 tests), vue-tsc, eslint and prettier. Mutants: the TLS guard for the tag removed (6 failures), the sslmode of the form fixed to verify-ca (the body test).
+- The service itself was tested on PostgreSQL 18 and 19 in increments 3 and 6; the handlers over a real system database are not.
+
+### Still open
+
+- The handlers on a real cluster (leader relay from a follower, the catalog addresses, an audit event of each operation) and the real credential store: cluster tests, owed. Then the outgoing push.
+
+### Core patches
+
+- None.
+
+---
 ## 2026-12-02: phase 24, fixes after the independent review of increments 1 to 5
 
 ### What was done

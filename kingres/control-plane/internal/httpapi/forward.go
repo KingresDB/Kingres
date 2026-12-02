@@ -77,6 +77,8 @@ var leaderBoundReads = map[string]bool{
 	"listLedgerAnchorTargets": true, "getLedgerAnchorTarget": true, "listLedgerAnchors": true, "downloadLedgerAnchor": true, "getLedgerBundle": true,
 	// The staged files of the data transfer and their records are on the leader (contract 0.19.0). The other operations of the tag
 	// change something and go to the leader as every mutating operation does; the two streaming ones are relayed.
+	// The connections to other servers, and the sealed logins of them, are the leader's (phase 24).
+	"listTransferConnections": true, "getTransferConnection": true,
 	"getDataUpload": true, "listDataExports": true, "getDataExport": true, "downloadDataExport": true,
 }
 

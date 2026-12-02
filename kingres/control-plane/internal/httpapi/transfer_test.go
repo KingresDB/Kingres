@@ -20,6 +20,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/auth"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/contract"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/internalapi"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/livetransfer"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/peerclient"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/relay"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/transfer"
@@ -39,6 +40,10 @@ func setTransfer(e *env, enabled bool) {
 	s := transfer.DefaultSettings()
 	s.Enabled = enabled
 	e.mem.Settings.DataTransfer = s.API()
+	// The live transfer operations are guarded the same way, by their own setting; the role matrix and the other sweeps want both open.
+	l := livetransfer.Defaults()
+	l.Enabled = enabled
+	e.mem.Settings.LiveTransfer = &l
 }
 
 // The guards of every data transfer operation, in their order: no credential is 401; a role below kingres_admin is 403 forbidden before

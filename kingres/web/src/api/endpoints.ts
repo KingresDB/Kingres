@@ -179,6 +179,17 @@ export const endpoints = {
     ),
   listServerGroups: () => j(api.GET('/server-groups')),
 
+  // --- live transfer (0.44.0)
+  listTransferConnections: () => j(api.GET('/transfer-connections')),
+  createTransferConnection: (body: S['TransferConnectionCreate']) =>
+    j(api.POST('/transfer-connections', { body })),
+  deleteTransferConnection: (connectionId: number) =>
+    j(api.DELETE('/transfer-connections/{connectionId}', { params: { path: { connectionId } } })),
+  testTransferConnection: (connectionId: number) =>
+    j(
+      api.POST('/transfer-connections/{connectionId}/test', { params: { path: { connectionId } } }),
+    ),
+
   // --- databases
   listDatabases: () => j(api.GET('/databases')),
   getDatabase: (databaseName: string) =>

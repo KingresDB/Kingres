@@ -97,6 +97,8 @@ tags:
 
   - name: Data transfer
     description: Export a table to a CSV file and import a CSV file into a table (0.19.0). Files are staged on the manager leader, encrypted at rest and kept for a limited time; every operation needs `kingres_admin` and the cluster setting `dataTransfer.enabled`.
+  - name: LiveTransfer
+    description: Added in 0.44.0. The live transfer of a database, in and out (phase 24). Every operation needs `kingres_ops` or `kingres_admin`, the cluster setting `liveTransfer.enabled` (403 `live_transfer_disabled`) and a request over TLS. This revision has the connections to other servers.
   - name: Extensions
     description: Third-party PostgreSQL extensions and the preload list (0.35.0, phase 15). The reviewed registry, the switches of a database, its feature set, and the tasks that install, update and remove an extension on every server or change the cluster-wide `shared_preload_libraries`.
 paths:
@@ -1460,6 +1462,150 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
         '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+
+  /transfer-connections:
+    get:
+      operationId: listTransferConnections
+      summary: List the connections to other servers
+      description: |
+        Added in 0.44.0 (live transfer, phase 24). The connections that an administrator saved for the live transfer of a database: a `source` is read by an incoming
+        transfer, a `target` is written to by an outgoing push. No secret is ever returned: `hasPassword` and `hasClientCertificate` say only whether one is held.
+        Needs the cluster setting `liveTransfer.enabled` (403 `live_transfer_disabled` while it is off) and a request over TLS (403 `insecure_transport`). Not paginated.
+      tags: [LiveTransfer]
+      x-required-role: kingres_ops
+      responses:
+        '200':
+          description: The connections, by name.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TransferConnectionList' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+    post:
+      operationId: createTransferConnection
+      summary: Save a connection to another server
+      description: |
+        Added in 0.44.0. Saves the address and the login of another PostgreSQL server for the live transfer and answers 201 with the `TransferConnection`. The password,
+        the client key, the client certificate and the root certificate are write-only and are stored sealed on every server of the cluster, never in the system database.
+        `sslmode` is `verify-full` or `verify-ca`: every connection carries a password, and a mode that does not check who answers would give it to whoever stands in
+        between. 422 `address_refused`: the address is a loopback, link-local, site-local, unspecified or multicast address, a metadata address, or an address of this
+        cluster, whether typed or resolved. 422 `credential_seal_unavailable`: a server of the cluster holds no passphrase file, so the secret would be stored in clear
+        there. 409 `already_exists`: the name is taken. Needs `liveTransfer.enabled` and a request over TLS. The body is not logged.
+      tags: [LiveTransfer]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TransferConnectionCreate' }
+      responses:
+        '201':
+          description: Saved.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TransferConnection' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /transfer-connections/{connectionId}:
+    parameters:
+      - $ref: '#/components/parameters/ConnectionId'
+    get:
+      operationId: getTransferConnection
+      summary: Get a connection to another server
+      description: Added in 0.44.0. One connection, with the result of its last test. No secret is returned. Needs `liveTransfer.enabled` and a request over TLS.
+      tags: [LiveTransfer]
+      x-required-role: kingres_ops
+      responses:
+        '200':
+          description: The connection.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TransferConnection' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+    put:
+      operationId: updateTransferConnection
+      summary: Change a connection to another server
+      description: |
+        Added in 0.44.0. Changes the members that are given. The name and the purpose cannot change: make another connection. **When the host, the port or the user
+        changes, the password (or the client certificate with its key) is given again in the same request, and so is the root certificate if one was pinned; the old
+        login goes nowhere else (422 `validation_failed`, code `reenter_secret`).** A new host is checked like a new address (422 `address_refused`). A change forgets the
+        result of the last test. Needs `liveTransfer.enabled` and a request over TLS. The body is not logged.
+      tags: [LiveTransfer]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TransferConnectionUpdate' }
+      responses:
+        '200':
+          description: Changed.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TransferConnection' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+    delete:
+      operationId: deleteTransferConnection
+      summary: Delete a connection to another server
+      description: |
+        Added in 0.44.0. Deletes the connection and removes its secrets from every server. 409 `connection_in_use` while an active transfer uses it; a transfer that
+        has ended only loses the name. Needs `liveTransfer.enabled` and a request over TLS.
+      tags: [LiveTransfer]
+      x-required-role: kingres_admin
+      responses:
+        '204': { description: Deleted. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /transfer-connections/{connectionId}/test:
+    parameters:
+      - $ref: '#/components/parameters/ConnectionId'
+    post:
+      operationId: testTransferConnection
+      summary: Test a connection to another server
+      description: |
+        Added in 0.44.0. The manager leader connects to the other server, in a session that cannot write, and checks in this order: the address, the connection, TLS and
+        the certificate, the login, the database, the version (a source 15 to 19, a push target 16 to 19), `wal_level = logical` and the role's attributes (a source),
+        and the rights of a target. It answers 200 with `code` (`ok`, or the first check that failed) and the checks made; the result is kept in the record. **The text
+        of the other server is never returned or kept**, only the code. A test that finds a fault is still 200: the fault is the answer. Needs `liveTransfer.enabled` and a
+        request over TLS.
+      tags: [LiveTransfer]
+      x-required-role: kingres_admin
+      responses:
+        '200':
+          description: The result of the test.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ConnectionTest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
 
@@ -6794,6 +6940,12 @@ components:
       required: true
       description: Server group name.
       schema: { type: string }
+    ConnectionId:
+      name: connectionId
+      in: path
+      required: true
+      description: The id of a connection to another server.
+      schema: { type: integer, format: int64 }
     ExtensionName:
       name: extensionName
       in: path
@@ -13012,6 +13164,10 @@ components:
         - releaseMapGroupHold
         - autoFailover
         - createServerGroup
+        - createTransferConnection
+        - updateTransferConnection
+        - deleteTransferConnection
+        - testTransferConnection
         - deleteServerGroup
         - createDatabase
         - updateDatabase
@@ -16646,3 +16802,92 @@ components:
         slotGraceSeconds: { type: integer, minimum: 0, maximum: 3600, description: "See LiveTransferSettings.slotGraceSeconds." }
         observerTimeoutSeconds: { type: integer, minimum: 2, maximum: 120, description: "See LiveTransferSettings.observerTimeoutSeconds." }
         barrierWaitSeconds: { type: integer, minimum: 5, maximum: 600, description: "See LiveTransferSettings.barrierWaitSeconds." }
+    TransferConnectionList:
+      type: object
+      description: Added in 0.44.0. The connections to other servers.
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/TransferConnection' }
+    TransferConnection:
+      type: object
+      description: Added in 0.44.0. A connection to another server, as an administrator described it. No secret is a member of it.
+      required: [connectionId, name, purpose, singleUse, host, port, databaseName, userName, sslmode, hasPassword, hasClientCertificate, rootCertificateDigest, createdBy, createdAt, lastTest]
+      properties:
+        connectionId: { type: integer, format: int64 }
+        name: { type: string, pattern: '^[a-z0-9][a-z0-9_-]{0,62}$' }
+        purpose: { type: string, enum: [source, target], description: A `source` is read by an incoming transfer; a `target` is written to by an outgoing push. }
+        singleUse: { type: boolean, description: Removed with its secrets when the transfer that uses it ends. }
+        host: { type: string, maxLength: 253 }
+        port: { type: integer, minimum: 1, maximum: 65535 }
+        databaseName: { type: string, maxLength: 63 }
+        userName: { type: string, maxLength: 63 }
+        sslmode: { type: string, enum: [verify-full, verify-ca] }
+        hasPassword: { type: boolean }
+        hasClientCertificate: { type: boolean }
+        rootCertificateDigest: { type: [string, 'null'], description: The sha-256 of the pinned root certificate, or null when none is pinned. }
+        createdBy: { type: string }
+        createdAt: { type: string, format: date-time }
+        lastTest:
+          description: The result of the last test, or null when there has been none since the last change.
+          oneOf:
+            - type: 'null'
+            - type: object
+              required: [at, code, serverVersion]
+              properties:
+                at: { type: string, format: date-time }
+                code: { type: string }
+                serverVersion: { type: [integer, 'null'], description: server_version_num that the test saw. }
+    TransferConnectionCreate:
+      type: object
+      description: Added in 0.44.0. A new connection. The four secret members are write-only.
+      additionalProperties: false
+      required: [name, purpose, host, port, databaseName, userName, sslmode]
+      properties:
+        name: { type: string, pattern: '^[a-z0-9][a-z0-9_-]{0,62}$' }
+        purpose: { type: string, enum: [source, target] }
+        singleUse: { type: boolean, default: false }
+        host: { type: string, maxLength: 253 }
+        port: { type: integer, minimum: 1, maximum: 65535 }
+        databaseName: { type: string, maxLength: 63 }
+        userName: { type: string, maxLength: 63 }
+        sslmode: { type: string, enum: [verify-full, verify-ca] }
+        password: { type: string, writeOnly: true, maxLength: 1024, description: A password, or a client certificate with its key, is required. }
+        clientKey: { type: string, writeOnly: true, description: PEM; not encrypted with a passphrase. Given with the certificate. }
+        clientCertificate: { type: string, writeOnly: true, description: PEM. Given with the key. }
+        rootCertificate: { type: string, writeOnly: true, description: PEM; the certificates that the certificate of the other server must chain to. Without it the roots of the system are used. }
+    TransferConnectionUpdate:
+      type: object
+      description: Added in 0.44.0. A partial update. The name, the purpose and `singleUse` cannot change. See `updateTransferConnection` for what a change of the host, the port or the user needs.
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        host: { type: string, maxLength: 253 }
+        port: { type: integer, minimum: 1, maximum: 65535 }
+        databaseName: { type: string, maxLength: 63 }
+        userName: { type: string, maxLength: 63 }
+        sslmode: { type: string, enum: [verify-full, verify-ca] }
+        password: { type: string, writeOnly: true, maxLength: 1024 }
+        clientKey: { type: string, writeOnly: true }
+        clientCertificate: { type: string, writeOnly: true }
+        rootCertificate: { type: string, writeOnly: true }
+    ConnectionTest:
+      type: object
+      description: Added in 0.44.0. The result of a test of a connection. It carries a code and the checks that were made, and never a text of the other server.
+      required: [code, serverVersion, checks]
+      properties:
+        code:
+          type: string
+          enum: [ok, address_refused, unreachable, tls_failed, auth_failed, no_database, version_unsupported, wal_level_not_logical, role_lacks_rights]
+          description: '`ok`, or the first check that failed.'
+        serverVersion: { type: [integer, 'null'], description: 'server_version_num, when the login worked.' }
+        checks:
+          type: array
+          description: The checks that were made, in order (address, connect, tls, login, database, version, wal_level, role).
+          items:
+            type: object
+            required: [name, ok]
+            properties:
+              name: { type: string }
+              ok: { type: boolean }

@@ -31,6 +31,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/setup"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/store"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/transferconn"
 )
 
 // Deps are the dependencies of the HTTP layer. All fields except Web are
@@ -127,6 +128,9 @@ type Deps struct {
 	ListenAddr string
 	// LoopbackOnly tells whether the listen address is loopback only.
 	LoopbackOnly bool
+	// LiveSecrets is the credential store that keeps the logins of the connections of the live transfer sealed on every server (the shared
+	// store of the cluster); nil: there is none, so no connection can be saved.
+	LiveSecrets transferconn.SecretStore
 	// MaxBodyBytes limits request bodies.
 	MaxBodyBytes int64
 	// RequestTimeout bounds the processing of one API request.

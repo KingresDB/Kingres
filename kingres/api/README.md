@@ -418,7 +418,7 @@ Tag `Extensions`: fourteen operations for phase 15 (`kingres/docs/design/extensi
 ### 0.44.0
 
 Revision for phase 24 (live transfer of a database, in and out), the first part: the cluster settings of the feature. The number is a placeholder that is taken at the merge. Summary for the panel:
-0 operations added (199 operations, 159 paths); two schemas added, one member added to two existing schemas, six problem codes added; **no change that is not additive**.
+6 operations added (205 operations, 162 paths): `listTransferConnections`, `createTransferConnection`, `getTransferConnection`, `updateTransferConnection`, `deleteTransferConnection`, `testTransferConnection` (the new tag `LiveTransfer`); seven schemas added, one member added to two existing schemas, six problem codes and four audit actions added; **no change that is not additive**.
 
 #### Breaking
 
@@ -426,6 +426,7 @@ None.
 
 #### Additive
 
+- The connections to other servers (tag `LiveTransfer`): a `source` is read by an incoming transfer and a `target` is written to by an outgoing push. Every operation needs `liveTransfer.enabled` (403 `live_transfer_disabled`) and a request over TLS. The secrets of a connection are write-only and no response has one; the test returns a code and the checks made, never a text of the other server. A change of the host, the port or the user needs the password again.
 - `ClusterSettings.liveTransfer` (`LiveTransferSettings`) and `ClusterSettingsUpdateRequest.liveTransfer` (`LiveTransferSettingsUpdate`): the 25 settings of the live transfer (`enabled`, `paused`, `maxActive`, `copyWorkers`, the limits of the copy and of the applier, the caps on retained WAL, the timeouts and `maxOutDays`), each with its range and default. The feature is off until `liveTransfer.enabled` is true.
 - Problem codes `live_transfer_disabled` (403), `transfer_in_progress`, `connection_in_use` (409), `credential_seal_unavailable`, `address_refused` and `transfer_connection_failed` (422). `updateClusterSettings` answers 422 `credential_seal_unavailable` when `liveTransfer.enabled` is switched on while a server holds no passphrase file, and 409 `transfer_in_progress` when it is switched off while a transfer is active.
 

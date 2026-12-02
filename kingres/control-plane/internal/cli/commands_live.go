@@ -42,6 +42,11 @@ var liveSettingFlags = []liveFlag{
 	{"barrier-wait-seconds", "barrierWaitSeconds", "int", "how long a cutover waits for the commit barrier of the restore point, 5 to 600"},
 }
 
+var connArg = ArgSpec{Name: "CONNECTION-ID", Path: "connectionId"}
+
+var connCols = []Col{{Head: "id", Path: "connectionId"}, {Head: "name", Path: "name"}, {Head: "purpose", Path: "purpose"}, {Head: "host", Path: "host"}, {Head: "port", Path: "port"},
+	{Head: "database", Path: "databaseName"}, {Head: "user", Path: "userName"}, {Head: "tls", Path: "sslmode"}, {Head: "last test", Path: "lastTest.code"}}
+
 func init() {
 	flags := make([]FlagSpec, 0, len(liveSettingFlags))
 	for _, f := range liveSettingFlags {
@@ -58,5 +63,27 @@ func init() {
 		Spec{Name: "live-transfer disable", Short: "switch the live transfer off (refused while a transfer is active)", Op: "updateClusterSettings",
 			Fixed: map[string]any{"liveTransfer": map[string]any{"enabled": false}}},
 		Spec{Name: "live-transfer set", Short: "change settings of the live transfer", Op: "updateClusterSettings", Flags: flags},
+		Spec{Name: "live-transfer connection list", Short: "the connections to other servers (a source is read, a target is written to)", Op: "listTransferConnections", Items: "items", Cols: connCols},
+		Spec{Name: "live-transfer connection show", Short: "one connection to another server and the result of its last test", Op: "getTransferConnection", Args: []ArgSpec{connArg}},
+		Spec{Name: "live-transfer connection create", Short: "save the address and the login of another PostgreSQL server", Op: "createTransferConnection",
+			Long: "The password is read from the file named by --password-file ('-' is the standard input), from KINGRES_TRANSFER_PASSWORD, or not at all.\n" +
+				"A login by client certificate, a root certificate to pin and the other write-only members go in with --data (a JSON document or @file).",
+			Args: []ArgSpec{{Name: "NAME", Body: "name"}},
+			Flags: []FlagSpec{{Name: "purpose", Body: "purpose", Kind: "string", Help: "source (an incoming transfer reads it) or target (a push writes to it)", Required: true},
+				{Name: "host", Body: "host", Kind: "string", Help: "the host name or address of the other server", Required: true},
+				{Name: "port", Body: "port", Kind: "int", Help: "its port", Required: true},
+				{Name: "database", Body: "databaseName", Kind: "string", Help: "the database to connect to", Required: true},
+				{Name: "user", Body: "userName", Kind: "string", Help: "the login role", Required: true},
+				{Name: "sslmode", Body: "sslmode", Kind: "string", Help: "verify-full or verify-ca (nothing weaker is offered)", Required: true},
+				bf("single-use", "singleUse", "bool", "remove the connection and its secrets when the transfer that uses it ends")},
+			Secret: &SecretSpec{Flag: "password-file", Env: "KINGRES_TRANSFER_PASSWORD", Body: "password", What: "password of the other server", Optional: true}},
+		Spec{Name: "live-transfer connection update", Short: "change a connection; a new host, port or user needs the password given again", Op: "updateTransferConnection", Args: []ArgSpec{connArg},
+			Flags: []FlagSpec{bf("host", "host", "string", "a new host (the password must be given again)"), bf("port", "port", "int", "a new port (the password must be given again)"),
+				bf("database", "databaseName", "string", "a new database"), bf("user", "userName", "string", "a new user (the password must be given again)"),
+				bf("sslmode", "sslmode", "string", "verify-full or verify-ca")},
+			Secret: &SecretSpec{Flag: "password-file", Env: "KINGRES_TRANSFER_PASSWORD", Body: "password", What: "password of the other server", Optional: true}},
+		Spec{Name: "live-transfer connection delete", Short: "delete a connection and its secrets", Op: "deleteTransferConnection", Args: []ArgSpec{connArg}, Confirm: "delete the connection %s"},
+		Spec{Name: "live-transfer connection test", Short: "connect to the other server and check TLS, login, version and rights (the answer is a code, never the server's text)", Op: "testTransferConnection", Args: []ArgSpec{connArg},
+			SendBody: false, Cols: []Col{{Head: "result", Path: "code"}, {Head: "server version", Path: "serverVersion"}, {Head: "checks", Path: "checks"}}},
 	)
 }

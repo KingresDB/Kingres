@@ -18,7 +18,7 @@ import type { HttpHandler } from 'msw'
 import type { components } from '@/api/schema'
 import type { OperationId } from '@/api/operations.generated'
 import type { Alert, Database, Problem, Role, Table, Task } from '@/api/types'
-import { liveSwitches, liveTransferErrors } from './livetransfer'
+import { addressRefused, liveSwitches, liveTest, liveTransferErrors } from './livetransfer'
 import {
   accepted,
   created,
@@ -162,6 +162,24 @@ function validAddress(address: string): boolean {
 const MiB = 1024 * 1024
 
 const body = <T>(ctx: Ctx): T => (ctx.body ?? {}) as T
+
+/** The connection of the path (404 when there is none), after the switch of the live transfer has been checked. */
+function liveConnectionOf(c: Ctx): S['TransferConnection'] {
+  liveOn(c)
+  const id = Number(c.params.connectionId)
+  const conn = c.s.liveConnections.find((x) => x.connectionId === id)
+  if (!conn) throw problem('not_found', 'There is no such connection.')
+  return conn
+}
+
+/** Every operation of the tag LiveTransfer answers 403 while the switch is off (rule R1). */
+function liveOn(c: Ctx): void {
+  if (!c.s.settings.liveTransfer?.enabled)
+    throw problem(
+      'live_transfer_disabled',
+      'An administrator must turn on liveTransfer.enabled in the cluster settings.',
+    )
+}
 const num = (ctx: Ctx, name: string): number => {
   const n = Number(ctx.params[name])
   if (!Number.isInteger(n))
@@ -1937,6 +1955,125 @@ export function createHandlers(): HttpHandler[] {
         throw problem('failover_needs_decision', decision.message, decisionExtra(plan))
       return accepted(startFailoverRun(s, { serverId: rec.id, mode, req, plan, trigger: 'manual' }))
     },
+    // --- live transfer: the connections to other servers (0.44.0)
+    listTransferConnections: (c) => (
+      liveOn(c),
+      ok({ items: [...c.s.liveConnections].sort((a, b) => a.name.localeCompare(b.name)) })
+    ),
+    getTransferConnection: (c) => ok(liveConnectionOf(c)),
+    createTransferConnection: (c) => {
+      liveOn(c)
+      const b = body<S['TransferConnectionCreate']>(c)
+      const errors: { field: string; message: string }[] = []
+      if (!/^[a-z0-9][a-z0-9_-]{0,62}$/.test(b.name ?? ''))
+        errors.push({ field: 'name', message: 'Invalid name.' })
+      if (b.sslmode !== 'verify-full' && b.sslmode !== 'verify-ca')
+        errors.push({ field: 'sslmode', message: 'Must be verify-full or verify-ca.' })
+      if (!b.password && !(b.clientCertificate && b.clientKey))
+        errors.push({ field: 'password', message: 'A password is required.' })
+      if (errors.length) throw validationFailed(errors)
+      if (addressRefused(b.host))
+        throw problem('address_refused', 'The cluster does not connect to this address.')
+      if (!liveSwitches.sealed)
+        throw problem(
+          'credential_seal_unavailable',
+          'Every server needs a passphrase file before a login can be stored.',
+        )
+      if (c.s.liveConnections.some((x) => x.name === b.name))
+        throw problem('already_exists', 'A connection of this name exists.')
+      const conn: S['TransferConnection'] = {
+        connectionId: c.s.nextLiveConnection++,
+        name: b.name,
+        purpose: b.purpose,
+        singleUse: b.singleUse ?? false,
+        host: b.host,
+        port: b.port,
+        databaseName: b.databaseName,
+        userName: b.userName,
+        sslmode: b.sslmode,
+        hasPassword: !!b.password,
+        hasClientCertificate: !!b.clientCertificate,
+        rootCertificateDigest: b.rootCertificate ? 'ab'.repeat(32) : null,
+        createdBy: c.s.session?.username ?? 'system',
+        createdAt: new Date().toISOString(),
+        lastTest: null,
+      }
+      c.s.liveConnections.push(conn)
+      return created(conn)
+    },
+    updateTransferConnection: (c) => {
+      const conn = liveConnectionOf(c)
+      const b = body<S['TransferConnectionUpdate']>(c)
+      const moved =
+        (b.host !== undefined && b.host !== conn.host) ||
+        (b.port !== undefined && b.port !== conn.port) ||
+        (b.userName !== undefined && b.userName !== conn.userName)
+      if (moved && !b.password && !(b.clientCertificate && b.clientKey))
+        throw validationFailed([
+          {
+            field: 'password',
+            message: 'The host, the port or the user changed: give the password again.',
+            code: 'reenter_secret',
+          },
+        ])
+      if (b.host !== undefined && addressRefused(b.host))
+        throw problem('address_refused', 'The cluster does not connect to this address.')
+      Object.assign(conn, {
+        ...(b.host !== undefined ? { host: b.host } : {}),
+        ...(b.port !== undefined ? { port: b.port } : {}),
+        ...(b.databaseName !== undefined ? { databaseName: b.databaseName } : {}),
+        ...(b.userName !== undefined ? { userName: b.userName } : {}),
+        ...(b.sslmode !== undefined ? { sslmode: b.sslmode } : {}),
+        ...(b.password ? { hasPassword: true } : {}),
+        lastTest: null,
+      })
+      return ok(conn)
+    },
+    deleteTransferConnection: (c) => {
+      const conn = liveConnectionOf(c)
+      c.s.liveConnections = c.s.liveConnections.filter((x) => x !== conn)
+      return noContent()
+    },
+    testTransferConnection: (c) => {
+      const conn = liveConnectionOf(c)
+      const checks = [
+        'address',
+        'connect',
+        'tls',
+        'login',
+        'database',
+        'version',
+        'wal_level',
+        'role',
+      ]
+      const code = liveTest.code
+      const failedAt =
+        code === 'ok'
+          ? checks.length
+          : Math.max(
+              1,
+              {
+                address_refused: 1,
+                unreachable: 2,
+                tls_failed: 3,
+                auth_failed: 4,
+                no_database: 5,
+                version_unsupported: 6,
+                wal_level_not_logical: 7,
+                role_lacks_rights: 8,
+              }[code] ?? 2,
+            )
+      const out = {
+        code,
+        serverVersion: failedAt >= 6 ? 180003 : null,
+        checks: checks
+          .slice(0, failedAt)
+          .map((name, i) => ({ name, ok: code === 'ok' || i < failedAt - 1 })),
+      } as S['ConnectionTest']
+      conn.lastTest = { at: new Date().toISOString(), code, serverVersion: out.serverVersion }
+      return ok(out)
+    },
+
     listServerGroups: (c) =>
       ok({
         items: c.s.serverGroups.map((g) => ({

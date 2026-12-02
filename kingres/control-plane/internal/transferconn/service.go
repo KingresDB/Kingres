@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -316,4 +317,29 @@ func (s *Service) RecordTest(ctx context.Context, id int64, code string, version
 		}
 		return err
 	})
+}
+
+// Test runs the probe of a connection with the secrets of the store and keeps the code that it found (and the version that it saw) in the
+// record. A test that finds a fault is a result, not an error; an error is a connection that is not there or a secret that cannot be read.
+func (s *Service) Test(ctx context.Context, id int64, timeout time.Duration) (ProbeResult, error) {
+	c, err := s.Get(ctx, id)
+	if err != nil {
+		return ProbeResult{}, err
+	}
+	var secretID string
+	if err := s.Records.Run(ctx, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT coalesce(secret_id, '') FROM kingres_cp.transfer_connection WHERE connection_id = $1`, id).Scan(&secretID)
+	}); err != nil {
+		return ProbeResult{}, err
+	}
+	sec, err := s.Store.Get(ctx, secretID)
+	if err != nil {
+		// The error of the store is not shown: it can name a file or a key.
+		return ProbeResult{}, problem.New(problem.ServiceUnavailable, "The stored login of this connection cannot be read on this server.").WithRetryAfter(5)
+	}
+	res := s.Guard.Probe(ctx, c, sec, timeout)
+	if err := s.RecordTest(ctx, id, res.Code, res.Version); err != nil {
+		return res, err
+	}
+	return res, nil
 }

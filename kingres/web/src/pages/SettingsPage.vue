@@ -14,6 +14,7 @@ import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import AutoFailoverCounter from '@/components/AutoFailoverCounter.vue'
 import AnchorSettings from '@/components/ledger/AnchorSettings.vue'
 import LiveTransferSettings from '@/components/livetransfer/LiveTransferSettings.vue'
+import TransferConnections from '@/components/livetransfer/TransferConnections.vue'
 import { AUTO_FAILOVER_REQUIREMENTS } from '@/lib/failover'
 import { vBlockEnterSubmit } from '@/lib/forms'
 import { endpoints } from '@/api/endpoints'
@@ -467,6 +468,9 @@ function submit(): void {
   </div>
   <div style="max-width: 720px; margin-top: var(--s-5)">
     <LiveTransferSettings />
+  </div>
+  <div v-if="s?.liveTransfer?.enabled" style="max-width: 720px; margin-top: var(--s-5)">
+    <TransferConnections />
   </div>
   <ConfirmDialog
     v-if="confirmingOwners"

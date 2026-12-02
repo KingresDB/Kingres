@@ -3,6 +3,8 @@
 
 package api
 
+import "time"
+
 // LiveTransferSettings are the cluster settings of the live transfer of a database, in and out (contract 0.44.0). Every field is read
 // from the system database at the moment of use and none needs a restart. The ranges and the defaults are those of the table in the
 // design of phase 24 (section 7), and the code that validates them is internal/livetransfer.
@@ -87,4 +89,71 @@ type LiveTransferSettingsUpdate struct {
 	SlotGraceSeconds       *int   `json:"slotGraceSeconds,omitempty"`
 	ObserverTimeoutSeconds *int   `json:"observerTimeoutSeconds,omitempty"`
 	BarrierWaitSeconds     *int   `json:"barrierWaitSeconds,omitempty"`
+}
+
+// TransferConnection is a connection to another server (contract 0.44.0). No secret is a member of it.
+type TransferConnection struct {
+	ConnectionID          int64     `json:"connectionId"`
+	Name                  string    `json:"name"`
+	Purpose               string    `json:"purpose"`
+	SingleUse             bool      `json:"singleUse"`
+	Host                  string    `json:"host"`
+	Port                  int       `json:"port"`
+	DatabaseName          string    `json:"databaseName"`
+	UserName              string    `json:"userName"`
+	SSLMode               string    `json:"sslmode"`
+	HasPassword           bool      `json:"hasPassword"`
+	HasClientCertificate  bool      `json:"hasClientCertificate"`
+	RootCertificateDigest *string   `json:"rootCertificateDigest"`
+	CreatedBy             string    `json:"createdBy"`
+	CreatedAt             time.Time `json:"createdAt"`
+	LastTest              *struct {
+		At            time.Time `json:"at"`
+		Code          string    `json:"code"`
+		ServerVersion *int      `json:"serverVersion"`
+	} `json:"lastTest"`
+}
+
+// TransferConnectionList is the answer of listTransferConnections.
+type TransferConnectionList struct {
+	Items []TransferConnection `json:"items"`
+}
+
+// TransferConnectionCreate is the body of createTransferConnection. The four secret members are write-only.
+type TransferConnectionCreate struct {
+	Name              string `json:"name"`
+	Purpose           string `json:"purpose"`
+	SingleUse         bool   `json:"singleUse"`
+	Host              string `json:"host"`
+	Port              int    `json:"port"`
+	DatabaseName      string `json:"databaseName"`
+	UserName          string `json:"userName"`
+	SSLMode           string `json:"sslmode"`
+	Password          string `json:"password"`
+	ClientKey         string `json:"clientKey"`
+	ClientCertificate string `json:"clientCertificate"`
+	RootCertificate   string `json:"rootCertificate"`
+}
+
+// TransferConnectionUpdate is the body of updateTransferConnection; a member that is absent is not changed.
+type TransferConnectionUpdate struct {
+	Host              *string `json:"host"`
+	Port              *int    `json:"port"`
+	DatabaseName      *string `json:"databaseName"`
+	UserName          *string `json:"userName"`
+	SSLMode           *string `json:"sslmode"`
+	Password          *string `json:"password"`
+	ClientKey         *string `json:"clientKey"`
+	ClientCertificate *string `json:"clientCertificate"`
+	RootCertificate   *string `json:"rootCertificate"`
+}
+
+// ConnectionTest is the result of testTransferConnection: a code and the checks made, never a text of the other server.
+type ConnectionTest struct {
+	Code          string `json:"code"`
+	ServerVersion *int   `json:"serverVersion"`
+	Checks        []struct {
+		Name string `json:"name"`
+		OK   bool   `json:"ok"`
+	} `json:"checks"`
 }
