@@ -99,7 +99,18 @@ func RenderHBA(rules []HBARule, tlsRequired bool) (string, error) {
 // RenderHBAWithNodes is RenderHBA with the certificate rules for the other
 // servers of the cluster (design D3) in front of everything else.
 func RenderHBAWithNodes(rules []HBARule, tlsRequired bool, nodes NodeTrust) (string, error) {
+	return RenderHBAFull(rules, tlsRequired, nodes, TransferRules{})
+}
+
+// RenderHBAFull is RenderHBAWithNodes with the rules of the outgoing live transfers (phase 24). They are written after the rules of the
+// nodes and of the service role and before the rules of the administrator, so that a general reject earlier in the administrator's list
+// cannot silently stop a transfer that the administrator started, and so that a transfer rule can match nothing but its own role and
+// database. With no transfer rule the text is the text of RenderHBAWithNodes, byte for byte.
+func RenderHBAFull(rules []HBARule, tlsRequired bool, nodes NodeTrust, transfer TransferRules) (string, error) {
 	if err := nodes.Validate(); err != nil {
+		return "", err
+	}
+	if err := transfer.Validate(); err != nil {
 		return "", err
 	}
 	var sb strings.Builder
@@ -113,6 +124,7 @@ func RenderHBAWithNodes(rules []HBARule, tlsRequired bool, nodes NodeTrust) (str
 	// kingresd (pg_ident.conf, see Manager.WriteIdent) so that kingresd can
 	// open connections as them over the unix socket without their password.
 	fmt.Fprintf(&sb, "local   all  all  peer map=%s\n", IdentMap)
+	sb.WriteString(transfer.hbaLines())
 	for i, r := range rules {
 		line, err := renderRule(r, tlsRequired)
 		if err != nil {

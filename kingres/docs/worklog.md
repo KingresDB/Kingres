@@ -7,6 +7,32 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-02: phase 24, increment 4: the access rules of an outgoing transfer in pg_hba.conf
+
+### What was done
+
+- `internal/instance/transfer_rules.go`: `TransferRule` and `TransferRules` (the rules and the revision of the set), their validation, `Manager.SetTransfer` and `Manager.Transfer` (a file of its own in the directory of the instance, removed when the set is empty), `FirstMatch` and `AcceptsTransferRole` (which rule of a rendered `pg_hba.conf` a connection meets first, and whether it logs in with a password over TLS).
+- `RenderHBAFull` writes the transfer rules after the rules of the nodes, of the service role and of the local peer map and before the rules of the administrator; `RenderHBAWithNodes` is the same call without them, and `WriteHBA` reads the recorded set at every write, so a rewrite of the administrator's rules keeps them and a damaged record refuses the write.
+
+### How it was verified
+
+- Host, `internal/instance` (3 tests): no transfer rule gives the old text byte for byte; the order of the sections and the exact rule line; under an administrator's reject the role of the transfer still logs in from its network and nobody else does (another network, database, role); 17 refused rules and the accepted ones (keywords, quotes, commas, `all`, a host without a mask, a name, IPv4 wider than /24, IPv6 wider than /64, a mapped address, the acknowledgement that never opens `all`, the revision, the count); a node rule of a peer's network is seen to turn the target away, and so is no rule at all.
+- PostgreSQL 18 and 19 (single node): `TestManagerWritesTheTransferRules`: no file before use, `SetTransfer` leaves `pg_hba.conf` alone, a write carries the rules ahead of the reject, PostgreSQL reloads the file, a damaged record refuses the write and leaves the file as it was, an empty set leaves no trace.
+- Mutants, each failing its tests and restored: the call that writes the rules removed from the renderer (two unit tests), `WriteHBA` not passing them (the PostgreSQL test). `TestConcurrentModifyKeepsEveryWritersChange` failed once on Windows with a temporary directory that could not be removed and passes on every other run, with and without this change.
+
+### Decisions and deviations
+
+- Choices B11 to B13 of section 26 of the design. B11 differs from the design's text (a second list carried by `WriteHBA`); the recorded file keeps the signatures unchanged.
+
+### Still open
+
+- That a logical walsender of the role really matches the rule (V8), the apply call, and the reload of every instance: cluster tests, owed.
+
+### Core patches
+
+- None.
+
+---
 ## 2026-12-02: phase 24, increment 3: the connections of the live transfer (address rule, secrets, records)
 
 ### What was done

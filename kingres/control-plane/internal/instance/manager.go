@@ -604,7 +604,11 @@ func (m *Manager) WriteHBA(id int, rules []HBARule, tlsRequired bool) error {
 	if err != nil {
 		return err
 	}
-	text, err := RenderHBAWithNodes(rules, tlsRequired, trust)
+	transfer, err := m.Transfer(id)
+	if err != nil {
+		return err
+	}
+	text, err := RenderHBAFull(rules, tlsRequired, trust, transfer)
 	if err != nil {
 		return err
 	}
