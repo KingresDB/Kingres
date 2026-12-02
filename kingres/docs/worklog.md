@@ -7,6 +7,31 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-02: phase 24, increment 1: the system-database tables of the live transfer
+
+### What was done
+
+- Started the build of phase 24 (live transfer) on the branch `p24-impl`, in a worktree of its own. Increments follow [the build order](design/live-transfer-phase24.md) (steps 1 and 3 to 4 first, then the decoder of step 6; everything that needs an extension change or a cluster waits).
+- Migration `0053_p24_live_transfer.sql`: `transfer_connection`, `live_transfer`, `live_transfer_table`, `live_transfer_object`, `live_transfer_group`, `live_transfer_access` and the one-row `live_transfer_access_revision`, as in section 6 of the design, with the constraints of the closed lists. No secret is in any row. No exclusion trigger (the matrix rows come with their own migration).
+- `internal/livetransfer` (new package): the state names, the list of end states and `Records.ActiveCount`, the count that the switch and `liveTransfer.maxActive` use.
+
+### How it was verified
+
+- `TestMigrationAndActiveCount` (PostgreSQL 18 and 19, single node, private install copies): one active transfer per database name, a finished or abandoned one frees the name, a paused one still counts, every closed list refuses a bad value, the children go with their transfer, the revision row cannot be doubled, a connection used by a transfer cannot be deleted. Mutant: `finished` removed from the list of end states makes it fail on two lines.
+
+### Decisions and deviations
+
+- Choices B1 and B2 of section 26 of the design (new section: the build record).
+
+### Still open
+
+- Everything after this increment; see the later entries. Needs-verification items V1 to V14 and S1 are not touched (they need clusters).
+
+### Core patches
+
+- None.
+
+---
 ## 2026-12-02: the life of a maintenance branch, and the Docker Hub overview as a release step
 
 ### What was done

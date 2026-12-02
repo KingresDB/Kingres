@@ -1133,3 +1133,12 @@ A copy that is interrupted restarts per table; a change of structure on the sour
 | "Structure changes on the source during a transfer: detected and reported" | as written, and for an incoming transfer the transfer stops and is restarted; an outgoing target stalls and resumes by itself when its structure is the same | section 13 |
 | "Limits: copy workers, bandwidth, and giving way to the cluster's own operations" | in: gives way by throttling; out: cannot give way to a move, so a move is refused with a way to end the transfer (T-h, decided) | sections 7, 15 |
 | Not in the architecture section | `TRUNCATE` is not published; the cut by `create_restore_point`; the failover-slot setting (T-g); the hold of an outgoing transfer on rebalances (T-h); the keeper and the short tasks; the exclusion by record; the release of both directions together after phase 22 (T-f) | sections 10, 12, 15, 23 |
+
+## 26. Build record and the choices made while building
+
+Written while phase 24 is built (branch `p24-impl`). The owner decided the points of the sections above; what the build had to settle beyond them is a numbered choice here, each taken by the recommendation of this design. A choice that changes the scope or a promise to a user is also reported to the owner as an open question; the others are recorded only.
+
+| Id | Choice | Why |
+|---|---|---|
+| B1 | The migration is `0053_p24_live_transfer.sql` (the number the integration plan expects), the contract placeholder is 0.44.0, and the tables are those of section 6 with these additions: the `live_transfer_access_revision` row is a table of one row (`only_row` boolean primary key), `transfer_connection.updated_at` exists, `live_transfer.mode` is allowed only for `direction = 'out'` (a constraint, not a rule of the code), `name_hex` is checked as eight hex characters, and the access role name must match `kingres_xfer_<digits>` | the numbers are placeholders taken at the merge; the constraints make a wrong row impossible instead of unlikely |
+| B2 | A transfer in the state `paused` or `broken` is **active** (it still holds slots, roles and rules); the end states are exactly `finished`, `abandoned`, `failed` and `expired`, the same list as the unique index of one transfer per database | the switch must not go off, and a name must not be reused, while objects are still held |
