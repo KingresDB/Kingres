@@ -59,6 +59,7 @@ type vanishRun struct {
 	kill, decision, started, choose, writable time.Time
 	steps                                     []string // "+12.3s step" lines of the task
 	paused                                    string   // what the task says when it pauses
+	acked, lost                               int      // rows acknowledged to the writers, and of them missing at the end
 }
 
 func (v vanishRun) at(x time.Time) string {
@@ -110,6 +111,10 @@ func vanishedServer(t *testing.T, drop bool) vanishRun {
 	_ = fc.Close(context.Background())
 
 	var v vanishRun
+	// Writers on every server: every row they were told is committed must be there at the end.
+	w := startFoWriters(c.Nodes, port, pool)
+	defer w.Stop()
+	until(t, time.Minute, "rows acknowledged before the kill", func() bool { return w.count() > 40 })
 	var mu sync.Mutex
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
@@ -210,10 +215,19 @@ func vanishedServer(t *testing.T, drop bool) vanishRun {
 	}
 	close(stop)
 	wg.Wait()
+	acked := w.Stop()
+	have := foReadIDs(t, leader, port, pool)
+	v.acked = len(acked)
+	for id := range acked {
+		if !have[id] {
+			v.lost++
+		}
+	}
 	v.decision = logTime(leader.Log(), "automatic failover")
 	v.started = logTime(leader.Log(), "automatic failover started")
 	t.Logf("TIMELINE drop=%v: kill 0, decision %s, task started %s, choose %s, writable %s", drop, v.at(v.decision), v.at(v.started), v.at(v.choose), v.at(v.writable))
 	t.Logf("paused: %s", v.paused)
+	t.Logf("rows acknowledged %d, missing %d", v.acked, v.lost)
 	return v
 }
 
@@ -228,6 +242,9 @@ func TestAutomaticFailoverOfAServerThatWasKilled(t *testing.T) {
 	}
 	if v.writable.IsZero() || v.writable.Sub(v.kill) > 3*time.Minute {
 		t.Errorf("the writes did not work again within three minutes of the kill (%s)", v.at(v.writable))
+	}
+	if v.lost > 0 {
+		t.Errorf("%d of the %d acknowledged rows are missing", v.lost, v.acked)
 	}
 }
 
@@ -250,5 +267,8 @@ func TestAutomaticFailoverOfAServerThatVanished(t *testing.T) {
 	}
 	if v.writable.IsZero() || v.writable.Sub(v.kill) > 100*time.Second {
 		t.Errorf("the writes did not work again within 100 s of the kill (%s)", v.at(v.writable))
+	}
+	if v.lost > 0 {
+		t.Errorf("%d of the %d acknowledged rows are missing after the promotion", v.lost, v.acked)
 	}
 }
