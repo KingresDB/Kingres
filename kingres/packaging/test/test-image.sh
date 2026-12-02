@@ -211,7 +211,7 @@ note "create a cluster through the API"
 flow_init_cluster image-test
 check "setup token removed after setup" bash -c '! docker exec "$1" test -e /var/lib/kingres/setup-token' _ "${name}"
 check_eq "container stays healthy" healthy "$(wait_healthy)"
-flow_login
+flow_login || exit 1
 check_eq "instance process user id" 10001 "$(docker exec "${name}" sh -c 'ps -o uid= -C postgres | sort -u | tr -d " "')"
 check "instance socket is in the volume" docker exec "${name}" test -S /var/lib/kingres/run/1/.s.PGSQL.5432
 flow_create_data
