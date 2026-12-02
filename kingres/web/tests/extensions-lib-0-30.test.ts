@@ -142,6 +142,8 @@ const entry = (
   return {
     name: 'fixture_types',
     summary: 's',
+    description: 'd',
+    extensionConflicts: [],
     status: 'supported',
     reason: null,
     sqlState: null,

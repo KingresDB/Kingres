@@ -51,6 +51,7 @@ What is not in this plan: the content of any phase (its own design), the owner's
 | 0.3.0 | 2 | 0.39.0 | 21 (additive fields: `memory.limitBytes`, `memory.source`, `cpu.limitCores`, `orchestrator`) |
 | 0.3.0 | 3 | 0.40.0 | 20 |
 | 0.3.0 | 4 | 0.41.0 | 16 |
+| 0.3.0 | 5 | 0.45.0 | `ext-descriptions`: the fields `description` and `extensionConflicts` of the extension catalogue (additive, no operation; taken on 2026-12-02 as the next free number, because 0.42.0 to 0.44.0 are held for release 0.4.0; the numbers are taken in merge order, so at the merge it takes the next free entry of the block and the table is edited, rule 2.1.2) |
 | 0.4.0 | 1 | 0.42.0 | 22 |
 | 0.4.0 | 2 | 0.43.0 | 23 |
 | 0.4.0 | 3 | 0.44.0 | 24 |

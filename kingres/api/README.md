@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # KingresDB management REST API
 
-`openapi.yaml` (OpenAPI 3.1, version 0.37.0) is the contract between the Go backend (`kingresd`) and the
+`openapi.yaml` (OpenAPI 3.1, version 0.45.0) is the contract between the Go backend (`kingresd`) and the
 Vue/TypeScript panel and `kingres-cli` (`kingres/control-plane/cmd/kingres-cli`). Lint it and run the mechanical rule check with:
 
 ```
@@ -414,6 +414,24 @@ Tag `Extensions`: fourteen operations for phase 15 (`kingres/docs/design/extensi
   `KE` SQLSTATE of the sharding extension is in the `detail`.
 
 ## Changelog
+
+### 0.45.0
+
+Revision for the descriptions of the extensions (release 0.3.0; [design](../docs/design/extension-management-phase15.md), "Descriptions and conflicts between extensions"). Summary for the panel:
+0 operations added (199 operations, 159 paths); one schema added, two members added to two existing schemas; **no change that is not additive**.
+
+#### Breaking
+
+None.
+
+#### Additive
+
+- `ExtensionCatalogEntry.description` and `DatabaseExtensionCatalogueEntry.description` (always present): a short paragraph in plain English that says what the extension is, what it does and what it needs in KingresDB.
+- `ExtensionCatalogEntry.extensionConflicts` and `DatabaseExtensionCatalogueEntry.extensionConflicts` (always present, may be empty): `OtherExtensionConflict` lines (`name` of another entry of the registry, `text`). A relation is listed on both sides. It is information, never a refusal: a conflict with a component of KingresDB stays in `compatibility.conflicts` and a dependency in `requires`.
+
+#### Documentation
+
+The number 0.45.0 is the placeholder that the integration plan ([releases-0.3-0.4-integration.md](../docs/design/releases-0.3-0.4-integration.md), section 2.3) gives to this change; the merge takes the next free number.
 
 ### 0.37.0
 

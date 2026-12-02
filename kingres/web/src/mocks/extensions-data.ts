@@ -16,6 +16,10 @@ export const FIXED_PRELOAD = ['kingres_shard', 'kingres_ledger', 'kingres_column
 interface Spec {
   name: string
   summary: string
+  /** The paragraph of the registry; a fixture says what it stands for. */
+  description?: string
+  /** Other extensions of the registry that this one conflicts with (the registry lists a relation on both sides). */
+  conflictsWith?: { name: string; text: string }[]
   status?: S['ExtensionStatus']
   classes?: S['ExtensionClass'][]
   placement?: S['ExtensionPlacement']
@@ -39,6 +43,9 @@ function entry(x: Spec): RegistryEntry {
   return {
     name: x.name,
     summary: x.summary,
+    description:
+      x.description ?? `${x.summary} This is the description of a fixture of the mock registry.`,
+    extensionConflicts: x.conflictsWith ?? [],
     status: x.status ?? 'supported',
     classes:
       x.status === 'refused' ? [...(x.classes ?? []), 'refused'] : (x.classes ?? ['pureTypes']),
@@ -77,11 +84,15 @@ export function buildRegistry(): RegistryEntry[] {
     entry({
       name: 'plpgsql',
       summary: 'The procedural language of PostgreSQL.',
+      description:
+        'The PL/pgSQL procedural language of PostgreSQL: functions, procedures and DO blocks with variables, conditions, loops and exception handling around SQL. It is trusted, so a database owner can switch it on. Like every extension it needs sharding on in the database.',
       version: '1.0',
     }),
     entry({
       name: 'pg_stat_statements',
       summary: 'Statistics of the statements that ran, kept by every server.',
+      description:
+        'Records the statistics of every SQL statement that a server plans and runs, grouped by a normalised text. Its library must be in the preload list of every server (with a restart) before it is created, and creating it needs a superuser. It is per node: each node counts only what it runs.',
       classes: ['preload', 'hooks'],
       libs: ['pg_stat_statements'],
       rank: 10,
@@ -94,12 +105,26 @@ export function buildRegistry(): RegistryEntry[] {
     entry({
       name: 'fixture_types',
       summary: 'Fixture: an extension of types and functions only.',
+      description:
+        'A fixture of the mock registry: types and functions only, installed on every node. It is trusted, so a database owner can switch it on, and like every extension it needs sharding on in the database.',
+      conflictsWith: [
+        {
+          name: 'fixture_index',
+          text: 'Both solve the same fixture problem, so only one of them should be used.',
+        },
+      ],
       classes: ['pureTypes'],
       version: '1.6',
     }),
     entry({
       name: 'fixture_index',
       summary: 'Fixture: an extension with an index access method.',
+      conflictsWith: [
+        {
+          name: 'fixture_types',
+          text: 'Both solve the same fixture problem, so only one of them should be used.',
+        },
+      ],
       classes: ['indexMethods'],
       version: '2.1',
       limits: [
@@ -138,6 +163,14 @@ export function buildRegistry(): RegistryEntry[] {
     entry({
       name: 'citus',
       summary: 'Distributed tables for PostgreSQL.',
+      description:
+        'Citus: an extension that turns PostgreSQL into a distributed database. KingresDB refuses it: it does the same job as kingres_shard. It cannot be switched on.',
+      conflictsWith: [
+        {
+          name: 'timescaledb',
+          text: 'Both take over the planner and utility hooks and both ask to be the first library of shared_preload_libraries.',
+        },
+      ],
       status: 'refused',
       classes: ['conflicting', 'hooks'],
       reason: 'Overlaps sharding (kingres_shard): KingresDB already provides this',
@@ -149,6 +182,14 @@ export function buildRegistry(): RegistryEntry[] {
     entry({
       name: 'timescaledb',
       summary: 'Time-series tables and continuous aggregates.',
+      description:
+        'TimescaleDB: a time-series extension with hypertables. KingresDB refuses it: it duplicates the time partitioning of kingres_timepart. It cannot be switched on.',
+      conflictsWith: [
+        {
+          name: 'citus',
+          text: 'Both take over the planner and utility hooks and both ask to be the first library of shared_preload_libraries.',
+        },
+      ],
       status: 'refused',
       classes: ['conflicting', 'hooks', 'workers'],
       reason: 'Overlaps time partitions (kingres_timepart): KingresDB already provides this',

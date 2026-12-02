@@ -11,6 +11,7 @@ import type {
   DatabaseFeatureSet,
   ExtensionSwitchPlan,
   FeatureName,
+  OtherExtensionConflict,
   PreloadRestartPlan,
   PreloadRestartStep,
   SwitchBlocker,
@@ -325,4 +326,28 @@ export function countByKind(
     if ((EXTENSION_ALERT_KINDS as readonly string[]).includes(a.kind))
       out[a.kind as ExtensionAlertKind] += 1
   return out
+}
+
+/** The conflicts of an extension with other extensions of the registry (contract 0.45.0), split by whether the other one is installed in this database. */
+export interface ConflictSplit {
+  /** The other extension is installed in the same database: the warning is shown before the switch. */
+  installed: OtherExtensionConflict[]
+  /** The other extension is not installed here: a warning line under the summary. */
+  others: OtherExtensionConflict[]
+}
+
+/** The names of the entries of a database's catalogue that are installed in it. */
+export function installedNames(items: readonly DatabaseExtensionCatalogueEntry[]): Set<string> {
+  return new Set(items.filter((e) => e.installed).map((e) => e.name))
+}
+
+/** Splits the conflicts of one extension by the extensions that are installed in the database (an empty set for the cluster page). */
+export function splitConflicts(
+  conflicts: readonly OtherExtensionConflict[],
+  installed: ReadonlySet<string>,
+): ConflictSplit {
+  return {
+    installed: conflicts.filter((c) => installed.has(c.name)),
+    others: conflicts.filter((c) => !installed.has(c.name)),
+  }
 }
