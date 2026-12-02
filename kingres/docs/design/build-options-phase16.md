@@ -896,6 +896,8 @@ containers and the throw-away servers of `kingres/packaging/test/`. Each fails o
 
 The KDC and LDAP containers are test infrastructure and are never part of a package. They run in Docker and wait for the release gate (section 9).
 
+**Where the tests are (written 2026-12-02, run owed).** The containers are made by `packaging/test/auth-fixtures.sh` (`ldap-up`, `kdc-up`, `down`). The cluster tests are in `control-plane/internal/clustertest`: `p16_factsalert_test.go` (the alert for an unreadable peer, needs no build option), `p16_ldapsecret_test.go` (rotation, restart, a server down, a leader change and the copies of the stored bind password; needs an installation built with LDAP, `KINGRES_TEST_LDAP_BUILD=1`), `p16_ldap_linux_test.go` (real logins through the directory, the rotation against it, the TLS check; needs the same build and `KINGRES_TEST_LDAP_ENV`) and `p16_gss_linux_test.go` (Kerberos logins; needs a build with GSSAPI, `KINGRES_TEST_GSS_BUILD=1`, `KINGRES_TEST_KDC_ENV` and the keytab at its fixed path, placed as root). Each skips with a message that says what is missing. The unit tests of the named table above are in `ops`, `secretstore`, `instance`, `httpapi` and `cli`.
+
 ### 7.4 What does not change
 
 Distributed tables, the ledger, the complete scan (ADR 0022), the contract of the existing rules and every extension's SQL. The product built with the
