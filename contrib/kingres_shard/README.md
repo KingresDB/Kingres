@@ -2865,6 +2865,42 @@ The SQL is in `kingres_shard--0.10--0.11.sql` (`kingres_shard--0.11.sql` is rege
 pg_regress test `table_lock` (one node) and `t/370_lock_table_everywhere.pl` (three nodes and a standby).  Version 0.11 asks, like every version, for the same extension
 version on every node (`kingres.internal_check_node_versions()`).
 
+## The cut of a snapshot of a distributed table (version 0.11, phase 23)
+
+Design: [`clone-snapshot-phase23.md`](../../kingres/docs/design/clone-snapshot-phase23.md), section 14.3.  A snapshot of a hash-distributed table is a table of the same colocation
+group (`kingres.create_distributed_table(snapshot, column, colocate_with => source)`), and its rows are copied by `kingres.copy_table_cut(source regclass, target regclass,
+attempts int DEFAULT 3) returns table (node_id, group_id, rows_copied)`, superuser only.  Every node copies its own buckets, from a state of the source that **no
+distributed transaction is half in**:
+
+1. the barrier of `create_restore_point()` is raised on every primary (a transaction about to prepare its remote writers waits) and the call waits until none is in flight;
+2. **inside the barrier**, on every node, `pg_prepared_xacts` of the database is read: a transaction whose second phase failed or was left to recovery is "over for the barrier"
+   and could be committed on one node and still be prepared on another, so any row ends the attempt (the barrier is lowered, `recover_prepared_transactions()` is called, and the
+   cut is tried again);
+3. on every node a `REPEATABLE READ` transaction is begun in a held session (below) and takes its snapshot;
+4. every barrier is lowered and its generation is checked, as `create_restore_point()` does ("the barrier was up the whole time"): the barrier is cluster-wide and not exclusive, so
+   a second caller that raised it replaces the first one's generation, and the first cut is **dropped and tried again**, never used;
+5. in the same transactions, with `kingres_shard.enable_routing = off` (both the read and the write then touch the node's own buckets, which are the same buckets because the
+   target is colocated), `INSERT INTO target SELECT * FROM source`; the number of rows copied is compared with the number read in the same transaction; the transactions are
+   committed.
+
+After `attempts` failed attempts the call ends with `in_doubt_transactions` (SQLSTATE `object_not_in_prerequisite_state`) or `barrier_contended` (`lock_not_available`).  The
+target must be empty on every node.  The writers of the source do not wait for the copy, only for the milliseconds that the barrier is up; the held transactions are long
+transactions of the service role (they hold back the vacuum horizon of the database for the time of the copy).  The commits of the nodes are not one atomic act: a node that
+fails after another has committed leaves a partial target, which the caller truncates or drops.  The barrier falls with the backend that raised it (the abort callback of
+`create_restore_point()` and the lowering by a node of a barrier whose session ended).
+
+`kingres.node_extension_versions() returns table (node_id, group_id, version)` asks every active primary for its `kingres_shard` version (`NULL` when a node cannot be asked) so
+that a caller with a session on one node only can say which group must be updated first.
+
+The held sessions are four C functions, all superuser only: `kingres.internal_session_open(node_id) returns int`, `internal_session_exec(handle, sql, timeout_ms) returns jsonb`,
+`internal_session_close(handle)` and `internal_session_close_all()` (`src/bucket_move.c`, next to the control sessions): a node-to-node session that stays open, with its
+transaction, until it is closed or the transaction of the caller ends (commit, abort or prepare), whichever comes first; at most 16 at a time.  A control session of
+`internal_node_exec` cannot do this, because it is replaced when it is left inside a transaction.
+
+The SQL is in `kingres_shard--0.10--0.11.sql`.  Test: `t/371_copy_table_cut.pl` (three nodes: the copy and its refusals, twelve cuts under a multi-node write load in which every
+transaction writes two rows that must be seen together, a prepared transaction inside the barrier, a second caller of the barrier, a node that is down, the snapshot table in its
+own schema with its comment, a reference snapshot).
+
 ## Approximate `count(DISTINCT x)` (version 0.9, phase 12)
 
 Design: [`analytics-phase12-queries.md`](../../kingres/docs/design/analytics-phase12-queries.md), section 9.8.  Two settings, both `USERSET`:

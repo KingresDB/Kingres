@@ -401,6 +401,7 @@ tests += {
       't/365_repartition_choice.pl',
       't/366_routing_types.pl',
       't/370_lock_table_everywhere.pl',
+      't/371_copy_table_cut.pl',
     ],
   },
 }
