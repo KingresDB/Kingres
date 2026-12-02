@@ -236,7 +236,7 @@ func TestUpgradeEveryRefusedKindWhileTheClusterIsMixed(t *testing.T) {
 // itself, nested).
 func TestUpgradeEveryRefusedKindWithValidInputs(t *testing.T) {
 	r := newUpgradeRigOpts(t, 3, upgradetest.Spec{}, true, rigOpts{before: func(t *testing.T, c *clustertest.Cluster) {
-		body := c.Leader().Expect(202, "POST", "/databases", map[string]any{"name": "sk", "sharding": map[string]any{"enabled": true, "bucketCount": 12}})
+		body := c.Leader().Expect(202, "POST", "/databases", map[string]any{"name": "sk", "sharding": map[string]any{"enabled": true, "mode": "both", "bucketCount": 12}})
 		c.Leader().WaitTaskDone(clustertest.TaskID(body), 6*time.Minute)
 		q := func(sql string) {
 			t.Helper()

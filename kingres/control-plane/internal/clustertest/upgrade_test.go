@@ -553,6 +553,13 @@ func TestUpgradePauseAtAStepBoundaryAndCancelWhilePaused(t *testing.T) {
 	if code, _ := leader.Do("POST", fmt.Sprintf("/upgrade/runs/%v/pause", id), nil, nil); code != 409 {
 		t.Errorf("a pause of a paused run: %d", code)
 	}
+	// resumeTask (contract 0.37.0) goes on only with a paused change of the preload list: for a paused upgrade it answers 422 and the run stays paused (its own request is resumeUpgrade)
+	if code, rb := leader.Do("POST", fmt.Sprintf("/tasks/%v/resume", id), nil, nil); code != 422 || rb["code"] != "unsupported_operation" {
+		t.Errorf("resumeTask of a paused upgrade: %d %v", code, rb)
+	}
+	if _, tb2 := leader.Do("GET", fmt.Sprintf("/tasks/%v", id), nil, nil); tb2["state"] != "paused" {
+		t.Errorf("the upgrade is %v after resumeTask", tb2["state"])
+	}
 	leader.Expect(200, "POST", fmt.Sprintf("/upgrade/runs/%v/cancel", id), map[string]any{"confirm": r.rel.Spec.Version})
 	for end := time.Now().Add(2 * time.Minute); time.Now().Before(end); time.Sleep(time.Second) {
 		_, tb = leader.Do("GET", fmt.Sprintf("/tasks/%v", id), nil, nil)
