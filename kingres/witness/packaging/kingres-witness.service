@@ -26,6 +26,8 @@ StateDirectoryMode=0700
 ConfigurationDirectory=kingres-witness
 ConfigurationDirectoryMode=0750
 UMask=0077
+# the signing key of the witness is in memory: no core dump
+LimitCORE=0
 
 NoNewPrivileges=yes
 ProtectSystem=strict

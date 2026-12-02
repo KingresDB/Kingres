@@ -72,19 +72,12 @@ A witness that holds another head than the one the cluster chooses stays on the 
   larger checkpoint it cosigned and lets it cosign a fork. Replace a lost witness by a new one with a new key (and a new entry in the
   trust files). The key file and the state directory are therefore not part of any backup recipe of the package.
 
-## Packaging notes (deb and rpm, not added to the packaging scripts yet)
+## Packaging
 
-- Binary `/usr/bin/kingres-witness`, built as `kingres/verifier/scripts/build-one.sh` builds the verifier (CGO off, `-trimpath`,
-  `-buildvcs=false`, `-ldflags "-s -w -buildid= -X main.version=<version>"`, `GOFLAGS=-mod=readonly`, `GOWORK=off`, `GOENV=off`, the
-  micro-architecture level pinned); the module `kingres/witness` needs `../verifier` (a `replace`), so the build runs in the tree.
-  A `build-one.sh` for this module (a copy with `./cmd/kingres-witness`) and a release file next to the verifier's are the follow-up.
-- A system user and group `kingres-witness` (no login, no home), created by the postinst.
-- Directories: `/etc/kingres-witness` (0750, owner root, group kingres-witness), `/var/lib/kingres-witness` (0700, owner kingres-witness;
-  the unit's `StateDirectory` makes it).
-- `/etc/kingres-witness/witness.json` as a conffile (from `packaging/witness.example.json`, with placeholders that make `run` fail until
-  edited, which is wanted), `witness.key` NOT shipped and NOT a conffile: created by the postinst or by the operator with `keygen`
-  (0600, owner kingres-witness), and not removed by `purge` without a question, since losing it means a new witness.
-- `/lib/systemd/system/kingres-witness.service` from `packaging/kingres-witness.service`; not enabled or started by the postinst (the
-  config must be edited first); `postrm purge` removes the state only when the operator asked.
-- The package must not be in any backup or snapshot rule of the state directory; the README of the package repeats the paragraph above.
-- Lintian/rpmlint: a statically linked Go binary (the same override as `kingres-verify`), a unit with hardening, no setuid.
+The witness is a package of its own, not part of the `kingres` package or the image: it belongs to another organisation than the cluster it watches (design section 26, choice I-2).
+
+- **Binary.** `scripts/build-one.sh GOOS GOARCH VERSION OUTPUT` builds it the way `kingres-verify` is built (CGO off, `-trimpath`, `-buildvcs=false`, `-ldflags "-s -w -buildid= -X main.version=<version>"`, `GOFLAGS=-mod=readonly`, `GOWORK=off`, `GOENV=off`, the micro-architecture level pinned). The module needs `../verifier` (a `replace`), so the build runs in the tree.
+- **Debian and Ubuntu.** `packaging/deb/build-deb.sh --binary FILE --version V --epoch SECONDS` makes `kingres-witness_<V>-<revision>_amd64.deb`: `/usr/bin/kingres-witness`, the unit, `/etc/kingres-witness/witness.json` (the only conffile; the example, which does not start until edited), the documents and a manual page. The postinst makes the user and group `kingres-witness` (no login, no home) and the directories (`/etc/kingres-witness` 0750 root:kingres-witness, `/var/lib/kingres-witness` 0700); it does not enable or start the service. **The key file is neither shipped nor made by the package** and not even `purge` removes the key, the state or the user (`README.Debian` has the steps). The unit has `LimitCORE=0` and the hardening; `build-deb.sh` refuses a unit that lost one of those lines.
+- **RHEL family and Fedora.** `packaging/rpm/kingres-witness.spec` and `build-rpm.sh` make the same package for `rpmbuild` (run in a builder of `kingres/packaging/rpm`).
+- **Tests.** `kingres/packaging/test/test-witness-package.sh --binary FILE` (no Docker): the file list, modes, the conffile, the unit, reproducible bytes, the installed program (`keygen`, the example configuration refuses to start), the maintainer scripts with stand-ins for the system tools, the static checks of the spec, lintian.
+- **Owed.** Building the RPM in a builder, installing both packages on a real system with systemd (the unit starts with a real configuration), and the image of the witness (none is planned: a witness is a plain package or the static binary).

@@ -1,0 +1,36 @@
+kingres-witness for Debian and Ubuntu
+=====================================
+
+kingres-witness is a witness of the KingresDB ledger.  It cosigns a checkpoint of a ledger log only when the checkpoint
+extends the one it cosigned before, and refuses a rollback or a fork.  Read /usr/share/doc/kingres-witness/README.md first:
+it says what a witness proves and what it does not.
+
+A witness is worth something only when it is run by an organisation that is not the operator of the cluster it watches.
+This package therefore does not belong on the servers of the cluster, and it is not part of the kingres package.
+
+Setting it up
+-------------
+
+ 1. Make the key (the file is never overwritten, mode 0600) and give it to the service user:
+
+        sudo kingres-witness keygen -name witness.example.org/w1 -out /etc/kingres-witness/witness.key
+        sudo chown kingres-witness:kingres-witness /etc/kingres-witness/witness.key
+
+    The program prints the public verifier key (vkey).  Send it to the operators of the logs you witness, and to auditors,
+    over a channel you control.
+
+ 2. Edit /etc/kingres-witness/witness.json: the name, the listen address, TLS (or a TLS terminator in front), and for each
+    log its origin and the public keys that sign its checkpoints.  The file shipped is an example with placeholders and
+    the program refuses to start with it.
+
+ 3. Start it:
+
+        sudo systemctl enable --now kingres-witness
+
+What is never backed up
+-----------------------
+
+The key file and /var/lib/kingres-witness must not be put in a backup recipe, a snapshot rule or a copy for a spare machine.
+A state that is older than the last answer makes the witness forget a larger checkpoint it cosigned, and then it can cosign a
+fork.  A lost witness is replaced by a new one with a new key and new entries in the trust files.  Removing or purging the
+package leaves the key, the state and the user in place for the same reason.
