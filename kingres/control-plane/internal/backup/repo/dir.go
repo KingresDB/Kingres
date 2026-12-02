@@ -18,6 +18,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"time"
 )
 
 // ErrOutsideBase means the path of a directory repository, with its symbolic links resolved, is not below the one place the service may write (design 8.3).
@@ -189,6 +190,19 @@ func (d *DirStore) put(ctx context.Context, key string, r io.Reader, o PutOption
 	return ObjectInfo{Key: key, Size: n, Modified: fi.ModTime(), SHA256: sum, Meta: o.Meta}, nil
 }
 
+// staleSidecar is how old a sidecar without an object must be before it is taken for the residue of a crash. A younger one belongs to a writer that is publishing now, and
+// is never removed under its feet.
+var staleSidecar = 10 * time.Second
+
+// removeIfOwn removes the file at path only when it is the very file that own names (a link of it): what another writer put there is never ours to remove.
+func removeIfOwn(path, own string) {
+	a, aerr := os.Stat(path)
+	b, berr := os.Stat(own)
+	if aerr == nil && berr == nil && os.SameFile(a, b) {
+		_ = os.Remove(path)
+	}
+}
+
 func (d *DirStore) publishIfAbsent(p, mp, tmp, mtmp string) error {
 	for attempt := 0; ; attempt++ {
 		err := os.Link(mtmp, mp)
@@ -201,14 +215,22 @@ func (d *DirStore) publishIfAbsent(p, mp, tmp, mtmp string) error {
 		if _, serr := os.Lstat(p); serr == nil {
 			return ErrExist
 		}
-		// a sidecar without an object: the residue of a crash. Remove it once and try again.
-		if attempt > 0 {
+		// a sidecar without an object: the residue of a crash, when it is old. A young one is a writer that is publishing now, and that writer wins.
+		fi, serr := os.Lstat(mp)
+		if serr != nil {
+			if attempt > 3 {
+				return ErrExist
+			}
+			continue // it went away meanwhile: try again
+		}
+		if attempt > 0 || time.Since(fi.ModTime()) < staleSidecar {
 			return ErrExist
 		}
 		_ = os.Remove(mp)
 	}
 	if err := os.Link(tmp, p); err != nil {
-		_ = os.Remove(mp)
+		// only the sidecar that is ours goes: after a lost race the sidecar at mp is the winner's
+		removeIfOwn(mp, mtmp)
 		if errors.Is(err, fs.ErrExist) {
 			return ErrExist
 		}

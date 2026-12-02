@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -167,7 +168,11 @@ func TestDirStoreHidesItsOwnFilesAndCrashResidue(t *testing.T) {
 	if _, err := d.Stat(ctx, "a/lost"); !errors.Is(err, ErrNotExist) {
 		t.Fatalf("a sidecar without an object is an object: %v", err)
 	}
-	// an IfAbsent write over the residue of a crashed one succeeds
+	// an IfAbsent write over the residue of a crashed one succeeds (the residue is old: a young sidecar is a writer that is publishing now)
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(filepath.Join(root, "a", "lost"+MetaSuffix), old, old); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := d.Put(ctx, "a/lost", strings.NewReader("now"), PutOptions{IfAbsent: true}); err != nil {
 		t.Fatalf("an IfAbsent write over a stale sidecar: %v", err)
 	}
@@ -318,5 +323,52 @@ func TestMemStoreFaultHooks(t *testing.T) {
 	}
 	if !m.Corrupt("k") || m.Corrupt("none") {
 		t.Fatal("Corrupt")
+	}
+}
+
+// M4 of the review: a sidecar without an object that is young belongs to a writer that is publishing, and an IfAbsent write that meets it neither removes it nor wins; two
+// writers of one key never leave an object with the sidecar of the other.
+func TestIfAbsentNeverRemovesTheSidecarOfAWriterThatIsPublishing(t *testing.T) {
+	root := t.TempDir()
+	d, _ := NewDirStore(root, DirOptions{})
+	ctx := context.Background()
+	if err := os.MkdirAll(filepath.Join(root, "a"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	mp := filepath.Join(root, "a", "k"+MetaSuffix)
+	if err := os.WriteFile(mp, []byte(`{"size":3,"sha256":"00"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Put(ctx, "a/k", strings.NewReader("new"), PutOptions{IfAbsent: true}); !errors.Is(err, ErrExist) {
+		t.Fatalf("a write that meets a young sidecar: %v", err)
+	}
+	if b, err := os.ReadFile(mp); err != nil || !strings.Contains(string(b), `"00"`) {
+		t.Fatalf("the sidecar of the other writer was removed or replaced: %v %s", err, b)
+	}
+	// many writers of one key: one wins, and what is stored is what the winner wrote, with its own sidecar
+	var wg sync.WaitGroup
+	var won atomic.Int32
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			body := strings.Repeat(string(rune('a'+i)), 100+i)
+			if _, err := d.Put(ctx, "a/race", strings.NewReader(body), PutOptions{IfAbsent: true}); err == nil {
+				won.Add(1)
+			}
+		}(i)
+	}
+	wg.Wait()
+	if won.Load() != 1 {
+		t.Fatalf("%d writers won", won.Load())
+	}
+	rc, info, err := d.Get(ctx, "a/race")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(rc)
+	rc.Close()
+	if info.SHA256 != digest(b) {
+		t.Fatalf("the object has the sidecar of another writer: %s != %s", info.SHA256, digest(b))
 	}
 }

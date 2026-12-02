@@ -96,8 +96,16 @@ func Adopt(ctx context.Context, s Store, clusterID, keyID string) (Identity, err
 	b, _ := json.MarshalIndent(n, "", "  ")
 	if _, err := s.Put(ctx, IdentityKey, bytes.NewReader(b), PutOptions{IfAbsent: true}); err != nil {
 		if errors.Is(err, ErrExist) {
-			// another adopter was first: its file decides
+			// another adopter was first: its file decides (it may be between the claim and the publication of its file: it is waited for a moment)
 			again, rerr := ReadIdentity(ctx, s)
+			for i := 0; i < 50 && errors.Is(rerr, ErrNotExist); i++ {
+				select {
+				case <-ctx.Done():
+					return Identity{}, ctx.Err()
+				case <-time.After(100 * time.Millisecond):
+				}
+				again, rerr = ReadIdentity(ctx, s)
+			}
 			if rerr != nil {
 				return Identity{}, rerr
 			}
