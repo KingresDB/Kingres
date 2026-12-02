@@ -120,6 +120,7 @@ describe('the words of the package state', () => {
       'kerberosKeytabMissing',
       'ldapBindSecretStale',
       'ldapTlsUnverified',
+      'serverFactsUnreadable',
     ]) {
       expect(ALERT_KIND_LABEL[k as keyof typeof ALERT_KIND_LABEL], k).toBeTruthy()
     }

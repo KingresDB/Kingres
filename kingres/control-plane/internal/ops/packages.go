@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/partsched"
@@ -25,10 +26,18 @@ const (
 	AlertAuthMethodUnavailable = "authMethodUnavailable"
 	AlertKerberosKeytabMissing = "kerberosKeytabMissing"
 	AlertLdapTLSUnverified     = "ldapTlsUnverified"
+	AlertServerFactsUnreadable = "serverFactsUnreadable"
 )
 
 // PackageAlertKinds are the kinds the check of the packages owns (ldapBindSecretStale is raised by the credential store, which is not part of this revision).
-var PackageAlertKinds = []string{AlertPackageSetDiffers, AlertAuthMethodUnavailable, AlertKerberosKeytabMissing, AlertLdapTLSUnverified}
+var PackageAlertKinds = []string{AlertPackageSetDiffers, AlertAuthMethodUnavailable, AlertKerberosKeytabMissing, AlertLdapTLSUnverified, AlertServerFactsUnreadable}
+
+// FactsUnreadableAfter is how long the facts of a server may stay unreadable before the alert serverFactsUnreadable is raised. A gap between two checks that is
+// longer than FactsUnreadableGap (the job did not run: another leader, a pause) starts the count again, so that a stale first sighting never raises the alert.
+const (
+	FactsUnreadableAfter = 10 * time.Minute
+	FactsUnreadableGap   = 30 * time.Minute
+)
 
 // HostFactsReader reads the package state of another server (membership.Manager implements it with the internal call POST /host/facts).
 type HostFactsReader interface {
@@ -302,6 +311,9 @@ func (o *Ops) CheckPackageAlerts(ctx context.Context, sink partsched.Alerts) err
 	for _, f := range packageFindings(states, required, rules) {
 		want[partsched.OpenAlert{Kind: f.kind, Subject: f.subject}] = f
 	}
+	for _, f := range o.unreadableFacts(missing) {
+		want[partsched.OpenAlert{Kind: f.kind, Subject: f.subject}] = f
+	}
 	open, err := sink.Open(ctx, PackageAlertKinds)
 	if err != nil {
 		return fmt.Errorf("reading the open alerts: %w", err)
@@ -331,6 +343,33 @@ func (o *Ops) CheckPackageAlerts(ctx context.Context, sink partsched.Alerts) err
 		}
 	}
 	return first
+}
+
+// unreadableFacts keeps the time since when the facts of each server could not be read (the servers in missing) and returns the alert for each server whose facts
+// have been unreadable for longer than FactsUnreadableAfter. A server that was read, or that is no longer a member, loses its count. The alert is cleared by the
+// loop of CheckPackageAlerts as soon as the server is not in missing: it is then in neither want nor unread.
+func (o *Ops) unreadableFacts(missing []api.MissingServer) []packageFinding {
+	now := time.Now()
+	if o.pkgNow != nil {
+		now = o.pkgNow()
+	}
+	o.pkgMu.Lock()
+	defer o.pkgMu.Unlock()
+	next := map[string]factsUnread{}
+	var out []packageFinding
+	for _, m := range missing {
+		u, had := o.factsUnread[m.ServerID]
+		if !had || now.Sub(u.last) > FactsUnreadableGap {
+			u.first = now
+		}
+		u.last = now
+		next[m.ServerID] = u
+		if now.Sub(u.first) >= FactsUnreadableAfter {
+			out = append(out, packageFinding{AlertServerFactsUnreadable, "warning", serverSubject(m.ServerID), fmt.Sprintf("The facts of server %s (its build options, packages, keytab file and LDAP TLS state) could not be read for %s (%s). The alerts that depend on them are neither raised nor cleared for this server, and a rule set with an ldap rule is refused while its TLS state is unknown. Check that the server is running and reachable from the manager leader, and that it runs a release that answers POST /host/facts (0.3.0 or later).", m.ServerID, now.Sub(u.first).Round(time.Minute), m.Reason)})
+		}
+	}
+	o.factsUnread = next
+	return out
 }
 
 // storedRules are the stored rules of the network access.

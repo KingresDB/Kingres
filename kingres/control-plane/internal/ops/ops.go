@@ -174,6 +174,9 @@ type Ops struct {
 	rulesOverride     func(ctx context.Context) ([]api.NetworkAccessRule, error)
 	pkgMu             sync.Mutex
 	pkgSeen           map[string]string
+	// factsUnread is, per server, since when its facts could not be read; pkgNow replaces the clock (tests). Both are guarded by pkgMu.
+	factsUnread map[string]factsUnread
+	pkgNow      func() time.Time
 	// preloadInstancesOverride answers "which instances does this server have?" and preloadStandbysOverride "which standby records are there?" (tests).
 	preloadInstancesOverride func(ctx context.Context, server string) ([]PreloadInstance, error)
 	preloadStandbysOverride  func(ctx context.Context) ([]preloadStandbyRec, error)
@@ -374,3 +377,6 @@ func (o *Ops) logConnect(role string, err error) {
 		o.Log.Warn("connecting as the signed-in role failed", "role", role, "error", err)
 	}
 }
+
+// factsUnread is the first and the last check at which the facts of a server could not be read.
+type factsUnread struct{ first, last time.Time }

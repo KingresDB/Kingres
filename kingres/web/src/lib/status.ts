@@ -276,6 +276,7 @@ export const ALERT_KIND_LABEL: Record<AlertKind, string> = {
   ldapTlsUnverified: 'LDAP over TLS does not verify the directory certificate',
   ldapBindPasswordChangeDue: 'Change the password of the LDAP service account in the directory',
   ldapRoleNameUnsafe: 'A role name could change an LDAP request',
+  serverFactsUnreadable: 'The facts of a server cannot be read',
 }
 
 /** The label of an alert kind; a kind from a newer server is shown as sent (through SafeName). */

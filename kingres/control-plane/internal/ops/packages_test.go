@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extregistry"
@@ -334,5 +335,78 @@ func TestPreflightOfAServerThatIsToJoin(t *testing.T) {
 	delete(states, "n")
 	if err := o.PreflightServer(context.Background(), "n"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestAServerWhoseFactsStayUnreadableRaisesAnAlertAndClearsItWhenRead(t *testing.T) {
+	a, b := goodState("a"), goodState("b")
+	states := map[string]*api.ServerPackageState{"a": &a, "b": &b}
+	c := packageRig(t, states, "a", "b")
+	clock := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	for _, o := range c.ops {
+		o.pkgNow = func() time.Time { return clock }
+	}
+	al := newSevAlerts()
+	check := func() {
+		t.Helper()
+		if err := c.leader().CheckPackageAlerts(context.Background(), al); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check()
+	delete(states, "b") // b cannot be read
+	check()
+	if al.keys() != "" {
+		t.Fatalf("raised at once: %q", al.keys())
+	}
+	clock = clock.Add(FactsUnreadableAfter - time.Minute)
+	check()
+	if al.keys() != "" {
+		t.Fatalf("raised before the bound: %q", al.keys())
+	}
+	clock = clock.Add(2 * time.Minute)
+	check()
+	if al.keys() != "serverFactsUnreadable server:b warning" {
+		t.Fatalf("%q", al.keys())
+	}
+	for k, m := range al.open {
+		if k.Kind == AlertServerFactsUnreadable && !strings.Contains(m, "server b") {
+			t.Fatalf("the text does not name the server: %q", m)
+		}
+	}
+	clock = clock.Add(time.Minute)
+	check() // still unreadable: stays, not duplicated
+	if al.keys() != "serverFactsUnreadable server:b warning" {
+		t.Fatalf("%q", al.keys())
+	}
+	states["b"] = &b // readable again: cleared
+	check()
+	if al.keys() != "" {
+		t.Fatalf("not cleared: %q", al.keys())
+	}
+	// a short failure after that starts a new count
+	delete(states, "b")
+	clock = clock.Add(time.Minute)
+	check()
+	clock = clock.Add(5 * time.Minute)
+	check()
+	if al.keys() != "" {
+		t.Fatalf("the count was not restarted: %q", al.keys())
+	}
+}
+
+func TestAStaleFirstSightingOfAnUnreadableServerDoesNotRaise(t *testing.T) {
+	a := goodState("a")
+	states := map[string]*api.ServerPackageState{"a": &a}
+	c := packageRig(t, states, "a", "b")
+	clock := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	o := c.leader()
+	o.pkgNow = func() time.Time { return clock }
+	al := newSevAlerts()
+	_ = o.CheckPackageAlerts(context.Background(), al)
+	clock = clock.Add(FactsUnreadableGap + time.Minute) // the job did not run for a long time (another leader)
+	_ = o.CheckPackageAlerts(context.Background(), al)
+	if al.keys() != "" {
+		t.Fatalf("%q", al.keys())
 	}
 }

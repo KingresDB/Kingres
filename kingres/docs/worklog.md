@@ -7,6 +7,30 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+
+## 2026-12-02 (branch p16-impl): phase 16, the alert for a server whose facts cannot be read
+
+### What was done
+
+- The alert `serverFactsUnreadable` (contract 0.41.0 placeholder, additive): `warning`, subject `server:<id>`, raised by the package-alert job of the manager leader when the facts of a server (`POST /host/facts`: build options, packages, keytab file, LDAP TLS state) could not be read for ten minutes of checks in a row, cleared at the first check that reads the server again or when it leaves the cluster. This closes the item left open by the fail-closed change (an unreadable peer made the rule set refuse with 422 but nothing was shown). The text names the server and the remedy (running, reachable, release 0.3.0 or later).
+- The contract (`AlertKind` enum and description, the 0.41.0 revision text with the count of alert kinds, `check-contract.mjs`), the generated types, the console label of the kind (`status.ts`) and its test, the operator guide, the design (section 4.5) and the CHANGELOG. `kingres-cli` lists alerts by the text and kind of the contract and needs no change (it holds no table of kinds).
+
+### Design choices
+
+- **The bound is ten minutes of checks in a row, kept in memory.** The leader keeps the first and last check at which a server was unreadable. A gap of more than thirty minutes between two checks (another leader, a paused job) starts the count again, so a stale first sighting never raises the alert; a change of leader also starts it again. Nothing is stored, as for the other package alerts. A server that was read, or is no longer a member, loses its count.
+- **Warning, not critical.** The data path is not affected by the alert itself; what fails closed (the `ldap` rules, the 422) has its own refusal text.
+- **The existing rule stays:** while a server is unreadable the other alerts of that server are neither raised nor cleared.
+
+### How it was verified
+
+- Unit tests `TestAServerWhoseFactsStayUnreadableRaisesAnAlertAndClearsItWhenRead` and `TestAStaleFirstSightingOfAnUnreadableServerDoesNotRaise`; three mutants killed (no bound, never raised, no gap rule); the fourth (never clear) is equivalent, because the loop already skips a subject that is unreadable.
+
+### Still open
+
+- Cluster test owed: stop one server of three, wait past ten minutes (the check interval is five times the partition scheduler interval), see the alert; start it, see it clear.
+
+---
+
 ## 2026-12-01 (branch p16-impl): phase 16, increment 9b, the stored LDAP bind password, second part
 
 ### What was done
@@ -31,7 +55,7 @@ The sealed store (`internal/secretstore`), the bindDn/bindPasswordRef pairing, t
 - **The delete does not wait for a server that is down**: one try per server, then the record holds the tombstone generation and the reconcile of that server removes its file (design A.5); the reminder is raised for every member.
 - **An error text that comes from another layer** is checked against the password before it can reach a task row (`scrubSecret`) and keeps its HTTP class, so that a final refusal is not retried for ten minutes.
 - **`ldaps` with `startTls`, and `ldap` without `startTls`, are refused** at the request (finding F15).
-- **A server whose TLS state cannot be established fails closed** (changed after the coordinator's review; it first counted as verified): with no facts reader, or with a missing or zero TLS state, the server is unverified at once and every `ldap` rule is rendered `reject` (at render, at start and at standby sync) until a verified read restores it; a facts reader that fails to read a file reports `unreadable` and keeps the hysteresis of two failed reads; a server with no `ldap` rule is not affected. A peer whose facts cannot be read (an older peer, or one that is down) makes a rule set fail with 422 `ldap_tls_unverified` naming it (test `TestLdapTlsFailsClosedWithoutAState`, two mutants killed). Open: no alert of its own yet for a peer whose facts cannot be read at all.
+- **A server whose TLS state cannot be established fails closed** (changed after the coordinator's review; it first counted as verified): with no facts reader, or with a missing or zero TLS state, the server is unverified at once and every `ldap` rule is rendered `reject` (at render, at start and at standby sync) until a verified read restores it; a facts reader that fails to read a file reports `unreadable` and keeps the hysteresis of two failed reads; a server with no `ldap` rule is not affected. A peer whose facts cannot be read (an older peer, or one that is down) makes a rule set fail with 422 `ldap_tls_unverified` naming it (test `TestLdapTlsFailsClosedWithoutAState`, two mutants killed). The alert for a peer whose facts cannot be read at all is `serverFactsUnreadable` (entry of 2026-12-02).
 
 ### How it was verified
 
