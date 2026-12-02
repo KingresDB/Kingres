@@ -8,6 +8,10 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ## [Unreleased]
 
+### Added
+
+- **Live transfer of a database, in and out (phase 24, first parts; release 0.4.0; REST contract 0.44.0 as a placeholder).** The cluster settings of the feature are in `ClusterSettings.liveTransfer` (25 settings with ranges and defaults: `enabled`, `paused`, `maxActive`, `copyWorkers`, the limits of the copy and of the applier, the caps on retained WAL, the timeouts, `maxOutDays`), in the Settings page of the console ("Live transfer of a database") and in `kingres-cli live-transfer settings`, `enable`, `disable` and `set`. The feature is off until an administrator switches it on; switching it on needs a passphrase file on every server (422 `credential_seal_unavailable`), and switching it off is refused while a transfer is active (409 `transfer_in_progress`). The tables of the feature are in the system database (migration `0053_p24_live_transfer.sql`). Nothing can be transferred yet: the connections, the access rules and the transfers themselves follow in later parts of the same release.
+
 ### Fixed
 
 - **The container image builds on a clean Docker cache again.** The first step of the build stage installs `ca-certificates` from the archive of the day, which had moved ahead of the pinned Ubuntu snapshot (`libssl3t64` at 3.0.13-0ubuntu3.17 against .16 in the snapshot), so the next step failed with `libssl-dev : Depends: libssl3t64 (= 3.0.13-0ubuntu3.16)`; the image of 0.2.1 was built only because a machine still had that layer cached. The install of the build packages now passes `--allow-downgrades`, so apt takes such a package back to the version of the snapshot. The snapshot date is unchanged, so the build stays reproducible and the digests of the bundled extensions stay valid.

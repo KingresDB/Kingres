@@ -150,6 +150,14 @@ const (
 	// Contract 0.30.0 (database import).
 	ArchiveStatementRefused      Code = "archive_statement_refused"
 	LedgerRestartNotAcknowledged Code = "ledger_restart_not_acknowledged"
+
+	// Contract 0.44.0 (live transfer, phase 24).
+	LiveTransferDisabled      Code = "live_transfer_disabled"
+	TransferInProgress        Code = "transfer_in_progress"
+	CredentialSealUnavailable Code = "credential_seal_unavailable"
+	AddressRefused            Code = "address_refused"
+	ConnectionInUse           Code = "connection_in_use"
+	TransferConnectionFailed  Code = "transfer_connection_failed"
 )
 
 // FieldError is one entry of the "errors" extension (schema ValidationIssue).
@@ -321,6 +329,12 @@ var specs = map[Code]struct {
 	ArchiveIncompatible:             {422, "The archive does not fit this cluster", "archive-incompatible"},
 	ArchiveStatementRefused:         {422, "The archive has a statement that is not allowed", "archive-statement-refused"},
 	LedgerRestartNotAcknowledged:    {422, "The import restarts the ledger chains", "ledger-restart-not-acknowledged"},
+	LiveTransferDisabled:            {403, "Live transfer is disabled", "live-transfer-disabled"},
+	TransferInProgress:              {409, "A transfer is in progress", "transfer-in-progress"},
+	CredentialSealUnavailable:       {422, "A server cannot seal a secret", "credential-seal-unavailable"},
+	AddressRefused:                  {422, "The address is refused", "address-refused"},
+	ConnectionInUse:                 {409, "The connection is in use", "connection-in-use"},
+	TransferConnectionFailed:        {422, "The connection to the other server failed", "transfer-connection-failed"},
 }
 
 // New returns a Problem for the code with the standard status, title and

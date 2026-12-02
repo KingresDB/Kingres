@@ -2801,6 +2801,8 @@ export interface paths {
          *     The settings are stored before the task starts, and `GET /settings/cluster` returns them. A client that does
          *     not send the header gets 200 and the settings, as in 0.8.0, and finds the task in `GET /tasks`; the panel sends
          *     the header. The header is ignored for an update that starts no task.
+         *
+         *     **Live transfer (0.44.0).** The member `liveTransfer` changes the settings of the live transfer of a database. Switching `liveTransfer.enabled` on needs every server of the cluster to hold a passphrase file, because the secrets of the connections to other servers are sealed under it (422 `credential_seal_unavailable`); switching it off is refused while a transfer is in an active state (409 `transfer_in_progress`). The other members are checked against their ranges (422 `validation_failed`, `out_of_range`).
          */
         patch: operations["updateClusterSettings"];
         trace?: never;
@@ -4675,6 +4677,8 @@ export interface components {
          *
          *     422: `table_not_eligible` (added in 0.14.0: the table cannot take the requested change; `blockers` says why).
          *
+         *     Added in 0.44.0 (live transfer, phase 24): 403 `live_transfer_disabled` (the cluster setting `liveTransfer.enabled` is off); 409 `transfer_in_progress` (an active transfer of the database blocks the change, and the switch cannot go off while a transfer is active) and `connection_in_use` (an active transfer uses the connection); 422 `credential_seal_unavailable` (a server of the cluster holds no passphrase file, so a secret for another server would be stored in clear there), `address_refused` (the address is a loopback, link-local, unspecified or multicast address, typed or resolved, or an address of this cluster) and `transfer_connection_failed` (a test of a connection failed; `detail` names the first check that failed (the address, the connection, TLS, the login or the database) and is never a text of the other server).
+         *
          *     Added in 0.35.0 (extension management, phase 15; the `KE` SQLSTATE of the sharding extension is in `detail`): 422 `extension_not_listed` (`KE001`: the name or the version is not in the registry) and `extension_refused` (`KE002`: the registry refuses it, `detail` has the reason); 409 `server_requirement_missing` (`KE004`: a library, a file or a setting that a server needs is missing, `detail` names the server), `feature_locked` (`KE006`: the database uses a feature that the extension cannot live next to, or `KE007`: a feature is locked by an extension; `reasons` names the objects or the extension), `extension_has_dependents` (`KE008`: objects depend on the extension, `reasons` lists them, there is no cascade) and, for a task, `preload_rolled_back` (an instance did not come back with the new preload list and got the previous one). A difference of versions or files between servers (`KE003`) is the existing 409 `extension_version_mismatch`. An install, update or remove on a cluster whose sharding extension has no cluster-wide install yet is 422 `unsupported_operation`.
          *
          *     Added in 0.19.0 (data transfer): 403 `data_transfer_disabled` (the cluster setting is off) and `insecure_transport` (the request did not arrive over TLS); 409 `transfer_quota_exceeded` (the staging quota or the number of running transfers; `Retry-After` for the second), `upload_incomplete` and `upload_offset_mismatch` (the response header `Upload-Offset` has the right offset); 413 `chunk_too_large`; 422 `upload_checksum_mismatch`, `import_header_mismatch`, `import_ledger_policy`, `import_too_large` (a file above 2 GiB decompressed: split it), `import_end_marker` (an unquoted `.` line) and `export_untrusted_code`. An expired file is 410 with the code `not_found`. The error text of a data transfer never carries a value, a row or text of the server. Clients must tolerate codes they do not know.
@@ -4720,7 +4724,7 @@ export interface components {
          *     system database was stopped on purpose; start it with `startThisServerInstance`).
          * @enum {string}
          */
-        ProblemCode: "bad_request" | "validation_failed" | "unauthenticated" | "invalid_credentials" | "session_expired" | "csrf_token_invalid" | "forbidden" | "setup_token_invalid" | "not_found" | "method_not_allowed" | "conflict" | "already_exists" | "immutable_field" | "rebalance_in_progress" | "operation_in_progress" | "task_not_cancellable" | "last_admin" | "role_in_use" | "optimistic_lock_failed" | "no_replica_available" | "instance_already_running" | "instance_already_stopped" | "server_owns_buckets" | "server_hosts_map_group" | "last_server" | "server_group_not_empty" | "ledger_entry_pending" | "quorum_unavailable" | "system_database_stopped" | "unprocessable" | "sql_error" | "unsupported_operation" | "node_state_invalid" | "node_uninitialized" | "map_group_unavailable" | "leader_unavailable" | "rate_limited" | "service_unavailable" | "internal_error" | "certificate_revoked" | "certificate_authority_unavailable" | "internal_api_disabled" | "workbench_busy" | "config_parameter_unknown" | "config_parameter_managed" | "config_parameter_refused" | "config_level_not_allowed" | "config_value_below_floor" | "config_change_superseded" | "config_restart_order_conflict" | "nothing_pending" | "nothing_to_rebalance" | "rebalance_not_running" | "cluster_inconsistent" | "version_mismatch" | "failover_in_progress" | "group_degraded" | "insufficient_disk" | "no_receiving_server" | "replicas_cannot_be_kept" | "sharding_mode_in_use" | "schema_not_distributable" | "schema_pinned" | "schema_move_in_progress" | "bucket_busy" | "split_unsupported" | "failover_needs_decision" | "lease_settings_differ" | "ledger_not_published" | "origin_prefix_locked" | "signing_key_missing" | "last_signing_key" | "chain_not_diverged" | "table_not_eligible" | "extension_unavailable" | "extension_version_mismatch" | "sketch_hash_mismatch" | "extension_missing" | "conversion_refused" | "partition_policy_conflict" | "data_transfer_disabled" | "insecure_transport" | "transfer_quota_exceeded" | "upload_incomplete" | "upload_offset_mismatch" | "chunk_too_large" | "upload_checksum_mismatch" | "import_header_mismatch" | "import_ledger_policy" | "import_too_large" | "import_end_marker" | "export_untrusted_code" | "export_not_readable" | "large_objects_present" | "schema_unrecognised" | "archive_invalid" | "archive_incompatible" | "archive_statement_refused" | "ledger_restart_not_acknowledged" | "extension_not_listed" | "extension_refused" | "server_requirement_missing" | "extension_has_dependents" | "feature_locked" | "preload_rolled_back";
+        ProblemCode: "bad_request" | "validation_failed" | "unauthenticated" | "invalid_credentials" | "session_expired" | "csrf_token_invalid" | "forbidden" | "setup_token_invalid" | "not_found" | "method_not_allowed" | "conflict" | "already_exists" | "immutable_field" | "rebalance_in_progress" | "operation_in_progress" | "task_not_cancellable" | "last_admin" | "role_in_use" | "optimistic_lock_failed" | "no_replica_available" | "instance_already_running" | "instance_already_stopped" | "server_owns_buckets" | "server_hosts_map_group" | "last_server" | "server_group_not_empty" | "ledger_entry_pending" | "quorum_unavailable" | "system_database_stopped" | "unprocessable" | "sql_error" | "unsupported_operation" | "node_state_invalid" | "node_uninitialized" | "map_group_unavailable" | "leader_unavailable" | "rate_limited" | "service_unavailable" | "internal_error" | "certificate_revoked" | "certificate_authority_unavailable" | "internal_api_disabled" | "workbench_busy" | "config_parameter_unknown" | "config_parameter_managed" | "config_parameter_refused" | "config_level_not_allowed" | "config_value_below_floor" | "config_change_superseded" | "config_restart_order_conflict" | "nothing_pending" | "nothing_to_rebalance" | "rebalance_not_running" | "cluster_inconsistent" | "version_mismatch" | "failover_in_progress" | "group_degraded" | "insufficient_disk" | "no_receiving_server" | "replicas_cannot_be_kept" | "sharding_mode_in_use" | "schema_not_distributable" | "schema_pinned" | "schema_move_in_progress" | "bucket_busy" | "split_unsupported" | "failover_needs_decision" | "lease_settings_differ" | "ledger_not_published" | "origin_prefix_locked" | "signing_key_missing" | "last_signing_key" | "chain_not_diverged" | "table_not_eligible" | "extension_unavailable" | "extension_version_mismatch" | "sketch_hash_mismatch" | "extension_missing" | "conversion_refused" | "partition_policy_conflict" | "data_transfer_disabled" | "insecure_transport" | "transfer_quota_exceeded" | "upload_incomplete" | "upload_offset_mismatch" | "chunk_too_large" | "upload_checksum_mismatch" | "import_header_mismatch" | "import_ledger_policy" | "import_too_large" | "import_end_marker" | "export_untrusted_code" | "export_not_readable" | "large_objects_present" | "schema_unrecognised" | "archive_invalid" | "archive_incompatible" | "archive_statement_refused" | "ledger_restart_not_acknowledged" | "extension_not_listed" | "extension_refused" | "server_requirement_missing" | "extension_has_dependents" | "feature_locked" | "preload_rolled_back" | "live_transfer_disabled" | "transfer_in_progress" | "credential_seal_unavailable" | "address_refused" | "connection_in_use" | "transfer_connection_failed";
         /** @description One invalid field of a request. */
         ValidationIssue: {
             /** @description JSON Pointer (RFC 6901) to the invalid property of the request body, or the name of the invalid query or path parameter. */
@@ -8569,6 +8573,7 @@ export interface components {
                 allowNonSuperuserOwners: boolean;
             };
             dataTransfer?: components["schemas"]["DataTransferSettings"];
+            liveTransfer?: components["schemas"]["LiveTransferSettings"];
             /** @description Pending restart caused by enabling a feature. */
             restart: {
                 /** @description True while some server must restart to load an enabled extension. */
@@ -8763,6 +8768,7 @@ export interface components {
                 allowNonSuperuserOwners?: boolean;
             };
             dataTransfer?: components["schemas"]["DataTransferSettingsUpdate"];
+            liveTransfer?: components["schemas"]["LiveTransferSettingsUpdate"];
             /** @description Features to turn on. `false` is rejected for a feature that is already on. */
             features?: {
                 /** @description Turn the sharding extension on. */
@@ -11042,6 +11048,207 @@ export interface components {
             stagingQuotaBytes?: number;
             /** @description New limit of running transfers. */
             maxConcurrent?: number;
+        };
+        /** @description Added in 0.44.0 (live transfer, phase 24). The cluster settings of the live transfer of a database, in and out. Every value is read at the moment of use and none needs a restart. The feature is off until `enabled` is true. */
+        LiveTransferSettings: {
+            /**
+             * @description While false every operation of the tag `LiveTransfer` answers 403 `live_transfer_disabled`. Switching it on needs every server to hold a passphrase file (422 `credential_seal_unavailable`), and switching it off is refused while a transfer is active (409 `transfer_in_progress`).
+             * @default false
+             */
+            enabled: boolean;
+            /**
+             * @description Stops the receiver, the applier and the copiers at a transaction boundary; the slots stay and the caps on retained WAL still run.
+             * @default false
+             */
+            paused: boolean;
+            /**
+             * @description Transfers in an active state at once in the cluster.
+             * @default 2
+             */
+            maxActive: number;
+            /**
+             * @description Tables copied at once by one incoming transfer.
+             * @default 4
+             */
+            copyWorkers: number;
+            /**
+             * @description Speed limit of a copy in MB a second; 0 is no limit.
+             * @default 200
+             */
+            copyMaxMBps: number;
+            /**
+             * @description Limit of the source transactions a second that the applier writes; 0 is no limit.
+             * @default 0
+             */
+            applyMaxTps: number;
+            /**
+             * @description Rows of one statement of the applier (consecutive inserts of one table in one source transaction are sent as one statement of at most this many rows).
+             * @default 500
+             */
+            applyBatchRows: number;
+            /**
+             * @description The applier gives way to the cluster's own operations (a rebalance, a failover).
+             * @default true
+             */
+            giveWay: boolean;
+            /**
+             * Format: int64
+             * @description The WAL that one slot of a transfer may hold back before the keeper drops it.
+             * @default 21474836480
+             */
+            maxRetainedWalBytes: number;
+            /**
+             * @description How long a slot without a reader is kept.
+             * @default 1440
+             */
+            maxIdleSlotMinutes: number;
+            /**
+             * Format: int64
+             * @description The largest source transaction that the applier accepts.
+             * @default 8589934592
+             */
+            maxTransactionBytes: number;
+            /**
+             * Format: int64
+             * @description The quota of the spool of large transactions.
+             * @default 10737418240
+             */
+            spoolQuotaBytes: number;
+            /**
+             * @description The lag above which the alert `liveTransferBehind` is raised.
+             * @default 300
+             */
+            lagWarnSeconds: number;
+            /**
+             * @description The timeout of a connection to another server.
+             * @default 10
+             */
+            connectTimeoutSeconds: number;
+            /**
+             * @description How long the record of an ended transfer is kept.
+             * @default 30
+             */
+            retentionDays: number;
+            /**
+             * Format: int64
+             * @description The size of one chunk of the copy of a table.
+             * @default 268435456
+             */
+            copyChunkBytes: number;
+            /**
+             * @description How long the creation of a temporary slot may wait for the running transactions of the source.
+             * @default 300
+             */
+            slotWaitSeconds: number;
+            /**
+             * Format: int64
+             * @description The size above which a source transaction goes to the spool.
+             * @default 67108864
+             */
+            spoolMemBytes: number;
+            /**
+             * @description The number of source transactions that the applier joins into one cluster transaction (with a 50 ms limit).
+             * @default 100
+             */
+            applyGroupTx: number;
+            /**
+             * @description How long a cutover waits for the stream to be level before the task pauses.
+             * @default 30
+             */
+            cutoverWaitMinutes: number;
+            /**
+             * @description The life of the role of an outgoing transfer and the hard end of the transfer; an extension never goes past 90 days from the start.
+             * @default 14
+             */
+            maxOutDays: number;
+            /**
+             * @description Below this free fraction of the WAL device of a group server the keeper drops the slots of transfers.
+             * @default 15
+             */
+            walFreeMinPercent: number;
+            /**
+             * @description The time after a failover of a group during which a missing slot is a warning.
+             * @default 300
+             */
+            slotGraceSeconds: number;
+            /**
+             * @description The hard deadline of every call to a target.
+             * @default 15
+             */
+            observerTimeoutSeconds: number;
+            /**
+             * @description How long a cutover waits for the cluster-wide commit barrier of the restore point.
+             * @default 60
+             */
+            barrierWaitSeconds: number;
+        };
+        /** @description Added in 0.44.0. A partial update of `LiveTransferSettings`; a member that is absent is not changed. */
+        LiveTransferSettingsUpdate: {
+            /** @description See LiveTransferSettings.enabled. */
+            enabled?: boolean;
+            /** @description See LiveTransferSettings.paused. */
+            paused?: boolean;
+            /** @description See LiveTransferSettings.maxActive. */
+            maxActive?: number;
+            /** @description See LiveTransferSettings.copyWorkers. */
+            copyWorkers?: number;
+            /** @description See LiveTransferSettings.copyMaxMBps. */
+            copyMaxMBps?: number;
+            /** @description See LiveTransferSettings.applyMaxTps. */
+            applyMaxTps?: number;
+            /** @description See LiveTransferSettings.applyBatchRows. */
+            applyBatchRows?: number;
+            /** @description See LiveTransferSettings.giveWay. */
+            giveWay?: boolean;
+            /**
+             * Format: int64
+             * @description See LiveTransferSettings.maxRetainedWalBytes.
+             */
+            maxRetainedWalBytes?: number;
+            /** @description See LiveTransferSettings.maxIdleSlotMinutes. */
+            maxIdleSlotMinutes?: number;
+            /**
+             * Format: int64
+             * @description See LiveTransferSettings.maxTransactionBytes.
+             */
+            maxTransactionBytes?: number;
+            /**
+             * Format: int64
+             * @description See LiveTransferSettings.spoolQuotaBytes.
+             */
+            spoolQuotaBytes?: number;
+            /** @description See LiveTransferSettings.lagWarnSeconds. */
+            lagWarnSeconds?: number;
+            /** @description See LiveTransferSettings.connectTimeoutSeconds. */
+            connectTimeoutSeconds?: number;
+            /** @description See LiveTransferSettings.retentionDays. */
+            retentionDays?: number;
+            /**
+             * Format: int64
+             * @description See LiveTransferSettings.copyChunkBytes.
+             */
+            copyChunkBytes?: number;
+            /** @description See LiveTransferSettings.slotWaitSeconds. */
+            slotWaitSeconds?: number;
+            /**
+             * Format: int64
+             * @description See LiveTransferSettings.spoolMemBytes.
+             */
+            spoolMemBytes?: number;
+            /** @description See LiveTransferSettings.applyGroupTx. */
+            applyGroupTx?: number;
+            /** @description See LiveTransferSettings.cutoverWaitMinutes. */
+            cutoverWaitMinutes?: number;
+            /** @description See LiveTransferSettings.maxOutDays. */
+            maxOutDays?: number;
+            /** @description See LiveTransferSettings.walFreeMinPercent. */
+            walFreeMinPercent?: number;
+            /** @description See LiveTransferSettings.slotGraceSeconds. */
+            slotGraceSeconds?: number;
+            /** @description See LiveTransferSettings.observerTimeoutSeconds. */
+            observerTimeoutSeconds?: number;
+            /** @description See LiveTransferSettings.barrierWaitSeconds. */
+            barrierWaitSeconds?: number;
         };
     };
     responses: {

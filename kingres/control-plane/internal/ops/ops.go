@@ -36,6 +36,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extregistry"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fault"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgerreport"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/livetransfer"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/scheduler"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlx"
@@ -96,6 +97,9 @@ type Ops struct {
 	// OnReplicaCount is called after the cluster setting defaultReplicaCount was stored
 	// (also when the value is the same): the standby task checks the standbys at once.
 	OnReplicaCount func(ctx context.Context) (*task.Task, error)
+	// LiveGate answers the questions that decide whether liveTransfer.enabled may change (phase 24); nil reads the transfers from the system
+	// database and never finds a shared credential store, so the feature cannot be switched on until one exists.
+	LiveGate livetransfer.Gate
 	// LedgerDigest and LedgerDigests, when set, make generateLedgerDigest and listLedgerDigests work on every shard group and on the stored
 	// digests of the cluster (ledger phase 7, step 5: internal/ledgerround); nil keeps the digest of this server's own chain.
 	LedgerDigest  func(ctx context.Context, db, actor string) (api.LedgerDigest, error)

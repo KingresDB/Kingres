@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/livetransfer"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/store"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/transfer"
 )
@@ -62,6 +63,7 @@ func New() *Store {
 					SettleAfterTopologySeconds: 600, MinIntervalSeconds: 3600, FailoverSettleSeconds: 600}},
 			Restart:      api.RestartState{ServerIDs: []string{}},
 			DataTransfer: transfer.DefaultSettings().API(),
+			LiveTransfer: liveDefaults(),
 		},
 		CreateOptions: api.DatabaseCreateOptions{
 			Encodings:                   []api.EncodingOption{{Name: "UTF8", IsDefault: true}},
@@ -471,4 +473,10 @@ func (s *Store) ManagerLeader(context.Context) (string, error) {
 		return "", s.Err
 	}
 	return s.Leader, nil
+}
+
+// liveDefaults is the live transfer setting of a cluster that never changed it (the feature is off).
+func liveDefaults() *api.LiveTransferSettings {
+	d := livetransfer.Defaults()
+	return &d
 }

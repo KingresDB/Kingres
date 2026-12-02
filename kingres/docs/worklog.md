@@ -7,6 +7,35 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-02: phase 24, increment 2: the settings of the live transfer (contract 0.44.0, console, kingres-cli)
+
+### What was done
+
+- `internal/livetransfer/settings.go`: the 25 settings of section 7 of the design as one table (name, range, default); `Defaults`, `Apply` (a value of the wrong type or outside its range changes nothing), `Load`, `Validate` (every error names `/liveTransfer/<name>` with `out_of_range`; an empty group is refused). `gate.go`: `CheckSwitch` (switching on needs every server to seal, 422 `credential_seal_unavailable`; switching off is refused while a transfer is active, 409 `transfer_in_progress`; a failed read refuses the change) and `RecordsGate`, which finds no credential store yet, so the feature cannot be switched on in this tree.
+- The settings are in `ClusterSettings.liveTransfer` and `ClusterSettingsUpdateRequest.liveTransfer` (api types, the stores, `UpdateClusterSettings` which decides the switch before it installs or stores anything, the audit detail with the old and new values). Six problem codes are added in the code, the contract and the console.
+- Contract 0.44.0 (placeholder): two schemas, the member in two schemas, the six codes, the description of `updateClusterSettings`; `check-contract.mjs`, `api/README.md`, `control-plane/README.md`, `ops.ContractRevision`, the generated operations and the generated types of the console follow; no operation is added yet (199 operations, 159 paths).
+- Console: the block "Live transfer of a database" on the Settings page (the switch and nine limits, with a form and a button of its own), and the mock with the ranges and the two refusals. `kingres-cli`: `live-transfer settings`, `enable`, `disable`, `set` (one flag for each setting); `updateClusterSettings` is no longer in the list of operations without a command.
+
+### How it was verified
+
+- Go, host: `internal/livetransfer` (table and types agree, defaults are the design's, every bound enforced at both edges, messages, `Apply` ignores damaged rows, `CheckSwitch` both ways with a failed read, `RecordsGate`), `internal/ops` (the gate is asked before anything is stored; a change that does not touch the switch never asks it; validation problems), `internal/cli` (flags are the settings, the bodies of `enable`, `disable` and `set`, the settings view; every spec still calls its operation).
+- PostgreSQL 18 and 19, single node, private installs: `TestIntegrationLiveTransferSettings` (defaults, stored values, an out-of-range row leaves the default).
+- Contract: `node scripts/check-contract.mjs` passes (159 paths, 199 operations); the console: `vue-tsc`, eslint, prettier, `livetransfer-settings-0-44.test.ts` (5 tests) and `contract-0-4.test.ts`.
+- Mutants, each failing its test and restored: the gate call removed from `UpdateClusterSettings` (ops test), the `Apply` call removed from the store (PostgreSQL test), the GiB to bytes conversion removed in the console (console test).
+
+### Decisions and deviations
+
+- Choices B3 to B6 of section 26 of the design.
+
+### Still open
+
+- The shared credential store (phase 16) is not in this tree, so the feature cannot be switched on; the connection records of the next increment have the same seam.
+
+### Core patches
+
+- None.
+
+---
 ## 2026-12-02: phase 24, increment 1: the system-database tables of the live transfer
 
 ### What was done

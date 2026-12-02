@@ -18,6 +18,7 @@ import type { HttpHandler } from 'msw'
 import type { components } from '@/api/schema'
 import type { OperationId } from '@/api/operations.generated'
 import type { Alert, Database, Problem, Role, Table, Task } from '@/api/types'
+import { liveSwitches, liveTransferErrors } from './livetransfer'
 import {
   accepted,
   created,
@@ -2969,12 +2970,23 @@ export function createHandlers(): HttpHandler[] {
         )
           errors.push({ field: 'dataTransfer.maxConcurrent', message: 'Between 1 and 16.' })
       }
+      const lt = b.liveTransfer
+      if (lt !== undefined) errors.push(...liveTransferErrors(lt as Record<string, unknown>))
       if (errors.length) throw validationFailed(errors)
       if (
         (b.features?.sharding === false && s.settings.features.sharding) ||
         (b.features?.ledger === false && s.settings.features.ledger)
       )
         throw problem('immutable_field', 'A feature cannot be turned off once it is on.')
+      if (typeof b.liveTransfer?.enabled === 'boolean') {
+        if (b.liveTransfer.enabled && !liveSwitches.sealed)
+          throw problem(
+            'credential_seal_unavailable',
+            'Every server needs a passphrase file before the live transfer is switched on.',
+          )
+        if (!b.liveTransfer.enabled && liveSwitches.active > 0)
+          throw problem('transfer_in_progress', 'A live transfer is active.')
+      }
       const cur = s.settings
       // 0.7.0: a replica count (even the current one) starts the standby check, a task that adds or removes standbys
       // as far as the servers allow. It is not a rebalance.
@@ -3008,6 +3020,11 @@ export function createHandlers(): HttpHandler[] {
         cur.dataTransfer = {
           ...cur.dataTransfer,
           ...Object.fromEntries(Object.entries(b.dataTransfer).filter(([, v]) => v !== undefined)),
+        }
+      if (b.liveTransfer && cur.liveTransfer)
+        cur.liveTransfer = {
+          ...cur.liveTransfer,
+          ...Object.fromEntries(Object.entries(b.liveTransfer).filter(([, v]) => v !== undefined)),
         }
       if (b.clock?.maxDifferenceMs !== undefined)
         cur.clock = { maxDifferenceMs: b.clock.maxDifferenceMs }

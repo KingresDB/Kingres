@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: KingresDB Management API
-  version: 0.37.0
+  version: 0.44.0
   summary: REST API of the KingresDB management panel, CLI and manager.
   description: |
     The single REST API served by `kingresd` on every KingresDB server. The web panel
@@ -3980,6 +3980,8 @@ paths:
         The settings are stored before the task starts, and `GET /settings/cluster` returns them. A client that does
         not send the header gets 200 and the settings, as in 0.8.0, and finds the task in `GET /tasks`; the panel sends
         the header. The header is ignored for an update that starts no task.
+
+        **Live transfer (0.44.0).** The member `liveTransfer` changes the settings of the live transfer of a database. Switching `liveTransfer.enabled` on needs every server of the cluster to hold a passphrase file, because the secrets of the connections to other servers are sealed under it (422 `credential_seal_unavailable`); switching it off is refused while a transfer is in an active state (409 `transfer_in_progress`). The other members are checked against their ranges (422 `validation_failed`, `out_of_range`).
       tags: [Settings]
       x-required-role: kingres_admin
       requestBody:
@@ -7408,6 +7410,8 @@ components:
 
         422: `table_not_eligible` (added in 0.14.0: the table cannot take the requested change; `blockers` says why).
 
+        Added in 0.44.0 (live transfer, phase 24): 403 `live_transfer_disabled` (the cluster setting `liveTransfer.enabled` is off); 409 `transfer_in_progress` (an active transfer of the database blocks the change, and the switch cannot go off while a transfer is active) and `connection_in_use` (an active transfer uses the connection); 422 `credential_seal_unavailable` (a server of the cluster holds no passphrase file, so a secret for another server would be stored in clear there), `address_refused` (the address is a loopback, link-local, unspecified or multicast address, typed or resolved, or an address of this cluster) and `transfer_connection_failed` (a test of a connection failed; `detail` names the first check that failed (the address, the connection, TLS, the login or the database) and is never a text of the other server).
+
         Added in 0.35.0 (extension management, phase 15; the `KE` SQLSTATE of the sharding extension is in `detail`): 422 `extension_not_listed` (`KE001`: the name or the version is not in the registry) and `extension_refused` (`KE002`: the registry refuses it, `detail` has the reason); 409 `server_requirement_missing` (`KE004`: a library, a file or a setting that a server needs is missing, `detail` names the server), `feature_locked` (`KE006`: the database uses a feature that the extension cannot live next to, or `KE007`: a feature is locked by an extension; `reasons` names the objects or the extension), `extension_has_dependents` (`KE008`: objects depend on the extension, `reasons` lists them, there is no cascade) and, for a task, `preload_rolled_back` (an instance did not come back with the new preload list and got the previous one). A difference of versions or files between servers (`KE003`) is the existing 409 `extension_version_mismatch`. An install, update or remove on a cluster whose sharding extension has no cluster-wide install yet is 422 `unsupported_operation`.
 
         Added in 0.19.0 (data transfer): 403 `data_transfer_disabled` (the cluster setting is off) and `insecure_transport` (the request did not arrive over TLS); 409 `transfer_quota_exceeded` (the staging quota or the number of running transfers; `Retry-After` for the second), `upload_incomplete` and `upload_offset_mismatch` (the response header `Upload-Offset` has the right offset); 413 `chunk_too_large`; 422 `upload_checksum_mismatch`, `import_header_mismatch`, `import_ledger_policy`, `import_too_large` (a file above 2 GiB decompressed: split it), `import_end_marker` (an unquoted `.` line) and `export_untrusted_code`. An expired file is 410 with the code `not_found`. The error text of a data transfer never carries a value, a row or text of the server. Clients must tolerate codes they do not know.
@@ -7557,6 +7561,12 @@ components:
         - extension_has_dependents
         - feature_locked
         - preload_rolled_back
+        - live_transfer_disabled
+        - transfer_in_progress
+        - credential_seal_unavailable
+        - address_refused
+        - connection_in_use
+        - transfer_connection_failed
     ValidationIssue:
       type: object
       description: One invalid field of a request.
@@ -13285,6 +13295,8 @@ components:
               description: 'When true, a table whose owner is not a superuser may be converted between heap and columnar and may have a time-partitioning policy that runs (the code of the owner then runs in the session of the service role, see `setTableStorage`). Default false.'
         dataTransfer:
           $ref: '#/components/schemas/DataTransferSettings'
+        liveTransfer:
+          $ref: '#/components/schemas/LiveTransferSettings'
         restart:
           type: object
           description: Pending restart caused by enabling a feature.
@@ -13591,6 +13603,8 @@ components:
               description: See `ClusterSettings.analytics`. Turning it on is a decision about the trust in the owners of the tables; it can be turned off again, and a policy that is refused then raises one alert.
         dataTransfer:
           $ref: '#/components/schemas/DataTransferSettingsUpdate'
+        liveTransfer:
+          $ref: '#/components/schemas/LiveTransferSettingsUpdate'
         features:
           type: object
           description: Features to turn on. `false` is rejected for a feature that is already on.
@@ -16448,3 +16462,187 @@ components:
         maxFileBytes: { type: integer, format: int64, minimum: 1048576, description: New largest staged file. }
         stagingQuotaBytes: { type: integer, format: int64, minimum: 1048576, description: New staging quota. }
         maxConcurrent: { type: integer, minimum: 1, maximum: 16, description: New limit of running transfers. }
+    LiveTransferSettings:
+      type: object
+      description: Added in 0.44.0 (live transfer, phase 24). The cluster settings of the live transfer of a database, in and out. Every value is read at the moment of use and none needs a restart. The feature is off until `enabled` is true.
+      required: [enabled, paused, maxActive, copyWorkers, copyMaxMBps, applyMaxTps, applyBatchRows, giveWay, maxRetainedWalBytes, maxIdleSlotMinutes, maxTransactionBytes, spoolQuotaBytes, lagWarnSeconds, connectTimeoutSeconds, retentionDays, copyChunkBytes, slotWaitSeconds, spoolMemBytes, applyGroupTx, cutoverWaitMinutes, maxOutDays, walFreeMinPercent, slotGraceSeconds, observerTimeoutSeconds, barrierWaitSeconds]
+      properties:
+        enabled:
+          type: boolean
+          default: false
+          description: "While false every operation of the tag `LiveTransfer` answers 403 `live_transfer_disabled`. Switching it on needs every server to hold a passphrase file (422 `credential_seal_unavailable`), and switching it off is refused while a transfer is active (409 `transfer_in_progress`)."
+        paused:
+          type: boolean
+          default: false
+          description: "Stops the receiver, the applier and the copiers at a transaction boundary; the slots stay and the caps on retained WAL still run."
+        maxActive:
+          type: integer
+          minimum: 1
+          maximum: 8
+          default: 2
+          description: "Transfers in an active state at once in the cluster."
+        copyWorkers:
+          type: integer
+          minimum: 1
+          maximum: 16
+          default: 4
+          description: "Tables copied at once by one incoming transfer."
+        copyMaxMBps:
+          type: integer
+          minimum: 0
+          maximum: 10000
+          default: 200
+          description: "Speed limit of a copy in MB a second; 0 is no limit."
+        applyMaxTps:
+          type: integer
+          minimum: 0
+          maximum: 100000
+          default: 0
+          description: "Limit of the source transactions a second that the applier writes; 0 is no limit."
+        applyBatchRows:
+          type: integer
+          minimum: 1
+          maximum: 10000
+          default: 500
+          description: "Rows of one statement of the applier (consecutive inserts of one table in one source transaction are sent as one statement of at most this many rows)."
+        giveWay:
+          type: boolean
+          default: true
+          description: "The applier gives way to the cluster's own operations (a rebalance, a failover)."
+        maxRetainedWalBytes:
+          type: integer
+          format: int64
+          minimum: 1073741824
+          maximum: 1099511627776
+          default: 21474836480
+          description: "The WAL that one slot of a transfer may hold back before the keeper drops it."
+        maxIdleSlotMinutes:
+          type: integer
+          minimum: 5
+          maximum: 10080
+          default: 1440
+          description: "How long a slot without a reader is kept."
+        maxTransactionBytes:
+          type: integer
+          format: int64
+          minimum: 67108864
+          maximum: 68719476736
+          default: 8589934592
+          description: "The largest source transaction that the applier accepts."
+        spoolQuotaBytes:
+          type: integer
+          format: int64
+          minimum: 268435456
+          maximum: 1099511627776
+          default: 10737418240
+          description: "The quota of the spool of large transactions."
+        lagWarnSeconds:
+          type: integer
+          minimum: 10
+          maximum: 86400
+          default: 300
+          description: "The lag above which the alert `liveTransferBehind` is raised."
+        connectTimeoutSeconds:
+          type: integer
+          minimum: 2
+          maximum: 120
+          default: 10
+          description: "The timeout of a connection to another server."
+        retentionDays:
+          type: integer
+          minimum: 1
+          maximum: 365
+          default: 30
+          description: "How long the record of an ended transfer is kept."
+        copyChunkBytes:
+          type: integer
+          format: int64
+          minimum: 16777216
+          maximum: 2147483648
+          default: 268435456
+          description: "The size of one chunk of the copy of a table."
+        slotWaitSeconds:
+          type: integer
+          minimum: 30
+          maximum: 3600
+          default: 300
+          description: "How long the creation of a temporary slot may wait for the running transactions of the source."
+        spoolMemBytes:
+          type: integer
+          format: int64
+          minimum: 1048576
+          maximum: 4294967296
+          default: 67108864
+          description: "The size above which a source transaction goes to the spool."
+        applyGroupTx:
+          type: integer
+          minimum: 1
+          maximum: 1000
+          default: 100
+          description: "The number of source transactions that the applier joins into one cluster transaction (with a 50 ms limit)."
+        cutoverWaitMinutes:
+          type: integer
+          minimum: 1
+          maximum: 1440
+          default: 30
+          description: "How long a cutover waits for the stream to be level before the task pauses."
+        maxOutDays:
+          type: integer
+          minimum: 1
+          maximum: 90
+          default: 14
+          description: "The life of the role of an outgoing transfer and the hard end of the transfer; an extension never goes past 90 days from the start."
+        walFreeMinPercent:
+          type: integer
+          minimum: 5
+          maximum: 50
+          default: 15
+          description: "Below this free fraction of the WAL device of a group server the keeper drops the slots of transfers."
+        slotGraceSeconds:
+          type: integer
+          minimum: 0
+          maximum: 3600
+          default: 300
+          description: "The time after a failover of a group during which a missing slot is a warning."
+        observerTimeoutSeconds:
+          type: integer
+          minimum: 2
+          maximum: 120
+          default: 15
+          description: "The hard deadline of every call to a target."
+        barrierWaitSeconds:
+          type: integer
+          minimum: 5
+          maximum: 600
+          default: 60
+          description: "How long a cutover waits for the cluster-wide commit barrier of the restore point."
+    LiveTransferSettingsUpdate:
+      type: object
+      description: Added in 0.44.0. A partial update of `LiveTransferSettings`; a member that is absent is not changed.
+      minProperties: 1
+      properties:
+        enabled: { type: boolean, description: "See LiveTransferSettings.enabled." }
+        paused: { type: boolean, description: "See LiveTransferSettings.paused." }
+        maxActive: { type: integer, minimum: 1, maximum: 8, description: "See LiveTransferSettings.maxActive." }
+        copyWorkers: { type: integer, minimum: 1, maximum: 16, description: "See LiveTransferSettings.copyWorkers." }
+        copyMaxMBps: { type: integer, minimum: 0, maximum: 10000, description: "See LiveTransferSettings.copyMaxMBps." }
+        applyMaxTps: { type: integer, minimum: 0, maximum: 100000, description: "See LiveTransferSettings.applyMaxTps." }
+        applyBatchRows: { type: integer, minimum: 1, maximum: 10000, description: "See LiveTransferSettings.applyBatchRows." }
+        giveWay: { type: boolean, description: "See LiveTransferSettings.giveWay." }
+        maxRetainedWalBytes: { type: integer, format: int64, minimum: 1073741824, maximum: 1099511627776, description: "See LiveTransferSettings.maxRetainedWalBytes." }
+        maxIdleSlotMinutes: { type: integer, minimum: 5, maximum: 10080, description: "See LiveTransferSettings.maxIdleSlotMinutes." }
+        maxTransactionBytes: { type: integer, format: int64, minimum: 67108864, maximum: 68719476736, description: "See LiveTransferSettings.maxTransactionBytes." }
+        spoolQuotaBytes: { type: integer, format: int64, minimum: 268435456, maximum: 1099511627776, description: "See LiveTransferSettings.spoolQuotaBytes." }
+        lagWarnSeconds: { type: integer, minimum: 10, maximum: 86400, description: "See LiveTransferSettings.lagWarnSeconds." }
+        connectTimeoutSeconds: { type: integer, minimum: 2, maximum: 120, description: "See LiveTransferSettings.connectTimeoutSeconds." }
+        retentionDays: { type: integer, minimum: 1, maximum: 365, description: "See LiveTransferSettings.retentionDays." }
+        copyChunkBytes: { type: integer, format: int64, minimum: 16777216, maximum: 2147483648, description: "See LiveTransferSettings.copyChunkBytes." }
+        slotWaitSeconds: { type: integer, minimum: 30, maximum: 3600, description: "See LiveTransferSettings.slotWaitSeconds." }
+        spoolMemBytes: { type: integer, format: int64, minimum: 1048576, maximum: 4294967296, description: "See LiveTransferSettings.spoolMemBytes." }
+        applyGroupTx: { type: integer, minimum: 1, maximum: 1000, description: "See LiveTransferSettings.applyGroupTx." }
+        cutoverWaitMinutes: { type: integer, minimum: 1, maximum: 1440, description: "See LiveTransferSettings.cutoverWaitMinutes." }
+        maxOutDays: { type: integer, minimum: 1, maximum: 90, description: "See LiveTransferSettings.maxOutDays." }
+        walFreeMinPercent: { type: integer, minimum: 5, maximum: 50, description: "See LiveTransferSettings.walFreeMinPercent." }
+        slotGraceSeconds: { type: integer, minimum: 0, maximum: 3600, description: "See LiveTransferSettings.slotGraceSeconds." }
+        observerTimeoutSeconds: { type: integer, minimum: 2, maximum: 120, description: "See LiveTransferSettings.observerTimeoutSeconds." }
+        barrierWaitSeconds: { type: integer, minimum: 5, maximum: 600, description: "See LiveTransferSettings.barrierWaitSeconds." }

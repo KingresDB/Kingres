@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/livetransfer"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
@@ -137,6 +138,13 @@ func (o *Ops) UpdateClusterSettings(ctx context.Context, actor string, req api.C
 			set[k] = v
 		}
 	}
+	if l := req.LiveTransfer; l != nil {
+		vals, lerrs := livetransfer.Validate(l)
+		errs = append(errs, lerrs...)
+		for k, v := range vals {
+			set[k] = v
+		}
+	}
 	var wantShard, wantLedger bool
 	if f := req.Features; f != nil {
 		if f.Sharding == nil && f.Ledger == nil {
@@ -152,6 +160,12 @@ func (o *Ops) UpdateClusterSettings(ctx context.Context, actor string, req api.C
 	}
 	if len(set) == 0 && !wantShard && !wantLedger {
 		return nil, problem.Validation("The settings update is empty.", field("/", "at least one property is required", "required"))
+	}
+	// The switch of the live transfer is decided before anything is installed or stored (rule R1 and R4 of phase 24).
+	if on, ok := set[livetransfer.KeyEnabled].(bool); ok {
+		if err := livetransfer.CheckSwitch(ctx, o.liveGate(), on); err != nil {
+			return nil, wrap(err)
+		}
 	}
 	if wantShard || wantLedger {
 		if err := o.installExtensions(ctx, sysdb.Database, wantShard, wantLedger); err != nil {

@@ -46,6 +46,7 @@ import {
   defaultDataTransferSettings,
   type TransferState,
 } from './transfer-data'
+import { defaultLiveTransferSettings } from './livetransfer'
 
 type S = components['schemas']
 
@@ -969,6 +970,7 @@ export function createMockState(options: { uninitialized?: boolean } = {}): Mock
       clock: { maxDifferenceMs: 1000 },
       restart: { required: false, serverIds: [] },
       dataTransfer: defaultDataTransferSettings(),
+      liveTransfer: defaultLiveTransferSettings(),
     },
     failover: { reports: [], runs: [] },
     drain: null,

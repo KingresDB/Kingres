@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # KingresDB management REST API
 
-`openapi.yaml` (OpenAPI 3.1, version 0.37.0) is the contract between the Go backend (`kingresd`) and the
+`openapi.yaml` (OpenAPI 3.1, version 0.44.0) is the contract between the Go backend (`kingresd`) and the
 Vue/TypeScript panel and `kingres-cli` (`kingres/control-plane/cmd/kingres-cli`). Lint it and run the mechanical rule check with:
 
 ```
@@ -414,6 +414,24 @@ Tag `Extensions`: fourteen operations for phase 15 (`kingres/docs/design/extensi
   `KE` SQLSTATE of the sharding extension is in the `detail`.
 
 ## Changelog
+
+### 0.44.0
+
+Revision for phase 24 (live transfer of a database, in and out), the first part: the cluster settings of the feature. The number is a placeholder that is taken at the merge. Summary for the panel:
+0 operations added (199 operations, 159 paths); two schemas added, one member added to two existing schemas, six problem codes added; **no change that is not additive**.
+
+#### Breaking
+
+None.
+
+#### Additive
+
+- `ClusterSettings.liveTransfer` (`LiveTransferSettings`) and `ClusterSettingsUpdateRequest.liveTransfer` (`LiveTransferSettingsUpdate`): the 25 settings of the live transfer (`enabled`, `paused`, `maxActive`, `copyWorkers`, the limits of the copy and of the applier, the caps on retained WAL, the timeouts and `maxOutDays`), each with its range and default. The feature is off until `liveTransfer.enabled` is true.
+- Problem codes `live_transfer_disabled` (403), `transfer_in_progress`, `connection_in_use` (409), `credential_seal_unavailable`, `address_refused` and `transfer_connection_failed` (422). `updateClusterSettings` answers 422 `credential_seal_unavailable` when `liveTransfer.enabled` is switched on while a server holds no passphrase file, and 409 `transfer_in_progress` when it is switched off while a transfer is active.
+
+#### Documentation
+
+The descriptions of `updateClusterSettings`, `ProblemCode` and the two schemas say so; the console has a "Live transfer" block in Settings, and `kingres-cli live-transfer settings` and `live-transfer set` read and change it.
 
 ### 0.37.0
 
