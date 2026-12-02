@@ -7,6 +7,28 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-02: phase 21 merged with the newest main; kind runs of failover and scale-up on branch images (not ready to land: one defect on main and two runs open)
+
+### What was done
+
+- `kingres-18` (`db36071816`: the failover of a vanished server, the stuck standby) merged into `p21-k8s` with no conflict. Host checks of what the merge touches: `go build` and `go vet` of the control plane (exit 0); unit tests of `cmd/...` and of the packages `cluster`, `failover` (with `journal` and `mapgroup`), `peerclient`, `standby`, `instance`, `httpapi`, `certreload`, `config`, `serverinfo`, `internalapi` all ok (64 s); the operator module (build, vet, 8 test packages ok) and the chart render tests (ok, 190 s).
+- Images of the tree built with the repository scripts (the server image builds on a clean cache again, the 0.2.2 base snapshot): operator, PostgreSQL 18 and PostgreSQL 19 (`kingres-19` with the `kingres/` folder of this tree). No overlay of an older image any more.
+- Kind 1.37.0 (one control plane, three workers), PostgreSQL 18: formation with one operator kill 58 s, scale-up 47 s, scale-down 58 s, loss of a node with automatic failover (dead at +35 s, failover task running at +35 s, done at +147 s, the operator makes no failover call), the node back and the cluster Ready in 63 s. These are the runs that waited for the 0.2.2 fix: the failover that took more than 14 minutes in 0.2.1 now ends in 2.5 minutes.
+- Found by the scale-up after that failover: **a server cannot be added after a failover** (`server.add` fails at "Register the server in every sharded database" with `KS001`, the PostgreSQL log of the map group says `the catalog of this node (term 0) is older than the sender's (term 1)`; three attempts over 30 minutes, same result). It is main code (`kingres_shard` and the failover), so it is reported and not patched: known issue in `guide/limitations.md`, evidence in `deploy/test/chart/CLUSTER-TEST-RECORD.md`. It is also the cause of the `PinMismatch` that the landing run of earlier today saw and could not explain: a failed join leaves a half-joined pod whose log line and certificate no longer agree, and the operator, by its rule, sends nothing and says `Blocked`.
+- `kingres/deploy/build-charts.sh` written (versions, offline checks, `helm package`, checksums; design section 18); the guide no longer says that the operator image is not built.
+
+### How it was verified
+
+The commands and counts above; the table with times is in `deploy/test/chart/CLUSTER-TEST-RECORD.md`. `build-charts.sh` was syntax-checked only (`bash -n`).
+
+### Still open
+
+- The kind runs on PostgreSQL 19 and the vanished-server case (a paused node) were not made: the WSL service of the machine stopped answering (`E_UNEXPECTED` on every call, after the pg18 runs) and the rules forbid restarting it. The cluster `p21r` with its images `kingres-p21r:*` and the working area `~/kw-p21/run` are still in WSL and must be removed by name when it is back.
+- The defect on main above: a server cannot be added after a failover. Phase 21's scale-up after a failover, and with it test T6 after a failover, stays red until it is fixed.
+- `build-charts.sh` has not been run; the local registry run of T13 (`helm push`, `helm pull`) and `test-guide-kubernetes.sh` are not made; T7 and T35 wait for phase 19; T12 (storage classes) is not possible on kind.
+- Owner questions: none stopped the work. Decided by recommendation on 2026-12-02, owner may overrule: the operator keeps its pin rule unchanged for a half-joined pod (it says `Blocked` and sends nothing) instead of accepting a certificate that chains to the cluster CA, because the cause is a defect of the add on main and a person is told what to do; the alternative is a change of a security rule that is better made after the cause is fixed.
+
+---
 ## 2026-12-02: a standby that stays creating after a restart in the middle of its copy (a known issue of 0.2.1)
 
 ### What was done
