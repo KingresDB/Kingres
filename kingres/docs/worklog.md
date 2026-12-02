@@ -8,6 +8,51 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-12-02 (branch p20-impl): phase 20 ready to land
+
+The newest main (`db36071816`) is merged into the branch. What this entry adds to the fifteenth increment: the merge, four cluster tests of Warm-up on both majors, the restart-skip test, the first measurements (step 14, partial) with the load of the machine, the decision on the WAL move between two directories, and the list of what is still open. The contract, the migration and the error-code numbers are still the placeholders (0.40.0, 0920, KX012); the coordinator renumbers them at the landing.
+
+### The merge
+Conflicts in `CHANGELOG.md`, `docs/worklog.md` (both sides kept), `localsettings.go` and its test, and `standby/oldprimary.go`. Resolution: main's change makes every write of the managed settings a `Modify` of only the fields it names; the quota path of this phase (the plain path, and the log directory) now writes through `Modify` too, while the staged path of the profile keeps its own stage; `quotaPlain` and `withLogDirectory` were removed as unused. The rebuild of an old primary keeps both the refusal of a base backup from a moving source (this phase) and `standbySettings` with `standbyEdit` (main). Both tests of the quota (main's "another writer's fields stay" and this phase's "shares and stage refuse a quota alone") are kept. Host: `go build ./...` and `go vet ./...` clean; `localsettings`, `standby`, `cluster`, `warmup`, `warmup/local`, `httpapi`, `ops`, `pgconfig`, `cli` and `cmd/kingresd` pass. `instance` has one Windows-only flake (`TestStandbyCreatedDuringAPreloadChangeGetsTheNewList`, a temporary directory that cannot be removed), which fails on main in the same way.
+
+### Decided by recommendation on 2026-12-02 (owner may overrule): no WAL move between two directories below the root
+The question (design section 17, the sentence "or, when the device of the root was replaced, from one instance directory to a new one below the same root"; choice 3 of the fourteenth increment): should `wal.move` also move from one place below the root to another? Options: (a) build a second direction of the state machine; (b) do not build it and document the replacement of a device as a copy of the root with the service stopped; (c) build only a check that tells a replaced device from an unrecognised root. Recommendation and decision: (b). The root is one fixed path, so there is no "new place" below it; the markers (root, instance, token) are the identity of the WAL and travel with a copy; the move is the riskiest task of the phase and every direction doubles its fault-test gate (M10). Applied in the design (section 17), the operator guide ("Replacing the device of the WAL root") and the limitations; an instance already below the root is still skipped (`alreadyBelowRoot`) and a link without a `WalRoot` is still refused (`wal_link_unknown`). The procedure is not run by any test on a real device.
+
+### What was built
+- `internal/clustertest/warmup_test.go`, four tests (see `docs/dev/testing.md`): rule 1 (off means nothing happens), the manual run on three servers that reads an evicted table back, the keeper reading an evicted policy table back and stopping with the master switch, and the memory profile (staged, second change refused, revert, taken up by a restart).
+- `internal/pgconfig/restart_skip_test.go`: the step of `config.restart` that meets an instance under a WAL move records that it was left alone (the surviving mutant of the fifteenth increment).
+- `kingres/bench/single.sh` and its README (step 14, the single-instance part); `docs/dev/repository-layout.md`, `docs/dev/testing.md`.
+
+### Tests (lane B, `run-integration.ps1 -Lane b`, one suite at a time, private installs of PG18 and PG19 with the extensions rebuilt from this tree)
+- PG18: `TestWarmup*` 4 run, 4 passed, 0 failed, 0 skipped, exit 0 (1177 of 1177 blocks resident after the manual run; the keeper brought 1181 of 1177 back).
+- PG19: `TestWarmup*` 4 run, 4 passed, 0 failed, 0 skipped, exit 0.
+- Earlier runs while the tests were written failed only for test bugs (CHECKPOINT as a non-superuser, the reading database of `pg_buffercache`, a profile that does not change `shared_buffers`).
+- Host unit tests as in the merge section; the new unit test passes.
+- Mutants, all killed: the skip detail of the restart step removed (unit); `pg_prewarm` called in mode `prefetch` instead of `buffer` (the manual run test: 260 of 1177 blocks resident); the gate of the part check in `warmupRequire` ignored (rule 1 test); `passInstance` of the keeper returning at once (the keeper test timed out after 378 s).
+- Not run, and why: a cluster test of the WAL move (the root `/var/lib/kingres/wal` must be a mount point and this machine has no root; the fault points ran against real instances in `internal/walserver` in the fifteenth increment), W-M1 and T-W9 (Docker), W-G1, W-S1, W-R1 and E10 on a cluster with a real root.
+
+### Step 14, the measurements (partial): measured on a busy machine; to be repeated on a quiet one before the 0.3.0 gate
+Script `kingres/bench/single.sh`, one instance, pool 256 MB (E1, E2), 128 MB and 1 GB (E4), 256 MB and 1 GB (E8). Machine: 24 threads, 31 GB, WSL2 kernel 6.18, a virtual disk. Load at the time: load average 3.25 3.94 4.16 at the start of the PG18 run and 4.50 4.51 4.36 at its end, 5.34 4.84 4.50 at the end of the PG19 run; two cluster suites of other lines and about 150 postgres processes ran. **The page cache of the operating system could not be emptied (no root), so no figure below is a read from a disk**; "cold" is cold for the buffers of PostgreSQL only. They show the shape (cold against warm, size against size), not a default.
+
+| Experiment | PG18 | PG19 |
+|---|---|---|
+| E1 point reads, p50 / p99 ms, table 1x of the pool, cold then warm | 0.086 / 0.388, then 0.085 / 0.207 (37.1k, then 42.4k tps) | 0.091 / 0.439, then 0.096 / 0.272 (34.9k, then 35.7k tps) |
+| E1 full scan of 256 MiB, ms, first then warm | 89, 58 | 84, 56 |
+| E2 `pg_prewarm` rate, chunks of 128 / 1024 / 8192 blocks (from the page cache) | 164 / 962 / 1862 MiB/s; chunk p99 8 / 9 / 30 ms | 168 / 944 / 2048 MiB/s; chunk p99 7 / 9 / 25 ms |
+| E4 grouped read of `pg_buffercache`, 128 MB / 1 GB pool | 11-13 ms / 65-69 ms | 9-11 ms / 42-43 ms |
+| E8 dump of a 256 MB / 1 GB pool: time, file | 28 ms, 0.8 MB / 55 ms, 3.3 MB | 61 ms, 0.8 MB / 61 ms, 3.3 MB |
+| E8 load after a start (to the log line), both pools | about 0.61 s, 99.8 percent of the blocks read | about 0.71 s, all blocks |
+
+The tab-separated output of both runs (with the context lines) is kept in the scratch area of the line, not in the repository. Observations that are safe to state: the cost of reading `pg_buffercache` grows with the pool; the chunk duration grows with the chunk size (8192 blocks took 25 to 30 ms from the page cache); the automatic prewarm loaded the blocks in under a second from the page cache. **Not run:** E3, E5, E6, E7, E10, E11, E12 (cluster, write load with standbys, throttled device, the throttle of `kingresd`), the read limits of E2, and the decision M-d. The defaults of the settings table stay "starting value".
+
+### Open items
+- Step 14: the experiments above, on dedicated hardware with an emptied cache; the owner's M-d.
+- Cluster tests that need a real WAL root (a host or container with a mount): the move with every fault point, W-M1, W-R1, W-G1, W-S1, 3.20 (e), E10, T-W9 (Docker, p21).
+- The planned huge page figure of a scratch `postgres -C` (`plannedSource` is `none`); the test that makes the check of `SHOW data_directory` fail; the wiki text of the fourteenth and fifteenth increments (the coordinator, at the landing); the renumbering of the contract revision, the migration and `KX012`.
+- The WSL directories of the bench runs were removed; the private installs and the test binaries stay in the private WSL area of the line for the gate.
+
+---
+
 ## 2026-12-02 (branch p20-impl): phase 20, fifteenth increment: the gaps of the WAL move (the synchronous set, the slot rule, the checks after the start, the pause of a slow stop, the term hook, the skips of the agents), the host report and the huge pages card
 
 The numbers are still the placeholders (contract 0.40.0, migration 0920, KX012). **The contract did not change** (`getHostReport` and `refreshHostReport` were in it since the first increment; their handlers were the two "not yet" operations and are built now, so the README says 230 of 230). Step 14 (the measurements) and every test that needs a cluster, Docker or a quiet machine were not run (the release gate runs); they are listed at the end.

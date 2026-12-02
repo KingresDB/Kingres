@@ -50,6 +50,19 @@ The WAL root and the move of the WAL are tested at four layers, none of which ne
 - **The leader.** `internal/ops/walmove_pg_test.go` runs the task `wal.move` against a fake server (the order, the refusals, the commit mark, the pause, the rollback code, the switches going off) on the system database of a real instance.
 - **The package.** `kingres/packaging/test/test-wal-root.sh` (no Docker, no build) checks the inputs of the packages: the rule, the unit lines, that the sandbox is not widened and that there is no helper. The run of the real unit (W-M1) and the SELinux analysis of the WAL root (T-W9, in `test-rpm-selinux.sh`) need Docker and a package; they are written and were not run for phase 20. The root of a real file system (a loop device) and a real power loss are not tested: that is what the measurements of E10 and the cluster tests owed in the work log are for.
 
+## Warm-up on a cluster (phase 20)
+
+`kingres/control-plane/internal/clustertest/warmup_test.go` runs Warm-up on real servers, with the real extensions of the PostgreSQL install of the run (`pg_prewarm` and `pg_buffercache` are contrib modules and need no build). Run it with `run-integration.ps1 -Lane <lane> -Install <install> -Packages ./internal/clustertest -Run TestWarmup`, on both majors.
+
+- `TestWarmupIsOffByDefaultAndDoesNothing` (rule 1): every gated call answers 409 `warmup_disabled`, no extension or schema of the phase exists and no task of the phase was made.
+- `TestWarmupManualRunReadsABackEvictedTable` (three servers): the master switch and the manual part, the switch of a database (the task `warmup.install` on every server), the eviction of the table from the buffers (`pg_buffercache_evict_relation`, the test's own tool), a manual run, and the check that at least 90 percent of the blocks are in the buffers again; the keeper's surfaces stay closed, and the switch off removes no extension.
+- `TestWarmupKeeperReadsAnEvictedPolicyTableBack`: a policy, the keeper with short intervals, an eviction, and the table back in the buffers without a request; with the master switch off nothing reads it back (about four minutes).
+- `TestWarmupMemoryProfileIsStagedRevertedAndTakenUpByARestart`: a profile needs its switch, it is staged and the running instance does not change, a second change is refused, the revert takes it back, and a restart that an administrator starts takes the staged change up.
+
+The WAL move has no cluster test that this machine can run: the root `/var/lib/kingres/wal` is a fixed path that must be a mount point, and the tests have no root. Its fault points run against real PostgreSQL instances in `internal/walserver` (with a root of the test's own), and the run on a real root is owed to a host or a container with a mount (the work log of phase 20 lists it).
+
+The measurement scripts are in `kingres/bench/` (see its README); they record the load of the machine with every figure.
+
 ## Running the suites on both PostgreSQL majors
 
 Every extension must pass its regression and TAP suites on every supported major, 18 and 19 (ADR 0023).  The extension scripts build and test out of tree with PGXS against an installed server, so a second major is a second installation; the server itself is not rebuilt for an extension change.
