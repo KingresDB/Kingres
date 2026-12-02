@@ -6,6 +6,7 @@
 package livetransfer
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -120,6 +121,10 @@ func Defaults() api.LiveTransferSettings {
 func Apply(s *api.LiveTransferSettings, key string, raw []byte) {
 	name, ok := strings.CutPrefix(key, KeyPrefix)
 	if !ok {
+		return
+	}
+	// A JSON null is a damaged row, not a zero or a false.
+	if string(bytes.TrimSpace(raw)) == "null" {
 		return
 	}
 	v := reflect.ValueOf(s).Elem()

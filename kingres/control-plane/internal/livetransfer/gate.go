@@ -6,6 +6,8 @@ package livetransfer
 import (
 	"context"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 )
 
@@ -63,4 +65,33 @@ func (g RecordsGate) SealedEverywhere(ctx context.Context) (bool, error) {
 // ActiveTransfers implements Gate.
 func (g RecordsGate) ActiveTransfers(ctx context.Context) (int, error) {
 	return g.Records.ActiveCount(ctx)
+}
+
+// LockKey is the key of the transaction advisory lock that serialises the two decisions that must not interleave: switching the feature
+// off (which needs no active transfer) and creating a transfer (which needs the feature on). Both take it as the first statement of the
+// transaction in which they read the other's state and write their own, and it is released with the transaction. A creator of a transfer
+// calls LockSwitch before it reads liveTransfer.enabled and inserts the record.
+const LockKey int64 = 0x4b52_4c54_0001
+
+// LockSwitch takes LockKey for the rest of the transaction.
+func LockSwitch(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, LockKey)
+	return err
+}
+
+// GuardSwitchOff runs inside the transaction that writes liveTransfer.enabled = false: it takes the lock, then counts the transfers in an
+// active state, and refuses (409 transfer_in_progress) when there is one. A transfer that is being created holds the lock until it is
+// committed, so it is either counted here or it waits for this transaction and finds the feature off.
+func GuardSwitchOff(ctx context.Context, tx pgx.Tx) error {
+	if err := LockSwitch(ctx, tx); err != nil {
+		return err
+	}
+	var n int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM kingres_cp.live_transfer WHERE state <> ALL ($1)`, EndStates).Scan(&n); err != nil {
+		return err
+	}
+	if n > 0 {
+		return problem.New(problem.TransferInProgress, "A live transfer is active. Finish or abandon every transfer before the live transfer is switched off.")
+	}
+	return nil
 }

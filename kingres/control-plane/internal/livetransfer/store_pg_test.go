@@ -5,13 +5,16 @@ package livetransfer_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/livetransfer"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pgtest"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
 )
 
@@ -143,6 +146,76 @@ func TestMigrationAndActiveCount(t *testing.T) {
 	// A connection that a transfer uses cannot be deleted under it.
 	mustExec(t, conn, `UPDATE kingres_cp.live_transfer SET connection_id = (SELECT connection_id FROM kingres_cp.transfer_connection WHERE name = 'src-1') WHERE transfer_id = $1`, id)
 	failsWith(t, conn, "live_transfer_connection_id_fkey", `DELETE FROM kingres_cp.transfer_connection WHERE name = 'src-1'`)
+}
+
+// A push has its target: a push with no connection is refused unless the transfer is over.
+func TestAPushNeedsItsConnection(t *testing.T) {
+	conn := sysConn(t)
+	const ins = `INSERT INTO kingres_cp.live_transfer (direction, database_name, state, mode, name_hex, cluster_id, options, created_by, created_by_oid)
+		VALUES ('out', $1, $2, 'push', '0123abcd', 'c1', '{}', 'a', 1)`
+	failsWith(t, conn, "live_transfer_push_has_connection", ins, "shop", "draft")
+	mustExec(t, conn, ins, "shop", "finished")
+}
+
+// Switching off and creating a transfer are one decision under one lock: an off that starts while a creation is in flight waits for it and
+// then finds the transfer.
+func TestSwitchOffWaitsForACreationInFlight(t *testing.T) {
+	in := pgtest.Start(t, nil)
+	ctx := context.Background()
+	if _, err := in.Connect(t, "postgres").Exec(ctx, "CREATE DATABASE kingres_system"); err != nil {
+		t.Fatal(err)
+	}
+	a, b := in.Connect(t, "kingres_system"), in.Connect(t, "kingres_system")
+	if _, err := sysdb.Migrate(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	// The creator holds the lock, inserts an active transfer and has not committed yet.
+	txA, err := a.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := livetransfer.LockSwitch(ctx, txA); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := txA.Exec(ctx, insertTransfer, "out", "shop", livetransfer.StateDraft); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		txB, err := b.Begin(ctx)
+		if err != nil {
+			done <- err
+			return
+		}
+		defer func() { _ = txB.Rollback(ctx) }()
+		done <- livetransfer.GuardSwitchOff(ctx, txB)
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("the switch-off did not wait for the creation: %v", err)
+	case <-time.After(1500 * time.Millisecond):
+	}
+	if err := txA.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		var p *problem.Problem
+		if !errors.As(err, &p) || p.Code != problem.TransferInProgress {
+			t.Errorf("after the commit the transfer must be seen: %v", err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("the switch-off never went on")
+	}
+	// With nothing active it goes through.
+	if _, err := a.Exec(ctx, "UPDATE kingres_cp.live_transfer SET state = 'abandoned'"); err != nil {
+		t.Fatal(err)
+	}
+	tx, _ := b.Begin(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := livetransfer.GuardSwitchOff(ctx, tx); err != nil {
+		t.Errorf("%v", err)
+	}
 }
 
 func mustExec(t *testing.T, conn *pgx.Conn, sql string, args ...any) {

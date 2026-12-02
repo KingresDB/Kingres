@@ -77,7 +77,9 @@ CREATE TABLE kingres_cp.live_transfer (
     updated_at           timestamptz NOT NULL DEFAULT now(),
     cutover_requested_at timestamptz,
     finished_at          timestamptz,
-    CONSTRAINT live_transfer_mode_only_out CHECK (mode IS NULL OR direction = 'out')
+    CONSTRAINT live_transfer_mode_only_out CHECK (mode IS NULL OR direction = 'out'),
+    -- A push has its target; an ended transfer may have lost the name when its connection was deleted.
+    CONSTRAINT live_transfer_push_has_connection CHECK (mode IS DISTINCT FROM 'push' OR connection_id IS NOT NULL OR state IN ('finished', 'abandoned', 'failed', 'expired'))
 );
 -- One active transfer per database name (rule R12).
 CREATE UNIQUE INDEX live_transfer_one_active ON kingres_cp.live_transfer (database_name)

@@ -173,6 +173,12 @@ func (o *Ops) UpdateClusterSettings(ctx context.Context, actor string, req api.C
 		}
 	}
 	err := wrap(o.asService(ctx, sysdb.Database, func(tx pgx.Tx) error {
+		// The count of active transfers and the write of the switch are one decision: under the lock that the creation of a transfer takes.
+		if on, ok := set[livetransfer.KeyEnabled].(bool); ok && !on {
+			if err := livetransfer.GuardSwitchOff(ctx, tx); err != nil {
+				return err
+			}
+		}
 		for k, v := range set {
 			j, _ := json.Marshal(v)
 			if _, err := tx.Exec(ctx, `INSERT INTO kingres_cp.cluster_setting (key, value) VALUES ($1, $2)

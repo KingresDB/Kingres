@@ -121,3 +121,14 @@ func TestApplyIgnoresWhatIsNotValid(t *testing.T) {
 		t.Errorf("%+v", s)
 	}
 }
+
+func TestANullRowIsDamagedNotZero(t *testing.T) {
+	s := Defaults()
+	for _, k := range []string{KeyEnabled, KeyPrefix + "giveWay", KeyPrefix + "copyMaxMBps", KeyPrefix + "applyMaxTps", KeyPrefix + "maxActive"} {
+		Apply(&s, k, []byte("null"))
+		Apply(&s, k, []byte(" null "))
+	}
+	if s != Defaults() {
+		t.Errorf("a null changed the setting: %+v", s)
+	}
+}
