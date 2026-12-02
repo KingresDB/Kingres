@@ -577,3 +577,21 @@ func TestVotersAreTheDistinctMembersSorted(t *testing.T) {
 		t.Fatal("a transaction that is not a registration has voters")
 	}
 }
+
+// The submitter in kingresd (control-plane/internal/ledgernotary, which imports nothing of this module) builds the transaction itself: the bytes
+// must be the ones of Encode. The same two expectations are in its tests (TestSubmitTxBytes); change both together.
+func TestTheSpellingTheSubmitterInKingresdWrites(t *testing.T) {
+	var h1, h2 Hash
+	h1[0], h2[31] = 1, 2
+	got := string(Tx{Kind: "submit", Old: 5, Proof: EncodeProof([]Hash{h1, h2}), Note: base64.StdEncoding.EncodeToString([]byte("note"))}.Encode())
+	want := `{"v":1,"kind":"submit","old":5,"proof":["` + base64.StdEncoding.EncodeToString(h1[:]) + `","` + base64.StdEncoding.EncodeToString(h2[:]) + `"],"note":"bm90ZQ=="}`
+	if got != want {
+		t.Fatalf("%s\n%s", got, want)
+	}
+	if got := string(Tx{Kind: "submit", Note: "bm90ZQ=="}.Encode()); got != `{"v":1,"kind":"submit","note":"bm90ZQ=="}` {
+		t.Fatal(got)
+	}
+	if _, err := DecodeTx([]byte(want)); err != nil {
+		t.Fatalf("the notary does not read what the submitter writes: %v", err)
+	}
+}
